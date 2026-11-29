@@ -198,7 +198,10 @@ public final class PathFinalizeOps {
                         connection == null ? null : connection.from(), connection == null ? null : connection.to());
                 return PathCalculationResult.failure();
             }
-            if (repairedConstruction != null && !repairedConstruction.equals(constructionTerrain)) {
+            List<RoadSegmentPlacement> adjusted = applyVerticalRepair(segments, repairedConstruction);
+            if (adjusted != null) {
+                segments = adjusted;
+            } else {
                 segmentBuildStartedAt = System.nanoTime();
                 segments = buildSegments(
                         repairedConstruction, width, level, cache, null, accurate, connection);
@@ -242,6 +245,23 @@ public final class PathFinalizeOps {
         }
         InitialGenerationProgressTracker.advanceCurrentRoadTask(980, "road_finalizing");
         return new PathCalculationResult(segments, terrain);
+    }
+
+    /** 只改高程时保留已定稿的站距和宽度，避免再过样条时削掉盘山站。 */
+    static List<RoadSegmentPlacement> applyVerticalRepair(List<RoadSegmentPlacement> segments, List<BlockPos> centers) {
+        if (segments.size() != centers.size()) return null;
+        ArrayList<RoadSegmentPlacement> adjusted = null;
+        for (int i = 0; i < centers.size(); i++) {
+            var old = segments.get(i);
+            BlockPos before = old.middlePos(), after = centers.get(i);
+            if (before.getX() != after.getX() || before.getZ() != after.getZ()) return null;
+            int dy = after.getY() - before.getY();
+            if (dy == 0) continue;
+            if (adjusted == null) adjusted = new ArrayList<>(segments);
+            adjusted.set(i, new RoadSegmentPlacement(after, old.positions().stream()
+                    .map(column -> column.offset(0, dy, 0)).toList()));
+        }
+        return adjusted == null ? segments : adjusted;
     }
 
     public static List<BlockPos> repairStructureIntersectionsWithCorridorRefresh(

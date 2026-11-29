@@ -687,6 +687,27 @@ public final class RoadGradePlanner {
         return planAccurateGradeProfile(targetY, splitMask, step2, enabled);
     }
 
+    /** 桥面下界通过坡度约束传到两侧，防止平滑把桥压进水里或把接坡切断。 */
+    public static int[] planContinuousCrossingProfile(int[] target, boolean[] crossing, int step,
+            boolean limit, boolean[] tunnel, double[] spacing, boolean sparse) {
+        int[] profile = planAccurateGradeProfile(target, null, step, limit, tunnel, spacing, sparse);
+        if (!limit) return profile;
+        int[] negativeFloor = null;
+        for (int i = 0; i < crossing.length; i++) {
+            if (!crossing[i]) continue;
+            if (negativeFloor == null) {
+                negativeFloor = new int[target.length];
+                Arrays.fill(negativeFloor, 1_000_000);
+            }
+            negativeFloor[i] = -target[i];
+        }
+        if (negativeFloor == null) return profile;
+        negativeFloor = enforceContinuousSlopePreferCut(negativeFloor, null, step, null, spacing);
+        negativeFloor = enforceGradeCap(negativeFloor, null, null, spacing, GradeCap.current(), sparse);
+        for (int i = 0; i < profile.length; i++) profile[i] = Math.max(profile[i], -negativeFloor[i]);
+        return profile;
+    }
+
     /**
      * 精采样坡度剖面的最大下挖/上填。下挖必须不超过施工上限
      * （{@code RoadConstructionSafety.MAX_LOCAL_CENTER_GRADE_DEPTH} = 8），

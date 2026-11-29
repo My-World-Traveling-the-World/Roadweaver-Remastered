@@ -99,20 +99,20 @@ public final class AccuratePathHeightResolver {
         //
         // 期望高度不只是地表：已判定隧道的站用洞身弦高度作期望，求解器就会在洞口
         // 把地表段与洞身弦用合法坡度连起来（洞口坡道），不再留下 1 站跳 11~12 格的台阶。
-        // 水面（桥面剖面另有规划）是硬边界：钉在期望高度上并断开求解。
-        boolean[] splitMask = wet.clone();
+        // 跨越提供下界。接坡要跨过岸线连续求解，否则水边可能接到低处洞身。
+        boolean[] crossing = wet.clone();
         int[] targetY = exactHeights.clone();
         for (int i = 0; i < path.size(); i++) {
             if (tunnelHints[i]) {
                 targetY[i] = Math.min(path.get(i).getY(), exactHeights[i]);
             }
         }
-        applyCrossings(path, exactHeights, waterFloor, wet, tunnelHints, targetY, splitMask,
+        applyCrossings(path, exactHeights, waterFloor, wet, tunnelHints, targetY, crossing,
                 ConfigService.get().planning().dryDepressionBridgeDepth());
         // 精采阶段也会求一次坡面，单列计时以免把算法时间误归给地形查询。
         long gradeStarted = gradeTiming == null ? 0L : System.nanoTime();
-        int[] gradeProfile = RoadGradePlanner.planAccurateGradeProfile(
-                targetY, splitMask, slopeStep(), slopeLimitEnabled(), tunnelHints,
+        int[] gradeProfile = RoadGradePlanner.planContinuousCrossingProfile(
+                targetY, crossing, slopeStep(), slopeLimitEnabled(), tunnelHints,
                 sparsePath ? SlopeContinuityEnforcer.stationSpacing(path)
                         : SlopeContinuityEnforcer.configuredStationSpacing(path), sparsePath);
         if (gradeTiming != null) gradeTiming.accept(System.nanoTime() - gradeStarted);
@@ -120,10 +120,7 @@ public final class AccuratePathHeightResolver {
         List<BlockPos> resolved = new ArrayList<>(path.size());
         for (int i = 0; i < path.size(); i++) {
             BlockPos position = path.get(i);
-            int y = tunnelHints[i]
-                    ? Math.min(targetY[i], gradeProfile[i])
-                    : gradeProfile[i];
-            resolved.add(new BlockPos(position.getX(), y, position.getZ()));
+            resolved.add(position.atY(gradeProfile[i]));
         }
         return resolved;
     }
@@ -151,6 +148,8 @@ public final class AccuratePathHeightResolver {
                     int cap = Math.max(ground[first - 1], ground[last + 1]);
                     target[i] = Math.max(floor, Math.max(bank, Math.min(cap, path.get(i).getY())));
                 }
+            } else {
+                for (int i = first; i <= last; i++) target[i] = Math.max(floor, ground[i]);
             }
             // 缺一侧岸的湿端点交给村口恢复去选择，不用开阔水域推算虚构岸高。
             first = last + 1;

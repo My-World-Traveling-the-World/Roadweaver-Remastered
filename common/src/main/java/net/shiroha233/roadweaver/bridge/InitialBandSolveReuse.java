@@ -36,7 +36,7 @@ public final class InitialBandSolveReuse {
     public <T> T inPass(boolean replay, CoarseTerrainRegion activeTerrain,
                         CoarseTerrainRegion.SolveTerrain terrain, String config, Supplier<T> action) {
         Pass before = ACTIVE.get();
-        ACTIVE.set(new Pass(this, replay, activeTerrain, terrain, config));
+        ACTIVE.set(new Pass(this, replay, activeTerrain, terrain, config, new boolean[1]));
         try {
             return action.get();
         } finally {
@@ -52,6 +52,12 @@ public final class InitialBandSolveReuse {
     public long hits() { return hits.sum(); }
     public long misses() { return misses.sum(); }
     public long draftHits() { return draftHits.sum(); }
+
+    /** 本轮没有得到可接坡草稿时，后续允许重跑搜索。 */
+    public static void skipDraftCapture() {
+        Pass pass = current();
+        if (pass != null) pass.incomplete()[0] = true;
+    }
 
     private record Endpoints(BlockPos from, BlockPos to) {}
     private record Draft(CoarseTerrainRegion.SolveTerrain terrain, String config,
@@ -83,7 +89,8 @@ public final class InitialBandSolveReuse {
             return search.get();
         }
         List<BlockPos> path = search.get();
-        if (path != null && path.size() >= 2 && !Thread.currentThread().isInterrupted() && stableInputs.getAsBoolean()) {
+        if (path != null && path.size() >= 2 && !pass.incomplete()[0]
+                && !Thread.currentThread().isInterrupted() && stableInputs.getAsBoolean()) {
             W water = captureWater.get();
             if (water != null) owner.captureDraft(endpoints, new Draft(pass.terrain(), pass.config(),
                     structures, trees, captureProfile.get(), List.copyOf(path), water));
@@ -103,7 +110,7 @@ public final class InitialBandSolveReuse {
                          PlanningSnapshot structures, PlanningMask trees, PathResult result) {}
 
     record Pass(InitialBandSolveReuse owner, boolean replay, CoarseTerrainRegion activeTerrain,
-                CoarseTerrainRegion.SolveTerrain terrain, String config) {
+                CoarseTerrainRegion.SolveTerrain terrain, String config, boolean[] incomplete) {
         PathResult solve(Key key, Parameters parameters, PlanningSnapshot structures,
                          PlanningMask trees, Supplier<PathResult> search) {
             // 缺快照可能在下一遍被补齐，不能把它认成已经确认没有保护列。

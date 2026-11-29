@@ -161,7 +161,7 @@ public final class BandPathfinder implements Pathfinder {
         }
 
         int step = Math.max(1, config.effectivePathGridStep());
-        int padding = BOUNDS_PADDING;
+        int padding = Math.max(BOUNDS_PADDING, config.coarseSearchPadding());
         // 改道的 ThreadLocal 与快照显式字段都要兼容；空令不启动边检查或优惠查询。
         var ban = config.corridorBan();
         var attract = config.corridorAttract();
@@ -185,7 +185,7 @@ public final class BandPathfinder implements Pathfinder {
 
         // 精采、隧道提示或共桥优惠会改求解输入；只复用开局重复调用的原始粗求解。
         var reuse = InitialBandSolveReuse.current();
-        if (reuse != null && !hasBan && !hasAttract
+        if (reuse != null && !hasBan && !hasAttract && padding == BOUNDS_PADDING
                 && terrain == reuse.activeTerrain()) {
             return reuse.solve(new InitialBandSolveReuse.Key(start, end, buildingObstacleMode()),
                     new InitialBandSolveReuse.Parameters(width, clearance, step, waterCost.wet(), waterCost.dry(),

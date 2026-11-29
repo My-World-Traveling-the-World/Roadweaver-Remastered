@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathfinding.impl;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 
@@ -88,9 +89,23 @@ public final class CorridorBan {
 
     /** 升序排列的量化格 key（{@code cx} 在高 32 位、{@code cz} 在低 32 位）。 */
     private final long[] cells;
+    private final List<BoundingBox> boxes;
 
     private CorridorBan(long[] cells) {
+        this(cells, List.of());
+    }
+
+    private CorridorBan(long[] cells, List<BoundingBox> boxes) {
         this.cells = cells;
+        this.boxes = boxes;
+    }
+
+    /** 村界外只留一格时，量化禁区会误挡入口，换岸使用精确水平包围盒。 */
+    public static CorridorBan villageBoxes(BoundingBox first, BoundingBox last) {
+        var boxes = new ArrayList<BoundingBox>(2);
+        if (first != null) boxes.add(first);
+        if (last != null) boxes.add(last);
+        return new CorridorBan(new long[0], List.copyOf(boxes));
     }
 
     /**
@@ -188,13 +203,20 @@ public final class CorridorBan {
 
     /** 检查量化格是否禁行，调用方须与搜索使用相同网格口径。 */
     public boolean blocks(int x, int z) {
+        for (var box : boxes) {
+            if (x >= box.minX() && x <= box.maxX() && z >= box.minZ() && z <= box.maxZ()) return true;
+        }
         return blocksCell(x >> PathfindingConstants.CORRIDOR_QUANT_SHIFT,
                 z >> PathfindingConstants.CORRIDOR_QUANT_SHIFT);
     }
 
     /** 穿过的量化格都必须检查；两端合法也会夹着一段只有 4 格宽的禁区。 */
     public boolean intersectsSegment(int x0, int z0, int x1, int z1) {
-        if (isEmpty()) return false;
+        for (var box : boxes) {
+            // 线段只在两个轴的入盒时间区间重叠时穿过村界。
+            if (intersectsBox(box, x0, z0, x1, z1)) return true;
+        }
+        if (cells.length == 0) return false;
         int shift = PathfindingConstants.CORRIDOR_QUANT_SHIFT;
         int width = PathfindingConstants.CORRIDOR_QUANT;
         int x = x0 >> shift, z = z0 >> shift;
@@ -246,7 +268,19 @@ public final class CorridorBan {
     }
 
     public boolean isEmpty() {
-        return cells.length == 0;
+        return cells.length == 0 && boxes.isEmpty();
+    }
+
+    private static boolean intersectsBox(BoundingBox box, int x0, int z0, int x1, int z1) {
+        if (Math.max(x0, x1) < box.minX() || Math.min(x0, x1) > box.maxX()
+                || Math.max(z0, z1) < box.minZ() || Math.min(z0, z1) > box.maxZ()) return false;
+        double dx = (double) x1 - x0, dz = (double) z1 - z0;
+        double xa = dx == 0 ? 0 : (box.minX() - x0) / dx;
+        double xb = dx == 0 ? 1 : (box.maxX() - x0) / dx;
+        double za = dz == 0 ? 0 : (box.minZ() - z0) / dz;
+        double zb = dz == 0 ? 1 : (box.maxZ() - z0) / dz;
+        return Math.max(0, Math.max(Math.min(xa, xb), Math.min(za, zb)))
+                <= Math.min(1, Math.min(Math.max(xa, xb), Math.max(za, zb)));
     }
 
     private static long pack(int cx, int cz) {

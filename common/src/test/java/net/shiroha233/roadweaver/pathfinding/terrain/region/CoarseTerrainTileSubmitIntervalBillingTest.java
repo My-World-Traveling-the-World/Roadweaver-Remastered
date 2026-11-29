@@ -33,6 +33,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 钉住「一个逻辑瓦片的多带只触发一次间隔闸」。</p>
  */
 final class CoarseTerrainTileSubmitIntervalBillingTest {
+    @Test
+    void sharedCorridorTilesKeepBothEndpointsAndSkipFarCorners() {
+        var id = net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld");
+        var bounds = CoarseRegionBounds.aligned(id, -1280, -1280, 1280, 1280, 4);
+        var line = new CoarseTerrainRegionSampler.Corridor(-1024, -1024, 1024, 1024);
+        var one = CoarseTerrainRegionSampler.corridorTileKeys(bounds, 8, java.util.List.of(line), 256);
+        var two = CoarseTerrainRegionSampler.corridorTileKeys(bounds, 8, java.util.List.of(line, line), 256);
+        // 重叠路线只请求一次，负坐标端点和对角线中点仍能取到地形。
+        assertEquals(one, two);
+        assertTrue(one.contains(CoarseTerrainTileKey.forBlock(id, -1024, -1024, 4, 8)));
+        assertTrue(one.contains(CoarseTerrainTileKey.forBlock(id, 1024, 1024, 4, 8)));
+        assertTrue(one.contains(CoarseTerrainTileKey.forBlock(id, 0, 0, 4, 8)));
+        org.junit.jupiter.api.Assertions.assertFalse(
+                one.contains(CoarseTerrainTileKey.forBlock(id, 1024, -1024, 4, 8)));
+        var wider = CoarseTerrainRegionSampler.corridorTileKeys(bounds, 8, java.util.List.of(line), 640);
+        assertTrue(wider.size() > one.size() && wider.containsAll(one));
+    }
+
 
     private static final int BANDS = 6;
     private static final int INTERVAL_MS = 150;

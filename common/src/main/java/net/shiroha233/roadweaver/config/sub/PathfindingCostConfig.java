@@ -55,6 +55,8 @@ public final class PathfindingCostConfig implements SubConfig {
 
     // 走廊属于一次规划；不落盘，快照在派发线程前捕获当前作用域。
     private transient net.shiroha233.roadweaver.pathfinding.impl.CorridorBan corridorBan;
+    /** 只给粗规划困难候选更多搜索范围，不写入玩家配置。 */
+    private transient int coarseSearchPadding;
 
     private int corridorAttractRadius = RoadConstants.DEFAULT_CORRIDOR_ATTRACT_RADIUS;
 
@@ -176,6 +178,7 @@ public final class PathfindingCostConfig implements SubConfig {
         copy.corridorAttract = corridorAttract();
 
         copy.corridorBan = corridorBan();
+        copy.coarseSearchPadding = this.coarseSearchPadding;
         return copy;
     }
 
@@ -254,6 +257,10 @@ public final class PathfindingCostConfig implements SubConfig {
 
         return corridorBan != null ? corridorBan : net.shiroha233.roadweaver.pathfinding.impl.CorridorBan.current();
     }
+
+    public int coarseSearchPadding() { return coarseSearchPadding; }
+
+    public void setCoarseSearchPadding(int value) { coarseSearchPadding = Math.clamp(value, 0, 640); }
 
     public void setCorridorBan(net.shiroha233.roadweaver.pathfinding.impl.CorridorBan v) {
         this.corridorBan = v;

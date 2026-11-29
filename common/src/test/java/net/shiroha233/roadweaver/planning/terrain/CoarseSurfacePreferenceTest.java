@@ -15,6 +15,18 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CoarseSurfacePreferenceTest {
+    @Test void coastalVillageChoosesConfirmedDryFace() {
+        var box = new net.minecraft.world.level.levelgen.structure.BoundingBox(16, 0, 0, 32, 100, 16);
+        // 西边最接近对端，但精采只证实北边有旱地。换面路线不得切穿包围盒。
+        var landing = CoarseVillageLanding.choose(box, new BlockPos(24, 63, 8), new BlockPos(0, 64, 8),
+                4, new Field((x, z) -> 63, false), point -> point.getZ() < 0 ? 65 : null);
+        assertTrue(landing.getZ() < 0);
+        assertEquals(65, landing.getY());
+        var ban = net.shiroha233.roadweaver.pathfinding.impl.CorridorBan.villageBoxes(box, null);
+        assertTrue(ban.intersectsSegment(12, 8, 36, 8));
+        assertFalse(ban.intersectsSegment(12, -4, 36, -4));
+    }
+
     @Test void steepApproachCanTakeTheLongerPassWhenAHeightDeficitJustifiesIt() {
         var terrain = new Field((x, z) -> x >= 24 && x <= 56 && z < 24 ? 92 : 64, false);
         var direct = stations(10, terrain);

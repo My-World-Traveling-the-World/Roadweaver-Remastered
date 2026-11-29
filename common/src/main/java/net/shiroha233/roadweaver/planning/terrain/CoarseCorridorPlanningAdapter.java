@@ -30,6 +30,8 @@ import java.util.List;
  */
 final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
+    private static final int FIRST_RADIUS = 256;
+    private static final int RETRY_RADIUS = 640;
 
     @Override
     public Result plan(Request request) {
@@ -43,9 +45,10 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             Bounds bounds = request.bounds();
             int step = request.pathfinding().effectivePathGridStep();
             long startedAt = System.nanoTime();
-            terrain = CoarseTerrainRegionSampler.sample(
+            terrain = CoarseTerrainRegionSampler.sampleCorridors(
                     request.level(), bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(), step,
-                    InitialGenerationCoarseSamplingProgress.INSTANCE);
+                    InitialGenerationCoarseSamplingProgress.INSTANCE,
+                    request.connections().stream().map(CoarseCorridorPlanningAdapter::corridor).toList(), FIRST_RADIUS);
             long samplingMillis = elapsedMillis(startedAt);
             InitialGenerationProgressTracker.enterStage(
                     InitialGenerationStage.COARSE_PATHING, "computing_coarse_paths");
@@ -77,8 +80,13 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 pathFutures.add(CoarsePathTasks.DEFAULT.submit(() -> {
                     java.util.function.Supplier<List<BlockPos>> search = () -> RawPathSearch.find(
                             request.level(), routeConnection, request.pathfinding(), cache, finalTerrain);
-                    List<BlockPos> path = startup == null ? search.get()
-                            : startup.inPass(replay, finalTerrain, terrainIdentity, replayInputs, search);
+                    var first = RawPathSearch.measure(() -> startup == null ? search.get()
+                            : startup.inPass(replay, finalTerrain, terrainIdentity, replayInputs, search));
+                    List<BlockPos> path = first.path();
+                    // 首轮有坡度缺口时只扩当前边，归入同一粗瓦片缓存。开局第一遍留给补扫后的第二遍扩廊。
+                    if (first.needsWiderSearch() && request.initialSolvePass() != InitialSolvePass.CAPTURE) {
+                        path = retryWider(request, cache, routeConnection, first);
+                    }
                     if (path != null && !path.isEmpty()) {
                         found.put(routeConnection, List.copyOf(path));
                     }
@@ -143,6 +151,40 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
 
     private static long elapsedMillis(long startedAt) {
         return (System.nanoTime() - startedAt) / 1_000_000L;
+    }
+
+    private static CoarseTerrainRegionSampler.Corridor corridor(StructureConnection edge) {
+        return new CoarseTerrainRegionSampler.Corridor(edge.from().getX(), edge.from().getZ(),
+                edge.to().getX(), edge.to().getZ());
+    }
+
+    private static List<BlockPos> retryWider(Request request, TerrainSamplingCache cache,
+            StructureConnection edge, RawPathSearch.Draft first) {
+        if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+        var c = corridor(edge);
+        var tendency = net.shiroha233.roadweaver.planning.RouteProfileTendency.get(edge);
+        var terrain = CoarseTerrainRegionSampler.sampleCorridors(request.level(),
+                Math.min(c.fromX(), c.toX()) - RETRY_RADIUS, Math.min(c.fromZ(), c.toZ()) - RETRY_RADIUS,
+                Math.max(c.fromX(), c.toX()) + RETRY_RADIUS, Math.max(c.fromZ(), c.toZ()) + RETRY_RADIUS,
+                request.pathfinding().effectivePathGridStep(), null, List.of(c), RETRY_RADIUS);
+        try {
+            var extended = request.pathfinding().snapshot();
+            // 扩瓦片同时扩寻路窗口，保证新增地形确实进入寻路。
+            // 细网格的稠密 BAND 数组有面积成本。大范围只在粗档展开，精档保留窄窗口。
+            extended.setCoarseSearchPadding(Math.min(RETRY_RADIUS,
+                    128 * request.pathfinding().effectivePathGridStep()));
+            var wider = RawPathSearch.measure(() ->
+                    RawPathSearch.find(request.level(), edge, extended, cache, terrain));
+            boolean accepted = wider.path() != null
+                    && (first.path() == null || wider.deficit() < first.deficit());
+            LOGGER.info("【粗规划扩大走廊】 from={} to={} initialDeficit={} expandedDeficit={} accepted={}",
+                    edge.from(), edge.to(), first.deficit(), wider.deficit(), accepted);
+            if (accepted) return wider.path();
+            net.shiroha233.roadweaver.planning.RouteProfileTendency.set(edge, tendency);
+            return first.path();
+        } finally {
+            terrain.dispose();
+        }
     }
 
     /**

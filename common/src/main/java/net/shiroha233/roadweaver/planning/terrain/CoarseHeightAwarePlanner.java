@@ -46,7 +46,7 @@ final class CoarseHeightAwarePlanner {
                                PathTerrainField terrain,
                                PathfindingCostConfig config,
                                int maxExpandedStates) {
-        return find(start, goal, terrain, config, maxExpandedStates, false, Double.POSITIVE_INFINITY, null);
+        return find(start, goal, terrain, config, maxExpandedStates, false, Double.POSITIVE_INFINITY, null, 0);
     }
 
     /** 地表只展开单层；没找到可验收的候选，仍可由多层分支规划隧道。 */
@@ -63,8 +63,12 @@ final class CoarseHeightAwarePlanner {
             BlockPos a = baseline.get(i - 1), b = baseline.get(i);
             maxLength += Math.hypot(b.getX() - a.getX(), b.getZ() - a.getZ());
         }
-        return find(start, goal, terrain, config, Math.min(maxExpandedStates, SURFACE_STATE_LIMIT),
-                true, surfaceLengthBudget(maxLength, detourMultiplier, slopeDeficit, surfaceGradeLimit()), level);
+        double grade = surfaceGradeLimit();
+        double extra = slopeDeficit > 0.0 && Double.isFinite(slopeDeficit) ? slopeDeficit / grade : 0.0;
+        // 明确缺接坡距离才给更多展开预算。平地连接仍用原来的搜索预算。
+        int stateLimit = extra >= 64.0 ? SURFACE_STATE_LIMIT * 3 : SURFACE_STATE_LIMIT;
+        return find(start, goal, terrain, config, Math.min(maxExpandedStates, stateLimit),
+                true, surfaceLengthBudget(maxLength, detourMultiplier, slopeDeficit, grade), level, extra);
     }
 
     static double surfaceLengthBudget(double baseline, double multiplier, double deficit, double grade) {
@@ -83,7 +87,7 @@ final class CoarseHeightAwarePlanner {
 
     private static List<BlockPos> find(BlockPos start, BlockPos goal, PathTerrainField terrain,
             PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, double maxLength,
-            ServerLevel level) {
+            ServerLevel level, double extraClimb) {
         if (start == null || goal == null || terrain == null || config == null
                 || !terrain.contains(start.getX(), start.getZ())
                 || !terrain.contains(goal.getX(), goal.getZ())) {
@@ -97,13 +101,14 @@ final class CoarseHeightAwarePlanner {
         if (!terrain.contains(startX, startZ) || !terrain.contains(goalX, goalZ)) {
             return null;
         }
-        int startY = terrain.height(startX, startZ);
-        int goalY = terrain.height(goalX, goalZ);
+        // 显式入口携带已核实的高度，普通端点仍来自同一个粗地形场。
+        int startY = start.getX() == startX && start.getZ() == startZ ? start.getY() : terrain.height(startX, startZ);
+        int goalY = goal.getX() == goalX && goal.getZ() == goalZ ? goal.getY() : terrain.height(goalX, goalZ);
         if (surfaceOnly && (terrain.isColumnWater(startX, startZ) || terrain.isColumnWater(goalX, goalZ))) {
             return null;
         }
 
-        Corridor corridor = Corridor.forRoute(startX, startZ, goalX, goalZ, step);
+        Corridor corridor = Corridor.forRoute(startX, startZ, goalX, goalZ, step, extraClimb);
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
         Map<StateKey, Double> best = new HashMap<>();
         Node first = new Node(startX, startY, startZ, -1, 0.0D,
@@ -128,6 +133,7 @@ final class CoarseHeightAwarePlanner {
                 StructureAvoidanceService.shouldAvoidPlanning(pos, roadRadius)
                         || (surfaceOnly && blocksVillageCluster(pos, roadRadius));
         long started = surfaceOnly ? System.nanoTime() : 0L;
+        long budget = extraClimb >= 64.0 ? SURFACE_TIME_LIMIT_NANOS * 3 : SURFACE_TIME_LIMIT_NANOS;
         // Shared grade ceiling (default 0.5): the coarse search must never
         // accept a slope the post-hoc transition check would reject, so a
         // cliff is crossed by ramp/tunnel/bridge instead of a near-vertical
@@ -139,7 +145,7 @@ final class CoarseHeightAwarePlanner {
 
         while (!open.isEmpty() && expanded < maxExpandedStates) {
             if (surfaceOnly && (expanded & 63) == 0
-                    && (Thread.currentThread().isInterrupted() || System.nanoTime() - started >= SURFACE_TIME_LIMIT_NANOS)) {
+                    && (Thread.currentThread().isInterrupted() || System.nanoTime() - started >= budget)) {
                 return null;
             }
             Node current = open.poll();
@@ -349,11 +355,11 @@ final class CoarseHeightAwarePlanner {
 
     private record Corridor(int startX, int startZ, int goalX, int goalZ,
                             double directLength, double lateralLimit, double endpointPadding) {
-        static Corridor forRoute(int startX, int startZ, int goalX, int goalZ, int step) {
+        static Corridor forRoute(int startX, int startZ, int goalX, int goalZ, int step, double extraClimb) {
             double dx = goalX - startX;
             double dz = goalZ - startZ;
             double direct = Math.max(1.0D, Math.hypot(dx, dz));
-            double lateral = Math.min(512.0D, Math.max(step * 18.0D, direct * 0.50D));
+            double lateral = Math.min(640.0D, Math.max(step * 18.0D, direct * 0.50D + extraClimb * 0.75D));
             double padding = Math.max(step * 6.0D, Math.min(144.0D, direct * 0.20D));
             return new Corridor(startX, startZ, goalX, goalZ, direct, lateral, padding);
         }

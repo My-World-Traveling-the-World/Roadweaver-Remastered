@@ -8,6 +8,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class ExactCrossingSeedsTest {
     @Test
+    void waterAndTunnelShareAnApproachWithoutLoweringTheDeck() {
+        // 水边紧贴低洞身时，为桥面保留净空，同时需要几站引坡。
+        int[] target = {52, 52, 52, 65, 65, 52, 52, 52};
+        boolean[] crossing = {false, false, false, true, true, false, false, false};
+        boolean[] tunnel = {true, true, true, false, false, true, true, true};
+        var profile = net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner
+                .planContinuousCrossingProfile(target, crossing, 1, true, tunnel, null, false);
+        assertTrue(profile[3] >= 65 && profile[4] >= 65);
+        for (int i = 1; i < profile.length; i++) assertTrue(Math.abs(profile[i] - profile[i - 1]) <= 1);
+        for (int i = 2; i < profile.length; i++) assertTrue(Math.abs(profile[i] - profile[i - 2]) <= 1);
+    }
+
+    @Test
     void dryNotchUsesBothBanksButHighSpurDoesNotBecomeCrossing() {
         List<BlockPos> path = IntStream.range(0, 9).mapToObj(i -> new BlockPos(i, 80, 0)).toList();
         // 两岸各有三格稳地，只有中段突然下凹才允许抬升；一个山尖不能创造另一侧岸。

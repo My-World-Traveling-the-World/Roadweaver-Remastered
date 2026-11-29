@@ -11,6 +11,21 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GeometryProtectionProductTest {
+    @org.junit.jupiter.api.Test
+    void verticalRepairKeepsEveryExistingFootprintColumn() {
+        // 保留不对称横截面，重新栅格化会把它铺回原本已经裁掉的一侧。
+        var first = new BlockPos(0, 64, 0);
+        var second = new BlockPos(1, 64, 0);
+        var road = java.util.List.of(new RoadSegmentPlacement(first, java.util.List.of(first, first.north())),
+                new RoadSegmentPlacement(second, java.util.List.of(second)));
+        var adjusted = PathFinalizeOps.applyVerticalRepair(road, java.util.List.of(first.above(2), second));
+        org.junit.jupiter.api.Assertions.assertEquals(
+                java.util.List.of(first.above(2), first.north().above(2)), adjusted.getFirst().positions());
+        org.junit.jupiter.api.Assertions.assertSame(road.getLast(), adjusted.getLast());
+        org.junit.jupiter.api.Assertions.assertNull(
+                PathFinalizeOps.applyVerticalRepair(road, java.util.List.of(first.west(), second)));
+    }
+
     private static final BlockPos START = new BlockPos(0, 64, 0);
     private static final BlockPos END = new BlockPos(8, 64, 0);
     private static final BlockPos PROTECTED = new BlockPos(4, 64, 1);

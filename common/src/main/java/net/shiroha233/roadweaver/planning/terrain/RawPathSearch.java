@@ -22,6 +22,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper;
+import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
 import org.slf4j.Logger;
@@ -36,7 +37,22 @@ import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.snapT
 
 final class RawPathSearch {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
+    private static final ThreadLocal<double[]> DRAFT_DEFICIT = new ThreadLocal<>();
     private RawPathSearch() {}
+
+    record Draft(List<BlockPos> path, double deficit) {
+        boolean needsWiderSearch() { return path == null || deficit > 0.0D; }
+    }
+
+    static Draft measure(java.util.function.Supplier<List<BlockPos>> search) {
+        double[] deficit = new double[1];
+        DRAFT_DEFICIT.set(deficit);
+        try {
+            return new Draft(search.get(), deficit[0]);
+        } finally {
+            DRAFT_DEFICIT.remove();
+        }
+    }
 
     static List<BlockPos> find(ServerLevel level,
                                StructureConnection connection,
@@ -69,12 +85,17 @@ final class RawPathSearch {
             var rivers = StreamsReflowingCompat.openSession(level);
             var ban = config.corridorBan();
             var attract = config.corridorAttract();
-            if ((ban != null && !ban.isEmpty()) || (attract != null && !attract.isEmpty())) {
+            if (ban != null && !ban.isEmpty()) {
                 return solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
+            }
+            if (attract != null && !attract.isEmpty()) {
+                return solveWithVillageLandings(level, connection, config, cache, terrain,
+                        start, end, step, pathfinder, rivers);
             }
             long trees = HugeTreeReservation.routingRevision();
             return InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), activeRoutingSnapshot(), trees,
-                    () -> solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers),
+                    () -> solveWithVillageLandings(level, connection, config, cache, terrain,
+                            start, end, step, pathfinder, rivers),
                     () -> {
                         var tendency = RouteProfileTendency.get(connection);
                         return () -> RouteProfileTendency.set(connection, tendency);
@@ -82,6 +103,33 @@ final class RawPathSearch {
                     rivers::planningEvidence, StreamsReflowingCompat.SamplingSession.PlanningEvidence.class,
                     evidence -> evidence.matches(rivers), () -> HugeTreeReservation.routingRevision() == trees);
         }
+    }
+
+    private static List<BlockPos> solveWithVillageLandings(ServerLevel level, StructureConnection connection,
+            PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
+            BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers) {
+        var first = activeVillageApproachBox(connection, true);
+        var last = activeVillageApproachBox(connection, false);
+        if (first != null || last != null) {
+            var accurate = cache.getAccurateSampler(level);
+            var entry = CoarseVillageLanding.choose(first, start, end, step, terrain, accurate, rivers);
+            var exit = CoarseVillageLanding.choose(last, end, start, step, terrain, accurate, rivers);
+            if ((!entry.equals(start) || !exit.equals(end)) && !entry.equals(exit)) {
+                // 搜索从新岸整条走线，避免只能接回旧路线前 192 站的限制。
+                var approachConfig = config.snapshot();
+                // 换到远侧后须先沿村庄外侧绕出，默认 64 格对大型村庄不足。
+                approachConfig.setCoarseSearchPadding(Math.max(128, config.coarseSearchPadding()));
+                var villageBan = CorridorBan.villageBoxes(entry.equals(start) ? null : first, exit.equals(end) ? null : last);
+                approachConfig.setCorridorBan(villageBan);
+                var path = solve(level, connection, approachConfig, cache, terrain, entry, exit, step, pathfinder, rivers);
+                if (path != null && !villageBan.intersectsPath(path)) {
+                    LOGGER.info("【粗规划已采用新的村庄入口】 from={} to={} approachFrom={} approachTo={}",
+                            connection.from(), connection.to(), entry, exit);
+                    return path;
+                }
+            }
+        }
+        return solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
     }
 
     private static List<BlockPos> solve(ServerLevel level, StructureConnection connection,
@@ -527,6 +575,10 @@ final class RawPathSearch {
 
     private static List<BlockPos> exportSketch(CoarseProfile profile) {
         int[] counts = profile.sketch().stationCounts();
+        double[] measured = DRAFT_DEFICIT.get();
+        if (measured != null) measured[0] = profile.sketch().gradeDeficit();
+        // 有坡度缺口的粗稿只能当精修候选，第二遍补扫后仍应重新比较盘山与桥隧。
+        if (profile.sketch().gradeDeficit() > 0.0D) InitialBandSolveReuse.skipDraftCapture();
         LOGGER.info("【粗规划走廊草图】 road={} culvert={} shortCrossing={} bridge={} tunnel={} slopeDeficit={} start={} end={}",
                 counts[0], counts[1], counts[2], counts[3], counts[4], profile.sketch().gradeDeficit(),
                 profile.stations().isEmpty() ? null : profile.stations().getFirst(),

@@ -263,6 +263,13 @@ public final class ObstacleJudge {
         return requirePlanningSnapshot(level, connection).villageApproachBox(connection, position, fromStart);
     }
 
+    /** 粗规划只用已经发布的村庄盒，预测不足时沿用原始端点。 */
+    public static BoundingBox activeVillageApproachBox(StructureConnection connection, boolean fromStart) {
+        var snapshot = activeRoutingSnapshot();
+        return snapshot == null ? null : snapshot.villageApproachBox(
+                connection, fromStart ? connection.from() : connection.to(), fromStart);
+    }
+
     /** 未生成RoadData宽度前使用规划道路半径，避免中心线被当成零宽道路。 */
     public static int planningRoadRadius() {
         int width = Math.max(1, ConfigService.get().roadAppearance().roadWidth());

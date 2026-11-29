@@ -384,8 +384,8 @@ public final class PathMetricsOps {
     }
 
     public static int searchMargin(BlockPos start, BlockPos end) {
-        int distance = Math.abs(start.getX() - end.getX()) + Math.abs(start.getZ() - end.getZ());
-        return Math.min(configuredPlanMaxEdgeLenBlocks(), Math.max(512, distance));
+        // 单边首轮与批量粗规划用同一宽度；困难边由粗规划器按需补瓦片。
+        return 256;
     }
 
     /**
@@ -498,8 +498,7 @@ public final class PathMetricsOps {
      * {@link #finalizePath} 之后的部分），所以改道产物与正常规划的产物同构，
      * 不需要另写一套收尾。</p>
      *
-     * <p>外扩边距（{@code searchMargin}，至少 512 格）足以容纳绕开一条
-     * 18 格净空走廊所需的侧向偏移，所以禁令不会把路线逼出地形场。</p>
+     * <p>粗规划器按已有瓦片搜索，需要更大绕行时仅补当前连接的走廊。</p>
      */
     public static PathCalculationResult calculateAStarRoadPathDetailed(BlockPos startIn,
                                                                        BlockPos endIn,

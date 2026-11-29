@@ -171,7 +171,8 @@ public final class CoarseTerrainRegion implements PathTerrainField {
 
     @Override
     public boolean contains(int x, int z) {
-        return bounds.contains(x, z);
+        // 稀疏视图的空白不可参与寻路，否则缺瓦片会返回海平面而形成虚假捷径。
+        return bounds.contains(x, z) && (tiles == null || tileAt(x, z) != null);
     }
 
     @Override
