@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 
@@ -119,12 +120,18 @@ public final class RoadConstructionVolumePlanner {
                           TerrainHeight terrain,
                           TerrainHeight foundation,
                           WatercourseLookup watercourse,
-                          TemplateBridgeProvider templateBridgeProvider) {
+                          TemplateBridgeProvider templateBridgeProvider,
+                          ServerLevel level) {
         public Context(ModConfig config,
                        TerrainHeight terrain,
                        WatercourseLookup watercourse,
                        TemplateBridgeProvider templateBridgeProvider) {
-            this(config, terrain, terrain, watercourse, templateBridgeProvider);
+            this(config, terrain, terrain, watercourse, templateBridgeProvider, null);
+        }
+
+        public Context(ModConfig config, TerrainHeight terrain, TerrainHeight foundation,
+                       WatercourseLookup watercourse, TemplateBridgeProvider templateBridgeProvider) {
+            this(config, terrain, foundation, watercourse, templateBridgeProvider, null);
         }
 
         public Context {
@@ -177,7 +184,7 @@ public final class RoadConstructionVolumePlanner {
                                 level, station.line(), station.segment(), station.middle(), station.previous(),
                                 station.deckY(), station.landing());
                         return new TemplateBridgePlan(planned.blocks(), planned.centerChunkHandles());
-                     });
+                     }, level);
         }
 
         private static int cachedSurfaceHeight(ServerLevel level, AccurateHeightSampler sampler,
@@ -350,7 +357,7 @@ public final class RoadConstructionVolumePlanner {
                 continue;
             }
             if (masks.tunnel[index] || masks.tunnelJunction[index]) {
-                if (!visitTunnel(context, visitor, centers, profile, masks, segment, index)) return false;
+                if (!visitTunnel(road, context, visitor, centers, profile, masks, segment, index)) return false;
                 continue;
             }
             if (!visitOrdinaryRoad(road, context, visitor, centers, profile, masks, segment, index)) return false;
@@ -415,7 +422,7 @@ public final class RoadConstructionVolumePlanner {
         return true;
     }
 
-    private static boolean visitTunnel(Context context,
+    private static boolean visitTunnel(RoadData road, Context context,
                                        VolumeVisitor visitor,
                                        List<BlockPos> centers,
                                        int[] profile,
@@ -427,7 +434,11 @@ public final class RoadConstructionVolumePlanner {
                 segment, index, centers, profile, spanStart);
         if (section == null) return true;
         boolean junction = masks.tunnelJunction[index];
-        boolean portal = !junction && isPortal(context, centers, profile, section, index);
+        boolean portal = !junction && (context.level() == null
+                ? index == spanStart || index == masks.tunnelEnd[index]
+                    || TunnelStationRoles.isPortal(section, (x, z, roofY) -> context.terrain().sample(x, z) <= roofY)
+                : TunnelStationRoles.isPortal(context.level(), road, centers, profile, index,
+                    spanStart, masks.tunnelEnd[index], section));
         Kind kind = junction ? Kind.TUNNEL_JUNCTION : portal ? Kind.TUNNEL_PORTAL : Kind.TUNNEL;
         Set<Long> paved = new HashSet<>();
         for (BlockPos roadColumn : section.road()) paved.add(roadColumn.asLong());
@@ -453,19 +464,6 @@ public final class RoadConstructionVolumePlanner {
             }
         }
         return true;
-    }
-
-    private static boolean isPortal(Context context,
-                                    List<BlockPos> centers,
-                                    int[] profile,
-                                    PlannedSection section,
-                                    int index) {
-        if (centers.get(index).getY() - profile[index] < RoadTunnelBuilder.minOverburden()) return true;
-        for (BlockPos column : section.shell()) {
-            int terrain = context.terrain().sample(column.getX(), column.getZ());
-            if (terrain < column.getY() + RoadTunnelBuilder.minOverburden()) return true;
-        }
-        return false;
     }
 
     private static boolean visitBridge(RoadData road,
@@ -622,6 +620,7 @@ public final class RoadConstructionVolumePlanner {
         private final boolean[] networkReuse;
         private final boolean[] protectedGap;
         private final int[] tunnelStart;
+        private final int[] tunnelEnd;
 
         private SpanMasks(int size) {
             tunnel = new boolean[size];
@@ -629,6 +628,7 @@ public final class RoadConstructionVolumePlanner {
             networkReuse = new boolean[size];
             protectedGap = new boolean[size];
             tunnelStart = new int[size];
+            tunnelEnd = new int[size];
             Arrays.fill(tunnelStart, -1);
         }
 
@@ -649,6 +649,7 @@ public final class RoadConstructionVolumePlanner {
                         case TUNNEL -> {
                             masks.tunnel[index] = true;
                             masks.tunnelStart[index] = from;
+                            masks.tunnelEnd[index] = to;
                         }
                         case TUNNEL_JUNCTION -> masks.tunnelJunction[index] = true;
                         case NETWORK_REUSE -> masks.networkReuse[index] = true;

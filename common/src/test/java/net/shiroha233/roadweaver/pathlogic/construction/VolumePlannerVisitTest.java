@@ -126,6 +126,23 @@ class VolumePlannerVisitTest {
     }
 
     @Test
+    void 同高的中心点和剖面不能把山中洞身算成明挖() {
+        RoadData straight = straightRoad(9, 64);
+        var centers = straight.roadSegmentList();
+        RoadData road = new RoadData(3, 0, List.of(), List.of(), centers,
+                List.of(new net.shiroha233.roadweaver.core.model.RoadSpan(
+                        centers.getFirst().middlePos(), centers.getLast().middlePos(),
+                        net.shiroha233.roadweaver.core.model.SpanType.TUNNEL)),
+                straight.targetY(), 1L, 2L);
+        var volumes = collect(road, flatContext(84));
+        // 必须同时存在真正的洞口或洞身，不能在空集合里靠 allMatch 通过。
+        assertTrue(volumes.stream().anyMatch(v -> v.segmentIndex() == 0 && v.kind() == Kind.TUNNEL_PORTAL));
+        var middle = volumes.stream().filter(v -> v.segmentIndex() == 4).toList();
+        assertFalse(middle.isEmpty());
+        assertTrue(middle.stream().allMatch(v -> v.kind() == Kind.TUNNEL && v.maxY() < 84));
+    }
+
+    @Test
     void 每一站的每一列都要有体积不能漏列() {
         int groundY = 64;
         RoadData road = straightRoad(4, groundY);

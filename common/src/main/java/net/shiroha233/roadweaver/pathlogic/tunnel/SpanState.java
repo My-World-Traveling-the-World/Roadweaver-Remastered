@@ -2,7 +2,6 @@
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import java.util.List;
@@ -42,17 +41,6 @@ final class SpanState {
         Decision decision = Decision.UNKNOWN;
         final Set<Long> plannedLanterns = new HashSet<>();
         boolean lanternsPrepared;
-        /** 0.9.064：洞口段长判定 —— 每个 span 只算一次、只打一行（同一 span 的其它站复用）。 */
-        boolean portalResolved;
-        volatile PortalSplit portalSplit;
-
-        void preparePortal(ServerLevel level, RoadData road, List<BlockPos> centers,
-                                   int[] profile, Span span) {
-            if (portalResolved) return;
-            portalResolved = true;
-            portalSplit = announcePortalSplit(resolvePortalSplit(level, road, centers, profile, span));
-        }
-
         void prepareLanterns(RoadData road, List<BlockPos> centers, int[] profile, Span span) {
             if (lanternsPrepared) return;
             lanternsPrepared = true;

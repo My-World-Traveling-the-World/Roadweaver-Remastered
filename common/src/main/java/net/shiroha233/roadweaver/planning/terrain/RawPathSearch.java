@@ -6,6 +6,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.bridge.InitialBandSolveReuse;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
@@ -18,6 +19,7 @@ import net.shiroha233.roadweaver.pathfinding.PathfinderFactory;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
+import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper;
 import net.minecraft.core.Holder;
@@ -64,13 +66,33 @@ final class RawPathSearch {
         try (StructureAvoidanceService.PlanningScope ignored =
                      StructureAvoidanceService.activatePlanningSnapshot(
                              level, connection, additionalRoadRadius)) {
+            var rivers = StreamsReflowingCompat.openSession(level);
+            var ban = config.corridorBan();
+            var attract = config.corridorAttract();
+            if ((ban != null && !ban.isEmpty()) || (attract != null && !attract.isEmpty())) {
+                return solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
+            }
+            long trees = HugeTreeReservation.routingRevision();
+            return InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), activeRoutingSnapshot(), trees,
+                    () -> solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers),
+                    () -> {
+                        var tendency = RouteProfileTendency.get(connection);
+                        return () -> RouteProfileTendency.set(connection, tendency);
+                    },
+                    rivers::planningEvidence, StreamsReflowingCompat.SamplingSession.PlanningEvidence.class,
+                    evidence -> evidence.matches(rivers), () -> HugeTreeReservation.routingRevision() == trees);
+        }
+    }
+
+    private static List<BlockPos> solve(ServerLevel level, StructureConnection connection,
+            PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
+            BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession streams) {
             PathResult result = searchWithHardBuildingObstacles(
                     pathfinder, start, end, level, config, cache, terrain);
             if (!result.success() || !result.hasRawPath()) return null;
             List<BlockPos> route = keepAllowedReplacement(config, result.rawPath(),
                     MountainSwitchbackPlanner.replaceIfSafer(
                             result.rawPath(), start, end, terrain, config, true));
-            var streams = StreamsReflowingCompat.openSession(level);
             var routeProfile = applyCoarseTerrainModes(route, terrain, config, streams);
             List<BlockPos> modeRoute = routeProfile.stations();
             // The live Streams channel is part of the route classification:
@@ -209,7 +231,6 @@ final class RawPathSearch {
                 }
             }
             return exportSketch(routeProfile);
-        }
     }
 
     static boolean preferSurfaceCorridor(PlanningConfig.TerrainProfileMode mode, boolean currentNeedsTunnel,

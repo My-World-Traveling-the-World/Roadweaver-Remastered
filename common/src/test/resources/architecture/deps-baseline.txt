@@ -114,7 +114,7 @@ pathlogic -> config                             81
 #   新增 pathlogic/profile/ExistingRoadProbe 补「已有公路」这条禁地面来源，
 #   需要 RoadData / RoadFootprint / RoadShardStorage（+1 core、+2 persistence）。
 #   方向正确：业务层(pathlogic) 依赖基础设施(persistence)，不是反过来。
-pathlogic -> core                               202
+pathlogic -> core                               203
 pathlogic -> decoration                         26
 pathlogic -> generation                         59
 # 2026-11-15 批2：89 -> 91。GroundBanSources 与 ModeDpBridge 各引入一次
@@ -129,7 +129,7 @@ pathlogic -> runtime                            18
 pathlogic -> search                             10
 pathlogic -> spec                               1
 pathlogic -> structures                         8
-pathlogic -> util                               10
+pathlogic -> util                               11
 pathlogic -> worldgen                           4
 persistence -> config                             2
 persistence -> core                               18
@@ -143,16 +143,16 @@ pipeline -> band                               5
 pipeline -> metric                             6
 pipeline -> topology                           10
 # 开局采样会话持有桥接层的短期复用对象；只跨开局两次粗规划，不进入游玩期。
-planning -> bridge                             4
+planning -> bridge                             5
 planning -> compat                             11
-planning -> config                             75
+planning -> config                             76
 planning -> core                               94
 planning -> generation                         30
 planning -> map                                5
 planning -> metric                             3
 planning -> network                            5
 planning -> pathfinding                        53
-planning -> pathlogic                          84
+planning -> pathlogic                          85
 planning -> persistence                        29
 planning -> pipeline                           2
 planning -> runtime                            19

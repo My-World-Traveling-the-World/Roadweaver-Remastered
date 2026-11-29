@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
@@ -89,6 +90,43 @@ final class InitialBandSolveReuseTest {
         assertTrue(run(memo, true, region(firstTile, 80), solver, START, END, config).success());
         assertEquals(1, memo.hits());
         assertEquals(4, memo.misses());
+    }
+
+    @Test
+    void wholeDraftRestoresProfileButNeverReusesChangedWaterOrProtection() {
+        var terrain = region(tile(), 64);
+        var memo = new InitialBandSolveReuse();
+        var plan = snapshot(Set.of(), LongSet.of(1));
+        var protectedPlan = snapshot(Set.of(new OwnedStructureBox(null,
+                new BoundingBox(80, 60, 60, 112, 70, 68), null)), LongSet.of(1));
+        var searches = new java.util.concurrent.atomic.AtomicInteger();
+        var profile = new java.util.concurrent.atomic.AtomicInteger();
+        List<BlockPos> route = List.of(START, START.offset(32, 3, 0), END);
+        // 同样的路线要跳过整个 search，并逐项验证水文、保护范围和配置变更都使复用失效。
+        class Run {
+            List<BlockPos> find(boolean replay, PlanningSnapshot snapshot, int water, long trees, String config) {
+                return memo.inPass(replay, terrain, terrain.solveTerrain(), config, () ->
+                        InitialBandSolveReuse.wholeDraft(START, END, snapshot, trees, () -> {
+                            profile.set(searches.incrementAndGet());
+                            return route;
+                        }, () -> {
+                            int saved = profile.get();
+                            return () -> profile.set(saved);
+                        }, () -> water, Integer.class, saved -> saved == water, () -> true));
+            }
+        }
+        var run = new Run();
+        assertEquals(route, run.find(false, plan, 4, 9, "step8"));
+        profile.set(0);
+        assertEquals(route, run.find(true, plan, 4, 9, "step8"));
+        assertEquals(1, profile.get());
+        assertEquals(1, searches.get());
+        run.find(true, plan, 5, 9, "step8");
+        run.find(true, protectedPlan, 4, 9, "step8");
+        run.find(true, plan, 4, 10, "step8");
+        run.find(true, plan, 4, 9, "step4");
+        assertEquals(5, searches.get());
+        assertEquals(1, memo.draftHits());
     }
 
     private static PathResult run(InitialBandSolveReuse memo, boolean replay, CoarseTerrainRegion terrain,

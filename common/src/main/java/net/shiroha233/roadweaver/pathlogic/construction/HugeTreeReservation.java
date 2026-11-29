@@ -31,6 +31,8 @@ public final class HugeTreeReservation {
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("RoadWeaver/TreeReservation");
     private static final java.util.concurrent.atomic.AtomicBoolean SHAPE_FAILURE_LOGGED =
             new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicLong ROUTING_REVISION =
+            new java.util.concurrent.atomic.AtomicLong();
 
     /** 状态只用于当次诊断，不写入存档；无需预留与读取失败不能混成同一个成功。 */
     public enum ReservationStatus { RESERVED, INVALID_INPUT, IGNORED_TEMPLATE, SHAPE_UNAVAILABLE, NO_TRUNK_COLUMNS }
@@ -89,6 +91,9 @@ public final class HugeTreeReservation {
         return reservations == null ? PlanningMask.EMPTY : reservations.planningMask(minX, minZ, maxX, maxZ, radius);
     }
 
+    /** 整路复用时只需验证占地未变，避免再拷贝一次全走廊的列。 */
+    public static long routingRevision() { return ROUTING_REVISION.get(); }
+
     /** 道路特征完成后仅释放对应区块列，避免提早释放邻区块占地。 */
     public static void releaseChunk(ServerLevel level, ChunkPos chunk) {
         if (level == null || chunk == null) return;
@@ -99,11 +104,16 @@ public final class HugeTreeReservation {
 
     public static void clearForLevel(ServerLevel level) {
         if (level == null) return;
-        synchronized (RESERVATIONS) { RESERVATIONS.remove(level); }
+        synchronized (RESERVATIONS) {
+            if (RESERVATIONS.remove(level) != null) ROUTING_REVISION.incrementAndGet();
+        }
     }
 
     public static void clearAll() {
-        synchronized (RESERVATIONS) { RESERVATIONS.clear(); }
+        synchronized (RESERVATIONS) {
+            RESERVATIONS.clear();
+            ROUTING_REVISION.incrementAndGet();
+        }
         SHAPE_FAILURE_LOGGED.set(false);
     }
 
@@ -143,6 +153,7 @@ public final class HugeTreeReservation {
             }
             // 按首次出现的区块顺序合并再淘汰，与旧逐列登记的保留集合相同。
             while (byChunk.size() > MAX_RESERVED_CHUNKS_PER_LEVEL) byChunk.removeFirst();
+            ROUTING_REVISION.incrementAndGet();
         }
 
         synchronized void reserveAll(LongArrayList columns) {
@@ -158,10 +169,11 @@ public final class HugeTreeReservation {
                 bits.set(localIndex(x, z));
             }
             while (byChunk.size() > MAX_RESERVED_CHUNKS_PER_LEVEL) byChunk.removeFirst();
+            ROUTING_REVISION.incrementAndGet();
         }
 
         synchronized void release(long chunkKey) {
-            byChunk.remove(chunkKey);
+            if (byChunk.remove(chunkKey) != null) ROUTING_REVISION.incrementAndGet();
         }
 
         synchronized boolean contains(int x, int z) {

@@ -353,6 +353,8 @@ public final class RoadJUnitRegressionSuite {
                                 "net.shiroha233.roadweaver.pathfinding.sampling.AccurateSampleRecheckTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplePublicationsTest"),
+                        DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.pathfinding.sampling.ExactCrossingSeedsTest"),
                         // 真实临时文件与共享锁覆盖缓存故障，避免 Fake 保存成功掩盖落盘失败。
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.persistence.files.AccurateSampleStoreFileTest"),

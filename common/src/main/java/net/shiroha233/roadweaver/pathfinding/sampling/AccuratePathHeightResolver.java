@@ -6,6 +6,7 @@ import net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.pathfinding.ShortCrossingGeometry;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -64,6 +65,8 @@ public final class AccuratePathHeightResolver {
         // onto the surface while still discarding accidental one-point drops.
         int[] exactHeights = new int[path.size()];
         boolean[] tunnelHints = new boolean[path.size()];
+        boolean[] wet = new boolean[path.size()];
+        int[] waterFloor = new int[path.size()];
         for (int i = 0; i < path.size(); i++) {
             BlockPos position = path.get(i);
             AccurateHeightSample sample = sampled.get(AccurateHeightSample.key(position.getX(), position.getZ()));
@@ -71,11 +74,15 @@ public final class AccuratePathHeightResolver {
                     ? terrain.height(position.getX(), position.getZ())
                     : sample != null ? sampler.surfaceHeight(sample)
                     : sampler.surfaceHeight(position.getX(), position.getZ());
+            wet[i] = sample != null ? sample.worldSurfaceWg() > sample.oceanFloorWg()
+                    : terrain != null && terrain.contains(position.getX(), position.getZ())
+                        && terrain.isColumnWater(position.getX(), position.getZ());
+            waterFloor[i] = sample == null ? exactHeights[i] + 1 : sample.worldSurfaceWg() + 1;
         }
         if (columnTiming != null) columnTiming.accept(System.nanoTime() - columnsStarted);
         int runStart = -1;
         for (int i = 0; i <= path.size(); i++) {
-            boolean hint = i < path.size()
+            boolean hint = i < path.size() && !wet[i]
                     && exactHeights[i] - path.get(i).getY() >= 7;
             if (hint && runStart < 0) runStart = i;
             if ((!hint || i == path.size()) && runStart >= 0) {
@@ -93,17 +100,15 @@ public final class AccuratePathHeightResolver {
         // 期望高度不只是地表：已判定隧道的站用洞身弦高度作期望，求解器就会在洞口
         // 把地表段与洞身弦用合法坡度连起来（洞口坡道），不再留下 1 站跳 11~12 格的台阶。
         // 水面（桥面剖面另有规划）是硬边界：钉在期望高度上并断开求解。
-        boolean[] splitMask = new boolean[path.size()];
+        boolean[] splitMask = wet.clone();
         int[] targetY = exactHeights.clone();
         for (int i = 0; i < path.size(); i++) {
-            BlockPos position = path.get(i);
-            splitMask[i] = terrain != null
-                    && terrain.contains(position.getX(), position.getZ())
-                    && terrain.isColumnWater(position.getX(), position.getZ());
             if (tunnelHints[i]) {
-                targetY[i] = Math.min(position.getY(), exactHeights[i]);
+                targetY[i] = Math.min(path.get(i).getY(), exactHeights[i]);
             }
         }
+        applyCrossings(path, exactHeights, waterFloor, wet, tunnelHints, targetY, splitMask,
+                ConfigService.get().planning().dryDepressionBridgeDepth());
         // 精采阶段也会求一次坡面，单列计时以免把算法时间误归给地形查询。
         long gradeStarted = gradeTiming == null ? 0L : System.nanoTime();
         int[] gradeProfile = RoadGradePlanner.planAccurateGradeProfile(
@@ -121,6 +126,44 @@ public final class AccuratePathHeightResolver {
             resolved.add(new BlockPos(position.getX(), y, position.getZ()));
         }
         return resolved;
+    }
+
+    static void applyCrossings(List<BlockPos> path, int[] ground, int[] waterFloor, boolean[] wet,
+                               boolean[] tunnel, int[] target, boolean[] splits, int dryDrop) {
+        boolean[] occupied = wet.clone();
+        for (int i = 0; i < path.size(); i++) occupied[i] |= tunnel[i];
+        for (var notch : ShortCrossingGeometry.dryNotches(path, ground, dryDrop, occupied)) {
+            for (int i = notch.left() + 1; i < notch.right(); i++) {
+                // 旱沟两岸需由精采重新证实，粗剖面的抬升不能把山尖误判为跨越。
+                target[i] = bankHeight(path, ground, notch.left(), notch.right(), i);
+                splits[i] = true;
+            }
+        }
+        for (int first = 0; first < wet.length; ) {
+            if (!wet[first]) { first++; continue; }
+            int last = first;
+            int floor = waterFloor[first];
+            while (last + 1 < wet.length && wet[last + 1]) floor = Math.max(floor, waterFloor[++last]);
+            if (first > 0 && last + 1 < wet.length) {
+                // 仍按准确水位和真实岸高重算。粗稿只提供两岸允许范围内的跨越高度。
+                for (int i = first; i <= last; i++) {
+                    int bank = bankHeight(path, ground, first - 1, last + 1, i);
+                    int cap = Math.max(ground[first - 1], ground[last + 1]);
+                    target[i] = Math.max(floor, Math.max(bank, Math.min(cap, path.get(i).getY())));
+                }
+            }
+            // 缺一侧岸的湿端点交给村口恢复去选择，不用开阔水域推算虚构岸高。
+            first = last + 1;
+        }
+    }
+
+    private static int bankHeight(List<BlockPos> path, int[] ground, int left, int right, int at) {
+        BlockPos a = path.get(left), b = path.get(right), p = path.get(at);
+        double dx = (double) b.getX() - a.getX(), dz = (double) b.getZ() - a.getZ();
+        double length = dx * dx + dz * dz;
+        double t = length == 0 ? 0.5 : Math.clamp(
+                ((p.getX() - a.getX()) * dx + (p.getZ() - a.getZ()) * dz) / length, 0.0, 1.0);
+        return (int) Math.round(ground[left] + t * (ground[right] - ground[left]));
     }
 
     private static boolean slopeLimitEnabled() {

@@ -107,6 +107,12 @@ public final class ConfigService {
         return GSON.toJson(root);
     }
 
+    /** 仅用于开局两轮粗稿交接，也比较调用方覆盖的采样步长和成本。 */
+    public static synchronized String coarseReplayInputs(
+            net.shiroha233.roadweaver.config.sub.PathfindingCostConfig pathfinding) {
+        return planningFingerprintPayload() + GSON.toJson(pathfinding);
+    }
+
     /**
      * 只含「决定道路形态」的算法标识，供 Chunky 预热复用判定使用。
      *

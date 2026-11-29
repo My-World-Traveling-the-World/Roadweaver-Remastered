@@ -181,8 +181,6 @@ public final class RoadTunnelBuilder {
                 state.decision = span == null ? Decision.REJECTED : Decision.APPROVED;
             }
             state.prepareLanterns(road, centers, profile, span);
-            // 0.9.064: 洞口段长按坡度推 —— 每个 span 只算一次、只打一行（见 announcePortalSplit）。
-            state.preparePortal(world.getLevel(), road, centers, profile, span);
         }
     }
 
@@ -208,29 +206,9 @@ public final class RoadTunnelBuilder {
         }
         boolean scenicWater = containsWater(world, section.interior())
                 || containsWater(world, section.walls());
-        // A tunnel span can legitimately touch a route endpoint when the
-        // connection starts or ends inside a mountain. In that case there is
-        // no sampled "stable surface mouth" inside the route, so the normal
-        // overburden test would classify the endpoint as a sealed tunnel and
-        // the first/last section could be skipped. Treat the boundary section
-        // as the open mouth; the rest of the span remains a sealed tunnel.
-        boolean endpointPortal = !junction
-                && isTunnelEndpointPortal(centers, span, segmentIndex)
-                && requiresOpenPortal(world, section);
-        // A persisted centre point already carries the planned target Y, so
-        // comparing centers[index].y with profile[index] cannot identify a
-        // portal (it is normally zero).  Use the real terrain/shell test and
-        // explicit span endpoints instead; deep tunnel sections must remain
-        // sealed tunnel sections rather than being treated as giant ramps.
-        // A planned tunnel must always connect to the approach road. The
-        // first/last transition sections of every span are the mouths: even
-        // when sampling cannot find a "stable surface mouth" (retained
-        // deep-cut), those ends must open so the roadway can enter/exit the
-        // mountain. Otherwise the road stops at the rock face and leaves the
-        // gap the player sees.
-        boolean portal = !junction && (endpointPortal
-                || isSpanMouthSegment(state.portalSplit, span, segmentIndex)
-                || requiresOpenPortal(world, section));
+        // 与终验共用原始地形和洞口坡长，已开挖的邻站不改变角色。
+        boolean portal = !junction && TunnelStationRoles.isPortal(world.getLevel(), road, centers,
+                profile, segmentIndex, span.start(), span.end(), section);
         SafetyCheck check;
         if (junction) {
             check = junctionSafe(world, road, section, state, externalJunction);
@@ -238,16 +216,6 @@ public final class RoadTunnelBuilder {
             check = portalSafe(world, road, section, state);
         } else {
             check = sectionSafe(world, road, section, state);
-            if (!check.safe() && shouldOpenPortalTransition(
-                    check.reason(), centers, profile, span, segmentIndex)) {
-                SafetyCheck portalCheck = portalSafe(world, road, section, state);
-                if (portalCheck.safe()) {
-                    portal = true;
-                    check = portalCheck;
-                } else {
-                    check = portalCheck;
-                }
-            }
         }
         if (!check.safe()) {
             if (isContinuityOnlyFailure(check.reason())) {
@@ -939,6 +907,7 @@ public final class RoadTunnelBuilder {
     }
 
     public static void clearAll() {
+        TunnelStationRoles.clear();
         synchronized (SPAN_STATES) { SPAN_STATES.clear(); }
         synchronized (REJECTED_TUNNEL_SPANS) { REJECTED_TUNNEL_SPANS.clear(); }
         TunnelClearLedger.reset();

@@ -69,7 +69,8 @@ public final class RouteProfileTendency {
         };
     }
 
-    private static Tendency get(StructureConnection connection) {
+    /** 整条粗稿交接时，高程倾向要和路线一起恢复。 */
+    public static Tendency get(StructureConnection connection) {
         if (connection == null) return Tendency.BALANCED;
         Tendency tendency = ACTIVE.get(PlannedPathKey.of(connection));
         return tendency == null ? Tendency.BALANCED : tendency;

@@ -196,6 +196,8 @@ public final class PathCorridorBuilder {
             InitialGenerationProgressTracker.setPlanningTilePlan(
                     requiredTiles.size(), "predicting_road_corridor_structure_tiles");
         }
+        // 全局缓存有上限。批次持有已读瓦片，否则较大的预热会逐出前面的保护候选。
+        Map<ObstacleTileKey, List<StructurePredictor.AvoidanceStructureCandidate>> batchTiles = new HashMap<>();
         for (ObstacleTileKey tileKey : requiredTiles) {
             List<StructurePredictor.AvoidanceStructureCandidate> tileCandidates =
                     StructureAvoidanceCache.OBSTACLE_TILE_CANDIDATES.get(tileKey);
@@ -223,6 +225,7 @@ public final class PathCorridorBuilder {
             } else {
                 StructureAvoidanceDiagnostics.OBSTACLE_TILE_CACHE_HITS.incrementAndGet();
             }
+            batchTiles.put(tileKey, tileCandidates);
             if (trackInitialProgress) InitialGenerationProgressTracker.recordPlanningTileDone();
         }
 
@@ -241,7 +244,7 @@ public final class PathCorridorBuilder {
             }
             for (ObstacleTileKey tileKey : routeTiles) {
                 List<StructurePredictor.AvoidanceStructureCandidate> tileCandidates =
-                        StructureAvoidanceCache.OBSTACLE_TILE_CANDIDATES.get(tileKey);
+                        batchTiles.get(tileKey);
                 if (tileCandidates == null) continue;
                 for (StructurePredictor.AvoidanceStructureCandidate candidate : tileCandidates) {
                     if (!predictedStartInCorridor(candidate, corridor.candidateChunks())) continue;
@@ -363,6 +366,7 @@ public final class PathCorridorBuilder {
             InitialGenerationProgressTracker.setPlanningTilePlan(
                     requiredTiles.size(), "predicting_structure_obstacle_tiles");
         }
+        Map<ObstacleTileKey, List<StructurePredictor.AvoidanceStructureCandidate>> batchTiles = new HashMap<>();
         for (ObstacleTileKey tileKey : requiredTiles) {
             List<StructurePredictor.AvoidanceStructureCandidate> tileCandidates =
                     StructureAvoidanceCache.OBSTACLE_TILE_CANDIDATES.get(tileKey);
@@ -382,11 +386,13 @@ public final class PathCorridorBuilder {
                             (long) AVOIDANCE_PREDICTION_TILE_CHUNKS * AVOIDANCE_PREDICTION_TILE_CHUNKS);
                     StructureAvoidanceDiagnostics.OBSTACLE_CANDIDATES.addAndGet(tileCandidates.size());
                 } else {
+                    tileCandidates = existing;
                     StructureAvoidanceDiagnostics.OBSTACLE_TILE_CACHE_HITS.incrementAndGet();
                 }
             } else {
                 StructureAvoidanceDiagnostics.OBSTACLE_TILE_CACHE_HITS.incrementAndGet();
             }
+            batchTiles.put(tileKey, tileCandidates);
             if (trackInitialProgress) InitialGenerationProgressTracker.recordPlanningTileDone();
         }
 
@@ -399,7 +405,7 @@ public final class PathCorridorBuilder {
                     ObstacleTileKey tileKey = new ObstacleTileKey(
                             level.dimension().location().toString(), level.getSeed(), tileX, tileZ);
                     List<StructurePredictor.AvoidanceStructureCandidate> tileCandidates =
-                            StructureAvoidanceCache.OBSTACLE_TILE_CANDIDATES.get(tileKey);
+                            batchTiles.get(tileKey);
                     if (tileCandidates == null) continue;
                     for (StructurePredictor.AvoidanceStructureCandidate candidate : tileCandidates) {
                         if (!predictedStartInLineScope(candidate, bounds)) continue;
@@ -463,8 +469,9 @@ public final class PathCorridorBuilder {
     private static void collectPredictedStarts(ServerLevel level, List<StructurePredictor.AvoidanceStructureCandidate> candidates,
                                                Set<PreparedStartKey> starts) {
         if (candidates == null || candidates.isEmpty()) return;
+        // 预测瓦片已按原始区块通过原版 placement；同一候选分给多条路时不重做随机散布计算。
         collectPredictedStarts(level.dimension().location().toString(), level.getSeed(), candidates,
-                (set, start) -> isPotentialStructureChunk(level, set, start.x, start.z), starts);
+                (set, start) -> true, starts);
     }
 
     static void collectPredictedStarts(String dimension, long seed, List<StructurePredictor.AvoidanceStructureCandidate> candidates,

@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 // 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -56,6 +57,8 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             var startup = TerrainSamplingSessions.forLevel(request.level()).initialBand(request.initialSolvePass());
             // 批次只准备一次轻量地形身份，工作线程不需要重扫一遍所有瓦片。
             var terrainIdentity = startup == null ? null : terrain.solveTerrain();
+            // 同一批共享配置身份，避免每条连接各序列化一次。
+            String replayInputs = startup == null ? null : ConfigService.coarseReplayInputs(request.pathfinding());
             LinkedHashMap<StructureConnection, List<BlockPos>> paths = new LinkedHashMap<>();
             long pathfindingStartedAt = System.nanoTime();
             // ════════════════════════════════════════════════════════════════════
@@ -75,7 +78,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                     java.util.function.Supplier<List<BlockPos>> search = () -> RawPathSearch.find(
                             request.level(), routeConnection, request.pathfinding(), cache, finalTerrain);
                     List<BlockPos> path = startup == null ? search.get()
-                            : startup.inPass(replay, finalTerrain, terrainIdentity, search);
+                            : startup.inPass(replay, finalTerrain, terrainIdentity, replayInputs, search);
                     if (path != null && !path.isEmpty()) {
                         found.put(routeConnection, List.copyOf(path));
                     }
@@ -98,8 +101,9 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 if (path != null) paths.put(connection, path);
             }
             if (replay) {
-                LOGGER.info("【开局粗寻路复用】 routes={} captured={} reusedSolves={} recomputedSolves={}",
-                        request.connections().size(), startup != null, startup == null ? 0 : startup.hits(),
+                LOGGER.info("【开局粗寻路复用】 routes={} captured={} reusedDrafts={} reusedSolves={} recomputedSolves={}",
+                        request.connections().size(), startup != null, startup == null ? 0 : startup.draftHits(),
+                        startup == null ? 0 : startup.hits(),
                         startup == null ? 0 : startup.misses());
             }
             // ════════════════════════════════════════════════════════════════════

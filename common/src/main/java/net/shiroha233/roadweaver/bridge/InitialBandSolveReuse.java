@@ -13,6 +13,8 @@ import java.util.IdentityHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 /** 只跨一次开局交接。没有证明输入相同就执行原求解。 */
 public final class InitialBandSolveReuse {
@@ -21,13 +23,20 @@ public final class InitialBandSolveReuse {
     private final ConcurrentHashMap<Key, Entry> entries = new ConcurrentHashMap<>();
     private final LongAdder hits = new LongAdder();
     private final LongAdder misses = new LongAdder();
+    private final ConcurrentHashMap<Endpoints, Draft> drafts = new ConcurrentHashMap<>();
+    private final LongAdder draftHits = new LongAdder();
     private final IdentityHashMap<CoarseTerrainRegion.SolveTerrain, Boolean> terrainMatches = new IdentityHashMap<>();
     private CoarseTerrainRegion.SolveTerrain replayTerrain;
 
     public <T> T inPass(boolean replay, CoarseTerrainRegion activeTerrain,
                         CoarseTerrainRegion.SolveTerrain terrain, Supplier<T> action) {
+        return inPass(replay, activeTerrain, terrain, null, action);
+    }
+
+    public <T> T inPass(boolean replay, CoarseTerrainRegion activeTerrain,
+                        CoarseTerrainRegion.SolveTerrain terrain, String config, Supplier<T> action) {
         Pass before = ACTIVE.get();
-        ACTIVE.set(new Pass(this, replay, activeTerrain, terrain));
+        ACTIVE.set(new Pass(this, replay, activeTerrain, terrain, config));
         try {
             return action.get();
         } finally {
@@ -42,6 +51,49 @@ public final class InitialBandSolveReuse {
 
     public long hits() { return hits.sum(); }
     public long misses() { return misses.sum(); }
+    public long draftHits() { return draftHits.sum(); }
+
+    private record Endpoints(BlockPos from, BlockPos to) {}
+    private record Draft(CoarseTerrainRegion.SolveTerrain terrain, String config,
+                         PlanningSnapshot structures, long trees, Runnable restoreProfile,
+                         List<BlockPos> path, Object water) {}
+
+    /** 补查得到相同保护占地时才可跳过完整求解。水文比较延后到其余字段都一致之后。 */
+    public static <W> List<BlockPos> wholeDraft(
+            BlockPos from, BlockPos to, PlanningSnapshot structures, long trees,
+            Supplier<List<BlockPos>> search, Supplier<Runnable> captureProfile,
+            Supplier<W> captureWater, Class<W> waterType, Predicate<W> sameWater, BooleanSupplier stableInputs) {
+        Pass pass = current();
+        if (pass == null || pass.config() == null || pass.terrain() == null
+                || structures == null || structures == PlanningSnapshot.EMPTY
+                || Thread.currentThread().isInterrupted()) return search.get();
+        InitialBandSolveReuse owner = pass.owner();
+        Endpoints endpoints = new Endpoints(from, to);
+        if (pass.replay()) {
+            Draft draft = owner.drafts.get(endpoints);
+            if (draft != null && draft.config().equals(pass.config()) && draft.trees() == trees
+                    && owner.sameTerrain(draft.terrain(), pass.terrain())
+                    && structures.sameRoutingObstacles(draft.structures())
+                    && sameWater.test(waterType.cast(draft.water())) && stableInputs.getAsBoolean()
+                    && !Thread.currentThread().isInterrupted()) {
+                draft.restoreProfile().run();
+                owner.draftHits.increment();
+                return draft.path();
+            }
+            return search.get();
+        }
+        List<BlockPos> path = search.get();
+        if (path != null && path.size() >= 2 && !Thread.currentThread().isInterrupted() && stableInputs.getAsBoolean()) {
+            W water = captureWater.get();
+            if (water != null) owner.captureDraft(endpoints, new Draft(pass.terrain(), pass.config(),
+                    structures, trees, captureProfile.get(), List.copyOf(path), water));
+        }
+        return path;
+    }
+
+    private synchronized void captureDraft(Endpoints endpoints, Draft draft) {
+        if (drafts.size() < MAX_ENTRIES || drafts.containsKey(endpoints)) drafts.put(endpoints, draft);
+    }
 
     record Key(BlockPos start, BlockPos end, BuildingObstacleMode mode) {}
     // 把会改变度量与平滑的实参一并比较；不从第二遍的全局配置反推第一遍输入。
@@ -51,7 +103,7 @@ public final class InitialBandSolveReuse {
                          PlanningSnapshot structures, PlanningMask trees, PathResult result) {}
 
     record Pass(InitialBandSolveReuse owner, boolean replay, CoarseTerrainRegion activeTerrain,
-                CoarseTerrainRegion.SolveTerrain terrain) {
+                CoarseTerrainRegion.SolveTerrain terrain, String config) {
         PathResult solve(Key key, Parameters parameters, PlanningSnapshot structures,
                          PlanningMask trees, Supplier<PathResult> search) {
             // 缺快照可能在下一遍被补齐，不能把它认成已经确认没有保护列。

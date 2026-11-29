@@ -334,7 +334,20 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         if (boxesByChunk.isEmpty() || minY > maxY) return null;
         List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return null;
-        for (int y = minY; y <= maxY; y++) {
+        // 只扫与本列相交的结构高度。端点的实心块也会停止清理，因此仍算进区间。
+        int first = 0, last = 0;
+        boolean overlaps = false;
+        for (OwnedStructureBox owned : candidates) {
+            BoundingBox box = owned == null ? null : owned.box();
+            if (box == null || x < box.minX() || x > box.maxX()
+                    || z < box.minZ() || z > box.maxZ() || minY > box.maxY() || maxY < box.minY()) continue;
+            int from = Math.max(minY, box.minY()), to = Math.min(maxY, box.maxY());
+            first = overlaps ? Math.min(first, from) : from;
+            last = overlaps ? Math.max(last, to) : to;
+            overlaps = true;
+        }
+        if (!overlaps) return null;
+        for (int y = first; y <= last; y++) {
             boolean solidStop = false;
             for (OwnedStructureBox owned : candidates) {
                 if (owned == null) continue;

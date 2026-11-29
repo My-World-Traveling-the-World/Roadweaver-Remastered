@@ -1,6 +1,8 @@
 /* 文件职责：优先消费河流公开计划契约；旧提供方保留隔离适配，生命周期就绪另走公开API。 */
 package net.shiroha233.roadweaver.compat;
 
+import java.util.Map;
+
 // 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
 
 import org.slf4j.Logger;
@@ -310,6 +312,29 @@ public final class StreamsReflowingCompat {
             if (failed || degraded) return LakeColumn.UNKNOWN;
             if (!isAvailable()) return LakeColumn.NONE;
             return lakes.computeIfAbsent(columnKey(x, z), ignored -> queryLake(x, z));
+        }
+
+        /** 只复查首轮实际读取过的列。一旦有错误或水文变化，这条线就重新规划。 */
+        public record PlanningEvidence(boolean available, Map<Long, RiverColumn> rivers,
+                                       Map<Long, LakeColumn> lakes) {
+            public boolean matches(SamplingSession session) {
+                if (session.isFailed() || available != session.isAvailable()) return false;
+                for (var entry : rivers.entrySet()) {
+                    long key = entry.getKey();
+                    if (!entry.getValue().equals(session.sample((int) (key >> 32), (int) key))) return false;
+                }
+                for (var entry : lakes.entrySet()) {
+                    long key = entry.getKey();
+                    if (!entry.getValue().equals(session.sampleLake((int) (key >> 32), (int) key))) return false;
+                }
+                return !session.isFailed();
+            }
+        }
+
+        public PlanningEvidence planningEvidence() {
+            if (isFailed() || columns.values().stream().anyMatch(RiverColumn::isUnknown)
+                    || lakes.values().stream().anyMatch(LakeColumn::isUnknown)) return null;
+            return new PlanningEvidence(isAvailable(), Map.copyOf(columns), Map.copyOf(lakes));
         }
 
         /** 校验已备好地形时才占查询lane；缓存命中不提交任务，也不提前查询后续列。 */
