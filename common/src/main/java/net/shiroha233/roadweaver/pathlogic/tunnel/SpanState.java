@@ -2,7 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import java.util.List;
@@ -46,11 +46,11 @@ final class SpanState {
         boolean portalResolved;
         volatile PortalSplit portalSplit;
 
-        void preparePortal(WorldGenLevel world, RoadData road, List<BlockPos> centers,
+        void preparePortal(ServerLevel level, RoadData road, List<BlockPos> centers,
                                    int[] profile, Span span) {
             if (portalResolved) return;
             portalResolved = true;
-            portalSplit = announcePortalSplit(resolvePortalSplit(world, road, centers, profile, span));
+            portalSplit = announcePortalSplit(resolvePortalSplit(level, road, centers, profile, span));
         }
 
         void prepareLanterns(RoadData road, List<BlockPos> centers, int[] profile, Span span) {

@@ -38,9 +38,10 @@ public final class RoadConstructionLedger {
                             timing.sortNanos / 1000, timing.serializeNanos / 1000, timing.writeNanos / 1000)
                     : null;
     private static final String FILE_NAME = "constructed-chunks-v3.txt";
+    private static final String GAPS_FILE_NAME = "abandoned-chunks-v3.txt";
     // 文件被占用时不能让每一站都重读；暂停施工，最多每五秒完整重试一次。
     private static final long READ_RETRY_NANOS = 5_000_000_000L;
-    private static final Map<ServerLevel, State> STATES = new ConcurrentHashMap<>();
+    private static final Map<ServerLevel, WorldState> STATES = new ConcurrentHashMap<>();
 
     private RoadConstructionLedger() {
     }
@@ -51,23 +52,33 @@ public final class RoadConstructionLedger {
 
     /** 未知完工状态禁止施工，不能仅禁止落盘而让恢复队列重铺旧路。 */
     public static boolean isAvailable(ServerLevel level) {
-        return isOverworld(level) && ensureAvailable(state(level), () -> path(level), System.nanoTime());
+        return isOverworld(level) && state(level).isAvailable(System.nanoTime());
     }
 
     public static boolean isComplete(ServerLevel level, ChunkPos chunkPos, long roadFingerprint) {
         if (!isOverworld(level) || chunkPos == null) return false;
-        return state(level).isComplete(chunkPos, roadFingerprint);
+        return state(level).completed().isComplete(chunkPos, roadFingerprint);
+    }
+
+    /** 施工调度只需要知道该版本是否还可重试，完工统计仍只看实建记录。 */
+    public static boolean isSettled(ServerLevel level, ChunkPos chunkPos, long roadFingerprint) {
+        return isOverworld(level) && chunkPos != null && state(level).isSettled(chunkPos, roadFingerprint);
     }
 
     public static void markComplete(ServerLevel level, ChunkPos chunkPos, long roadFingerprint) {
         if (!RoadLifecycle.allowsWrites() || !isOverworld(level) || chunkPos == null) return;
-        state(level).markComplete(chunkPos, roadFingerprint);
+        state(level).completed().markComplete(chunkPos, roadFingerprint);
+    }
+
+    public static void markAbandoned(ServerLevel level, ChunkPos chunkPos, long roadFingerprint) {
+        if (!RoadLifecycle.allowsWrites() || !isOverworld(level) || chunkPos == null) return;
+        state(level).abandoned().markComplete(chunkPos, roadFingerprint);
     }
 
     public static void flush(ServerLevel level) {
         if (!isOverworld(level)) return;
-        State state = STATES.get(level);
-        if (state != null) flush(state, () -> path(level));
+        WorldState state = STATES.get(level);
+        if (state != null) state.flush();
     }
 
     // 保持路径按需解析：干净台账直接返回，写盘失败仍保留待写标记。
@@ -166,8 +177,30 @@ public final class RoadConstructionLedger {
         STATES.clear();
     }
 
-    private static State state(ServerLevel level) {
-        return STATES.computeIfAbsent(level, world -> load(path(world)));
+    private static WorldState state(ServerLevel level) {
+        return STATES.computeIfAbsent(level, world -> openWorld(
+                FileStoragePathResolver.categoryRoot(world, "construction-ledger")));
+    }
+
+    static WorldState openWorld(Path directory) {
+        return new WorldState(directory, load(directory.resolve(FILE_NAME)), load(directory.resolve(GAPS_FILE_NAME)));
+    }
+
+    /** 两份记录沿用同一 schema，现有完工文件的路径和条目语义不变。 */
+    record WorldState(Path directory, State completed, State abandoned) {
+        boolean isAvailable(long now) {
+            return ensureAvailable(completed, () -> directory.resolve(FILE_NAME), now)
+                    && ensureAvailable(abandoned, () -> directory.resolve(GAPS_FILE_NAME), now);
+        }
+
+        boolean isSettled(ChunkPos chunk, long fingerprint) {
+            return completed.isComplete(chunk, fingerprint) || abandoned.isComplete(chunk, fingerprint);
+        }
+
+        void flush() {
+            RoadConstructionLedger.flush(completed, () -> directory.resolve(FILE_NAME));
+            RoadConstructionLedger.flush(abandoned, () -> directory.resolve(GAPS_FILE_NAME));
+        }
     }
 
     static State load(Path path) {
@@ -225,10 +258,6 @@ public final class RoadConstructionLedger {
             LOGGER.info("【施工完工台账完整重读成功，恢复施工和写盘】 chunks={}", state.completed.size());
             return true;
         }
-    }
-
-    private static Path path(ServerLevel level) {
-        return FileStoragePathResolver.categoryRoot(level, "construction-ledger").resolve(FILE_NAME);
     }
 
     private static boolean isOverworld(ServerLevel level) {

@@ -76,7 +76,7 @@ class RouteEvidenceWiringTest {
         assertEquals("slice.road()", arguments.get(2).toString());
         assertEquals("slice.segmentCount()", arguments.get(6).toString());
         var outcome = (MethodInvocationTree)only(calls(chunk, "RoadBuildEvidence.outcome")).getLeaf();
-        assertEquals(List.of("completedRoads.contains(fingerprint)", "incompleteRoads.contains(fingerprint)", "abandoned"),
+        assertEquals(List.of("completedRoads.contains(fingerprint)", "incompleteRoads.contains(fingerprint)", "abandoned.contains(fingerprint)"),
                 outcome.getArguments().stream().map(Object::toString).toList());
         var planner = parse("planning/impl/PipelinePlanner.java");
         var observed = (MethodInvocationTree)only(calls(planner, "pipeline.planTopologyWithShadow")).getLeaf();

@@ -127,6 +127,9 @@ final class RoadProfileRecovery {
 final class VillageDryApproach {
     private static final int RADIUS = 24;
     private static final int LANDING_REACH = 2;
+    // 换侧只替换有限的端部，避免村庄另一面的旱口把整条路线拖入重新规划。
+    private static final int MAX_ALTERNATE_LEAD = 192;
+    private static final int ALTERNATE_SAMPLE_STEP = 4;
 
     private VillageDryApproach() {}
 
@@ -149,44 +152,108 @@ final class VillageDryApproach {
                 : (z < village.minZ() ? village.minZ() - 1 : village.maxZ() + 1);
         if (Math.abs((byX ? x : z) - edge) > LANDING_REACH) return road;
 
+        var original = new Face(byX, edge, byX ? x < village.minX() : z < village.minZ());
+        int join = Math.min(road.size() / 3, RADIUS);
+        int index = fromStart ? join : road.size() - 1 - join;
+        var anchor = road.get(index).middlePos();
         int checked = 0;
         for (int offset = 1; offset <= RADIUS; offset++) {
-            for (int sign = -1; sign <= 1; sign += 2) {
-                int side = (byX ? z : x) + offset * sign;
-                if (side < (byX ? village.minZ() : village.minX())
-                        || side > (byX ? village.maxZ() : village.maxX())) continue;
-                int ax = byX ? edge : side, az = byX ? side : edge;
-                var column = water.at(ax, az);
-                if (!column.available() || column.water()) continue;
-                var bank = new BlockPos(ax, height.applyAsInt(ax, az), az);
-                int join = Math.min(road.size() / 3, RADIUS);
-                int index = fromStart ? join : road.size() - 1 - join;
-                var anchor = road.get(index).middlePos();
-                // 两个端点均在村庄同一侧，连接不会穿过村庄包围盒。
-                if ((byX ? x < village.minX() && anchor.getX() >= village.minX()
-                        || x > village.maxX() && anchor.getX() <= village.maxX()
-                        : z < village.minZ() && anchor.getZ() >= village.minZ()
-                        || z > village.maxZ() && anchor.getZ() <= village.maxZ())) continue;
-                var lead = PathMetricsOps.rasterizeLocalRepair(List.of(bank, anchor), width);
-                if (lead.size() < 2 || lead.getFirst().positions().stream().anyMatch(p -> {
-                    var footprint = water.at(p.getX(), p.getZ());
-                    return !footprint.available() || footprint.water();
-                })) continue;
-                var candidate = new ArrayList<RoadSegmentPlacement>(road.size() - join + lead.size());
-                // 保留原走廊的接回站和其余占地；另一端按照原路线顺序拼接。
-                if (fromStart) {
-                    candidate.addAll(lead.subList(0, lead.size() - 1));
-                    candidate.addAll(road.subList(index, road.size()));
-                } else {
-                    candidate.addAll(road.subList(0, index + 1));
-                    candidate.addAll(lead.subList(0, lead.size() - 1).reversed());
+            for (int sign = -1; sign <= 1 && checked < 4; sign += 2) {
+                int side = original.along(end) + offset * sign;
+                if (!original.containsAlong(village, side)) continue;
+                var candidate = candidate(road, fromStart, width, village, original, side, index, water, height);
+                if (candidate == null) continue;
+                if (accept.test(candidate)) return candidate;
+                checked++;
+            }
+            if (checked >= 4) break;
+        }
+        return tryAlternateFaces(road, fromStart, width, village, original, anchor, water, height, accept);
+    }
+
+    private static List<RoadSegmentPlacement> tryAlternateFaces(List<RoadSegmentPlacement> road, boolean fromStart,
+            int width, BoundingBox village, Face original, BlockPos originalAnchor, CulvertPlanner.Probe water,
+            ToIntBiFunction<Integer, Integer> height, java.util.function.Predicate<List<RoadSegmentPlacement>> accept) {
+        var faces = List.of(new Face(true, village.minX() - 1, true),
+                new Face(true, village.maxX() + 1, false), new Face(false, village.minZ() - 1, true),
+                new Face(false, village.maxZ() + 1, false));
+        int checked = 0;
+        for (var face : faces) {
+            if (face.equals(original)) continue;
+            int join = Math.min(road.size() / 3, MAX_ALTERNATE_LEAD);
+            int index = -1;
+            // 接回原路的站也要位于新入口的外侧半平面，直连途中才能避开村庄包围盒。
+            for (int offset = Math.min(join, RADIUS); offset <= join; offset++) {
+                int i = fromStart ? offset : road.size() - 1 - offset;
+                var point = road.get(i).middlePos();
+                if (face.outside(point) && dry(water.at(point.getX(), point.getZ()))) { index = i; break; }
+            }
+            if (index < 0) continue;
+            var anchor = road.get(index).middlePos();
+            int projection = Math.clamp(face.along(anchor), face.min(village), face.max(village));
+            for (int offset = 0; offset <= MAX_ALTERNATE_LEAD; offset += ALTERNATE_SAMPLE_STEP) {
+                for (int sign = -1; sign <= (offset == 0 ? -1 : 1); sign += 2) {
+                    int side = projection + offset * sign;
+                    if (!face.containsAlong(village, side)) continue;
+                    var bank = face.position(side, 0);
+                    if (Math.abs(bank.getX() - anchor.getX()) + Math.abs(bank.getZ() - anchor.getZ()) > MAX_ALTERNATE_LEAD
+                            || Math.abs(bank.getX() - originalAnchor.getX()) + Math.abs(bank.getZ() - originalAnchor.getZ())
+                                > MAX_ALTERNATE_LEAD * 2) continue;
+                    var candidate = candidate(road, fromStart, width, village, face, side, index, water, height);
+                    if (candidate == null) continue;
+                    if (accept.test(candidate)) return candidate;
+                    if (++checked >= 4) return road;
                 }
-                // 旱列只代表入口有机会，锁高仍需用它自己的接坡重新证明。
-                var frozen = List.copyOf(candidate);
-                if (accept.test(frozen)) return frozen;
-                if (++checked >= 4) return road;
             }
         }
         return road;
+    }
+
+    private static List<RoadSegmentPlacement> candidate(List<RoadSegmentPlacement> road, boolean fromStart,
+            int width, BoundingBox village, Face face, int side, int index, CulvertPlanner.Probe water,
+            ToIntBiFunction<Integer, Integer> height) {
+        var anchor = road.get(index).middlePos();
+        if (!face.outside(anchor)) return null;
+        var column = face.position(side, 0);
+        if (!dry(water.at(column.getX(), column.getZ()))) return null;
+        var bank = column.atY(height.applyAsInt(column.getX(), column.getZ()));
+        var lead = PathMetricsOps.rasterizeLocalRepair(List.of(bank, anchor), width).stream()
+                .map(station -> new RoadSegmentPlacement(station.middlePos(), station.positions().stream()
+                        .filter(p -> !withinVillage(village, p)).toList())).toList();
+        if (lead.size() < 2 || lead.getFirst().positions().stream().anyMatch(p -> !dry(water.at(p.getX(), p.getZ())))) {
+            return null;
+        }
+        // 村界裁切仍用包围盒。检查实际栅格占地，避免转角时路缘切进村里。
+        if (lead.stream().anyMatch(s -> s.positions().isEmpty() || withinVillage(village, s.middlePos()))) return null;
+        var candidate = new ArrayList<RoadSegmentPlacement>(road.size() + lead.size());
+        if (fromStart) {
+            candidate.addAll(lead.subList(0, lead.size() - 1));
+            candidate.addAll(road.subList(index, road.size()));
+        } else {
+            candidate.addAll(road.subList(0, index + 1));
+            candidate.addAll(lead.subList(0, lead.size() - 1).reversed());
+        }
+        return List.copyOf(candidate);
+    }
+
+    private static boolean dry(CulvertPlanner.Water water) {
+        return water.available() && !water.water();
+    }
+
+    private static boolean withinVillage(BoundingBox village, BlockPos point) {
+        return point.getX() >= village.minX() && point.getX() <= village.maxX()
+                && point.getZ() >= village.minZ() && point.getZ() <= village.maxZ();
+    }
+
+    private record Face(boolean byX, int edge, boolean low) {
+        int along(BlockPos point) { return byX ? point.getZ() : point.getX(); }
+        int min(BoundingBox village) { return byX ? village.minZ() : village.minX(); }
+        int max(BoundingBox village) { return byX ? village.maxZ() : village.maxX(); }
+        boolean containsAlong(BoundingBox village, int side) { return side >= min(village) && side <= max(village); }
+        boolean outside(BlockPos point) {
+            int axis = byX ? point.getX() : point.getZ();
+            return low ? axis <= edge : axis >= edge;
+        }
+        BlockPos position(int side, int y) { return byX ? new BlockPos(edge, y, side) : new BlockPos(side, y, edge); }
     }
 }

@@ -41,6 +41,20 @@ final class RoadProfileRecoveryTest {
         assertEquals(checked.getLast().intValue(), second.getFirst().middlePos().getZ());
     }
 
+    @Test void floodedSideCanReachDryAdjacentFaceWithoutEnteringVillage() {
+        var village = new net.minecraft.world.level.levelgen.structure.BoundingBox(-12, 0, -8, 0, 100, 8);
+        var line = IntStream.rangeClosed(1, 42).mapToObj(i -> new BlockPos(i / 3 + 1, 64, i - 1)).toList();
+        var road = PathPostProcessor.rasterizeStations(line, 3);
+        var result = VillageDryApproach.tryEnd(road, true, 3, village, (x, z) -> z <= 8
+                ? net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water.wet(63, 40)
+                : net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water.dry(), (x, z) -> 64);
+        // 整个原边涉水，须从邻面接回，并沿用原路线尾部。
+        assertNotSame(road, result);
+        assertEquals(9, result.getFirst().middlePos().getZ());
+        assertSame(road.getLast(), result.getLast());
+        assertTrue(result.stream().flatMap(station -> station.positions().stream()).noneMatch(village::isInside));
+    }
+
     private static final List<BlockPos> STRAIGHT = IntStream.rangeClosed(0, 12)
             .mapToObj(x -> new BlockPos(x, 64, 0)).toList();
     private static final List<BlockPos> AROUND = List.of(STRAIGHT.getFirst(), new BlockPos(2, 64, 3),

@@ -103,7 +103,8 @@ class ConstructionBudgetWiringTest {
         same.accept("prepare",prepare.append('}').toString());
         same.accept("process","{"+statements.get(10)+"}");
         var repair=(IfTree)statements.get(13);
-        same.accept("repairRefusals","{return "+((ParenthesizedTree)repair.getCondition()).getExpression()+";}");
+        same.accept("repairRefusals","{RefusalRepair result=persistConstructionRefusalGaps(server,refusals);"
+                +"refusalWriteFailed=result==RefusalRepair.WRITE_FAILED;return result==RefusalRepair.APPLIED;}");
         var repairBody=((BlockTree)repair.getThenStatement()).getStatements();
         var refreshed=(VariableTree)repairBody.get(1);
         same.accept("loadRefreshed","{return "+refreshed.getInitializer()+";}");
@@ -112,10 +113,14 @@ class ConstructionBudgetWiringTest {
         same.accept("resetRefusals","{"+reset+"}");
         same.accept("decorate","{"+statements.get(14)+"}");
         same.accept("commitCompleted","{"+statements.get(15)+"}");
-        // 新增的可选完成通知保留全部旧结案正文，并严格要求只有真实全完成才发出。
         String notify="if(!completedRoads.isEmpty()&&incompleteRoads.isEmpty())net.shiroha233.roadweaver.api.outgoing.WorldgenPreviewApi.completed(server,currentChunk.x,currentChunk.z);";
-        String originalFinish="{"+join(statements.subList(16,statements.size()-1))+notify+statements.getLast()+"}";
-        same.accept("finish",originalFinish);
+        // 结案行为有意改变：只有该路的拒建才能停止重试，且施工返回值仍表示真实落块。
+        var finish = compact(live.get("finish").getFirst());
+        assertTrue(finish.contains(compact(notify)));
+        assertTrue(finish.contains(compact("if(!gapRepairApplied&&!refusalWriteFailed&&!refusals.isEmpty())")));
+        assertTrue(finish.contains(compact("for(long roadFingerprint : refusals.keySet()){if(incompleteRoads.contains(roadFingerprint)){RoadConstructionLedger.markAbandoned(server,currentChunk,roadFingerprint);")));
+        assertTrue(finish.endsWith(compact("return !completedRoads.isEmpty();}")));
+        assertFalse(finish.contains("RoadConstructionLedger.markComplete("));
         same.accept("release",original.getFinallyBlock().toString());
     }
     @Test void realChunkEntryUsesPhaseObservedTransaction() throws Exception {

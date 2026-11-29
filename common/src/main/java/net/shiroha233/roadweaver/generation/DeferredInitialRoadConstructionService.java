@@ -72,7 +72,7 @@ public final class DeferredInitialRoadConstructionService {
             NO_CONSTRUCTION_REQUIRED.remove(level);
         }
         int recovered = 0;
-        CompletedChunk completed = (chunk, fingerprint) -> RoadConstructionLedger.isComplete(level, chunk, fingerprint);
+        CompletedChunk completed = (chunk, fingerprint) -> RoadConstructionLedger.isSettled(level, chunk, fingerprint);
         for (var entry : RoadShardStorage.storedEntries(level)) {
             recovered += recoverUnfinished(entry.footprint(), entry.fingerprint(), state.pending, completed);
         }
@@ -294,7 +294,7 @@ public final class DeferredInitialRoadConstructionService {
         ChunkPos chunk = new ChunkPos(key);
         // 落盘及读回时已计算同一个指纹；回填按区块查完工，无需反复遍历长路的站点。
         return RoadShardStorage.allRoadFingerprintsMatch(level, chunk,
-                fingerprint -> RoadConstructionLedger.isComplete(level, chunk, fingerprint));
+                fingerprint -> RoadConstructionLedger.isSettled(level, chunk, fingerprint));
     }
 
     private static boolean isOverworld(ServerLevel level) {

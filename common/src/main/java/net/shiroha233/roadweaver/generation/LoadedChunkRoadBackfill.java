@@ -193,7 +193,8 @@ public final class LoadedChunkRoadBackfill {
             if (verified != null) verified.addAll(pass.noConstruction());
         }
         boolean flushRequested = pass.placed() > 0 || !pass.noConstruction().isEmpty();
-        if (flushRequested) {
+        // 拒建终态也可能使台账变脏；干净台账会直接跳过写盘。
+        if (pass.processed() > 0) {
             RoadConstructionLedger.flush(level);
         }
         long finishedAt = CHUNK_TIMINGS ? System.nanoTime() : 0;

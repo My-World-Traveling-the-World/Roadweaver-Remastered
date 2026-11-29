@@ -1,6 +1,7 @@
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
@@ -40,6 +41,24 @@ class TunnelPortalAdvanceTest {
     private static final int STATION_BLOCKS = 8;
     /** 名义站距，与 {@code RoadConstants.DEFAULT_PATH_GRID_STEP} 一致；管线用例的站也是每站 8 格。 */
     private static final double STEP = 8.0D;
+
+    @Test
+    void bothMouthsUseTheSameBaseTerrainWhenTheConstructionOrderChanges() {
+        // 世界生成与回填各自建立施工状态，两端都须按同一原地形决定洞口长度。
+        var centers = java.util.stream.IntStream.range(0, 21).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var road = new RoadData(3, 0, List.of(), List.of(), segments, List.of(),
+                java.util.Collections.nCopies(centers.size(), 64), 1, 2);
+        int[] profile = new int[centers.size()];
+        Arrays.fill(profile, 64);
+        var span = new Span(2, 18);
+        var generated = RoadTunnelBuilder.resolvePortalSplit((x, z) -> x == 2 ? 65 : 64, road, centers, profile, span);
+        var replayed = RoadTunnelBuilder.resolvePortalSplit((x, z) -> x == 2 ? 65 : 64, road, centers, profile, span);
+        assertEquals(generated, replayed);
+        assertTrue(generated.portalStart() > generated.portalEnd());
+        assertFalse(generated.openCutOnly());
+        assertFalse(RoadTunnelBuilder.isSpanMouthSegment(generated, span, 17));
+    }
 
     // ── 纯函数：坡度 → 洞口段长 ─────────────────────────────────────────────
 

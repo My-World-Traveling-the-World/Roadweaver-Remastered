@@ -81,8 +81,10 @@ class RoadConstructionLedgerReadFaultTest {
         dimension.set(level, net.minecraft.world.level.Level.OVERWORLD);
         var statesField = RoadConstructionLedger.class.getDeclaredField("STATES");
         statesField.setAccessible(true);
-        var states = (java.util.Map<net.minecraft.server.level.ServerLevel, RoadConstructionLedger.State>) statesField.get(null);
-        states.put(level, RoadConstructionLedger.load(directory));
+        var states = (java.util.Map<net.minecraft.server.level.ServerLevel, RoadConstructionLedger.WorldState>) statesField.get(null);
+        // 完工文件可读时，独立拒建台账读盘失败也必须暂停施工。
+        Files.createDirectory(directory.resolve("abandoned-chunks-v3.txt"));
+        states.put(level, RoadConstructionLedger.openWorld(directory));
         try {
             // 这里只提供维度身份，任何查区块/读存档/拿种子都会失败，证明守卫位于世界副作用之前。
             assertFalse(RoadConstructionLedger.isAvailable(level));

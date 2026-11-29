@@ -46,6 +46,27 @@ class RoadConstructionLedgerTest {
     }
 
     @Test
+    void 拒建终态重开后停止补建且不写进完工文件() throws Exception {
+        var chunk = new ChunkPos(-3, 7);
+        var world = RoadConstructionLedger.openWorld(directory);
+        world.completed().markComplete(chunk, 100);
+        world.flush();
+        var completedPath = directory.resolve("constructed-chunks-v3.txt");
+        var completedContents = Files.readString(completedPath);
+        world.abandoned().markComplete(chunk, 200);
+        world.flush();
+
+        // 用文件重开区分调度已结案与实体施工完成。
+        var reopened = RoadConstructionLedger.openWorld(directory);
+        assertTrue(reopened.isAvailable(System.nanoTime()));
+        assertTrue(reopened.isSettled(chunk, 100));
+        assertTrue(reopened.isSettled(chunk, 200));
+        assertFalse(reopened.completed().isComplete(chunk, 200));
+        assertFalse(reopened.isSettled(chunk, 201));
+        assertEquals(completedContents, Files.readString(completedPath));
+    }
+
+    @Test
     void 重复标记不需要再次解析路径() {
         Path file = directory.resolve("ledger.txt");
         ChunkPos chunk = new ChunkPos(4, -7);

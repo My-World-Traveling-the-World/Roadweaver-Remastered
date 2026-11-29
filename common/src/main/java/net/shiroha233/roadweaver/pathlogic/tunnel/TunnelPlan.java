@@ -133,10 +133,9 @@ record Span(int start, int end) {
 }
 
 /**
- * 跨段状态键：用首尾站坐标 + 道路两端坐标标识一个「跨」。
+ * 跨段状态键：有向首尾坐标、站号及道路归属共同确定洞口划分的适用范围。
  *
- * <p>四个 long 一起才能区分「哪条路的哪一段」——
- * 只用首尾坐标会在多条路共用端点时冲突。</p>
+ * <p>固定坐标的重接仍可能改变站号，旧范围不能照搬到重接后的路。</p>
  */
-record SpanKey(long first, long second, long ownerFirst, long ownerSecond) {
+record SpanKey(long start, long end, int startStation, int endStation, long ownerFirst, long ownerSecond) {
 }

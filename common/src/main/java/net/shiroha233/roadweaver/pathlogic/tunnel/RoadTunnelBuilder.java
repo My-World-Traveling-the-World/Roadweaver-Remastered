@@ -14,6 +14,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.tags.FluidTags;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -181,7 +182,7 @@ public final class RoadTunnelBuilder {
             }
             state.prepareLanterns(road, centers, profile, span);
             // 0.9.064: 洞口段长按坡度推 —— 每个 span 只算一次、只打一行（见 announcePortalSplit）。
-            state.preparePortal(world, road, centers, profile, span);
+            state.preparePortal(world.getLevel(), road, centers, profile, span);
         }
     }
 
@@ -576,10 +577,8 @@ public final class RoadTunnelBuilder {
      * 洞口段长唯一需要的地形输入：某一世界列的地表高度；拿不到（世界缺失 / 区块不可采样）就返回
      * {@code null}。
      *
-     * <p>生产实现直接用本类**已有的入参** {@code WorldGenLevel}，经
-     * {@link RoadConstructionSafety#terrainHeight} 读地形 —— 与 {@code sectionSafe} /
-     * {@code requiresOpenPortal} 判覆土用的是<b>同一个读法</b>。洞口段长不能和「头顶有没有岩石」
-     * 用两套地形：两处口径一旦不同，同一站就会自相矛盾（洞口段说该明挖、覆土说头顶有 20 格岩石）。
+     * <p>两端段长使用生成器原始高度，因为区块已削坡或尚未加载时，施工世界的列高会变化。
+     * 当前区块的岩层、液体与建筑方块仍由落块预检读取。</p>
      */
     @FunctionalInterface
     interface PortalTerrain {
@@ -723,12 +722,16 @@ public final class RoadTunnelBuilder {
     }
 
     /** 判定一个 span 的洞口段长；地形拿不到时退回历史 14 站并记 reason。 */
-    static PortalSplit resolvePortalSplit(WorldGenLevel world, RoadData road, List<BlockPos> centers,
+    static PortalSplit resolvePortalSplit(ServerLevel level, RoadData road, List<BlockPos> centers,
+                                          int[] profile, Span span) {
+        return resolvePortalSplit(basePortalTerrain(level), road, centers, profile, span);
+    }
+
+    static PortalSplit resolvePortalSplit(PortalTerrain terrain, RoadData road, List<BlockPos> centers,
                                           int[] profile, Span span) {
         if (span == null) return null;
         int first = Math.min(span.start(), span.end());
         int last = Math.max(span.start(), span.end());
-        PortalTerrain terrain = terrainOf(world);
         PortalAdvance start;
         PortalAdvance end;
         try {
@@ -743,9 +746,13 @@ public final class RoadTunnelBuilder {
         return portalSplit(first, last, start, end);
     }
 
-    /** 生产地形读取：沿用本类已有的 {@code WorldGenLevel} 入参，读法与被覆土判定完全相同。 */
-    static PortalTerrain terrainOf(WorldGenLevel world) {
-        return world == null ? null : (x, z) -> TunnelReadTiming.terrain(world, x, z);
+    /** 从生成器取两端列高，回填顺序和远端区块是否已加载都不会影响输入。 */
+    private static PortalTerrain basePortalTerrain(ServerLevel level) {
+        if (level == null) return null;
+        var source = level.getChunkSource();
+        var generator = source.getGenerator();
+        var randomState = source.getGeneratorState().randomState();
+        return (x, z) -> generator.getBaseHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, level, randomState);
     }
 
     /** 洞口站的路面列（含路面高度）；取不到就返回 {@code null}（⇒ 退回 14 站）。 */

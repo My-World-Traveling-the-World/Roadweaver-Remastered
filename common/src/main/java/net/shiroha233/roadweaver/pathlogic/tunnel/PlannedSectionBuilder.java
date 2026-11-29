@@ -224,10 +224,10 @@ public final class PlannedSectionBuilder {
         }
         long start = centers.get(span.start()).asLong();
         long end = centers.get(span.end()).asLong();
-        long first = Math.min(start, end);
-        long second = Math.max(start, end);
         long ownerFirst = road != null && road.hasOwnerPair() ? Math.min(road.ownerA2dKey(), road.ownerB2dKey()) : 0L;
         long ownerSecond = road != null && road.hasOwnerPair() ? Math.max(road.ownerA2dKey(), road.ownerB2dKey()) : 0L;
-        return states.computeIfAbsent(new SpanKey(first, second, ownerFirst, ownerSecond), ignored -> new SpanState());
+        // 洞口的两端长度可以不同，并使用绝对站号，反向或重接后的跨度需重新计算。
+        return states.computeIfAbsent(new SpanKey(start, end, span.start(), span.end(), ownerFirst, ownerSecond),
+                ignored -> new SpanState());
     }
 }

@@ -126,6 +126,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             Set<Long> completedRoads;
             Set<Long> incompleteRoads;
             Map<Long, RefusalAccumulator> refusals;
+            boolean refusalWriteFailed;
 
             @Override public RoadChunkPlan loadInitial() {
                 return checkedPlan == null ? RoadWorldgenPlanCache.get(server, currentChunk, cfg) : checkedPlan;
@@ -196,7 +197,10 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                     averagingRadius, processedSegments, decorations, completedRoads, incompleteRoads, refusals);
             }
             @Override public boolean repairRefusals() {
-                return !refusals.isEmpty() && persistConstructionRefusalGaps(server, refusals);
+                RefusalRepair result = persistConstructionRefusalGaps(server, refusals);
+                // 写盘故障允许下一轮再试，不能把一次 I/O 失败记成永久缺口。
+                refusalWriteFailed = result == RefusalRepair.WRITE_FAILED;
+                return result == RefusalRepair.APPLIED;
             }
             @Override public RoadChunkPlan loadRefreshed() {
                 // 缺口提交改变版本，不能继续消费回填预检或第一轮计划。
@@ -232,17 +236,22 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             // （原列表还有第 ② 项 InitialRoadConstructionService.verifyConstruction()，
             //   那个类 2026-11-15 已作为死代码物理删除 —— 它从来没被接线，所以
             //   「开局校验会抛异常」这条风险现在不存在。① 的死循环风险仍然成立。）
-            boolean abandoned = false;
-            if (!incompleteRoads.isEmpty() && completedRoads.isEmpty()
-                    && !refusals.isEmpty() && !gapRepairApplied) {
-                abandoned = true;
-                for (long roadFingerprint : incompleteRoads) {
-                    RoadConstructionLedger.markComplete(server, currentChunk, roadFingerprint);
+            Set<Long> abandoned = Set.of();
+            if (!gapRepairApplied && !refusalWriteFailed && !refusals.isEmpty()) {
+                abandoned = new HashSet<>();
+                for (long roadFingerprint : refusals.keySet()) {
+                    // 同区块的道路独立结案，拒建记录不得连带终止未给出原因的其它道路。
+                    if (incompleteRoads.contains(roadFingerprint)) {
+                        RoadConstructionLedger.markAbandoned(server, currentChunk, roadFingerprint);
+                        abandoned.add(roadFingerprint);
+                    }
                 }
+            }
+            if (!abandoned.isEmpty()) {
                 ROAD_CHUNKS_ABANDONED.incrementAndGet();
                 LOGGER.warn("RoadWeaver chunk={},{} 施工拒绝且局部修复(PROTECTED_GAP)不可用,"
                                 + "已记台账为终态(留缺口,不再重试)。roads={}",
-                        currentChunk.x, currentChunk.z, incompleteRoads.size());
+                        currentChunk.x, currentChunk.z, abandoned.size());
                 logAbandonedSummary();
             } else if (!incompleteRoads.isEmpty() && completedRoads.isEmpty() && !gapRepairApplied) {
                 LOGGER.warn("【区块道路片段均未结案，需检查隧道或体积拒绝原因】 " + "RoadWeaver chunk={},{} has road slice(s) but none completed; "
@@ -256,7 +265,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                     long fingerprint = RoadShardStorage.computeFingerprint(slice.road());
                     if (!reported.add(fingerprint)) continue;
                     var outcome = RoadBuildEvidence.outcome(completedRoads.contains(fingerprint),
-                            incompleteRoads.contains(fingerprint), abandoned);
+                            incompleteRoads.contains(fingerprint), abandoned.contains(fingerprint));
                     LOGGER.info("【道路区块施工结案证据】 " + "{}", RoadBuildEvidence.chunk(server.dimension().location().toString(),
                             server.getSeed(), slice.road(), fingerprint, currentChunk.x, currentChunk.z,
                             slice.segmentCount(), outcome, gapRepairApplied));
@@ -265,8 +274,8 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             // 远景只在真实切片完成后刷新；台账中的终态放弃不能冒充完整落块。
             if(!completedRoads.isEmpty()&&incompleteRoads.isEmpty())
                 net.shiroha233.roadweaver.api.outgoing.WorldgenPreviewApi.completed(server,currentChunk.x,currentChunk.z);
-            // 终态放弃的 chunk 按"已处理"返回 true,调用方不再把它当待施工候选。
-            return !completedRoads.isEmpty() || abandoned;
+            // 调度通过台账识别终态；返回值单独报告实际施工。
+            return !completedRoads.isEmpty();
             }
             @Override public void release() { HugeTreeReservation.releaseChunk(server, currentChunk); }
         // 维度与区块一起标识样本，不能把多维度的同坐标耗时混在一组。
@@ -288,7 +297,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             Map<Long, RefusalAccumulator> refusals) {
         for (RoadChunkSlice slice : slices) {
             long roadFingerprint = RoadShardStorage.computeFingerprint(slice.road());
-            if (RoadConstructionLedger.isComplete(server, currentChunk, roadFingerprint)) continue;
+            if (RoadConstructionLedger.isSettled(server, currentChunk, roadFingerprint)) continue;
             boolean completed = processRoadSlice(world, server, currentChunk, slice,
                     processedSegments, decorations, random, cfg, averagingRadius, refusals);
             if (completed) {
@@ -307,9 +316,11 @@ public class PathFeature extends Feature<PathFeatureConfig> {
      * chunk 重新编译后跳过这些站,施工台账按完成记账。水/结构校验自身的
      * 保护缺口语义不受影响。
      */
-    private static boolean persistConstructionRefusalGaps(ServerLevel server,
+    private enum RefusalRepair { NO_REPLACEMENT, APPLIED, WRITE_FAILED }
+
+    private static RefusalRepair persistConstructionRefusalGaps(ServerLevel server,
                                                           Map<Long, RefusalAccumulator> refusals) {
-        if (refusals.isEmpty()) return false;
+        if (refusals.isEmpty()) return RefusalRepair.NO_REPLACEMENT;
         // C1：原先对每个 accumulator 单独调一次 replaceRoads，单次调用会让
         // RoadChunkStore.persistSnapshot 以 previous ∪ next 全量遍历 + 写全部分片
         // （实测 6094 个 chunk 分片）。同一 chunk 的多个 slice 会触发多次全量落盘，
@@ -322,7 +333,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             replacements.add(new RoadReplacement(accumulator.fingerprint(), updated));
             accepted.add(accumulator);
         }
-        if (replacements.isEmpty()) return false;
+        if (replacements.isEmpty()) return RefusalRepair.NO_REPLACEMENT;
         try {
             RoadShardStorage.replaceRoads(server, replacements);
         } catch (RuntimeException failure) {
@@ -331,14 +342,14 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 LOGGER.warn("【施工拒绝缺口持久化失败】 " + "RoadWeaver could not persist construction refusal gaps road={}",
                         accumulator.fingerprint(), failure);
             }
-            return false;
+            return RefusalRepair.WRITE_FAILED;
         }
         for (RefusalAccumulator accumulator : accepted) {
             LOGGER.info("【施工拒绝缺口已保存，区块按既有规则结案以停止重试】 " + "RoadWeaver persisted construction refusal gaps road={} refusedStations={} "
                             + "(chunk completes; retry loop ends)",
                     accumulator.fingerprint(), accumulator.stations().size());
         }
-        return true;
+        return RefusalRepair.APPLIED;
     }
 
     /** T-24: 单条道路的施工拒绝累积(站点索引 -> 拒绝原因)。 */
