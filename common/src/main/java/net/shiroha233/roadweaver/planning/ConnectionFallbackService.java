@@ -43,7 +43,8 @@ public final class ConnectionFallbackService {
     /** 开局补边只允许接回另一端已有的可用分量，不用待办边或保护缺口证明接通。 */
     public static List<StructureConnection> startupCandidates(ServerLevel level, StructureConnection failed,
             List<StructureConnection> settled, int edgeLengthLimit) {
-        return candidates(level, failed, settled, true, Math.min(SEARCH_RADIUS_BLOCKS, edgeLengthLimit));
+        // 补边也遵守开局拓扑的边长上限，避免只因默认半径较小而遗漏同分量入口。
+        return candidates(level, failed, settled, true, edgeLengthLimit);
     }
 
     private static List<StructureConnection> candidates(ServerLevel level, StructureConnection failed,
@@ -67,10 +68,10 @@ public final class ConnectionFallbackService {
         }
 
         List<StructureConnection> persisted = new ArrayList<>();
-        int minX = looseEndpoint.getX() - SEARCH_RADIUS_BLOCKS;
-        int minZ = looseEndpoint.getZ() - SEARCH_RADIUS_BLOCKS;
-        int maxX = looseEndpoint.getX() + SEARCH_RADIUS_BLOCKS;
-        int maxZ = looseEndpoint.getZ() + SEARCH_RADIUS_BLOCKS;
+        int minX = looseEndpoint.getX() - radius;
+        int minZ = looseEndpoint.getZ() - radius;
+        int maxX = looseEndpoint.getX() + radius;
+        int maxZ = looseEndpoint.getZ() + radius;
         for (RoadData road : RoadShardStorage.queryRect(level, minX, minZ, maxX, maxZ)) {
             if (road == null || !road.hasOwnerPair()) continue;
             BlockPos from = PlanningUtils.posFrom2dKey(road.ownerA2dKey());

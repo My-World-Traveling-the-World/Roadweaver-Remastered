@@ -9,10 +9,6 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 
 import java.util.ArrayList;
 import java.util.List;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
-import net.shiroha233.roadweaver.postprocess.JunctionTrimOps;
 
 /**
  * 涵洞（C1-①）：窄水道的路不填成坝、也不留缺口，而是把路面抬到水面之上，让水从路下继续流。
@@ -24,7 +20,7 @@ import net.shiroha233.roadweaver.postprocess.JunctionTrimOps;
  * 「要么断一截、要么水被填平」。
  *
  * <p>这个类把关口前移：在收尾校验之前，把窄水道的路面抬到 {@code 水面 + 2}（1 格过水 + 1 格路面），
- * 两侧按 1 格/站起坡接回原高度，并记一条 {@link SpanType#CULVERT} 跨度。抬升只会**加高**，
+ * 两侧按纵断面坡限接回原高度，并记一条 {@link SpanType#CULVERT} 跨度。抬升只会**加高**，
  * 不会压低任何站，因此不会造出天路，也不会动桥/隧道/受保护站。
  *
  * <p>纯几何：水面/河床由一个 {@link Probe} 提供，测试里可以喂假数据，不需要世界。
@@ -64,6 +60,10 @@ public final class CulvertPlanner {
      * @param probe          水柱采样
      */
     public static Result cross(RoadData road, int maxRunStations, int maxWaterDepth, Probe probe) {
+        return cross(road, maxRunStations, maxWaterDepth, 1, probe);
+    }
+
+    public static Result cross(RoadData road, int maxRunStations, int maxWaterDepth, int perTwo, Probe probe) {
         if (road == null || probe == null || road.roadSegmentList() == null
                 || road.targetY() == null
                 || road.roadSegmentList().size() != road.targetY().size()
@@ -74,7 +74,7 @@ public final class CulvertPlanner {
         boolean[] blocked = spanMask(road, size);
         int[] heights = new int[size];
         for (int i = 0; i < size; i++) heights[i] = road.targetY().get(i);
-        boolean[] raised = new boolean[size];
+        int pair = Math.clamp(perTwo, 1, 2);
         List<RoadSpan> spans = new ArrayList<>(road.spans() == null ? List.of() : road.spans());
 
         int runs = 0;
@@ -117,13 +117,15 @@ public final class CulvertPlanner {
             int spanStart = start > 0 && !blocked[start - 1] ? start - 1 : start;
             int spanEnd = end + 1 < size && !blocked[end + 1] ? end + 1 : end;
             if (spanStart == spanEnd) continue;
+            // 涵洞不能改动已固定的路线端点；上升空间不足时继续交给后续修复。
+            if (start == 0 || end == size - 1) continue;
+            if (!ramp(heights, start, -1, deck, blocked, pair, false)
+                    || !ramp(heights, end, 1, deck, blocked, pair, false)) continue;
             for (int i = start; i <= end; i++) {
                 heights[i] = Math.max(heights[i], deck);
-                raised[i] = true;
             }
-            // Approaches: one block per station back down to the original profile, never below it.
-            ramp(heights, raised, start - 1, -1, deck, blocked);
-            ramp(heights, raised, end + 1, 1, deck, blocked);
+            ramp(heights, start, -1, deck, blocked, pair, true);
+            ramp(heights, end, 1, deck, blocked, pair, true);
             BlockPos from = road.roadSegmentList().get(spanStart).middlePos();
             BlockPos to = road.roadSegmentList().get(spanEnd).middlePos();
             if (from != null && to != null) {
@@ -181,15 +183,22 @@ public final class CulvertPlanner {
         return worst;
     }
 
-    private static void ramp(int[] heights, boolean[] raised, int from, int step, int deck, boolean[] blocked) {
-        int height = deck;
-        for (int i = from; i >= 0 && i < heights.length; i += step) {
-            if (blocked[i]) return;
-            height--;
-            if (height <= heights[i]) return;
-            heights[i] = height;
-            raised[i] = true;
+    private static boolean ramp(int[] heights, int edge, int direction, int deck, boolean[] blocked,
+                                int pair, boolean write) {
+        int joined = 0;
+        for (int i = edge + direction, distance = 1; i >= 0 && i < heights.length; i += direction, distance++) {
+            // 同时满足相邻站和隔站高度差，接回连续两站后便可停止。
+            int fall = distance / 2 * pair + distance % 2;
+            int height = deck - fall;
+            if (height <= heights[i]) {
+                if (++joined == 2) return true;
+                continue;
+            }
+            joined = 0;
+            if (i == 0 || i == heights.length - 1 || blocked[i]) return false;
+            if (write) heights[i] = height;
         }
+        return true;
     }
 
     /** 已有独立几何跨度优先，涵洞不能切穿桥梁、隧道或共用段。 */

@@ -30,6 +30,15 @@ final class RoadProfileRecoveryTest {
         // 全是水时不得生成悬空的“旱岸入口”。
         assertSame(road, VillageDryApproach.tryEnd(road, true, 3, village,
                 (x, z) -> net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water.wet(63, 40), (x, z) -> 64));
+        var checked = new java.util.ArrayList<Integer>();
+        var second = VillageDryApproach.tryEnd(road, true, 3, village, water, (x, z) -> 64, next -> {
+            checked.add(next.getFirst().middlePos().getZ());
+            return checked.size() == 2;
+        });
+        // 首个旱口被纵断面否决仍应换点，否则第一次命中干地就会结束搜索。
+        assertEquals(2, checked.size());
+        assertNotEquals(checked.getFirst(), checked.getLast());
+        assertEquals(checked.getLast().intValue(), second.getFirst().middlePos().getZ());
     }
 
     private static final List<BlockPos> STRAIGHT = IntStream.rangeClosed(0, 12)

@@ -186,7 +186,8 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                         BlockPos blockedCenter = seg.middlePos();
                         if (blockedCenter != null) {
                             int surfaceY = access.terrain( blockedCenter.getX(), blockedCenter.getZ());
-                            int[] fallbackY = baseYArr != null ? baseYArr : new int[middlePositions.size()];
+                             // 单站回退的地表高度不能改变后续洞身和洞口共用的施工剖面。
+                             int[] fallbackY = baseYArr != null ? baseYArr.clone() : new int[middlePositions.size()];
                             fallbackY[i] = surfaceY;
                             LOGGER.warn("【隧道施工被拒，本段按既有规则转为地表切坡】 " + "RoadWeaver tunnel rejected; falling back to surface-cut build road={} segment={} pos={} y={} reason=see_blocked_tunnel_section",
                                     data != null && data.hasOwnerPair()

@@ -37,6 +37,9 @@ class ConstructionStationSequenceTest {
         expected=expected.replace(compact("BridgeSegmentPlanner.processSegment(world,"),compact("access.proceduralBridge("));
         expected=expected.replace(compact("RoadTunnelBuilder.processSegment(world,"),compact("access.tunnel("));
         expected=expected.replace(compact("RoadConstructionSafety.terrainHeight( world,"),compact("access.terrain("));
+        // 地表回退只改当前站的临时高度，后续世界操作仍沿用定稿剖面。
+        expected=expected.replace(compact("int[] fallbackY = baseYArr != null ? baseYArr : new int[middlePositions.size()];"),
+                compact("int[] fallbackY = baseYArr != null ? baseYArr.clone() : new int[middlePositions.size()];"));
         expected=expected.replace(compact("SegmentPaver.planGrade( world,"),compact("access.grade("));
         expected=expected.replace(compact("SegmentPaver.planGrade( world,"),compact("access.grade("));
         expected=expected.replace(compact("SegmentPaver.paveSegment(world,"),compact("access.pave("));

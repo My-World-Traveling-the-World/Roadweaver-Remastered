@@ -16,7 +16,11 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -54,6 +58,55 @@ class WallPavementProtectionTest {
         assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(OPEN.below()),
                 "普通分支必须确实铺出路基");
         assertFalse(site.writes.keySet().stream().anyMatch(p -> sameColumn(p, WALL)));
+    }
+
+    @Test void preservedDryApproachBuildsItsRoadbedAndHalfStep() {
+        var site = new Site(false);
+        var world = site.world();
+        var heights = new int[]{66, 66, 66, 67, 67, 68, 68, 68, 68};
+        var segments = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < heights.length; i++) {
+            var center = new BlockPos(i, heights[i], 0);
+            segments.add(new RoadSegmentPlacement(center, List.of(center)));
+        }
+        var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
+        var road = new RoadData(3, 0, List.of(), List.of(), segments,
+                List.of(new RoadSpan(centers.get(6), centers.getLast(), SpanType.ROAD_CROSSING)),
+                java.util.Arrays.stream(heights).boxed().toList(), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        var cfg = new ModConfig();
+        cfg.bridge().setRampSegments(8);
+        int i = 4;
+        var grade = SegmentPaver.planGrade(world, segments.get(i), i, centers, heights, false,
+                ConstructionSpanMasks.of(road, 8).preserveGradeAt(i));
+        assertTrue(SegmentPaver.paveSegment(world, road, segments.get(i), i, centers, heights, grade, 0,
+                List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
+                RandomSource.create(8), cfg, new HashMap<>(), false, ignored -> false));
+        // 桥头在回填时没有原生密度填土，路基必须由铺设直接补上。
+        var surface = centers.get(i);
+        assertTrue(site.state(surface.below(2)).is(Blocks.DIRT));
+        assertTrue(site.state(surface.below()).is(Blocks.STONE_BRICKS));
+        assertTrue(site.state(surface).is(Blocks.STONE_BRICK_SLAB));
+
+        // 同一条线进入短跨本体后仍铺路面，但应保留路面下的空槽。
+        int crossing = 6;
+        var crossingGrade = SegmentPaver.planGrade(world, segments.get(crossing), crossing, centers, heights, false,
+                ConstructionSpanMasks.of(road, 8).preserveGradeAt(crossing));
+        assertTrue(SegmentPaver.paveSegment(world, road, segments.get(crossing), crossing, centers, heights,
+                crossingGrade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), RandomSource.create(8), cfg, new HashMap<>(),
+                false, ignored -> false));
+        var deck = centers.get(crossing);
+        assertTrue(site.state(deck.below()).is(Blocks.STONE_BRICKS));
+        assertTrue(site.state(deck.below(2)).isAir());
+    }
+
+    @Test void bridgeClearanceRemovesNaturalBlocksAndKeepsContainers() {
+        var site = new Site(true);
+        AboveColumnClearer.clearForcedHeadroom(site.world(), OPEN.below(2), null, 4);
+        // 同一列石头被清、箱子留下，证明净空确实执行且未误删方块实体。
+        assertTrue(site.state(OPEN.below(2)).isAir());
+        assertTrue(site.state(OPEN.below()).is(Blocks.CHEST));
+        assertFalse(site.writes.containsKey(OPEN.below()));
     }
 
     @Test void actualRoadGradePavesBothDirectionsWithFullBlocksAndBottomSlabs() {

@@ -28,26 +28,35 @@ final class RoadProfileRecovery {
 
     static Profile solve(List<RoadSegmentPlacement> segments, int width,
             Function<List<RoadSegmentPlacement>, Profile> profiles, Search search) {
-        return solve(segments, width, profiles, Function.identity(), search);
+        return solve(segments, width, profiles, (line, accept) -> {}, search);
+    }
+
+    @FunctionalInterface
+    interface LandingSearch {
+        void tryCandidates(List<RoadSegmentPlacement> line,
+                           java.util.function.Predicate<List<RoadSegmentPlacement>> accept);
     }
 
     static Profile solve(List<RoadSegmentPlacement> segments, int width,
             Function<List<RoadSegmentPlacement>, Profile> profiles,
-            Function<List<RoadSegmentPlacement>, List<RoadSegmentPlacement>> landing, Search search) {
+            LandingSearch landing, Search search) {
         try {
             return profiles.apply(segments);
         } catch (ProfileConflict.Rejected failure) {
             var conflict = failure.conflict();
             // 只有锁高冲突时才补采村口；换入口后重新判跨度及纵断面，不能搬用原路线的高度。
             if (conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT) {
-                var candidate = landing.apply(segments);
-                if (candidate != segments) {
+                var result = new AtomicReference<Profile>();
+                landing.tryCandidates(segments, candidate -> {
                     try {
-                        return profiles.apply(candidate);
+                        result.set(profiles.apply(candidate));
+                        return true;
                     } catch (ProfileConflict.Rejected refused) {
-                        Road.LOGGER.info("【替代旱岸入口仍不可施工，继续有界绕行】 原因={}", refused.conflict());
+                        Road.LOGGER.debug("【替代旱岸入口未通过纵断面】 原因={}", refused.conflict());
+                        return false;
                     }
-                }
+                });
+                if (result.get() != null) return result.get();
             }
             var line = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
             int station = repairStation(conflict, line.size());
@@ -123,6 +132,12 @@ final class VillageDryApproach {
 
     static List<RoadSegmentPlacement> tryEnd(List<RoadSegmentPlacement> road, boolean fromStart, int width,
             BoundingBox village, CulvertPlanner.Probe water, ToIntBiFunction<Integer, Integer> height) {
+        return tryEnd(road, fromStart, width, village, water, height, candidate -> true);
+    }
+
+    static List<RoadSegmentPlacement> tryEnd(List<RoadSegmentPlacement> road, boolean fromStart, int width,
+            BoundingBox village, CulvertPlanner.Probe water, ToIntBiFunction<Integer, Integer> height,
+            java.util.function.Predicate<List<RoadSegmentPlacement>> accept) {
         if (village == null || road.size() < 9) return road;
         BlockPos end = (fromStart ? road.getFirst() : road.getLast()).middlePos();
         if (!water.at(end.getX(), end.getZ()).water()) return road;
@@ -134,6 +149,7 @@ final class VillageDryApproach {
                 : (z < village.minZ() ? village.minZ() - 1 : village.maxZ() + 1);
         if (Math.abs((byX ? x : z) - edge) > LANDING_REACH) return road;
 
+        int checked = 0;
         for (int offset = 1; offset <= RADIUS; offset++) {
             for (int sign = -1; sign <= 1; sign += 2) {
                 int side = (byX ? z : x) + offset * sign;
@@ -165,7 +181,10 @@ final class VillageDryApproach {
                     candidate.addAll(road.subList(0, index + 1));
                     candidate.addAll(lead.subList(0, lead.size() - 1).reversed());
                 }
-                return List.copyOf(candidate);
+                // 旱列只代表入口有机会，锁高仍需用它自己的接坡重新证明。
+                var frozen = List.copyOf(candidate);
+                if (accept.test(frozen)) return frozen;
+                if (++checked >= 4) return road;
             }
         }
         return road;

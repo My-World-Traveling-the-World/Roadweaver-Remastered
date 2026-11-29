@@ -96,13 +96,8 @@ public final class BridgeBuilder {
             if (RoadConstructionSafety.isProtectedExactConstructionBlock(world, deckPos, road)) {
                 return false;
             }
-            // 保底档（forced）不再因「受保护方块」整段拒建 —— 改到下面强行清。否则山里
-            // 只要压着巨大树预留区/结构盒，整座桥就消失，只剩地形挡路（真机 180 次）。
-            if (!forced) {
-                AboveColumnClearer.ClearanceCheck clearance = AboveColumnClearer.checkAboveColumn(
-                        world, deckPos.above(), road, headroom, true);
-                if (!clearance.ready()) return false;
-            }
+            // 先确认甲板可通行，避免保留下来的保护方块堵在桥面上。
+            if (!AboveColumnClearer.checkAboveColumn(world, deckPos.above(), road, headroom, true).ready()) return false;
         }
 
         for (BlockPos widthPos : seg.positions()) {
@@ -115,7 +110,7 @@ public final class BridgeBuilder {
             world.setBlock(deckPos, deckState(bridgePhase, widthSlot, palette), 3);
             if (forced) {
                 AboveColumnClearer.clearForcedHeadroom(
-                        world, deckPos.above(), road, headroom, true, "bridge-deck");
+                        world, deckPos.above(), road, headroom);
                 // 侧向 ±N：只清 [桥面, 桥面+headroom) 这一竖向带，向下不动 —— 修的是"贴着桥边
                 // 凸出来的草/石台阶"，不会把两侧挖成沟。
                 // 0.9.005-C：相邻 deck 位置的侧向圆环会重叠，同一列被反复清（重复 heightmap 读 +
@@ -127,7 +122,7 @@ public final class BridgeBuilder {
                                 new BlockPos(deckPos.getX() + dx, deckPos.getY(), deckPos.getZ() + dz);
                         if (!clearedSideColumns.add(sideColumn.asLong())) continue;
                         AboveColumnClearer.clearForcedHeadroom(world, sideColumn,
-                                road, headroom, true, "bridge-side");
+                                road, headroom);
                     }
                 }
             } else {

@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * 0.8.435 / C1-①：窄水道改涵洞。
  *
- * <p>钉住四件事：①路面被抬到「水面 + 2」而不是填平成坝、也不是留缺口；②两侧按 1 格/站起坡
+ * <p>钉住四件事：①路面被抬到「水面 + 2」而不是填平成坝、也不是留缺口；②两侧按两站最多差 1 格起坡
  * 接回原高度，所以路能走上去；③太宽或太深的水道不硬塞涵洞（那是桥的活）；④没命中时返回同一个
  * 对象，调用方可以据此判断「什么都没改」。
  */
@@ -65,12 +65,15 @@ final class CulvertPlannerTest {
             assertEquals(WATER_SURFACE + CulvertPlanner.DECK_ABOVE_WATER, heights.get(x),
                     "the deck must clear the water at station " + x);
         }
-        assertEquals(65, heights.get(9), "the approach climbs one block per station");
-        assertEquals(64, heights.get(8));
-        assertEquals(GROUND, heights.get(7), "the ramp stops as soon as it meets the original profile");
+        assertEquals(65, heights.get(9), "引道每两站最多抬升一格");
+        assertEquals(65, heights.get(8));
+        assertEquals(64, heights.get(7));
         assertEquals(65, heights.get(13));
-        assertEquals(64, heights.get(14));
-        assertEquals(GROUND, heights.get(15));
+        assertEquals(65, heights.get(14));
+        assertEquals(64, heights.get(15));
+        for (int i = 2; i < heights.size(); i++) {
+            assertTrue(Math.abs(heights.get(i) - heights.get(i - 2)) <= 1, "涵洞不能违反隔站坡限");
+        }
 
         List<RoadSpan> spans = result.road().spans();
         assertEquals(1, spans.size());
@@ -126,5 +129,13 @@ final class CulvertPlannerTest {
 
         assertFalse(result.changed());
         assertSame(road, result.road());
+    }
+
+    @Test
+    void refusesARampThatWouldRaiseTheFixedRouteEndpoint() {
+        var road = straightRoad(STATIONS, GROUND);
+        // 距离入口只有两站，原入口无法接到这段高位涵洞。
+        assertSame(road, CulvertPlanner.cross(road, 6, 2,
+                waterBetween(2, 4, WATER_SURFACE, BED)).road());
     }
 }

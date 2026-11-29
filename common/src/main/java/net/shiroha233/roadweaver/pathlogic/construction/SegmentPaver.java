@@ -98,7 +98,6 @@ public final class SegmentPaver {
             RoadConstructionSafety.prepareCulvertDeck(world, positions, heights, segmentIndex, centers);
         }
         int[] terrain = RoadConstructionSafety.sampleTerrain(world, positions);
-        boolean preservePlannedGrade = preserveTunnelGrade || preserveCrossingGrade;
         // O-08（0.9.027）：横断面压平只看**隧道**豁免，不再被桥/路口的 ramp 带豁免。
         //
         // 原来这里是 `if (!preservePlannedGrade)` —— 而 preserveCrossingGrade 的覆盖范围是
@@ -118,10 +117,10 @@ public final class SegmentPaver {
                     RoadConstructionSafety.nearestColumnIndex(positions, seg.middlePos()));
         }
         int surfaceY = RoadConstructionSafety.representativeHeight(heights);
-        int beforeY = neighborSurfaceY(world, centers, targetY, segmentIndex - 1, preservePlannedGrade, surfaceY);
-        int afterY = neighborSurfaceY(world, centers, targetY, segmentIndex + 1, preservePlannedGrade, surfaceY);
-        // 桥隧断面另有净空及接缝约束；只在普通路面加半格。
-        boolean slabTransition = !preservePlannedGrade && isHalfStepStation(beforeY, surfaceY, afterY);
+        int beforeY = neighborSurfaceY(targetY, segmentIndex - 1, surfaceY);
+        int afterY = neighborSurfaceY(targetY, segmentIndex + 1, surfaceY);
+        // 桥头旱岸也需要半格接坡；跨越本体由落块阶段按跨度排除。
+        boolean slabTransition = !preserveTunnelGrade && isHalfStepStation(beforeY, surfaceY, afterY);
         return new SegmentGrade(heights, terrain, preserveTunnelGrade, preserveCrossingGrade, slabTransition);
     }
 
@@ -204,7 +203,9 @@ public final class SegmentPaver {
         if (grade == null || grade.heights().length != positions.size()) return false;
 
         int[] heights = grade.heights();
-        boolean preservePlannedGrade = grade.preserveTunnelGrade() || grade.preserveCrossingGrade();
+        // 保高标记还包含旱岸引道。跨越本体跳过切填，避免把干沟和水道填死。
+        boolean directCrossing = road != null && ConstructionSpanMasks.of(road, cfg.bridgeRampSegments())
+                .directCrossingAt(segmentIndex);
         // 0.9.065：洞身段禁止向上清空（岩体就是顶）；洞口明挖段与普通路段不受影响。
         boolean tunnelBody = tunnelBodyStation(grade.preserveTunnelGrade(), openCutStation);
         int[] tunnelSpan = grade.preserveTunnelGrade()
@@ -212,7 +213,8 @@ public final class SegmentPaver {
         TunnelClearLedger.Scope tunnelScope = tunnelSpan == null
                 ? null : new TunnelClearLedger.Scope(tunnelSpan[0], tunnelSpan[1]);
         if (tunnelBody) TunnelClearLedger.noteBodyStation(tunnelScope);
-        if (!preservePlannedGrade) {
+        if (!grade.preserveTunnelGrade() && !directCrossing
+                && (road != null || !grade.preserveCrossingGrade())) {
             int clearHeight = cfg.roadClearHeight();
             for (int i = 0; i < positions.size(); i++) {
                 BlockPos widthBlock = positions.get(i);
@@ -329,10 +331,13 @@ public final class SegmentPaver {
                 // material. Only a one-cell pocket over solid ground qualifies, so this cannot cut a slope,
                 // cannot fill a river and cannot build the parallel strips that made the old shoulder
                 // grading a dead end.
-                BlockPos under = pos.below();
-                if (world.getBlockState(under).isAir()
+                BlockPos under = pos.below(2);
+                if (columnAction == ColumnAction.PAVE_NORMAL && !directCrossing && !grade.preserveTunnelGrade()
+                        && world.getBlockState(pos.below()).blocksMotion()
+                        && world.getBlockState(under).isAir()
                         && world.getBlockState(under.below()).blocksMotion()
-                        && !isWallOwned(under)) {
+                        && !wallProtection.test(under)
+                        && !RoadConstructionSafety.isProtectedPreparedBlock(world, under, road)) {
                     world.setBlock(under, baseMats.get(random.nextInt(baseMats.size())), 3);
                     long supports = SHOULDER_SUPPORTS.incrementAndGet();
                     if (supports <= 16 || supports % 256 == 0) {
@@ -344,7 +349,7 @@ public final class SegmentPaver {
 
             // 普通整砖写在 pos.below()；只补路面分支已在 pos 写了整砖，不能按同一零点再加半格。
             if (columnAction == ColumnAction.PAVE_NORMAL && !baseMats.isEmpty() && slabs != null && !slabs.isEmpty()) {
-                if (grade.slabTransition()
+                if (!directCrossing && grade.slabTransition()
                         && !isWallOwned(pos)) {
                     BlockState slabState = slabs.get(random.nextInt(slabs.size()));
                     if (slabState.getBlock() instanceof SlabBlock) {
@@ -405,15 +410,12 @@ public final class SegmentPaver {
         }
     }
 
-    private static int neighborSurfaceY(WorldGenLevel world, List<BlockPos> centers, int[] targetY,
-            int index, boolean preserveTunnelGrade, int fallback) {
-        if (centers == null || targetY == null || index < 0 || index >= centers.size() || index >= targetY.length) {
+    private static int neighborSurfaceY(int[] targetY, int index, int fallback) {
+        if (targetY == null || index < 0 || index >= targetY.length) {
             return fallback;
         }
-        BlockPos center = centers.get(index);
-        int planned = targetY[index];
-        return preserveTunnelGrade ? planned
-                : RoadConstructionSafety.clampTargetHeight(world, center.getX(), center.getZ(), planned);
+        // 落块沿用定稿标高，邻站也使用同一口径才不会漏掉半格接坡。
+        return targetY[index];
     }
 
     private static NaturalMaterials resolveNaturalMaterials(WorldGenLevel world,

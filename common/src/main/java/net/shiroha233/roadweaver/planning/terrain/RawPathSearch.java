@@ -125,7 +125,9 @@ final class RawPathSearch {
                     var surfaceProfile = applyCoarseTerrainModes(surface.path(), terrain, config, streams,
                             surface.from(), surface.to());
                     if (surfaceProfile.sketch() != null && (wholeRoad
-                            ? !surfaceProfile.needsTunnel() && surfaceProfile.sketch().gradeDeficit() == 0.0D
+                            ? surfaceProfile.sketch().gradeDeficit() == 0.0D
+                                    && (!surfaceProfile.needsTunnel()
+                                    || surfaceProfile.sketch().stationCounts()[4] < routeProfile.sketch().stationCounts()[4])
                             : surface.improves(routeProfile, surfaceProfile))) {
                         LOGGER.info("【粗规划优先采用地表绕坡】 originalNodes={} surfaceNodes={} step={} wholeRoad={}",
                                 modeRoute.size(), surface.path().size(), step, wholeRoad);

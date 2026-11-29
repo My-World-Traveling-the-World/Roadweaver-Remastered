@@ -124,7 +124,7 @@ pathlogic -> pathfinding                        75
 # 2026-11-14 批3：RoadConstructionVolumePlanner 用 RoadShardStorage.computeFingerprint 接 BuildFrame。
 pathlogic -> persistence                        24
 pathlogic -> planning                           54
-pathlogic -> postprocess                        20
+pathlogic -> postprocess                        19
 pathlogic -> runtime                            18
 pathlogic -> search                             10
 pathlogic -> spec                               1

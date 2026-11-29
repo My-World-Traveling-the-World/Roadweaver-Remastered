@@ -25,8 +25,8 @@ class ConstructionStationWorkTest {
                 now.state.cursor().advance(batch,()->true,work);
                 if(now.state.cursor().state()==ConstructionStationCursor.State.READY)assertFalse(now.state.completed());
             }
-            assertEquals(old.events,now.events,"生产分支、世界读、写入委托与随机次序必须与旧循环相同");
-            assertEquals(old.refusals,now.refusals);assertArrayEquals(old.state.profile(),now.state.profile());
+            assertSameEventsExceptFallbackProfile(old, now);
+            assertEquals(old.refusals,now.refusals);
             assertEquals(completed,now.state.completed());
             for(int i=0;i<24;i++)assertEquals(old.state.refused(i),now.state.refused(i));
             assertEquals(old.random.nextLong(),now.random.nextLong());events+=now.events.size();
@@ -38,7 +38,7 @@ class ConstructionStationWorkTest {
                 assertTrue(now.events.contains("terrain:7"));assertTrue(now.state.refused(10));
                 assertEquals("protected-column",now.refusals.get(10));
                 assertFalse(now.events.stream().anyMatch(e->e.startsWith("apply:10")));
-                assertEquals(93,now.state.profile()[7]);
+                assertEquals(65,now.state.profile()[7],"回退后仍使用原定洞身标高");
                 assertTrue(now.state.refused(7));assertEquals("protected-column",now.refusals.get(7));
             }
         }
@@ -66,8 +66,28 @@ class ConstructionStationWorkTest {
                 old::claim,old.decorations,old.random,old.refusals));
         var work=now.work();now.state.cursor().advance(23,()->true,work);assertFalse(now.state.completed());
         now.state.cursor().runAll(work);assertTrue(now.state.completed());
-        assertEquals(old.events,now.events);assertTrue(now.refusals.isEmpty());
+        assertSameEventsExceptFallbackProfile(old, now);assertTrue(now.refusals.isEmpty());
         assertEquals(old.random.nextLong(),now.random.nextLong());
+    }
+
+    private static void assertSameEventsExceptFallbackProfile(Fixture old, Fixture now) {
+        int[] planned = now.inputs.data().targetY().stream().mapToInt(Integer::intValue).toArray();
+        assertArrayEquals(planned, now.state.profile(), "地表回退不能修改后续站使用的施工剖面");
+        String legacyProfile = Arrays.toString(old.state.profile());
+        String plannedProfile = Arrays.toString(planned);
+        int fallbackIndex = -1;
+        for (int i = 0; i < old.events.size(); i++) {
+            if (old.events.get(i).startsWith("pave:7:")) { fallbackIndex = i; break; }
+        }
+        // 当前站仍按地表回退，其后只把旧测试的已改剖面替换为原剖面，继续对拍完整写入次序。
+        var expected = new ArrayList<>(old.events);
+        if (fallbackIndex >= 0) {
+            assertEquals(old.events.get(fallbackIndex), now.events.get(fallbackIndex));
+            for (int i = fallbackIndex + 1; i < expected.size(); i++) {
+                expected.set(i, expected.get(i).replace(legacyProfile, plannedProfile));
+            }
+        }
+        assertEquals(expected, now.events);
     }
     private static final class Fixture {
         final List<String> events=new ArrayList<>();

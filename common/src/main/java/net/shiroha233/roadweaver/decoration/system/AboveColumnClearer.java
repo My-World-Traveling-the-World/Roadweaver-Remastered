@@ -289,19 +289,14 @@ public final class AboveColumnClearer {
      * 0.9.005：保底强行净空。**只清 [surfacePos, surfacePos + height) 这一竖向带**，
      * 一格都不动 surfacePos 以下 —— 所以不会把地形挖成峡谷，也不会掏空桥基/河床。
      *
-     * <p>与 {@link #clearAboveColumn} 的区别是它**永不因「受保护方块」而放弃**：
-     * 自然地形/树照旧直接清；受保护方块（基岩、方块实体、FEATURES_CANNOT_REPLACE、
-     * 巨大树预留区、结构盒）在 {@code allowProtected=true} 时也一并清掉，但每格打一条
-     * WARN（带方块 id 与坐标），便于事后排查是谁的建筑被削了。</p>
+     * <p>桥可以削平自然地形，净空和削平都遵守施工硬保护，因为它们可能延伸到甲板占地之外。</p>
      *
      * <p>清完会再跑一次 {@link #stabilizeFallingCap}，避免净空上方悬着的沙/砾石塌回来。</p>
      *
-     * @param allowProtected 是否连同受保护方块一起强清（= {@code roadAppearance.forcedClearProtected}）
-     * @param tag            调用来源标记，进 WARN 便于定位（bridge-deck / bridge-side / template-bridge）
      * @return 实际清掉的方块数
      */
     public static int clearForcedHeadroom(WorldGenLevel world, BlockPos surfacePos, RoadData road,
-                                          int height, boolean allowProtected, String tag) {
+                                          int height) {
         if (world == null || surfacePos == null) return 0;
         if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
                 net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.CLEAR,
@@ -311,15 +306,8 @@ public final class AboveColumnClearer {
         for (int i = 0; i < clearHeight; i++) {
             BlockPos up = surfacePos.above(i);              // ← 只向上：surfacePos 及以下永不触碰
             BlockState state = world.getBlockState(up);
-            if (state.isAir()) continue;
-            if (isProtected(world, up, road)) {
-                if (!allowProtected) continue;              // 回退档：不动，交回调用方的旧「拒建」逻辑
-                if (FORCED_CLEAR_LOGGED.getAndIncrement() < MAX_FORCED_CLEAR_LOGS) {
-                    LOGGER.warn("【为保留道路净空，按既有规则清理受保护方块】 " + "[ROAD-FORCED-CLEAR] clearing protected block {} at {} for road headroom tag={}",
-                            net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()),
-                            up, tag);
-                }
-            }
+            // 桥面净空也经过硬保护检查，避免清空净空时破坏建筑或方块实体。
+            if (state.isAir() || isProtected(world, up, road)) continue;
             world.setBlock(up, Blocks.AIR.defaultBlockState(),
                     Block.UPDATE_NEIGHBORS | Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
             cleared++;
@@ -346,14 +334,7 @@ public final class AboveColumnClearer {
                 : Math.min(groundTop, surfacePos.getY() + MAX_BUMP_CUT);
         for (int y = surfacePos.getY(); y <= capTop; y++) {
             BlockPos bump = new BlockPos(surfacePos.getX(), y, surfacePos.getZ());
-            if (world.getBlockState(bump).isAir()) continue;
-            if (isProtected(world, bump, road) && !allowProtected) continue;
-            if (isProtected(world, bump, road)
-                    && FORCED_CLEAR_LOGGED.getAndIncrement() < MAX_FORCED_CLEAR_LOGS) {
-                LOGGER.warn("【为修平桥面凸起，按既有规则清理受保护方块】 " + "[ROAD-FORCED-CLEAR] flattening protected block {} at {} for bridge bump tag={}",
-                        net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(
-                                world.getBlockState(bump).getBlock()), bump, tag);
-            }
+            if (world.getBlockState(bump).isAir() || isProtected(world, bump, road)) continue;
             world.setBlock(bump, Blocks.AIR.defaultBlockState(),
                     Block.UPDATE_NEIGHBORS | Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
             cleared++;
@@ -375,7 +356,7 @@ public final class AboveColumnClearer {
         for (BlockPos widthPos : segment.positions()) {
             if (widthPos == null) continue;
             clearForcedHeadroom(world, new BlockPos(widthPos.getX(), deckY, widthPos.getZ()),
-                    road, headroom, true, "template-bridge-deck");
+                    road, headroom);
         }
     }
 

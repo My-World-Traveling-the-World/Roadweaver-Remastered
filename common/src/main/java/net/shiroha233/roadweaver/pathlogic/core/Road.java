@@ -66,6 +66,7 @@ import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureRoadOffsetService;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
@@ -193,7 +194,7 @@ public final class Road {
             var routeTerrain = terrain;
             var preparation = RoadProfileRecovery.solve(segments, width,
                     candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams),
-                    candidate -> tryDryVillageApproaches(candidate, width, cache, streams),
+                    (candidate, accept) -> tryDryVillageApproaches(candidate, width, cache, streams, accept),
                     (line, station, conflict, accept) -> StructureRepair.tryProfileSurface(line, station, conflict, width, level,
                             connection, cache.getAccurateSampler(level), genConfig.pathfinding(), accept));
             if (preparation.segments() != segments) {
@@ -413,6 +414,7 @@ public final class Road {
                     if (roadCfg != null && roadCfg.culvertEnabled()) {
                         CulvertPlanner.Result culvert = CulvertPlanner.cross(rd,
                                 roadCfg.culvertMaxStations(), roadCfg.culvertMaxWaterDepth(),
+                                roadCfg.slopeLimitEnabled() ? roadCfg.maxSlopeStepPerTwoSegments() : 2,
                                 FinalRoadWaterValidator.probe(level, cache, streams));
                         if (culvert.changed()) {
                             RoadData culverted = culvert.road();
@@ -694,19 +696,24 @@ public final class Road {
         }
     }
 
-    private List<RoadSegmentPlacement> tryDryVillageApproaches(List<RoadSegmentPlacement> segments, int width,
-            TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams) {
+    private void tryDryVillageApproaches(List<RoadSegmentPlacement> segments, int width,
+            TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams,
+            java.util.function.Predicate<List<RoadSegmentPlacement>> accept) {
         var water = FinalRoadWaterValidator.probe(level, cache, streams);
         var accurate = cache.getAccurateSampler(level);
-        var selected = segments;
-        for (boolean first : new boolean[]{true, false}) {
-            var endpoint = (first ? selected.getFirst() : selected.getLast()).middlePos();
-            var bounds = net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge
-                    .villageApproachBox(level, connection, endpoint, first);
-            selected = VillageDryApproach.tryEnd(selected, first, width, bounds, water, accurate::surfaceHeight);
+        var judgeFirst = ObstacleJudge.villageApproachBox(level, connection, segments.getFirst().middlePos(), true);
+        var judgeLast = ObstacleJudge.villageApproachBox(level, connection, segments.getLast().middlePos(), false);
+        var selected = VillageDryApproach.tryEnd(segments, true, width, judgeFirst, water, accurate::surfaceHeight,
+                candidate -> {
+                    // 两端都涉水时也能同时调整，否则单端方案会被另一端的锁高否决。
+                    var both = VillageDryApproach.tryEnd(candidate, false, width, judgeLast, water,
+                            accurate::surfaceHeight, accept);
+                    return both != candidate || accept.test(candidate);
+                });
+        if (selected == segments) {
+            VillageDryApproach.tryEnd(segments, false, width, judgeLast, water, accurate::surfaceHeight, accept);
         }
         // 后续仍走原有体积、覆土、净空和保护校验；接入位置改变时调用方会刷新结构证据。
-        return selected;
     }
 
     RoadData tryRiverRepair(RoadData road,
