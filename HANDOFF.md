@@ -7,7 +7,7 @@
 3. **守卫**：用冻结编译器对拍空块与非空块；两处等待用只能由服务端回投完成的任务验证。索引暂时缺项的用例核对同会话重读与恢复标志。
 4. **负控**：恢复空块也做归属、恢复第一处只休眠、恢复终验直接 join、抹掉部分视图恢复标志，四项都触发各自目标断言。临时变异已由 Git 恢复。
 5. **我没能验证什么**：未跑完整整合包同种子 A/B；没有把旧版登录前的 135 ms 当作新版登录后瓶颈，也没有声称旧高山路线全通。待观察计划编译次数、首块耗时、登录后最慢补建 tick 和结构起点重叠率。
-6. **验证与交付**：`PASS tests=1931 skipped=0 aborted=0 failed=0`，Fabric 7 项通过，独立前置验包及三个错误包负控通过。构建日志 `build/audit-road-startup-recovery.log`。实机可用 `-Droadweaver.constructionLedgerTimings=on`、`-Droadweaver.deferredChunkTimings=on`、`-Droadweaver.constructionPhaseTimings=on` 分别记录三段耗时。
+6. **验证与交付**：`PASS tests=1931 skipped=0 aborted=0 failed=0`，Fabric 7 项通过，独立前置验包及三个错误包负控通过。构建日志 `build/audit-road-startup-recovery.log`；正式包 SHA-256 `8a319ec8bc96dba8cdac19dd8a61ae35e22454f8d614325a2b4bd6c9e06dc0c0`。实机可用 `-Droadweaver.constructionLedgerTimings=on`、`-Droadweaver.deferredChunkTimings=on`、`-Droadweaver.constructionPhaseTimings=on` 分别记录三段耗时。
 
 ## 2026-11-29 · 0.9.135 粗采坡度和局部绕山
 
