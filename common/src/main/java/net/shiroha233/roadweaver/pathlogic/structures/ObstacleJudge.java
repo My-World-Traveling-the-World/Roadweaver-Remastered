@@ -257,6 +257,12 @@ public final class ObstacleJudge {
         return snapshot.stopAtVillageBuilding(connection, segments);
     }
 
+    /** 选择替代入口时仍限定在这条连接所属的村庄边界。 */
+    public static BoundingBox villageApproachBox(ServerLevel level, StructureConnection connection,
+                                                 BlockPos position, boolean fromStart) {
+        return requirePlanningSnapshot(level, connection).villageApproachBox(connection, position, fromStart);
+    }
+
     /** 未生成RoadData宽度前使用规划道路半径，避免中心线被当成零宽道路。 */
     public static int planningRoadRadius() {
         int width = Math.max(1, ConfigService.get().roadAppearance().roadWidth());

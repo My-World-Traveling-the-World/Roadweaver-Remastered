@@ -193,6 +193,7 @@ public final class Road {
             var routeTerrain = terrain;
             var preparation = RoadProfileRecovery.solve(segments, width,
                     candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams),
+                    candidate -> tryDryVillageApproaches(candidate, width, cache, streams),
                     (line, station, conflict, accept) -> StructureRepair.tryProfileSurface(line, station, conflict, width, level,
                             connection, cache.getAccurateSampler(level), genConfig.pathfinding(), accept));
             if (preparation.segments() != segments) {
@@ -691,6 +692,21 @@ public final class Road {
             DetailedRoadGenerationStats.recordRoad(System.nanoTime() - roadStartedAt, completed);
             DetailedRoadGenerationStats.logRouteTiming();
         }
+    }
+
+    private List<RoadSegmentPlacement> tryDryVillageApproaches(List<RoadSegmentPlacement> segments, int width,
+            TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams) {
+        var water = FinalRoadWaterValidator.probe(level, cache, streams);
+        var accurate = cache.getAccurateSampler(level);
+        var selected = segments;
+        for (boolean first : new boolean[]{true, false}) {
+            var endpoint = (first ? selected.getFirst() : selected.getLast()).middlePos();
+            var bounds = net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge
+                    .villageApproachBox(level, connection, endpoint, first);
+            selected = VillageDryApproach.tryEnd(selected, first, width, bounds, water, accurate::surfaceHeight);
+        }
+        // 后续仍走原有体积、覆土、净空和保护校验；接入位置改变时调用方会刷新结构证据。
+        return selected;
     }
 
     RoadData tryRiverRepair(RoadData road,

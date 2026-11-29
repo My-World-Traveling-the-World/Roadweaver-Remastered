@@ -117,7 +117,7 @@ final class RawPathSearch {
                 boolean wholeRoad = !routeProfile.hasWater() && waterFraction == 0.0D;
                 var surface = wholeRoad
                         ? CoarseSurfaceDetour.whole(CoarseHeightAwarePlanner.findSurface(level, start, end, terrain, config,
-                                planning.heightAwareStateLimit(), modeRoute, detour))
+                                planning.heightAwareStateLimit(), modeRoute, detour, routeProfile.sketch().gradeDeficit()))
                         : findLandDetour(level, routeProfile, terrain, config,
                                 streams, planning.heightAwareStateLimit(), detour);
                 if (surface != null && (!wholeRoad || !streams.isAvailable() || surface.path().stream().noneMatch(
@@ -403,7 +403,7 @@ final class RawPathSearch {
                 (x, z) -> !terrain.contains(x, z) || terrain.isRoutingWater(x, z)
                         || (rivers && (streams.sample(x, z).inChannel() || streams.sampleLake(x, z).present())),
                 slice -> CoarseHeightAwarePlanner.findSurface(level, slice.getFirst(), slice.getLast(),
-                        terrain, config, stateLimit, slice, detour));
+                        terrain, config, stateLimit, slice, detour, profile.sketch().gradeDeficit()));
     }
 
     /** 粗地形的持续山脊可投影隧道弦；水列受跨越保护，不在这里变山体隧道。
@@ -504,8 +504,10 @@ final class RawPathSearch {
 
     private static List<BlockPos> exportSketch(CoarseProfile profile) {
         int[] counts = profile.sketch().stationCounts();
-        LOGGER.info("【粗规划走廊草图】 road={} culvert={} shortCrossing={} bridge={} tunnel={} slopeDeficit={}",
-                counts[0], counts[1], counts[2], counts[3], counts[4], profile.sketch().gradeDeficit());
+        LOGGER.info("【粗规划走廊草图】 road={} culvert={} shortCrossing={} bridge={} tunnel={} slopeDeficit={} start={} end={}",
+                counts[0], counts[1], counts[2], counts[3], counts[4], profile.sketch().gradeDeficit(),
+                profile.stations().isEmpty() ? null : profile.stations().getFirst(),
+                profile.stations().isEmpty() ? null : profile.stations().getLast());
         return profile.sketch().seedCrossings(profile.stations());
     }
 

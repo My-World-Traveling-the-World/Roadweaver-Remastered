@@ -52,13 +52,33 @@ final class CoarseHeightAwarePlanner {
     /** 地表只展开单层；没找到可验收的候选，仍可由多层分支规划隧道。 */
     static List<BlockPos> findSurface(ServerLevel level, BlockPos start, BlockPos goal, PathTerrainField terrain,
             PathfindingCostConfig config, int maxExpandedStates, List<BlockPos> baseline, double detourMultiplier) {
+        return findSurface(level, start, goal, terrain, config, maxExpandedStates, baseline, detourMultiplier, 0.0D);
+    }
+
+    static List<BlockPos> findSurface(ServerLevel level, BlockPos start, BlockPos goal, PathTerrainField terrain,
+            PathfindingCostConfig config, int maxExpandedStates, List<BlockPos> baseline, double detourMultiplier,
+            double slopeDeficit) {
         double maxLength = 0.0D;
         for (int i = 1; i < baseline.size(); i++) {
             BlockPos a = baseline.get(i - 1), b = baseline.get(i);
             maxLength += Math.hypot(b.getX() - a.getX(), b.getZ() - a.getZ());
         }
         return find(start, goal, terrain, config, Math.min(maxExpandedStates, SURFACE_STATE_LIMIT),
-                true, maxLength * detourMultiplier, level);
+                true, surfaceLengthBudget(maxLength, detourMultiplier, slopeDeficit, surfaceGradeLimit()), level);
+    }
+
+    static double surfaceLengthBudget(double baseline, double multiplier, double deficit, double grade) {
+        double configured = baseline * multiplier;
+        if (!(deficit > 0.0D) || !Double.isFinite(deficit)) return configured;
+        // 高度缺口除以坡度得到至少还缺多少路程；给转弯留余量，但不扩大状态或时间上限。
+        return Math.max(configured, baseline + Math.min(Math.min(baseline, 512.0D), 1.5D * deficit / grade));
+    }
+
+    static double surfaceGradeLimit() {
+        var appearance = ConfigService.get().roadAppearance();
+        double grade = Math.max(0.1D, maxGradeFraction());
+        return appearance.slopeLimitEnabled()
+                ? Math.min(grade, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D) : grade;
     }
 
     private static List<BlockPos> find(BlockPos start, BlockPos goal, PathTerrainField terrain,
@@ -112,13 +132,10 @@ final class CoarseHeightAwarePlanner {
         // accept a slope the post-hoc transition check would reject, so a
         // cliff is crossed by ramp/tunnel/bridge instead of a near-vertical
         // shaft that later grade repair cannot fix.
-        double maxRisePerBlock = Math.max(0.1D, maxGradeFraction());
+        double maxRisePerBlock = surfaceOnly ? surfaceGradeLimit() : Math.max(0.1D, maxGradeFraction());
         int quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
         var appearance = ConfigService.get().roadAppearance();
         boolean byArc = !surfaceOnly || !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
-        if (surfaceOnly && appearance.slopeLimitEnabled()) {
-            maxRisePerBlock = Math.min(maxRisePerBlock, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D);
-        }
 
         while (!open.isEmpty() && expanded < maxExpandedStates) {
             if (surfaceOnly && (expanded & 63) == 0

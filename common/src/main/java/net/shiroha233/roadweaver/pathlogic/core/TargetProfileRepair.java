@@ -68,8 +68,7 @@ final class TargetProfileRepair {
         if (rejectCoveredPin(terrain, constraints, rejected)) return Optional.empty();
         if (constraints.deckFloor() != null) {
             for (int i = 0; i < terrain.length; i++) {
-                if ((crossing == null || !crossing[i]) && constraints.pinned(i)
-                        && constraints.pin()[i] < constraints.deckFloor()[i]) {
+                if (constraints.pinned(i) && constraints.pin()[i] < constraints.deckFloor()[i]) {
                     // 固定入口低于通水净空时必须改线，不能把固定入口抬高或让甲板沉下去。
                     rejected.accept(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, i, i,
                             constraints.deckFloor()[i], constraints.pin()[i]));
@@ -96,7 +95,8 @@ final class TargetProfileRepair {
             // 跨度包含地表洞口；只有真正埋入山体的洞身要求覆土，不能把洞口也压低八格。
             // 候选已标为短跨的站不能再用临时隧道放宽下界。
             boolean deck = constraints.deckFloor() != null && constraints.deckFloor()[i] != Integer.MIN_VALUE;
-            if (deck) excavation[i] = false;
+            // 桥内干列也属于桥面，不能用临时隧道绕过其高度下界。
+            if (deck || crossing != null && crossing[i]) excavation[i] = false;
             covered[i] = constraints.covered(i)
                     || excavation[i] && terrain[i] - preview[i] >= constraints.minCover();
         }
@@ -114,7 +114,7 @@ final class TargetProfileRepair {
                 // 已选隧道的挖深不属于地表路预算；有限高度域仍由本路已采地形限定。
                 lower[i] = floor;
                 tunnelStations++;
-            } else if (preview[i] < lower[i]
+            } else if (preview[i] < lower[i] && !(crossing != null && crossing[i] && lower[i] > terrain[i])
                     && (constraints.deckFloor() == null || constraints.deckFloor()[i] == Integer.MIN_VALUE)) {
                 // 施工端本来接纳有界局部路堑；只补到可行包络所必需的高度，不整体放大玩家设置。
                 if (cut == 0 || (long) terrain[i] - preview[i] > RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH) {

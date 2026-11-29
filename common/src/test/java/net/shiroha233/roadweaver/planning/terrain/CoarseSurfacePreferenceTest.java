@@ -15,6 +15,20 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CoarseSurfacePreferenceTest {
+    @Test void steepApproachCanTakeTheLongerPassWhenAHeightDeficitJustifiesIt() {
+        var terrain = new Field((x, z) -> x >= 24 && x <= 56 && z < 24 ? 92 : 64, false);
+        var direct = stations(10, terrain);
+        // 同一套候选搜索，不加爬升预算走不到山口；对照仍要求实际回到同一终点。
+        assertNull(CoarseHeightAwarePlanner.findSurface(null, direct.getFirst(), direct.getLast(),
+                terrain, config(), 5_000, direct, 1.0D));
+        var detour = CoarseHeightAwarePlanner.findSurface(null, direct.getFirst(), direct.getLast(),
+                terrain, config(), 5_000, direct, 1.0D, 20);
+        assertNotNull(detour);
+        assertEquals(direct.getLast(), detour.getLast());
+        assertTrue(detour.stream().anyMatch(p -> p.getX() == 40 && p.getZ() >= 24));
+        assertEquals(1512, CoarseHeightAwarePlanner.surfaceLengthBudget(1000, 1.25, 500, 0.5));
+    }
+
     @Test void accurateRefreshOfSparseCorridorDoesNotFlattenALegalSlope() {
         // 每 16 格升两格，满足默认纵坡档；若按施工站高差最多一格，峰顶会被削低。
         var terrain = new Field((x, z) -> 64 + 2 * Math.min(x / 16, 6 - x / 16), false);

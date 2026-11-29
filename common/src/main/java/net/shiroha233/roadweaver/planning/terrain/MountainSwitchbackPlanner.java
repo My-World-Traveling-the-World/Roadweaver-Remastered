@@ -96,7 +96,8 @@ final class MountainSwitchbackPlanner {
         double maxLengthMultiplier = coarsePlanning
                 ? (3.0D + switchback) * terrainMultiplier
                 : MAX_ROUTE_LENGTH_MULTIPLIER * terrainMultiplier;
-        double maxBuildableGrade = coarsePlanning ? 0.38D : MAX_BUILDABLE_SURFACE_GRADE;
+        // 粗盘山与地表候选共用坡限，不能把 4 格跨 2 层的合法粗边提前拒掉。
+        double maxBuildableGrade = coarsePlanning ? CoarseHeightAwarePlanner.surfaceGradeLimit() : MAX_BUILDABLE_SURFACE_GRADE;
         double acceptedImprovement = coarsePlanning ? 0.03D : ACCEPTED_MAX_GRADE_IMPROVEMENT;
         if (candidate.length() > primary.length() * maxLengthMultiplier
                 || (primary.maxGrade() > maxBuildableGrade

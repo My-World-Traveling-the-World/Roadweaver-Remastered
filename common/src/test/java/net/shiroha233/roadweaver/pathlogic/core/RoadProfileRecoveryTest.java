@@ -13,6 +13,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
+    @Test void floodedVillageBoundaryUsesTheSameSideDryLandingAndKeepsTheTail() {
+        var road = PathPostProcessor.rasterizeStations(
+                IntStream.rangeClosed(1, 18).mapToObj(x -> new BlockPos(x, 64, 0)).toList(), 3);
+        var village = new net.minecraft.world.level.levelgen.structure.BoundingBox(-10, 0, -12, 0, 100, 12);
+        var water = (net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Probe) (x, z) ->
+                x <= 2 && Math.abs(z) < 3
+                        ? net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water.wet(63, 40)
+                        : net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water.dry();
+        var candidate = VillageDryApproach.tryEnd(road, true, 3, village, water, (x, z) -> 64);
+        assertNotSame(road, candidate);
+        assertEquals(1, candidate.getFirst().middlePos().getX());
+        assertTrue(candidate.getFirst().positions().stream().noneMatch(p -> water.at(p.getX(), p.getZ()).water()));
+        assertTrue(candidate.stream().allMatch(s -> s.middlePos().getX() > 0));
+        assertSame(road.getLast(), candidate.getLast());
+        // 全是水时不得生成悬空的“旱岸入口”。
+        assertSame(road, VillageDryApproach.tryEnd(road, true, 3, village,
+                (x, z) -> net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water.wet(63, 40), (x, z) -> 64));
+    }
+
     private static final List<BlockPos> STRAIGHT = IntStream.rangeClosed(0, 12)
             .mapToObj(x -> new BlockPos(x, 64, 0)).toList();
     private static final List<BlockPos> AROUND = List.of(STRAIGHT.getFirst(), new BlockPos(2, 64, 3),

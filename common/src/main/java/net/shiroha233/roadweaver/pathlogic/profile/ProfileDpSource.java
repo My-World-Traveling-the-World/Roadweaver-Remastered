@@ -9,17 +9,16 @@ import java.util.Optional;
  * <h2>为什么必须和旧实现无关</h2>
  * <p>AB 双跑的目的是判断新解是否更好。如果新解的输入里掺了旧实现的输出
  * （例如借用旧剖面在桥两端的锚点），那对比就失去意义 —— 新解只是在复现旧解。
- * 所以这里的桥段处理只用<b>地形</b>信息：桥段取两端地形的直线内插。</p>
+ * 所以桥段窗口只读地形和采样净空，不借用旧剖面的高度。</p>
  *
  * <h2>窗口口径</h2>
  * <ul>
  *   <li>普通站：{@code [terrain − maxCut, terrain + maxFill]} —— 允许的挖填方上限；</li>
- *   <li>桥面站：钉死在两端地形的直线内插值（桥面本来就该是一条直坡或平线）；</li>
- *   <li>隧道站：暂不特殊处理（隧道属于 S4「桥隧并入同一 DAG」的范畴）。</li>
+ *   <li>水桥：净空是下界，桥内干列跟桥面，外侧旱岸参与切填接坡；</li>
+ *   <li>隧道：覆土是硬上界。</li>
  * </ul>
  *
- * <p>把桥段钉成直线内插是刻意的简化：它让 DP 在桥段退化成「只求解两端之间的
- * 过渡」，从而把对比聚焦在<b>普通路段的剖面质量</b>上，而不是考我桥该怎么设计。</p>
+ * <p>无水位证据的跨越保留地形弦线契约，避免把干跨当作水桥。</p>
  */
 public final class ProfileDpSource {
 
@@ -124,7 +123,7 @@ public final class ProfileDpSource {
      * 构造问题。
      *
      * @param terrainY  每站地面高度
-     * @param crossing  每站是否位于桥/跨水上（决定是否钉成直线）
+     * @param crossing  每站是否位于桥段（包括可能的旱岸与桥内干列）
      * @param maxCut    允许的最大挖方深度（格）
      * @param maxFill   允许的最大填方高度（格）
      * @param maxStep   相邻站最大高度差（格）
@@ -210,52 +209,13 @@ public final class ProfileDpSource {
             fixed[i] = true;
             lo[i] = v;
             hi[i] = v;
-            if ((crossing == null || !crossing[i]) && constraints.deckFloor() != null) {
+            if (constraints.deckFloor() != null) {
+                // 入口锁高和桥面净空同时有效；互相冲突需要换接入方式。
                 lo[i] = Math.max(v, constraints.deckFloor()[i]);
+                hi[i] = lo[i]; // 固定值仍是 pin，落在窗口外会得到正常无解，而不是非法窗口异常。
             }
         }
-        // 桥段钉成两端地形直线内插
-        int i = 0;
-        while (i < n) {
-            if (crossing == null || !crossing[i]) {
-                i++;
-                continue;
-            }
-            int start = i;
-            while (i < n && crossing[i]) i++;
-            int end = i - 1;
-            int a = terrainY[start];
-            int b = terrainY[end];
-            int len = end - start;
-            for (int k = start; k <= end; k++) {
-                // ★ 契约 ①②（结构边界锁定 / 未知端点共享高度）优先于「桥段钉成直线」。
-                //
-                // 这一段曾经无条件写 pin/lo/hi，把前面刚写好的 pin 顶掉 ——
-                // 2026-11-13 独立审计实测：`terrain=70, tunnel=0..2, pin[0]=62` 时
-                // 输出是 `[70,70,70,70,70]`，锁定点被悄悄丢弃；pin 值若再高一点还会
-                // 触发构造期的「钉住 vs 覆土」矛盾异常，被上层 catch 吞掉后整条路静默回落。
-                // 这正是旧版 0.8.369 记录过的「锁定 407、实际 389」那类接缝错位。
-                if (constraints.pinned(k)) continue;
-                int chord = len == 0 ? a : a + Math.round((b - a) * (k - start) / (float) len);
-                // ★ 桥面高度下界：crossing 段不得低于「最高水位 + 净空」。
-                //
-                // 这一行是「重构」与「补丁」的分界线。旧版的做法是：先按地形算出剖面，
-                // 再在后处理里用 applyFixedRange 把桥面整段抬到水位以上 —— 那是补丁，
-                // 因为它是在**已经违反物理约束之后**去修正，修正之后的坡度约束全部失效。
-                // 这里把它变成**求解前就已知的下界**：DP 在满足坡度上限的前提下，
-                // 自己决定从哪里开始爬、爬多快。桥面依然平（同一水位段下界相同），
-                // 但过渡段由 DP 统一安排，不再需要事后再贴一遍坡。
-                int[] floor = constraints.deckFloor();
-                if (floor != null && k < floor.length && floor[k] != Integer.MIN_VALUE
-                        && floor[k] > chord) {
-                    chord = floor[k];
-                }
-                pin[k] = chord;
-                fixed[k] = true;
-                lo[k] = chord;
-                hi[k] = chord;
-            }
-        }
+        BridgeProfileWindows.apply(terrainY, crossing, maxFill, constraints, lo, hi, pin, fixed);
         return new ProfileDpSolver.Problem(lo, hi, null, maxStep, pin, maxStepPerTwo, fixed);
     }
 

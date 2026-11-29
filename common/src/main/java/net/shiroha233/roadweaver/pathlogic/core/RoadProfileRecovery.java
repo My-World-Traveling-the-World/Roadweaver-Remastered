@@ -1,7 +1,11 @@
 /* 文件职责：真实纵断面拒绝后，复核同端点的地表候选。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.function.ToIntBiFunction;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -24,10 +28,27 @@ final class RoadProfileRecovery {
 
     static Profile solve(List<RoadSegmentPlacement> segments, int width,
             Function<List<RoadSegmentPlacement>, Profile> profiles, Search search) {
+        return solve(segments, width, profiles, Function.identity(), search);
+    }
+
+    static Profile solve(List<RoadSegmentPlacement> segments, int width,
+            Function<List<RoadSegmentPlacement>, Profile> profiles,
+            Function<List<RoadSegmentPlacement>, List<RoadSegmentPlacement>> landing, Search search) {
         try {
             return profiles.apply(segments);
         } catch (ProfileConflict.Rejected failure) {
             var conflict = failure.conflict();
+            // 只有锁高冲突时才补采村口；换入口后重新判跨度及纵断面，不能搬用原路线的高度。
+            if (conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT) {
+                var candidate = landing.apply(segments);
+                if (candidate != segments) {
+                    try {
+                        return profiles.apply(candidate);
+                    } catch (ProfileConflict.Rejected refused) {
+                        Road.LOGGER.info("【替代旱岸入口仍不可施工，继续有界绕行】 原因={}", refused.conflict());
+                    }
+                }
+            }
             var line = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
             int station = repairStation(conflict, line.size());
             if (station < 0) throw failure;
@@ -90,5 +111,63 @@ final class RoadProfileRecovery {
 
     private static boolean sameColumn(BlockPos a, BlockPos b) {
         return a.getX() == b.getX() && a.getZ() == b.getZ();
+    }
+}
+
+/** 在落水的村庄边界附近找旱岸，只替换能接回原路的端部。 */
+final class VillageDryApproach {
+    private static final int RADIUS = 24;
+    private static final int LANDING_REACH = 2;
+
+    private VillageDryApproach() {}
+
+    static List<RoadSegmentPlacement> tryEnd(List<RoadSegmentPlacement> road, boolean fromStart, int width,
+            BoundingBox village, CulvertPlanner.Probe water, ToIntBiFunction<Integer, Integer> height) {
+        if (village == null || road.size() < 9) return road;
+        BlockPos end = (fromStart ? road.getFirst() : road.getLast()).middlePos();
+        if (!water.at(end.getX(), end.getZ()).water()) return road;
+        int x = end.getX(), z = end.getZ();
+        // 只沿已经选中的这一侧找岸，不穿进村庄或凭空跳到包围盒另一边。
+        boolean byX = x < village.minX() || x > village.maxX();
+        if (!byX && z >= village.minZ() && z <= village.maxZ()) return road;
+        int edge = byX ? (x < village.minX() ? village.minX() - 1 : village.maxX() + 1)
+                : (z < village.minZ() ? village.minZ() - 1 : village.maxZ() + 1);
+        if (Math.abs((byX ? x : z) - edge) > LANDING_REACH) return road;
+
+        for (int offset = 1; offset <= RADIUS; offset++) {
+            for (int sign = -1; sign <= 1; sign += 2) {
+                int side = (byX ? z : x) + offset * sign;
+                if (side < (byX ? village.minZ() : village.minX())
+                        || side > (byX ? village.maxZ() : village.maxX())) continue;
+                int ax = byX ? edge : side, az = byX ? side : edge;
+                var column = water.at(ax, az);
+                if (!column.available() || column.water()) continue;
+                var bank = new BlockPos(ax, height.applyAsInt(ax, az), az);
+                int join = Math.min(road.size() / 3, RADIUS);
+                int index = fromStart ? join : road.size() - 1 - join;
+                var anchor = road.get(index).middlePos();
+                // 两个端点均在村庄同一侧，连接不会穿过村庄包围盒。
+                if ((byX ? x < village.minX() && anchor.getX() >= village.minX()
+                        || x > village.maxX() && anchor.getX() <= village.maxX()
+                        : z < village.minZ() && anchor.getZ() >= village.minZ()
+                        || z > village.maxZ() && anchor.getZ() <= village.maxZ())) continue;
+                var lead = PathMetricsOps.rasterizeLocalRepair(List.of(bank, anchor), width);
+                if (lead.size() < 2 || lead.getFirst().positions().stream().anyMatch(p -> {
+                    var footprint = water.at(p.getX(), p.getZ());
+                    return !footprint.available() || footprint.water();
+                })) continue;
+                var candidate = new ArrayList<RoadSegmentPlacement>(road.size() - join + lead.size());
+                // 保留原走廊的接回站和其余占地；另一端按照原路线顺序拼接。
+                if (fromStart) {
+                    candidate.addAll(lead.subList(0, lead.size() - 1));
+                    candidate.addAll(road.subList(index, road.size()));
+                } else {
+                    candidate.addAll(road.subList(0, index + 1));
+                    candidate.addAll(lead.subList(0, lead.size() - 1).reversed());
+                }
+                return List.copyOf(candidate);
+            }
+        }
+        return road;
     }
 }

@@ -42,9 +42,10 @@ final class ProfileDpSourceTest {
                 new boolean[]{true, false, false, false, false, false, false});
         var bounds = ProfileDpSource.prepareBounds(terrain, crossing, 4, 3, 2, 3, constraints);
         assertArrayEquals(new int[]{-7, 5, 6, 1, 2, 8, 6}, bounds.lo());
-        assertArrayEquals(new int[]{-7, 5, 6, 8, 2, 15, 6}, bounds.hi());
-        assertArrayEquals(new int[]{-7, 5, 6, -1, -1, -1, -1}, bounds.pin());
-        assertArrayEquals(new boolean[]{true, true, true, false, false, false, false}, bounds.pinnedStations());
+        // 水位给桥面窗口，不再把两站伪装成结构固定点。
+        assertArrayEquals(new int[]{-7, 8, 9, 8, 2, 15, 6}, bounds.hi());
+        assertArrayEquals(new int[]{-7, -1, -1, -1, -1, -1, -1}, bounds.pin());
+        assertArrayEquals(new boolean[]{true, false, false, false, false, false, false}, bounds.pinnedStations());
         org.junit.jupiter.api.Assertions.assertNull(bounds.cost(), "窗口检查不得分配被丢弃的代价矩阵");
         var prepared = ProfileDpSource.prepare(terrain, crossing, 4, 3, 2, 3, constraints);
         var full = prepared.problem();
@@ -436,6 +437,37 @@ final class ProfileDpSourceTest {
         for (int i = 2; i <= 4; i++) {
             assertEquals(p[1], p[i], "桥段应当等高（下界相同）：index=" + i);
         }
+    }
+
+    @Test
+    void wetBridgeAllowsCutAndFillOnTheDryApproachesAndKeepsTheSandbarOnDeck() {
+        int none = Integer.MIN_VALUE;
+        int[] terrain = {63, 63, 63, 52, 53, 63, 54, 53, 70, 70, 70};
+        boolean[] bridge = {false, true, true, true, true, true, true, true, true, true, false};
+        int[] floor = {none, none, none, 65, 65, none, 65, 65, none, none, none};
+        var c = new ProfileDpSource.Constraints(null, null, 0, floor);
+        var profile = ProfileDpSource.solve(terrain, bridge, 5, 4, 1, 1, c).orElseThrow();
+        // 与水相连的旱沙洲不能降低桥面，外侧低岸允许填方、高岸允许切方。
+        for (int i = 3; i <= 7; i++) assertTrue(profile[i] >= 65);
+        assertTrue(profile[2] > terrain[2]);
+        assertTrue(profile[8] < terrain[8]);
+        for (int i = 2; i < profile.length; i++) {
+            assertTrue(Math.abs(profile[i] - profile[i - 1]) <= 1);
+            assertTrue(Math.abs(profile[i] - profile[i - 2]) <= 1);
+        }
+    }
+
+    @Test
+    void wetPinnedEntranceDoesNotOverrideRequiredClearance() {
+        int none = Integer.MIN_VALUE;
+        int[] terrain = {63, 52, 52, 64, 64};
+        var floor = new int[]{65, 65, 65, none, none};
+        var pin = new int[]{63, -1, -1, -1, -1};
+        var c = new ProfileDpSource.Constraints(pin, null, 0, floor);
+        // 用同样的水面与陆地作正对照，只有错误入口锁高会拒绝。
+        assertTrue(ProfileDpSource.solve(terrain, new boolean[]{true, true, true, false, false}, 5, 4, 1, 1,
+                new ProfileDpSource.Constraints(null, null, 0, floor)).isPresent());
+        assertTrue(ProfileDpSource.solve(terrain, new boolean[]{true, true, true, false, false}, 5, 4, 1, 1, c).isEmpty());
     }
 
     /**
