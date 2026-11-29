@@ -95,7 +95,9 @@ public final class CoarseTerrainRegionSampler {
         if (tiles.isEmpty()) {
             throw new IllegalArgumentException("coarse region has no terrain tiles");
         }
-        return new CoarseTerrainRegion(bounds, level.getSeaLevel(), tiles);
+        // 这里只传噪声单元宽度，不增加任何地形取样或修改瓦片文件。
+        return new CoarseTerrainRegion(bounds, level.getSeaLevel(), tiles,
+                net.shiroha233.roadweaver.pathfinding.sampling.FastHeightSampler.verticalSampleStep(level));
     }
 
     private static Map<CoarseTerrainTileKey, CoarseTerrainTile> loadTiles(ServerLevel level,

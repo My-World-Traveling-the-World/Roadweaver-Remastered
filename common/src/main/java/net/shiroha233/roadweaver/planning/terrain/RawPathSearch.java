@@ -108,21 +108,28 @@ final class RawPathSearch {
                     profileMode, tendency, step);
             boolean transitionProblem = routeProfile.sketch().gradeDeficit() > 0.0D;
             boolean structureProblem = hasCoarseStructureConflict(modeRoute, terrain, step);
-            // 已在跨水的路线保留原桥梁选择。纯陆山段才在进入多层搜索前试一次地表绕坡。
+            // 共用跨越走廊不改线；开局有独立过水段时仍可只重搜无关的陆地山坡。
             var sharedCrossing = config.corridorAttract();
             if (planning.coarseHeightAwareEnabled() && profileMode.prefersExistingSurface()
-                    && (routeProfile.needsTunnel() || transitionProblem) && !routeProfile.hasWater() && waterFraction == 0.0D
+                    && (routeProfile.needsTunnel() || transitionProblem)
                     && (sharedCrossing == null || sharedCrossing.isEmpty())) {
-                var surface = CoarseHeightAwarePlanner.findSurface(level, start, end, terrain, config,
-                        planning.heightAwareStateLimit(), modeRoute,
-                        ConfigService.get().terrainProfile().mountainDetourMultiplier());
-                if (surface != null && (!streams.isAvailable() || surface.stream().noneMatch(
+                double detour = ConfigService.get().terrainProfile().mountainDetourMultiplier();
+                boolean wholeRoad = !routeProfile.hasWater() && waterFraction == 0.0D;
+                var surface = wholeRoad
+                        ? CoarseSurfaceDetour.whole(CoarseHeightAwarePlanner.findSurface(level, start, end, terrain, config,
+                                planning.heightAwareStateLimit(), modeRoute, detour))
+                        : findLandDetour(level, routeProfile, terrain, config,
+                                streams, planning.heightAwareStateLimit(), detour);
+                if (surface != null && (!wholeRoad || !streams.isAvailable() || surface.path().stream().noneMatch(
                         p -> streams.sample(p.getX(), p.getZ()).inChannel()))) {
-                    var surfaceProfile = applyCoarseTerrainModes(surface, terrain, config, streams);
-                    if (!surfaceProfile.needsTunnel() && surfaceProfile.sketch().gradeDeficit() == 0.0D) {
-                        LOGGER.info("【粗规划优先采用地表绕坡】 originalNodes={} surfaceNodes={} step={}",
-                                modeRoute.size(), surface.size(), step);
-                        RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, false));
+                    var surfaceProfile = applyCoarseTerrainModes(surface.path(), terrain, config, streams,
+                            surface.from(), surface.to());
+                    if (surfaceProfile.sketch() != null && (wholeRoad
+                            ? !surfaceProfile.needsTunnel() && surfaceProfile.sketch().gradeDeficit() == 0.0D
+                            : surface.improves(routeProfile, surfaceProfile))) {
+                        LOGGER.info("【粗规划优先采用地表绕坡】 originalNodes={} surfaceNodes={} step={} wholeRoad={}",
+                                modeRoute.size(), surface.path().size(), step, wholeRoad);
+                        RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, surfaceProfile.needsTunnel()));
                         return exportSketch(surfaceProfile);
                     }
                 }
@@ -388,6 +395,17 @@ final class RawPathSearch {
     /** 提示剖面对应自己的原始站序；两次搜索生成的不同站序不能逐索引对比。 */
     record CoarseProfile(List<BlockPos> surface, List<BlockPos> stations, boolean needsTunnel, boolean hasWater, CoarseRouteSketch sketch) {}
 
+    static CoarseSurfaceDetour findLandDetour(ServerLevel level, CoarseProfile profile, PathTerrainField terrain,
+            PathfindingCostConfig config, StreamsReflowingCompat.SamplingSession streams, int stateLimit, double detour) {
+        // 编排层提供正式水体和寻路查询；窗口选择及拼接本身不依赖世界。
+        boolean rivers = streams != null && streams.isAvailable();
+        return CoarseSurfaceDetour.landSection(profile, terrain::isRoutingWater,
+                (x, z) -> !terrain.contains(x, z) || terrain.isRoutingWater(x, z)
+                        || (rivers && (streams.sample(x, z).inChannel() || streams.sampleLake(x, z).present())),
+                slice -> CoarseHeightAwarePlanner.findSurface(level, slice.getFirst(), slice.getLast(),
+                        terrain, config, stateLimit, slice, detour));
+    }
+
     /** 粗地形的持续山脊可投影隧道弦；水列受跨越保护，不在这里变山体隧道。
  *
      * Carries an inexpensive mountain decision into the persisted coarse
@@ -400,6 +418,16 @@ final class RawPathSearch {
                                                            PathTerrainField terrain,
                                                            PathfindingCostConfig config,
                                                            StreamsReflowingCompat.SamplingSession streams) {
+        return applyCoarseTerrainModes(path, terrain, config, streams, false);
+    }
+
+    static CoarseProfile applyCoarseTerrainModes(List<BlockPos> path, PathTerrainField terrain,
+            PathfindingCostConfig config, StreamsReflowingCompat.SamplingSession streams, boolean acceptedSurfaceWindow) {
+        return applyCoarseTerrainModes(path, terrain, config, streams, 0, acceptedSurfaceWindow ? path.size() : 0);
+    }
+
+    static CoarseProfile applyCoarseTerrainModes(List<BlockPos> path, PathTerrainField terrain,
+            PathfindingCostConfig config, StreamsReflowingCompat.SamplingSession streams, int surfaceFrom, int surfaceTo) {
         // 短线也要给出水域模式；隧道求解器本身会跳过节点不足的输入。
         int size = path.size();
         int[] sampledTerrain = new int[size];
@@ -409,6 +437,12 @@ final class RawPathSearch {
         boolean hasWater = false;
         try {
             double grade = CoarseHeightAwarePlanner.maxGradeFraction();
+            var cfg = ConfigService.get();
+            var planning = cfg.planning();
+            var appearance = cfg.roadAppearance();
+            boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
+            double draftGrade = appearance.slopeLimitEnabled()
+                    ? Math.min(grade, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D) : grade;
             // 过水列不参与山体隧道预检；桥深与后续提取使用同一趋势口径。
             for (int i = 0; i < size; i++) {
                 BlockPos point = path.get(i);
@@ -426,11 +460,18 @@ final class RawPathSearch {
                 }
                 crossings[i] = depth[i] > 0;
                 hasWater |= crossings[i];
+                // 仅接收地表搜索在对应量化窗口内求出的高程；普通路径 Y 和水位一律不从提示覆盖。
+                boolean surfaceStation = i >= surfaceFrom && i < surfaceTo;
+                if (surfaceStation && !crossings[i] && point.getY() >= sampledTerrain[i]
+                        && point.getY() - sampledTerrain[i] < terrain.verticalSampleStep()) {
+                    sampledTerrain[i] = point.getY();
+                }
                 if (i > 0) {
                     var previous = path.get(i - 1);
-                    // 轴向与斜向按真实水平距离许可升高，与高度候选的格/格坡限一致。
-                    rise[i] = (int) Math.floor(grade * Math.hypot(
-                            point.getX() - previous.getX(), point.getZ() - previous.getZ()));
+                    // 隧道预检沿用原地形坡率；地表候选不重复以未恢复的粗台阶判断。
+                    boolean surfaceEdge = surfaceStation && i > surfaceFrom;
+                    rise[i] = (int) Math.floor((surfaceEdge ? draftGrade : grade)
+                            * CoarseRouteSketch.gradeDistance(previous, point, !surfaceEdge || byArc));
                 }
             }
             int[] tunnelAwareProfile = RoadGradePlanner.planCoarseTerrainProfile(sampledTerrain, crossings, rise);
@@ -446,17 +487,12 @@ final class RawPathSearch {
                 LOGGER.info("【粗规划桥隧模式预检统计】 " + "RoadWeaver coarse terrain mode precheck: tunnelCandidateStations={} totalStations={} step={}",
                         changed, size, config.effectivePathGridStep());
             }
-            var cfg = ConfigService.get();
-            var planning = cfg.planning();
-            var appearance = cfg.roadAppearance();
             // 初筛看坡限和挖填窗口；精修仍以真实结构入口、占地与地形为准。
-            double draftGrade = appearance.slopeLimitEnabled()
-                    ? Math.min(grade, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D) : grade;
             var sketch = CoarseRouteSketch.build(path, sampledTerrain, tunnelAwareProfile, waterTop, depth,
                     planning.surfaceCutMaxBlocks(), planning.surfaceFillMaxBlocks(),
                     planning.mountainOverburdenBlocks(), draftGrade, 12,
                     appearance.culvertEnabled() ? appearance.culvertMaxStations() : 0, appearance.culvertMaxWaterDepth(),
-                    planning.dryDepressionBridgeDepth());
+                    planning.dryDepressionBridgeDepth(), byArc);
             return new CoarseProfile(path, List.copyOf(result), changed > 0, hasWater, sketch);
         } catch (RuntimeException failure) {
             LOGGER.debug("【粗规划桥隧模式预检已跳过】 " + "RoadWeaver coarse terrain mode precheck skipped", failure);

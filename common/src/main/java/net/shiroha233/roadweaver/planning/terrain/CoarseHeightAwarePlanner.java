@@ -113,6 +113,12 @@ final class CoarseHeightAwarePlanner {
         // cliff is crossed by ramp/tunnel/bridge instead of a near-vertical
         // shaft that later grade repair cannot fix.
         double maxRisePerBlock = Math.max(0.1D, maxGradeFraction());
+        int quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
+        var appearance = ConfigService.get().roadAppearance();
+        boolean byArc = !surfaceOnly || !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
+        if (surfaceOnly && appearance.slopeLimitEnabled()) {
+            maxRisePerBlock = Math.min(maxRisePerBlock, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D);
+        }
 
         while (!open.isEmpty() && expanded < maxExpandedStates) {
             if (surfaceOnly && (expanded & 63) == 0
@@ -123,7 +129,10 @@ final class CoarseHeightAwarePlanner {
             Double known = best.get(current.key());
             if (known == null || current.cost() > known + 0.0001D) continue;
             if (current.x() == goalX && current.z() == goalZ) {
-                return reconstruct(current, goalX, goalY, goalZ);
+                var path = reconstruct(current, goalX, goalY, goalZ);
+                // 回推的高度可能比粗格点高，发布候选前按真实草图高程重验同一保护。
+                if (quantization == 0 || reconstructedIsClear(path, blocks, step)) return path;
+                continue;
             }
             expanded++;
 
@@ -132,6 +141,9 @@ final class CoarseHeightAwarePlanner {
                 int nextZ = current.z() + DIRECTIONS[direction][1] * step;
                 if (!corridor.contains(nextX, nextZ) || !terrain.contains(nextX, nextZ)) continue;
                 double horizontal = Math.hypot(nextX - current.x(), nextZ - current.z());
+                // 默认坡限按站计；斜走的栅格不会凭空多出 √2 倍的可铺站数。
+                double gradeDistance = byArc ? horizontal : step;
+                int riseBudget = (int)Math.floor(maxRisePerBlock * gradeDistance);
                 double length = current.length + horizontal;
                 if (surfaceOnly && (length + Math.hypot(goalX - nextX, goalZ - nextZ) > maxLength
                         || terrain.isColumnWater(nextX, nextZ)
@@ -145,8 +157,12 @@ final class CoarseHeightAwarePlanner {
                     int nextY = goalColumn ? goalY
                             : startColumn ? startY
                             : surfaceOnly ? terrainY : Math.max(COARSE_MIN_BUILD_Y, terrainY + verticalOffsets[candidateIndex]);
-                    int rise = Math.abs(nextY - current.y());
-                    if (rise > maxRisePerBlock * horizontal) continue;
+                    int surfaceTop = goalColumn || startColumn ? nextY : nextY + quantization;
+                    // 传递前面整条路径的可达高程区间，不能每过一站就重新领取量化余量。
+                    int low = Math.max(nextY, current.low - riseBudget);
+                    int high = Math.min(surfaceTop, current.high + riseBudget);
+                    if (low > high) continue;
+                    int rise = Math.max(0, Math.max(nextY - current.high, current.low - surfaceTop));
 
                     BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
                     BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
@@ -181,17 +197,27 @@ final class CoarseHeightAwarePlanner {
                             + deviation
                             + obstaclePenalty;
 
-                    StateKey key = new StateKey(nextX, nextY, nextZ, direction);
+                    // 同坐标但可达区间不同，后续能接的坡也不同，不能互相覆盖。
+                    StateKey key = new StateKey(nextX, low, high, nextZ, direction);
                     Double old = best.get(key);
                     if (old != null && old <= nextCost) continue;
                     Node next = new Node(nextX, nextY, nextZ, direction, nextCost,
-                            nextCost + heuristic(nextX, nextZ, goalX, goalZ, config), current, length);
+                            nextCost + heuristic(nextX, nextZ, goalX, goalZ, config), current, length, low, high);
                     best.put(key, nextCost);
                     open.add(next);
                 }
             }
         }
         return null;
+    }
+
+    private static boolean reconstructedIsClear(List<BlockPos> path,
+            java.util.function.Predicate<BlockPos> blocks, int step) {
+        for (int i = 1; i < path.size(); i++) {
+            if (blocks.test(path.get(i)) || PathfindingHelper.edgeIntersectsPlanningObstacle(
+                    path.get(i - 1), path.get(i), step, blocks)) return false;
+        }
+        return true;
     }
 
     /** 搜索和过渡共用坡度上限，配置不可取时使用同一默认比例。 */
@@ -230,8 +256,11 @@ final class CoarseHeightAwarePlanner {
                                               int goalY,
                                               int goalZ) {
         List<BlockPos> path = new ArrayList<>();
+        int y = goalY;
         for (Node node = goal; node != null; node = node.parent()) {
-            path.add(new BlockPos(node.x(), node.y(), node.z()));
+            // 从锁定的终点回推一组满足整线窗口的高程，不把量化台阶重新写回草图。
+            y = Math.clamp(y, node.low, node.high);
+            path.add(new BlockPos(node.x(), y, node.z()));
         }
         Collections.reverse(path);
         if (path.isEmpty()) return null;
@@ -257,7 +286,7 @@ final class CoarseHeightAwarePlanner {
                 : Math.abs((x - startX) * dz - (z - startZ) * dx) / length;
     }
 
-    private record StateKey(int x, int y, int z, int direction) {
+    private record StateKey(int x, int low, int high, int z, int direction) {
     }
 
     private static final class Node {
@@ -269,9 +298,16 @@ final class CoarseHeightAwarePlanner {
         private final double score;
         private final Node parent;
         private final double length;
+        private final int low;
+        private final int high;
 
         private Node(int x, int y, int z, int direction, double cost,
                      double score, Node parent, double length) {
+            this(x, y, z, direction, cost, score, parent, length, y, y);
+        }
+
+        private Node(int x, int y, int z, int direction, double cost,
+                     double score, Node parent, double length, int low, int high) {
             this.x = x;
             this.y = y;
             this.z = z;
@@ -280,6 +316,8 @@ final class CoarseHeightAwarePlanner {
             this.score = score;
             this.parent = parent;
             this.length = length;
+            this.low = low;
+            this.high = high;
         }
 
         private int x() { return x; }
@@ -289,7 +327,7 @@ final class CoarseHeightAwarePlanner {
         private double cost() { return cost; }
         private double score() { return score; }
         private Node parent() { return parent; }
-        private StateKey key() { return new StateKey(x, y, z, direction); }
+        private StateKey key() { return new StateKey(x, low, high, z, direction); }
     }
 
     private record Corridor(int startX, int startZ, int goalX, int goalZ,

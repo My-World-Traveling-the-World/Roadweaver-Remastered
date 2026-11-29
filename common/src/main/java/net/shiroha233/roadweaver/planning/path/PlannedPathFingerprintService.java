@@ -17,8 +17,8 @@ import java.util.Objects;
  * 待生成路径的配置身份计算服务。
  */
 public final class PlannedPathFingerprintService {
-    // 非网格端点也能启用盘山改线；旧待施工草图不能越过新的走廊规划，磁盘格式不变。
-    private static final String DOMAIN = "roadweaver:planned_path:v8";
+    // 粗规划接坡和斜向站数变更；只隔离待施工草图，不改道路或瓦片磁盘格式。
+    private static final String DOMAIN = "roadweaver:planned_path:v9";
 
     private PlannedPathFingerprintService() {}
 

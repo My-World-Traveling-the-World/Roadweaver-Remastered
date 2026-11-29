@@ -38,6 +38,11 @@ public final class FastHeightSampler {
         return new FastHeightSampler(router.initialDensityWithoutJaggedness(), settings);
     }
 
+    /** 粗 CPU/GPU 高度都按噪声单元步进；地表坡度搜索需要知道这个量化单位。 */
+    public static int verticalSampleStep(ServerLevel level) {
+        return getNoiseSettings(level).getCellHeight();
+    }
+
     public int sampleHeight(int x, int z) {
         int alignedX = (x >> 2) << 2;
         int alignedZ = (z >> 2) << 2;

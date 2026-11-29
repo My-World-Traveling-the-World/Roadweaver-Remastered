@@ -34,6 +34,9 @@ public interface PathTerrainField {
 
     int step();
 
+    /** 只让明确按该单位向下取样的粗地形提供量化窗口；精采仍按实际高程判断。 */
+    default int verticalSampleStep() { return 1; }
+
     /**
      * 当前坐标的高度、水体与生物群系数据是否来自精确采样。
      */

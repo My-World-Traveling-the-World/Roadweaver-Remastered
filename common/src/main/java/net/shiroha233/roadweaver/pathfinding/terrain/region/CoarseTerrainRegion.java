@@ -25,10 +25,16 @@ public final class CoarseTerrainRegion implements PathTerrainField {
     private int[] terrainArgb;
     private Map<CoarseTerrainTileKey, CoarseTerrainTile> tiles;
     private final int tileSizeChunks;
+    private final int verticalSampleStep;
 
     public CoarseTerrainRegion(CoarseRegionBounds bounds,
                                int seaLevel,
                                Map<CoarseTerrainTileKey, CoarseTerrainTile> tiles) {
+        this(bounds, seaLevel, tiles, 1);
+    }
+
+    CoarseTerrainRegion(CoarseRegionBounds bounds, int seaLevel,
+                        Map<CoarseTerrainTileKey, CoarseTerrainTile> tiles, int verticalSampleStep) {
         if (bounds == null || tiles == null || tiles.isEmpty()) {
             throw new IllegalArgumentException("coarse region tiles must not be empty");
         }
@@ -40,6 +46,7 @@ public final class CoarseTerrainRegion implements PathTerrainField {
         this.terrainArgb = null;
         this.tiles = Map.copyOf(tiles);
         this.tileSizeChunks = resolveTileSizeChunks(this.tiles);
+        this.verticalSampleStep = verticalSampleStep;
     }
 
     public CoarseTerrainRegion(CoarseRegionBounds bounds,
@@ -56,6 +63,7 @@ public final class CoarseTerrainRegion implements PathTerrainField {
         this.terrainArgb = terrainArgb;
         this.tiles = null;
         this.tileSizeChunks = 0;
+        this.verticalSampleStep = 1;
         int expected = Math.toIntExact(bounds.sampleCount());
         if (heights.length != expected || oceanFloors.length != expected
                 || flags.length != expected || terrainArgb.length != expected) {
@@ -169,6 +177,11 @@ public final class CoarseTerrainRegion implements PathTerrainField {
     @Override
     public int step() {
         return bounds.step();
+    }
+
+    @Override
+    public int verticalSampleStep() {
+        return verticalSampleStep;
     }
 
     /**

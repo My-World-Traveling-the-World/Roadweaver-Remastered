@@ -85,6 +85,68 @@ final class CoarseSurfacePreferenceTest {
         }
     }
 
+    @Test void quantizedGentleSlopeReachesTheGoalButSustainedCliffDoesNot() {
+        var config = config();
+        config.setPathGridStep(4);
+        // 两个夹具都有 ΔY=4 的邻边；真陡坡靠连续台阶收窄可行区间，与孤立台阶不同。
+        var gentle = new QuantizedSlope(x -> 64 + 4 * (x / 20));
+        var cliff = new QuantizedSlope(x -> 64 + Math.max(0, x - 12));
+        var draft = IntStream.rangeClosed(0, 16).mapToObj(i -> new BlockPos(i * 4, gentle.height(i * 4, 0), 0)).toList();
+        assertEquals(4, gentle.height(20, 0) - gentle.height(16, 0));
+        var found = CoarseHeightAwarePlanner.findSurface(null, draft.getFirst(), draft.getLast(),
+                gentle, config, 4_000, draft, 1.0D);
+        assertNotNull(found, "不能把量化后的一次四格跃升误当成垂直山崖");
+        assertEquals(draft.getFirst(), found.getFirst());
+        assertEquals(draft.getLast(), found.getLast());
+        for (int i = 1; i < found.size(); i++) {
+            var station = found.get(i);
+            assertTrue(station.getY() >= gentle.height(station.getX(), 0));
+            assertTrue(station.getY() - gentle.height(station.getX(), 0) < 4);
+            assertTrue(Math.abs(station.getY() - found.get(i - 1).getY()) <= 2);
+        }
+        var result = RawPathSearch.applyCoarseTerrainModes(found, gentle, config, null, true);
+        assertEquals(found, result.stations(), "重新生成模式草图不能抹掉可行的量化窗口");
+        assertEquals(0.0, result.sketch().gradeDeficit());
+        assertFalse(result.needsTunnel());
+        assertNull(CoarseHeightAwarePlanner.findSurface(null, draft.getFirst(), draft.getLast(),
+                cliff, config, 4_000, draft, 1.0D), "不能每一步都重新获得四格高度余量");
+    }
+
+    @Test void coarseDiagonalGradeUsesTheConfiguredMetricWithoutChangingCrossingWidth() {
+        var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 69, 8), new BlockPos(16, 74, 16));
+        int[] ground = {64, 69, 74}, dry = new int[3];
+        var byStation = CoarseRouteSketch.build(path, ground, ground, dry, dry, 5, 4, 8, 0.5, 12, 6, 2, 6, false);
+        var byArc = CoarseRouteSketch.build(path, ground, ground, dry, dry, 5, 4, 8, 0.5, 12, 6, 2, 6, true);
+        assertEquals(2.0, byStation.gradeDeficit(), "十格高差超过十六站只能爬八格的预算");
+        assertEquals(0.0, byArc.gradeDeficit(), "显式按弧长时允许斜向实际长度");
+        int[] water = {0, 65, 0}, depth = {0, 1, 0};
+        for (boolean arc : new boolean[]{true, false}) {
+            var sketch = CoarseRouteSketch.build(path, ground, ground, water, depth, 5, 4, 8, 0.5, 12, 9, 2, 6, arc);
+            assertEquals(CoarseRouteSketch.SHORT_CROSSING, sketch.modes()[1],
+                    "水段实际宽度超过九格，坡度口径不能把它误判成涵洞");
+        }
+    }
+
+    @Test void wetRoadStillReroutesItsDryRidgeWithoutMovingTheCrossing() {
+        var config = config();
+        config.setPathGridStep(4);
+        // 前半段是河，后半段是陡山；两段彼此无关。
+        var terrain = new Field((x, z) -> x >= 68 && x <= 84 && z < 8 ? 96 : 64, true);
+        var line = IntStream.rangeClosed(0, 28)
+                .mapToObj(i -> new BlockPos(i * 4, terrain.height(i * 4, 0), 0)).toList();
+        var original = RawPathSearch.applyCoarseTerrainModes(line, terrain, config, null);
+        assertTrue(original.hasWater());
+        assertTrue(original.needsTunnel());
+        var detour = RawPathSearch.findLandDetour(null, original, terrain, config, null, 5_000, 1.8);
+        assertNotNull(detour, "远处的河不是禁用山坡绕行的理由");
+        assertTrue(detour.path().stream().anyMatch(p -> p.getX() == 76 && p.getZ() >= 8));
+        assertEquals(line.stream().filter(p -> p.getX() <= 56).toList(),
+                detour.path().stream().filter(p -> p.getX() <= 56).toList());
+        var draft = RawPathSearch.applyCoarseTerrainModes(detour.path(), terrain, config, null, detour.from(), detour.to());
+        assertTrue(detour.improves(original, draft));
+        assertFalse(draft.needsTunnel());
+    }
+
     @Test void sketchPrefersTheReachableSideOfAMountainPass() {
         var terrain = new Field((x, z) -> x <= 8 ? 110 : z > 0 ? Math.max(68, 110 - (x - 8) / 2) : 68, false);
         var shortLine = stations(13, terrain);
@@ -107,9 +169,9 @@ final class CoarseSurfacePreferenceTest {
             int[] wet = ground.clone(), depth = new int[path.size()];
             for (int i = 0; i < depth.length; i++) if (ground[i] == 10) { wet[i] = 52; depth[i] = 42; }
             var drySketch = CoarseRouteSketch.build(path, ground, ground, new int[path.size()], new int[depth.length],
-                    5, 4, 8, 0.5, 12, 6, 2, 6);
+                    5, 4, 8, 0.5, 12, 6, 2, 6, false);
             var wetSketch = CoarseRouteSketch.build(path, ground, ground, wet, depth,
-                    5, 4, 8, 0.5, 12, 6, 2, 6);
+                    5, 4, 8, 0.5, 12, 6, 2, 6, false);
             int at = 32 / step;
             assertEquals(CoarseRouteSketch.SHORT_CROSSING, drySketch.modes()[at]);
             assertEquals(CoarseRouteSketch.SHORT_CROSSING, wetSketch.modes()[at]);
@@ -151,5 +213,17 @@ final class CoarseSurfacePreferenceTest {
             boolean water = isColumnWater(x, z);
             return new SampleBundle(height(x, z), oceanFloor(x, z), water, water, water ? 10 : 0);
         }
+    }
+
+    private record QuantizedSlope(java.util.function.IntUnaryOperator elevations) implements PathTerrainField {
+        public int seaLevel() { return 63; }
+        public int height(int x, int z) { return elevations.applyAsInt(x); }
+        public int oceanFloor(int x, int z) { return height(x, z); }
+        public boolean isColumnWater(int x, int z) { return false; }
+        public boolean isNearWater(int x, int z, int distance) { return false; }
+        public Holder<Biome> biome(int x, int z) { return null; }
+        public boolean contains(int x, int z) { return x >= 0 && x <= 64 && z == 0; }
+        public int step() { return 4; }
+        public int verticalSampleStep() { return 4; }
     }
 }
