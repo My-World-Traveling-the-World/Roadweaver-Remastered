@@ -81,6 +81,9 @@ public final class ServerPlanningHooks {
             StreamsReflowingCompat.clearPrewarmState();
             MapNetworkFabric.clearRuntime();
             MapStructureSearchService.clearRuntime();
+            // 先清上一周目的区块计划和队列，保留本轮进世界前已经准备的结果。
+            CacheManager.onServerStarting();
+            DeferredInitialRoadConstructionService.clearAll();
             RoadGenerationService.onServerStarting();
         });
 
@@ -90,16 +93,13 @@ public final class ServerPlanningHooks {
             ThreadPoolManager.onServerStarted(server);
             RuntimePlayerActivity.reset();
             SignTextService.clearPending();
-            DeferredInitialRoadConstructionService.clearAll();
             IdleRoadGenerationService.onServerStarted();
             
             ServerLevel level = server.getLevel(net.minecraft.world.level.Level.OVERWORLD);
             if (level == null) return;
 
             StructureDiscoveryService.discoverFromLevel(level);
-            // Roads and the construction ledger survive a restart, while the
-            // in-memory deferred queue does not. Rebuild it after world load so
-            // player-loaded or Chunky-loaded tunnel chunks are retried.
+            // 与存档里的未完工区块取并集，保留本轮预热已进入队列的区块。
             DeferredInitialRoadConstructionService.recover(level);
             // Initial generation is owned by the prepareLevels mixin. Resetting
             // here would erase deferred paths and exact structure snapshots.

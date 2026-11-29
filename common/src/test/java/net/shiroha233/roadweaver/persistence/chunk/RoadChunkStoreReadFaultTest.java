@@ -100,10 +100,12 @@ class RoadChunkStoreReadFaultTest {
         try (var reader = new RoadChunkStore(root)) {
             assertEquals(1, reader.loadAll().size());
             assertFalse(reader.readyForRecovery(System.nanoTime()));
+            assertFalse(reader.reloadedAfterReadFailure(), "部分视图尚未恢复");
             org.junit.jupiter.api.Assertions.assertArrayEquals(before, Files.readAllBytes(index));
             // 在同一世界会话恢复文件后，原有索引应当能再次找到这条路。
             Files.move(parked, target);
             assertTrue(reader.readyForRecovery(System.nanoTime() + 6_000_000_000L));
+            assertTrue(reader.reloadedAfterReadFailure(), "恢复后须作废曾从部分视图编译的计划");
             assertEquals(2, reader.loadAll().size());
             org.junit.jupiter.api.Assertions.assertArrayEquals(before, Files.readAllBytes(index));
         }

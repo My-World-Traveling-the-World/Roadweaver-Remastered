@@ -66,9 +66,11 @@ public final class DeferredInitialRoadConstructionService {
             state.needsRecovery = true;
             return;
         }
-        // 启动时也可能已从部分视图编译过空计划；只在恢复队列前失效一次。
-        RoadShardStorage.refreshRecoveredPlans(level);
-        NO_CONSTRUCTION_REQUIRED.remove(level);
+        // 仅在恢复过部分视图时清除旧计划和空块标记；健康启动的热计划和队列可直接复用。
+        if (state.needsRecovery || (!state.recovered && RoadShardStorage.reloadedAfterReadFailure(level))) {
+            RoadShardStorage.refreshRecoveredPlans(level);
+            NO_CONSTRUCTION_REQUIRED.remove(level);
+        }
         int recovered = 0;
         CompletedChunk completed = (chunk, fingerprint) -> RoadConstructionLedger.isComplete(level, chunk, fingerprint);
         for (var entry : RoadShardStorage.storedEntries(level)) {
@@ -76,6 +78,7 @@ public final class DeferredInitialRoadConstructionService {
         }
         state.total = Math.max(state.total, state.completed + state.pending.size());
         state.needsRecovery = false;
+        state.recovered = true;
         if (recovered > 0) {
             LOGGER.info("【已从存档恢复延迟施工队列】 " + "RoadWeaver recovered deferred construction queue after restart: chunks={}", recovered);
         }
@@ -299,6 +302,7 @@ public final class DeferredInitialRoadConstructionService {
     }
 
     private static final class State {
+        private boolean recovered;
         private final DeferredChunkQueue pending = new DeferredChunkQueue();
         /** 采样节流（见 {@link #DRAIN_INTERVAL_TICKS}）。 */
         private int cooldownTicks;

@@ -7,16 +7,52 @@ import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidato
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class InitialMergedRoadValidationTest {
+    @Test
+    void batchCollectorPumpsQueuedServerWorkBeforeReadingResult() {
+        var key = PlannedPathKey.of(BlockPos.ZERO, new BlockPos(20, 64, 0));
+        var result = new InitialGenManager.GenResult(key, null, RoadGenerationService.InitialTaskResult.COMPLETED, road(0));
+        var future = new CompletableFuture<InitialGenManager.GenResult>() {
+            private int checks;
+            @Override public boolean isDone() {
+                if (++checks > 4 && !super.isDone()) fail("路批未泵送排队任务");
+                return super.isDone();
+            }
+        };
+        // 只有服务端执行了回投任务，工作线程才能交付该路。
+        var wait = new InitialRoadWait(ready -> future.complete(result));
+        var batch = InitialRouteSubmitOps.collectInitialRouteBatch(null, List.of(), -1, List.of(future), wait);
+        assertSame(result, batch.results().get(key));
+        assertEquals(List.of(result.road()), batch.roads());
+    }
+
+    @Test
+    void finalRoadWaitPumpsQueuedServerWorkBeforeJoining() {
+        var future = new CompletableFuture<String>() {
+            @Override public String join() {
+                assertTrue(isDone(), "最终验证要等回投任务完成才能取值");
+                return super.join();
+            }
+        };
+        var wait = new InitialRoadWait(ready -> {
+            assertFalse(ready.getAsBoolean());
+            future.complete("verified");
+            assertTrue(ready.getAsBoolean());
+        });
+        assertEquals("verified", wait.join(future));
+    }
+
     @Test
     void mergedRoadWithoutDuplicateJunctionsStillRunsTheWorldChecks() {
         RoadData original = road(0);

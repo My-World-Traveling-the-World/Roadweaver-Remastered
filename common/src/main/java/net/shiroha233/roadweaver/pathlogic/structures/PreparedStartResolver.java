@@ -58,6 +58,7 @@ import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolv
  * 代价是相关成员从 private 放宽到包内可见。</p>
  */
 public final class PreparedStartResolver {
+    private static final boolean TRACE_OVERLAP = Boolean.getBoolean("plaincraft.structureScanOverlap");
     public static CompletableFuture<Map<PreparedStartKey, List<OwnedStructureBox>>> resolvePreparedStartsAsync(
             ServerLevel level, List<PreparedStartKey> starts, boolean trackInitialProgress) {
         return resolvePreparedStartsAsync(level, starts, trackInitialProgress, (PrepareTiming) null);
@@ -346,6 +347,7 @@ public final class PreparedStartResolver {
         if (!structureSet.placement().isStructureChunk(generatorState, pos.x, pos.z)) return List.of();
         List<StructureSet.StructureSelectionEntry> entries = structureSet.structures();
         if (entries.isEmpty()) return List.of();
+        long scanStarted = TRACE_OVERLAP ? System.nanoTime() : 0;
         ArrayList<StructureSet.StructureSelectionEntry> remaining = entries.size() == 1
                 ? null
                 : new ArrayList<>(entries);
@@ -382,14 +384,26 @@ public final class PreparedStartResolver {
                     level,
                     structure.biomes()::contains);
             if (start != null && start.isValid()) {
+                traceOverlap(level, structureSetHolder, pos, scanStarted, "present");
                 Set<OwnedStructureBox> collected = new HashSet<>();
                 collectPieces(level, levelOwner(level, structure, pos.toLong()), start, collected);
                 return List.copyOf(collected);
             }
-            if (remaining == null) return List.of();
+            if (remaining == null) break;
             remaining.remove(selectedIndex);
         }
+        traceOverlap(level, structureSetHolder, pos, scanStarted, "empty");
         return List.of();
+    }
+
+    /** 只比对本次完成的原生候选，不将放置规则拒绝或异常回退计作空结构。 */
+    private static void traceOverlap(ServerLevel level, Holder<StructureSet> holder, ChunkPos pos,
+                                     long started, String outcome) {
+        if (!TRACE_OVERLAP) return;
+        holder.unwrapKey().ifPresent(key -> LOGGER.info(
+                "【结构扫描重叠采样】 [STRUCTURE-SCAN-OVERLAP] source=road level={} dimension={} set={} x={} z={} outcome={} nanos={}",
+                System.identityHashCode(level), level.dimension().location(), key.location(), pos.x, pos.z, outcome,
+                System.nanoTime() - started));
     }
 
     public static void acquireNativeDirectLane() {

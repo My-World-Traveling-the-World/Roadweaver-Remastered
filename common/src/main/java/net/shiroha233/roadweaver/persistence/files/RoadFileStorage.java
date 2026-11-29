@@ -94,6 +94,11 @@ public final class RoadFileStorage {
         return store(level).readyForRecovery(System.nanoTime());
     }
 
+    /** 查询存档实例的实际重读结果，冷启动健康读取无需清空计划。 */
+    public static boolean reloadedAfterReadFailure(ServerLevel level) {
+        return store(level).reloadedAfterReadFailure();
+    }
+
     public static Collection<RoadSnapshot.Entry> storedEntries(ServerLevel level) {
         return isOverworld(level) ? store(level).storedEntries() : List.of();
     }

@@ -220,9 +220,11 @@ public final class InitialRoutePersistOps {
                 }
             }));
         }
+        // 最终验证也可能等待服务端取证，沿用首轮寻路的等待边界。
+        var wait = InitialRoadWait.forLevel(level);
         for (CompletableFuture<FinalRoadWork> future : finalRoadFutures) {
             try {
-                FinalRoadWork work = future.join();
+                FinalRoadWork work = wait.join(future);
                 processedFinalRoads++;
                 InitialGenerationProgressTracker.recordFinalRoadDone(processedFinalRoads);
                 if (work.road() != null) {

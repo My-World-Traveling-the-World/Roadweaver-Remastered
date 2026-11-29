@@ -81,6 +81,11 @@ public final class RoadShardStorage {
         return RoadFileStorage.readyForRecovery(level);
     }
 
+    /** 健康启动保留热计划，只对曾经读到部分视图的存档做重建。 */
+    public static boolean reloadedAfterReadFailure(ServerLevel level) {
+        return RoadFileStorage.reloadedAfterReadFailure(level);
+    }
+
     /** 之前可能从部分视图编译过空计划；重读后让实际道路参与下一次编译。 */
     public static void refreshRecoveredPlans(ServerLevel level) {
         RoadWorldgenPlanCache.invalidate(level);

@@ -75,6 +75,7 @@ public final class RoadChunkStore implements AutoCloseable {
 
     /** 任一条路暂时读不到，只能查询已读部分。完整快照发布后才恢复写入。 */
     private volatile boolean readOnlyDegraded;
+    private volatile boolean reloadedAfterReadFailure;
 
     public RoadChunkStore(Path root) {
         this.root = Objects.requireNonNull(root, "root").toAbsolutePath().normalize();
@@ -126,6 +127,11 @@ public final class RoadChunkStore implements AutoCloseable {
         } finally {
             mutationLock.unlock();
         }
+    }
+
+    /** 同一存档曾从部分视图恢复时，调用方需重新编译可能基于旧视图的区块。 */
+    public boolean reloadedAfterReadFailure() {
+        return reloadedAfterReadFailure;
     }
 
     private long lastRecoveryAttempt;
@@ -331,6 +337,7 @@ public final class RoadChunkStore implements AutoCloseable {
             }
         }
         // 先发布完整快照，再让恢复线程看见可用状态。
+        if (readOnlyDegraded && !loadedSnapshot.readFailure()) reloadedAfterReadFailure = true;
         readOnlyDegraded = loadedSnapshot.readFailure();
         loaded = true;
     }

@@ -7,6 +7,23 @@ import net.shiroha233.roadweaver.core.model.*;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class CompilePreparationTest {
+    @Test void emptyChunkSkipsNormalizationButTouchedChunkKeepsTheWholeGroup() {
+        var roads = List.of(road(0, 0, 64, 1), road(0, 400, 64, 2));
+        var empty = new ChunkPos(0, 60);
+        var touched = new ChunkPos(0, 0);
+        var actual = RoadChunkPlanCompiler.compile(empty, roads, false, 7, 91, null,
+                ignored -> fail("确定不相交的区块不应执行整路归一化"));
+        assertTrue(actual.isEmpty());
+        same(FrozenRoadChunkPlanCompiler.compile(empty, roads, false, 7, 91), actual);
+        actual = RoadChunkPlanCompiler.compile(touched, roads, false, 7, 91, null, candidates -> {
+            // 即便邻路不在区块边界内，也必须进入同一组的归属裁决。
+            assertEquals(roads, candidates);
+            return RoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(candidates);
+        });
+        assertFalse(actual.slices().isEmpty());
+        same(FrozenRoadChunkPlanCompiler.compile(touched, roads, false, 7, 91), actual);
+    }
+
     /** 距离快路必须保留八格边界及远处宽占地后备，不能只把更多路口标成开口。 */
     @Test void externalTunnelJunctionsKeepDistanceBoundaryWideFootprintsAndVerticalBranches() {
         for(int offset:new int[]{8,9,12})for(boolean wide:new boolean[]{false,true}) {

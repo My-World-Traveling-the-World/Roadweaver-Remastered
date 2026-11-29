@@ -45,13 +45,17 @@ public final class CacheManager {
 
     private CacheManager() {}
 
+    /** 预热前跨周目清理；预热获得的同周目区块计划要留到施工。 */
+    public static void onServerStarting() {
+        RoadWorldgenPlanCache.clearAll();
+    }
+
     /**
      * 服务端启动时初始化缓存状态。
      */
     public static void onServerStarted() {
         RoadsideStructureRegistry.clearCache();
         BridgeTemplateStructureRegistry.clearCache();
-        RoadSpatialIndex.clearAllCache();
         TerrainSamplingStats.reset();
         AccurateSamplingStats.reset();
         OpenCLAvailability.reset();
@@ -59,7 +63,6 @@ public final class CacheManager {
         OpenCLWorldSupport.clear();
         TerrainSamplingSessions.clearAll();
         AutomaticPlanningSamplingActivities.clearAll();
-        RoadWorldgenPlanCache.clearAll();
         RoadTunnelBuilder.clearAll();
         RoadConstructionSafety.clearRuntimeBridges();
         HugeTreeReservation.clearAll();

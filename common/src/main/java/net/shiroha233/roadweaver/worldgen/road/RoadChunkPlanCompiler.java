@@ -58,14 +58,23 @@ public final class RoadChunkPlanCompiler {
 
     static RoadChunkPlan compile(ChunkPos chunkPos, Collection<RoadData> roads, boolean includeBridgeSegments,
                                  int clearHeight, long revision, RoadChunkIntersection.GeometryCache geometry) {
+        return compile(chunkPos, roads, includeBridgeSegments, clearHeight, revision, geometry,
+                RoadPhysicalReuseNormalizer::normalizePhysicalOverlaps);
+    }
+
+    static RoadChunkPlan compile(ChunkPos chunkPos, Collection<RoadData> roads, boolean includeBridgeSegments,
+                                 int clearHeight, long revision, RoadChunkIntersection.GeometryCache geometry,
+                                 java.util.function.UnaryOperator<List<RoadData>> normalize) {
         if (chunkPos == null) {
             throw new IllegalArgumentException("chunkPos must not be null");
         }
         int safeClearHeight = Math.max(0, Math.min(16, clearHeight));
-        List<RoadData> validRoads = normalizeForPhysicalOwnership(validRoads(roads));
-        if (validRoads.isEmpty()) {
+        List<RoadData> candidates = validRoads(roads);
+        // 归一化只改跨度，不改站位和宽度。全不相交才可跳过；有相交时保留其他路的归属与隧道路口证据。
+        if (!touchesAnyRoad(candidates, chunkPos, geometry)) {
             return RoadChunkPlan.empty(chunkPos, safeClearHeight, revision);
         }
+        List<RoadData> validRoads = normalize.apply(candidates);
 
         List<RasterSegment> rasterSegments = new ArrayList<>();
         List<RasterSegment> terrainStampExclusions = new ArrayList<>();
@@ -363,6 +372,18 @@ public final class RoadChunkPlanCompiler {
         int localZ = blockZ - chunkPos.getMinBlockZ();
         if ((localX | localZ) < 0 || localX >= 16 || localZ >= 16) return;
         occupied[localX | (localZ << 4)] = true;
+    }
+
+    private static boolean touchesAnyRoad(List<RoadData> roads, ChunkPos chunkPos,
+                                          RoadChunkIntersection.GeometryCache geometry) {
+        for (RoadData road : roads) {
+            var stations = road.roadSegmentList();
+            if (stations.size() < 2) continue;
+            int margin = RoadChunkIntersection.queryMargin(Math.max(1, (road.width() + 1) / 2));
+            var selection = geometry == null ? null : geometry.near(stations, chunkPos, margin);
+            if (RoadChunkIntersection.roadTouchesChunk(stations, chunkPos, margin, selection)) return true;
+        }
+        return false;
     }
 
     private static List<RoadData> validRoads(Collection<RoadData> roads) {

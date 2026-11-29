@@ -290,6 +290,12 @@ public final class InitialRouteSubmitOps {
     public static BatchGenerationResult collectInitialRouteBatch(
             ServerLevel level, List<StructureConnection> tasks, int step,
             List<Future<GenResult>> futures) {
+        return collectInitialRouteBatch(level, tasks, step, futures, InitialRoadWait.forLevel(level));
+    }
+
+    static BatchGenerationResult collectInitialRouteBatch(
+            ServerLevel level, List<StructureConnection> tasks, int step,
+            List<Future<GenResult>> futures, InitialRoadWait wait) {
         Map<PlannedPathKey, GenResult> results = new HashMap<>();
         List<RoadData> roads = new ArrayList<>();
         Set<Future<GenResult>> pending = new HashSet<>(futures);
@@ -377,9 +383,8 @@ public final class InitialRouteSubmitOps {
             }
 
             if (!madeProgress && !pending.isEmpty()) {
-                // P0-4: 250ms was a coarse quantum on top of every wave; 10ms
-                // keeps the completion check responsive without busy-spinning.
-                java.util.concurrent.locks.LockSupport.parkNanos(10_000_000L);
+                // 结构或区块查询若回投给服务端，本轮等待不可把该任务挡在同一线程上。
+                wait.batchProgress();
                 if (Thread.currentThread().isInterrupted()) {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("Initial road batch interrupted while monitoring routes");
