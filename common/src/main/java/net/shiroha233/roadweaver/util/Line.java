@@ -15,6 +15,7 @@ public class Line {
     private final Vec3 start;
     private final Vec3 end;
     private final double horizontalBend;
+    private volatile double measuredLength = -1.0D;
 
     public Line(Vec3 start, Vec3 end) {
         this(start, end, 0.0D);
@@ -80,6 +81,22 @@ public class Line {
         List<BlockPos> mapped = new ArrayList<>(positions.size());
         for (BlockPos position : positions) mapped.add(mapRoadPosition(position));
         return mapped;
+    }
+
+    public record ParameterRange(double first, double last) {}
+
+    /** 正弦偏移垂直于水平弦。矩形在弦上的投影能限定曲线上可能落入矩形的参数。 */
+    public ParameterRange horizontalParameterRange(double minX, double minZ, double maxX, double maxZ) {
+        double dx = end.x - start.x, dz = end.z - start.z;
+        double chordSquared = dx * dx + dz * dz;
+        if (chordSquared == 0.0D) return new ParameterRange(0.0D, 1.0D);
+        double lowX = dx < 0.0D ? maxX : minX;
+        double highX = dx < 0.0D ? minX : maxX;
+        double lowZ = dz < 0.0D ? maxZ : minZ;
+        double highZ = dz < 0.0D ? minZ : maxZ;
+        double low = ((lowX - start.x) * dx + (lowZ - start.z) * dz) / chordSquared;
+        double high = ((highX - start.x) * dx + (highZ - start.z) * dz) / chordSquared;
+        return new ParameterRange(Math.clamp(low, 0.0D, 1.0D), Math.clamp(high, 0.0D, 1.0D));
     }
 
     public static class Frame {
@@ -198,16 +215,21 @@ public class Line {
     }
 
     public double getTotalLength() {
+        // 同一桥跨的各站共享曲线，保留原来的积分结果，避免每站重新采 32 段。
+        double length = measuredLength;
+        if (length >= 0.0D) return length;
         if (isCurved()) {
-            double length = 0.0D;
+            length = 0.0D;
             Vec3 previous = pointAt(0.0D);
             for (int i = 1; i <= 32; i++) {
                 Vec3 current = pointAt(i / 32.0D);
                 length += previous.distanceTo(current);
                 previous = current;
             }
-            return length;
+        } else {
+            length = start.distanceTo(end);
         }
-        return start.distanceTo(end);
+        measuredLength = length;
+        return length;
     }
 }

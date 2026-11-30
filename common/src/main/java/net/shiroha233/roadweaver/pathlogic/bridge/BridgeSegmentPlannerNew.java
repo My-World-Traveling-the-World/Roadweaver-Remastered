@@ -236,7 +236,7 @@ public final class BridgeSegmentPlannerNew {
             access.setBlock(placement.pos(), updatedState);
         }
 
-        placeTemplateCenterLight(access, road, line, deckY, placements);
+        placeTemplateCenterLight(access, currentChunk, road, line, deckY, placements);
         placeTemplatePiers(access, currentChunk, road, line, deckY);
 
         // A bridge block elsewhere in this chunk does not prove that the
@@ -281,7 +281,8 @@ public final class BridgeSegmentPlannerNew {
         if (cap <= 0) cap = DEFAULT_PIER_DESCENT_CAP;
         BlockState support = BridgeMaterialPalette.forRange(road, 0, 0).support();
         double length = Math.max(1.0D, line.getTotalLength());
-        for (double at = interval * 0.5D; at < length; at += interval) {
+        var distances = samplesNearChunk(line, currentChunk, 0, length, interval * 0.5D, interval);
+        for (double at = distances.first(); at <= distances.last() && at < length; at += interval) {
             Vec3 point = line.pointAt(Math.min(1.0D, at / length));
             int x = (int) Math.floor(point.x);
             int z = (int) Math.floor(point.z);
@@ -317,6 +318,7 @@ public final class BridgeSegmentPlannerNew {
      */
     private static void placeTemplateCenterLight(
             PlacementAccess access,
+            ChunkPos currentChunk,
             RoadData road,
             Line line,
             int deckY,
@@ -326,7 +328,10 @@ public final class BridgeSegmentPlannerNew {
         if (interval <= 0 || placements == null || placements.isEmpty()) return;
         double length = line.getTotalLength();
         if (!(length > 0.0D)) return;
-        for (double spanDistance = 0.0D; spanDistance <= length; spanDistance += interval) {
+        // 灯的中心点可以位于邻区块，斜邻列仍在允许替换的距离内。
+        var distances = samplesNearChunk(line, currentChunk, 1, length, 0.0D, interval);
+        for (double spanDistance = distances.first();
+                spanDistance <= distances.last() && spanDistance <= length; spanDistance += interval) {
             BlockPos lightPos = deckCenterColumn(line, spanDistance / length, deckY, placements);
             if (lightPos == null) continue;
             if (access.isProtected(lightPos, road)) continue;
@@ -347,6 +352,18 @@ public final class BridgeSegmentPlannerNew {
             if (hasNearbySeaLantern(access, lightPos)) continue;
             access.setBlock(lightPos, Blocks.SEA_LANTERN.defaultBlockState());
         }
+    }
+
+    record SpanSamples(double first, double last) {}
+
+    static SpanSamples samplesNearChunk(Line line, ChunkPos chunk, int margin, double length,
+                                       double offset, int interval) {
+        // 落列用 floor，最大边要再加一格。里程向外取到旧采样点，边界仍由原来的落列检查决定。
+        var range = line.horizontalParameterRange(chunk.getMinBlockX() - margin, chunk.getMinBlockZ() - margin,
+                (double) chunk.getMaxBlockX() + margin + 1.0D, (double) chunk.getMaxBlockZ() + margin + 1.0D);
+        double first = Math.max(0.0D, Math.floor((range.first() * length - offset) / interval));
+        double last = Math.ceil((range.last() * length - offset) / interval);
+        return new SpanSamples(offset + first * interval, offset + last * interval);
     }
 
     /**

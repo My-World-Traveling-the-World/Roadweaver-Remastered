@@ -159,6 +159,54 @@ class BridgeTemplatePlacementTest {
         }
     }
 
+    @Test
+    void pierAndLightWindowsKeepTheFullSweepSamplesAtChunkEdges() {
+        var straight = new Line(new Vec3(0, DECK, 0), new Vec3(32, DECK, 32));
+        var acrossSea = Line.withHorizontalBend(new Vec3(732.5, DECK + 2, -711.5),
+                new Vec3(-680.5, DECK, 714.5), -5);
+        var reflected = Line.withHorizontalBend(new Vec3(-680.5, DECK, 714.5),
+                new Vec3(732.5, DECK + 2, -711.5), 5);
+        for (var line : List.of(straight, acrossSea, reflected)) {
+            double length = line.getTotalLength();
+            for (int pad : new int[]{0, 1}) {
+                int interval = pad == 0 ? 6 : 16;
+                double offset = pad == 0 ? 3.0D : 0.0D;
+                int checkedPositions = 0;
+                for (double t : new double[]{0, 0.25, 0.5, 0.75, 1}) {
+                    var point = line.pointAt(t);
+                    var chunk = new ChunkPos(BlockPos.containing(point));
+                    var samples = BridgeSegmentPlannerNew.samplesNearChunk(line, chunk, pad, length, offset, interval);
+                    var expected = new ArrayList<Double>();
+                    var actual = new ArrayList<Double>();
+                    int examined = collectSpanSamples(line, chunk, pad, length, samples.first(), samples.last(),
+                            interval, actual);
+                    // 用原先的整跨枚举对拍，含负坐标、反向斜桥和桥端。
+                    int full = collectSpanSamples(line, chunk, pad, length, offset, length, interval, expected);
+                    assertEquals(expected, actual);
+                    checkedPositions += expected.size();
+                    if (line.isCurved()) assertTrue(examined <= 9 && examined < full);
+                }
+                // 桥端附近可以合法没有采样点，整组边界仍必须覆盖多个实际落点。
+                assertTrue(checkedPositions >= 2);
+            }
+        }
+    }
+
+    private static int collectSpanSamples(Line line, ChunkPos chunk, int pad, double length,
+            double first, double last, int interval, List<Double> accepted) {
+        int count = 0;
+        for (double distance = first; distance <= last && (pad == 0 ? distance < length : distance <= length);
+                distance += interval) {
+            var pos = BlockPos.containing(line.pointAt(distance / length));
+            count++;
+            if (pos.getX() >= chunk.getMinBlockX() - pad && pos.getX() <= chunk.getMaxBlockX() + pad
+                    && pos.getZ() >= chunk.getMinBlockZ() - pad && pos.getZ() <= chunk.getMaxBlockZ() + pad) {
+                accepted.add(distance);
+            }
+        }
+        return count;
+    }
+
     private static Map<BlockPos, BlockState> buildChunks(Site access, Line line, RoadSegmentPlacement segment,
             BlockPos middle, BlockPos previous, List<ChunkPos> order) {
         for (ChunkPos chunk : order) {
