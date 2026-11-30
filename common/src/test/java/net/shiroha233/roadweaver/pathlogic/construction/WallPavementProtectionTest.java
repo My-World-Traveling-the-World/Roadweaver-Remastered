@@ -100,13 +100,17 @@ class WallPavementProtectionTest {
         assertTrue(site.state(deck.below(2)).isAir());
     }
 
-    @Test void bridgeClearanceRemovesNaturalBlocksAndKeepsContainers() {
-        var site = new Site(true);
-        AboveColumnClearer.clearForcedHeadroom(site.world(), OPEN.below(2), null, 4);
-        // 同一列石头被清、箱子留下，证明净空确实执行且未误删方块实体。
-        assertTrue(site.state(OPEN.below(2)).isAir());
-        assertTrue(site.state(OPEN.below()).is(Blocks.CHEST));
-        assertFalse(site.writes.containsKey(OPEN.below()));
+    @Test void bridgeClearanceKeepsSupportWhenANecessaryCellIsProtected() {
+        var blocked = new Site(true);
+        var surface = OPEN.below(2);
+        assertEquals(0, AboveColumnClearer.clearForcedHeadroom(blocked.world(), surface, null, 4));
+        assertTrue(blocked.writes.isEmpty(), "发现保护容器后不可先挖掉它所在列的支撑");
+        assertTrue(blocked.state(surface).is(Blocks.STONE));
+        assertTrue(blocked.state(surface.above()).is(Blocks.CHEST));
+        var open = new Site(false);
+        assertEquals(2, AboveColumnClearer.clearForcedHeadroom(open.world(), surface, null, 4));
+        assertTrue(open.state(surface).isAir());
+        assertTrue(open.state(surface.above()).isAir());
     }
 
     @Test void actualRoadGradePavesBothDirectionsWithFullBlocksAndBottomSlabs() {

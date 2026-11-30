@@ -143,6 +143,28 @@ final class FinalConstructionFootprintTest {
     }
 
     @Test
+    void proceduralBridgeValidatesItsOwnHeadroomAndFallingCap() {
+        var road = bridge(0, 24);
+        var cfg = new ModConfig();
+        cfg.roadAppearance().setRoadClearHeight(4);
+        cfg.bridge().setClearHeight(8);
+        var context = new RoadConstructionVolumePlanner.Context(cfg, (x, z) -> 64, (x, z) -> false, null);
+        var top = new BlockPos(10, 71, 0);
+        var blocked = FinalRoadStructureValidator.validate(FootprintStructureFixture.snapshot(top), road, context);
+        assertFalse(blocked.safe());
+        assertEquals(RoadConstructionVolumePlanner.Kind.BRIDGE_DECK, blocked.collision().kind());
+        assertEquals(71, blocked.collision().maxY());
+        // 净空外的实心块可以保留，沙砾则要按紧邻净空的落块规则检查。
+        assertTrue(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(top.above()), road, context).safe());
+        var falling = FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(top.above(), Blocks.SAND.defaultBlockState()), road, context);
+        assertFalse(falling.safe());
+        assertEquals(RoadConstructionVolumePlanner.Kind.BRIDGE_FALLING_CAP, falling.collision().kind());
+        assertEquals(72, falling.collision().minY());
+    }
+
+    @Test
     void optionalTemplatePierReportsProtectionWithoutRejectingTheDeck() {
         var road = bridge(0, 24);
         var cfg = new ModConfig();

@@ -535,9 +535,9 @@ public final class RoadConstructionVolumePlanner {
 
         List<BlockPos> nextPositions = line == null ? segment.positions() : line.mapRoadPositions(segment.positions());
         if (nextPositions == null || nextPositions.isEmpty()) return true;
-        // 与程序桥和铺路器一致：剖面是脚底，验收体积从下一层的实体甲板开始。
+        // 程序桥和模板共用桥梁净空配置，普通路净空不能决定桥站能否落块。
         int deckBlockY = profile[index] - 1;
-        int clearHeight = Math.max(1, context.config().roadClearHeight());
+        int clearHeight = AboveColumnClearer.bridgeHeadroom(context.config());
         for (BlockPos position : nextPositions) {
             if (position == null) continue;
             if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_DECK,

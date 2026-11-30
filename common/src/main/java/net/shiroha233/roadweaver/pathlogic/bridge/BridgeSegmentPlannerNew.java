@@ -72,7 +72,7 @@ public final class BridgeSegmentPlannerNew {
     interface PlacementAccess extends PlanningAccess {
         String dimensionId();
         boolean isProtected(BlockPos pos, RoadData road);
-        void clearHeadroom(List<BlockPos> surfaceColumns, RoadData road);
+        boolean clearHeadroom(List<BlockPos> surfaceColumns, RoadData road);
         int minBuildHeight();
         BlockState getBlockState(BlockPos pos);
         boolean isFullBlock(BlockState state, BlockPos pos);
@@ -97,12 +97,9 @@ public final class BridgeSegmentPlannerNew {
             return RoadConstructionSafety.isProtectedExactConstructionBlock(world, pos, road);
         }
 
-        public void clearHeadroom(List<BlockPos> surfaceColumns, RoadData road) {
-            var config = ConfigService.get();
-            if (config.roadAppearance().forcedClearProtected()) {
-                net.shiroha233.roadweaver.decoration.system.AboveColumnClearer
-                        .clearTemplateBridgeHeadroom(world, surfaceColumns, road, config);
-            }
+        public boolean clearHeadroom(List<BlockPos> surfaceColumns, RoadData road) {
+            return net.shiroha233.roadweaver.decoration.system.AboveColumnClearer
+                    .clearTemplateBridgeHeadroom(world, surfaceColumns, road, ConfigService.get());
         }
 
         public int minBuildHeight() {
@@ -229,7 +226,8 @@ public final class BridgeSegmentPlannerNew {
                 BlockPos mapped = line.mapRoadPosition(position);
                 if (ownsTarget(currentChunk, mapped)) surfaceColumns.add(mapped.atY(deckY));
             }
-            if (!surfaceColumns.isEmpty()) access.clearHeadroom(surfaceColumns, road);
+            // 运行时出现保护也必须拒建，不能把堵住的甲板记为模板施工成功。
+            if (!surfaceColumns.isEmpty() && !access.clearHeadroom(surfaceColumns, road)) return false;
         }
 
         for (TemplatePlacement placement : placements) {

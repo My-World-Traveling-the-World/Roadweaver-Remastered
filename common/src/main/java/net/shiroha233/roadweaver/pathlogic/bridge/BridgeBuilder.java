@@ -91,14 +91,16 @@ public final class BridgeBuilder {
         int sideClear = cfg == null ? 0 : cfg.bridge().sideClear();
         java.util.Set<Long> clearedSideColumns = new java.util.HashSet<>();
 
+        var surfaceColumns = new java.util.ArrayList<BlockPos>(seg.positions().size());
         for (BlockPos widthPos : seg.positions()) {
             BlockPos deckPos = new BlockPos(widthPos.getX(), deckBlockY, widthPos.getZ());
             if (RoadConstructionSafety.isProtectedExactConstructionBlock(world, deckPos, road)) {
                 return false;
             }
-            // 先确认甲板可通行，避免保留下来的保护方块堵在桥面上。
-            if (!AboveColumnClearer.checkAboveColumn(world, deckPos.above(), road, headroom, true).ready()) return false;
+            surfaceColumns.add(deckPos.above());
         }
+        // 同一站的必需净空统一验收和落块，避免一列堵住后只留下半边桥面。
+        if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, headroom, forced)) return false;
 
         for (BlockPos widthPos : seg.positions()) {
             int projection = edgeProjection(widthPos, prev, next);
@@ -109,8 +111,6 @@ public final class BridgeBuilder {
             if (isWallOwned(deckPos)) continue;
             world.setBlock(deckPos, deckState(bridgePhase, widthSlot, palette), 3);
             if (forced) {
-                AboveColumnClearer.clearForcedHeadroom(
-                        world, deckPos.above(), road, headroom);
                 // 侧向 ±N：只清 [桥面, 桥面+headroom) 这一竖向带，向下不动 —— 修的是"贴着桥边
                 // 凸出来的草/石台阶"，不会把两侧挖成沟。
                 // 0.9.005-C：相邻 deck 位置的侧向圆环会重叠，同一列被反复清（重复 heightmap 读 +
@@ -125,10 +125,6 @@ public final class BridgeBuilder {
                                 road, headroom);
                     }
                 }
-            } else {
-                // 桥面自己不做凸起削平（forced 分支已做过）⇒ flattenBumps=false，只清上方净空。
-                AboveColumnClearer.clearAboveColumn(
-                        world, deckPos.above(), cfg, road, headroom, true, false);
             }
         }
 

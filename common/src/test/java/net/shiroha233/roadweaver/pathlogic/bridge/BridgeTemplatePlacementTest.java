@@ -329,6 +329,16 @@ class BridgeTemplatePlacementTest {
         return BridgeSegmentPlannerNew.processSegment(site, CHUNK, ROAD, LINE, SEGMENT, MOUTH, PREVIOUS, DECK, true);
     }
 
+    @Test
+    void blockedHeadroomRefusesTheTemplateBeforeWritingDeck() {
+        var site = new Site(null);
+        site.headroomReady = false;
+        assertFalse(build(site));
+        // 夹具必须到达真桥的清障步骤，不能被前面的模板检查拦下。
+        assertFalse(site.cleared.isEmpty());
+        assertTrue(site.written.isEmpty());
+    }
+
     private static final class Site implements BridgeSegmentPlannerNew.PlacementAccess {
         // 低桥台保留模板体素，但不能冒充和普通道路齐平的桥面。
         private final BridgeTemplate template = new BridgeTemplate(
@@ -359,6 +369,7 @@ class BridgeTemplatePlacementTest {
         private boolean fullBlocks;
         private boolean lowAbutment;
         private boolean splitAbutment;
+        private boolean headroomReady = true;
         // 横向坐标反号时不能靠同一材质把错误藏过去。
         private boolean asymmetric;
         private int protectedHits;
@@ -374,8 +385,9 @@ class BridgeTemplatePlacementTest {
             protectedHits++;
             return true;
         }
-        public void clearHeadroom(List<BlockPos> surfaceColumns, RoadData road) {
+        public boolean clearHeadroom(List<BlockPos> surfaceColumns, RoadData road) {
             cleared.addAll(surfaceColumns);
+            return headroomReady;
         }
         // 地面紧贴甲板，不让桥墩或灯光替代模板甲板，从而冒充模板落块。
         public int minBuildHeight() { return minBuildY; }

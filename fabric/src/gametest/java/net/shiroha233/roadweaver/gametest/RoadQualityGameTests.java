@@ -4,10 +4,12 @@ import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.level.block.Blocks;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
 
@@ -22,7 +24,7 @@ import java.util.List;
  * 一旦哪天指标或涵洞逻辑用到了只在开发环境存在的东西，单测仍然全绿而游戏里直接崩 —— 这个测试
  * 就是那道闸。
  *
- * <p>不写方块、不生成区块、不依赖结构模板：所有输入都是内存里的 {@link RoadData}。
+ * <p>桥头净空使用真实方块更新，因为离线夹具不会模拟悬挂方块失去支撑后脱落。
  */
 public final class RoadQualityGameTests implements FabricGameTest {
 
@@ -90,5 +92,38 @@ public final class RoadQualityGameTests implements FabricGameTest {
         }
         if (!hasCulvertSpan) throw new AssertionError("no CULVERT span was recorded");
         helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void aBridgeBumpKeepsTheSupportOfAProtectedSign(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var protectedColumn = helper.absolutePos(new BlockPos(1, 4, 1));
+        var naturalColumn = protectedColumn.east(2);
+        var hanger = protectedColumn.above(5);
+        var support = hanger.above();
+        level.setBlockAndUpdate(protectedColumn, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(support, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(hanger, Blocks.OAK_HANGING_SIGN.defaultBlockState());
+        level.setBlockAndUpdate(naturalColumn, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(naturalColumn.above(4), Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(naturalColumn.above(5), Blocks.GRAVEL.defaultBlockState());
+        // 同一测试先造真实支撑，再检查保护列及普通凸起都进入了各自的施工路径。
+        if (level.getBlockEntity(hanger) == null) throw new AssertionError("夹具未生成悬挂告示牌");
+
+        AboveColumnClearer.clearForcedHeadroom(level, protectedColumn, null, 4);
+        AboveColumnClearer.clearForcedHeadroom(level, naturalColumn, null, 4);
+
+        helper.runAfterDelay(4, () -> {
+            if (!level.isEmptyBlock(protectedColumn)) throw new AssertionError("未清出保护牌下的桥面净空");
+            if (!level.getBlockState(support).is(Blocks.STONE)
+                    || !level.getBlockState(hanger).is(Blocks.OAK_HANGING_SIGN)) {
+                throw new AssertionError("额外削平拆除了保护牌的支撑");
+            }
+            if (!level.isEmptyBlock(naturalColumn) || !level.isEmptyBlock(naturalColumn.above(4))
+                    || !level.isEmptyBlock(naturalColumn.above(5))) {
+                throw new AssertionError("可安全削平的自然凸起未清理");
+            }
+            helper.succeed();
+        });
     }
 }

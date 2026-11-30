@@ -285,73 +285,71 @@ public final class AboveColumnClearer {
         return Math.max(1, Math.min(16, configured > 0 ? configured : fallback));
     }
 
-    /**
-     * 0.9.005：保底强行净空。**只清 [surfacePos, surfacePos + height) 这一竖向带**，
-     * 一格都不动 surfacePos 以下 —— 所以不会把地形挖成峡谷，也不会掏空桥基/河床。
-     *
-     * <p>桥可以削平自然地形，净空和削平都遵守施工硬保护，因为它们可能延伸到甲板占地之外。</p>
-     *
-     * <p>清完会再跑一次 {@link #stabilizeFallingCap}，避免净空上方悬着的沙/砾石塌回来。</p>
-     *
-     * @return 实际清掉的方块数
-     */
+    /** 先确认净空和削平都安全，再从顶上往下挖，避免先挖掉受保护方块的支撑。 */
     public static int clearForcedHeadroom(WorldGenLevel world, BlockPos surfacePos, RoadData road,
                                           int height) {
         if (world == null || surfacePos == null) return 0;
-        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
-                net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.CLEAR,
-                surfacePos.getX(), surfacePos.getY(), surfacePos.getZ())) return 0;
-        int clearHeight = Math.max(1, Math.min(16, height));
-        int cleared = 0;
-        for (int i = 0; i < clearHeight; i++) {
-            BlockPos up = surfacePos.above(i);              // ← 只向上：surfacePos 及以下永不触碰
-            BlockState state = world.getBlockState(up);
-            // 桥面净空也经过硬保护检查，避免清空净空时破坏建筑或方块实体。
-            if (state.isAir() || isProtected(world, up, road)) continue;
-            world.setBlock(up, Blocks.AIR.defaultBlockState(),
-                    Block.UPDATE_NEIGHBORS | Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
-            cleared++;
-        }
-        if (cleared > 0) stabilizeFallingCap(world, surfacePos, road, clearHeight);
+        List<BlockPos> removals = planBridgeColumn(world, surfacePos, road, Math.clamp(height, 1, 16), true);
+        return removals == null ? 0 : removeTopDown(world, removals);
+    }
 
-        // 0.9.005 ①：桥段「凸起削平」。净空带只清 clearHeight 格，削不掉 10 格高的台地 —— 这里再
-        // 把【高于桥面】的地形整段削到与桥面齐平（surfacePos 就是桥面+1 / 侧向即桥面本身）。
-        // 判据天然区分：跨海/跨谷的桥 groundTop <= surfacePos.y ⇒ 循环不执行，海床完全不受影响。
-        // 上限 MAX_BUMP_CUT 防止在山体里把整座山削成通天井（那种情况该走隧道，不在本轮范围）。
-        // 0.9.005-C（方案 C）：只用非 _WG 的 MOTION_BLOCKING_NO_LEAVES。
-        // ① 正确性：_WG 是 worldgen 专用"粗"高度图，它在 TOP_LAYER_MODIFICATION 阶段是否已随
-        //    setBlock 刷新，无法在本仓内取证；MOTION_BLOCKING_NO_LEAVES 从 FEATURES 起就随每次
-        //    setBlock 更新，是"当前时刻"的高度图 ⇒ 不依赖未验证的假设。
-        // ② 语义更好：它排除树叶 ⇒ 树冠不会被当成"地形凸起"去削。
-        // ③ 性能：每列 heightmap 查询 10 次 → 5 次（自身 1 + 4 邻域各 1）；getHeight 是 heightmap
-        //    数组 O(1) 读，不是逐列扫方块。
-        int groundTop = world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
-                surfacePos.getX(), surfacePos.getZ());
-        int bridgeRise = groundTop - surfacePos.getY();
-        // 闸门①（同地表段）：超过上限就不削，避免把山坡削成崖壁+平台。
-        int capTop = bridgeRise <= 0 || bridgeRise > MAX_BUMP_CUT
-                ? surfacePos.getY() - 1
-                : Math.min(groundTop, surfacePos.getY() + MAX_BUMP_CUT);
-        for (int y = surfacePos.getY(); y <= capTop; y++) {
-            BlockPos bump = new BlockPos(surfacePos.getX(), y, surfacePos.getZ());
-            if (world.getBlockState(bump).isAir() || isProtected(world, bump, road)) continue;
-            world.setBlock(bump, Blocks.AIR.defaultBlockState(),
-                    Block.UPDATE_NEIGHBORS | Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
-            cleared++;
-        }
-        if (capTop > surfacePos.getY()) stabilizeFallingCap(world, surfacePos, road, capTop - surfacePos.getY() + 1);
-        return cleared;
+    /** 模板只在开启强清时额外处理路幅，否则只放置模板本身的体素。 */
+    public static boolean clearTemplateBridgeHeadroom(WorldGenLevel world, List<BlockPos> surfaceColumns,
+                                                       RoadData road, ModConfig cfg) {
+        return !cfg.roadAppearance().forcedClearProtected()
+                || clearBridgeHeadroom(world, surfaceColumns, road, bridgeHeadroom(cfg), true);
     }
 
     /**
-     * 模板桥按曲线传入当前区块的脚底列。只清这些列的上方，避免削掉下一层甲板和相邻段的栏杆。
+     * 必需净空有一列不能施工时，整站先不挖。模板和程序桥都能据此拒建，避免写完甲板才发现路面被堵住。
      */
-    public static void clearTemplateBridgeHeadroom(WorldGenLevel world, List<BlockPos> surfaceColumns,
-                                                   RoadData road, ModConfig cfg) {
-        int headroom = bridgeHeadroom(cfg);
+    public static boolean clearBridgeHeadroom(WorldGenLevel world, List<BlockPos> surfaceColumns,
+                                              RoadData road, int height, boolean flattenBumps) {
+        int headroom = Math.clamp(height, 1, 16);
+        List<BlockPos> removals = new ArrayList<>();
         for (BlockPos surface : surfaceColumns) {
-            clearForcedHeadroom(world, surface, road, headroom);
+            List<BlockPos> column = planBridgeColumn(world, surface, road, headroom, flattenBumps);
+            if (column == null) return false;
+            removals.addAll(column);
         }
+        removeTopDown(world, removals);
+        return true;
+    }
+
+    private static List<BlockPos> planBridgeColumn(WorldGenLevel world, BlockPos surface, RoadData road,
+                                                   int headroom, boolean flattenBumps) {
+        int x = surface.getX(), z = surface.getZ();
+        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
+                net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.CLEAR, x, surface.getY(), z)) return null;
+        int motionTop = world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+        int columnTop = Math.max(motionTop, world.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z));
+        int bumpHeight = motionTop - surface.getY();
+        if (flattenBumps && bumpHeight > headroom && bumpHeight <= MAX_BUMP_CUT) {
+            // 突起属于可选土方。上方的保护块或落块有冲突时，保留凸起，仍可施工必需净空。
+            List<BlockPos> extended = planBridgeBand(world, surface, road, bumpHeight, columnTop);
+            if (extended != null) return extended;
+        }
+        return planBridgeBand(world, surface, road, headroom, columnTop);
+    }
+
+    /** 从脚底向上记录会写入的位置，避免凭一个预估的地形高度判定结构是否能安全清除。 */
+    private static List<BlockPos> planBridgeBand(WorldGenLevel world, BlockPos surface, RoadData road,
+                                                 int clearHeight, int columnTop) {
+        List<BlockPos> removals = null;
+        int top = Math.min(world.getMaxBuildHeight(), surface.getY() + clearHeight);
+        for (int y = surface.getY(); y < top; y++) {
+            BlockPos pos = surface.atY(y);
+            if (world.getBlockState(pos).isAir()) continue;
+            if (isProtected(world, pos, road)) return null;
+            if (removals == null) removals = new ArrayList<>();
+            removals.add(pos);
+        }
+        // 落块扫描从实际要挖的最高一格之上开始，检查结束前不能先拔掉下方支撑。
+        FallingCapPlan falling = planFallingCap(world, surface, road, clearHeight, columnTop, ALLOW_NONE);
+        if (!falling.safe()) return null;
+        if (removals == null) return falling.removable();
+        if (!falling.removable().isEmpty()) removals.addAll(falling.removable());
+        return removals;
     }
 
     public static ClearanceCheck checkAboveColumn(WorldGenLevel world, BlockPos surfacePos,
@@ -427,6 +425,11 @@ public final class AboveColumnClearer {
                 world.getHeight(Heightmap.Types.WORLD_SURFACE_WG, surfacePos.getX(), surfacePos.getZ()),
                 world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
                         surfacePos.getX(), surfacePos.getZ()));
+        return planFallingCap(world, surfacePos, road, clearedHeight, columnTop, allowedExistingBlock);
+    }
+
+    private static FallingCapPlan planFallingCap(WorldGenLevel world, BlockPos surfacePos,
+            RoadData road, int clearedHeight, int columnTop, Predicate<BlockPos> allowedExistingBlock) {
         FallingCapGeometry geometry = inspectFallingCap(
                 surfacePos, clearedHeight, world.getMaxBuildHeight(), columnTop,
                 y -> world.getBlockState(new BlockPos(surfacePos.getX(), y, surfacePos.getZ())));
@@ -501,17 +504,18 @@ public final class AboveColumnClearer {
         return RoadConstructionSafety.isProtectedPreparedBlock(world, position, road);
     }
 
-    private static void removeTopDown(WorldGenLevel world, List<BlockPos> positions) {
+    private static int removeTopDown(WorldGenLevel world, List<BlockPos> positions) {
+        int removed = 0;
         for (int i = positions.size() - 1; i >= 0; i--) {
             BlockPos position = positions.get(i);
-            // 统一出口：这一路过去只查 isProtected（方块实体/FEATURES_CANNOT_REPLACE/基岩），
-            // 石砖墙不在保护范围。长城列一律不删。
+            // 保护可以在净空计划生成后发布，实际写入仍需查询长城。
             if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
                     net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.CUT,
                     position.getX(), position.getY(), position.getZ())) continue;
-            world.setBlock(position, Blocks.AIR.defaultBlockState(),
-                    Block.UPDATE_NEIGHBORS | Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS);
+            if (world.setBlock(position, Blocks.AIR.defaultBlockState(),
+                    Block.UPDATE_NEIGHBORS | Block.UPDATE_CLIENTS | Block.UPDATE_SUPPRESS_DROPS)) removed++;
         }
+        return removed;
     }
 
     private static void removeLegacyCapClutter(WorldGenLevel world, BlockPos cap, RoadData road) {
