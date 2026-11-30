@@ -15,6 +15,89 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CoarseSurfacePreferenceTest {
+    @Test void climbingTunnelNeedsRealHorizontalDistanceInsteadOfWalkingBackOverItsOwnColumns() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var start = new BlockPos(0, 64, 0);
+        var exit = new BlockPos(16, 76, 0);
+        // 直线最多升 8 格。狭窄走廊只有来回踩同一列才有 12 格的账面爬升量。
+        var straight = new QuantizedSlope(x -> x == 0 ? 64 : 76);
+        assertNull(CoarseHeightAwarePlanner.find(start, exit, straight, grid, 4_000, 4.0));
+
+        var broad = new Field((x, z) -> x == 0 && z == 0 ? 64 : 76, false);
+        var tunnel = CoarseHeightAwarePlanner.find(start, exit, broad, grid, 6_000, 4.0);
+        assertNotNull(tunnel);
+        assertEquals(start, tunnel.getFirst());
+        assertEquals(exit, tunnel.getLast());
+        assertTrue(tunnel.size() >= 7);
+        assertEquals(tunnel.size(), tunnel.stream().map(point -> point.atY(0)).distinct().count());
+        assertTrue(tunnel.stream().anyMatch(point -> broad.height(point.getX(), point.getZ()) - point.getY() >= 8));
+        for (int i = 1; i < tunnel.size(); i++) {
+            var from = tunnel.get(i - 1);
+            var to = tunnel.get(i);
+            assertTrue(Math.abs(to.getY() - from.getY()) <= CoarseRouteSketch.gradeDistance(from, to, false) / 2);
+        }
+    }
+
+    @Test void ascendingTunnelCanRunPastTheExitAndTurnBackAlongAnotherLeg() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var start = new BlockPos(0, 64, 0);
+        var exit = new BlockPos(16, 76, 12);
+        // U 形走廊外是不可达的高岩壁，出口只能从远处拐回来接上。
+        var terrain = new Field((x, z) -> {
+            if (x == 0 && z == 0) return 64;
+            boolean corridor = z == 0 && x >= 0 && x <= 28
+                    || x == 28 && z >= 0 && z <= 12
+                    || z == 12 && x >= 16 && x <= 28;
+            return corridor ? 76 : 300;
+        }, false);
+        var path = CoarseHeightAwarePlanner.find(start, exit, terrain, grid, 1_000, 4.0);
+        assertNotNull(path);
+        assertEquals(start, path.getFirst());
+        assertEquals(exit, path.getLast());
+        assertTrue(path.stream().anyMatch(point -> point.getX() == 28 && point.getZ() > 0));
+        assertEquals(path.size(), path.stream().map(point -> point.atY(0)).distinct().count());
+        for (int i = 1; i < path.size(); i++) {
+            var from = path.get(i - 1);
+            var to = path.get(i);
+            assertTrue(Math.abs(to.getY() - from.getY()) <= CoarseRouteSketch.gradeDistance(from, to, false) / 2);
+        }
+    }
+
+    @Test void ascendingTunnelCannotGainLengthByCrossingItsOwnDiagonal() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var start = new BlockPos(0, 64, 0);
+        var exit = new BlockPos(4, 70, 0);
+        // 唯一够长的四点走法先经过 (4,4)，再经过 (0,4)，两条斜边会在中间相交。
+        var terrain = new Field((x, z) -> {
+            if (x == 0 && z == 0) return 64;
+            if (x == 4 && z == 0) return 70;
+            if (x == 4 && z == 4) return 66;
+            if (x == 0 && z == 4) return 68;
+            return 300;
+        }, false);
+        assertNull(CoarseHeightAwarePlanner.find(start, exit, terrain, grid, 1_000, 4.0));
+    }
+
+    @Test void climbingTunnelSearchCanRouteAroundAForbiddenVillageFace() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var start = new BlockPos(0, 64, 0);
+        var exit = new BlockPos(24, 68, 0);
+        var terrain = new Field((x, z) -> x == 0 && z == 0 ? 64 : 74, false);
+        var ban = net.shiroha233.roadweaver.pathfinding.impl.CorridorBan.villageBoxes(
+                new net.minecraft.world.level.levelgen.structure.BoundingBox(8, 0, -5, 16, 128, 5), null);
+        assertTrue(ban.intersectsSegment(0, 0, 24, 0));
+        grid.setCorridorBan(ban);
+        var path = CoarseHeightAwarePlanner.find(start, exit, terrain, grid, 4_000, 4.0);
+        assertNotNull(path);
+        assertEquals(start, path.getFirst());
+        assertEquals(exit, path.getLast());
+        assertFalse(ban.intersectsPath(path));
+    }
+
     @Test void steepTunnelApproachCanUseAnOddDepthWithinTheConfiguredLimit() {
         var grid = config();
         grid.setPathGridStep(2);

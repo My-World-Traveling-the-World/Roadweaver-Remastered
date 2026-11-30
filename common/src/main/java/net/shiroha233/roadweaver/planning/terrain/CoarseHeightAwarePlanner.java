@@ -28,6 +28,7 @@ import net.shiroha233.roadweaver.core.constants.PathfindingConstants;
 final class CoarseHeightAwarePlanner {
     private static final int COARSE_TUNNEL_VERTICAL_STEP = 2;
     private static final int COARSE_MIN_BUILD_Y = -64;
+    private static final double RISE_UNIT_COST = 8.0D;
     /** 补充候选的预算独立封顶，避免长距离山脊拖慢开局所有路线。 */
     private static final int SURFACE_STATE_LIMIT = 24_000;
     private static final long SURFACE_TIME_LIMIT_NANOS = 300_000_000L;
@@ -117,15 +118,20 @@ final class CoarseHeightAwarePlanner {
         }
 
         Corridor corridor = Corridor.forRoute(startX, startZ, goalX, goalZ, step, extraClimb);
+        double maxRisePerBlock = surfaceGradeLimit();
+        // 缺坡路线允许折返。先按还要爬多高估算剩余行程，避免预算都花在出口附近的短路径上。
+        double climbGrade = !surfaceOnly && extraClimb > 0.0D ? maxRisePerBlock : 0.0D;
+        double heuristicWeight = Math.max(0.5D, config.heuristicWeight());
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
         Map<StateKey, Double> best = new HashMap<>();
         Node first = new Node(startX, startY, startZ, -1, 0.0D,
-                heuristic(startX, startZ, goalX, goalZ, config), null, 0.0D);
+                remainingCost(startX, startZ, startY, goalX, goalZ, goalY, climbGrade, heuristicWeight),
+                null, 0.0D);
         open.add(first);
         best.put(first.key(), 0.0D);
         int expanded = 0;
         var ban = config.corridorBan();
-        boolean hasBan = surfaceOnly && ban != null && !ban.isEmpty();
+        boolean hasBan = ban != null && !ban.isEmpty();
         int roadRadius = planningRoadRadius();
         // 快照覆盖整个候选走廊，不能让绕坡绕出 BAND 原始查询范围后漏掉巨树。
         int margin = (int) Math.ceil(corridor.lateralLimit() + corridor.endpointPadding());
@@ -139,19 +145,14 @@ final class CoarseHeightAwarePlanner {
                         || (surfaceOnly && blocksVillageCluster(pos, roadRadius));
         long started = surfaceOnly ? System.nanoTime() : 0L;
         long budget = extraClimb >= 64.0 ? SURFACE_TIME_LIMIT_NANOS * 3 : SURFACE_TIME_LIMIT_NANOS;
-        // Shared grade ceiling (default 0.5): the coarse search must never
-        // accept a slope the post-hoc transition check would reject, so a
-        // cliff is crossed by ramp/tunnel/bridge instead of a near-vertical
-        // shaft that later grade repair cannot fix.
-        double maxRisePerBlock = surfaceGradeLimit();
         int quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
         var appearance = ConfigService.get().roadAppearance();
         // 折返后的斜向粗网格不能借实际弧长获得施工剖面不允许的额外爬升量。
         boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
 
         while (!open.isEmpty() && expanded < maxExpandedStates) {
-            if (surfaceOnly && (expanded & 63) == 0
-                    && (Thread.currentThread().isInterrupted() || System.nanoTime() - started >= budget)) {
+            if ((expanded & 63) == 0 && (Thread.currentThread().isInterrupted()
+                    || surfaceOnly && System.nanoTime() - started >= budget)) {
                 return null;
             }
             Node current = open.poll();
@@ -169,6 +170,8 @@ final class CoarseHeightAwarePlanner {
                 int nextX = current.x() + DIRECTIONS[direction][0] * step;
                 int nextZ = current.z() + DIRECTIONS[direction][1] * step;
                 if (!corridor.contains(nextX, nextZ) || !terrain.contains(nextX, nextZ)) continue;
+                // 换村口后的包围盒对地表和洞内搜索都有效，让合法绕行有机会进入队列。
+                if (hasBan && ban.intersectsSegment(current.x(), current.z(), nextX, nextZ)) continue;
                 double horizontal = Math.hypot(nextX - current.x(), nextZ - current.z());
                 // 默认坡限按站计；斜走的栅格不会凭空多出 √2 倍的可铺站数。
                 double gradeDistance = byArc ? horizontal : step;
@@ -176,7 +179,6 @@ final class CoarseHeightAwarePlanner {
                 double length = current.length + horizontal;
                 if (surfaceOnly && (length + Math.hypot(goalX - nextX, goalZ - nextZ) > maxLength
                         || terrain.isColumnWater(nextX, nextZ)
-                        || (hasBan && ban.intersectsSegment(current.x(), current.z(), nextX, nextZ))
                         || (hasTrees && trees.intersects(current.x(), current.z(), nextX, nextZ)))) continue;
                 int terrainY = terrain.height(nextX, nextZ);
                 boolean goalColumn = nextX == goalX && nextZ == goalZ;
@@ -186,6 +188,11 @@ final class CoarseHeightAwarePlanner {
                 int firstDepth = fixed || surfaceOnly ? 0
                         : layers.firstReachableDepth(terrainY, current.high + riseBudget);
                 int lastDepth = fixed || surfaceOnly ? 0 : layers.lastReachableDepth(terrainY, current.low - riseBudget);
+                // 在写入最优状态前剔除重复列，否则短回环会先占位置，合法的折返到不了出口。
+                if (firstDepth > lastDepth || climbGrade > 0.0D && current.revisitsCenterline(nextX, nextZ)) continue;
+                // 同一列的各个洞身高程共用水文，只有保护体积随高度变化。
+                double waterPenalty = 0.0D;
+                boolean sampledWater = false;
                 for (int depth = firstDepth; depth <= lastDepth; depth += layers.step()) {
                     int nextY = goalColumn ? goalY
                             : startColumn ? startY
@@ -208,12 +215,14 @@ final class CoarseHeightAwarePlanner {
                     if (surfaceOnly && obstacle) continue;
                     double obstaclePenalty = obstacle ? PathfindingConstants.PLANNING_OBSTACLE_COST : 0.0D;
 
-                    // 地表分支已拒绝水列，避免在热循环重复取水深和群系。
-                    PathTerrainField.SampleBundle sample = surfaceOnly ? null : terrain.sampleBundle(nextX, nextZ);
-                    double waterPenalty = sample != null && sample.columnWater()
-                            ? 2400.0D + sample.waterDepth() * Math.max(1.0D, config.waterDepthWeight())
-                            : (terrain.isNearWater(nextX, nextZ, step)
-                            ? 120.0D + config.nearWaterCost() : 0.0D);
+                    if (!sampledWater) {
+                        PathTerrainField.SampleBundle sample = surfaceOnly ? null : terrain.sampleBundle(nextX, nextZ);
+                        waterPenalty = sample != null && sample.columnWater()
+                                ? 2400.0D + sample.waterDepth() * Math.max(1.0D, config.waterDepthWeight())
+                                : (terrain.isNearWater(nextX, nextZ, step)
+                                ? 120.0D + config.nearWaterCost() : 0.0D);
+                        sampledWater = true;
+                    }
                     double tunnelPenalty = Math.max(0, terrainY - nextY) * 2.5D;
                     double grade = rise / Math.max(1.0D, horizontal);
                     double turnPenalty = current.direction() < 0 || current.direction() == direction
@@ -222,7 +231,7 @@ final class CoarseHeightAwarePlanner {
                             * config.deviationWeight() / Math.max(1.0D, step);
                     double nextCost = current.cost()
                             + horizontal
-                            + rise * 8.0D
+                            + rise * RISE_UNIT_COST
                             + tunnelPenalty
                             + grade * grade * 90.0D
                             + waterPenalty
@@ -235,7 +244,8 @@ final class CoarseHeightAwarePlanner {
                     Double old = best.get(key);
                     if (old != null && old <= nextCost) continue;
                     Node next = new Node(nextX, nextY, nextZ, direction, nextCost,
-                            nextCost + heuristic(nextX, nextZ, goalX, goalZ, config), current, length, low, high);
+                            nextCost + remainingCost(nextX, nextZ, nextY, goalX, goalZ, goalY,
+                                    climbGrade, heuristicWeight), current, length, low, high);
                     best.put(key, nextCost);
                     open.add(next);
                 }
@@ -293,11 +303,14 @@ final class CoarseHeightAwarePlanner {
         return List.copyOf(path);
     }
 
-    private static double heuristic(int x, int z, int goalX, int goalZ,
-                                    PathfindingCostConfig config) {
-        double dx = Math.abs(goalX - x);
-        double dz = Math.abs(goalZ - z);
-        return Math.sqrt(dx * dx + dz * dz) * Math.max(0.5D, config.heuristicWeight());
+    private static double remainingCost(int x, int z, int y, int goalX, int goalZ, int goalY,
+                                        double climbGrade, double weight) {
+        double dx = (double) goalX - x, dz = (double) goalZ - z;
+        double direct = Math.sqrt(dx * dx + dz * dz);
+        if (climbGrade == 0.0D) return direct * weight;
+        // 到出口的净高差既约束剩余路程，也至少要支付这些格的抬升代价。
+        double rise = Math.abs((double) goalY - y);
+        return Math.max(direct, rise / climbGrade) * weight + rise * RISE_UNIT_COST;
     }
 
     private static double distanceFromLine(int x, int z,
@@ -325,6 +338,7 @@ final class CoarseHeightAwarePlanner {
         private final double length;
         private final int low;
         private final int high;
+        private final int minX, maxX, minZ, maxZ;
 
         private Node(int x, int y, int z, int direction, double cost,
                      double score, Node parent, double length) {
@@ -343,6 +357,24 @@ final class CoarseHeightAwarePlanner {
             this.length = length;
             this.low = low;
             this.high = high;
+            // 已走走廊的包围盒可以让常见的向外推进跳过回溯。
+            minX = parent == null ? x : Math.min(x, parent.minX);
+            maxX = parent == null ? x : Math.max(x, parent.maxX);
+            minZ = parent == null ? z : Math.min(z, parent.minZ);
+            maxZ = parent == null ? z : Math.max(z, parent.maxZ);
+        }
+
+        private boolean revisitsCenterline(int nextX, int nextZ) {
+            boolean diagonal = x != nextX && z != nextZ;
+            for (Node node = this; node != null && nextX >= node.minX && nextX <= node.maxX
+                    && nextZ >= node.minZ && nextZ <= node.maxZ; node = node.parent) {
+                if (node.x == nextX && node.z == nextZ) return true;
+                // 同一网格中，交叉的两条斜边占用同一个格子的中点。
+                Node before = node.parent;
+                if (diagonal && before != null && node.x != before.x && node.z != before.z
+                        && node.x + before.x == x + nextX && node.z + before.z == z + nextZ) return true;
+            }
+            return false;
         }
 
         private int x() { return x; }
