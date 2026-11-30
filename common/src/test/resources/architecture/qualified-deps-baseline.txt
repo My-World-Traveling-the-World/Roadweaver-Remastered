@@ -10,7 +10,7 @@ client -> route                              22
 client -> runtime                            2
 config -> pathfinding                        8
 decoration -> compat                         18
-decoration -> core                           2
+decoration -> core                           1
 generation -> apiimpl                        3
 generation -> pathfinding                    4
 generation -> pathlogic                      3

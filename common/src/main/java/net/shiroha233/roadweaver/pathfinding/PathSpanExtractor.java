@@ -626,7 +626,8 @@ public final class PathSpanExtractor {
         // 即使水浅于桥梁阈值，也要看完整湿段，避免浅岸掩盖深水或遗漏涵洞。
         int minWaterDepth = 1;
         boolean[] waterMask = new boolean[centers.size()];
-        int[] surfaceY = new int[centers.size()];
+        // 湿段结束时要向前找连续稳岸，不能读取尚未填入的右岸高度。
+        int[] surfaceY = centers.stream().mapToInt(center -> terrainSurfaceY(terrain, accurate, samples, center)).toArray();
         boolean inWater = false;
         int waterStart = -1;
         int highestWaterSurface = Integer.MIN_VALUE;
@@ -645,7 +646,6 @@ public final class PathSpanExtractor {
                     level, cache, terrain, accurate, samples, streams, segments.get(i), minWaterDepth, wetColumns);
             boolean water = waterSample.water();
             waterMask[i] = water;
-            surfaceY[i] = terrainSurfaceY(terrain, accurate, samples, centers.get(i));
 
             if (water) {
                 int depth = waterSample.bedY() == Integer.MIN_VALUE ? Integer.MAX_VALUE

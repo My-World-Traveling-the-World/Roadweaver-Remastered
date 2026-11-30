@@ -2,12 +2,17 @@ package net.shiroha233.roadweaver.pathfinding;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.Holder;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.biome.Biome;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 
 import java.util.List;
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -72,6 +77,36 @@ public final class WaterOnlyBridgePolicyTest {
         ShortCrossingGeometry.appendPlannedWetSpan(selected, path, ground, 7, 23, 60, 42, 6, 2, 4);
         assertEquals(1, selected.size());
         assertEquals(SpanType.BRIDGE, selected.getFirst().type());
+    }
+
+    @Test void actualWaterSpanCollectionReachesBothStableBanksInEitherDirection() {
+        for (int width : new int[]{4, 16}) {
+            var terrain = new WetReach(width);
+            var forward = IntStream.range(0, width + 8)
+                    .mapToObj(x -> new BlockPos(x, terrain.height(x, 0), 0)).toList();
+            for (var centers : List.of(forward, forward.reversed())) {
+                var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+                var spans = new ArrayList<RoadSpan>();
+                // 旱岸各四站，湿段结束时仅走到第一站。调用正式提取入口，避免预填夹具直接绕开扫描顺序。
+                PathSpanExtractor.collectBridgeSpans(spans, segments, centers, null, null, terrain,
+                        null, Map.of(), null, 4);
+                assertEquals(List.of(new RoadSpan(centers.get(3), centers.get(width + 4),
+                        width == 4 ? SpanType.ROAD_CROSSING : SpanType.BRIDGE)), spans);
+            }
+        }
+    }
+
+    /** 两侧连续旱地高于水面，深水只改变短跨的类型，不改变宽度判据。 */
+    private record WetReach(int width) implements PathTerrainField {
+        public int seaLevel() { return 63; }
+        public int height(int x, int z) { return isColumnWater(x, z) ? 64 : 72; }
+        public int oceanFloor(int x, int z) { return isColumnWater(x, z) ? 40 : 72; }
+        public boolean isColumnWater(int x, int z) { return x >= 4 && x < width + 4; }
+        public boolean isNearWater(int x, int z, int distance) { return isColumnWater(x, z); }
+        public Holder<Biome> biome(int x, int z) { return null; }
+        public boolean contains(int x, int z) { return true; }
+        public int step() { return 1; }
+        public boolean hasAccurateSample(int x, int z) { return true; }
     }
 
     /** 实际生效的干洼地架桥门槛（默认 6，玩家可在配置里改到 2..16）。 */

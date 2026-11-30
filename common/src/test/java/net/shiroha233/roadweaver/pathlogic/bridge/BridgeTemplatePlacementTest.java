@@ -1,5 +1,6 @@
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
@@ -118,6 +119,26 @@ class BridgeTemplatePlacementTest {
     }
 
     @Test
+    void curvedTemplateClearsMappedColumnsOnlyInTheOwningChunk() {
+        var line = Line.withHorizontalBend(new Vec3(-72, DECK, 10.5), new Vec3(72, DECK, 10.5), 5);
+        var middle = new BlockPos(8, DECK, 10);
+        var segment = new RoadSegmentPlacement(middle, List.of(middle.north(), middle, middle.south()));
+        // 弯后路面跨过 Z=16，原三列都在 Z=16 之前。两个区块都必须实际铺出桥面并只清自己的列。
+        for (int chunkZ : new int[]{0, 1}) {
+            var site = new Site(null);
+            site.water = true;
+            assertTrue(BridgeSegmentPlannerNew.processSegment(site, new ChunkPos(0, chunkZ), ROAD,
+                    line, segment, middle, middle.west(), DECK, false));
+            var expected = chunkZ == 0 ? List.of(new BlockPos(8, DECK, 14), new BlockPos(8, DECK, 15))
+                    : List.of(new BlockPos(8, DECK, 16));
+            assertEquals(expected, site.cleared);
+            int centerZ = chunkZ == 0 ? 15 : 16;
+            assertEquals(Blocks.OAK_PLANKS.defaultBlockState(),
+                    site.written.get(new BlockPos(8, DECK - 1, centerZ)));
+        }
+    }
+
+    @Test
     void oceanLengthSinusoidalBridgeWritesEveryCenterColumnAcrossChunks() {
         // 1408 格接近实机断续跨度，16 格整段桥不足以暴露无量纲的投影误差。
         var line = Line.withHorizontalBend(new Vec3(0, DECK, 0), new Vec3(0, DECK, 1408), 5);
@@ -199,6 +220,7 @@ class BridgeTemplatePlacementTest {
             }
         };
         private final Map<BlockPos, BlockState> written = new HashMap<>();
+        private final List<BlockPos> cleared = new ArrayList<>();
         private final BlockPos protectedBlock;
         private boolean water;
         private boolean fullBlocks;
@@ -216,7 +238,9 @@ class BridgeTemplatePlacementTest {
             protectedHits++;
             return true;
         }
-        public void clearHeadroom(RoadSegmentPlacement segment, int deckY, RoadData road) {}
+        public void clearHeadroom(List<BlockPos> surfaceColumns, RoadData road) {
+            cleared.addAll(surfaceColumns);
+        }
         // 地面紧贴甲板，不让桥墩或灯光替代模板甲板，从而冒充模板落块。
         public int minBuildHeight() { return DECK - 1; }
         public BlockState getBlockState(BlockPos pos) {

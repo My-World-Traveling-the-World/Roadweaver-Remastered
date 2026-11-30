@@ -344,19 +344,13 @@ public final class AboveColumnClearer {
     }
 
     /**
-     * 模板桥的净空从脚底高度开始；下一层是实体甲板，不能挖掉。
-     * 只清桥面列、**不做侧向**：模板的桥面/栏杆是按段贴上去的，侧向强清会削掉相邻段已经贴好的
-     * 模板 voxel（procedural 桥那边才做侧向 ±bridge.sideClear）。
+     * 模板桥按曲线传入当前区块的脚底列。只清这些列的上方，避免削掉下一层甲板和相邻段的栏杆。
      */
-    public static void clearTemplateBridgeHeadroom(WorldGenLevel world,
-                                                   net.shiroha233.roadweaver.core.model.RoadSegmentPlacement segment,
-                                                   int deckY, RoadData road, ModConfig cfg) {
-        if (world == null || segment == null || segment.positions() == null) return;
+    public static void clearTemplateBridgeHeadroom(WorldGenLevel world, List<BlockPos> surfaceColumns,
+                                                   RoadData road, ModConfig cfg) {
         int headroom = bridgeHeadroom(cfg);
-        for (BlockPos widthPos : segment.positions()) {
-            if (widthPos == null) continue;
-            clearForcedHeadroom(world, new BlockPos(widthPos.getX(), deckY, widthPos.getZ()),
-                    road, headroom);
+        for (BlockPos surface : surfaceColumns) {
+            clearForcedHeadroom(world, surface, road, headroom);
         }
     }
 

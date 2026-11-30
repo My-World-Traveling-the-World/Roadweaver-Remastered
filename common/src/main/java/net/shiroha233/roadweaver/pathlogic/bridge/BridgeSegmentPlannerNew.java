@@ -68,7 +68,7 @@ public final class BridgeSegmentPlannerNew {
     interface PlacementAccess extends PlanningAccess {
         String dimensionId();
         boolean isProtected(BlockPos pos, RoadData road);
-        void clearHeadroom(RoadSegmentPlacement segment, int deckY, RoadData road);
+        void clearHeadroom(List<BlockPos> surfaceColumns, RoadData road);
         int minBuildHeight();
         BlockState getBlockState(BlockPos pos);
         boolean isFullBlock(BlockState state, BlockPos pos);
@@ -93,11 +93,11 @@ public final class BridgeSegmentPlannerNew {
             return RoadConstructionSafety.isProtectedExactConstructionBlock(world, pos, road);
         }
 
-        public void clearHeadroom(RoadSegmentPlacement segment, int deckY, RoadData road) {
+        public void clearHeadroom(List<BlockPos> surfaceColumns, RoadData road) {
             var config = ConfigService.get();
             if (config.roadAppearance().forcedClearProtected()) {
                 net.shiroha233.roadweaver.decoration.system.AboveColumnClearer
-                        .clearTemplateBridgeHeadroom(world, segment, deckY, road, config);
+                        .clearTemplateBridgeHeadroom(world, surfaceColumns, road, config);
             }
         }
 
@@ -217,12 +217,16 @@ public final class BridgeSegmentPlannerNew {
 
         if (blocked[0] || !visit.handles(landingStation)) return false;
 
-        // 0.9.005：模板桥过去一行 clear 都没有 —— 只把模板 voxel 贴上去，桥面及其上方的山体/树
-        // 原样留着（真机就是"桥两侧有板、中间是石墙"）。这里在贴之前把桥面列的竖向净空带清掉：
-        // 只清 [桥面+1, 桥面+1+净空)，向下不动，所以不会挖成峡谷；清在贴之前，且跳过本段模板
-        // 自己要占的格子，避免削掉本段的栏杆/桥面。受保护方块由 roadAppearance.forcedClearProtected
-        // 决定是否强清（关掉即完全回到 0.9.004 行为）。
-        access.clearHeadroom(segment, deckY, road);
+        // 曲桥与程序桥使用同一列映射。映射后再划归区块，避免清掉原弦线或邻区块的方块。
+        if (segment != null && segment.positions() != null) {
+            List<BlockPos> surfaceColumns = new ArrayList<>(segment.positions().size());
+            for (BlockPos position : segment.positions()) {
+                if (position == null) continue;
+                BlockPos mapped = line.mapRoadPosition(position);
+                if (ownsTarget(currentChunk, mapped)) surfaceColumns.add(mapped.atY(deckY));
+            }
+            if (!surfaceColumns.isEmpty()) access.clearHeadroom(surfaceColumns, road);
+        }
 
         for (TemplatePlacement placement : placements) {
             if (isWallOwned(placement.pos())) continue;
