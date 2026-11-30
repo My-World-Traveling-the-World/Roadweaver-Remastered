@@ -6,6 +6,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.bridge.InitialBandSolveReuse;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -32,8 +33,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-
-import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.snapToGrid;
+import java.util.function.Function;
 
 final class RawPathSearch {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
@@ -69,10 +69,10 @@ final class RawPathSearch {
                                PathTerrainField terrain,
                                int additionalRoadRadius) {
         int step = config.effectivePathGridStep();
-        int startX = snapToGrid(connection.from().getX(), step);
-        int startZ = snapToGrid(connection.from().getZ(), step);
-        int endX = snapToGrid(connection.to().getX(), step);
-        int endZ = snapToGrid(connection.to().getZ(), step);
+        int startX = PathfindingHelper.snapToGrid(connection.from().getX(), step);
+        int startZ = PathfindingHelper.snapToGrid(connection.from().getZ(), step);
+        int endX = PathfindingHelper.snapToGrid(connection.to().getX(), step);
+        int endZ = PathfindingHelper.snapToGrid(connection.to().getZ(), step);
         if (!terrain.contains(startX, startZ) || !terrain.contains(endX, endZ)) {
             return null;
         }
@@ -110,23 +110,35 @@ final class RawPathSearch {
             BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers) {
         var first = activeVillageApproachBox(connection, true);
         var last = activeVillageApproachBox(connection, false);
-        if (first != null || last != null) {
-            var accurate = cache.getAccurateSampler(level);
-            var entry = CoarseVillageLanding.choose(first, start, end, step, terrain, accurate, rivers);
-            var exit = CoarseVillageLanding.choose(last, end, start, step, terrain, accurate, rivers);
-            if ((!entry.equals(start) || !exit.equals(end)) && !entry.equals(exit)) {
-                // 搜索从新岸整条走线，避免只能接回旧路线前 192 站的限制。
-                var approachConfig = config.snapshot();
-                // 换到远侧后须先沿村庄外侧绕出，默认 64 格对大型村庄不足。
-                approachConfig.setCoarseSearchPadding(Math.max(128, config.coarseSearchPadding()));
-                var villageBan = CorridorBan.villageBoxes(entry.equals(start) ? null : first, exit.equals(end) ? null : last);
-                approachConfig.setCorridorBan(villageBan);
-                var path = solve(level, connection, approachConfig, cache, terrain, entry, exit, step, pathfinder, rivers);
-                if (path != null && !villageBan.intersectsPath(path)) {
-                    LOGGER.info("【粗规划已采用新的村庄入口】 from={} to={} approachFrom={} approachTo={}",
-                            connection.from(), connection.to(), entry, exit);
-                    return path;
-                }
+        if (first == null && last == null) {
+            return solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
+        }
+        var accurate = cache.getAccurateSampler(level);
+        return solveWithVillageLandings(level, connection, config, cache, terrain, start, end, step, pathfinder,
+                rivers, first, last, point -> CoarseVillageLanding.confirmedDryHeight(point, accurate, rivers));
+    }
+
+    // 注入旱岸查询，离线用例能走与开局相同的换口、禁入和粗坡面交接。
+    static List<BlockPos> solveWithVillageLandings(ServerLevel level, StructureConnection connection,
+            PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain, BlockPos start,
+            BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers,
+            BoundingBox first, BoundingBox last, Function<BlockPos, Integer> dryHeight) {
+        var entry = CoarseVillageLanding.choose(first, start, end, step, terrain, dryHeight);
+        var exit = CoarseVillageLanding.choose(last, end, start, step, terrain, dryHeight);
+        boolean movedEntry = !entry.equals(start), movedExit = !exit.equals(end);
+        if ((movedEntry || movedExit) && !entry.equals(exit)) {
+            // 换面后从新岸整条搜索，放宽绕出大型村庄的距离，包围盒仍禁止穿行。
+            var approachConfig = config.snapshot();
+            approachConfig.setCoarseSearchPadding(Math.max(128, config.coarseSearchPadding()));
+            var villageBan = CorridorBan.villageBoxes(movedEntry ? first : null, movedExit ? last : null);
+            approachConfig.setCorridorBan(villageBan);
+            // 只覆盖换口时确认过的列。寻路、坡度评估与草图沿用同一份高程和干湿。
+            var approachTerrain = new ConfirmedLandingTerrain(terrain, movedEntry ? entry : null, movedExit ? exit : null);
+            var path = solve(level, connection, approachConfig, cache, approachTerrain, entry, exit, step, pathfinder, rivers);
+            if (path != null && !villageBan.intersectsPath(path)) {
+                LOGGER.info("【粗规划已采用新的村庄入口】 from={} to={} approachFrom={} approachTo={}",
+                        connection.from(), connection.to(), entry, exit);
+                return path;
             }
         }
         return solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
@@ -600,6 +612,9 @@ final class RawPathSearch {
                     : RoadGradePlanner.planCoarseTerrainProfile(sampledTerrain, crossings, rise);
             if (!useSearchedGrade && stationAllowances != null) {
                 CoarseStationSlope.constrainDryGrades(tunnelAwareProfile, crossings, stationAllowances);
+            }
+            if (!useSearchedGrade && terrain instanceof ConfirmedLandingTerrain landings) {
+                landings.pinEnds(path, tunnelAwareProfile);
             }
             int changed = 0;
             List<BlockPos> result = new ArrayList<>(size);

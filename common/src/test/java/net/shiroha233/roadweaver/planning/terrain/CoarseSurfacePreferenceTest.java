@@ -6,6 +6,7 @@ import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
@@ -231,6 +232,70 @@ final class CoarseSurfacePreferenceTest {
         var ban = net.shiroha233.roadweaver.pathfinding.impl.CorridorBan.villageBoxes(box, null);
         assertTrue(ban.intersectsSegment(12, 8, 36, 8));
         assertFalse(ban.intersectsSegment(12, -4, 36, -4));
+    }
+
+    @Test void coastalApproachUsesTheConfirmedDryColumnButKeepsAdjacentWater() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var terrain = new Field((x, z) -> x == 4 || x == 20 ? 63 : x == 16 ? 65 : 64,
+                (x, z) -> x == 4 || x == 20 ? 5 : 0);
+        var outside = new BlockPos(0, 64, 0);
+        var village = new BlockPos(28, 64, 0);
+        var box = new BoundingBox(24, 55, -4, 32, 90, 4);
+        var gate = new BlockPos(20, 68, 0);
+        var connection = new StructureConnection(outside, village);
+        try {
+            assertTrue(terrain.isRoutingWater(gate.getX(), gate.getZ()));
+            var streams = StreamsReflowingCompat.openSession(null);
+            var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection, grid,
+                    null, terrain, outside, village, 4, (a, b, width, level, cache, field, cfg) -> {
+                        // 假寻路只列出站点。确认寻路水代价也读到已核实的村口，同时保持其他水列。
+                        assertEquals(gate, b);
+                        assertEquals(68, field.height(20, 0));
+                        assertFalse(field.isRoutingWater(20, 0));
+                        assertTrue(field.isRoutingWater(4, 0));
+                        assertTrue(cfg.corridorBan().intersectsSegment(20, 0, 28, 0));
+                        return PathResult.raw(IntStream.rangeClosed(0, 5)
+                                .mapToObj(i -> new BlockPos(4 * i, field.height(4 * i, 0), 0)).toList());
+                    }, streams, null, box, point -> point.getX() == 20 && point.getZ() == 0 ? 68 : null));
+            assertEquals(0.0D, draft.deficit());
+            assertNotNull(draft.path());
+            assertEquals(6, draft.path().size());
+            assertEquals(gate, draft.path().getLast());
+            assertEquals(65, draft.path().get(1).getY(), "真正的过水段仍从水位上方通过");
+        } finally {
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
+    @Test void confirmedHighGateKeepsTheMeasuredClimbDeficit() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var terrain = new QuantizedSlope(x -> x == 16 ? 63 : 64, 24, 4);
+        var village = new BlockPos(24, 64, 0);
+        var outside = new BlockPos(0, 64, 0);
+        var box = new BoundingBox(20, 55, -4, 28, 90, 4);
+        var gate = new BlockPos(16, 76, 0);
+        var connection = new StructureConnection(village, outside);
+        var planning = ConfigService.get().planning();
+        boolean saved = planning.coarseHeightAwareEnabled();
+        try {
+            // 隔离草图评分，反向从村口出发。四个 4 格步长只容许升降 8 格。
+            planning.setCoarseHeightAwareEnabled(false);
+            var streams = StreamsReflowingCompat.openSession(null);
+            var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection, grid,
+                    null, terrain, village, outside, 4, (a, b, width, level, cache, field, cfg) ->
+                            PathResult.raw(IntStream.rangeClosed(0, 4).map(i -> 16 - 4 * i)
+                                    .mapToObj(x -> new BlockPos(x, field.height(x, 0), 0)).toList()),
+                    streams, box, null, point -> point.getX() == 16 && point.getZ() == 0 ? 76 : null));
+            assertNotNull(draft.path());
+            assertEquals(gate, draft.path().getFirst());
+            assertEquals(outside, draft.path().getLast());
+            assertTrue(draft.deficit() >= 4.0D, "粗网格的低地不能掩盖真实村口的爬升预算");
+        } finally {
+            planning.setCoarseHeightAwareEnabled(saved);
+            RouteProfileTendency.clear(connection);
+        }
     }
 
     @Test void steepApproachCanTakeTheLongerPassWhenAHeightDeficitJustifiesIt() {

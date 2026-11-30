@@ -21,7 +21,7 @@ public final class PlannedPathFingerprintService {
     // 旧待施工草图没有爬升绕行预算，不能盖过新一次粗规划；已建道路格式不受影响。
     // 困难走廊的洞内搜索按格展开，旧粗稿不会包含新增的逐格候选。
     // 一格网格原来无法累积不足一格的升坡预算，相关待施工草图需要重新计算。
-    private static final String DOMAIN = "roadweaver:planned_path:v18";
+    private static final String DOMAIN = "roadweaver:planned_path:v19";
 
     private PlannedPathFingerprintService() {}
 

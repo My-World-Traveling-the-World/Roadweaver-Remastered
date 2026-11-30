@@ -15,27 +15,25 @@ import java.util.function.Function;
 final class CoarseVillageLanding {
     private CoarseVillageLanding() {}
 
-    static BlockPos choose(BoundingBox box, BlockPos original, BlockPos other, int step,
-            PathTerrainField terrain, AccurateHeightSampler accurate, StreamsReflowingCompat.SamplingSession streams) {
-        if (box == null) return original;
-        return choose(box, original, other, step, terrain, point -> {
-            if (streams.isFailed()) return null;
-            if (streams.isAvailable()) {
-                var river = streams.sample(point.getX(), point.getZ());
-                var lake = streams.sampleLake(point.getX(), point.getZ());
-                if (river.isUnknown() || lake.isUnknown() || river.inChannel() || lake.present()) return null;
-            }
-            long key = AccurateHeightSample.key(point.getX(), point.getZ());
-            var sample = accurate.cachedSample(point.getX(), point.getZ());
-            if (sample == null) sample = accurate.sampleByChunk(List.of(point)).get(key);
-            // 海滩的粗高度可能来自海床。只在候选入口读取精采确认干湿。
-            return sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()
-                    ? null : accurate.surfaceHeight(sample);
-        });
+    static Integer confirmedDryHeight(BlockPos point, AccurateHeightSampler accurate,
+            StreamsReflowingCompat.SamplingSession streams) {
+        if (streams.isFailed()) return null;
+        if (streams.isAvailable()) {
+            var river = streams.sample(point.getX(), point.getZ());
+            var lake = streams.sampleLake(point.getX(), point.getZ());
+            if (river.isUnknown() || lake.isUnknown() || river.inChannel() || lake.present()) return null;
+        }
+        long key = AccurateHeightSample.key(point.getX(), point.getZ());
+        var sample = accurate.cachedSample(point.getX(), point.getZ());
+        if (sample == null) sample = accurate.sampleByChunk(List.of(point)).get(key);
+        // 海滩的粗高度可能来自海床。只在候选入口读取精采确认干湿。
+        return sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()
+                ? null : accurate.surfaceHeight(sample);
     }
 
     static BlockPos choose(BoundingBox box, BlockPos original, BlockPos other, int step,
             PathTerrainField terrain, Function<BlockPos, Integer> dryHeight) {
+        if (box == null) return original;
         var faces = faces(box, original, other, step);
         var direct = faces.getFirst();
         if (!terrain.contains(direct.getX(), direct.getZ())) return original;
