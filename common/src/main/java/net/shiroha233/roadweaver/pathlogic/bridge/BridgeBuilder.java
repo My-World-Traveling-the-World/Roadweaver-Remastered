@@ -33,29 +33,7 @@ public final class BridgeBuilder {
     private BridgeBuilder() {
     }
 
-    public static boolean placeSegment(
-            WorldGenLevel world,
-            RoadData road,
-            RoadSegmentPlacement seg,
-            BlockPos middle,
-            BlockPos prev,
-            BlockPos next,
-            int roadWidth,
-            int deckSurfaceY,
-            int bridgePhase,
-            int segmentIndex,
-            RandomSource random,
-            ModConfig cfg,
-            boolean placePier,
-            boolean placeRail,
-            BridgeMaterialPalette palette
-    ) {
-        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.BRIDGE, middle.getX(), middle.getY(), middle.getZ())) return false;
-        return placeSegment(world, road, seg, middle, prev, next, roadWidth, deckSurfaceY, bridgePhase,
-                segmentIndex, random, cfg, placePier, placeRail, palette, null);
-    }
-
-    public static boolean placeSegment(
+    static boolean placeSegment(
             WorldGenLevel world,
             RoadData road,
             RoadSegmentPlacement seg,
@@ -71,7 +49,8 @@ public final class BridgeBuilder {
             boolean placePier,
             boolean placeRail,
             BridgeMaterialPalette palette,
-            Line geometryLine
+            Line geometryLine,
+            BridgeSegmentPlanner.Context context
     ) {
         if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.BRIDGE, middle.getX(), middle.getY(), middle.getZ())) return false;
         if (geometryLine != null && geometryLine.isCurved()) {
@@ -89,7 +68,6 @@ public final class BridgeBuilder {
         int headroom = AboveColumnClearer.bridgeHeadroom(cfg);
         boolean forced = cfg == null || cfg.roadAppearance().forcedClearProtected();
         int sideClear = cfg == null ? 0 : cfg.bridge().sideClear();
-        java.util.Set<Long> clearedSideColumns = new java.util.HashSet<>();
 
         var surfaceColumns = new java.util.ArrayList<BlockPos>(seg.positions().size());
         for (BlockPos widthPos : seg.positions()) {
@@ -110,22 +88,9 @@ public final class BridgeBuilder {
             // pre-remap middle lookup that used to miss curved bridges at the wall.
             if (isWallOwned(deckPos)) continue;
             world.setBlock(deckPos, deckState(bridgePhase, widthSlot, palette), 3);
-            if (forced) {
-                // 侧向 ±N：只清 [桥面, 桥面+headroom) 这一竖向带，向下不动 —— 修的是"贴着桥边
-                // 凸出来的草/石台阶"，不会把两侧挖成沟。
-                // 0.9.005-C：相邻 deck 位置的侧向圆环会重叠，同一列被反复清（重复 heightmap 读 +
-                // 重复 setBlock）。用 (x,z) 去重，一个 deck 段内每列只处理一次。
-                for (int dx = -sideClear; dx <= sideClear; dx++) {
-                    for (int dz = -sideClear; dz <= sideClear; dz++) {
-                        if (dx == 0 && dz == 0) continue;
-                        BlockPos sideColumn =
-                                new BlockPos(deckPos.getX() + dx, deckPos.getY(), deckPos.getZ() + dz);
-                        if (!clearedSideColumns.add(sideColumn.asLong())) continue;
-                        AboveColumnClearer.clearForcedHeadroom(world, sideColumn,
-                                road, headroom);
-                    }
-                }
-            }
+        }
+        if (forced && sideClear > 0) {
+            clearBridgeSides(world, road, seg, prev, next, deckBlockY, headroom, sideClear, edgeRange, context);
         }
 
         placeCenterLightBlock(world, road, seg, middle, prev, next, deckBlockY, segmentIndex, geometryLine);
@@ -169,6 +134,18 @@ public final class BridgeBuilder {
             }
         }
         return true;
+    }
+
+    private static void clearBridgeSides(WorldGenLevel world, RoadData road, RoadSegmentPlacement segment,
+            BlockPos previous, BlockPos next, int deckY, int headroom, int radius, int[] width,
+            BridgeSegmentPlanner.Context context) {
+        context.visitSideColumns(segment.positions(), deckY, radius, position -> {
+            // 方形邻域只用来枚举。沿走向的前后列交给各自的桥站，削坡只发生在实际路幅外侧。
+            int projection = edgeProjection(position, previous, next);
+            if (projection < width[0] || projection > width[1]) {
+                AboveColumnClearer.clearForcedHeadroom(world, position, road, headroom);
+            }
+        });
     }
 
     /** 在桥面及其上方检查水体，识别淹没或排水空腔中的桥站，避免水下走廊两端开口。

@@ -19,7 +19,7 @@ generation -> route                          19
 generation -> search                         1
 generation -> structures                     1
 pathfinding -> config                        3
-pathlogic -> compat                          22
+pathlogic -> compat                          20
 pathlogic -> config                          2
 pathlogic -> core                            35
 pathlogic -> decoration                      2

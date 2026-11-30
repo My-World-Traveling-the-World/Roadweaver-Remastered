@@ -108,10 +108,12 @@ class ConstructionStationWorkTest {
             for(int i:new int[]{1,2,16,17})bridges[i]=true;
             skips[3]=true;Arrays.fill(markers,true);
             int[] profile=ys.stream().mapToInt(Integer::intValue).toArray();state.profile(profile);
+            var bridgeGeometry = new BridgeSegment(bridges, segments, profile);
             inputs=new ConstructionStationWork.Inputs(road,506,chunk,slice,cfg,mode!=3,0,3,List.of(),List.of(),
                     segments,frame.middlePositions(),bridges,List.of(new int[]{1,2},new int[]{16,17}),skips,
                     ConstructionSpanMasks.of(road,cfg.bridgeRampSegments()),mode==1,mode==2,markers,markers,
-                    new BridgeSegment(bridges,segments,profile),68,BridgeSegmentPlanner.newContext(),frame);
+                    bridgeGeometry,68,BridgeSegmentPlanner.newContext(chunk, segments, bridgeGeometry,
+                            slice.segmentCount(), slice::segmentIndexAt),frame);
             // 动态代理只实现世界操作，未命名操作立即报错；测试不复制生产编排分支。
             access=(ConstructionStationAccess)Proxy.newProxyInstance(getClass().getClassLoader(),
                     new Class<?>[]{ConstructionStationAccess.class},(proxy,method,args)->{

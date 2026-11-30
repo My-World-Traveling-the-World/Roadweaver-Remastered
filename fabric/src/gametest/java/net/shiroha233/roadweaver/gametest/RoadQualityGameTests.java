@@ -4,12 +4,17 @@ import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
 
@@ -125,5 +130,60 @@ public final class RoadQualityGameTests implements FabricGameTest {
             }
             helper.succeed();
         });
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void proceduralBridgeSideClearancePreservesDeckAndStaysWithinItsChunk(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var anchor = helper.absolutePos(new BlockPos(1, 12, 1));
+        var chunk = new ChunkPos(anchor);
+        var start = new BlockPos(chunk.getMaxBlockX() - 1, anchor.getY(), chunk.getMinBlockZ() + 6);
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < 5; i++) {
+            var center = start.south(i);
+            stations.add(new RoadSegmentPlacement(center, List.of(center.west(), center, center.east())));
+        }
+        int feet = start.getY();
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(),
+                java.util.Collections.nCopies(stations.size(), feet), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        var geometry = new BridgeSegment(new boolean[]{true, true, true, true, true}, stations);
+        var config = new ModConfig();
+        config.bridge().setSideClear(1);
+        var ownSide = start.south(2).west(2).below();
+        var otherSide = start.south(2).east(2).below();
+        level.setBlockAndUpdate(ownSide, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(otherSide, Blocks.STONE.defaultBlockState());
+        // 连着铺两站，才能抓到原来的侧清误删本站或前一站桥体。
+        placeProceduralStation(helper, road, geometry, config, chunk, 1);
+        placeProceduralStation(helper, road, geometry, config, chunk, 2);
+        for (int index : new int[]{1, 2}) {
+            var center = stations.get(index).middlePos();
+            if (!level.getBlockState(center.below()).is(Blocks.CHERRY_PLANKS)
+                    || !level.getBlockState(center.west().below()).is(Blocks.CHERRY_SLAB)
+                    || !level.getBlockState(center.east().below()).is(Blocks.CHERRY_SLAB)) {
+                throw new AssertionError("程序桥侧清擦掉甲板，站点 " + index);
+            }
+            if (!level.getBlockState(center.west()).is(Blocks.CHERRY_FENCE)
+                    || !level.getBlockState(center.east()).is(Blocks.CHERRY_FENCE)) {
+                throw new AssertionError("程序桥侧清擦掉前一站栏杆，站点 " + index);
+            }
+        }
+        if (!level.isEmptyBlock(ownSide)) throw new AssertionError("本块仍有未清的桥侧凸起");
+        if (!level.getBlockState(otherSide).is(Blocks.STONE)) throw new AssertionError("侧清写入了邻块");
+        helper.succeed();
+    }
+
+    private static void placeProceduralStation(GameTestHelper helper, RoadData road, BridgeSegment geometry,
+                                               ModConfig cfg, ChunkPos chunk, int index) {
+        var stations = road.roadSegmentList();
+        var station = stations.get(index);
+        int feet = station.middlePos().getY();
+        var context = BridgeSegmentPlanner.newContext(chunk, stations, geometry, stations.size(), i -> i);
+        if (!BridgeSegmentPlanner.processSegment(helper.getLevel(), road, station, station.middlePos(),
+                stations.get(index - 1).middlePos(), stations.get(index + 1).middlePos(), 3, feet, feet, index,
+                RandomSource.create(1), cfg, List.of(new int[]{0, 4}), null,
+                index, context, geometry.getLine(index))) {
+            throw new AssertionError("程序桥未进入真实施工，站点 " + index + "，区块 " + chunk);
+        }
     }
 }

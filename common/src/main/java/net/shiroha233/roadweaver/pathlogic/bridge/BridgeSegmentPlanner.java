@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.config.ModConfig;
@@ -9,7 +10,10 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.util.Line;
 
+import java.util.BitSet;
 import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.IntUnaryOperator;
 
 /**
  * 桥梁段规划器
@@ -18,14 +22,65 @@ public final class BridgeSegmentPlanner {
     private BridgeSegmentPlanner() {
     }
 
+    /** 桥侧可清列归当前区块，且整个道路片段共享同一份施工占地。 */
     public static final class Context {
-        public boolean insideBridgeRange = false;
-        public int currentRangeEnd = -1;
-        public Integer lastBridgeDeckY = null;
+        private final ChunkPos chunk;
+        private final List<RoadSegmentPlacement> stations;
+        private final BridgeSegment geometry;
+        private final int count;
+        private final IntUnaryOperator stationAt;
+        private BitSet occupied;
+
+        private Context(ChunkPos chunk, List<RoadSegmentPlacement> stations, BridgeSegment geometry,
+                        int count, IntUnaryOperator stationAt) {
+            this.chunk = chunk;
+            this.stations = stations;
+            this.geometry = geometry;
+            this.count = count;
+            this.stationAt = stationAt;
+        }
+
+        void visitSideColumns(List<BlockPos> deck, int y, int radius, Consumer<BlockPos> visitor) {
+            BitSet candidates = new BitSet(256);
+            int baseX = chunk.getMinBlockX(), baseZ = chunk.getMinBlockZ();
+            // 相邻甲板列的侧面常有重叠，按行合并后每列只检查一次。
+            for (BlockPos column : deck) {
+                int x = column.getX() - baseX, z = column.getZ() - baseZ;
+                int left = Math.max(0, x - radius), right = Math.min(15, x + radius);
+                if (left > right) continue;
+                for (int row = Math.max(0, z - radius); row <= Math.min(15, z + radius); row++) {
+                    candidates.set(row * 16 + left, row * 16 + right + 1);
+                }
+            }
+            if (candidates.isEmpty()) return;
+            candidates.andNot(occupied());
+            for (int bit = candidates.nextSetBit(0); bit >= 0; bit = candidates.nextSetBit(bit + 1)) {
+                visitor.accept(new BlockPos(baseX + (bit & 15), y, baseZ + (bit >>> 4)));
+            }
+        }
+
+        private BitSet occupied() {
+            if (occupied != null) return occupied;
+            // 只有程序桥确实需要侧清才建立掩码，普通接岸列也要保护。
+            BitSet columns = new BitSet(256);
+            int baseX = chunk.getMinBlockX(), baseZ = chunk.getMinBlockZ();
+            for (int local = 0; local < count; local++) {
+                int index = stationAt.applyAsInt(local);
+                var line = geometry.getLine(index);
+                for (BlockPos original : stations.get(index).positions()) {
+                    BlockPos column = line == null || !line.isCurved() ? original : line.mapRoadPosition(original);
+                    int x = column.getX() - baseX, z = column.getZ() - baseZ;
+                    if (x >= 0 && x < 16 && z >= 0 && z < 16) columns.set(z * 16 + x);
+                }
+            }
+            occupied = columns;
+            return columns;
+        }
     }
 
-    public static Context newContext() {
-        return new Context();
+    public static Context newContext(ChunkPos chunk, List<RoadSegmentPlacement> stations, BridgeSegment geometry,
+                                     int localCount, IntUnaryOperator stationAt) {
+        return new Context(chunk, stations, geometry, localCount, stationAt);
     }
 
     public static boolean processSegment(WorldGenLevel world,
@@ -96,7 +151,7 @@ public final class BridgeSegmentPlanner {
         int bridgePhase = phaseForSegment(i);
 
         return BridgeBuilder.placeSegment(world, road, seg, middle, prev, next, roadWidth, segDeckY, bridgePhase,
-                segmentIndex, random, cfg, placePier, placeRail, palette, geometryLine);
+                segmentIndex, random, cfg, placePier, placeRail, palette, geometryLine, ctx);
     }
 
     static int phaseForSegment(int segmentIndex) {

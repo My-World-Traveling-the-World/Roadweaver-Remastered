@@ -512,7 +512,9 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         }
         BridgeSegment bridgeSegment = new BridgeSegment(isBridge, segments, baseYArr);
         int deckY = server.getSeaLevel() + cfg.bridgeDeckClearance();
-        BridgeSegmentPlanner.Context bridgeCtx = BridgeSegmentPlanner.newContext();
+        // 程序桥侧清要避开同一区块内弯后甲板及接岸，使用当前切片即可定位这些站。
+        BridgeSegmentPlanner.Context bridgeCtx = BridgeSegmentPlanner.newContext(
+                currentChunk, segments, bridgeSegment, slice.segmentCount(), slice::segmentIndexAt);
 
         // 先接同序同步执行器，完整站之间可恢复；跨tick启用必须另验装饰、台账及巨树租约。
         var inputs = new net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork.Inputs(

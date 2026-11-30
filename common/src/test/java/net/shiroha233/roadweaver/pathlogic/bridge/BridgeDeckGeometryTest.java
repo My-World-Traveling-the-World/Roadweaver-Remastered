@@ -1,6 +1,7 @@
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.util.Line;
@@ -182,6 +183,29 @@ final class BridgeDeckGeometryTest {
             out.add(new RoadSegmentPlacement(middle, List.of(middle)));
         }
         return out;
+    }
+
+    @Test
+    void sideClearanceExcludesAdjacentStationsAtTheirCurvedCoordinates() {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int x = 0; x <= 128; x++) {
+            var center = new BlockPos(x, 64, 11);
+            // 下一站的加宽部分在本桥站侧边，看原弦的坐标会把它错认成地形。
+            var width = x == 73
+                    ? List.of(center.north(), center, center.south(), center.south(2))
+                    : List.of(center.north(), center, center.south());
+            stations.add(new RoadSegmentPlacement(center, width));
+        }
+        var bridge = new boolean[stations.size()];
+        java.util.Arrays.fill(bridge, true);
+        var geometry = new BridgeSegment(bridge, stations);
+        var line = geometry.getLine(72);
+        var current = line.mapRoadPositions(stations.get(72).positions());
+        assertEquals(16, current.get(1).getZ(), "夹具必须有跨区块的真实弯后路幅");
+        var context = BridgeSegmentPlanner.newContext(new ChunkPos(4, 1), stations, geometry, 3, i -> i + 71);
+        var cleared = new ArrayList<BlockPos>();
+        context.visitSideColumns(current, 63, 1, cleared::add);
+        assertEquals(List.of(new BlockPos(71, 63, 18), new BlockPos(72, 63, 18)), cleared);
     }
 
     @Test
