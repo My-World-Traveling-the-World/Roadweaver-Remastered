@@ -27,8 +27,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -182,7 +185,7 @@ public final class BridgeSegmentPlannerNew {
             return true;
         };
         boolean clampToBody = access.isOpenWater(middle);
-        ColumnProjection projection = projectColumns(bridge, line, segment, deckY, minX, maxX, minZ, maxZ);
+        List<ProjectedColumn> projection = projectColumns(bridge, line, segment, deckY, minX, maxX, minZ, maxZ);
         TemplateVisit visit = visitTemplateBlocks(bridge, projection, deckY, clampToBody, collect);
 
         // 0.9.033（O-14「陆侧桥口缺甲板」）：模板的**桥台段**在甲板高度上是空的
@@ -466,46 +469,53 @@ public final class BridgeSegmentPlannerNew {
         int maxX = Math.max(previous.getX(), middle.getX()) + 10;
         int minZ = Math.min(previous.getZ(), middle.getZ()) - 10;
         int maxZ = Math.max(previous.getZ(), middle.getZ()) + 10;
-        List<BlockPos> blocks = new ArrayList<>();
-        Set<Long> roadDeckColumns = landingStation ? new java.util.HashSet<>() : Set.of();
-        ColumnProjection projection = projectColumns(bridge, line, segment, deckY, minX, maxX, minZ, maxZ);
-        TemplateBlockConsumer collectAll = (pos, state) -> {
-            blocks.add(pos);
-            if (landingStation && isLandingDeck(pos.getY(), deckY, state)) {
-                long key = columnKey(pos.getX(), pos.getZ());
-                if (projection.roadColumns().contains(key)) roadDeckColumns.add(key);
-            }
-            return true;
-        };
+        var projection = projectColumns(bridge, line, segment, deckY, minX, maxX, minZ, maxZ);
         boolean clampToBody = access.isOpenWater(middle);
-        TemplateVisit visit = visitTemplateBlocks(bridge, projection, deckY, clampToBody, collectAll);
-        // 0.9.033：与 processSegment 保持**逐条一致**的重试，否则存档期校验算出的
-        // centerChunkHandles 会和真正生成的体素对不上（退回程序化桥面会双铺）。
-        if (landingStation && !clampToBody && !visit.handles(landingStation)) {
-            blocks.clear();
-            roadDeckColumns.clear();
-            TemplateVisit forced = visitTemplateBlocks(
-                    bridge, projection, deckY, true, collectAll);
-            if (forced.handles(landingStation)) {
-                visit = forced;
-            } else {
-                return PlannedBridge.none();
-            }
-        }
-        if (!visit.handles(landingStation)) return PlannedBridge.none();
-
         ChunkPos centerChunk = new ChunkPos(middle);
-        int centerBlocks = 0;
-        for (BlockPos block : blocks) {
-            if (!ownsTarget(centerChunk, block)) continue;
-            centerBlocks++;
-        }
-        boolean centerChunkHandles = centerBlocks > 0 && (!landingStation || segment.positions().stream()
-                .anyMatch(pos -> ownsTarget(centerChunk, pos) && roadDeckColumns.contains(columnKey(pos.getX(), pos.getZ()))));
-        return new PlannedBridge(List.copyOf(blocks), centerChunkHandles);
+        if (landingStation) return planLanding(bridge, projection, deckY, clampToBody, centerChunk);
+        // 桥身在有模板体素的区块即可施工，沿原来的列序直接遍历。
+        var blocks = new ArrayList<BlockPos>();
+        visitTemplateBlocks(bridge, projection, deckY, clampToBody, (pos, state) -> blocks.add(pos));
+        return new PlannedBridge(blocks, blocks.stream().anyMatch(pos -> ownsTarget(centerChunk, pos)));
     }
 
-    private static TemplateVisit visitTemplateBlocks(BridgeTemplate bridge, ColumnProjection projection,
+    private static PlannedBridge planLanding(BridgeTemplate bridge, List<ProjectedColumn> projection, int deckY,
+            boolean clampToBody, ChunkPos centerChunk) {
+        // 只为每跨两个桥头分组。邻块不能借用中心块的甲板宣告接岸，也不需要重复投影几何。
+        Map<Long, List<ProjectedColumn>> columnsByChunk = new HashMap<>();
+        for (ProjectedColumn column : projection) {
+            long chunk = ChunkPos.asLong(column.x() >> 4, column.z() >> 4);
+            columnsByChunk.computeIfAbsent(chunk, ignored -> new ArrayList<>()).add(column);
+        }
+        var blocks = new ArrayList<BlockPos>();
+        TemplateBlockConsumer collectAll = (pos, state) -> {
+            blocks.add(pos);
+            return true;
+        };
+        boolean centerChunkHandles = false;
+        for (var entry : columnsByChunk.entrySet()) {
+            int before = blocks.size();
+            var visit = visitTemplateBlocks(bridge, entry.getValue(), deckY, clampToBody, collectAll);
+            if (!visit.handles(true) && !clampToBody) {
+                blocks.subList(before, blocks.size()).clear();
+                visit = visitTemplateBlocks(bridge, entry.getValue(), deckY, true, collectAll);
+            }
+            if (!visit.handles(true)) {
+                // 该块仍无可走甲板时，模板施工不会写出这批仅供候选的体素。
+                blocks.subList(before, blocks.size()).clear();
+                continue;
+            }
+            if (entry.getKey() == centerChunk.toLong()) centerChunkHandles = true;
+        }
+        if (columnsByChunk.size() > 1) {
+            // 复原逐列体素顺序，多个冲突同时存在时仍从同一个方位开始验收。
+            blocks.sort(Comparator.comparingInt((BlockPos pos) -> pos.getX()).thenComparingInt(BlockPos::getZ)
+                    .thenComparingInt(pos -> -pos.getY()));
+        }
+        return new PlannedBridge(blocks, centerChunkHandles);
+    }
+
+    private static TemplateVisit visitTemplateBlocks(BridgeTemplate bridge, List<ProjectedColumn> projection,
             int deckY, boolean clampColumnToBody, TemplateBlockConsumer consumer) {
         int placedBlocks = 0;
         int coveredRoadColumns = 0;
@@ -520,7 +530,7 @@ public final class BridgeSegmentPlannerNew {
         // 水上桥口，以及陆侧桥口第一次拿不到甲板时的重试。
         double bodyLow = bridge.getStartLength();
         double bodyHigh = Math.max(bodyLow, bridge.getTotalLength() - bridge.getEndLength() - 1.0E-4D);
-        for (ProjectedColumn column : projection.columns()) {
+        for (ProjectedColumn column : projection) {
             double localX = clampColumnToBody ? Math.max(bodyLow, Math.min(bodyHigh, column.templateX()))
                     : column.templateX();
             for (int y = deckY + 20; y >= deckY - 60; y--) {
@@ -545,7 +555,7 @@ public final class BridgeSegmentPlannerNew {
     }
 
     /** 只投影静态坐标；碰撞、实际水位、支撑和写方块仍由各自的入口负责。 */
-    private static ColumnProjection projectColumns(BridgeTemplate bridge, Line line, RoadSegmentPlacement segment,
+    private static List<ProjectedColumn> projectColumns(BridgeTemplate bridge, Line line, RoadSegmentPlacement segment,
             int deckY, int minX, int maxX, int minZ, int maxZ) {
         double length = line.getTotalLength();
         Set<Long> roadColumns = footprintColumns(segment);
@@ -568,10 +578,8 @@ public final class BridgeSegmentPlannerNew {
                         roadColumns.contains(columnKey(x, z))));
             }
         }
-        return new ColumnProjection(columns, roadColumns);
+        return columns;
     }
-
-    private record ColumnProjection(List<ProjectedColumn> columns, Set<Long> roadColumns) {}
 
     private record ProjectedColumn(int x, int z, double templateX, double centerY,
                                    double normalX, double normalY, double normalZ,

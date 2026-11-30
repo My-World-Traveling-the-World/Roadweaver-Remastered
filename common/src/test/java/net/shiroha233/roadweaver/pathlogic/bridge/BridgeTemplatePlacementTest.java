@@ -65,11 +65,14 @@ class BridgeTemplatePlacementTest {
     void landingReplacesLowAbutmentWithWalkableDeckOnlyInCurrentChunk() {
         Site site = new Site(null);
         site.lowAbutment = true;
-        var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(site, LINE, SEGMENT, MOUTH, PREVIOUS, DECK, true);
+        // 两块都必须有自己的路面列，否则邻块本来就不会接受这个桥头。
+        var acrossEdge = new RoadSegmentPlacement(MOUTH, List.of(MOUTH, MOUTH.east()));
+        var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(site, LINE, acrossEdge, MOUTH, PREVIOUS, DECK, true);
         assertTrue(plan.centerChunkHandles());
         assertTrue(plan.blocks().contains(FLOOR));
         assertTrue(plan.blocks().contains(FLOOR.east()), "跨区块列应存在于规划，否则施工边界断言会空转");
-        assertTrue(build(site));
+        assertTrue(BridgeSegmentPlannerNew.processSegment(site, CHUNK, ROAD,
+                LINE, acrossEdge, MOUTH, PREVIOUS, DECK, true));
         assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(FLOOR),
                 "M2：桥返回已处理时，桥口中心实际必须有模板甲板");
         assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(FLOOR.north()));
@@ -77,6 +80,30 @@ class BridgeTemplatePlacementTest {
         assertFalse(site.written.containsKey(FLOOR.east()));
         assertFalse(site.written.isEmpty());
         assertTrue(site.written.keySet().stream().allMatch(pos -> BridgeSegmentPlannerNew.ownsTarget(CHUNK, pos)));
+    }
+
+    @Test
+    void landingPredictionReplaysTheDeckDecisionInEachChunk() {
+        var middle = new BlockPos(6, DECK, 15);
+        var previous = middle.west();
+        var neighbor = new ChunkPos(0, 1);
+        var segment = new RoadSegmentPlacement(middle, List.of(middle, middle.south()));
+        var line = new Line(new Vec3(6, DECK, 15), new Vec3(36, DECK, 15));
+        var site = new Site(null);
+        site.splitAbutment = true;
+        var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(
+                site, line, segment, middle, previous, DECK, true);
+        assertTrue(plan.centerChunkHandles());
+        assertTrue(BridgeSegmentPlannerNew.processSegment(site, CHUNK, ROAD, line,
+                segment, middle, previous, DECK, true));
+        assertTrue(BridgeSegmentPlannerNew.processSegment(site, neighbor, ROAD, line,
+                segment, middle, previous, DECK, true));
+        // 中心块保留原桥台，邻块的低半砖不能算接岸，须改用桥身。这两列会写不同的模板材质。
+        assertEquals(Blocks.BIRCH_PLANKS.defaultBlockState(), site.written.get(middle.below()));
+        assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(middle.south().below()));
+        assertFalse(site.written.containsKey(middle.south().below(2)));
+        assertEquals(site.written.keySet(), new HashSet<>(plan.blocks()),
+                "每块实际写出的桥头体素都必须进入施工占地验收");
     }
 
     @Test
@@ -261,6 +288,12 @@ class BridgeTemplatePlacementTest {
             @Override public boolean isInVoxelGrid(double x, double y, double z) { return Math.abs(z) <= 1; }
             @Override public BlockState getBlock(double x, double y, double z) {
                 if (Math.abs(z) > 1) return null;
+                // 一样的桥台在两侧保留不同体素，才能发现用中心块代替邻块判断的错误。
+                if (splitAbutment && x < 4) {
+                    if (z <= 0.5 && Math.abs(y + 1) < 0.1) return Blocks.BIRCH_PLANKS.defaultBlockState();
+                    if (z > 0.5 && Math.abs(y + 2) < 0.1) return Blocks.OAK_SLAB.defaultBlockState();
+                    return null;
+                }
                 if (lowAbutment && x < 4 && Math.abs(y + 2) < 0.15) return Blocks.OAK_SLAB.defaultBlockState();
                 if (!(x >= 4 && x < 8 && Math.abs(y + 1) < 0.1)) return null;
                 return asymmetric && z < -0.3 ? Blocks.BIRCH_PLANKS.defaultBlockState()
@@ -273,6 +306,7 @@ class BridgeTemplatePlacementTest {
         private boolean water;
         private boolean fullBlocks;
         private boolean lowAbutment;
+        private boolean splitAbutment;
         // 横向坐标反号时不能靠同一材质把错误藏过去。
         private boolean asymmetric;
         private int protectedHits;
