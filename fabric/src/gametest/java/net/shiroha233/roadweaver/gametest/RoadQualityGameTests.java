@@ -248,7 +248,9 @@ public final class RoadQualityGameTests implements FabricGameTest {
         var world = new WorldConstructionStationAccess(helper.getLevel(), helper.getLevel());
         var access = (ConstructionStationAccess) Proxy.newProxyInstance(ConstructionStationAccess.class.getClassLoader(),
                 new Class<?>[]{ConstructionStationAccess.class}, (proxy, method, args) ->
-                        method.getName().equals("templateBridge") ? false : method.invoke(world, args));
+                        method.getName().equals("templateBridge")
+                                ? net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult.NO_DECK
+                                : method.invoke(world, args));
         var work = new ConstructionStationWork(inputs, state, access, i -> true,
                 new HashSet<>(), RandomSource.create(1), new HashMap<>());
         state.cursor().runAll(work);

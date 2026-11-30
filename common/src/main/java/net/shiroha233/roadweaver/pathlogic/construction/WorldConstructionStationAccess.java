@@ -14,6 +14,7 @@ import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.decoration.system.DecorationPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
@@ -28,7 +29,8 @@ public record WorldConstructionStationAccess(WorldGenLevel world, ServerLevel se
     @Override public int seaLevel() { return server.getSeaLevel(); }
     @Override public int height(Heightmap.Types type, int x, int z) { return world.getHeight(type,x,z); }
     @Override public void buoy(BlockPos middle, int sea, RandomSource random, ModConfig cfg) { BuoyBuilder.placeBuoy(world,middle,sea,random,cfg); }
-    @Override public boolean templateBridge(ChunkPos chunk, RoadData data, Line line, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, int deck, boolean landing) { return BridgeSegmentPlannerNew.processSegment(world,chunk,data,line,seg,middle,prev,deck,landing); }
+    // 直接把拒建原因交回站点编排。
+    @Override public PlacementResult templateBridge(ChunkPos chunk, RoadData data, Line line, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, int deck, boolean landing) { return BridgeSegmentPlannerNew.processSegment(world,chunk,data,line,seg,middle,prev,deck,landing); }
     @Override public boolean proceduralBridge(RoadData data, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, BlockPos next, int width, int actual, int deck, int index, RandomSource random, ModConfig cfg, List<int[]> ranges, int[] profile, int station, BridgeSegmentPlanner.Context context, Line line) { return BridgeSegmentPlanner.processSegment(world,data,seg,middle,prev,next,width,actual,deck,index,random,cfg,ranges,profile,station,context,line); }
     @Override public void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, boolean junction, java.util.function.Consumer<net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan> consumer) { RoadTunnelBuilder.processSegment(world,data,seg,index,centers,profile,junction,consumer); }
     @Override public int terrain(int x, int z) { return RoadConstructionSafety.terrainHeight(world,x,z); }

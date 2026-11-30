@@ -9,6 +9,7 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.*;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.pathlogic.bridge.*;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult;
 import net.shiroha233.roadweaver.pathlogic.construction.*;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan;
 import org.junit.jupiter.api.Test;
@@ -81,6 +82,18 @@ class ConstructionStationWorkTest {
         assertFalse(fixture.state.completed());
     }
 
+    @Test void protectedTemplateRefusalCannotSwitchBuilderOrCompleteTheSlice() {
+        var fixture = new Fixture(0);
+        fixture.allowSuccess = true;
+        fixture.blockTemplate = true;
+        fixture.state.cursor().runAll(fixture.work());
+        // 同一片段的第 2 站无模板，仍应走程序桥，才能区分拒建与无甲板。
+        assertTrue(fixture.events.stream().anyMatch(e -> e.startsWith("template:1:")));
+        assertFalse(fixture.events.contains("procedural:1"));
+        assertTrue(fixture.events.contains("procedural:2"));
+        assertFalse(fixture.state.completed());
+    }
+
     private static final class Fixture {
         final List<String> events=new ArrayList<>();
         final Map<Integer,String> refusals=new TreeMap<>();
@@ -93,6 +106,7 @@ class ConstructionStationWorkTest {
         boolean throwAfterPave;
         boolean allowSuccess;
         boolean rejectTunnel;
+        boolean blockTemplate;
         Fixture(int mode) {
             var segments=new ArrayList<RoadSegmentPlacement>();var ys=new ArrayList<Integer>();
             for(int i=0;i<24;i++){var p=new BlockPos(i,64,0);segments.add(new RoadSegmentPlacement(p,List.of(p,p.offset(0,0,1))));ys.add(64+i%3);}
@@ -123,7 +137,9 @@ class ConstructionStationWorkTest {
                     case "terrain": events.add("terrain:"+args[0]);return 93;
                     case "buoy": events.add("buoy:"+args[0]+":"+random.nextInt());return null;
                     case "templateBridge": {
-                        int i=((BlockPos)args[4]).getX();events.add("template:"+i+":"+args[6]+":"+args[7]);return i!=2;
+                        int i=((BlockPos)args[4]).getX();events.add("template:"+i+":"+args[6]+":"+args[7]);
+                        if (i == 1 && blockTemplate) return PlacementResult.BLOCKED;
+                        return i == 2 ? PlacementResult.NO_DECK : PlacementResult.PLACED;
                     }
                     case "proceduralBridge":events.add("procedural:"+args[13]);return allowSuccess;
                     case "tunnel": {

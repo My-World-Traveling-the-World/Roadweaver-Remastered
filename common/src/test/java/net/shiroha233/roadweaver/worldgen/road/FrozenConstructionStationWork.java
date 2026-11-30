@@ -112,7 +112,7 @@ final class FrozenConstructionStationWork {
                 var line = bridgeSegment.getLine(i);
                 int actualDeckY = baseYForThis;
                 boolean placedTemplate = line != null && access.templateBridge( currentChunk, data, line, seg, middle, prev, actualDeckY,
-                                bridgeSegment.isLanding(i));
+                                bridgeSegment.isLanding(i)) == net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult.PLACED;
                 if (!placedTemplate) {
                     if (!centerOwned) {
                         continue;

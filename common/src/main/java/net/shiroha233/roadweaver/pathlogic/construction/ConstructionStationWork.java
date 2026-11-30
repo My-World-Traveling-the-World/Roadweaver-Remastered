@@ -13,6 +13,7 @@ import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.decoration.system.DecorationPlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkSlice;
 import org.slf4j.Logger;
@@ -144,9 +145,19 @@ public final class ConstructionStationWork implements java.util.function.IntCons
             if (bridgeEnabled && isBridge[i]) {
                 var line = bridgeSegment.getLine(i);
                 int actualDeckY = baseYForThis;
-                boolean placedTemplate = line != null && access.templateBridge( currentChunk, data, line, seg, middle, prev, actualDeckY,
+                PlacementResult template = line == null ? PlacementResult.NO_DECK
+                        : access.templateBridge(currentChunk, data, line, seg, middle, prev, actualDeckY,
                                 bridgeSegment.isLanding(i));
-                if (!placedTemplate) {
+                // 模板已因保护拒建，不再用另一套几何绕过这次拒绝。
+                if (template == PlacementResult.BLOCKED) {
+                    if (centerOwned || bridgeCtx.hasLocalDeck(seg, line)) {
+                        state.fail();
+                        LOGGER.warn("【模板桥遇到保护方块或净空受阻，站点暂未完工】 road={} segment={} pos={}",
+                                roadFingerprint, i, middle);
+                    }
+                    return;
+                }
+                if (template == PlacementResult.NO_DECK) {
                     // 模板没在本块铺成时，由真正拥有甲板的区块补建。只摸到外扩带的块无需动土。
                     if (!centerOwned && !bridgeCtx.hasLocalDeck(seg, line)) {
                         return;
