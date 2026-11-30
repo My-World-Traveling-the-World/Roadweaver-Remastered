@@ -150,7 +150,9 @@ final class RawPathSearch {
             BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession streams) {
             PathResult result = searchWithHardBuildingObstacles(
                     pathfinder, start, end, level, config, cache, terrain);
-            if (!result.success() || !result.hasRawPath()) return null;
+            if (result == null || !result.success() || !result.hasRawPath()) {
+                return recoverAfterPlanarMiss(level, connection, config, terrain, start, end, step, streams);
+            }
             List<BlockPos> route = keepAllowedReplacement(config, result.rawPath(),
                     MountainSwitchbackPlanner.replaceIfSafer(
                             result.rawPath(), start, end, terrain, config, true));
@@ -304,6 +306,29 @@ final class RawPathSearch {
                 }
             }
             return exportSketch(routeProfile);
+    }
+
+    private static List<BlockPos> recoverAfterPlanarMiss(ServerLevel level, StructureConnection connection, PathfindingCostConfig config,
+            PathTerrainField terrain, BlockPos start, BlockPos end, int step,
+            StreamsReflowingCompat.SamplingSession streams) {
+        var planning = ConfigService.get().planning();
+        if (!planning.coarseHeightAwareEnabled() || Thread.currentThread().isInterrupted()) return null;
+        // 共桥重搜的结果会压到指定甲板，独立找到的三维走廊没有兑现这个条件。
+        var sharedCrossing = config.corridorAttract();
+        if (sharedCrossing != null && !sharedCrossing.isEmpty()) return null;
+        var path = CoarseHeightAwarePlanner.findAfterPlanarMiss(level, start, end, terrain, config, planning.heightAwareStateLimit());
+        if (path == null || path.size() < 2 || !allowedByCorridor(config, path)) return null;
+        var profile = applyHeightAwareModes(path, terrain, config, streams);
+        if (profile.sketch().gradeDeficit() != 0.0D
+                || !CoarseHeightAwarePlanner.clearsBuildings(profile.sketch().seedCrossings(profile.stations()), step)) {
+            return null;
+        }
+        var counts = RoadTerrainClassifier.classifyRoute(profile.stations(), terrain, streams);
+        var tendency = resolveAutoTendency(planning.terrainProfileMode(), mountainFraction(counts), waterFraction(counts),
+                planning.autoMountainThresholdFraction(), planning.autoWaterThresholdFraction());
+        RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, profile.needsTunnel()));
+        LOGGER.info("【平面寻路无解后找到可接坡的三维走廊】 start={} end={} step={} stations={}", start, end, step, path.size());
+        return exportSketch(profile);
     }
 
     static boolean improvesCoarseGrade(double currentDeficit, double candidateDeficit) {

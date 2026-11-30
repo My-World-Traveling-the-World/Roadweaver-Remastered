@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccuratePathHeightResolver;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import org.junit.jupiter.api.Test;
 
@@ -545,6 +546,46 @@ final class CoarseSurfacePreferenceTest {
             assertEquals(expected.sketch().gradeDeficit(), draft.deficit());
             assertEquals(1, bandCalls.get());
         } finally {
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
+    @Test void failedPlanarPassesCanStillReturnAProtectedThreeDimensionalDraft() {
+        var grid = config();
+        grid.setPathGridStep(2);
+        var start = new BlockPos(0, 64, 0);
+        var tunnel = new BlockPos(2, 65, 0);
+        var exit = new BlockPos(4, 66, 0);
+        var terrain = new QuantizedSlope(x -> x == 2 ? 76 : 64 + x / 2, 4, 2);
+        var connection = new StructureConnection(start, exit);
+        var bandCalls = new java.util.concurrent.atomic.AtomicInteger();
+        net.shiroha233.roadweaver.pathfinding.Pathfinder failedBand = (a, b, w, l, c, t, g) -> {
+            bandCalls.incrementAndGet();
+            return PathResult.failure();
+        };
+        var session = StreamsReflowingCompat.openSession(null);
+        var planning = ConfigService.get().planning();
+        boolean original = planning.coarseHeightAwareEnabled();
+        try {
+            planning.setCoarseHeightAwareEnabled(true);
+            // 端点锁高和每两站坡限让中间只能走 Y=65，地表 Y=76 无法直接通过。
+            var draft = FootprintStructureFixture.withSnapshot(FootprintStructureFixture.snapshot(null),
+                    () -> RawPathSearch.measure(() -> RawPathSearch.solve(null, connection, grid, null, terrain,
+                            start, exit, 2, failedBand, session)));
+            assertEquals(List.of(start, tunnel, exit), draft.path());
+            assertEquals(0.0D, draft.deficit());
+            assertEquals(2, bandCalls.get(), "不再用平面提示覆盖求出的洞身");
+
+            var protectedDraft = FootprintStructureFixture.withSnapshot(FootprintStructureFixture.snapshot(tunnel),
+                    () -> RawPathSearch.solve(null, connection, grid, null, terrain,
+                            start, exit, 2, failedBand, session));
+            assertNull(protectedDraft, "唯一可接通的洞身受保护时不得交付候选");
+
+            planning.setCoarseHeightAwareEnabled(false);
+            assertNull(RawPathSearch.solve(null, connection, grid, null, terrain,
+                    start, exit, 2, failedBand, session), "显式关闭三维搜索仍须生效");
+        } finally {
+            planning.setCoarseHeightAwareEnabled(original);
             RouteProfileTendency.clear(connection);
         }
     }

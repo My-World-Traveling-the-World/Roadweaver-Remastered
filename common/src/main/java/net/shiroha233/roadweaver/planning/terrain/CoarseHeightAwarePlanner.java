@@ -54,7 +54,29 @@ final class CoarseHeightAwarePlanner {
         // 困难路线只展开可达的逐格洞身，保留玩家设置的最大埋深。
         var layers = new TunnelLayers(depth, extraClimb > 0.0D ? 1 : COARSE_TUNNEL_VERTICAL_STEP);
         return find(start, goal, terrain, config, maxExpandedStates,
-                false, Double.POSITIVE_INFINITY, null, extraClimb, layers);
+                false, false, Double.POSITIVE_INFINITY, null, extraClimb, layers);
+    }
+
+    /** 平面搜索无稿时，以端点高差估算缺少的行程，逐格试可达的洞深并严格绕开建筑。 */
+    static List<BlockPos> findAfterPlanarMiss(ServerLevel level, BlockPos start, BlockPos goal, PathTerrainField terrain,
+            PathfindingCostConfig config, int maxExpandedStates) {
+        var appearance = ConfigService.get().roadAppearance();
+        boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
+        double extra = Math.max(0.0D, Math.abs(goal.getY() - start.getY()) / surfaceGradeLimit()
+                - CoarseRouteSketch.gradeDistance(start, goal, byArc));
+        var layers = new TunnelLayers(ConfigService.get().planning().tunnelDepthBlocks(), 1);
+        return find(start, goal, terrain, config, maxExpandedStates,
+                false, true, Double.POSITIVE_INFINITY, level, extra, layers);
+    }
+
+    /** 有了桥面草图后仍要复查，接水时抬高的站也可能进入保护带。 */
+    static boolean clearsBuildings(List<BlockPos> path, int step) {
+        int radius = planningRoadRadius();
+        return reconstructedIsClear(path, pos -> blocksBuilding(pos, radius), step);
+    }
+
+    private static boolean blocksBuilding(BlockPos pos, int radius) {
+        return StructureAvoidanceService.shouldAvoidPlanning(pos, radius) || blocksVillageCluster(pos, radius);
     }
 
     /** 地表只展开单层；没找到可验收的候选，仍可由多层分支规划隧道。 */
@@ -76,7 +98,7 @@ final class CoarseHeightAwarePlanner {
         // 明确缺接坡距离才给更多展开预算。平地连接仍用原来的搜索预算。
         int stateLimit = extra >= 64.0 ? SURFACE_STATE_LIMIT * 3 : SURFACE_STATE_LIMIT;
         return find(start, goal, terrain, config, Math.min(maxExpandedStates, stateLimit),
-                true, surfaceLengthBudget(maxLength, detourMultiplier, slopeDeficit, grade), level, extra,
+                true, true, surfaceLengthBudget(maxLength, detourMultiplier, slopeDeficit, grade), level, extra,
                 TunnelLayers.SURFACE);
     }
 
@@ -95,7 +117,7 @@ final class CoarseHeightAwarePlanner {
     }
 
     private static List<BlockPos> find(BlockPos start, BlockPos goal, PathTerrainField terrain,
-            PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, double maxLength,
+            PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, boolean avoidBuildings, double maxLength,
             ServerLevel level, double extraClimb, TunnelLayers layers) {
         if (start == null || goal == null || terrain == null || config == null
                 || !terrain.contains(start.getX(), start.getZ())
@@ -127,7 +149,7 @@ final class CoarseHeightAwarePlanner {
         int diagonalAllowance = singleBlockStations ? CoarseStationSlope.allowance(maxRisePerBlock, byArc, true, perTwo) : 0;
         // 缺坡路线允许折返。先按还要爬多高估算剩余行程，避免预算都花在出口附近的短路径上。
         double climbGrade = !surfaceOnly && extraClimb > 0.0D ? maxRisePerBlock : 0.0D;
-        boolean needsDistinctCenterline = singleBlockStations || climbGrade > 0.0D;
+        boolean needsDistinctCenterline = singleBlockStations || climbGrade > 0.0D || avoidBuildings && !surfaceOnly;
         double heuristicWeight = Math.max(0.5D, config.heuristicWeight());
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
         Map<StateKey, Double> best = new HashMap<>();
@@ -142,14 +164,14 @@ final class CoarseHeightAwarePlanner {
         int roadRadius = planningRoadRadius();
         // 快照覆盖整个候选走廊，不能让绕坡绕出 BAND 原始查询范围后漏掉巨树。
         int margin = (int) Math.ceil(corridor.lateralLimit() + corridor.endpointPadding());
-        var trees = surfaceOnly ? planningTreeMask(level,
+        var trees = avoidBuildings ? planningTreeMask(level,
                 Math.min(startX, goalX) - margin, Math.min(startZ, goalZ) - margin,
                 Math.max(startX, goalX) + margin, Math.max(startZ, goalZ) + margin, roadRadius) : null;
         boolean hasTrees = trees != null && !trees.isEmpty();
         // 搜索复用一次判据，避免每展开一个坡度状态都新建捕获对象。
-        java.util.function.Predicate<BlockPos> blocks = pos ->
-                StructureAvoidanceService.shouldAvoidPlanning(pos, roadRadius)
-                        || (surfaceOnly && blocksVillageCluster(pos, roadRadius));
+        java.util.function.Predicate<BlockPos> blocks = avoidBuildings ? pos -> blocksBuilding(pos, roadRadius)
+                : pos -> StructureAvoidanceService.shouldAvoidPlanning(pos, roadRadius);
+        if (avoidBuildings && !surfaceOnly && blocks.test(new BlockPos(startX, startY, startZ))) return null;
         long started = surfaceOnly ? System.nanoTime() : 0L;
         long budget = extraClimb >= 64.0 ? SURFACE_TIME_LIMIT_NANOS * 3 : SURFACE_TIME_LIMIT_NANOS;
         int quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
@@ -180,9 +202,10 @@ final class CoarseHeightAwarePlanner {
                 double gradeDistance = byArc ? horizontal : step;
                 int riseBudget = singleBlockStations ? 1 : (int) Math.floor(maxRisePerBlock * gradeDistance);
                 double length = current.length + horizontal;
+                // 巨树预留还是 BAND 的整列禁令，平面无解不能借多层搜索穿过去。
+                if (hasTrees && trees.intersects(current.x(), current.z(), nextX, nextZ)) continue;
                 if (surfaceOnly && (length + Math.hypot(goalX - nextX, goalZ - nextZ) > maxLength
-                        || terrain.isColumnWater(nextX, nextZ)
-                        || (hasTrees && trees.intersects(current.x(), current.z(), nextX, nextZ)))) continue;
+                        || terrain.isColumnWater(nextX, nextZ))) continue;
                 int terrainY = terrain.height(nextX, nextZ);
                 boolean goalColumn = nextX == goalX && nextZ == goalZ;
                 boolean startColumn = nextX == startX && nextZ == startZ;
@@ -222,13 +245,10 @@ final class CoarseHeightAwarePlanner {
 
                     BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
                     BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
-                    // Predicted building footprints add a heavy cost instead of
-                    // pruning the edge (task 9): the fallback search still
-                    // detours, but a corridor with no alternative remains
-                    // routable and lets the local repair/gap fallback decide.
-                    boolean obstacle = (surfaceOnly && blocks.test(nextPos))
+                    // 已有粗稿的分支仍可交给精修留缺口，无粗稿补搜必须实际找到无建筑冲突的边。
+                    boolean obstacle = (avoidBuildings && blocks.test(nextPos))
                             || PathfindingHelper.edgeIntersectsPlanningObstacle(currentPos, nextPos, step, blocks);
-                    if (surfaceOnly && obstacle) continue;
+                    if (avoidBuildings && obstacle) continue;
                     double obstaclePenalty = obstacle ? PathfindingConstants.PLANNING_OBSTACLE_COST : 0.0D;
 
                     if (!sampledWater) {

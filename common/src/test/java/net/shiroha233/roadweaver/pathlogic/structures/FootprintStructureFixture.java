@@ -2,6 +2,7 @@ package net.shiroha233.roadweaver.pathlogic.structures;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -10,6 +11,13 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 
 public final class FootprintStructureFixture {
     private FootprintStructureFixture() {
+    }
+
+    /** 离线粗搜和生产线程一样读取这份快照，保留真实的体积碰撞判断。 */
+    public static <T> T withSnapshot(PlanningSnapshot snapshot, Supplier<T> work) {
+        try (var ignored = PlanningSnapshotActivation.activate(snapshot, 0)) {
+            return work.get();
+        }
     }
 
     public static PlanningSnapshot snapshot(BlockPos buildingBlock) {
