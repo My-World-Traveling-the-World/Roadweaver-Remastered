@@ -29,15 +29,33 @@ public final class BridgeSegmentPlanner {
         private final BridgeSegment geometry;
         private final int count;
         private final IntUnaryOperator stationAt;
+        private final boolean sharedGeometry;
+        private final long chunkKey;
         private BitSet occupied;
 
         private Context(ChunkPos chunk, List<RoadSegmentPlacement> stations, BridgeSegment geometry,
-                        int count, IntUnaryOperator stationAt) {
+                        int count, IntUnaryOperator stationAt, boolean sharedGeometry) {
             this.chunk = chunk;
+            this.chunkKey = chunk.toLong();
             this.stations = stations;
             this.geometry = geometry;
             this.count = count;
             this.stationAt = stationAt;
+            this.sharedGeometry = sharedGeometry;
+        }
+
+        boolean writes(BlockPos position) {
+            return !sharedGeometry || ChunkPos.asLong(position) == chunkKey;
+        }
+
+        public boolean hasLocalDeck(RoadSegmentPlacement station, Line line) {
+            if (!sharedGeometry) return false;
+            // 有实际甲板才补做桥。模板投影只擦到本块外侧时，不借机清理自然地形。
+            for (BlockPos original : station.positions()) {
+                BlockPos mapped = line == null || !line.isCurved() ? original : line.mapRoadPosition(original);
+                if (writes(mapped)) return true;
+            }
+            return false;
         }
 
         void visitSideColumns(List<BlockPos> deck, int y, int radius, Consumer<BlockPos> visitor) {
@@ -80,7 +98,13 @@ public final class BridgeSegmentPlanner {
 
     public static Context newContext(ChunkPos chunk, List<RoadSegmentPlacement> stations, BridgeSegment geometry,
                                      int localCount, IntUnaryOperator stationAt) {
-        return new Context(chunk, stations, geometry, localCount, stationAt);
+        return newContext(chunk, stations, geometry, localCount, stationAt, true);
+    }
+
+    public static Context newContext(ChunkPos chunk, List<RoadSegmentPlacement> stations, BridgeSegment geometry,
+                                     int localCount, IntUnaryOperator stationAt, boolean sharedGeometry) {
+        // 还在按现场水域扩张的跨度没有统一坐标，先保留中心块的作者身份。
+        return new Context(chunk, stations, geometry, localCount, stationAt, sharedGeometry);
     }
 
     public static boolean processSegment(WorldGenLevel world,

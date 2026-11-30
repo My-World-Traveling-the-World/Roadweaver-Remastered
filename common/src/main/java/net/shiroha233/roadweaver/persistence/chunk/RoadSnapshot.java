@@ -53,7 +53,7 @@ public final class RoadSnapshot {
                 if (road == null) continue;
                 RoadData frozen = freezeForStorage(road);
                 long fingerprint = RoadFingerprint.compute(frozen);
-                entries.put(fingerprint, new Entry(fingerprint, frozen, RoadFootprint.from(frozen)));
+                entries.put(fingerprint, new Entry(fingerprint, frozen, RoadFootprint.forConstruction(frozen)));
             }
         }
         return entries.isEmpty() ? EMPTY : new RoadSnapshot(entries);
@@ -67,7 +67,7 @@ public final class RoadSnapshot {
             if (road == null) continue;
             RoadData frozen = freezeForStorage(road);
             long fingerprint = source.getKey() == null ? RoadFingerprint.compute(frozen) : source.getKey();
-            entries.put(fingerprint, new Entry(fingerprint, frozen, RoadFootprint.from(frozen)));
+            entries.put(fingerprint, new Entry(fingerprint, frozen, RoadFootprint.forConstruction(frozen)));
         }
         return entries.isEmpty() ? EMPTY : new RoadSnapshot(entries);
     }

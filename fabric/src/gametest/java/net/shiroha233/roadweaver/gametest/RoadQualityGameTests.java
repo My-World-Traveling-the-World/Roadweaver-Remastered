@@ -16,9 +16,19 @@ import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
+import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSliceState;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationAccess;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork;
+import net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
+import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompiler;
 
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 
 /**
@@ -171,6 +181,78 @@ public final class RoadQualityGameTests implements FabricGameTest {
         if (!level.isEmptyBlock(ownSide)) throw new AssertionError("本块仍有未清的桥侧凸起");
         if (!level.getBlockState(otherSide).is(Blocks.STONE)) throw new AssertionError("侧清写入了邻块");
         helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void eitherChunkCanBuildItsShareOfAProceduralBridgeFirst(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var anchor = helper.absolutePos(new BlockPos(1, 16, 1));
+        var west = new ChunkPos(anchor);
+        var east = new ChunkPos(west.x + 1, west.z);
+        var config = new ModConfig();
+        config.bridge().setPierMaxHeight(0);
+        for (boolean westFirst : new boolean[]{true, false}) {
+            int offset = westFirst ? 3 : 10;
+            var center = new BlockPos(west.getMaxBlockX(), anchor.getY(), west.getMinBlockZ() + offset);
+            var stations = new ArrayList<RoadSegmentPlacement>();
+            for (int i = 0; i < 5; i++) {
+                var at = center.south(i);
+                stations.add(new RoadSegmentPlacement(at, List.of(at.west(), at, at.east())));
+            }
+            var spans = List.of(new RoadSpan(center, center.south(4), SpanType.BRIDGE));
+            var road = new RoadData(3, 0, List.of(), List.of(), stations, spans,
+                    java.util.Collections.nCopies(stations.size(), center.getY()),
+                    RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+            var westDeck = center.south(2).below();
+            var eastDeck = westDeck.east();
+            level.setBlockAndUpdate(westDeck, Blocks.STONE.defaultBlockState());
+            level.setBlockAndUpdate(eastDeck, Blocks.STONE.defaultBlockState());
+            // 用真实编译切片和编排，只模拟资源包没有适用模板。分两次观察才能抓住抢写。
+            buildProgramSlice(helper, road, westFirst ? west : east, config);
+            var stay = westFirst ? eastDeck : westDeck;
+            if (!level.getBlockState(stay).is(Blocks.STONE)) {
+                throw new AssertionError("先施工的区块覆盖了邻块甲板哨兵");
+            }
+            var built = westFirst ? westDeck : eastDeck;
+            if (!level.getBlockState(built).is(westFirst ? Blocks.CHERRY_PLANKS : Blocks.CHERRY_SLAB)) {
+                throw new AssertionError("当前区块缺少本应施工的实际甲板");
+            }
+            buildProgramSlice(helper, road, westFirst ? east : west, config);
+            if (!level.getBlockState(westDeck).is(Blocks.CHERRY_PLANKS)
+                    || !level.getBlockState(eastDeck).is(Blocks.CHERRY_SLAB)
+                    || !level.getBlockState(eastDeck.above()).is(Blocks.CHERRY_FENCE)
+                    || !level.isEmptyBlock(westDeck.above())) {
+                throw new AssertionError("并拢后的桥面与栏杆不连续，西块先施工=" + westFirst);
+            }
+        }
+        helper.succeed();
+    }
+
+    private static void buildProgramSlice(GameTestHelper helper, RoadData road, ChunkPos chunk, ModConfig config) {
+        var plan = RoadChunkPlanCompiler.compile(chunk, List.of(road), false, config.roadClearHeight(), 1);
+        if (plan.slices().size() != 1) throw new AssertionError("当前区块未收到定稿桥站 " + chunk);
+        var slice = plan.slices().getFirst();
+        var stations = road.roadSegmentList();
+        int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var frame = BuildFrame.of(1, stations, road.spans(), config);
+        var ranges = frame.copyForUser();
+        var geometry = new BridgeSegment(ranges.isBridge(), stations, profile);
+        var context = BridgeSegmentPlanner.newContext(chunk, stations, geometry,
+                slice.segmentCount(), slice::segmentIndexAt);
+        var state = new ConstructionSliceState(stations.size(), slice.segmentCount(), slice::segmentIndexAt);
+        state.profile(profile);
+        var inputs = new ConstructionStationWork.Inputs(road, 1, chunk, slice, config, true, 0,
+                road.width(), List.of(), List.of(), stations, frame.middlePositions(), ranges.isBridge(),
+                ranges.mergedRanges(), ranges.skipSegments(), ConstructionSpanMasks.of(road, config.bridgeRampSegments()),
+                false, false, null, null, geometry, profile[0], context, frame);
+        var world = new WorldConstructionStationAccess(helper.getLevel(), helper.getLevel());
+        var access = (ConstructionStationAccess) Proxy.newProxyInstance(ConstructionStationAccess.class.getClassLoader(),
+                new Class<?>[]{ConstructionStationAccess.class}, (proxy, method, args) ->
+                        method.getName().equals("templateBridge") ? false : method.invoke(world, args));
+        var work = new ConstructionStationWork(inputs, state, access, i -> true,
+                new HashSet<>(), RandomSource.create(1), new HashMap<>());
+        state.cursor().runAll(work);
+        if (!state.completed()) throw new AssertionError("定稿桥片段施工失败 " + chunk);
     }
 
     private static void placeProceduralStation(GameTestHelper helper, RoadData road, BridgeSegment geometry,

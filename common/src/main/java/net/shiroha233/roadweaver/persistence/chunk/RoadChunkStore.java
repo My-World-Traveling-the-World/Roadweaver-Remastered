@@ -412,7 +412,7 @@ public final class RoadChunkStore implements AutoCloseable {
     private static RoadSnapshot.Entry newEntry(long fingerprint, RoadData road, long generation) {
         String fileName = Long.toUnsignedString(fingerprint)
                 + ".g" + Long.toUnsignedString(generation) + ".nbt";
-        return new RoadSnapshot.Entry(fingerprint, road, RoadFootprint.from(road), fileName);
+        return new RoadSnapshot.Entry(fingerprint, road, RoadFootprint.forConstruction(road), fileName);
     }
 
     private LoadedSnapshot readSnapshot() throws IOException {
@@ -490,7 +490,7 @@ public final class RoadChunkStore implements AutoCloseable {
                     skippedEntry = true;
                 }
                 entries.put(fingerprint,
-                        new RoadSnapshot.Entry(fingerprint, frozen, RoadFootprint.from(frozen), indexEntry.file));
+                        new RoadSnapshot.Entry(fingerprint, frozen, RoadFootprint.forConstruction(frozen), indexEntry.file));
             } catch (RuntimeException malformedRoad) {
                 skippedEntry = true;
                 LOGGER.warn("道路聚合数据结构无效，已跳过: {}", roadPath, malformedRoad);

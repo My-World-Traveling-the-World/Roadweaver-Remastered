@@ -13,6 +13,7 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.generation.DeferredInitialRoadConstructionService;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.pathlogic.PathFeature;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import org.slf4j.Logger;
@@ -98,6 +99,8 @@ public final class LoadedChunkRoadBackfill {
                 segment.positions().forEach(position -> addChunk(routeChunks, position));
             }
         }
+        // 手绘桥也可能只有弯后的甲板落进邻块。仍只回填世界已经加载的区块。
+        BridgeSegment.visitPlannedCurveColumns(road, position -> addChunk(routeChunks, position));
         return placeLoadedChunksExact(level, routeChunks);
     }
 

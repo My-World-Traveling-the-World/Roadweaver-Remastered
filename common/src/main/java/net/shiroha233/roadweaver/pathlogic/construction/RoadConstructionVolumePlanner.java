@@ -518,34 +518,39 @@ public final class RoadConstructionVolumePlanner {
         TemplateBridgePlan templatePlan = line == null ? TemplateBridgePlan.none()
                 : context.templateBridgeProvider().plan(
                 new BridgeStation(line, segment, middle, previous, profile[index], bridgeSegment.isLanding(index)));
+        LongOpenHashSet templateChunks = null;
         if (templatePlan != null && !templatePlan.blocks().isEmpty()) {
             // 模板写入之前还会清理自己的路幅。只查模板实际接受的区块，避免把原弦或拒建块的净空算进去。
             boolean clear = context.config().roadAppearance().forcedClearProtected();
-            var templateChunks = clear || pierSweeps != null ? new LongOpenHashSet() : null;
+            templateChunks = new LongOpenHashSet();
             for (BlockPos block : templatePlan.blocks()) {
                 if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_TEMPLATE,
                         block.getX(), block.getZ(), block.getY(), block.getY()))) return false;
-                if (templateChunks != null) templateChunks.add(ChunkPos.asLong(block));
+                templateChunks.add(ChunkPos.asLong(block));
             }
             if (clear && !visitTemplateHeadroom(line, segment, profile[index], index,
                     AboveColumnClearer.bridgeHeadroom(context.config()), templateChunks, visitor)) return false;
             if (pierSweeps != null) pierSweeps.visit(line, templateChunks, profile[index], index);
-            if (templatePlan.centerChunkHandles()) return true;
         }
 
+        // 无河流规划源时跨度仍可能在区块施工时扩张，终验沿用中心块选择的工法。
+        boolean sharedDeck = (context.level() == null || StreamsReflowingCompat.isAvailable())
+                && road.targetY().size() == segments.size();
+        if (!sharedDeck && templatePlan != null && templatePlan.centerChunkHandles()) return true;
+        if (!sharedDeck) templateChunks = null;
+        boolean centerUsesTemplate = sharedDeck && coveredByTemplate(templateChunks, middle);
         List<BlockPos> nextPositions = line == null ? segment.positions() : line.mapRoadPositions(segment.positions());
         if (nextPositions == null || nextPositions.isEmpty()) return true;
         // 程序桥和模板共用桥梁净空配置，普通路净空不能决定桥站能否落块。
         int deckBlockY = profile[index] - 1;
         int clearHeight = AboveColumnClearer.bridgeHeadroom(context.config());
         for (BlockPos position : nextPositions) {
-            if (position == null) continue;
+            if (position == null || coveredByTemplate(templateChunks, position)) continue;
             if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_DECK,
                     position.getX(), position.getZ(), deckBlockY, deckBlockY + clearHeight))) return false;
             if (!visitFallingCap(visitor, index, Kind.BRIDGE_FALLING_CAP,
                     position.getX(), position.getZ(), deckBlockY + 1, clearHeight)) return false;
         }
-
         BlockPos next = centers.get(Math.min(centers.size() - 1, index + 2));
         if (line != null && line.isCurved()) {
             previous = line.mapRoadPosition(previous);
@@ -557,6 +562,7 @@ public final class RoadConstructionVolumePlanner {
         int phase = Math.floorMod(index, BRIDGE_BODY_PERIOD);
         if (phase == BRIDGE_SUPPORT_PHASE) {
             for (BlockPos position : nextPositions) {
+                if (coveredByTemplate(templateChunks, position)) continue;
                 int slot = widthSlot(edgeProjection(position, previous, next), edgeRange);
                 if (slot != 1 && slot != 4) continue;
                 int terrain = context.foundation().sample(position.getX(), position.getZ());
@@ -570,6 +576,7 @@ public final class RoadConstructionVolumePlanner {
         }
         if (!landing && edgeRange[0] != edgeRange[1]) {
             for (BlockPos position : nextPositions) {
+                if (coveredByTemplate(templateChunks, position)) continue;
                 int projection = edgeProjection(position, previous, next);
                 if (projection != edgeRange[0] && projection != edgeRange[1]) continue;
                 if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_DECK,
@@ -580,13 +587,14 @@ public final class RoadConstructionVolumePlanner {
         int pierMaxHeight = Math.max(0, context.config().bridgePierMaxHeight());
         int interval = Math.max(3, context.config().bridgePierInterval());
         int segmentIndex = Math.max(0, Math.min(segments.size() - 2, index));
-        if (pierMaxHeight > 0 && segmentIndex % interval == 0) {
+        // 程序桥墩沿用原来的中心站责任，宽墩可能探到甲板外的列。
+        if (!centerUsesTemplate && pierMaxHeight > 0 && segmentIndex % interval == 0) {
             int pierWidth = context.watercourse().isWatercourse(middle.getX(), middle.getZ())
                     ? 1 : Math.max(1, context.config().bridgePierWidth());
             int half = Math.max(0, pierWidth - 1);
+            BlockPos pierCenter = line == null ? middle : line.mapRoadPosition(middle);
             for (int dx = -half; dx <= half; dx++) {
                 for (int dz = -half; dz <= half; dz++) {
-                    BlockPos pierCenter = line == null ? middle : line.mapRoadPosition(middle);
                     int x = pierCenter.getX() + dx;
                     int z = pierCenter.getZ() + dz;
                     int terrain = context.foundation().sample(x, z);
@@ -598,6 +606,10 @@ public final class RoadConstructionVolumePlanner {
             }
         }
         return true;
+    }
+
+    private static boolean coveredByTemplate(LongOpenHashSet templateChunks, BlockPos position) {
+        return templateChunks != null && templateChunks.contains(ChunkPos.asLong(position));
     }
 
     private record PierSweep(Line line, long chunk, int deckY) {}

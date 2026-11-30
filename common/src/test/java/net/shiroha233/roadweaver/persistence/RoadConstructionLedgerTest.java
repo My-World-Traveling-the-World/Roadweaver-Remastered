@@ -24,6 +24,51 @@ class RoadConstructionLedgerTest {
     @TempDir Path directory;
 
     @Test
+    void 桥弯入的邻块可查到未完工道路并从索引重开() throws Exception {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int z = 0; z <= 128; z++) {
+            var center = new BlockPos(21, 64, z);
+            stations.add(new RoadSegmentPlacement(center, List.of(center.west(), center, center.east())));
+        }
+        var bridge = new RoadSpan(stations.getFirst().middlePos(), stations.getLast().middlePos(), SpanType.BRIDGE);
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(bridge),
+                java.util.Collections.nCopies(stations.size(), 64), 1L, 2L);
+        assertTrue(RoadDataValidator.isValidFinalRoad(road));
+        var target = new ChunkPos(0, 4);
+        long fingerprint = RoadFingerprint.compute(road);
+        var index = directory.resolve("curve-index");
+        try (var store = new RoadChunkStore(index)) {
+            // 原路面最西是 X=20。真实弯后进 X=15 的块要参与交付，空台账不能直接判已完成。
+            assertTrue(store.addRoads(List.of(road)).delivered().contains(target.toLong()));
+            assertFalse(store.allRoadFingerprintsMatch(target, id -> id != fingerprint));
+        }
+        try (var reopened = new RoadChunkStore(index)) {
+            assertEquals(List.of(road), reopened.queryChunk(target));
+            assertTrue(reopened.allRoadFingerprintsMatch(target, id -> id == fingerprint));
+        }
+    }
+
+    @Test
+    void 索引覆盖将来可合并的桥段和弯曲邻块() throws Exception {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int z = 0; z <= 128; z++) {
+            var center = new BlockPos(21, 64, z);
+            stations.add(new RoadSegmentPlacement(center, List.of(center.west(), center, center.east())));
+        }
+        var spans = List.of(new RoadSpan(stations.getFirst().middlePos(), stations.get(48).middlePos(), SpanType.BRIDGE),
+                new RoadSpan(stations.get(80).middlePos(), stations.getLast().middlePos(), SpanType.BRIDGE));
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, spans,
+                java.util.Collections.nCopies(stations.size(), 64), 1L, 2L);
+        var target = new ChunkPos(0, 4);
+        // 单段都不足一百格，只有把间隔上限调到 32 后才会弯进这个块。
+        // 索引在游戏运行中会持续使用，因此在写入时就应覆盖这个未来的落点。
+        try (var store = new RoadChunkStore(directory.resolve("merge-index"))) {
+            assertTrue(store.addRoads(List.of(road)).delivered().contains(target.toLong()));
+            assertEquals(List.of(road), store.queryChunk(target));
+        }
+    }
+
+    @Test
     void 完工写入必须能通过新台账读回() throws Exception {
         Path file = directory.resolve("constructed-chunks-v3.txt");
         ChunkPos chunk = new ChunkPos(-3, 7);

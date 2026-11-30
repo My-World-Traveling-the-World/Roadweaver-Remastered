@@ -124,7 +124,7 @@ final class FinalConstructionFootprintTest {
     }
 
     @Test
-    void templateFallingCapChecksOnlyChunksWhereTheTemplateClears() {
+    void fallingCapsFollowTheBuilderThatOwnsEachDeckColumn() {
         var road = curvedBridge(11);
         var cfg = new ModConfig();
         cfg.bridge().setClearHeight(8);
@@ -137,9 +137,12 @@ final class FinalConstructionFootprintTest {
         assertNotNull(blocked.collision());
         assertEquals(RoadConstructionVolumePlanner.Kind.BRIDGE_FALLING_CAP, blocked.collision().kind());
         assertEquals(72, blocked.collision().minY());
+        var neighboring = FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(nearest.south(), sand), road, context);
+        assertFalse(neighboring.safe(), "邻块由程序桥补足甲板，仍然需要检查它净空上方的落沙");
+        assertEquals(RoadConstructionVolumePlanner.Kind.BRIDGE_FALLING_CAP, neighboring.collision().kind());
         assertTrue(FinalRoadStructureValidator.validate(
-                FootprintStructureFixture.snapshot(nearest.south(), sand), road, context).safe(),
-                "弯后路幅覆盖邻块，邻块模板拒建时这里也不会清理");
+                FootprintStructureFixture.snapshot(nearest.south(3), sand), road, context).safe());
     }
 
     @Test
@@ -162,6 +165,19 @@ final class FinalConstructionFootprintTest {
         assertFalse(falling.safe());
         assertEquals(RoadConstructionVolumePlanner.Kind.BRIDGE_FALLING_CAP, falling.collision().kind());
         assertEquals(72, falling.collision().minY());
+    }
+
+    @Test
+    void aTemplateInTheCenterChunkDoesNotHideTheNeighborDeckInValidation() {
+        var road = bridge(15, 24);
+        var cfg = new ModConfig();
+        var context = templateBridge(cfg, false);
+        // 桥中心在 Z=15 的块内，Z=16 的一格仍由邻块程序施工。
+        var neighborDeck = new BlockPos(11, 63, 16);
+        var result = FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(neighborDeck), road, context);
+        assertFalse(result.safe(), "不能用中心块的模板遮盖邻块甲板的真实冲突");
+        assertEquals(RoadConstructionVolumePlanner.Kind.BRIDGE_DECK, result.collision().kind());
     }
 
     @Test

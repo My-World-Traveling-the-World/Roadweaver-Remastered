@@ -6,6 +6,7 @@ package net.shiroha233.roadweaver.worldgen.road;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -96,10 +97,12 @@ public final class RoadChunkPlanCompiler {
             // 编译结果不变。
             int margin = RoadChunkIntersection.queryMargin(halfWidth);
             var selection = geometry == null ? null : geometry.near(placements, chunkPos, margin);
-            if (!RoadChunkIntersection.roadTouchesChunk(placements, chunkPos, margin, selection)) continue;
+            if (!RoadChunkIntersection.roadTouchesChunk(placements, chunkPos, margin,
+                    bridgeColumnMargin(road), selection)) continue;
 
             ExactSpans spans = spanInputs.get(road);
             boolean[] bridgeMask = spans.mask(SpanType.BRIDGE);
+            boolean[] bridgeCoverage = spans.bridgeCoverage(bridgeMask);
             boolean[] directCrossingMask = spans.mask(SpanType.ROAD_CROSSING);
             boolean[] culvertMask = spans.mask(SpanType.CULVERT);
             boolean[] networkReuseMask = spans.mask(SpanType.NETWORK_REUSE);
@@ -130,7 +133,7 @@ public final class RoadChunkPlanCompiler {
                     if (!skipStamping) {
                         markOccupied(occupied, placement, chunkPos, halfWidth);
                     }
-                    int featureMargin = bridgeMask != null && bridgeMask[i]
+                    int featureMargin = bridgeCoverage != null && bridgeCoverage[i]
                             ? BRIDGE_TEMPLATE_MARGIN_BLOCKS
                             : 0;
                     // Task 11: masked stations still count towards localIndices.
@@ -381,9 +384,18 @@ public final class RoadChunkPlanCompiler {
             if (stations.size() < 2) continue;
             int margin = RoadChunkIntersection.queryMargin(Math.max(1, (road.width() + 1) / 2));
             var selection = geometry == null ? null : geometry.near(stations, chunkPos, margin);
-            if (RoadChunkIntersection.roadTouchesChunk(stations, chunkPos, margin, selection)) return true;
+            if (RoadChunkIntersection.roadTouchesChunk(stations, chunkPos, margin,
+                    bridgeColumnMargin(road), selection)) return true;
         }
         return false;
+    }
+
+    private static int bridgeColumnMargin(RoadData road) {
+        // 两次预筛都要包含编译循环对桥站的放宽。纯陆路仍按原占地筛选。
+        for (RoadSpan span : road.spans()) {
+            if (span.type() == SpanType.BRIDGE) return BRIDGE_TEMPLATE_MARGIN_BLOCKS;
+        }
+        return 0;
     }
 
     private static List<RoadData> validRoads(Collection<RoadData> roads) {
@@ -558,6 +570,27 @@ public final class RoadChunkPlanCompiler {
             }
             masks.put(type, found ? mask : null);
             return found ? mask : null;
+        }
+
+        /** 短间隔可能并入相邻桥段。这里只放宽站点查找，实际建桥与地形印章仍各用自己的掩码。 */
+        boolean[] bridgeCoverage(boolean[] exact) {
+            if (exact == null) return null;
+            int maxGap = RoadConstants.BRIDGE_MERGE_GAP_MAX;
+            boolean[] coverage = exact;
+            int previous = -1;
+            for (int i = 0; i < exact.length; i++) {
+                if (!exact[i]) continue;
+                if (previous >= 0 && i > previous + 1 && i - previous - 1 <= maxGap) {
+                    BlockPos a = segments.get(previous).middlePos(), b = segments.get(i).middlePos();
+                    long dx = (long) b.getX() - a.getX(), dz = (long) b.getZ() - a.getZ();
+                    if (dx * dx + dz * dz <= maxGap * maxGap) {
+                        if (coverage == exact) coverage = exact.clone();
+                        Arrays.fill(coverage, previous + 1, i, true);
+                    }
+                }
+                previous = i;
+            }
+            return coverage;
         }
     }
 

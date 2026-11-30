@@ -152,7 +152,7 @@ final class RoadChunkIntersection {
      */
     static boolean roadTouchesChunk(List<RoadSegmentPlacement> placements,
                                             ChunkPos chunkPos, int halfWidth) {
-        return roadTouchesChunk(placements, chunkPos, queryMargin(halfWidth), null);
+        return roadTouchesChunk(placements, chunkPos, queryMargin(halfWidth), 0, null);
     }
 
     static int queryMargin(int halfWidth) {
@@ -160,15 +160,16 @@ final class RoadChunkIntersection {
     }
 
     static boolean roadTouchesChunk(List<RoadSegmentPlacement> placements, ChunkPos chunkPos, int margin,
-                                    RoadStationBounds.Selection selection) {
+                                    int columnMargin, RoadStationBounds.Selection selection) {
         int minBoundaryX = chunkPos.getMinBlockX() - margin;
         int minBoundaryZ = chunkPos.getMinBlockZ() - margin;
         int maxBoundaryX = chunkPos.getMaxBlockX() + margin;
         int maxBoundaryZ = chunkPos.getMaxBlockZ() + margin;
-        int chunkMinX = chunkPos.getMinBlockX();
-        int chunkMinZ = chunkPos.getMinBlockZ();
-        int chunkMaxX = chunkPos.getMaxBlockX();
-        int chunkMaxZ = chunkPos.getMaxBlockZ();
+        // 桥的候选带从实际路幅向外量。只放宽中心线会漏掉弯后才进本块的宽桥。
+        int chunkMinX = chunkPos.getMinBlockX() - columnMargin;
+        int chunkMinZ = chunkPos.getMinBlockZ() - columnMargin;
+        int chunkMaxX = chunkPos.getMaxBlockX() + columnMargin;
+        int chunkMaxZ = chunkPos.getMaxBlockZ() + columnMargin;
         for (int run = 0; run < RoadStationBounds.Selection.count(selection); run++) {
             int start = RoadStationBounds.Selection.start(selection, run);
             int end = RoadStationBounds.Selection.end(selection, run, placements.size());

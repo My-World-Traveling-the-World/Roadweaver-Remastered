@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.worldgen.road;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -32,6 +33,51 @@ final class RoadChunkPlanCompilerReuseOwnershipTest {
     static void bootstrap() {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+    }
+
+    @Test
+    void aWideBridgeReachesAChunkBeyondTheCenterLinePrefilter() {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int z = 0; z <= 128; z++) {
+            var center = new BlockPos(27, 64, z);
+            var width = new ArrayList<BlockPos>();
+            for (int offset = -7; offset <= 7; offset++) width.add(center.offset(offset, 0, 0));
+            stations.add(new RoadSegmentPlacement(center, width));
+        }
+        // 中心线相距十二格，但长桥向西弯五格后，最外列实落在 X=15。
+        var span = new RoadSpan(stations.getFirst().middlePos(), stations.getLast().middlePos(), SpanType.BRIDGE);
+        var target = new ChunkPos(0, 4);
+        var bridge = new RoadData(15, 0, List.of(), List.of(), stations, List.of(span),
+                java.util.Collections.nCopies(stations.size(), 64), 11L, 12L);
+        var plan = RoadChunkPlanCompiler.compile(target, List.of(bridge), false, 4, 1L);
+        assertTrue(plan.slices().stream().anyMatch(slice ->
+                java.util.stream.IntStream.range(0, slice.segmentCount())
+                        .map(slice::segmentIndexAt).anyMatch(index -> index == 64)),
+                "临近路幅必须通过编译预筛，才能向目标区块送达中间桥站");
+        var land = new RoadData(15, 0, List.of(), List.of(), stations, List.of(),
+                bridge.targetY(), 11L, 12L);
+        assertTrue(RoadChunkPlanCompiler.compile(target, List.of(land), false, 4, 1L).slices().isEmpty(),
+                "纯陆路不需要桥的候选带");
+    }
+
+    @Test
+    void stationBetweenMergeableBridgeSpansIsSentToTheNeighborChunk() {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int z = 0; z <= 128; z++) {
+            var center = new BlockPos(21, 64, z);
+            stations.add(new RoadSegmentPlacement(center, List.of(center.west(), center, center.east())));
+        }
+        var spans = List.of(new RoadSpan(stations.getFirst().middlePos(), stations.get(48).middlePos(), SpanType.BRIDGE),
+                new RoadSpan(stations.get(80).middlePos(), stations.getLast().middlePos(), SpanType.BRIDGE));
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, spans,
+                java.util.Collections.nCopies(stations.size(), 64), 11L, 12L);
+        var target = new ChunkPos(0, 4);
+        // 第 64 站在原跨度之外，只有合并后的弦才把它最西边的桥面送进 X=15。
+        var plan = RoadChunkPlanCompiler.compile(target, List.of(road), false, 4, 1L);
+        assertTrue(plan.slices().stream().anyMatch(slice ->
+                java.util.stream.IntStream.range(0, slice.segmentCount())
+                        .map(slice::segmentIndexAt).anyMatch(index -> index == 64)),
+                "桥段合并后不能漏掉两段中间原为旱地的桥站");
     }
 
     /** 32 站、每站 2 格间距的一条直线路。 */

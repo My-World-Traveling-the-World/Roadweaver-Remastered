@@ -35,6 +35,11 @@ class ConstructionStationSequenceTest {
         expected=expected.replace(compact("BuoyBuilder.placeBuoy(world,"),compact("access.buoy("));
         expected=expected.replace(compact("BridgeSegmentPlannerNew.processSegment( world,"),compact("access.templateBridge("));
         expected=expected.replace(compact("BridgeSegmentPlanner.processSegment(world,"),compact("access.proceduralBridge("));
+        // 定稿的程序桥可由邻块补实际甲板。其余世界操作继续与冻结循环对拍。
+        String bridgePermission = compact("if (!placedTemplate) { if (!centerOwned) {");
+        assertTrue(expected.contains(bridgePermission));
+        expected = expected.replace(bridgePermission,
+                compact("if (!placedTemplate) { if (!centerOwned && !bridgeCtx.hasLocalDeck(seg, line)) {"));
         expected=expected.replace(compact("RoadTunnelBuilder.processSegment(world,"),compact("access.tunnel("));
         // 只移除旧隧道地表兜底，其他世界操作仍按冻结版本对拍。
         int surfaceFallback = expected.indexOf("BlockPosblockedCenter=seg.middlePos();");

@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.pathlogic.bridge;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 
@@ -146,5 +147,35 @@ public final class BridgeRangeCalculator {
         int a = Math.max(0, Math.min(positions.size() - 1, first));
         int b = Math.max(0, Math.min(positions.size() - 1, second));
         return dist2d(positions.get(a), positions.get(b));
+    }
+
+    /** 长度上限只淘汰整段。索引预留所有可合并的弦，避免运行中改间距后邻块找不到道路。 */
+    static List<int[]> indexRanges(List<BlockPos> centers, List<RoadSpan> spans) {
+        List<int[]> runs = compute(new Settings(true, 0, 0), centers, spans).mergedRanges();
+        if (runs.size() < 2) return runs;
+        int maxGap = RoadConstants.BRIDGE_MERGE_GAP_MAX;
+        int[] joins = new int[runs.size() - 1];
+        boolean[] changes = new boolean[maxGap + 1];
+        for (int i = 0; i < joins.length; i++) {
+            int end = runs.get(i)[1], start = runs.get(i + 1)[0];
+            int gap = Math.max(start - end - 1, (int) Math.ceil(endpointDistance(centers, end, start)));
+            joins[i] = gap;
+            if (gap <= maxGap) changes[gap] = true;
+        }
+        List<int[]> ranges = new ArrayList<>(runs);
+        for (int gap = 1; gap <= maxGap; gap++) {
+            if (!changes[gap]) continue;
+            for (int first = 0; first < runs.size();) {
+                int last = first;
+                boolean newChord = false;
+                while (last < joins.length && joins[last] <= gap) {
+                    newChord |= joins[last] == gap;
+                    last++;
+                }
+                if (newChord) ranges.add(new int[]{runs.get(first)[0], runs.get(last)[1]});
+                first = last + 1;
+            }
+        }
+        return ranges;
     }
 }

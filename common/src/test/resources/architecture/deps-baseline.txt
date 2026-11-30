@@ -62,7 +62,8 @@ generation -> config                             28
 generation -> core                               47
 generation -> map                                10
 generation -> pathfinding                        17
-generation -> pathlogic                          73
+# 回填使用施工共用的曲桥落列，才能安排只被弯后甲板触及的区块。
+generation -> pathlogic                          74
 generation -> persistence                        48
 generation -> planning                           85
 generation -> postprocess                        3
@@ -114,7 +115,7 @@ pathlogic -> config                             81
 #   新增 pathlogic/profile/ExistingRoadProbe 补「已有公路」这条禁地面来源，
 #   需要 RoadData / RoadFootprint / RoadShardStorage（+1 core、+2 persistence）。
 #   方向正确：业务层(pathlogic) 依赖基础设施(persistence)，不是反过来。
-pathlogic -> core                               203
+pathlogic -> core                               206
 pathlogic -> decoration                         26
 pathlogic -> generation                         59
 # 2026-11-15 批2：89 -> 91。GroundBanSources 与 ModeDpBridge 各引入一次
@@ -134,7 +135,8 @@ pathlogic -> worldgen                           4
 persistence -> config                             2
 persistence -> core                               18
 persistence -> pathfinding                        6
-persistence -> pathlogic                          6
+# 道路分片索引使用同一份曲桥落列，格式与键保持不变。
+persistence -> pathlogic                          7
 persistence -> planning                           1
 persistence -> runtime                            5
 persistence -> structures                         3
@@ -201,7 +203,7 @@ util -> runtime                            1
 worldgen -> api                                1
 worldgen -> config                             2
 # 2026-11-20：首末站索引迁出，唯一新增引用为RoadSegmentPlacement；无新增层方向。
-worldgen -> core                               13
+worldgen -> core                               14
 worldgen -> persistence                        4
 
 # 2026-11-15：删掉 18 个 [A] 死代码类后，map -> pathfinding / map -> search /

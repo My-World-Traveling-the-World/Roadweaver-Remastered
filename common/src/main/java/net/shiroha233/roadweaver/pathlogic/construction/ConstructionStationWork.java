@@ -147,7 +147,8 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                 boolean placedTemplate = line != null && access.templateBridge( currentChunk, data, line, seg, middle, prev, actualDeckY,
                                 bridgeSegment.isLanding(i));
                 if (!placedTemplate) {
-                    if (!centerOwned) {
+                    // 模板没在本块铺成时，由真正拥有甲板的区块补建。只摸到外扩带的块无需动土。
+                    if (!centerOwned && !bridgeCtx.hasLocalDeck(seg, line)) {
                         return;
                     }
                     boolean placedFallback = access.proceduralBridge( data, seg, middle, prev, next, roadWidth, actualDeckY,

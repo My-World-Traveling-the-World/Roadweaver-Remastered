@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -48,6 +49,15 @@ public final class RoadFootprint {
     }
 
     public static RoadFootprint from(RoadData road) {
+        return from(road, false);
+    }
+
+    /** 施工检索也覆盖弯后甲板。用途与纵断面探测既有路时所用的原始路幅分开。 */
+    static RoadFootprint forConstruction(RoadData road) {
+        return from(road, true);
+    }
+
+    private static RoadFootprint from(RoadData road, boolean forConstruction) {
         if (road == null) return EMPTY;
         Builder builder = new Builder();
         int width = Math.max(1, road.width());
@@ -74,6 +84,8 @@ public final class RoadFootprint {
                 if (span.end() != null) builder.addDisk(span.end().getX(), span.end().getZ(), width);
             }
         }
+        // 派生分片与完工台账都需要能找到实际弯入的区块，磁盘字段与键格式保持原样。
+        if (forConstruction) BridgeSegment.visitIndexedCurveColumns(road, builder::add);
         return builder.build();
     }
 
