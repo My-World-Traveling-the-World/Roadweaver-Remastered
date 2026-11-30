@@ -19,6 +19,90 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CoarseSurfacePreferenceTest {
+    @Test void fineSurfaceCanRiseOnAlternatingStationsButNotOnConsecutiveStations() {
+        var grid = config();
+        grid.setPathGridStep(1);
+        var appearance = ConfigService.get().roadAppearance();
+        boolean savedArc = appearance.slopeByArcLength();
+        try {
+            for (boolean byArc : new boolean[]{false, true}) {
+                appearance.setSlopeByArcLength(byArc);
+                for (int[] heights : new int[][]{{64, 65}, {64, 65, 65, 66}, {64, 65, 64}}) {
+                    var route = unitStations(heights);
+                    var terrain = new QuantizedSlope(x -> heights[x], heights.length - 1, 1);
+                    // 首步升一格和反向回落都合法，不能简单地禁止相邻两步改变高度。
+                    assertEquals(route, CoarseHeightAwarePlanner.findSurface(null, route.getFirst(), route.getLast(),
+                            terrain, grid, 100, route, 1.0D));
+                    assertEquals(route.reversed(), CoarseHeightAwarePlanner.findSurface(null,
+                            route.getLast(), route.getFirst(), terrain, grid, 100, route.reversed(), 1.0D));
+                    var draft = RawPathSearch.applyCoarseTerrainModes(route, terrain, grid, null);
+                    assertEquals(0.0D, draft.sketch().gradeDeficit());
+                    assertEquals(route, draft.stations());
+                }
+                int[] heights = {64, 65, 66};
+                var cliff = unitStations(heights);
+                var terrain = new QuantizedSlope(x -> heights[x], heights.length - 1, 1);
+                assertNull(CoarseHeightAwarePlanner.findSurface(null, cliff.getFirst(), cliff.getLast(),
+                        terrain, grid, 100, cliff, 1.0D));
+                assertEquals(1.0D, RawPathSearch.applyCoarseTerrainModes(cliff, terrain, grid, null).sketch().gradeDeficit());
+            }
+        } finally {
+            appearance.setSlopeByArcLength(savedArc);
+        }
+    }
+
+    @Test void fineTunnelCanChooseTheRequiredOddDepthWithoutANonzeroDeficit() {
+        var grid = config();
+        grid.setPathGridStep(1);
+        var start = new BlockPos(0, 64, 0);
+        var exit = new BlockPos(4, 66, 0);
+        var terrain = new QuantizedSlope(x -> x == 0 ? 64 : x == 4 ? 66 : 76, 4, 1);
+        var path = CoarseHeightAwarePlanner.find(start, exit, terrain, grid, 100, 0.0D);
+        assertNotNull(path);
+        assertEquals(start, path.getFirst());
+        assertEquals(exit, path.getLast());
+        // 两个升格之间必须有平步，洞身至少有一列需要 11 格埋深。
+        assertEquals(5, path.size());
+        assertEquals(65, path.get(2).getY());
+        var draft = RawPathSearch.applyHeightAwareModes(path, terrain, grid, null);
+        assertEquals(0.0D, draft.sketch().gradeDeficit());
+        assertEquals(CoarseRouteSketch.TUNNEL, draft.sketch().modes()[2]);
+        for (int i = 2; i < path.size(); i++) {
+            assertTrue(Math.abs(path.get(i).getY() - path.get(i - 2).getY()) <= 1);
+        }
+    }
+
+    @Test void fineCoarseGradeHonorsAStricterConfiguredFractionAcrossSeveralStations() {
+        var grid = config();
+        grid.setPathGridStep(1);
+        var plan = ConfigService.get().planning();
+        double savedGrade = plan.maxGradeFraction();
+        try {
+            plan.setMaxGradeFraction(0.25D);
+            // 四个行程格内最多跨一个整数台阶，超过四格才能再升。
+            for (int[] heights : new int[][]{{64, 65, 65, 65, 65, 66}, {64, 65, 65, 65, 66}}) {
+                var route = unitStations(heights);
+                var terrain = new QuantizedSlope(x -> heights[x], heights.length - 1, 1);
+                var path = CoarseHeightAwarePlanner.findSurface(null, route.getFirst(), route.getLast(),
+                        terrain, grid, 100, route, 1.0D);
+                var draft = RawPathSearch.applyCoarseTerrainModes(route, terrain, grid, null);
+                if (heights.length == 6) {
+                    assertEquals(route, path);
+                    assertEquals(0.0D, draft.sketch().gradeDeficit());
+                } else {
+                    assertNull(path);
+                    assertEquals(1.0D, draft.sketch().gradeDeficit());
+                }
+            }
+        } finally {
+            plan.setMaxGradeFraction(savedGrade);
+        }
+    }
+
+    private static List<BlockPos> unitStations(int[] heights) {
+        return IntStream.range(0, heights.length).mapToObj(i -> new BlockPos(i, heights[i], 0)).toList();
+    }
+
     @Test void climbingTunnelNeedsRealHorizontalDistanceInsteadOfWalkingBackOverItsOwnColumns() {
         var grid = config();
         grid.setPathGridStep(4);
@@ -263,13 +347,13 @@ final class CoarseSurfacePreferenceTest {
     @Test void coarseDiagonalGradeUsesTheConfiguredMetricWithoutChangingCrossingWidth() {
         var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 69, 8), new BlockPos(16, 74, 16));
         int[] ground = {64, 69, 74}, dry = new int[3];
-        var byStation = CoarseRouteSketch.build(path, ground, ground, dry, dry, 5, 4, 8, 0.5, 12, 6, 2, 6, false);
-        var byArc = CoarseRouteSketch.build(path, ground, ground, dry, dry, 5, 4, 8, 0.5, 12, 6, 2, 6, true);
+        var byStation = CoarseRouteSketch.build(path, ground, ground, dry, dry, 5, 4, 8, 0.5, 12, 6, 2, 6, false, null);
+        var byArc = CoarseRouteSketch.build(path, ground, ground, dry, dry, 5, 4, 8, 0.5, 12, 6, 2, 6, true, null);
         assertEquals(2.0, byStation.gradeDeficit(), "十格高差超过十六站只能爬八格的预算");
         assertEquals(0.0, byArc.gradeDeficit(), "显式按弧长时允许斜向实际长度");
         int[] water = {0, 65, 0}, depth = {0, 1, 0};
         for (boolean arc : new boolean[]{true, false}) {
-            var sketch = CoarseRouteSketch.build(path, ground, ground, water, depth, 5, 4, 8, 0.5, 12, 9, 2, 6, arc);
+            var sketch = CoarseRouteSketch.build(path, ground, ground, water, depth, 5, 4, 8, 0.5, 12, 9, 2, 6, arc, null);
             assertEquals(CoarseRouteSketch.SHORT_CROSSING, sketch.modes()[1],
                     "水段实际宽度超过九格，坡度口径不能把它误判成涵洞");
         }
@@ -409,9 +493,9 @@ final class CoarseSurfacePreferenceTest {
             int[] wet = ground.clone(), depth = new int[path.size()];
             for (int i = 0; i < depth.length; i++) if (ground[i] == 10) { wet[i] = 52; depth[i] = 42; }
             var drySketch = CoarseRouteSketch.build(path, ground, ground, new int[path.size()], new int[depth.length],
-                    5, 4, 8, 0.5, 12, 6, 2, 6, false);
+                    5, 4, 8, 0.5, 12, 6, 2, 6, false, null);
             var wetSketch = CoarseRouteSketch.build(path, ground, ground, wet, depth,
-                    5, 4, 8, 0.5, 12, 6, 2, 6, false);
+                    5, 4, 8, 0.5, 12, 6, 2, 6, false, null);
             int at = 32 / step;
             assertEquals(CoarseRouteSketch.SHORT_CROSSING, drySketch.modes()[at]);
             assertEquals(CoarseRouteSketch.SHORT_CROSSING, wetSketch.modes()[at]);
@@ -460,15 +544,17 @@ final class CoarseSurfacePreferenceTest {
         }
     }
 
-    private record QuantizedSlope(java.util.function.IntUnaryOperator elevations) implements PathTerrainField {
+    private record QuantizedSlope(java.util.function.IntUnaryOperator elevations, int maxX, int gridStep)
+            implements PathTerrainField {
+        private QuantizedSlope(java.util.function.IntUnaryOperator elevations) { this(elevations, 64, 4); }
         public int seaLevel() { return 63; }
         public int height(int x, int z) { return elevations.applyAsInt(x); }
         public int oceanFloor(int x, int z) { return height(x, z); }
         public boolean isColumnWater(int x, int z) { return false; }
         public boolean isNearWater(int x, int z, int distance) { return false; }
         public Holder<Biome> biome(int x, int z) { return null; }
-        public boolean contains(int x, int z) { return x >= 0 && x <= 64 && z == 0; }
-        public int step() { return 4; }
-        public int verticalSampleStep() { return 4; }
+        public boolean contains(int x, int z) { return x >= 0 && x <= maxX && z == 0; }
+        public int step() { return gridStep; }
+        public int verticalSampleStep() { return gridStep; }
     }
 }

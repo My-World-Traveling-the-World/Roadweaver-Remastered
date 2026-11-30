@@ -543,6 +543,10 @@ final class RawPathSearch {
             boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
             double draftGrade = appearance.slopeLimitEnabled()
                     ? Math.min(grade, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D) : grade;
+            int[] stationAllowances = config.effectivePathGridStep() == 1 ? new int[size] : null;
+            int perTwo = appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : 0;
+            int axial = stationAllowances == null ? 0 : CoarseStationSlope.allowance(draftGrade, byArc, false, perTwo);
+            int diagonal = stationAllowances == null ? 0 : CoarseStationSlope.allowance(draftGrade, byArc, true, perTwo);
             // 过水列不参与山体隧道预检；桥深与后续提取使用同一趋势口径。
             for (int i = 0; i < size; i++) {
                 BlockPos point = path.get(i);
@@ -572,6 +576,15 @@ final class RawPathSearch {
                 }
                 if (i > 0) {
                     var previous = path.get(i - 1);
+                    if (stationAllowances != null) {
+                        if (CoarseRouteSketch.gradeDistance(previous, point, false) == 1.0D) {
+                            boolean diagonalEdge = previous.getX() != point.getX() && previous.getZ() != point.getZ();
+                            stationAllowances[i] = diagonalEdge ? diagonal : axial;
+                        } else {
+                            // 混合间距用实际站间距离，不能按密集草图少算绕行路程。
+                            stationAllowances = null;
+                        }
+                    }
                     // 隧道预检沿用原地形坡率；地表候选不重复以未恢复的粗台阶判断。
                     boolean surfaceEdge = surfaceStation && i > surfaceFrom;
                     rise[i] = (int) Math.floor((surfaceEdge ? draftGrade : grade)
@@ -579,8 +592,15 @@ final class RawPathSearch {
                 }
             }
             // 多层搜索已有一份走廊的逐站坡面。再从地表压弦会覆盖洞内折返和洞口的爬升。
+            if (!useSearchedGrade && stationAllowances != null) {
+                // 单边可以升一格，是否连续升得太快由完整陆段的高程包络决定。
+                java.util.Arrays.fill(rise, 1);
+            }
             int[] tunnelAwareProfile = useSearchedGrade ? new int[size]
                     : RoadGradePlanner.planCoarseTerrainProfile(sampledTerrain, crossings, rise);
+            if (!useSearchedGrade && stationAllowances != null) {
+                CoarseStationSlope.constrainDryGrades(tunnelAwareProfile, crossings, stationAllowances);
+            }
             int changed = 0;
             List<BlockPos> result = new ArrayList<>(size);
             for (int i = 0; i < size; i++) {
@@ -601,7 +621,7 @@ final class RawPathSearch {
                     planning.surfaceCutMaxBlocks(), planning.surfaceFillMaxBlocks(),
                     planning.mountainOverburdenBlocks(), draftGrade, 12,
                     appearance.culvertEnabled() ? appearance.culvertMaxStations() : 0, appearance.culvertMaxWaterDepth(),
-                    planning.dryDepressionBridgeDepth(), byArc);
+                    planning.dryDepressionBridgeDepth(), byArc, stationAllowances);
             return new CoarseProfile(path, List.copyOf(result), changed > 0, hasWater, sketch);
         } catch (RuntimeException failure) {
             LOGGER.debug("【粗规划桥隧模式预检已跳过】 " + "RoadWeaver coarse terrain mode precheck skipped", failure);

@@ -12,7 +12,7 @@ record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit) {
     /** 跨水高程以两岸和水位为依据；覆土段允许从山下通过，不能用地表高度评价。 */
     static CoarseRouteSketch build(List<BlockPos> path, int[] ground, int[] tunnelY, int[] waterTop, int[] depth,
             int cut, int fill, int cover, double grade, int maxShort, int culvertWidth, int culvertDepth, int dryDrop,
-            boolean arcGrade) {
+            boolean arcGrade, int[] stationAllowances) {
         int n = ground.length;
         byte[] modes = new byte[n];
         int[] planned = tunnelY.clone();
@@ -69,11 +69,15 @@ record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit) {
         // 全线双向可达包络只需两扫，能发现多站接坡不够；逐边检查会放过累计高度矛盾。
         if (depth[0] == 0) upper[0] = lower[0] = ground[0];
         if (depth[n - 1] == 0) upper[n - 1] = lower[n - 1] = ground[n - 1];
-        // 水面宽度和插值仍用实际距离；默认坡限只按八邻域铺装站数累积。
-        for (int i = 1; i < n; i++) upper[i] = Math.min(upper[i], upper[i - 1]
-                + grade * (arcGrade ? distance[i] - distance[i - 1] : gradeDistance(path.get(i - 1), path.get(i), false)));
-        for (int i = n - 2; i >= 0; i--) upper[i] = Math.min(upper[i], upper[i + 1]
-                + grade * (arcGrade ? distance[i + 1] - distance[i] : gradeDistance(path.get(i), path.get(i + 1), false)));
+        if (stationAllowances != null) {
+            CoarseStationSlope.upperEnvelope(upper, 0, n, stationAllowances);
+        } else {
+            // 水面宽度和插值仍用实际距离；默认坡限只按八邻域铺装站数累积。
+            for (int i = 1; i < n; i++) upper[i] = Math.min(upper[i], upper[i - 1]
+                    + grade * (arcGrade ? distance[i] - distance[i - 1] : gradeDistance(path.get(i - 1), path.get(i), false)));
+            for (int i = n - 2; i >= 0; i--) upper[i] = Math.min(upper[i], upper[i + 1]
+                    + grade * (arcGrade ? distance[i + 1] - distance[i] : gradeDistance(path.get(i), path.get(i + 1), false)));
+        }
         double deficit = 0;
         for (int i = 0; i < n; i++) deficit = Math.max(deficit, lower[i] - upper[i]);
         return new CoarseRouteSketch(modes, planned, deficit);

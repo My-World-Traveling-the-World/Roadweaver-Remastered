@@ -119,8 +119,15 @@ final class CoarseHeightAwarePlanner {
 
         Corridor corridor = Corridor.forRoute(startX, startZ, goalX, goalZ, step, extraClimb);
         double maxRisePerBlock = surfaceGradeLimit();
+        var appearance = ConfigService.get().roadAppearance();
+        boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
+        boolean singleBlockStations = step == 1;
+        int perTwo = appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : 0;
+        int axialAllowance = singleBlockStations ? CoarseStationSlope.allowance(maxRisePerBlock, byArc, false, perTwo) : 0;
+        int diagonalAllowance = singleBlockStations ? CoarseStationSlope.allowance(maxRisePerBlock, byArc, true, perTwo) : 0;
         // 缺坡路线允许折返。先按还要爬多高估算剩余行程，避免预算都花在出口附近的短路径上。
         double climbGrade = !surfaceOnly && extraClimb > 0.0D ? maxRisePerBlock : 0.0D;
+        boolean needsDistinctCenterline = singleBlockStations || climbGrade > 0.0D;
         double heuristicWeight = Math.max(0.5D, config.heuristicWeight());
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
         Map<StateKey, Double> best = new HashMap<>();
@@ -128,7 +135,7 @@ final class CoarseHeightAwarePlanner {
                 remainingCost(startX, startZ, startY, goalX, goalZ, goalY, climbGrade, heuristicWeight),
                 null, 0.0D);
         open.add(first);
-        best.put(first.key(), 0.0D);
+        best.put(first.key(singleBlockStations), 0.0D);
         int expanded = 0;
         var ban = config.corridorBan();
         boolean hasBan = ban != null && !ban.isEmpty();
@@ -146,17 +153,13 @@ final class CoarseHeightAwarePlanner {
         long started = surfaceOnly ? System.nanoTime() : 0L;
         long budget = extraClimb >= 64.0 ? SURFACE_TIME_LIMIT_NANOS * 3 : SURFACE_TIME_LIMIT_NANOS;
         int quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
-        var appearance = ConfigService.get().roadAppearance();
-        // 折返后的斜向粗网格不能借实际弧长获得施工剖面不允许的额外爬升量。
-        boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
-
         while (!open.isEmpty() && expanded < maxExpandedStates) {
             if ((expanded & 63) == 0 && (Thread.currentThread().isInterrupted()
                     || surfaceOnly && System.nanoTime() - started >= budget)) {
                 return null;
             }
             Node current = open.poll();
-            Double known = best.get(current.key());
+            Double known = best.get(current.key(singleBlockStations));
             if (known == null || current.cost() > known + 0.0001D) continue;
             if (current.x() == goalX && current.z() == goalZ) {
                 var path = reconstruct(current, goalX, goalY, goalZ);
@@ -175,7 +178,7 @@ final class CoarseHeightAwarePlanner {
                 double horizontal = Math.hypot(nextX - current.x(), nextZ - current.z());
                 // 默认坡限按站计；斜走的栅格不会凭空多出 √2 倍的可铺站数。
                 double gradeDistance = byArc ? horizontal : step;
-                int riseBudget = (int)Math.floor(maxRisePerBlock * gradeDistance);
+                int riseBudget = singleBlockStations ? 1 : (int) Math.floor(maxRisePerBlock * gradeDistance);
                 double length = current.length + horizontal;
                 if (surfaceOnly && (length + Math.hypot(goalX - nextX, goalZ - nextZ) > maxLength
                         || terrain.isColumnWater(nextX, nextZ)
@@ -184,25 +187,38 @@ final class CoarseHeightAwarePlanner {
                 boolean goalColumn = nextX == goalX && nextZ == goalZ;
                 boolean startColumn = nextX == startX && nextZ == startZ;
                 boolean fixed = goalColumn || startColumn;
-                // 不枚举坡限之外的高度；地表的量化窗口仍由下方的包络检查。
-                int firstDepth = fixed || surfaceOnly ? 0
-                        : layers.firstReachableDepth(terrainY, current.high + riseBudget);
-                int lastDepth = fixed || surfaceOnly ? 0 : layers.lastReachableDepth(terrainY, current.low - riseBudget);
+                int top = goalColumn ? goalY : startColumn ? startY : terrainY;
+                int firstDepth = 0, lastDepth = 0, depthStep = layers.step();
+                if (!fixed && singleBlockStations) {
+                    // 一格站具备真实整数高程，定深和量化地表都只枚举可达的三格范围。
+                    int bottom = surfaceOnly ? top : Math.max(COARSE_MIN_BUILD_Y, top - layers.maxDepth());
+                    firstDepth = Math.max(surfaceOnly ? -quantization : 0, top - current.y() - riseBudget);
+                    lastDepth = top - Math.max(bottom, current.y() - riseBudget);
+                    depthStep = 1;
+                } else if (!fixed && !surfaceOnly) {
+                    firstDepth = layers.firstReachableDepth(top, current.high + riseBudget);
+                    lastDepth = layers.lastReachableDepth(top, current.low - riseBudget);
+                }
                 // 在写入最优状态前剔除重复列，否则短回环会先占位置，合法的折返到不了出口。
-                if (firstDepth > lastDepth || climbGrade > 0.0D && current.revisitsCenterline(nextX, nextZ)) continue;
+                if (firstDepth > lastDepth || needsDistinctCenterline && current.revisitsCenterline(nextX, nextZ)) continue;
                 // 同一列的各个洞身高程共用水文，只有保护体积随高度变化。
                 double waterPenalty = 0.0D;
                 boolean sampledWater = false;
-                for (int depth = firstDepth; depth <= lastDepth; depth += layers.step()) {
-                    int nextY = goalColumn ? goalY
-                            : startColumn ? startY
-                            : terrainY - depth;
-                    int surfaceTop = goalColumn || startColumn ? nextY : nextY + quantization;
+                for (int depth = firstDepth; depth <= lastDepth; depth += depthStep) {
+                    int nextY = top - depth;
+                    int surfaceTop = fixed || singleBlockStations ? nextY : nextY + quantization;
                     // 传递前面整条路径的可达高程区间，不能每过一站就重新领取量化余量。
                     int low = Math.max(nextY, current.low - riseBudget);
                     int high = Math.min(surfaceTop, current.high + riseBudget);
                     if (low > high) continue;
                     int rise = Math.max(0, Math.max(nextY - current.high, current.low - surfaceTop));
+                    int slopeExcess = 0;
+                    if (singleBlockStations) {
+                        int allowance = nextX != current.x() && nextZ != current.z() ? diagonalAllowance : axialAllowance;
+                        slopeExcess = CoarseStationSlope.advance(current.slopeExcess,
+                                nextY - current.y(), allowance);
+                        if (!CoarseStationSlope.isReachable(slopeExcess)) continue;
+                    }
 
                     BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
                     BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
@@ -239,13 +255,13 @@ final class CoarseHeightAwarePlanner {
                             + deviation
                             + obstaclePenalty;
 
-                    // 同坐标但可达区间不同，后续能接的坡也不同，不能互相覆盖。
-                    StateKey key = new StateKey(nextX, low, high, nextZ, direction);
+                    // 一格站的上界等于下界，状态键用空出的字段区分仍有不同接坡余量的路线。
+                    StateKey key = new StateKey(nextX, low, singleBlockStations ? slopeExcess : high, nextZ, direction);
                     Double old = best.get(key);
                     if (old != null && old <= nextCost) continue;
                     Node next = new Node(nextX, nextY, nextZ, direction, nextCost,
                             nextCost + remainingCost(nextX, nextZ, nextY, goalX, goalZ, goalY,
-                                    climbGrade, heuristicWeight), current, length, low, high);
+                                    climbGrade, heuristicWeight), current, length, low, high, slopeExcess);
                     best.put(key, nextCost);
                     open.add(next);
                 }
@@ -324,7 +340,7 @@ final class CoarseHeightAwarePlanner {
                 : Math.abs((x - startX) * dz - (z - startZ) * dx) / length;
     }
 
-    private record StateKey(int x, int low, int high, int z, int direction) {
+    private record StateKey(int x, int low, int upperOrExcess, int z, int direction) {
     }
 
     private static final class Node {
@@ -338,15 +354,16 @@ final class CoarseHeightAwarePlanner {
         private final double length;
         private final int low;
         private final int high;
+        private final int slopeExcess;
         private final int minX, maxX, minZ, maxZ;
 
         private Node(int x, int y, int z, int direction, double cost,
                      double score, Node parent, double length) {
-            this(x, y, z, direction, cost, score, parent, length, y, y);
+            this(x, y, z, direction, cost, score, parent, length, y, y, 0);
         }
 
         private Node(int x, int y, int z, int direction, double cost,
-                     double score, Node parent, double length, int low, int high) {
+                     double score, Node parent, double length, int low, int high, int slopeExcess) {
             this.x = x;
             this.y = y;
             this.z = z;
@@ -357,6 +374,7 @@ final class CoarseHeightAwarePlanner {
             this.length = length;
             this.low = low;
             this.high = high;
+            this.slopeExcess = slopeExcess;
             // 已走走廊的包围盒可以让常见的向外推进跳过回溯。
             minX = parent == null ? x : Math.min(x, parent.minX);
             maxX = parent == null ? x : Math.max(x, parent.maxX);
@@ -384,7 +402,9 @@ final class CoarseHeightAwarePlanner {
         private double cost() { return cost; }
         private double score() { return score; }
         private Node parent() { return parent; }
-        private StateKey key() { return new StateKey(x, low, high, z, direction); }
+        private StateKey key(boolean singleBlockStations) {
+            return new StateKey(x, low, singleBlockStations ? slopeExcess : high, z, direction);
+        }
     }
 
     private record Corridor(int startX, int startZ, int goalX, int goalZ,
