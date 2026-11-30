@@ -31,7 +31,6 @@ final class CoarseHeightAwarePlanner {
     /** 补充候选的预算独立封顶，避免长距离山脊拖慢开局所有路线。 */
     private static final int SURFACE_STATE_LIMIT = 24_000;
     private static final long SURFACE_TIME_LIMIT_NANOS = 300_000_000L;
-    private static final int[] SURFACE_OFFSET = {0};
     /** 穿越预测建筑占地的边有独立代价，不可与硬保护终验混淆。 */
     private static final int[][] DIRECTIONS = {
             {1, 0}, {-1, 0}, {0, 1}, {0, -1},
@@ -50,8 +49,11 @@ final class CoarseHeightAwarePlanner {
         // 缺少爬升距离的隧道与地表候选都需要横向空间，展开数量仍沿用配置上限。
         double extraClimb = slopeDeficit > 0.0D && Double.isFinite(slopeDeficit)
                 ? slopeDeficit / surfaceGradeLimit() : 0.0D;
+        int depth = ConfigService.get().planning().tunnelDepthBlocks();
+        // 困难路线只展开可达的逐格洞身，保留玩家设置的最大埋深。
+        var layers = new TunnelLayers(depth, extraClimb > 0.0D ? 1 : COARSE_TUNNEL_VERTICAL_STEP);
         return find(start, goal, terrain, config, maxExpandedStates,
-                false, Double.POSITIVE_INFINITY, null, extraClimb);
+                false, Double.POSITIVE_INFINITY, null, extraClimb, layers);
     }
 
     /** 地表只展开单层；没找到可验收的候选，仍可由多层分支规划隧道。 */
@@ -73,7 +75,8 @@ final class CoarseHeightAwarePlanner {
         // 明确缺接坡距离才给更多展开预算。平地连接仍用原来的搜索预算。
         int stateLimit = extra >= 64.0 ? SURFACE_STATE_LIMIT * 3 : SURFACE_STATE_LIMIT;
         return find(start, goal, terrain, config, Math.min(maxExpandedStates, stateLimit),
-                true, surfaceLengthBudget(maxLength, detourMultiplier, slopeDeficit, grade), level, extra);
+                true, surfaceLengthBudget(maxLength, detourMultiplier, slopeDeficit, grade), level, extra,
+                TunnelLayers.SURFACE);
     }
 
     static double surfaceLengthBudget(double baseline, double multiplier, double deficit, double grade) {
@@ -92,7 +95,7 @@ final class CoarseHeightAwarePlanner {
 
     private static List<BlockPos> find(BlockPos start, BlockPos goal, PathTerrainField terrain,
             PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, double maxLength,
-            ServerLevel level, double extraClimb) {
+            ServerLevel level, double extraClimb, TunnelLayers layers) {
         if (start == null || goal == null || terrain == null || config == null
                 || !terrain.contains(start.getX(), start.getZ())
                 || !terrain.contains(goal.getX(), goal.getZ())) {
@@ -121,9 +124,6 @@ final class CoarseHeightAwarePlanner {
         open.add(first);
         best.put(first.key(), 0.0D);
         int expanded = 0;
-        // Read once per search: the hot expansion loop below must not hit the
-        // synchronized ConfigService (nor allocate) for every neighbor.
-        int[] verticalOffsets = surfaceOnly ? SURFACE_OFFSET : tunnelVerticalOffsets();
         var ban = config.corridorBan();
         boolean hasBan = surfaceOnly && ban != null && !ban.isEmpty();
         int roadRadius = planningRoadRadius();
@@ -181,11 +181,15 @@ final class CoarseHeightAwarePlanner {
                 int terrainY = terrain.height(nextX, nextZ);
                 boolean goalColumn = nextX == goalX && nextZ == goalZ;
                 boolean startColumn = nextX == startX && nextZ == startZ;
-                int candidateCount = goalColumn || startColumn ? 1 : verticalOffsets.length;
-                for (int candidateIndex = 0; candidateIndex < candidateCount; candidateIndex++) {
+                boolean fixed = goalColumn || startColumn;
+                // 不枚举坡限之外的高度；地表的量化窗口仍由下方的包络检查。
+                int firstDepth = fixed || surfaceOnly ? 0
+                        : layers.firstReachableDepth(terrainY, current.high + riseBudget);
+                int lastDepth = fixed || surfaceOnly ? 0 : layers.lastReachableDepth(terrainY, current.low - riseBudget);
+                for (int depth = firstDepth; depth <= lastDepth; depth += layers.step()) {
                     int nextY = goalColumn ? goalY
                             : startColumn ? startY
-                            : surfaceOnly ? terrainY : Math.max(COARSE_MIN_BUILD_Y, terrainY + verticalOffsets[candidateIndex]);
+                            : terrainY - depth;
                     int surfaceTop = goalColumn || startColumn ? nextY : nextY + quantization;
                     // 传递前面整条路径的可达高程区间，不能每过一站就重新领取量化余量。
                     int low = Math.max(nextY, current.low - riseBudget);
@@ -259,25 +263,17 @@ final class CoarseHeightAwarePlanner {
         }
     }
 
-    /** 隧道候选层从地表逐层下移，层数受配置深度限制，避免无限Y状态。
- *
-     * Tunnel candidate offsets below the sampled terrain, read once per
-     * search. Level 0 is the surface; each further level drops one coarse
-     * vertical step until the configured tunnel depth is covered.
-     */
-    private static int[] tunnelVerticalOffsets() {
-        int tunnelDepth;
-        try {
-            tunnelDepth = Math.max(4, ConfigService.get().planning().tunnelDepthBlocks());
-        } catch (Throwable ignored) {
-            tunnelDepth = 12;
+    /** 列内高程需同时满足埋深、世界下界和上一站的可达坡度。 */
+    private record TunnelLayers(int maxDepth, int step) {
+        private static final TunnelLayers SURFACE = new TunnelLayers(0, 1);
+
+        int firstReachableDepth(int ground, int reachableTop) {
+            return Math.ceilDiv(Math.max(0, ground - reachableTop), step) * step;
         }
-        int levels = tunnelDepth / COARSE_TUNNEL_VERTICAL_STEP + 1;
-        int[] offsets = new int[levels];
-        for (int i = 1; i < levels; i++) {
-            offsets[i] = -i * COARSE_TUNNEL_VERTICAL_STEP;
+
+        int lastReachableDepth(int ground, int reachableBottom) {
+            return Math.min(maxDepth, ground - Math.max(COARSE_MIN_BUILD_Y, reachableBottom));
         }
-        return offsets;
     }
 
     private static List<BlockPos> reconstruct(Node goal,

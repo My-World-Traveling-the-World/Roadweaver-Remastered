@@ -19,8 +19,8 @@ import java.util.Objects;
 public final class PlannedPathFingerprintService {
     // 粗规划接坡和斜向站数变更；只隔离待施工草图，不改道路或瓦片磁盘格式。
     // 旧待施工草图没有爬升绕行预算，不能盖过新一次粗规划；已建道路格式不受影响。
-    // 山地草图保留多层搜索的剖面，旧草图缺少这份洞内高程。
-    private static final String DOMAIN = "roadweaver:planned_path:v13";
+    // 困难走廊的洞内搜索按格展开，旧粗稿不会包含新增的逐格候选。
+    private static final String DOMAIN = "roadweaver:planned_path:v14";
 
     private PlannedPathFingerprintService() {}
 

@@ -15,6 +15,21 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CoarseSurfacePreferenceTest {
+    @Test void steepTunnelApproachCanUseAnOddDepthWithinTheConfiguredLimit() {
+        var grid = config();
+        grid.setPathGridStep(2);
+        var start = new BlockPos(0, 64, 0);
+        var exit = new BlockPos(4, 66, 0);
+        var terrain = new QuantizedSlope(x -> x == 2 ? 76 : 64 + x / 2);
+        assertEquals(12, ConfigService.get().planning().tunnelDepthBlocks());
+        // 入口到出口各只允许抬一格。中间必须选 Y=65，即地表下 11 格。
+        assertNull(CoarseHeightAwarePlanner.find(start, exit, terrain, grid, 500, 0.0D));
+        assertEquals(List.of(start, new BlockPos(2, 65, 0), exit),
+                CoarseHeightAwarePlanner.find(start, exit, terrain, grid, 500, 4.0D));
+        var deeperMountain = new QuantizedSlope(x -> x == 2 ? 78 : 64 + x / 2);
+        assertNull(CoarseHeightAwarePlanner.find(start, exit, deeperMountain, grid, 500, 4.0D));
+    }
+
     @Test void heightAwareSketchKeepsTheSearchedClimbAndReachesTheLockedExit() {
         var terrain = new Field((x, z) -> x == 0 ? 64 : x == 56 ? 84 : 85, false);
         // 山脚进入后沿同一隧道持续爬升，最后一站使用山庄入口高度，不读取入口格的近似地表。
