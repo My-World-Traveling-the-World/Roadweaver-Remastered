@@ -98,11 +98,12 @@ final class RoadTerrainClassifier {
     private static boolean inStreamsChannel(int x, int z,
                                             StreamsReflowingCompat.SamplingSession streams,
                                             Map<Long, Boolean> channelCache) {
+        // AUTO 的河道占比只统计确认过的河道，查询失败的列由自然地形分类。
         if (channelCache == null) {
-            return streams.sample(x, z).inChannel();
+            return streams.sample(x, z).isConfirmedChannel();
         }
         return channelCache.computeIfAbsent(((long) x << 32) ^ (z & 0xffffffffL),
-                ignored -> streams.sample(x, z).inChannel());
+                ignored -> streams.sample(x, z).isConfirmedChannel());
     }
 
     private static boolean hasBeachNeighbor(BlockPos point, PathTerrainField terrain) {

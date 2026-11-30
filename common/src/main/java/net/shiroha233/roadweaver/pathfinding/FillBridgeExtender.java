@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.SplittableRandom;
+import java.util.function.IntFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWaterLike;
@@ -45,8 +46,7 @@ import static net.shiroha233.roadweaver.pathfinding.TunnelFootprintSampler.*;
  * （{@code extendBridgeBank} / {@code extendExistingBridgesIntoCorridor}）。</p>
  *
  * <h2>★ 补的时候要看「走廊是否恢复」</h2>
- * <p>{@code corridorResumes} 判断延长之后路面是否真的回到陆地上 ——
- * 否则会在水中间把桥结束掉。这一条是补岸的唯一停止条件。</p>
+ * <p>允许穿过少量已确认的干列继续接岸。遇到查不到的列时停止延伸，因为无法证明前方还有河岸。</p>
  *
  * <p>本类是从 1817 行的 {@code PathSpanExtractor} 里<b>纯搬迁</b>出来的，
  * 判据与阈值一字未改（含缩进）。</p>
@@ -104,26 +104,28 @@ public final class FillBridgeExtender {
                 || streams == null || !streams.isAvailable()) {
             return existing == null ? List.of() : List.copyOf(existing);
         }
+        // 没有桥就没有可延伸的岸；纯隧道路段无需扫描沿线河网。
+        if (existing.stream().noneMatch(span -> span != null && span.type() == SpanType.BRIDGE)) {
+            return List.copyOf(existing);
+        }
         List<BlockPos> centers = new ArrayList<>(segments.size());
         for (RoadSegmentPlacement segment : segments) {
             if (segment == null || segment.middlePos() == null) return List.copyOf(existing);
             centers.add(segment.middlePos());
         }
-        boolean[] corridor = new boolean[centers.size()];
-        for (int index = 0; index < centers.size(); index++) {
+        // 从每个现有桥头按需查邻站，共享会话缓存。禁用整路查询，长距离旱路不参与定岸。
+        return streams.withQueryBatch(() -> extendBridgesIntoCorridor(existing, centers, index -> {
             BlockPos center = centers.get(index);
-            corridor[index] = streams.sample(center.getX(), center.getZ()).inCorridor();
-        }
-        return extendExistingBridgesIntoCorridor(existing, centers, corridor);
+            var sample = streams.sample(center.getX(), center.getZ());
+            if (sample.isUnknown()) return BankColumn.UNKNOWN;
+            return sample.inCorridor() ? BankColumn.CORRIDOR : BankColumn.DRY;
+        }));
     }
 
-    public static List<RoadSpan> extendExistingBridgesIntoCorridor(List<RoadSpan> existing,
-                                                              List<BlockPos> centers,
-                                                              boolean[] corridor) {
-        if (existing == null || existing.isEmpty() || centers == null || centers.isEmpty()
-                || corridor == null || corridor.length != centers.size()) {
-            return existing == null ? List.of() : List.copyOf(existing);
-        }
+    private enum BankColumn { CORRIDOR, DRY, UNKNOWN }
+
+    private static List<RoadSpan> extendBridgesIntoCorridor(List<RoadSpan> existing,
+            List<BlockPos> centers, IntFunction<BankColumn> lookup) {
         List<int[]> ranges = new ArrayList<>();
         List<RoadSpan> result = new ArrayList<>();
         boolean changed = false;
@@ -140,8 +142,8 @@ public final class FillBridgeExtender {
             }
             int lower = Math.min(start, end);
             int upper = Math.max(start, end);
-            int extendedLower = extendBridgeBank(corridor, lower, -1);
-            int extendedUpper = extendBridgeBank(corridor, upper, 1);
+            int extendedLower = extendBridgeBank(centers.size(), lookup, lower, -1);
+            int extendedUpper = extendBridgeBank(centers.size(), lookup, upper, 1);
             changed |= extendedLower != lower || extendedUpper != upper;
             ranges.add(new int[]{extendedLower, extendedUpper});
         }
@@ -162,16 +164,14 @@ public final class FillBridgeExtender {
         return List.copyOf(result);
     }
 
-    public static int extendBridgeBank(boolean[] corridor, int bridgeEdge, int direction) {
+    private static int extendBridgeBank(int size, IntFunction<BankColumn> lookup, int bridgeEdge, int direction) {
         int index = bridgeEdge;
         for (int candidate = bridgeEdge + direction;
-             candidate >= 0 && candidate < corridor.length;
+             candidate >= 0 && candidate < size;
              candidate += direction) {
-            if (corridor[candidate]) {
-                index = candidate;
-                continue;
-            }
-            if (corridorResumes(corridor, candidate, direction)) {
+            BankColumn column = lookup.apply(candidate);
+            if (column == BankColumn.UNKNOWN) break;
+            if (column == BankColumn.CORRIDOR || corridorResumes(size, lookup, candidate, direction)) {
                 index = candidate;
                 continue;
             }
@@ -183,11 +183,13 @@ public final class FillBridgeExtender {
         return index;
     }
 
-    public static boolean corridorResumes(boolean[] corridor, int from, int direction) {
+    private static boolean corridorResumes(int size, IntFunction<BankColumn> lookup, int from, int direction) {
         for (int step = 1; step <= STREAMS_BRIDGE_CORRIDOR_GAP_SEGMENTS; step++) {
             int candidate = from + direction * step;
-            if (candidate < 0 || candidate >= corridor.length) return false;
-            if (corridor[candidate]) return true;
+            if (candidate < 0 || candidate >= size) return false;
+            BankColumn column = lookup.apply(candidate);
+            if (column == BankColumn.UNKNOWN) return false;
+            if (column == BankColumn.CORRIDOR) return true;
         }
         return false;
     }

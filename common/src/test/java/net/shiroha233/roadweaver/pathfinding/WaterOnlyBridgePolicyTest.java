@@ -1,10 +1,12 @@
 package net.shiroha233.roadweaver.pathfinding;
 
+import dev.streamsreflowing.api.RiverPlanApi;
 import net.minecraft.core.BlockPos;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.biome.Biome;
+import net.shiroha233.roadweaver.compat.StreamsSamplingFixture;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
@@ -13,6 +15,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -94,6 +97,54 @@ public final class WaterOnlyBridgePolicyTest {
                         width == 4 ? SpanType.ROAD_CROSSING : SpanType.BRIDGE)), spans);
             }
         }
+    }
+
+    @Test void preciseWaterPreservesTerrainOnFailedPlanQueriesAndSession() {
+        var streams = StreamsSamplingFixture.open((x, z) -> {
+            if (x == 1 || x == 4) throw new IllegalStateException("河流提供方查询失败");
+            if (x == 8) return new RiverPlanApi.Column(true, true, 72, 71, 0.0, 6.0);
+            return StreamsSamplingFixture.NO_RIVER;
+        }, (x, z) -> {
+            if (x == 2 || x == 5) throw new IllegalStateException("湖泊提供方查询失败");
+            return StreamsSamplingFixture.NO_LAKE;
+        });
+        var terrain = new WetReach(4);
+        for (int x : new int[]{1, 2, 4, 5, 8}) {
+            var sample = PathSpanExtractor.bridgeWaterSample(null, null, terrain, null, Map.of(),
+                    streams, new BlockPos(x, 0, 0), 4);
+            // 两类故障都不能让旱列变湿，也不能把地形的真实水位换成海平面或哨兵。
+            if (x == 1 || x == 2) {
+                assertFalse(sample.water());
+            } else if (x == 8) {
+                assertEquals(new PathSpanExtractor.BridgeWaterSample(true, 72, 71, true), sample,
+                        "已确认的浅河即使不够桥深也必须纳入跨越");
+            } else {
+                assertEquals(new PathSpanExtractor.BridgeWaterSample(true, 64, 40), sample);
+            }
+        }
+        var failed = StreamsSamplingFixture.failedSession();
+        assertTrue(failed.isFailed());
+        assertEquals(new PathSpanExtractor.BridgeWaterSample(true, 64, 40),
+                PathSpanExtractor.bridgeWaterSample(null, null, terrain, null, Map.of(), failed,
+                        new BlockPos(5, 0, 0), 4), "会话不可用时仍需对地形水面分类");
+    }
+
+    @Test void bankExtensionOnlyReadsNearbyStationsAndStopsAtAnUnknownColumn() {
+        var observed = java.util.concurrent.ConcurrentHashMap.<Integer>newKeySet();
+        var wet = Set.of(397, 399, 601, 603);
+        var streams = StreamsSamplingFixture.open((x, z) -> {
+            observed.add(x);
+            if (x == 602) throw new IllegalStateException("河岸查询失败");
+            if (wet.contains(x)) return new RiverPlanApi.Column(false, true, 70, 68, 1.0, 6.0);
+            return StreamsSamplingFixture.NO_RIVER;
+        }, (x, z) -> fail("接岸只询问已存在桥的河廊"));
+        var centers = line(1001);
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var span = new RoadSpan(centers.get(400), centers.get(600), SpanType.BRIDGE);
+        var extended = FillBridgeExtender.extendExistingStreamsBridgeApproaches(List.of(span), segments, streams);
+        // 左侧跨一个已确认干格后接稳岸，右侧不能越过故障去借用更远的河廊。
+        assertEquals(List.of(new RoadSpan(centers.get(396), centers.get(601), SpanType.BRIDGE)), extended);
+        assertEquals(Set.of(394, 395, 396, 397, 398, 399, 601, 602), observed);
     }
 
     /** 两侧连续旱地高于水面，深水只改变短跨的类型，不改变宽度判据。 */

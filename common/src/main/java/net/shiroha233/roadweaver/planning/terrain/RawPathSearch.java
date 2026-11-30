@@ -564,10 +564,10 @@ final class RawPathSearch {
                 BlockPos point = path.get(i);
                 var sample = terrain.sampleBundle(point.getX(), point.getZ());
                 sampledTerrain[i] = sample.height();
-                // 河流会离开原版河流群系；复用同一路线的预热会话，不能把新河槽当成干谷。
+                // 已确认的新河槽会离开原版河流群系；查询失败时保留粗采样的水深和高程。
                 var river = streams == null || !streams.isAvailable() ? null
                         : streams.sample(point.getX(), point.getZ());
-                if (river != null && river.inChannel()) {
+                if (river != null && river.isConfirmedChannel()) {
                     waterTop[i] = river.waterSurfaceY();
                     depth[i] = Math.max(1, waterTop[i] - river.bedY() + 1);
                 } else if (sample.columnWater()) {

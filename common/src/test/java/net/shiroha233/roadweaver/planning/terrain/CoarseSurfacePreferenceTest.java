@@ -1,5 +1,6 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
+import dev.streamsreflowing.api.RiverPlanApi;
 import java.util.List;
 import java.util.function.IntBinaryOperator;
 import java.util.stream.IntStream;
@@ -8,6 +9,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
+import net.shiroha233.roadweaver.compat.StreamsSamplingFixture;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -327,6 +329,40 @@ final class CoarseSurfacePreferenceTest {
         var profile = RawPathSearch.applyCoarseTerrainModes(route, terrain, config(), null);
         assertEquals(route, profile.stations());
         assertFalse(profile.needsTunnel());
+    }
+
+    @Test void riverQueryFailurePreservesNativeDryAndWetSketchStations() {
+        var streams = StreamsSamplingFixture.open((x, z) -> {
+            if (x == 8 || x == 16) throw new IllegalStateException("河流提供方查询失败");
+            if (x == 24) return new RiverPlanApi.Column(true, true, 70, 64, 0.0, 6.0);
+            return StreamsSamplingFixture.NO_RIVER;
+        }, (x, z) -> StreamsSamplingFixture.NO_LAKE);
+        var grid = config();
+        grid.setPathGridStep(4);
+        var terrain = new Field((x, z) -> x == 16 ? 63 : 64, (x, z) -> x == 16 ? 5 : 0);
+        var route = IntStream.rangeClosed(0, 8)
+                .mapToObj(i -> new BlockPos(i * 4, terrain.height(i * 4, 0), 0)).toList();
+        // 两个同样的查询故障分别落在旱列和真实原版水列，另放一条只由河流模组给出的水道作正控。
+        assertTrue(streams.sample(8, 0).isUnknown());
+        assertTrue(streams.sample(16, 0).isUnknown());
+        var profile = RawPathSearch.applyCoarseTerrainModes(route, terrain, grid, streams);
+        assertEquals(CoarseRouteSketch.ROAD, profile.sketch().modes()[2]);
+        assertEquals(CoarseRouteSketch.SHORT_CROSSING, profile.sketch().modes()[4]);
+        assertEquals(65, profile.sketch().heights()[4]);
+        assertEquals(CoarseRouteSketch.SHORT_CROSSING, profile.sketch().modes()[6]);
+        assertEquals(72, profile.sketch().heights()[6]);
+    }
+
+    @Test void autoTerrainCountsOnlyConfirmedRiverChannels() {
+        var streams = StreamsSamplingFixture.open((x, z) -> {
+            if (x == 8) throw new IllegalStateException("河流提供方查询失败");
+            return new RiverPlanApi.Column(x == 16, true, 70, 64, 0.0, 6.0);
+        }, (x, z) -> StreamsSamplingFixture.NO_LAKE);
+        var terrain = new Field((x, z) -> 64, false);
+        // 已确认河廊、未知查询、已确认河道分列，统计结果会改变 AUTO 的桥隧偏好。
+        var route = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 64, 0), new BlockPos(16, 64, 0));
+        assertEquals(java.util.Map.of(RoadTerrainType.PLAIN, 2, RoadTerrainType.RIVER, 1),
+                RoadTerrainClassifier.classifyRoute(route, terrain, streams));
     }
 
     @Test void boundedSurfaceSearchUsesAnOpenPassAndRejectsAnOverlongDetour() {

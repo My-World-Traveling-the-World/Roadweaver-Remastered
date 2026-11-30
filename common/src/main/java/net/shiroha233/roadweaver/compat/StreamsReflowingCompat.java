@@ -322,7 +322,7 @@ public final class StreamsReflowingCompat {
                 return new SurfaceWater(lake.surfaceY(), lake.bedY(), true);
             }
             RiverColumn river = sample(x, z);
-            return river.inChannel() && !river.isUnknown()
+            return river.isConfirmedChannel()
                     ? new SurfaceWater(river.waterSurfaceY(), river.bedY(), false) : null;
         }
 
@@ -580,6 +580,11 @@ public final class StreamsReflowingCompat {
 
         public boolean isUnknown() {
             return Double.isNaN(distance) && Double.isNaN(width);
+        }
+
+        /** 查不到结果可以挡住高风险施工，但不能作为选桥或估水位的依据。 */
+        public boolean isConfirmedChannel() {
+            return inChannel && !isUnknown();
         }
 
         public int depth() {

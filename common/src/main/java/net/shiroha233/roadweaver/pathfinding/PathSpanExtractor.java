@@ -770,30 +770,15 @@ public final class PathSpanExtractor {
         StreamsReflowingCompat.RiverColumn stream = streams == null
                 ? StreamsReflowingCompat.sample(level, pos.getX(), pos.getZ())
                 : streams.sample(pos.getX(), pos.getZ());
-        if (streams != null && streams.isFailed()) {
-            // A failed Streams session must not turn the whole road into one
-            // giant bridge. Fall back to the terrain water mask below.
-            return new BridgeWaterSample(false, Integer.MIN_VALUE, Integer.MIN_VALUE);
-        }
-        if (stream.isUnknown()) {
-            // A failed Streams query must never downgrade a water column to
-            // ordinary road construction. Use a conservative sea-level
-            // bridge sample; the final validator can still reject it if the
-            // resulting span cannot be made safe.
-            int surface = level == null ? 63 : level.getSeaLevel();
-            return new BridgeWaterSample(true, surface, Integer.MIN_VALUE, true);
-        }
-        // Streams' channel marker is authoritative for rivers. A shallow,
-        // short channel must still become ROAD_CROSSING; applying the bridge
-        // depth threshold here incorrectly removed the span and made the
-        // final water validator reject it as ordinary construction. The
-        // threshold remains applicable to generic terrain water below.
-        if (stream.inChannel()) {
+        // 已确认的浅河也要保留跨越。河湖查询失败则继续用精采，既不凭空造水也不丢掉原生水面。
+        if (stream.isConfirmedChannel()) {
             return new BridgeWaterSample(true, stream.waterSurfaceY(), stream.bedY(), true);
         }
-        if (streams != null && streams.sampleLake(pos.getX(), pos.getZ()).present()) {
+        if (streams != null) {
             StreamsReflowingCompat.LakeColumn lake = streams.sampleLake(pos.getX(), pos.getZ());
-            return new BridgeWaterSample(true, lake.surfaceY(), lake.bedY(), true);
+            if (lake.present() && !lake.isUnknown()) {
+                return new BridgeWaterSample(true, lake.surfaceY(), lake.bedY(), true);
+            }
         }
         if (terrain != null && terrain.hasAccurateSample(pos.getX(), pos.getZ())) {
             PathTerrainField.SampleBundle sample = terrain.sampleBundle(pos.getX(), pos.getZ());
