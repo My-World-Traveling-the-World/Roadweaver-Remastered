@@ -204,8 +204,18 @@ public final class SegmentPaver {
 
         int[] heights = grade.heights();
         // 保高标记还包含旱岸引道。跨越本体跳过切填，避免把干沟和水道填死。
-        boolean directCrossing = road != null && ConstructionSpanMasks.of(road, cfg.bridgeRampSegments())
-                .directCrossingAt(segmentIndex);
+        var spans = road == null ? null : ConstructionSpanMasks.of(road, cfg.bridgeRampSegments());
+        boolean directCrossing = spans != null && spans.directCrossingAt(segmentIndex);
+        boolean slabTransition = false;
+        if (!directCrossing && !grade.preserveTunnelGrade()
+                && slabMaterials != null && !slabMaterials.isEmpty()) {
+            // 本站已压平到实际铺装列。邻站也取它自己的铺装列，斜坡切片跨区块时无需等邻块落地。
+            int surfaceY = heights[0];
+            slabTransition = road == null ? grade.slabTransition() : isHalfStepStation(
+                    neighborPavementY(road.roadSegmentList(), spans, centers, targetY, segmentIndex - 1, surfaceY),
+                    surfaceY,
+                    neighborPavementY(road.roadSegmentList(), spans, centers, targetY, segmentIndex + 1, surfaceY));
+        }
         // 0.9.065：洞身段禁止向上清空（岩体就是顶）；洞口明挖段与普通路段不受影响。
         boolean tunnelBody = tunnelBodyStation(grade.preserveTunnelGrade(), openCutStation);
         int[] tunnelSpan = grade.preserveTunnelGrade()
@@ -349,8 +359,7 @@ public final class SegmentPaver {
 
             // 普通整砖写在 pos.below()；只补路面分支已在 pos 写了整砖，不能按同一零点再加半格。
             if (columnAction == ColumnAction.PAVE_NORMAL && !baseMats.isEmpty() && slabs != null && !slabs.isEmpty()) {
-                if (!directCrossing && grade.slabTransition()
-                        && !isWallOwned(pos)) {
+                if (slabTransition && !wallProtection.test(pos)) {
                     BlockState slabState = slabs.get(random.nextInt(slabs.size()));
                     if (slabState.getBlock() instanceof SlabBlock) {
                         slabState = slabState.setValue(SlabBlock.TYPE, SlabType.BOTTOM);
@@ -367,6 +376,21 @@ public final class SegmentPaver {
             TunnelClearLedger.report(tunnelScope);
         }
         return true;
+    }
+
+    private static int neighborPavementY(List<RoadSegmentPlacement> segments, ConstructionSpanMasks.Masks spans,
+            List<BlockPos> centers, int[] targetY, int index, int surfaceY) {
+        if (index < 0 || index >= segments.size() || spans.protectedGapAt(index)) return surfaceY;
+        var neighbor = segments.get(index);
+        if (neighbor.positions().isEmpty()) return surfaceY;
+        if (spans.tunnelAt(index) || spans.directCrossingAt(index)) {
+            // 洞身及跨越本体有独立标高，不取它们坡侧的普通铺装插值。
+            return neighborSurfaceY(targetY, index, surfaceY);
+        }
+        int nearest = RoadConstructionSafety.nearestColumnIndex(neighbor.positions(), neighbor.middlePos());
+        var column = neighbor.positions().get(nearest);
+        return RoadHeightInterpolator.getInterpolatedYNear(
+                column.getX(), column.getZ(), centers, targetY, index, 2);
     }
 
     static boolean isHalfStepStation(int beforeY, int surfaceY, int afterY) {

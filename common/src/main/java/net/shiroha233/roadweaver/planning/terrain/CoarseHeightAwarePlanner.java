@@ -45,8 +45,13 @@ final class CoarseHeightAwarePlanner {
                                BlockPos goal,
                                PathTerrainField terrain,
                                PathfindingCostConfig config,
-                               int maxExpandedStates) {
-        return find(start, goal, terrain, config, maxExpandedStates, false, Double.POSITIVE_INFINITY, null, 0);
+                               int maxExpandedStates,
+                               double slopeDeficit) {
+        // 缺少爬升距离的隧道与地表候选都需要横向空间，展开数量仍沿用配置上限。
+        double extraClimb = slopeDeficit > 0.0D && Double.isFinite(slopeDeficit)
+                ? slopeDeficit / surfaceGradeLimit() : 0.0D;
+        return find(start, goal, terrain, config, maxExpandedStates,
+                false, Double.POSITIVE_INFINITY, null, extraClimb);
     }
 
     /** 地表只展开单层；没找到可验收的候选，仍可由多层分支规划隧道。 */
@@ -138,10 +143,11 @@ final class CoarseHeightAwarePlanner {
         // accept a slope the post-hoc transition check would reject, so a
         // cliff is crossed by ramp/tunnel/bridge instead of a near-vertical
         // shaft that later grade repair cannot fix.
-        double maxRisePerBlock = surfaceOnly ? surfaceGradeLimit() : Math.max(0.1D, maxGradeFraction());
+        double maxRisePerBlock = surfaceGradeLimit();
         int quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
         var appearance = ConfigService.get().roadAppearance();
-        boolean byArc = !surfaceOnly || !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
+        // 折返后的斜向粗网格不能借实际弧长获得施工剖面不允许的额外爬升量。
+        boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
 
         while (!open.isEmpty() && expanded < maxExpandedStates) {
             if (surfaceOnly && (expanded & 63) == 0

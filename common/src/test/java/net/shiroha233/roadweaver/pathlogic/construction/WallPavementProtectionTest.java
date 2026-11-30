@@ -139,6 +139,35 @@ class WallPavementProtectionTest {
         assertEquals(List.of(128, 129, 130, 130, 130, 129, 128), tops);
     }
 
+    @Test void clippedDiagonalNeighborUsesTheColumnThatWillActuallyBePaved() {
+        // 裁切后的邻站中心列已不归本路。保留列插值为 65，计划中心仍是 64。
+        var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0),
+                new BlockPos(3, 65, 1), new BlockPos(4, 65, 2));
+        var heights = new int[]{64, 64, 64, 65, 65};
+        var segments = new ArrayList<RoadSegmentPlacement>();
+        for (var center : centers) segments.add(new RoadSegmentPlacement(center, List.of(center)));
+        var clippedColumn = new BlockPos(3, 64, 0);
+        segments.set(2, new RoadSegmentPlacement(centers.get(2), List.of(clippedColumn)));
+        var road = new RoadData(3, 0, List.of(), List.of(), segments, List.of(),
+                List.of(64, 64, 64, 65, 65), 1, 2);
+        var site = new Site(false);
+        var world = site.world();
+        // 低侧可以先建，不能依赖相邻区块已经放过方块。
+        for (int i : new int[]{1, 2, 0}) {
+            var seg = segments.get(i);
+            var grade = SegmentPaver.planGrade(world, seg, i, centers, heights, false);
+            assertTrue(SegmentPaver.paveSegment(world, road, seg, i, centers, heights, grade, 0,
+                    List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
+                    RandomSource.create(8), new ModConfig(), new HashMap<>(), false, ignored -> false));
+        }
+        assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(centers.get(0).below()));
+        assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(clippedColumn));
+        assertEquals(Blocks.STONE_BRICK_SLAB.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.SlabBlock.TYPE,
+                        net.minecraft.world.level.block.state.properties.SlabType.BOTTOM),
+                site.writes.get(centers.get(1)));
+    }
+
     @Test void publicEntryUsesRealWallQueryRatherThanAnUnprotectedAdapter() throws Exception {
         // 行为用例替换了外部查询，还需证明公开入口真的把长城API接进同一生产循环。
         var compiler = javax.tools.ToolProvider.getSystemJavaCompiler();

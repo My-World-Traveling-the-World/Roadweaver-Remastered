@@ -438,7 +438,7 @@ public final class RoadConstructionVolumePlanner {
                 ? index == spanStart || index == masks.tunnelEnd[index]
                     || TunnelStationRoles.isPortal(section, (x, z, roofY) -> context.terrain().sample(x, z) <= roofY)
                 : TunnelStationRoles.isPortal(context.level(), road, centers, profile, index,
-                    spanStart, masks.tunnelEnd[index], section));
+                    spanStart, masks.tunnelEnd[index]));
         Kind kind = junction ? Kind.TUNNEL_JUNCTION : portal ? Kind.TUNNEL_PORTAL : Kind.TUNNEL;
         Set<Long> paved = new HashSet<>();
         for (BlockPos roadColumn : section.road()) paved.add(roadColumn.asLong());

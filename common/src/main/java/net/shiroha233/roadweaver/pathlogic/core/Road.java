@@ -638,6 +638,8 @@ public final class Road {
                 return null;
             }
             long persistedFingerprint = 0L;
+            // 路线定稿时就冻结洞口和洞身，后续施工只读取同一套断面。
+            net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.prepare(level, rd);
             if (persistImmediately) {
                 markRoadCorridorPrepared(segments);
             }

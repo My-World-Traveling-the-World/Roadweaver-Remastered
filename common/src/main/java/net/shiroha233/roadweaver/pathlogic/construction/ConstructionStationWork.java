@@ -177,35 +177,7 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                                     i, middle);
                             return;
                         }
-                        // Task 4: a rejected tunnel must not leave the station
-                        // half-cleaned or unpaved. Seat the station back on the
-                        // terrain line and build it as an ordinary surface road
-                        // (surface-cut fallback); if even that fails the chunk
-                        // stays incomplete so the backfill pass retries, and
-                        // the ledger never records a half-built tunnel.
-                        BlockPos blockedCenter = seg.middlePos();
-                        if (blockedCenter != null) {
-                            int surfaceY = access.terrain( blockedCenter.getX(), blockedCenter.getZ());
-                             // 单站回退的地表高度不能改变后续洞身和洞口共用的施工剖面。
-                             int[] fallbackY = baseYArr != null ? baseYArr.clone() : new int[middlePositions.size()];
-                            fallbackY[i] = surfaceY;
-                            LOGGER.warn("【隧道施工被拒，本段按既有规则转为地表切坡】 " + "RoadWeaver tunnel rejected; falling back to surface-cut build road={} segment={} pos={} y={} reason=see_blocked_tunnel_section",
-                                    data != null && data.hasOwnerPair()
-                                            ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown",
-                                    i, blockedCenter, surfaceY);
-                            SegmentPaver.SegmentGrade fallbackGrade = access.grade( seg, i, middlePositions, fallbackY, false,
-                                    spanMasks.preserveGradeAt(i));
-                            boolean paved = access.pave( data, seg, i, middlePositions,
-                                    fallbackY, fallbackGrade, roadType, materials, slabMaterials, random, cfg,
-                                    refusals);
-                            if (!paved) {
-                                // T-24: 记录拒绝,缺口轮次会把连续失败站落为
-                                // PROTECTED_GAP 并停止该 chunk 的重试循环。
-                                if (refusals.containsKey(i)) state.refuse(i);
-                                state.fail();
-                            }
-                            return;
-                        }
+                        // 拒建站保持原定稿。按地表高程落块会把洞身接成断崖，还可能碰到计划外建筑。
                         state.fail();
                         return;
                     }

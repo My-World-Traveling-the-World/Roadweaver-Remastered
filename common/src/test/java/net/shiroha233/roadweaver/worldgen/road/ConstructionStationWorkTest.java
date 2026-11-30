@@ -25,7 +25,7 @@ class ConstructionStationWorkTest {
                 now.state.cursor().advance(batch,()->true,work);
                 if(now.state.cursor().state()==ConstructionStationCursor.State.READY)assertFalse(now.state.completed());
             }
-            assertSameEventsExceptFallbackProfile(old, now);
+            assertEquals(old.events, now.events);
             assertEquals(old.refusals,now.refusals);
             assertEquals(completed,now.state.completed());
             for(int i=0;i<24;i++)assertEquals(old.state.refused(i),now.state.refused(i));
@@ -35,11 +35,9 @@ class ConstructionStationWorkTest {
             if(mode==0) {
                 assertTrue(now.events.stream().anyMatch(e->e.startsWith("template:1:")));
                 assertTrue(now.events.contains("procedural:2"));
-                assertTrue(now.events.contains("terrain:7"));assertTrue(now.state.refused(10));
+                assertTrue(now.state.refused(10));
                 assertEquals("protected-column",now.refusals.get(10));
                 assertFalse(now.events.stream().anyMatch(e->e.startsWith("apply:10")));
-                assertEquals(65,now.state.profile()[7],"回退后仍使用原定洞身标高");
-                assertTrue(now.state.refused(7));assertEquals("protected-column",now.refusals.get(7));
             }
         }
         assertTrue(events>5000,"事件总量必须非空且确实覆盖大量生产操作，不能空集合空转");
@@ -66,29 +64,23 @@ class ConstructionStationWorkTest {
                 old::claim,old.decorations,old.random,old.refusals));
         var work=now.work();now.state.cursor().advance(23,()->true,work);assertFalse(now.state.completed());
         now.state.cursor().runAll(work);assertTrue(now.state.completed());
-        assertSameEventsExceptFallbackProfile(old, now);assertTrue(now.refusals.isEmpty());
+        assertEquals(old.events, now.events);assertTrue(now.refusals.isEmpty());
         assertEquals(old.random.nextLong(),now.random.nextLong());
     }
 
-    private static void assertSameEventsExceptFallbackProfile(Fixture old, Fixture now) {
-        int[] planned = now.inputs.data().targetY().stream().mapToInt(Integer::intValue).toArray();
-        assertArrayEquals(planned, now.state.profile(), "地表回退不能修改后续站使用的施工剖面");
-        String legacyProfile = Arrays.toString(old.state.profile());
-        String plannedProfile = Arrays.toString(planned);
-        int fallbackIndex = -1;
-        for (int i = 0; i < old.events.size(); i++) {
-            if (old.events.get(i).startsWith("pave:7:")) { fallbackIndex = i; break; }
-        }
-        // 当前站仍按地表回退，其后只把旧测试的已改剖面替换为原剖面，继续对拍完整写入次序。
-        var expected = new ArrayList<>(old.events);
-        if (fallbackIndex >= 0) {
-            assertEquals(old.events.get(fallbackIndex), now.events.get(fallbackIndex));
-            for (int i = fallbackIndex + 1; i < expected.size(); i++) {
-                expected.set(i, expected.get(i).replace(legacyProfile, plannedProfile));
-            }
-        }
-        assertEquals(expected, now.events);
+    @Test void rejectedTunnelKeepsItsGradeAndNeverPavesOnTheSurface() {
+        var fixture = new Fixture(0);
+        fixture.allowSuccess = true;
+        fixture.rejectTunnel = true;
+        fixture.state.cursor().runAll(fixture.work());
+        assertTrue(fixture.events.contains("tunnel:7:false"));
+        assertFalse(fixture.events.stream().anyMatch(event -> event.startsWith("pave:7:") || event.equals("terrain:7")));
+        // 拒建仅影响当前站。其余区块仍可继续用同一剖面完成原隧道。
+        assertTrue(fixture.events.contains("apply:9"));
+        assertEquals(65, fixture.state.profile()[7]);
+        assertFalse(fixture.state.completed());
     }
+
     private static final class Fixture {
         final List<String> events=new ArrayList<>();
         final Map<Integer,String> refusals=new TreeMap<>();
@@ -100,10 +92,12 @@ class ConstructionStationWorkTest {
         final ConstructionStationAccess access;
         boolean throwAfterPave;
         boolean allowSuccess;
+        boolean rejectTunnel;
         Fixture(int mode) {
             var segments=new ArrayList<RoadSegmentPlacement>();var ys=new ArrayList<Integer>();
             for(int i=0;i<24;i++){var p=new BlockPos(i,64,0);segments.add(new RoadSegmentPlacement(p,List.of(p,p.offset(0,0,1))));ys.add(64+i%3);}
             var spans=List.of(span(segments,5,SpanType.NETWORK_REUSE),span(segments,6,SpanType.PROTECTED_GAP),
+                    span(segments,7,SpanType.TUNNEL),
                     span(segments,8,SpanType.TUNNEL),span(segments,9,SpanType.TUNNEL));
             var road=new RoadData(3,0,List.of(),List.of(),segments,spans,ys,1,2);
             var cfg=new ModConfig();var chunk=new ChunkPos(0,0);
@@ -132,7 +126,7 @@ class ConstructionStationWorkTest {
                     case "proceduralBridge":events.add("procedural:"+args[13]);return allowSuccess;
                     case "tunnel": {
                         int i=(int)args[2];events.add("tunnel:"+i+":"+args[5]);
-                        TunnelPlan plan=i==7?TunnelPlan.blockedPlan():i==8?TunnelPlan.protectedGapPlan():
+                        TunnelPlan plan=i==7 && rejectTunnel ? TunnelPlan.blockedPlan():i==8?TunnelPlan.protectedGapPlan():
                             i==9?new TunnelPlan(List.of(new BlockPos(i,64,0)),List.of(),null,false,road,true,false,false,false,false):TunnelPlan.none();
                         @SuppressWarnings("unchecked") var consumer=(java.util.function.Consumer<TunnelPlan>)args[6];
                         consumer.accept(plan);return null;
@@ -144,7 +138,7 @@ class ConstructionStationWorkTest {
                     case "pave": {
                         int i=(int)args[2];events.add("pave:"+i+":"+Arrays.toString((int[])args[4])+":"+random.nextInt()+":"+(args.length==13?args[12]:"surface"));
                         if(throwAfterPave)throw new IllegalStateException("模拟已产生施工副作用后失败");
-                        if(!allowSuccess && (i==7 || i==10)){refusals.put(i,"protected-column");return false;}return true;
+                        if(!allowSuccess && i==10){refusals.put(i,"protected-column");return false;}return true;
                     }
                     case "apply": {
                         var plan=(TunnelPlan)args[0];events.add("apply:"+(plan.interior().isEmpty()?"none":plan.interior().getFirst().getX()));return null;

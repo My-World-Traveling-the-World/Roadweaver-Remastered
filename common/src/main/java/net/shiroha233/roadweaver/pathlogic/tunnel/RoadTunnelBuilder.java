@@ -129,10 +129,6 @@ public final class RoadTunnelBuilder {
     static final AtomicLong STATION_FALLBACK_MISSES = new AtomicLong();
     static final Map<net.minecraft.server.level.ServerLevel, ConcurrentHashMap<SpanKey, SpanState>> SPAN_STATES =
             Collections.synchronizedMap(new WeakHashMap<>());
-    /** 按世界与会话记跨度拒绝；硬保护独立成逐站缺口，其他拒绝按既定地表处理，不跨存档沿用。 */
-    static final Map<net.minecraft.server.level.ServerLevel, Set<Long>> REJECTED_TUNNEL_SPANS =
-            Collections.synchronizedMap(new WeakHashMap<>());
-
     private RoadTunnelBuilder() {
     }
 
@@ -193,22 +189,15 @@ public final class RoadTunnelBuilder {
         if (state.decision != Decision.APPROVED) {
             return reject(world, road, centers, span, segmentIndex, "invalid-span", null);
         }
-        // A span in which any station was already rejected is degraded as a
-        // whole: every remaining station takes the surface-cut fallback so the
-        // corridor never ends up as tunnel cavities separated by an unexcavated
-        // one-station wall.
-        if (span != null && isSpanRejected(world.getLevel(), road, span)) {
-            return reject(world, road, centers, span, segmentIndex, "span_previously_rejected", null);
-        }
         PlannedSection section = plannedSection(segment, segmentIndex, centers, profile, span.start());
         if (section == null) {
             return reject(world, road, centers, span, segmentIndex, "invalid-section", null);
         }
         boolean scenicWater = containsWater(world, section.interior())
                 || containsWater(world, section.walls());
-        // 与终验共用原始地形和洞口坡长，已开挖的邻站不改变角色。
+        // 与终验共用定稿断面，邻块施工顺序不会改变洞口和洞身。
         boolean portal = !junction && TunnelStationRoles.isPortal(world.getLevel(), road, centers,
-                profile, segmentIndex, span.start(), span.end(), section);
+                profile, segmentIndex, span.start(), span.end());
         SafetyCheck check;
         if (junction) {
             check = junctionSafe(world, road, section, state, externalJunction);
@@ -826,12 +815,7 @@ public final class RoadTunnelBuilder {
     static TunnelPlan reject(WorldGenLevel world, RoadData road, List<BlockPos> centers, Span span,
             int segmentIndex, String reason, BlockPos position) {
         long count = BLOCKED_SECTIONS.incrementAndGet();
-        if (span != null && road != null && world != null) {
-            // Task: whole-span degradation. One rejected station marks the
-            // entire span for the surface-cut fallback so no unexcavated wall
-            // is left between two excavated cavities.
-            markSpanRejected(world.getLevel(), road, span);
-        }
+        // 拒建只影响当前站，独立区块仍按定稿施工，受阻站可以由补建重试。
         if (count <= 32 || count % 128 == 0) {
             BlockPos center = centers != null && segmentIndex >= 0 && segmentIndex < centers.size()
                     ? centers.get(segmentIndex) : null;
@@ -843,34 +827,6 @@ public final class RoadTunnelBuilder {
         }
         return TunnelPlan.blockedPlan();
     }
-
-    /** 拒绝记录绑定道路的稳定隧道跨度身份，避免一条路影响另一条路。 */
-    static long spanKey(RoadData road, Span span) {
-        long fingerprint = road == null ? 0L : net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.computeFingerprint(road);
-        int start = span == null ? -1 : span.start();
-        int end = span == null ? -1 : span.end();
-        return fingerprint * 1_000_003L + start * 31L + end;
-    }
-
-    /** 只读取当前世界已拒绝跨度，不把全JVM历史当当前状态。 */
-    static boolean isSpanRejected(net.minecraft.server.level.ServerLevel level, RoadData road, Span span) {
-        if (level == null || road == null || span == null) return false;
-        Set<Long> rejected;
-        synchronized (REJECTED_TUNNEL_SPANS) { rejected = REJECTED_TUNNEL_SPANS.get(level); }
-        return rejected != null && rejected.contains(spanKey(road, span));
-    }
-
-    /** 跨度拒绝只记录本世界会话，避免跨维度和重开污染。 */
-    static void markSpanRejected(net.minecraft.server.level.ServerLevel level, RoadData road, Span span) {
-        if (level == null || road == null || span == null) return;
-        Set<Long> rejected;
-        synchronized (REJECTED_TUNNEL_SPANS) {
-            rejected = REJECTED_TUNNEL_SPANS.computeIfAbsent(level, ignored -> ConcurrentHashMap.newKeySet());
-        }
-        rejected.add(spanKey(road, span));
-    }
-
-
 
     /** 玻璃颜色委托共用往返渐变，保持隧道与淹没桥面衔接。
  *
@@ -903,13 +859,11 @@ public final class RoadTunnelBuilder {
     public static void clearForLevel(net.minecraft.server.level.ServerLevel level) {
         if (level == null) return;
         synchronized (SPAN_STATES) { SPAN_STATES.remove(level); }
-        synchronized (REJECTED_TUNNEL_SPANS) { REJECTED_TUNNEL_SPANS.remove(level); }
     }
 
     public static void clearAll() {
         TunnelStationRoles.clear();
         synchronized (SPAN_STATES) { SPAN_STATES.clear(); }
-        synchronized (REJECTED_TUNNEL_SPANS) { REJECTED_TUNNEL_SPANS.clear(); }
         TunnelClearLedger.reset();
     }
 

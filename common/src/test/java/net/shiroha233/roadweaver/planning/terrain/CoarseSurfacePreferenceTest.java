@@ -15,6 +15,26 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CoarseSurfacePreferenceTest {
+    @Test void heightAwareSketchKeepsTheSearchedClimbAndReachesTheLockedExit() {
+        var terrain = new Field((x, z) -> x == 0 ? 64 : x == 56 ? 84 : 85, false);
+        // 山脚进入后沿同一隧道持续爬升，最后一站使用山庄入口高度，不读取入口格的近似地表。
+        int[] y = {64, 68, 72, 74, 76, 80, 84, 88};
+        var route = IntStream.range(0, y.length).mapToObj(i -> new BlockPos(i * 8, y[i], 0)).toList();
+        var profile = RawPathSearch.applyHeightAwareModes(route, terrain, config(), null);
+        assertEquals(route, profile.stations());
+        assertArrayEquals(new byte[]{0, 4, 4, 4, 4, 0, 0, 0}, profile.sketch().modes());
+        assertEquals(88, profile.stations().getLast().getY());
+    }
+
+    @Test void acceptsOnlyFiniteResidualsThatImproveTheCurrentDraft() {
+        // 量化地形留给精采复核，较差候选和没有完成求解的候选都不能换掉原路线。
+        assertTrue(RawPathSearch.improvesCoarseGrade(12, 2));
+        assertTrue(RawPathSearch.improvesCoarseGrade(0, 0));
+        assertFalse(RawPathSearch.improvesCoarseGrade(0, 2));
+        assertFalse(RawPathSearch.improvesCoarseGrade(2, 12));
+        assertFalse(RawPathSearch.improvesCoarseGrade(12, Double.POSITIVE_INFINITY));
+    }
+
     @Test void coastalVillageChoosesConfirmedDryFace() {
         var box = new net.minecraft.world.level.levelgen.structure.BoundingBox(16, 0, 0, 32, 100, 16);
         // 西边最接近对端，但精采只证实北边有旱地。换面路线不得切穿包围盒。

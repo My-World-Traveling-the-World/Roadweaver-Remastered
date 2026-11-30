@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -41,6 +42,24 @@ class TunnelPortalAdvanceTest {
     private static final int STATION_BLOCKS = 8;
     /** 名义站距，与 {@code RoadConstants.DEFAULT_PATH_GRID_STEP} 一致；管线用例的站也是每站 8 格。 */
     private static final double STEP = 8.0D;
+
+    @Test
+    void coveredCoreStaysEnclosedEvenIfTheEstimatedMouthsMeet() {
+        // 深洞口的坡长估算会占满十二站，只有真实未覆土的站才应明挖。
+        var centers = java.util.stream.IntStream.range(0, 12).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+        var sections = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p, p.south()))).toList();
+        int[] profile = centers.stream().mapToInt(BlockPos::getY).toArray();
+        var span = new Span(0, 11);
+        var road = new RoadData(3, 0, List.of(), List.of(), sections, List.of(),
+                java.util.Collections.nCopies(centers.size(), 64), 1, 2);
+        assertArrayEquals(new boolean[]{true, true, false, false, false, false, false, false,
+                        false, false, true, true},
+                TunnelStationRoles.computePortals(road, centers, profile, span,
+                        (x, z, roof) -> x <= 1 || x >= 10));
+        // 完全露天时必须报告每站是洞口，不能为了保比例凭空加洞顶。
+        assertArrayEquals(new boolean[]{true, true, true, true, true, true, true, true, true, true, true, true},
+                TunnelStationRoles.computePortals(road, centers, profile, span, (x, z, roof) -> true));
+    }
 
     @Test
     void bothMouthsUseTheSameBaseTerrainWhenTheConstructionOrderChanges() {

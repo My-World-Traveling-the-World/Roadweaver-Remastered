@@ -36,10 +36,11 @@ class ConstructionStationSequenceTest {
         expected=expected.replace(compact("BridgeSegmentPlannerNew.processSegment( world,"),compact("access.templateBridge("));
         expected=expected.replace(compact("BridgeSegmentPlanner.processSegment(world,"),compact("access.proceduralBridge("));
         expected=expected.replace(compact("RoadTunnelBuilder.processSegment(world,"),compact("access.tunnel("));
-        expected=expected.replace(compact("RoadConstructionSafety.terrainHeight( world,"),compact("access.terrain("));
-        // 地表回退只改当前站的临时高度，后续世界操作仍沿用定稿剖面。
-        expected=expected.replace(compact("int[] fallbackY = baseYArr != null ? baseYArr : new int[middlePositions.size()];"),
-                compact("int[] fallbackY = baseYArr != null ? baseYArr.clone() : new int[middlePositions.size()];"));
+        // 只移除旧隧道地表兜底，其他世界操作仍按冻结版本对拍。
+        int surfaceFallback = expected.indexOf("BlockPosblockedCenter=seg.middlePos();");
+        int failureTail = expected.indexOf("state.fail();return;}SegmentPaver.SegmentGradegrade", surfaceFallback);
+        assertTrue(surfaceFallback >= 0 && failureTail > surfaceFallback);
+        expected = expected.substring(0, surfaceFallback) + expected.substring(failureTail);
         expected=expected.replace(compact("SegmentPaver.planGrade( world,"),compact("access.grade("));
         expected=expected.replace(compact("SegmentPaver.planGrade( world,"),compact("access.grade("));
         expected=expected.replace(compact("SegmentPaver.paveSegment(world,"),compact("access.pave("));

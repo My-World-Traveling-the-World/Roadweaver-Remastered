@@ -195,7 +195,8 @@ final class RawPathSearch {
                     var surfaceProfile = applyCoarseTerrainModes(surface.path(), terrain, config, streams,
                             surface.from(), surface.to());
                     if (surfaceProfile.sketch() != null && (wholeRoad
-                            ? surfaceProfile.sketch().gradeDeficit() == 0.0D
+                            ? improvesCoarseGrade(routeProfile.sketch().gradeDeficit(),
+                                        surfaceProfile.sketch().gradeDeficit())
                                     && (!surfaceProfile.needsTunnel()
                                     || surfaceProfile.sketch().stationCounts()[4] < routeProfile.sketch().stationCounts()[4])
                             : surface.improves(routeProfile, surfaceProfile))) {
@@ -210,10 +211,11 @@ final class RawPathSearch {
                     planning.coarseHeightAwareEnabled(),
                     transitionProblem || structureProblem, tunnelFirst && routeProfile.needsTunnel(), mountain)) {
                 List<BlockPos> heightAware = CoarseHeightAwarePlanner.find(
-                        start, end, terrain, config, planning.heightAwareStateLimit());
+                        start, end, terrain, config, planning.heightAwareStateLimit(),
+                        routeProfile.sketch().gradeDeficit());
                 if (heightAware != null && heightAware.size() >= 2
                         && allowedByCorridor(config, heightAware)) {
-                    var candidateProfile = applyCoarseTerrainModes(heightAware, terrain, config, streams);
+                    var candidateProfile = applyHeightAwareModes(heightAware, terrain, config, streams);
                     heightAware = candidateProfile.stations();
                     // A straight corridor whose cut/fill (or single span rise)
                     // exceeds the build thresholds must be replaced by a longer
@@ -268,7 +270,8 @@ final class RawPathSearch {
                                     hintedResult.rawPath(), start, end, hintedTerrain, config));
                     if (rerouted != null && rerouted.size() >= 2) {
                         var candidate = applyCoarseTerrainModes(rerouted, terrain, config, streams);
-                        if (candidate.sketch().gradeDeficit() == 0.0D
+                        if (improvesCoarseGrade(routeProfile.sketch().gradeDeficit(),
+                                    candidate.sketch().gradeDeficit())
                                 && !hasCoarseStructureConflict(candidate.stations(), terrain, step)) {
                             LOGGER.info("【考虑隧道的粗规划绕行已接受】 RoadWeaver coarse tunnel-aware reroute accepted: originalNodes={} reroutedNodes={} step={}",
                                     route.size(), rerouted.size(), step);
@@ -279,6 +282,11 @@ final class RawPathSearch {
                 }
             }
             return exportSketch(routeProfile);
+    }
+
+    static boolean improvesCoarseGrade(double currentDeficit, double candidateDeficit) {
+        // 粗采剩余的小缺口交给精修，但不能用它替换已经接通或缺口更小的走廊。
+        return candidateDeficit == 0.0D || (Double.isFinite(candidateDeficit) && candidateDeficit < currentDeficit);
     }
 
     static boolean preferSurfaceCorridor(PlanningConfig.TerrainProfileMode mode, boolean currentNeedsTunnel,
@@ -499,6 +507,17 @@ final class RawPathSearch {
 
     static CoarseProfile applyCoarseTerrainModes(List<BlockPos> path, PathTerrainField terrain,
             PathfindingCostConfig config, StreamsReflowingCompat.SamplingSession streams, int surfaceFrom, int surfaceTo) {
+        return applyCoarseTerrainModes(path, terrain, config, streams, surfaceFrom, surfaceTo, false);
+    }
+
+    static CoarseProfile applyHeightAwareModes(List<BlockPos> path, PathTerrainField terrain,
+            PathfindingCostConfig config, StreamsReflowingCompat.SamplingSession streams) {
+        return applyCoarseTerrainModes(path, terrain, config, streams, 0, 0, true);
+    }
+
+    private static CoarseProfile applyCoarseTerrainModes(List<BlockPos> path, PathTerrainField terrain,
+            PathfindingCostConfig config, StreamsReflowingCompat.SamplingSession streams,
+            int surfaceFrom, int surfaceTo, boolean useSearchedGrade) {
         // 短线也要给出水域模式；隧道求解器本身会跳过节点不足的输入。
         int size = path.size();
         int[] sampledTerrain = new int[size];
@@ -531,6 +550,10 @@ final class RawPathSearch {
                 }
                 crossings[i] = depth[i] > 0;
                 hasWater |= crossings[i];
+                if (useSearchedGrade && !crossings[i] && (i == 0 || i == size - 1)) {
+                    // 与搜索使用同一个入口锁高，避免拿村口所在粗格的地表替换已确认入口。
+                    sampledTerrain[i] = point.getY();
+                }
                 // 仅接收地表搜索在对应量化窗口内求出的高程；普通路径 Y 和水位一律不从提示覆盖。
                 boolean surfaceStation = i >= surfaceFrom && i < surfaceTo;
                 if (surfaceStation && !crossings[i] && point.getY() >= sampledTerrain[i]
@@ -545,10 +568,15 @@ final class RawPathSearch {
                             * CoarseRouteSketch.gradeDistance(previous, point, !surfaceEdge || byArc));
                 }
             }
-            int[] tunnelAwareProfile = RoadGradePlanner.planCoarseTerrainProfile(sampledTerrain, crossings, rise);
+            // 多层搜索已有一份走廊的逐站坡面。再从地表压弦会覆盖洞内折返和洞口的爬升。
+            int[] tunnelAwareProfile = useSearchedGrade ? new int[size]
+                    : RoadGradePlanner.planCoarseTerrainProfile(sampledTerrain, crossings, rise);
             int changed = 0;
             List<BlockPos> result = new ArrayList<>(size);
             for (int i = 0; i < size; i++) {
+                if (useSearchedGrade) {
+                    tunnelAwareProfile[i] = crossings[i] ? sampledTerrain[i] : path.get(i).getY();
+                }
                 int y = tunnelAwareProfile[i];
                 if (y + 2 < sampledTerrain[i]) changed++;
                 BlockPos point = path.get(i);

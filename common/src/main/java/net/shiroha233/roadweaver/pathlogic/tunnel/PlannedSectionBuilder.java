@@ -138,14 +138,23 @@ public final class PlannedSectionBuilder {
     public static Span findSpan(List<RoadSpan> spans, List<BlockPos> centers, int index) {
         if (spans == null) return null;
         for (RoadSpan candidate : spans) {
-            if (candidate == null || candidate.type() != SpanType.TUNNEL) continue;
-            int start = indexOf(centers, candidate.start());
-            int end = indexOf(centers, candidate.end());
-            if (start < 0 || end < 0) continue;
-            if (start > end) { int swap = start; start = end; end = swap; }
-            if (index >= start && index <= end) return new Span(start, end);
+            Span span = tunnelRange(centers, candidate);
+            if (span != null && index >= span.start() && index <= span.end()) return span;
         }
         return null;
+    }
+
+    /** 发布与施工按同一规则绑定跨度，保持末次改线后的站序一致。 */
+    static Span tunnelRange(List<BlockPos> centers, RoadSpan item) {
+        if (item == null || item.type() != SpanType.TUNNEL) return null;
+        int a = indexOf(centers, item.start());
+        int b = indexOf(centers, item.end());
+        return a < 0 || b < 0 ? null : new Span(Math.min(a, b), Math.max(a, b));
+    }
+
+    static boolean hasTunnel(RoadData road) {
+        // 平地道路在发布时跳过洞身视图的分配。
+        return road.spans().stream().anyMatch(span -> span.type() == SpanType.TUNNEL);
     }
 
     public static boolean isInSpan(List<RoadSpan> spans, List<BlockPos> centers, int index, SpanType type) {
