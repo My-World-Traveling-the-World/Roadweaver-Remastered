@@ -155,8 +155,14 @@ public final class ProfileDpSource {
     public static Prepared prepare(int[] terrainY, boolean[] crossing,
                                    int maxCut, int maxFill, int maxStep,
                                    int maxStepPerTwo, Constraints constraints) {
+        return prepare(terrainY, crossing, maxCut, maxFill, maxStep, maxStepPerTwo, constraints, null);
+    }
+
+    private static Prepared prepare(int[] terrainY, boolean[] crossing, int maxCut, int maxFill, int maxStep,
+            int maxStepPerTwo, Constraints constraints, int[] tunnelReference) {
         var bounds = prepareBounds(terrainY, crossing, maxCut, maxFill, maxStep, maxStepPerTwo, constraints);
-        double[][] cost = CostModel.fromTerrain(terrainY, bounds.lo(), bounds.hi(), CostModel.Settings.defaults());
+        double[][] cost = CostModel.fromTerrain(terrainY, bounds.lo(), bounds.hi(), CostModel.Settings.defaults(),
+                constraints, tunnelReference);
         return new Prepared(new ProfileDpSolver.Problem(bounds.lo(), bounds.hi(), cost, maxStep,
                 bounds.pin(), maxStepPerTwo, bounds.pinnedStations()), terrainY, crossing);
     }
@@ -258,7 +264,13 @@ public final class ProfileDpSource {
     public static Optional<int[]> solve(int[] terrainY, boolean[] crossing,
                                         int maxCut, int maxFill, int maxStep,
                                         int maxStepPerTwo, Constraints constraints) {
-        Prepared p = prepare(terrainY, crossing, maxCut, maxFill, maxStep, maxStepPerTwo, constraints);
-        return ProfileDpSolver.solve(p.problem()).map(ProfileDpSolver.Solution::profile);
+        return solve(terrainY, crossing, maxCut, maxFill, maxStep, maxStepPerTwo, constraints, null);
+    }
+
+    public static Optional<int[]> solve(int[] terrainY, boolean[] crossing, int maxCut, int maxFill, int maxStep,
+            int maxStepPerTwo, Constraints constraints, int[] tunnelReference) {
+        // 偏好单独进代价矩阵，端点、覆土、桥面和两种坡限仍由既有窗口限定。
+        var prepared = prepare(terrainY, crossing, maxCut, maxFill, maxStep, maxStepPerTwo, constraints, tunnelReference);
+        return ProfileDpSolver.solve(prepared.problem()).map(ProfileDpSolver.Solution::profile);
     }
 }

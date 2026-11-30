@@ -29,7 +29,10 @@ class RouteEvidenceWiringTest {
         var call = assertInstanceOf(MethodInvocationTree.class, repair.getBody());
         // 正式入口除了物理隧道选择还必须保留拒绝见证。
         assertEquals("TargetProfileRepair.solveForRoad", call.getMethodSelect().toString());
-        assertEquals("tunnelSelector", call.getArguments().getLast().toString());
+        // 中心站携带精采后确定的洞内高程，物理选择器仍负责确认洞身。
+        var arguments = call.getArguments();
+        assertEquals("tunnelSelector", arguments.get(arguments.size() - 2).toString());
+        assertEquals("centers", arguments.getLast().toString());
     }
 
     @Test

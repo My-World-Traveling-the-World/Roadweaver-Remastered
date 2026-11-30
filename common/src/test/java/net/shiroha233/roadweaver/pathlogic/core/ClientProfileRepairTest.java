@@ -24,6 +24,28 @@ import org.junit.jupiter.params.provider.MethodSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ClientProfileRepairTest {
+    @Test void finalSolverKeepsTheSearchedGradeOfAnAlreadySelectedClimbingTunnel() {
+        // 地面在洞身上方还有余量。只按地表土方算会提前抬高洞内台阶。
+        int[] planned = {64, 64, 64, 64, 65, 65, 66, 66, 67, 67, 68, 68, 68};
+        int[] terrain = {64, 64, 76, 76, 78, 78, 80, 80, 82, 82, 68, 68, 68};
+        boolean[] covered = {false, false, true, true, true, true, true, true, true, true, false, false, false};
+        boolean[] pinned = new boolean[planned.length];
+        pinned[0] = pinned[planned.length - 1] = true;
+        var centers = java.util.stream.IntStream.range(0, planned.length)
+                .mapToObj(i -> new BlockPos(i, planned[i], 0)).toList();
+        var config = new ModConfig();
+        config.roadAppearance().setSlopeLimitEnabled(true);
+        config.roadAppearance().setMaxSlopeStepPerTwoSegments(1);
+        int[] result = TargetProfileSolver.applyProfileSolver(null, centers, terrain, terrain, null, covered, pinned,
+                64, 68, net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config),
+                new SurfaceGradeLimits(20, 4, 3, 3, 8, 3), null,
+                (t, c, cut, fill, step, two, constraints) -> {
+                    throw new AssertionError("夹具须在生产主求解中通过");
+                }).orElseThrow();
+        assertArrayEquals(planned, result);
+        assertEquals(0, ProfileFallback.violations(result, 1, 1));
+    }
+
     static Stream<int[]> terrains() throws Exception {
         Path root = Path.of("").toAbsolutePath();
         while (root != null && !Files.isDirectory(root.resolve("common/src/test/resources/profile"))) root = root.getParent();

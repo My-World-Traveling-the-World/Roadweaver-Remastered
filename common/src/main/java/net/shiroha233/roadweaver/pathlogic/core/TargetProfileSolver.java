@@ -62,8 +62,20 @@ final class TargetProfileSolver {
             StructureConnection connection, Solver repair, DeckFloorSampler deckSampler, int[] shortDeckFloors) {
         // 长桥与短跨一样由本轮地形数据提供水位；求解阶段不能要求区块先生成。
         return solve(level, centers, smoothed, terrainY, isBridge, tunnelMask, pinnedMask, startBoundary,
-                endBoundary, cfg, gradeLimits, connection, deckSampler, ProfileDpSource::solve, repair,
+                endBoundary, cfg, gradeLimits, connection, deckSampler,
+                (heights, crossing, cut, fill, step, two, constraints) -> ProfileDpSource.solve(
+                        heights, crossing, cut, fill, step, two, constraints,
+                        tunnelReference(centers, heights.length, constraints)), repair,
                 level == null ? null : snapshot -> ProfileFailureFiles.record(level, snapshot), shortDeckFloors);
+    }
+
+    static int[] tunnelReference(List<BlockPos> centers, int size, ProfileDpSource.Constraints constraints) {
+        // 精采后的中心 Y 携带洞内走向。只在已有物理洞身的线路上分配数组。
+        if (centers == null || centers.size() != size) return null;
+        for (int i = 0; i < size; i++) {
+            if (constraints.covered(i)) return centers.stream().mapToInt(BlockPos::getY).toArray();
+        }
+        return null;
     }
 
     static int deckFloorFromWater(int waterY, int clearance) {

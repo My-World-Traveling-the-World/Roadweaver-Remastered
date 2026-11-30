@@ -70,6 +70,12 @@ public final class CostModel {
      * @return {@code cost[i][y - lo[i]]}
      */
     public static double[][] fromTerrain(int[] terrain, int[] lo, int[] hi, Settings s) {
+        return fromTerrain(terrain, lo, hi, s, null, null);
+    }
+
+    /** 已经物理选中的洞身以精采后的洞内高程为偏好，桥面和地表仍按原挖填代价求解。 */
+    public static double[][] fromTerrain(int[] terrain, int[] lo, int[] hi, Settings s,
+            ProfileDpSource.Constraints constraints, int[] tunnelReference) {
         if (terrain == null || lo == null || hi == null) {
             throw new IllegalArgumentException("terrain/lo/hi 不能为 null");
         }
@@ -78,11 +84,15 @@ public final class CostModel {
         }
         double[][] cost = new double[terrain.length][];
         for (int i = 0; i < terrain.length; i++) {
+            boolean coveredReference = tunnelReference != null && constraints != null && constraints.covered(i)
+                    && (constraints.deckFloor() == null || constraints.deckFloor()[i] == Integer.MIN_VALUE)
+                    && (long) terrain[i] - tunnelReference[i] >= constraints.minCover();
+            int reference = coveredReference ? tunnelReference[i] : terrain[i];
             int w = hi[i] - lo[i] + 1;
             cost[i] = new double[w];
             for (int k = 0; k < w; k++) {
                 int y = lo[i] + k;
-                int d = y - terrain[i];
+                int d = y - reference;
                 cost[i][k] = d >= 0 ? fillCost(d, s) : cutCost(-d, s);
             }
         }

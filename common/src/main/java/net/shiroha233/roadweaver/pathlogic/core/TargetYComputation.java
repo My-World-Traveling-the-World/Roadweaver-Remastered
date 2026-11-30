@@ -206,7 +206,12 @@ public final class TargetYComputation {
         // steps are untouched; bridges/crossings keep their own deck profile.
         SurfaceGradeLimits gradeLimits = SurfaceGradeLimits.capture();
         // 洞口是开放施工区，不能把整条 TUNNEL（含两端）一律套上覆土上界。
-        boolean[] tunnelMask = TargetProfileRepair.coveredCore(terrainY, smoothed,
+        // 用精采后走廊的较低高程识别已有跨度的覆土核心，平滑地表仍可用于没有低位提示的站。
+        int[] coveredReference = smoothed.clone();
+        for (int i = 1; i + 1 < n; i++) {
+            if (!isCrossing[i]) coveredReference[i] = Math.min(smoothed[i], centers.get(i).getY());
+        }
+        boolean[] tunnelMask = TargetProfileRepair.coveredCore(terrainY, coveredReference,
                 RoadSpanProfileOps.excavationMask(centers, spans == null ? List.of() : spans),
                 Math.max(1, gradeLimits.tunnelCoreOverburden()));
 
@@ -228,7 +233,7 @@ public final class TargetYComputation {
                 cfg, gradeLimits, connection,
                 // 留下实机重放需要的失败站与限制站，外层生成负责按连接汇总。
                 (heights, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
-                        heights, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming, tunnelSelector),
+                         heights, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming, tunnelSelector, centers),
                         (station, clearance) -> TargetProfileSolver.deckFloorFromWater(
                                 footprintWater.applyAsInt(station), clearance),
                         shortDeckFloors);

@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.profile.CostModel;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSolver;
@@ -40,7 +41,7 @@ final class TargetProfileRepair {
 
     static Optional<int[]> solve(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
             ProfileDpSource.Constraints constraints, Function<List<Integer>, boolean[]> tunnels) {
-        return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels, ignored -> {}, null);
+        return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels, ignored -> {}, null, null);
     }
 
     /** 真实道路保留拒绝见证，调度器才能区分约束冲突与缺粗路线等失败。 */
@@ -52,10 +53,17 @@ final class TargetProfileRepair {
     static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
             ProfileDpSource.Constraints constraints, LongConsumer windowTiming, LongConsumer dpTiming,
             Function<List<Integer>, boolean[]> tunnels) {
+        return solveForRoad(terrain, crossing, cut, fill, step, two, constraints,
+                windowTiming, dpTiming, tunnels, null);
+    }
+
+    static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
+            ProfileDpSource.Constraints constraints, LongConsumer windowTiming, LongConsumer dpTiming,
+            Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {
         long started = windowTiming == null ? 0L : System.nanoTime();
         try {
             return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels,
-                    conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming);
+                    conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers);
         } finally {
             // 早退和冲突也占用纵断面预算，仍需计入总窗口。
             if (windowTiming != null) windowTiming.accept(System.nanoTime() - started);
@@ -64,7 +72,7 @@ final class TargetProfileRepair {
 
     private static Optional<int[]> solve(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
             ProfileDpSource.Constraints constraints, Function<List<Integer>, boolean[]> tunnels,
-            Consumer<ProfileConflict> rejected, LongConsumer dpTiming) {
+            Consumer<ProfileConflict> rejected, LongConsumer dpTiming, List<BlockPos> centers) {
         if (rejectCoveredPin(terrain, constraints, rejected)) return Optional.empty();
         if (constraints.deckFloor() != null) {
             for (int i = 0; i < terrain.length; i++) {
@@ -144,7 +152,8 @@ final class TargetProfileRepair {
             return Optional.empty();
         }
         var problem = new ProfileDpSolver.Problem(lower, upper,
-                CostModel.fromTerrain(terrain, lower, upper, CostModel.Settings.defaults()), step,
+                CostModel.fromTerrain(terrain, lower, upper, CostModel.Settings.defaults(), adjusted,
+                        TargetProfileSolver.tunnelReference(centers, terrain.length, adjusted)), step,
                 prepared.pin(), two, prepared.pinnedStations());
         long solveStarted = dpTiming == null ? 0L : System.nanoTime();
         Optional<int[]> optimized;
