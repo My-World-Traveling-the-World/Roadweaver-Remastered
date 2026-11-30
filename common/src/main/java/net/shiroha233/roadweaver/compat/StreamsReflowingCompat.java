@@ -314,6 +314,18 @@ public final class StreamsReflowingCompat {
             return lakes.computeIfAbsent(columnKey(x, z), ignored -> queryLake(x, z));
         }
 
+        /** 只有已知水面才能约束甲板；河廊和查询故障不能当作有水或水位。 */
+        public SurfaceWater confirmedSurfaceWater(int x, int z) {
+            if (!isAvailable()) return null;
+            LakeColumn lake = sampleLake(x, z);
+            if (lake.present() && !lake.isUnknown()) {
+                return new SurfaceWater(lake.surfaceY(), lake.bedY(), true);
+            }
+            RiverColumn river = sample(x, z);
+            return river.inChannel() && !river.isUnknown()
+                    ? new SurfaceWater(river.waterSurfaceY(), river.bedY(), false) : null;
+        }
+
         /** 只复查首轮实际读取过的列。一旦有错误或水文变化，这条线就重新规划。 */
         public record PlanningEvidence(boolean available, Map<Long, RiverColumn> rivers,
                                        Map<Long, LakeColumn> lakes) {
@@ -549,6 +561,9 @@ public final class StreamsReflowingCompat {
             return thread;
         }
     }
+
+    /** 尚未落块的河湖水位，供需要真实水位约束的调用方使用。 */
+    public record SurfaceWater(int surfaceY, int bedY, boolean lake) {}
 
     public record RiverColumn(boolean inChannel,
                               boolean inCorridor,

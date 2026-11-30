@@ -18,9 +18,12 @@ class StreamsPlanContractAccessTest {
             public RiverPlanApi.Column column(int x, int z) {
                 calls.incrementAndGet();
                 if (x == 99) throw new IllegalStateException("查询故障");
-                return new RiverPlanApi.Column(x < 0, x < 0, 78, 72, 3.5, 6);
+                return new RiverPlanApi.Column(x < 0 || x == 96, x < 0 || x == 96 || x == 97, 78, 72, 3.5, 6);
             }
-            public RiverPlanApi.Lake lake(int x, int z) { return new RiverPlanApi.Lake(x < 0, 80, 79); }
+            public RiverPlanApi.Lake lake(int x, int z) {
+                if (x == 98 || x == 96) throw new IllegalStateException("湖泊查询故障");
+                return new RiverPlanApi.Lake(x < 0, 80, 79);
+            }
             public List<RiverPlanApi.Plate> platesNear(double x, double z, double radius) {
                 assertEquals(64, radius);
                 return List.of(new RiverPlanApi.Plate(-2, 3));
@@ -83,6 +86,14 @@ class StreamsPlanContractAccessTest {
         assertEquals(1, calls.get());
         assertTrue(sampling.sample(99, 0).isUnknown());
         assertFalse(sampling.sample(-4, -9).isUnknown());
+        // 湖泊优先。湖泊查询失败之后仍能读取确定的河道；无确证时必须交还给地形判据。
+        assertEquals(new StreamsReflowingCompat.SurfaceWater(80, 79, true), sampling.confirmedSurfaceWater(-4, -9));
+        assertTrue(sampling.sampleLake(96, 0).isUnknown());
+        assertEquals(new StreamsReflowingCompat.SurfaceWater(78, 72, false), sampling.confirmedSurfaceWater(96, 0));
+        assertNull(sampling.confirmedSurfaceWater(98, 0), "失败的湖泊查询不提供水位");
+        assertNull(sampling.confirmedSurfaceWater(99, 0), "失败的河道查询不提供水位");
+        assertTrue(sampling.sample(97, 0).inCorridor());
+        assertNull(sampling.confirmedSurfaceWater(97, 0), "河廊不能当作真实水面");
         StreamsReflowingCompat.clearPrewarmState();
     }
 

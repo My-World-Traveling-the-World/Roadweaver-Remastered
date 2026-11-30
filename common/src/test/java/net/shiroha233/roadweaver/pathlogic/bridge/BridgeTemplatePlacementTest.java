@@ -107,6 +107,28 @@ class BridgeTemplatePlacementTest {
     }
 
     @Test
+    void predictedWaterUsesTheSameTemplateBodyAsThePopulatedChunk() {
+        for (boolean wet : new boolean[]{false, true}) {
+            var site = new Site(null);
+            site.lowAbutment = true;
+            site.water = wet;
+            // 用桥身站观察湿列的选择，桥头站会自动补甲板，无法区分预报是否吃到了站心水面。
+            var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(
+                    site, LINE, SEGMENT, MOUTH, PREVIOUS, DECK, false);
+            assertTrue(plan.centerChunkHandles());
+            assertTrue(BridgeSegmentPlannerNew.processSegment(
+                    site, CHUNK, ROAD, LINE, SEGMENT, MOUTH, PREVIOUS, DECK, false));
+            BlockPos expected = wet ? FLOOR : FLOOR.below();
+            BlockPos other = wet ? FLOOR.below() : FLOOR;
+            assertEquals(wet ? Blocks.OAK_PLANKS : Blocks.OAK_SLAB, site.written.get(expected).getBlock());
+            assertTrue(plan.blocks().contains(expected), "水面预报必须核对真正落下的体素");
+            assertFalse(plan.blocks().contains(other), "干湿不能混用低桥台和桥身");
+            assertEquals(site.written.keySet(), plan.blocks().stream()
+                    .filter(pos -> CHUNK.equals(new ChunkPos(pos))).collect(java.util.stream.Collectors.toSet()));
+        }
+    }
+
+    @Test
     void 模板甲板撞保护块时拒绝且不落块() {
         // 水上桥口直接用桥身列；确保保护 veto 落在实际访问的体素上。
         Site site = new Site(FLOOR);

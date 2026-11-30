@@ -34,6 +34,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
 /** 模板桥仅投影已保存体素，并且每次只写当前区块拥有的方块，避免跨区块重复放置。
  *
@@ -427,18 +428,6 @@ public final class BridgeSegmentPlannerNew {
         return exact != null ? exact : near;
     }
 
-    /** 存档前校验使用模板精确非空气体素，避免只验中心线。 */
-    public static List<BlockPos> plannedBlocks(
-            ServerLevel level,
-            Line line,
-            RoadSegmentPlacement segment,
-            BlockPos middle,
-            BlockPos previous,
-            int deckY,
-            boolean landingStation) {
-        return plannedBridge(level, line, segment, middle, previous, deckY, landingStation).blocks();
-    }
-
     /** 同时返回模板几何与程序化主体抑制信息，使校验覆盖真正会写出的体积。 */
     public static PlannedBridge plannedBridge(
             ServerLevel level,
@@ -447,9 +436,18 @@ public final class BridgeSegmentPlannerNew {
             BlockPos middle,
             BlockPos previous,
             int deckY,
-            boolean landingStation) {
-        return plannedBridgeWithAccess(level == null ? null : new WorldPlacementAccess(level),
-                line, segment, middle, previous, deckY, landingStation);
+            boolean landingStation,
+            Predicate<BlockPos> openWater) {
+        // 预热的区块可能尚未生成，水面由规划提供；世界句柄只用来选择模板。
+        return plannedBridgeWithAccess(new PlanningAccess() {
+            public BridgeTemplate template(int seed) {
+                return BridgeTemplateStructureRegistry.chooseOriginal(level, seed);
+            }
+
+            public boolean isOpenWater(BlockPos pos) {
+                return openWater.test(pos);
+            }
+        }, line, segment, middle, previous, deckY, landingStation);
     }
 
     static PlannedBridge plannedBridgeWithAccess(
@@ -470,13 +468,23 @@ public final class BridgeSegmentPlannerNew {
         int minZ = Math.min(previous.getZ(), middle.getZ()) - 10;
         int maxZ = Math.max(previous.getZ(), middle.getZ()) + 10;
         var projection = projectColumns(bridge, line, segment, deckY, minX, maxX, minZ, maxZ);
-        boolean clampToBody = access.isOpenWater(middle);
+        // 桥身已经处于可重复的模板区间，只在实际投影包含桥台时读水面。
+        boolean clampToBody = touchesAbutment(bridge, projection) && access.isOpenWater(middle);
         ChunkPos centerChunk = new ChunkPos(middle);
         if (landingStation) return planLanding(bridge, projection, deckY, clampToBody, centerChunk);
         // 桥身在有模板体素的区块即可施工，沿原来的列序直接遍历。
         var blocks = new ArrayList<BlockPos>();
         visitTemplateBlocks(bridge, projection, deckY, clampToBody, (pos, state) -> blocks.add(pos));
         return new PlannedBridge(blocks, blocks.stream().anyMatch(pos -> ownsTarget(centerChunk, pos)));
+    }
+
+    private static boolean touchesAbutment(BridgeTemplate bridge, List<ProjectedColumn> projection) {
+        int start = bridge.getStartLength();
+        double end = bodyEndX(bridge);
+        for (ProjectedColumn column : projection) {
+            if (column.templateX() < start || column.templateX() > end) return true;
+        }
+        return false;
     }
 
     private static PlannedBridge planLanding(BridgeTemplate bridge, List<ProjectedColumn> projection, int deckY,
@@ -529,7 +537,7 @@ public final class BridgeSegmentPlannerNew {
         // 藏住了（见 processSegment 里的说明）。所以 clampColumnToBody 现在有两个来源：
         // 水上桥口，以及陆侧桥口第一次拿不到甲板时的重试。
         double bodyLow = bridge.getStartLength();
-        double bodyHigh = Math.max(bodyLow, bridge.getTotalLength() - bridge.getEndLength() - 1.0E-4D);
+        double bodyHigh = bodyEndX(bridge);
         for (ProjectedColumn column : projection) {
             double localX = clampColumnToBody ? Math.max(bodyLow, Math.min(bodyHigh, column.templateX()))
                     : column.templateX();
@@ -547,6 +555,11 @@ public final class BridgeSegmentPlannerNew {
             }
         }
         return new TemplateVisit(placedBlocks, coveredRoadColumns);
+    }
+
+    /** 以同一边界判断是否需要读水面和夹取桥身，保持端点落在模板体素内。 */
+    private static double bodyEndX(BridgeTemplate bridge) {
+        return Math.max(bridge.getStartLength(), bridge.getTotalLength() - bridge.getEndLength() - 1.0E-4D);
     }
 
     private static boolean isLandingDeck(int y, int surfaceY, BlockState state) {

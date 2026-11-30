@@ -12,6 +12,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
@@ -39,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
@@ -157,6 +159,17 @@ public final class RoadConstructionVolumePlanner {
             var samples = new ExactColumnReads(prefetched, sampler::cachedSample);
             StreamsReflowingCompat.SamplingSession session = streams == null
                     ? StreamsReflowingCompat.openSession(level) : streams;
+            WatercourseLookup plannedWater = (x, z) -> session.confirmedSurfaceWater(x, z) != null;
+            Predicate<BlockPos> templateWater = pos -> {
+                int x = pos.getX(), z = pos.getZ();
+                var loaded = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+                if (loaded != null) {
+                    // 用已完成区块的实时高度图和方块；只读已取得的区块，避免触发补建或任务等待。
+                    int top = loaded.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+                    return top > loaded.getMinBuildHeight() && !loaded.getBlockState(pos.atY(top)).getFluidState().isEmpty();
+                }
+                return samples.predictedOpenWater(x, z, plannedWater);
+            };
             // 0.8.345：传**副本**而非全局单例 —— 见紧凑构造器上的说明。
             return new Context(
                     ConfigService.get().snapshot(),
@@ -185,7 +198,7 @@ public final class RoadConstructionVolumePlanner {
                     station -> {
                         BridgeSegmentPlannerNew.PlannedBridge planned = BridgeSegmentPlannerNew.plannedBridge(
                                 level, station.line(), station.segment(), station.middle(), station.previous(),
-                                station.deckY(), station.landing());
+                                station.deckY(), station.landing(), templateWater);
                         return new TemplateBridgePlan(planned.blocks(), planned.centerChunkHandles());
                      }, level);
         }
@@ -205,7 +218,7 @@ public final class RoadConstructionVolumePlanner {
             AccurateHeightSample sample = samples.get(x, z);
             if (sample != null) return sample.worldSurfaceWg();
             if (level.getChunkSource().getChunkNow(x >> 4, z >> 4) != null) {
-                return level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG, x, z);
+                return level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
             }
             throw new PlanningSnapshotUnavailableException(
                     "final validation world-surface sample is unavailable at " + x + "," + z);
@@ -215,7 +228,7 @@ public final class RoadConstructionVolumePlanner {
             AccurateHeightSample sample = samples.get(x, z);
             if (sample != null) return sample.oceanFloorWg();
             if (level.getChunkSource().getChunkNow(x >> 4, z >> 4) != null) {
-                return level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, x, z);
+                return level.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z);
             }
             throw new PlanningSnapshotUnavailableException(
                     "final validation ocean-floor sample is unavailable at " + x + "," + z);
@@ -250,6 +263,17 @@ public final class RoadConstructionVolumePlanner {
                 acquired.put(key, sample);
             }
             return sample;
+        }
+
+        boolean predictedOpenWater(int x, int z, WatercourseLookup plannedWater) {
+            // 河流可能尚未落块；其余位置用两张精采高度图比较，群系本身不能证明这一列有水。
+            if (plannedWater.isWatercourse(x, z)) return true;
+            AccurateHeightSample sample = get(x, z);
+            if (sample == null) {
+                throw new PlanningSnapshotUnavailableException(
+                        "final validation bridge water sample is unavailable at " + x + "," + z);
+            }
+            return RoadConstructionSafety.heightmapsContainSurfaceWater(sample.worldSurfaceWg(), sample.oceanFloorWg());
         }
     }
 

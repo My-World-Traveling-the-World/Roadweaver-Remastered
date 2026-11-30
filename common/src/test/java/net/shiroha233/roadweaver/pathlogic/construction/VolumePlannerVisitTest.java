@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePl
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner.Context;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner.Kind;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner.TemplateBridgePlan;
+import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
 
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -46,10 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li><b>输入校验</b>：{@code targetY} 长度与站数不符时整体返回 false（不半途而废）。</li>
  * </ol>
  *
- * <h2>刻意不测的东西</h2>
- * <p>桥、隧道、模板桥这些分支依赖真实世界查询（水位、结构快照），
- * 用 fake Context 测出来的只是「我写的 fake 对不对」，不是生产行为。
- * 这里只测与地形无关的平坦地面主路径 —— 而它恰好就是路肩被删除的那条路径。</p>
+ * <p>模板桥的离线水线复用生产预取入口。用已知地表、海底高度和已规划河道替代存档水面。</p>
  */
 class VolumePlannerVisitTest {
     @Test
@@ -73,6 +72,26 @@ class VolumePlannerVisitTest {
         var next = new RoadConstructionVolumePlanner.ExactColumnReads(Map.of(), shared);
         assertEquals(later, next.get(-1, 19));
         assertEquals(3, reads.size());
+    }
+
+    @Test
+    void coldBridgeUsesPrefetchedSurfaceAndKnownWaterPlans() {
+        var reads = new ArrayList<BlockPos>();
+        var columns = new RoadConstructionVolumePlanner.ExactColumnReads(Map.of(
+                AccurateHeightSample.key(15, -8), new AccurateHeightSample(64, 50, 64),
+                AccurateHeightSample.key(16, -8), new AccurateHeightSample(70, 70, 70)), (x, z) -> {
+            reads.add(new BlockPos(x, 0, z));
+            return null;
+        });
+        RoadConstructionVolumePlanner.WatercourseLookup plannedRiver = (x, z) -> x == 37 && z == -8;
+        // 同一冷区找得到原版水、旱列和尚未落块的河水。三者都不得触发补采。
+        assertTrue(columns.predictedOpenWater(15, -8, plannedRiver));
+        assertFalse(columns.predictedOpenWater(16, -8, plannedRiver));
+        assertTrue(columns.predictedOpenWater(37, -8, plannedRiver));
+        assertTrue(reads.isEmpty());
+        assertThrows(PlanningSnapshotUnavailableException.class,
+                () -> columns.predictedOpenWater(38, -8, plannedRiver));
+        assertEquals(List.of(new BlockPos(38, 0, -8)), reads, "精采缺失不能默作旱列");
     }
 
     /**

@@ -105,22 +105,12 @@ public final class FinalRoadWaterValidator {
         Map<Long, AccurateHeightSample> samples = accurate.cachedSamples(positions.values());
         StreamsReflowingCompat.SamplingSession riverSession = streams == null
                 ? StreamsReflowingCompat.openSession(level) : streams;
-        // Streams is an optional enhancement. If its reflective bridge is
-        // unavailable or failed, validate against the already sampled terrain
-        // heightmaps instead of converting every column into an unavailable
-        // hard failure. A single bad Streams query gets the same fallback.
-        boolean streamsUsable = riverSession != null && riverSession.isAvailable();
         int seaLevel = level.getSeaLevel();
         return riverSession.withQueryBatch(() -> validate(road, ConfigService.get().tunnelClearHeight(), (x, z) -> {
-            if (streamsUsable) {
-                StreamsReflowingCompat.LakeColumn lake = riverSession.sampleLake(x, z);
-                if (lake.present()) {
-                    return WaterColumn.wet(lake.surfaceY(), lake.bedY(), "streams_lake");
-                }
-                StreamsReflowingCompat.RiverColumn river = riverSession.sample(x, z);
-                if (river.inChannel()) {
-                    return WaterColumn.wet(river.waterSurfaceY(), river.bedY(), "streams_channel");
-                }
+            // 单列河流 API 失败也要用精采列验算，哨兵高度会错误放行低于水面的道路。
+            var water = riverSession.confirmedSurfaceWater(x, z);
+            if (water != null) {
+                return WaterColumn.wet(water.surfaceY(), water.bedY(), water.lake() ? "streams_lake" : "streams_channel");
             }
             AccurateHeightSample sample = samples.get(AccurateHeightSample.key(x, z));
             if (sample == null) return WaterColumn.unavailable();
@@ -136,16 +126,11 @@ public final class FinalRoadWaterValidator {
         }
         StreamsReflowingCompat.SamplingSession session = streams == null
                 ? StreamsReflowingCompat.openSession(level) : streams;
-        boolean streamsUsable = session != null && session.isAvailable();
         int seaLevel = level.getSeaLevel();
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
         return (x, z) -> {
-            if (streamsUsable) {
-                StreamsReflowingCompat.LakeColumn lake = session.sampleLake(x, z);
-                if (lake.present()) return CulvertPlanner.Water.wet(lake.surfaceY(), lake.bedY());
-                StreamsReflowingCompat.RiverColumn river = session.sample(x, z);
-                if (river.inChannel()) return CulvertPlanner.Water.wet(river.waterSurfaceY(), river.bedY());
-            }
+            var water = session.confirmedSurfaceWater(x, z);
+            if (water != null) return CulvertPlanner.Water.wet(water.surfaceY(), water.bedY());
             AccurateHeightSample sample = accurate.cachedSample(x, z);
             if (sample == null) {
                 // 终验通常已经填好路宽缓存；缺列只补这个位置，仍然使用生成器采样。
