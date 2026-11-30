@@ -11,6 +11,7 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
@@ -25,6 +26,7 @@ import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.util.Line;
@@ -57,6 +59,7 @@ public final class RoadConstructionVolumePlanner {
         TUNNEL_PORTAL,
         TUNNEL_JUNCTION,
         BRIDGE_DECK,
+        BRIDGE_HEADROOM,
         BRIDGE_FALLING_CAP,
         BRIDGE_TEMPLATE,
         BRIDGE_SUPPORT,
@@ -483,10 +486,15 @@ public final class RoadConstructionVolumePlanner {
                 : context.templateBridgeProvider().plan(
                 new BridgeStation(line, segment, middle, previous, profile[index], bridgeSegment.isLanding(index)));
         if (templatePlan != null && !templatePlan.blocks().isEmpty()) {
+            // 模板写入之前还会清理自己的路幅。只查模板实际接受的区块，避免把原弦或拒建块的净空算进去。
+            var clearedChunks = context.config().roadAppearance().forcedClearProtected() ? new LongOpenHashSet() : null;
             for (BlockPos block : templatePlan.blocks()) {
-                if (block != null && !visitor.visit(new ColumnVolume(index, Kind.BRIDGE_TEMPLATE,
+                if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_TEMPLATE,
                         block.getX(), block.getZ(), block.getY(), block.getY()))) return false;
+                if (clearedChunks != null) clearedChunks.add(ChunkPos.asLong(block));
             }
+            if (clearedChunks != null && !visitTemplateHeadroom(line, segment, profile[index], index,
+                    AboveColumnClearer.bridgeHeadroom(context.config()), clearedChunks, visitor)) return false;
             if (templatePlan.centerChunkHandles()) return true;
         }
 
@@ -553,6 +561,20 @@ public final class RoadConstructionVolumePlanner {
                             x, z, bottom, top))) return false;
                 }
             }
+        }
+        return true;
+    }
+
+    private static boolean visitTemplateHeadroom(Line line, RoadSegmentPlacement segment, int deckY, int index,
+            int headroom, LongOpenHashSet chunks, VolumeVisitor visitor) {
+        // 甲板在脚底下一格。桥专用净空从脚底起算，顶端落块另按沙砾保护规则核对。
+        var columns = line.mapRoadPositions(segment.positions());
+        if (columns == null) return true;
+        for (BlockPos column : columns) {
+            if (column == null || !chunks.contains(ChunkPos.asLong(column))) continue;
+            int x = column.getX(), z = column.getZ();
+            if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_HEADROOM, x, z, deckY, deckY + headroom - 1))
+                    || !visitFallingCap(visitor, index, Kind.BRIDGE_FALLING_CAP, x, z, deckY, headroom)) return false;
         }
         return true;
     }

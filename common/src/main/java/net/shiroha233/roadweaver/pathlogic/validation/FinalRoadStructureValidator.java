@@ -231,10 +231,7 @@ public final class FinalRoadStructureValidator {
         }
         AtomicReference<Collision> collision = new AtomicReference<>();
         boolean completed = RoadConstructionVolumePlanner.visit(road, context, volume -> {
-            // Building avoidance is defined by the road body. Terrain
-            // shoulders and falling caps are optional clearance helpers and
-            // must not turn a passable five-block road into a rejection. Real
-            // bridge/template/support volumes remain protected.
+            // 净空与实体共同决定道路能否施工。落块另按能否被清除的规则判定，保留挡得住下落的实心块。
             if (!isRoadBodyVolume(volume.kind())) return true;
             if (audit != null) audit.visit(volume);
             Collision hit = findCollision(snapshot, volume);
@@ -316,7 +313,8 @@ public final class FinalRoadStructureValidator {
      */
     static boolean isRoadBodyVolume(RoadConstructionVolumePlanner.Kind kind) {
         return switch (kind) {
-            case ROAD, TUNNEL, TUNNEL_PORTAL, TUNNEL_JUNCTION, BRIDGE_DECK -> true;
+            // 模板净空决定桥面是否可走，与实体甲板一样使用最终结构占地校验。
+            case ROAD, TUNNEL, TUNNEL_PORTAL, TUNNEL_JUNCTION, BRIDGE_DECK, BRIDGE_HEADROOM -> true;
             case ROAD_FALLING_CAP, BRIDGE_FALLING_CAP -> true;
             case BRIDGE_TEMPLATE, BRIDGE_SUPPORT, BRIDGE_PIER -> true;
         };

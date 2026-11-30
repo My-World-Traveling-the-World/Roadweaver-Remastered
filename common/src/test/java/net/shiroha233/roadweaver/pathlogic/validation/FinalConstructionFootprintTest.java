@@ -3,6 +3,8 @@ package net.shiroha233.roadweaver.pathlogic.validation;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -93,6 +95,74 @@ final class FinalConstructionFootprintTest {
             assertTrue(FinalRoadStructureValidator.validate(snapshot, footprint(exempt), FLAT, skipped).safe());
             assertNull(skipped.firstHit());
         }
+    }
+
+    @Test
+    void templateHeadroomUsesTheCurvedDeckAndTheBridgeHeight() {
+        var road = curvedBridge(0);
+        var cfg = new ModConfig();
+        cfg.roadAppearance().setRoadClearHeight(4);
+        cfg.bridge().setClearHeight(8);
+        var context = templateBridge(cfg, false);
+        var obstruction = new BlockPos(64, 71, 5);
+        var snapshot = FootprintStructureFixture.snapshot(obstruction);
+        var blocked = FinalRoadStructureValidator.validate(snapshot, road, context);
+        assertFalse(blocked.safe());
+        assertNotNull(blocked.collision());
+        assertEquals(RoadConstructionVolumePlanner.Kind.BRIDGE_HEADROOM, blocked.collision().kind());
+        assertEquals(64, blocked.collision().minY());
+        assertEquals(71, blocked.collision().maxY());
+        assertTrue(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(obstruction.atY(72)), road, context).safe());
+        assertTrue(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(new BlockPos(64, 71, 0)), road, context).safe());
+        // 只移动需清理的高空保护块，桥面上的真实碰撞仍应拒绝。
+        cfg.roadAppearance().setForcedClearProtected(false);
+        assertTrue(FinalRoadStructureValidator.validate(snapshot, road, context).safe());
+        assertFalse(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(obstruction.atY(63)), road, context).safe());
+    }
+
+    @Test
+    void templateFallingCapChecksOnlyChunksWhereTheTemplateClears() {
+        var road = curvedBridge(11);
+        var cfg = new ModConfig();
+        cfg.bridge().setClearHeight(8);
+        var nearest = new BlockPos(64, 72, 15);
+        var sand = Blocks.SAND.defaultBlockState();
+        var context = templateBridge(cfg, true);
+        var blocked = FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(nearest, sand), road, context);
+        assertFalse(blocked.safe());
+        assertNotNull(blocked.collision());
+        assertEquals(RoadConstructionVolumePlanner.Kind.BRIDGE_FALLING_CAP, blocked.collision().kind());
+        assertEquals(72, blocked.collision().minY());
+        assertTrue(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(nearest.south(), sand), road, context).safe(),
+                "弯后路幅覆盖邻块，邻块模板拒建时这里也不会清理");
+    }
+
+    private static RoadConstructionVolumePlanner.Context templateBridge(ModConfig cfg, boolean onlyNorthColumn) {
+        return new RoadConstructionVolumePlanner.Context(cfg, (x, z) -> 64, (x, z) -> false, station -> {
+            var center = station.line().mapRoadPosition(station.middle()).atY(station.deckY() - 1);
+            // 假模板只写实体甲板，让上方的冲突必须经由真实净空规划发现。
+            var block = onlyNorthColumn ? center.north() : center;
+            return new RoadConstructionVolumePlanner.TemplateBridgePlan(List.of(block), true);
+        });
+    }
+
+    private static RoadData curvedBridge(int z) {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int x = -2; x <= 130; x++) {
+            var center = new BlockPos(x, 64, z);
+            stations.add(new RoadSegmentPlacement(center, List.of(center.north(), center, center.south())));
+        }
+        var span = new RoadSpan(new BlockPos(0, 64, z), new BlockPos(128, 64, z), SpanType.BRIDGE);
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(span),
+                java.util.Collections.nCopies(stations.size(), 64), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        // 真正进入终态校验的桥需要合法站距与跨度，不能只构造一个绕过前置门的点。
+        assertTrue(RoadDataValidator.validateFinalRoad(road).valid());
+        return road;
     }
 
     private static RoadData footprint(SpanType exempt) {
