@@ -6,10 +6,14 @@ import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
+import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccuratePathHeightResolver;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -291,6 +295,98 @@ final class CoarseSurfacePreferenceTest {
         assertFalse(draft.needsTunnel());
     }
 
+    @Test void incompleteLandDetourDoesNotHideAConnectableCoarseRoute() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var terrain = new Field((x, z) -> x >= 2 && x <= 6 && z <= 0 ? 72
+                : x >= 20 && x <= 24 && z < 4 ? 96 : 64,
+                (x, z) -> x >= 2 && x <= 6 && z <= 0 ? 10 : 0);
+        var primary = IntStream.rangeClosed(0, 7)
+                .mapToObj(i -> new BlockPos(i * 4, terrain.height(i * 4, 0), 0)).toList();
+        var streams = StreamsReflowingCompat.openSession(null);
+        var original = RawPathSearch.applyCoarseTerrainModes(primary, terrain, grid, streams);
+        var surface = RawPathSearch.findLandDetour(null, original, terrain, grid, streams, 6_000, 1.3);
+        assertNotNull(surface);
+        var partlyImproved = RawPathSearch.applyCoarseTerrainModes(
+                surface.path(), terrain, grid, streams, surface.from(), surface.to());
+        assertTrue(surface.improves(original, partlyImproved));
+        // 陆地绕坡确实绕掉山脊，但没有替换靠近端点的高水面，仍需比较另一条走廊。
+        assertTrue(partlyImproved.sketch().gradeDeficit() >= 4);
+        var start = primary.getFirst();
+        var exit = primary.getLast();
+        var connection = new StructureConnection(start, exit);
+        try {
+            var draft = RawPathSearch.measure(() -> RawPathSearch.solve(null, connection, grid, null, terrain,
+                    start, exit, 4, (a, b, w, l, c, t, g) -> PathResult.raw(primary), streams));
+            assertNotNull(draft.path());
+            assertEquals(0, draft.deficit());
+            assertEquals(start, draft.path().getFirst());
+            assertEquals(exit, draft.path().getLast());
+            assertTrue(draft.path().stream().anyMatch(p -> p.getX() == 4 && p.getZ() >= 4));
+            assertTrue(draft.path().stream().noneMatch(p -> terrain.isColumnWater(p.getX(), p.getZ())));
+        } finally {
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
+    @Test void alreadySearchedTunnelKeepsItsGradeWithoutRunningBandAgain() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var terrain = new Field((x, z) -> x == 0 && z == 0 ? 64 : 76, false);
+        var primary = IntStream.rangeClosed(0, 4)
+                .mapToObj(i -> new BlockPos(i * 4, terrain.height(i * 4, 0), 0)).toList();
+        var start = primary.getFirst();
+        var exit = primary.getLast();
+        var streams = StreamsReflowingCompat.openSession(null);
+        var original = RawPathSearch.applyCoarseTerrainModes(primary, terrain, grid, streams);
+        double deficit = original.sketch().gradeDeficit();
+        assertTrue(deficit > 0);
+        var searched = CoarseHeightAwarePlanner.find(start, exit, terrain, grid,
+                ConfigService.get().planning().heightAwareStateLimit(), deficit);
+        assertNotNull(searched);
+        var expected = RawPathSearch.applyHeightAwareModes(searched, terrain, grid, streams);
+        assertTrue(expected.needsTunnel());
+        assertTrue(expected.sketch().gradeDeficit() < deficit);
+        var connection = new StructureConnection(start, exit);
+        var bandCalls = new java.util.concurrent.atomic.AtomicInteger();
+        try {
+            var draft = RawPathSearch.measure(() -> RawPathSearch.solve(null, connection, grid, null, terrain,
+                    start, exit, 4, (a, b, w, l, c, t, g) -> {
+                        bandCalls.incrementAndGet();
+                        return PathResult.raw(primary);
+                    }, streams));
+            // 同一条已解洞身的逐站高程要沿生产入口交付，空提示不应再调用平面求解器。
+            assertEquals(expected.stations(), draft.path());
+            assertEquals(expected.sketch().gradeDeficit(), draft.deficit());
+            assertEquals(1, bandCalls.get());
+        } finally {
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
+    @Test void projectedTunnelStillUsesItsNonemptyBandHint() {
+        var grid = config();
+        var terrain = new Field((x, z) -> x >= 24 && x <= 56 ? 92 : 64, false);
+        var primary = stations(10, terrain);
+        var start = primary.getFirst();
+        var exit = primary.getLast();
+        var connection = new StructureConnection(start, exit);
+        var bandCalls = new java.util.ArrayList<Integer>();
+        try {
+            var draft = RawPathSearch.solve(null, connection, grid, null, terrain, start, exit, 8,
+                    (a, b, w, l, c, t, g) -> {
+                        bandCalls.add(t.height(40, 0));
+                        return PathResult.raw(primary);
+                    }, StreamsReflowingCompat.openSession(null));
+            // 地表初稿里真正降低了山脊，这个提示仍须改变第二次调用读到的高程。
+            assertNotNull(draft);
+            assertEquals(64, draft.get(5).getY());
+            assertEquals(List.of(92, 64), bandCalls);
+        } finally {
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
     @Test void sketchPrefersTheReachableSideOfAMountainPass() {
         var terrain = new Field((x, z) -> x <= 8 ? 110 : z > 0 ? Math.max(68, 110 - (x - 8) / 2) : 68, false);
         var shortLine = stations(13, terrain);
@@ -343,19 +439,24 @@ final class CoarseSurfacePreferenceTest {
                 .mapToObj(i -> new BlockPos(i * 8, field.height(i * 8, 0), 0)).toList();
     }
 
-    private record Field(IntBinaryOperator heights, boolean river) implements PathTerrainField {
+    private record Field(IntBinaryOperator heights, IntBinaryOperator depths) implements PathTerrainField {
+        // 普通夹具用原来的直河；高位支流的用例可另外指定水域边界和深度。
+        private Field(IntBinaryOperator heights, boolean river) {
+            this(heights, (x, z) -> river && x >= 32 && x <= 48 ? 10 : 0);
+        }
         public int seaLevel() { return 63; }
         public int height(int x, int z) { return heights.applyAsInt(x, z); }
-        public int oceanFloor(int x, int z) { return height(x, z) - (isColumnWater(x, z) ? 10 : 1); }
-        public boolean isColumnWater(int x, int z) { return river && x >= 32 && x <= 48; }
+        public int oceanFloor(int x, int z) { return height(x, z) - Math.max(1, depths.applyAsInt(x, z)); }
+        public boolean isColumnWater(int x, int z) { return depths.applyAsInt(x, z) > 0; }
         public boolean isNearWater(int x, int z, int distance) { return isColumnWater(x, z); }
         public Holder<Biome> biome(int x, int z) { return null; }
         public boolean contains(int x, int z) { return x >= 0 && x <= 112 && z >= -16 && z <= 24; }
         public int step() { return 8; }
         public boolean hasAccurateSample(int x, int z) { return contains(x, z); }
         public SampleBundle sampleBundle(int x, int z) {
-            boolean water = isColumnWater(x, z);
-            return new SampleBundle(height(x, z), oceanFloor(x, z), water, water, water ? 10 : 0);
+            int depth = depths.applyAsInt(x, z);
+            int height = height(x, z);
+            return new SampleBundle(height, height - Math.max(1, depth), depth > 0, depth > 0, depth);
         }
     }
 

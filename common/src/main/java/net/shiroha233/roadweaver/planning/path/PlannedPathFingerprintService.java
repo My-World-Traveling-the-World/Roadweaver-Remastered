@@ -20,8 +20,8 @@ public final class PlannedPathFingerprintService {
     // 粗规划接坡和斜向站数变更；只隔离待施工草图，不改道路或瓦片磁盘格式。
     // 旧待施工草图没有爬升绕行预算，不能盖过新一次粗规划；已建道路格式不受影响。
     // 困难走廊的洞内搜索按格展开，旧粗稿不会包含新增的逐格候选。
-    // 接岸站改变会影响未建道路的纵断面，需要重新计算待施工草图。
-    private static final String DOMAIN = "roadweaver:planned_path:v16";
+    // 候选比较会更换未施工路线的走廊和洞内标高，需要重新计算草图。
+    private static final String DOMAIN = "roadweaver:planned_path:v17";
 
     private PlannedPathFingerprintService() {}
 
