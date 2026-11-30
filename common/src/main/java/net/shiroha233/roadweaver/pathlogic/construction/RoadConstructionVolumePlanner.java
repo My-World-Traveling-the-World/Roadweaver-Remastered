@@ -40,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
@@ -354,6 +355,12 @@ public final class RoadConstructionVolumePlanner {
     }
 
     public static boolean visit(RoadData road, Context context, VolumeVisitor visitor) {
+        return visit(road, context, visitor, null);
+    }
+
+    /** 可选独立墩在实心块或保护前停下，单独观察可能占地，避免推测的墩长成为拒路依据。 */
+    public static boolean visit(RoadData road, Context context, VolumeVisitor visitor,
+            Consumer<ColumnVolume> templatePierAudit) {
         if (road == null || context == null || visitor == null
                 || road.roadSegmentList() == null || road.roadSegmentList().isEmpty()
                 || road.targetY() == null || road.targetY().size() != road.roadSegmentList().size()) {
@@ -372,6 +379,7 @@ public final class RoadConstructionVolumePlanner {
                 RoadShardStorage.computeFingerprint(road), segments, road.spans(), context.config())
                 .copyForUser();
         BridgeSegment bridgeSegment = new BridgeSegment(bridgeRanges.isBridge(), segments, profile);
+        var pierSweeps = templatePierAudit == null ? null : new TemplatePierSweeps(context, templatePierAudit);
 
         for (int index = 0; index < segments.size(); index++) {
             // A later road may follow an existing tunnel, but it must never
@@ -380,7 +388,7 @@ public final class RoadConstructionVolumePlanner {
             RoadSegmentPlacement segment = segments.get(index);
             if (bridgeRanges.isBridge()[index] && !bridgeRanges.skipSegments()[index]) {
                 if (!visitBridge(road, context, visitor, segments, centers, profile,
-                        bridgeRanges, bridgeSegment, segment, index)) return false;
+                        bridgeRanges, bridgeSegment, segment, index, pierSweeps)) return false;
                 continue;
             }
             if (masks.tunnel[index] || masks.tunnelJunction[index]) {
@@ -502,7 +510,8 @@ public final class RoadConstructionVolumePlanner {
                                        BridgeRangeCalculator.RangeResult ranges,
                                        BridgeSegment bridgeSegment,
                                        RoadSegmentPlacement segment,
-                                       int index) {
+                                       int index,
+                                       TemplatePierSweeps pierSweeps) {
         BlockPos middle = centers.get(index);
         BlockPos previous = centers.get(Math.max(0, index - 2));
         Line line = bridgeSegment.getLine(index);
@@ -511,14 +520,16 @@ public final class RoadConstructionVolumePlanner {
                 new BridgeStation(line, segment, middle, previous, profile[index], bridgeSegment.isLanding(index)));
         if (templatePlan != null && !templatePlan.blocks().isEmpty()) {
             // 模板写入之前还会清理自己的路幅。只查模板实际接受的区块，避免把原弦或拒建块的净空算进去。
-            var clearedChunks = context.config().roadAppearance().forcedClearProtected() ? new LongOpenHashSet() : null;
+            boolean clear = context.config().roadAppearance().forcedClearProtected();
+            var templateChunks = clear || pierSweeps != null ? new LongOpenHashSet() : null;
             for (BlockPos block : templatePlan.blocks()) {
                 if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_TEMPLATE,
                         block.getX(), block.getZ(), block.getY(), block.getY()))) return false;
-                if (clearedChunks != null) clearedChunks.add(ChunkPos.asLong(block));
+                if (templateChunks != null) templateChunks.add(ChunkPos.asLong(block));
             }
-            if (clearedChunks != null && !visitTemplateHeadroom(line, segment, profile[index], index,
-                    AboveColumnClearer.bridgeHeadroom(context.config()), clearedChunks, visitor)) return false;
+            if (clear && !visitTemplateHeadroom(line, segment, profile[index], index,
+                    AboveColumnClearer.bridgeHeadroom(context.config()), templateChunks, visitor)) return false;
+            if (pierSweeps != null) pierSweeps.visit(line, templateChunks, profile[index], index);
             if (templatePlan.centerChunkHandles()) return true;
         }
 
@@ -587,6 +598,37 @@ public final class RoadConstructionVolumePlanner {
             }
         }
         return true;
+    }
+
+    private record PierSweep(Line line, long chunk, int deckY) {}
+
+    /** 同一跨度相邻站往往扫到相同的区块和桥面高度，只计算一次。 */
+    private static final class TemplatePierSweeps {
+        private final Set<PierSweep> visited = new HashSet<>();
+        private final Consumer<ColumnVolume> audit;
+        private final int interval;
+        private final int depth;
+        private final int minBuildY;
+
+        TemplatePierSweeps(Context context, Consumer<ColumnVolume> audit) {
+            this.audit = audit;
+            var bridge = context.config().bridge();
+            interval = bridge.pierInterval();
+            depth = bridge.pierMaxHeight();
+            minBuildY = context.level() == null ? Integer.MIN_VALUE : context.level().getMinBuildHeight();
+        }
+
+        void visit(Line line, LongOpenHashSet chunks, int deckY, int index) {
+            int bottom = BridgeSegmentPlannerNew.templatePierBottomY(deckY, depth, minBuildY);
+            int top = deckY - 2;
+            if (bottom > top) return;
+            // 冷区块没有最终河床和模板体素，只记录探测区间，不额外加载地形。
+            for (long chunk : chunks) {
+                if (!visited.add(new PierSweep(line, chunk, deckY))) continue;
+                BridgeSegmentPlannerNew.visitTemplatePierColumns(line, new ChunkPos(chunk), interval,
+                        (x, z) -> audit.accept(new ColumnVolume(index, Kind.BRIDGE_PIER, x, z, bottom, top)));
+            }
+        }
     }
 
     private static boolean visitTemplateHeadroom(Line line, RoadSegmentPlacement segment, int deckY, int index,

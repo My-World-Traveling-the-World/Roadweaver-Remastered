@@ -280,22 +280,15 @@ public final class BridgeSegmentPlannerNew {
      */
     private static void placeTemplatePiers(PlacementAccess access, ChunkPos currentChunk, RoadData road,
                                            Line line, int deckY) {
-        int interval = Math.max(2, ConfigService.get().bridge().pierInterval());
-        int cap = ConfigService.get().bridge().pierMaxHeight();
-        if (cap <= 0) cap = DEFAULT_PIER_DESCENT_CAP;
+        var bridge = ConfigService.get().bridge();
+        int minY = templatePierBottomY(deckY, bridge.pierMaxHeight(), access.minBuildHeight());
+        int maxY = deckY - 2;
+        if (minY > maxY) return;
         BlockState support = BridgeMaterialPalette.forRange(road, 0, 0).support();
-        double length = Math.max(1.0D, line.getTotalLength());
-        var distances = samplesNearChunk(line, currentChunk, 0, length, interval * 0.5D, interval);
-        for (double at = distances.first(); at <= distances.last() && at < length; at += interval) {
-            Vec3 point = line.pointAt(Math.min(1.0D, at / length));
-            int x = (int) Math.floor(point.x);
-            int z = (int) Math.floor(point.z);
+        visitTemplatePierColumns(line, currentChunk, bridge.pierInterval(), (x, z) -> {
             boolean placed = false;
-            for (int depth = 1; depth <= cap; depth++) {
-                int y = deckY - 1 - depth;
-                if (y <= access.minBuildHeight()) break;
+            for (int y = maxY; y >= minY; y--) {
                 BlockPos pos = new BlockPos(x, y, z);
-                if (!ownsTarget(currentChunk, pos)) break;
                 BlockState existing = access.getBlockState(pos);
                 if (existing.blocksMotion()) break;
                 if (access.isProtected(pos, road)) break;
@@ -306,6 +299,31 @@ public final class BridgeSegmentPlannerNew {
             if (placed) {
                 PIERS_PLACED.incrementAndGet();
             }
+        });
+    }
+
+    /** 独立模板墩使用自身的默认探深，不能套用程序桥的开关和深度语义。 */
+    public static int templatePierBottomY(int deckY, int configuredCap, int minBuildY) {
+        int cap = configuredCap > 0 ? configuredCap : DEFAULT_PIER_DESCENT_CAP;
+        return Math.max(minBuildY + 1, deckY - 1 - cap);
+    }
+
+    @FunctionalInterface
+    public interface PierColumnVisitor {
+        void visit(int x, int z);
+    }
+
+    /** 施工和审计共用曲线里程及区块归属，才不会在弯桥上核查原弦线。 */
+    public static void visitTemplatePierColumns(Line line, ChunkPos chunk, int configuredInterval,
+            PierColumnVisitor visitor) {
+        int interval = Math.max(2, configuredInterval);
+        double length = Math.max(1.0D, line.getTotalLength());
+        var distances = samplesNearChunk(line, chunk, 0, length, interval * 0.5D, interval);
+        for (double at = distances.first(); at <= distances.last() && at < length; at += interval) {
+            Vec3 point = line.pointAt(at / length);
+            int x = (int) Math.floor(point.x);
+            int z = (int) Math.floor(point.z);
+            if ((x >> 4) == chunk.x && (z >> 4) == chunk.z) visitor.visit(x, z);
         }
     }
 

@@ -8,8 +8,8 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.features.path.pathlogic.core.CulvertPlanner;
-import net.shiroha233.roadweaver.features.path.pathlogic.core.RoadQualityMetrics;
+import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
+import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
 
 import java.util.ArrayList;
 import java.util.List;

@@ -142,6 +142,30 @@ final class FinalConstructionFootprintTest {
                 "弯后路幅覆盖邻块，邻块模板拒建时这里也不会清理");
     }
 
+    @Test
+    void optionalTemplatePierReportsProtectionWithoutRejectingTheDeck() {
+        var road = bridge(0, 24);
+        var cfg = new ModConfig();
+        cfg.bridge().setPierInterval(8);
+        cfg.bridge().setPierMaxHeight(4);
+        var context = templateBridge(cfg, false);
+        var pierHazard = new BlockPos(4, 60, 0);
+        var audit = new FinalRoadStructureValidator.FootprintAudit((x, z) -> false);
+        // 桥下保护块处于独立墩探深内，但在甲板和步行净空外。
+        assertTrue(FinalRoadStructureValidator.validate(
+                FootprintStructureFixture.snapshot(pierHazard), road, context, audit).safe());
+        var hit = audit.firstProtectedTemplatePier();
+        assertNotNull(hit);
+        assertEquals(new BlockPos(4, 59, 0), hit.position());
+        assertEquals(62, hit.maxY());
+        var volumes = new ArrayList<RoadConstructionVolumePlanner.ColumnVolume>();
+        assertTrue(RoadConstructionVolumePlanner.visit(road, context, volume -> true, volumes::add));
+        assertEquals(3, volumes.size(), "同区块的相邻桥站不能重复扫描同一根支撑");
+        assertEquals(java.util.Set.of(4, 12, 20),
+                volumes.stream().map(RoadConstructionVolumePlanner.ColumnVolume::x)
+                        .collect(java.util.stream.Collectors.toSet()));
+    }
+
     private static RoadConstructionVolumePlanner.Context templateBridge(ModConfig cfg, boolean onlyNorthColumn) {
         return new RoadConstructionVolumePlanner.Context(cfg, (x, z) -> 64, (x, z) -> false, station -> {
             var center = station.line().mapRoadPosition(station.middle()).atY(station.deckY() - 1);
@@ -152,12 +176,16 @@ final class FinalConstructionFootprintTest {
     }
 
     private static RoadData curvedBridge(int z) {
+        return bridge(z, 128);
+    }
+
+    private static RoadData bridge(int z, int endX) {
         var stations = new ArrayList<RoadSegmentPlacement>();
-        for (int x = -2; x <= 130; x++) {
+        for (int x = -2; x <= endX + 2; x++) {
             var center = new BlockPos(x, 64, z);
             stations.add(new RoadSegmentPlacement(center, List.of(center.north(), center, center.south())));
         }
-        var span = new RoadSpan(new BlockPos(0, 64, z), new BlockPos(128, 64, z), SpanType.BRIDGE);
+        var span = new RoadSpan(new BlockPos(0, 64, z), new BlockPos(endX, 64, z), SpanType.BRIDGE);
         var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(span),
                 java.util.Collections.nCopies(stations.size(), 64), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
         // 真正进入终态校验的桥需要合法站距与跨度，不能只构造一个绕过前置门的点。

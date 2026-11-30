@@ -79,6 +79,12 @@ public final class FinalRoadStructureValidator {
         LOGGER.info("【最终施工占地与预留保护列交集审计】 " + "[FINAL-FOOTPRINT-AUDIT] roadId={} complete={} reservationOverlap={} segment={} kind={} pos={}",
                 roadId(road), result.safe(), hit != null, hit == null ? -1 : hit.segmentIndex(),
                 hit == null ? "-" : hit.kind(), hit == null ? "-" : hit.representativePos());
+        var pier = audit.firstProtectedTemplatePier();
+        if (pier != null) {
+            LOGGER.info("【模板桥独立墩的可能占地触及结构，施工时按实际阻挡截停】 "
+                            + "[TEMPLATE-PIER-AUDIT] roadId={} segment={} pos={} minY={} maxY={} owner={}",
+                    roadId(road), pier.segmentIndex(), pier.position(), pier.minY(), pier.maxY(), pier.owner());
+        }
         return result;
     }
 
@@ -238,7 +244,7 @@ public final class FinalRoadStructureValidator {
             if (hit == null) return true;
             collision.set(hit);
             return false;
-        });
+        }, audit == null ? null : volume -> audit.visitTemplatePier(snapshot, volume));
         if (!completed && collision.get() == null) {
             return ValidationResult.failure("invalid-final-construction-volume", null);
         }
@@ -272,6 +278,7 @@ public final class FinalRoadStructureValidator {
     static final class FootprintAudit {
         private final ReservationLookup reservation;
         private RoadConstructionVolumePlanner.ColumnVolume firstHit;
+        private Collision firstProtectedTemplatePier;
 
         FootprintAudit(ReservationLookup reservation) {
             this.reservation = reservation;
@@ -284,6 +291,15 @@ public final class FinalRoadStructureValidator {
 
         RoadConstructionVolumePlanner.ColumnVolume firstHit() {
             return firstHit;
+        }
+
+        void visitTemplatePier(PlanningSnapshot snapshot, RoadConstructionVolumePlanner.ColumnVolume volume) {
+            // 独立墩会在保护前截停，这里只留下结构占地证据，决策仍由桥面实体和净空决定。
+            if (firstProtectedTemplatePier == null) firstProtectedTemplatePier = findCollision(snapshot, volume);
+        }
+
+        Collision firstProtectedTemplatePier() {
+            return firstProtectedTemplatePier;
         }
     }
 

@@ -139,6 +139,36 @@ class BridgeTemplatePlacementTest {
     }
 
     @Test
+    void templatePiersStopBeforeSolidGroundOrProtectionWithoutLosingTheDeck() {
+        var bridge = net.shiroha233.roadweaver.config.ConfigService.get().bridge();
+        int savedInterval = bridge.pierInterval(), savedCap = bridge.pierMaxHeight();
+        var center = new BlockPos(18, DECK, 8);
+        var stop = center.below(3);
+        var segment = new RoadSegmentPlacement(center, List.of(center));
+        try {
+            bridge.setPierInterval(6);
+            bridge.setPierMaxHeight(4);
+            // 第一根墩位于 X=18 的邻区块。允许先写一层，接下来必须停在实心或保护之前。
+            for (boolean solid : new boolean[]{false, true}) {
+                var site = new Site(solid ? null : stop);
+                site.water = true;
+                site.minBuildY = 0;
+                if (solid) site.solidGround = stop;
+                assertTrue(BridgeSegmentPlannerNew.processSegment(site, new ChunkPos(center), ROAD,
+                        LINE, segment, center, center.west(), DECK, false));
+                assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(center.below()));
+                assertTrue(site.written.containsKey(center.below(2)));
+                assertFalse(site.written.containsKey(stop));
+                assertFalse(site.written.containsKey(stop.below()));
+                assertEquals(solid ? 0 : 1, site.protectedHits);
+            }
+        } finally {
+            bridge.setPierInterval(savedInterval);
+            bridge.setPierMaxHeight(savedCap);
+        }
+    }
+
+    @Test
     void curvedTemplateKeepsOrderedPredictionAndWritesSameShapeAcrossAdjacentChunks() {
         // 长弦 + 正弦横移在区块边缘穿过；选取弯顶，既能比较符号，也能看到相邻块的落点。
         Line line = Line.withHorizontalBend(new Vec3(-72, 63, 0), new Vec3(72, 65, 0), 5);
@@ -332,6 +362,8 @@ class BridgeTemplatePlacementTest {
         // 横向坐标反号时不能靠同一材质把错误藏过去。
         private boolean asymmetric;
         private int protectedHits;
+        private int minBuildY = DECK - 1;
+        private BlockPos solidGround;
 
         private Site(BlockPos protectedBlock) { this.protectedBlock = protectedBlock; }
         public BridgeTemplate template(int seed) { return template; }
@@ -346,9 +378,10 @@ class BridgeTemplatePlacementTest {
             cleared.addAll(surfaceColumns);
         }
         // 地面紧贴甲板，不让桥墩或灯光替代模板甲板，从而冒充模板落块。
-        public int minBuildHeight() { return DECK - 1; }
+        public int minBuildHeight() { return minBuildY; }
         public BlockState getBlockState(BlockPos pos) {
-            return written.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+            return written.getOrDefault(pos, pos.equals(solidGround)
+                    ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState());
         }
         public boolean isFullBlock(BlockState state, BlockPos pos) { return fullBlocks; }
         public BlockState updateFromNeighbourShapes(BlockState state, BlockPos pos) { return state; }

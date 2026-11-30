@@ -8,10 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PROFILE = ROOT / "common/src/main/java/net/shiroha233/roadweaver/pathlogic/profile"
-# 回溯父表已独立成类，离线探针也要编译它才能重放当前生产求解器。
-SOURCES = ("ProfileDpSolver", "ProfilePairTransitions", "ProfileParentRow", "CostModel",
-           "ProfileDpSource", "ProfileFallback", "ProfileFeasibility")
+SOURCES = ROOT / "common/src/main/java"
 PROBE = r"""
 import java.nio.file.*;
 import java.util.*;
@@ -63,8 +60,9 @@ def main() -> None:
     data.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
     source = output / "ClientProfileFailureReplay.java"
     source.write_text(PROBE, encoding="utf-8", newline="\n")
+    # 让 javac 跟随生产类的依赖，纵断面拆出新的纯计算类时也能重放。
     subprocess.run([str(options.jdk / "bin/javac.exe"), "-encoding", "UTF-8", "-d", str(classes),
-                    *[str(PROFILE / (name + ".java")) for name in SOURCES], str(source)], check=True)
+                    "-sourcepath", str(SOURCES), str(source)], check=True)
     # 不断言坏修复必须永远存在；后续修好后此工具仍负责显示实际结果，不冻结缺陷。
     subprocess.run([str(options.jdk / "bin/java.exe"), "-cp", str(classes),
                     "ClientProfileFailureReplay", str(data)], check=True)

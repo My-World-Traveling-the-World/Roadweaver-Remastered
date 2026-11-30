@@ -150,6 +150,11 @@ tasks.named('runGametest') {
 	}
 }
 
+// 迁包后应在常规构建时发现过期的真实服务器回归入口。
+tasks.named('check') {
+	dependsOn tasks.named('compileGametestJava')
+}
+
 shadowJar {
 	exclude "architectury.common.json"
 	configurations = [project.configurations.shadowCommon, project.configurations.shadowLwjglNatives]
