@@ -75,6 +75,13 @@ public final class RoadConstructionLedger {
         state(level).abandoned().markComplete(chunkPos, roadFingerprint);
     }
 
+    /** 路线索引发布新版前先撤销旧施工结论，否则同一道路身份会掩盖新版施工。 */
+    public static boolean revokeForReplacement(ServerLevel level, Map<Long, Set<Long>> roadIdsByChunk,
+                                               Set<Long> reopenedChunks) {
+        return RoadLifecycle.allowsWrites() && isOverworld(level)
+                && state(level).revokeForReplacement(roadIdsByChunk, reopenedChunks);
+    }
+
     public static void flush(ServerLevel level) {
         if (!isOverworld(level)) return;
         WorldState state = STATES.get(level);
@@ -101,27 +108,14 @@ public final class RoadConstructionLedger {
         long started = timing == null ? 0L : System.nanoTime();
 
         // 首次提交按旧路径收集；之后只收集新增项，复用上次成功提交的不可变顺序。
-        List<Entry> additions = new ArrayList<>();
-        if (state.ordered == null) {
-            for (Map.Entry<Long, Set<Long>> chunk : state.completed.entrySet()) {
-                for (long fingerprint : chunk.getValue()) additions.add(new Entry(chunk.getKey(), fingerprint));
-            }
-        } else additions.addAll(state.pending);
+        List<Entry> additions = gatherAdditions(state);
         long gathered = timing == null ? 0L : System.nanoTime();
         additions.sort(ENTRY_ORDER);
         List<Entry> entries = merge(state.ordered, additions);
         long sorted = timing == null ? 0L : System.nanoTime();
 
-        StringBuilder output = new StringBuilder("# RoadWeaver constructed road chunks\n");
-        output.append("schema=").append(SCHEMA).append('\n');
-        for (Entry entry : entries) {
-            output.append("entry=")
-                    .append(ChunkPos.getX(entry.chunkKey())).append(',')
-                    .append(ChunkPos.getZ(entry.chunkKey())).append(',')
-                    .append(entry.roadFingerprint()).append('\n');
-        }
+        String contents = encode(entries);
         Path target = path.get();
-        String contents = output.toString();
         long writing = timing == null ? 0L : System.nanoTime();
         IOException writeFailure = null;
         try {
@@ -143,6 +137,71 @@ public final class RoadConstructionLedger {
             // schema 3 的标题和数值均为 ASCII，字符长度就是文件的 UTF-8 字节数。
             timing.accept(new FlushTiming(entries.size(), contents.length(), writeFailure == null,
                     gathered - started, sorted - gathered, writing - sorted, finished - writing));
+        }
+    }
+
+    // 撤销沿用常规写盘的完整快照，把尚未刷盘的其他施工项一并保留下来。
+    private static List<Entry> gatherAdditions(State state) {
+        if (state.ordered != null) return new ArrayList<>(state.pending);
+        List<Entry> additions = new ArrayList<>();
+        for (Map.Entry<Long, Set<Long>> chunk : state.completed.entrySet()) {
+            for (long fingerprint : chunk.getValue()) additions.add(new Entry(chunk.getKey(), fingerprint));
+        }
+        return additions;
+    }
+
+    // 完工与拒建的两份 v3 台账共用原有顺序和格式。
+    private static String encode(List<Entry> entries) {
+        StringBuilder output = new StringBuilder("# RoadWeaver constructed road chunks\n");
+        output.append("schema=").append(SCHEMA).append('\n');
+        for (Entry entry : entries) {
+            output.append("entry=")
+                    .append(ChunkPos.getX(entry.chunkKey())).append(',')
+                    .append(ChunkPos.getZ(entry.chunkKey())).append(',')
+                    .append(entry.roadFingerprint()).append('\n');
+        }
+        return output.toString();
+    }
+
+    private static boolean revoke(State state, Path path, Map<Long, Set<Long>> roadIdsByChunk,
+                                  Set<Long> reopenedChunks) {
+        synchronized (state) {
+            if (state.readFailure) return false;
+            List<Entry> removed = new ArrayList<>();
+            roadIdsByChunk.forEach((chunk, requested) -> {
+                Set<Long> existing = state.completed.get(chunk);
+                if (existing != null) {
+                    for (long fingerprint : requested) {
+                        if (existing.contains(fingerprint)) removed.add(new Entry(chunk, fingerprint));
+                    }
+                }
+            });
+            // 先查受影响的区块，没命中时不用遍历和写入整份台账。
+            if (removed.isEmpty()) return true;
+            List<Entry> additions = gatherAdditions(state);
+            additions.sort(ENTRY_ORDER);
+            List<Entry> retained = new ArrayList<>(merge(state.ordered, additions));
+            retained.removeIf(entry -> {
+                Set<Long> requested = roadIdsByChunk.get(entry.chunkKey());
+                return requested != null && requested.contains(entry.roadFingerprint());
+            });
+            try {
+                FileStorageIO.writeStringAtomic(path, encode(retained));
+            } catch (IOException | SecurityException failure) {
+                LOGGER.warn("【撤销施工台账失败，拒绝替换道路版本】 {}", path, failure);
+                return false;
+            }
+            // 持久化成功才更新内存，失败重试仍能找到旧施工项。
+            state.ordered = retained;
+            state.pending.clear();
+            state.dirty.set(false);
+            for (Entry entry : removed) {
+                Set<Long> existing = state.completed.get(entry.chunkKey());
+                existing.remove(entry.roadFingerprint());
+                if (existing.isEmpty()) state.completed.remove(entry.chunkKey());
+                reopenedChunks.add(entry.chunkKey());
+            }
+            return true;
         }
     }
 
@@ -197,6 +256,13 @@ public final class RoadConstructionLedger {
             return completed.isComplete(chunk, fingerprint) || abandoned.isComplete(chunk, fingerprint);
         }
 
+        boolean revokeForReplacement(Map<Long, Set<Long>> roadIdsByChunk, Set<Long> reopenedChunks) {
+            // 先确认两份台账都能读，避免已知故障时改写另一份。部分写成功后只会让旧路补建。
+            return isAvailable(System.nanoTime())
+                    && revoke(completed, directory.resolve(FILE_NAME), roadIdsByChunk, reopenedChunks)
+                    && revoke(abandoned, directory.resolve(GAPS_FILE_NAME), roadIdsByChunk, reopenedChunks);
+        }
+
         void flush() {
             RoadConstructionLedger.flush(completed, () -> directory.resolve(FILE_NAME));
             RoadConstructionLedger.flush(abandoned, () -> directory.resolve(GAPS_FILE_NAME));
@@ -205,9 +271,9 @@ public final class RoadConstructionLedger {
 
     static State load(Path path) {
         State state = new State();
-        // notExists 为 false 还可能是权限未知，必须真实读取后才能决定是否降级。
-        if (Files.notExists(path)) return state;
         try {
+            // notExists 为 false 还可能是权限未知，必须真实读取后才能决定是否降级。
+            if (Files.notExists(path)) return state;
             List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
             int schema = 0;
             List<Entry> entries = new ArrayList<>();

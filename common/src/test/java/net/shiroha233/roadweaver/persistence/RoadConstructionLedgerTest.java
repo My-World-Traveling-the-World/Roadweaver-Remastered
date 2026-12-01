@@ -3,7 +3,9 @@ package net.shiroha233.roadweaver.persistence;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
@@ -109,6 +111,90 @@ class RoadConstructionLedgerTest {
         assertFalse(reopened.completed().isComplete(chunk, 200));
         assertFalse(reopened.isSettled(chunk, 201));
         assertEquals(completedContents, Files.readString(completedPath));
+    }
+
+    @Test
+    void 替换道路只撤销命中的区块及道路并且重开仍生效() {
+        var completeChunk = new ChunkPos(-3, 7);
+        var abandonedChunk = new ChunkPos(4, -1);
+        var unmatchedChunk = new ChunkPos(9, 2);
+        var world = RoadConstructionLedger.openWorld(directory);
+        world.completed().markComplete(completeChunk, 100);
+        world.completed().markComplete(completeChunk, 200);
+        world.completed().markComplete(unmatchedChunk, 100);
+        world.abandoned().markComplete(abandonedChunk, 100);
+        world.abandoned().markComplete(abandonedChunk, 300);
+        world.flush();
+        // 待刷盘的其他施工结果也要随这次提交保留。
+        world.completed().markComplete(completeChunk, 400);
+        var reopenedChunks = new HashSet<Long>();
+        assertTrue(world.revokeForReplacement(Map.of(
+                completeChunk.toLong(), Set.of(100L),
+                abandonedChunk.toLong(), Set.of(100L),
+                unmatchedChunk.toLong(), Set.of(999L)), reopenedChunks));
+        assertEquals(Set.of(completeChunk.toLong(), abandonedChunk.toLong()), reopenedChunks);
+        assertFalse(world.isSettled(completeChunk, 100));
+        assertFalse(world.isSettled(abandonedChunk, 100));
+
+        // 撤销后的常规刷盘不能从排序快照复活旧道路。
+        world.abandoned().markComplete(abandonedChunk, 500);
+        world.flush();
+        var reopened = RoadConstructionLedger.openWorld(directory);
+        assertFalse(reopened.isSettled(completeChunk, 100));
+        assertFalse(reopened.isSettled(abandonedChunk, 100));
+        assertTrue(reopened.completed().isComplete(completeChunk, 200));
+        assertTrue(reopened.completed().isComplete(completeChunk, 400));
+        assertTrue(reopened.abandoned().isComplete(abandonedChunk, 300));
+        assertTrue(reopened.abandoned().isComplete(abandonedChunk, 500));
+        assertTrue(reopened.completed().isComplete(unmatchedChunk, 100));
+    }
+
+    @Test
+    void 第二份台账写失败会拒绝替换且可以完整重试() throws Exception {
+        var completeChunk = new ChunkPos(-3, 7);
+        var abandonedChunk = new ChunkPos(4, -1);
+        var world = RoadConstructionLedger.openWorld(directory);
+        world.completed().markComplete(completeChunk, 100);
+        world.abandoned().markComplete(abandonedChunk, 100);
+        world.flush();
+        Path abandonedFile = directory.resolve("abandoned-chunks-v3.txt");
+        Path backup = Files.move(abandonedFile, directory.resolve("abandoned-backup.txt"));
+        // 非空目录不能被临时文件替换，制造跨平台的实际落盘失败。
+        Path blockingFile = Files.writeString(Files.createDirectory(abandonedFile).resolve("blocked"), "occupied");
+        var roadIds = Map.of(completeChunk.toLong(), Set.of(100L), abandonedChunk.toLong(), Set.of(100L));
+        var reopenedChunks = new HashSet<Long>();
+
+        assertFalse(world.revokeForReplacement(roadIds, reopenedChunks));
+        assertEquals(Set.of(completeChunk.toLong()), reopenedChunks);
+        assertFalse(RoadConstructionLedger.openWorld(directory).completed().isComplete(completeChunk, 100));
+        assertTrue(world.isSettled(abandonedChunk, 100), "失败时必须保留待撤销的旧项");
+
+        Files.delete(blockingFile);
+        Files.delete(abandonedFile);
+        Files.move(backup, abandonedFile);
+        assertTrue(RoadConstructionLedger.openWorld(directory).isSettled(abandonedChunk, 100));
+        assertTrue(world.revokeForReplacement(roadIds, reopenedChunks));
+        assertEquals(Set.of(completeChunk.toLong(), abandonedChunk.toLong()), reopenedChunks);
+        assertFalse(RoadConstructionLedger.openWorld(directory).isSettled(abandonedChunk, 100));
+    }
+
+    @Test
+    void 任一台账读取失败时两份台账都不可撤销() throws Exception {
+        var chunk = new ChunkPos(-3, 7);
+        var world = RoadConstructionLedger.openWorld(directory);
+        world.completed().markComplete(chunk, 100);
+        world.flush();
+        Path completedFile = directory.resolve("constructed-chunks-v3.txt");
+        Path abandonedFile = directory.resolve("abandoned-chunks-v3.txt");
+        byte[] before = Files.readAllBytes(completedFile);
+        // 即使完工台账可读，也不能让未知的拒建记录掩盖替换后的道路。
+        Files.writeString(abandonedFile, "schema=3\nentry=bad,7,100\n");
+        var degraded = RoadConstructionLedger.openWorld(directory);
+        var reopenedChunks = new HashSet<Long>();
+        assertFalse(degraded.revokeForReplacement(Map.of(chunk.toLong(), Set.of(100L)), reopenedChunks));
+        assertTrue(reopenedChunks.isEmpty());
+        assertTrue(degraded.completed().isComplete(chunk, 100));
+        assertArrayEquals(before, Files.readAllBytes(completedFile));
     }
 
     @Test
