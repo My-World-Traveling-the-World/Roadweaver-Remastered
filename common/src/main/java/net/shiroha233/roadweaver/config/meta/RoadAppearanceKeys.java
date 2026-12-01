@@ -146,9 +146,9 @@ public final class RoadAppearanceKeys {
 
             ConfigKey.bool("forcedClearProtected", true,
                     ConfigCategory.CROSSING, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
-                    "桥面上方强制净空",
-                    "Force bridge overhead clearance",
-                    "只影响桥面上方净空遇到受保护方块时的处理，不是取消长城、巨树及结构整列保护的总开关。",
+                    "额外清障",
+                    "Extra clearance",
+                    "开启后可额外削平桥面、清理桥侧，并在普通道路削凸起时允许清除受保护方块。桥面必需净空始终检查保护。",
                     ""),
 
             ConfigKey.bool("landTunnelEnabled", true,

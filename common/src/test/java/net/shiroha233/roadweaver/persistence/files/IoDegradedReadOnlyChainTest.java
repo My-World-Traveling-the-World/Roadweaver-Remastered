@@ -25,10 +25,16 @@ public final class IoDegradedReadOnlyChainTest {
             var route = java.util.UUID.randomUUID();
             if (!StructureFileStorage.claimPlayerEdges(healthy, route, java.util.List.of(reverse, manual, manual))
                     .equals(java.util.List.of(manual))) throw new AssertionError("逆向自动路与重复分段不得占为己有");
+            // 同 UUID 二次提交后重读真实文件，旧的已接纳分段不能丢。
+            var extension = new net.shiroha233.roadweaver.core.model.StructureConnection(c,
+                    new net.minecraft.core.BlockPos(64, 70, 0));
+            if (!StructureFileStorage.claimPlayerEdges(healthy, route, java.util.List.of(manual, extension))
+                    .equals(java.util.List.of(extension))) throw new AssertionError("第二次提交只新增一段");
             StructureFileStorage.writeFileState(second, healthy);
             var reloaded = StructureFileStorage.readFileState(second, false);
-            if (!java.util.Set.of(StructureFileStorage.playerEdge(manual)).equals(StructureFileStorage.acceptedPlayerEdges(reloaded, route)))
-                throw new AssertionError("重开后必须只恢复本次接纳的段");
+            if (!java.util.Set.of(StructureFileStorage.playerEdge(manual), StructureFileStorage.playerEdge(extension))
+                    .equals(StructureFileStorage.acceptedPlayerEdges(reloaded, route)))
+                throw new AssertionError("重开后必须恢复两次接纳的分段，且不占有自动道路");
             if (!"world-b".equals(reloaded.meta.get("sentinel")))
                 throw new AssertionError("另一存档必须正常读写");
             Files.delete(first);

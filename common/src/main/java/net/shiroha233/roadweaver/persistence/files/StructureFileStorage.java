@@ -173,9 +173,18 @@ public final class StructureFileStorage {
             if (!isSuppressed(state, c.from(), c.to()) && occupied.add(PlannedPathKey.of(c))) accepted.add(c);
         }
         if (accepted.isEmpty()) return List.of();
+        var previous = acceptedPlayerEdges(state, route);
+        var claims = new java.util.LinkedHashSet<String>();
+        if (previous != null && !previous.isEmpty()) {
+            // 重新提交只增加新段。此前仍在连接表里的手绘段重开后仍要找回归属。
+            for (var connection : state.connections) {
+                String edge = playerEdge(connection);
+                if (previous.contains(edge)) claims.add(edge);
+            }
+        }
+        for (var connection : accepted) claims.add(playerEdge(connection));
         state.connections.addAll(accepted);
-        state.meta.put("player_route_edges:" + route, accepted.stream().map(StructureFileStorage::playerEdge)
-                .collect(java.util.stream.Collectors.joining(";")));
+        state.meta.put("player_route_edges:" + route, String.join(";", claims));
         return accepted;
     }
 

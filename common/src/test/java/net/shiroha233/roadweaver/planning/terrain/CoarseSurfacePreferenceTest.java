@@ -272,6 +272,14 @@ final class CoarseSurfacePreferenceTest {
     }
 
     @Test void confirmedHighGateKeepsTheMeasuredClimbDeficit() {
+        assertHighGateSelection(false);
+    }
+
+    @Test void confirmedHighGateDoesNotReplaceABuildableOriginalApproach() {
+        assertHighGateSelection(true);
+    }
+
+    private void assertHighGateSelection(boolean originalIsBuildable) {
         var grid = config();
         grid.setPathGridStep(4);
         var terrain = new QuantizedSlope(x -> x == 16 ? 63 : 64, 24, 4);
@@ -287,14 +295,22 @@ final class CoarseSurfacePreferenceTest {
             planning.setCoarseHeightAwareEnabled(false);
             var streams = StreamsReflowingCompat.openSession(null);
             var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection, grid,
-                    null, terrain, village, outside, 4, (a, b, width, level, cache, field, cfg) ->
-                            PathResult.raw(IntStream.rangeClosed(0, 4).map(i -> 16 - 4 * i)
-                                    .mapToObj(x -> new BlockPos(x, field.height(x, 0), 0)).toList()),
+                    null, terrain, village, outside, 4, (a, b, width, level, cache, field, cfg) -> {
+                        // 同一地形里旧口可平接时，才应放弃这个已经确认但太高的新村口。
+                        if (a.equals(village) && !originalIsBuildable) return null;
+                        return PathResult.raw(IntStream.rangeClosed(0, a.getX() / 4).map(i -> a.getX() - 4 * i)
+                                .mapToObj(x -> new BlockPos(x, field.height(x, 0), 0)).toList());
+                    },
                     streams, box, null, point -> point.getX() == 16 && point.getZ() == 0 ? 76 : null));
             assertNotNull(draft.path());
-            assertEquals(gate, draft.path().getFirst());
             assertEquals(outside, draft.path().getLast());
-            assertTrue(draft.deficit() >= 4.0D, "粗网格的低地不能掩盖真实村口的爬升预算");
+            if (originalIsBuildable) {
+                assertEquals(village, draft.path().getFirst());
+                assertEquals(0.0D, draft.deficit(), "外层只能收到入选旧口的坡度缺口");
+            } else {
+                assertEquals(gate, draft.path().getFirst());
+                assertTrue(draft.deficit() >= 4.0D, "粗网格的低地不能掩盖真实村口的爬升预算");
+            }
         } finally {
             planning.setCoarseHeightAwareEnabled(saved);
             RouteProfileTendency.clear(connection);

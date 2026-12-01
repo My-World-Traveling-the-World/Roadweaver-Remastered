@@ -537,14 +537,13 @@ public final class RoadConstructionVolumePlanner {
         LongOpenHashSet templateChunks = null;
         if (templatePlan != null && !templatePlan.blocks().isEmpty()) {
             // 模板写入之前还会清理自己的路幅。只查模板实际接受的区块，避免把原弦或拒建块的净空算进去。
-            boolean clear = context.config().roadAppearance().forcedClearProtected();
             templateChunks = new LongOpenHashSet();
             for (BlockPos block : templatePlan.blocks()) {
                 if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_TEMPLATE,
                         block.getX(), block.getZ(), block.getY(), block.getY()))) return false;
                 templateChunks.add(ChunkPos.asLong(block));
             }
-            if (clear && !visitTemplateHeadroom(line, segment, profile[index], index,
+            if (!visitTemplateHeadroom(line, segment, profile[index], index,
                     AboveColumnClearer.bridgeHeadroom(context.config()), templateChunks, visitor)) return false;
             if (pierSweeps != null) pierSweeps.visit(line, templateChunks, profile[index], index);
         }

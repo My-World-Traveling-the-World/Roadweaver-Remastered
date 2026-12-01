@@ -293,11 +293,11 @@ public final class AboveColumnClearer {
         return removals == null ? 0 : removeTopDown(world, removals);
     }
 
-    /** 模板只在开启强清时额外处理路幅，否则只放置模板本身的体素。 */
+    /** 关闭额外整坡仍需清理必需净空，否则桥头可能铺成却无法走过。 */
     public static boolean clearTemplateBridgeHeadroom(WorldGenLevel world, List<BlockPos> surfaceColumns,
                                                        RoadData road, ModConfig cfg) {
-        return !cfg.roadAppearance().forcedClearProtected()
-                || clearBridgeHeadroom(world, surfaceColumns, road, bridgeHeadroom(cfg), true);
+        return clearBridgeHeadroom(world, surfaceColumns, road, bridgeHeadroom(cfg),
+                cfg.roadAppearance().forcedClearProtected());
     }
 
     /**

@@ -148,6 +148,31 @@ public final class RoadQualityGameTests implements FabricGameTest {
     }
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void templateBridgeStillNeedsHeadroomWithExtraClearingOff(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var floor = helper.absolutePos(new BlockPos(1, 15, 1));
+        var natural = floor.east(2);
+        var protectedColumn = floor.east(4);
+        var config = new ModConfig();
+        config.bridge().setClearHeight(4);
+        config.roadAppearance().setForcedClearProtected(false);
+        level.setBlockAndUpdate(floor, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(natural, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(natural.above(4), Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(protectedColumn.above(2), Blocks.BEDROCK.defaultBlockState());
+        // 先核对必需净空受阻时整站不写，再核对普通障碍和额外土方的边界。
+        if (AboveColumnClearer.clearTemplateBridgeHeadroom(level, List.of(floor, protectedColumn), null, config)
+                || !level.getBlockState(floor).is(Blocks.STONE)) {
+            helper.fail("关闭额外清障后遗漏模板桥必需净空的保护");
+        }
+        if (!AboveColumnClearer.clearTemplateBridgeHeadroom(level, List.of(natural), null, config)
+                || !level.isEmptyBlock(natural) || !level.getBlockState(natural.above(4)).is(Blocks.STONE)) {
+            helper.fail("必需净空应清除，净空之外的土方应保留");
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void proceduralBridgeSideClearancePreservesDeckAndStaysWithinItsChunk(GameTestHelper helper) {
         var level = helper.getLevel();
         var anchor = helper.absolutePos(new BlockPos(1, 12, 1));

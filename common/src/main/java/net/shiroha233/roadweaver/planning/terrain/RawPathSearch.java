@@ -45,12 +45,15 @@ final class RawPathSearch {
     }
 
     static Draft measure(java.util.function.Supplier<List<BlockPos>> search) {
+        double[] previous = DRAFT_DEFICIT.get();
         double[] deficit = new double[1];
         DRAFT_DEFICIT.set(deficit);
         try {
             return new Draft(search.get(), deficit[0]);
         } finally {
-            DRAFT_DEFICIT.remove();
+            // 换口要单独衡量候选，返回后外层仍需收到入选草稿的缺口。
+            if (previous == null) DRAFT_DEFICIT.remove();
+            else DRAFT_DEFICIT.set(previous);
         }
     }
 
@@ -134,11 +137,21 @@ final class RawPathSearch {
             approachConfig.setCorridorBan(villageBan);
             // 只覆盖换口时确认过的列。寻路、坡度评估与草图沿用同一份高程和干湿。
             var approachTerrain = new ConfirmedLandingTerrain(terrain, movedEntry ? entry : null, movedExit ? exit : null);
-            var path = solve(level, connection, approachConfig, cache, approachTerrain, entry, exit, step, pathfinder, rivers);
-            if (path != null && !villageBan.intersectsPath(path)) {
-                LOGGER.info("【粗规划已采用新的村庄入口】 from={} to={} approachFrom={} approachTo={}",
-                        connection.from(), connection.to(), entry, exit);
-                return path;
+            Draft moved = measure(() -> searchCandidate(level, connection, approachConfig, cache, approachTerrain,
+                    entry, exit, step, pathfinder, rivers));
+            if (moved.path() != null && !villageBan.intersectsPath(moved.path())) {
+                // 只有新口接不上坡才多搜一次，保住原入口可走的路线。
+                if (moved.needsWiderSearch()) {
+                    var movedTendency = RouteProfileTendency.get(connection);
+                    Draft original = measure(() -> searchCandidate(level, connection, config, cache, terrain,
+                            start, end, step, pathfinder, rivers));
+                    if (original.path() != null && original.deficit() <= moved.deficit())
+                        return publishDraft(original);
+                    RouteProfileTendency.set(connection, movedTendency);
+                }
+                LOGGER.info("【粗规划已采用新的村庄入口】 from={} to={} approachFrom={} approachTo={} slopeDeficit={}",
+                        connection.from(), connection.to(), entry, exit, moved.deficit());
+                return publishDraft(moved);
             }
         }
         return solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
@@ -146,6 +159,21 @@ final class RawPathSearch {
 
     // 保留注入的寻路器，使离线回归能走同一套地表与洞内候选比较。
     static List<BlockPos> solve(ServerLevel level, StructureConnection connection,
+            PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
+            BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession streams) {
+        return publishDraft(measure(() -> searchCandidate(level, connection, config, cache, terrain,
+                start, end, step, pathfinder, streams)));
+    }
+
+    private static List<BlockPos> publishDraft(Draft draft) {
+        double[] measured = DRAFT_DEFICIT.get();
+        if (measured != null) measured[0] = draft.deficit();
+        // 只有入选草稿接不上坡时才让下一遍重算。
+        if (draft.deficit() > 0.0D) InitialBandSolveReuse.skipDraftCapture();
+        return draft.path();
+    }
+
+    private static List<BlockPos> searchCandidate(ServerLevel level, StructureConnection connection,
             PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
             BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession streams) {
             PathResult result = searchWithHardBuildingObstacles(
@@ -675,8 +703,6 @@ final class RawPathSearch {
         int[] counts = profile.sketch().stationCounts();
         double[] measured = DRAFT_DEFICIT.get();
         if (measured != null) measured[0] = profile.sketch().gradeDeficit();
-        // 有坡度缺口的粗稿只能当精修候选，第二遍补扫后仍应重新比较盘山与桥隧。
-        if (profile.sketch().gradeDeficit() > 0.0D) InitialBandSolveReuse.skipDraftCapture();
         LOGGER.info("【粗规划走廊草图】 road={} culvert={} shortCrossing={} bridge={} tunnel={} slopeDeficit={} start={} end={}",
                 counts[0], counts[1], counts[2], counts[3], counts[4], profile.sketch().gradeDeficit(),
                 profile.stations().isEmpty() ? null : profile.stations().getFirst(),

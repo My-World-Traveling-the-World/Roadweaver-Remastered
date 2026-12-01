@@ -116,9 +116,9 @@ final class FinalConstructionFootprintTest {
                 FootprintStructureFixture.snapshot(obstruction.atY(72)), road, context).safe());
         assertTrue(FinalRoadStructureValidator.validate(
                 FootprintStructureFixture.snapshot(new BlockPos(64, 71, 0)), road, context).safe());
-        // 只移动需清理的高空保护块，桥面上的真实碰撞仍应拒绝。
+        // 整坡开关只影响额外施工，不能让保护终验漏掉必需的净空。
         cfg.roadAppearance().setForcedClearProtected(false);
-        assertTrue(FinalRoadStructureValidator.validate(snapshot, road, context).safe());
+        assertFalse(FinalRoadStructureValidator.validate(snapshot, road, context).safe());
         assertFalse(FinalRoadStructureValidator.validate(
                 FootprintStructureFixture.snapshot(obstruction.atY(63)), road, context).safe());
     }
