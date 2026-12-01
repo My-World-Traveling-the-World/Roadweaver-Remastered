@@ -287,14 +287,41 @@ final class CoarseSurfacePreferenceTest {
         var shared = new net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator.Cluster(320, 0, 72, List.of());
         var tooClose = new net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator.Cluster(8, 0, 72, List.of());
         var tooDeep = new net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator.Cluster(320, 0, 20, List.of());
-        var pressed = CoarseCorridorPlanningAdapter.chooseSharedDraft(first, first, shared, 8);
+        var pressed = CrossingNegotiation.chooseSharedDraft(first, first, shared, 8);
         assertNotNull(pressed);
         assertEquals(72, pressed.get(40).getY());
         assertEquals(route.getFirst(), pressed.getFirst());
         assertEquals(route.getLast(), pressed.getLast());
-        assertNull(CoarseCorridorPlanningAdapter.chooseSharedDraft(first, poor, shared, 8));
-        assertNull(CoarseCorridorPlanningAdapter.chooseSharedDraft(first, first, tooClose, 8));
-        assertNull(CoarseCorridorPlanningAdapter.chooseSharedDraft(first, first, tooDeep, 8));
+        assertNull(CrossingNegotiation.chooseSharedDraft(first, poor, shared, 8));
+        assertNull(CrossingNegotiation.chooseSharedDraft(first, first, tooClose, 8));
+        assertNull(CrossingNegotiation.chooseSharedDraft(first, first, tooDeep, 8));
+    }
+
+    @Test void serialCrossingKeepsTheOriginalRouteAndTendencyWhenTheRampFails() {
+        // 共享甲板比两岸低 50 格，32 站的压坡窗口不够接回原水平路。
+        var route = IntStream.rangeClosed(0, 80).mapToObj(x -> new BlockPos(x, 70, 0)).toList();
+        var connection = new StructureConnection(route.getFirst(), route.getLast());
+        var firstPass = java.util.Map.of(connection, new RawPathSearch.Draft(route, 0));
+        var paths = new java.util.HashMap<StructureConnection, List<BlockPos>>();
+        paths.put(connection, route);
+        var attract = net.shiroha233.roadweaver.pathfinding.impl.CorridorAttract.aroundPoint(40, 0, 8, 0.8);
+        var cluster = new net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator.Cluster(40, 0, 20, List.of());
+        var agreement = new CrossingNegotiation.Agreement(
+                java.util.Map.of(connection, attract), java.util.Map.of(connection, cluster), 1, 1);
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        RouteProfileTendency.set(connection, RouteProfileTendency.Tendency.BRIDGE_FIRST);
+        try {
+            CrossingNegotiation.rerouteSerially(List.of(connection), agreement, (edge, corridor) -> {
+                attempts.incrementAndGet();
+                RouteProfileTendency.set(edge, RouteProfileTendency.Tendency.TUNNEL_FIRST);
+                return route;
+            }, firstPass, paths, 1);
+            assertEquals(1, attempts.get(), "必须执行第二轮才能检验拒绝行为");
+            assertSame(route, paths.get(connection));
+            assertEquals(RouteProfileTendency.Tendency.BRIDGE_FIRST, RouteProfileTendency.get(connection));
+        } finally {
+            RouteProfileTendency.clear(connection);
+        }
     }
 
     private void assertHighGateSelection(boolean originalIsBuildable) {

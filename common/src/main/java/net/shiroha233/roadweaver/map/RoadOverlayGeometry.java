@@ -4,14 +4,13 @@ package net.shiroha233.roadweaver.map;
 import java.util.*;
 import net.shiroha233.roadweaver.api.outgoing.RoadOverlayApi.*;
 import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 
 /** 复用施工跨度掩码，缺口和让给捐赠路的区间不得被显示层重新连起来。 */
 public final class RoadOverlayGeometry {
     private RoadOverlayGeometry() {}
     public static List<Line> convert(RoadData road) {
         var stations=road.roadSegmentList();if(stations.size()<2)return List.of();
-        var masks=ConstructionSpanMasks.of(road,0);
+        var masks=RoadMapGeometry.constructionMasks(road);
         var result=new ArrayList<Line>();var run=new ArrayList<Point>();Kind current=null;
         for(int i=1;i<stations.size();i++) {
             if(masks.networkReuseAt(i-1)||masks.networkReuseAt(i)||masks.protectedGapAt(i-1)||masks.protectedGapAt(i)) {

@@ -16,7 +16,6 @@ import net.shiroha233.roadweaver.pathfinding.impl.CorridorAttract;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegionSampler;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
-import net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -236,7 +235,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 try {
                     var draft = RawPathSearch.measure(() -> CorridorAttract.withScoped(routeAttract,
                             () -> RawPathSearch.find(request.level(), routeConnection, routeConfig, cache, terrain)));
-                    var resolved = chooseSharedDraft(firstDrafts.get(routeConnection), draft,
+                    var resolved = CrossingNegotiation.chooseSharedDraft(firstDrafts.get(routeConnection), draft,
                             agreement.clusterFor(routeConnection), terrain.step());
                     if (resolved != null) replanned.put(routeConnection,
                             new SharedDraft(resolved, RouteProfileTendency.get(routeConnection)));
@@ -273,36 +272,6 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
     }
 
     private record SharedDraft(List<BlockPos> path, RouteProfileTendency.Tendency tendency) {}
-
-    static List<BlockPos> chooseSharedDraft(RawPathSearch.Draft first, RawPathSearch.Draft candidate,
-            CrossingNegotiator.Cluster cluster, int terrainStep) {
-        var path = candidate.path();
-        // 共桥属于优化尝试。粗搜已经知道接不上坡时，不能顶替缺口更小的原路。
-        if (path == null || path.size() < 2 || !Double.isFinite(candidate.deficit())
-                || first != null && candidate.deficit() > first.deficit()) return null;
-        var pressed = CrossingNegotiation.pressToSharedDeck(path, cluster, terrainStep);
-        if (pressed == path) return path;
-        // 压坡必须保留已选入口。只检查新增的陡坎，草稿原有高度随后仍需精修。
-        if (!pressed.getFirst().equals(path.getFirst()) || !pressed.getLast().equals(path.getLast())) return null;
-        var appearance = ConfigService.get().roadAppearance();
-        boolean arc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
-        double grade = CoarseHeightAwarePlanner.maxGradeFraction();
-        if (appearance.slopeLimitEnabled())
-            grade = Math.min(grade, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D);
-        for (int i = 1; i < path.size(); i++) {
-            int rise = Math.abs(pressed.get(i).getY() - pressed.get(i - 1).getY());
-            int before = Math.abs(path.get(i).getY() - path.get(i - 1).getY());
-            if (rise > before && rise > Math.ceil(grade
-                    * CoarseRouteSketch.gradeDistance(path.get(i - 1), path.get(i), arc))) return null;
-            if (i > 1 && terrainStep == 1 && appearance.slopeLimitEnabled()) {
-                int riseOverTwo = Math.abs(pressed.get(i).getY() - pressed.get(i - 2).getY());
-                int beforeOverTwo = Math.abs(path.get(i).getY() - path.get(i - 2).getY());
-                if (riseOverTwo > beforeOverTwo
-                        && riseOverTwo > Math.max(1, appearance.maxSlopeStepPerTwoSegments())) return null;
-            }
-        }
-        return pressed;
-    }
 
     /**
      * {@code [PATH-REUSE]} 诊断行（0.9.056 起）。

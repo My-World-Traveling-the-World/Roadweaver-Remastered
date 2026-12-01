@@ -10,6 +10,7 @@ import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile;
 import net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorAttract;
@@ -182,6 +183,7 @@ final class CrossingNegotiation {
     static void rerouteSerially(List<StructureConnection> connections,
                                 Agreement agreement,
                                 RouteSearch search,
+                                Map<StructureConnection, RawPathSearch.Draft> firstPass,
                                 Map<StructureConnection, List<BlockPos>> paths,
                                 int terrainStep) {
         if (connections == null || agreement == null || agreement.isEmpty()
@@ -194,19 +196,57 @@ final class CrossingNegotiation {
             if (Thread.currentThread().isInterrupted()) {
                 throw new java.util.concurrent.CancellationException("crossing re-plan interrupted");
             }
+            var firstTendency = RouteProfileTendency.get(connection);
+            boolean accepted = false;
             try {
-                List<BlockPos> path = search.find(connection, attract);
-                if (path != null && !path.isEmpty()) {
-                    paths.put(connection, pressToSharedDeck(
-                            path, agreement.clusterFor(connection), terrainStep));
+                // 两种调度都检查坡度和入口，避免精修阶段继承一条更难施工的草图。
+                var candidate = RawPathSearch.measure(() -> search.find(connection, attract));
+                var selected = chooseSharedDraft(firstPass.get(connection), candidate,
+                        agreement.clusterFor(connection), terrainStep);
+                if (selected != null) {
+                    paths.put(connection, selected);
+                    accepted = true;
                 }
             } catch (java.util.concurrent.CancellationException cancelled) {
                 throw cancelled;
             } catch (RuntimeException failure) {
                 LOGGER.warn("【道路复用第二轮失败，保留该路首轮路径】 " + "[PATH-REUSE] second pass failed for {}, keeping first-pass path",
                         ownerKey(connection), failure);
+            } finally {
+                // 被拒绝的草图不能改写首轮留给精修的桥隧倾向。
+                if (!accepted) RouteProfileTendency.set(connection, firstTendency);
             }
         }
+    }
+
+    static List<BlockPos> chooseSharedDraft(RawPathSearch.Draft first, RawPathSearch.Draft candidate,
+            CrossingNegotiator.Cluster cluster, int terrainStep) {
+        var path = candidate.path();
+        // 共桥属于优化尝试。粗搜已经知道接不上坡时，不能顶替缺口更小的原路。
+        if (path == null || path.size() < 2 || !Double.isFinite(candidate.deficit())
+                || first != null && candidate.deficit() > first.deficit()) return null;
+        var pressed = pressToSharedDeck(path, cluster, terrainStep);
+        if (pressed == path) return path;
+        // 压坡必须保留已选入口。只检查新增的陡坎，草稿原有高度随后仍需精修。
+        if (!pressed.getFirst().equals(path.getFirst()) || !pressed.getLast().equals(path.getLast())) return null;
+        var appearance = ConfigService.get().roadAppearance();
+        boolean arc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
+        double grade = CoarseHeightAwarePlanner.maxGradeFraction();
+        if (appearance.slopeLimitEnabled())
+            grade = Math.min(grade, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D);
+        for (int i = 1; i < path.size(); i++) {
+            int rise = Math.abs(pressed.get(i).getY() - pressed.get(i - 1).getY());
+            int before = Math.abs(path.get(i).getY() - path.get(i - 1).getY());
+            if (rise > before && rise > Math.ceil(grade
+                    * CoarseRouteSketch.gradeDistance(path.get(i - 1), path.get(i), arc))) return null;
+            if (i > 1 && terrainStep == 1 && appearance.slopeLimitEnabled()) {
+                int riseOverTwo = Math.abs(pressed.get(i).getY() - pressed.get(i - 2).getY());
+                int beforeOverTwo = Math.abs(path.get(i).getY() - path.get(i - 2).getY());
+                if (riseOverTwo > beforeOverTwo
+                        && riseOverTwo > Math.max(1, appearance.maxSlopeStepPerTwoSegments())) return null;
+            }
+        }
+        return pressed;
     }
 
     /** 单侧引道最多压多少站（限幅；喇叭形约束每站最多 1 格，所以也等于最多压多少格）。 */

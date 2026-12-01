@@ -4,32 +4,27 @@ package net.shiroha233.roadweaver.map;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadSpan;
-import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /** 向地图提供只读物理路线视图，避免显示逻辑与施工另算一套。 */
 public final class RoadMapGeometry {
     private RoadMapGeometry() {
     }
 
-    /** NETWORK_REUSE属于捐赠路；返回独立线段且不跨越被让出的区间，避免地图重复铺线。
- *
-     * Returns only the physical route owned by this road. A NETWORK_REUSE
-     * station belongs to the donor road and must not be drawn a second time.
-     * Each returned run is an independent polyline; reused intervals are not
-     * bridged across. The returned Y coordinate is normalized because the map
-     * is horizontal.
-     */
+    /** 两种地图通过同一入口读取施工掩码，缺口与复用跨度按相同规则断开。 */
+    static ConstructionSpanMasks.Masks constructionMasks(RoadData road) {
+        return ConstructionSpanMasks.of(road, 0);
+    }
+
+    /** 将实体道路分为独立折线，保护缺口和捐赠路占地都由施工掩码判定。 */
     public static List<List<BlockPos>> visiblePolylines(RoadData road) {
-        if (road == null || road.roadSegmentList() == null
-                || road.roadSegmentList().size() < 2) return List.of();
+        if (road == null || road.roadSegmentList().size() < 2) return List.of();
         List<RoadSegmentPlacement> segments = road.roadSegmentList();
-        boolean[] reused = spanMask(segments, road.spans(), SpanType.NETWORK_REUSE);
+        // 与斜视图和落块共用端点匹配口径，重排站点后的缺口也必须在地图上断开。
+        var masks = road.spans().isEmpty() ? null : constructionMasks(road);
         ArrayList<List<BlockPos>> result = new ArrayList<>();
         ArrayList<BlockPos> run = new ArrayList<>(segments.size());
         for (int i = 1; i < segments.size(); i++) {
@@ -40,10 +35,8 @@ public final class RoadMapGeometry {
                 appendRun(result, run);
                 continue;
             }
-            if ((reused != null && (reused[i - 1] || reused[i]))) {
-                // A reused run is rendered by its canonical owner. Endpoints
-                // on either side remain visible, so the branch still meets
-                // the shared corridor on the map.
+            if (masks != null && (masks.networkReuseAt(i - 1) || masks.networkReuseAt(i)
+                    || masks.protectedGapAt(i - 1) || masks.protectedGapAt(i))) {
                 appendRun(result, run);
                 continue;
             }
@@ -67,33 +60,5 @@ public final class RoadMapGeometry {
 
     private static BlockPos flatten(BlockPos pos) {
         return new BlockPos(pos.getX(), 0, pos.getZ());
-    }
-
-    private static boolean[] spanMask(List<RoadSegmentPlacement> segments,
-                                       List<RoadSpan> spans,
-                                       SpanType type) {
-        if (segments == null || spans == null || spans.isEmpty()) return null;
-        Map<Long, Integer> indices = new HashMap<>(segments.size() * 2);
-        for (int i = 0; i < segments.size(); i++) {
-            RoadSegmentPlacement segment = segments.get(i);
-            if (segment != null && segment.middlePos() != null) {
-                indices.putIfAbsent(xzKey(segment.middlePos()), i);
-            }
-        }
-        boolean[] mask = new boolean[segments.size()];
-        boolean found = false;
-        for (RoadSpan span : spans) {
-            if (span == null || span.type() != type || span.start() == null || span.end() == null) continue;
-            Integer start = indices.get(xzKey(span.start()));
-            Integer end = indices.get(xzKey(span.end()));
-            if (start == null || end == null) continue;
-            for (int i = Math.min(start, end); i <= Math.max(start, end); i++) mask[i] = true;
-            found = true;
-        }
-        return found ? mask : null;
-    }
-
-    private static long xzKey(BlockPos pos) {
-        return pos == null ? Long.MIN_VALUE : ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
     }
 }

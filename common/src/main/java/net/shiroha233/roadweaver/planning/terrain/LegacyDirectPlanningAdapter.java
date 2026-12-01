@@ -27,6 +27,7 @@ final class LegacyDirectPlanningAdapter implements RoadTerrainPlanningPort {
         PathTerrainField terrain = new CacheBackedTerrainField(request.level(), cache,
                 request.pathfinding().effectivePathGridStep());
         LinkedHashMap<StructureConnection, List<net.minecraft.core.BlockPos>> paths = new LinkedHashMap<>();
+        var firstPass = new LinkedHashMap<StructureConnection, RawPathSearch.Draft>();
         // 0.9.057：① 第一遍（本适配器本来就是逐条串行，保持原样）—— 只收路径，
         // 不再把前面的路的中心线累积成优惠走廊（0.9.056 那样做会引入顺序依赖）。
         try {
@@ -34,10 +35,12 @@ final class LegacyDirectPlanningAdapter implements RoadTerrainPlanningPort {
                 if (Thread.currentThread().isInterrupted()) {
                     throw new java.util.concurrent.CancellationException("direct planning interrupted");
                 }
-                List<net.minecraft.core.BlockPos> path = RawPathSearch.find(
-                        request.level(), connection, request.pathfinding(), cache, terrain);
-                if (path != null && !path.isEmpty()) {
-                    paths.put(connection, path);
+                // 首轮同时保留坡度缺口，供协商后的候选与原路比较。
+                var draft = RawPathSearch.measure(() -> RawPathSearch.find(
+                        request.level(), connection, request.pathfinding(), cache, terrain));
+                if (draft.path() != null && !draft.path().isEmpty()) {
+                    paths.put(connection, draft.path());
+                    firstPass.put(connection, draft);
                 }
             }
             // ② 协商 → ③ 第二遍：只重算拿到共享过河点的路。
@@ -51,7 +54,7 @@ final class LegacyDirectPlanningAdapter implements RoadTerrainPlanningPort {
                             routeConfig.setCorridorAttract(attract);
                             return CorridorAttract.withScoped(attract, () -> RawPathSearch.find(
                                     request.level(), connection, routeConfig, cache, terrain));
-                        }, paths, terrain.step());
+                        }, firstPass, paths, terrain.step());
                 CoarseCorridorPlanningAdapter.logPathReuse(
                         CrossingNegotiation.stats(agreement, paths));
             }

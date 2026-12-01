@@ -71,7 +71,7 @@ generation -> runtime                            17
 generation -> structures                         15
 map -> client                             1
 map -> config                             4
-map -> core                               14
+map -> core                               12
 map -> network                            1
 map -> pathlogic                          2
 map -> persistence                        7
@@ -154,7 +154,7 @@ planning -> map                                5
 planning -> metric                             3
 planning -> network                            5
 planning -> pathfinding                        57
-planning -> pathlogic                          85
+planning -> pathlogic                          84
 planning -> persistence                        29
 planning -> pipeline                           2
 planning -> runtime                            19

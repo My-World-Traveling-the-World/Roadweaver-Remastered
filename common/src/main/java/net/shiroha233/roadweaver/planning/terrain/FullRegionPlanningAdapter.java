@@ -54,6 +54,7 @@ final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
             InitialGenerationProgressTracker.setExactPathPlan(
                     request.connections().size(), "computing_accurate_paths");
             LinkedHashMap<StructureConnection, List<BlockPos>> paths = new LinkedHashMap<>();
+            var firstPass = new LinkedHashMap<StructureConnection, RawPathSearch.Draft>();
             final AccurateTerrainRegion finalRegion = region;
             // 0.9.057：① 第一遍。本适配器本来就是串行的（精度来自 GPU 全区域精采，
             // 并行度不在这里动），所以第一遍保持逐条算完只收路径 —— 不再像 0.9.056 那样
@@ -63,10 +64,12 @@ final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
                     throw new java.util.concurrent.CancellationException("full-region planning interrupted");
                 }
                 try {
-                    List<BlockPos> path = RawPathSearch.find(
-                            request.level(), connection, request.pathfinding(), cache, finalRegion);
-                    if (path != null && !path.isEmpty()) {
-                        paths.put(connection, path);
+                    // 首轮同时保留坡度缺口，供协商后的候选与原路比较。
+                    var draft = RawPathSearch.measure(() -> RawPathSearch.find(
+                            request.level(), connection, request.pathfinding(), cache, finalRegion));
+                    if (draft.path() != null && !draft.path().isEmpty()) {
+                        paths.put(connection, draft.path());
+                        firstPass.put(connection, draft);
                     }
                 } finally {
                     InitialGenerationProgressTracker.recordExactPathDone();
@@ -86,7 +89,7 @@ final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
                             routeConfig.setCorridorAttract(attract);
                             return CorridorAttract.withScoped(attract, () -> RawPathSearch.find(
                                     request.level(), connection, routeConfig, cache, finalRegion));
-                        }, paths, finalRegion.step());
+                        }, firstPass, paths, finalRegion.step());
                 CoarseCorridorPlanningAdapter.logPathReuse(
                         CrossingNegotiation.stats(agreement, paths));
             }

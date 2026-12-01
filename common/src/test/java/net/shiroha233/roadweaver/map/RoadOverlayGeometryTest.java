@@ -31,6 +31,17 @@ class RoadOverlayGeometryTest {
             assertEquals(2,lines.getFirst().points().getLast().x());assertEquals(5,lines.getLast().points().getFirst().x());
         }
     }
+    @Test void overheadMapUsesConstructionGapsAndPreservesAdjacentBridges() {
+        // 缺口端点偏离中心线时，沿用施工的近站规则。同距取最早的第 3、4 站。
+        var shiftedGap = new RoadSpan(new BlockPos(4, 61, 1), new BlockPos(5, 61, 1), SpanType.PROTECTED_GAP);
+        var road = road(List.of(span(0, 2, SpanType.BRIDGE), shiftedGap, span(7, 8, SpanType.NETWORK_REUSE)));
+        var runs = RoadMapGeometry.visiblePolylines(road);
+        assertEquals(List.of(
+                List.of(new BlockPos(0, 0, 0), new BlockPos(1, 0, 0), new BlockPos(2, 0, 0)),
+                List.of(new BlockPos(5, 0, 0), new BlockPos(6, 0, 0))), runs);
+        assertEquals(List.of(), RoadMapGeometry.visiblePolylines(road(List.of(span(0, 8, SpanType.PROTECTED_GAP)))));
+    }
+
     @Test void bridgeCrossingAndTunnelRemainDistinct(){
         for(var item:Map.of(SpanType.BRIDGE,Kind.BRIDGE,SpanType.ROAD_CROSSING,Kind.CROSSING,SpanType.TUNNEL,Kind.TUNNEL).entrySet()){
             var lines=RoadOverlayGeometry.convert(road(List.of(span(2,5,item.getKey()))));
