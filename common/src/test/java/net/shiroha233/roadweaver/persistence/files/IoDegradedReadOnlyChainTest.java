@@ -23,26 +23,30 @@ public final class IoDegradedReadOnlyChainTest {
             var manual = new net.shiroha233.roadweaver.core.model.StructureConnection(b,c);
             healthy.connections.add(auto);
             var route = java.util.UUID.randomUUID();
+            // 接纳前的自动反向边和本次重复提议都不能获得手绘归属。
             if (!StructureFileStorage.claimPlayerEdges(healthy, route, java.util.List.of(reverse, manual, manual), "submitted-first")
                     .equals(java.util.List.of(manual))) throw new AssertionError("逆向自动路与重复分段不得占为己有");
-            // 同 UUID 二次提交后重读真实文件，旧的已接纳分段不能丢。
+            // 模拟用旧版只保存一批的存档，重提时要把旧控制点和旧归属一起保留下来。
+            healthy.meta.remove("player_route_submissions:" + route);
+            healthy.meta.put("player_route_edges:" + route, StructureFileStorage.playerEdge(manual));
+            healthy.meta.put("player_route_submitted:" + route, "submitted-first");
             var extension = new net.shiroha233.roadweaver.core.model.StructureConnection(c,
                     new net.minecraft.core.BlockPos(64, 70, 0));
             if (!StructureFileStorage.claimPlayerEdges(healthy, route, java.util.List.of(manual, extension), "submitted-second")
                     .equals(java.util.List.of(extension))) throw new AssertionError("第二次提交只新增一段");
             StructureFileStorage.writeFileState(second, healthy);
             var reloaded = StructureFileStorage.readFileState(second, false);
-            if (!"submitted-second".equals(StructureFileStorage.submittedPlayerRoute(reloaded, route)))
-                throw new AssertionError("控制点快照要与已接纳施工一起落盘");
+            if (!java.util.List.of(
+                    new StructureFileStorage.PlayerRouteSubmission("submitted-first", java.util.Set.of(StructureFileStorage.playerEdge(manual))),
+                    new StructureFileStorage.PlayerRouteSubmission("submitted-second", java.util.Set.of(StructureFileStorage.playerEdge(extension))))
+                    .equals(PlayerRouteSubmissions.read(reloaded.meta, route)))
+                throw new AssertionError("重开后每批控制点必须和自己接纳的边对应");
             // 文件重读模拟退出，只有主动停止才撤掉手绘续建标记。
             if (!StructureFileStorage.hasPlayerPreload(reloaded, route)) throw new AssertionError("重开必须恢复待施工路线");
             StructureFileStorage.updatePlayerPreload(reloaded, route, false);
             StructureFileStorage.writeFileState(second, reloaded);
             if (StructureFileStorage.hasPlayerPreload(StructureFileStorage.readFileState(second, false), route))
                 throw new AssertionError("主动停止的路线重开不能重新拉区块");
-            if (!java.util.Set.of(StructureFileStorage.playerEdge(manual), StructureFileStorage.playerEdge(extension))
-                    .equals(StructureFileStorage.acceptedPlayerEdges(reloaded, route)))
-                throw new AssertionError("重开后必须恢复两次接纳的分段，且不占有自动道路");
             if (!"world-b".equals(reloaded.meta.get("sentinel")))
                 throw new AssertionError("另一存档必须正常读写");
             Files.delete(first);

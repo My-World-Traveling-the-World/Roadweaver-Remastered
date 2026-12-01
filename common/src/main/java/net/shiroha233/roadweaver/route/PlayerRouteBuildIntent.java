@@ -17,7 +17,8 @@ public final class PlayerRouteBuildIntent {
         var entry = RouteBuildRegistry.lookup(level, conn);
         // 无玩家意图时，生成入口还可以比较自动桥隧方案。
         if (entry == null) return null;
-        var route = forSegment(RouteBuildRegistry.getRoute(level, entry.routeId()), entry.controlPointIndex());
+        // 控制点下标来自接纳这条边的批次，必须从同一批读取桥隧与高度。
+        var route = forSegment(entry.submitted(), entry.controlPointIndex());
         return route == null ? null : generated -> apply(route, conn, generated);
     }
 

@@ -165,12 +165,12 @@ public final class StructureFileStorage {
         return accepted;
     }
 
-    public static synchronized String submittedPlayerRoute(ServerLevel level, java.util.UUID route) {
-        return submittedPlayerRoute(state(level), route);
-    }
+    /** 一批共享原始控制点，因为平滑曲线会用到未被本次接纳的相邻控制点。 */
+    public record PlayerRouteSubmission(String snapshot, Set<String> edges) {}
 
-    static String submittedPlayerRoute(StateData state, java.util.UUID route) {
-        return state.readFailed ? null : state.meta.get("player_route_submitted:" + route);
+    public static synchronized List<PlayerRouteSubmission> playerRouteSubmissions(ServerLevel level, java.util.UUID route) {
+        var state = state(level);
+        return state.readFailed ? List.of() : PlayerRouteSubmissions.read(state.meta, route);
     }
 
     static List<StructureConnection> claimPlayerEdges(StateData state, java.util.UUID route,
@@ -182,20 +182,15 @@ public final class StructureFileStorage {
             if (!isSuppressed(state, c.from(), c.to()) && occupied.add(PlannedPathKey.of(c))) accepted.add(c);
         }
         if (accepted.isEmpty()) return List.of();
-        var previous = acceptedPlayerEdges(state, route);
-        var claims = new java.util.LinkedHashSet<String>();
-        if (previous != null && !previous.isEmpty()) {
-            // 重新提交只增加新段。此前仍在连接表里的手绘段重开后仍要找回归属。
-            for (var connection : state.connections) {
-                String edge = playerEdge(connection);
-                if (previous.contains(edge)) claims.add(edge);
-            }
-        }
-        for (var connection : accepted) claims.add(playerEdge(connection));
+        var acceptedEdges = new java.util.LinkedHashSet<String>();
+        for (var connection : accepted) acceptedEdges.add(playerEdge(connection));
+        // 同一 UUID 可多次提交，每一批只拥有本次实际接纳的边。
+        PlayerRouteSubmissions.append(state.meta, route, () -> {
+            Set<String> existingEdges = new HashSet<>();
+            for (var connection : state.connections) existingEdges.add(playerEdge(connection));
+            return existingEdges;
+        }, acceptedEdges, submittedRoute);
         state.connections.addAll(accepted);
-        state.meta.put("player_route_edges:" + route, String.join(";", claims));
-        // 和接纳清单一起写盘，编辑草稿不能覆盖提交时的控制点。
-        state.meta.put("player_route_submitted:" + route, submittedRoute);
         // 接纳连接与武装施工一起落盘，退出时只撤票，重进才能续建。
         updatePlayerPreload(state, route, true);
         return accepted;
@@ -218,16 +213,6 @@ public final class StructureFileStorage {
     static boolean updatePlayerPreload(StateData state, java.util.UUID route, boolean pending) {
         String key = "player_route_preload:" + route;
         return pending ? state.meta.putIfAbsent(key, "1") == null : state.meta.remove(key) != null;
-    }
-
-    public static synchronized Set<String> acceptedPlayerEdges(ServerLevel level, java.util.UUID route) {
-        return acceptedPlayerEdges(state(level), route);
-    }
-
-    static Set<String> acceptedPlayerEdges(StateData state, java.util.UUID route) {
-        if (state.readFailed) return Set.of();
-        var encoded = state.meta.get("player_route_edges:" + route);
-        return encoded == null ? null : new HashSet<>(List.of(encoded.split(";")));
     }
 
     public static String playerEdge(StructureConnection c) {

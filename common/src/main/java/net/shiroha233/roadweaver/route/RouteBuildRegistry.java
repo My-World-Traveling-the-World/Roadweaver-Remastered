@@ -4,13 +4,16 @@ package net.shiroha233.roadweaver.route;
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import org.jetbrains.annotations.Nullable;
@@ -37,8 +40,11 @@ import org.jetbrains.annotations.Nullable;
  */
 public final class RouteBuildRegistry {
 
-    /** 一个待施工的手绘分段登记项。 */
-    public record Entry(UUID routeId, int controlPointIndex, RouteKind kind) {
+    /** 分段绑定接纳它的控制点版本，否则同一条路线重提会让旧分段读错索引。 */
+    public record Entry(PlayerRoute submitted, int controlPointIndex) {
+        public UUID routeId() {
+            return submitted.id();
+        }
     }
 
     /** 登记表：连接键 → 登记项。键用 {@link PlannedPathKey}，与管线同一套键空间。 */
@@ -59,19 +65,13 @@ public final class RouteBuildRegistry {
     private static final Map<ServerLevel, Map<UUID, java.util.concurrent.atomic.AtomicInteger>>
             ROUTE_TOTALS_BY_LEVEL = Collections.synchronizedMap(new WeakHashMap<>());
 
-    /**
-     * 服务端持有的路线对象，按 id 索引。
-     *
-     * <p>{@link Entry} 里只有 routeId，但 {@code RouteRoadDataPatcher} 需要
-     * **完整的 PlayerRoute**（要读控制点的高度与类型）。所以这里同时存一份路线本体。</p>
-     *
-     * <p>用 {@link ServerLevel} 分区，避免跨维度串味。</p>
-     */
-    private static final Map<ServerLevel, Map<UUID, PlayerRoute>> ROUTES_BY_LEVEL =
+    /** 同一 UUID 有多批施工地块，预加载结案前必须保留所有批次的覆盖范围。 */
+    private record RoutePreloadPlan(PlayerRoute latest, Set<Long> chunks) {}
+
+    private static final Map<ServerLevel, Map<UUID, RoutePreloadPlan>> ROUTES_BY_LEVEL =
             Collections.synchronizedMap(new WeakHashMap<>());
 
-    /** 路线本体（供 patcher 用）。 */
-    private static Map<UUID, PlayerRoute> routes(ServerLevel level) {
+    private static Map<UUID, RoutePreloadPlan> routes(ServerLevel level) {
         return ROUTES_BY_LEVEL.computeIfAbsent(level, k -> new ConcurrentHashMap<>());
     }
 
@@ -123,8 +123,8 @@ public final class RouteBuildRegistry {
      * <p>同时累加历史计数（P2-2）—— 那个计数只在**首次**登记某个键时递增，
      * 重复登记不会重复计数。</p>
      */
-    public static void register(ServerLevel level, StructureConnection connection,
-                                UUID routeId, int controlPointIndex, RouteKind kind) {
+    private static void register(ServerLevel level, StructureConnection connection,
+                                 PlayerRoute submitted, int controlPointIndex) {
         if (level == null || connection == null) {
             return;
         }
@@ -132,7 +132,8 @@ public final class RouteBuildRegistry {
         if (k == null) {
             return;
         }
-        Entry previous = map(level).put(k, new Entry(routeId, controlPointIndex, kind));
+        UUID routeId = submitted.id();
+        Entry previous = map(level).put(k, new Entry(submitted, controlPointIndex));
         // ★ 审计 R3-P2-10：**换了一条路线**用同一个键，也必须为该路线计数。
         //
         // 原判据是 `previous == null` —— 于是「先建 A→B，再画一条 A→B 并提交」
@@ -267,30 +268,27 @@ public final class RouteBuildRegistry {
         RouteBuildProgress.invalidateCache();
     }
 
-    // ─────────────────── 路线本体（供 patcher 使用）───────────────────
-
-    /** 存一条路线的服务端副本。 */
-    public static void putRoute(ServerLevel level, PlayerRoute route) {
-        if (level == null || route == null) {
-            return;
-        }
-        routes(level).put(route.id(), route);
-    }
-
-    /** 取路线的服务端副本。 */
+    /** 最新一批用于预加载起点和状态。各分段的施工意图仍从分段登记读取。 */
     @Nullable
     public static PlayerRoute getRoute(ServerLevel level, UUID id) {
         if (level == null || id == null) {
             return null;
         }
-        return routes(level).get(id);
+        RoutePreloadPlan plan = routes(level).get(id);
+        return plan == null ? null : plan.latest();
     }
 
-    /** 按连接查路线本体（施工时最常用：拿到 connection 就要路线）。 */
+    /** 使用登记该连接的旧控制点版本，避免因共享 UUID 误取后续提交的路线。 */
     @Nullable
     public static PlayerRoute routeFor(ServerLevel level, StructureConnection connection) {
         Entry e = lookup(level, connection);
-        return e == null ? null : getRoute(level, e.routeId());
+        return e == null ? null : e.submitted();
+    }
+
+    /** 返回已接纳路径实际经过的区块，等连接收敛后再按施工台账去掉已完工块。 */
+    public static Set<Long> routeChunks(ServerLevel level, UUID id) {
+        RoutePreloadPlan plan = routes(level).get(id);
+        return plan == null ? Set.of() : plan.chunks();
     }
 
     /** 移除路线本体。 */
@@ -306,16 +304,29 @@ public final class RouteBuildRegistry {
      *
      * @return 登记条数
      */
-    public static int registerPlan(ServerLevel level, UUID routeId, RouteInjector.InjectionPlan plan) {
-        if (level == null || plan == null) {
-            return 0;
-        }
-        int n = 0;
+    public static int registerPlan(ServerLevel level, PlayerRoute submitted, RouteInjector.InjectionPlan plan) {
+        var chunks = new LinkedHashSet<Long>();
         for (RouteInjector.InjectionSegment seg : plan.segments()) {
-            register(level, seg.connection(), routeId, seg.controlPointIndex(), seg.kind());
-            n++;
+            register(level, seg.connection(), submitted, seg.controlPointIndex());
+            // 把控制点区块也保留，防止路径降采样时两端所在的边界块被遗漏。
+            chunks.add(chunkKey(seg.connection().from()));
+            chunks.add(chunkKey(seg.connection().to()));
+            for (BlockPos point : seg.path()) {
+                chunks.add(chunkKey(point));
+            }
         }
-        return n;
+        // 发布不可变并集，施工完成清理单段登记后仍可能需要拉起该批路段的区块。
+        routes(level).compute(submitted.id(), (id, previous) -> {
+            var all = new LinkedHashSet<Long>();
+            if (previous != null) all.addAll(previous.chunks());
+            all.addAll(chunks);
+            return new RoutePreloadPlan(submitted, Collections.unmodifiableSet(all));
+        });
+        return plan.size();
+    }
+
+    private static long chunkKey(BlockPos point) {
+        return ChunkPos.asLong(point.getX() >> 4, point.getZ() >> 4);
     }
 
     /** 当前登记的所有路线 id（用于进度汇报）。 */

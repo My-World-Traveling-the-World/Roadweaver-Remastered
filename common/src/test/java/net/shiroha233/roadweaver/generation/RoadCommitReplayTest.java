@@ -16,11 +16,20 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.core.model.ConstructionGapReport;
 import net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
+import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
+import net.shiroha233.roadweaver.route.PlayerRoute;
+import net.shiroha233.roadweaver.route.PlayerRouteBuildIntent;
+import net.shiroha233.roadweaver.route.RouteBuildRegistry;
+import net.shiroha233.roadweaver.route.RouteBuildService;
+import net.shiroha233.roadweaver.route.RouteKind;
+import net.shiroha233.roadweaver.route.RoutePoint;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
 import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
 import org.junit.jupiter.api.Test;
@@ -188,6 +197,81 @@ class RoadCommitReplayTest {
         });
     }
 
+    @Test void sameRouteIdKeepsEachAcceptedBatchBeforeAndAfterReopen(@TempDir Path root) throws Exception {
+        var start = new BlockPos(0, 80, 0);
+        var shared = new BlockPos(64, 80, 0);
+        var oldCorner = new BlockPos(80, 72, 64);
+        var oldEnd = new BlockPos(128, 72, 64);
+        var newEnd = new BlockPos(96, 80, -64);
+        var original = PlayerRoute.create("旧桥与旧隧道")
+                .append(start, RouteKind.BRIDGE).append(shared, RouteKind.BRIDGE)
+                .append(oldCorner, RouteKind.TUNNEL).append(oldEnd, RouteKind.TUNNEL);
+        // 第二批试图把已接纳的桥改成隧道，另接一条新边。原桥的转角来自旧相邻控制点。
+        var extension = original.removePoint(3).removePoint(2).withName("二次提交")
+                .withSegmentKind(0, RouteKind.TUNNEL).withSegmentKind(1, RouteKind.TUNNEL)
+                .append(newEnd, RouteKind.TUNNEL);
+        assertEquals(original.id(), extension.id());
+        var oldBridge = new StructureConnection(start, shared);
+        var oldTunnel = new StructureConnection(oldCorner, oldEnd);
+        var newTunnel = new StructureConnection(shared, newEnd);
+        var originalPaths = new ArrayList<List<BlockPos>>();
+        inTemporaryWorld(root, level -> {
+            assertEquals(3, RouteBuildService.submit(level, original));
+            originalPaths.add(handDrawnPath(level, oldBridge));
+            assertTrue(originalPaths.getFirst().stream().anyMatch(p -> p.getZ() != 0), "必须用带转角的旧桥验证走线");
+            assertEquals(1, RouteBuildService.submit(level, extension), "第二次只能接纳一条新边");
+            assertAcceptedRoutes(level, original, extension, oldBridge, oldTunnel, newTunnel, originalPaths.getFirst());
+        });
+
+        var edited = extension.replacePoint(2, new RoutePoint(newEnd.offset(32, 5, -32), RouteKind.ROAD));
+        inTemporaryWorld(root, level -> {
+            // 用尚未提交的第三版重开，不能把草稿的路径和高程指派给已接纳连接。
+            assertEquals(4, RouteBuildService.rebuildRegistryFromStorage(level, List.of(edited)));
+            assertAcceptedRoutes(level, original, extension, oldBridge, oldTunnel, newTunnel, originalPaths.getFirst());
+        });
+    }
+
+    private static void assertAcceptedRoutes(ServerLevel level, PlayerRoute first, PlayerRoute later,
+            StructureConnection oldBridge, StructureConnection oldTunnel, StructureConnection newTunnel,
+            List<BlockPos> originalPath) {
+        assertEquals(first.points(), RouteBuildRegistry.routeFor(level, oldBridge).points());
+        assertEquals(first.points(), RouteBuildRegistry.routeFor(level, oldTunnel).points());
+        assertEquals(later.points(), RouteBuildRegistry.routeFor(level, newTunnel).points());
+        assertEquals(originalPath, handDrawnPath(level, oldBridge));
+        // 换线前后的远端分居不同区块，补建不能只取最新路线对象。
+        var candidates = RouteBuildRegistry.routeChunks(level, first.id());
+        assertTrue(candidates.contains(ChunkPos.asLong(8, 4)));
+        assertTrue(candidates.contains(ChunkPos.asLong(6, -4)));
+
+        assertConstructionIntent(level, oldBridge, 80, SpanType.BRIDGE);
+        assertConstructionIntent(level, oldTunnel, 72, SpanType.TUNNEL);
+    }
+
+    private static void assertConstructionIntent(ServerLevel level, StructureConnection connection, int height, SpanType type) {
+        // 自然规划给平地，实际施工入口必须覆盖成该次提交指定的高度和桥隧。
+        assertEquals(connection.from().getZ(), connection.to().getZ());
+        var centers = new ArrayList<RoadSegmentPlacement>();
+        for (int x = connection.from().getX(); x <= connection.to().getX(); x += 2) {
+            var p = new BlockPos(x, 64, connection.from().getZ());
+            centers.add(new RoadSegmentPlacement(p, List.of(p)));
+        }
+        var generated = new RoadData(3, 1, List.of(), List.of(), centers, List.of(),
+                Collections.nCopies(centers.size(), 64), 11, 20);
+        var apply = PlayerRouteBuildIntent.forConnection(level, connection);
+        assertNotNull(apply);
+        var patched = apply.apply(generated);
+        assertEquals(Collections.nCopies(centers.size(), height), patched.targetY());
+        assertEquals(List.of(type), patched.spans().stream().map(RoadSpan::type).toList());
+    }
+
+    private static List<BlockPos> handDrawnPath(ServerLevel level, StructureConnection connection) {
+        // 预置缓存保留当前精度和重试精度，取最后登记的精度核对真实消费口。
+        var cfg = net.shiroha233.roadweaver.config.ConfigService.get().pathfindingCost();
+        var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
+        return PlannedPathCache.find(level, connection, mode, cfg.withPathGridStep(
+                cfg.effectivePathGridStep() == 2 ? 1 : 2)).orElseThrow();
+    }
+
     private static void inTemporaryWorld(Path root, WorldCheck check) throws Exception {
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
@@ -204,6 +288,9 @@ class RoadCommitReplayTest {
             try {
                 check.run(level);
             } finally {
+                RouteBuildRegistry.onWorldLeave(level);
+                PlannedPathCache.clear(level);
+                TerrainSamplingSessions.clear(level);
                 RoadConstructionLedger.close(level);
                 DeferredInitialRoadConstructionService.clear(level);
                 RoadWorldgenPlanCache.clear(level);

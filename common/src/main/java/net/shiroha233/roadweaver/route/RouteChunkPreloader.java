@@ -250,7 +250,9 @@ public final class RouteChunkPreloader {
 
             state.attempts++;
             try {
-                Set<Long> chunks = collectRouteChunks(level, route);
+                // 所有已接纳批次复用注入路径，邻块只为覆盖道路边缘。
+                Set<Long> chunks = expandOneRing(RouteBuildRegistry.routeChunks(level, routeId));
+                LoadedChunkRoadBackfill.filterSettledChunks(level, chunks);
                 if (chunks.isEmpty()) {
                     RouteBuildService.clearSavedPreload(level, routeId);
                     map.remove(routeId, state);
@@ -438,56 +440,6 @@ public final class RouteChunkPreloader {
         return n;
     }
 
-    /**
-     * 收集这条路线经过的区块。
-     *
-     * <p>⚠️ <b>2026-09-25 更正措辞（Codex 指出与实现不符）</b>：
-     * 原注释写「严格：不扩展邻居」，但方法最后会调 {@link #expandOneRing}
-     * 把每个路线区块扩到切比雪夫距离 1 —— **确实会碰到路线未直接踩到的相邻区块**。
-     * 那是为覆盖「道路宽度向两侧溢出约 2~3 格」的边界，但措辞不该说成"不扩展"。</p>
-     *
-     * <p>与用户口径的关系：用户要求「不要多拉区块，道路没有经过的不要拉」——
-     * 这里**没有**做半径正方形扫描（不像 {@code placeLoadedSpawnChunks} 扫 r²），
-     * 只对路线区块扩 1 圈。若用户认为连这 1 圈也算"多拉"，可改回严格模式
-     * （会牺牲跨区块边界处的宽度完整）。</p>
-     *
-     * <h2>为什么用「控制点 + 平滑路径」两层</h2>
-     * <ul>
-     *   <li><b>平滑路径</b>是施工实际走的线 —— 它决定最终铺在哪，
-     *       所以必须包含（否则路会铺到没加载的区块上）。</li>
-     *   <li><b>控制点</b>是玩家亲手放的点。平滑会穿过每个控制点，
-     *       但为稳妥起见一并加入（代价极小，且避免平滑降采样时漏点）。</li>
-     * </ul>
-     */
-    private static Set<Long> collectRouteChunks(ServerLevel level, PlayerRoute route) {
-        Set<Long> chunks = new LinkedHashSet<>();
-        // ① 控制点
-        for (RoutePoint p : route.points()) {
-            if (p != null && p.pos() != null) {
-                addChunk(chunks, p.pos().getX(), p.pos().getZ());
-            }
-        }
-        // ② 平滑路径（施工实际路径）—— 与注入用同一条平滑（yProvider 传 null 只为拿 XZ）
-        try {
-            List<net.minecraft.core.BlockPos> smoothed = RouteSmoother.smooth(route, null);
-            for (net.minecraft.core.BlockPos pos : smoothed) {
-                if (pos != null) {
-                    addChunk(chunks, pos.getX(), pos.getZ());
-                }
-            }
-        } catch (RuntimeException | LinkageError e) {
-            // 平滑失败时至少已有控制点覆盖，不致命
-            LOGGER.warn("手绘路线预加载：平滑路径计算失败，只用控制点确定区块 route={}", route.id(), e);
-        }
-        // ③ 道路宽度会向两侧各溢出约 2~3 格 ⇒ 把路线区块的**紧邻 1 圈**也纳入。
-        //
-        //    这不是"半径扫描"：只是覆盖宽度溢出，避免「路在区块边界缺一条边」。
-        //    代价：单块路线最多变成 9 块候选（3x3）。
-        var candidates = expandOneRing(chunks);
-        LoadedChunkRoadBackfill.filterSettledChunks(level, candidates);
-        return candidates;
-    }
-
     /** 把区块集合向外扩一圈（切比雪夫距离 1）。用于覆盖道路宽度的边界溢出。 */
     private static Set<Long> expandOneRing(Set<Long> chunks) {
         Set<Long> out = new LinkedHashSet<>(chunks.size() * 2);
@@ -501,10 +453,6 @@ public final class RouteChunkPreloader {
             }
         }
         return out;
-    }
-
-    private static void addChunk(Set<Long> chunks, int blockX, int blockZ) {
-        chunks.add(ChunkPos.asLong(blockX >> 4, blockZ >> 4));
     }
 
     /** 排序基准：优先用玩家所在区块（先建玩家看得见的），拿不到就用路线首点。 */

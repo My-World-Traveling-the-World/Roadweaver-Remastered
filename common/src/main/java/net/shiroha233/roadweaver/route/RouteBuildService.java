@@ -102,8 +102,7 @@ public final class RouteBuildService {
         }
         if (accepted.isEmpty()) return 0;
         // 持久化已接纳的连接后才向工作线程发布玩家意图。
-        RouteBuildRegistry.putRoute(level, route);
-        RouteBuildRegistry.registerPlan(level, route.id(), accepted);
+        RouteBuildRegistry.registerPlan(level, route, accepted);
         primePlannedPaths(level, accepted);
         int added = accepted.size();
 
@@ -142,10 +141,10 @@ public final class RouteBuildService {
         return added;
     }
 
-    /** 成功回调也确保路线入队；只登记意图，不能在区块回调里等待或铺路。 */
+    /** 旧批次的结案回调也能唤醒整条路线，但已退出或删除的路线没有有效待办。 */
     public static void preloadRouteChunks(ServerLevel level, PlayerRoute route) {
         if (level != null && route != null
-                && route.equals(RouteBuildRegistry.getRoute(level, route.id()))) {
+                && RouteBuildRegistry.getRoute(level, route.id()) != null) {
             RouteChunkPreloader.enqueuePending(level, route.id());
         }
     }
@@ -334,32 +333,19 @@ public final class RouteBuildService {
         for (PlayerRoute edited : routes) {
             if (edited == null) continue;
             try {
-                String submitted = StructureFileStorage.submittedPlayerRoute(level, edited.id());
-                PlayerRoute route = submitted == null ? edited : PlayerRoute.CODEC.parse(
-                        com.mojang.serialization.JsonOps.INSTANCE, com.google.gson.JsonParser.parseString(submitted))
-                        .getOrThrow(IllegalArgumentException::new).withStatus(RouteStatus.READY);
-                if (!route.isDrawable() || route.status() != RouteStatus.READY && route.status() != RouteStatus.BUILDING)
-                    continue;
-                var admitted = StructureFileStorage.acceptedPlayerEdges(level, route.id());
-                // 路线本体也放回登记表 —— RouteRoadDataPatcher 需要完整 PlayerRoute
-                InjectionPlan plan = RouteInjector.plan(level, route, heightProvider);
-                if (admitted != null) {
-                    // 老档缺少接纳清单；有清单的新提交只恢复成功分段，每个键仅消费一次。
-                    var remaining = new java.util.HashSet<>(admitted);
-                    plan.segments().removeIf(seg -> !remaining.remove(
-                            StructureFileStorage.playerEdge(seg.connection())));
+                var submissions = StructureFileStorage.playerRouteSubmissions(level, edited.id());
+                if (submissions == null) {
+                    // 早期存档没有接纳记录，只能从已提交状态的编辑路线恢复。
+                    total += restoreSubmission(level, edited, null, heightProvider);
+                } else {
+                    for (var submission : submissions) {
+                        total += restoreSubmission(level, edited, submission, heightProvider);
+                    }
                 }
-                if (plan.isEmpty()) continue;
-                RouteBuildRegistry.putRoute(level, route);
-                int n = RouteBuildRegistry.registerPlan(level, route.id(), plan);
-                total += n;
-                // 顺带把路径预置回缓存：重进世界后 PlannedPathCache 可能已被清空
-                // （RoadGenerationService.reset / CacheManager 都会 clearAll），
-                // 不预置的话施工会退回 A* 搜索、位置也不再是玩家画的。
-                primePlannedPaths(level, plan);
-                if (StructureFileStorage.hasPlayerPreload(level, route.id())) {
+                if (StructureFileStorage.hasPlayerPreload(level, edited.id())
+                        && RouteBuildRegistry.getRoute(level, edited.id()) != null) {
                     // 恢复时等连接结算后再按施工台账筛区块，避免重新请求完工块。
-                    RouteChunkPreloader.enqueuePending(level, route.id());
+                    RouteChunkPreloader.enqueuePending(level, edited.id());
                 }
             } catch (Throwable t) {
                 LOGGER.warn("重建手绘路线登记失败 route={}", edited.id(), t);
@@ -370,6 +356,25 @@ public final class RouteBuildService {
                     routes.size(), total);
         }
         return total;
+    }
+
+    private static int restoreSubmission(ServerLevel level, PlayerRoute edited,
+            StructureFileStorage.PlayerRouteSubmission submission, RouteSmoother.HeightProvider heightProvider) {
+        PlayerRoute route = submission == null || submission.snapshot() == null ? edited : PlayerRoute.CODEC.parse(
+                com.mojang.serialization.JsonOps.INSTANCE, com.google.gson.JsonParser.parseString(submission.snapshot()))
+                .getOrThrow(IllegalArgumentException::new).withStatus(RouteStatus.READY);
+        if (!route.isDrawable() || route.status() != RouteStatus.READY && route.status() != RouteStatus.BUILDING) return 0;
+        InjectionPlan plan = RouteInjector.plan(level, route, heightProvider);
+        if (submission != null) {
+            // 先用完整控制点复原曲线，再筛本批实际接纳的边。重复边只消费一次。
+            var remaining = new java.util.HashSet<>(submission.edges());
+            plan.segments().removeIf(seg -> !remaining.remove(StructureFileStorage.playerEdge(seg.connection())));
+        }
+        if (plan.isEmpty()) return 0;
+        int restored = RouteBuildRegistry.registerPlan(level, route, plan);
+        // 重启时需按原批次补回路径缓存，保证施工仍沿着玩家画的走线。
+        primePlannedPaths(level, plan);
+        return restored;
     }
 
     /**
