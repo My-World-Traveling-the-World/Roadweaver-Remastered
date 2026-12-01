@@ -222,7 +222,8 @@ public final class RoadChunkStore implements AutoCloseable {
                 changed = true;
             }
             var reopened = new LinkedHashSet<Long>();
-            if (changed && !publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration, affected, accepted, reopened))
+            if (changed && !publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration,
+                    affected, accepted, Set.of(), reopened))
                 return RoadChunkChanges.EMPTY;
             var delivered = new LinkedHashSet<Long>();
             for (long fingerprint : accepted) delivered.addAll(entries.get(fingerprint).footprint().chunkKeys());
@@ -262,6 +263,7 @@ public final class RoadChunkStore implements AutoCloseable {
             // 复用 Entry 上已缓存的 footprint，不重算、不产生额外磁盘 IO。
             Set<Long> affectedChunks = new LinkedHashSet<>();
             Set<Long> rewrittenRoads = new LinkedHashSet<>();
+            Set<Long> replacementTargets = new LinkedHashSet<>();
             for (RoadReplacement replacement : replacements) {
                 if (replacement == null || !isValidRoad(replacement.newRoad())) continue;
 
@@ -280,7 +282,14 @@ public final class RoadChunkStore implements AutoCloseable {
                         ? newEntry(newFingerprint, frozen, nextGeneration, existing.constructionVersion())
                         : newEntry(newFingerprint, frozen, nextGeneration);
                 entries.put(newFingerprint, created);
-                if (!addingConstructionGaps) rewrittenRoads.add(newFingerprint);
+                if (!addingConstructionGaps) {
+                    rewrittenRoads.add(newFingerprint);
+                    if (removed != null && removed.fingerprint() != newFingerprint) {
+                        // 换中线会换键。旧键用来撤账，新键要派发自己覆盖的区块。
+                        rewrittenRoads.add(removed.fingerprint());
+                        replacementTargets.add(newFingerprint);
+                    }
+                }
                 changed = true;
 
                 if (removed != null) affectedChunks.addAll(removed.footprint().chunkKeys());
@@ -290,7 +299,7 @@ public final class RoadChunkStore implements AutoCloseable {
             }
             var reopened = new LinkedHashSet<Long>();
             if (!changed || !publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration, affectedChunks,
-                    rewrittenRoads, reopened))
+                    rewrittenRoads, replacementTargets, reopened))
                 return RoadChunkChanges.EMPTY;
             return RoadChunkChanges.committed(Set.of(), affectedChunks, reopened);
         } finally {
@@ -336,7 +345,7 @@ public final class RoadChunkStore implements AutoCloseable {
             LinkedHashMap<Long, RoadSnapshot.Entry> entries = new LinkedHashMap<>(previous.entries());
             entries.remove(fingerprint);
             return publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration, old.footprint().chunkKeys(),
-                    Set.of(), Set.of())
+                    Set.of(), Set.of(), Set.of())
                     ? old.footprint().worldChunkKeys() : Set.of();
         } finally {
             mutationLock.unlock();
@@ -423,7 +432,8 @@ public final class RoadChunkStore implements AutoCloseable {
      *                       退化为 previous ∪ next 全量遍历（保持旧行为）。
      */
     private boolean publish(RoadSnapshot previous, RoadSnapshot next, long nextGeneration,
-                            Set<Long> affectedChunks, Set<Long> rewrittenRoads, Set<Long> reopened) {
+                            Set<Long> affectedChunks, Set<Long> rewrittenRoads,
+                            Set<Long> replacementTargets, Set<Long> reopened) {
         // 0.8.345：**补上写入闸门**。
         // 此前这里既不校验 RoadLifecycle.allowsWrites() 也不校验 epoch，
         // 而同类的 StructureFileStorage 在每一处写操作前都校验（共 19 处）。
@@ -443,10 +453,14 @@ public final class RoadChunkStore implements AutoCloseable {
                     "road chunk store is in read-only degraded mode "
                             + "(initial load failed; refusing to overwrite the real index): " + root);
         }
-        var revocations = constructionRevocations(previous, next, rewrittenRoads);
+        var revocations = constructionRevocations(previous, next, rewrittenRoads, replacementTargets, reopened);
         // 台账先落盘。即使后续索引写失败，也只会重试旧路，不能让新路误读旧的完工。
         if (!revocations.isEmpty() && !constructionLedger.revoke(revocations, reopened)) {
             throw new IllegalStateException("施工台账撤销未落盘，拒绝替换道路：" + root);
+        }
+        // 旧路独占区块撤账即可。补建只能施工当前索引里的道路。
+        if (!replacementTargets.isEmpty()) {
+            reopened.removeIf(worldKey -> !next.chunkReferences().containsKey(Long.rotateLeft(worldKey, 32)));
         }
         try {
             persistSnapshot(previous, next, nextGeneration, metadataRepairPending, affectedChunks);
@@ -469,16 +483,24 @@ public final class RoadChunkStore implements AutoCloseable {
     }
 
     private static Map<Long, Set<Long>> constructionRevocations(RoadSnapshot previous, RoadSnapshot next,
-                                                                 Set<Long> rewrittenRoads) {
+                                                                 Set<Long> rewrittenRoads,
+                                                                 Set<Long> replacementTargets, Set<Long> reopened) {
         Map<Long, Set<Long>> byChunk = new LinkedHashMap<>();
         for (long fingerprint : rewrittenRoads) {
             var before = previous.entries().get(fingerprint);
             var after = next.entries().get(fingerprint);
-            if (before == null || after == null || before == after
-                    || RoadFingerprint.constructionChanges(before.road(), after.road()).isEmpty()) continue;
+            if (before == after) continue;
+            boolean replacement = replacementTargets.contains(fingerprint);
+            if (before == null && !replacement) continue;
+            if (before != null && after != null
+                    && RoadFingerprint.constructionChanges(before.road(), after.road()).isEmpty()) continue;
             // 改单个桥头也能影响整段甲板及附属构件。按道路占地撤销，不牵连同区块其他道路。
-            addReplayChunks(byChunk, before.footprint(), fingerprint);
-            addReplayChunks(byChunk, after.footprint(), fingerprint);
+            if (before != null) addReplayChunks(byChunk, before.footprint(), fingerprint);
+            if (after != null) {
+                // 换回曾用过的指纹时，旧档残留的结案不能挡住这次落块。
+                addReplayChunks(byChunk, after.footprint(), fingerprint);
+                if (replacement) reopened.addAll(after.footprint().worldChunkKeys());
+            }
         }
         return byChunk;
     }

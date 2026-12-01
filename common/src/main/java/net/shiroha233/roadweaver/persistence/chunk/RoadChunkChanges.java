@@ -1,4 +1,4 @@
-/* 文件职责：区分本批交付、缓存失效和已结案但需要重新施工的区块。 */
+/* 文件职责：区分本批交付、缓存失效和需要沿旧队列重新派发的区块。 */
 package net.shiroha233.roadweaver.persistence.chunk;
 
 import java.util.Set;
