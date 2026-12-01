@@ -67,12 +67,6 @@ final class JunctionBatchCoordinator {
             long donorSelectMs = elapsedMs(mergeStartedAt);
             mergedCount = work.size();
 
-            // 0.9.029（R-03 共享跨越）：规划完成后先把「离得近 + 重叠够 + 平行」的两座桥并成一座，
-            // 再跑并排预检 —— 顺序不能反，否则刚共享完又被 braid 判成并排。
-            // 内部有包围盒预筛（只精确扫邻近的桥）+ 过渡不下就放弃 + 校验不过就回滚。
-            BridgeShareService.Stats bridgeShare =
-                    BridgeShareService.applyInPlace(current,
-                            net.shiroha233.roadweaver.config.ConfigService.get().bridgeShareRadius());
             // R-09 收窄（0.9.027）：只有「整条被 donor 完全吸收」的路才可以跳过并排重叠预检。
             // 0.9.020 的写法是「凡是进了 work 的都跳过」（只要 donor 变了就记 true），但合并是
             // 单向贪心，被合并的路常常还留着独立路段；把它整个排除在预检之外，一旦出现
@@ -169,21 +163,23 @@ final class JunctionBatchCoordinator {
             for (int secondaryIndex = 0; secondaryIndex < current.size(); secondaryIndex++) {
                 InitialGenerationProgressTracker.recordConstructionChunksDone(secondaryIndex + 1);
             }
+            // 串完构造与终验再统计近桥。使用候选数观测选线，禁止把它当成已共享的施工证据。
+            var bridgeShare = BridgeShareService.inspect(current,
+                    net.shiroha233.roadweaver.config.ConfigService.get().bridgeShareRadius());
             LOGGER.info("【路网合并各阶段耗时与共用桥统计】 " + "RoadWeaver network merge timing: routes={} persisted={} merged={} donorSelectMs={} "
                             + "refineMs={} commitMs={} totalMs={} braidPairs={} braidRerouted={} "
                             + "braidRejected={} braidScanMs={} braidRerouteMs={} "
                             + "braidSkipAbsorbed={} braidSkipTotal={} "
                             + "bridgeShareRoads={} bridgeShareBridges={} bridgeShareMissingEndpoints={} "
                             + "bridgeShareRecoveredEndpoints={} "
-                            + "bridgeShareCandidates={} bridgeShared={} bridgeShareNoTransition={} bridgeShareInvalid={}",
+                            + "bridgeShareCandidates={}",
                     current.size(), persisted.size(), mergedCount, donorSelectMs,
                     refineMs, elapsedMs(commitStartedAt), elapsedMs(mergeStartedAt),
                     braid.pairs(), braid.rerouted(), braid.rejected(), braid.scanMs(), braid.rerouteMs(),
                     braidSkipAbsorbed, mergedCount,
                     bridgeShare.roads(), bridgeShare.bridges(), bridgeShare.spanEndpointsMissing(),
                     bridgeShare.spanEndpointsRecovered(),
-                    bridgeShare.candidates(), bridgeShare.absorbed(),
-                    bridgeShare.skippedNoTransition(), bridgeShare.skippedInvalid());
+                    bridgeShare.candidates());
         } finally {
             if (refinement != null) refinement.close();
         }

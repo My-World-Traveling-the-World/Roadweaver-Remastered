@@ -7,6 +7,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
+import net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore;
 import net.shiroha233.roadweaver.persistence.files.RoadFileStorage;
 import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
@@ -122,6 +123,27 @@ public final class RoadShardStorage {
         refreshConstruction(level, committed.changed());
     }
 
+    /** 缺口改的是现有道路。刷新施工与地图各自的派生视图。 */
+    public static RoadChunkStore.GapOutcome mergeConstructionGaps(ServerLevel level, java.util.Map<Long, java.util.function.UnaryOperator<RoadData>> reports) {
+        if (!RoadLifecycle.allowsWrites() || !isOverworld(level)) return RoadChunkStore.GapOutcome.FAILED;
+        var result = RoadFileStorage.mergeConstructionGaps(level, reports);
+        if (result.outcome() == RoadChunkStore.GapOutcome.APPLIED) {
+            refreshConstruction(level, result.changedChunks());
+            ROAD_MAP_REVISION.computeIfAbsent(level, ignored -> new java.util.concurrent.atomic.AtomicLong())
+                    .incrementAndGet();
+        }
+        return result.outcome();
+    }
+
+    // 只在有缺口提交的世界分配计数。主线程每 tick 比对，无需每次提交都排一个网络任务。
+    private static final java.util.concurrent.ConcurrentMap<ServerLevel, java.util.concurrent.atomic.AtomicLong>
+            ROAD_MAP_REVISION = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static long constructionGapRevision(ServerLevel level) {
+        var revision = ROAD_MAP_REVISION.get(level);
+        return revision == null ? 0 : revision.get();
+    }
+
     public static long computeFingerprint(RoadData road) {
         return RoadFileStorage.computeFingerprint(road);
     }
@@ -157,6 +179,7 @@ public final class RoadShardStorage {
         if (!isOverworld(level)) return;
         RoadWorldgenPlanCache.clear(level);
         RoadFileStorage.close(level);
+        ROAD_MAP_REVISION.remove(level);
     }
 
     private static boolean isOverworld(ServerLevel level) {

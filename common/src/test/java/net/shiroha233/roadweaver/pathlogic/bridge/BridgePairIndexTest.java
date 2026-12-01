@@ -56,15 +56,15 @@ class BridgePairIndexTest {
         assertNull(BridgePairIndex.sparseBatch(sparse.subList(0,128),24));
         assertNull(BridgePairIndex.sparseBatch(Collections.nCopies(1024,sparse.getFirst()),24));
     }
-    @Test void liveSharedRoadsAndStatsMatchFrozenAllPairsInOriginalOrder() {
+    @Test void nearBridgeDiagnosticsMatchAllPairsWithoutMutatingEitherRoad() {
         for(boolean dense:new boolean[]{false,true}) {
             var roads=new ArrayList<RoadData>();
             for(int i=0;i<512;i++) roads.add(road(dense && i<40?i%8:i*1000,64+i%3));
             var expected=new ArrayList<>(roads);var actual=new ArrayList<>(roads);
             var old=FrozenBridgeShareService.applyInPlace(expected,24);
-            var now=BridgeShareService.applyInPlace(actual,24);
-            assertEquals(old.toString(),now.toString());assertEquals(expected,actual);
-            if(dense) assertTrue(now.absorbed()>0,"必须真实进入吸收，不能用空候选证明等价");
+            var now=BridgeShareService.inspect(actual,24);
+            assertEquals(old.candidates(),now.candidates());assertEquals(roads,actual);
+            if(dense) assertTrue(now.candidates()>0,"必须真实找到相近候选，才能核对稠密场景");
             else assertEquals(0,now.candidates());
         }
     }

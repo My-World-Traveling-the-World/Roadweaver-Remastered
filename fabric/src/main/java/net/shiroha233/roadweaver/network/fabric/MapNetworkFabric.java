@@ -49,11 +49,13 @@ public final class MapNetworkFabric {
     private static final ConcurrentHashMap<UUID, AtomicInteger> IN_FLIGHT_MAP_REQUESTS =
             new ConcurrentHashMap<>();
     private static boolean payloadTypesRegistered;
+    private static long lastGapRevision;
 
     private MapNetworkFabric() {}
 
     public static void clearRuntime() {
         IN_FLIGHT_MAP_REQUESTS.clear();
+        lastGapRevision = 0;
     }
 
     private static synchronized void registerPayloadTypes() {
@@ -67,6 +69,7 @@ public final class MapNetworkFabric {
 
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.SNAP, MapNetworkPayloads.MapSnapshotPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.PATCH, MapNetworkPayloads.MapPatchPayload.CODEC);
+        PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.ROADS_CHANGED, MapNetworkPayloads.MapRoadsChangedPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.AUTO_PLANNING_SAMPLING, MapNetworkPayloads.MapAutomaticPlanningSamplingPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.TP_ACK, MapNetworkPayloads.MapTeleportAckPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.ACCESS_SYNC, MapNetworkPayloads.MapAccessSyncPayload.CODEC);
@@ -237,6 +240,15 @@ public final class MapNetworkFabric {
                 })
         );
 
+        ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.ROADS_CHANGED,
+                (payload, context) -> context.client().execute(() -> {
+                    if (context.client().screen instanceof RoadMapScreen screen) {
+                        screen.acceptRoadsChanged(payload.dimension());
+                    } else {
+                        MapSnapshotCache.clearRoadLayer(payload.dimension());
+                    }
+                }));
+
         ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.TP_ACK, (payload, context) ->
                 context.client().execute(() -> {
                     if (context.player() == null) return;
@@ -395,6 +407,19 @@ public final class MapNetworkFabric {
 
     public static void requestSearch(int requestSeq, ResourceLocation dimensionId, String query) {
         ClientPlayNetworking.send(new MapNetworkPayloads.MapSearchRequestPayload(requestSeq, dimensionId, query));
+    }
+
+    /** 同 tick 的并发拒建合并成一条消息。通知所有在线玩家，切回主世界也要重新取道路。 */
+    public static void flushConstructionGapChanges(ServerLevel overworld) {
+        long revision = net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.constructionGapRevision(overworld);
+        if (lastGapRevision == revision) return;
+        lastGapRevision = revision;
+        var payload = new MapNetworkPayloads.MapRoadsChangedPayload(overworld.dimension().location());
+        for (ServerPlayer player : overworld.getServer().getPlayerList().getPlayers()) {
+            if (ServerPlayNetworking.canSend(player, MapNetworkPayloads.ROADS_CHANGED)) {
+                ServerPlayNetworking.send(player, payload);
+            }
+        }
     }
 
     public static void broadcastPatch(ServerPlayer player, ResourceLocation dimensionId, MapSnapshotPatch patch) {

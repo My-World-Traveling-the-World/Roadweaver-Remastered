@@ -894,16 +894,25 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         onRequestView();
     }
 
-    public void acceptSnapshot(int requestSeq, ResourceLocation dimensionId, MapSnapshot snapshot) {
-        acceptSnapshotPart(requestSeq, dimensionId, MapLoadPhase.CONNECTIONS, 0, snapshot);
-    }
-
     public void acceptPatch(ResourceLocation dimensionId, MapSnapshotPatch patch) {
         if (dimensionId == null || patch == null) return;
         if (currentDimensionId != null && !dimensionId.equals(currentDimensionId)) return;
         snapshotStore.apply(patch);
         this.snapshot = snapshotStore.snapshot();
         MapSnapshotCache.put(dimensionId, this.snapshot);
+    }
+
+    /** 作废当前请求号，已在途的旧道路快照返回后不能盖掉新缺口。 */
+    public void acceptRoadsChanged(ResourceLocation dimensionId) {
+        if (!dimensionId.equals(currentDimensionId)) {
+            MapSnapshotCache.clearRoadLayer(dimensionId);
+            return;
+        }
+        snapshotStore.clearRoadLayer();
+        this.snapshot = snapshotStore.snapshot();
+        MapSnapshotCache.put(dimensionId, this.snapshot);
+        loadSession = null;
+        onRequestView();
     }
 
     public void acceptSearchResults(int requestSeq,

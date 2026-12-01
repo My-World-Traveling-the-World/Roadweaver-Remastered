@@ -19,9 +19,8 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadSpan;
-import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
+import net.shiroha233.roadweaver.pathlogic.bridge.SharedBridgeConstruction;
 import net.shiroha233.roadweaver.config.PathFeatureConfig;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.decoration.system.DecorationExecutor;
@@ -36,9 +35,8 @@ import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkSlice;
 import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
-import net.shiroha233.roadweaver.persistence.RoadReplacement;
+import net.shiroha233.roadweaver.core.model.ConstructionGapReport;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.*;
@@ -295,11 +293,13 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             Set<Long> completedRoads,
             Set<Long> incompleteRoads,
             Map<Long, RefusalAccumulator> refusals) {
+        // 共用证据仅在本次区块落块中有效，跨区块和跨重试绝不缓存。
+        var sharedBridges = slices.size() > 1 && cfg.bridgeShareRadius() > 0 ? new SharedBridgeConstruction() : null;
         for (RoadChunkSlice slice : slices) {
             long roadFingerprint = RoadShardStorage.computeFingerprint(slice.road());
             if (RoadConstructionLedger.isSettled(server, currentChunk, roadFingerprint)) continue;
             boolean completed = processRoadSlice(world, server, currentChunk, slice,
-                    processedSegments, decorations, random, cfg, averagingRadius, refusals);
+                    processedSegments, decorations, random, cfg, averagingRadius, refusals, sharedBridges);
             if (completed) {
                 completedRoads.add(roadFingerprint);
                 incompleteRoads.remove(roadFingerprint);
@@ -321,108 +321,31 @@ public class PathFeature extends Feature<PathFeatureConfig> {
     private static RefusalRepair persistConstructionRefusalGaps(ServerLevel server,
                                                           Map<Long, RefusalAccumulator> refusals) {
         if (refusals.isEmpty()) return RefusalRepair.NO_REPLACEMENT;
-        // C1：原先对每个 accumulator 单独调一次 replaceRoads，单次调用会让
-        // RoadChunkStore.persistSnapshot 以 previous ∪ next 全量遍历 + 写全部分片
-        // （实测 6094 个 chunk 分片）。同一 chunk 的多个 slice 会触发多次全量落盘，
-        // 叠在主线程上。这里先收集全部替换，一次性提交，落盘次数由 N 降为 1。
-        List<RoadReplacement> replacements = new ArrayList<>(refusals.size());
-        List<RefusalAccumulator> accepted = new ArrayList<>(refusals.size());
-        for (RefusalAccumulator accumulator : refusals.values()) {
-            RoadData updated = accumulator.withConstructionRefusalGapSpans();
-            if (updated == null) continue;
-            replacements.add(new RoadReplacement(accumulator.fingerprint(), updated));
-            accepted.add(accumulator);
-        }
-        if (replacements.isEmpty()) return RefusalRepair.NO_REPLACEMENT;
-        try {
-            RoadShardStorage.replaceRoads(server, replacements);
-        } catch (RuntimeException failure) {
-            // 批量提交失败时不谎报成功：让 chunk 保持未完成，走既有重试路径。
-            for (RefusalAccumulator accumulator : accepted) {
-                LOGGER.warn("【施工拒绝缺口持久化失败】 " + "RoadWeaver could not persist construction refusal gaps road={}",
-                        accumulator.fingerprint(), failure);
+        var reports = new LinkedHashMap<Long, java.util.function.UnaryOperator<RoadData>>(refusals.size());
+        for (var accumulator : refusals.values()) {
+            if (!accumulator.stations().isEmpty()) {
+                var report = new ConstructionGapReport(accumulator.road(), List.copyOf(accumulator.stations().keySet()));
+                reports.put(accumulator.fingerprint(), report::mergeInto);
             }
+        }
+        if (reports.isEmpty()) return RefusalRepair.NO_REPLACEMENT;
+        try {
+            return switch (RoadShardStorage.mergeConstructionGaps(server, reports)) {
+                case APPLIED -> RefusalRepair.APPLIED;
+                case UNCHANGED -> RefusalRepair.NO_REPLACEMENT;
+                case FAILED -> RefusalRepair.WRITE_FAILED;
+            };
+        } catch (RuntimeException failure) {
+            // 写入失败保留重试资格。版本冲突也不能把尚未保存的缺口按终态放弃。
+            LOGGER.warn("【施工拒绝缺口写入失败】 区块涉及道路={}", refusals.keySet(), failure);
             return RefusalRepair.WRITE_FAILED;
         }
-        for (RefusalAccumulator accumulator : accepted) {
-            LOGGER.info("【施工拒绝缺口已保存，区块按既有规则结案以停止重试】 " + "RoadWeaver persisted construction refusal gaps road={} refusedStations={} "
-                            + "(chunk completes; retry loop ends)",
-                    accumulator.fingerprint(), accumulator.stations().size());
-        }
-        return RefusalRepair.APPLIED;
     }
 
-    /** T-24: 单条道路的施工拒绝累积(站点索引 -> 拒绝原因)。 */
-    private static final class RefusalAccumulator {
-        private final RoadData road;
-        private final long fingerprint;
-        private final java.util.TreeMap<Integer, String> stations = new java.util.TreeMap<>();
-
+    /** 道路切片含临时共用跨度，仅保留拒建站号和它对应的施工输入。 */
+    private record RefusalAccumulator(RoadData road, long fingerprint, java.util.TreeMap<Integer, String> stations) {
         RefusalAccumulator(RoadData road, long fingerprint) {
-            this.road = road;
-            this.fingerprint = fingerprint;
-        }
-
-        java.util.TreeMap<Integer, String> stations() {
-            return stations;
-        }
-
-        long fingerprint() {
-            return fingerprint;
-        }
-
-        /**
-         * 连续失败站合并为 PROTECTED_GAP span。与既有 span 重叠的站跳过
-         * (隧道/桥/复用走廊的归属不变);合并后道路必须通过最终校验,
-         * 否则返回 null(保持既有重试行为)。
-         */
-        RoadData withConstructionRefusalGapSpans() {
-            List<RoadSegmentPlacement> segments = road.roadSegmentList();
-            if (stations.isEmpty() || segments == null || segments.size() < 3) return null;
-            Map<Long, Integer> indexByMiddle = new HashMap<>();
-            for (int i = 0; i < segments.size(); i++) {
-                RoadSegmentPlacement segment = segments.get(i);
-                if (segment != null && segment.middlePos() != null) {
-                    indexByMiddle.putIfAbsent(xzKey(segment.middlePos()), i);
-                }
-            }
-            boolean[] covered = new boolean[segments.size()];
-            for (RoadSpan span : road.spans() == null ? List.<RoadSpan>of() : road.spans()) {
-                if (span == null || span.start() == null || span.end() == null) continue;
-                Integer a = indexByMiddle.get(xzKey(span.start()));
-                Integer b = indexByMiddle.get(xzKey(span.end()));
-                if (a == null || b == null) continue;
-                for (int i = Math.min(a, b); i <= Math.max(a, b); i++) covered[i] = true;
-            }
-            List<RoadSpan> spans = new ArrayList<>(road.spans() == null ? List.of() : road.spans());
-            Integer runStart = null;
-            Integer runEnd = null;
-            boolean added = false;
-            for (java.util.Map.Entry<Integer, String> entry : stations.entrySet()) {
-                int index = entry.getKey();
-                if (index < 0 || index >= segments.size() || covered[index]) continue;
-                if (runStart != null && index == runEnd + 1) {
-                    runEnd = index;
-                    continue;
-                }
-                if (runStart != null) {
-                    spans.add(new RoadSpan(segments.get(runStart).middlePos(),
-                            segments.get(runEnd).middlePos(), SpanType.PROTECTED_GAP));
-                    added = true;
-                }
-                runStart = index;
-                runEnd = index;
-            }
-            if (runStart != null) {
-                spans.add(new RoadSpan(segments.get(runStart).middlePos(),
-                        segments.get(runEnd).middlePos(), SpanType.PROTECTED_GAP));
-                added = true;
-            }
-            if (!added) return null;
-            RoadData updated = new RoadData(road.width(), road.roadType(), road.materials(),
-                    road.slabMaterials(), segments, List.copyOf(spans), road.targetY(),
-                    road.ownerA2dKey(), road.ownerB2dKey());
-            return RoadDataValidator.validateFinalRoad(updated).valid() ? updated : null;
+            this(road, fingerprint, new java.util.TreeMap<>());
         }
     }
 
@@ -435,7 +358,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             RandomSource random,
             ModConfig cfg,
             int averagingRadius,
-            Map<Long, RefusalAccumulator> refusals) {
+            Map<Long, RefusalAccumulator> refusals, SharedBridgeConstruction sharedBridges) {
         if (!cfg.roadAppearance().roadsEnabled()) {
             return true;
         }
@@ -526,7 +449,20 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 new net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess(world, server),
                 i -> processedSegments.add(new ProcessedSegment(roadFingerprint, i)),
                 decorations, random, refusalSink.stations());
-        state.cursor().runAll(work);
+        boolean stableBridge = sharedBridges != null && bridgeEnabled && usePersisted
+                && res == plannedBridgeResult && !useBuoysInstead && !bridgeRanges.isEmpty();
+        // 落块先成功才接受复用。格式上保留双桥，使保护拒建或主人不在本块时仍能各自施工。
+        if (stableBridge) {
+            var covered = sharedBridges.covered(data, bridgeRanges, spanMasks, slice.segmentCount(), slice::segmentIndexAt);
+            var built = new BitSet();
+            work.recordBuiltBridgeStations(built);
+            state.cursor().runAll(i -> {
+                if (!covered.get(i)) work.accept(i);
+            });
+            if (state.completed()) sharedBridges.recordCompleted(data, bridgeRanges, spanMasks, built);
+        } else {
+            state.cursor().runAll(work);
+        }
         LOGGER.info("【道路区块片段施工结果】 " + "RoadWeaver road slice result road={} chunk={} segments={} bridge={} tunnel={} "
                         + "reuse={} gap={} completed={}",
                 roadFingerprint, currentChunk, slice.segmentCount(),
@@ -574,11 +510,6 @@ public class PathFeature extends Feature<PathFeatureConfig> {
     private record ProcessedSegment(long roadFingerprint, int segmentIndex) {
     }
 
-
-    // 拒绝跨度累积仍使用原XZ键，不能随纯掩码计算一起迁走。
-    private static long xzKey(BlockPos pos) {
-        return pos == null ? Long.MIN_VALUE : ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
-    }
 
     private static int countMask(boolean[] mask) {
         if (mask == null) return 0;

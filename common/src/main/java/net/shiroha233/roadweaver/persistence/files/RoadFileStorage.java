@@ -124,6 +124,11 @@ public final class RoadFileStorage {
         if (isOverworld(level)) store(level).replaceRoad(oldFingerprint, newRoad);
     }
 
+    /** 缺口提交直接在存储锁中完成，调用方不能预先拼装整条道路。 */
+    public static RoadChunkStore.GapCommit mergeConstructionGaps(ServerLevel level, java.util.Map<Long, java.util.function.UnaryOperator<RoadData>> reports) {
+        return store(level).mergeConstructionGaps(reports);
+    }
+
     public static RoadChunkChanges replaceRoads(ServerLevel level, Collection<RoadReplacement> replacements) {
         return isOverworld(level) ? store(level).replaceRoads(replacements) : RoadChunkChanges.EMPTY;
     }

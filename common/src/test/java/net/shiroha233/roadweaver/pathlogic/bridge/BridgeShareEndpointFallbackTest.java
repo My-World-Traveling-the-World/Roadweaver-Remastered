@@ -75,7 +75,7 @@ final class BridgeShareEndpointFallbackTest {
 
     @Test
     void statsStillReportPreconditions() {
-        BridgeShareService.Stats single = BridgeShareService.applyInPlace(
+        BridgeShareService.Stats single = BridgeShareService.inspect(
                 Arrays.asList((RoadData) null), 24);
         assertEquals(1, single.roads());
         assertEquals(0, single.bridges());

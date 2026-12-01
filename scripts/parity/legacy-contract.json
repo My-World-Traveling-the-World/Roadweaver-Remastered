@@ -178,8 +178,8 @@
           "TP_REQ"
         ]
       ],
-      "approvedAdditions": [["ClientPlayNetworking", "MAP_WORLD_ID"]],
-      "additionReason": "8ed9d63：新增服务端存档身份同步；全部原接收器保留。"
+      "approvedAdditions": [["ClientPlayNetworking", "MAP_WORLD_ID"], ["ClientPlayNetworking", "ROADS_CHANGED"]],
+      "additionReason": "存档身份同步和施工缺口刷新各使用专用消息，全部原接收器保留。"
     },
     "fabric/src/main/java/net/shiroha233/roadweaver/route/editor/fabric/RouteKeysBridgeImpl.java": {
       "pattern": "KeyBindingHelper\\.registerKeyBinding\\(RouteKeys\\.(\\w+)",

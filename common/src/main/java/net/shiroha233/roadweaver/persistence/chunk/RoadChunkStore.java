@@ -257,6 +257,33 @@ public final class RoadChunkStore implements AutoCloseable {
         }
     }
 
+    /** 施工线程只报告拒建站。持锁读最新道路，避免用区块持有的旧副本覆盖同路的缺口。 */
+    public GapCommit mergeConstructionGaps(java.util.Map<Long, java.util.function.UnaryOperator<RoadData>> reports) {
+        mutationLock.lock();
+        try {
+            ensureLoadedLocked();
+            if (readOnlyDegraded) return new GapCommit(GapOutcome.FAILED, Set.of());
+            var replacements = new ArrayList<RoadReplacement>(reports.size());
+            var current = snapshot.get();
+            for (var report : reports.entrySet()) {
+                long fingerprint = report.getKey();
+                var road = current.byFingerprint(fingerprint);
+                var updated = report.getValue().apply(road);
+                // 返回空指该报告针对旧的施工方案，需要先重编译。整批都没有写入。
+                if (updated == null) return new GapCommit(GapOutcome.FAILED, Set.of());
+                if (updated != road) replacements.add(new RoadReplacement(fingerprint, updated));
+            }
+            if (replacements.isEmpty()) return new GapCommit(GapOutcome.UNCHANGED, Set.of());
+            var changed = replaceRoads(replacements).changed();
+            return new GapCommit(changed.isEmpty() ? GapOutcome.FAILED : GapOutcome.APPLIED, changed);
+        } finally {
+            mutationLock.unlock();
+        }
+    }
+
+    public enum GapOutcome { UNCHANGED, APPLIED, FAILED }
+    public record GapCommit(GapOutcome outcome, Set<Long> changedChunks) {}
+
     public Set<Long> deleteRoad(long fingerprint) {
         mutationLock.lock();
         try {

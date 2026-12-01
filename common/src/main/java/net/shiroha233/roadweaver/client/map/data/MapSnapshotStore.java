@@ -68,6 +68,12 @@ public final class MapSnapshotStore {
         }
     }
 
+    /** 道路按请求区域重新生成。结构点和规划连线不受施工缺口影响。 */
+    public synchronized void clearRoadLayer() {
+        roadsByKey.clear();
+        loadedRects.get(MapLoadPhase.ROADS).clear();
+    }
+
     public synchronized void mergeData(MapSnapshot snapshot) {
         if (snapshot == null) return;
         mergeStructures(snapshot);

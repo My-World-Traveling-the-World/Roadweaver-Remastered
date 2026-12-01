@@ -23,7 +23,7 @@ class ConstructionBudgetWiringTest {
             "后台调度不能让未尝试区块消费失败次数");
     }
     @Test void sharedBridgeProductionUsesSparseIndexWithoutSuppressingDebugPairs() throws Exception {
-        var bodies = methods("pathlogic/bridge/BridgeShareService.java").get("applyInPlace");
+        var bodies = methods("pathlogic/bridge/BridgeShareService.java").get("inspect");
         assertNotNull(bodies);assertEquals(1,bodies.size());
         String body = bodies.getFirst();
         assertTrue(body.contains("BridgePairIndex.sparseBatch("),"离线索引不能脱离生产入口");

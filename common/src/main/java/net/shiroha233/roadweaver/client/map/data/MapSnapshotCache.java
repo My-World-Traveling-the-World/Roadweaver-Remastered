@@ -69,6 +69,13 @@ public final class MapSnapshotCache {
         putStoreSnapshot(dimensionId, store);
     }
 
+    /** 地图关闭时也更新本存档缓存，避免重新打开时显示旧的通路。 */
+    public static void clearRoadLayer(ResourceLocation dimensionId) {
+        var store = store(dimensionId);
+        store.clearRoadLayer();
+        putStoreSnapshot(dimensionId, store);
+    }
+
     public static void remove(ResourceLocation dimensionId) {
         if (dimensionId == null) return;
         String wid = currentWorldId;

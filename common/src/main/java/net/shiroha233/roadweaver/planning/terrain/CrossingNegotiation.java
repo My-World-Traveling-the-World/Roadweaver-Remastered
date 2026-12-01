@@ -8,7 +8,6 @@ import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile;
@@ -110,7 +109,8 @@ final class CrossingNegotiation {
         int radius = config.corridorAttractRadius();
         double factor = config.corridorAttractFactor();
         // 总开关：与 CorridorAttract.forPlanning 同一条判据，关掉即整条新路径跳过。
-        if (radius <= 0 || !(factor < 1.0D)) return null;
+        int shareRadius = ConfigService.get().bridgeShareRadius();
+        if (radius <= 0 || shareRadius <= 0 || !(factor < 1.0D)) return null;
         if (connections == null || connections.isEmpty() || firstPass == null || firstPass.isEmpty()) {
             return new Agreement(Map.of(), Map.of(), 0, 0);
         }
@@ -139,7 +139,7 @@ final class CrossingNegotiation {
         }
 
         List<CrossingNegotiator.Cluster> clusters = CrossingNegotiator.negotiate(
-                points, RoadConstants.DEFAULT_CROSSING_CLUSTER_RADIUS);
+                points, shareRadius);
         if (clusters.isEmpty()) {
             return new Agreement(Map.of(), Map.of(), 0, 0);
         }

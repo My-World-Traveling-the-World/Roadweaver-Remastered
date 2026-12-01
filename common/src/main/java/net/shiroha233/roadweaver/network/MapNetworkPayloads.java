@@ -106,6 +106,17 @@ public class MapNetworkPayloads {
         @Override public Type<MapSnapshotPayload> type() { return SNAP; }
     }
 
+    /** 只通知道路图层已变，避免大型折线更新受分段数限制。 */
+    public static final CustomPacketPayload.Type<MapRoadsChangedPayload> ROADS_CHANGED =
+            new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("roadweaver", "map_roads_changed"));
+
+    public record MapRoadsChangedPayload(ResourceLocation dimension) implements CustomPacketPayload {
+        public static final StreamCodec<FriendlyByteBuf, MapRoadsChangedPayload> CODEC = StreamCodec.of(
+                (buffer, payload) -> buffer.writeResourceLocation(payload.dimension()),
+                buffer -> new MapRoadsChangedPayload(buffer.readResourceLocation()));
+        @Override public Type<MapRoadsChangedPayload> type() { return ROADS_CHANGED; }
+    }
+
     public record MapPatchPayload(ResourceLocation dimension, MapSnapshotPatch patch) implements CustomPacketPayload {
         public static final StreamCodec<FriendlyByteBuf, MapPatchPayload> CODEC = StreamCodec.of(
             (buf, val) -> {

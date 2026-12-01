@@ -173,5 +173,55 @@ class ConstructionStationWorkTest {
         boolean claim(int i){events.add("claim:"+i);return claimed.add(i);}
         ConstructionStationWork work(){return new ConstructionStationWork(inputs,state,access,this::claim,decorations,random,refusals);}
     }
+
+    @Test
+    void exactCompletedBridgeCanBeSharedButDifferentDeckOrFailedOwnerCannot() {
+        var owner = new Fixture(0);
+        var ledger = new SharedBridgeConstruction();
+        var ranges = List.of(new int[]{1, 2});
+        var ownerSlice = owner.inputs.slice();
+        var candidate = new Fixture(0).inputs.slice();
+        var candidateMask = ConstructionSpanMasks.of(candidate.road(), 0);
+        assertTrue(ledger.covered(candidate.road(), ranges, candidateMask, candidate.segmentCount(), candidate::segmentIndexAt).isEmpty());
+        // 真实施工端口写模板和程序桥。只用落地成功的桥站作为复用证据。
+        owner.allowSuccess = true;
+        var work = owner.work();
+        var built = new BitSet();
+        work.recordBuiltBridgeStations(built);
+        owner.state.cursor().runAll(work);
+        assertTrue(owner.state.completed());
+        assertTrue(owner.events.contains("procedural:2"));
+        assertTrue(built.get(1) && built.get(2));
+        ledger.recordCompleted(ownerSlice.road(), ranges, candidateMask, built);
+        assertEquals(BitSet.valueOf(new long[]{6}), ledger.covered(candidate.road(), ranges, candidateMask, candidate.segmentCount(), candidate::segmentIndexAt));
+        var source = candidate.road();
+        var shiftedY = source.targetY().stream().map(y -> y + 1).toList();
+        var raised = new RoadData(source.width(), source.roadType(), source.materials(), source.slabMaterials(),
+                source.roadSegmentList(), source.spans(), shiftedY, 3, 4);
+        var raisedSlice = new RoadChunkSlice(raised, candidate.chunkPos(), new int[]{1, 2}, null);
+        assertTrue(ledger.covered(raised, ranges, candidateMask, raisedSlice.segmentCount(), raisedSlice::segmentIndexAt).isEmpty(),
+                "同一平面站位的上层桥不能借下层桥施工");
+
+        // 方向决定长桥的弯曲法线。即使当前短桥拥有同一条弦，也不能把反向规则扩展到长桥。
+        var reversed = new RoadData(source.width(), source.roadType(), source.materials(), source.slabMaterials(),
+                source.roadSegmentList().reversed(), List.of(), source.targetY().reversed(), 5, 6);
+        var reversedMask = ConstructionSpanMasks.of(reversed, 0);
+        assertTrue(ledger.covered(reversed, List.of(new int[]{21, 22}), reversedMask, 2, i -> 21 + i).isEmpty());
+
+        var rejected = new Fixture(0);
+        rejected.allowSuccess = true;
+        rejected.blockTemplate = true;
+        var rejectedWork = rejected.work();
+        var partial = new BitSet();
+        rejectedWork.recordBuiltBridgeStations(partial);
+        rejected.state.cursor().runAll(rejectedWork);
+        assertFalse(rejected.state.completed());
+        assertFalse(partial.get(1));
+        assertTrue(partial.get(2));
+        // 即使有人误报了整个跨度，已写的第二站也不能充当缺失第一站的证据。
+        var incomplete = new SharedBridgeConstruction();
+        incomplete.recordCompleted(rejected.inputs.data(), ranges, candidateMask, partial);
+        assertTrue(incomplete.covered(candidate.road(), ranges, candidateMask, candidate.segmentCount(), candidate::segmentIndexAt).isEmpty());
+    }
 }
 

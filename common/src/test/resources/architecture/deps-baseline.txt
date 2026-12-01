@@ -115,7 +115,7 @@ pathlogic -> config                             81
 #   新增 pathlogic/profile/ExistingRoadProbe 补「已有公路」这条禁地面来源，
 #   需要 RoadData / RoadFootprint / RoadShardStorage（+1 core、+2 persistence）。
 #   方向正确：业务层(pathlogic) 依赖基础设施(persistence)，不是反过来。
-pathlogic -> core                               205
+pathlogic -> core                               203
 pathlogic -> decoration                         26
 pathlogic -> generation                         59
 # 2026-11-15 批2：89 -> 91。GroundBanSources 与 ModeDpBridge 各引入一次
@@ -123,7 +123,7 @@ pathlogic -> generation                         59
 #   不再复用旧判定的 isCrossing（解除循环论证）。
 pathlogic -> pathfinding                        74
 # 2026-11-14 批3：RoadConstructionVolumePlanner 用 RoadShardStorage.computeFingerprint 接 BuildFrame。
-pathlogic -> persistence                        24
+pathlogic -> persistence                        23
 pathlogic -> planning                           54
 pathlogic -> postprocess                        19
 pathlogic -> runtime                            18
@@ -148,7 +148,7 @@ pipeline -> topology                           10
 planning -> bridge                             5
 planning -> compat                             12
 planning -> config                             76
-planning -> core                               94
+planning -> core                               93
 planning -> generation                         30
 planning -> map                                5
 planning -> metric                             3

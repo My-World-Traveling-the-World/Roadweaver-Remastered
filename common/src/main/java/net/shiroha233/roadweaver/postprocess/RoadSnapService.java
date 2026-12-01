@@ -457,7 +457,6 @@ public final class RoadSnapService {
         }
 
         List<RoadSpan> retained = new ArrayList<>(road.spans().size());
-        int bridges = 0;
         int tunnels = 0;
         int crossings = 0;
         for (RoadSpan span : road.spans()) {
@@ -465,20 +464,20 @@ public final class RoadSnapService {
                 retained.add(span);
                 continue;
             }
-            if (owner == null || !ownerHasSameTypeSpanAt(owner, span)) {
+            // 桥梁匹配工程占地和逐站终态高度；端点相同不能证明施工已经接手。
+            if (span.type() == SpanType.BRIDGE || owner == null || !ownerHasSameTypeSpanAt(owner, span)) {
                 retained.add(span);
                 continue;
             }
             switch (span.type()) {
-                case BRIDGE -> bridges++;
                 case TUNNEL -> tunnels++;
                 case ROAD_CROSSING -> crossings++;
                 default -> { }
             }
         }
         if (retained.size() == road.spans().size()) return road;
-        LOGGER.info("【既有路网复用段已抑制重复桥隧施工】 " + "RoadWeaver network reuse construction suppressed owners={} -> {} bridges={} tunnels={} crossings={}",
-                road.ownerA2dKey(), road.ownerB2dKey(), bridges, tunnels, crossings);
+        LOGGER.info("【既有路网复用段已抑制重复桥隧施工】 " + "RoadWeaver network reuse construction suppressed owners={} -> {} tunnels={} crossings={}",
+                road.ownerA2dKey(), road.ownerB2dKey(), tunnels, crossings);
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
                 road.roadSegmentList(), List.copyOf(retained), road.targetY(),
                 road.ownerA2dKey(), road.ownerB2dKey());

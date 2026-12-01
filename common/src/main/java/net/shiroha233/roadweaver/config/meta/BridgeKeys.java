@@ -104,8 +104,8 @@ public final class BridgeKeys {
             ConfigKey.integer("shareRadius", 24, 0, 96,
                     ConfigCategory.CROSSING, ConfigTier.EXPERT, ConfigStatus.EXPERIMENTAL,
                     "共享跨越搜索半径", "Shared crossing radius",
-                    "多条路在同一片水域过河时，在这个半径内寻找可合并的桥",
-                    "格", "效果未真机验证：实测 cross-wave 生成的桥从未进入共享检查"),
+                    "粗规划共享过河点的搜索距离。0 关闭过河协商。施工仍核对实际桥面之后再复用。",
+                    "格", ""),
 
             ConfigKey.integer("clearHeight", 0, 0, 16,
                     ConfigCategory.CROSSING, ConfigTier.ADVANCED, ConfigStatus.ACTIVE,

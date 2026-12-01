@@ -14,8 +14,11 @@ import net.minecraft.world.level.storage.LevelStorageSource;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
+import net.shiroha233.roadweaver.core.model.ConstructionGapReport;
 import net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
@@ -140,6 +143,48 @@ class RoadCommitReplayTest {
         inTemporaryWorld(root, level -> {
             assertEquals(2, RoadWorldgenPlanCache.get(level, chunk, new ModConfig()).slices().size());
             assertFalse(DeferredInitialRoadConstructionService.isConstructionComplete(level, chunk));
+        });
+    }
+
+    @Test void refusalReportsFromTheSameOldRoadKeepBothGapsAfterRestart(@TempDir Path root) throws Exception {
+        var original = road(false);
+        long id = RoadShardStorage.computeFingerprint(original);
+        var first = new ConstructionGapReport(original, List.of(2, 3));
+        var second = new ConstructionGapReport(original, List.of(6, 7));
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoad(level, original);
+            assertEquals(RoadChunkStore.GapOutcome.APPLIED, RoadShardStorage.mergeConstructionGaps(level, Map.of(id, first::mergeInto)));
+            assertEquals(RoadChunkStore.GapOutcome.APPLIED, RoadShardStorage.mergeConstructionGaps(level, Map.of(id, second::mergeInto)));
+            assertEquals(2L, RoadShardStorage.constructionGapRevision(level));
+            assertEquals(RoadChunkStore.GapOutcome.UNCHANGED, RoadShardStorage.mergeConstructionGaps(level, Map.of(id, first::mergeInto)));
+            assertEquals(2L, RoadShardStorage.constructionGapRevision(level), "重复报告不触发地图重取");
+        });
+        inTemporaryWorld(root, level -> {
+            var loaded = RoadShardStorage.loadByFingerprint(level, id);
+            assertEquals(List.of(
+                    new RoadSpan(new BlockPos(4, 64, -8), new BlockPos(5, 64, -8), SpanType.PROTECTED_GAP),
+                    new RoadSpan(new BlockPos(8, 64, -8), new BlockPos(9, 64, -8), SpanType.PROTECTED_GAP)), loaded.spans());
+            assertEquals(original.targetY(), loaded.targetY());
+        });
+    }
+
+    @Test void staleRefusalFromBeforeBridgePlanningCannotReplaceTheNewBridge(@TempDir Path root) throws Exception {
+        var original = road(false);
+        long id = RoadShardStorage.computeFingerprint(original);
+        var refusal = new ConstructionGapReport(original, List.of(3, 4));
+        var support = new RoadSpan(new BlockPos(5, 64, -8), new BlockPos(6, 64, -8), SpanType.BRIDGE);
+        var bridge = new RoadData(original.width(), original.roadType(), original.materials(),
+                original.slabMaterials(), original.roadSegmentList(), List.of(support), original.targetY(),
+                original.ownerA2dKey(), original.ownerB2dKey());
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoad(level, bridge);
+            // 同指纹但施工语义已不同，旧报告应触发重试，且不应通知地图。
+            assertEquals(id, RoadShardStorage.computeFingerprint(bridge));
+            assertEquals(List.of(support), RoadShardStorage.loadByFingerprint(level, id).spans());
+            assertEquals(RoadChunkStore.GapOutcome.FAILED,
+                    RoadShardStorage.mergeConstructionGaps(level, Map.of(id, refusal::mergeInto)));
+            assertEquals(0L, RoadShardStorage.constructionGapRevision(level));
+            assertEquals(List.of(support), RoadShardStorage.loadByFingerprint(level, id).spans());
         });
     }
 

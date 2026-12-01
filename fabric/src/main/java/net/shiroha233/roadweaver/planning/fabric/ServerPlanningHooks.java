@@ -114,6 +114,7 @@ public final class ServerPlanningHooks {
             // 放在 tick 最前面：一旦自愈，本 tick 后续的规划判断就能立刻用上正确状态。
             RuntimeLoadPolicy.watchChunkyExclusiveLeak();
             ServerLevel overworld = server.getLevel(Level.OVERWORLD);
+            if (overworld != null) MapNetworkFabric.flushConstructionGapChanges(overworld);
             boolean pauseOverworldRuntime = overworld != null
                     && overworld.players().isEmpty()
                     && !InitialGenManager.isActive()

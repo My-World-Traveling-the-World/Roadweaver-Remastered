@@ -6,6 +6,7 @@ import java.util.List;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.client.map.data.MapSnapshot;
+import net.shiroha233.roadweaver.client.map.data.MapSnapshotStore;
 import net.shiroha233.roadweaver.client.map.render.MapRenderers;
 import org.junit.jupiter.api.Test;
 
@@ -54,6 +55,24 @@ final class MapRoadPolylineCacheTest {
         assertEquals(List.of(new Line(11, -1, 15, -1)), rendered(cache, replacement.roadPolylines(), 10, view));
         assertEquals(List.of(), rendered(cache, MapSnapshot.empty().roadPolylines(), 10, view));
         assertEquals(List.of(new Line(-9, 1, 4, 1)), rendered(cache, original.roadPolylines(), 10, view));
+    }
+
+    @Test
+    void invalidatingRoadLayerDiscardsEveryPartAndPreservesOtherLayers() {
+        // 实体路多于旧补丁的 17 段预清上限，保护缺口刷新须清掉全部旧线。
+        var store = new MapSnapshotStore();
+        var rect = new MapViewportController.RequestRect(-100, -100, 100, 100);
+        var lines = java.util.stream.IntStream.range(0, 24)
+                .mapToObj(i -> List.of(at(i * 3, 1), at(i * 3 + 1, 1))).toList();
+        store.merge(MapLoadPhase.STRUCTURES, rect, new MapSnapshot(List.of(at(0, 0)), List.of(), List.of(), List.of()));
+        store.merge(MapLoadPhase.ROADS, rect, snapshot(lines));
+        assertEquals(24, store.snapshot().roadPolylines().size());
+        assertEquals(List.of(rect), store.loadedRects(MapLoadPhase.ROADS));
+        store.clearRoadLayer();
+        assertEquals(List.of(), store.snapshot().roadPolylines());
+        assertEquals(List.of(), store.loadedRects(MapLoadPhase.ROADS));
+        assertEquals(List.of(at(0, 0).atY(0)), store.snapshot().structures());
+        assertEquals(List.of(rect), store.loadedRects(MapLoadPhase.STRUCTURES));
     }
 
     private static List<Line> rendered(MapRenderers.RoadPolylineCache cache, List<List<BlockPos>> roads,

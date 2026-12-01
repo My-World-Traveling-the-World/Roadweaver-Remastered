@@ -57,11 +57,17 @@ public final class ConstructionStationWork implements java.util.function.IntCons
     private final Set<Decoration> decorations;
     private final RandomSource random;
     private final Map<Integer,String> refusals;
+    private BitSet builtBridgeStations;
     public ConstructionStationWork(Inputs inputs, ConstructionSliceState state,
             ConstructionStationAccess access, IntPredicate claim, Set<Decoration> decorations,
             RandomSource random, Map<Integer,String> refusals) {
         this.inputs=inputs;this.state=state;this.access=access;this.claim=claim;
         this.decorations=decorations;this.random=random;this.refusals=refusals;
+    }
+
+    /** 只在有共桥候选的区块收集真实完成的桥站，供同一轮后续切片读取。 */
+    public void recordBuiltBridgeStations(BitSet stations) {
+        builtBridgeStations = stations;
     }
     /** 同步跑完与分批恢复共用实际分支；外层装饰落地、台账及巨树租约仍由事务所有者处理。 */
     @Override public void accept(int i) {
@@ -173,8 +179,10 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                         LOGGER.warn("【桥梁站点施工失败】 " + "RoadWeaver bridge segment construction failed road={} segment={} pos={}",
                                 data.hasOwnerPair() ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown",
                                 i, middle);
+                        return;
                     }
                 }
+                if (builtBridgeStations != null) builtBridgeStations.set(i);
             } else {
                 access.tunnel( data, seg, i, middlePositions, baseYArr,
                         slice.isTunnelJunction(i), tunnel -> {

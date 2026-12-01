@@ -10,24 +10,13 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 
 /**
  * 跨路桥「共享跨越」的**规划后一次性检查处理**（0.9.029 / R-03）。
  *
- * <p>挂在规划全部跑完之后（{@code connectPlannedBatchDetailed} 里、braid 预检之前），
- * 只做三件事：找**离得近 + 重叠够 + 平行**的两座桥 → 定主人 → 让次路那段复用主人甲板。
- *
- * <p>三条安全约束（用户 2026-11-08 反复确认的）：
- * <ol>
- *   <li>预先缓存每座桥的包围盒；大批通过层次树筛邻近桥，只有宽阶段通过才扫描站点精判</li>
- *   <li><b>改不动就放弃</b>：{@link BridgeShareAbsorber#blendToDeckY} 返回 null 时原样保留两座桥</li>
- *   <li><b>校验不过就回滚</b>：改完必须过 {@code RoadDataValidator.validateFinalRoad}，
- *       不过就把这条路整体还原 ⇒ 不会让任何一条路变成失败状态</li>
- * </ol>
+ * <p>量化近桥候选，供核对粗规划共桥的效果。实际共桥由施工端确认，
+ * 因为空间距离与航向无法证明次路能从两岸走上同一块甲板。</p>
  */
 public final class BridgeShareService {
 
@@ -65,30 +54,21 @@ public final class BridgeShareService {
      * @param spanEndpointsRecovered 精确匹配失败、但被「同 XZ + ΔY ≤ 4」兜底认回的次数（0.9.036）
      */
     public record Stats(int roads, int bridges, int spanEndpointsMissing, int spanEndpointsRecovered,
-                        int candidates,
-                        int absorbed, int skippedNoTransition, int skippedInvalid) {}
+                        int candidates) {}
 
     private BridgeShareService() {}
 
-    /**
-     * 就地改写 {@code roads}：被吸收的那条路，其桥段换成 {@code NETWORK_REUSE} 并把剖面吸附到主人 deckY。
-     *
-     * @return 计数；{@code absorbed == 0} 时 {@code roads} 一个元素都没被替换
-     */
-    public static Stats applyInPlace(List<RoadData> roads, int radius) {
-        if (roads == null) return new Stats(0, 0, 0, 0, 0, 0, 0, 0);
-        if (roads.size() < 2) return new Stats(roads.size(), 0, 0, 0, 0, 0, 0, 0);
-        int[] endpointCounters = new int[2]; // [0]=missing, [1]=recovered
+    /** 只观察几何接近程度。选主、精修和存档都保留原桥，施工才有完整的恢复数据。 */
+    public static Stats inspect(List<RoadData> roads, int radius) {
+        if (roads == null) return new Stats(0, 0, 0, 0, 0);
+        if (roads.size() < 2 || radius <= 0) return new Stats(roads.size(), 0, 0, 0, 0);
+        int[] endpointCounters = new int[2]; // 缺失、由同XZ认回
         List<BridgeRef> bridges = collectBridges(roads, endpointCounters);
         if (bridges.size() < 2) {
-            return new Stats(roads.size(), bridges.size(), endpointCounters[0], endpointCounters[1],
-                    0, 0, 0, 0);
+            return new Stats(roads.size(), bridges.size(), endpointCounters[0], endpointCounters[1], 0);
         }
 
         int candidates = 0;
-        int absorbed = 0;
-        int skippedNoTransition = 0;
-        int skippedInvalid = 0;
         // 诊断开启才读逐桥细节；正式合并仍由调用方记录候选、吸收和各类失败汇总。
         boolean logPairs = LOGGER.isDebugEnabled();
         if (logPairs) {
@@ -98,7 +78,6 @@ public final class BridgeShareService {
                         ref.stations().size(), ref.stations().getFirst(), ref.stations().getLast());
             }
         }
-        Set<Integer> alreadyAbsorbed = new HashSet<>();
 
         // 小批和完整逐对DEBUG沿原循环；大批仅索引宽阶段，精判/吸收顺序不变。
         BridgePairIndex index = !logPairs && bridges.size() >= 512
@@ -111,7 +90,7 @@ public final class BridgeShareService {
                 BridgeRef a = bridges.get(i);
                 BridgeRef b = bridges.get(j);
                 if (a.roadIndex() == b.roadIndex()) continue;
-                // 维持原桥对遍历顺序；并列选主和每路只吸收一次都依赖这个顺序。
+                // 维持原桥对遍历顺序，日志能和原始计划的顺序对拍。
                 boolean overlapBox = BridgeShareDetector.overlapsPrepared(a.bounds(), b.bounds(), radius);
                 BridgeShareDetector.Report pairReport = overlapBox
                         ? BridgeShareDetector.detectOverlapping(a.stations(), b.stations(), radius,
@@ -126,45 +105,10 @@ public final class BridgeShareService {
                             overlapBox, pairReport.minDistance(), pairReport.overlapStations(),
                             BridgeShareDetector.parallelDot(a.stations(), b.stations()), pairReport.shares());
                 }
-                if (!pairReport.shares()) {
-                    continue;
-                }
-                candidates++;
-                // ② 定主人：站数多的当主人；一样多取路序号小的
-                BridgeRef owner = a.stations().size() >= b.stations().size() ? a : b;
-                BridgeRef absorbedRef = owner == a ? b : a;
-                if (alreadyAbsorbed.contains(absorbedRef.roadIndex())) continue;
-
-                RoadData victim = roads.get(absorbedRef.roadIndex());
-                int deckY = owner.stations().get(0).getY();
-                int[] blended = BridgeShareAbsorber.blendToDeckY(
-                        victim.targetY(), absorbedRef.fromStation(), absorbedRef.toStation(), deckY);
-                if (blended == null) {
-                    skippedNoTransition++;
-                    continue;
-                }
-                List<Integer> newTargetY = new ArrayList<>(blended.length);
-                for (int value : blended) newTargetY.add(value);
-                List<RoadSpan> newSpans = BridgeShareAbsorber.retypeToReuse(
-                        victim.spans(), absorbedRef.spanIndex(),
-                        victim.spans().get(absorbedRef.spanIndex()).start(),
-                        victim.spans().get(absorbedRef.spanIndex()).end());
-                RoadData candidate = new RoadData(victim.width(), victim.roadType(),
-                        victim.materials(), victim.slabMaterials(), victim.roadSegmentList(),
-                        newSpans, newTargetY, victim.ownerA2dKey(), victim.ownerB2dKey());
-                // ③ 校验不过就什么都不改
-                RoadDataValidator.ValidationResult validation = RoadDataValidator.validateFinalRoad(candidate);
-                if (validation == null || !validation.valid()) {
-                    skippedInvalid++;
-                    continue;
-                }
-                roads.set(absorbedRef.roadIndex(), candidate);
-                alreadyAbsorbed.add(absorbedRef.roadIndex());
-                absorbed++;
+                if (pairReport.shares()) candidates++;
             }
         }
-        return new Stats(roads.size(), bridges.size(), endpointCounters[0], endpointCounters[1],
-                candidates, absorbed, skippedNoTransition, skippedInvalid);
+        return new Stats(roads.size(), bridges.size(), endpointCounters[0], endpointCounters[1], candidates);
     }
 
     /** 一条路上的一个 BRIDGE span，连同它的站区间（-1 表示端点没在站序列里找到，直接排除）。 */
@@ -214,7 +158,7 @@ public final class BridgeShareService {
                     if (pos != null) slice.add(pos);
                 }
                 if (slice.size() < 3) continue;
-                // 包围盒只依赖本轮原始站序；吸收改高度和跨度，不改这些 XZ 坐标。
+                // 包围盒只依赖本轮原始站序，后续桥对复用同一份预筛数据。
                 out.add(new BridgeRef(r, s, lo, hi, slice, BridgeShareDetector.bbox(slice)));
             }
         }
