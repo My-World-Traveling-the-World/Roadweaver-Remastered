@@ -9,6 +9,7 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.util.Line;
+import it.unimi.dsi.fastutil.ints.Int2BooleanOpenHashMap;
 
 import java.util.BitSet;
 import java.util.List;
@@ -31,10 +32,12 @@ public final class BridgeSegmentPlanner {
         private final IntUnaryOperator stationAt;
         private final boolean sharedGeometry;
         private final long chunkKey;
+        private final BridgeConstructionWater water;
+        private final Int2BooleanOpenHashMap submerged = new Int2BooleanOpenHashMap();
         private BitSet occupied;
 
         private Context(ChunkPos chunk, List<RoadSegmentPlacement> stations, BridgeSegment geometry,
-                        int count, IntUnaryOperator stationAt, boolean sharedGeometry) {
+                        int count, IntUnaryOperator stationAt, boolean sharedGeometry, BridgeConstructionWater water) {
             this.chunk = chunk;
             this.chunkKey = chunk.toLong();
             this.stations = stations;
@@ -42,6 +45,7 @@ public final class BridgeSegmentPlanner {
             this.count = count;
             this.stationAt = stationAt;
             this.sharedGeometry = sharedGeometry;
+            this.water = water;
         }
 
         boolean writes(BlockPos position) {
@@ -56,6 +60,31 @@ public final class BridgeSegmentPlanner {
                 if (writes(mapped)) return true;
             }
             return false;
+        }
+
+        public boolean hasLocalShell(RoadSegmentPlacement station, BlockPos prev, BlockPos next, Line line) {
+            if (!sharedGeometry) return false;
+            boolean curved = line != null && line.isCurved();
+            var columns = curved ? line.mapRoadPositions(station.positions()) : station.positions();
+            // 编译器的模板外扩会选中更远的区块，先按最大玻璃偏移排掉它们。
+            int radius = ScenicBridgeShell.SIDE_REACH;
+            boolean near = false;
+            for (BlockPos column : columns) {
+                if (column.getX() >= chunk.getMinBlockX() - radius && column.getX() <= chunk.getMaxBlockX() + radius
+                        && column.getZ() >= chunk.getMinBlockZ() - radius && column.getZ() <= chunk.getMaxBlockZ() + radius) {
+                    near = true;
+                    break;
+                }
+            }
+            if (!near) return false;
+            return !ScenicBridgeShell.sideColumns(columns, curved ? line.mapRoadPosition(prev) : prev,
+                    curved ? line.mapRoadPosition(next) : next, column -> !writes(column));
+        }
+
+        public boolean plannedSubmerged(int index, RoadSegmentPlacement station, Line line, int deckY) {
+            if (!sharedGeometry || water == null) return false;
+            // 一次施工切片中先选工法、后落块。复用站点判定，避免在两处重采噪声柱。
+            return submerged.computeIfAbsent(index, ignored -> BridgeSegment.submerged(station, line, deckY, water));
         }
 
         void visitSideColumns(List<BlockPos> deck, int y, int radius, Consumer<BlockPos> visitor) {
@@ -98,13 +127,19 @@ public final class BridgeSegmentPlanner {
 
     public static Context newContext(ChunkPos chunk, List<RoadSegmentPlacement> stations, BridgeSegment geometry,
                                      int localCount, IntUnaryOperator stationAt) {
-        return newContext(chunk, stations, geometry, localCount, stationAt, true);
+        return newContext(chunk, stations, geometry, localCount, stationAt, true, null);
     }
 
     public static Context newContext(ChunkPos chunk, List<RoadSegmentPlacement> stations, BridgeSegment geometry,
                                      int localCount, IntUnaryOperator stationAt, boolean sharedGeometry) {
+        return newContext(chunk, stations, geometry, localCount, stationAt, sharedGeometry, null);
+    }
+
+    public static Context newContext(ChunkPos chunk, List<RoadSegmentPlacement> stations, BridgeSegment geometry,
+                                     int localCount, IntUnaryOperator stationAt, boolean sharedGeometry,
+                                     BridgeConstructionWater water) {
         // 还在按现场水域扩张的跨度没有统一坐标，先保留中心块的作者身份。
-        return new Context(chunk, stations, geometry, localCount, stationAt, sharedGeometry);
+        return new Context(chunk, stations, geometry, localCount, stationAt, sharedGeometry, water);
     }
 
     public static boolean processSegment(WorldGenLevel world,
@@ -175,7 +210,8 @@ public final class BridgeSegmentPlanner {
         int bridgePhase = phaseForSegment(i);
 
         return BridgeBuilder.placeSegment(world, road, seg, middle, prev, next, roadWidth, segDeckY, bridgePhase,
-                segmentIndex, random, cfg, placePier, placeRail, palette, geometryLine, ctx);
+                segmentIndex, random, cfg, placePier, placeRail, palette, geometryLine, ctx,
+                ctx.plannedSubmerged(i, seg, geometryLine, segDeckY));
     }
 
     static int phaseForSegment(int segmentIndex) {

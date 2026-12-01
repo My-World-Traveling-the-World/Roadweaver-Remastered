@@ -515,7 +515,8 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         // 只有直接消费定稿时，两侧才共享完整的桥梁跨度和高程，可按落列归属施工。
         BridgeSegmentPlanner.Context bridgeCtx = BridgeSegmentPlanner.newContext(
                 currentChunk, segments, bridgeSegment, slice.segmentCount(), slice::segmentIndexAt,
-                usePersisted && res == plannedBridgeResult);
+                usePersisted && res == plannedBridgeResult,
+                net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater.originalTerrain(server));
 
         // 先接同序同步执行器，完整站之间可恢复；跨tick启用必须另验装饰、台账及巨树租约。
         var inputs = new net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork.Inputs(

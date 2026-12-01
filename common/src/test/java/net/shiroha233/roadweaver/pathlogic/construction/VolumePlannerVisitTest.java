@@ -145,6 +145,30 @@ class VolumePlannerVisitTest {
     }
 
     @Test
+    void confirmedWaterIncludesTheGlassOnlyColumnsInFinalProtection() {
+        var straight = straightRoad(5, 50);
+        var stations = straight.roadSegmentList();
+        var road = new RoadData(3, 0, List.of(), List.of(), stations,
+                List.of(new net.shiroha233.roadweaver.core.model.RoadSpan(
+                        stations.getFirst().middlePos(), stations.getLast().middlePos(),
+                        net.shiroha233.roadweaver.core.model.SpanType.BRIDGE)),
+                straight.targetY(), 1L, 2L);
+        var config = new net.shiroha233.roadweaver.config.ModConfig();
+        config.bridge().setClearHeight(4);
+        var context = new Context(config, (x, z) -> 44, (x, z) -> true,
+                station -> { throw new AssertionError("已定稿水廊不使用模板"); });
+        var volumes = new ArrayList<ColumnVolume>();
+        assertTrue(RoadConstructionVolumePlanner.visit(road, context, volume -> {
+            volumes.add(volume);
+            return true;
+        }, null, (column, y) -> column.getZ() == 0 && y == 49));
+        // 桥面只包 z=-1..1，终验也要拦截 z=4 外壁和净空之上的顶板。
+        assertTrue(volumes.contains(new ColumnVolume(2, Kind.BRIDGE_GLASS, 8, 4, 50, 54)));
+        assertTrue(volumes.contains(new ColumnVolume(2, Kind.BRIDGE_GLASS, 8, 0, 55, 55)));
+        assertFalse(volumes.stream().anyMatch(v -> v.kind() == Kind.BRIDGE_PIER || v.kind() == Kind.BRIDGE_TEMPLATE));
+    }
+
+    @Test
     void 同高的中心点和剖面不能把山中洞身算成明挖() {
         RoadData straight = straightRoad(9, 64);
         var centers = straight.roadSegmentList();

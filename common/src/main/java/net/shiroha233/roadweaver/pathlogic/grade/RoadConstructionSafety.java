@@ -432,7 +432,8 @@ public final class RoadConstructionSafety {
             List<RuntimeRange> merged = mergeRuntimeRanges(combined);
             return merged.isEmpty() ? null : merged;
         });
-        if (stableRanges == null) stableRanges = List.of();
+        // 原版中没有新增跨度时仍用同一份定稿，桥站才能按实际落列分派给相邻区块。
+        if (stableRanges == null) return original;
         for (RuntimeRange range : stableRanges) ranges = mergeRange(ranges, range.start(), range.end());
         for (int[] range : ranges) {
             for (int i = Math.max(0, range[0]); i <= Math.min(centers.size() - 1, range[1]); i++) {

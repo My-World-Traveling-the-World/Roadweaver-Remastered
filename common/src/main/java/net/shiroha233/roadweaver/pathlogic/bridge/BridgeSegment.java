@@ -40,17 +40,17 @@ public class BridgeSegment {
         }
     }
 
-    /** 覆盖索引和手绘回填也认弯后实际甲板，避免邻块查询不到任何未完工道路。 */
-    public static void visitPlannedCurveColumns(RoadData road, Consumer<BlockPos> visitor) {
-        visitCurveColumns(road, visitor, false);
+    /** 手绘回填使用当前桥范围，补入弯后甲板与可能落玻璃的邻块。 */
+    public static void visitPlannedConstructionColumns(RoadData road, Consumer<BlockPos> visitor) {
+        visitConstructionColumns(road, visitor, false);
     }
 
-    /** 区块索引比实时配置活得久，预留每种合并间隔可能生成的弯曲列。 */
-    public static void visitIndexedCurveColumns(RoadData road, Consumer<BlockPos> visitor) {
-        visitCurveColumns(road, visitor, true);
+    /** 区块索引比实时配置活得久，预留每种合并间隔可能生成的甲板和侧墙。 */
+    public static void visitIndexedConstructionColumns(RoadData road, Consumer<BlockPos> visitor) {
+        visitConstructionColumns(road, visitor, true);
     }
 
-    private static void visitCurveColumns(RoadData road, Consumer<BlockPos> visitor, boolean forIndex) {
+    private static void visitConstructionColumns(RoadData road, Consumer<BlockPos> visitor, boolean forIndex) {
         if (road.spans().stream().noneMatch(span -> span.type() == SpanType.BRIDGE)) return;
         var segments = road.roadSegmentList();
         var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
@@ -58,13 +58,18 @@ public class BridgeSegment {
                 : BridgeRangeCalculator.compute(centers, road.spans()).mergedRanges();
         for (int[] range : ranges) {
             var line = spanLine(centers.get(range[0]).getCenter(), centers.get(range[1]).getCenter());
-            if (!line.isCurved()) continue;
-            // 路幅原列已经在索引中。这里只补正弦偏移带真实落点。
+            boolean curved = line.isCurved();
             for (int i = range[0]; i <= range[1]; i++) {
-                for (BlockPos pos : segments.get(i).positions()) {
-                    BlockPos mapped = line.mapRoadPosition(pos);
-                    if (!mapped.equals(pos)) visitor.accept(mapped);
-                }
+                var original = segments.get(i).positions();
+                var columns = curved ? line.mapRoadPositions(original) : original;
+                if (curved) columns.forEach(visitor);
+                BlockPos prev = centers.get(Math.max(0, i - 2)), next = centers.get(Math.min(centers.size() - 1, i + 2));
+                // 施工索引要在水体尚未生成时发布。水平轮廓入索引，具体是否落玻璃由施工判定。
+                ScenicBridgeShell.sideColumns(columns, curved ? line.mapRoadPosition(prev) : prev,
+                        curved ? line.mapRoadPosition(next) : next, column -> {
+                            visitor.accept(column);
+                            return true;
+                        });
             }
         }
     }
@@ -97,6 +102,16 @@ public class BridgeSegment {
     public boolean isLanding(int index) {
         return index >= 0 && index < landing.length && landing[index];
     }
+
+    /** 用弯后完整甲板判水，让保护终验和各施工区块共享横断面。 */
+    public static boolean submerged(RoadSegmentPlacement station, Line line, int deckY, BridgeConstructionWater water) {
+        boolean curved = line != null && line.isCurved();
+        for (BlockPos raw : station.positions()) {
+            if (water.covers(curved ? line.mapRoadPosition(raw) : raw, deckY - 1)) return true;
+        }
+        return false;
+    }
+
     /** 保留旧中心点与短目标数组的逐站替换语义，不能把方块中心Y偏移混进持久目标Y。 */
     private static Vec3 center(List<RoadSegmentPlacement> segments, int[] targetY, int i) {
         Vec3 point = segments.get(i).middlePos().getCenter();

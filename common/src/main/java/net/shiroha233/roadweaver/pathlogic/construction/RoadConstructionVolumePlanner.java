@@ -21,6 +21,8 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater;
+import net.shiroha233.roadweaver.pathlogic.bridge.ScenicBridgeShell;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew;
@@ -65,6 +67,7 @@ public final class RoadConstructionVolumePlanner {
         BRIDGE_HEADROOM,
         BRIDGE_FALLING_CAP,
         BRIDGE_TEMPLATE,
+        BRIDGE_GLASS,
         BRIDGE_SUPPORT,
         BRIDGE_PIER
     }
@@ -361,6 +364,13 @@ public final class RoadConstructionVolumePlanner {
     /** 可选独立墩在实心块或保护前停下，单独观察可能占地，避免推测的墩长成为拒路依据。 */
     public static boolean visit(RoadData road, Context context, VolumeVisitor visitor,
             Consumer<ColumnVolume> templatePierAudit) {
+        var bridgeWater = context == null || context.level() == null ? null
+                : BridgeConstructionWater.originalTerrain(context.level());
+        return visit(road, context, visitor, templatePierAudit, bridgeWater);
+    }
+
+    static boolean visit(RoadData road, Context context, VolumeVisitor visitor,
+            Consumer<ColumnVolume> templatePierAudit, BridgeConstructionWater bridgeWater) {
         if (road == null || context == null || visitor == null
                 || road.roadSegmentList() == null || road.roadSegmentList().isEmpty()
                 || road.targetY() == null || road.targetY().size() != road.roadSegmentList().size()) {
@@ -388,7 +398,7 @@ public final class RoadConstructionVolumePlanner {
             RoadSegmentPlacement segment = segments.get(index);
             if (bridgeRanges.isBridge()[index] && !bridgeRanges.skipSegments()[index]) {
                 if (!visitBridge(road, context, visitor, segments, centers, profile,
-                        bridgeRanges, bridgeSegment, segment, index, pierSweeps)) return false;
+                        bridgeRanges, bridgeSegment, segment, index, pierSweeps, bridgeWater)) return false;
                 continue;
             }
             if (masks.tunnel[index] || masks.tunnelJunction[index]) {
@@ -511,10 +521,16 @@ public final class RoadConstructionVolumePlanner {
                                        BridgeSegment bridgeSegment,
                                        RoadSegmentPlacement segment,
                                        int index,
-                                       TemplatePierSweeps pierSweeps) {
+                                       TemplatePierSweeps pierSweeps,
+                                       BridgeConstructionWater bridgeWater) {
         BlockPos middle = centers.get(index);
         BlockPos previous = centers.get(Math.max(0, index - 2));
         Line line = bridgeSegment.getLine(index);
+        if (bridgeWater != null && BridgeSegment.submerged(segment, line, profile[index], bridgeWater)) {
+            // 确认淹没时施工走完整水廊，保护终验也要检查外侧玻璃，并跳过模板和桥墩。
+            return visitScenicBridge(visitor, context, segment, line, previous,
+                    centers.get(Math.min(centers.size() - 1, index + 2)), profile[index] - 1, index);
+        }
         TemplateBridgePlan templatePlan = line == null ? TemplateBridgePlan.none()
                 : context.templateBridgeProvider().plan(
                 new BridgeStation(line, segment, middle, previous, profile[index], bridgeSegment.isLanding(index)));
@@ -606,6 +622,23 @@ public final class RoadConstructionVolumePlanner {
             }
         }
         return true;
+    }
+
+    private static boolean visitScenicBridge(VolumeVisitor visitor, Context context, RoadSegmentPlacement segment,
+                                             Line line, BlockPos previous, BlockPos next, int deckY, int index) {
+        boolean curved = line != null && line.isCurved();
+        var deck = curved ? line.mapRoadPositions(segment.positions()) : segment.positions();
+        int clearHeight = AboveColumnClearer.bridgeHeadroom(context.config());
+        for (BlockPos column : deck) {
+            if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_DECK, column.getX(), column.getZ(),
+                    deckY, deckY + clearHeight))) return false;
+            if (!visitFallingCap(visitor, index, Kind.BRIDGE_FALLING_CAP, column.getX(), column.getZ(),
+                    deckY + 1, clearHeight)) return false;
+        }
+        return ScenicBridgeShell.visit(deck, curved ? line.mapRoadPosition(previous) : previous,
+                curved ? line.mapRoadPosition(next) : next, deckY, clearHeight,
+                (column, bottom, top) -> visitor.visit(new ColumnVolume(index, Kind.BRIDGE_GLASS,
+                        column.getX(), column.getZ(), bottom, top)));
     }
 
     private static boolean coveredByTemplate(LongOpenHashSet templateChunks, BlockPos position) {

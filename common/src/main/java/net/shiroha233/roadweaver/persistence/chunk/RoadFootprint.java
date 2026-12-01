@@ -84,8 +84,8 @@ public final class RoadFootprint {
                 if (span.end() != null) builder.addDisk(span.end().getX(), span.end().getZ(), width);
             }
         }
-        // 派生分片与完工台账都需要能找到实际弯入的区块，磁盘字段与键格式保持原样。
-        if (forConstruction) BridgeSegment.visitIndexedCurveColumns(road, builder::add);
+        // 派生分片与完工台账也要找到只有玻璃的区块，磁盘字段与键格式保持原样。
+        if (forConstruction) BridgeSegment.visitIndexedConstructionColumns(road, builder::add);
         return builder.build();
     }
 

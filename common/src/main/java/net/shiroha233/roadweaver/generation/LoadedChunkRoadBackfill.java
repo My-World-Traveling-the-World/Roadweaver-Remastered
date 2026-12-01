@@ -99,8 +99,8 @@ public final class LoadedChunkRoadBackfill {
                 segment.positions().forEach(position -> addChunk(routeChunks, position));
             }
         }
-        // 手绘桥也可能只有弯后的甲板落进邻块。仍只回填世界已经加载的区块。
-        BridgeSegment.visitPlannedCurveColumns(road, position -> addChunk(routeChunks, position));
+        // 手绘桥的甲板或玻璃可能只落在邻块。仍只回填已经加载的区块。
+        BridgeSegment.visitPlannedConstructionColumns(road, position -> addChunk(routeChunks, position));
         return placeLoadedChunksExact(level, routeChunks);
     }
 

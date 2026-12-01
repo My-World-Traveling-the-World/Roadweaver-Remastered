@@ -35,7 +35,7 @@ class ConstructionStationSequenceTest {
         expected=expected.replace(compact("BuoyBuilder.placeBuoy(world,"),compact("access.buoy("));
         expected=expected.replace(compact("BridgeSegmentPlannerNew.processSegment( world,"),compact("access.templateBridge("));
         expected=expected.replace(compact("BridgeSegmentPlanner.processSegment(world,"),compact("access.proceduralBridge("));
-        // 定稿的程序桥可由邻块补实际甲板。其余世界操作继续与冻结循环对拍。
+        // 定稿桥按甲板和淹没外墙派发。其余世界操作继续与冻结循环对拍。
         String bridgePermission = compact("""
                 boolean placedTemplate = line != null && access.templateBridge(currentChunk, data, line, seg, middle, prev,
                         actualDeckY, bridgeSegment.isLanding(i));
@@ -44,17 +44,20 @@ class ConstructionStationSequenceTest {
         assertTrue(expected.contains(bridgePermission));
         expected = expected.replace(bridgePermission,
                 compact("""
-                        PlacementResult template = line == null ? PlacementResult.NO_DECK
+                        boolean ownsDeck = centerOwned || bridgeCtx.hasLocalDeck(seg, line);
+                        boolean waterCorridor = (ownsDeck || bridgeCtx.hasLocalShell(seg, prev, next, line))
+                                && bridgeCtx.plannedSubmerged(i, seg, line, actualDeckY);
+                        PlacementResult template = line == null || waterCorridor ? PlacementResult.NO_DECK
                             : access.templateBridge(currentChunk, data, line, seg, middle, prev, actualDeckY, bridgeSegment.isLanding(i));
                         if (template == PlacementResult.BLOCKED) {
-                            if (centerOwned || bridgeCtx.hasLocalDeck(seg, line)) {
+                            if (ownsDeck) {
                                 state.fail();
                                 LOGGER.warn("\\u3010\\u6a21\\u677f\\u6865\\u9047\\u5230\\u4fdd\\u62a4\\u65b9\\u5757\\u6216\\u51c0\\u7a7a\\u53d7\\u963b\\uff0c\\u7ad9\\u70b9\\u6682\\u672a\\u5b8c\\u5de5\\u3011 road={} segment={} pos={}",
                                     roadFingerprint, i, middle);
                             }
                             return;
                         }
-                        if (template == PlacementResult.NO_DECK) { if (!centerOwned && !bridgeCtx.hasLocalDeck(seg, line)) {
+                        if (template == PlacementResult.NO_DECK) { if (!ownsDeck && !waterCorridor) {
                         """));
         expected=expected.replace(compact("RoadTunnelBuilder.processSegment(world,"),compact("access.tunnel("));
         // 只移除旧隧道地表兜底，其他世界操作仍按冻结版本对拍。

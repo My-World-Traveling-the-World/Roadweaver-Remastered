@@ -145,12 +145,16 @@ public final class ConstructionStationWork implements java.util.function.IntCons
             if (bridgeEnabled && isBridge[i]) {
                 var line = bridgeSegment.getLine(i);
                 int actualDeckY = baseYForThis;
-                PlacementResult template = line == null ? PlacementResult.NO_DECK
+                boolean ownsDeck = centerOwned || bridgeCtx.hasLocalDeck(seg, line);
+                boolean waterCorridor = (ownsDeck || bridgeCtx.hasLocalShell(seg, prev, next, line))
+                        && bridgeCtx.plannedSubmerged(i, seg, line, actualDeckY);
+                // 确认淹没的站共用完整横断面，模板不能只替换其中一个区块的甲板。
+                PlacementResult template = line == null || waterCorridor ? PlacementResult.NO_DECK
                         : access.templateBridge(currentChunk, data, line, seg, middle, prev, actualDeckY,
                                 bridgeSegment.isLanding(i));
                 // 模板已因保护拒建，不再用另一套几何绕过这次拒绝。
                 if (template == PlacementResult.BLOCKED) {
-                    if (centerOwned || bridgeCtx.hasLocalDeck(seg, line)) {
+                    if (ownsDeck) {
                         state.fail();
                         LOGGER.warn("【模板桥遇到保护方块或净空受阻，站点暂未完工】 road={} segment={} pos={}",
                                 roadFingerprint, i, middle);
@@ -158,8 +162,8 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                     return;
                 }
                 if (template == PlacementResult.NO_DECK) {
-                    // 模板没在本块铺成时，由真正拥有甲板的区块补建。只摸到外扩带的块无需动土。
-                    if (!centerOwned && !bridgeCtx.hasLocalDeck(seg, line)) {
+                    // 程序桥按甲板归属补建，水廊允许只拥有玻璃侧墙的区块施工。
+                    if (!ownsDeck && !waterCorridor) {
                         return;
                     }
                     boolean placedFallback = access.proceduralBridge( data, seg, middle, prev, next, roadWidth, actualDeckY,

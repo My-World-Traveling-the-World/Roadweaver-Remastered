@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
@@ -25,6 +26,8 @@ import net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationAcces
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork;
 import net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
+import net.shiroha233.roadweaver.persistence.chunk.RoadFootprint;
+import net.shiroha233.roadweaver.persistence.chunk.RoadSnapshot;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompiler;
 
 import java.lang.reflect.Proxy;
@@ -294,7 +297,85 @@ public final class RoadQualityGameTests implements FabricGameTest {
         });
     }
 
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void waterCorridorDispatchesItsGlassOnlyChunk(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var anchor = helper.absolutePos(new BlockPos(1, 16, 1));
+        var deckChunk = new ChunkPos(anchor);
+        var glassChunk = new ChunkPos(deckChunk.x + 1, deckChunk.z);
+        var config = new ModConfig();
+        config.bridge().setPierMaxHeight(0);
+        for (int trial = 0; trial < 4; trial++) {
+            boolean wet = trial < 3;
+            boolean shellFirst = trial == 1;
+            boolean protectedWall = trial == 2;
+            var start = new BlockPos(deckChunk.getMaxBlockX() - 3, anchor.getY() + (trial / 2) * 12,
+                    deckChunk.getMinBlockZ() + 3 + (trial % 2) * 7);
+            var stations = new ArrayList<RoadSegmentPlacement>();
+            for (int i = 0; i < 5; i++) {
+                var at = start.south(i);
+                stations.add(new RoadSegmentPlacement(at, List.of(at.west(), at, at.east())));
+            }
+            var road = new RoadData(3, 0, List.of(), List.of(), stations,
+                    List.of(new RoadSpan(start, start.south(4), SpanType.BRIDGE)),
+                    java.util.Collections.nCopies(stations.size(), start.getY()),
+                    RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+            var snapshot = RoadSnapshot.from(List.of(road));
+            // 邻块没有原始路幅。施工倒排索引必须能单独把侧墙送进编译器。
+            if (RoadFootprint.from(road).touchesChunk(glassChunk.x, glassChunk.z)) {
+                helper.fail("夹具的原始甲板越过了区块边界");
+            }
+            var candidates = snapshot.queryChunk(glassChunk.x, glassChunk.z);
+            if (candidates.size() != 1) helper.fail("玻璃侧墙所在区块没有拿到道路");
+            // 原始水只在中心列。测试时不在已生成世界放水，确保只有共享证据能派发侧墙。
+            BridgeConstructionWater water = (column, y) -> wet && column.getX() == start.getX() && y == start.getY() - 1;
+            var seam = start.south(2).east(4);
+            var deck = start.south(2).below();
+            var obstacle = start.south(2).east(4).above(2);
+            level.setBlock(seam, Blocks.STONE.defaultBlockState(), 2);
+            level.setBlock(deck, Blocks.STONE.defaultBlockState(), 2);
+            if (protectedWall) {
+                level.setBlock(obstacle, Blocks.BEDROCK.defaultBlockState(), 2);
+                boolean completed = buildProgramSlice(helper, candidates.getFirst(), glassChunk, config, water);
+                if (completed || !level.getBlockState(seam).is(Blocks.STONE)
+                        || !level.getBlockState(obstacle).is(Blocks.BEDROCK)) {
+                    helper.fail("外侧玻璃遇保护时应保留本站并返回未完工");
+                }
+                continue;
+            }
+            if (shellFirst) {
+                if (!buildProgramSlice(helper, candidates.getFirst(), glassChunk, config, water)
+                        || !level.getBlockState(deck).is(Blocks.STONE)) {
+                    helper.fail("先落外壁的区块改动了邻块甲板");
+                }
+            }
+            if (!buildProgramSlice(helper, road, deckChunk, config, water)) helper.fail("甲板区块未完工");
+            if (!shellFirst) {
+                if (!level.getBlockState(seam).is(Blocks.STONE)) helper.fail("甲板区块抢写邻块外墙");
+                if (!buildProgramSlice(helper, candidates.getFirst(), glassChunk, config, water)) {
+                    helper.fail("玻璃侧墙区块未完工");
+                }
+            }
+            if (wet) {
+                if (!(level.getBlockState(seam).getBlock() instanceof StainedGlassBlock)
+                        || !(level.getBlockState(seam.west()).getBlock() instanceof StainedGlassBlock)) {
+                    helper.fail("两个区块之间的玻璃侧墙不连续");
+                }
+            } else if (!level.getBlockState(seam).is(Blocks.STONE)) {
+                helper.fail("干桥外侧的区块不应写玻璃");
+            }
+        }
+        helper.succeed();
+    }
+
     private static void buildProgramSlice(GameTestHelper helper, RoadData road, ChunkPos chunk, ModConfig config) {
+        if (!buildProgramSlice(helper, road, chunk, config, null)) {
+            throw new AssertionError("定稿桥片段施工失败 " + chunk);
+        }
+    }
+
+    private static boolean buildProgramSlice(GameTestHelper helper, RoadData road, ChunkPos chunk, ModConfig config,
+                                             BridgeConstructionWater water) {
         var plan = RoadChunkPlanCompiler.compile(chunk, List.of(road), false, config.roadClearHeight(), 1);
         if (plan.slices().size() != 1) throw new AssertionError("当前区块未收到定稿桥站 " + chunk);
         var slice = plan.slices().getFirst();
@@ -304,7 +385,7 @@ public final class RoadQualityGameTests implements FabricGameTest {
         var ranges = frame.copyForUser();
         var geometry = new BridgeSegment(ranges.isBridge(), stations, profile);
         var context = BridgeSegmentPlanner.newContext(chunk, stations, geometry,
-                slice.segmentCount(), slice::segmentIndexAt);
+                slice.segmentCount(), slice::segmentIndexAt, true, water);
         var state = new ConstructionSliceState(stations.size(), slice.segmentCount(), slice::segmentIndexAt);
         state.profile(profile);
         var inputs = new ConstructionStationWork.Inputs(road, 1, chunk, slice, config, true, 0,
@@ -320,7 +401,7 @@ public final class RoadQualityGameTests implements FabricGameTest {
         var work = new ConstructionStationWork(inputs, state, access, i -> true,
                 new HashSet<>(), RandomSource.create(1), new HashMap<>());
         state.cursor().runAll(work);
-        if (!state.completed()) throw new AssertionError("定稿桥片段施工失败 " + chunk);
+        return state.completed();
     }
 
     private static void placeProceduralStation(GameTestHelper helper, RoadData road, BridgeSegment geometry,

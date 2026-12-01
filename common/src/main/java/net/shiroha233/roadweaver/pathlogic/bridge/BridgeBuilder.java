@@ -25,6 +25,8 @@ import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.block.LanternBlock;
 import net.shiroha233.roadweaver.util.Line;
 
+import java.util.List;
+
 /** 沿既有路线程序化建木桥，不把模板外围地形向下投影成填土。 */
 public final class BridgeBuilder {
     private static final int BODY_PERIOD = 7;
@@ -50,7 +52,8 @@ public final class BridgeBuilder {
             boolean placeRail,
             BridgeMaterialPalette palette,
             Line geometryLine,
-            BridgeSegmentPlanner.Context context
+            BridgeSegmentPlanner.Context context,
+            boolean plannedSubmerged
     ) {
         if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.BRIDGE, middle.getX(), middle.getY(), middle.getZ())) return false;
         // 宽墩仍由原中心块布置一次。把它和甲板一起裁列会丢失伸出路幅的支撑。
@@ -71,6 +74,14 @@ public final class BridgeBuilder {
         boolean forced = cfg == null || cfg.roadAppearance().forcedClearProtected();
         int sideClear = cfg == null ? 0 : cfg.bridge().sideClear();
 
+        // 有定稿水体时，下一块即使只有玻璃也沿用相同的水廊判定。
+        boolean submerged = plannedSubmerged || isSubmerged(world, seg, deckBlockY, context);
+        List<BlockPos> glassBlocks = submerged
+                ? scenicGlassBlocks(seg, prev, next, deckBlockY, headroom, context) : List.of();
+        for (BlockPos at : glassBlocks) {
+            if (world.isOutsideBuildHeight(at) || isWallOwned(at)
+                    || RoadConstructionSafety.isProtectedExactConstructionBlock(world, at, road)) return false;
+        }
         var surfaceColumns = new java.util.ArrayList<BlockPos>(seg.positions().size());
         for (BlockPos widthPos : seg.positions()) {
             BlockPos deckPos = new BlockPos(widthPos.getX(), deckBlockY, widthPos.getZ());
@@ -82,11 +93,13 @@ public final class BridgeBuilder {
         }
         // 同一区块的整站净空一起验收。不读取邻块方块，也不把邻块的失败计为本块的失败。
         if (surfaceColumns.isEmpty()) {
-            if (ownsPier) placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette);
+            if (submerged) {
+                writeScenicGlass(world, glassBlocks, middle, geometryLine);
+            } else if (ownsPier) {
+                placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette);
+            }
             return true;
         }
-        // 甲板和净空将覆盖浅水，必须在本块第一次写方块之前保留判水结果。
-        boolean submerged = isSubmerged(world, seg, deckBlockY, context);
         if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, headroom, forced)) return false;
 
         for (BlockPos widthPos : seg.positions()) {
@@ -99,7 +112,8 @@ public final class BridgeBuilder {
         }
         // 水廊侧面要留出封水玻璃，不能沿用露天桥的削坡和支撑步骤。
         if (submerged) {
-            placeScenicCorridor(world, road, seg, prev, next, deckBlockY, middle, geometryLine, headroom, context);
+            BlockState glass = writeScenicGlass(world, glassBlocks, middle, geometryLine);
+            placeCorridorLights(world, road, deckBlockY, middle, geometryLine, ScenicBridgeShell.roofRise(headroom), glass, context);
             return true;
         }
         if (forced && sideClear > 0) {
@@ -166,7 +180,7 @@ public final class BridgeBuilder {
                                       BridgeSegmentPlanner.Context context) {
         for (BlockPos pos : seg.positions()) {
             if (!context.writes(pos)) continue;
-            for (int dy = 0; dy <= ScenicGlassShell.RADIUS; dy++) {
+            for (int dy = 0; dy <= ScenicBridgeShell.SIDE_REACH; dy++) {
                 BlockPos at = new BlockPos(pos.getX(), deckBlockY + dy, pos.getZ());
                 if (world.getBlockState(at).getFluidState().is(FluidTags.WATER)) return true;
             }
@@ -174,65 +188,24 @@ public final class BridgeBuilder {
         return false;
     }
 
-    /** 保持水廊和隧道的玻璃色板一致。桥顶按实际净空加高，外壁只交给拥有该列的区块。 */
-    private static void placeScenicCorridor(WorldGenLevel world,
-                                            RoadData road,
-                                            RoadSegmentPlacement seg,
-                                            BlockPos prev,
-                                            BlockPos next,
-                                            int deckBlockY,
-                                            BlockPos middle,
-                                            Line geometryLine,
-                                            int clearHeight,
-                                            BridgeSegmentPlanner.Context context) {
-        double progress = scenicProgress(geometryLine, middle);
-        BlockState glass = ScenicGlassShell.glass(progress);
-        // Expand along the local deck normal, not world X. A Z-aligned bridge otherwise builds
-        // its glass shell through the walkable interior.
-        double dx = next.getX() - prev.getX();
-        double dz = next.getZ() - prev.getZ();
-        double length = Math.hypot(dx, dz);
-        double nx = length > 1.0E-6D ? -dz / length : 1.0D;
-        double nz = length > 1.0E-6D ? dx / length : 0.0D;
-        // The deck columns are the driving surface. Glass may span above their clear height, but
-        // never occupy a block inside it: the old loop built a second arch from every deck column,
-        // so centre columns grew glass ribs through the carriageway.
-        var deckColumns = new java.util.HashSet<Long>();
-        for (BlockPos pos : seg.positions()) {
-            deckColumns.add(columnKey(pos.getX(), pos.getZ()));
-        }
-        // 净空之上预留悬灯层，侧墙同时加高到顶板边，免得挪灯后留出一圈横缝。
-        int roofRise = Math.max(ScenicGlassShell.RADIUS + 1, clearHeight + 2);
-        for (BlockPos pos : seg.positions()) {
-            for (int outward = 1; outward <= ScenicGlassShell.RADIUS; outward++) {
-                for (int side = -1; side <= 1; side += 2) {
-                    int ox = (int) Math.round(nx * side * outward);
-                    int oz = (int) Math.round(nz * side * outward);
-                    BlockPos column = new BlockPos(pos.getX() + ox, deckBlockY, pos.getZ() + oz);
-                    if (deckColumns.contains(columnKey(column.getX(), column.getZ()))) continue;
-                    for (int dy = 1; dy < roofRise; dy++) {
-                        BlockPos at = column.above(dy);
-                        if (!context.writes(at)) continue;
-                        if (RoadConstructionSafety.isProtectedExactConstructionBlock(world, at, road)
-                                || isWallOwned(at)) {
-                            continue;
-                        }
-                        world.setBlock(at, glass, 3);
-                    }
-                }
+    /** 只列出本块玻璃，整站先验保护，避免缺一块玻璃仍将区块结案。 */
+    private static List<BlockPos> scenicGlassBlocks(RoadSegmentPlacement seg, BlockPos prev, BlockPos next,
+                                                    int deckBlockY, int clearHeight,
+                                                    BridgeSegmentPlanner.Context context) {
+        var blocks = new java.util.ArrayList<BlockPos>();
+        ScenicBridgeShell.visit(seg.positions(), prev, next, deckBlockY, clearHeight, (column, bottom, top) -> {
+            if (context.writes(column)) {
+                for (int y = bottom; y <= top; y++) blocks.add(column.atY(y));
             }
-            // 顶板覆盖全部甲板。灯附着在下表面，不能代替玻璃。
-            BlockPos roof = new BlockPos(pos.getX(), deckBlockY + roofRise, pos.getZ());
-            if (context.writes(roof) && !RoadConstructionSafety.isProtectedExactConstructionBlock(world, roof, road)
-                    && !isWallOwned(roof)) {
-                world.setBlock(roof, glass, 3);
-            }
-        }
-        placeCorridorLights(world, road, deckBlockY, middle, geometryLine, roofRise, glass, context);
+            return true;
+        });
+        return blocks;
     }
 
-    private static long columnKey(int x, int z) {
-        return ((long) x << 32) ^ (z & 0xffffffffL);
+    private static BlockState writeScenicGlass(WorldGenLevel world, List<BlockPos> blocks, BlockPos middle, Line line) {
+        BlockState glass = ScenicGlassShell.glass(scenicProgress(line, middle));
+        for (BlockPos at : blocks) world.setBlock(at, glass, 3);
+        return glass;
     }
 
     /** 沿跨越进度计算共用玻璃渐变，避免各区块各自重新起色。 */

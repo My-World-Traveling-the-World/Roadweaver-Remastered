@@ -332,7 +332,7 @@ public final class FinalRoadStructureValidator {
             // 模板净空决定桥面是否可走，与实体甲板一样使用最终结构占地校验。
             case ROAD, TUNNEL, TUNNEL_PORTAL, TUNNEL_JUNCTION, BRIDGE_DECK, BRIDGE_HEADROOM -> true;
             case ROAD_FALLING_CAP, BRIDGE_FALLING_CAP -> true;
-            case BRIDGE_TEMPLATE, BRIDGE_SUPPORT, BRIDGE_PIER -> true;
+            case BRIDGE_TEMPLATE, BRIDGE_GLASS, BRIDGE_SUPPORT, BRIDGE_PIER -> true;
         };
     }
 
