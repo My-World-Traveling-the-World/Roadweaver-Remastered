@@ -85,6 +85,8 @@ public final class BridgeBuilder {
             if (ownsPier) placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette);
             return true;
         }
+        // 甲板和净空将覆盖浅水，必须在本块第一次写方块之前保留判水结果。
+        boolean submerged = isSubmerged(world, seg, deckBlockY, context);
         if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, headroom, forced)) return false;
 
         for (BlockPos widthPos : seg.positions()) {
@@ -95,6 +97,11 @@ public final class BridgeBuilder {
             if (!context.writes(deckPos) || isWallOwned(deckPos)) continue;
             world.setBlock(deckPos, deckState(bridgePhase, widthSlot, palette), 3);
         }
+        // 水廊侧面要留出封水玻璃，不能沿用露天桥的削坡和支撑步骤。
+        if (submerged) {
+            placeScenicCorridor(world, road, seg, prev, next, deckBlockY, middle, geometryLine, headroom, context);
+            return true;
+        }
         if (forced && sideClear > 0) {
             clearBridgeSides(world, road, seg, prev, next, deckBlockY, headroom, sideClear, edgeRange, context);
         }
@@ -102,20 +109,6 @@ public final class BridgeBuilder {
         placeCenterLightBlock(world, road, seg, middle, prev, next, deckBlockY, segmentIndex, geometryLine, context);
 
         placeTemplateBodySupports(world, road, seg, prev, next, deckBlockY, bridgePhase, palette.support(), context);
-
-        // A submerged deck becomes a glazed corridor instead of an open bridge.
-        //
-        // The deck elevation is unchanged: `BridgeDeckProfile` already interpolates between
-        // the two landing heights and applies approach ramps, which is exactly the profile an
-        // underwater run wants (one smooth grade between the two tunnel mouths, independent
-        // of how the seabed rises and falls beneath it). What changes is the dressing — no
-        // piers, no open railings, and a glass vault, so the crossing reads as a continuous
-        // viewing tube rather than a bridge that happens to be underwater.
-        if (isSubmerged(world, seg, deckBlockY, context)) {
-            placeScenicCorridor(world, road, seg, prev, next, deckBlockY, middle, geometryLine,
-                    cfg.roadClearHeight(), context);
-            return true;
-        }
 
         if (placeRail) {
             BlockState rail = Math.floorMod(bridgePhase, BODY_PERIOD) == SUPPORT_PHASE
@@ -181,16 +174,7 @@ public final class BridgeBuilder {
         return false;
     }
 
-    /** 水下桥面使用共用半圆玻璃壳与灯光；刻意不加桥墩，保持悬挂水廊视野。
- *
-     * Seals a submerged deck under a semicircular glass vault with periodic lighting.
-     *
-     * <p>Piers are deliberately omitted: the corridor hangs in the water column, so the
-     * player sees the seabed through the floor gap and the ocean through the walls. The vault
-     * springs from the deck edges and rises {@link ScenicGlassShell#RADIUS} at the crown,
-     * matching the cross-section a glazed tunnel uses, so a tunnel that opens onto this
-     * crossing continues without a change of profile.</p>
-     */
+    /** 保持水廊和隧道的玻璃色板一致。桥顶按实际净空加高，外壁只交给拥有该列的区块。 */
     private static void placeScenicCorridor(WorldGenLevel world,
                                             RoadData road,
                                             RoadSegmentPlacement seg,
@@ -201,7 +185,6 @@ public final class BridgeBuilder {
                                             Line geometryLine,
                                             int clearHeight,
                                             BridgeSegmentPlanner.Context context) {
-        int[] range = edgeProjectionRange(seg, prev, next);
         double progress = scenicProgress(geometryLine, middle);
         BlockState glass = ScenicGlassShell.glass(progress);
         // Expand along the local deck normal, not world X. A Z-aligned bridge otherwise builds
@@ -218,30 +201,18 @@ public final class BridgeBuilder {
         for (BlockPos pos : seg.positions()) {
             deckColumns.add(columnKey(pos.getX(), pos.getZ()));
         }
-        int roofRise = Math.max(ScenicGlassShell.RADIUS + 1, clearHeight + 1);
+        // 净空之上预留悬灯层，侧墙同时加高到顶板边，免得挪灯后留出一圈横缝。
+        int roofRise = Math.max(ScenicGlassShell.RADIUS + 1, clearHeight + 2);
         for (BlockPos pos : seg.positions()) {
-            int projection = edgeProjection(pos, prev, next);
-            // Lateral offset from the centre line, so the vault is centred on the deck.
-            int lateral = 0;
-            if (range[1] > range[0]) {
-                lateral = (int) Math.round(
-                        (projection - (range[0] + range[1]) / 2.0D) * ScenicGlassShell.RADIUS
-                                / ((range[1] - range[0]) / 2.0D));
-            }
             for (int outward = 1; outward <= ScenicGlassShell.RADIUS; outward++) {
-                int rise = ScenicGlassShell.archRise(outward);
-                if (rise < 0) break;
                 for (int side = -1; side <= 1; side += 2) {
                     int ox = (int) Math.round(nx * side * outward);
                     int oz = (int) Math.round(nz * side * outward);
                     BlockPos column = new BlockPos(pos.getX() + ox, deckBlockY, pos.getZ() + oz);
-                    for (int dy = 1; dy <= Math.max(rise, clearHeight); dy++) {
+                    if (deckColumns.contains(columnKey(column.getX(), column.getZ()))) continue;
+                    for (int dy = 1; dy < roofRise; dy++) {
                         BlockPos at = column.above(dy);
                         if (!context.writes(at)) continue;
-                        if (deckColumns.contains(columnKey(at.getX(), at.getZ()))
-                                && dy <= clearHeight) {
-                            continue;
-                        }
                         if (RoadConstructionSafety.isProtectedExactConstructionBlock(world, at, road)
                                 || isWallOwned(at)) {
                             continue;
@@ -250,24 +221,14 @@ public final class BridgeBuilder {
                     }
                 }
             }
-            // The crown row closes the top of the arch across the full width.
-            if (Math.abs(lateral) <= ScenicGlassShell.RADIUS) {
-                int rise = ScenicGlassShell.archRise(lateral);
-                if (rise >= 0) {
-                    int crownY = deckBlockY + Math.max(rise + 1, roofRise);
-                    BlockPos at = new BlockPos(pos.getX(), crownY, pos.getZ());
-                    if (deckColumns.contains(columnKey(at.getX(), at.getZ()))
-                            && crownY - deckBlockY <= clearHeight) {
-                        continue;
-                    }
-                    if (context.writes(at) && !RoadConstructionSafety.isProtectedExactConstructionBlock(world, at, road)
-                            && !isWallOwned(at)) {
-                        world.setBlock(at, glass, 3);
-                    }
-                }
+            // 顶板覆盖全部甲板。灯附着在下表面，不能代替玻璃。
+            BlockPos roof = new BlockPos(pos.getX(), deckBlockY + roofRise, pos.getZ());
+            if (context.writes(roof) && !RoadConstructionSafety.isProtectedExactConstructionBlock(world, roof, road)
+                    && !isWallOwned(roof)) {
+                world.setBlock(roof, glass, 3);
             }
         }
-        placeCorridorLights(world, road, seg, deckBlockY, middle, geometryLine, clearHeight, context);
+        placeCorridorLights(world, road, deckBlockY, middle, geometryLine, roofRise, glass, context);
     }
 
     private static long columnKey(int x, int z) {
@@ -293,11 +254,11 @@ public final class BridgeBuilder {
      */
     private static void placeCorridorLights(WorldGenLevel world,
                                             RoadData road,
-                                            RoadSegmentPlacement seg,
                                             int deckBlockY,
                                             BlockPos middle,
                                             Line geometryLine,
-                                            int clearHeight,
+                                            int roofRise,
+                                            BlockState glass,
                                             BridgeSegmentPlanner.Context context) {
         int interval = RoadConstants.DEFAULT_BRIDGE_LIGHT_INTERVAL_BLOCKS;
         if (interval <= 0) return;
@@ -313,11 +274,12 @@ public final class BridgeBuilder {
         }
         // Half-open interval, so exactly one station claims each spacing window.
         if (Math.floor(distance / interval) == Math.floor((distance - 1.0D) / interval)) return;
-        BlockPos crown = new BlockPos(middle.getX(),
-                deckBlockY + Math.max(ScenicGlassShell.RADIUS, clearHeight + 1), middle.getZ());
-        if (!context.writes(crown) || RoadConstructionSafety.isProtectedExactConstructionBlock(world, crown, road)
-                || isWallOwned(crown)) return;
-        world.setBlock(crown,
+        BlockPos lamp = new BlockPos(middle.getX(), deckBlockY + roofRise - 1, middle.getZ());
+        // 受保护的顶板可能没能落块。没有实际玻璃支撑时不要生成会掉下来的悬灯。
+        if (!context.writes(lamp) || !world.getBlockState(lamp.above()).is(glass.getBlock())
+                || RoadConstructionSafety.isProtectedExactConstructionBlock(world, lamp, road)
+                || isWallOwned(lamp)) return;
+        world.setBlock(lamp,
                 Blocks.LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true), 3);
     }
 

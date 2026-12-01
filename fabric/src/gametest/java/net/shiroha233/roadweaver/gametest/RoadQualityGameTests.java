@@ -7,6 +7,8 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LanternBlock;
+import net.minecraft.world.level.block.StainedGlassBlock;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -226,6 +228,70 @@ public final class RoadQualityGameTests implements FabricGameTest {
             }
         }
         helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void shallowWaterCorridorKeepsTheRoofAcrossChunks(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var anchor = helper.absolutePos(new BlockPos(1, 16, 1));
+        var west = new ChunkPos(anchor);
+        var east = new ChunkPos(west.x + 1, west.z);
+        var config = new ModConfig();
+        config.bridge().setClearHeight(4);
+        int headroom = AboveColumnClearer.bridgeHeadroom(config);
+        var lamps = new ArrayList<BlockPos>();
+        for (boolean westFirst : new boolean[]{true, false}) {
+            var start = new BlockPos(west.getMaxBlockX(), anchor.getY(), west.getMinBlockZ() + (westFirst ? 3 : 10));
+            var stations = new ArrayList<RoadSegmentPlacement>();
+            for (int i = 0; i < 5; i++) {
+                var at = start.south(i);
+                stations.add(new RoadSegmentPlacement(at, List.of(at.west(), at, at.east())));
+                // 水只在净空内部，按旧顺序清掉后就无法把这站识别成观景廊。
+                for (var column : stations.getLast().positions()) {
+                    level.setBlock(column, Blocks.WATER.defaultBlockState(), 2);
+                }
+            }
+            var spans = List.of(new RoadSpan(start, start.south(4), SpanType.BRIDGE));
+            var road = new RoadData(3, 0, List.of(), List.of(), stations, spans,
+                    java.util.Collections.nCopies(stations.size(), start.getY()),
+                    RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+            var seam = start.south(2);
+            var sentinel = (westFirst ? seam.east() : seam).above(headroom + 1);
+            level.setBlock(sentinel, Blocks.STONE.defaultBlockState(), 2);
+            buildProgramSlice(helper, road, westFirst ? west : east, config);
+            if (!level.getBlockState(sentinel).is(Blocks.STONE)) {
+                throw new AssertionError("水廊先施工的区块抢写了邻块顶板");
+            }
+            buildProgramSlice(helper, road, westFirst ? east : west, config);
+            for (var station : stations) {
+                var center = station.middlePos();
+                for (var column : station.positions()) {
+                    if (!(level.getBlockState(column.above(headroom + 1)).getBlock() instanceof StainedGlassBlock)) {
+                        throw new AssertionError("浅水清障后失去水廊顶板，位置 " + column + "，西块先施工=" + westFirst);
+                    }
+                    if (!level.isEmptyBlock(column.above(headroom - 1))) {
+                        throw new AssertionError("水廊顶板或灯侵占桥的净空 " + column);
+                    }
+                }
+                for (var wall : List.of(center.west(2), center.east(2))) {
+                    if (!(level.getBlockState(wall.above(headroom)).getBlock() instanceof StainedGlassBlock)) {
+                        throw new AssertionError("侧墙与顶板之间留了横缝 " + wall);
+                    }
+                }
+            }
+            lamps.add(start.above(headroom));
+        }
+        // 给真实方块更新留一拍，确认悬灯由玻璃下表面支撑，不会脱落。
+        helper.runAfterDelay(2, () -> {
+            for (var lamp : lamps) {
+                var state = level.getBlockState(lamp);
+                if (!state.is(Blocks.LANTERN) || !state.getValue(LanternBlock.HANGING)
+                        || !(level.getBlockState(lamp.above()).getBlock() instanceof StainedGlassBlock)) {
+                    throw new AssertionError("没有挂在玻璃下方的水廊灯 " + lamp);
+                }
+            }
+            helper.succeed();
+        });
     }
 
     private static void buildProgramSlice(GameTestHelper helper, RoadData road, ChunkPos chunk, ModConfig config) {
