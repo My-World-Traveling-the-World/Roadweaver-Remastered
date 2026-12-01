@@ -90,6 +90,11 @@ public final class RoadFileStorage {
         return !isOverworld(level) || store(level).allRoadFingerprintsMatch(chunkPos, matches);
     }
 
+    /** 传出同一代已读全的索引，避免宽查和区块回查基于不同版本。 */
+    public static RoadSnapshot constructionSnapshot(ServerLevel level) {
+        return store(level).constructionSnapshot();
+    }
+
     public static boolean readyForRecovery(ServerLevel level) {
         return store(level).readyForRecovery(System.nanoTime());
     }

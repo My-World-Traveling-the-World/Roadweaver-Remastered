@@ -107,10 +107,16 @@ public final class RoadChunkStore implements AutoCloseable {
         return snapshot.get().queryChunk(chunkX, chunkZ);
     }
 
-    /** 与查道路使用同一份快照，换线发布后便能看到本区块的新指纹。 */
-    public boolean allRoadFingerprintsMatch(ChunkPos chunkPos, LongPredicate matches) {
+    /** 施工只能在完整快照上判断占地。读盘重试仍由恢复队列限频调度。 */
+    public RoadSnapshot constructionSnapshot() {
         ensureLoaded();
-        return snapshot.get().allRoadFingerprintsMatch(chunkPos.x, chunkPos.z, matches);
+        return peekSnapshot();
+    }
+
+    /** 只有完整索引才能区分没有道路和还有道路尚未读出来。 */
+    public boolean allRoadFingerprintsMatch(ChunkPos chunkPos, LongPredicate matches) {
+        var complete = constructionSnapshot();
+        return complete != null && complete.allRoadFingerprintsMatch(chunkPos.x, chunkPos.z, matches);
     }
 
     /** 恢复队列需要完整视图。普通查询仍能读已加载的部分；只有恢复入口允许限频重读。 */

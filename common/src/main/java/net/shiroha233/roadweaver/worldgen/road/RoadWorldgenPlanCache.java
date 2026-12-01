@@ -82,9 +82,16 @@ public final class RoadWorldgenPlanCache {
 
     private static RoadChunkPlan compile(ServerLevel level, ChunkPos chunkPos,
                                          PlanConfig config, long revision, RoadChunkIntersection.GeometryCache geometry) {
-        return compile(chunkPos, config, revision, new RoadChunkPlanCompiler.Query(
-                (minX, minZ, maxX, maxZ) -> RoadShardStorage.queryRect(level, minX, minZ, maxX, maxZ),
-                chunk -> RoadShardStorage.queryChunk(level, chunk)), geometry);
+        return compileSafely(chunkPos, config.clearHeight(), revision, () -> {
+            var snapshot = RoadShardStorage.constructionSnapshot(level);
+            if (snapshot == null) {
+                // 只读降级允许地图查看部分道路。施工计划不可据此写地形或把区块标空。
+                return RoadChunkPlan.unavailable(chunkPos, config.clearHeight(), revision,
+                        RoadChunkPlan.Outcome.RETRYABLE_FAILURE);
+            }
+            return compile(chunkPos, config, revision, new RoadChunkPlanCompiler.Query(
+                    snapshot::queryRect, chunk -> snapshot.queryChunk(chunk.x, chunk.z)), geometry);
+        });
     }
 
     // 离线与生产执行同一编译正文，只有真正读取世界的两处调用允许注入。

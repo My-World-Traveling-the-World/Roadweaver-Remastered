@@ -77,6 +77,11 @@ public final class RoadShardStorage {
         return RoadFileStorage.queryRectAsync(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ);
     }
 
+    /** 传出同一代已读全的索引，避免宽查和区块回查基于不同版本。 */
+    public static RoadSnapshot constructionSnapshot(ServerLevel level) {
+        return RoadFileStorage.constructionSnapshot(level);
+    }
+
     public static boolean readyForRecovery(ServerLevel level) {
         return RoadFileStorage.readyForRecovery(level);
     }

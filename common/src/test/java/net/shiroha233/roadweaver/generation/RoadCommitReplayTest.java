@@ -1,6 +1,7 @@
 /* 文件职责：用临时世界目录走真实存储门面，核对换线后施工能否再次选中原来标空的区块。 */
 package net.shiroha233.roadweaver.generation;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import net.minecraft.core.BlockPos;
@@ -10,12 +11,15 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelStorageSource;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
+import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
@@ -101,6 +105,44 @@ class RoadCommitReplayTest {
         });
     }
 
+    @Test void partialRoadIndexCannotSettleOrCompileAChunk(@TempDir Path root) throws Exception {
+        var chunk = new ChunkPos(0, -1);
+        var visible = road(false);
+        var missing = road(true, -4);
+        long visibleFingerprint = RoadShardStorage.computeFingerprint(visible);
+        long missingFingerprint = RoadShardStorage.computeFingerprint(missing);
+        var filename = new ArrayList<String>();
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoads(level, List.of(visible, missing));
+            RoadConstructionLedger.markComplete(level, chunk, visibleFingerprint);
+            filename.add(RoadShardStorage.storedEntries(level).stream()
+                    .filter(entry -> entry.fingerprint() == missingFingerprint).findFirst().orElseThrow().fileName());
+        });
+        Path roadFile;
+        try (var files = Files.walk(root)) {
+            roadFile = files.filter(p -> p.getFileName().toString().equals(filename.getFirst()))
+                    .findFirst().orElseThrow();
+        }
+        // 暂时移走一条道路文件来模拟启动时的读取故障；索引仍指向两条路。
+        Path removed = Files.move(roadFile, root.resolve("unavailable.nbt"));
+        try {
+            inTemporaryWorld(root, level -> {
+                assertEquals(List.of(visibleFingerprint), RoadShardStorage.queryChunk(level, chunk).stream()
+                        .map(RoadShardStorage::computeFingerprint).toList());
+                assertAll(
+                        () -> assertEquals(RoadChunkPlan.Outcome.RETRYABLE_FAILURE,
+                                RoadWorldgenPlanCache.get(level, chunk, new ModConfig()).outcome()),
+                        () -> assertFalse(DeferredInitialRoadConstructionService.isConstructionComplete(level, chunk)));
+            });
+        } finally {
+            Files.move(removed, roadFile);
+        }
+        inTemporaryWorld(root, level -> {
+            assertEquals(2, RoadWorldgenPlanCache.get(level, chunk, new ModConfig()).slices().size());
+            assertFalse(DeferredInitialRoadConstructionService.isConstructionComplete(level, chunk));
+        });
+    }
+
     private static void inTemporaryWorld(Path root, WorldCheck check) throws Exception {
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
@@ -119,6 +161,7 @@ class RoadCommitReplayTest {
             } finally {
                 RoadConstructionLedger.close(level);
                 DeferredInitialRoadConstructionService.clear(level);
+                RoadWorldgenPlanCache.clear(level);
                 RoadShardStorage.closeConnection(level);
             }
         }
