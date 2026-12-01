@@ -23,6 +23,7 @@ import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccuratePathHeightResolver;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.pathlogic.PathFeature;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
@@ -34,8 +35,10 @@ import net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationAcces
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork;
 import net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
+import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.chunk.RoadFootprint;
 import net.shiroha233.roadweaver.persistence.chunk.RoadSnapshot;
+import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompiler;
 
 import java.lang.reflect.Proxy;
@@ -554,6 +557,86 @@ public final class RoadQualityGameTests implements FabricGameTest {
             }
         }
         helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void changedRoadHeightReplaysOnlyTheReplacedRoad(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var anchor = helper.absolutePos(new BlockPos(1, 76, 1));
+        var chunk = new ChunkPos(anchor);
+        var firstStart = new BlockPos(chunk.getMinBlockX() + 4, anchor.getY(), chunk.getMinBlockZ() + 4);
+        var otherStart = firstStart.south(7);
+        var firstRoad = savedSurfaceRoad(firstStart, firstStart.getY());
+        var otherRoad = savedSurfaceRoad(otherStart, otherStart.getY());
+        var replacement = savedSurfaceRoad(firstStart, firstStart.getY() + 1);
+        long firstId = RoadShardStorage.computeFingerprint(firstRoad);
+        long otherId = RoadShardStorage.computeFingerprint(otherRoad);
+        if (firstId == otherId || firstId != RoadShardStorage.computeFingerprint(replacement)) {
+            helper.fail("夹具必须是两条不同道路，且替换路线只调高程、保留原指纹");
+        }
+        // 铺路会查看相邻列有无水，因此两条路共用一块干燥平地，旧路等高，新路只填一格。
+        for (int x = -1; x <= 7; x++) {
+            for (int z = -2; z <= 9; z++) {
+                var column = firstStart.offset(x, 0, z);
+                int top = level.getHeight(Heightmap.Types.WORLD_SURFACE, column.getX(), column.getZ());
+                for (int y = column.getY(); y < top; y++) {
+                    level.setBlock(column.atY(y), Blocks.AIR.defaultBlockState(), 2);
+                }
+                level.setBlock(column.below(), Blocks.STONE.defaultBlockState(), 2);
+                level.setBlock(column.below(2), Blocks.STONE.defaultBlockState(), 2);
+            }
+        }
+
+        try {
+            RoadShardStorage.addRoads(level, List.of(firstRoad, otherRoad));
+            var firstPavement = firstStart.east(3).below();
+            var otherPavement = otherStart.east(3).below();
+            var raisedPavement = firstPavement.above();
+            if (PathFeature.replayLoadedChunk(level, chunk, 17) != PathFeature.LoadedPlacement.PLACED
+                    || !RoadConstructionLedger.isComplete(level, chunk, firstId)
+                    || !RoadConstructionLedger.isComplete(level, chunk, otherId)
+                    || !level.getBlockState(firstPavement).is(Blocks.STONE_BRICKS)
+                    || !level.getBlockState(otherPavement).is(Blocks.STONE_BRICKS)
+                    || !level.isEmptyBlock(raisedPavement)) {
+                helper.fail("两条旧路必须实际落块并结案，且新高程尚未有路面");
+            }
+
+            // 安山岩是普通可覆盖方块。误清另一条路的完工记录会把这个哨兵重新铺成石砖。
+            level.setBlock(otherPavement, Blocks.POLISHED_ANDESITE.defaultBlockState(), 2);
+            if (!level.getBlockState(otherPavement).is(Blocks.POLISHED_ANDESITE)) {
+                helper.fail("同区块独立道路的路面哨兵没有放置成功");
+            }
+            RoadShardStorage.replaceRoad(level, firstId, replacement);
+            if (RoadConstructionLedger.isSettled(level, chunk, firstId)
+                    || !RoadConstructionLedger.isComplete(level, chunk, otherId)) {
+                helper.fail("换高后必须只撤销被替换道路的完工记录");
+            }
+            if (PathFeature.replayLoadedChunk(level, chunk, 19) != PathFeature.LoadedPlacement.PLACED
+                    || !level.getBlockState(raisedPavement).is(Blocks.STONE_BRICKS)
+                    || !RoadConstructionLedger.isComplete(level, chunk, firstId)) {
+                helper.fail("回填必须按新的高程实际铺路，再次记为完工");
+            }
+            if (!level.getBlockState(otherPavement).is(Blocks.POLISHED_ANDESITE)
+                    || !RoadConstructionLedger.isComplete(level, chunk, otherId)) {
+                helper.fail("回填不应重铺同区块另一条已完工的道路");
+            }
+        } finally {
+            // 清理测试存档中的路线，避免背景回填影响同组其它真实方块夹具。
+            RoadShardStorage.deleteRoad(level, firstId);
+            RoadShardStorage.deleteRoad(level, otherId);
+        }
+        helper.succeed();
+    }
+
+    private static RoadData savedSurfaceRoad(BlockPos start, int feetY) {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < 7; i++) {
+            var center = start.east(i);
+            stations.add(new RoadSegmentPlacement(center, List.of(center.north(), center, center.south())));
+        }
+        // 中线坐标保留原计划位置，施工脚面独立保存，重算高程不能换掉道路身份。
+        return new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations, List.of(),
+                Collections.nCopies(stations.size(), feetY), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
     }
 
     private static void buildProgramSlice(GameTestHelper helper, RoadData road, ChunkPos chunk, ModConfig config) {
