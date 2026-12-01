@@ -1,6 +1,7 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import dev.streamsreflowing.api.RiverPlanApi;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.IntBinaryOperator;
 import java.util.stream.IntStream;
@@ -228,8 +229,8 @@ final class CoarseSurfacePreferenceTest {
     @Test void coastalVillageChoosesConfirmedDryFace() {
         var box = new net.minecraft.world.level.levelgen.structure.BoundingBox(16, 0, 0, 32, 100, 16);
         // 西边最接近对端，但精采只证实北边有旱地。换面路线不得切穿包围盒。
-        var landing = CoarseVillageLanding.choose(box, new BlockPos(24, 63, 8), new BlockPos(0, 64, 8),
-                4, new Field((x, z) -> 63, false), point -> point.getZ() < 0 ? 65 : null);
+        var landing = CoarseVillageLanding.candidates(box, new BlockPos(24, 63, 8), new BlockPos(0, 64, 8),
+                4, new Field((x, z) -> 63, false), point -> point.getZ() < 0 ? 65 : null).preferred();
         assertTrue(landing.getZ() < 0);
         assertEquals(65, landing.getY());
         var ban = net.shiroha233.roadweaver.pathfinding.impl.CorridorBan.villageBoxes(box, null);
@@ -277,6 +278,132 @@ final class CoarseSurfacePreferenceTest {
 
     @Test void confirmedHighGateDoesNotReplaceABuildableOriginalApproach() {
         assertHighGateSelection(true);
+    }
+
+    @Test void villageTriesAnotherSideWhenTheFirstDryGateCannotReachTheRoad() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var terrain = new Field((x, z) -> x == 16 && z == 0 ? 63 : 64, false);
+        var village = new BlockPos(24, 64, 0);
+        var outside = new BlockPos(0, 64, 0);
+        var box = new BoundingBox(20, 55, -8, 28, 90, 4);
+        var steep = new BlockPos(16, 76, 0);
+        var north = new BlockPos(20, 64, -12);
+        var south = new BlockPos(20, 64, 8);
+        var connection = new StructureConnection(village, outside);
+        var attempts = new ArrayList<BlockPos>();
+        var safe = new ArrayList<>(IntStream.rangeClosed(0, 5)
+                .mapToObj(i -> new BlockPos(20 - 4 * i, 64, -12)).toList());
+        safe.add(new BlockPos(0, 64, -8));
+        safe.add(new BlockPos(0, 64, -4));
+        safe.add(outside);
+        var planning = ConfigService.get().planning();
+        boolean saved = planning.coarseHeightAwareEnabled();
+        try {
+            planning.setCoarseHeightAwareEnabled(false);
+            var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection,
+                    grid, null, terrain, village, outside, 4, (a, b, width, level, cache, field, cfg) -> {
+                        if (!attempts.contains(a)) attempts.add(a);
+                        if (a.equals(village)) return null;
+                        if (a.equals(steep)) {
+                            // 西侧直接通向对端，但 16 格路长接不下 12 格高差。
+                            return PathResult.raw(IntStream.rangeClosed(0, 4)
+                                    .mapToObj(i -> new BlockPos(16 - 4 * i, field.height(16 - 4 * i, 0), 0)).toList());
+                        }
+                        if (a.equals(south)) {
+                            // 南侧看似平缓，跨度跨进村庄，必须以包围盒拒绝。
+                            return PathResult.raw(List.of(a, new BlockPos(24, 64, 0), b));
+                        }
+                        assertEquals(north, a);
+                        assertNotNull(cfg.corridorBan(), "备选村口必须带包围盒禁入");
+                        return PathResult.raw(safe);
+                    }, StreamsReflowingCompat.openSession(null), box, null, point -> {
+                        if (point.getX() == 16 && point.getZ() == 0) return 76;
+                        if (point.getX() == 20 && (point.getZ() == 8 || point.getZ() == -12)) return 64;
+                        return null;
+                    }));
+            assertEquals(List.of(steep, village, south, north), attempts);
+            assertEquals(safe, draft.path(), "原入口和首选均不可用时，选实际能接坡的另一侧");
+            assertEquals(0.0D, draft.deficit());
+            assertFalse(net.shiroha233.roadweaver.pathfinding.impl.CorridorBan.villageBoxes(box, null)
+                    .intersectsPath(draft.path()));
+        } finally {
+            planning.setCoarseHeightAwareEnabled(saved);
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
+    @Test void reachableCoastalGateDoesNotSampleOtherSidesOrReroute() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var terrain = new Field((x, z) -> 64, false);
+        var village = new BlockPos(24, 64, 0);
+        var outside = new BlockPos(0, 64, 0);
+        var box = new BoundingBox(20, 55, -4, 28, 90, 4);
+        var gate = new BlockPos(16, 64, 0);
+        var connection = new StructureConnection(village, outside);
+        var route = IntStream.rangeClosed(0, 4).mapToObj(i -> new BlockPos(16 - 4 * i, 64, 0)).toList();
+        var samples = new ArrayList<BlockPos>();
+        var starts = new ArrayList<BlockPos>();
+        try {
+            var result = RawPathSearch.solveWithVillageLandings(null, connection, grid,
+                    null, terrain, village, outside, 4, (a, b, width, level, cache, field, cfg) -> {
+                        starts.add(a);
+                        return PathResult.raw(route);
+                    }, StreamsReflowingCompat.openSession(null), box, null, point -> {
+                        samples.add(point);
+                        return 64;
+                    });
+            // 确认可接坡就停止，正常沿海路线不多开任何精采列或搜索。
+            assertEquals(route, result);
+            assertEquals(List.of(gate), starts);
+            assertEquals(List.of(gate.atY(0)), samples);
+        } finally {
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
+    @Test void steepDescentToTheVillageAlsoChecksTheOtherFaces() {
+        var terrain = new Field((x, z) -> 90, false);
+        var village = new BlockPos(24, 90, 0);
+        var hillside = new BlockPos(0, 130, 0);
+        var box = new BoundingBox(20, 55, -4, 28, 100, 4);
+        var candidates = CoarseVillageLanding.candidates(box, village, hillside, 4, terrain, point -> {
+            // 两个入口都是旱地。下山来时，北侧较高的坡肩更容易接到高处。
+            if (point.getX() == 16 && point.getZ() == 0) return 90;
+            if (point.getX() == 20 && point.getZ() == -8) return 112;
+            return null;
+        });
+        assertEquals(new BlockPos(20, 112, -8), candidates.preferred());
+    }
+
+    @Test void villageRecoveryCapsTheNumberOfExtraSearchesWhenBothEndsHaveSeveralDryOptions() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var terrain = new Field((x, z) -> 64, false);
+        var start = new BlockPos(24, 64, 8);
+        var end = new BlockPos(88, 64, -4);
+        var first = new BoundingBox(12, 55, -4, 36, 90, 12);
+        var last = new BoundingBox(76, 55, -12, 100, 90, 8);
+        var connection = new StructureConnection(start, end);
+        var attempts = new java.util.HashSet<List<BlockPos>>();
+        var planning = ConfigService.get().planning();
+        boolean saved = planning.coarseHeightAwareEnabled();
+        try {
+            planning.setCoarseHeightAwareEnabled(false);
+            var result = RawPathSearch.solveWithVillageLandings(null, connection, grid,
+                    null, terrain, start, end, 4, (a, b, width, level, cache, field, cfg) -> {
+                        attempts.add(List.of(a, b));
+                        return null;
+                    }, StreamsReflowingCompat.openSession(null), first, last, point -> 64);
+            // 两头都有多处旱口时仍只试首选、原口和四个额外组合，禁止沿用全组合的计算量。
+            assertNull(result);
+            assertEquals(6, attempts.size());
+            assertTrue(attempts.contains(List.of(start, end)));
+        } finally {
+            planning.setCoarseHeightAwareEnabled(saved);
+            RouteProfileTendency.clear(connection);
+        }
     }
 
     @Test void sharedBridgeSearchKeepsConnectableRoadAndPinnedEntrances() {

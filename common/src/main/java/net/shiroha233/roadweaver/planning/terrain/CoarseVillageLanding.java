@@ -11,9 +11,15 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 final class CoarseVillageLanding {
+    private static final int STEEP_APPROACH_HEIGHT = 24;
+
     private CoarseVillageLanding() {}
+
+    // 首选沿海入口只确认一列。首选失败后才展开其余面，避免每条沿海路都补采。
+    record Candidates(BlockPos preferred, Supplier<List<BlockPos>> options) {}
 
     static Integer confirmedDryHeight(BlockPos point, AccurateHeightSampler accurate,
             StreamsReflowingCompat.SamplingSession streams) {
@@ -31,32 +37,46 @@ final class CoarseVillageLanding {
                 ? null : accurate.surfaceHeight(sample);
     }
 
-    static BlockPos choose(BoundingBox box, BlockPos original, BlockPos other, int step,
+    static Candidates candidates(BoundingBox box, BlockPos original, BlockPos other, int step,
             PathTerrainField terrain, Function<BlockPos, Integer> dryHeight) {
-        if (box == null) return original;
+        if (box == null) return new Candidates(original, () -> List.of(original));
         var faces = faces(box, original, other, step);
         var direct = faces.getFirst();
-        if (!terrain.contains(direct.getX(), direct.getZ())) return original;
-        int ground = terrain.height(direct.getX(), direct.getZ());
-        // 旱地低坡保持原来的进村方向，只在沿海或高差明显时比较多个面。
-        boolean coastal = terrain.isColumnWater(direct.getX(), direct.getZ()) || ground <= terrain.seaLevel() + 3;
-        if (!coastal && ground - other.getY() < 24) return original;
-        Integer directHeight = dryHeight.apply(direct);
-        if (coastal && directHeight != null) return direct.atY(directHeight);
-        BlockPos best = directHeight == null ? original : direct.atY(directHeight);
-        double score = directHeight == null ? Double.POSITIVE_INFINITY : cost(best, other);
-        for (BlockPos candidate : faces.subList(1, faces.size())) {
-            if (!terrain.contains(candidate.getX(), candidate.getZ())) continue;
-            Integer height = dryHeight.apply(candidate);
-            if (height == null) continue;
-            BlockPos landing = candidate.atY(height);
-            double next = cost(landing, other);
-            if (next < score) {
-                score = next;
-                best = landing;
+        boolean covered = terrain.contains(direct.getX(), direct.getZ());
+        BlockPos evidence = covered ? direct : original;
+        int ground = terrain.height(evidence.getX(), evidence.getZ());
+        boolean coastal = terrain.isColumnWater(evidence.getX(), evidence.getZ()) || ground <= terrain.seaLevel() + 3;
+        // 从谷地上山和从高处下到村庄需要同样的坡长。缓坡旱地沿用原入口。
+        if (!coastal && Math.abs((long) ground - other.getY()) < STEEP_APPROACH_HEIGHT) {
+            return new Candidates(original, () -> List.of(original));
+        }
+        Integer directHeight = covered ? dryHeight.apply(direct) : null;
+        BlockPos directLanding = directHeight == null ? null : direct.atY(directHeight);
+        if (coastal && directLanding != null) {
+            return new Candidates(directLanding, () ->
+                    confirmedOptions(original, directLanding, faces, terrain, dryHeight));
+        }
+        var options = confirmedOptions(original, directLanding, faces, terrain, dryHeight);
+        // 旧入口留给实测对照，不用粗列高程给它抢占首选旱岸。
+        var best = options.stream().skip(directLanding != null && directLanding.equals(original) ? 0 : 1)
+                .min(Comparator.comparingDouble(landing -> cost(landing, other))).orElse(original);
+        return new Candidates(best, () -> options);
+    }
+
+    private static List<BlockPos> confirmedOptions(BlockPos original, BlockPos directLanding,
+            List<BlockPos> faces, PathTerrainField terrain, Function<BlockPos, Integer> dryHeight) {
+        var options = new ArrayList<BlockPos>();
+        options.add(original);
+        if (directLanding != null && !original.equals(directLanding)) options.add(directLanding);
+        for (BlockPos face : faces.subList(1, faces.size())) {
+            if (!terrain.contains(face.getX(), face.getZ())) continue;
+            Integer height = dryHeight.apply(face);
+            if (height != null) {
+                BlockPos landing = face.atY(height);
+                if (!original.equals(landing)) options.add(landing);
             }
         }
-        return best;
+        return options;
     }
 
     private static List<BlockPos> faces(BoundingBox box, BlockPos center, BlockPos other, int step) {
