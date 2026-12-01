@@ -2,19 +2,27 @@ package net.shiroha233.roadweaver.gametest;
 
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.StainedGlassBlock;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
+import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccuratePathHeightResolver;
+import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
@@ -32,6 +40,7 @@ import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompiler;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -259,6 +268,160 @@ public final class RoadQualityGameTests implements FabricGameTest {
     }
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void longCurvedBridgeKeepsAWalkableDeckAcrossChunks(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var anchor = helper.absolutePos(new BlockPos(1, 76, 1));
+        var firstChunk = new ChunkPos(anchor);
+        // 弦线贴着区块侧边，满幅侧弯会经过另一排区块。每隔 16 格的方块接缝也必须能走。
+        var start = new BlockPos(firstChunk.getMinBlockX() + 2, anchor.getY(), firstChunk.getMaxBlockZ() - 1);
+        int length = 112;
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i <= length; i++) {
+            var p = start.east(i);
+            stations.add(new RoadSegmentPlacement(p, List.of(p.north(2), p.north(), p, p.south(), p.south(2))));
+        }
+        var road = new RoadData(5, 0, List.of(), List.of(), stations,
+                List.of(new RoadSpan(start, start.east(length), SpanType.BRIDGE)),
+                Collections.nCopies(stations.size(), start.getY()), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        var config = new ModConfig();
+        config.bridge().setPierMaxHeight(0);
+        var snapshot = RoadSnapshot.from(List.of(road));
+        var chunks = new ArrayList<ChunkPos>();
+        int lastChunkX = new ChunkPos(start.east(length)).x;
+        for (int cx = firstChunk.x; cx <= lastChunkX; cx++) {
+            for (int cz = firstChunk.z - 1; cz <= firstChunk.z + 1; cz++) {
+                level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, true);
+                var chunk = new ChunkPos(cx, cz);
+                if (!snapshot.queryChunk(cx, cz).isEmpty()) chunks.add(chunk);
+            }
+        }
+        // 先从远岸往回做。检查使用真实路面，不使用同一套曲线投影来生成预期列。
+        if (chunks.size() < 8) helper.fail("长桥夹具没有横跨足够多的区块");
+        for (int i = 0; i <= length; i++) {
+            for (int z = -7; z <= 7; z++) {
+                var p = start.east(i).offset(0, -1, z);
+                // 清空检测范围，旧地形或上一个测试留下的木板不能充当结果。
+                for (int dy = 0; dy <= 2; dy++) {
+                    var at = p.above(dy);
+                    if (!level.isEmptyBlock(at)) level.setBlock(at, Blocks.AIR.defaultBlockState(), 2);
+                }
+            }
+        }
+        for (var chunk : chunks.reversed()) buildProgramSlice(helper, road, chunk, config);
+        var previous = List.<BlockPos>of();
+        int bend = 0;
+        for (int i = 0; i <= length; i++) {
+            var at = start.east(i);
+            var open = new ArrayList<BlockPos>();
+            for (int z = -7; z <= 7; z++) {
+                var p = at.offset(0, 0, z);
+                var floor = level.getBlockState(p.below());
+                if ((floor.is(Blocks.BIRCH_PLANKS) || floor.is(Blocks.CHERRY_PLANKS)
+                        || floor.is(Blocks.CHERRY_SLAB) || floor.is(Blocks.SEA_LANTERN))
+                        && level.isEmptyBlock(p) && level.isEmptyBlock(p.above())) open.add(p);
+            }
+            if (open.size() < 3) helper.fail("长桥这一列没有连续、可走的甲板 " + at + " open=" + open);
+            // 真实楼梯或桥栏不应让两列可走的截面只在对角相接。
+            var previousSection = previous;
+            if (i > 0 && open.stream().noneMatch(p -> previousSection.contains(p.west()))) {
+                helper.fail("长桥相邻横断面没有正面相通，接缝 " + at);
+            }
+            int middleZ = (open.getFirst().getZ() + open.getLast().getZ()) / 2;
+            if (i == 0 || i == length) {
+                if (!open.contains(at)) helper.fail("桥头没有接回原中线 " + at);
+            } else {
+                bend = Math.max(bend, Math.abs(middleZ - start.getZ()));
+            }
+            previous = open;
+        }
+        if (bend != 5) helper.fail("长桥的真实甲板偏移应为五格，实际 " + bend);
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void narrowCutsKeepTheirBankGradeAndLeaveTheBedOpen(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var anchor = helper.absolutePos(new BlockPos(1, 52, 1));
+        var chunk = new ChunkPos(anchor);
+        var east = new ChunkPos(chunk.x + 1, chunk.z);
+        level.getChunkSource().getChunk(east.x, east.z, ChunkStatus.FULL, true);
+        for (boolean wet : new boolean[]{false, true}) {
+            var start = new BlockPos(chunk.getMinBlockX() + 5, anchor.getY(), chunk.getMinBlockZ() + (wet ? 10 : 4));
+            int bedY = start.getY() - 12;
+            int waterY = start.getY() - 3;
+            var path = new ArrayList<BlockPos>();
+            for (int i = 0; i < 24; i++) {
+                var at = start.east(i);
+                boolean inCut = i >= 8 && i <= 13;
+                for (var p : List.of(at.north(), at, at.south())) {
+                    // 清掉测试世界原始起伏，保证高度图只观测我们放入的沟床、岸面和水。
+                    int top = level.getHeight(Heightmap.Types.WORLD_SURFACE, p.getX(), p.getZ());
+                    for (int y = bedY + 1; y <= top; y++) {
+                        var cell = p.atY(y);
+                        if (!level.isEmptyBlock(cell)) level.setBlock(cell, Blocks.AIR.defaultBlockState(), 2);
+                    }
+                    level.setBlock(p.atY(inCut ? bedY : start.getY() - 1), Blocks.STONE.defaultBlockState(), 2);
+                    if (wet && inCut) {
+                        for (int y = bedY + 1; y <= waterY; y++) {
+                            level.setBlock(p.atY(y), Blocks.WATER.defaultBlockState(), 2);
+                        }
+                    }
+                }
+                path.add(at);
+            }
+            // 精采读取同一组实际方块的水面和河床。洞底超过填方上限，误进普通铺路分支会拒绝。
+            PathTerrainField terrain = new PathTerrainField() {
+                public int seaLevel() { return level.getSeaLevel(); }
+                public int height(int x, int z) { return level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z); }
+                public int oceanFloor(int x, int z) { return level.getHeight(Heightmap.Types.OCEAN_FLOOR, x, z); }
+                public boolean isColumnWater(int x, int z) { return height(x, z) > oceanFloor(x, z); }
+                public boolean isNearWater(int x, int z, int distance) { return isColumnWater(x, z); }
+                public Holder<Biome> biome(int x, int z) { return null; }
+                public boolean contains(int x, int z) { return true; }
+                public int step() { return 1; }
+                public boolean hasAccurateSample(int x, int z) { return true; }
+            };
+            var middle = start.east(10);
+            if (terrain.oceanFloor(middle.getX(), middle.getZ()) != bedY + 1
+                    || terrain.isColumnWater(middle.getX(), middle.getZ()) != wet) {
+                helper.fail("干湿夹具没有呈现预期的深沟 " + middle);
+            }
+            var exact = AccuratePathHeightResolver.resolve(path, terrain, null);
+            var stations = exact.stream().map(p -> new RoadSegmentPlacement(p, List.of(p.north(), p, p.south()))).toList();
+            var cache = new TerrainSamplingCache();
+            List<RoadSpan> spans;
+            try {
+                spans = PathSpanExtractor.extractSpans(stations, level, cache, terrain, 2);
+            } finally {
+                cache.clear();
+            }
+            if (spans.size() != 1 || spans.getFirst().type() != SpanType.ROAD_CROSSING) {
+                helper.fail("窄深沟应选择短跨，是否有水=" + wet + "，跨度=" + spans);
+            }
+            var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
+                    spans, exact.stream().map(BlockPos::getY).toList(), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+            var config = new ModConfig();
+            config.roadAppearance().setRoadSignsEnabled(false);
+            buildProgramSlice(helper, road, east, config);
+            buildProgramSlice(helper, road, chunk, config);
+            for (int i = 7; i <= 14; i++) {
+                var p = start.east(i);
+                for (var column : List.of(p.north(), p, p.south())) {
+                    if (!level.getBlockState(column.below()).is(Blocks.STONE_BRICKS) || !level.isEmptyBlock(column)) {
+                        helper.fail("短跨或岸边没有形成平顺实路 " + column + "，是否有水=" + wet);
+                    }
+                    if (i >= 8 && i <= 13 && (!level.getBlockState(column.atY(bedY)).is(Blocks.STONE)
+                            || !level.getBlockState(column.atY(waterY)).is(wet ? Blocks.WATER : Blocks.AIR)
+                            || !level.isEmptyBlock(column.below(2)))) {
+                        helper.fail("短跨不应堵塞原河床或填平干沟 " + column + "，是否有水=" + wet);
+                    }
+                }
+            }
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void shallowWaterCorridorKeepsTheRoofAcrossChunks(GameTestHelper helper) {
         var level = helper.getLevel();
         var anchor = helper.absolutePos(new BlockPos(1, 16, 1));
@@ -413,8 +576,9 @@ public final class RoadQualityGameTests implements FabricGameTest {
                 slice.segmentCount(), slice::segmentIndexAt, true, water);
         var state = new ConstructionSliceState(stations.size(), slice.segmentCount(), slice::segmentIndexAt);
         state.profile(profile);
-        var inputs = new ConstructionStationWork.Inputs(road, 1, chunk, slice, config, true, 0,
-                road.width(), List.of(), List.of(), stations, frame.middlePositions(), ranges.isBridge(),
+        // 普通落块也使用同一个施工端口，材料建立在各自的定稿夹具上。
+        var inputs = new ConstructionStationWork.Inputs(road, 1, chunk, slice, config, true, road.roadType(),
+                road.width(), road.materials(), road.slabMaterials(), stations, frame.middlePositions(), ranges.isBridge(),
                 ranges.mergedRanges(), ranges.skipSegments(), ConstructionSpanMasks.of(road, config.bridgeRampSegments()),
                 false, false, null, null, geometry, profile[0], context, frame);
         var world = new WorldConstructionStationAccess(helper.getLevel(), helper.getLevel());
