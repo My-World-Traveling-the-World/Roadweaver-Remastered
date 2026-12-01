@@ -168,7 +168,11 @@ final class RawPathSearch {
         for (int i = 0; i < Math.min(EXTRA_LANDING_ATTEMPTS, alternatives.size()); i++) {
             var candidate = search.apply(alternatives.get(i));
             if (candidate.buildable()) return publishLanding(connection, original, candidate);
-            if (candidate.deficit() < best.deficit()) best = candidate;
+            // 坡度预检失败也能把已找到的走廊交给精修。因此空稿不能和未知坡度的有效走廊打平。
+            if (candidate.draft().path() != null
+                    && (best.draft().path() == null || candidate.deficit() < best.deficit())) {
+                best = candidate;
+            }
         }
         return publishLanding(connection, original, best);
     }

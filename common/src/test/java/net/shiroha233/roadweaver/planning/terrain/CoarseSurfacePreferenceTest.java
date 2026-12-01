@@ -333,6 +333,48 @@ final class CoarseSurfacePreferenceTest {
         }
     }
 
+    @Test void villageKeepsAnAlternativeCorridorIfItsCoarseProfileIsUnknown() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var faultInjected = new java.util.concurrent.atomic.AtomicBoolean();
+        var terrain = new Field((x, z) -> 64, (x, z) -> {
+            // 首次读到该列时模拟粗剖面探测失败，后续分类仍能读取同一列。
+            if (x == 16 && z == -8 && faultInjected.compareAndSet(false, true)) {
+                throw new IllegalStateException("粗剖面采样暂不可用");
+            }
+            return 0;
+        });
+        var village = new BlockPos(24, 64, 0);
+        var outside = new BlockPos(0, 64, 0);
+        var box = new BoundingBox(20, 55, -4, 28, 90, 4);
+        var preferred = new BlockPos(16, 64, 0);
+        var north = new BlockPos(20, 64, -8);
+        var connection = new StructureConnection(village, outside);
+        var corridor = new ArrayList<>(IntStream.rangeClosed(0, 5)
+                .mapToObj(i -> new BlockPos(20 - 4 * i, 64, -8)).toList());
+        corridor.add(new BlockPos(0, 64, -4));
+        corridor.add(outside);
+        var attempts = new java.util.LinkedHashSet<BlockPos>();
+        var planning = ConfigService.get().planning();
+        boolean saved = planning.coarseHeightAwareEnabled();
+        try {
+            planning.setCoarseHeightAwareEnabled(false);
+            var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection,
+                    grid, null, terrain, village, outside, 4, (a, b, width, level, cache, field, cfg) -> {
+                        attempts.add(a);
+                        return a.equals(north) ? PathResult.raw(corridor) : null;
+                    }, StreamsReflowingCompat.openSession(null), box, null, point ->
+                            point.equals(preferred.atY(0)) || point.equals(north.atY(0)) ? 64 : null));
+            assertEquals(List.of(preferred, village, north), List.copyOf(attempts));
+            assertTrue(faultInjected.get());
+            assertEquals(Double.POSITIVE_INFINITY, draft.deficit());
+            assertEquals(corridor, draft.path(), "坡度未知时保留能交给精修的唯一走廊");
+        } finally {
+            planning.setCoarseHeightAwareEnabled(saved);
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
     @Test void reachableCoastalGateDoesNotSampleOtherSidesOrReroute() {
         var grid = config();
         grid.setPathGridStep(4);
