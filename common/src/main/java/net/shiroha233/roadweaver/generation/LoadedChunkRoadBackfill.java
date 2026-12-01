@@ -51,6 +51,16 @@ public final class LoadedChunkRoadBackfill {
     private LoadedChunkRoadBackfill() {
     }
 
+    /** 用已存施工索引筛掉擦边和已结案块，省去手绘续建的区块请求。 */
+    public static void filterSettledChunks(ServerLevel level, Set<Long> chunks) {
+        if (!RoadConstructionLedger.isAvailable(level) || !RoadShardStorage.readyForRecovery(level)) return;
+        chunks.removeIf(key -> {
+            var chunk = new ChunkPos(key);
+            return RoadShardStorage.allRoadFingerprintsMatch(level, chunk,
+                    fingerprint -> RoadConstructionLedger.isSettled(level, chunk, fingerprint));
+        });
+    }
+
     public static int placeLoadedChunks(ServerLevel level, Collection<Long> candidateChunkKeys) {
         return placeLoadedChunks(level, candidateChunkKeys, true);
     }

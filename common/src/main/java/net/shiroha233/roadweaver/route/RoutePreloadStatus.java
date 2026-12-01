@@ -124,6 +124,8 @@ public final class RoutePreloadStatus {
         }
         STOP_REQUESTED.computeIfAbsent(level,
                 k -> ConcurrentHashMap.newKeySet()).add(routeId);
+        // 玩家点停止后可能立即退出，不能等到最后一批区块才落盘。
+        level.getServer().execute(() -> RouteBuildService.clearSavedPreload(level, routeId));
     }
 
     /** 是否已被请求中止（预加载循环每批检查一次）。 */

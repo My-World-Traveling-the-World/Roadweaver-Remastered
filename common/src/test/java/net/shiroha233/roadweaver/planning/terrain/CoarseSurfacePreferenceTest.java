@@ -279,6 +279,24 @@ final class CoarseSurfacePreferenceTest {
         assertHighGateSelection(true);
     }
 
+    @Test void sharedBridgeSearchKeepsConnectableRoadAndPinnedEntrances() {
+        // 八格粗网格允许平缓的共桥引道。深落差会在引道限长处重新形成断坎。
+        var route = IntStream.rangeClosed(0, 80).mapToObj(i -> new BlockPos(i * 8, 70, 0)).toList();
+        var first = new RawPathSearch.Draft(route, 0);
+        var poor = new RawPathSearch.Draft(route, 4);
+        var shared = new net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator.Cluster(320, 0, 72, List.of());
+        var tooClose = new net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator.Cluster(8, 0, 72, List.of());
+        var tooDeep = new net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator.Cluster(320, 0, 20, List.of());
+        var pressed = CoarseCorridorPlanningAdapter.chooseSharedDraft(first, first, shared, 8);
+        assertNotNull(pressed);
+        assertEquals(72, pressed.get(40).getY());
+        assertEquals(route.getFirst(), pressed.getFirst());
+        assertEquals(route.getLast(), pressed.getLast());
+        assertNull(CoarseCorridorPlanningAdapter.chooseSharedDraft(first, poor, shared, 8));
+        assertNull(CoarseCorridorPlanningAdapter.chooseSharedDraft(first, first, tooClose, 8));
+        assertNull(CoarseCorridorPlanningAdapter.chooseSharedDraft(first, first, tooDeep, 8));
+    }
+
     private void assertHighGateSelection(boolean originalIsBuildable) {
         var grid = config();
         grid.setPathGridStep(4);

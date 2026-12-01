@@ -474,6 +474,9 @@ public final class InitialRoutePersistOps {
                         return new FinalRoadWork(ownerKey(connectedRoad), null);
                     }
                 }
+                // 开局合并可能重写跨度，海底方案等终态路口通过验收后再定稿。
+                road = RoadPlanConsistencyService.finalizeTunnelRoles(
+                        level, road, roadsideCache, streams, candidate -> checks.structure().apply(candidate).safe());
                 markRoadCorridorPrepared(road.roadSegmentList());
                 try {
                     RandomSource random = RandomSource.create(level.getSeed()

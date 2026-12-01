@@ -157,15 +157,24 @@ public final class StructureFileStorage {
 
     /** 与连接一起原子写入接纳清单，避免重开后按草稿推断所有权，抢走已有连线。 */
     public static synchronized List<StructureConnection> addPlayerConnections(ServerLevel level, java.util.UUID route,
-            List<StructureConnection> proposed) {
+            List<StructureConnection> proposed, String submittedRoute) {
         if (!RoadLifecycle.allowsWrites() || proposed.isEmpty()) return List.of();
         var state = state(level);
-        var accepted = claimPlayerEdges(state, route, proposed);
+        var accepted = claimPlayerEdges(state, route, proposed, submittedRoute);
         if (!accepted.isEmpty()) save(level, state);
         return accepted;
     }
 
-    static List<StructureConnection> claimPlayerEdges(StateData state, java.util.UUID route, List<StructureConnection> proposed) {
+    public static synchronized String submittedPlayerRoute(ServerLevel level, java.util.UUID route) {
+        return submittedPlayerRoute(state(level), route);
+    }
+
+    static String submittedPlayerRoute(StateData state, java.util.UUID route) {
+        return state.readFailed ? null : state.meta.get("player_route_submitted:" + route);
+    }
+
+    static List<StructureConnection> claimPlayerEdges(StateData state, java.util.UUID route,
+            List<StructureConnection> proposed, String submittedRoute) {
         var occupied = new HashSet<PlannedPathKey>();
         for (var c : state.connections) occupied.add(PlannedPathKey.of(c));
         var accepted = new ArrayList<StructureConnection>();
@@ -185,7 +194,30 @@ public final class StructureFileStorage {
         for (var connection : accepted) claims.add(playerEdge(connection));
         state.connections.addAll(accepted);
         state.meta.put("player_route_edges:" + route, String.join(";", claims));
+        // 和接纳清单一起写盘，编辑草稿不能覆盖提交时的控制点。
+        state.meta.put("player_route_submitted:" + route, submittedRoute);
+        // 接纳连接与武装施工一起落盘，退出时只撤票，重进才能续建。
+        updatePlayerPreload(state, route, true);
         return accepted;
+    }
+
+    public static synchronized boolean hasPlayerPreload(ServerLevel level, java.util.UUID route) {
+        return hasPlayerPreload(state(level), route);
+    }
+
+    static boolean hasPlayerPreload(StateData state, java.util.UUID route) {
+        return !state.readFailed && state.meta.containsKey("player_route_preload:" + route);
+    }
+
+    public static synchronized void setPlayerPreload(ServerLevel level, java.util.UUID route, boolean pending) {
+        if (!RoadLifecycle.allowsWrites()) return;
+        var state = state(level);
+        if (!state.readFailed && updatePlayerPreload(state, route, pending)) save(level, state);
+    }
+
+    static boolean updatePlayerPreload(StateData state, java.util.UUID route, boolean pending) {
+        String key = "player_route_preload:" + route;
+        return pending ? state.meta.putIfAbsent(key, "1") == null : state.meta.remove(key) != null;
     }
 
     public static synchronized Set<String> acceptedPlayerEdges(ServerLevel level, java.util.UUID route) {

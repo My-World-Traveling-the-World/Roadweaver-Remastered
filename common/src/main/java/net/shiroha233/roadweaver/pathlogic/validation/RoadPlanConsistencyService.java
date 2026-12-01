@@ -28,7 +28,28 @@ import net.shiroha233.roadweaver.pathlogic.core.Road;
  * the final geometry and height profile after every junction/repair rewrite.
  */
 public final class RoadPlanConsistencyService {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("roadweaver");
     private RoadPlanConsistencyService() {
+    }
+
+    /** 最终合并后发布同一份桥隧数据供终验与施工。 */
+    public static RoadData finalizeTunnelRoles(ServerLevel level, RoadData road, TerrainSamplingCache cache,
+            StreamsReflowingCompat.SamplingSession streams, java.util.function.Predicate<RoadData> structureSafe) {
+        if (level == null) return road;
+        RoadData selected = road;
+        if (structureSafe != null) {
+            try {
+                selected = FinalOceanTunnelPlanner.prefer(level, road, cache, streams, structureSafe);
+            } catch (java.util.concurrent.CancellationException cancelled) {
+                throw cancelled;
+            } catch (RuntimeException failure) {
+                // 海底候选的补采失败时，已通过终验的海桥仍可以交付施工。
+                LOGGER.warn("【海底方案验收失败，保留已验收的海桥】 owners={} -> {}",
+                        road.ownerA2dKey(), road.ownerB2dKey(), failure);
+            }
+        }
+        net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.prepare(level, selected);
+        return selected;
     }
 
     public static RoadData reconcile(ServerLevel level,

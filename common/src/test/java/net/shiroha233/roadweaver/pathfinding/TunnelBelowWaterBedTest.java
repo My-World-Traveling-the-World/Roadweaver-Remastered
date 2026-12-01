@@ -1,9 +1,23 @@
 /* 文件职责：钉住「隧道能否从河床下方穿过」的判据边界 —— 哨兵、夹取、溢出、严格小于。 */
 package net.shiroha233.roadweaver.pathfinding;
 
+import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water;
+import net.shiroha233.roadweaver.pathlogic.validation.FinalOceanTunnelPlanner;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.stream.IntStream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -30,6 +44,48 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </ol>
  */
 class TunnelBelowWaterBedTest {
+
+    @Test
+    void finalOceanTunnelKeepsDryEntrancesAndTheWholeBoreBelowTheBed() {
+        // 280 格长海面有可达干岸；同一条路线也覆盖占地侧壁的覆土与终验拒绝。
+        var stations = IntStream.range(0, 560).mapToObj(x -> new RoadSegmentPlacement(
+                new BlockPos(x, 65, 0), List.of(new BlockPos(x, 65, -1),
+                new BlockPos(x, 65, 0), new BlockPos(x, 65, 1)))).toList();
+        var road = new RoadData(3, 0, List.of(), List.of(), stations,
+                List.of(new RoadSpan(stations.get(140).middlePos(), stations.get(419).middlePos(), SpanType.BRIDGE)),
+                java.util.Collections.nCopies(560, 65), 0L, 559L);
+        var cfg = ConfigService.get().terrainProfile();
+        double chance = cfg.oceanUnderseaChance();
+        try {
+            cfg.setOceanUnderseaChance(1);
+            var tunnel = FinalOceanTunnelPlanner.choose(road,
+                    (x, z) -> x >= 140 && x <= 419 ? Water.wet(63, z == 3 ? 36 : 42) : Water.dry(),
+                    pos -> true, (x, z, roof) -> (x >= 140 && x <= 419 ? 63 : 65) <= roof,
+                    -63, 1, RoadDataValidator::isValidFinalRoad);
+            assertEquals(SpanType.TUNNEL, tunnel.spans().getFirst().type());
+            assertEquals(65, tunnel.targetY().getFirst());
+            assertEquals(65, tunnel.targetY().getLast());
+            for (int i = 1; i < 560; i++) {
+                if (i >= 140 && i <= 419) assertTrue(tunnel.targetY().get(i) <= UnderseaTunnelPlanner.underseaRoadY(36));
+                assertTrue(Math.abs(tunnel.targetY().get(i) - tunnel.targetY().get(Math.max(0, i - 2))) <= 1);
+            }
+            assertSame(road, FinalOceanTunnelPlanner.choose(road,
+                    (x, z) -> x >= 140 && x <= 419 ? Water.wet(63, z == 3 ? -60 : 42) : Water.dry(),
+                    pos -> true, (x, z, roof) -> false, -63, 1, ignored -> true));
+            assertSame(road, FinalOceanTunnelPlanner.choose(road,
+                    (x, z) -> x >= 140 && x <= 419 ? Water.wet(63, 42) : Water.dry(),
+                    pos -> true, (x, z, roof) -> false, -63, 1, ignored -> false));
+            assertSame(road, FinalOceanTunnelPlanner.choose(road,
+                    (x, z) -> x >= 140 && x <= 419 ? Water.wet(63, 42) : Water.dry(),
+                    pos -> true, (x, z, roof) -> x == 140, -63, 1, ignored -> true));
+            cfg.setOceanUnderseaChance(0);
+            assertSame(road, FinalOceanTunnelPlanner.choose(road,
+                    (x, z) -> x >= 140 && x <= 419 ? Water.wet(63, 42) : Water.dry(),
+                    pos -> true, (x, z, roof) -> false, -63, 1, ignored -> true));
+        } finally {
+            cfg.setOceanUnderseaChance(chance);
+        }
+    }
 
     @Test
     void 净空顶面低于河床时成立() {

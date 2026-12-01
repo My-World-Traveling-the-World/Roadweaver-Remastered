@@ -230,6 +230,13 @@ public final class RouteChunkPreloader {
                 continue;
             }
             if (now < state.nextAttemptAt) continue;
+            if (RoutePreloadStatus.isStopRequested(level, routeId)) {
+                // 等待连接生成期间的停止也应生效，后续完成回调不能重新拉起。
+                preloaded(level).add(routeId);
+                map.remove(routeId, state);
+                RoutePreloadStatus.clearStop(level, routeId);
+                continue;
+            }
             var progress = RouteBuildProgress.snapshot(level, routeId);
             if (progress.total() == 0) {
                 if (now - state.enqueuedAt > REGISTRATION_GRACE_TICKS) {
@@ -245,6 +252,7 @@ public final class RouteChunkPreloader {
             try {
                 Set<Long> chunks = collectRouteChunks(level, route);
                 if (chunks.isEmpty()) {
+                    RouteBuildService.clearSavedPreload(level, routeId);
                     map.remove(routeId, state);
                     continue;
                 }
@@ -378,6 +386,7 @@ public final class RouteChunkPreloader {
         LOGGER.info("RouteWeaver 手绘预加载结束 route={} chunks={}/{} failed={} stopped={} elapsedMs={}",
                 id, work.processed(), work.total(), failures, stopped, (System.nanoTime() - active.startedAt()) / 1_000_000L);
         if (stopped || success) {
+            RouteBuildService.clearSavedPreload(level, id);
             if (stopped) RoutePreloadStatus.clearStop(level, id);
             // 取消也占终态，直到用户明确点重试或重新提交，旧连接的晚回调不能重启任务。
             preloaded(level).add(id);
@@ -474,7 +483,9 @@ public final class RouteChunkPreloader {
         //
         //    这不是"半径扫描"：只是覆盖宽度溢出，避免「路在区块边界缺一条边」。
         //    代价：单块路线最多变成 9 块候选（3x3）。
-        return expandOneRing(chunks);
+        var candidates = expandOneRing(chunks);
+        LoadedChunkRoadBackfill.filterSettledChunks(level, candidates);
+        return candidates;
     }
 
     /** 把区块集合向外扩一圈（切比雪夫距离 1）。用于覆盖道路宽度的边界溢出。 */

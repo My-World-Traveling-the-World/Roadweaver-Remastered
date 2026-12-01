@@ -62,11 +62,11 @@ public final class PathSpanExtractor {
     static final int CANYON_MIN_DEPTH_BLOCKS = 10;
     static final int CANYON_MIN_WIDTH_BLOCKS = 5;
     /** 仅很长且很深的海洋跨越考虑透明海底隧道，普通河湖仍保留桥梁。 */
-    static final int UNDERSEA_TUNNEL_MIN_LENGTH_BLOCKS = 256;
-    static final int UNDERSEA_TUNNEL_MIN_DEPTH_BLOCKS = 8;
+    public static final int UNDERSEA_TUNNEL_MIN_LENGTH_BLOCKS = 256;
+    public static final int UNDERSEA_TUNNEL_MIN_DEPTH_BLOCKS = 8;
     static final double UNDERSEA_TUNNEL_SELECTION_PROBABILITY = 0.5D;
     /** 海底隧道延伸到陆侧的接近段，避免在岸线突然封口。 */
-    static final int UNDERSEA_APPROACH_TUNNEL_BLOCKS = 128;
+    public static final int UNDERSEA_APPROACH_TUNNEL_BLOCKS = 128;
     /** 窄水域按水平宽度判短跨越，不能只看站数。 */
     public static final int ROAD_CROSSING_MAX_WIDTH_BLOCKS = 12;
     /** 浅干凹地在有限端点坡差内允许整平，避免全部升级为桥。 */

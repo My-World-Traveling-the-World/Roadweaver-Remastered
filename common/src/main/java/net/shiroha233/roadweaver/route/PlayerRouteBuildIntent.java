@@ -15,9 +15,10 @@ public final class PlayerRouteBuildIntent {
 
     public static java.util.function.UnaryOperator<RoadData> forConnection(ServerLevel level, StructureConnection conn) {
         var entry = RouteBuildRegistry.lookup(level, conn);
-        if (entry == null) return java.util.function.UnaryOperator.identity();
+        // 无玩家意图时，生成入口还可以比较自动桥隧方案。
+        if (entry == null) return null;
         var route = forSegment(RouteBuildRegistry.getRoute(level, entry.routeId()), entry.controlPointIndex());
-        return route == null ? java.util.function.UnaryOperator.identity() : generated -> apply(route, conn, generated);
+        return route == null ? null : generated -> apply(route, conn, generated);
     }
 
     private static RoadData apply(PlayerRoute route, StructureConnection conn, RoadData generated) {

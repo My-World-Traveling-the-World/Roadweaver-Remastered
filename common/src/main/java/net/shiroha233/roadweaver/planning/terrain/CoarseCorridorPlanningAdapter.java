@@ -15,12 +15,15 @@ import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorAttract;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegionSampler;
+import net.shiroha233.roadweaver.planning.RouteProfileTendency;
+import net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 粗地形道路规划器。
@@ -70,7 +73,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             //    各路不依次读取别路的结果，避免把预算控制变成改变联动几何的串行算法。
             // ════════════════════════════════════════════════════════════════════
             List<java.util.concurrent.Future<List<BlockPos>>> pathFutures = new ArrayList<>();
-            java.util.Map<StructureConnection, List<BlockPos>> found =
+            Map<StructureConnection, RawPathSearch.Draft> found =
                     new java.util.concurrent.ConcurrentHashMap<>();
             for (StructureConnection connection : request.connections()) {
                 if (Thread.currentThread().isInterrupted()) {
@@ -82,13 +85,13 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                             request.level(), routeConnection, request.pathfinding(), cache, finalTerrain);
                     var first = RawPathSearch.measure(() -> startup == null ? search.get()
                             : startup.inPass(replay, finalTerrain, terrainIdentity, replayInputs, search));
-                    List<BlockPos> path = first.path();
                     // 首轮有坡度缺口时只扩当前边，归入同一粗瓦片缓存。开局第一遍留给补扫后的第二遍扩廊。
                     if (first.needsWiderSearch() && request.initialSolvePass() != InitialSolvePass.CAPTURE) {
-                        path = retryWider(request, cache, routeConnection, first);
+                        first = retryWider(request, cache, routeConnection, first);
                     }
+                    List<BlockPos> path = first.path();
                     if (path != null && !path.isEmpty()) {
-                        found.put(routeConnection, List.copyOf(path));
+                        found.put(routeConnection, new RawPathSearch.Draft(List.copyOf(path), first.deficit()));
                     }
                     InitialGenerationProgressTracker.recordCoarsePathDone();
                     return path;
@@ -105,8 +108,8 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 }
             }
             for (StructureConnection connection : request.connections()) {
-                List<BlockPos> path = found.get(connection);
-                if (path != null) paths.put(connection, path);
+                var draft = found.get(connection);
+                if (draft != null) paths.put(connection, draft.path());
             }
             if (replay) {
                 LOGGER.info("【开局粗寻路复用】 routes={} captured={} reusedDrafts={} reusedSolves={} recomputedSolves={}",
@@ -129,7 +132,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             CrossingNegotiation.Agreement agreement = CrossingNegotiation.agree(
                     request.connections(), paths, finalTerrain, request.pathfinding());
             if (agreement != null) {
-                rerouteAttracted(request, cache, finalTerrain, agreement, paths);
+                rerouteAttracted(request, cache, finalTerrain, agreement, paths, found);
                 logPathReuse(CrossingNegotiation.stats(agreement, paths));
             }
             long pathfindingMillis = elapsedMillis(pathfindingStartedAt);
@@ -158,7 +161,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 edge.to().getX(), edge.to().getZ());
     }
 
-    private static List<BlockPos> retryWider(Request request, TerrainSamplingCache cache,
+    private static RawPathSearch.Draft retryWider(Request request, TerrainSamplingCache cache,
             StructureConnection edge, RawPathSearch.Draft first) {
         if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
         var c = corridor(edge);
@@ -179,9 +182,9 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                     && (first.path() == null || wider.deficit() < first.deficit());
             LOGGER.info("【粗规划扩大走廊】 from={} to={} initialDeficit={} expandedDeficit={} accepted={}",
                     edge.from(), edge.to(), first.deficit(), wider.deficit(), accepted);
-            if (accepted) return wider.path();
+            if (accepted) return wider;
             net.shiroha233.roadweaver.planning.RouteProfileTendency.set(edge, tendency);
-            return first.path();
+            return first;
         } finally {
             terrain.dispose();
         }
@@ -209,9 +212,10 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                                          TerrainSamplingCache cache,
                                          CoarseTerrainRegion terrain,
                                          CrossingNegotiation.Agreement agreement,
-                                         LinkedHashMap<StructureConnection, List<BlockPos>> paths) {
+                                         LinkedHashMap<StructureConnection, List<BlockPos>> paths,
+                                         Map<StructureConnection, RawPathSearch.Draft> firstDrafts) {
         List<java.util.concurrent.Future<List<BlockPos>>> futures = new ArrayList<>();
-        java.util.Map<StructureConnection, List<BlockPos>> replanned =
+        Map<StructureConnection, SharedDraft> replanned =
                 new java.util.concurrent.ConcurrentHashMap<>();
         for (StructureConnection connection : request.connections()) {
             CorridorAttract attract = agreement.attractFor(connection);
@@ -228,12 +232,19 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             final PathfindingCostConfig routeConfig = request.pathfinding().snapshot();
             routeConfig.setCorridorAttract(routeAttract);
             futures.add(CoarsePathTasks.DEFAULT.submit(() -> {
-                List<BlockPos> path = CorridorAttract.withScoped(routeAttract, () -> RawPathSearch.find(
-                        request.level(), routeConnection, routeConfig, cache, terrain));
-                if (path != null && !path.isEmpty()) {
-                    replanned.put(routeConnection, List.copyOf(path));
+                var firstTendency = RouteProfileTendency.get(routeConnection);
+                try {
+                    var draft = RawPathSearch.measure(() -> CorridorAttract.withScoped(routeAttract,
+                            () -> RawPathSearch.find(request.level(), routeConnection, routeConfig, cache, terrain)));
+                    var resolved = chooseSharedDraft(firstDrafts.get(routeConnection), draft,
+                            agreement.clusterFor(routeConnection), terrain.step());
+                    if (resolved != null) replanned.put(routeConnection,
+                            new SharedDraft(resolved, RouteProfileTendency.get(routeConnection)));
+                    return resolved;
+                } finally {
+                    // 批次整体失败时保留原路及其精修倾向，只有最终入选才更新。
+                    RouteProfileTendency.set(routeConnection, firstTendency);
                 }
-                return path;
             }));
         }
         if (futures.isEmpty()) return;
@@ -253,14 +264,44 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             return;
         }
         for (StructureConnection connection : request.connections()) {
-            List<BlockPos> path = replanned.get(connection);
-            if (path != null && !path.isEmpty()) {
-                // 0.9.058（缺陷 B）：第二遍产出按所属簇的 sharedDeckY 压一次纵断面。
-                // 只统一 XZ 不统一甲板，两条并行桥还是会各架各的（真机 48 vs 65）。
-                paths.put(connection, CrossingNegotiation.pressToSharedDeck(
-                        path, agreement.clusterFor(connection), terrain.step()));
+            SharedDraft draft = replanned.get(connection);
+            if (draft != null) {
+                paths.put(connection, draft.path());
+                RouteProfileTendency.set(connection, draft.tendency());
             }
         }
+    }
+
+    private record SharedDraft(List<BlockPos> path, RouteProfileTendency.Tendency tendency) {}
+
+    static List<BlockPos> chooseSharedDraft(RawPathSearch.Draft first, RawPathSearch.Draft candidate,
+            CrossingNegotiator.Cluster cluster, int terrainStep) {
+        var path = candidate.path();
+        // 共桥属于优化尝试。粗搜已经知道接不上坡时，不能顶替缺口更小的原路。
+        if (path == null || path.size() < 2 || !Double.isFinite(candidate.deficit())
+                || first != null && candidate.deficit() > first.deficit()) return null;
+        var pressed = CrossingNegotiation.pressToSharedDeck(path, cluster, terrainStep);
+        if (pressed == path) return path;
+        // 压坡必须保留已选入口。只检查新增的陡坎，草稿原有高度随后仍需精修。
+        if (!pressed.getFirst().equals(path.getFirst()) || !pressed.getLast().equals(path.getLast())) return null;
+        var appearance = ConfigService.get().roadAppearance();
+        boolean arc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
+        double grade = CoarseHeightAwarePlanner.maxGradeFraction();
+        if (appearance.slopeLimitEnabled())
+            grade = Math.min(grade, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D);
+        for (int i = 1; i < path.size(); i++) {
+            int rise = Math.abs(pressed.get(i).getY() - pressed.get(i - 1).getY());
+            int before = Math.abs(path.get(i).getY() - path.get(i - 1).getY());
+            if (rise > before && rise > Math.ceil(grade
+                    * CoarseRouteSketch.gradeDistance(path.get(i - 1), path.get(i), arc))) return null;
+            if (i > 1 && terrainStep == 1 && appearance.slopeLimitEnabled()) {
+                int riseOverTwo = Math.abs(pressed.get(i).getY() - pressed.get(i - 2).getY());
+                int beforeOverTwo = Math.abs(path.get(i).getY() - path.get(i - 2).getY());
+                if (riseOverTwo > beforeOverTwo
+                        && riseOverTwo > Math.max(1, appearance.maxSlopeStepPerTwoSegments())) return null;
+            }
+        }
+        return pressed;
     }
 
     /**

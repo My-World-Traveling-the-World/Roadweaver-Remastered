@@ -8,7 +8,6 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathfinding.SpanConflictResolver;
 import net.shiroha233.roadweaver.pathfinding.FillBridgeExtender;
-import net.shiroha233.roadweaver.pathfinding.UnderseaTunnelPlanner;
 import net.shiroha233.roadweaver.planning.terrain.StructureRepair;
 import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
@@ -29,7 +28,6 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.PathCalculationResult;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile;
 
@@ -92,16 +90,18 @@ public final class Road {
     final RoadGenerationConfig genConfig;
 
     private final java.util.function.UnaryOperator<RoadData> buildIntent;
+    private final boolean automatic;
 
     public Road(ServerLevel level, StructureConnection connection, 
                 PathFeatureConfig featureConfig, RoadGenerationConfig genConfig) {
-        this(level, connection, featureConfig, genConfig, java.util.function.UnaryOperator.identity());
+        this(level, connection, featureConfig, genConfig, null);
     }
 
     /** 施工入口交付玩家意图；几何层不依赖编辑器，自动道路使用原结果。 */
     public Road(ServerLevel level, StructureConnection connection, PathFeatureConfig featureConfig,
                 RoadGenerationConfig genConfig, java.util.function.UnaryOperator<RoadData> buildIntent) {
-        this.buildIntent = buildIntent;
+        this.automatic = buildIntent == null;
+        this.buildIntent = automatic ? java.util.function.UnaryOperator.identity() : buildIntent;
         this.level = level;
         this.connection = connection;
         this.featureConfig = featureConfig;
@@ -638,8 +638,14 @@ public final class Road {
                 return null;
             }
             long persistedFingerprint = 0L;
-            // 路线定稿时就冻结洞口和洞身，后续施工只读取同一套断面。
-            net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.prepare(level, rd);
+            // 自动路线在定稿时才比较海底方案，避免之后的桥隧重分类擦掉选中的洞身。
+            if (persistImmediately) {
+                rd = RoadPlanConsistencyService.finalizeTunnelRoles(level, rd, cache, streams,
+                        automatic ? candidate -> FinalRoadStructureValidator.validate(level, connection, candidate, cache, streams).safe()
+                                : null);
+                spans = rd.spans();
+                targetY = rd.targetY();
+            }
             if (persistImmediately) {
                 markRoadCorridorPrepared(segments);
             }
