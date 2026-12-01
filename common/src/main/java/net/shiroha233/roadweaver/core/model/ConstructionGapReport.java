@@ -23,9 +23,8 @@ public record ConstructionGapReport(RoadData previous, List<Integer> stations) {
     }
 
     private static List<RoadSpan> physicalSpans(RoadData road) {
-        // 施工编译会派生复用跨度，其余既有跨度或保护槽不能用来覆盖新桥隧。
-        return road.spans().stream().filter(span -> span.type() != SpanType.NETWORK_REUSE
-                && span.type() != SpanType.PROTECTED_GAP).toList();
+        // 比较存档的原始施工输入，其他区块这轮追加的缺口可以同时保留。
+        return road.spans().stream().filter(span -> span.type() != SpanType.PROTECTED_GAP).toList();
     }
 
     /** 空返回值表示报告已过期，调度需用更新后的施工计划重试。 */

@@ -177,6 +177,56 @@ class RoadCommitReplayTest {
         });
     }
 
+    @Test void sameRoadHeightReplacementReopensConstructionAndBlocksOldPlan(@TempDir Path root) throws Exception {
+        var original = road(false);
+        var other = road(true, -4);
+        long id = RoadShardStorage.computeFingerprint(original);
+        long otherId = RoadShardStorage.computeFingerprint(other);
+        var mid = new ChunkPos(0, -1);
+        var west = new ChunkPos(-1, -1);
+        inTemporaryWorld(root, level -> {
+            RoadShardStorage.addRoads(level, List.of(original, other));
+            var oldPlan = RoadWorldgenPlanCache.get(level, mid, new ModConfig());
+            var oldSlice = oldPlan.slices().stream().filter(slice -> slice.fingerprint() == id).findFirst().orElseThrow();
+            assertTrue(RoadShardStorage.isCurrentConstruction(level, id, oldSlice.source().version()));
+            RoadConstructionLedger.markComplete(level, mid, id);
+            RoadConstructionLedger.markAbandoned(level, west, id);
+            RoadConstructionLedger.markComplete(level, mid, otherId);
+            var gap = new ConstructionGapReport(original, List.of(9));
+            assertEquals(RoadChunkStore.GapOutcome.APPLIED,
+                    RoadShardStorage.mergeConstructionGaps(level, Map.of(id, gap::mergeInto)));
+            assertTrue(RoadConstructionLedger.isComplete(level, mid, id), "追加缺口不重铺此前已落好的路");
+            assertTrue(RoadShardStorage.isCurrentConstruction(level, id, oldSlice.source().version()));
+
+            var withGap = RoadShardStorage.loadByFingerprint(level, id);
+            var raised = new RoadData(withGap.width(), withGap.roadType(), withGap.materials(), withGap.slabMaterials(),
+                    withGap.roadSegmentList(), withGap.spans(), Collections.nCopies(withGap.targetY().size(), 65),
+                    withGap.ownerA2dKey(), withGap.ownerB2dKey());
+            assertEquals(id, RoadShardStorage.computeFingerprint(raised));
+            RoadShardStorage.replaceRoad(level, id, raised);
+            assertFalse(RoadConstructionLedger.isSettled(level, mid, id));
+            assertFalse(RoadConstructionLedger.isSettled(level, west, id));
+            assertTrue(RoadConstructionLedger.isComplete(level, mid, otherId));
+            assertFalse(DeferredInitialRoadConstructionService.isConstructionComplete(level, mid));
+
+            // 模拟旧计划稍后落完，稳定指纹相同也不能把新高度记成已铺好。
+            assertFalse(RoadShardStorage.commitConstruction(level, id, oldSlice.source().version(),
+                    () -> RoadConstructionLedger.markComplete(level, mid, id)));
+            assertFalse(RoadConstructionLedger.isSettled(level, mid, id));
+            var newSlice = RoadWorldgenPlanCache.get(level, mid, new ModConfig()).slices().stream()
+                    .filter(slice -> slice.fingerprint() == id).findFirst().orElseThrow();
+            assertEquals(raised.targetY(), newSlice.road().targetY());
+            assertTrue(RoadShardStorage.isCurrentConstruction(level, id, newSlice.source().version()));
+        });
+        inTemporaryWorld(root, level -> {
+            assertEquals(65, RoadShardStorage.loadByFingerprint(level, id).targetY().getFirst());
+            assertTrue(RoadShardStorage.loadByFingerprint(level, id).hasProtectedGap());
+            assertFalse(RoadConstructionLedger.isSettled(level, mid, id));
+            assertFalse(RoadConstructionLedger.isSettled(level, west, id));
+            assertTrue(RoadConstructionLedger.isComplete(level, mid, otherId));
+        });
+    }
+
     @Test void staleRefusalFromBeforeBridgePlanningCannotReplaceTheNewBridge(@TempDir Path root) throws Exception {
         var original = road(false);
         long id = RoadShardStorage.computeFingerprint(original);

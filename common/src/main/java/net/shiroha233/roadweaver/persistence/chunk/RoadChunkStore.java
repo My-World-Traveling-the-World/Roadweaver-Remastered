@@ -65,6 +65,7 @@ public final class RoadChunkStore implements AutoCloseable {
     private static final String ROAD_DIRECTORY = "roads";
     private static final String CHUNK_DIRECTORY = "chunks";
     private final Path root;
+    private final ConstructionLedger constructionLedger;
     private final ReentrantLock mutationLock = new ReentrantLock();
     private final AtomicReference<RoadSnapshot> snapshot = new AtomicReference<>(RoadSnapshot.empty());
     private volatile boolean loaded;
@@ -78,7 +79,18 @@ public final class RoadChunkStore implements AutoCloseable {
     private volatile boolean reloadedAfterReadFailure;
 
     public RoadChunkStore(Path root) {
+        // 独立分片工具只维护索引，真实存档由道路门面绑定自己的施工台账。
+        this(root, (changes, reopened) -> true);
+    }
+
+    public RoadChunkStore(Path root, ConstructionLedger constructionLedger) {
         this.root = Objects.requireNonNull(root, "root").toAbsolutePath().normalize();
+        this.constructionLedger = Objects.requireNonNull(constructionLedger, "constructionLedger");
+    }
+
+    @FunctionalInterface
+    public interface ConstructionLedger {
+        boolean revoke(Map<Long, Set<Long>> roadIdsByChunk, Set<Long> reopenedChunks);
     }
 
     public Path root() {
@@ -117,6 +129,24 @@ public final class RoadChunkStore implements AutoCloseable {
     public boolean allRoadFingerprintsMatch(ChunkPos chunkPos, LongPredicate matches) {
         var complete = constructionSnapshot();
         return complete != null && complete.allRoadFingerprintsMatch(chunkPos.x, chunkPos.z, matches);
+    }
+
+    /** 检查和记账共用发布锁，避免撤销记录后，旧线程又把同一指纹记回台账。 */
+    public boolean commitConstruction(long fingerprint, Object version, Runnable mark) {
+        mutationLock.lock();
+        try {
+            if (!allowsWrites() || readOnlyDegraded || !snapshot.get().matchesConstruction(fingerprint, version))
+                return false;
+            mark.run();
+            return true;
+        } finally {
+            mutationLock.unlock();
+        }
+    }
+
+    // 发布道路和结案共用停服写闸，避免旧世界的任务在关闭期间更新磁盘。
+    private static boolean allowsWrites() {
+        return net.shiroha233.roadweaver.runtime.RoadLifecycle.allowsWrites();
     }
 
     /** 恢复队列需要完整视图。普通查询仍能读已加载的部分；只有恢复入口允许限频重读。 */
@@ -191,11 +221,12 @@ public final class RoadChunkStore implements AutoCloseable {
                 entries.put(fingerprint, created);
                 changed = true;
             }
-            if (changed && !publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration, affected))
+            var reopened = new LinkedHashSet<Long>();
+            if (changed && !publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration, affected, accepted, reopened))
                 return RoadChunkChanges.EMPTY;
             var delivered = new LinkedHashSet<Long>();
             for (long fingerprint : accepted) delivered.addAll(entries.get(fingerprint).footprint().chunkKeys());
-            return RoadChunkChanges.committed(delivered, affected);
+            return RoadChunkChanges.committed(delivered, affected, reopened);
         } finally {
             mutationLock.unlock();
         }
@@ -212,6 +243,10 @@ public final class RoadChunkStore implements AutoCloseable {
     }
 
     public RoadChunkChanges replaceRoads(Collection<RoadReplacement> replacements) {
+        return replaceRoads(replacements, false);
+    }
+
+    private RoadChunkChanges replaceRoads(Collection<RoadReplacement> replacements, boolean addingConstructionGaps) {
         if (replacements == null || replacements.isEmpty()) return RoadChunkChanges.EMPTY;
         mutationLock.lock();
         try {
@@ -226,6 +261,7 @@ public final class RoadChunkStore implements AutoCloseable {
             // 覆盖该区块。本循环中被移除/加入的 entry 就是全部变更来源，故该集合是完备的。
             // 复用 Entry 上已缓存的 footprint，不重算、不产生额外磁盘 IO。
             Set<Long> affectedChunks = new LinkedHashSet<>();
+            Set<Long> rewrittenRoads = new LinkedHashSet<>();
             for (RoadReplacement replacement : replacements) {
                 if (replacement == null || !isValidRoad(replacement.newRoad())) continue;
 
@@ -240,8 +276,11 @@ public final class RoadChunkStore implements AutoCloseable {
 
                 RoadSnapshot.Entry removed = entries.remove(replacement.oldFingerprint());
                 RoadSnapshot.Entry superseded = entries.remove(newFingerprint);
-                RoadSnapshot.Entry created = newEntry(newFingerprint, frozen, nextGeneration);
+                RoadSnapshot.Entry created = addingConstructionGaps
+                        ? newEntry(newFingerprint, frozen, nextGeneration, existing.constructionVersion())
+                        : newEntry(newFingerprint, frozen, nextGeneration);
                 entries.put(newFingerprint, created);
+                if (!addingConstructionGaps) rewrittenRoads.add(newFingerprint);
                 changed = true;
 
                 if (removed != null) affectedChunks.addAll(removed.footprint().chunkKeys());
@@ -249,9 +288,11 @@ public final class RoadChunkStore implements AutoCloseable {
                 if (superseded != null) affectedChunks.addAll(superseded.footprint().chunkKeys());
                 affectedChunks.addAll(created.footprint().chunkKeys());
             }
-            if (!changed || !publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration, affectedChunks))
+            var reopened = new LinkedHashSet<Long>();
+            if (!changed || !publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration, affectedChunks,
+                    rewrittenRoads, reopened))
                 return RoadChunkChanges.EMPTY;
-            return RoadChunkChanges.committed(Set.of(), affectedChunks);
+            return RoadChunkChanges.committed(Set.of(), affectedChunks, reopened);
         } finally {
             mutationLock.unlock();
         }
@@ -274,7 +315,7 @@ public final class RoadChunkStore implements AutoCloseable {
                 if (updated != road) replacements.add(new RoadReplacement(fingerprint, updated));
             }
             if (replacements.isEmpty()) return new GapCommit(GapOutcome.UNCHANGED, Set.of());
-            var changed = replaceRoads(replacements).changed();
+            var changed = replaceRoads(replacements, true).changed();
             return new GapCommit(changed.isEmpty() ? GapOutcome.FAILED : GapOutcome.APPLIED, changed);
         } finally {
             mutationLock.unlock();
@@ -294,7 +335,8 @@ public final class RoadChunkStore implements AutoCloseable {
             long nextGeneration = nextGeneration();
             LinkedHashMap<Long, RoadSnapshot.Entry> entries = new LinkedHashMap<>(previous.entries());
             entries.remove(fingerprint);
-            return publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration, old.footprint().chunkKeys())
+            return publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration, old.footprint().chunkKeys(),
+                    Set.of(), Set.of())
                     ? old.footprint().worldChunkKeys() : Set.of();
         } finally {
             mutationLock.unlock();
@@ -381,13 +423,13 @@ public final class RoadChunkStore implements AutoCloseable {
      *                       退化为 previous ∪ next 全量遍历（保持旧行为）。
      */
     private boolean publish(RoadSnapshot previous, RoadSnapshot next, long nextGeneration,
-                         Set<Long> affectedChunks) {
+                            Set<Long> affectedChunks, Set<Long> rewrittenRoads, Set<Long> reopened) {
         // 0.8.345：**补上写入闸门**。
         // 此前这里既不校验 RoadLifecycle.allowsWrites() 也不校验 epoch，
         // 而同类的 StructureFileStorage 在每一处写操作前都校验（共 19 处）。
         // 后果：关服瞬间处于"已过入口校验、落盘中途"的任务会把旧世界道路写进存档。
         // 与 StructureFileStorage 保持同一口径：停服即拒绝写入。
-        if (!net.shiroha233.roadweaver.runtime.RoadLifecycle.allowsWrites()) {
+        if (!allowsWrites()) {
             LOGGER.warn("【服务端正在停止，跳过当前代次道路发布】 " + "RoadWeaver road chunk publish skipped: server is stopping (generation {} dropped)", nextGeneration);
             return false;
         }
@@ -400,6 +442,11 @@ public final class RoadChunkStore implements AutoCloseable {
             throw new IllegalStateException(
                     "road chunk store is in read-only degraded mode "
                             + "(initial load failed; refusing to overwrite the real index): " + root);
+        }
+        var revocations = constructionRevocations(previous, next, rewrittenRoads);
+        // 台账先落盘。即使后续索引写失败，也只会重试旧路，不能让新路误读旧的完工。
+        if (!revocations.isEmpty() && !constructionLedger.revoke(revocations, reopened)) {
+            throw new IllegalStateException("施工台账撤销未落盘，拒绝替换道路：" + root);
         }
         try {
             persistSnapshot(previous, next, nextGeneration, metadataRepairPending, affectedChunks);
@@ -421,6 +468,27 @@ public final class RoadChunkStore implements AutoCloseable {
         return true;
     }
 
+    private static Map<Long, Set<Long>> constructionRevocations(RoadSnapshot previous, RoadSnapshot next,
+                                                                 Set<Long> rewrittenRoads) {
+        Map<Long, Set<Long>> byChunk = new LinkedHashMap<>();
+        for (long fingerprint : rewrittenRoads) {
+            var before = previous.entries().get(fingerprint);
+            var after = next.entries().get(fingerprint);
+            if (before == null || after == null || before == after
+                    || RoadFingerprint.constructionChanges(before.road(), after.road()).isEmpty()) continue;
+            // 改单个桥头也能影响整段甲板及附属构件。按道路占地撤销，不牵连同区块其他道路。
+            addReplayChunks(byChunk, before.footprint(), fingerprint);
+            addReplayChunks(byChunk, after.footprint(), fingerprint);
+        }
+        return byChunk;
+    }
+
+    private static void addReplayChunks(Map<Long, Set<Long>> byChunk, RoadFootprint footprint, long fingerprint) {
+        for (long key : footprint.chunkKeys()) {
+            byChunk.computeIfAbsent(Long.rotateLeft(key, 32), ignored -> new LinkedHashSet<>()).add(fingerprint);
+        }
+    }
+
     private static void reportConstructionChanges(RoadSnapshot previous, RoadSnapshot next) {
         int changed = 0;
         for (var current : next.entries().values()) {
@@ -428,7 +496,7 @@ public final class RoadChunkStore implements AutoCloseable {
             if (old == null || old == current) continue;
             var delta = RoadFingerprint.constructionChanges(old.road(), current.road());
             if (delta.isEmpty()) continue;
-            // 完工仍从旧台账读取。日志只指出同键内容变化，不能据此认为已有区块应重新铺设。
+            // 这里统计所有施工内容变化，包含施工流程自己追加的保护缺口。
             if (++changed <= 8) {
                 LOGGER.info("【同一道路身份的施工内容变化对照】 " + "[CONSTRUCTION-CONTENT-SHADOW] sameFingerprint={} changes={} oldChunks={} newChunks={}",
                         current.fingerprint(), delta, old.footprint().chunkKeys().size(),
@@ -443,9 +511,14 @@ public final class RoadChunkStore implements AutoCloseable {
     }
 
     private static RoadSnapshot.Entry newEntry(long fingerprint, RoadData road, long generation) {
+        return newEntry(fingerprint, road, generation, new Object());
+    }
+
+    private static RoadSnapshot.Entry newEntry(long fingerprint, RoadData road, long generation, Object constructionVersion) {
         String fileName = Long.toUnsignedString(fingerprint)
                 + ".g" + Long.toUnsignedString(generation) + ".nbt";
-        return new RoadSnapshot.Entry(fingerprint, road, RoadFootprint.forConstruction(road), fileName);
+        return new RoadSnapshot.Entry(fingerprint, road, RoadFootprint.forConstruction(road), fileName,
+                constructionVersion);
     }
 
     private LoadedSnapshot readSnapshot() throws IOException {

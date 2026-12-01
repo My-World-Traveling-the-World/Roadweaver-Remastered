@@ -123,6 +123,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             Set<Decoration> decorations;
             Set<Long> completedRoads;
             Set<Long> incompleteRoads;
+            Map<Long, Object> constructionVersions;
             Map<Long, RefusalAccumulator> refusals;
             boolean refusalWriteFailed;
 
@@ -188,11 +189,13 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             decorations = new HashSet<>();
             completedRoads = new HashSet<>();
             incompleteRoads = new HashSet<>();
+            constructionVersions = new HashMap<>();
             refusals = new LinkedHashMap<>();
             }
             @Override public void process(RoadChunkPlan plan) {
             processRoadSlices(world, server, currentChunk, plan.slices(), cfg, random,
-                    averagingRadius, processedSegments, decorations, completedRoads, incompleteRoads, refusals);
+                    averagingRadius, processedSegments, decorations, completedRoads, incompleteRoads,
+                    constructionVersions, refusals);
             }
             @Override public boolean repairRefusals() {
                 RefusalRepair result = persistConstructionRefusalGaps(server, refusals);
@@ -208,8 +211,15 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             @Override public void decorate() { DecorationExecutor.tryPlaceDecorations(decorations); }
             @Override public void commitCompleted() {
                 for (long roadFingerprint : completedRoads) {
-                    RoadConstructionLedger.markComplete(server, currentChunk, roadFingerprint);
+                    markCurrentConstruction(roadFingerprint,
+                            () -> RoadConstructionLedger.markComplete(server, currentChunk, roadFingerprint));
                 }
+            }
+            private void markCurrentConstruction(long roadFingerprint, Runnable mark) {
+                // 计划编译和落块期间可能已发布新路，旧任务不能抢回同指纹的完工或放弃记录。
+                if (!RoadShardStorage.commitConstruction(server, roadFingerprint,
+                        constructionVersions.get(roadFingerprint), mark))
+                    throw new RoadChunkPlan.Deferred();
             }
             @Override public boolean finish(RoadChunkPlan evidencePlan, boolean gapRepairApplied) {
             // T-25 终态:局部修复(PROTECTED_GAP 原位替换)没能救回来时不再重试。
@@ -240,7 +250,8 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 for (long roadFingerprint : refusals.keySet()) {
                     // 同区块的道路独立结案，拒建记录不得连带终止未给出原因的其它道路。
                     if (incompleteRoads.contains(roadFingerprint)) {
-                        RoadConstructionLedger.markAbandoned(server, currentChunk, roadFingerprint);
+                        markCurrentConstruction(roadFingerprint,
+                                () -> RoadConstructionLedger.markAbandoned(server, currentChunk, roadFingerprint));
                         abandoned.add(roadFingerprint);
                     }
                 }
@@ -260,7 +271,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 // 仅用本次实际处理集合判状态；台账可能记录放弃，不能借此冒报成功落块。
                 Set<Long> reported = new HashSet<>();
                 for (var slice : evidencePlan.slices()) {
-                    long fingerprint = RoadShardStorage.computeFingerprint(slice.road());
+                    long fingerprint = slice.fingerprint();
                     if (!reported.add(fingerprint)) continue;
                     var outcome = RoadBuildEvidence.outcome(completedRoads.contains(fingerprint),
                             incompleteRoads.contains(fingerprint), abandoned.contains(fingerprint));
@@ -292,12 +303,16 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             Set<Decoration> decorations,
             Set<Long> completedRoads,
             Set<Long> incompleteRoads,
+            Map<Long, Object> constructionVersions,
             Map<Long, RefusalAccumulator> refusals) {
         // 共用证据仅在本次区块落块中有效，跨区块和跨重试绝不缓存。
         var sharedBridges = slices.size() > 1 && cfg.bridgeShareRadius() > 0 ? new SharedBridgeConstruction() : null;
         for (RoadChunkSlice slice : slices) {
-            long roadFingerprint = RoadShardStorage.computeFingerprint(slice.road());
+            long roadFingerprint = slice.fingerprint();
+            if (slice.source() == null || !RoadShardStorage.isCurrentConstruction(server, roadFingerprint,
+                    slice.source().version())) throw new RoadChunkPlan.Deferred();
             if (RoadConstructionLedger.isSettled(server, currentChunk, roadFingerprint)) continue;
+            constructionVersions.put(roadFingerprint, slice.source().version());
             boolean completed = processRoadSlice(world, server, currentChunk, slice,
                     processedSegments, decorations, random, cfg, averagingRadius, refusals, sharedBridges);
             if (completed) {
@@ -342,7 +357,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         }
     }
 
-    /** 道路切片含临时共用跨度，仅保留拒建站号和它对应的施工输入。 */
+    /** 道路切片含临时共用跨度，按冻结的存档输入合并拒建。 */
     private record RefusalAccumulator(RoadData road, long fingerprint, java.util.TreeMap<Integer, String> stations) {
         RefusalAccumulator(RoadData road, long fingerprint) {
             this(road, fingerprint, new java.util.TreeMap<>());
@@ -364,9 +379,9 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         }
 
         RoadData data = slice.road();
-        long roadFingerprint = RoadShardStorage.computeFingerprint(data);
+        long roadFingerprint = slice.fingerprint();
         RefusalAccumulator refusalSink = refusals.computeIfAbsent(roadFingerprint,
-                ignored -> new RefusalAccumulator(data, roadFingerprint));
+                ignored -> new RefusalAccumulator(slice.source().road(), roadFingerprint));
 
         boolean bridgeEnabled = cfg.bridgeEnabled();
         int roadType = data.roadType();
@@ -447,7 +462,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         state.profile(baseYArr);
         var work = new net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork(inputs, state,
                 new net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess(world, server),
-                i -> processedSegments.add(new ProcessedSegment(roadFingerprint, i)),
+                i -> processedSegments.add(new ProcessedSegment(slice.source().version(), i)),
                 decorations, random, refusalSink.stations());
         boolean stableBridge = sharedBridges != null && bridgeEnabled && usePersisted
                 && res == plannedBridgeResult && !useBuoysInstead && !bridgeRanges.isEmpty();
@@ -507,7 +522,8 @@ public class PathFeature extends Feature<PathFeatureConfig> {
      * T-24: 去重键。roadFingerprint 是内容指纹(与 RoadShardStorage 一致),
      * 原位替换前后保持稳定,因此重跑轮次不会对已处理站点二次铺装。
      */
-    private record ProcessedSegment(long roadFingerprint, int segmentIndex) {
+    // 当前事务自己的缺口刷新仍复用已落块的站，外部替换后的站则要重新施工。
+    private record ProcessedSegment(Object constructionVersion, int segmentIndex) {
     }
 
 

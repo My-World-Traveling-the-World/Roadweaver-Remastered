@@ -30,16 +30,16 @@ public final class RoadShardStorage {
     public static Set<Long> addRoads(ServerLevel level, Collection<RoadData> roads) {
         if (!RoadLifecycle.allowsWrites() || !isOverworld(level)) return Set.of();
         var committed = RoadFileStorage.addRoads(level, roads);
-        refreshConstruction(level, committed.changed());
+        refreshConstruction(level, committed.changed(), committed.reopened());
         return committed.delivered();
     }
 
     /** 索引提交成功后一起作废两处旧结论；否则回填会继续相信“这个区块没有路”。 */
-    static void refreshConstruction(ServerLevel level, Set<Long> changed) {
+    private static void refreshConstruction(ServerLevel level, Set<Long> changed, Set<Long> reopened) {
         if (changed.isEmpty()) return;
         RoadWorldgenPlanCache.invalidate(level, changed);
         net.shiroha233.roadweaver.generation.DeferredInitialRoadConstructionService
-                .unmarkNoConstructionRequired(level, changed);
+                .onRoadStorageChanged(level, changed, reopened);
     }
 
     public static Collection<RoadSnapshot.Entry> storedEntries(ServerLevel level) {
@@ -83,6 +83,16 @@ public final class RoadShardStorage {
         return RoadFileStorage.constructionSnapshot(level);
     }
 
+    /** 同一块可能有其他道路同时更新，只核验这条道路的施工版本。 */
+    public static boolean isCurrentConstruction(ServerLevel level, long fingerprint, Object version) {
+        var current = RoadFileStorage.peekSnapshot(level);
+        return current != null && current.matchesConstruction(fingerprint, version);
+    }
+
+    public static boolean commitConstruction(ServerLevel level, long fingerprint, Object version, Runnable mark) {
+        return RoadFileStorage.commitConstruction(level, fingerprint, version, mark);
+    }
+
     public static boolean readyForRecovery(ServerLevel level) {
         return RoadFileStorage.readyForRecovery(level);
     }
@@ -120,7 +130,7 @@ public final class RoadShardStorage {
         if (!RoadLifecycle.allowsWrites()) return;
         if (!isOverworld(level) || replacements == null || replacements.isEmpty()) return;
         var committed = RoadFileStorage.replaceRoads(level, replacements);
-        refreshConstruction(level, committed.changed());
+        refreshConstruction(level, committed.changed(), committed.reopened());
     }
 
     /** 缺口改的是现有道路。刷新施工与地图各自的派生视图。 */
@@ -128,7 +138,7 @@ public final class RoadShardStorage {
         if (!RoadLifecycle.allowsWrites() || !isOverworld(level)) return RoadChunkStore.GapOutcome.FAILED;
         var result = RoadFileStorage.mergeConstructionGaps(level, reports);
         if (result.outcome() == RoadChunkStore.GapOutcome.APPLIED) {
-            refreshConstruction(level, result.changedChunks());
+            refreshConstruction(level, result.changedChunks(), Set.of());
             ROAD_MAP_REVISION.computeIfAbsent(level, ignored -> new java.util.concurrent.atomic.AtomicLong())
                     .incrementAndGet();
         }

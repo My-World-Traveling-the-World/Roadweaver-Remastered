@@ -6,6 +6,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore;
 import net.shiroha233.roadweaver.persistence.chunk.RoadChunkChanges;
@@ -52,6 +53,12 @@ public final class RoadFileStorage {
         if(!isOverworld(level))return null;
         var existing=STORES.get(storagePath(level));
         return existing==null?null:existing.peekSnapshot();
+    }
+
+    /** 区块任务只使用已经打开的存档，避免晚到的任务重新创建旧世界存储。 */
+    public static boolean commitConstruction(ServerLevel level, long fingerprint, Object version, Runnable mark) {
+        var existing = STORES.get(storagePath(level));
+        return existing != null && existing.commitConstruction(fingerprint, version, mark);
     }
 
     public static List<RoadData> queryRect(ServerLevel level,
@@ -170,7 +177,8 @@ public final class RoadFileStorage {
 
     private static RoadChunkStore store(ServerLevel level) {
         Path path = storagePath(level);
-        return STORES.computeIfAbsent(path, RoadChunkStore::new);
+        return STORES.computeIfAbsent(path, directory -> new RoadChunkStore(directory,
+                (changes, reopened) -> RoadConstructionLedger.revokeForReplacement(level, changes, reopened)));
     }
 
     private static Path storagePath(ServerLevel level) {

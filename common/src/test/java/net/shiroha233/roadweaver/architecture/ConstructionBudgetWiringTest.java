@@ -100,8 +100,11 @@ class ConstructionBudgetWiringTest {
                 prepare.append(variable.getName()).append("=").append(variable.getInitializer()).append(';');
             else prepare.append(statement);
         }
-        same.accept("prepare",prepare.append('}').toString());
-        same.accept("process","{"+statements.get(10)+"}");
+        // 原有阶段对拍仍覆盖，新增的施工版本要和落块证据一起传到结案阶段。
+        same.accept("prepare",prepare.append('}').toString()
+                .replace("refusals=", "constructionVersions=new HashMap<>();refusals="));
+        same.accept("process","{"+statements.get(10).toString()
+                .replace("incompleteRoads, refusals", "incompleteRoads, constructionVersions, refusals")+"}");
         var repair=(IfTree)statements.get(13);
         same.accept("repairRefusals","{RefusalRepair result=persistConstructionRefusalGaps(server,refusals);"
                 +"refusalWriteFailed=result==RefusalRepair.WRITE_FAILED;return result==RefusalRepair.APPLIED;}");
@@ -112,13 +115,18 @@ class ConstructionBudgetWiringTest {
         var reset=((BlockTree)nonEmpty.getThenStatement()).getStatements().get(1);
         same.accept("resetRefusals","{"+reset+"}");
         same.accept("decorate","{"+statements.get(14)+"}");
-        same.accept("commitCompleted","{"+statements.get(15)+"}");
+        same.accept("commitCompleted","{for(long roadFingerprint : completedRoads){"
+                +"markCurrentConstruction(roadFingerprint,()->RoadConstructionLedger.markComplete(server,currentChunk,roadFingerprint));}}");
+        assertTrue(compact(live.get("markCurrentConstruction").getFirst()).contains(
+                compact("if(!RoadShardStorage.commitConstruction(server,roadFingerprint,constructionVersions.get(roadFingerprint),mark))"
+                        +"throw new RoadChunkPlan.Deferred();")));
         String notify="if(!completedRoads.isEmpty()&&incompleteRoads.isEmpty())net.shiroha233.roadweaver.api.outgoing.WorldgenPreviewApi.completed(server,currentChunk.x,currentChunk.z);";
         // 结案行为有意改变：只有该路的拒建才能停止重试，且施工返回值仍表示真实落块。
         var finish = compact(live.get("finish").getFirst());
         assertTrue(finish.contains(compact(notify)));
         assertTrue(finish.contains(compact("if(!gapRepairApplied&&!refusalWriteFailed&&!refusals.isEmpty())")));
-        assertTrue(finish.contains(compact("for(long roadFingerprint : refusals.keySet()){if(incompleteRoads.contains(roadFingerprint)){RoadConstructionLedger.markAbandoned(server,currentChunk,roadFingerprint);")));
+        assertTrue(finish.contains(compact("for(long roadFingerprint : refusals.keySet()){if(incompleteRoads.contains(roadFingerprint)){"
+                +"markCurrentConstruction(roadFingerprint,()->RoadConstructionLedger.markAbandoned(server,currentChunk,roadFingerprint));")));
         assertTrue(finish.endsWith(compact("return !completedRoads.isEmpty();}")));
         assertFalse(finish.contains("RoadConstructionLedger.markComplete("));
         same.accept("release",original.getFinallyBlock().toString());

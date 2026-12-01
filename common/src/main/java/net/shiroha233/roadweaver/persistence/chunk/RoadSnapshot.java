@@ -92,6 +92,12 @@ public final class RoadSnapshot {
         return entry == null ? null : entry.road();
     }
 
+    /** 加缺口只缩小剩余施工范围，仍可认领此前已经落好的同一版本。 */
+    public boolean matchesConstruction(long fingerprint, Object version) {
+        Entry current = entries.get(fingerprint);
+        return current != null && current.constructionVersion() == version;
+    }
+
     public List<RoadData> queryChunk(int chunkX, int chunkZ) {
         return queryChunk(RoadChunkKey.pack(chunkX, chunkZ));
     }
@@ -212,18 +218,25 @@ public final class RoadSnapshot {
         private final RoadData road;
         private final RoadFootprint footprint;
         private final String fileName;
+        private final Object constructionVersion;
 
         public Entry(long fingerprint, RoadData road, RoadFootprint footprint) {
             this(fingerprint, road, footprint, Long.toUnsignedString(fingerprint) + ".nbt");
         }
 
         public Entry(long fingerprint, RoadData road, RoadFootprint footprint, String fileName) {
+            this(fingerprint, road, footprint, fileName, new Object());
+        }
+
+        Entry(long fingerprint, RoadData road, RoadFootprint footprint, String fileName, Object constructionVersion) {
             this.fingerprint = fingerprint;
             this.road = road;
             this.footprint = footprint;
             this.fileName = fileName == null || fileName.isBlank()
                     ? Long.toUnsignedString(fingerprint) + ".nbt"
                     : fileName;
+            // 仅用于本次打开的存档，不能用磁盘代次或稳定道路编号替代实际施工版本。
+            this.constructionVersion = constructionVersion;
         }
 
         public long fingerprint() {
@@ -240,6 +253,10 @@ public final class RoadSnapshot {
 
         public String fileName() {
             return fileName;
+        }
+
+        public Object constructionVersion() {
+            return constructionVersion;
         }
     }
 

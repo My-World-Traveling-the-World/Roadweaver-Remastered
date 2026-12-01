@@ -90,7 +90,10 @@ public final class RoadWorldgenPlanCache {
                         RoadChunkPlan.Outcome.RETRYABLE_FAILURE);
             }
             return compile(chunkPos, config, revision, new RoadChunkPlanCompiler.Query(
-                    snapshot::queryRect, chunk -> snapshot.queryChunk(chunk.x, chunk.z)), geometry);
+                    snapshot::queryRect, chunk -> snapshot.queryChunk(chunk.x, chunk.z), fingerprint -> {
+                        var entry = snapshot.entries().get(fingerprint);
+                        return entry == null ? null : new RoadChunkSlice.Source(entry.road(), entry.constructionVersion());
+                    }), geometry);
         });
     }
 
@@ -108,7 +111,8 @@ public final class RoadWorldgenPlanCache {
         return compileSafely(chunkPos, config.clearHeight(), revision, () -> {
             var roads = query.rectangle().read(minX, minZ, maxX, maxZ);
             RoadChunkPlan plan = RoadChunkPlanCompiler.compile(chunkPos, roads,
-                    !config.bridgeEnabled(), config.clearHeight(), revision, geometry);
+                    !config.bridgeEnabled(), config.clearHeight(), revision, geometry,
+                    RoadPhysicalReuseNormalizer::normalizePhysicalOverlaps, query.source());
             // The broad rect query goes through the physical-ownership dedup,
             // which can claim a merged road's corridor for a nearby primary
             // and suppress it here even though that primary never actually
@@ -120,7 +124,8 @@ public final class RoadWorldgenPlanCache {
                 var shardRoads = query.chunk().apply(chunkPos);
                 if (shardRoads != null && !shardRoads.isEmpty()) {
                     RoadChunkPlan shardPlan = RoadChunkPlanCompiler.compile(chunkPos, shardRoads,
-                            !config.bridgeEnabled(), config.clearHeight(), revision, geometry);
+                            !config.bridgeEnabled(), config.clearHeight(), revision, geometry,
+                            RoadPhysicalReuseNormalizer::normalizePhysicalOverlaps, query.source());
                     if (!shardPlan.slices().isEmpty()) {
                         plan = shardPlan;
                     }

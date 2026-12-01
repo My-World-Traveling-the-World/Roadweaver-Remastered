@@ -12,7 +12,6 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.persistence.chunk.RoadFingerprint;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,6 +24,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongFunction;
 
 /**
  * 道路计划编译器。编译阶段允许 O(road segments)，世界生成阶段只读取 stamp。
@@ -33,7 +33,12 @@ public final class RoadChunkPlanCompiler {
     /** 读端口归属编译领域，门面只转发查询，避免为离线注入增加新的跨层类型依赖。 */
     @FunctionalInterface
     interface Rectangle { List<RoadData> read(int minX, int minZ, int maxX, int maxZ); }
-    record Query(Rectangle rectangle, java.util.function.Function<ChunkPos, List<RoadData>> chunk) {}
+    record Query(Rectangle rectangle, java.util.function.Function<ChunkPos, List<RoadData>> chunk,
+                 LongFunction<RoadChunkSlice.Source> source) {
+        Query(Rectangle rectangle, java.util.function.Function<ChunkPos, List<RoadData>> chunk) {
+            this(rectangle, chunk, ignored -> null);
+        }
+    }
 
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final int COLUMN_COUNT = 256;
@@ -66,6 +71,14 @@ public final class RoadChunkPlanCompiler {
     static RoadChunkPlan compile(ChunkPos chunkPos, Collection<RoadData> roads, boolean includeBridgeSegments,
                                  int clearHeight, long revision, RoadChunkIntersection.GeometryCache geometry,
                                  java.util.function.UnaryOperator<List<RoadData>> normalize) {
+        return compile(chunkPos, roads, includeBridgeSegments, clearHeight, revision, geometry, normalize,
+                ignored -> null);
+    }
+
+    static RoadChunkPlan compile(ChunkPos chunkPos, Collection<RoadData> roads, boolean includeBridgeSegments,
+                                 int clearHeight, long revision, RoadChunkIntersection.GeometryCache geometry,
+                                 java.util.function.UnaryOperator<List<RoadData>> normalize,
+                                 LongFunction<RoadChunkSlice.Source> source) {
         if (chunkPos == null) {
             throw new IllegalArgumentException("chunkPos must not be null");
         }
@@ -165,7 +178,10 @@ public final class RoadChunkPlanCompiler {
             if (!localIndices.isEmpty()) {
                 addNeighborIndices(localIndices, placements.size(), networkReuseMask);
                 localIndices.sort(Comparator.naturalOrder());
-                slices.add(new RoadChunkSlice(road, chunkPos, toIntArray(localIndices), allTunnelJunctions));
+                // 临时共用跨度不会改变指纹，用本次编译拿到的同一份索引找原施工输入。
+                long fingerprint = RoadFingerprint.compute(road);
+                slices.add(new RoadChunkSlice(road, chunkPos, toIntArray(localIndices), allTunnelJunctions,
+                        source.apply(fingerprint), fingerprint));
             } else {
                 // A road that is in validRoads but contributes no placement to
                 // this chunk is the "planned but not constructed" case: either
@@ -175,7 +191,7 @@ public final class RoadChunkPlanCompiler {
                 // 的少数道路,降级为 debug 且仅在 debug 开启时才计算 maskHits
                 // 统计,避免为被抑制的日志支付 O(站数×7) 的格式化成本。
                 if (LOGGER.isDebugEnabled()) {
-                    long fp = RoadShardStorage.computeFingerprint(road);
+                    long fp = RoadFingerprint.compute(road);
                     LOGGER.debug("【区块计划编译未产生局部站点，记录掩码与相交判据】 " + "RoadWeaver compile chunk={},{} road={} produced 0 localIndices; "
                                     + "placements={} spans={} maskHits(reuse={},gap={},junction={},tunnel={},bridge={},crossing={}) "
                                     + "chunkIntersects={}",

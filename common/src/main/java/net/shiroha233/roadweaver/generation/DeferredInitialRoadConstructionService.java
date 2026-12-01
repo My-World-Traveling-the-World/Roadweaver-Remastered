@@ -259,8 +259,7 @@ public final class DeferredInitialRoadConstructionService {
      *
      * @return 实际解除的区块数
      */
-    public static int unmarkNoConstructionRequired(ServerLevel level,
-                                                   Collection<Long> chunkKeys) {
+    private static int unmarkNoConstructionRequired(ServerLevel level, Collection<Long> chunkKeys) {
         if (!isOverworld(level) || chunkKeys == null || chunkKeys.isEmpty()) return 0;
         Set<Long> marked = NO_CONSTRUCTION_REQUIRED.get(level);
         if (marked == null || marked.isEmpty()) return 0;
@@ -281,6 +280,12 @@ public final class DeferredInitialRoadConstructionService {
                     removed);
         }
         return removed;
+    }
+
+    /** 只唤醒旧空块和撤销结案的区块，沿用已有预算及已加载区块筛选。 */
+    public static void onRoadStorageChanged(ServerLevel level, Collection<Long> changed, Collection<Long> reopened) {
+        unmarkNoConstructionRequired(level, changed);
+        enqueue(level, reopened);
     }
 
     /** 覆盖该区块的所有道路分片都须台账完成，不能只检查第一条路。 */
