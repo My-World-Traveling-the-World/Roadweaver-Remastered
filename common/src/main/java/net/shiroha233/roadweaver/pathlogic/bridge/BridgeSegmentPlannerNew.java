@@ -546,13 +546,21 @@ public final class BridgeSegmentPlannerNew {
         // 水上桥口，以及陆侧桥口第一次拿不到甲板时的重试。
         double bodyLow = bridge.getStartLength();
         double bodyHigh = bodyEndX(bridge);
+        int voxelHeight = bridge.voxelHeight();
+        if (voxelHeight == 0) return new TemplateVisit(0, 0);
+        double voxelMinY = bridge.voxelMinY();
         for (ProjectedColumn column : projection) {
             double localX = clampColumnToBody ? Math.max(bodyLow, Math.min(bodyHigh, column.templateX()))
                     : column.templateX();
             // 纵坡上的模板是按曲线体素取整，允许桥身相差一格。桥口仍须与引道同高。
             int footY = landingStation ? deckY : (int) Math.ceil(column.centerY());
             boolean walkable = column.onRoad() && Math.abs(footY - deckY) <= 1;
-            for (int y = deckY + 20; y >= deckY - 60; y--) {
+            // Line 的截面法线始终竖直。用曲线上该列的高度裁掉网格外的候选，
+            // 多保留一格供非整数桥高取整，边界仍交给模板的原始浮点运算。
+            double baseY = Math.floor(column.centerY()) + voxelMinY;
+            int firstY = (int) Math.max(deckY - 60, baseY);
+            int lastY = (int) Math.min(deckY + 20, baseY + voxelHeight);
+            for (int y = lastY; y >= firstY; y--) {
                 double dy = y - column.centerY();
                 // 沿用点积原有运算顺序，模板恰好贴体素边界时也不能换格。
                 double localY = column.normalX() + dy * column.normalY() + column.normalZ();

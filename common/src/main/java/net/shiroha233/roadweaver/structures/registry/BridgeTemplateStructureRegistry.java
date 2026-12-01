@@ -93,6 +93,16 @@ public final class BridgeTemplateStructureRegistry {
             return (int) Math.floor(y + structure.heightOffset + 2) < 0;
         }
 
+        /** 用与体素取整一致的原点，避免桥面定位偏移后漏掉模板底层。 */
+        public double voxelMinY() {
+            return -((double) structure.heightOffset + 2);
+        }
+
+        /** 以实际 NBT 尺寸裁剪纵向搜索，资源包可以使用不同高度。 */
+        public int voxelHeight() {
+            return size.getY();
+        }
+
         public int getStartLength() {
             return structure.bridgeDeckStart;
         }

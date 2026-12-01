@@ -250,6 +250,28 @@ class BridgeTemplatePlacementTest {
     }
 
     @Test
+    void templateHeightWindowKeepsBothOccupiedEndsOnSlopes() {
+        // 用独立的整窗扫描验证高低边界，负高度和斜桥会暴露把站点高度当模板原点的错误。
+        int deck = -34;
+        Line line = Line.withHorizontalBend(new Vec3(-72, -44, 0), new Vec3(72, -24, 0), 5);
+        var middle = new BlockPos(0, deck, 0);
+        var previous = middle.west();
+        var segment = new RoadSegmentPlacement(middle, List.of(middle, middle.north(), middle.south()));
+        var site = new Site(null);
+        site.water = true;
+        site.fullHeight = true;
+        var expected = legacyCurvedProjection(site.template, line, middle, previous, deck);
+        assertTrue(expected.containsValue(Blocks.BIRCH_PLANKS.defaultBlockState()), "夹具应占模板最低层");
+        assertTrue(expected.containsValue(Blocks.SPRUCE_PLANKS.defaultBlockState()), "夹具应占模板最高层");
+        site.blockReads = 0;
+        var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(site, line, segment, middle, previous, deck, false);
+        assertTrue(plan.centerChunkHandles());
+        assertEquals(List.copyOf(expected.keySet()), plan.blocks());
+        // 对照每列实际方块查询次数，防止扫描恢复为 81 层后结果一致、性能守卫却仍全绿。
+        assertTrue(site.blockReads > 0 && site.blockReads <= expected.size() * 3);
+    }
+
+    @Test
     void curvedTemplateClearsMappedColumnsOnlyInTheOwningChunk() {
         var line = Line.withHorizontalBend(new Vec3(-72, DECK, 10.5), new Vec3(72, DECK, 10.5), 5);
         var middle = new BlockPos(8, DECK, 10);
@@ -354,19 +376,24 @@ class BridgeTemplatePlacementTest {
 
     private static Map<BlockPos, BlockState> legacyCurvedProjection(BridgeTemplate bridge, Line line,
             BlockPos middle, BlockPos previous) {
+        return legacyCurvedProjection(bridge, line, middle, previous, DECK);
+    }
+
+    private static Map<BlockPos, BlockState> legacyCurvedProjection(BridgeTemplate bridge, Line line,
+            BlockPos middle, BlockPos previous, int deck) {
         // 直接保留旧逐块投影作独立对照，测试不从新列缓存的字段恢复期望。
         Map<BlockPos, BlockState> expected = new java.util.LinkedHashMap<>();
         double length = line.getTotalLength();
         for (int x = previous.getX() - 10; x <= middle.getX() + 10; x++) {
             for (int z = middle.getZ() - 10; z <= middle.getZ() + 10; z++) {
-                Vec3 point = new Vec3(x, DECK, z);
+                Vec3 point = new Vec3(x, deck, z);
                 Line.Frame frame = line.getFrame(point);
                 Vec3 offset = point.subtract(frame.closestPoint);
                 if (Math.abs(offset.dot(frame.tangent0)) > 2
                         || !bridge.isInVoxelGrid(0, 0, offset.dot(frame.binormal0))) continue;
                 double mapped = BridgeSegmentPlannerNew.mapTemplateX(
                         Math.min(Math.max(0, frame.globalT), 1) * length, length, 4, 4, 4, 12);
-                for (int y = DECK + 20; y >= DECK - 60; y--) {
+                for (int y = deck + 20; y >= deck - 60; y--) {
                     Vec3 local = new Vec3(x, y, z).subtract(frame.closestPoint);
                     BlockState state = bridge.getBlock(Math.max(4, Math.min(7.9999, mapped)),
                             local.dot(frame.normal0), local.dot(frame.binormal0));
@@ -399,9 +426,21 @@ class BridgeTemplatePlacementTest {
             @Override public int getEndLength() { return 4; }
             @Override public int getDeckLength() { return 4; }
             @Override public int getTotalLength() { return 12; }
+            @Override public double voxelMinY() { return fullHeight ? -4 : -2; }
+            @Override public int voxelHeight() { return fullHeight ? 8 : 3; }
             @Override public boolean isInVoxelGrid(double x, double y, double z) { return Math.abs(z) <= 1; }
             @Override public BlockState getBlock(double x, double y, double z) {
+                blockReads++;
                 if (Math.abs(z) > 1) return null;
+                if (fullHeight) {
+                    // 模拟 height_offset=2 的八层 NBT，覆土上方保留整段通行净空。
+                    return switch ((int) Math.floor(y + 4)) {
+                        case 0 -> Blocks.BIRCH_PLANKS.defaultBlockState();
+                        case 3 -> Blocks.OAK_PLANKS.defaultBlockState();
+                        case 7 -> Blocks.SPRUCE_PLANKS.defaultBlockState();
+                        default -> null;
+                    };
+                }
                 // 真实模板这一层只占一个体素，不能沿用旧夹具的宽容匹配叠出第二层木板。
                 if (voxelFloor) {
                     return x >= 4 && x < 8 && y >= -1 && y < 0 ? Blocks.OAK_PLANKS.defaultBlockState() : null;
@@ -428,6 +467,8 @@ class BridgeTemplatePlacementTest {
         private final List<BlockPos> cleared = new ArrayList<>();
         private final BlockPos protectedBlock;
         private boolean water;
+        private boolean fullHeight;
+        private int blockReads;
         private boolean fullBlocks;
         private boolean lowAbutment;
         private boolean splitAbutment;
