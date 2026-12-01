@@ -8,6 +8,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /** AUTO按本连接地形占比记录偏桥或偏隧道倾向；不回写全局配置，显式模式忽略该表。
  *
@@ -33,12 +34,47 @@ public final class RouteProfileTendency {
     public enum Tendency { BALANCED, TUNNEL_FIRST, BRIDGE_FIRST }
 
     private static final ConcurrentHashMap<PlannedPathKey, Tendency> ACTIVE = new ConcurrentHashMap<>();
+    private static final ThreadLocal<Candidate> CANDIDATE = new ThreadLocal<>();
 
     private RouteProfileTendency() {}
 
     public static void set(StructureConnection connection, Tendency tendency) {
         if (connection == null || tendency == null) return;
-        ACTIVE.put(PlannedPathKey.of(connection), tendency);
+        var key = PlannedPathKey.of(connection);
+        var candidate = CANDIDATE.get();
+        if (candidate != null && candidate.key.equals(key)) candidate.tendency = tendency;
+        else ACTIVE.put(key, tendency);
+    }
+
+    /** 粗搜只交付候选。超时后退出较慢的任务不能覆盖已经交给精采的桥隧倾向。 */
+    public static <T> Draft<T> evaluate(StructureConnection connection, Supplier<T> search) {
+        return evaluate(connection, get(connection), search);
+    }
+
+    /** 共桥重搜沿用本批已选的倾向，整批结束前无须写到共享表。 */
+    public static <T> Draft<T> evaluate(StructureConnection connection, Tendency initial, Supplier<T> search) {
+        var previous = CANDIDATE.get();
+        var candidate = new Candidate(PlannedPathKey.of(connection), initial);
+        CANDIDATE.set(candidate);
+        try {
+            T result = search.get();
+            return new Draft<>(result, candidate.tendency);
+        } finally {
+            if (previous == null) CANDIDATE.remove();
+            else CANDIDATE.set(previous);
+        }
+    }
+
+    public record Draft<T>(T result, Tendency tendency) {}
+
+    private static final class Candidate {
+        private final PlannedPathKey key;
+        private Tendency tendency;
+
+        private Candidate(PlannedPathKey key, Tendency tendency) {
+            this.key = key;
+            this.tendency = tendency;
+        }
     }
 
     public static void clear(StructureConnection connection) {
@@ -72,8 +108,10 @@ public final class RouteProfileTendency {
     /** 整条粗稿交接时，高程倾向要和路线一起恢复。 */
     public static Tendency get(StructureConnection connection) {
         if (connection == null) return Tendency.BALANCED;
-        Tendency tendency = ACTIVE.get(PlannedPathKey.of(connection));
-        return tendency == null ? Tendency.BALANCED : tendency;
+        var key = PlannedPathKey.of(connection);
+        var candidate = CANDIDATE.get();
+        if (candidate != null && candidate.key.equals(key)) return candidate.tendency;
+        return ACTIVE.getOrDefault(key, Tendency.BALANCED);
     }
 
     static Tendency peekForTest(StructureConnection connection) {

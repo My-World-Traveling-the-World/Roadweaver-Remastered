@@ -147,7 +147,7 @@ pipeline -> topology                           10
 # 开局采样会话持有桥接层的短期复用对象；只跨开局两次粗规划，不进入游玩期。
 planning -> bridge                             5
 planning -> compat                             12
-planning -> config                             76
+planning -> config                             75
 planning -> core                               93
 planning -> generation                         30
 planning -> map                                5

@@ -168,18 +168,7 @@ public final class PlanningConfig implements SubConfig {
     private double maxGradeFraction = 0.5D;
     /** 局部修坡并行度的零值表示自动；此池有独立预算，不能据此承诺全项目不超额占核。 */
     private int gradeRepairParallelism = 0;
-    /**
-     * 0.8.340：粗规划路径搜索的等待方式。默认 <b>false</b> = 旧行为（逐个 future.get()
-     * 串行等待）。设 true 则改为"同时等全部完成"。
-     *
-     * <p>背景：{@code CoarseCorridorPlanningAdapter} 把每条路的搜索作为独立任务提交到同一
-     * 线程池（提交方式不变），但旧实现逐个 get()，于是第一个任务拖多久、后面就白等多久。
-     * 真机 20260911 开局：16 条路 pathfindingMs=81~84 秒而 CPU 仅约 1 核。</p>
-     *
-     * <p>语义严格等价：任一任务失败仍立即抛 {@code IllegalStateException}，线程中断仍立即
-     * 取消其余任务并抛 {@code CancellationException}；任务数量/顺序/输入/产出均不变。
-     * 因此在默认关闭下行为与旧版逐位一致，出问题改配置即可回退（无需换 jar）。</p>
-     */
+    /** 两种历史设置都并行提交、按连接顺序收集。保留已保存设置对直接取消时中断标记的控制。 */
     private boolean pathfindingParallelWait = false;
 
     /**
@@ -195,9 +184,8 @@ public final class PlanningConfig implements SubConfig {
      * 而同期 {@code RW-Initial-1..16} 有 15 个是空闲的 —— 子任务并非没线程跑，
      * 而是**排在队列后面长时间轮不到**（12 条 lane 各投一批分钟级任务 → 护航效应）。</p>
      *
-     * <p>观感与死锁完全一致：「Chunky 预热卡住不动」。加超时后超时会取消该任务并
-     * 抛出，让这个 region 走既有的 {@code attempt=2/3 with guaranteed coordinator progress}
-     * 重试路径 —— 失败重试远好过无限挂起。</p>
+     * <p>游玩期和首轮超时交还给既有的重试流程。开局走廊复核已有首轮规划结果，同一连接可以
+     * 用同档初稿继续精采和终验，让完成复核的连接一起推进。</p>
      *
      * <h2>取值考量</h2>
      * 粗搜索本身是**分钟级**任务（真机实测单条 pathfindingMs 可到 81~84 秒，

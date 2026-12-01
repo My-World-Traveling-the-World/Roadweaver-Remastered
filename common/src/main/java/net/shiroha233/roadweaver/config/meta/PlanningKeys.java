@@ -211,15 +211,15 @@ public final class PlanningKeys {
 
             ConfigKey.bool("pathfindingParallelWait", false,
                     ConfigCategory.PERFORMANCE, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
-                    "等待并行寻路", "Wait for parallel pathfinding",
-                    "开启后会等待并行寻路全部完成才继续。关闭则是谁先好先用谁",
+                    "粗寻路取消时保留中断标记", "Keep the interrupt flag on coarse path cancellation",
+                    "控制任务直接取消时等待线程的中断标记。两种设置的并行度和结果收集顺序相同。",
                     ""),
 
             ConfigKey.integer("coarsePathWaitTimeoutMs", 180000, 0, 1800000,
                     ConfigCategory.PERFORMANCE, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
                     "粗路径等待超时",
                     "Coarse path wait timeout",
-                    "0不设超时，否则10000..1800000毫秒；实际搜索和排队各用此期限，游玩让路等待不计时。",
+                    "有效值为0或10000到1800000毫秒。0表示无限时。排队和搜索分别限时，游玩让路不计时。开局复核单路超时可用同档初稿进入精采。",
                     "毫秒",
                     ""),
 

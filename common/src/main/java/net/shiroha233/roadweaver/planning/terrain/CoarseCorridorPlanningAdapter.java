@@ -5,7 +5,6 @@ package net.shiroha233.roadweaver.planning.terrain;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationCoarseSamplingProgress;
@@ -16,13 +15,22 @@ import net.shiroha233.roadweaver.pathfinding.impl.CorridorAttract;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegionSampler;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
+import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.Future;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * 粗地形道路规划器。
@@ -40,114 +48,120 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         if (request.connections().isEmpty()) {
             return Result.empty(TerrainSamplingMode.COARSE_CORRIDOR);
         }
+        var connections = request.connections().stream().distinct().toList();
+        var cancelled = CoarsePathTasks.captureCancellation();
 
-        final TerrainSamplingCache cache = new TerrainSamplingCache();
-        CoarseTerrainRegion terrain = null;
-        try {
-            Bounds bounds = request.bounds();
-            int step = request.pathfinding().effectivePathGridStep();
-            long startedAt = System.nanoTime();
-            terrain = CoarseTerrainRegionSampler.sampleCorridors(
-                    request.level(), bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(), step,
-                    InitialGenerationCoarseSamplingProgress.INSTANCE,
-                    request.connections().stream().map(CoarseCorridorPlanningAdapter::corridor).toList(), FIRST_RADIUS);
-            long samplingMillis = elapsedMillis(startedAt);
-            InitialGenerationProgressTracker.enterStage(
-                    InitialGenerationStage.COARSE_PATHING, "computing_coarse_paths");
-            InitialGenerationProgressTracker.setCoarsePathPlan(
-                    request.connections().size(), "computing_coarse_paths");
+        // 候选已被取消时，实际线程仍可能在读取地形。让这些局部对象随任务退出回收，
+        // 不能在协调线程提前 dispose 地形数组或重置采样器。
+        var cache = new TerrainSamplingCache();
+        Bounds bounds = request.bounds();
+        int step = request.pathfinding().effectivePathGridStep();
+        long startedAt = System.nanoTime();
+        var terrain = CoarseTerrainRegionSampler.sampleCorridors(
+                request.level(), bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(), step,
+                InitialGenerationCoarseSamplingProgress.INSTANCE,
+                connections.stream().map(CoarseCorridorPlanningAdapter::corridor).toList(), FIRST_RADIUS);
+        long samplingMillis = elapsedMillis(startedAt);
+        checkActive(cancelled);
+        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.COARSE_PATHING, "computing_coarse_paths");
+        InitialGenerationProgressTracker.setCoarsePathPlan(connections.size(), "computing_coarse_paths");
 
-            final CoarseTerrainRegion finalTerrain = terrain;
-            boolean replay = request.initialSolvePass() == InitialSolvePass.REPLAY;
-            var startup = TerrainSamplingSessions.forLevel(request.level()).initialBand(request.initialSolvePass());
-            // 批次只准备一次轻量地形身份，工作线程不需要重扫一遍所有瓦片。
-            var terrainIdentity = startup == null ? null : terrain.solveTerrain();
-            // 同一批共享配置身份，避免每条连接各序列化一次。
-            String replayInputs = startup == null ? null : ConfigService.coarseReplayInputs(request.pathfinding());
-            LinkedHashMap<StructureConnection, List<BlockPos>> paths = new LinkedHashMap<>();
-            long pathfindingStartedAt = System.nanoTime();
-            // ════════════════════════════════════════════════════════════════════
-            // ① 第一遍仍为每条连接独立搜索，由提交器选择独立子池并取得执行许可。
-            //    普通父用 INITIAL 子池；INITIAL 父借已有公共池，不能占唯一线程等自己。
-            //    各路不依次读取别路的结果，避免把预算控制变成改变联动几何的串行算法。
-            // ════════════════════════════════════════════════════════════════════
-            List<java.util.concurrent.Future<List<BlockPos>>> pathFutures = new ArrayList<>();
-            Map<StructureConnection, RawPathSearch.Draft> found =
-                    new java.util.concurrent.ConcurrentHashMap<>();
-            for (StructureConnection connection : request.connections()) {
-                if (Thread.currentThread().isInterrupted()) {
-                    throw new java.util.concurrent.CancellationException("coarse planning interrupted");
-                }
-                final StructureConnection routeConnection = connection;
-                pathFutures.add(CoarsePathTasks.DEFAULT.submit(() -> {
-                    java.util.function.Supplier<List<BlockPos>> search = () -> RawPathSearch.find(
-                            request.level(), routeConnection, request.pathfinding(), cache, finalTerrain);
-                    var first = RawPathSearch.measure(() -> startup == null ? search.get()
-                            : startup.inPass(replay, finalTerrain, terrainIdentity, replayInputs, search));
-                    // 首轮有坡度缺口时只扩当前边，归入同一粗瓦片缓存。开局第一遍留给补扫后的第二遍扩廊。
-                    if (first.needsWiderSearch() && request.initialSolvePass() != InitialSolvePass.CAPTURE) {
-                        first = retryWider(request, cache, routeConnection, first);
-                    }
-                    List<BlockPos> path = first.path();
-                    if (path != null && !path.isEmpty()) {
-                        found.put(routeConnection, new RawPathSearch.Draft(List.copyOf(path), first.deficit()));
-                    }
+        boolean replay = request.initialSolvePass() == InitialSolvePass.REPLAY;
+        var startup = TerrainSamplingSessions.forLevel(request.level()).initialBand(request.initialSolvePass());
+        // 批次共用地形与配置身份，避免每条连接重扫瓦片和序列化配置。
+        var terrainIdentity = startup == null ? null : terrain.solveTerrain();
+        String replayInputs = startup == null ? null : ConfigService.coarseReplayInputs(request.pathfinding());
+        long pathfindingStartedAt = System.nanoTime();
+        var pendingProgress = new HashSet<>(connections);
+        Consumer<StructureConnection> settleProgress = connection -> {
+            synchronized (pendingProgress) {
+                // 后提交但先完成的路线也及时推进进度。超时后退出的任务不会重复计数。
+                if (pendingProgress.remove(connection) && !cancelled.getAsBoolean()) {
                     InitialGenerationProgressTracker.recordCoarsePathDone();
-                    return path;
+                }
+            }
+        };
+        var pathFutures = new LinkedHashMap<StructureConnection, Future<RouteProfileTendency.Draft<RawPathSearch.Draft>>>();
+        CoarsePathTasks.Batch<StructureConnection, RouteProfileTendency.Draft<RawPathSearch.Draft>> batch;
+        try {
+            for (StructureConnection connection : connections) {
+                // 快照复核仍独立并行。只交付协调线程选中的候选和桥隧倾向。
+                pathFutures.put(connection, CoarsePathTasks.DEFAULT.submit(() -> {
+                    var candidate = RouteProfileTendency.evaluate(connection, () -> {
+                        Supplier<List<BlockPos>> search = () -> RawPathSearch.find(
+                                request.level(), connection, request.pathfinding(), cache, terrain);
+                        var first = RawPathSearch.measure(() -> startup == null ? search.get()
+                                : startup.inPass(replay, terrain, terrainIdentity, replayInputs, search));
+                        // 开局第一轮只做初稿，补扫结构之后才为接不上坡的连接扩廊。
+                        return first.needsWiderSearch() && request.initialSolvePass() != InitialSolvePass.CAPTURE
+                                ? retryWider(request, cache, connection, first) : first;
+                    });
+                    settleProgress.accept(connection);
+                    return candidate;
                 }));
             }
-            // 保留两种等待入口及原配置；提交和等待都共用同一执行边界。
-            // 许可等待与实际搜索分开计时，失败或取消都撤销兄弟任务，
-            // 最后仍按请求连接的原顺序组装结果，不让调度完成次序影响路网。
-            if (parallelWaitEnabled()) {
-                awaitAllPathsParallel(pathFutures);
-            } else {
-                for (java.util.concurrent.Future<List<BlockPos>> future : pathFutures) {
-                    awaitOnePath(future, pathFutures);
-                }
-            }
-            for (StructureConnection connection : request.connections()) {
-                var draft = found.get(connection);
-                if (draft != null) paths.put(connection, draft.path());
-            }
-            if (replay) {
-                LOGGER.info("【开局粗寻路复用】 routes={} captured={} reusedDrafts={} reusedSolves={} recomputedSolves={}",
-                        request.connections().size(), startup != null, startup == null ? 0 : startup.draftHits(),
-                        startup == null ? 0 : startup.hits(),
-                        startup == null ? 0 : startup.misses());
-            }
-            // ════════════════════════════════════════════════════════════════════
-            // ② 协商（单线程纯函数，微秒级）→ ③ 第二遍并行（只重算被吸引的路）
-            //
-            // 真机 (236,-170)：出生点 (32,-64) 分出两条连接各去一个村庄，两条路各自
-            // 看见水就各自架桥（甲板 Y=48 / Y=65，差 17 格，生成后处理合不回来）。
-            // 现在两条路先各自跑完第一遍，把「过河点」交上来，由
-            // CrossingNegotiator 聚簇选出共享过河点，再让簇内的路朝那个点打折重算 ——
-            // 全程没有一条路等另一条路算完，第一遍与第二遍都是并行提交。
-            //
-            // 关掉时（corridorAttractRadius<=0 / corridorAttractFactor>=1.0）
-            // agree() 返回 null：第二遍不跑、日志不打，行为与 0.9.055 逐位相同。
-            // ════════════════════════════════════════════════════════════════════
-            CrossingNegotiation.Agreement agreement = CrossingNegotiation.agree(
-                    request.connections(), paths, finalTerrain, request.pathfinding());
-            if (agreement != null) {
-                rerouteAttracted(request, cache, finalTerrain, agreement, paths, found);
-                logPathReuse(CrossingNegotiation.stats(agreement, paths));
-            }
-            long pathfindingMillis = elapsedMillis(pathfindingStartedAt);
-            LOGGER.info("【粗规划采样与寻路阶段耗时】 " + "RoadWeaver coarse planning timing: dimension={} step={} samples={} connections={} resolvedPaths={} samplingMs={} pathfindingMs={} totalMs={}",
-                    request.level().dimension().location(),
-                    step,
-                    terrain.bounds().sampleCount(),
-                    request.connections().size(),
-                    paths.size(),
-                    samplingMillis,
-                    pathfindingMillis,
-                    elapsedMillis(startedAt));
-            return new Result(TerrainSamplingMode.COARSE_CORRIDOR, paths);
+            batch = CoarsePathTasks.collect(pathFutures, coarsePathWaitTimeoutMs(), replay,
+                    parallelWaitEnabled(), settleProgress);
+        } catch (RuntimeException failure) {
+            CoarsePathTasks.cancelAll(pathFutures);
+            throw failure;
         } finally {
-            if (terrain != null) terrain.dispose();
-            cache.clear();
+            // 全批取消后收口，避免遗留线程把下一批的进度推进一格。
+            synchronized (pendingProgress) {
+                pendingProgress.clear();
+            }
+        }
+        checkActive(cancelled);
+        var paths = new LinkedHashMap<StructureConnection, List<BlockPos>>();
+        var found = new LinkedHashMap<StructureConnection, RawPathSearch.Draft>();
+        var tendencies = new LinkedHashMap<StructureConnection, RouteProfileTendency.Tendency>();
+        batch.finished().forEach((connection, candidate) -> {
+            var draft = candidate.result();
+            if (draft.path() == null || draft.path().isEmpty()) return;
+            found.put(connection, draft);
+            paths.put(connection, draft.path());
+            tendencies.put(connection, candidate.tendency());
+        });
+        if (replay) {
+            LOGGER.info("【开局粗寻路复用】 routes={} captured={} reusedDrafts={} reusedSolves={} recomputedSolves={} timedOut={}",
+                    connections.size(), startup != null, startup == null ? 0 : startup.draftHits(),
+                    startup == null ? 0 : startup.hits(), startup == null ? 0 : startup.misses(), batch.timedOut().size());
+        }
+        // 只拿完成复核的路径协商共桥。给定共享过河点后仍按连接独立重算。
+        CrossingNegotiation.Agreement agreement = CrossingNegotiation.agree(
+                connections, paths, terrain, request.pathfinding());
+        if (agreement != null) {
+            rerouteAttracted(request, cache, terrain, agreement, paths, found, tendencies);
+            logPathReuse(CrossingNegotiation.stats(agreement, paths));
+        }
+        checkActive(cancelled);
+        restoreTimedOutDrafts(paths, batch.timedOut(), connection -> PlannedPathCache.find(
+                request.level(), connection, TerrainSamplingMode.COARSE_CORRIDOR, request.pathfinding()));
+        LOGGER.info("【粗规划采样与寻路阶段耗时】 " + "RoadWeaver coarse planning timing: dimension={} step={} samples={} connections={} resolvedPaths={} samplingMs={} pathfindingMs={} totalMs={}",
+                request.level().dimension().location(), step, terrain.bounds().sampleCount(),
+                connections.size(), paths.size(), samplingMillis, elapsedMillis(pathfindingStartedAt),
+                elapsedMillis(startedAt));
+        // 粗稿和倾向同时交给精采。停服或换世界后，已经结束的候选也不能回写。
+        checkActive(cancelled);
+        tendencies.forEach(RouteProfileTendency::set);
+        return new Result(TerrainSamplingMode.COARSE_CORRIDOR, paths);
+    }
+
+    /** 首轮同档草稿交给原有的走廊补扫和精采，终验通过后才能成为施工图。 */
+    static void restoreTimedOutDrafts(Map<StructureConnection, List<BlockPos>> paths,
+                                      Set<StructureConnection> timedOut,
+                                      Function<StructureConnection, Optional<List<BlockPos>>> initialPath) {
+        for (var connection : timedOut) {
+            var fallback = initialPath.apply(connection);
+            fallback.ifPresent(path -> paths.put(connection, path));
+            LOGGER.warn("【开局粗复核单路超时】 from={} to={} reusedInitialDraft={}",
+                    connection.from(), connection.to(), fallback.isPresent());
+        }
+    }
+
+    private static void checkActive(BooleanSupplier cancelled) {
+        if (cancelled.getAsBoolean()) {
+            throw new CancellationException("粗寻路批次已取消");
         }
     }
 
@@ -162,9 +176,9 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
 
     private static RawPathSearch.Draft retryWider(Request request, TerrainSamplingCache cache,
             StructureConnection edge, RawPathSearch.Draft first) {
-        if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+        if (Thread.currentThread().isInterrupted()) throw new CancellationException();
         var c = corridor(edge);
-        var tendency = net.shiroha233.roadweaver.planning.RouteProfileTendency.get(edge);
+        var tendency = RouteProfileTendency.get(edge);
         var terrain = CoarseTerrainRegionSampler.sampleCorridors(request.level(),
                 Math.min(c.fromX(), c.toX()) - RETRY_RADIUS, Math.min(c.fromZ(), c.toZ()) - RETRY_RADIUS,
                 Math.max(c.fromX(), c.toX()) + RETRY_RADIUS, Math.max(c.fromZ(), c.toZ()) + RETRY_RADIUS,
@@ -182,7 +196,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             LOGGER.info("【粗规划扩大走廊】 from={} to={} initialDeficit={} expandedDeficit={} accepted={}",
                     edge.from(), edge.to(), first.deficit(), wider.deficit(), accepted);
             if (accepted) return wider;
-            net.shiroha233.roadweaver.planning.RouteProfileTendency.set(edge, tendency);
+            RouteProfileTendency.set(edge, tendency);
             return first;
         } finally {
             terrain.dispose();
@@ -212,66 +226,47 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                                          CoarseTerrainRegion terrain,
                                          CrossingNegotiation.Agreement agreement,
                                          LinkedHashMap<StructureConnection, List<BlockPos>> paths,
-                                         Map<StructureConnection, RawPathSearch.Draft> firstDrafts) {
-        List<java.util.concurrent.Future<List<BlockPos>>> futures = new ArrayList<>();
-        Map<StructureConnection, SharedDraft> replanned =
-                new java.util.concurrent.ConcurrentHashMap<>();
-        for (StructureConnection connection : request.connections()) {
-            CorridorAttract attract = agreement.attractFor(connection);
-            if (attract == null || attract.isEmpty()) continue;
-            if (Thread.currentThread().isInterrupted()) {
-                throw new java.util.concurrent.CancellationException("coarse planning interrupted");
-            }
-            final StructureConnection routeConnection = connection;
-            final CorridorAttract routeAttract = attract;
-            // 逐路快照 + 显式挂吸引：Request 的紧凑构造器已经快照过一份配置，那份里
-            // corridorAttract 恒 null（吸引器是第一遍之后才协商出来的）；显式赋值管
-            // 「这一次请求自己带过去的快照」，withScoped 管「这次规划里所有读 ThreadLocal
-            // 的代码」，两条都给上，缺一条都会静默丢吸引。
-            final PathfindingCostConfig routeConfig = request.pathfinding().snapshot();
-            routeConfig.setCorridorAttract(routeAttract);
-            futures.add(CoarsePathTasks.DEFAULT.submit(() -> {
-                var firstTendency = RouteProfileTendency.get(routeConnection);
-                try {
-                    var draft = RawPathSearch.measure(() -> CorridorAttract.withScoped(routeAttract,
-                            () -> RawPathSearch.find(request.level(), routeConnection, routeConfig, cache, terrain)));
-                    var resolved = CrossingNegotiation.chooseSharedDraft(firstDrafts.get(routeConnection), draft,
-                            agreement.clusterFor(routeConnection), terrain.step());
-                    if (resolved != null) replanned.put(routeConnection,
-                            new SharedDraft(resolved, RouteProfileTendency.get(routeConnection)));
-                    return resolved;
-                } finally {
-                    // 批次整体失败时保留原路及其精修倾向，只有最终入选才更新。
-                    RouteProfileTendency.set(routeConnection, firstTendency);
-                }
-            }));
-        }
-        if (futures.isEmpty()) return;
+                                         Map<StructureConnection, RawPathSearch.Draft> firstDrafts,
+                                         Map<StructureConnection, RouteProfileTendency.Tendency> tendencies) {
+        var futures = new LinkedHashMap<StructureConnection, Future<RouteProfileTendency.Draft<List<BlockPos>>>>();
         try {
-            if (parallelWaitEnabled()) {
-                awaitAllPathsParallel(futures);
-            } else {
-                for (java.util.concurrent.Future<List<BlockPos>> future : futures) {
-                    awaitOnePath(future, futures);
-                }
+            for (StructureConnection connection : firstDrafts.keySet()) {
+                CorridorAttract attract = agreement.attractFor(connection);
+                if (attract == null || attract.isEmpty()) continue;
+                // 显式配置与线程作用域分别服务于两种吸引器读取入口。
+                var routeConfig = request.pathfinding().snapshot();
+                routeConfig.setCorridorAttract(attract);
+                var firstTendency = tendencies.get(connection);
+                futures.put(connection, CoarsePathTasks.DEFAULT.submit(() ->
+                        RouteProfileTendency.evaluate(connection, firstTendency, () -> {
+                            var draft = RawPathSearch.measure(() -> CorridorAttract.withScoped(attract,
+                                    () -> RawPathSearch.find(request.level(), connection, routeConfig, cache, terrain)));
+                            return CrossingNegotiation.chooseSharedDraft(firstDrafts.get(connection), draft,
+                                    agreement.clusterFor(connection), terrain.step());
+                        })));
             }
+        } catch (RuntimeException failure) {
+            CoarsePathTasks.cancelAll(futures);
+            throw failure;
+        }
+        CoarsePathTasks.Batch<StructureConnection, RouteProfileTendency.Draft<List<BlockPos>>> batch;
+        try {
+            // 共桥已有独立路线可用，任何阶段的单路超时都继续使用该条独立结果。
+            batch = CoarsePathTasks.collect(futures, coarsePathWaitTimeoutMs(), true, parallelWaitEnabled(), ignored -> {});
         } catch (IllegalStateException failure) {
-            // 第二遍只是「优化尝试」：它失败不该把一整批已经能建的路拖垮。
-            // CancellationException 不走这里，中断仍然向上传播。
-            cancelAll(futures);
+            // 可选的共桥优化抛错时沿用独立搜索，生命周期取消继续向上传播。
             LOGGER.warn("【道路复用第二轮已中止，保留首轮路径】 " + "[PATH-REUSE] second pass aborted, keeping first-pass paths", failure);
             return;
         }
-        for (StructureConnection connection : request.connections()) {
-            SharedDraft draft = replanned.get(connection);
-            if (draft != null) {
-                paths.put(connection, draft.path());
-                RouteProfileTendency.set(connection, draft.tendency());
-            }
+        if (!batch.timedOut().isEmpty()) {
+            LOGGER.warn("【共桥重搜单路超时，保留独立走廊】 timedOut={}", batch.timedOut().size());
         }
+        batch.finished().forEach((connection, candidate) -> {
+            if (candidate.result() == null) return;
+            paths.put(connection, candidate.result());
+            tendencies.put(connection, candidate.tendency());
+        });
     }
-
-    private record SharedDraft(List<BlockPos> path, RouteProfileTendency.Tendency tendency) {}
 
     /**
      * {@code [PATH-REUSE]} 诊断行（0.9.056 起）。
@@ -292,10 +287,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                 String.format("%.3f", stats.ratio()));
     }
 
-    /**
-     * 0.8.340：是否用「一起等」代替「逐个等」。配置 {@code planning.pathfindingParallelWait}，
-     * 默认 <b>false</b>（保留旧行为），出问题改配置即可回退，无需换 jar。
-     */
+    /** 两个历史配置共用收集入口，直接取消时仍各自保留原有中断标记。 */
     private static boolean parallelWaitEnabled() {
         try {
             return net.shiroha233.roadweaver.config.ConfigService.get()
@@ -303,101 +295,6 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         } catch (Throwable ignored) {
             return false;
         }
-    }
-
-    /**
-     * 0.8.340：并发等待全部路径任务。语义与逐个 {@code get()} 严格等价：
-     * <ul>
-     *   <li>任一任务抛出 → 立即取消其余任务并抛 {@link IllegalStateException}（与旧实现同为
-     *       "coarse path planning failed"）；</li>
-     *   <li>线程被中断 → 取消其余任务、恢复中断位并抛 {@link java.util.concurrent.CancellationException}；</li>
-     *   <li>全部成功 → 正常返回，结果由各任务自行写入 {@code found}（{@code ConcurrentHashMap}）。</li>
-     * </ul>
-     * 不改变任务数量、提交顺序、输入与产出，只缩短主线程的空等时间。
-     */
-    private static void awaitAllPathsParallel(
-            List<java.util.concurrent.Future<List<BlockPos>>> futures) {
-        boolean interrupted = false;
-        for (java.util.concurrent.Future<List<BlockPos>> future : futures) {
-            try {
-                getBounded(future);
-            } catch (java.util.concurrent.ExecutionException execution) {
-                cancelAll(futures);
-                // 内部许可等待的取消会被 Future 包装，不能让第二轮把它当普通失败后保留旧路。
-                if (execution.getCause() instanceof java.util.concurrent.CancellationException cancelled) throw cancelled;
-                throw new IllegalStateException("coarse path planning failed", execution.getCause());
-            } catch (java.util.concurrent.TimeoutException timedOut) {
-                // ★ 审计 P1-1：超时同样取消其余任务。
-                // 不能只放过这一条 —— 同一个 region 的其它路径任务多半也在等同一批队列，
-                // 留着它们只会让后续 get() 继续超时，白耗时间。
-                cancelAll(futures);
-                throw new java.util.concurrent.CancellationException(
-                        "coarse path planning timed out after " + coarsePathWaitTimeoutMs()
-                                + "ms (waiting for " + futures.size() + " path task(s))");
-            } catch (InterruptedException e) {
-                interrupted = true;
-                cancelAll(futures);
-                break;
-            } catch (java.util.concurrent.CancellationException cancelled) {
-                // A cancelled sibling only happens on shutdown/cancel paths; treat
-                // it exactly like an interruption so callers keep their contract.
-                cancelAll(futures);
-                interrupted = true;
-                break;
-            }
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-            throw new java.util.concurrent.CancellationException("coarse planning interrupted");
-        }
-    }
-
-    /**
-     * 逐个等待路径任务（{@code pathfindingParallelWait=false} 时的旧路径）。
-     *
-     * <p>审计 P1-1：原实现直接 {@code future.get()} 无超时。真机转储显示
-     * {@code RW-Worker-*} 曾在同一个 {@code FutureTask} 上等 ≥14 分钟，
-     * 而 INITIAL 池大部分线程空闲 —— 子任务排在队列后轮不到（护航效应），
-     * 观感等同死锁。这里改为有界等待，超时就走该 region 的 attempt=2/3 重试。</p>
-     */
-    private static void awaitOnePath(java.util.concurrent.Future<List<BlockPos>> future,
-                                     List<java.util.concurrent.Future<List<BlockPos>>> all) {
-        try {
-            getBounded(future);
-        } catch (java.util.concurrent.ExecutionException execution) {
-            cancelAll(all);
-            // 顺序等待也要释放兄弟任务，否则外层已处置地形时它们仍在读同一视图。
-            if (execution.getCause() instanceof java.util.concurrent.CancellationException cancelled) throw cancelled;
-            throw new IllegalStateException("coarse path planning failed", execution.getCause());
-        } catch (java.util.concurrent.TimeoutException timedOut) {
-            cancelAll(all);
-            throw new java.util.concurrent.CancellationException(
-                    "coarse path planning timed out after " + coarsePathWaitTimeoutMs() + "ms");
-        } catch (java.util.concurrent.CancellationException cancelled) {
-            cancelAll(all);
-            throw cancelled;
-        } catch (InterruptedException interrupted) {
-            cancelAll(all);
-            Thread.currentThread().interrupt();
-            throw new java.util.concurrent.CancellationException("coarse planning interrupted");
-        }
-    }
-
-    /**
-     * 有界等待单个 future。
-     *
-     * <p>超时阈值来自 {@code planning.coarsePathWaitTimeoutMs}，
-     * {@code 0} 表示不限时，但仍处理停止、换世界与中断，不能退化成无法取消的等待。
-     * 实际搜索与物理队列各有期限，主动等待游玩许可不消耗搜索期限；停止/换世界仍可取消。
-     * 超时 → 抛 {@code TimeoutException}，由调用方 {@code cancel(true)} 并转成
-     * {@code CancellationException}。</p>
-     */
-    private static void getBounded(java.util.concurrent.Future<List<BlockPos>> future)
-            throws java.util.concurrent.ExecutionException,
-            java.util.concurrent.TimeoutException,
-            InterruptedException {
-        // 搜索期限不包含主动等预算的时间，避免开着界面就耗尽 region 的重试次数。
-        CoarsePathTasks.await(future, coarsePathWaitTimeoutMs());
     }
 
     /**
@@ -413,9 +310,4 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         }
     }
 
-    private static void cancelAll(List<java.util.concurrent.Future<List<BlockPos>>> futures) {
-        for (java.util.concurrent.Future<List<BlockPos>> future : futures) {
-            if (future != null) future.cancel(true);
-        }
-    }
 }

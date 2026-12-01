@@ -5,6 +5,8 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.api.outgoing.RoadLoadSignals;
 import net.shiroha233.roadweaver.api.outgoing.RoadLoadSignalsRegistry;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.runtime.BackgroundCpuWork;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
@@ -304,12 +306,12 @@ class CoarsePathTasksTest {
         var sibling = new CompletableFuture<List<BlockPos>>();
         // CompletableFuture 会直接抛取消；普通 FutureTask 才有 ExecutionException 包装，两个路径都验。
         FutureTask<List<BlockPos>> wrapped = new FutureTask<>(() -> { throw reason; }); wrapped.run();
-        var failure = invokeAwait(parallel, wrapped, List.of(wrapped, sibling));
+        var failure = assertThrows(CancellationException.class, () -> collect(parallel, wrapped, sibling));
         assertSame(reason, failure); assertTrue(sibling.isCancelled());
-        sibling = new CompletableFuture<>();
-        assertInstanceOf(CancellationException.class, invokeAwait(parallel, broken, List.of(broken, sibling)));
-        assertTrue(sibling.isCancelled());
-        // 并行等待的直接取消沿用旧中断标记契约，不让它污染后面的夹具。
+        var nextSibling = new CompletableFuture<List<BlockPos>>();
+        assertThrows(CancellationException.class, () -> collect(parallel, broken, nextSibling));
+        assertTrue(nextSibling.isCancelled());
+        assertEquals(parallel, Thread.currentThread().isInterrupted());
         Thread.interrupted();
     }
 
@@ -318,7 +320,7 @@ class CoarsePathTasksTest {
         var reason = new java.io.IOException("search failed");
         var broken = new CompletableFuture<List<BlockPos>>(); broken.completeExceptionally(reason);
         var sibling = new CompletableFuture<List<BlockPos>>();
-        var failure = assertInstanceOf(IllegalStateException.class, invokeAwait(parallel, broken, List.of(broken, sibling)));
+        var failure = assertThrows(IllegalStateException.class, () -> collect(parallel, broken, sibling));
         assertSame(reason, failure.getCause()); assertTrue(sibling.isCancelled());
     }
 
@@ -327,21 +329,102 @@ class CoarsePathTasksTest {
         var pending = new CompletableFuture<List<BlockPos>>(); var sibling = new CompletableFuture<List<BlockPos>>();
         Thread.currentThread().interrupt();
         try {
-            assertInstanceOf(CancellationException.class, invokeAwait(parallel, pending, List.of(pending, sibling)));
+            assertThrows(CancellationException.class, () -> collect(parallel, pending, sibling));
             assertTrue(Thread.currentThread().isInterrupted());
             assertTrue(pending.isCancelled()); assertTrue(sibling.isCancelled());
         } finally { Thread.interrupted(); }
     }
 
-    private static Throwable invokeAwait(boolean parallel, Future<List<BlockPos>> first,
-                                          List<Future<List<BlockPos>>> all) throws Exception {
-        var method = parallel ? CoarseCorridorPlanningAdapter.class.getDeclaredMethod("awaitAllPathsParallel", List.class)
-                : CoarseCorridorPlanningAdapter.class.getDeclaredMethod("awaitOnePath", Future.class, List.class);
-        method.setAccessible(true);
-        var failure = assertThrows(java.lang.reflect.InvocationTargetException.class, () -> {
-            if (parallel) method.invoke(null, all); else method.invoke(null, first, all);
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void startupReplayTimeoutCancelsOneConnectionAndKeepsCompletedPaths(boolean parallel) {
+        var first = CompletableFuture.completedFuture(PATH);
+        var lastPath = PATH.reversed();
+        var last = CompletableFuture.completedFuture(lastPath);
+        var slow = immediateTimeout();
+        var tasks = new LinkedHashMap<String, Future<List<BlockPos>>>();
+        tasks.put("first", first);
+        tasks.put("slow", slow);
+        tasks.put("last", last);
+        var reported = new ArrayList<String>();
+        var result = CoarsePathTasks.collect(tasks, 180_000L, true, parallel, reported::add);
+        // 中间的超时取消本路，前后两份可用结果仍进入精采，并保持提交顺序。
+        assertEquals(List.of("first", "last"), List.copyOf(result.finished().keySet()));
+        assertEquals(Map.of("first", PATH, "last", lastPath), result.finished());
+        assertEquals(Set.of("slow"), result.timedOut());
+        assertEquals(List.of("slow"), reported);
+        assertTrue(slow.isCancelled());
+        assertFalse(first.isCancelled());
+        assertFalse(last.isCancelled());
+    }
+
+    @Test void firstPassTimeoutStillReturnsControlToTheRegionRetry() {
+        var slow = immediateTimeout();
+        var sibling = new CompletableFuture<List<BlockPos>>();
+        assertThrows(CancellationException.class, () -> CoarsePathTasks.collect(
+                twoPaths(slow, sibling), 180_000L, false, false, ignored -> fail("首轮超时不能从初稿回退")));
+        assertTrue(slow.isCancelled());
+        assertTrue(sibling.isCancelled());
+    }
+
+    @Test void timedOutReplayKeepsTheMatchingInitialDraftAlongsideRecheckedRoads() {
+        var ready = new StructureConnection(PATH.getFirst(), PATH.getLast());
+        var cached = new StructureConnection(new BlockPos(64, 62, 64), new BlockPos(80, 63, 64));
+        var missing = new StructureConnection(new BlockPos(144, 70, 48), new BlockPos(160, 73, 48));
+        var oldDraft = List.of(cached.from(), new BlockPos(72, 63, 64), cached.to());
+        var futures = new LinkedHashMap<StructureConnection, Future<List<BlockPos>>>();
+        futures.put(cached, immediateTimeout());
+        futures.put(ready, CompletableFuture.completedFuture(PATH));
+        futures.put(missing, immediateTimeout());
+        var batch = CoarsePathTasks.collect(futures, 180_000L, true, false, ignored -> {});
+        var handoff = new LinkedHashMap<>(batch.finished());
+        var consulted = new ArrayList<StructureConnection>();
+
+        CoarseCorridorPlanningAdapter.restoreTimedOutDrafts(handoff, batch.timedOut(), connection -> {
+            consulted.add(connection);
+            return connection.equals(cached) ? Optional.of(oldDraft) : Optional.empty();
         });
-        return failure.getCause();
+
+        // 仅超时的边可查回首轮。已复核路线不能被旧稿覆盖，缺稿也不能凭空变成成路。
+        assertEquals(List.of(cached, missing), consulted);
+        assertEquals(Map.of(ready, PATH, cached, oldDraft), handoff);
+    }
+
+    @Test void unselectedSearchCannotOverwritePublishedTendency() throws Exception {
+        var connection = new StructureConnection(PATH.getFirst(), PATH.getLast());
+        RouteProfileTendency.set(connection, RouteProfileTendency.Tendency.BRIDGE_FIRST);
+        try {
+            var draft = workers.submit(() -> RouteProfileTendency.evaluate(connection, () -> {
+                RouteProfileTendency.set(connection, RouteProfileTendency.Tendency.TUNNEL_FIRST);
+                return RouteProfileTendency.get(connection);
+            })).get(3, TimeUnit.SECONDS);
+            assertEquals(RouteProfileTendency.Tendency.TUNNEL_FIRST, draft.result());
+            assertEquals(RouteProfileTendency.Tendency.TUNNEL_FIRST, draft.tendency());
+            // 即使迟到的搜索已经完成，只有协调器采纳它才会改变精采倾向。
+            assertEquals(RouteProfileTendency.Tendency.BRIDGE_FIRST, RouteProfileTendency.get(connection));
+        } finally {
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
+    private static CompletableFuture<List<BlockPos>> immediateTimeout() {
+        return new CompletableFuture<>() {
+            @Override public List<BlockPos> get(long timeout, TimeUnit unit) throws TimeoutException {
+                // 模拟真实的 Future 搜索超时，无需为守卫实际等待 180 秒。
+                throw new TimeoutException("deliberately unfinished search");
+            }
+        };
+    }
+
+    private static void collect(boolean parallel, Future<List<BlockPos>> first, Future<List<BlockPos>> sibling) {
+        // 开局允许单路超时，但线程取消和异常仍必须结束全批。
+        CoarsePathTasks.collect(twoPaths(first, sibling), 180_000L, true, parallel, ignored -> fail("假超时"));
+    }
+
+    private static Map<String, Future<List<BlockPos>>> twoPaths(Future<List<BlockPos>> first, Future<List<BlockPos>> sibling) {
+        var paths = new LinkedHashMap<String, Future<List<BlockPos>>>();
+        paths.put("first", first);
+        paths.put("sibling", sibling);
+        return paths;
     }
 
     private static void awaitPark(Thread thread) {

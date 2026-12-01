@@ -12,11 +12,18 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 
 public final class BackgroundCpuWork {
     private static final ThreadLocal<Boolean> HOLDING = ThreadLocal.withInitial(() -> false);
     private BackgroundCpuWork() {}
+
+    /** 协调线程交付整批产物时，仍按开始时捕获的服务端代次检查取消。 */
+    public static BooleanSupplier captureCancellation() {
+        Scope scope = scope();
+        return () -> cancelled(scope);
+    }
 
     public static <T> Task<T> submit(ExecutorService workers, Callable<T> action) {
         java.util.Objects.requireNonNull(action);
