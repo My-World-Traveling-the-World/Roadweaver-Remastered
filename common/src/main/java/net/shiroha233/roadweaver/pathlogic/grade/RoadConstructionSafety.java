@@ -336,6 +336,16 @@ public final class RoadConstructionSafety {
                 || (extendedCenterGrade && columnFillDepth <= MAX_LOCAL_CENTER_GRADE_DEPTH);
     }
 
+    /** 明挖改作地表路前用施工上限验收压平后的断面，侧列填方仍由中心的挖填量决定。 */
+    public static boolean openRoadGradeFits(int targetY, int centerY, int minY, int maxY) {
+        int centerCut = Math.max(0, centerY - targetY);
+        int centerFill = Math.max(0, targetY - centerY);
+        return centerCut <= MAX_LOCAL_CENTER_CUT_DEPTH
+                && centerFill <= MAX_LOCAL_CENTER_GRADE_DEPTH
+                && maxY - targetY <= MAX_OPEN_CROSS_SECTION_CUT_DEPTH
+                && isCrossSectionFillAllowed(centerCut, centerFill, targetY - minY);
+    }
+
     /** 查找最近中心列并返回索引，找不到为负；铺路与安全判定共用同一列。 */
     public static int nearestColumnIndex(List<BlockPos> positions, BlockPos center) {
         if (positions == null || positions.isEmpty() || center == null) return -1;

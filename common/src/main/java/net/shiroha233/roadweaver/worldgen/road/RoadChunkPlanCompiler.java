@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.worldgen.road;
 // 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
 
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -54,6 +55,23 @@ public final class RoadChunkPlanCompiler {
     private RoadChunkPlanCompiler() {
     }
 
+    /** 隧道改为路堑时连进出边也会启用塑形，用同一组半径和深度界限复验。 */
+    public static BoundingBox terrainStampBounds(int width, BlockPos a, int y0, BlockPos b,
+                                                int y1, int clearHeight) {
+        int radius = halfWidth(width) + BANK_WIDTH;
+        return new BoundingBox(Math.min(a.getX(), b.getX()) - radius, Math.min(y0, y1) - 1 - FILL_DEPTH,
+                Math.min(a.getZ(), b.getZ()) - radius, Math.max(a.getX(), b.getX()) + radius,
+                Math.max(y0, y1) + safeClearHeight(clearHeight), Math.max(a.getZ(), b.getZ()) + radius);
+    }
+
+    private static int halfWidth(int width) {
+        return Math.max(1, (width + 1) / 2);
+    }
+
+    private static int safeClearHeight(int clearHeight) {
+        return Math.max(0, Math.min(16, clearHeight));
+    }
+
     public static RoadChunkPlan compile(ChunkPos chunkPos,
                                         Collection<RoadData> roads,
                                         boolean includeBridgeSegments,
@@ -82,7 +100,7 @@ public final class RoadChunkPlanCompiler {
         if (chunkPos == null) {
             throw new IllegalArgumentException("chunkPos must not be null");
         }
-        int safeClearHeight = Math.max(0, Math.min(16, clearHeight));
+        int safeClearHeight = safeClearHeight(clearHeight);
         List<RoadData> candidates = validRoads(roads);
         // 归一化只改跨度，不改站位和宽度。全不相交才可跳过；有相交时保留其他路的归属与隧道路口证据。
         if (!touchesAnyRoad(candidates, chunkPos, geometry)) {
@@ -102,7 +120,7 @@ public final class RoadChunkPlanCompiler {
             List<RoadSegmentPlacement> placements = road.roadSegmentList();
             if (placements == null || placements.size() < 2) continue;
 
-            int halfWidth = Math.max(1, (road.width() + 1) / 2);
+            int halfWidth = halfWidth(road.width());
             // T-20C 单遍位置预筛:对不可能触及本 chunk 的道路(覆盖站点触达、
             // 桥模板 margin、占用圆盘与密度光栅的全部上界)直接跳过,不再构建
             // span 掩码、不做 markOccupied、不输出 produced 0 localIndices。

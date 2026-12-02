@@ -143,7 +143,8 @@ public final class FinalRoadWaterValidator {
         };
     }
 
-    private static WaterColumn terrainWater(AccurateHeightSample sample, boolean waterBiome, int seaLevel) {
+    // 新启用的地形塑形也按同一套原生水面判据复验。
+    static WaterColumn terrainWater(AccurateHeightSample sample, boolean waterBiome, int seaLevel) {
         int surface = sample.worldSurfaceWg(), bed = sample.oceanFloorWg();
         if (!SurfaceWaterClassifier.isWaterColumn(surface, bed, waterBiome, seaLevel)) return WaterColumn.dry();
         return WaterColumn.wet(SurfaceWaterClassifier.waterSurfaceY(surface, bed, waterBiome, seaLevel, true),

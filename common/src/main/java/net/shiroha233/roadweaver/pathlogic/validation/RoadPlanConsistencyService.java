@@ -4,7 +4,6 @@ package net.shiroha233.roadweaver.pathlogic.validation;
 // 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
 
 import net.minecraft.server.level.ServerLevel;
-import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps;
 import net.shiroha233.roadweaver.pathfinding.SpanConflictResolver;
 import net.shiroha233.roadweaver.pathfinding.FillBridgeExtender;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -20,7 +19,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
+import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 
 /** 每次路口或修复改线后从最终几何和剖面重分类物理跨度，避免沿用旧桥隧坐标。
  *
@@ -38,8 +38,22 @@ public final class RoadPlanConsistencyService {
         if (level == null) return road;
         RoadData selected = road;
         if (structureSafe != null) {
+            // 末次修坡与路口改写都已结束。用新路堑的施工体积复验，才允许改动发布的跨度。
             try {
-                selected = FinalOceanTunnelPlanner.prefer(level, road, cache, streams, structureSafe);
+                selected = DryRoadCutFinalizer.prefer(level, road, cache, candidate ->
+                        RoadDataValidator.isValidFinalRoad(candidate)
+                                && DryRoadCutStampSafety.safe(level, road, candidate, cache, streams)
+                                && FinalRoadWaterValidator.validate(level, candidate, cache, streams).safe()
+                                && structureSafe.test(candidate));
+            } catch (java.util.concurrent.CancellationException cancelled) {
+                throw cancelled;
+            } catch (RuntimeException failure) {
+                // 新候选复验失败时，原先验收通过的施工仍可交付。
+                LOGGER.warn("【明挖候选复验失败，保留已验收的施工】 owners={} -> {}",
+                        road.ownerA2dKey(), road.ownerB2dKey(), failure);
+            }
+            try {
+                selected = FinalOceanTunnelPlanner.prefer(level, selected, cache, streams, structureSafe);
             } catch (java.util.concurrent.CancellationException cancelled) {
                 throw cancelled;
             } catch (RuntimeException failure) {
@@ -48,7 +62,7 @@ public final class RoadPlanConsistencyService {
                         road.ownerA2dKey(), road.ownerB2dKey(), failure);
             }
         }
-        net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.prepare(level, selected);
+        TunnelStationRoles.prepare(level, selected);
         return selected;
     }
 

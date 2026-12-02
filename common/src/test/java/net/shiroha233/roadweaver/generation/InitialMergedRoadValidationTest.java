@@ -70,7 +70,7 @@ class InitialMergedRoadValidationTest {
                             visited.add(road == merged ? "merged-water" : "original-water");
                             return new FinalRoadWaterValidator.ValidationResult(false, "fixture-underwater", null);
                         },
-                        road -> fail("入水路线不应到达结构验收或写盘")));
+                        road -> fail("入水路线不应到达结构验收或写盘")), true);
         assertNull(result.road());
         assertEquals(List.of("repair", "spans", "merged-water", "original-water"), visited);
     }
@@ -87,7 +87,7 @@ class InitialMergedRoadValidationTest {
                         road -> fail("已经精修的同一结果不需要再跑连续性修复"),
                         road -> { visited.add("spans"); return road; },
                         road -> { visited.add("water"); return new FinalRoadWaterValidator.ValidationResult(true, "", null); },
-                        road -> { visited.add("structure"); return new FinalRoadStructureValidator.ValidationResult(false, "fixture-building", null); }));
+                        road -> { visited.add("structure"); return new FinalRoadStructureValidator.ValidationResult(false, "fixture-building", null); }), true);
         assertNull(result.road());
         assertEquals(List.of("spans", "water", "structure", "structure"), visited);
     }

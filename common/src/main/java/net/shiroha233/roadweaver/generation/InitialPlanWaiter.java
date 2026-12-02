@@ -534,7 +534,7 @@ public final class InitialPlanWaiter {
                 BatchGenerationResult finalBatch = new BatchGenerationResult(
                         Map.copyOf(resolved), List.copyOf(generatedRoads));
                 DetailedRoadGenerationStats.logSummary(System.nanoTime() - detailedGenerationStartedAt);
-                PersistedBatch persisted = persistInitialRoadBatch(level, finalBatch.roads());
+                PersistedBatch persisted = persistInitialRoadBatch(level, finalBatch);
                 initialConstructionChunks = persisted.chunkKeys();
                 batchUpdateConnectionStatus(provider, level, finalBatch.results(), persisted,
                         supplementalConnections);

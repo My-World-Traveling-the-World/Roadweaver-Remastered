@@ -68,8 +68,25 @@ public final class TunnelStationRoles {
 
     public static boolean isPortal(ServerLevel level, RoadData road, List<BlockPos> centers,
                                    int[] profile, int index, int first, int last) {
-        return forRoad(level, road).computeIfAbsent(new Span(first, last),
-                span -> planSpan(level, road, centers, profile, span)).isPortal(index);
+        return spanPlan(level, road, centers, profile, new Span(first, last)).isPortal(index);
+    }
+
+    /** 定稿复用保护终验已经算出的断面，避免为确认明挖再读取一次原地形。 */
+    static boolean isOpenCutOnly(ServerLevel level, RoadData road, List<BlockPos> centers,
+                                 int[] profile, Span span) {
+        return allOpen(spanPlan(level, road, centers, profile, span).portals());
+    }
+
+    static boolean allOpen(boolean[] portals) {
+        for (boolean portal : portals) {
+            if (!portal) return false;
+        }
+        return true;
+    }
+
+    private static SpanPlan spanPlan(ServerLevel level, RoadData road, List<BlockPos> centers,
+                                     int[] profile, Span span) {
+        return forRoad(level, road).computeIfAbsent(span, key -> planSpan(level, road, centers, profile, key));
     }
 
     private static SpanPlan planSpan(ServerLevel level, RoadData road, List<BlockPos> centers,

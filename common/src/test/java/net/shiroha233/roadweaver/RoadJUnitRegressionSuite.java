@@ -501,7 +501,7 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathfinding.TunnelPipelineIntegrationTest"),
                         // 0.9.064：洞口段长改按坡度推（平缓→短 / 陡→长 / 上限 32 站 / 无地形退回 14 带 reason）
-                        //        + 0.9.063 管线用例真实产出的 16 站隧道作负控（openCutOnly 必须为 false）
+                        // 用施工断面区分露天路堑和真洞身，并核验超限填方与保护拒绝。
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPortalAdvanceTest"),
                         // 0.9.065：洞身站禁止向上清空（洞身 / 普通路段 / 洞口明挖段三档 + [TUNNEL-CLEAR] 台账）

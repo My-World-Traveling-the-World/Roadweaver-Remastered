@@ -5,7 +5,6 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -15,8 +14,8 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -37,9 +36,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class TunnelPortalAdvanceTest {
 
     /** 与 0.9.063 管线用例（{@code TunnelPipelineIntegrationTest}）同一套数据。 */
-    private static final int STATIONS = 71;
-    private static final int BASE = 64;
-    private static final int STATION_BLOCKS = 8;
     /** 名义站距，与 {@code RoadConstants.DEFAULT_PATH_GRID_STEP} 一致；管线用例的站也是每站 8 格。 */
     private static final double STEP = 8.0D;
 
@@ -210,87 +206,62 @@ class TunnelPortalAdvanceTest {
 
     // ── 负控：0.9.063 管线用例真实产出的 16 站隧道 ──────────────────────────
 
-    /**
-     * 0.9.063 的管线用例（71 站、每站 8 格、20..49 的对称帐篷山、峰高 12、路面贴着地表爬）实测产出
-     * {@code TunnelPipeline span=27..42 stations=16}。同一个 span 走 0.9.064 的洞口判定，洞身必须还在
-     * （{@code openCutOnly=false}）—— 否则「判出隧道、实际挖成沟」这件事就又复发了。
-     */
     @Test
-    void sixteenStationTunnelFromPipelineIsNotOpenCutOnly() {
-        int[] terrain = mountainProfile();
-        List<RoadSegmentPlacement> segments = new ArrayList<>(STATIONS);
-        List<BlockPos> centers = new ArrayList<>(STATIONS);
-        List<Integer> targetY = new ArrayList<>(STATIONS);
-        for (int i = 0; i < STATIONS; i++) {
-            BlockPos middle = new BlockPos(i * STATION_BLOCKS, terrain[i], 0);
-            segments.add(new RoadSegmentPlacement(middle, List.of(middle)));
-            centers.add(middle);
-            // 路面贴着地表往上爬（每站只切 1 格）—— 0.9.063 管线用例的那条纵断面。
-            targetY.add(terrain[i] - 1);
-        }
-        // 这个测试要验洞口分配，因此明确用仍要求打洞的模式；默认模式优先保留同地形的缓坡。
-        var planning = net.shiroha233.roadweaver.config.ConfigService.get().planning();
-        var saved = planning.terrainProfileMode();
-        List<RoadSpan> spans;
-        try {
-            planning.setTerrainProfileMode(
-                    net.shiroha233.roadweaver.config.sub.PlanningConfig.TerrainProfileMode.TUNNEL_FIRST);
-            spans = PathSpanExtractor.refineTunnelSpans(List.of(), segments, targetY, null, null);
-        } finally {
-            planning.setTerrainProfileMode(saved);
-        }
-        RoadSpan tunnel = spans.stream()
-                .filter(span -> span != null && span.type() == SpanType.TUNNEL)
-                .findFirst()
-                .orElseThrow(() -> new AssertionError("0.9.063 的判据在这条纵断面上必须判出隧道"));
-        int first = tunnel.start().getX() / STATION_BLOCKS;
-        int last = tunnel.end().getX() / STATION_BLOCKS;
-        assertEquals(16, last - first + 1,
-                "0.9.063 管线用例的实测产物是 16 站隧道（实际 span=" + first + ".." + last + "）");
-
-        int[] profile = targetY.stream().mapToInt(Integer::intValue).toArray();
-        RoadTunnelBuilder.PortalTerrain sampler = (x, z) -> terrain[Math.floorDiv(x, STATION_BLOCKS)];
-        PlannedSection head = PlannedSectionBuilder.plannedSection(
-                segments.get(first), first, centers, profile, first);
-        PlannedSection tail = PlannedSectionBuilder.plannedSection(
-                segments.get(last), last, centers, profile, first);
-        assertNotNull(head, "洞口站的路面列必须能算出来");
-        assertNotNull(tail, "洞口站的路面列必须能算出来");
-
-        RoadTunnelBuilder.PortalAdvance headAdvance =
-                RoadTunnelBuilder.portalAdvance(sampler, head.road(), STATION_BLOCKS);
-        RoadTunnelBuilder.PortalAdvance tailAdvance =
-                RoadTunnelBuilder.portalAdvance(sampler, tail.road(), STATION_BLOCKS);
-        assertFalse(headAdvance.fallback(), "有地形时不得走兜底");
-        assertFalse(tailAdvance.fallback(), "有地形时不得走兜底");
-
-        // 走生产同一处日志入口，跑批输出里就能看到真实的 [TUNNEL-PORTAL] 行。
-        RoadTunnelBuilder.PortalSplit split = RoadTunnelBuilder.announcePortalSplit(
-                RoadTunnelBuilder.portalSplit(first, last, headAdvance, tailAdvance));
-        assertNotNull(split);
-        System.out.println("16 站隧道实测行: " + split.logLine());
-
-        assertFalse(split.openCutOnly(), "16 站隧道不得被判成整段明挖： " + split.logLine());
-        assertTrue(split.portalStart() + split.portalEnd() < split.stations(),
-                "洞身必须留下站： " + split.logLine());
-        assertEquals(16, split.stations());
-        assertTrue(split.portalStart() >= 1 && split.portalStart() <= 7,
-                "16 站隧道单端洞口不得超过 7 站（否则洞身为空）： " + split.logLine());
+    void finalizationCutsTheShallowRoadAndRetainsASealedTunnel() {
+        int ground = 74;
+        var shallow = cutCandidate(ground - 1);
+        var deep = cutCandidate(ground - RoadTunnelBuilder.roofOffset() - 2);
+        int[] checked = {0};
+        var cut = DryRoadCutFinalizer.prefer(shallow, (c, y, span) -> allOpen(shallow, c, y, span, ground),
+                columns -> column -> ground, candidate -> { checked[0]++; return true; });
+        assertTrue(cut.spans().isEmpty(), "没有洞身且能正常挖填的浅段应按露天路堑施工");
+        assertEquals(shallow.targetY(), cut.targetY(), "不能靠抬高道路假造可施工");
+        assertEquals(shallow.roadSegmentList(), cut.roadSegmentList(), "方案只改跨度，不搬走站位");
+        assertEquals(1, checked[0], "改动的候选必须经过终验");
+        assertSame(deep, DryRoadCutFinalizer.prefer(deep, (c, y, span) -> allOpen(deep, c, y, span, ground),
+                columns -> column -> ground, candidate -> { throw new AssertionError("封闭洞身不进入路堑验收"); }));
     }
 
-    // ── 夹具 ─────────────────────────────────────────────────────────────────
+    @Test
+    void shallowerSideMakesTheWholeSectionOpenButAnUnfillableSideRetainsThePlan() {
+        var road = cutCandidate(64);
+        int highGround = 64 + RoadTunnelBuilder.roofOffset() + 2;
+        // 中心与另一侧都有覆土。施工要求整个路幅能盖洞顶，外侧缺覆土仍算明挖。
+        DryRoadCutFinalizer.OpenCut section = (centers, y, span) ->
+                TunnelStationRoles.allOpen(TunnelStationRoles.computePortals(road, centers, y, span,
+                        (x, z, roof) -> (z == 1 ? 63 : highGround) <= roof));
+        assertTrue(DryRoadCutFinalizer.prefer(road, section, columns -> p -> p.getZ() == 1 ? 63 : highGround,
+                candidate -> true).spans().isEmpty(), "真实路幅只有一侧缺覆土，仍能铺露天路");
+        assertSame(road, DryRoadCutFinalizer.prefer(road, section,
+                columns -> p -> p.getZ() == 1 ? 55 : highGround,
+                candidate -> { throw new AssertionError("外侧超出填方预算，不能提交验收"); }));
+    }
 
-    /** 与 0.9.063 管线用例同一座对称帐篷山：20 起 30 站，峰高 12。 */
-    private static int[] mountainProfile() {
-        int[] terrain = new int[STATIONS];
-        Arrays.fill(terrain, BASE);
-        double center = 20 + (30 - 1) / 2.0D;
-        for (int i = 20; i < 50; i++) {
-            double distance = Math.abs(i - center);
-            double fraction = Math.max(0.0D, 1.0D - distance / (30 / 2.0D));
-            terrain[i] = BASE + (int) Math.round(12 * fraction);
+    @Test
+    void finalValidationRefusalKeepsThePreviouslyAcceptedPortalWork() {
+        var road = cutCandidate(73);
+        assertSame(road, DryRoadCutFinalizer.prefer(road, (c, y, span) -> allOpen(road, c, y, span, 74),
+                columns -> column -> 74, candidate -> {
+                    assertTrue(candidate.spans().isEmpty(), "终验收到的必须是确实发生变化的方案");
+                    return false;
+                }));
+    }
+
+    private static boolean allOpen(RoadData road, List<BlockPos> centers, int[] heights, Span span, int ground) {
+        return TunnelStationRoles.allOpen(TunnelStationRoles.computePortals(road, centers, heights, span,
+                (x, z, roof) -> ground <= roof));
+    }
+
+    private static RoadData cutCandidate(int y) {
+        var segments = new ArrayList<RoadSegmentPlacement>();
+        // 使用合法的一格站距，保护及施工测试不能被不合法的站序抢先拒绝。
+        for (int i = 0; i < 18; i++) {
+            var p = new BlockPos(i, y, 0);
+            segments.add(new RoadSegmentPlacement(p, List.of(p.north(), p, p.south())));
         }
-        return terrain;
+        return new RoadData(3, 0, List.of(), List.of(), segments,
+                List.of(new RoadSpan(segments.get(1).middlePos(), segments.get(16).middlePos(), SpanType.TUNNEL)),
+                java.util.Collections.nCopies(segments.size(), y), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
     }
 
     /** 一个三列的洞口断面，路面都在 {@code deckY}。 */

@@ -116,8 +116,16 @@ public final class InitialRoutePersistOps {
         }
     }
 
-    public static PersistedBatch persistInitialRoadBatch(ServerLevel level, List<RoadData> roads) {
-        if (roads == null || roads.isEmpty()) return new PersistedBatch(Set.of(), Set.of(), Set.of());
+    public static PersistedBatch persistInitialRoadBatch(ServerLevel level, BatchGenerationResult batch) {
+        var roads = batch.roads();
+        if (roads.isEmpty()) return new PersistedBatch(Set.of(), Set.of(), Set.of());
+        var playerOwners = new HashSet<PlannedPathKey>();
+        for (var result : batch.results().values()) {
+            // 开局恢复也可能拿到手绘连接。先用仍带 Y 的连接确认来源，合并后才能用所有者追踪。
+            if (result.road() != null && RoadGenerationService.isPlayerRouteSafe(level, result.effectiveConnection())) {
+                playerOwners.add(ownerKey(result.road()));
+            }
+        }
         // P0-post C: the merge refine and the per-road finalization both run on the
         // shared runtime pool, which the precision waves have already restored to
         // the configured size (3 by default). Post-processing is the last startup
@@ -129,13 +137,14 @@ public final class InitialRoutePersistOps {
                 ThreadPoolManager.configuredSharedWorkerThreads(),
                 ThreadPoolManager.initialGenerationThreadCapacity()));
         try {
-            return persistInitialRoadBatchInternal(level, roads);
+            return persistInitialRoadBatchInternal(level, roads, playerOwners);
         } finally {
             ThreadPoolManager.setSharedRuntimeThreads(ThreadPoolManager.configuredSharedWorkerThreads());
         }
     }
 
-    public static PersistedBatch persistInitialRoadBatchInternal(ServerLevel level, List<RoadData> roads) {
+    private static PersistedBatch persistInitialRoadBatchInternal(ServerLevel level, List<RoadData> roads,
+                                                                  Set<PlannedPathKey> playerOwners) {
         long postProcessStartedAt = System.nanoTime();
         InitialGenerationProgressTracker.enterStage(
                 InitialGenerationStage.POST_PROCESSING, "merging_final_network");
@@ -206,7 +215,7 @@ public final class InitialRoutePersistOps {
                 long roadStartedAt = System.nanoTime();
                 try {
                     FinalRoadWork work = processFinalRoad(level, finalConnectedRoad, originalsByEdge, streams,
-                            refinedRoadFingerprints);
+                            refinedRoadFingerprints, !playerOwners.contains(ownerKey(finalConnectedRoad)));
                     if (work.road() == null) {
                         finalRoadRejected.incrementAndGet();
                     } else if (work.road() != finalConnectedRoad) {
@@ -301,7 +310,8 @@ public final class InitialRoutePersistOps {
                                                    RoadData connectedRoad,
                                                    Map<PlannedPathKey, RoadData> originalsByEdge,
                                                    StreamsReflowingCompat.SamplingSession streams,
-                                                   Set<Long> refinedRoadFingerprints) {
+                                                   Set<Long> refinedRoadFingerprints,
+                                                   boolean automatic) {
         TerrainSamplingCache roadsideCache = new TerrainSamplingCache();
         return processFinalRoad(level, connectedRoad, originalsByEdge, streams, refinedRoadFingerprints, roadsideCache,
                 new FinalChecks(
@@ -311,7 +321,7 @@ public final class InitialRoutePersistOps {
                         road -> RoadPlanConsistencyService.reconcile(level, road, roadsideCache, null, streams,
                                 ConfigService.get().bridgeMinWaterDepth()),
                         road -> timedFinalWaterValidation(level, road, roadsideCache, streams),
-                        road -> timedFinalStructureValidation(level, road, roadsideCache, streams)));
+                        road -> timedFinalStructureValidation(level, road, roadsideCache, streams)), automatic);
     }
 
     // 四项终态复验由正式路径统一编排，允许离线用确定的水域和保护盒结果核验顺序。
@@ -326,7 +336,7 @@ public final class InitialRoutePersistOps {
                                           StreamsReflowingCompat.SamplingSession streams,
                                           Set<Long> refinedRoadFingerprints,
                                           TerrainSamplingCache roadsideCache,
-                                          FinalChecks checks) {
+                                          FinalChecks checks, boolean automatic) {
         DetailedRoadGenerationStats.beginRouteTiming(connectedRoad.ownerA2dKey() + "->" + connectedRoad.ownerB2dKey());
         try {
             RoadData road = RoadDataValidator.normalizeDuplicateJunctions(connectedRoad);
@@ -474,9 +484,10 @@ public final class InitialRoutePersistOps {
                         return new FinalRoadWork(ownerKey(connectedRoad), null);
                     }
                 }
-                // 开局合并可能重写跨度，海底方案等终态路口通过验收后再定稿。
+                // 开局合并可能重写跨度，自动改写等终态路口通过验收后进行。
                 road = RoadPlanConsistencyService.finalizeTunnelRoles(
-                        level, road, roadsideCache, streams, candidate -> checks.structure().apply(candidate).safe());
+                        level, road, roadsideCache, streams,
+                        automatic ? candidate -> checks.structure().apply(candidate).safe() : null);
                 markRoadCorridorPrepared(road.roadSegmentList());
                 try {
                     RandomSource random = RandomSource.create(level.getSeed()
