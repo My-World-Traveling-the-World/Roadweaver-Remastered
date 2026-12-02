@@ -102,13 +102,27 @@ final class RawPathSearch {
             return InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), activeRoutingSnapshot(), trees,
                     () -> solveWithVillageLandings(level, connection, config, cache, terrain,
                             start, end, step, pathfinder, rivers),
-                    () -> {
-                        var tendency = RouteProfileTendency.get(connection);
-                        return () -> RouteProfileTendency.set(connection, tendency);
-                    },
+                    () -> captureDraftProfile(connection),
                     rivers::planningEvidence, StreamsReflowingCompat.SamplingSession.PlanningEvidence.class,
                     evidence -> evidence.matches(rivers), () -> HugeTreeReservation.routingRevision() == trees);
         }
+    }
+
+    static Runnable captureDraftProfile(StructureConnection connection) {
+        var tendency = RouteProfileTendency.get(connection);
+        var measured = DRAFT_DEFICIT.get();
+        double deficit = measured == null ? 0.0D : measured[0];
+        return () -> {
+            RouteProfileTendency.set(connection, tendency);
+            // 复核可能换工作线程。正亏损也交给当前度量，继续比较扩廊的实际收益。
+            var replay = DRAFT_DEFICIT.get();
+            if (replay != null) replay[0] = deficit;
+        };
+    }
+
+    /** 比较中途超时后，已找到的候选仍可使用，但下一遍须重新比较。 */
+    static void markIncompleteSearch() {
+        InitialBandSolveReuse.skipDraftCapture();
     }
 
     private static List<BlockPos> solveWithVillageLandings(ServerLevel level, StructureConnection connection,
@@ -247,8 +261,8 @@ final class RawPathSearch {
     private static List<BlockPos> publishDraft(Draft draft) {
         double[] measured = DRAFT_DEFICIT.get();
         if (measured != null) measured[0] = draft.deficit();
-        // 只有入选草稿接不上坡时才让下一遍重算。
-        if (draft.deficit() > 0.0D) InitialBandSolveReuse.skipDraftCapture();
+        // 无可靠度量的草稿不复用。有限亏损仍可按原规则继续扩廊求解。
+        if (!Double.isFinite(draft.deficit())) markIncompleteSearch();
         return draft.path();
     }
 

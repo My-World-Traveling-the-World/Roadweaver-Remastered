@@ -53,7 +53,7 @@ public final class InitialBandSolveReuse {
     public long misses() { return misses.sum(); }
     public long draftHits() { return draftHits.sum(); }
 
-    /** 本轮没有得到可接坡草稿时，后续允许重跑搜索。 */
+    /** 未完成的候选搜索或无可靠度量时，复核仍要重跑。 */
     public static void skipDraftCapture() {
         Pass pass = current();
         if (pass != null) pass.incomplete()[0] = true;

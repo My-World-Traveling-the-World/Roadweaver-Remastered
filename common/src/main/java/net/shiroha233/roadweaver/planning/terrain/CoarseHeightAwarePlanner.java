@@ -176,9 +176,13 @@ final class CoarseHeightAwarePlanner {
         long budget = extraClimb >= 64.0 ? SURFACE_TIME_LIMIT_NANOS * 3 : SURFACE_TIME_LIMIT_NANOS;
         int quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
         while (!open.isEmpty() && expanded < maxExpandedStates) {
-            if ((expanded & 63) == 0 && (Thread.currentThread().isInterrupted()
-                    || surfaceOnly && System.nanoTime() - started >= budget)) {
-                return null;
+            if ((expanded & 63) == 0) {
+                if (Thread.currentThread().isInterrupted()) return null;
+                if (surfaceOnly && System.nanoTime() - started >= budget) {
+                    // 壁钟耗尽不代表确定无解，下一遍仍应完整比较地表候选。
+                    RawPathSearch.markIncompleteSearch();
+                    return null;
+                }
             }
             Node current = open.poll();
             Double known = best.get(current.key(singleBlockStations));

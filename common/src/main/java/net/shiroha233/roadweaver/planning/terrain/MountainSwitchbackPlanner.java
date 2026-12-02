@@ -213,7 +213,11 @@ final class MountainSwitchbackPlanner {
         while (!open.isEmpty() && expanded < maxExpandedStates) {
             if ((expanded & 255) == 0) {
                 if (Thread.currentThread().isInterrupted()) return SearchResult.empty("interrupted");
-                if (System.nanoTime() - started > maxSearchNanos) return SearchResult.empty("time limit");
+                if (System.nanoTime() - started > maxSearchNanos) {
+                    // 机器负载截断的盘山搜索不能作为下一遍确定的比较结果。
+                    RawPathSearch.markIncompleteSearch();
+                    return SearchResult.empty("time limit");
+                }
             }
             Node current = open.poll();
             Double known = best.get(current.key());

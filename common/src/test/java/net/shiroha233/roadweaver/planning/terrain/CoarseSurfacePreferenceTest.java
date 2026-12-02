@@ -1,14 +1,20 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import dev.streamsreflowing.api.RiverPlanApi;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.IntBinaryOperator;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.bridge.InitialBandSolveReuse;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.compat.StreamsSamplingFixture;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -17,7 +23,10 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccuratePathHeightResolver;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseRegionBounds;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
 import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
+import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import org.junit.jupiter.api.Test;
 
@@ -494,6 +503,14 @@ final class CoarseSurfacePreferenceTest {
     }
 
     private void assertHighGateSelection(boolean originalIsBuildable) {
+        assertHighGateSelection(originalIsBuildable, false);
+    }
+
+    @Test void replayKeepsTheMeasuredClimbDeficitOfTheSelectedDraft() {
+        assertHighGateSelection(false, true);
+    }
+
+    private void assertHighGateSelection(boolean originalIsBuildable, boolean replay) {
         var grid = config();
         grid.setPathGridStep(4);
         var terrain = new QuantizedSlope(x -> x == 16 ? 63 : 64, 24, 4);
@@ -508,14 +525,15 @@ final class CoarseSurfacePreferenceTest {
             // 隔离草图评分，反向从村口出发。四个 4 格步长只容许升降 8 格。
             planning.setCoarseHeightAwareEnabled(false);
             var streams = StreamsReflowingCompat.openSession(null);
-            var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection, grid,
+            Supplier<List<BlockPos>> search = () -> RawPathSearch.solveWithVillageLandings(null, connection, grid,
                     null, terrain, village, outside, 4, (a, b, width, level, cache, field, cfg) -> {
                         // 同一地形里旧口可平接时，才应放弃这个已经确认但太高的新村口。
                         if (a.equals(village) && !originalIsBuildable) return null;
                         return PathResult.raw(IntStream.rangeClosed(0, a.getX() / 4).map(i -> a.getX() - 4 * i)
                                 .mapToObj(x -> new BlockPos(x, field.height(x, 0), 0)).toList());
                     },
-                    streams, box, null, point -> point.getX() == 16 && point.getZ() == 0 ? 76 : null));
+                    streams, box, null, point -> point.getX() == 16 && point.getZ() == 0 ? 76 : null);
+            var draft = replay ? assertClimbDeficitReplay(connection, search) : RawPathSearch.measure(search);
             assertNotNull(draft.path());
             assertEquals(outside, draft.path().getLast());
             if (originalIsBuildable) {
@@ -529,6 +547,30 @@ final class CoarseSurfacePreferenceTest {
             planning.setCoarseHeightAwareEnabled(saved);
             RouteProfileTendency.clear(connection);
         }
+    }
+
+    private static RawPathSearch.Draft assertClimbDeficitReplay(StructureConnection connection,
+                                                                Supplier<List<BlockPos>> search) {
+        var bounds = CoarseRegionBounds.aligned(ResourceLocation.withDefaultNamespace("overworld"), 0, -4, 32, 4, 4);
+        var terrain = new CoarseTerrainRegion.SolveTerrain(bounds, 63, Map.of());
+        var protection = new PlanningSnapshot(Set.of(), Map.of(), Set.of(), Set.of(), Set.of(), LongSet.of(1), 3);
+        var memo = new InitialBandSolveReuse();
+        java.util.function.Function<Supplier<List<BlockPos>>, List<BlockPos>> reuse = solve ->
+                InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), protection, 9, solve,
+                        () -> RawPathSearch.captureDraftProfile(connection), () -> 1,
+                        Integer.class, saved -> saved == 1, () -> true);
+        // 复核从新的候选上下文开始。第一次的度量与桥隧倾向必须一起交接。
+        var first = RouteProfileTendency.evaluate(connection, RouteProfileTendency.Tendency.BALANCED,
+                () -> RawPathSearch.measure(() -> memo.inPass(false, null, terrain, "step4",
+                        () -> reuse.apply(search))));
+        var second = RouteProfileTendency.evaluate(connection, RouteProfileTendency.Tendency.BRIDGE_FIRST,
+                () -> RawPathSearch.measure(() -> memo.inPass(true, null, terrain, "step4",
+                        () -> reuse.apply(() -> fail("输入一致时不应再求一次原宽度走廊")))));
+        assertTrue(first.result().needsWiderSearch(), "夹具必须真的需要扩廊");
+        assertEquals(first.result(), second.result());
+        assertEquals(first.tendency(), second.tendency());
+        assertEquals(1, memo.draftHits());
+        return second.result();
     }
 
     @Test void steepApproachCanTakeTheLongerPassWhenAHeightDeficitJustifiesIt() {
