@@ -4,7 +4,6 @@ package net.shiroha233.roadweaver.worldgen.road;
 // 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
 
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -55,13 +54,30 @@ public final class RoadChunkPlanCompiler {
     private RoadChunkPlanCompiler() {
     }
 
-    /** 隧道改为路堑时连进出边也会启用塑形，用同一组半径和深度界限复验。 */
-    public static BoundingBox terrainStampBounds(int width, BlockPos a, int y0, BlockPos b,
-                                                int y1, int clearHeight) {
-        int radius = halfWidth(width) + BANK_WIDTH;
-        return new BoundingBox(Math.min(a.getX(), b.getX()) - radius, Math.min(y0, y1) - 1 - FILL_DEPTH,
-                Math.min(a.getZ(), b.getZ()) - radius, Math.max(a.getX(), b.getX()) + radius,
-                Math.max(y0, y1) + safeClearHeight(clearHeight), Math.max(a.getZ(), b.getZ()) + radius);
+    @FunctionalInterface
+    public interface TerrainStampColumn {
+        void accept(int x, int z, int minY, int maxY);
+    }
+
+    /** 用同一投影访查能产生塑形密度的柱列，矩形四角和零权重边界不需要精采。 */
+    public static void visitTerrainStampColumns(int width, BlockPos a, int y0, BlockPos b,
+                                                int y1, int clearHeight, TerrainStampColumn visitor) {
+        int halfWidth = halfWidth(width);
+        int radius = halfWidth + BANK_WIDTH;
+        double radiusSq = (double) radius * radius;
+        double deckRadiusSq = (double) halfWidth * halfWidth;
+        int clear = safeClearHeight(clearHeight);
+        var segment = new RasterSegment(a.getX(), a.getZ(), y0, b.getX(), b.getZ(), y1, halfWidth);
+        for (int z = Math.min(segment.z0, segment.z1) - radius; z <= Math.max(segment.z0, segment.z1) + radius; z++) {
+            for (int x = Math.min(segment.x0, segment.x1) - radius; x <= Math.max(segment.x0, segment.x1) + radius; x++) {
+                var projection = project(x, z, segment);
+                if (projection.distanceSq() >= radiusSq) continue;
+                int surface = surfaceAtProjection(segment, projection);
+                int upper = projection.distanceSq() <= deckRadiusSq && clear >= 2
+                        ? surface + clear - 1 : surface - 1;
+                visitor.accept(x, z, surface - 1 - FILL_DEPTH, upper);
+            }
+        }
     }
 
     private static int halfWidth(int width) {
@@ -333,7 +349,7 @@ public final class RoadChunkPlanCompiler {
                     boolean replaceFill = lateral > fillLateral[index];
                     boolean setCarve = distance <= segment.halfWidth && carveLateral[index] == 0.0F;
                     if (!replaceFill && !setCarve) continue;
-                    int surfaceY = (int) Math.round(segment.y0 + projection.t() * (segment.y1 - segment.y0));
+                    int surfaceY = surfaceAtProjection(segment, projection);
                     if (replaceFill) {
                         fillLateral[index] = lateral;
                         fillTargetY[index] = surfaceY;
@@ -626,6 +642,11 @@ public final class RoadChunkPlanCompiler {
             }
             return coverage;
         }
+    }
+
+    // 保护验收必须使用和密度编译相同的标高舍入。
+    private static int surfaceAtProjection(RasterSegment segment, Projection projection) {
+        return (int) Math.round(segment.y0 + projection.t() * (segment.y1 - segment.y0));
     }
 
     private static Projection project(int x, int z, RasterSegment segment) {

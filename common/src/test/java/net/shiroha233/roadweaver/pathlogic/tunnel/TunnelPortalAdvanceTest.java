@@ -213,7 +213,7 @@ class TunnelPortalAdvanceTest {
         var deep = cutCandidate(ground - RoadTunnelBuilder.roofOffset() - 2);
         int[] checked = {0};
         var cut = DryRoadCutFinalizer.prefer(shallow, (c, y, span) -> allOpen(shallow, c, y, span, ground),
-                columns -> column -> ground, candidate -> { checked[0]++; return true; });
+                columns -> column -> ground, candidate -> { checked[0]++; return null; });
         assertTrue(cut.spans().isEmpty(), "没有洞身且能正常挖填的浅段应按露天路堑施工");
         assertEquals(shallow.targetY(), cut.targetY(), "不能靠抬高道路假造可施工");
         assertEquals(shallow.roadSegmentList(), cut.roadSegmentList(), "方案只改跨度，不搬走站位");
@@ -231,7 +231,7 @@ class TunnelPortalAdvanceTest {
                 TunnelStationRoles.allOpen(TunnelStationRoles.computePortals(road, centers, y, span,
                         (x, z, roof) -> (z == 1 ? 63 : highGround) <= roof));
         assertTrue(DryRoadCutFinalizer.prefer(road, section, columns -> p -> p.getZ() == 1 ? 63 : highGround,
-                candidate -> true).spans().isEmpty(), "真实路幅只有一侧缺覆土，仍能铺露天路");
+                candidate -> null).spans().isEmpty(), "真实路幅只有一侧缺覆土，仍能铺露天路");
         assertSame(road, DryRoadCutFinalizer.prefer(road, section,
                 columns -> p -> p.getZ() == 1 ? 55 : highGround,
                 candidate -> { throw new AssertionError("外侧超出填方预算，不能提交验收"); }));
@@ -243,8 +243,45 @@ class TunnelPortalAdvanceTest {
         assertSame(road, DryRoadCutFinalizer.prefer(road, (c, y, span) -> allOpen(road, c, y, span, 74),
                 columns -> column -> 74, candidate -> {
                     assertTrue(candidate.spans().isEmpty(), "终验收到的必须是确实发生变化的方案");
-                    return false;
+                    return new DryRoadCutFinalizer.Rejection("test-protection", null);
                 }));
+    }
+
+    @Test
+    void oneRejectedCutDoesNotKeepUnrelatedPortals() {
+        var road = threeCuts();
+        var protectedSpan = road.spans().get(1);
+        var selected = DryRoadCutFinalizer.prefer(road, (c, y, span) -> allOpen(road, c, y, span, 74),
+                columns -> p -> 74, candidate -> candidate.spans().contains(protectedSpan)
+                        ? null : new DryRoadCutFinalizer.Rejection("test-protection", protectedSpan.start()));
+        assertEquals(List.of(protectedSpan), selected.spans(), "只保留命中保护的跨度");
+    }
+
+    @Test
+    void laterCutsMustPassValidationTogetherWithAcceptedCuts() {
+        var road = threeCuts();
+        var keepIfFirstWasCut = road.spans().getLast();
+        assertTrue(net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.isValidFinalRoad(road),
+                "分段验收夹具必须有合法站距与跨度");
+        var selected = DryRoadCutFinalizer.prefer(road, (c, y, span) -> allOpen(road, c, y, span, 74),
+                columns -> p -> 74, candidate -> {
+                    // 两边各自安全，叠加才触发终验。逐段拼接也必须保有整路验收的证据。
+                    boolean unsafe = !candidate.spans().contains(road.spans().getFirst())
+                            && !candidate.spans().contains(keepIfFirstWasCut);
+                    return unsafe ? new DryRoadCutFinalizer.Rejection("test-combined-volume", null) : null;
+                });
+        assertEquals(List.of(keepIfFirstWasCut), selected.spans());
+    }
+
+    private static RoadData threeCuts() {
+        var road = cutCandidate(73);
+        var centers = road.roadSegmentList();
+        var spans = new ArrayList<RoadSpan>();
+        for (int i : new int[] {1, 7, 13}) {
+            spans.add(new RoadSpan(centers.get(i).middlePos(), centers.get(i + 3).middlePos(), SpanType.TUNNEL));
+        }
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                centers, spans, road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
     }
 
     private static boolean allOpen(RoadData road, List<BlockPos> centers, int[] heights, Span span, int ground) {

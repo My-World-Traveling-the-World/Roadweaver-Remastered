@@ -16,9 +16,9 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
 
 public final class DryRoadCutFinalizer {
@@ -29,7 +29,7 @@ public final class DryRoadCutFinalizer {
 
     /** 只复用精采缓存。规划和保护终验尚未证实的地形，不授权改变施工方式。 */
     public static RoadData prefer(ServerLevel level, RoadData road, TerrainSamplingCache cache,
-                                  Predicate<RoadData> safe) {
+                                  Function<RoadData, Rejection> check) {
         if (!PlannedSectionBuilder.hasTunnel(road)) return road;
         var sampler = cache.getAccurateSampler(level);
         return prefer(road,
@@ -42,8 +42,11 @@ public final class DryRoadCutFinalizer {
                                 ? UNKNOWN_OR_WET : sampler.surfaceHeight(sample);
                     };
                 },
-                safe);
+                check);
     }
+
+    /** 记录具体拦住切换的判据，避免把已采到水域和未采到数据混为一类。 */
+    public record Rejection(String reason, BlockPos position) {}
 
     @FunctionalInterface
     interface OpenCut {
@@ -53,7 +56,7 @@ public final class DryRoadCutFinalizer {
     /** 新路堑和旧洞口切填体积不同，整条候选通过水域和保护终验后才可写入。 */
     static RoadData prefer(RoadData road, OpenCut openCut,
                            Function<List<BlockPos>, ToIntFunction<BlockPos>> loadDryTerrain,
-                           Predicate<RoadData> safe) {
+                           Function<RoadData, Rejection> check) {
         var segments = road.roadSegmentList();
         var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
         int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
@@ -78,27 +81,42 @@ public final class DryRoadCutFinalizer {
         if (possible.isEmpty()) return road;
         // 仅对露天候选批量查精采缓存，避免长线被逐列未命中拖进多次磁盘读取。
         var dryTerrain = loadDryTerrain.apply(columns);
-        var kept = new ArrayList<RoadSpan>(road.spans().size());
-        int cuts = 0;
+        var cuts = new ArrayList<RoadSpan>(possible.size());
         for (var item : road.spans()) {
             var span = possible.get(item);
             if (span != null && fitsDryRoad(segments, centers, profile, span, dryTerrain)) {
-                cuts++;
-            } else {
-                kept.add(item);
+                cuts.add(item);
             }
         }
-        if (cuts == 0) return road;
-        var candidate = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
-                segments, kept, road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
-        if (!safe.test(candidate)) {
-            LOGGER.info("【明挖方案未通过终验，保留已验收的洞口施工】 road={}->{} spans={}",
-                    road.ownerA2dKey(), road.ownerB2dKey(), cuts);
-            return road;
+        if (cuts.isEmpty()) return road;
+        var selected = tryCuts(road, cuts, check);
+        if (selected != road) {
+            LOGGER.info("【自动隧道无洞身，已按地表路堑定稿】 road={}->{} spans={} retained={}",
+                    road.ownerA2dKey(), road.ownerB2dKey(),
+                    road.spans().size() - selected.spans().size(),
+                    cuts.size() - (road.spans().size() - selected.spans().size()));
         }
-        LOGGER.info("【自动隧道无洞身，已按地表路堑定稿】 road={}->{} spans={}",
-                road.ownerA2dKey(), road.ownerB2dKey(), cuts);
-        return candidate;
+        return selected;
+    }
+
+    private static RoadData tryCuts(RoadData current, List<RoadSpan> cuts, Function<RoadData, Rejection> check) {
+        var removed = new HashSet<>(cuts);
+        var kept = current.spans().stream().filter(span -> !removed.contains(span)).toList();
+        var candidate = new RoadData(current.width(), current.roadType(), current.materials(), current.slabMaterials(),
+                current.roadSegmentList(), kept, current.targetY(), current.ownerA2dKey(), current.ownerB2dKey());
+        var rejection = check.apply(candidate);
+        if (rejection == null) return candidate;
+        if (cuts.size() == 1) {
+            var span = cuts.getFirst();
+            LOGGER.info("【一段明挖未通过终验，沿用已验收的洞口施工】 road={}->{} span={}->{} reason={} at={}",
+                    current.ownerA2dKey(), current.ownerB2dKey(), span.start(), span.end(),
+                    rejection.reason(), rejection.position());
+            return current;
+        }
+        // 一次全过只做一次终验。失败时逐组缩小范围，后组必须跟已接受的改动一起验收。
+        int middle = cuts.size() / 2;
+        var accepted = tryCuts(current, cuts.subList(0, middle), check);
+        return tryCuts(accepted, cuts.subList(middle, cuts.size()), check);
     }
 
     private static boolean fitsDryRoad(List<RoadSegmentPlacement> segments, List<BlockPos> centers,

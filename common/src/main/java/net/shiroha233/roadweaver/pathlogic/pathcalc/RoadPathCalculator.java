@@ -404,7 +404,8 @@ public final class RoadPathCalculator {
                     originalProfile, continuity.conflictSegment(), level,
                     cache.getAccurateSampler(level), fine, connection);
             if (rerouted != null && !rerouted.equals(originalProfile)) {
-                RoadData reroutedRoad = rebuildRoadDataFromProfile(road, rerouted, level, cache, connection);
+                int clearance = Math.max(ConfigService.get().roadClearHeight(), cfg.tunnelClearHeight());
+                RoadData reroutedRoad = rebuildRoadDataFromProfileInternal(road, rerouted, clearance);
                 if (reroutedRoad != null) {
                     ConstructionContinuity reroutedContinuity = inspectConstructionContinuity(
                             reroutedRoad, level, cache);
@@ -587,7 +588,11 @@ public final class RoadPathCalculator {
                                                        ServerLevel level,
                                                        TerrainSamplingCache cache,
                                                        StructureConnection connection) {
-        return rebuildRoadDataFromProfileInternal(road, profile, level, cache, connection);
+        if (level == null || cache == null) {
+            LAST_REBUILD_FAILURE.set("null_input");
+            return null;
+        }
+        return rebuildRoadDataFromProfileInternal(road, profile, -1);
     }
 
     /**
@@ -613,11 +618,8 @@ public final class RoadPathCalculator {
 
     static RoadData rebuildRoadDataFromProfileInternal(RoadData road,
                                                        List<BlockPos> profile,
-                                                       ServerLevel level,
-                                                       TerrainSamplingCache cache,
-                                                       StructureConnection connection) {
-        if (road == null || profile == null || profile.size() < 2
-                || level == null || cache == null) {
+                                                       int detourClearance) {
+        if (road == null || profile == null || profile.size() < 2) {
             LAST_REBUILD_FAILURE.set("null_input");
             return null;
         }
@@ -627,6 +629,11 @@ public final class RoadPathCalculator {
         // 段数依旧与（补点后的）站点序列 1:1，形状与两端位置不变。
         List<BlockPos> stations = PathPostProcessor.densifyStationGaps(profile,
                 REBUILD_MAX_CENTER_STEP);
+        // 补站可能落到另一条路腿上。用补齐后的站序验收施工高度绕行。
+        if (detourClearance >= 0 && !AccurateGradeRepairPlanner.hasBuildableHeightDetour(stations, detourClearance)) {
+            LAST_REBUILD_FAILURE.set("detour-section-overlap");
+            return null;
+        }
         List<RoadSegmentPlacement> rebuilt = PathPostProcessor.rasterizeStations(stations, road.width());
         if (rebuilt == null || rebuilt.size() != stations.size()) {
             LAST_REBUILD_FAILURE.set(rebuilt == null

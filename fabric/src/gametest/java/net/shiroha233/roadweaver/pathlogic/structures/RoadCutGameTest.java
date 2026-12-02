@@ -81,6 +81,16 @@ public final class RoadCutGameTest implements FabricGameTest {
             if (RoadPlanConsistencyService.finalizeTunnelRoles(level, draft, cache, null, null) != draft) {
                 helper.fail("手绘指定的跨度应保持原样");
             }
+            // 同一个旧矩形内第 4 列的塑形权重为零，放地基不能误挡这次改线。
+            var beyondBank = foundation.south();
+            if (RoadChunkPlanCompiler.compile(next, List.of(surface), false, clear, 1)
+                    .densityStamp().density(beyondBank.getX(), beyondBank.getY(), beyondBank.getZ()) != 0) {
+                helper.fail("外侧夹具需要落在实际塑形边界之外");
+            }
+            var outside = new OwnedStructureBox(new StructureOwnerKey(1L, "test:outside_stamp"),
+                    BoundingBox.fromCorners(beyondBank, beyondBank),
+                    Map.of(beyondBank, Blocks.STONE_BRICKS.defaultBlockState()));
+            StructureAvoidanceCache.PLANNING_SNAPSHOTS.put(snapshotKey, PlanningSnapshot.forRoute(connection, List.of(outside)));
             cut = RoadPlanConsistencyService.finalizeTunnelRoles(level, draft, cache, null, safe);
             if (!cut.spans().isEmpty() || !cut.targetY().equals(draft.targetY())) helper.fail("浅切段应按原标高定稿为路堑");
         } finally {

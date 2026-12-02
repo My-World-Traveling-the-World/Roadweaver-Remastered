@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
+import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer.Rejection;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 
 /** 每次路口或修复改线后从最终几何和剖面重分类物理跨度，避免沿用旧桥隧坐标。
@@ -40,11 +41,16 @@ public final class RoadPlanConsistencyService {
         if (structureSafe != null) {
             // 末次修坡与路口改写都已结束。用新路堑的施工体积复验，才允许改动发布的跨度。
             try {
-                selected = DryRoadCutFinalizer.prefer(level, road, cache, candidate ->
-                        RoadDataValidator.isValidFinalRoad(candidate)
-                                && DryRoadCutStampSafety.safe(level, road, candidate, cache, streams)
-                                && FinalRoadWaterValidator.validate(level, candidate, cache, streams).safe()
-                                && structureSafe.test(candidate));
+                selected = DryRoadCutFinalizer.prefer(level, road, cache, candidate -> {
+                    var geometry = RoadDataValidator.validateFinalRoad(candidate);
+                    if (!geometry.valid()) return new Rejection(geometry.reason(), geometry.position());
+                    var stamp = DryRoadCutStampSafety.rejection(level, road, candidate, cache, streams);
+                    if (stamp != null) return stamp;
+                    var water = FinalRoadWaterValidator.validate(level, candidate, cache, streams);
+                    if (!water.safe()) return new Rejection(water.reason(),
+                            water.collision() == null ? null : water.collision().position());
+                    return structureSafe.test(candidate) ? null : new Rejection("construction-protection", null);
+                });
             } catch (java.util.concurrent.CancellationException cancelled) {
                 throw cancelled;
             } catch (RuntimeException failure) {

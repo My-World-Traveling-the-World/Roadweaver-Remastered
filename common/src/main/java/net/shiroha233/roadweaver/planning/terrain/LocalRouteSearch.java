@@ -440,9 +440,12 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                         240 + (int) Math.min(280L, expanded * 280L / expandedStateLimit),
                         "road_grade_search");
             }
+            Node parent = current.parent();
             for (int direction = 0; direction < DIRECTIONS.length; direction++) {
                 int nextX = current.x() + DIRECTIONS[direction][0] * step;
                 int nextZ = current.z() + DIRECTIONS[direction][1] * step;
+                // 同一条边折回不能靠改变 Y 爬升。施工无法为折返点确定断面，搜相邻新列继续爬坡。
+                if (parent != null && nextX == parent.x() && nextZ == parent.z()) continue;
                 if (!bounds.contains(nextX, nextZ)) continue;
                 if (conflictCenter != null
                         && horizontalDistanceSquared(nextX, nextZ, conflictCenter.getX(), conflictCenter.getZ())

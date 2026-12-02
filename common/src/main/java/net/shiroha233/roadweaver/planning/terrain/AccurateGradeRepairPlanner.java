@@ -442,6 +442,8 @@ public final class AccurateGradeRepairPlanner {
         // 每级先试可打隧道的 3D 旁路、再试纯地表旁路；任何一级通过就返回。
         int startMargin = HEIGHT_ANOMALY_DETOUR_BLOCKS;
         int maxMargin = Math.max(startMargin, heightAnomalyDetourMaxBlocks());
+        var appearance = ConfigService.get().roadAppearance();
+        int clearance = Math.max(appearance.roadClearHeight(), appearance.tunnelClearHeight());
         for (int margin = startMargin; ; margin = maxMargin) {
             int startIndex = walkContextStart(path, conflictSegment, margin);
             int endIndex = walkContextEnd(path, conflictSegment, margin);
@@ -466,24 +468,26 @@ public final class AccurateGradeRepairPlanner {
                         margin, EdgeObstacle.NONE, 2,
                         true, 0, null, level.getMinBuildHeight(), conflictCenter);
             }
-            if (!isAccepted(original, candidate)) {
+            var replaced = isAccepted(original, candidate)
+                    ? HeightDetourGeometry.splice(path, startIndex, endIndex, candidate, clearance) : null;
+            if (replaced == null) {
                 try (StructureAvoidanceService.PlanningScope ignored =
                              StructureAvoidanceService.activatePlanningSnapshot(level, connection, margin)) {
                     candidate = findLocalRoute(original, sampler, fine,
                             margin, EdgeObstacle.NONE, 2,
                             false, 0, null, Integer.MIN_VALUE, conflictCenter);
                 }
+                if (isAccepted(original, candidate)) {
+                    // 也查拼接两端及窗外的既有路，单独检查候选会漏掉这些相交。
+                    replaced = HeightDetourGeometry.splice(path, startIndex, endIndex, candidate, clearance);
+                }
             }
-            if (isAccepted(original, candidate)) {
-                ArrayList<BlockPos> replaced = new ArrayList<>(path.size() - original.size() + candidate.size());
-                replaced.addAll(path.subList(0, startIndex));
-                replaced.addAll(candidate);
-                replaced.addAll(path.subList(endIndex + 1, path.size()));
+            if (replaced != null) {
                 logLocalSearchDiag("height-reroute-accepted");
                 LOGGER.info("【施工前高度局部绕行已接受】 " + "RoadWeaver accepted pre-construction height reroute conflictSegment={} "
                                 + "window={}..{} margin={} nodes={} -> {}",
                         conflictSegment, startIndex, endIndex, margin, original.size(), candidate.size());
-                return List.copyOf(replaced);
+                return replaced;
             }
             if (margin >= maxMargin) break;
         }
@@ -493,6 +497,11 @@ public final class AccurateGradeRepairPlanner {
                 connection.from(), connection.to(), conflictSegment,
                 path.get(conflictSegment).getY(), startMargin, maxMargin);
         return path;
+    }
+
+    /** 局部换线补入的新站也必须能施工，避免搜索网格与最终站距的差异绕过检查。 */
+    public static boolean hasBuildableHeightDetour(List<BlockPos> stations, int clearance) {
+        return HeightDetourGeometry.conflict(stations, clearance) == null;
     }
 
     static int heightAnomalyDetourMaxBlocks() {
