@@ -194,7 +194,7 @@ public final class Road {
             var routeTerrain = terrain;
             var preparation = RoadProfileRecovery.solve(segments, width,
                     candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams),
-                    (candidate, accept) -> tryDryVillageApproaches(candidate, width, cache, streams, accept),
+                    (candidate, conflict, accept) -> tryVillageApproaches(candidate, width, cache, streams, conflict, accept),
                     (line, station, conflict, accept) -> StructureRepair.tryProfileSurface(line, station, conflict, width, level,
                             connection, cache.getAccurateSampler(level), genConfig.pathfinding(), accept));
             if (preparation.segments() != segments) {
@@ -253,38 +253,11 @@ public final class Road {
                 return null;
             }
             if (constructionRepaired != rd) {
-                rd = constructionRepaired;
+                // 校验与落盘必须看到同一组站序、跨度和高度，否则重算结果只停留在局部变量。
+                rd = resettleAfterConstructionRepair(constructionRepaired, cache, terrain, streams);
                 segments = rd.roadSegmentList();
                 spans = rd.spans();
                 targetY = rd.targetY();
-                // A height reroute can change water and overburden spans. Do
-                // not carry the old bridge/tunnel classification by X/Z only;
-                // recompute physical spans for the new corridor while
-                // retaining metadata that belongs to the original connection.
-                List<RoadSpan> refreshedSpans =
-                        extractPhysicalSpans(segments, level, cache, terrain, streams);
-                ArrayList<RoadSpan> retainedMetadata = new ArrayList<>(refreshedSpans);
-                for (RoadSpan span : spans) {
-                    if (span == null) continue;
-                    if (span.type() == SpanType.PROTECTED_GAP
-                            || span.type() == SpanType.NETWORK_REUSE
-                            || span.type() == SpanType.JUNCTION_ANCHOR) {
-                        retainedMetadata.add(span);
-                    }
-                }
-                spans = List.copyOf(retainedMetadata);
-                SettledProfile settled = settleProfile(segments, spans, level, cache, terrain,
-                        genConfig, streams);
-                spans = settled.spans();
-                targetY = settled.targetY();
-                // ★ 2026-11-15：这一支会把上面写入的 DP 结果**丢掉** ——
-                //   `extractPhysicalSpans` 重建物理跨度时只保留 PROTECTED_GAP /
-                //   NETWORK_REUSE / JUNCTION_ANCHOR，DP 判出的 BRIDGE/TUNNEL 不在其中。
-                //   而 `settleProfile` 内部又跑了一次 `computeTargetY` ⇒ 快照已经被
-                //   更新成「修复后地形」的新解。所以这里**再消费一次并合并**：
-                //   用的是修复后的地形，比上面那次更贴合最终走廊。
-                //   若没有新解（DP 无解 / 回写关闭），本调用原样返回，不影响旧判定。
-                spans = applySpanWriteback(spans, ownerA2d, ownerB2d, "post-repair");
                 LOGGER.info("【已接受有界施工高度修复】 " + "RoadWeaver accepted bounded construction-feasibility height repair connection={}->{}",
                         rawStart, rawEnd);
             }
@@ -704,22 +677,58 @@ public final class Road {
         }
     }
 
-    private void tryDryVillageApproaches(List<RoadSegmentPlacement> segments, int width,
-            TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams,
+    private RoadData resettleAfterConstructionRepair(RoadData repaired, TerrainSamplingCache cache,
+            PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams) {
+        var result = RoadProfileRecovery.resettleConstructionRepair(repaired, segments -> {
+            var spans = RoadProfileRecovery.retainConstructionMetadata(
+                    extractPhysicalSpans(segments, level, cache, terrain, streams), repaired.spans());
+            var settled = settleProfile(segments, spans, level, cache, terrain, genConfig, streams);
+            var physical = applySpanWriteback(settled.spans(),
+                    repaired.ownerA2dKey(), repaired.ownerB2dKey(), "post-repair");
+            return new RoadProfileRecovery.Profile(segments, physical, settled.targetY());
+        }, (segments, conflict, accept) -> tryVillageApproaches(segments, repaired.width(), cache, streams, conflict, accept),
+                candidate -> RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache));
+        var segments = result.roadSegmentList();
+        if (segments.equals(repaired.roadSegmentList())) return result;
+        // 换口后补齐新引道的结构证据，保留原路段上的缺口与共用关系。
+        PathFinalizeOps.refreshPlanningSnapshot(level, connection, segments.stream().map(RoadSegmentPlacement::middlePos).toList());
+        var gaps = protectedGapSpans(level, connection, segments);
+        LOGGER.info("【施工改线后村口重新接平】 connection={}->{} 入口={} 出口={}",
+                connection.from(), connection.to(), segments.getFirst().middlePos(), segments.getLast().middlePos());
+        if (gaps.isEmpty()) return result;
+        var spans = new LinkedHashSet<>(result.spans());
+        spans.addAll(gaps);
+        return RoadProfileRecovery.withProfile(result, new RoadProfileRecovery.Profile(
+                segments, List.copyOf(spans), result.targetY()));
+    }
+
+    private void tryVillageApproaches(List<RoadSegmentPlacement> segments, int width,
+            TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams, ProfileConflict conflict,
             java.util.function.Predicate<List<RoadSegmentPlacement>> accept) {
+        boolean fromStart = conflict.station() == 0;
+        var end = (fromStart ? segments.getFirst() : segments.getLast()).middlePos();
+        var village = ObstacleJudge.villageApproachBox(level, connection, end, fromStart);
         var water = FinalRoadWaterValidator.probe(level, cache, streams);
         var accurate = cache.getAccurateSampler(level);
-        var judgeFirst = ObstacleJudge.villageApproachBox(level, connection, segments.getFirst().middlePos(), true);
-        var judgeLast = ObstacleJudge.villageApproachBox(level, connection, segments.getLast().middlePos(), false);
-        var selected = VillageDryApproach.tryEnd(segments, true, width, judgeFirst, water, accurate::surfaceHeight,
+        if (conflict.station() != conflict.limitingStation()) {
+            // 远处低洼限制了接坡长度。自动路线可换到村界另一处真实的低口，仍锁各自地面高程。
+            if (automatic && conflict.requiredMinY() > conflict.reachableMaxY()) {
+                VillageDryApproach.tryLowerEnd(segments, fromStart, width, village, water, accurate::surfaceHeight,
+                        conflict.requiredMinY(), accept);
+            }
+            return;
+        }
+        var opposite = (fromStart ? segments.getLast() : segments.getFirst()).middlePos();
+        var otherVillage = ObstacleJudge.villageApproachBox(level, connection, opposite, !fromStart);
+        var selected = VillageDryApproach.tryWetEnd(segments, fromStart, width, village, water, accurate::surfaceHeight, true,
                 candidate -> {
                     // 两端都涉水时也能同时调整，否则单端方案会被另一端的锁高否决。
-                    var both = VillageDryApproach.tryEnd(candidate, false, width, judgeLast, water,
+                    var both = VillageDryApproach.tryEnd(candidate, !fromStart, width, otherVillage, water,
                             accurate::surfaceHeight, accept);
                     return both != candidate || accept.test(candidate);
                 });
         if (selected == segments) {
-            VillageDryApproach.tryEnd(segments, false, width, judgeLast, water, accurate::surfaceHeight, accept);
+            VillageDryApproach.tryEnd(segments, !fromStart, width, otherVillage, water, accurate::surfaceHeight, accept);
         }
         // 后续仍走原有体积、覆土、净空和保护校验；接入位置改变时调用方会刷新结构证据。
     }

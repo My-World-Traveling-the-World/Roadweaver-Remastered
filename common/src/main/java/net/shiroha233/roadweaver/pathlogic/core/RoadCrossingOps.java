@@ -111,6 +111,12 @@ public final class RoadCrossingOps {
         return -1;
     }
 
+    /** 这三种跨度由保护和路网交付，重算水域和覆土时仍要保留对应的施工约束。 */
+    static boolean isConstructionRepairMetadata(RoadSpan span) {
+        return span.type() == SpanType.PROTECTED_GAP || span.type() == SpanType.NETWORK_REUSE
+                || span.type() == SpanType.JUNCTION_ANCHOR;
+    }
+
     public static long deterministicRoadSeed(long worldSeed, long ownerA2d, long ownerB2d) {
         return worldSeed ^ PlanningUtils.edgeKey(ownerA2d, ownerB2d) ^ 0x524F41445F534545L;
     }

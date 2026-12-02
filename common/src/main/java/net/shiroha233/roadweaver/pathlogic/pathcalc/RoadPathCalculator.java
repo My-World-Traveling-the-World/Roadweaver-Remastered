@@ -22,7 +22,6 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
-import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -689,6 +688,16 @@ public final class RoadPathCalculator {
     static ConstructionContinuity inspectConstructionContinuity(RoadData road,
                                                                          ServerLevel level,
                                                                          TerrainSamplingCache cache) {
+        return inspectConstructionContinuity(road, level, cache, true);
+    }
+
+    /** 候选纵断面按施工硬限验收，未入选的候选不能覆盖正式线路的重试坐标。 */
+    public static boolean hasBuildableConstructionHeight(RoadData road, ServerLevel level, TerrainSamplingCache cache) {
+        return isBuildableContinuity(inspectConstructionContinuity(road, level, cache, false));
+    }
+
+    private static ConstructionContinuity inspectConstructionContinuity(RoadData road, ServerLevel level,
+            TerrainSamplingCache cache, boolean recordConflict) {
         int segmentCount = road == null || road.roadSegmentList() == null
                 ? 0 : road.roadSegmentList().size();
         int[] minimumTerrain = new int[segmentCount];
@@ -741,7 +750,7 @@ public final class RoadPathCalculator {
             }
         }
         boolean requiresRepair = maxFill > MAX_CONSTRUCTION_FILL_BEFORE_REPAIR || maxCut > RoadConstructionSafety.MAX_CUT_DEPTH;
-        if (requiresRepair && road.hasOwnerPair() && conflictSegment >= 0
+        if (recordConflict && requiresRepair && road.hasOwnerPair() && conflictSegment >= 0
                 && conflictSegment < road.roadSegmentList().size()) {
             BlockPos conflict = road.roadSegmentList().get(conflictSegment).middlePos();
             if (conflict != null) {

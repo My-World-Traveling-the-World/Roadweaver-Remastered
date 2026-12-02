@@ -2,6 +2,8 @@
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.function.ToIntBiFunction;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -11,6 +13,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
@@ -28,13 +31,13 @@ final class RoadProfileRecovery {
 
     static Profile solve(List<RoadSegmentPlacement> segments, int width,
             Function<List<RoadSegmentPlacement>, Profile> profiles, Search search) {
-        return solve(segments, width, profiles, (line, accept) -> {}, search);
+        return solve(segments, width, profiles, (line, conflict, accept) -> {}, search);
     }
 
     @FunctionalInterface
     interface LandingSearch {
-        void tryCandidates(List<RoadSegmentPlacement> line,
-                           java.util.function.Predicate<List<RoadSegmentPlacement>> accept);
+        void tryCandidates(List<RoadSegmentPlacement> line, ProfileConflict conflict,
+                           Predicate<List<RoadSegmentPlacement>> accept);
     }
 
     static Profile solve(List<RoadSegmentPlacement> segments, int width,
@@ -44,20 +47,8 @@ final class RoadProfileRecovery {
             return profiles.apply(segments);
         } catch (ProfileConflict.Rejected failure) {
             var conflict = failure.conflict();
-            // 只有锁高冲突时才补采村口；换入口后重新判跨度及纵断面，不能搬用原路线的高度。
-            if (conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT) {
-                var result = new AtomicReference<Profile>();
-                landing.tryCandidates(segments, candidate -> {
-                    try {
-                        result.set(profiles.apply(candidate));
-                        return true;
-                    } catch (ProfileConflict.Rejected refused) {
-                        Road.LOGGER.debug("【替代旱岸入口未通过纵断面】 原因={}", refused.conflict());
-                        return false;
-                    }
-                });
-                if (result.get() != null) return result.get();
-            }
+            var landingResult = tryLandings(segments, profiles, landing, conflict, profile -> true);
+            if (landingResult != null) return landingResult;
             var line = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
             int station = repairStation(conflict, line.size());
             if (station < 0) throw failure;
@@ -82,6 +73,84 @@ final class RoadProfileRecovery {
             // 留下能在原粗线路上重定位的坐标，下一轮只精采确知失败的局部。
             throw new ProfileConflict.Rejected(conflict.atRepairCenter(line.get(station)));
         }
+    }
+
+    /** 施工改线后也可能出现新的岸口冲突；发布时把重算过的站序、跨度和高度一起替换。 */
+    static RoadData resettleConstructionRepair(RoadData repaired,
+            Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing, Predicate<RoadData> buildable) {
+        var segments = repaired.roadSegmentList();
+        try {
+            var next = withProfile(repaired, profiles.apply(segments));
+            if (buildable.test(next)) return next;
+            // 这条候选已经通过施工修复，可继续交给终验。重算纵断面不能重新引入超预算的挖填。
+            Road.LOGGER.info("【重算纵断面超出施工预算，沿用已通过挖填检查的施工候选】");
+            return repaired;
+        } catch (ProfileConflict.Rejected failure) {
+            var conflict = failure.conflict();
+            var result = tryLandings(segments, candidate -> {
+                if (!keepsConstructionMetadata(repaired, candidate)) return null;
+                return profiles.apply(candidate);
+            }, landing, conflict, profile -> buildable.test(withProfile(repaired, profile)));
+            if (result != null) return withProfile(repaired, result);
+            int center = repairStation(conflict, segments.size());
+            if (center < 0) throw failure;
+            throw new ProfileConflict.Rejected(conflict.atRepairCenter(segments.get(center).middlePos()));
+        }
+    }
+
+    private static Profile tryLandings(List<RoadSegmentPlacement> segments,
+            Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing,
+            ProfileConflict conflict, Predicate<Profile> accept) {
+        // 只有端点锁高才换入口；路中固定在已有路网上的锚点留给原有合并流程。
+        if (conflict.reason() != ProfileConflict.Reason.LOCKED_HEIGHT
+                || (conflict.station() != 0 && conflict.station() != segments.size() - 1)) return null;
+        var result = new AtomicReference<Profile>();
+        landing.tryCandidates(segments, conflict, candidate -> {
+            try {
+                var profile = profiles.apply(candidate);
+                if (profile == null || !accept.test(profile)) return false;
+                result.set(profile);
+                return true;
+            } catch (ProfileConflict.Rejected refused) {
+                Road.LOGGER.debug("【替代村口未通过纵断面】 原因={}", refused.conflict());
+                return false;
+            }
+        });
+        return result.get();
+    }
+
+    static List<RoadSpan> retainConstructionMetadata(List<RoadSpan> physical, List<RoadSpan> previous) {
+        var retained = new ArrayList<>(physical);
+        for (RoadSpan span : previous) {
+            if (RoadCrossingOps.isConstructionRepairMetadata(span)) retained.add(span);
+        }
+        return retained;
+    }
+
+    private static boolean keepsConstructionMetadata(RoadData road, List<RoadSegmentPlacement> candidate) {
+        if (road.spans().stream().noneMatch(RoadCrossingOps::isConstructionRepairMetadata)) return true;
+        var retained = new IdentityHashMap<RoadSegmentPlacement, Integer>();
+        for (int i = 0; i < candidate.size(); i++) retained.put(candidate.get(i), i);
+        var old = road.roadSegmentList();
+        var centers = old.stream().map(RoadSegmentPlacement::middlePos).toList();
+        for (RoadSpan span : road.spans()) {
+            if (!RoadCrossingOps.isConstructionRepairMetadata(span)) continue;
+            int start = centers.indexOf(span.start()), end = centers.indexOf(span.end());
+            if (start < 0 || end < 0) return false;
+            int first = Math.min(start, end), last = Math.max(start, end);
+            Integer next = retained.get(old.get(first));
+            // 保护缺口和共用路段指向整段原有占地。仅有两个同坐标端点不足以证明中间没改线。
+            if (next == null || next + last - first >= candidate.size()) return false;
+            for (int i = first; i <= last; i++) {
+                if (candidate.get(next + i - first) != old.get(i)) return false;
+            }
+        }
+        return true;
+    }
+
+    static RoadData withProfile(RoadData road, Profile profile) {
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                profile.segments(), profile.spans(), profile.heights(), road.ownerA2dKey(), road.ownerB2dKey());
     }
 
     /** 河岸延伸重新求解；干谷只分类最终路面，不能再钉回原始陡岸。 */
@@ -140,19 +209,21 @@ final class VillageDryApproach {
 
     static List<RoadSegmentPlacement> tryEnd(List<RoadSegmentPlacement> road, boolean fromStart, int width,
             BoundingBox village, CulvertPlanner.Probe water, ToIntBiFunction<Integer, Integer> height,
-            java.util.function.Predicate<List<RoadSegmentPlacement>> accept) {
-        if (village == null || road.size() < 9) return road;
-        BlockPos end = (fromStart ? road.getFirst() : road.getLast()).middlePos();
-        if (!water.at(end.getX(), end.getZ()).water()) return road;
-        int x = end.getX(), z = end.getZ();
-        // 只沿已经选中的这一侧找岸，不穿进村庄或凭空跳到包围盒另一边。
-        boolean byX = x < village.minX() || x > village.maxX();
-        if (!byX && z >= village.minZ() && z <= village.maxZ()) return road;
-        int edge = byX ? (x < village.minX() ? village.minX() - 1 : village.maxX() + 1)
-                : (z < village.minZ() ? village.minZ() - 1 : village.maxZ() + 1);
-        if (Math.abs((byX ? x : z) - edge) > LANDING_REACH) return road;
+            Predicate<List<RoadSegmentPlacement>> accept) {
+        return tryWetEnd(road, fromStart, width, village, water, height, false, accept);
+    }
 
-        var original = new Face(byX, edge, byX ? x < village.minX() : z < village.minZ());
+    static List<RoadSegmentPlacement> tryWetEnd(List<RoadSegmentPlacement> road, boolean fromStart, int width,
+            BoundingBox village, CulvertPlanner.Probe water, ToIntBiFunction<Integer, Integer> height,
+            boolean deckConflict, Predicate<List<RoadSegmentPlacement>> accept) {
+        if (village == null || road.size() < 9) return road;
+        var entrance = fromStart ? road.getFirst() : road.getLast();
+        var end = entrance.middlePos();
+        // 桥面下界读取全宽。一侧路肩碰水时，中心仍可能位于干地。
+        if (!deckConflict && !wet(water, end) && entrance.positions().stream().noneMatch(p -> wet(water, p))) return road;
+        var original = entranceFace(village, end);
+        if (original == null) return road;
+
         int join = Math.min(road.size() / 3, RADIUS);
         int index = fromStart ? join : road.size() - 1 - join;
         var anchor = road.get(index).middlePos();
@@ -173,21 +244,11 @@ final class VillageDryApproach {
 
     private static List<RoadSegmentPlacement> tryAlternateFaces(List<RoadSegmentPlacement> road, boolean fromStart,
             int width, BoundingBox village, Face original, BlockPos originalAnchor, CulvertPlanner.Probe water,
-            ToIntBiFunction<Integer, Integer> height, java.util.function.Predicate<List<RoadSegmentPlacement>> accept) {
-        var faces = List.of(new Face(true, village.minX() - 1, true),
-                new Face(true, village.maxX() + 1, false), new Face(false, village.minZ() - 1, true),
-                new Face(false, village.maxZ() + 1, false));
+            ToIntBiFunction<Integer, Integer> height, Predicate<List<RoadSegmentPlacement>> accept) {
         int checked = 0;
-        for (var face : faces) {
+        for (var face : faces(village)) {
             if (face.equals(original)) continue;
-            int join = Math.min(road.size() / 3, MAX_ALTERNATE_LEAD);
-            int index = -1;
-            // 接回原路的站也要位于新入口的外侧半平面，直连途中才能避开村庄包围盒。
-            for (int offset = Math.min(join, RADIUS); offset <= join; offset++) {
-                int i = fromStart ? offset : road.size() - 1 - offset;
-                var point = road.get(i).middlePos();
-                if (face.outside(point) && dry(water.at(point.getX(), point.getZ()))) { index = i; break; }
-            }
+            int index = joinOnFace(road, fromStart, face, water);
             if (index < 0) continue;
             var anchor = road.get(index).middlePos();
             int projection = Math.clamp(face.along(anchor), face.min(village), face.max(village));
@@ -207,6 +268,68 @@ final class VillageDryApproach {
             }
         }
         return road;
+    }
+
+    static List<RoadSegmentPlacement> tryLowerEnd(List<RoadSegmentPlacement> road, boolean fromStart, int width,
+            BoundingBox village, CulvertPlanner.Probe water, ToIntBiFunction<Integer, Integer> height,
+            int lockedY, Predicate<List<RoadSegmentPlacement>> accept) {
+        if (village == null || road.size() < 9) return road;
+        var end = (fromStart ? road.getFirst() : road.getLast()).middlePos();
+        if (entranceFace(village, end) == null) return road;
+        var options = new ArrayList<LowerMouth>();
+        for (var face : faces(village)) {
+            int index = joinOnFace(road, fromStart, face, water);
+            if (index < 0) continue;
+            var anchor = road.get(index).middlePos();
+            int projection = Math.clamp(face.along(anchor), face.min(village), face.max(village));
+            for (int offset = 0; offset <= MAX_ALTERNATE_LEAD; offset += ALTERNATE_SAMPLE_STEP) {
+                for (int sign = -1; sign <= (offset == 0 ? -1 : 1); sign += 2) {
+                    int side = projection + offset * sign;
+                    if (!face.containsAlong(village, side)) continue;
+                    var point = face.position(side, 0);
+                    int distance = Math.abs(point.getX() - anchor.getX()) + Math.abs(point.getZ() - anchor.getZ());
+                    if (distance > MAX_ALTERNATE_LEAD || !dry(water.at(point.getX(), point.getZ()))) continue;
+                    int groundY = height.applyAsInt(point.getX(), point.getZ());
+                    if (groundY < lockedY) options.add(new LowerMouth(face, side, index, groundY, distance));
+                }
+            }
+        }
+        // 先比较实际旱地高度。控制全路线复算次数，同时留一个低口在邻面的机会。
+        options.sort(Comparator.comparingInt(LowerMouth::height).thenComparingInt(LowerMouth::distance));
+        var tried = new ArrayList<LowerMouth>(4);
+        for (var option : options) {
+            if (tried.stream().anyMatch(m -> m.face().equals(option.face()) && Math.abs(m.side() - option.side()) < 8)) continue;
+            var candidate = candidate(road, fromStart, width, village, option.face(), option.side(), option.join(), water, height);
+            if (candidate == null) continue;
+            if (accept.test(candidate)) return candidate;
+            tried.add(option);
+            if (tried.size() == 4) break;
+        }
+        return road;
+    }
+
+    private static Face entranceFace(BoundingBox village, BlockPos end) {
+        // 候选从村庄包围盒贴面引出，接回原路时不能穿过村内建筑。
+        return faces(village).stream().filter(face -> face.outside(end)
+                && Math.abs((face.byX() ? end.getX() : end.getZ()) - face.edge()) <= LANDING_REACH)
+                .findFirst().orElse(null);
+    }
+
+    private static List<Face> faces(BoundingBox village) {
+        return List.of(new Face(true, village.minX() - 1, true),
+                new Face(true, village.maxX() + 1, false), new Face(false, village.minZ() - 1, true),
+                new Face(false, village.maxZ() + 1, false));
+    }
+
+    private static int joinOnFace(List<RoadSegmentPlacement> road, boolean fromStart, Face face, CulvertPlanner.Probe water) {
+        int join = Math.min(road.size() / 3, MAX_ALTERNATE_LEAD);
+        // 原路接入站与新入口同在村界外侧半平面，直连的中心线才不会经过村庄。
+        for (int offset = Math.min(join, RADIUS); offset <= join; offset++) {
+            int index = fromStart ? offset : road.size() - 1 - offset;
+            var point = road.get(index).middlePos();
+            if (face.outside(point) && dry(water.at(point.getX(), point.getZ()))) return index;
+        }
+        return -1;
     }
 
     private static List<RoadSegmentPlacement> candidate(List<RoadSegmentPlacement> road, boolean fromStart,
@@ -240,6 +363,10 @@ final class VillageDryApproach {
         return water.available() && !water.water();
     }
 
+    private static boolean wet(CulvertPlanner.Probe water, BlockPos point) {
+        return water.at(point.getX(), point.getZ()).water();
+    }
+
     private static boolean withinVillage(BoundingBox village, BlockPos point) {
         return point.getX() >= village.minX() && point.getX() <= village.maxX()
                 && point.getZ() >= village.minZ() && point.getZ() <= village.maxZ();
@@ -256,4 +383,6 @@ final class VillageDryApproach {
         }
         BlockPos position(int side, int y) { return byX ? new BlockPos(edge, y, side) : new BlockPos(side, y, edge); }
     }
+
+    private record LowerMouth(Face face, int side, int join, int height, int distance) {}
 }

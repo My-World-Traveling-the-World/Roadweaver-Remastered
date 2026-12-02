@@ -1,11 +1,19 @@
 package net.shiroha233.roadweaver.pathlogic.core;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.ToIntBiFunction;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 import org.junit.jupiter.api.Test;
@@ -13,6 +21,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
+    private static final BoundingBox VILLAGE = new BoundingBox(-10, 0, -12, 0, 100, 12);
+    private static final CulvertPlanner.Probe WET_SHOULDER = (x, z) -> x == 1 && z == 1
+            ? CulvertPlanner.Water.wet(63, 62) : CulvertPlanner.Water.dry();
+    private static final CulvertPlanner.Probe DRY = (x, z) -> CulvertPlanner.Water.dry();
+
     @Test void floodedVillageBoundaryUsesTheSameSideDryLandingAndKeepsTheTail() {
         var road = PathPostProcessor.rasterizeStations(
                 IntStream.rangeClosed(1, 18).mapToObj(x -> new BlockPos(x, 64, 0)).toList(), 3);
@@ -53,6 +66,101 @@ final class RoadProfileRecoveryTest {
         assertEquals(9, result.getFirst().middlePos().getZ());
         assertSame(road.getLast(), result.getLast());
         assertTrue(result.stream().flatMap(station -> station.positions().stream()).noneMatch(village::isInside));
+    }
+
+    @Test void aDryCenterWithAWetShoulderStillMovesTheLanding() {
+        var road = villageLine();
+        assertFalse(WET_SHOULDER.at(1, 0).water());
+        assertTrue(road.getFirst().positions().contains(new BlockPos(1, 0, 1)), "路幅确实覆盖涉水列");
+        var rejection = assertThrows(ProfileConflict.Rejected.class, () -> entranceProfile(road, WET_SHOULDER, (x, z) -> 64));
+        assertEquals(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 0, 65, 64), rejection.conflict());
+        var replacement = VillageDryApproach.tryEnd(road, true, 3, VILLAGE, WET_SHOULDER, (x, z) -> 64);
+        // 入口处的路肩必须通过原来拒绝它的完整横截面和正式高度下界。
+        assertNotSame(road, replacement);
+        assertEquals(64, entranceProfile(replacement, WET_SHOULDER, (x, z) -> 64).heights().getFirst());
+        assertSame(road.getLast(), replacement.getLast());
+    }
+
+    @Test void lateWaterConflictPublishesTheNewMouthAndTheSolvedProfile() {
+        var stations = villageLine();
+        var gap = new RoadSpan(stations.get(11).middlePos(), stations.get(12).middlePos(), SpanType.PROTECTED_GAP);
+        var input = new RoadData(3, 0, List.of(), List.of(), stations, List.of(gap),
+                Collections.nCopies(stations.size(), 66), 17L, 42L);
+        var result = RoadProfileRecovery.resettleConstructionRepair(input, line -> {
+            var solved = entranceProfile(line, WET_SHOULDER, (x, z) -> 64);
+            return new RoadProfileRecovery.Profile(line,
+                    RoadProfileRecovery.retainConstructionMetadata(solved.spans(), input.spans()), solved.heights());
+        }, (line, rejection, accept) -> {
+            assertEquals(0, rejection.station(), "晚期冲突应仍能进入实际岸口搜索");
+            VillageDryApproach.tryEnd(line, true, 3, VILLAGE, WET_SHOULDER, (x, z) -> 64, accept);
+        }, road -> road.targetY().getFirst() == 64);
+        assertNotSame(input, result);
+        assertNotEquals(stations.getFirst().middlePos(), result.roadSegmentList().getFirst().middlePos());
+        assertEquals(64, result.targetY().getFirst(), "施工收到的是换口后求出的高度");
+        assertEquals(result.roadSegmentList().size(), result.targetY().size());
+        assertEquals(List.of(gap), result.spans());
+        assertEquals(17L, result.ownerA2dKey());
+        assertEquals(42L, result.ownerB2dKey());
+    }
+
+    @Test void anUpperVillageMouthCanUseAnActuallyLowerDryMouth() {
+        var road = villageLine().reversed();
+        ToIntBiFunction<Integer, Integer> terrain = (x, z) -> x == 1 && z == 0 ? 84 : 64;
+        var rejection = assertThrows(ProfileConflict.Rejected.class, () -> entranceProfile(road, DRY, terrain));
+        assertEquals(ProfileConflict.Reason.LOCKED_HEIGHT, rejection.conflict().reason());
+        assertEquals(road.size() - 1, rejection.conflict().station());
+        assertNotEquals(rejection.conflict().station(), rejection.conflict().limitingStation());
+        var selected = RoadProfileRecovery.solve(road, 3, line -> entranceProfile(line, DRY, terrain),
+                (line, conflict, accept) -> VillageDryApproach.tryLowerEnd(line, false, 3, VILLAGE,
+                        DRY, terrain, conflict.requiredMinY(), accept),
+                (line, station, conflict, accept) -> fail("实际低村口可施工时无需再做局部绕行"));
+        assertSame(road.getFirst(), selected.segments().getFirst());
+        assertEquals(1, selected.segments().getLast().middlePos().getX());
+        assertNotEquals(road.getLast().middlePos(), selected.segments().getLast().middlePos());
+        assertEquals(64, selected.heights().getLast());
+    }
+
+    @Test void lateLandingCannotMoveAProtectedPortionEvenWhenBothItsEndsRemain() {
+        var stations = villageLine();
+        var shared = new RoadSpan(stations.getFirst().middlePos(), stations.get(12).middlePos(), SpanType.NETWORK_REUSE);
+        var input = new RoadData(3, 0, List.of(), List.of(), stations, List.of(shared),
+                Collections.nCopies(stations.size(), 64), 17L, 42L);
+        var changed = new java.util.ArrayList<>(stations);
+        changed.set(1, new RoadSegmentPlacement(new BlockPos(2, 64, -1), stations.get(1).positions()));
+        var first = new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 0, 65, 64));
+        // 即使替代求解能通过，保护跨度中间换了一站也不能挂回原有共用桥。
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.resettleConstructionRepair(input, line -> {
+            if (line == input.roadSegmentList()) throw first;
+            return new RoadProfileRecovery.Profile(line, List.of(shared), input.targetY());
+        }, (line, rejected, accept) -> assertFalse(accept.test(List.copyOf(changed))), proposed -> true));
+    }
+
+    private static List<RoadSegmentPlacement> villageLine() {
+        return PathPostProcessor.rasterizeStations(
+                IntStream.rangeClosed(1, 18).mapToObj(x -> new BlockPos(x, 64, 0)).toList(), 3);
+    }
+
+    private static RoadProfileRecovery.Profile entranceProfile(List<RoadSegmentPlacement> segments,
+            CulvertPlanner.Probe water, ToIntBiFunction<Integer, Integer> ground) {
+        int n = segments.size();
+        int[] terrain = new int[n], deck = new int[n], pin = new int[n];
+        Arrays.fill(deck, Integer.MIN_VALUE);
+        boolean[] fixed = new boolean[n], crossing = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            var station = segments.get(i);
+            var center = station.middlePos();
+            terrain[i] = ground.applyAsInt(center.getX(), center.getZ());
+            if (station.positions().stream().anyMatch(p -> water.at(p.getX(), p.getZ()).water())) {
+                deck[i] = 65;
+                crossing[i] = true;
+            }
+        }
+        pin[0] = terrain[0];
+        pin[n - 1] = terrain[n - 1];
+        fixed[0] = fixed[n - 1] = true;
+        var cfg = new ProfileDpSource.Constraints(pin, null, 8, deck, fixed);
+        var solution = TargetProfileRepair.solveForRoad(terrain, crossing, 5, 4, 1, 1, cfg, ignored -> new boolean[n]);
+        return new RoadProfileRecovery.Profile(segments, List.of(), Arrays.stream(solution.orElseThrow()).boxed().toList());
     }
 
     private static final List<BlockPos> STRAIGHT = IntStream.rangeClosed(0, 12)
