@@ -11,6 +11,7 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
+import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -19,6 +20,27 @@ final class FinalConstructionFootprintTest {
     private static final BlockPos OUTER_COLUMN = new BlockPos(-2, 64, -4);
     private static final RoadConstructionVolumePlanner.Context FLAT =
             new RoadConstructionVolumePlanner.Context(null, (x, z) -> 64, (x, z) -> false, null);
+
+    @Test
+    void constructionEnvelopeIncludesTheRaisedDiagonalSideColumn() {
+        var mouth = new BlockPos(100, 68, 100);
+        var centers = List.of(mouth.offset(2, 0, -2), mouth, mouth.offset(-2, -2, 2),
+                mouth.offset(-4, -4, 4), mouth.offset(-2, -4, 6), mouth.offset(0, -5, 8));
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), PathPostProcessor.rasterizeStations(centers, 5),
+                List.of(), centers.stream().map(BlockPos::getY).toList(), 1L, 2L);
+        // 低站的斜坡第一列升高一格，头顶校验也必须跟着上移一格。
+        var side = mouth.offset(-2, -1, 0);
+        var height = new ArrayList<RoadConstructionVolumePlanner.ColumnVolume>();
+        assertTrue(RoadConstructionVolumePlanner.visit(road, FLAT, volume -> {
+            if (volume.kind() == RoadConstructionVolumePlanner.Kind.ROAD
+                    && volume.x() == side.getX() && volume.z() == side.getZ()) height.add(volume);
+            return true;
+        }));
+        assertEquals(1, height.size(), "须验证参与施工的真实归属列");
+        assertEquals(2, height.getFirst().segmentIndex(), "高出低站一格的侧列必须仍归低站");
+        assertEquals(side.getY() + FLAT.config().roadClearHeight() - 1, height.getFirst().maxY());
+    }
 
     @Test
     void structureAtOuterColumnIsRejectedUnlessStationIsAnExplicitGap() {

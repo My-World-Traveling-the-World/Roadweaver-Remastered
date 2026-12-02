@@ -36,7 +36,12 @@ public record WorldConstructionStationAccess(WorldGenLevel world, ServerLevel se
     @Override public int terrain(int x, int z) { return RoadConstructionSafety.terrainHeight(world,x,z); }
     @Override public SegmentPaver.SegmentGrade grade(RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, boolean tunnel, boolean crossing) { return SegmentPaver.planGrade(world,seg,index,centers,profile,tunnel,crossing); }
     @Override public boolean pave(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, SegmentPaver.SegmentGrade grade, int type, List<BlockState> materials, List<BlockState> slabs, RandomSource random, ModConfig cfg, Map<Integer,String> refusals) { return SegmentPaver.paveSegment(world,data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals); }
-    @Override public boolean pave(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, SegmentPaver.SegmentGrade grade, int type, List<BlockState> materials, List<BlockState> slabs, RandomSource random, ModConfig cfg, Map<Integer,String> refusals, boolean portal) { return SegmentPaver.paveSegment(world,data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,portal); }
+    @Override public boolean pave(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers,
+            int[] profile, SegmentPaver.SegmentGrade grade, int type, List<BlockState> materials, List<BlockState> slabs,
+            RandomSource random, ModConfig cfg, Map<Integer,String> refusals, boolean portal, boolean dryPortal) {
+        return SegmentPaver.paveSegment(world, data, seg, index, centers, profile, grade,
+                type, materials, slabs, random, cfg, refusals, portal, dryPortal);
+    }
     @Override public void apply(net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan plan) { RoadTunnelBuilder.apply(world,plan); }
     @Override public void bankSign(Set<Decoration> decorations, BlockPos averaged, BlockPos next, BlockPos prev, int width, boolean[] skipped, int index) { SkippedBridgeBankSignPlanner.addIfSkippedBridgeBank(world,decorations,averaged,next,prev,width,skipped,index); }
     @Override public void decorate(Set<Decoration> decorations, BlockPos averaged, int index, BlockPos next, BlockPos prev, List<BlockPos> centers, int width, RandomSource random, boolean intervalStation, int interval, DecorationPlanner.Mode mode) { DecorationPlanner.addDecoration(world,decorations,averaged,index,next,prev,centers,width,random,intervalStation,interval,mode); }

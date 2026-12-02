@@ -383,6 +383,7 @@ public final class RoadConstructionVolumePlanner {
         }
         int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
         SpanMasks masks = SpanMasks.from(centers, road.spans());
+        var pavementMasks = ConstructionSpanMasks.of(road, context.config().bridgeRampSegments());
         // 体积规划不再另算一套桥范围；copyForUser 防止后续就地修改污染缓存。
         BridgeRangeCalculator.RangeResult bridgeRanges = BuildFrame.of(
                 RoadShardStorage.computeFingerprint(road), segments, road.spans(), context.config())
@@ -404,17 +405,16 @@ public final class RoadConstructionVolumePlanner {
                 if (!visitTunnel(road, context, visitor, centers, profile, masks, segment, index)) return false;
                 continue;
             }
-            if (!visitOrdinaryRoad(road, context, visitor, centers, profile, masks, segment, index)) return false;
+            if (!visitOrdinaryRoad(context, visitor, centers, profile, pavementMasks, segment, index)) return false;
         }
         return true;
     }
 
-    private static boolean visitOrdinaryRoad(RoadData road,
-                                             Context context,
+    private static boolean visitOrdinaryRoad(Context context,
                                              VolumeVisitor visitor,
                                              List<BlockPos> centers,
                                              int[] profile,
-                                             SpanMasks masks,
+                                             ConstructionSpanMasks.Masks pavementMasks,
                                              RoadSegmentPlacement segment,
                                              int index) {
         List<BlockPos> positions = segment.positions();
@@ -443,6 +443,13 @@ public final class RoadConstructionVolumePlanner {
         //      于是路口站的体积按各列插值高度算、施工却压平 ⇒ 差 1~2 格。
         RoadConstructionSafety.resolveRoadCrossSection(heights, terrain,
                 RoadConstructionSafety.nearestColumnIndex(positions, segment.middlePos()));
+        // 只重算对角接坡列，确保抬高或削低后的实际净空也受终验保护。
+        var diagonal = DiagonalPavement.transition(positions, index, centers, profile, pavementMasks, false, false);
+        if (diagonal != null) {
+            for (int i = 0; i < heights.length; i++) {
+                if (diagonal[i] != DiagonalPavement.UNCHANGED) heights[i] = DiagonalPavement.pavingHeight(diagonal[i]);
+            }
+        }
         int clearHeight = Math.max(1, context.config().roadClearHeight());
         for (int columnIndex = 0; columnIndex < positions.size(); columnIndex++) {
             BlockPos column = positions.get(columnIndex);

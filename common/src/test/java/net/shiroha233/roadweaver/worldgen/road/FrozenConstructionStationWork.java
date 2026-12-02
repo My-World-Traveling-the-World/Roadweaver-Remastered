@@ -179,7 +179,7 @@ final class FrozenConstructionStationWork {
                             spanMasks.preserveGradeAt(i));
                     boolean paved = access.pave( data, seg, i, middlePositions, baseYArr, grade,
                             roadType, materials, slabMaterials, random, cfg, refusals,
-                            tunnel.portal());
+                            tunnel.portal(), tunnel.portal() && !tunnel.scenic());
                     if (!paved) {
                         if (refusals.containsKey(i)) constructionRefused[i] = true;
                         completed[0] = false;

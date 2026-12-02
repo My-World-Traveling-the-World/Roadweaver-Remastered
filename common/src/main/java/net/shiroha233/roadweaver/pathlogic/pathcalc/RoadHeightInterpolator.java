@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.pathcalc;
 
 import java.util.List;
+import java.util.function.IntPredicate;
 import net.minecraft.core.BlockPos;
 
 /**
@@ -102,6 +103,20 @@ public final class RoadHeightInterpolator {
         int y1 = targetY[segmentIndex + 1];
         double interpolated = y0 + t * (y1 - y0);
         return (int) Math.round(interpolated);
+    }
+
+    /** 只在连续两格的对角高差上插半格，借用原投影的局部归属，避开折返另一支。 */
+    public static int getDiagonalTransitionHalfY(BlockPos column, int station,
+            List<BlockPos> centers, int[] profile, IntPredicate eligibleEdge) {
+        int anchor = Math.min(centers.size() - 2, station);
+        var projection = findNearestProjection(column.getX(), column.getZ(), centers,
+                Math.max(0, anchor - LOCAL_SEGMENT_RADIUS),
+                Math.min(centers.size() - 2, anchor + LOCAL_SEGMENT_RADIUS));
+        int edge = projection.segmentIndex();
+        if ((edge != station - 1 && edge != station) || !eligibleEdge.test(edge)) return Integer.MIN_VALUE;
+        double t = projection.t();
+        if (t <= 0 || t >= 1) return Integer.MIN_VALUE;
+        return (int) Math.round(2.0 * (profile[edge] + t * (profile[edge + 1] - profile[edge])));
     }
 
     public static int[] batchInterpolate(List<BlockPos> positions, 

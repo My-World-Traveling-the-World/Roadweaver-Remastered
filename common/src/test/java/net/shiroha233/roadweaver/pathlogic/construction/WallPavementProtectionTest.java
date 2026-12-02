@@ -188,13 +188,15 @@ class WallPavementProtectionTest {
                     return super.visitMethod(method, ignored);
                 }
             }.scan(unit, null);
-            var entry = methods.stream().filter(m -> m.getName().contentEquals("paveSegment")
-                    && m.getParameters().size() == 14).findFirst().orElseThrow();
-            var returned = (com.sun.source.tree.ReturnTree) entry.getBody().getStatements().getFirst();
-            var call = (com.sun.source.tree.MethodInvocationTree) returned.getExpression();
-            assertEquals("paveSegment", call.getMethodSelect().toString());
-            assertEquals(15, call.getArguments().size());
-            assertEquals("SegmentPaver::isWallOwned", call.getArguments().getLast().toString());
+            // 原铺装入口和新洞口入口都须把实际长城 API 接到同一个落块循环。
+            for (String finalParam : List.of("openCutStation", "dryPortal")) {
+                var entry = methods.stream().filter(m -> m.getName().contentEquals("paveSegment")
+                        && m.getParameters().getLast().getName().contentEquals(finalParam)).findFirst().orElseThrow();
+                var returned = (com.sun.source.tree.ReturnTree) entry.getBody().getStatements().getFirst();
+                var call = (com.sun.source.tree.MethodInvocationTree) returned.getExpression();
+                assertEquals("paveSegment", call.getMethodSelect().toString());
+                assertEquals("SegmentPaver::isWallOwned", call.getArguments().getLast().toString());
+            }
             var adapter = methods.stream().filter(m -> m.getName().contentEquals("isWallOwned")).findFirst().orElseThrow();
             var query = (com.sun.source.tree.MethodInvocationTree)
                     ((com.sun.source.tree.ReturnTree) adapter.getBody().getStatements().getFirst()).getExpression();

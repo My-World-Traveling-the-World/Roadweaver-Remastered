@@ -1,0 +1,117 @@
+/* 文件职责：验证实档洞口与地表之间的半格落块及跨区块通行。 */
+package net.shiroha233.roadweaver.pathlogic.construction;
+
+import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.properties.SlabType;
+import net.shiroha233.roadweaver.config.PresetService;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.PathFeature;
+import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
+import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+
+import java.util.List;
+import java.util.stream.IntStream;
+
+public final class DiagonalPavementGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void twoDiagonalDropsFromTheMouthHaveContinuousHalfSteps(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var east = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(768, 0, 768));
+        var west = new ChunkPos(east.x - 1, east.z);
+        int y = level.getMinBuildHeight() + 10;
+        var mouth = new BlockPos(east.getMinBlockX() + 2, y, east.getMinBlockZ() + 5);
+        var centers = List.of(mouth.offset(6, 0, -4), mouth.offset(4, 0, -3), mouth.offset(2, 0, -2),
+                mouth, mouth.offset(-2, -2, 2), mouth.offset(-4, -4, 4),
+                mouth.offset(-2, -4, 6), mouth.offset(0, -5, 8));
+        var segments = PathPostProcessor.rasterizeStations(centers, 5);
+        var chunks = new java.util.LinkedHashSet<ChunkPos>();
+        for (var segment : segments) {
+            for (var pos : segment.positions()) chunks.add(new ChunkPos(pos));
+        }
+        chunks.forEach(pos -> level.getChunk(pos.x, pos.z));
+        // 起坡处铺实底，保留天然露天洞口。用斜向实档的平面关系，避免只验证手写的站点落列。
+        for (var segment : segments) {
+            for (var column : segment.positions()) {
+                for (int h = y - 7; h < y; h++) {
+                    level.setBlock(new BlockPos(column.getX(), h, column.getZ()), Blocks.STONE.defaultBlockState(), 3);
+                }
+            }
+        }
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), segments,
+                List.of(new RoadSpan(centers.getFirst(), mouth, SpanType.TUNNEL)),
+                centers.stream().map(BlockPos::getY).toList(), 1401L, 1402L);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            RoadShardStorage.addRoads(level, List.of(road));
+            if (!chunks.contains(west) || !chunks.contains(east)) helper.fail("坡面夹具须跨东西区块边界");
+            for (var chunk : chunks) {
+                PathFeature.replayLoadedChunk(level, chunk, 41);
+            }
+            for (var chunk : List.of(east, west)) {
+                if (!RoadConstructionLedger.isComplete(level, chunk, fingerprint)) {
+                    helper.fail("跨区块洞口与坡面必须完成施工 " + chunk);
+                }
+            }
+            int[][] walk = {{0, 0}, {-1, 0}, {-2, 0}, {-3, 0}, {-3, 1}, {-4, 1}, {-4, 2}, {-4, 3}, {-4, 4}};
+            for (int i = 0; i < walk.length; i++) {
+                int halfY = 2 * y - i;
+                int topCell = Math.floorDiv(halfY + 1, 2) - 1;
+                var pos = new BlockPos(mouth.getX() + walk[i][0], topCell, mouth.getZ() + walk[i][1]);
+                var state = level.getBlockState(pos);
+                boolean correct = (i & 1) == 0 ? state.is(Blocks.STONE_BRICKS)
+                        : state.is(Blocks.STONE_BRICK_SLAB) && state.getValue(SlabBlock.TYPE) == SlabType.BOTTOM;
+                if (!correct || IntStream.rangeClosed(1, 2).anyMatch(dy -> !level.isEmptyBlock(pos.above(dy)))) {
+                    helper.fail("第 " + i + " 列的铺面或净空不满足半格步行，期望顶面 " + halfY / 2.0 + " 实际 " + state);
+                }
+            }
+        } finally {
+            RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void naturalRoadUsesBiomeSlabsWithoutGlobalMaterials(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(-768, 0, -768));
+        level.getChunk(chunk.x, chunk.z);
+        var start = new BlockPos(chunk.getMinBlockX() + 4, level.getMinBuildHeight() + 8, chunk.getMinBlockZ() + 7);
+        var centers = IntStream.range(0, 8).mapToObj(i -> start.east(i).above(i < 4 ? 0 : 1)).toList();
+        var low = centers.get(3);
+        var biome = level.getBiome(low).unwrapKey().orElseThrow().location();
+        var naturalPreset = PresetService.findNaturalPresetForBiome(biome);
+        if (naturalPreset == null || naturalPreset.slabMaterials().isEmpty()) helper.fail("群系夹具应有自然路半砖 " + biome);
+        var segments = PathPostProcessor.rasterizeStations(centers, 3);
+        for (var station : segments) {
+            for (var column : station.positions()) {
+                level.setBlock(new BlockPos(column.getX(), start.getY() - 1, column.getZ()), Blocks.STONE.defaultBlockState(), 3);
+            }
+        }
+        // 只提供群系材料，正式铺路必须在存档的全局半砖列表为空时照样生成低侧半砖。
+        var road = new RoadData(3, 1, List.of(), List.of(), segments, List.of(),
+                centers.stream().map(BlockPos::getY).toList(), 1501L, 1502L);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            RoadShardStorage.addRoads(level, List.of(road));
+            PathFeature.replayLoadedChunk(level, chunk, 41);
+            var actual = level.getBlockState(low);
+            if (!RoadConstructionLedger.isComplete(level, chunk, fingerprint)
+                    || !(actual.getBlock() instanceof SlabBlock) || actual.getValue(SlabBlock.TYPE) != SlabType.BOTTOM
+                    || !PresetService.toBlockStatesFromIdsAllowEmpty(naturalPreset.slabMaterials()).stream()
+                    .anyMatch(state -> state.is(actual.getBlock()))) helper.fail("低侧应铺群系指定的底半砖，实际 " + actual);
+        } finally {
+            RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+}
