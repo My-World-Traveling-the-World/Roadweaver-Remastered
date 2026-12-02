@@ -217,18 +217,30 @@ public final class RoadDataValidator {
             }
         }
         int heightStepExceptions = 0;
+        int firstExcessStep = -1;
         for (int i = 1; i < segments.size(); i++) {
-            int heightStep = Math.abs(targetY.get(i) - targetY.get(i - 1));
+            long heightStep = Math.abs((long) targetY.get(i) - targetY.get(i - 1));
             if (heightStep > RoadConstants.MAX_HEIGHT_STEP && !protectedGap[i] && !protectedGap[i - 1]) {
-                if (++heightStepExceptions <= RoadConstants.MAX_HEIGHT_STEP_EXCEPTIONS) continue;
-                return ValidationResult.failure("invalid-height-step", i, segments.get(i).middlePos(),
-                        "previous=" + segments.get(i - 1).middlePos()
-                                + " previousTargetY=" + targetY.get(i - 1)
-                                + " targetY=" + targetY.get(i) + " heightStep=" + heightStep
-                                + " exceptions=" + heightStepExceptions);
+                // 两格过渡仍可由中间铺装列接平。更大的断层必须回炉选线，不能用末尾平滑改掉锁高。
+                if (heightStep > RoadConstants.MAX_HEIGHT_STEP + 1) {
+                    return heightStepFailure("height-step-over-hard-limit", segments, targetY, i, heightStep);
+                }
+                if (++heightStepExceptions == RoadConstants.MAX_HEIGHT_STEP_EXCEPTIONS + 1) firstExcessStep = i;
             }
         }
+        // 先找完整条路的硬断层，再触发短台阶修补，避免普通修坡改写后面的桥隧或锁高。
+        if (firstExcessStep > 0) {
+            return heightStepFailure("invalid-height-step", segments, targetY, firstExcessStep,
+                    Math.abs((long) targetY.get(firstExcessStep) - targetY.get(firstExcessStep - 1)));
+        }
         return ValidationResult.success();
+    }
+
+    private static ValidationResult heightStepFailure(String reason, List<RoadSegmentPlacement> segments,
+            List<Integer> targetY, int index, long heightStep) {
+        return ValidationResult.failure(reason, index, segments.get(index).middlePos(),
+                "previous=" + segments.get(index - 1).middlePos() + " previousTargetY=" + targetY.get(index - 1)
+                        + " targetY=" + targetY.get(index) + " heightStep=" + heightStep);
     }
 
     /** 只修路口连接带来的局部坡差，不重新搜索整条路线。
@@ -250,10 +262,18 @@ public final class RoadDataValidator {
 
     private static RoadData repairFinalHeightStepsImpl(RoadData road) {
         ValidationResult validation = validateFinalRoad(road);
-        if (validation.valid() || !"invalid-height-step".equals(validation.reason())
-                || validation.index() <= 0 || road == null || road.targetY() == null) {
+        if (validation.index() <= 0 || road == null || road.targetY() == null) {
             return road;
         }
+        if ("height-step-over-hard-limit".equals(validation.reason())) {
+            // 普通路仍可尝试调平，前提是保住两端标高。带跨度的断层须交回规划，不能靠抹平桥隧或加假缺口通过。
+            if (!road.spans().isEmpty()) return road;
+            RoadData smoothed = smoothAllOrdinaryHeightSteps(road);
+            return smoothed.targetY().getFirst().equals(road.targetY().getFirst())
+                    && smoothed.targetY().getLast().equals(road.targetY().getLast())
+                    && validateFinalRoad(smoothed).valid() ? smoothed : road;
+        }
+        if (!"invalid-height-step".equals(validation.reason())) return road;
 
         int last = road.targetY().size() - 1;
         for (int expansion = 0; expansion < 4; expansion++) {

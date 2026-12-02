@@ -58,7 +58,10 @@ class RoadReuseHeightTest {
     @Test void onlySameHeightRunsAreClaimedWhenGradesSeparateAndRejoin() {
         var owner = tunnel(64, Collections.nCopies(24, 64), SpanType.TUNNEL, 1, false);
         var heights = new ArrayList<>(Collections.nCopies(24, 64));
-        for (int i = 8; i < 16; i++) heights.set(i, 72);
+        // 口径是不同层能否共用。用合法缓坡分离和回接，避免八格断崖先触发纵断面拒绝。
+        heights.set(7, 65);
+        for (int i = 8; i < 16; i++) heights.set(i, 66);
+        heights.set(16, 65);
         var candidate = tunnel(64, heights, SpanType.TUNNEL, 3, false);
         var reused = new boolean[24];
         RoadPhysicalReuseNormalizer.markPhysicalReuse(owner, candidate, reused);

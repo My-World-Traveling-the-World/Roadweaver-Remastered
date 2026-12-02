@@ -124,9 +124,11 @@ class ConstructionBudgetWiringTest {
         // 结案行为有意改变：只有该路的拒建才能停止重试，且施工返回值仍表示真实落块。
         var finish = compact(live.get("finish").getFirst());
         assertTrue(finish.contains(compact(notify)));
-        assertTrue(finish.contains(compact("if(!gapRepairApplied&&!refusalWriteFailed&&!refusals.isEmpty())")));
-        assertTrue(finish.contains(compact("for(long roadFingerprint : refusals.keySet()){if(incompleteRoads.contains(roadFingerprint)){"
-                +"markCurrentConstruction(roadFingerprint,()->RoadConstructionLedger.markAbandoned(server,currentChunk,roadFingerprint));")));
+        // 结案须受写盘结果与本道路是否完成约束。拒建分类由正式回填的落块测试验收。
+        assertTrue(finish.contains(compact("if(!refusalWriteFailed&&!refusals.isEmpty())")));
+        assertTrue(finish.contains(compact("incompleteRoads.contains(roadFingerprint)")));
+        assertTrue(finish.contains(compact("markCurrentConstruction(roadFingerprint,"
+                +"()->RoadConstructionLedger.markAbandoned(server,currentChunk,roadFingerprint));")));
         assertTrue(finish.endsWith(compact("return !completedRoads.isEmpty();}")));
         assertFalse(finish.contains("RoadConstructionLedger.markComplete("));
         same.accept("release",original.getFinallyBlock().toString());

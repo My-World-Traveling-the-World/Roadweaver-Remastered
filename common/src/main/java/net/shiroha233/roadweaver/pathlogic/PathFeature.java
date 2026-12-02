@@ -245,11 +245,14 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             //   那个类 2026-11-15 已作为死代码物理删除 —— 它从来没被接线，所以
             //   「开局校验会抛异常」这条风险现在不存在。① 的死循环风险仍然成立。）
             Set<Long> abandoned = Set.of();
-            if (!gapRepairApplied && !refusalWriteFailed && !refusals.isEmpty()) {
+            if (!refusalWriteFailed && !refusals.isEmpty()) {
                 abandoned = new HashSet<>();
-                for (long roadFingerprint : refusals.keySet()) {
+                for (var refusal : refusals.values()) {
+                    long roadFingerprint = refusal.fingerprint();
                     // 同区块的道路独立结案，拒建记录不得连带终止未给出原因的其它道路。
-                    if (incompleteRoads.contains(roadFingerprint)) {
+                    // 若已提交保护缺口，仍可按重放后查实的填方超限结案，免得同一断口再次入队。
+                    if (incompleteRoads.contains(roadFingerprint)
+                            && (!gapRepairApplied || refusal.stations().values().stream().anyMatch(PathFeature::isTerrainFillFailure))) {
                         markCurrentConstruction(roadFingerprint,
                                 () -> RoadConstructionLedger.markAbandoned(server, currentChunk, roadFingerprint));
                         abandoned.add(roadFingerprint);
@@ -338,8 +341,14 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         if (refusals.isEmpty()) return RefusalRepair.NO_REPLACEMENT;
         var reports = new LinkedHashMap<Long, java.util.function.UnaryOperator<RoadData>>(refusals.size());
         for (var accumulator : refusals.values()) {
-            if (!accumulator.stations().isEmpty()) {
-                var report = new ConstructionGapReport(accumulator.road(), List.copyOf(accumulator.stations().keySet()));
+            if (accumulator.stations().isEmpty()) continue;
+            // 超预算的地形断口要留在未完工证据里。跳过这些站会让重放把断路记成已完工。
+            var gapStations = accumulator.stations().entrySet().stream()
+                    .filter(entry -> !isTerrainFillFailure(entry.getValue()))
+                    .map(Map.Entry::getKey)
+                    .toList();
+            if (!gapStations.isEmpty()) {
+                var report = new ConstructionGapReport(accumulator.road(), gapStations);
                 reports.put(accumulator.fingerprint(), report::mergeInto);
             }
         }
@@ -355,6 +364,10 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             LOGGER.warn("【施工拒绝缺口写入失败】 区块涉及道路={}", refusals.keySet(), failure);
             return RefusalRepair.WRITE_FAILED;
         }
+    }
+
+    private static boolean isTerrainFillFailure(String reason) {
+        return "fill-too-deep".equals(reason) || "fill-too-deep-center".equals(reason);
     }
 
     /** 道路切片含临时共用跨度，按冻结的存档输入合并拒建。 */

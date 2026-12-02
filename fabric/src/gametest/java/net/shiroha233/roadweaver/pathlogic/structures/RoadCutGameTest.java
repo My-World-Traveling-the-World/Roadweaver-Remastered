@@ -36,7 +36,8 @@ public final class RoadCutGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void shallowCutRespectsTheStampFootprintAndPavesAcrossChunks(GameTestHelper helper) {
         var level = helper.getLevel();
-        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO));
+        // 路堑会跨区块改地形，避开同批 GameTest 的命令块和其它试样。
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(512, 0, -512));
         var next = new ChunkPos(chunk.x + 1, chunk.z);
         var source = level.getChunkSource();
         int x = chunk.getMinBlockX() + 8, z = chunk.getMinBlockZ() + 8;

@@ -204,4 +204,26 @@ class RoadDataValidatorFailureModesTest {
                         + "若这里红了，说明容忍窗口被收掉，正常合并出来的路会被整条丢弃。"
                         + "实际 reason=" + r.reason() + " detail=" + r.detail());
     }
+
+    @Test
+    void 首次高度跳变也不能越过硬上限() {
+        RoadData base = road(11);
+        for (int delta : new int[]{3, -15, 30}) {
+            // 只留一次跳变，证明不是靠例外次数耗尽才拒绝断崖。
+            List<Integer> heights = new ArrayList<>(base.targetY());
+            for (int i = 5; i < heights.size(); i++) heights.set(i, 64 + delta);
+            RoadData cliff = withSegments(base, base.roadSegmentList(), heights, List.of());
+            var result = RoadDataValidator.validateFinalRoad(cliff);
+            assertFalse(result.valid());
+            assertEquals("height-step-over-hard-limit", result.reason());
+            assertEquals(5, result.index());
+            assertEquals(heights, RoadDataValidator.normalizeLegacyRoad(cliff).targetY(),
+                    "读盘时仍保留旧档纵断面");
+            var repaired = RoadDataValidator.repairFinalHeightSteps(cliff);
+            assertEquals(heights.getFirst(), repaired.targetY().getFirst(), "不能移走低位或高位的起点");
+            assertEquals(heights.getLast(), repaired.targetY().getLast(), "不能移走低位或高位的终点");
+            assertEquals(delta == 3, RoadDataValidator.isValidFinalRoad(repaired),
+                    "只有长度够用时才能在原锁高间接坡");
+        }
+    }
 }
