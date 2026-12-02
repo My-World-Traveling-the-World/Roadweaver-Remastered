@@ -503,14 +503,19 @@ final class CoarseSurfacePreferenceTest {
     }
 
     private void assertHighGateSelection(boolean originalIsBuildable) {
-        assertHighGateSelection(originalIsBuildable, false);
+        assertHighGateSelection(originalIsBuildable, false, false);
     }
 
     @Test void replayKeepsTheMeasuredClimbDeficitOfTheSelectedDraft() {
-        assertHighGateSelection(false, true);
+        assertHighGateSelection(false, true, false);
     }
 
-    private void assertHighGateSelection(boolean originalIsBuildable, boolean replay) {
+    @Test void timedOutComparisonsKeepFeasibleDraftsAndRecheckIncompleteClimbs() {
+        assertHighGateSelection(true, true, true);
+        assertHighGateSelection(false, true, true);
+    }
+
+    private void assertHighGateSelection(boolean originalIsBuildable, boolean replay, boolean timedOut) {
         var grid = config();
         grid.setPathGridStep(4);
         var terrain = new QuantizedSlope(x -> x == 16 ? 63 : 64, 24, 4);
@@ -528,12 +533,14 @@ final class CoarseSurfacePreferenceTest {
             Supplier<List<BlockPos>> search = () -> RawPathSearch.solveWithVillageLandings(null, connection, grid,
                     null, terrain, village, outside, 4, (a, b, width, level, cache, field, cfg) -> {
                         // 同一地形里旧口可平接时，才应放弃这个已经确认但太高的新村口。
+                        if (timedOut && !a.equals(village)) RawPathSearch.markIncompleteSearch();
                         if (a.equals(village) && !originalIsBuildable) return null;
                         return PathResult.raw(IntStream.rangeClosed(0, a.getX() / 4).map(i -> a.getX() - 4 * i)
                                 .mapToObj(x -> new BlockPos(x, field.height(x, 0), 0)).toList());
                     },
                     streams, box, null, point -> point.getX() == 16 && point.getZ() == 0 ? 76 : null);
-            var draft = replay ? assertClimbDeficitReplay(connection, search) : RawPathSearch.measure(search);
+            var draft = replay ? assertClimbDeficitReplay(connection, search, !timedOut || originalIsBuildable)
+                    : RawPathSearch.measure(search);
             assertNotNull(draft.path());
             assertEquals(outside, draft.path().getLast());
             if (originalIsBuildable) {
@@ -550,7 +557,7 @@ final class CoarseSurfacePreferenceTest {
     }
 
     private static RawPathSearch.Draft assertClimbDeficitReplay(StructureConnection connection,
-                                                                Supplier<List<BlockPos>> search) {
+            Supplier<List<BlockPos>> search, boolean expectReplay) {
         var bounds = CoarseRegionBounds.aligned(ResourceLocation.withDefaultNamespace("overworld"), 0, -4, 32, 4, 4);
         var terrain = new CoarseTerrainRegion.SolveTerrain(bounds, 63, Map.of());
         var protection = new PlanningSnapshot(Set.of(), Map.of(), Set.of(), Set.of(), Set.of(), LongSet.of(1), 3);
@@ -565,11 +572,11 @@ final class CoarseSurfacePreferenceTest {
                         () -> reuse.apply(search))));
         var second = RouteProfileTendency.evaluate(connection, RouteProfileTendency.Tendency.BRIDGE_FIRST,
                 () -> RawPathSearch.measure(() -> memo.inPass(true, null, terrain, "step4",
-                        () -> reuse.apply(() -> fail("输入一致时不应再求一次原宽度走廊")))));
-        assertTrue(first.result().needsWiderSearch(), "夹具必须真的需要扩廊");
+                        () -> reuse.apply(expectReplay
+                                ? () -> fail("已完成粗稿在输入一致时应复用") : search))));
         assertEquals(first.result(), second.result());
         assertEquals(first.tendency(), second.tendency());
-        assertEquals(1, memo.draftHits());
+        assertEquals(expectReplay ? 1 : 0, memo.draftHits());
         return second.result();
     }
 

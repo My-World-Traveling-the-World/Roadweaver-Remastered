@@ -59,6 +59,12 @@ public final class InitialBandSolveReuse {
         if (pass != null) pass.incomplete()[0] = true;
     }
 
+    /** 零亏损的入选草稿沿用开局复核原有的复用规则。 */
+    public static void allowFeasibleDraftCapture() {
+        Pass pass = current();
+        if (pass != null) pass.incomplete()[0] = false;
+    }
+
     private record Endpoints(BlockPos from, BlockPos to) {}
     private record Draft(CoarseTerrainRegion.SolveTerrain terrain, String config,
                          PlanningSnapshot structures, long trees, Runnable restoreProfile,

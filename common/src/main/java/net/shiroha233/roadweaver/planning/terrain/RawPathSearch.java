@@ -261,8 +261,12 @@ final class RawPathSearch {
     private static List<BlockPos> publishDraft(Draft draft) {
         double[] measured = DRAFT_DEFICIT.get();
         if (measured != null) measured[0] = draft.deficit();
-        // 无可靠度量的草稿不复用。有限亏损仍可按原规则继续扩廊求解。
-        if (!Double.isFinite(draft.deficit())) markIncompleteSearch();
+        // 零亏损草稿沿用旧的复用条件。只有带亏损的草稿须证明候选比较没有超时。
+        if (draft.path() != null && draft.deficit() == 0.0D) {
+            InitialBandSolveReuse.allowFeasibleDraftCapture();
+        } else if (!Double.isFinite(draft.deficit())) {
+            markIncompleteSearch();
+        }
         return draft.path();
     }
 
