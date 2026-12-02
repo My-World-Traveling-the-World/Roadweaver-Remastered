@@ -81,6 +81,39 @@ final class RoadProfileRecoveryTest {
         assertSame(road.getLast(), replacement.getLast());
     }
 
+    @Test void narrowDryMouthBeyondTheNearSearchWorksFromEitherDirection() {
+        var village = new BoundingBox(0, 0, 0, 16, 100, 40);
+        var original = new BlockPos(-1, 64, 8);
+        var gate = new BlockPos(-1, 64, 33);
+        var line = IntStream.rangeClosed(0, 84)
+                .mapToObj(i -> new BlockPos(-1 - i, 64, Math.min(33, 8 + i))).toList();
+        var road = PathPostProcessor.rasterizeStations(line, 3);
+        // 村界同侧只有三格宽的岸口，中心以外的两列也必须是干地。
+        CulvertPlanner.Probe water = (x, z) -> x == -1 && Math.abs(z - 33) > 1
+                ? CulvertPlanner.Water.wet(63, 40) : CulvertPlanner.Water.dry();
+        for (boolean fromStart : new boolean[]{true, false}) {
+            var input = fromStart ? road : road.reversed();
+            int endpoint = fromStart ? 0 : input.size() - 1;
+            assertEquals(original, input.get(endpoint).middlePos());
+            var fault = assertThrows(ProfileConflict.Rejected.class, () -> entranceProfile(input, water, (x, z) -> 64));
+            assertEquals(ProfileConflict.Reason.LOCKED_HEIGHT, fault.conflict().reason());
+            assertEquals(endpoint, fault.conflict().station());
+            var result = RoadProfileRecovery.solve(input, 3, path -> entranceProfile(path, water, (x, z) -> 64),
+                    (path, conflict, accept) -> VillageDryApproach.tryEnd(path, fromStart, 3, village,
+                            water, (x, z) -> 64, accept),
+                    (path, station, conflict, accept) -> fail("全幅旱口可接通，应在局部绕行前通过纵断面"));
+            var mouth = fromStart ? result.segments().getFirst() : result.segments().getLast();
+            assertEquals(gate, mouth.middlePos());
+            assertEquals(List.of(32, 33, 34), mouth.positions().stream().map(BlockPos::getZ).distinct().sorted().toList(),
+                    "原面旱口要保留横跨三格的路幅");
+            assertTrue(mouth.positions().stream().noneMatch(p -> water.at(p.getX(), p.getZ()).water()));
+            assertTrue(result.segments().stream().flatMap(s -> s.positions().stream()).noneMatch(village::isInside));
+            assertSame(fromStart ? input.getLast() : input.getFirst(),
+                    fromStart ? result.segments().getLast() : result.segments().getFirst());
+            assertEquals(64, fromStart ? result.heights().getFirst() : result.heights().getLast());
+        }
+    }
+
     @Test void lateWaterConflictPublishesTheNewMouthAndTheSolvedProfile() {
         var stations = villageLine();
         var gap = new RoadSpan(stations.get(11).middlePos(), stations.get(12).middlePos(), SpanType.PROTECTED_GAP);

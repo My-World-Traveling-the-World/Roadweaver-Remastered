@@ -199,6 +199,8 @@ final class VillageDryApproach {
     // 换侧只替换有限的端部，避免村庄另一面的旱口把整条路线拖入重新规划。
     private static final int MAX_ALTERNATE_LEAD = 192;
     private static final int ALTERNATE_SAMPLE_STEP = 4;
+    // 旱岸较远时仍只用少量候选跑完整纵断面。
+    private static final int PROFILE_TRIES = 4;
 
     private VillageDryApproach() {}
 
@@ -227,19 +229,37 @@ final class VillageDryApproach {
         int join = Math.min(road.size() / 3, RADIUS);
         int index = fromStart ? join : road.size() - 1 - join;
         var anchor = road.get(index).middlePos();
+        var nearby = trySameFace(road, fromStart, width, village, original, end, index, water, height, accept,
+                1, RADIUS);
+        if (nearby != road) return nearby;
+        var alternate = tryAlternateFaces(road, fromStart, width, village, original, anchor, water, height, accept);
+        if (alternate != road) return alternate;
+        // 两轮近口都失败后再沿原面搜远岸。逐列检查能找到恰好够放全路幅的窄口。
+        return trySameFace(road, fromStart, width, village, original, end, index, water, height, accept,
+                RADIUS + 1, MAX_ALTERNATE_LEAD);
+    }
+
+    private static List<RoadSegmentPlacement> trySameFace(List<RoadSegmentPlacement> road, boolean fromStart,
+            int width, BoundingBox village, Face face, BlockPos end, int index, CulvertPlanner.Probe water,
+            ToIntBiFunction<Integer, Integer> height, Predicate<List<RoadSegmentPlacement>> accept,
+            int nearOffset, int farOffset) {
+        var anchor = road.get(index).middlePos();
+        if (!face.outside(anchor)) return road;
         int checked = 0;
-        for (int offset = 1; offset <= RADIUS; offset++) {
-            for (int sign = -1; sign <= 1 && checked < 4; sign += 2) {
-                int side = original.along(end) + offset * sign;
-                if (!original.containsAlong(village, side)) continue;
-                var candidate = candidate(road, fromStart, width, village, original, side, index, water, height);
+        for (int offset = nearOffset; offset <= farOffset; offset++) {
+            for (int sign = -1; sign <= 1; sign += 2) {
+                int side = face.along(end) + offset * sign;
+                if (!face.containsAlong(village, side)) continue;
+                var bank = face.position(side, 0);
+                if (Math.abs(bank.getX() - anchor.getX()) + Math.abs(bank.getZ() - anchor.getZ())
+                        > MAX_ALTERNATE_LEAD) continue;
+                var candidate = candidate(road, fromStart, width, village, face, side, index, water, height);
                 if (candidate == null) continue;
                 if (accept.test(candidate)) return candidate;
-                checked++;
+                if (++checked >= PROFILE_TRIES) return road;
             }
-            if (checked >= 4) break;
         }
-        return tryAlternateFaces(road, fromStart, width, village, original, anchor, water, height, accept);
+        return road;
     }
 
     private static List<RoadSegmentPlacement> tryAlternateFaces(List<RoadSegmentPlacement> road, boolean fromStart,
@@ -263,7 +283,7 @@ final class VillageDryApproach {
                     var candidate = candidate(road, fromStart, width, village, face, side, index, water, height);
                     if (candidate == null) continue;
                     if (accept.test(candidate)) return candidate;
-                    if (++checked >= 4) return road;
+                    if (++checked >= PROFILE_TRIES) return road;
                 }
             }
         }
@@ -296,14 +316,14 @@ final class VillageDryApproach {
         }
         // 先比较实际旱地高度。控制全路线复算次数，同时留一个低口在邻面的机会。
         options.sort(Comparator.comparingInt(LowerMouth::height).thenComparingInt(LowerMouth::distance));
-        var tried = new ArrayList<LowerMouth>(4);
+        var tried = new ArrayList<LowerMouth>(PROFILE_TRIES);
         for (var option : options) {
             if (tried.stream().anyMatch(m -> m.face().equals(option.face()) && Math.abs(m.side() - option.side()) < 8)) continue;
             var candidate = candidate(road, fromStart, width, village, option.face(), option.side(), option.join(), water, height);
             if (candidate == null) continue;
             if (accept.test(candidate)) return candidate;
             tried.add(option);
-            if (tried.size() == 4) break;
+            if (tried.size() == PROFILE_TRIES) break;
         }
         return road;
     }
