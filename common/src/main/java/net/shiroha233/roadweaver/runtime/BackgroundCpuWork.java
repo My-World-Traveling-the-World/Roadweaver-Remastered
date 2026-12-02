@@ -31,7 +31,7 @@ public final class BackgroundCpuWork {
         Scope scope = scope();
         AtomicBoolean workerStarted = new AtomicBoolean();
         AtomicLong searchStarted = new AtomicLong();
-        // 自有 FutureTask 才能把 cancel(true) 送到实际线程；公共池的 ForkJoinTask 只改取消状态。
+        // 自有 FutureTask 将超时中断传给实际搜索线程，使该搜索尽快释放许可。
         FutureTask<T> future = new FutureTask<>(() -> {
             workerStarted.set(true);
             return callUnit(scope, () -> {

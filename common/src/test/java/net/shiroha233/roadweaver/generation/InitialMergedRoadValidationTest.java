@@ -14,11 +14,43 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class InitialMergedRoadValidationTest {
+    @Test
+    void failedHeightPrefetchLeavesOtherBatchesAndRoadPlanningAvailable() {
+        var failed = CompletableFuture.failedFuture(new IllegalStateException("sample batch failed"));
+        var ready = CompletableFuture.completedFuture(7);
+        var waited = new ArrayList<Future<?>>();
+        // 保留故障批次之外的预取结果，逐路精采入口才有机会继续执行。
+        int missed = InitialRouteSubmitOps.awaitHeightPrefetch(List.of(failed, ready), future -> {
+            waited.add(future);
+            future.get();
+        }, () -> false, "4");
+        assertEquals(1, missed);
+        assertEquals(List.of(failed, ready), waited);
+        assertEquals(7, ready.join());
+    }
+
+    @Test
+    void stoppingDuringHeightPrefetchCancelsTheRemainingBatch() {
+        var current = new CompletableFuture<>();
+        var pending = new CompletableFuture<>();
+        var stopped = new java.util.concurrent.atomic.AtomicBoolean();
+        assertThrows(CancellationException.class, () -> InitialRouteSubmitOps.awaitHeightPrefetch(
+                List.of(current, pending), future -> {
+                    assertSame(current, future);
+                    stopped.set(true);
+                    throw new CancellationException("world stopped while sampling");
+                }, stopped::get, "4"));
+        assertTrue(current.isCancelled());
+        assertTrue(pending.isCancelled());
+    }
+
     @Test
     void batchCollectorPumpsQueuedServerWorkBeforeReadingResult() {
         var key = PlannedPathKey.of(BlockPos.ZERO, new BlockPos(20, 64, 0));

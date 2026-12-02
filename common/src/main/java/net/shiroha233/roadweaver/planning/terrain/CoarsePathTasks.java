@@ -19,10 +19,10 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 final class CoarsePathTasks {
-    // 普通父任务在共享池，开局父任务也可能在 INITIAL；后者借用已有公共计算池，避免同池互等。
+    // INITIAL 父任务等待独立粗搜池，避免超时打断精采并行流所用的公共线程。
     static final CoarsePathTasks DEFAULT = new CoarsePathTasks(
             ThreadPoolManager.roleExecutor(ThreadPoolManager.TaskRole.INITIAL),
-            java.util.concurrent.ForkJoinPool.commonPool());
+            ThreadPoolManager.roleExecutor(ThreadPoolManager.TaskRole.COARSE));
     private final ExecutorService workers;
     private final ExecutorService nestedWorkers;
 

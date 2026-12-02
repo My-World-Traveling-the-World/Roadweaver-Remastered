@@ -419,7 +419,9 @@ public final class RuntimeLoadPolicy {
     static void beforeTask(ThreadPoolManager.TaskRole role, java.util.function.BooleanSupplier cancelled) {
         cancelIfStopping();
         if (cancelled.getAsBoolean()) throw new CancellationException("task scope expired before admission");
-        if (role == ThreadPoolManager.TaskRole.INITIAL || InitialGenManager.isActive()) return;
+        // 粗搜专池的实际单元按提交方角色领预算，不能在这道闸门里提前占用搜索时限。
+        if (role == ThreadPoolManager.TaskRole.INITIAL || role == ThreadPoolManager.TaskRole.COARSE
+                || InitialGenManager.isActive()) return;
         if (role == ThreadPoolManager.TaskRole.MAP) {
             beforeMapUnit(cancelled);
             return;

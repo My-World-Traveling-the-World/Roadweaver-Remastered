@@ -63,6 +63,7 @@ public final class ThreadPoolManager {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
 
     private static final AtomicReference<ThreadPoolExecutor> INITIAL_WORKERS = new AtomicReference<>();
+    private static final AtomicReference<ThreadPoolExecutor> COARSE_WORKERS = new AtomicReference<>();
     private static final AtomicReference<ThreadPoolExecutor> SHARED_EXEC = new AtomicReference<>();
     private static final AtomicReference<ThreadPoolExecutor> STRUCTURE_WORKERS = new AtomicReference<>();
     private static final AtomicReference<ThreadPoolExecutor> SNAPSHOT_WORKERS = new AtomicReference<>();
@@ -108,6 +109,7 @@ public final class ThreadPoolManager {
                 runtimeAdaptiveThreads = resolveSharedWorkerThreads();
                 chunkySupplyThreads = 0;
                 rebuildInitialPool(startupProfile.roadWorkers());
+                rebuildCoarsePool(startupProfile.coarseWorkers());
                 rebuildSharedPool(runtimeAdaptiveThreads);
                 rebuildStructurePool(startupProfile.structureWorkers());
                 rebuildSnapshotPool();
@@ -131,7 +133,7 @@ public final class ThreadPoolManager {
         synchronized (ThreadPoolManager.class) {
             EPOCH.incrementAndGet(); chunkySupplyThreads = 0;
             closing = java.util.stream.Stream.of(
-                    INITIAL_WORKERS.getAndSet(null), SHARED_EXEC.getAndSet(null),
+                    INITIAL_WORKERS.getAndSet(null), COARSE_WORKERS.getAndSet(null), SHARED_EXEC.getAndSet(null),
                     STRUCTURE_WORKERS.getAndSet(null), SNAPSHOT_WORKERS.getAndSet(null),
                     MAP_WORKERS.getAndSet(null), MAP_READ_WORKERS.getAndSet(null))
                     .filter(java.util.Objects::nonNull).toList();
@@ -429,15 +431,14 @@ public final class ThreadPoolManager {
      *   roleExecutor(role)   ← 对外门面：11 个角色**每个都有**一个 RoleExecutorService
      *                          （它自己再决定落到哪个物理池）
      *   executorFor(role)    ← 内部实现：这个角色该落到哪个**物理** ThreadPoolExecutor。
-     *                          只显式列出 5 个「有独立物理池」的角色，
+     *                          只显式列出 6 个「有独立物理池」的角色，
      *                          其余 default -&gt; sharedExecutor() 是**有意的**
      * </pre>
      *
      * <p>Future 使用 submit/execute；CompletableFuture 使用本类 runAsync/supplyAsync，
      * JDK 的不透明异步包装会明确拒收，避免停服时无法结束其关联结果。</p>
      *
-     * <p>物理池共 **6 个**：INITIAL / MAP_READ / STRUCTURE / SNAPSHOT / MAP 五个专用
-     * + SHARED 一个共享兜底，与 6 个 {@code *_WORKERS} / {@code SHARED_EXEC} 引用一一对应。</p>
+     * <p>COARSE 专池供 INITIAL 父任务等待，避免同池互等，并隔开粗搜中断与公共池的精细采样。</p>
      */
     public static ExecutorService roleExecutor(TaskRole role) {
         return switch (role == null ? TaskRole.PLANNING : role) {
@@ -493,7 +494,7 @@ public final class ThreadPoolManager {
         List<ThreadPoolExecutor> pools;
         synchronized (ThreadPoolManager.class) {
             epoch = EPOCH.incrementAndGet();
-            pools = java.util.stream.Stream.of(INITIAL_WORKERS.get(), SHARED_EXEC.get(), STRUCTURE_WORKERS.get(),
+            pools = java.util.stream.Stream.of(INITIAL_WORKERS.get(), COARSE_WORKERS.get(), SHARED_EXEC.get(), STRUCTURE_WORKERS.get(),
                     SNAPSHOT_WORKERS.get(), MAP_WORKERS.get(), MAP_READ_WORKERS.get())
                     .filter(java.util.Objects::nonNull).toList();
         }
@@ -559,6 +560,7 @@ public final class ThreadPoolManager {
     private static ThreadPoolExecutor executorFor(TaskRole role) {
         return switch (role == null ? TaskRole.PLANNING : role) {
             case INITIAL -> initialExecutor();
+            case COARSE -> coarseExecutor();
             case MAP_READ -> mapReadExecutor();
             case STRUCTURE -> structureExecutor();
             case SNAPSHOT -> snapshotExecutor();
@@ -602,6 +604,24 @@ public final class ThreadPoolManager {
                 }
             }
             return e;
+        } finally { PoolRetirements.drain(); }
+    }
+
+    private static ThreadPoolExecutor coarseExecutor() {
+        try {
+            if (RoadLifecycle.isStopping()) throw new RejectedExecutionException("RoadWeaver is stopping");
+            ThreadPoolExecutor pool = COARSE_WORKERS.get();
+            if (pool == null || pool.isShutdown()) {
+                synchronized (ThreadPoolManager.class) {
+                    pool = COARSE_WORKERS.get();
+                    if (pool == null || pool.isShutdown()) {
+                        if (RoadLifecycle.isStopping()) throw new RejectedExecutionException("RoadWeaver is stopping");
+                        rebuildCoarsePool(startupCoarseThreadCapacity());
+                        pool = COARSE_WORKERS.get();
+                    }
+                }
+            }
+            return pool;
         } finally { PoolRetirements.drain(); }
     }
 
@@ -707,6 +727,15 @@ public final class ThreadPoolManager {
         ));
     }
 
+    private static void rebuildCoarsePool(int threads) {
+        // 专用平台线程在执行下一任务前恢复中断状态，粗搜可继续响应真实的 Future 取消。
+        shutdownQuietly(COARSE_WORKERS.get());
+        LifecycleWorkerPool pool = new LifecycleWorkerPool(threads, threads, 30L, TimeUnit.SECONDS,
+                new PriorityBlockingQueue<>(), namedFactory("RW-Coarse"));
+        pool.allowCoreThreadTimeOut(true);
+        COARSE_WORKERS.set(pool);
+    }
+
     private static void rebuildSharedPool(int threads) {
         shutdownQuietly(SHARED_EXEC.get());
         SHARED_EXEC.set(new LifecycleWorkerPool(
@@ -781,7 +810,7 @@ public final class ThreadPoolManager {
             // 的既定取舍一致。仅提升优先级，不改变生成并发上限。
             if (MAP_PRIORITY_PREFIXES.contains(prefix)) {
                 t.setPriority(Thread.NORM_PRIORITY);
-            } else if (!"RW-Initial".equals(prefix)) {
+            } else if (!"RW-Initial".equals(prefix) && !"RW-Coarse".equals(prefix)) {
                 t.setPriority(Math.max(Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 2));
             }
             return t;
@@ -900,6 +929,7 @@ public final class ThreadPoolManager {
     private static ThreadPoolExecutor existingExecutorFor(TaskRole role) {
         return switch (role == null ? TaskRole.PLANNING : role) {
             case INITIAL -> INITIAL_WORKERS.get();
+            case COARSE -> COARSE_WORKERS.get();
             case MAP_READ -> MAP_READ_WORKERS.get();
             case STRUCTURE -> STRUCTURE_WORKERS.get();
             case SNAPSHOT -> SNAPSHOT_WORKERS.get();

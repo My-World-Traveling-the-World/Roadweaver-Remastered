@@ -170,7 +170,8 @@ class CoarsePathTasksTest {
             parent = ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
                 assertEquals(ThreadPoolManager.TaskRole.INITIAL, ThreadPoolManager.currentTaskRole());
                 child.set(CoarsePathTasks.DEFAULT.submit(() -> {
-                    assertNull(ThreadPoolManager.currentTaskRole(), "同池父任务的子搜索必须在独立执行边界运行");
+                    assertEquals(ThreadPoolManager.TaskRole.COARSE, ThreadPoolManager.currentTaskRole(),
+                            "INITIAL 父任务可等待独立的粗搜池");
                     assertEquals(startup ? 0 : 1, active().get()); return PATH;
                 }));
                 return child.get().get(3, TimeUnit.SECONDS);
@@ -184,30 +185,40 @@ class CoarsePathTasksTest {
         }
     }
 
-    @Test void cancellingCommonPoolChildInterruptsActualSearch() throws Exception {
+    @Test void replayTimeoutInterruptsItsSearchAndLeavesPrecisionSamplingAvailable() throws Exception {
         CountDownLatch entered = new CountDownLatch(1), interrupted = new CountDownLatch(1);
+        CountDownLatch exited = new CountDownLatch(1);
         AtomicReference<Future<List<BlockPos>>> child = new AtomicReference<>();
         AtomicReference<Thread> searchThread = new AtomicReference<>();
+        AtomicInteger sampled = new AtomicInteger();
+        RuntimeLoadPolicy.setChunkyPreflightActive(true);
         var parent = ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
             child.set(CoarsePathTasks.DEFAULT.submit(() -> {
                 searchThread.set(Thread.currentThread()); entered.countDown();
                 try { new CountDownLatch(1).await(); return PATH; }
-                catch (InterruptedException stop) { interrupted.countDown(); throw stop; }
+                catch (InterruptedException stop) {
+                    // 模拟下游查询恢复中断再返回，粗搜留下的线程状态不得传给精采。
+                    Thread.currentThread().interrupt();
+                    interrupted.countDown();
+                    throw stop;
+                } finally { exited.countDown(); }
             }));
-            return child.get().get();
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            var results = CoarsePathTasks.collect(twoPaths(child.get(), CompletableFuture.completedFuture(PATH)),
+                    1, true, true, ignored -> {});
+            assertEquals(Set.of("first"), results.timedOut());
+            assertTrue(interrupted.await(2, TimeUnit.SECONDS), "超时必须打断实际搜索");
+            assertTrue(exited.await(2, TimeUnit.SECONDS));
+            BackgroundCpuWork.parallel(64, index -> sampled.incrementAndGet());
+            return results.finished().get("sibling");
         });
         try {
-            assertTrue(entered.await(3, TimeUnit.SECONDS));
-            assertTrue(child.get().cancel(true));
-            assertTrue(interrupted.await(2, TimeUnit.SECONDS), "取消 Future 必须打断实际搜索，而不只是修改 ForkJoinTask 状态");
+            assertSame(PATH, parent.get(7, TimeUnit.SECONDS));
+            assertEquals(64, sampled.get());
+            assertFalse(searchThread.get() instanceof ForkJoinWorkerThread, "可中断任务不能占用精采使用的公共线程");
         } finally {
-            // 负控也必须清掉真正的公共池任务，不能留下一个标记 cancelled 却仍持许可的任务。
-            if (searchThread.get() != null) searchThread.get().interrupt();
             if (child.get() != null) child.get().cancel(true);
             parent.cancel(true);
-            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            while (active().get() != 0 && System.nanoTime() < until) Thread.yield();
-            assertEquals(0, active().get());
         }
     }
 

@@ -49,6 +49,7 @@ import net.shiroha233.roadweaver.planning.RoadPlanningService;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.planning.ConnectionFallbackService;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
+import net.shiroha233.roadweaver.runtime.BackgroundCpuWork;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.structures.placement.SpawnCabinPlacer;
 import org.slf4j.Logger;
@@ -67,6 +68,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 // 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.generation.InitialGenManager.*;
@@ -241,6 +243,7 @@ public final class InitialRouteSubmitOps {
         final int routeCount = routes;
         final List<BlockPos> prefetchPositions = List.copyOf(positions);
         final String prefetchStep = step == null ? "default" : step.toString();
+        var cancelled = BackgroundCpuWork.captureCancellation();
         long startedAt = System.nanoTime();
         AccurateHeightSampler sampler = AccurateHeightSampler.create(level);
         final int batchCount = (prefetchPositions.size() + INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS - 1)
@@ -271,20 +274,48 @@ public final class InitialRouteSubmitOps {
                         sampler.backendName(), sampler.deviceName());
             }));
         }
-        for (Future<?> future : prefetchFutures) {
-            try {
-                awaitInitialFuture(level, future);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted during initial precise height prefetch", interrupted);
-            } catch (ExecutionException failure) {
-                throw new IllegalStateException("Initial precise height prefetch batch failed", failure.getCause());
-            }
-        }
-        LOGGER.info("【初始精确高度预取结束】 " + "RoadWeaver initial precise height prefetch complete: step={} routes={} uniqueColumns={} elapsedMs={} backend={} device={}",
+        int missed = awaitHeightPrefetch(prefetchFutures, future -> awaitInitialFuture(level, future),
+                cancelled, prefetchStep);
+        LOGGER.info("【初始精确高度预取结束】 " + "RoadWeaver initial precise height prefetch complete: step={} routes={} uniqueColumns={} elapsedMs={} backend={} device={} missedBatches={}",
                 prefetchStep, routeCount, prefetchPositions.size(),
                 (System.nanoTime() - startedAt) / 1_000_000L,
-                sampler.backendName(), sampler.deviceName());
+                sampler.backendName(), sampler.deviceName(), missed);
+    }
+
+    @FunctionalInterface
+    interface PrefetchWait {
+        void await(Future<?> future) throws InterruptedException, ExecutionException;
+    }
+
+    /** 高度预取只填共享缓存。单个预取失败后，逐路精采仍会采齐该路实际需要的列。 */
+    static int awaitHeightPrefetch(List<? extends Future<?>> futures, PrefetchWait wait,
+                                  BooleanSupplier cancelled, String step) {
+        int missed = 0;
+        boolean complete = false;
+        try {
+            for (int i = 0; i < futures.size(); i++) {
+                if (cancelled.getAsBoolean()) throw new CancellationException("开局精采预取已取消");
+                try {
+                    wait.await(futures.get(i));
+                } catch (ExecutionException | CancellationException failed) {
+                    if (cancelled.getAsBoolean()) throw new CancellationException("开局精采预取已取消");
+                    Throwable cause = failed instanceof ExecutionException ? failed.getCause() : failed;
+                    if (cause instanceof Error fatal) throw fatal;
+                    missed++;
+                    LOGGER.warn("【初始精确高度预取批次失败，逐路补采】 step={} batch={}/{}",
+                            step, i + 1, futures.size(), cause);
+                }
+            }
+            if (cancelled.getAsBoolean()) throw new CancellationException("开局精采预取已取消");
+            complete = true;
+            return missed;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException("开局精采预取等待被中断");
+        } finally {
+            // 整局取消时结束还在排队的批次，防止换档后继续占用采样线程。
+            if (!complete) for (var future : futures) future.cancel(true);
+        }
     }
 
     public static BatchGenerationResult collectInitialRouteBatch(

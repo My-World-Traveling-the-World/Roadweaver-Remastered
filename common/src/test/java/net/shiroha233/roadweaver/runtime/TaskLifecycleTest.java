@@ -166,7 +166,7 @@ class TaskLifecycleTest {
         assertEquals(0, calls.get());
     }
 
-    @ParameterizedTest @ValueSource(strings = {"INITIAL", "MAP_READ", "STRUCTURE", "SNAPSHOT", "MAP", "PLANNING"})
+    @ParameterizedTest @ValueSource(strings = {"INITIAL", "COARSE", "MAP_READ", "STRUCTURE", "SNAPSHOT", "MAP", "PLANNING"})
     void everyPhysicalPoolCancelsBothFutureTypesInItsQueue(String name) throws Exception {
         var role = ThreadPoolManager.TaskRole.valueOf(name);
         // 每条实际映射都入队两种 Future，防止只把 INITIAL 的构造器换成可追踪池。
