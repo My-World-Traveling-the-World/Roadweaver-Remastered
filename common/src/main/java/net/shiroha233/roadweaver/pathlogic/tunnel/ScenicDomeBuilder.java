@@ -9,11 +9,6 @@ import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.tags.FluidTags;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadSpan;
-import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.decoration.ScenicGlassShell;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
@@ -99,7 +94,7 @@ final class ScenicDomeBuilder {
         return ScenicGlassShell.glass(progress);
     }
 
-    static void placeScenicDome(WorldGenLevel world, TunnelPlan plan,
+    static void placeScenicDome(WorldGenLevel world, TunnelPlan plan, TunnelBoreFootprint bore,
                                         BlockPos spanStart, double spanLength) {
         if (world == null || plan == null) return;
         for (BlockPos wall : plan.walls()) {
@@ -127,7 +122,8 @@ final class ScenicDomeBuilder {
                 int top = DOME_SPRING + ScenicGlassShell.archRise(outward);
                 for (int dy = 0; dy <= top; dy++) {
                     BlockPos glassPos = column.above(dy);
-                    if (isWallOwned(glassPos)
+                    // 玻璃也是实体，侧窗转弯时同样要让开相邻断面的净空。
+                    if (bore.contains(glassPos) || isWallOwned(glassPos)
                             || RoadConstructionSafety.isProtectedExactConstructionBlock(world, glassPos, plan.road())) {
                         continue;
                     }

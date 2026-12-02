@@ -28,6 +28,7 @@ final class TunnelBoreSealer {
         BlockState stone = Blocks.STONE_BRICKS.defaultBlockState();
         BlockState air = Blocks.AIR.defaultBlockState();
         boolean sealShell = !plan.portal();
+        var bore = TunnelBoreFootprint.of(plan.road());
         int dried = 0;
         int sealed = 0;
         for (BlockPos interior : plan.interior()) {
@@ -49,7 +50,8 @@ final class TunnelBoreSealer {
                     BlockPos shell = inside.offset(side[0], 0, side[1]);
                     BlockState shellState = port.block(shell);
                     if (!port.water(shellState)) continue;
-                    if (port.protectedVolume(shell, shellState, terrain)
+                    // 两个断面之间的水要由下一站清走，封成石砖会堵住它的洞内净空。
+                    if (bore.contains(shell) || port.protectedVolume(shell, shellState, terrain)
                             || port.wallOwned(shell)) continue;
                     port.write(shell, stone);
                     sealed++;

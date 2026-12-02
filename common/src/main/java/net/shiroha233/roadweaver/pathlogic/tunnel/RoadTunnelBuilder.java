@@ -336,6 +336,8 @@ public final class RoadTunnelBuilder {
 
     private static void applyActive(WorldGenLevel world, TunnelPlan plan) {
         BlockState stone = Blocks.STONE_BRICKS.defaultBlockState();
+        // 弯道两侧的截面会相交，必须先保留整条定稿隧道的通行体积，再落衬砌。
+        var bore = TunnelBoreFootprint.of(plan.road());
         BlockPos spanStart = plan.interior().isEmpty() ? null : plan.interior().get(0);
         double spanLength = scenicSpanLength(plan);
         int builtColumns = 0;
@@ -401,7 +403,8 @@ public final class RoadTunnelBuilder {
             // canyon and without a floating roof.
             if (!plan.junction() && !plan.portal() && clearTop == roofOffset()) {
                 BlockPos roof = interior.above(roofOffset());
-                if (!RoadConstructionSafety.isProtectedTunnelVolumeWithoutStructures(world, roof, terrain) && !isWallOwned(roof)) {
+                if (!bore.contains(roof)
+                        && !RoadConstructionSafety.isProtectedTunnelVolumeWithoutStructures(world, roof, terrain) && !isWallOwned(roof)) {
                     world.setBlock(roof, plan.scenic() ? glass : stone, 3);
                     roofedColumns++;
                 }
@@ -422,7 +425,7 @@ public final class RoadTunnelBuilder {
                 //   规范：封顶永远不得低于洞顶线，只往上让不让往下塞。
                 int roofLineY = interior.getY() + roofOffset();
                 BlockPos shallowRoof = new BlockPos(interior.getX(), Math.max(rock - 1, roofLineY), interior.getZ());
-                if (!isWallOwned(shallowRoof)
+                if (!bore.contains(shallowRoof) && !isWallOwned(shallowRoof)
                         && !RoadConstructionSafety.isProtectedTunnelVolume(world, shallowRoof, plan.road(),
                         TunnelReadTiming.block(world, shallowRoof), terrain)) {
                     world.setBlock(shallowRoof, plan.scenic() ? glass : stone, 3);
@@ -434,7 +437,7 @@ public final class RoadTunnelBuilder {
         if (plan.scenic()) {
             // Keep the pavement as the floor, but seal the sides and roof with
             // glass so an underwater tunnel becomes a transparent viewing tube.
-            placeScenicDome(world, plan, spanStart, spanLength);
+            placeScenicDome(world, plan, bore, spanStart, spanLength);
         } else if (plan.portal()) {
             clearLegacyPortalWalls(world, plan);
         } else if (!plan.junction()) {
@@ -451,7 +454,7 @@ public final class RoadTunnelBuilder {
                     // A wall sits outside the bore. When one shell cell hits a
                     // genuinely hard-protected block, leave that cell natural
                     // instead of overwriting it or rejecting the whole section.
-                    if (RoadConstructionSafety.isProtectedTunnelVolume(world, volume, plan.road(),
+                    if (bore.contains(volume) || RoadConstructionSafety.isProtectedTunnelVolume(world, volume, plan.road(),
                             TunnelReadTiming.block(world, volume), terrain) || isWallOwned(volume)) {
                         continue;
                     }

@@ -17,6 +17,7 @@ public final class TunnelStationRoles {
 
     private static final Map<ServerLevel, WeakIdentityCache<RoadData, Map<Span, SpanPlan>>> ROLES =
             new WeakHashMap<>();
+    private static final WeakIdentityCache<RoadData, TunnelBoreFootprint> BORES = new WeakIdentityCache<>(128);
 
     private record SpanPlan(int first, boolean[] portals) {
         boolean isPortal(int index) { return portals[index - first]; }
@@ -39,6 +40,16 @@ public final class TunnelStationRoles {
 
     public static void clear() {
         synchronized (ROLES) { ROLES.clear(); }
+        BORES.clear();
+    }
+
+    static TunnelBoreFootprint bore(RoadData road, int roof) {
+        var cached = BORES.get(road);
+        if (cached != null && cached.roofOffset() == roof) return cached;
+        // 净空是纯几何，按定稿道路和配置高度复用。冷构建在缓存锁外执行，避免其他道路等待长洞计算。
+        var footprint = TunnelBoreFootprint.build(road, roof);
+        BORES.put(road, footprint);
+        return footprint;
     }
 
     private static Map<Span, SpanPlan> forRoad(ServerLevel level, RoadData road) {
