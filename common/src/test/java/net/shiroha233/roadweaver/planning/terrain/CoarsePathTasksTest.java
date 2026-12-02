@@ -357,7 +357,8 @@ class CoarsePathTasksTest {
         tasks.put("slow", slow);
         tasks.put("last", last);
         var reported = new ArrayList<String>();
-        var result = CoarsePathTasks.collect(tasks, 180_000L, true, parallel, reported::add);
+        var result = CoarsePathTasks.collectInitialPass(tasks, 180_000L,
+                RoadTerrainPlanningPort.InitialSolvePass.REPLAY, parallel, reported::add);
         // 中间的超时取消本路，前后两份可用结果仍进入精采，并保持提交顺序。
         assertEquals(List.of("first", "last"), List.copyOf(result.finished().keySet()));
         assertEquals(Map.of("first", PATH, "last", lastPath), result.finished());
@@ -368,11 +369,28 @@ class CoarsePathTasksTest {
         assertFalse(last.isCancelled());
     }
 
-    @Test void firstPassTimeoutStillReturnsControlToTheRegionRetry() {
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void startupCaptureSurvivesFirstConnectionTimeoutBeforeDraftsExist(boolean parallel) {
+        var slow = immediateTimeout();
+        var sibling = CompletableFuture.completedFuture(PATH);
+        var reported = new ArrayList<String>();
+        var batch = CoarsePathTasks.collectInitialPass(twoPaths(slow, sibling), 180_000L,
+                RoadTerrainPlanningPort.InitialSolvePass.CAPTURE, parallel, reported::add);
+        // 第一条连接超时时旧实现提前中止，后面的完整草稿也无法进入正式走廊补扫。
+        assertTrue(slow.isCancelled());
+        assertFalse(sibling.isCancelled());
+        assertEquals(Map.of("sibling", PATH), batch.finished());
+        assertEquals(Set.of("first"), batch.timedOut());
+        assertEquals(List.of("first"), reported);
+        assertFalse(Thread.currentThread().isInterrupted());
+    }
+
+    @Test void nonStartupTimeoutStillReturnsControlToTheRegionRetry() {
         var slow = immediateTimeout();
         var sibling = new CompletableFuture<List<BlockPos>>();
-        assertThrows(CancellationException.class, () -> CoarsePathTasks.collect(
-                twoPaths(slow, sibling), 180_000L, false, false, ignored -> fail("首轮超时不能从初稿回退")));
+        assertThrows(CancellationException.class, () -> CoarsePathTasks.collectInitialPass(
+                twoPaths(slow, sibling), 180_000L, RoadTerrainPlanningPort.InitialSolvePass.NONE,
+                false, ignored -> fail("非开局仍由上层处理整轮超时")));
         assertTrue(slow.isCancelled());
         assertTrue(sibling.isCancelled());
     }

@@ -100,7 +100,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                     return candidate;
                 }));
             }
-            batch = CoarsePathTasks.collect(pathFutures, coarsePathWaitTimeoutMs(), replay,
+            batch = CoarsePathTasks.collectInitialPass(pathFutures, coarsePathWaitTimeoutMs(), request.initialSolvePass(),
                     parallelWaitEnabled(), settleProgress);
         } catch (RuntimeException failure) {
             CoarsePathTasks.cancelAll(pathFutures);
@@ -135,8 +135,16 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             logPathReuse(CrossingNegotiation.stats(agreement, paths));
         }
         checkActive(cancelled);
-        restoreTimedOutDrafts(paths, batch.timedOut(), connection -> PlannedPathCache.find(
-                request.level(), connection, TerrainSamplingMode.COARSE_CORRIDOR, request.pathfinding()));
+        if (replay) {
+            restoreTimedOutDrafts(paths, batch.timedOut(), connection -> PlannedPathCache.find(
+                    request.level(), connection, TerrainSamplingMode.COARSE_CORRIDOR, request.pathfinding()));
+        } else if (!batch.timedOut().isEmpty()) {
+            // 拓扑仍发布全部连接。随后复核缺稿的边，界面也能区分超时和几何不可达。
+            for (var connection : batch.timedOut()) {
+                LOGGER.warn("【开局首轮粗搜单路超时，交由下轮复核】 from={} to={}",
+                        connection.from(), connection.to());
+            }
+        }
         LOGGER.info("【粗规划采样与寻路阶段耗时】 " + "RoadWeaver coarse planning timing: dimension={} step={} samples={} connections={} resolvedPaths={} samplingMs={} pathfindingMs={} totalMs={}",
                 request.level().dimension().location(), step, terrain.bounds().sampleCount(),
                 connections.size(), paths.size(), samplingMillis, elapsedMillis(pathfindingStartedAt),

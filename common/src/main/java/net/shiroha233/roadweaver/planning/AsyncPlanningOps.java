@@ -336,7 +336,8 @@ public final class AsyncPlanningOps {
                             || planned.terrain().paths() == null ? Map.of() : planned.terrain().paths();
                     // 0.9.059（②）：走线不完整不再立刻抛 —— 交给自适应轮次决定是否扩一档再试；
                     // requireCompletePaths 的硬失败移到最后一轮（见 planRectRounds 的终点）。
-                    if (paths.isEmpty() || !containsAllPaths(region.incoming(), paths)) {
+                    // 开局首轮允许局部交付。已完成草稿先补齐走廊证据，缺稿的边仍随拓扑进入下一轮。
+                    if (paths.isEmpty() || !startupProgress && !containsAllPaths(region.incoming(), paths)) {
                         return CompletableFuture.completedFuture(
                                 AdaptiveRound.of(region.incoming(), paths, state.margin()));
                     }

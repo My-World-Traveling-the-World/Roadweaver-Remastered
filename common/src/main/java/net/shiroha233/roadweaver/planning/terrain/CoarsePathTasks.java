@@ -57,7 +57,14 @@ final class CoarsePathTasks {
 
     record Batch<K, T>(Map<K, T> finished, Set<K> timedOut) {}
 
-    /** 开局复核的超时只丢本次候选。Future 的返回值才可以进入定稿，避免迟到的草稿写回。 */
+    /** 首轮保留已完成草稿，复核也可以接着算首轮没完成的拓扑边。 */
+    static <K, T> Batch<K, T> collectInitialPass(Map<K, Future<T>> futures, long timeoutMs,
+            RoadTerrainPlanningPort.InitialSolvePass pass, boolean parallelWait, Consumer<K> onTimeout) {
+        return collect(futures, timeoutMs, pass != RoadTerrainPlanningPort.InitialSolvePass.NONE,
+                parallelWait, onTimeout);
+    }
+
+    /** 开局和共桥优化的超时只丢本次候选。Future 的返回值才可以进入定稿，避免迟到的草稿写回。 */
     static <K, T> Batch<K, T> collect(Map<K, Future<T>> futures, long timeoutMs,
                                      boolean keepCompletedOnTimeout, boolean parallelWait, Consumer<K> onTimeout) {
         var finished = new LinkedHashMap<K, T>();
