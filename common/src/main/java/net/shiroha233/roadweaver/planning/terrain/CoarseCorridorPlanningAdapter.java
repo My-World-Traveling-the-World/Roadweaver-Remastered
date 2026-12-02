@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -67,6 +68,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         InitialGenerationProgressTracker.setCoarsePathPlan(connections.size(), "computing_coarse_paths");
 
         boolean replay = request.initialSolvePass() == InitialSolvePass.REPLAY;
+        var narrowDrafts = new ConcurrentHashMap<StructureConnection, RouteProfileTendency.Draft<RawPathSearch.Draft>>();
         var startup = TerrainSamplingSessions.forLevel(request.level()).initialBand(request.initialSolvePass());
         // 批次共用地形与配置身份，避免每条连接重扫瓦片和序列化配置。
         var terrainIdentity = startup == null ? null : terrain.solveTerrain();
@@ -93,8 +95,9 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                         var first = RawPathSearch.measure(() -> startup == null ? search.get()
                                 : startup.inPass(replay, terrain, terrainIdentity, replayInputs, search));
                         // 开局第一轮只做初稿，补扫结构之后才为接不上坡的连接扩廊。
-                        return first.needsWiderSearch() && request.initialSolvePass() != InitialSolvePass.CAPTURE
-                                ? retryWider(request, cache, connection, first) : first;
+                        if (request.initialSolvePass() == InitialSolvePass.CAPTURE || !first.needsWiderSearch()) return first;
+                        if (replay) rememberBeforeExpansion(narrowDrafts, connection, first);
+                        return retryWider(request, cache, connection, first);
                     });
                     settleProgress.accept(connection);
                     return candidate;
@@ -136,7 +139,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         }
         checkActive(cancelled);
         if (replay) {
-            restoreTimedOutDrafts(paths, batch.timedOut(), connection -> PlannedPathCache.find(
+            restoreTimedOutDrafts(paths, tendencies, batch.timedOut(), narrowDrafts, connection -> PlannedPathCache.find(
                     request.level(), connection, TerrainSamplingMode.COARSE_CORRIDOR, request.pathfinding()));
         } else if (!batch.timedOut().isEmpty()) {
             // 拓扑仍发布全部连接。随后复核缺稿的边，界面也能区分超时和几何不可达。
@@ -155,11 +158,28 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         return new Result(TerrainSamplingMode.COARSE_CORRIDOR, paths);
     }
 
-    /** 首轮同档草稿交给原有的走廊补扫和精采，终验通过后才能成为施工图。 */
+    /** 扩廊是尝试改进已有草稿，不能在超时时丢掉已经按本轮结构快照复核的站序。 */
+    static void rememberBeforeExpansion(Map<StructureConnection, RouteProfileTendency.Draft<RawPathSearch.Draft>> drafts,
+            StructureConnection connection, RawPathSearch.Draft narrow) {
+        if (!Thread.currentThread().isInterrupted() && narrow.path() != null && narrow.path().size() >= 2) {
+            drafts.put(connection, new RouteProfileTendency.Draft<>(narrow, RouteProfileTendency.get(connection)));
+        }
+    }
+
+    /** 仅协调线程交接超时结果，后续走廊补扫和精采仍须完成终验。 */
     static void restoreTimedOutDrafts(Map<StructureConnection, List<BlockPos>> paths,
-                                      Set<StructureConnection> timedOut,
-                                      Function<StructureConnection, Optional<List<BlockPos>>> initialPath) {
+            Map<StructureConnection, RouteProfileTendency.Tendency> tendencies, Set<StructureConnection> timedOut,
+            Map<StructureConnection, RouteProfileTendency.Draft<RawPathSearch.Draft>> narrowDrafts,
+            Function<StructureConnection, Optional<List<BlockPos>>> initialPath) {
         for (var connection : timedOut) {
+            var narrow = narrowDrafts.get(connection);
+            if (narrow != null) {
+                paths.put(connection, narrow.result().path());
+                tendencies.put(connection, narrow.tendency());
+                LOGGER.warn("【开局扩廊超时，保留本轮已复核的粗稿】 from={} to={} stations={} slopeDeficit={}",
+                        connection.from(), connection.to(), narrow.result().path().size(), narrow.result().deficit());
+                continue;
+            }
             var fallback = initialPath.apply(connection);
             fallback.ifPresent(path -> paths.put(connection, path));
             LOGGER.warn("【开局粗复核单路超时】 from={} to={} reusedInitialDraft={}",

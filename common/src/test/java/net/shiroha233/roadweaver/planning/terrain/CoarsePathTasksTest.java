@@ -408,7 +408,7 @@ class CoarsePathTasksTest {
         var handoff = new LinkedHashMap<>(batch.finished());
         var consulted = new ArrayList<StructureConnection>();
 
-        CoarseCorridorPlanningAdapter.restoreTimedOutDrafts(handoff, batch.timedOut(), connection -> {
+        CoarseCorridorPlanningAdapter.restoreTimedOutDrafts(handoff, new LinkedHashMap<>(), batch.timedOut(), Map.of(), connection -> {
             consulted.add(connection);
             return connection.equals(cached) ? Optional.of(oldDraft) : Optional.empty();
         });
@@ -416,6 +416,28 @@ class CoarsePathTasksTest {
         // 仅超时的边可查回首轮。已复核路线不能被旧稿覆盖，缺稿也不能凭空变成成路。
         assertEquals(List.of(cached, missing), consulted);
         assertEquals(Map.of(ready, PATH, cached, oldDraft), handoff);
+    }
+
+    @Test void expansionTimeoutHandsOffRecheckedStationsAndTheirTendency() {
+        var edge = new StructureConnection(PATH.getFirst(), PATH.getLast());
+        var secondPass = List.of(edge.from(), edge.from().offset(2, 0, 1), edge.to());
+        var narrow = new LinkedHashMap<StructureConnection, RouteProfileTendency.Draft<RawPathSearch.Draft>>();
+        var expanded = immediateTimeout();
+        RouteProfileTendency.evaluate(edge, RouteProfileTendency.Tendency.TUNNEL_FIRST, () -> {
+            // 原宽度草稿先完成，再让扩廊的 Future 超时。扩廊倾向不能覆盖上一份草稿。
+            CoarseCorridorPlanningAdapter.rememberBeforeExpansion(narrow, edge, new RawPathSearch.Draft(secondPass, 6));
+            RouteProfileTendency.set(edge, RouteProfileTendency.Tendency.BRIDGE_FIRST);
+            return null;
+        });
+        var batch = CoarsePathTasks.collectInitialPass(Map.of(edge, expanded), 180_000L,
+                RoadTerrainPlanningPort.InitialSolvePass.REPLAY, false, ignored -> {});
+        var paths = new LinkedHashMap<>(batch.finished());
+        var tendencies = new LinkedHashMap<StructureConnection, RouteProfileTendency.Tendency>();
+        CoarseCorridorPlanningAdapter.restoreTimedOutDrafts(paths, tendencies, batch.timedOut(), narrow,
+                ignored -> fail("本轮已经有粗稿，不应丢掉它再读首轮存档"));
+        assertTrue(expanded.isCancelled());
+        assertEquals(Map.of(edge, secondPass), paths);
+        assertEquals(Map.of(edge, RouteProfileTendency.Tendency.TUNNEL_FIRST), tendencies);
     }
 
     @Test void unselectedSearchCannotOverwritePublishedTendency() throws Exception {
