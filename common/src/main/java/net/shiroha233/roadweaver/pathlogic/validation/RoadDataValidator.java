@@ -150,13 +150,11 @@ public final class RoadDataValidator {
             }
             Integer start = lookupSpanIndex(positionIndices, indices, span.start());
             Integer end = lookupSpanIndex(positionIndices, indices, span.end());
-            // A one-station protected gap is valid: a narrow building can
-            // occupy only one sampled station. Other physical spans still
-            // require two distinct endpoints.
             if (start == null || end == null
                     || (start.equals(end)
                     && span.type() != net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP
-                    && span.type() != net.shiroha233.roadweaver.core.model.SpanType.JUNCTION_ANCHOR)) {
+                    && span.type() != net.shiroha233.roadweaver.core.model.SpanType.JUNCTION_ANCHOR
+                    && !isSingleStationCrossing(span))) {
                 return ValidationResult.failure("invalid-span-endpoint", -1, span.start(),
                         "type=" + span.type() + " startIndex=" + start + " endIndex=" + end
                                 + " end=" + span.end());
@@ -496,7 +494,8 @@ public final class RoadDataValidator {
                         || !centers.contains(xzKey(span.start())) || !centers.contains(xzKey(span.end()))) continue;
                 if (span.start().equals(span.end())
                         && span.type() != net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP
-                        && span.type() != net.shiroha233.roadweaver.core.model.SpanType.JUNCTION_ANCHOR) continue;
+                        && span.type() != net.shiroha233.roadweaver.core.model.SpanType.JUNCTION_ANCHOR
+                        && !isSingleStationCrossing(span)) continue;
                 long first = Math.min(xzKey(span.start()), xzKey(span.end()));
                 long second = Math.max(xzKey(span.start()), xzKey(span.end()));
                 String key = span.type() + ":" + first + ":" + second;
@@ -505,6 +504,15 @@ public final class RoadDataValidator {
         }
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
                 segments, normalizedSpans, normalizedY, road.ownerA2dKey(), road.ownerB2dKey());
+    }
+
+    private static boolean isSingleStationCrossing(RoadSpan span) {
+        // 隧道裁去重叠站后，剩下的一站仍可能要按短跨铺设。端点必须指向同一坐标，
+        // 以免把仅因 XZ 回查而重合的两个端点误放行。旧档归一也保留这项施工信息。
+        return switch (span.type()) {
+            case ROAD_CROSSING -> span.start().equals(span.end());
+            default -> false;
+        };
     }
 
     private static long xzKey(BlockPos pos) {
