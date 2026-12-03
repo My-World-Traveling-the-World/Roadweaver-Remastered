@@ -127,6 +127,17 @@ public final class FastMarchingSolver {
         return solveInternal(sourceX, sourceZ, targets);
     }
 
+    /** 从多个可接入的粗格传播，只到首个合法出口。调用方已按实际短边核验两侧的接点。 */
+    public ArrivalTimeField solveBetweenConnectors(int[][] sources, int[][] destinations) {
+        if (sources.length == 0 || destinations.length == 0) {
+            throw new IllegalArgumentException("端点至少需要一个已验证的接点");
+        }
+        GridLayout grid = layout(metric.terrain());
+        FmmTargets targets = new FmmTargets(grid.arrayLength(), destinations.length);
+        for (int[] point : destinations) targets.add(grid.snapX(point[0]) + grid.snapZ(point[1]) * grid.columns());
+        return solveInternal(sources[0][0], sources[0][1], targets, sources, true);
+    }
+
     private FmmCostCache costs(GridLayout grid, boolean paged) {
         // 多源串行求解共享同一份不可变度量，页内代价只准备一次；布局也参与复用判据。
         if (!grid.equals(cachedGrid) || cachedCosts == null) {
@@ -138,6 +149,11 @@ public final class FastMarchingSolver {
 
     private ArrivalTimeField solveInternal(int sourceX, int sourceZ,
                                            FmmTargets targets) {
+        return solveInternal(sourceX, sourceZ, targets, null, false);
+    }
+
+    private ArrivalTimeField solveInternal(int sourceX, int sourceZ,
+                                           FmmTargets targets, int[][] connectorSources, boolean stopAtAnyTarget) {
         TerrainField terrain = metric.terrain();
         int minX = terrain.minX();
         int minZ = terrain.minZ();
@@ -189,14 +205,26 @@ public final class FastMarchingSolver {
 
         FmmWorkspace workspace = new FmmWorkspace(size, paged);
         FmmValues t = workspace.values;
-        t.set(sourceIndex, 0.0);
-
         queue.clear();
-        queue.offer(0.0, sourceIndex);
+        int seedCount = 0;
+        if (connectorSources == null) {
+            t.set(sourceIndex, 0.0);
+            queue.offer(0.0, sourceIndex);
+            seedCount++;
+        } else {
+            // 各接点都是可回到真实入口的粗格，回溯到任一零值即可接回入口。
+            for (int[] source : connectorSources) {
+                int index = grid.snapX(source[0]) + grid.snapZ(source[1]) * w;
+                if (t.get(index) == 0.0 || !costs.passable(index)) continue;
+                t.set(index, 0.0);
+                queue.offer(0.0, index);
+                seedCount++;
+            }
+        }
 
         int stopCount = targets == null ? 0 : targets.count();
         int remainingStops = stopCount;
-        int frozenCount = 0, offers = 1, peak = 1;
+        int frozenCount = 0, offers = seedCount, peak = seedCount;
 
         while (!queue.isEmpty()) {
             int index = queue.poll();
@@ -206,7 +234,7 @@ public final class FastMarchingSolver {
 
             // 目标早停：目标格冻结即为最终值，且回溯只会访问更小的 T（都已冻结）。
             if (targets != null && targets.contains(index)) {
-                if (--remainingStops <= 0) break;
+                if (--remainingStops <= 0 || stopAtAnyTarget) break;
             }
 
             int ix = index % w;

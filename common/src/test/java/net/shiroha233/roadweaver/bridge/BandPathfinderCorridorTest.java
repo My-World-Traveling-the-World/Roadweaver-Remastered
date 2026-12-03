@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -118,6 +119,33 @@ final class BandPathfinderCorridorTest {
         config.setCorridorBan(ban);
         assertFalse(solver.findPath(start, end, 1, null, null, new FlatTerrain(32), config).success(),
                 "同格连接也不能从禁行角钻过");
+    }
+
+    @Test
+    void villageMouthConnectsThroughAnOutsideGridCornerWhenItsNearestCornerIsBlocked() {
+        var start = new BlockPos(2, 64, 0);
+        var mouth = new BlockPos(58, 64, 3);
+        var config = config();
+        var ban = CorridorBan.villageBoxes(null, new BoundingBox(50, 60, -12, 73, 80, 2));
+        config.setCorridorBan(ban);
+        // 真实村口紧贴村界。最近格 z=0 落在村内，z=8 的外侧格可以安全接入。
+        assertFalse(ban.blocks(mouth.getX(), mouth.getZ()));
+        assertTrue(ban.blocks(mouth.getX(), 0));
+        assertFalse(ban.intersectsSegment(mouth.getX(), mouth.getZ(), mouth.getX(), 8));
+        var solver = new BandPathfinder();
+        for (boolean reverse : new boolean[]{false, true}) {
+            var a = reverse ? mouth : start;
+            var b = reverse ? start : mouth;
+            var route = solver.findPath(a, b, 1, null, null, new FlatTerrain(32), config);
+            assertTrue(route.success(), "粗格不能堵住真实村口");
+            assertEquals(a, route.rawPath().getFirst());
+            assertEquals(b, route.rawPath().getLast());
+            assertFalse(ban.intersectsPath(route.rawPath()));
+            var adjacent = reverse ? route.rawPath().get(1) : route.rawPath().get(route.rawPath().size() - 2);
+            assertEquals(new BlockPos(58, 64, 8), adjacent);
+        }
+        // 缩去外侧格，证实成功来自合法接边，而非放松村界判定。
+        assertFalse(solver.findPath(start, mouth, 1, null, null, new FlatTerrain(7), config).success());
     }
 
     @Test
