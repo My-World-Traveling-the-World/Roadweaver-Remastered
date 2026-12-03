@@ -16,9 +16,13 @@ import java.util.function.Consumer;
  * 桥梁段数据结构
  */
 public class BridgeSegment {
+    private static final int LANDING_TREAD_STATIONS = 8;
     // 每站只存曲线引用；运行期掩码由区块持有，不跨区块缓存可变结果。
     private final Line[] linesByStation;
     private final boolean[] landing;
+    private final Map<Integer, LandingPavement> landingPavement = new LinkedHashMap<>();
+
+    public record LandingPavement(BlockPos deck, boolean halfStep) {}
 
     public BridgeSegment(boolean[] isBridge, List<RoadSegmentPlacement> segments) {
         this(isBridge, segments, null);
@@ -37,7 +41,65 @@ public class BridgeSegment {
             Arrays.fill(linesByStation, first, last + 1, line);
             landing[first] = true;
             landing[last] = true;
+            if (targetY != null && targetY.length == segments.size() && last > first) {
+                // 只改桥口发生的一格落差。桥体仍保留模板与原曲线，不替楼梯或大高差猜坡。
+                addLandingPavement(segments, targetY, line, first, 1, last);
+                if (last > first + 2) addLandingPavement(segments, targetY, line, last, -1, first);
+            }
         }
+    }
+
+    private void addLandingPavement(List<RoadSegmentPlacement> segments, int[] profile, Line line,
+                                    int first, int direction, int otherEnd) {
+        int second = first + direction;
+        if (Math.abs((long) profile[first] - profile[second]) != 1) return;
+        BlockPos a = line.mapRoadPosition(segments.get(first).middlePos());
+        BlockPos b = line.mapRoadPosition(segments.get(second).middlePos());
+        // 两个中心须是落块后仍四邻接的列，斜邻和空一格的桥口需要单独的逐格过渡。
+        if (Math.abs(a.getX() - b.getX()) + Math.abs(a.getZ() - b.getZ()) != 1) return;
+        // 存档的栅格列可带粗采样 Y，归属只比较 X/Z，施工高度取最后定稿。
+        if (!containsColumn(line, segments.get(first).positions(), a)
+                || !containsColumn(line, segments.get(second).positions(), b)) return;
+        boolean firstLow = profile[first] < profile[second];
+        addTread(first, a, profile[first], firstLow);
+        addTread(second, b, profile[second], !firstLow);
+        // 模板桥台的弦高会滞后几站。把坡后短平台接到同一个高程，避免过半砖后又跌回旧桥板。
+        for (int offset = 2; offset < LANDING_TREAD_STATIONS; offset++) {
+            int station = first + direction * offset;
+            if (station == otherEnd || (station - otherEnd) * direction > 0 || profile[station] != profile[second]) break;
+            BlockPos next = line.mapRoadPosition(segments.get(station).middlePos());
+            if (Math.abs(next.getX() - b.getX()) + Math.abs(next.getZ() - b.getZ()) != 1
+                    || !containsColumn(line, segments.get(station).positions(), next)) break;
+            addTread(station, next, profile[station], false);
+            b = next;
+        }
+    }
+
+    private void addTread(int station, BlockPos column, int height, boolean halfStep) {
+        var pavement = new LandingPavement(column.atY(halfStep ? height : height - 1), halfStep);
+        // 短跨度两边的平台可能重合。交接半砖优先于另一端的平台补板。
+        if (halfStep) landingPavement.put(station, pavement);
+        else landingPavement.putIfAbsent(station, pavement);
+    }
+
+    private static boolean containsColumn(Line line, List<BlockPos> columns, BlockPos center) {
+        for (BlockPos raw : columns) {
+            BlockPos column = line.mapRoadPosition(raw);
+            if (column.getX() == center.getX() && column.getZ() == center.getZ()) return true;
+        }
+        return false;
+    }
+
+    public LandingPavement landingPavement(int station) {
+        return landingPavement.get(station);
+    }
+
+    public boolean hasLandingPavement() {
+        return !landingPavement.isEmpty();
+    }
+
+    Map<Integer, LandingPavement> landingPavements() {
+        return landingPavement;
     }
 
     /** 手绘回填使用当前桥范围，补入弯后甲板与可能落玻璃的邻块。 */

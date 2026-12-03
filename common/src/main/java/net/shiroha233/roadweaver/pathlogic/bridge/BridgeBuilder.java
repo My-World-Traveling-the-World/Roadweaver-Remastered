@@ -13,6 +13,7 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -23,6 +24,8 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.decoration.ScenicGlassShell;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.block.LanternBlock;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.shiroha233.roadweaver.util.Line;
 
 import java.util.List;
@@ -33,6 +36,45 @@ public final class BridgeBuilder {
     private static final int SUPPORT_PHASE = 3;
 
     private BridgeBuilder() {
+    }
+
+    /** 桥口的中心通行列在本块模板和程序桥全部写完后统一接平，避免后落模板把半砖盖住。 */
+    public static boolean finishLandingPavement(WorldGenLevel world, ChunkPos chunk, RoadData road, ModConfig config,
+            BridgeSegment geometry, java.util.BitSet built) {
+        var palette = BridgeMaterialPalette.forRange(road, 0, 0);
+        var placements = new java.util.LinkedHashMap<BlockPos, BlockState>();
+        var surfaces = new java.util.ArrayList<BlockPos>();
+        for (var entry : geometry.landingPavements().entrySet()) {
+            if (!built.get(entry.getKey())) continue;
+            var pavement = entry.getValue();
+            BlockPos deck = pavement.deck();
+            if (ChunkPos.asLong(deck) != chunk.toLong()) continue;
+            BlockPos surface = deck.above();
+            // 水廊保留原桥面和玻璃。模板桥口可能在桥板下有水，不能用河床是否湿来筛选。
+            if (world.getFluidState(deck).is(FluidTags.WATER) || world.getFluidState(surface).is(FluidTags.WATER)) continue;
+            if (world.isOutsideBuildHeight(deck) || isWallOwned(deck)
+                    || RoadConstructionSafety.isProtectedExactConstructionBlock(world, deck, road)) return false;
+            if (pavement.halfStep()) {
+                BlockPos support = deck.below();
+                // 半砖下需要完整铺面。原模板没有盖到这列时补同一桥板材质。
+                if (!world.getBlockState(support).isCollisionShapeFullBlock(world, support)) {
+                    if (world.isOutsideBuildHeight(support) || isWallOwned(support)
+                            || RoadConstructionSafety.isProtectedExactConstructionBlock(world, support, road)) return false;
+                    placements.put(support, palette.deck());
+                }
+                placements.put(deck, palette.edgeDeck().setValue(SlabBlock.TYPE, SlabType.BOTTOM));
+            } else {
+                BlockState existing = world.getBlockState(deck);
+                placements.put(deck, existing.isCollisionShapeFullBlock(world, deck) ? existing : palette.deck());
+            }
+            surfaces.add(surface);
+        }
+        if (placements.isEmpty()) return true;
+        // 栏杆、箱子和其它受保护净空仍交给正常桥梁预检。先全部验收，再写本区块的半格。
+        if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaces, road,
+                AboveColumnClearer.bridgeHeadroom(config), false)) return false;
+        placements.forEach((pos, block) -> world.setBlock(pos, block, 3));
+        return true;
     }
 
     static boolean placeSegment(

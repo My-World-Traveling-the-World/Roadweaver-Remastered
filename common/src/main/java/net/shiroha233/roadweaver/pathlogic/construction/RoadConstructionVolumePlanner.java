@@ -545,6 +545,17 @@ public final class RoadConstructionVolumePlanner {
             return visitScenicBridge(visitor, context, segment, line, previous,
                     centers.get(Math.min(centers.size() - 1, index + 2)), profile[index] - 1, index);
         }
+        var landingPavement = bridgeSegment.landingPavement(index);
+        if (landingPavement != null) {
+            BlockPos deck = landingPavement.deck();
+            int bottom = deck.getY() - (landingPavement.halfStep() ? 1 : 0);
+            int headroom = AboveColumnClearer.bridgeHeadroom(context.config());
+            // 桥口最后写的半砖和支撑也要进入结构校验，即使模板已覆盖本区块。
+            if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_DECK, deck.getX(), deck.getZ(),
+                    bottom, deck.getY() + headroom))) return false;
+            if (!visitFallingCap(visitor, index, Kind.BRIDGE_FALLING_CAP,
+                    deck.getX(), deck.getZ(), deck.getY() + 1, headroom)) return false;
+        }
         TemplateBridgePlan templatePlan = line == null ? TemplateBridgePlan.none()
                 : context.templateBridgeProvider().plan(
                 new BridgeStation(line, segment, middle, previous, profile[index], bridgeSegment.isLanding(index)));

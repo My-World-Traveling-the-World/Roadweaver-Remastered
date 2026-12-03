@@ -20,6 +20,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeBuilder;
 import net.shiroha233.roadweaver.pathlogic.bridge.SharedBridgeConstruction;
 import net.shiroha233.roadweaver.config.PathFeatureConfig;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
@@ -479,18 +480,25 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 decorations, random, refusalSink.stations());
         boolean stableBridge = sharedBridges != null && bridgeEnabled && usePersisted
                 && res == plannedBridgeResult && !useBuoysInstead && !bridgeRanges.isEmpty();
+        boolean finishLanding = bridgeEnabled && usePersisted && res == plannedBridgeResult
+                && !useBuoysInstead && bridgeSegment.hasLandingPavement();
+        var built = stableBridge || finishLanding ? new BitSet() : null;
+        if (built != null) work.recordBuiltBridgeStations(built);
         // 落块先成功才接受复用。格式上保留双桥，使保护拒建或主人不在本块时仍能各自施工。
         if (stableBridge) {
             var covered = sharedBridges.covered(data, bridgeRanges, spanMasks, slice.segmentCount(), slice::segmentIndexAt);
-            var built = new BitSet();
-            work.recordBuiltBridgeStations(built);
             state.cursor().runAll(i -> {
                 if (!covered.get(i)) work.accept(i);
             });
-            if (state.completed()) sharedBridges.recordCompleted(data, bridgeRanges, spanMasks, built);
         } else {
             state.cursor().runAll(work);
         }
+        // 坡道必须在模板重复投影结束后落块。共享桥段仍由首次成功建成的一侧负责。
+        if (finishLanding && state.completed()
+                && !BridgeBuilder.finishLandingPavement(world, currentChunk, data, cfg, bridgeSegment, built)) {
+            state.fail();
+        }
+        if (stableBridge && state.completed()) sharedBridges.recordCompleted(data, bridgeRanges, spanMasks, built);
         LOGGER.info("【道路区块片段施工结果】 " + "RoadWeaver road slice result road={} chunk={} segments={} bridge={} tunnel={} "
                         + "reuse={} gap={} completed={}",
                 roadFingerprint, currentChunk, slice.segmentCount(),

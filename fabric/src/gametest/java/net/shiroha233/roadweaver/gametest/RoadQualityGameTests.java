@@ -11,6 +11,8 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LanternBlock;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.block.StainedGlassBlock;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -27,6 +29,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.PathFeature;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeBuilder;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
@@ -45,6 +48,7 @@ import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompiler;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -73,6 +77,50 @@ public final class RoadQualityGameTests implements FabricGameTest {
         }
         return new RoadData(3, 0, List.of(), List.of(), segments, List.of(), targetY,
                 RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void templateLandingUsesThePlannedHalfBlockStep(GameTestHelper helper) {
+        var level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(new BlockPos(2, 6, 2));
+        var low = new BlockPos((origin.getX() & ~15) + 6, origin.getY(), origin.getZ());
+        var high = low.east();
+        // 土方栅格保留粗高度，实际列所属站不能误用它与定稿桥高比较。
+        var bridge = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < 5; i++) {
+            var station = low.east(i);
+            bridge.add(new RoadSegmentPlacement(station, List.of(station.below(8))));
+        }
+        var geometry = new BridgeSegment(new boolean[]{true, true, true, true, true}, bridge,
+                new int[]{low.getY(), low.getY() + 1, low.getY() + 1, low.getY() + 1, low.getY() + 1});
+        // 复现模板把高侧也铺在低层，但后一个铺面本来应当高一格。
+        level.setBlock(low, Blocks.AIR.defaultBlockState(), 3);
+        level.setBlock(high, Blocks.AIR.defaultBlockState(), 3);
+        level.setBlock(high.east(2), Blocks.AIR.defaultBlockState(), 3);
+        level.setBlock(low.below(), Blocks.BIRCH_PLANKS.defaultBlockState(), 3);
+        level.setBlock(high.below(), Blocks.BIRCH_PLANKS.defaultBlockState(), 3);
+        var built = new BitSet();
+        built.set(0, 5);
+        var config = new ModConfig();
+        level.setBlock(high.above(), Blocks.BEDROCK.defaultBlockState(), 3);
+        if (BridgeBuilder.finishLandingPavement(level, new ChunkPos(low), null, config, geometry, built)
+                || !level.getBlockState(low).isAir() || !level.getBlockState(high.above()).is(Blocks.BEDROCK)) {
+            helper.fail("桥口净空受保护时须保留原甲板，不得先写低侧半砖");
+        }
+        level.setBlock(high.above(), Blocks.AIR.defaultBlockState(), 3);
+        if (!BridgeBuilder.finishLandingPavement(level, new ChunkPos(low), null, config, geometry, built)) {
+            helper.fail("净空开放后桥口应能接上定稿高程");
+        }
+        var step = level.getBlockState(low);
+        if (!step.hasProperty(SlabBlock.TYPE) || step.getValue(SlabBlock.TYPE) != SlabType.BOTTOM
+                || !level.getBlockState(high).is(Blocks.BIRCH_PLANKS)
+                || !level.getBlockState(high.east(2)).is(Blocks.BIRCH_PLANKS)
+                || !level.getBlockState(low.below()).is(Blocks.BIRCH_PLANKS)) {
+            helper.fail("桥口铺面未形成半格过渡 " + step + " / " + level.getBlockState(high)
+                    + " / " + level.getBlockState(high.east(2)) + " / " + level.getBlockState(low.below())
+                    + " / 定稿 " + geometry.landingPavement(0) + " " + geometry.landingPavement(3));
+        }
+        helper.succeed();
     }
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
