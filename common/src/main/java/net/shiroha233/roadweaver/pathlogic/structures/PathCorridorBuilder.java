@@ -33,7 +33,6 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
@@ -330,7 +329,7 @@ public final class PathCorridorBuilder {
     }
 
     static Map<RouteKey, List<StructurePredictor.AvoidanceStructureCandidate>> predictObstacleCandidates(
-            ServerLevel level, Collection<StructureConnection> connections) {
+            ServerLevel level, Collection<StructureConnection> connections, boolean trackInitialProgress) {
         Map<RouteKey, List<StructurePredictor.AvoidanceStructureCandidate>> result = new HashMap<>();
         int reachBlocks = PLANNING_CORRIDOR_RADIUS + STRUCTURE_START_REACH_CHUNKS * 16;
         long reachSquared = (long) reachBlocks * reachBlocks;
@@ -361,7 +360,6 @@ public final class PathCorridorBuilder {
             }
         }
 
-        boolean trackInitialProgress = InitialGenManager.isActive();
         if (trackInitialProgress) {
             InitialGenerationProgressTracker.setPlanningTilePlan(
                     requiredTiles.size(), "predicting_structure_obstacle_tiles");

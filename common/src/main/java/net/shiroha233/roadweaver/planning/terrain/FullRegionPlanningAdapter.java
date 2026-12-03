@@ -49,10 +49,14 @@ final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
                     request.level(), cache, bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(),
                     request.pathfinding().effectivePathGridStep());
 
-            InitialGenerationProgressTracker.enterStage(
-                    InitialGenerationStage.EXACT_PATHING, "computing_accurate_paths");
-            InitialGenerationProgressTracker.setExactPathPlan(
-                    request.connections().size(), "computing_accurate_paths");
+            // 逐条拼接是道路阶段的局部操作，不能覆盖开局整域精采的阶段与数量。
+            boolean reportExactStage = !request.hasCircularSamplingMask();
+            if (reportExactStage) {
+                InitialGenerationProgressTracker.enterStage(
+                        InitialGenerationStage.EXACT_PATHING, "computing_accurate_paths");
+                InitialGenerationProgressTracker.setExactPathPlan(
+                        request.connections().size(), "computing_accurate_paths");
+            }
             LinkedHashMap<StructureConnection, List<BlockPos>> paths = new LinkedHashMap<>();
             var firstPass = new LinkedHashMap<StructureConnection, RawPathSearch.Draft>();
             final AccurateTerrainRegion finalRegion = region;
@@ -66,13 +70,14 @@ final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
                 try {
                     // 首轮同时保留坡度缺口，供协商后的候选与原路比较。
                     var draft = RawPathSearch.measure(() -> RawPathSearch.find(
-                            request.level(), connection, request.pathfinding(), cache, finalRegion));
+                            request.level(), connection, request.pathfinding(), cache, finalRegion, 0,
+                            request.snapshotOwner()));
                     if (draft.path() != null && !draft.path().isEmpty()) {
                         paths.put(connection, draft.path());
                         firstPass.put(connection, draft);
                     }
                 } finally {
-                    InitialGenerationProgressTracker.recordExactPathDone();
+                    if (reportExactStage) InitialGenerationProgressTracker.recordExactPathDone();
                 }
             }
             // ② 协商（纯函数）→ ③ 第二遍：只重算协商后拿到共享过河点的路。
@@ -88,7 +93,8 @@ final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
                             PathfindingCostConfig routeConfig = request.pathfinding().snapshot();
                             routeConfig.setCorridorAttract(attract);
                             return CorridorAttract.withScoped(attract, () -> RawPathSearch.find(
-                                    request.level(), connection, routeConfig, cache, finalRegion));
+                                    request.level(), connection, routeConfig, cache, finalRegion, 0,
+                                    request.snapshotOwner()));
                         }, firstPass, paths, finalRegion.step());
                 CoarseCorridorPlanningAdapter.logPathReuse(
                         CrossingNegotiation.stats(agreement, paths));

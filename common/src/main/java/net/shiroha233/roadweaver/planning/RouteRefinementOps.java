@@ -175,6 +175,11 @@ import static net.shiroha233.roadweaver.planning.PlanningBoundsOps.*;
 
 public final class RouteRefinementOps {
 
+    /** 新候补边需要和常规规划一样先认出村庄边界，进度仍留在道路补边。 */
+    public static CompletableFuture<Void> prepareConnectivityCandidates(ServerLevel level, List<StructureConnection> candidates) {
+        return preparePlanningSnapshotsAsync(level, candidates, null, false);
+    }
+
     public static CompletableFuture<Void> refineInitialRoutesAsync(
 
             ServerLevel level,
@@ -408,7 +413,9 @@ public final class RouteRefinementOps {
 
 
 
-        return ComputeService.supplyAsync(ThreadPoolManager.TaskRole.INITIAL, () -> {
+        // 一次准备覆盖整个拼接窗口的结构证据，所有候选都按原道路读取这份快照。
+        var prepared = preparePlanningSnapshotForSearchWindow(level, connection, window.center(), window.radius());
+        return prepared.thenCompose(ignored -> ComputeService.supplyAsync(ThreadPoolManager.TaskRole.INITIAL, () -> {
 
             RoadTerrainPlanningPort.Bounds localBounds =
 
@@ -426,11 +433,11 @@ public final class RouteRefinementOps {
 
                         slice.start(), slice.end(), ConnectionStatus.PLANNED);
 
-                RoadTerrainPlanningPort.Request request = new RoadTerrainPlanningPort.Request(
+                RoadTerrainPlanningPort.Request request = RoadTerrainPlanningPort.Request.localSplice(
 
-                        level, localBounds, List.of(localConnection), pathfinding,
+                        level, localBounds, localConnection, pathfinding,
 
-                        window.center(), window.radius());
+                        window.center(), window.radius(), connection);
 
                 LOGGER.info("【正在尝试局部路径拼接】 " + "RoadWeaver local splice attempt: candidate={}/{} step={} radius={} center={} "
 
@@ -518,7 +525,7 @@ public final class RouteRefinementOps {
 
                     + " connection=" + connection.from() + "->" + connection.to());
 
-        }).thenCompose(ignored -> {
+        })).thenCompose(planned -> {
 
             List<BlockPos> merged = PlannedPathCache.find(
 

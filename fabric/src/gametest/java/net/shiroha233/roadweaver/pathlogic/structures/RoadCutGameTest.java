@@ -25,6 +25,8 @@ import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
+import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
+import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompiler;
 
 import java.util.ArrayList;
@@ -33,6 +35,37 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 public final class RoadCutGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 100)
+    public void localSpliceUsesItsOriginalRoadSnapshot(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(-512, 0, 512));
+        var center = new BlockPos(chunk.getMinBlockX() + 8, level.getSeaLevel(), chunk.getMinBlockZ() + 8);
+        var owner = new StructureConnection(center.west(30), center.east(30), ConnectionStatus.PLANNED);
+        var slice = new StructureConnection(center.west(8), center.east(8), ConnectionStatus.PLANNED);
+        var key = StructureAvoidanceService.routeKey(level, owner);
+        var bounds = new RoadTerrainPlanningPort.Bounds(
+                center.getX() - 16, center.getZ() - 16, center.getX() + 16, center.getZ() + 16);
+        var config = ConfigService.get().pathfindingCost().withPathGridStep(2);
+        // 有效空快照代表查过没有建筑。只有原路键有证据，测试真实求解链是否误用临时键。
+        StructureAvoidanceCache.PLANNING_SNAPSHOTS.put(key, PlanningSnapshot.forRoute(owner, List.of()));
+        try {
+            long before = StructureAvoidanceCache.blindQueryCount();
+            var result = new RoadTerrainPlanningPipeline().plan(
+                    RoadTerrainPlanningPort.Request.localSplice(level, bounds, slice, config, center, 16, owner));
+            var path = result.paths().get(slice);
+            if (path == null || path.size() < 2
+                    || path.getFirst().getX() != slice.from().getX() || path.getLast().getX() != slice.to().getX()) {
+                helper.fail("局部拼接必须使用真实出入口并得到有效草稿");
+            }
+            if (StructureAvoidanceCache.blindQueryCount() != before) {
+                helper.fail("局部拼接按临时端点查找结构快照，丢失了原道路的保护证据");
+            }
+        } finally {
+            StructureAvoidanceCache.PLANNING_SNAPSHOTS.remove(key);
+        }
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void shallowCutRespectsTheStampFootprintAndPavesAcrossChunks(GameTestHelper helper) {
         var level = helper.getLevel();

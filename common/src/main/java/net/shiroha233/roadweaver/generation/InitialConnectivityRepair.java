@@ -66,7 +66,9 @@ final class InitialConnectivityRepair {
         var retained = new ArrayList<StructureConnection>();
         int rejected = 0;
         try {
-            // 候补是新连线，沿用常规间距；有既有走廊时才允许在冲突窗口补修。
+            // 新候补没有旧走廊，粗搜前也要有两端的结构证据，不能等到成路后才查建筑。
+            awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, candidates));
+            // 重试已有草稿时继续允许只修冲突窗口。
             awaitInitialFuture(level, RouteRefinementOps.refineInitialRoutesAsync(level, candidates, step));
             InitialGenerationProgressTracker.setRoutePhaseOperation(phase, "generating");
             var batch = InitialRouteSubmitOps.submitAndCollectAtStep(level, candidates, step);

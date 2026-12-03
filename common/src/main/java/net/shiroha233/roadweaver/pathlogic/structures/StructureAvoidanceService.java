@@ -223,7 +223,8 @@ public final class StructureAvoidanceService {
     static CompletableFuture<Void> preparePlanningSnapshotsOnServerThread(
             ServerLevel level, Collection<StructureConnection> connections, PrepareTiming timing) {
         // 门面保留原入口；准备与发布在独立组件中保持同一次代次和快照。
-        return PlanningSnapshotPreparation.preparePlanningSnapshotsOnServerThread(level, connections, timing);
+        // 服务端常规准备入口拥有本轮规划进度，候补路径使用编排器的显式选项。
+        return PlanningSnapshotPreparation.preparePlanningSnapshotsOnServerThread(level, connections, timing, true);
     }
 
     /** 为当前工作线程激活路线快照，离开作用域须恢复上一层，避免并发路线串扰。 */

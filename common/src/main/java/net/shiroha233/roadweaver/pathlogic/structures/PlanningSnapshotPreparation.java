@@ -25,7 +25,7 @@ final class PlanningSnapshotPreparation {
     private PlanningSnapshotPreparation() {}
     static CompletableFuture<Void> preparePlanningSnapshotsOnServerThread(
             ServerLevel level, Collection<StructureConnection> connections,
-            PrepareTiming timing) {
+            PrepareTiming timing, boolean reportPlanningProgress) {
         var server = level.getServer();
         if (server == null || !server.isSameThread()) {
             return CompletableFuture.failedFuture(
@@ -46,14 +46,16 @@ final class PlanningSnapshotPreparation {
         long corridorCandidatesBefore = StructureAvoidanceDiagnostics.OBSTACLE_CORRIDOR_CANDIDATES.get();
         long directStartsBefore = StructureAvoidanceDiagnostics.DIRECT_STRUCTURE_STARTS.get();
         long directFallbacksBefore = StructureAvoidanceDiagnostics.DIRECT_STRUCTURE_FALLBACKS.get();
-        boolean trackInitialProgress = InitialGenManager.isActive();
+        boolean startup = InitialGenManager.isActive();
+        // 开局补边仍用开局工作线程，只有首轮规划拥有全局扫描进度。
+        boolean trackInitialProgress = startup && reportPlanningProgress;
         if (trackInitialProgress) {
             InitialGenerationProgressTracker.enterStage(
                     InitialGenerationStage.PLANNING, "predicting_structure_obstacles");
         }
         StructureFileStorage.StructureSnapshot storageSnapshot = StructureFileStorage.getStructureSnapshot(level);
         long epoch = ThreadPoolManager.currentEpoch();
-        ThreadPoolManager.TaskRole predictionRole = trackInitialProgress
+        ThreadPoolManager.TaskRole predictionRole = startup
                 ? ThreadPoolManager.TaskRole.INITIAL
                 : ThreadPoolManager.TaskRole.STRUCTURE;
         // 0.9.059（①）：服务器线程上的前缀段（取快照 + 取 epoch），不计入下面任何子段。
@@ -65,7 +67,7 @@ final class PlanningSnapshotPreparation {
             }
             long tileSampleStartedAt = System.nanoTime();
             Map<RouteKey, List<StructurePredictor.AvoidanceStructureCandidate>> obstacleCandidates =
-                    predictObstacleCandidates(level, connections);
+                    predictObstacleCandidates(level, connections, trackInitialProgress);
             if (timing != null) timing.addTileSample(System.nanoTime() - tileSampleStartedAt);
             long startKeyStartedAt = System.nanoTime();
             Map<RouteKey, RouteStartPlan> routePlans = new LinkedHashMap<>();

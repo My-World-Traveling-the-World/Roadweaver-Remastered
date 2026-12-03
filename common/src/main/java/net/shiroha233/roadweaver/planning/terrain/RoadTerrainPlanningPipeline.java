@@ -30,7 +30,8 @@ public final class RoadTerrainPlanningPipeline {
     public RoadTerrainPlanningPort.Result plan(RoadTerrainPlanningPort.Request request) {
         Objects.requireNonNull(request, "request");
         TerrainSamplingSession session = TerrainSamplingSessions.forLevel(request.level());
-        if (session.effectiveMode() == TerrainSamplingMode.LEGACY_DIRECT) {
+        // 有冲突圆窗时仍走掩码采样，世界的直接采样模式不应把局部请求变成无界搜索。
+        if (!request.hasCircularSamplingMask() && session.effectiveMode() == TerrainSamplingMode.LEGACY_DIRECT) {
             return legacyDirect.plan(request);
         }
         AccurateHeightSampler sampler = AccurateHeightSampler.create(request.level());

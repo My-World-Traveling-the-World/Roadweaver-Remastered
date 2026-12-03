@@ -104,6 +104,12 @@ public final class SnapshotOrchestrator {
     /** 0.9.059（①）：带子段计时的同名入口；{@code timing} 为 null 时行为与旧入口逐位相同。 */
     public static CompletableFuture<Void> preparePlanningSnapshotsAsync(
             ServerLevel level, Collection<StructureConnection> connections, PrepareTiming timing) {
+        return preparePlanningSnapshotsAsync(level, connections, timing, true);
+    }
+
+    /** 补边仍占用开局工作预算，但不能复写已经完成的全网结构扫描进度。 */
+    public static CompletableFuture<Void> preparePlanningSnapshotsAsync(
+            ServerLevel level, Collection<StructureConnection> connections, PrepareTiming timing, boolean reportPlanningProgress) {
         if (level == null || connections == null || connections.isEmpty()
                 || !Level.OVERWORLD.equals(level.dimension())
                 || !ConfigService.get().structureAvoidanceEnabled()) {
@@ -116,7 +122,8 @@ public final class SnapshotOrchestrator {
         CompletableFuture<Void> result = new CompletableFuture<>();
         Runnable task = () -> {
             try {
-                preparePlanningSnapshotsOnServerThread(level, connectionSnapshot, timing)
+                PlanningSnapshotPreparation.preparePlanningSnapshotsOnServerThread(
+                                level, connectionSnapshot, timing, reportPlanningProgress)
                         .whenComplete((ignored, failure) -> {
                             if (failure == null) result.complete(null);
                             else result.completeExceptionally(failure);
@@ -188,14 +195,20 @@ public final class SnapshotOrchestrator {
             StructureConnection connection,
             BlockPos center,
             int radius) {
-        if (level == null || connection == null || center == null || radius <= 0) {
-            return CompletableFuture.completedFuture(null);
-        }
-        int safeRadius = Math.max(1, radius);
-        int effectiveRadius = clampCircleProbeRadius(safeRadius);
-        if (effectiveRadius < safeRadius) {
+        if (radius <= 0) return CompletableFuture.completedFuture(null);
+        int effectiveRadius = clampCircleProbeRadius(radius);
+        if (effectiveRadius < radius) {
             LOGGER.info("【结构探测预算不足，圆形快照半径已夹取】 " + "RoadWeaver circle snapshot radius clamped by probe budget: requested={} effective={} maxProbeChunks={}",
-                    safeRadius, effectiveRadius, MAX_CIRCLE_PROBE_CHUNKS);
+                    radius, effectiveRadius, MAX_CIRCLE_PROBE_CHUNKS);
+        }
+        return preparePlanningSnapshotForSearchWindow(level, connection, center, effectiveRadius);
+    }
+
+    /** 已选定搜索圆窗时，结构证据要覆盖同一个圆窗，不能悄悄缩小用户配置的采样范围。 */
+    public static CompletableFuture<Void> preparePlanningSnapshotForSearchWindow(
+            ServerLevel level, StructureConnection connection, BlockPos center, int effectiveRadius) {
+        if (level == null || connection == null || center == null || effectiveRadius <= 0) {
+            return CompletableFuture.completedFuture(null);
         }
         int minChunkX = Math.floorDiv(center.getX() - effectiveRadius, 16);
         int maxChunkX = Math.floorDiv(center.getX() + effectiveRadius, 16);

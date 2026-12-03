@@ -74,6 +74,12 @@ final class RawPathSearch {
                                TerrainSamplingCache cache,
                                PathTerrainField terrain,
                                int additionalRoadRadius) {
+        return find(level, connection, config, cache, terrain, additionalRoadRadius, null);
+    }
+
+    static List<BlockPos> find(ServerLevel level, StructureConnection connection,
+            PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
+            int additionalRoadRadius, StructureConnection snapshotOwner) {
         int step = config.effectivePathGridStep();
         int startX = PathfindingHelper.snapToGrid(connection.from().getX(), step);
         int startZ = PathfindingHelper.snapToGrid(connection.from().getZ(), step);
@@ -87,8 +93,12 @@ final class RawPathSearch {
         Pathfinder pathfinder = PathfinderFactory.create(config.pathfindingAlgorithm());
         try (StructureAvoidanceService.PlanningScope ignored =
                      StructureAvoidanceService.activatePlanningSnapshot(
-                             level, connection, additionalRoadRadius)) {
+                             level, snapshotOwner == null ? connection : snapshotOwner, additionalRoadRadius)) {
             var rivers = StreamsReflowingCompat.openSession(level);
+            // 只继承碰撞保护。拼接口在原路中间，不能用原道路的村盒重新挑选接入点。
+            if (snapshotOwner != null) {
+                return solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
+            }
             var ban = config.corridorBan();
             var attract = config.corridorAttract();
             if (ban != null && !ban.isEmpty()) {

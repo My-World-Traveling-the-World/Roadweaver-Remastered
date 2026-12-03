@@ -33,17 +33,30 @@ public interface RoadTerrainPlanningPort {
                    PathfindingCostConfig pathfinding,
                    BlockPos samplingCenter,
                    int samplingRadius,
-                   InitialSolvePass initialSolvePass) {
+                   InitialSolvePass initialSolvePass,
+                   StructureConnection snapshotOwner) {
         public Request(ServerLevel level,
                        Bounds bounds,
                        List<StructureConnection> connections,
                        PathfindingCostConfig pathfinding) {
-            this(level, bounds, connections, pathfinding, null, 0, InitialSolvePass.NONE);
+            this(level, bounds, connections, pathfinding, null, 0, InitialSolvePass.NONE, null);
         }
 
         public Request(ServerLevel level, Bounds bounds, List<StructureConnection> connections,
                        PathfindingCostConfig pathfinding, BlockPos samplingCenter, int samplingRadius) {
-            this(level, bounds, connections, pathfinding, samplingCenter, samplingRadius, InitialSolvePass.NONE);
+            this(level, bounds, connections, pathfinding, samplingCenter, samplingRadius, InitialSolvePass.NONE, null);
+        }
+
+        public Request(ServerLevel level, Bounds bounds, List<StructureConnection> connections,
+                       PathfindingCostConfig pathfinding, BlockPos samplingCenter, int samplingRadius,
+                       InitialSolvePass initialSolvePass) {
+            this(level, bounds, connections, pathfinding, samplingCenter, samplingRadius, initialSolvePass, null);
+        }
+
+        /** 临时拼接口只负责寻路，结构快照仍属于实际道路，不给每个候选建立缓存。 */
+        public static Request localSplice(ServerLevel level, Bounds bounds, StructureConnection slice,
+                PathfindingCostConfig pathfinding, BlockPos center, int radius, StructureConnection owner) {
+            return new Request(level, bounds, List.of(slice), pathfinding, center, radius, InitialSolvePass.NONE, owner);
         }
 
         public Request {
