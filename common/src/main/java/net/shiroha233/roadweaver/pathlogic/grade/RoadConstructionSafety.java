@@ -175,6 +175,11 @@ public final class RoadConstructionSafety {
     /** 横断面优先取中心列目标高程，未知中心才保留中位数，避免斜向相邻站交替抬一格。 */
     public static void resolveRoadCrossSection(int[] profile, int[] terrain, int centreIndex) {
         if (profile == null || terrain == null || profile.length == 0 || profile.length != terrain.length) return;
+        resolveRoadCrossSection(profile, centreIndex);
+    }
+
+    /** 同一套压平算法也供尚未读取地形的施工预检使用。 */
+    public static void resolveRoadCrossSection(int[] profile, int centreIndex) {
         int planned = centreIndex >= 0 && centreIndex < profile.length
                 ? profile[centreIndex]
                 : representativeHeight(profile);
@@ -331,9 +336,13 @@ public final class RoadConstructionSafety {
     }
 
     static boolean isCrossSectionFillAllowed(int centerCutDepth, int centerFillDepth, int columnFillDepth) {
-        boolean extendedCenterGrade = isExtendedCenterGrade(centerCutDepth, centerFillDepth);
-        return columnFillDepth <= MAX_CROSS_SECTION_FILL_DEPTH
-                || (extendedCenterGrade && columnFillDepth <= MAX_LOCAL_CENTER_GRADE_DEPTH);
+        return columnFillDepth <= crossSectionFillLimit(centerCutDepth, centerFillDepth);
+    }
+
+    /** 规划预检和落块使用同一条边坡上限，避免平坦中心掩盖超深侧列。 */
+    public static int crossSectionFillLimit(int centerCutDepth, int centerFillDepth) {
+        return isExtendedCenterGrade(centerCutDepth, centerFillDepth)
+                ? MAX_LOCAL_CENTER_GRADE_DEPTH : MAX_CROSS_SECTION_FILL_DEPTH;
     }
 
     /** 明挖改作地表路前用施工上限验收压平后的断面，侧列填方仍由中心的挖填量决定。 */

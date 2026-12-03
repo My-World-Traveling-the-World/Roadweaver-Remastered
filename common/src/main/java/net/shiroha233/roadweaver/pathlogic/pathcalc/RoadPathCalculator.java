@@ -30,6 +30,9 @@ import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.OrdinaryFillPreflight;
+import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.minecraft.core.BlockPos;
@@ -136,6 +139,7 @@ public final class RoadPathCalculator {
             CONSTRUCTION_CONFLICT_HINTS = new ConcurrentHashMap<>();
 
     record ConstructionContinuity(boolean requiresRepair,
+                                          boolean unsafeSideFill,
                                           int maxFillDepth,
                                           int maxCutDepth,
                                           int conflictSegment,
@@ -450,7 +454,7 @@ public final class RoadPathCalculator {
         List<BlockPos> continuityProfile = originalProfile;
         if (continuity.requiresRepair()) {
             boolean[] repairBypass = physicalBypassMask(road);
-            continuityProfile = continuity.maxCutDepth() > continuity.maxFillDepth()
+            continuityProfile = !continuity.unsafeSideFill() && continuity.maxCutDepth() > continuity.maxFillDepth()
                     ? raiseProfileToSafeCut(originalProfile, continuity.minimumTerrainBySegment(), repairBypass)
                     : lowerProfileToSafeFill(originalProfile, continuity.minimumTerrainBySegment(), repairBypass);
         }
@@ -508,7 +512,8 @@ public final class RoadPathCalculator {
                             + "nodes={} reason={}",
                     road.ownerA2dKey(), road.ownerB2dKey(), continuity.conflictSegment(), repaired.size(),
                     consumeRebuildFailureReason());
-            return road;
+            // 原方案侧列已确认超限时不能重新发布它，否则施工仍会跳过该站。
+            return continuity.unsafeSideFill() ? null : road;
         }
         List<RoadSegmentPlacement> rebuilt = candidate.roadSegmentList();
         candidate = RoadDataValidator.repairFinalHeightSteps(
@@ -710,30 +715,40 @@ public final class RoadPathCalculator {
         int[] minimumTerrain = new int[segmentCount];
         Arrays.fill(minimumTerrain, Integer.MAX_VALUE);
         if (segmentCount == 0 || level == null || cache == null) {
-            return new ConstructionContinuity(false, 0, 0, -1, 0, minimumTerrain);
+            return new ConstructionContinuity(false, false, 0, 0, -1, 0, minimumTerrain);
         }
 
         LinkedHashMap<Long, BlockPos> unique = new LinkedHashMap<>();
-        for (RoadSegmentPlacement segment : road.roadSegmentList()) {
-            // Continuity is a route-grade property: only the centre station of
-            // each segment matters, not the full cross-section. Sampling the
-            // whole width at step=1 inflated the precise sample set (7036
-            // columns) and re-sampled the entire road footprint on every pass.
-            // The prefetch already loaded these centre heights, so this mostly
-            // reuses the cache instead of re-sampling the whole road.
+        boolean[] bypass = physicalBypassMask(road);
+        for (int index = 0; index < segmentCount; index++) {
+            RoadSegmentPlacement segment = road.roadSegmentList().get(index);
             if (segment == null || segment.middlePos() == null) continue;
             BlockPos centre = segment.middlePos();
             unique.putIfAbsent(AccurateHeightSample.key(centre.getX(), centre.getZ()), centre);
+            // 只补最终普通路实际落方块的列，沿用精采缓存，不扩大到走廊或整片区块。
+            if (!bypass[index] && segment.positions() != null) {
+                for (BlockPos column : segment.positions()) {
+                    if (column != null) unique.putIfAbsent(AccurateHeightSample.key(column.getX(), column.getZ()), column);
+                }
+            }
         }
         if (unique.isEmpty()) {
-            return new ConstructionContinuity(false, 0, 0, -1, 0, minimumTerrain);
+            return new ConstructionContinuity(false, false, 0, 0, -1, 0, minimumTerrain);
         }
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
         Map<Long, AccurateHeightSample> samples = accurate.samplePositions(unique.values());
         int maxFill = 0;
         int maxCut = 0;
         int conflictSegment = -1;
-        boolean[] bypass = physicalBypassMask(road);
+        // 无效站序留给数据校验器报告；侧列插值只接受完整中心序列和剖面。
+        var centers = road.roadSegmentList().stream()
+                .map(segment -> segment == null ? null : segment.middlePos()).toList();
+        boolean canInterpolate = centers.stream().noneMatch(java.util.Objects::isNull)
+                && road.targetY().stream().noneMatch(java.util.Objects::isNull);
+        int[] profile = canInterpolate ? road.targetY().stream().mapToInt(Integer::intValue).toArray() : null;
+        var masks = canInterpolate ? ConstructionSpanMasks.of(road, ConfigService.get().bridgeRampSegments()) : null;
+        int sideConflictStation = -1;
+        OrdinaryFillPreflight.Conflict sideConflict = null;
         for (int index = 0; index < segmentCount; index++) {
             RoadSegmentPlacement segment = road.roadSegmentList().get(index);
             Integer targetY = road.targetY().get(index);
@@ -755,8 +770,32 @@ public final class RoadPathCalculator {
                 maxCut = cutDepth;
                 if (cutDepth > maxFill) conflictSegment = index;
             }
+            if (!canInterpolate || segment.positions() == null || segment.positions().size() <= 1
+                    || segment.positions().stream().anyMatch(java.util.Objects::isNull)) continue;
+            var heights = RoadConstructionVolumePlanner.ordinaryRoadHeights(centers, profile, masks, segment, index);
+            var unsafe = OrdinaryFillPreflight.deepestConflict(segment.middlePos(), segment.positions(), heights, column -> {
+                var ground = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
+                return ground == null || ground.worldSurfaceWg() > ground.oceanFloorWg()
+                        ? Integer.MAX_VALUE : accurate.surfaceHeight(ground);
+            });
+            if (unsafe != null) {
+                // 侧列超限先进入已有的局部改线，压低路线时也要考虑该列的真正下方高度。
+                minimumTerrain[index] = Math.min(terrainY, targetY - (unsafe.depth() - unsafe.limit()));
+                if (sideConflict == null || unsafe.depth() - unsafe.limit() > sideConflict.depth() - sideConflict.limit()) {
+                    sideConflictStation = index;
+                    sideConflict = unsafe;
+                }
+            }
         }
-        boolean requiresRepair = maxFill > MAX_CONSTRUCTION_FILL_BEFORE_REPAIR || maxCut > RoadConstructionSafety.MAX_CUT_DEPTH;
+        if (sideConflict != null) {
+            conflictSegment = sideConflictStation;
+            maxFill = Math.max(maxFill, sideConflict.depth());
+            if (recordConflict) LOGGER.info("【普通道路侧列超出填方预算】 station={} pos={} terrainY={} depth={} limit={}",
+                    sideConflictStation, sideConflict.pavingColumn(), sideConflict.terrainY(), sideConflict.depth(),
+                    sideConflict.limit());
+        }
+        boolean requiresRepair = sideConflict != null || maxFill > MAX_CONSTRUCTION_FILL_BEFORE_REPAIR
+                || maxCut > RoadConstructionSafety.MAX_CUT_DEPTH;
         if (recordConflict && requiresRepair && road.hasOwnerPair() && conflictSegment >= 0
                 && conflictSegment < road.roadSegmentList().size()) {
             BlockPos conflict = road.roadSegmentList().get(conflictSegment).middlePos();
@@ -769,7 +808,7 @@ public final class RoadPathCalculator {
             }
         }
         return new ConstructionContinuity(
-                requiresRepair, maxFill, maxCut, conflictSegment, unique.size(), minimumTerrain);
+                requiresRepair, sideConflict != null, maxFill, maxCut, conflictSegment, unique.size(), minimumTerrain);
     }
 
     static boolean[] physicalBypassMask(RoadData road) {
@@ -813,6 +852,7 @@ public final class RoadPathCalculator {
      */
     static boolean isBuildableContinuity(ConstructionContinuity continuity) {
         return continuity != null
+                && !continuity.unsafeSideFill()
                 && continuity.maxCutDepth() <= MAX_BUILDABLE_CENTER_CUT_DEPTH
                 && continuity.maxFillDepth() <= MAX_BUILDABLE_CENTER_FILL_DEPTH;
     }

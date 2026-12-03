@@ -419,37 +419,8 @@ public final class RoadConstructionVolumePlanner {
                                              int index) {
         List<BlockPos> positions = segment.positions();
         if (positions == null || positions.isEmpty()) return true;
-        int[] heights = RoadHeightInterpolator.batchInterpolate(positions, index, centers, profile);
         int[] terrain = sampleTerrain(context, positions);
-        // ★ 2026-11-15（体积/施工口径对齐）：对齐两件事。
-        //
-        //   ① 压平口径：改用「中心线最近列」压平，不再用中位数 `representativeHeight`。
-        //
-        //   施工侧 `SegmentPaver` 早就改成
-        //   `resolveRoadCrossSection(heights, terrain, nearestColumnIndex(positions, seg.middlePos()))`，
-        //   而 `resolveRoadCrossSection` 的 javadoc 已经写明原因：
-        //   中位数是「横截面各列投影到中心线的位置并不相同」时的中位数，
-        //   在斜坡、尤其对角线上，相邻站会轮流高一格 ⇒ 路面变成 0,1,0,1 阶梯，
-        //   而不是一条坡道。中心列才是计划坡度真正算出来的那一列。
-        //
-        //   体积规划若继续用中位数，就会出现「校验按中位数算高度、施工按中心列铺」
-        //   ⇒ 两边 minY/maxY 差 1~2 格，属于静默漏检。
-        //   这里与施工侧同调；`resolveRoadCrossSection` 在 centreIndex<0 时
-        //   会自动退回中位数，所以中心列取不到时行为与原来一致。
-        //
-        //   ② crossing 站也压平：施工侧 `SegmentPaver` 对所有非隧道站都调
-        //      `resolveRoadCrossSection`，**没有 roadCrossing 特例**。
-        //      这里原来用 `if (!masks.roadCrossing[index])` 把路口站整个跳过压平，
-        //      于是路口站的体积按各列插值高度算、施工却压平 ⇒ 差 1~2 格。
-        RoadConstructionSafety.resolveRoadCrossSection(heights, terrain,
-                RoadConstructionSafety.nearestColumnIndex(positions, segment.middlePos()));
-        // 只重算对角接坡列，确保抬高或削低后的实际净空也受终验保护。
-        var diagonal = DiagonalPavement.transition(positions, index, centers, profile, pavementMasks, false, false);
-        if (diagonal != null) {
-            for (int i = 0; i < heights.length; i++) {
-                if (diagonal[i] != DiagonalPavement.UNCHANGED) heights[i] = DiagonalPavement.pavingHeight(diagonal[i]);
-            }
-        }
+        int[] heights = ordinaryRoadHeights(centers, profile, pavementMasks, segment, index);
         int clearHeight = Math.max(1, context.config().roadClearHeight());
         for (int columnIndex = 0; columnIndex < positions.size(); columnIndex++) {
             BlockPos column = positions.get(columnIndex);
@@ -471,6 +442,43 @@ public final class RoadConstructionVolumePlanner {
         // 也就是说：每站白算两侧各 5 列的「水系查询 + 地形采样 + 体积产出」，
         // 拿到下游立刻被丢掉。删掉零行为变化，省掉这部分采样预算。
         return true;
+    }
+
+    /** 保护体积和填方预检共用压平与对角过渡，避免在两处推导不同的实际铺面。 */
+    public static int[] ordinaryRoadHeights(List<BlockPos> centers, int[] profile,
+            ConstructionSpanMasks.Masks pavementMasks, RoadSegmentPlacement segment, int index) {
+        List<BlockPos> positions = segment.positions();
+        int[] heights = RoadHeightInterpolator.batchInterpolate(positions, index, centers, profile);
+        // ★ 2026-11-15（体积/施工口径对齐）：对齐两件事。
+        //
+        //   ① 压平口径：改用「中心线最近列」压平，不再用中位数 `representativeHeight`。
+        //
+        //   施工侧 `SegmentPaver` 早就改成
+        //   `resolveRoadCrossSection(heights, heights, nearestColumnIndex(positions, seg.middlePos()))`，
+        //   而 `resolveRoadCrossSection` 的 javadoc 已经写明原因：
+        //   中位数是「横截面各列投影到中心线的位置并不相同」时的中位数，
+        //   在斜坡、尤其对角线上，相邻站会轮流高一格 ⇒ 路面变成 0,1,0,1 阶梯，
+        //   而不是一条坡道。中心列才是计划坡度真正算出来的那一列。
+        //
+        //   体积规划若继续用中位数，就会出现「校验按中位数算高度、施工按中心列铺」
+        //   ⇒ 两边 minY/maxY 差 1~2 格，属于静默漏检。
+        //   这里与施工侧同调；`resolveRoadCrossSection` 在 centreIndex<0 时
+        //   会自动退回中位数，所以中心列取不到时行为与原来一致。
+        //
+        //   ② crossing 站也压平：施工侧 `SegmentPaver` 对所有非隧道站都调
+        //      `resolveRoadCrossSection`，**没有 roadCrossing 特例**。
+        //      这里原来用 `if (!masks.roadCrossing[index])` 把路口站整个跳过压平，
+        //      于是路口站的体积按各列插值高度算、施工却压平 ⇒ 差 1~2 格。
+        RoadConstructionSafety.resolveRoadCrossSection(heights,
+                RoadConstructionSafety.nearestColumnIndex(positions, segment.middlePos()));
+        // 只重算对角接坡列，确保抬高或削低后的实际净空也受终验保护。
+        var diagonal = DiagonalPavement.transition(positions, index, centers, profile, pavementMasks, false, false);
+        if (diagonal != null) {
+            for (int i = 0; i < heights.length; i++) {
+                if (diagonal[i] != DiagonalPavement.UNCHANGED) heights[i] = DiagonalPavement.pavingHeight(diagonal[i]);
+            }
+        }
+        return heights;
     }
 
     private static boolean visitTunnel(RoadData road, Context context,
