@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -69,7 +70,7 @@ public interface RoadTerrainPlanningPort {
             if (paths != null) {
                 paths.forEach((connection, path) -> {
                     if (connection != null && path != null && !path.isEmpty()) {
-                        copy.put(connection, List.copyOf(path));
+                        copy.put(connection, PlannedRoute.freeze(path));
                     }
                 });
             }

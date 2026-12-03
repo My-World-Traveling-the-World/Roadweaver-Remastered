@@ -9,6 +9,7 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile;
 import net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator;
@@ -246,7 +247,7 @@ final class CrossingNegotiation {
                         && riseOverTwo > Math.max(1, appearance.maxSlopeStepPerTwoSegments())) return null;
             }
         }
-        return pressed;
+        return PlannedRoute.keepOnVerticalAdjustment(path, pressed);
     }
 
     /** 单侧引道最多压多少站（限幅；喇叭形约束每站最多 1 格，所以也等于最多压多少格）。 */

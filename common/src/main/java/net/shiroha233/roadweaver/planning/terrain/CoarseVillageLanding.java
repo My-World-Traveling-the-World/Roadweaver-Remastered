@@ -34,8 +34,8 @@ final class CoarseVillageLanding {
             wet = river.inChannel() || lake.present();
         }
         long key = AccurateHeightSample.key(point.getX(), point.getZ());
-        var sample = accurate.cachedSample(point.getX(), point.getZ());
-        if (sample == null) sample = accurate.sampleByChunk(List.of(point)).get(key);
+        // 村口只请求当前列，即使日后把多个候选合批也不能提升为整块精采。
+        var sample = accurate.samplePositions(List.of(point)).get(key);
         // 海滩的粗高度可能来自海床。只在候选入口读取精采确认干湿。
         return sample == null ? null : new Column(accurate.surfaceHeight(sample),
                 !wet && sample.worldSurfaceWg() <= sample.oceanFloorWg());

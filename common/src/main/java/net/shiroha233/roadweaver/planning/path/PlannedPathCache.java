@@ -9,6 +9,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
@@ -68,7 +69,7 @@ public final class PlannedPathCache {
             List<BlockPos> path = item.getValue();
             if (connection == null || path == null || path.isEmpty()) continue;
             PlannedPathKey key = PlannedPathKey.of(connection);
-            List<BlockPos> immutablePath = List.copyOf(path);
+            List<BlockPos> immutablePath = PlannedRoute.freeze(path);
             memory.put(key, new Entry(effectiveFingerprint, immutablePath));
             if (persistent) {
                 submitPersistence(store, key, effectiveFingerprint, immutablePath, dimensionIdForLog);

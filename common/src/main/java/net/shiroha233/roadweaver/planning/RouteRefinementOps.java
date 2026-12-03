@@ -29,6 +29,7 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 
@@ -249,7 +250,7 @@ public final class RouteRefinementOps {
 
             }
 
-            originalPaths.put(connection, List.copyOf(originalPath));
+            originalPaths.put(connection, PlannedRoute.freeze(originalPath));
 
             windowsByConnection.put(connection, localWindows);
 

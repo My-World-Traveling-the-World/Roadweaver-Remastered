@@ -1,7 +1,10 @@
 package net.shiroha233.roadweaver.planning.path;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -17,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -26,6 +30,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * failed save never removes the in-memory path.
  */
 final class PlannedPathCacheBatchWriteTest {
+
+    @Test
+    void batchPublicationKeepsChosenModesWithTheirStations() {
+        var key = connection(100);
+        var path = new PlannedRoute(path(100), List.of(PlannedRoute.Mode.ROAD,
+                PlannedRoute.Mode.TUNNEL, PlannedRoute.Mode.ROAD));
+        var result = new RoadTerrainPlanningPort.Result(TerrainSamplingMode.COARSE_CORRIDOR, Map.of(key, path));
+        var memory = new ConcurrentHashMap<PlannedPathKey, PlannedPathCache.Entry>();
+        // 从规划批次复制到生成缓存，两次复制都必须保留模式，坐标相等还不够。
+        PlannedPathCache.registerInternal(memory, null, null, result.paths(), null);
+        var retained = assertInstanceOf(PlannedRoute.class, memory.get(PlannedPathKey.of(key)).path());
+        assertEquals(path, retained);
+        assertEquals(PlannedRoute.Mode.TUNNEL, retained.modeAt(1));
+    }
 
     private static StructureConnection connection(int x) {
         return new StructureConnection(new BlockPos(x, 64, 0), new BlockPos(x + 100, 64, 400));

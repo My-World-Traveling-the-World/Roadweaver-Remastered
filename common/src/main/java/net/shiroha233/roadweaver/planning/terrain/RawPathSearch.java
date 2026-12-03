@@ -807,7 +807,7 @@ final class RawPathSearch {
                 counts[0], counts[1], counts[2], counts[3], counts[4], profile.sketch().gradeDeficit(),
                 profile.stations().isEmpty() ? null : profile.stations().getFirst(),
                 profile.stations().isEmpty() ? null : profile.stations().getLast());
-        return profile.sketch().seedCrossings(profile.stations());
+        return profile.sketch().plannedRoute(profile.stations());
     }
 
     private static final class TunnelHintTerrainField implements PathTerrainField {

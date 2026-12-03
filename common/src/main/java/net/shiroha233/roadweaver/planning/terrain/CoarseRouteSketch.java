@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.pathfinding.ShortCrossingGeometry;
 
 record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit) {
@@ -101,6 +102,22 @@ record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit) {
         int[] counts = new int[5];
         for (byte mode : modes) counts[mode]++;
         return counts;
+    }
+
+    List<BlockPos> plannedRoute(List<BlockPos> stations) {
+        if (modes.length != stations.size()) return stations;
+        // 不能按端点另存模式，同一连接可能同时比较不同走廊及桥隧方案。
+        var confirmedModes = new ArrayList<PlannedRoute.Mode>(modes.length);
+        for (byte mode : modes) {
+            confirmedModes.add(switch (mode) {
+                case CULVERT -> PlannedRoute.Mode.CULVERT;
+                case SHORT_CROSSING -> PlannedRoute.Mode.SHORT_CROSSING;
+                case BRIDGE -> PlannedRoute.Mode.BRIDGE;
+                case TUNNEL -> PlannedRoute.Mode.TUNNEL;
+                default -> PlannedRoute.Mode.ROAD;
+            });
+        }
+        return new PlannedRoute(seedCrossings(stations), confirmedModes);
     }
 
     /** 粗路径缓存格式不变；把已选跨越的高程草图带到下一阶段，供走廊精采和复核。 */

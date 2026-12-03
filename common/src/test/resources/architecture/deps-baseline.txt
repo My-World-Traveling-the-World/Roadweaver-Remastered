@@ -1,4 +1,5 @@
 # 2026-11-21：新版配置接线增加一个bridge适配器，共用度量/平滑构造；规划入口显式依赖该适配器与配置快照。依赖方向不变。
+# 2026-12-03：粗稿模式随不可变站序交接。bridge、planning、pathfinding 共享 core 的数据模型，反向依赖不变。
 # 2026-12-02：自动明挖路堑终验读取已采样地形、河道、路幅和配置。只增加模型及读取端口引用，塑形边界复用编译器口径。
 # 2026-12-02：开局高度预取等待复用运行时代次取消检查，批次故障和换世界走不同分支。
 # 2026-11-17：只读施工跨度复用现有弱身份缓存，新增一处到util的单向引用。
@@ -30,7 +31,7 @@ apiimpl -> planning                           3
 apiimpl -> postprocess                        1
 bridge -> band                               2
 bridge -> config                             3
-bridge -> core                               1
+bridge -> core                               2
 bridge -> metric                             18
 # 2026-11-22：开局 BAND 解复用必须比较真实瓦片/保护快照/巨树掩码；继续沿现有桥接方向。
 bridge -> pathfinding                        15
@@ -90,7 +91,7 @@ network -> planning                           1
 pathfinding -> bridge                             2
 pathfinding -> compat                             5
 pathfinding -> config                             20
-pathfinding -> core                               34
+pathfinding -> core                               35
 pathfinding -> generation                         13
 pathfinding -> map                                4
 pathfinding -> pathlogic                          21
@@ -150,7 +151,7 @@ pipeline -> topology                           10
 planning -> bridge                             5
 planning -> compat                             12
 planning -> config                             75
-planning -> core                               93
+planning -> core                               98
 planning -> generation                         30
 planning -> map                                5
 planning -> metric                             3

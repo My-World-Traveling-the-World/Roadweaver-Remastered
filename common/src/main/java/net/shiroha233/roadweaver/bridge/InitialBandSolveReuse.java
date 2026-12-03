@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.bridge;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation.PlanningMask;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
@@ -99,7 +100,8 @@ public final class InitialBandSolveReuse {
                 && !Thread.currentThread().isInterrupted() && stableInputs.getAsBoolean()) {
             W water = captureWater.get();
             if (water != null) owner.captureDraft(endpoints, new Draft(pass.terrain(), pass.config(),
-                    structures, trees, captureProfile.get(), List.copyOf(path), water));
+                    structures, trees, captureProfile.get(),
+                    PlannedRoute.freeze(path), water));
         }
         return path;
     }

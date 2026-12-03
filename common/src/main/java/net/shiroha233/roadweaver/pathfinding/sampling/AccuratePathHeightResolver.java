@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathfinding.sampling;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
@@ -81,6 +82,10 @@ public final class AccuratePathHeightResolver {
         }
         if (columnTiming != null) columnTiming.accept(System.nanoTime() - columnsStarted);
         int runStart = -1;
+        var draft = path instanceof PlannedRoute annotated ? annotated : null;
+        var planning = ConfigService.get().planning();
+        int minimumCover = Math.max(planning.mountainOverburdenBlocks(),
+                ConfigService.get().tunnelClearHeight() + 2);
         for (int i = 0; i <= path.size(); i++) {
             boolean hint = i < path.size() && !wet[i]
                     && exactHeights[i] - path.get(i).getY() >= 7;
@@ -102,13 +107,17 @@ public final class AccuratePathHeightResolver {
         // 跨越提供下界。接坡要跨过岸线连续求解，否则水边可能接到低处洞身。
         boolean[] crossing = wet.clone();
         int[] targetY = exactHeights.clone();
+        if (draft != null && ConfigService.get().roadAppearance().landTunnelEnabled()) {
+            applyPlannedDryTerrain(draft, exactHeights, wet, targetY, tunnelHints,
+                minimumCover, planning.surfaceFillMaxBlocks());
+        }
         for (int i = 0; i < path.size(); i++) {
             if (tunnelHints[i]) {
                 targetY[i] = Math.min(path.get(i).getY(), exactHeights[i]);
             }
         }
         applyCrossings(path, exactHeights, waterFloor, wet, tunnelHints, targetY, crossing,
-                ConfigService.get().planning().dryDepressionBridgeDepth());
+                planning.dryDepressionBridgeDepth());
         // 精采阶段也会求一次坡面，单列计时以免把算法时间误归给地形查询。
         long gradeStarted = gradeTiming == null ? 0L : System.nanoTime();
         int[] gradeProfile = RoadGradePlanner.planContinuousCrossingProfile(
@@ -123,6 +132,35 @@ public final class AccuratePathHeightResolver {
             resolved.add(position.atY(gradeProfile[i]));
         }
         return resolved;
+    }
+
+    static void applyPlannedDryTerrain(PlannedRoute path, int[] ground, boolean[] wet, int[] target,
+            boolean[] tunnel, int minimumCover, int maxFill) {
+        for (int i = 0; i < path.size(); i++) {
+            // 粗稿的洞身以精采确认覆土，粗网格中单个洞身站也可能覆盖足够长的一段洞。
+            if (path.modeAt(i) == PlannedRoute.Mode.TUNNEL) {
+                tunnel[i] = i > 0 && i + 1 < path.size() && !wet[i]
+                        && ground[i] - path.get(i).getY() >= minimumCover;
+            }
+        }
+        for (int first = 1; first + 1 < path.size();) {
+            if (!isRaisedDryRoad(path, ground, wet, first, maxFill)) {
+                first++;
+                continue;
+            }
+            int end = first + 1;
+            while (end + 1 < path.size() && isRaisedDryRoad(path, ground, wet, end, maxFill)) end++;
+            // 干地填方要服务于相邻洞口接坡。普通路的粗高程上偏仍交给精确地形纠正。
+            if (tunnel[first - 1] || tunnel[end]) {
+                for (int i = first; i < end; i++) target[i] = path.get(i).getY();
+            }
+            first = end;
+        }
+    }
+
+    private static boolean isRaisedDryRoad(PlannedRoute path, int[] ground, boolean[] wet, int station, int maxFill) {
+        int raise = path.get(station).getY() - ground[station];
+        return !wet[station] && path.modeAt(station) == PlannedRoute.Mode.ROAD && raise > 0 && raise <= maxFill;
     }
 
     static void applyCrossings(List<BlockPos> path, int[] ground, int[] waterFloor, boolean[] wet,
@@ -146,7 +184,13 @@ public final class AccuratePathHeightResolver {
                 for (int i = first; i <= last; i++) {
                     int bank = bankHeight(path, ground, first - 1, last + 1, i);
                     int cap = Math.max(ground[first - 1], ground[last + 1]);
-                    target[i] = Math.max(floor, Math.max(bank, Math.min(cap, path.get(i).getY())));
+                    // 水文变了可以新增跨越，但普通路或隧道的原高程不能当成已选桥面。
+                    boolean bridgeSeed = !(path instanceof PlannedRoute draft)
+                            || switch (draft.modeAt(i)) {
+                                case CULVERT, SHORT_CROSSING, BRIDGE -> true;
+                                default -> false;
+                            };
+                    target[i] = Math.max(floor, bridgeSeed ? Math.max(bank, Math.min(cap, path.get(i).getY())) : bank);
                 }
             } else {
                 for (int i = first; i <= last; i++) target[i] = Math.max(floor, ground[i]);
