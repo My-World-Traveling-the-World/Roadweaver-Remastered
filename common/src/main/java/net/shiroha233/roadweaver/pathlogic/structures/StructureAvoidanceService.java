@@ -506,6 +506,9 @@ public final class StructureAvoidanceService {
     }
 
     public interface PlanningScope extends AutoCloseable {
+        /** 整条路的终验沿用调用者口径，局部绕行临时追加的路幅只在本层搜索有效。 */
+        boolean testInParent(java.util.function.BooleanSupplier test);
+
         @Override
         void close();
     }

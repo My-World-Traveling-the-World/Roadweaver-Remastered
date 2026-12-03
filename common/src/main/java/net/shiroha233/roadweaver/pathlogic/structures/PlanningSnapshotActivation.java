@@ -7,13 +7,29 @@ final class PlanningSnapshotActivation {
         // 恢复原对象而非重建，确保嵌套搜索退出后仍使用外层的保护口径。
         PlanningSnapshot previous = StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.get();
 
-        if (additionalRoadRadius > 0) {
-            selected = selected.withAdditionalRoadRadius(additionalRoadRadius);
-        }
-        StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.set(selected);
-        return () -> {
-            if (previous == null) StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.remove();
-            else StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.set(previous);
+        var active = additionalRoadRadius > 0 ? selected.withAdditionalRoadRadius(additionalRoadRadius) : selected;
+        bind(active);
+        return new StructureAvoidanceService.PlanningScope() {
+            @Override
+            public boolean testInParent(java.util.function.BooleanSupplier test) {
+                bind(previous);
+                try {
+                    return test.getAsBoolean();
+                } finally {
+                    // 回调拒绝候选或抛异常时，剩余的搜索仍要用本层保护半径。
+                    bind(active);
+                }
+            }
+
+            @Override
+            public void close() {
+                bind(previous);
+            }
         };
+    }
+
+    private static void bind(PlanningSnapshot snapshot) {
+        if (snapshot == null) StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.remove();
+        else StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.set(snapshot);
     }
 }
