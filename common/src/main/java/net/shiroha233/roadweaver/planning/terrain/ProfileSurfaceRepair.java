@@ -115,23 +115,30 @@ public final class ProfileSurfaceRepair {
         AccurateGradeRepairPlanner.awaitLocalStructureCircle(level, connection, center, radius + (width + 1) / 2);
         // 此处按一格爬坡。把两格网格的邻列高度当成本列，会制造不存在的断坡或放行超限填方。
         var terrain = FullRegionPlanningAdapter.sampleLocalTerrain(level, cache, center, radius, 1, start, end);
+        var original = path.subList(window.from(), window.to() + 1);
+        double grade = CoarseHeightAwarePlanner.surfaceGradeLimit();
+        double length = AccurateGradeRepairPlanner.routeLength(original);
+        // 限制站用精采地表接回，少了失败见证中的填方余量，搜索的行程要计入这部分高差。
+        double rise = Math.abs((double) end.getY() - start.getY());
+        double deficit = Math.max((double) conflict.requiredMinY() - conflict.reachableMaxY(),
+                rise - (original.size() - 1) * grade);
+        double maxLength = pinnedApproachLengthBudget(length, rise, deficit, grade);
         List<BlockPos> replacement;
-        double maxLength;
         try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
-            double grade = CoarseHeightAwarePlanner.surfaceGradeLimit();
-            var original = path.subList(window.from(), window.to() + 1);
-            double length = AccurateGradeRepairPlanner.routeLength(original);
-            // 限制站用精采地表接回，少了失败见证中的填方余量，搜索的行程要计入这部分高差。
-            double rise = Math.abs((double) end.getY() - start.getY());
-            double deficit = Math.max((double) conflict.requiredMinY() - conflict.reachableMaxY(),
-                    rise - (original.size() - 1) * grade);
-            maxLength = pinnedApproachLengthBudget(length, rise, deficit, grade);
             replacement = CoarseHeightAwarePlanner.findPinnedApproach(level, start, end, terrain,
-                    config, maxLength, deficit / grade);
+                    config, maxLength, deficit / grade,
+                    next -> acceptPinnedApproach(path, window, next, config, accept, maxLength));
         } finally {
             terrain.dispose();
         }
-        if (replacement == null) return rejectPinnedApproach(window, maxLength, "no_candidate");
+        if (replacement == null) return rejectPinnedApproach(window, maxLength, "search_exhausted");
+        LOGGER.info("【固定村口接坡接受】 center={} radius={} window={}..{} 施工站={}",
+                center, radius, window.from(), window.to(), replacement.size());
+        return true;
+    }
+
+    private static boolean acceptPinnedApproach(List<BlockPos> path, PinnedApproach window,
+            List<BlockPos> replacement, PathfindingCostConfig config, Predicate<List<BlockPos>> accept, double maxLength) {
         if (touchesExterior(path, window, replacement)) return rejectPinnedApproach(window, maxLength, "overlap");
         var candidate = new ArrayList<BlockPos>(path.size() - (window.to() - window.from() + 1) + replacement.size());
         candidate.addAll(path.subList(0, window.from()));
@@ -142,8 +149,6 @@ public final class ProfileSurfaceRepair {
             return rejectPinnedApproach(window, maxLength, "corridor");
         }
         if (!accept.test(List.copyOf(candidate))) return rejectPinnedApproach(window, maxLength, "profile_or_geometry");
-        LOGGER.info("【固定村口接坡接受】 center={} radius={} window={}..{} 施工站={}",
-                center, radius, window.from(), window.to(), replacement.size());
         return true;
     }
 
@@ -155,7 +160,7 @@ public final class ProfileSurfaceRepair {
     }
 
     private static boolean rejectPinnedApproach(PinnedApproach window, double lengthLimit, String reason) {
-        // 只报告一次整个窗口的结局，区分搜不到、绕线重叠和终验拒绝，方便用实地地形复放。
+        // 区分单个替代接坡被拒与整个窗口用尽，方便针对实地失败复放。
         LOGGER.info("【固定村口接坡未接受】 center={} radius={} window={}..{} lengthLimit={} reason={}",
                 window.center(), window.radius(), window.from(), window.to(), Math.round(lengthLimit), reason);
         return false;

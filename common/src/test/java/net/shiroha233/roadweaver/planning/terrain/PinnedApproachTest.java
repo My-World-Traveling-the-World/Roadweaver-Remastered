@@ -109,4 +109,42 @@ class PinnedApproachTest {
         assertEquals(6 * Math.sqrt(2), AccurateGradeRepairPlanner.routeLength(result), 0.001);
         assertEquals(9, ProfileSurfaceRepair.pinnedApproachLengthBudget(4.5D, 100, 100, 0.5D));
     }
+
+    @Test
+    void rejectedFirstApproachLeavesAnotherCandidateForTheSameWindow() {
+        var start = new BlockPos(16, 64, 0);
+        var end = new BlockPos(20, 68, 0);
+        Map<Long, Integer> land = new LinkedHashMap<>();
+        // 两条岸脊分别从不同方向接进村口。终验拒掉第一条后，剩下的队列仍有合法入口。
+        for (int sign : new int[]{1, -1}) {
+            for (var station : List.of(start, new BlockPos(16, 64, sign), new BlockPos(16, 65, 2 * sign),
+                    new BlockPos(16, 65, 3 * sign), new BlockPos(17, 66, 3 * sign), new BlockPos(18, 66, 3 * sign),
+                    new BlockPos(19, 67, 3 * sign), new BlockPos(20, 67, 3 * sign), new BlockPos(20, 68, 2 * sign),
+                    new BlockPos(20, 68, sign), end)) {
+                land.put(Bounds.key(station.getX(), station.getZ()), station.getY());
+            }
+        }
+        var field = new CoarseSurfacePreferenceTest.Field(
+                (x, z) -> land.getOrDefault(Bounds.key(x, z), 60),
+                (x, z) -> land.containsKey(Bounds.key(x, z)) ? 0 : 12);
+        var tried = new java.util.ArrayList<List<BlockPos>>();
+        var result = CoarseHeightAwarePlanner.findPinnedApproach(null, start, end, field,
+                CoarseSurfacePreferenceTest.config(), 14.0D, 4.0D, candidate -> {
+                    tried.add(candidate);
+                    return tried.size() > 1;
+                });
+        assertEquals(2, tried.size());
+        assertNotEquals(tried.getFirst(), tried.getLast());
+        assertEquals(tried.getLast(), result);
+        assertEquals(start, result.getFirst());
+        assertEquals(end, result.getLast());
+        assertTrue(result.stream().allMatch(p -> land.containsKey(Bounds.key(p.getX(), p.getZ()))));
+        tried.clear();
+        assertNull(CoarseHeightAwarePlanner.findPinnedApproach(null, start, end, field,
+                CoarseSurfacePreferenceTest.config(), 14.0D, 4.0D, candidate -> {
+                    tried.add(candidate);
+                    return false;
+                }));
+        assertEquals(3, tried.stream().distinct().count());
+    }
 }

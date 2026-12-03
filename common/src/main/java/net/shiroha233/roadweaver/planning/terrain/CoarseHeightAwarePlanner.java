@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.function.Predicate;
 import net.shiroha233.roadweaver.core.constants.PathfindingConstants;
 
 /** 三维粗候选展开实际Y层，允许地表绕坡或下挖隧道弦，入口仍受坡限约束。
@@ -31,6 +32,8 @@ final class CoarseHeightAwarePlanner {
     private static final double RISE_UNIT_COST = 8.0D;
     private static final double GRADE_COST = 90.0D;
     private static final double PINNED_APPROACH_HEURISTIC_WEIGHT = 8.0D;
+    // 每个候选都可能需要重算一条路的纵断面，局部搜索不能无限提交终验。
+    private static final int PINNED_APPROACH_CANDIDATES = 3;
     /** 补充候选的预算独立封顶，避免长距离山脊拖慢开局所有路线。 */
     private static final int SURFACE_STATE_LIMIT = 24_000;
     private static final long SURFACE_TIME_LIMIT_NANOS = 300_000_000L;
@@ -123,6 +126,11 @@ final class CoarseHeightAwarePlanner {
     /** 固定村口搜索复用地表和隧道高程状态；自带预算，避免为一段接坡重算整条路。 */
     static List<BlockPos> findPinnedApproach(ServerLevel level, BlockPos start, BlockPos goal, PathTerrainField terrain,
             PathfindingCostConfig config, double maxLength, double missingClimbDistance) {
+        return findPinnedApproach(level, start, goal, terrain, config, maxLength, missingClimbDistance, path -> true);
+    }
+
+    static List<BlockPos> findPinnedApproach(ServerLevel level, BlockPos start, BlockPos goal, PathTerrainField terrain,
+            PathfindingCostConfig config, double maxLength, double missingClimbDistance, Predicate<List<BlockPos>> accept) {
         var planning = ConfigService.get().planning();
         var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
         long deadline = System.nanoTime() + SearchBudgetPolicy.repairWindowBudgetNanos();
@@ -130,7 +138,8 @@ final class CoarseHeightAwarePlanner {
         boolean reverse = start.getY() > goal.getY();
         var path = find(reverse ? goal : start, reverse ? start : goal, terrain, config.withPathGridStep(1),
                 SearchBudgetPolicy.repairWindowStateLimit(),
-                false, true, maxLength, level, missingClimbDistance, layers, deadline);
+                false, true, maxLength, level, missingClimbDistance, layers, deadline,
+                candidate -> accept.test(reverse ? candidate.reversed() : candidate));
         return reverse && path != null ? path.reversed() : path;
     }
 
@@ -138,12 +147,13 @@ final class CoarseHeightAwarePlanner {
             PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, boolean avoidBuildings, double maxLength,
             ServerLevel level, double extraClimb, TunnelLayers layers) {
         return find(start, goal, terrain, config, maxExpandedStates, surfaceOnly, avoidBuildings, maxLength,
-                level, extraClimb, layers, 0L);
+                level, extraClimb, layers, 0L, null);
     }
 
     private static List<BlockPos> find(BlockPos start, BlockPos goal, PathTerrainField terrain,
             PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, boolean avoidBuildings, double maxLength,
-            ServerLevel level, double extraClimb, TunnelLayers layers, long pinnedDeadline) {
+            ServerLevel level, double extraClimb, TunnelLayers layers, long pinnedDeadline,
+            Predicate<List<BlockPos>> acceptPinnedApproach) {
         if (start == null || goal == null || terrain == null || config == null
                 || !terrain.contains(start.getX(), start.getZ())
                 || !terrain.contains(goal.getX(), goal.getZ())) {
@@ -185,6 +195,7 @@ final class CoarseHeightAwarePlanner {
         open.add(first);
         best.put(first.key(singleBlockStations), 0.0D);
         int expanded = 0;
+        var tried = dryApproach ? new ArrayList<List<BlockPos>>(PINNED_APPROACH_CANDIDATES) : null;
         var ban = config.corridorBan();
         boolean hasBan = ban != null && !ban.isEmpty();
         int roadRadius = planningRoadRadius();
@@ -217,7 +228,14 @@ final class CoarseHeightAwarePlanner {
             if (current.x() == goalX && current.z() == goalZ) {
                 var path = reconstruct(current, goalX, goalY, goalZ);
                 // 回推的高度可能比粗格点高，发布候选前按真实草图高程重验同一保护。
-                if (quantization == 0 || reconstructedIsClear(path, blocks, step)) return path;
+                if (quantization != 0 && !reconstructedIsClear(path, blocks, step)) continue;
+                if (!dryApproach) return path;
+                // 首个逐格候选的路幅可能自交。让未展开的队列继续工作，不重算地形或重启搜索。
+                if (tried.contains(path)) continue;
+                if (System.nanoTime() - pinnedDeadline >= 0L) return null;
+                if (acceptPinnedApproach.test(path)) return path;
+                tried.add(path);
+                if (tried.size() == PINNED_APPROACH_CANDIDATES) return null;
                 continue;
             }
             expanded++;
