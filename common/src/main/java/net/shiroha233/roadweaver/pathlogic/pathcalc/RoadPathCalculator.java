@@ -139,12 +139,13 @@ public final class RoadPathCalculator {
             CONSTRUCTION_CONFLICT_HINTS = new ConcurrentHashMap<>();
 
     record ConstructionContinuity(boolean requiresRepair,
-                                          boolean unsafeSideFill,
+                                          int[] sideCaps,
                                           int maxFillDepth,
                                           int maxCutDepth,
                                           int conflictSegment,
                                           int sampledColumns,
                                           int[] minimumTerrainBySegment) {
+        boolean unsafeSideFill() { return sideCaps != null; }
     }
 
     private RoadPathCalculator() {}
@@ -401,6 +402,13 @@ public final class RoadPathCalculator {
         boolean conflictIsPhysicalSpan = continuity.conflictSegment() >= 0
                 && continuity.conflictSegment() < physicalBypass.length
                 && physicalBypass[continuity.conflictSegment()];
+        if (continuity.unsafeSideFill()) {
+            var adjusted = repairSideFillProfile(road, continuity.sideCaps(), physicalBypass, level, cache);
+            if (adjusted != null) {
+                CONSTRUCTION_CONFLICT_HINTS.remove(PlannedPathKey.of(connection));
+                return adjusted;
+            }
+        }
         if (continuity.requiresRepair() && continuity.conflictSegment() >= 0
                 && !conflictIsPhysicalSpan) {
             List<BlockPos> rerouted = AccurateGradeRepairPlanner.rerouteConstructionHeightConflict(
@@ -708,6 +716,33 @@ public final class RoadPathCalculator {
         return isBuildableContinuity(inspectConstructionContinuity(road, level, cache, false));
     }
 
+    private static RoadData repairSideFillProfile(RoadData road, int[] caps, boolean[] fixed,
+            ServerLevel level, TerrainSamplingCache cache) {
+        var appearance = ConfigService.get().roadAppearance();
+        int perTwo = appearance.slopeLimitEnabled() ? Math.max(1, appearance.maxSlopeStepPerTwoSegments()) : -1;
+        int[] previous = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        fixed = fixed.clone();
+        fixed[0] = fixed[fixed.length - 1] = true;
+        // 路口锚点也是既有路面。改动它会在另一条已定稿的路上留下台阶。
+        for (RoadSpan span : road.spans()) {
+            if (span.type() != SpanType.JUNCTION_ANCHOR) continue;
+            long first = xzKey(span.start()), last = xzKey(span.end());
+            for (int i = 0; i < fixed.length; i++) {
+                long key = xzKey(road.roadSegmentList().get(i).middlePos());
+                if (key == first || key == last) fixed[i] = true;
+            }
+        }
+        var adjusted = OrdinaryFillPreflight.lowerNearConflicts(previous, caps, fixed, 1, perTwo);
+        if (adjusted == null || Arrays.equals(previous, adjusted)) return null;
+        var candidate = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                road.roadSegmentList(), road.spans(), Arrays.stream(adjusted).boxed().toList(),
+                road.ownerA2dKey(), road.ownerB2dKey());
+        if (!RoadDataValidator.validateFinalRoad(candidate).valid()
+                || !isBuildableContinuity(inspectConstructionContinuity(candidate, level, cache, false))) return null;
+        LOGGER.info("【普通道路侧填冲突已就地调整高程】 owners={}->{}", road.ownerA2dKey(), road.ownerB2dKey());
+        return candidate;
+    }
+
     private static ConstructionContinuity inspectConstructionContinuity(RoadData road, ServerLevel level,
             TerrainSamplingCache cache, boolean recordConflict) {
         int segmentCount = road == null || road.roadSegmentList() == null
@@ -715,7 +750,7 @@ public final class RoadPathCalculator {
         int[] minimumTerrain = new int[segmentCount];
         Arrays.fill(minimumTerrain, Integer.MAX_VALUE);
         if (segmentCount == 0 || level == null || cache == null) {
-            return new ConstructionContinuity(false, false, 0, 0, -1, 0, minimumTerrain);
+            return new ConstructionContinuity(false, null, 0, 0, -1, 0, minimumTerrain);
         }
 
         LinkedHashMap<Long, BlockPos> unique = new LinkedHashMap<>();
@@ -733,7 +768,7 @@ public final class RoadPathCalculator {
             }
         }
         if (unique.isEmpty()) {
-            return new ConstructionContinuity(false, false, 0, 0, -1, 0, minimumTerrain);
+            return new ConstructionContinuity(false, null, 0, 0, -1, 0, minimumTerrain);
         }
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
         Map<Long, AccurateHeightSample> samples = accurate.samplePositions(unique.values());
@@ -749,6 +784,7 @@ public final class RoadPathCalculator {
         var masks = canInterpolate ? ConstructionSpanMasks.of(road, ConfigService.get().bridgeRampSegments()) : null;
         int sideConflictStation = -1;
         OrdinaryFillPreflight.Conflict sideConflict = null;
+        int[] sideCaps = null;
         for (int index = 0; index < segmentCount; index++) {
             RoadSegmentPlacement segment = road.roadSegmentList().get(index);
             Integer targetY = road.targetY().get(index);
@@ -780,7 +816,11 @@ public final class RoadPathCalculator {
             });
             if (unsafe != null) {
                 // 侧列超限先进入已有的局部改线，压低路线时也要考虑该列的真正下方高度。
-                minimumTerrain[index] = Math.min(terrainY, targetY - (unsafe.depth() - unsafe.limit()));
+                if (sideCaps == null) {
+                    sideCaps = profile.clone();
+                }
+                sideCaps[index] = targetY - (unsafe.depth() - unsafe.limit());
+                minimumTerrain[index] = Math.min(terrainY, sideCaps[index]);
                 if (sideConflict == null || unsafe.depth() - unsafe.limit() > sideConflict.depth() - sideConflict.limit()) {
                     sideConflictStation = index;
                     sideConflict = unsafe;
@@ -808,7 +848,7 @@ public final class RoadPathCalculator {
             }
         }
         return new ConstructionContinuity(
-                requiresRepair, sideConflict != null, maxFill, maxCut, conflictSegment, unique.size(), minimumTerrain);
+                requiresRepair, sideCaps, maxFill, maxCut, conflictSegment, unique.size(), minimumTerrain);
     }
 
     static boolean[] physicalBypassMask(RoadData road) {

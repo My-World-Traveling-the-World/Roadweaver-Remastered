@@ -35,4 +35,17 @@ class OrdinaryFillPreflightTest {
         assertNull(OrdinaryFillPreflight.deepestConflict(CENTER, COLUMNS, heights,
                 column -> column.equals(LOW_EDGE) ? Integer.MAX_VALUE : 97));
     }
+
+    @Test
+    void aSideFillLimitLowersOnlyTheNecessaryApproachAndKeepsThePins() {
+        // 填方缺两格时，隔站限坡只应影响冲突站前后，远处合格的路面必须保留。
+        int[] planned = {100, 100, 100, 100, 100, 100, 100, 100, 100};
+        int[] caps = planned.clone();
+        caps[4] = 98;
+        boolean[] fixed = {true, false, false, false, false, false, false, false, true};
+        assertArrayEquals(new int[]{100, 100, 99, 99, 98, 99, 99, 100, 100},
+                OrdinaryFillPreflight.lowerNearConflicts(planned, caps, fixed, 1, 1));
+        fixed[2] = true;
+        assertNull(OrdinaryFillPreflight.lowerNearConflicts(planned, caps, fixed, 1, 1));
+    }
 }
