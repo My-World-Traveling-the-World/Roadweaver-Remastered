@@ -11,16 +11,27 @@ import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 public final class OrdinaryFillPreflight {
     private OrdinaryFillPreflight() {}
 
-    public record Conflict(BlockPos pavingColumn, int terrainY, int depth, int limit) {}
+    public record Conflict(BlockPos pavingColumn, int terrainY, int depth, int limit, int reliefLift) {}
 
     /** 以上次可走剖面为上界，只向两侧传播降坡必须的改动。固定入口和物理跨度不能随坡下沉。 */
     public static int[] lowerNearConflicts(int[] plannedY, int[] sideCaps, boolean[] fixed, int step, int perTwo) {
         int[] caps = plannedY.clone();
         for (int i = 0; i < caps.length; i++) caps[i] = Math.min(caps[i], sideCaps[i]);
-        int[] profile = ProfileFeasibility.upperEnvelope(caps, step, perTwo);
-        for (int i = 0; i < caps.length; i++) {
-            if (fixed[i] && profile[i] != plannedY[i]) return null;
-        }
+        return preserveFixed(ProfileFeasibility.upperEnvelope(caps, step, perTwo), plannedY, fixed);
+    }
+
+    /** 负高程使用同一坡度包络，得到满足局部抬升的最低剖面。 */
+    public static int[] raiseNearConflict(int[] plannedY, int station, int lift, boolean[] fixed, int step, int perTwo) {
+        int[] negated = new int[plannedY.length];
+        for (int i = 0; i < negated.length; i++) negated[i] = -plannedY[i];
+        negated[station] -= lift;
+        int[] profile = ProfileFeasibility.upperEnvelope(negated, step, perTwo);
+        for (int i = 0; i < profile.length; i++) profile[i] = -profile[i];
+        return preserveFixed(profile, plannedY, fixed);
+    }
+
+    private static int[] preserveFixed(int[] profile, int[] plannedY, boolean[] fixed) {
+        for (int i = 0; i < profile.length; i++) if (fixed[i] && profile[i] != plannedY[i]) return null;
         return profile;
     }
 
@@ -34,17 +45,26 @@ public final class OrdinaryFillPreflight {
         int targetY = heights[center];
         int limit = RoadConstructionSafety.crossSectionFillLimit(
                 Math.max(0, centerY - targetY), Math.max(0, targetY - centerY));
-        Conflict deepest = null;
+        BlockPos deepestColumn = null;
+        int deepestTerrain = 0, deepestDepth = limit;
         for (int i = 0; i < columns.size(); i++) {
             if (i == center) continue;
             BlockPos column = columns.get(i);
             int terrain = dryTerrainY.applyAsInt(column);
             if (terrain == Integer.MAX_VALUE) continue;
             int depth = heights[i] - terrain;
-            if (depth > limit && (deepest == null || depth > deepest.depth())) {
-                deepest = new Conflict(column.atY(heights[i]), terrain, depth, limit);
+            if (depth > deepestDepth) {
+                deepestColumn = column.atY(heights[i]);
+                deepestTerrain = terrain;
+                deepestDepth = depth;
             }
         }
-        return deepest;
+        if (deepestColumn == null) return null;
+        // 当中心刚跨入允许短填方的范围，施工才允许较深的侧填。先排除升高后仍超限的断面，
+        // 其余由调用方重验完整路幅，因为邻站和对角列不一定与本站同步抬升。
+        int centerFill = RoadConstructionSafety.MAX_FILL_DEPTH + 1;
+        int lift = centerY + centerFill - targetY;
+        if (lift <= 0 || deepestDepth + lift > RoadConstructionSafety.crossSectionFillLimit(0, centerFill)) lift = 0;
+        return new Conflict(deepestColumn, deepestTerrain, deepestDepth, limit, lift);
     }
 }

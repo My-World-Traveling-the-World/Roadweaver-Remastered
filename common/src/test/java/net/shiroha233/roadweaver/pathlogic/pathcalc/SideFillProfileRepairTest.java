@@ -19,12 +19,7 @@ class SideFillProfileRepairTest {
 
     @Test
     void rechecksSideFillWhenLoweringAlsoReducesTheCrossSectionBudget() {
-        var segments = IntStream.range(0, STATIONS).mapToObj(index -> {
-            var center = new BlockPos(index, 100, 0);
-            return new RoadSegmentPlacement(center, List.of(center.north(), center, center.south()));
-        }).toList();
-        var road = new RoadData(3, 0, List.of(), List.of(), segments, List.of(),
-                Collections.nCopies(STATIONS, 100), 0, 1);
+        var road = flatRoad(100);
         assertTrue(RoadDataValidator.validateFinalRoad(road).valid());
         var initial = inspectSideFill(road);
         assertEquals(99, initial.sideCaps()[LOW_SIDE_STATION]);
@@ -43,17 +38,51 @@ class SideFillProfileRepairTest {
         assertNull(RoadPathCalculator.repairSideFillProfile(road, initial, fixed, 1, SideFillProfileRepairTest::inspectSideFill));
     }
 
+    @Test
+    void oneBlockLiftMakesSideFillBuildableWithoutLoweringTheTunnelMouth() {
+        var road = flatRoad(367);
+        var fixed = new boolean[STATIONS];
+        fixed[LOW_SIDE_STATION - 2] = true;
+        // 复现第 224 站的中心和低侧高差。原方案降两格会连带降固定洞口。
+        var initial = inspectSideFill(road, 365, 360);
+        assertEquals(365, initial.sideCaps()[LOW_SIDE_STATION]);
+        assertNull(OrdinaryFillPreflight.lowerNearConflicts(
+                road.targetY().stream().mapToInt(Integer::intValue).toArray(), initial.sideCaps(), fixed, 1, 1));
+        var repaired = RoadPathCalculator.repairSideFillProfile(road, initial, fixed, 1,
+                candidate -> inspectSideFill(candidate, 365, 360));
+        assertNotNull(repaired);
+        assertEquals(368, repaired.targetY().get(LOW_SIDE_STATION));
+        assertEquals(367, repaired.targetY().get(LOW_SIDE_STATION - 2));
+        assertTrue(RoadPathCalculator.isBuildableContinuity(inspectSideFill(repaired, 365, 360)));
+        // 再深一格时，即使抬升也超出既有上限，应保留失败结果。
+        assertNull(RoadPathCalculator.repairSideFillProfile(road, inspectSideFill(road, 365, 359), fixed, 1,
+                candidate -> inspectSideFill(candidate, 365, 359)));
+    }
+
+    private static RoadData flatRoad(int y) {
+        var segments = IntStream.range(0, STATIONS).mapToObj(index -> {
+            var center = new BlockPos(index, y, 0);
+            return new RoadSegmentPlacement(center, List.of(center.north(), center, center.south()));
+        }).toList();
+        return new RoadData(3, 0, List.of(), List.of(), segments, List.of(), Collections.nCopies(STATIONS, y), 0, 1);
+    }
+
     private static ConstructionContinuity inspectSideFill(RoadData road) {
+        return inspectSideFill(road, 97, 91);
+    }
+
+    private static ConstructionContinuity inspectSideFill(RoadData road, int centerY, int sideY) {
         var station = road.roadSegmentList().get(LOW_SIDE_STATION);
         int y = road.targetY().get(LOW_SIDE_STATION);
         var conflict = OrdinaryFillPreflight.deepestConflict(station.middlePos(), station.positions(),
-                new int[]{y, y, y}, column -> column.equals(station.middlePos().north()) ? 91 : 97);
+                new int[]{y, y, y}, column -> column.equals(station.middlePos().north()) ? sideY : centerY);
         int[] caps = null;
         if (conflict != null) {
             caps = road.targetY().stream().mapToInt(Integer::intValue).toArray();
             caps[LOW_SIDE_STATION] -= conflict.depth() - conflict.limit();
         }
-        return new ConstructionContinuity(conflict != null, caps, Math.max(0, y - 97),
-                Math.max(0, 97 - y), LOW_SIDE_STATION, 3, new int[]{91});
+        return new ConstructionContinuity(conflict != null, caps, LOW_SIDE_STATION,
+                conflict == null ? 0 : conflict.reliefLift(), Math.max(0, y - centerY),
+                Math.max(0, centerY - y), LOW_SIDE_STATION, 3, new int[]{sideY});
     }
 }
