@@ -29,6 +29,8 @@ final class CoarseHeightAwarePlanner {
     private static final int COARSE_TUNNEL_VERTICAL_STEP = 2;
     private static final int COARSE_MIN_BUILD_Y = -64;
     private static final double RISE_UNIT_COST = 8.0D;
+    private static final double GRADE_COST = 90.0D;
+    private static final double PINNED_APPROACH_HEURISTIC_WEIGHT = 8.0D;
     /** 补充候选的预算独立封顶，避免长距离山脊拖慢开局所有路线。 */
     private static final int SURFACE_STATE_LIMIT = 24_000;
     private static final long SURFACE_TIME_LIMIT_NANOS = 300_000_000L;
@@ -124,8 +126,12 @@ final class CoarseHeightAwarePlanner {
         var planning = ConfigService.get().planning();
         var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
         long deadline = System.nanoTime() + SearchBudgetPolicy.repairWindowBudgetNanos();
-        return find(start, goal, terrain, config.withPathGridStep(1), SearchBudgetPolicy.repairWindowStateLimit(),
+        // 从山脚向村口展开，避免有限预算耗在高处的无效洞深。返回时保持原路线的连接方向。
+        boolean reverse = start.getY() > goal.getY();
+        var path = find(reverse ? goal : start, reverse ? start : goal, terrain, config.withPathGridStep(1),
+                SearchBudgetPolicy.repairWindowStateLimit(),
                 false, true, maxLength, level, missingClimbDistance, layers, deadline);
+        return reverse && path != null ? path.reversed() : path;
     }
 
     private static List<BlockPos> find(BlockPos start, BlockPos goal, PathTerrainField terrain,
@@ -166,11 +172,15 @@ final class CoarseHeightAwarePlanner {
         // 缺坡路线允许折返。先按还要爬多高估算剩余行程，避免预算都花在出口附近的短路径上。
         double climbGrade = !surfaceOnly && extraClimb > 0.0D ? maxRisePerBlock : 0.0D;
         boolean needsDistinctCenterline = singleBlockStations || climbGrade > 0.0D || avoidBuildings && !surfaceOnly;
-        double heuristicWeight = Math.max(0.5D, config.heuristicWeight());
+        // 接坡预算有限，优先展开已经贴近固定村口高度的候选，避免状态耗在绕低谷。
+        double heuristicWeight = Math.max(dryApproach ? PINNED_APPROACH_HEURISTIC_WEIGHT : 0.5D,
+                config.heuristicWeight());
+        // 逐格搜索升降一格至少支付斜向一步的坡度代价（90 / √2²）。粗网格仍沿用原估价。
+        double riseUnitEstimate = dryApproach ? RISE_UNIT_COST + GRADE_COST / 2.0D : RISE_UNIT_COST;
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
         Map<StateKey, Double> best = new HashMap<>();
         Node first = new Node(startX, startY, startZ, -1, 0.0D,
-                remainingCost(startX, startZ, startY, goalX, goalZ, goalY, climbGrade, heuristicWeight),
+                remainingCost(startX, startZ, startY, goalX, goalZ, goalY, climbGrade, heuristicWeight, riseUnitEstimate),
                 null, 0.0D);
         open.add(first);
         best.put(first.key(singleBlockStations), 0.0D);
@@ -303,7 +313,7 @@ final class CoarseHeightAwarePlanner {
                             + horizontal
                             + rise * RISE_UNIT_COST
                             + earthworkPenalty
-                            + grade * grade * 90.0D
+                            + grade * grade * GRADE_COST
                             + waterPenalty
                             + turnPenalty
                             + deviation
@@ -315,7 +325,7 @@ final class CoarseHeightAwarePlanner {
                     if (old != null && old <= nextCost) continue;
                     Node next = new Node(nextX, nextY, nextZ, direction, nextCost,
                             nextCost + remainingCost(nextX, nextZ, nextY, goalX, goalZ, goalY,
-                                    climbGrade, heuristicWeight), current, length, low, high, slopeExcess);
+                                    climbGrade, heuristicWeight, riseUnitEstimate), current, length, low, high, slopeExcess);
                     best.put(key, nextCost);
                     open.add(next);
                 }
@@ -381,13 +391,13 @@ final class CoarseHeightAwarePlanner {
     }
 
     private static double remainingCost(int x, int z, int y, int goalX, int goalZ, int goalY,
-                                        double climbGrade, double weight) {
+                                        double climbGrade, double weight, double riseUnitEstimate) {
         double dx = (double) goalX - x, dz = (double) goalZ - z;
         double direct = Math.sqrt(dx * dx + dz * dz);
         if (climbGrade == 0.0D) return direct * weight;
         // 到出口的净高差既约束剩余路程，也至少要支付这些格的抬升代价。
         double rise = Math.abs((double) goalY - y);
-        return Math.max(direct, rise / climbGrade) * weight + rise * RISE_UNIT_COST;
+        return Math.max(direct, rise / climbGrade) * weight + rise * riseUnitEstimate;
     }
 
     private static double distanceFromLine(int x, int z,

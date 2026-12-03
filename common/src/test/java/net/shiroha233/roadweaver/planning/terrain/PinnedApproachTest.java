@@ -67,12 +67,16 @@ class PinnedApproachTest {
         // 直线只有四个站距，最高能爬两格；唯一旱地沿折返台地绕到出口。
         assertEquals(66, ProfileFeasibility.upperEnvelope(new int[]{64, 68, 68, 68, 68}, 1, 1)[4]);
         assertNull(CoarseHeightAwarePlanner.findPinnedApproach(null, low, village, field, config, 4.0D, 4.0D));
+        var uphill = CoarseHeightAwarePlanner.findPinnedApproach(null, low, village, field, config, 14.0D, 4.0D);
+        assertNotNull(uphill);
         for (var ends : List.of(List.of(low, village), List.of(village, low))) {
             var result = CoarseHeightAwarePlanner.findPinnedApproach(null, ends.getFirst(), ends.getLast(),
                     field, config, 14.0D, 4.0D);
             assertNotNull(result, "有足够坡长的实际旱地可以接通高位村口");
             assertEquals(ends.getFirst(), result.getFirst());
             assertEquals(ends.getLast(), result.getLast());
+            // 同一个定坡窗口反向接入时沿用同一条接坡，不能因网络边的顺序遗失候选。
+            assertEquals(ends.getFirst().equals(low) ? uphill : uphill.reversed(), result);
             var rebuilt = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(result, 3);
             assertEquals(result.size(), rebuilt.size(), "逐格路径必须交成一份非空的实际施工站序");
             var accepted = rebuilt.stream().mapToInt(p -> p.middlePos().getY()).toArray();
