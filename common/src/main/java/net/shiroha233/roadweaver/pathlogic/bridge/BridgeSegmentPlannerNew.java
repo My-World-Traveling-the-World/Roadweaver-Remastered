@@ -197,10 +197,15 @@ public final class BridgeSegmentPlannerNew {
         }
 
         if (!visit.handles(ownsDeck, landingStation)) return PlacementResult.NO_DECK;
-        // 只检查真正选中的模板体素。废弃的低桥台既不会落块，也不该拦住接岸。
-        for (TemplatePlacement placement : placements) {
-            if (access.isProtected(placement.pos(), road)) return PlacementResult.BLOCKED;
+        // 投影也会收集站点前后及路幅外的模板件。保留其保护块，同时允许路幅内的甲板施工。
+        for (var iterator = placements.iterator(); iterator.hasNext(); ) {
+            BlockPos pos = iterator.next().pos();
+            if (!access.isProtected(pos, road)) continue;
+            if (footprint.columns().contains(columnKey(pos.getX(), pos.getZ()))) return PlacementResult.BLOCKED;
+            iterator.remove();
         }
+        // 只接收模板外伸件的区块可能一个可写体素都不剩，仍应报告没有可施工模板。
+        if (placements.isEmpty()) return PlacementResult.NO_DECK;
 
         // 曲桥与程序桥使用同一列映射。映射后再划归区块，避免清掉原弦线或邻区块的方块。
         if (segment != null && segment.positions() != null) {

@@ -163,6 +163,26 @@ class BridgeTemplatePlacementTest {
     }
 
     @Test
+    void protectedCellOutsideWalkwayDoesNotDiscardACompleteTemplateDeck() {
+        var clean = new Site(null);
+        clean.water = true;
+        assertEquals(PlacementResult.PLACED, build(clean));
+        for (BlockPos protectedDetail : List.of(FLOOR.north(), FLOOR.west())) {
+            // 实机桥口投影还包含侧件和前后余量。先确认这两个位置本来都会落块。
+            assertTrue(clean.written.containsKey(protectedDetail), () -> "模板投影漏掉保护夹具 " + protectedDetail);
+            var site = new Site(protectedDetail);
+            site.water = true;
+            var expected = new HashMap<>(clean.written);
+            expected.remove(protectedDetail);
+            assertEquals(PlacementResult.PLACED, build(site));
+            assertTrue(site.protectedHits > 0);
+            assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(FLOOR));
+            assertEquals(List.of(MOUTH), site.cleared, "施工仍要检查同一列实际净空");
+            assertEquals(expected, site.written, "保护方块不能被改写，其他模板体素仍需落块");
+        }
+    }
+
+    @Test
     void gradedBodyKeepsTheTemplateAtItsVoxelHeight() {
         var middle = new BlockPos(18, 65, 8);
         var line = new Line(new Vec3(0.5, 64, 8.5), new Vec3(64.5, 68, 8.5));
