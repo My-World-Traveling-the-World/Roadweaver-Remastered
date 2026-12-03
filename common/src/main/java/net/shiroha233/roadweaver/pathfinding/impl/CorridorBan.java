@@ -108,6 +108,13 @@ public final class CorridorBan {
         return new CorridorBan(new long[0], List.copyOf(boxes));
     }
 
+    /** 精修继承原走廊禁区，再补上粗规划使用过的村界，避免换坡时重新进村。 */
+    public CorridorBan withVillageBox(BoundingBox village) {
+        var combined = new ArrayList<>(boxes);
+        combined.add(village);
+        return new CorridorBan(cells, List.copyOf(combined));
+    }
+
     /**
      * 把 {@code road} 上 {@code [from, to]} 这一段站点半径 {@code radius} 内的
      * 量化格全部设为禁行。

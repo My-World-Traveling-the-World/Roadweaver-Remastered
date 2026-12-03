@@ -4,7 +4,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 import org.junit.jupiter.api.Test;
 
@@ -146,5 +148,41 @@ class PinnedApproachTest {
                     return false;
                 }));
         assertEquals(3, tried.stream().distinct().count());
+    }
+
+    @Test
+    void highApproachStaysOutsideItsVillageAndKeepsExistingBans() {
+        var existingBox = new BoundingBox(30, 60, 1, 35, 90, 10);
+        var village = new BoundingBox(18, 60, 1, 26, 70, 4);
+        var inherited = CoarseSurfacePreferenceTest.config();
+        inherited.setCorridorBan(CorridorBan.villageBoxes(existingBox, null));
+        var start = new BlockPos(16, 120, 0);
+        var end = new BlockPos(20, 124, 0);
+        Map<Long, Integer> land = new LinkedHashMap<>();
+        for (int sign : new int[]{1, -1}) {
+            // 两条山脊高度均超过村盒上界。搜索仍应在水平投影中从盒外接近村口。
+            for (var point : List.of(start, new BlockPos(16, 120, sign), new BlockPos(16, 121, 2 * sign),
+                    new BlockPos(16, 121, 3 * sign), new BlockPos(17, 122, 3 * sign), new BlockPos(18, 122, 3 * sign),
+                    new BlockPos(19, 123, 3 * sign), new BlockPos(20, 123, 3 * sign), new BlockPos(20, 124, 2 * sign),
+                    new BlockPos(20, 124, sign), end)) {
+                land.put(Bounds.key(point.getX(), point.getZ()), point.getY());
+            }
+        }
+        var field = new CoarseSurfacePreferenceTest.Field(
+                (x, z) -> land.getOrDefault(Bounds.key(x, z), 60),
+                (x, z) -> land.containsKey(Bounds.key(x, z)) ? 0 : 12);
+        var config = RawPathSearch.withVillageCorridorBan(inherited, village);
+        assertTrue(config.corridorBan().blocks(32, 2));
+        assertFalse(inherited.corridorBan().blocks(20, 2));
+        var result = CoarseHeightAwarePlanner.findPinnedApproach(null, start, end, field, config, 14, 4);
+        assertNotNull(result);
+        assertEquals(end, result.getLast());
+        assertTrue(result.stream().anyMatch(p -> p.getZ() < -1));
+        assertTrue(result.stream().noneMatch(p -> p.getZ() > 0));
+        // 只留会穿回村庄的一侧时，走廊限制必须使候选直接失败。
+        var wrongSide = new CoarseSurfacePreferenceTest.Field(
+                (x, z) -> field.height(x, z), (x, z) -> z < 0 || field.isColumnWater(x, z) ? 12 : 0);
+        assertNotNull(CoarseHeightAwarePlanner.findPinnedApproach(null, start, end, wrongSide, inherited, 14, 4));
+        assertNull(CoarseHeightAwarePlanner.findPinnedApproach(null, start, end, wrongSide, config, 14, 4));
     }
 }

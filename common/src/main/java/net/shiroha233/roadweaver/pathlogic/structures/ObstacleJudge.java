@@ -265,9 +265,13 @@ public final class ObstacleJudge {
 
     /** 粗规划只用已经发布的村庄盒，预测不足时沿用原始端点。 */
     public static BoundingBox activeVillageApproachBox(StructureConnection connection, boolean fromStart) {
+        return activeVillageApproachBox(connection, fromStart ? connection.from() : connection.to(), fromStart);
+    }
+
+    /** 精修使用实际入口匹配村盒，路线反向拼接时也能找到正确的端点结构。 */
+    public static BoundingBox activeVillageApproachBox(StructureConnection connection, BlockPos position, boolean fromStart) {
         var snapshot = activeRoutingSnapshot();
-        return snapshot == null ? null : snapshot.villageApproachBox(
-                connection, fromStart ? connection.from() : connection.to(), fromStart);
+        return snapshot == null ? null : snapshot.villageApproachBox(connection, position, fromStart);
     }
 
     /** 未生成RoadData宽度前使用规划道路半径，避免中心线被当成零宽道路。 */

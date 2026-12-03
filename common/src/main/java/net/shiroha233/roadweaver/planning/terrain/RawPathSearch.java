@@ -143,6 +143,20 @@ final class RawPathSearch {
         InitialBandSolveReuse.skipDraftCapture();
     }
 
+    static PathfindingCostConfig respectPinnedVillageBoundary(PathfindingCostConfig config,
+            StructureConnection connection, BlockPos entrance, boolean fromStart) {
+        return withVillageCorridorBan(config, activeVillageApproachBox(connection, entrance, fromStart));
+    }
+
+    static PathfindingCostConfig withVillageCorridorBan(PathfindingCostConfig config, BoundingBox village) {
+        if (village == null) return config;
+        var local = config.snapshot();
+        var existing = local.corridorBan();
+        // 原快照允许接入端点村庄。固定在村界外的接坡只需接到入口，无需从盒内折回来。
+        local.setCorridorBan((existing == null ? CorridorBan.NONE : existing).withVillageBox(village));
+        return local;
+    }
+
     private static List<BlockPos> solveWithVillageLandings(ServerLevel level, StructureConnection connection,
             PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
             BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers,

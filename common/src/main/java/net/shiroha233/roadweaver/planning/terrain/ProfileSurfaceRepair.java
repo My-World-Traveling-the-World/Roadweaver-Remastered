@@ -125,8 +125,11 @@ public final class ProfileSurfaceRepair {
         double maxLength = pinnedApproachLengthBudget(length, rise, deficit, grade);
         List<BlockPos> replacement;
         try (var scope = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
+            boolean fromStart = window.from() == conflict.station();
+            var approachConfig = RawPathSearch.respectPinnedVillageBoundary(
+                    config, connection, fromStart ? start : end, fromStart);
             replacement = CoarseHeightAwarePlanner.findPinnedApproach(level, start, end, terrain,
-                    config, maxLength, deficit / grade,
+                    approachConfig, maxLength, deficit / grade,
                     // 局部硬保护的额外路幅不能影响回调重算整条路的桥隧。
                     next -> scope.testInParent(() -> acceptPinnedApproach(path, window, next, config, accept, maxLength)));
         } finally {
