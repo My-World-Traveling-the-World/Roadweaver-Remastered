@@ -36,6 +36,7 @@ import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSliceState;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationAccess;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork;
 import net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess;
@@ -77,6 +78,43 @@ public final class RoadQualityGameTests implements FabricGameTest {
         }
         return new RoadData(3, 0, List.of(), List.of(), segments, List.of(), targetY,
                 RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void ordinaryRoadUsesGroundBelowAnIsolatedSkyLayer(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(new BlockPos(1, 8, 1));
+        var roadbed = new BlockPos((origin.getX() & ~15) + 8, origin.getY(), (origin.getZ() & ~15) + 8);
+        var contiguousHill = roadbed.south(4);
+        var cliffTop = contiguousHill.above(72);
+        // 路面与高处薄岩层之间有足够净空；连续山体保持原挖方拒绝。
+        var sky = roadbed.above(72);
+        for (int y = roadbed.getY(); y < sky.getY(); y++) {
+            // 清理测试结构自身的边界，避免屏障成为夹具里没有设计的地表。
+            level.setBlock(roadbed.atY(y), Blocks.AIR.defaultBlockState(), 3);
+        }
+        level.setBlock(sky, Blocks.DEEPSLATE.defaultBlockState(), 3);
+        for (int y = contiguousHill.getY() - 1; y <= cliffTop.getY(); y++) {
+            level.setBlock(contiguousHill.atY(y), Blocks.STONE.defaultBlockState(), 3);
+        }
+        level.setBlock(roadbed.below(), Blocks.STONE.defaultBlockState(), 3);
+        var centers = List.of(roadbed, roadbed.east());
+        var station = new RoadSegmentPlacement(roadbed, List.of(roadbed));
+        var grade = SegmentPaver.planGrade(level, station, 0, centers,
+                new int[]{roadbed.getY(), roadbed.getY()}, false, true);
+        if (grade.terrain()[0] != roadbed.getY()) {
+            helper.fail("悬空岩层不应替代脚下地面。实际采样 " + grade.terrain()[0] + "，地面 " + roadbed.getY());
+        }
+        var hill = new RoadSegmentPlacement(contiguousHill, List.of(contiguousHill));
+        var hillGrade = SegmentPaver.planGrade(level, hill, 0, List.of(contiguousHill, contiguousHill.east()),
+                new int[]{roadbed.getY(), roadbed.getY()}, false, true);
+        if (hillGrade.terrain()[0] != cliffTop.getY() + 1) helper.fail("连续山体仍应认山顶");
+        var paved = SegmentPaver.paveSegment(level, null, station, 0, centers,
+                new int[]{roadbed.getY(), roadbed.getY()}, grade, 0,
+                List.of(Blocks.POLISHED_ANDESITE.defaultBlockState()), List.of(), RandomSource.create(1), new ModConfig());
+        if (!paved || !level.getBlockState(roadbed.below()).is(Blocks.POLISHED_ANDESITE)
+                || !level.getBlockState(sky).is(Blocks.DEEPSLATE)) helper.fail("下方应实际铺路并保留悬空岩层");
+        helper.succeed();
     }
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)

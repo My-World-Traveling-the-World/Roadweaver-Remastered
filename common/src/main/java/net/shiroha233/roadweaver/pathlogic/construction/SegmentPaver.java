@@ -97,7 +97,6 @@ public final class SegmentPaver {
         if (!preserveCrossingGrade) {
             RoadConstructionSafety.prepareCulvertDeck(world, positions, heights, segmentIndex, centers);
         }
-        int[] terrain = RoadConstructionSafety.sampleTerrain(world, positions);
         // O-08（0.9.027）：横断面压平只看**隧道**豁免，不再被桥/路口的 ramp 带豁免。
         //
         // 原来这里是 `if (!preservePlannedGrade)` —— 而 preserveCrossingGrade 的覆盖范围是
@@ -113,9 +112,12 @@ public final class SegmentPaver {
             // (0,1,0,1 on a slope), because the width columns project onto slightly different points of the
             // centre line - and on a diagonal that offset is the largest, which is the visible "diagonal
             // stairs" difference.
-            RoadConstructionSafety.resolveRoadCrossSection(heights, terrain,
+            RoadConstructionSafety.resolveRoadCrossSection(heights,
                     RoadConstructionSafety.nearestColumnIndex(positions, seg.middlePos()));
         }
+        // 普通路幅的实际脚下地面由定稿坡面定位。洞内仍保留原覆土采样口径。
+        int[] terrain = preserveTunnelGrade ? RoadConstructionSafety.sampleTerrain(world, positions)
+                : RoadConstructionSafety.sampleRoadbed(world, positions, heights);
         int surfaceY = RoadConstructionSafety.representativeHeight(heights);
         int beforeY = neighborSurfaceY(targetY, segmentIndex - 1, surfaceY);
         int afterY = neighborSurfaceY(targetY, segmentIndex + 1, surfaceY);

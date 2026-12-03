@@ -152,6 +152,30 @@ public final class RoadConstructionSafety {
         return result;
     }
 
+    /** 普通道路认定稿坡面附近的地面。高处有隔空岩层时，不把整段空隙算成挖方。 */
+    public static int[] sampleRoadbed(WorldGenLevel world, List<BlockPos> positions, int[] plannedY) {
+        int[] result = sampleTerrain(world, positions);
+        for (int i = 0; i < result.length; i++) {
+            if (positions.get(i) == null || result[i] - plannedY[i] <= MAX_LOCAL_CENTER_CUT_DEPTH) continue;
+            BlockPos column = positions.get(i);
+            int cap = plannedY[i] + MAX_LOCAL_CENTER_CUT_DEPTH;
+            int bottom = Math.max(world.getMinBuildHeight(), plannedY[i] - MAX_LOCAL_CENTER_GRADE_DEPTH - 1);
+            var cursor = new BlockPos.MutableBlockPos(column.getX(), cap, column.getZ());
+            // 真山体与湿列不能走此分支。只在可挖上界本身是空气时查找下层路基。
+            if (!world.getBlockState(cursor).isAir()) continue;
+            for (int y = cap - 1; y >= bottom; y--) {
+                cursor.setY(y);
+                var state = world.getBlockState(cursor);
+                if (!state.getFluidState().isEmpty()) break;
+                if (isGround(state)) {
+                    result[i] = y + 1;
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+
 
     /** 普通路面按可施工地形限幅；完整预检通过的隧道使用独立剖面。 */
     public static int clampTargetHeight(WorldGenLevel world, int x, int z, int plannedY) {
