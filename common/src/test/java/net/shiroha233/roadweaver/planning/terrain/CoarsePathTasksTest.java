@@ -2,10 +2,14 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.api.outgoing.RoadLoadSignals;
 import net.shiroha233.roadweaver.api.outgoing.RoadLoadSignalsRegistry;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.runtime.BackgroundCpuWork;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
@@ -422,15 +426,16 @@ class CoarsePathTasksTest {
         var edge = new StructureConnection(PATH.getFirst(), PATH.getLast());
         var secondPass = List.of(edge.from(), edge.from().offset(2, 0, 1), edge.to());
         var narrow = new LinkedHashMap<StructureConnection, RouteProfileTendency.Draft<RawPathSearch.Draft>>();
+        var checkpoint = new CoarseCorridorPlanningAdapter.DraftCheckpoint();
         var expanded = immediateTimeout();
         RouteProfileTendency.evaluate(edge, RouteProfileTendency.Tendency.TUNNEL_FIRST, () -> {
             // 原宽度草稿先完成，再让扩廊的 Future 超时。扩廊倾向不能覆盖上一份草稿。
-            CoarseCorridorPlanningAdapter.rememberBeforeExpansion(narrow, edge, new RawPathSearch.Draft(secondPass, 6));
+            checkpoint.offer(new RawPathSearch.Draft(secondPass, 6), RouteProfileTendency.get(edge));
             RouteProfileTendency.set(edge, RouteProfileTendency.Tendency.BRIDGE_FIRST);
             return null;
         });
         var batch = CoarsePathTasks.collectInitialPass(Map.of(edge, expanded), 180_000L,
-                RoadTerrainPlanningPort.InitialSolvePass.REPLAY, false, ignored -> {});
+                RoadTerrainPlanningPort.InitialSolvePass.REPLAY, false, timedOut -> narrow.put(timedOut, checkpoint.seal()));
         var paths = new LinkedHashMap<>(batch.finished());
         var tendencies = new LinkedHashMap<StructureConnection, RouteProfileTendency.Tendency>();
         CoarseCorridorPlanningAdapter.restoreTimedOutDrafts(paths, tendencies, batch.timedOut(), narrow,
@@ -438,6 +443,71 @@ class CoarsePathTasksTest {
         assertTrue(expanded.isCancelled());
         assertEquals(Map.of(edge, secondPass), paths);
         assertEquals(Map.of(edge, RouteProfileTendency.Tendency.TUNNEL_FIRST), tendencies);
+    }
+
+    @Test void startupTimeoutKeepsACompletedVillageCandidateBeforeAlternativesFinish() throws Exception {
+        var config = CoarseSurfacePreferenceTest.config();
+        var first = new BoundingBox(8, 64, -16, 31, 96, 16);
+        var last = new BoundingBox(64, 64, 8, 96, 140, 40);
+        var from = new BlockPos(16, 72, 0);
+        var to = new BlockPos(80, 115, 24);
+        var fromBoundary = new BlockPos(32, 72, 6);
+        var toBoundary = new BlockPos(63, 115, 18);
+        var edge = new StructureConnection(from, to);
+        var terrain = new CoarseSurfacePreferenceTest.Field((x, z) -> x < 44 ? 72 : 115, false);
+        var checkpoint = new CoarseCorridorPlanningAdapter.DraftCheckpoint();
+        var startedAlternative = new CountDownLatch(1);
+        var finishAlternative = new CountDownLatch(1);
+        var planning = ConfigService.get().planning();
+        boolean before = planning.coarseHeightAwareEnabled();
+        try {
+            planning.setCoarseHeightAwareEnabled(false);
+            Future<RawPathSearch.Draft> search = workers.submit(() -> RawPathSearch.measure(() ->
+                    RawPathSearch.solveWithVillageLandings(null, edge, config, null, terrain, from, to, 8,
+                            (a, b, width, level, cache, field, cfg) -> {
+                                if (!a.equals(fromBoundary) || !b.equals(toBoundary)) {
+                                    startedAlternative.countDown();
+                                    await(finishAlternative);
+                                    return PathResult.failure();
+                                }
+                                // 两个村界之间有实测式的突升，首个粗稿有坡度缺口，真实流程必继续比较换口。
+                                return PathResult.raw(List.of(a, new BlockPos(40, 72, 9), new BlockPos(48, 115, 12),
+                                        new BlockPos(56, 115, 15), b));
+                            }, StreamsReflowingCompat.openSession(null), first, last,
+                            p -> CoarseSurfacePreferenceTest.dry(terrain.height(p.getX(), p.getZ())), checkpoint)));
+            await(startedAlternative);
+            for (var pass : List.of(RoadTerrainPlanningPort.InitialSolvePass.CAPTURE,
+                    RoadTerrainPlanningPort.InitialSolvePass.REPLAY)) {
+                var pending = immediateTimeout();
+                var handoff = new LinkedHashMap<StructureConnection, List<BlockPos>>();
+                var tendencies = new LinkedHashMap<StructureConnection, RouteProfileTendency.Tendency>();
+                var snapshot = new LinkedHashMap<StructureConnection, RouteProfileTendency.Draft<RawPathSearch.Draft>>();
+                var batch = CoarsePathTasks.collectInitialPass(Map.of(edge, pending), 180_000L, pass, false,
+                        timedOut -> snapshot.put(timedOut, checkpoint.seal()));
+                CoarseCorridorPlanningAdapter.restoreTimedOutDrafts(handoff, tendencies, batch.timedOut(), snapshot,
+                        pass == RoadTerrainPlanningPort.InitialSolvePass.CAPTURE ? null
+                                : ignored -> fail("复核当前轮选中的草稿应优先交接"));
+                assertTrue(pending.isCancelled());
+                var route = assertInstanceOf(PlannedRoute.class, handoff.get(edge));
+                assertEquals(fromBoundary, route.getFirst());
+                assertEquals(toBoundary, route.getLast());
+                assertTrue(route.size() >= 5);
+                assertTrue(snapshot.get(edge).result().deficit() > 0);
+                assertTrue(java.util.stream.IntStream.range(0, route.size())
+                        .anyMatch(i -> route.modeAt(i) == PlannedRoute.Mode.TUNNEL));
+                assertEquals(snapshot.get(edge).tendency(), tendencies.get(edge));
+                // 模拟超时后仍提交的更优候选，协调线程此前封存的草稿与倾向必须成对保持。
+                checkpoint.offer(new RawPathSearch.Draft(PATH, 0.0D), RouteProfileTendency.Tendency.BRIDGE_FIRST);
+                assertSame(route, checkpoint.seal().result().path());
+                assertEquals(tendencies.get(edge), checkpoint.seal().tendency());
+            }
+            finishAlternative.countDown();
+            assertNotNull(search.get(5, TimeUnit.SECONDS).path());
+        } finally {
+            finishAlternative.countDown();
+            planning.setCoarseHeightAwareEnabled(before);
+            RouteProfileTendency.clear(edge);
+        }
     }
 
     @Test void unselectedSearchCannotOverwritePublishedTendency() throws Exception {

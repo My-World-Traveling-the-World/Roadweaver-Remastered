@@ -80,6 +80,14 @@ final class RawPathSearch {
     static List<BlockPos> find(ServerLevel level, StructureConnection connection,
             PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
             int additionalRoadRadius, StructureConnection snapshotOwner) {
+        return find(level, connection, config, cache, terrain, additionalRoadRadius, snapshotOwner, null);
+    }
+
+    /** 开局可交接已经完成的村口候选，方便协调线程在单路超时时继续精修。 */
+    static List<BlockPos> find(ServerLevel level, StructureConnection connection,
+            PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
+            int additionalRoadRadius, StructureConnection snapshotOwner,
+            CoarseCorridorPlanningAdapter.DraftCheckpoint checkpoint) {
         int step = config.effectivePathGridStep();
         int startX = PathfindingHelper.snapToGrid(connection.from().getX(), step);
         int startZ = PathfindingHelper.snapToGrid(connection.from().getZ(), step);
@@ -106,12 +114,12 @@ final class RawPathSearch {
             }
             if (attract != null && !attract.isEmpty()) {
                 return solveWithVillageLandings(level, connection, config, cache, terrain,
-                        start, end, step, pathfinder, rivers);
+                        start, end, step, pathfinder, rivers, checkpoint);
             }
             long trees = HugeTreeReservation.routingRevision();
             return InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), activeRoutingSnapshot(), trees,
                     () -> solveWithVillageLandings(level, connection, config, cache, terrain,
-                            start, end, step, pathfinder, rivers),
+                            start, end, step, pathfinder, rivers, checkpoint),
                     () -> captureDraftProfile(connection),
                     rivers::planningEvidence, StreamsReflowingCompat.SamplingSession.PlanningEvidence.class,
                     evidence -> evidence.matches(rivers), () -> HugeTreeReservation.routingRevision() == trees);
@@ -137,7 +145,8 @@ final class RawPathSearch {
 
     private static List<BlockPos> solveWithVillageLandings(ServerLevel level, StructureConnection connection,
             PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
-            BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers) {
+            BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers,
+            CoarseCorridorPlanningAdapter.DraftCheckpoint checkpoint) {
         var first = activeVillageApproachBox(connection, true);
         var last = activeVillageApproachBox(connection, false);
         if (first == null && last == null) {
@@ -145,7 +154,7 @@ final class RawPathSearch {
         }
         var accurate = cache.getAccurateSampler(level);
         return solveWithVillageLandings(level, connection, config, cache, terrain, start, end, step, pathfinder,
-                rivers, first, last, point -> CoarseVillageLanding.sampleBoundary(point, accurate, rivers));
+                rivers, first, last, point -> CoarseVillageLanding.sampleBoundary(point, accurate, rivers), checkpoint);
     }
 
     // 注入旱岸查询，离线用例能走与开局相同的换口、禁入和粗坡面交接。
@@ -153,6 +162,15 @@ final class RawPathSearch {
             PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain, BlockPos start,
             BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers,
             BoundingBox first, BoundingBox last, Function<BlockPos, CoarseVillageLanding.Column> boundarySample) {
+        return solveWithVillageLandings(level, connection, config, cache, terrain, start, end, step, pathfinder,
+                rivers, first, last, boundarySample, null);
+    }
+
+    static List<BlockPos> solveWithVillageLandings(ServerLevel level, StructureConnection connection,
+            PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain, BlockPos start,
+            BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers,
+            BoundingBox first, BoundingBox last, Function<BlockPos, CoarseVillageLanding.Column> boundarySample,
+            CoarseCorridorPlanningAdapter.DraftCheckpoint checkpoint) {
         // 拓扑据点坐标用来算交点，粗网格坐标只给没有村界的普通起终点。
         var from = connection.from().atY(start.getY());
         var to = connection.to().atY(end.getY());
@@ -166,6 +184,8 @@ final class RawPathSearch {
                 entries.isWet(approach.entry()), exits.isWet(approach.exit()));
 
         var best = search.apply(preferred);
+        // 此时村界禁入、地形模式与桥隧倾向已确定，其他入口耗尽预算时仍可将草稿交给精修。
+        if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
         if (best.buildable()) return publishLanding(connection, original, best);
 
         var alternatives = new ArrayList<VillageApproach>();
@@ -190,11 +210,15 @@ final class RawPathSearch {
         alternatives.sort(Comparator.comparingDouble(approach -> approach.minimumRun(gradeLimit, arc)));
         for (int i = 0; i < Math.min(EXTRA_LANDING_ATTEMPTS, alternatives.size()); i++) {
             var candidate = search.apply(alternatives.get(i));
-            if (candidate.buildable()) return publishLanding(connection, original, candidate);
+            if (candidate.buildable()) {
+                if (checkpoint != null) checkpoint.offer(candidate.draft(), candidate.tendency());
+                return publishLanding(connection, original, candidate);
+            }
             // 坡度预检失败也能把已找到的走廊交给精修。因此空稿不能和未知坡度的有效走廊打平。
             if (candidate.draft().path() != null
                     && (best.draft().path() == null || candidate.deficit() < best.deficit())) {
                 best = candidate;
+                if (checkpoint != null) checkpoint.offer(best.draft(), best.tendency());
             }
         }
         return publishLanding(connection, original, best);
