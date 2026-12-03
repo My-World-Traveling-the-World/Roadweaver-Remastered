@@ -55,6 +55,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.Arrays;
+import java.util.function.Function;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -403,7 +404,8 @@ public final class RoadPathCalculator {
                 && continuity.conflictSegment() < physicalBypass.length
                 && physicalBypass[continuity.conflictSegment()];
         if (continuity.unsafeSideFill()) {
-            var adjusted = repairSideFillProfile(road, continuity.sideCaps(), physicalBypass, level, cache);
+            var adjusted = repairSideFillProfile(road, continuity, physicalBypass,
+                    next -> inspectConstructionContinuity(next, level, cache, false));
             if (adjusted != null) {
                 CONSTRUCTION_CONFLICT_HINTS.remove(PlannedPathKey.of(connection));
                 return adjusted;
@@ -537,17 +539,16 @@ public final class RoadPathCalculator {
             return continuity.requiresRepair() ? null : road;
         }
         ConstructionContinuity repairedContinuity = inspectConstructionContinuity(candidate, level, cache);
-        // 0.9.087（第 1 层：修复合约）：**修复只许变好，不许变差**。
-        //
-        // 真机取证（存档 2026-11-11，半径 128）：5 条 initial connection 因
-        // construction_continuity_repair_failed 被丢弃，其中 3 条
-        // （conflictSegment=983 / 1265 / 2063）没有 continuity preflight 日志 ——
-        // 即进来时 requiresRepair 就是 false，剖面本来就合格。
-        // 但下面 AccurateGradeRepairPlanner.repair() 是**无条件执行**的，
-        // 它把合格的剖面改坏（cut 越过上限），然后这条链因为「修完还是不达标」
-        // 把整条路 return null 丢掉。
-        //
-        // 契约：修复前能建、修复后不能建 ⇒ 判定为修复本身有害，退回原始剖面。
+        if (repairedContinuity.unsafeSideFill()) {
+            // 通用修坡或改线可能改变对角铺面和侧填预算，给新出现的冲突一次定稿前修复机会。
+            var adjusted = repairSideFillProfile(candidate, repairedContinuity, physicalBypassMask(candidate),
+                    next -> inspectConstructionContinuity(next, level, cache, false));
+            if (adjusted != null) {
+                CONSTRUCTION_CONFLICT_HINTS.remove(PlannedPathKey.of(connection));
+                return adjusted;
+            }
+        }
+        // 施工修坡可能让原本合格的路段超限；后续只接受通过挖填检查的候选。
         if (repairedContinuity.requiresRepair()
                 && !isBuildableContinuity(repairedContinuity)
                 && isBuildableContinuity(continuity)) {
@@ -716,31 +717,51 @@ public final class RoadPathCalculator {
         return isBuildableContinuity(inspectConstructionContinuity(road, level, cache, false));
     }
 
-    private static RoadData repairSideFillProfile(RoadData road, int[] caps, boolean[] fixed,
-            ServerLevel level, TerrainSamplingCache cache) {
+    static RoadData repairSideFillProfile(RoadData road, ConstructionContinuity initial, boolean[] physicalSpans,
+            Function<RoadData, ConstructionContinuity> inspect) {
         var appearance = ConfigService.get().roadAppearance();
         int perTwo = appearance.slopeLimitEnabled() ? Math.max(1, appearance.maxSlopeStepPerTwoSegments()) : -1;
-        int[] previous = road.targetY().stream().mapToInt(Integer::intValue).toArray();
-        fixed = fixed.clone();
+        return repairSideFillProfile(road, initial, physicalSpans, perTwo, inspect);
+    }
+
+    static RoadData repairSideFillProfile(RoadData road, ConstructionContinuity initial, boolean[] physicalSpans, int perTwo,
+            Function<RoadData, ConstructionContinuity> inspect) {
+        boolean[] fixed = physicalSpans.clone();
         fixed[0] = fixed[fixed.length - 1] = true;
-        // 路口锚点也是既有路面。改动它会在另一条已定稿的路上留下台阶。
-        for (RoadSpan span : road.spans()) {
-            if (span.type() != SpanType.JUNCTION_ANCHOR) continue;
-            long first = xzKey(span.start()), last = xzKey(span.end());
-            for (int i = 0; i < fixed.length; i++) {
-                long key = xzKey(road.roadSegmentList().get(i).middlePos());
-                if (key == first || key == last) fixed[i] = true;
+        var anchors = new HashSet<Long>();
+        for (var span : road.spans()) {
+            if (span.type() == SpanType.JUNCTION_ANCHOR) {
+                anchors.add(xzKey(span.start()));
+                anchors.add(xzKey(span.end()));
             }
         }
-        var adjusted = OrdinaryFillPreflight.lowerNearConflicts(previous, caps, fixed, 1, perTwo);
-        if (adjusted == null || Arrays.equals(previous, adjusted)) return null;
-        var candidate = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
-                road.roadSegmentList(), road.spans(), Arrays.stream(adjusted).boxed().toList(),
-                road.ownerA2dKey(), road.ownerB2dKey());
-        if (!RoadDataValidator.validateFinalRoad(candidate).valid()
-                || !isBuildableContinuity(inspectConstructionContinuity(candidate, level, cache, false))) return null;
-        LOGGER.info("【普通道路侧填冲突已就地调整高程】 owners={}->{}", road.ownerA2dKey(), road.ownerB2dKey());
-        return candidate;
+        // 路口锚点对应既有道路的高度，降低它会把侧填问题变成接驳台阶。
+        for (int i = 0; !anchors.isEmpty() && i < fixed.length; i++) {
+            if (anchors.contains(xzKey(road.roadSegmentList().get(i).middlePos()))) fixed[i] = true;
+        }
+
+        int[] previous = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var continuity = initial;
+        // 对角铺面会随邻站改变；复核轮数设上限，避免失败线路反复扫路幅。
+        for (int pass = 1; pass <= 4; pass++) {
+            var adjusted = OrdinaryFillPreflight.lowerNearConflicts(previous, continuity.sideCaps(), fixed, 1, perTwo);
+            if (adjusted == null || Arrays.equals(previous, adjusted)) return null;
+            var candidate = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                    road.roadSegmentList(), road.spans(), Arrays.stream(adjusted).boxed().toList(),
+                    road.ownerA2dKey(), road.ownerB2dKey());
+            if (!RoadDataValidator.validateFinalRoad(candidate).valid()) return null;
+            continuity = inspect.apply(candidate);
+            // 只接受真实路幅与中心挖填均通过的定稿。中间剖面只用来继续传播已知约束。
+            if (isBuildableContinuity(continuity)) {
+                LOGGER.info("【普通道路侧填冲突已就地调整高程】 复核轮次={} owners={}->{}",
+                        pass, road.ownerA2dKey(), road.ownerB2dKey());
+                return candidate;
+            }
+            if (!continuity.unsafeSideFill()
+                    || continuity.maxCutDepth() > MAX_BUILDABLE_CENTER_CUT_DEPTH) return null;
+            previous = adjusted;
+        }
+        return null;
     }
 
     private static ConstructionContinuity inspectConstructionContinuity(RoadData road, ServerLevel level,
