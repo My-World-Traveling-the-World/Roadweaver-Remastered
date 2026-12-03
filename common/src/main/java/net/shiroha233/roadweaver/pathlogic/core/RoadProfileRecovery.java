@@ -1,8 +1,9 @@
 /* 文件职责：真实纵断面拒绝后，复核同端点的地表候选。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
-import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
@@ -66,10 +67,14 @@ final class RoadProfileRecovery {
                 try {
                     var result = profiles.apply(rebuilt);
                     if (conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
-                            && (conflict.station() == 0 || conflict.station() == line.size() - 1)
-                            && clashesAtNewFootprint(segments, result)) {
-                        Road.LOGGER.debug("【村口绕行的道路横断面高低重叠，拒绝候选】");
-                        return false;
+                            && (conflict.station() == 0 || conflict.station() == line.size() - 1)) {
+                        var clash = clashAtNewFootprint(segments, result, width);
+                        if (clash != null) {
+                            Road.LOGGER.info("【拒绝村口接坡：不同路腿争用净空】 x={} z={} 站序={}/{} 施工Y={}/{}",
+                                    clash.column().getX(), clash.column().getZ(), clash.earlier(), clash.later(),
+                                    result.heights().get(clash.earlier()), result.heights().get(clash.later()));
+                            return false;
+                        }
                     }
                     accepted.set(result);
                     return true;
@@ -188,7 +193,9 @@ final class RoadProfileRecovery {
         };
     }
 
-    static boolean clashesAtNewFootprint(List<RoadSegmentPlacement> before, Profile candidate) {
+    record FootprintClash(BlockPos column, int earlier, int later) {}
+
+    static FootprintClash clashAtNewFootprint(List<RoadSegmentPlacement> before, Profile candidate, int width) {
         var oldCenters = new LongOpenHashSet(before.size());
         for (var station : before) oldCenters.add(footprintKey(station.middlePos()));
         var newColumns = new LongOpenHashSet();
@@ -197,24 +204,47 @@ final class RoadProfileRecovery {
                 for (var column : station.positions()) newColumns.add(footprintKey(column));
             }
         }
-        if (newColumns.isEmpty()) return false;
-        var minimum = new Long2IntOpenHashMap(newColumns.size());
-        var maximum = new Long2IntOpenHashMap(newColumns.size());
-        minimum.defaultReturnValue(Integer.MAX_VALUE);
-        maximum.defaultReturnValue(Integer.MIN_VALUE);
-        // 同列高度差达到两格时，上层的路基可能占用下层净空。只检查新绕行接触的列，避免牵动原路其他部分。
+        if (newColumns.isEmpty()) return null;
+        var visits = new Long2ObjectOpenHashMap<IntArrayList>(newColumns.size());
+        var centers = candidate.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var distance = new double[centers.size()];
+        for (int i = 1; i < centers.size(); i++) {
+            distance[i] = distance[i - 1] + PathMetricsOps.horizontalDistance(centers.get(i - 1), centers.get(i));
+        }
+        // 保留每次经过的站序。只看最高和最低会先撞上正常接坡，也会丢掉真正折返的见证。
         for (int i = 0; i < candidate.segments().size(); i++) {
             int y = candidate.heights().get(i);
             for (var column : candidate.segments().get(i).positions()) {
                 long key = footprintKey(column);
                 if (!newColumns.contains(key)) continue;
-                int lo = Math.min(minimum.get(key), y), hi = Math.max(maximum.get(key), y);
-                if ((long) hi - lo >= 2) return true;
-                minimum.put(key, lo);
-                maximum.put(key, hi);
+                var stations = visits.computeIfAbsent(key, ignored -> new IntArrayList(2));
+                for (int j = 0; j < stations.size(); j++) {
+                    int earlier = stations.getInt(j);
+                    if (Math.abs((long) y - candidate.heights().get(earlier)) >= 2
+                            && !sharesApproach(centers, distance, column, earlier, i, width)) {
+                        return new FootprintClash(column, earlier, i);
+                    }
+                }
+                stations.add(i);
             }
         }
-        return false;
+        return null;
+    }
+
+    private static boolean sharesApproach(List<BlockPos> centers, double[] distance, BlockPos column,
+            int first, int last, int width) {
+        var start = centers.get(first);
+        var end = centers.get(last);
+        double chord = PathMetricsOps.horizontalDistance(start, end);
+        double travel = distance[last] - distance[first];
+        // 同列中心无法视为两块不同的横坡。多绕出一个全路幅再折回也属于另一条路腿。
+        if (chord == 0 || travel > chord + width) return false;
+        // 连续接坡的共用列应始终在同一段路边，给格点拐角多留一格栅格误差。
+        double reach = width / 2.0D + 1.0D;
+        for (int i = first; i <= last; i++) {
+            if (PathMetricsOps.horizontalDistance(centers.get(i), column) > reach) return false;
+        }
+        return true;
     }
 
     private static long footprintKey(BlockPos pos) {

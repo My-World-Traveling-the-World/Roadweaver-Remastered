@@ -278,16 +278,49 @@ final class RoadProfileRecoveryTest {
     }
 
     @Test
-    void aNewShoulderCannotOverlapAnOlderLaneAtAnotherHeight() {
-        var sharedColumn = new BlockPos(2, 0, 2);
-        var old = new RoadSegmentPlacement(new BlockPos(2, 91, 0), List.of(sharedColumn));
-        var newStation = new RoadSegmentPlacement(new BlockPos(2, 24, 4), List.of(sharedColumn));
-        var result = List.of(old, newStation);
-        // 粗稿坐标 Y 没有施工含义；用纵断面算出的高度区分允许的半砖接坡与上下路面争用。
-        assertFalse(RoadProfileRecovery.clashesAtNewFootprint(List.of(old),
-                new RoadProfileRecovery.Profile(result, List.of(), List.of(64, 65))));
-        assertTrue(RoadProfileRecovery.clashesAtNewFootprint(List.of(old),
-                new RoadProfileRecovery.Profile(result, List.of(), List.of(64, 66))));
+    void anApproachMayShareItsShoulderButSeparateTunnelLegsCannot() {
+        var shared = new BlockPos(1889, 0, -891);
+        var start = new BlockPos(1889, 153, -892);
+        var end = new BlockPos(1889, 178, -890);
+        // 复现原实机拒绝中第 925..929 站的端点与施工高差，中间构造连续五格路幅内的拐弯。
+        var approach = List.of(start, start.east(), start.east().south(), end.east(), end);
+        var stations = sharingColumn(approach, shared);
+        var old = List.of(stations.getFirst());
+        assertNull(RoadProfileRecovery.clashAtNewFootprint(old,
+                new RoadProfileRecovery.Profile(stations, List.of(), List.of(177, 177, 178, 178, 179)), 5));
+
+        // 保持同一对端点、同一高差，把中间路线绕出路幅后折回来。原候选的路幅不得压住另一条腿。
+        var folded = sharingColumn(List.of(start, start.west(), start.west(2), start.west(3),
+                start.west(4).south(), end.west(3), end.west(2), end.west(), end), shared);
+        var clash = RoadProfileRecovery.clashAtNewFootprint(old,
+                new RoadProfileRecovery.Profile(folded, List.of(), List.of(177, 177, 177, 178, 178, 179, 179, 179, 179)), 5);
+        assertNotNull(clash);
+        assertEquals(shared, clash.column());
+        assertEquals(0, clash.earlier());
+        assertEquals(8, clash.later());
+    }
+
+    @Test
+    void aLocalEndBendCanShareAColumnAcrossSevenStations() {
+        var shared = new BlockPos(1887, 0, -896);
+        var centers = List.of(new BlockPos(1887, 157, -898), new BlockPos(1888, 157, -898),
+                new BlockPos(1889, 157, -898), new BlockPos(1889, 157, -897), new BlockPos(1889, 157, -896),
+                new BlockPos(1889, 157, -895), new BlockPos(1889, 157, -894), new BlockPos(1888, 177, -894));
+        var stations = sharingColumn(centers, shared);
+        // 精度二的拒绝见证相隔七站，固定按六站豁免仍会丢失这条合理弯道。
+        assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(stations.getFirst()),
+                new RoadProfileRecovery.Profile(stations, List.of(), List.of(174, 174, 174, 175, 175, 175, 176, 176)), 5));
+    }
+
+    private static List<RoadSegmentPlacement> sharingColumn(List<BlockPos> centers, BlockPos shared) {
+        var stations = new java.util.ArrayList<RoadSegmentPlacement>(centers.size());
+        for (int i = 0; i < centers.size(); i++) {
+            var center = centers.get(i);
+            // 两次落列之间的站仍有各自路面，避免测试把重叠误当成空集合无冲突。
+            var columns = i == 0 || i == centers.size() - 1 ? List.of(center.atY(0), shared) : List.of(center.atY(0));
+            stations.add(new RoadSegmentPlacement(center, columns));
+        }
+        return stations;
     }
 
     private static RoadProfileRecovery.Profile profile(List<RoadSegmentPlacement> segments) {
