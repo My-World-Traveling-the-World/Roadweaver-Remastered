@@ -113,38 +113,52 @@ public final class ProfileSurfaceRepair {
         int radius = window.radius();
         // 横断面比中心线宽，给结构探测额外保留实际路幅。
         AccurateGradeRepairPlanner.awaitLocalStructureCircle(level, connection, center, radius + (width + 1) / 2);
-        var terrain = FullRegionPlanningAdapter.sampleLocalTerrain(level, cache, center, radius,
-                config.localRepairGridStep(), start, end);
+        // 此处按一格爬坡。把两格网格的邻列高度当成本列，会制造不存在的断坡或放行超限填方。
+        var terrain = FullRegionPlanningAdapter.sampleLocalTerrain(level, cache, center, radius, 1, start, end);
         List<BlockPos> replacement;
+        double maxLength;
         try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
             double grade = CoarseHeightAwarePlanner.surfaceGradeLimit();
             var original = path.subList(window.from(), window.to() + 1);
             double length = AccurateGradeRepairPlanner.routeLength(original);
             // 限制站用精采地表接回，少了失败见证中的填方余量，搜索的行程要计入这部分高差。
+            double rise = Math.abs((double) end.getY() - start.getY());
             double deficit = Math.max((double) conflict.requiredMinY() - conflict.reachableMaxY(),
-                    Math.abs((double) end.getY() - start.getY()) - (original.size() - 1) * grade);
-            double maxLength = CoarseHeightAwarePlanner.surfaceLengthBudget(length, 1.0D, deficit, grade);
+                    rise - (original.size() - 1) * grade);
+            maxLength = pinnedApproachLengthBudget(length, rise, deficit, grade);
             replacement = CoarseHeightAwarePlanner.findPinnedApproach(level, start, end, terrain,
                     config, maxLength, deficit / grade);
         } finally {
             terrain.dispose();
         }
-        if (replacement == null) {
-            LOGGER.debug("【固定村口接坡未找到候选】 center={} radius={} window={}..{}",
-                    center, radius, window.from(), window.to());
-            return false;
-        }
-        if (touchesExterior(path, window, replacement)) return false;
+        if (replacement == null) return rejectPinnedApproach(window, maxLength, "no_candidate");
+        if (touchesExterior(path, window, replacement)) return rejectPinnedApproach(window, maxLength, "overlap");
         var candidate = new ArrayList<BlockPos>(path.size() - (window.to() - window.from() + 1) + replacement.size());
         candidate.addAll(path.subList(0, window.from()));
         candidate.addAll(replacement);
         candidate.addAll(path.subList(window.to() + 1, path.size()));
         // 新草稿仍由正式纵断面和施工检查验收，局部估算不能替代保护列、覆土和路幅检查。
-        if (RawPathSearch.keepAllowedReplacement(config, path, candidate) != candidate
-                || !accept.test(List.copyOf(candidate))) return false;
+        if (RawPathSearch.keepAllowedReplacement(config, path, candidate) != candidate) {
+            return rejectPinnedApproach(window, maxLength, "corridor");
+        }
+        if (!accept.test(List.copyOf(candidate))) return rejectPinnedApproach(window, maxLength, "profile_or_geometry");
         LOGGER.info("【固定村口接坡接受】 center={} radius={} window={}..{} 施工站={}",
                 center, radius, window.from(), window.to(), replacement.size());
         return true;
+    }
+
+    static double pinnedApproachLengthBudget(double baseline, double rise, double deficit, double grade) {
+        double ordinaryBudget = CoarseHeightAwarePlanner.surfaceLengthBudget(baseline, 1.0D, deficit, grade);
+        // 逐站坡限下，斜走一站计一站爬升量，却计 √2 格水平长度。给必要的爬升站留足这部分路程。
+        double climbingBudget = Math.ceil(Math.ceil(rise / grade) * Math.sqrt(2.0D));
+        return Math.max(ordinaryBudget, Math.min(climbingBudget, baseline + Math.min(baseline, 512.0D)));
+    }
+
+    private static boolean rejectPinnedApproach(PinnedApproach window, double lengthLimit, String reason) {
+        // 只报告一次整个窗口的结局，区分搜不到、绕线重叠和终验拒绝，方便用实地地形复放。
+        LOGGER.info("【固定村口接坡未接受】 center={} radius={} window={}..{} lengthLimit={} reason={}",
+                window.center(), window.radius(), window.from(), window.to(), Math.round(lengthLimit), reason);
+        return false;
     }
 
     static boolean touchesExterior(List<BlockPos> path, PinnedApproach window, List<BlockPos> replacement) {

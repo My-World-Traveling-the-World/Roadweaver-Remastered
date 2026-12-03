@@ -81,4 +81,28 @@ class PinnedApproachTest {
             assertTrue(result.stream().allMatch(p -> land.containsKey(Bounds.key(p.getX(), p.getZ()))));
         }
     }
+
+    @Test
+    void diagonalClimbHasEnoughMeasuredLengthForEveryGradeStation() {
+        // 旱地折返只有六条斜边。每条只算一站，但长度按 √2 格累计。
+        var shelf = List.of(new BlockPos(8, 64, 0), new BlockPos(7, 64, 1), new BlockPos(8, 65, 2),
+                new BlockPos(9, 65, 3), new BlockPos(10, 66, 2), new BlockPos(11, 66, 1), new BlockPos(10, 67, 0));
+        Map<Long, Integer> land = new LinkedHashMap<>();
+        for (var station : shelf) land.put(Bounds.key(station.getX(), station.getZ()), station.getY());
+        var field = new CoarseSurfacePreferenceTest.Field(
+                (x, z) -> land.getOrDefault(Bounds.key(x, z), 60),
+                (x, z) -> land.containsKey(Bounds.key(x, z)) ? 0 : 12);
+        var start = shelf.getFirst();
+        var end = shelf.getLast();
+        var config = CoarseSurfacePreferenceTest.config();
+        double oldBudget = CoarseHeightAwarePlanner.surfaceLengthBudget(4.5D, 1.0D, 0.75D, 0.5D);
+        assertNull(CoarseHeightAwarePlanner.findPinnedApproach(null, start, end, field, config, oldBudget, 1.5D));
+        double budget = ProfileSurfaceRepair.pinnedApproachLengthBudget(4.5D, 3.0D, 0.75D, 0.5D);
+        var result = CoarseHeightAwarePlanner.findPinnedApproach(null, start, end, field, config, budget, 1.5D);
+        assertNotNull(result, "斜边的实际长度不能挤掉满足逐站坡限的路线");
+        assertEquals(shelf.stream().map(p -> p.atY(0)).toList(), result.stream().map(p -> p.atY(0)).toList());
+        assertEquals(end, result.getLast());
+        assertEquals(6 * Math.sqrt(2), AccurateGradeRepairPlanner.routeLength(result), 0.001);
+        assertEquals(9, ProfileSurfaceRepair.pinnedApproachLengthBudget(4.5D, 100, 100, 0.5D));
+    }
 }
