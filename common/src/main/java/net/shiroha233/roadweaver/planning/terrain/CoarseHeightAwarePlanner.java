@@ -52,7 +52,7 @@ final class CoarseHeightAwarePlanner {
                 ? slopeDeficit / surfaceGradeLimit() : 0.0D;
         int depth = ConfigService.get().planning().tunnelDepthBlocks();
         // 困难路线只展开可达的逐格洞身，保留玩家设置的最大埋深。
-        var layers = new TunnelLayers(depth, extraClimb > 0.0D ? 1 : COARSE_TUNNEL_VERTICAL_STEP);
+        var layers = tunnelLayers(depth, extraClimb);
         return find(start, goal, terrain, config, maxExpandedStates,
                 false, false, Double.POSITIVE_INFINITY, null, extraClimb, layers);
     }
@@ -64,7 +64,9 @@ final class CoarseHeightAwarePlanner {
         boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
         double extra = Math.max(0.0D, Math.abs(goal.getY() - start.getY()) / surfaceGradeLimit()
                 - CoarseRouteSketch.gradeDistance(start, goal, byArc));
-        var layers = new TunnelLayers(ConfigService.get().planning().tunnelDepthBlocks(), 1);
+        var planning = ConfigService.get().planning();
+        // 平面已经无解时，即使端点间距足够，山脚也可能缺一小段填方来接上洞口。
+        var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
         return find(start, goal, terrain, config, maxExpandedStates,
                 false, true, Double.POSITIVE_INFINITY, level, extra, layers);
     }
@@ -125,16 +127,12 @@ final class CoarseHeightAwarePlanner {
             return null;
         }
         int step = Math.max(1, config.effectivePathGridStep());
-        int startX = PathfindingHelper.snapToGrid(start.getX(), step);
-        int startZ = PathfindingHelper.snapToGrid(start.getZ(), step);
-        int goalX = PathfindingHelper.snapToGrid(goal.getX(), step);
-        int goalZ = PathfindingHelper.snapToGrid(goal.getZ(), step);
-        if (!terrain.contains(startX, startZ) || !terrain.contains(goalX, goalZ)) {
-            return null;
-        }
-        // 显式入口携带已核实的高度，普通端点仍来自同一个粗地形场。
-        int startY = start.getX() == startX && start.getZ() == startZ ? start.getY() : terrain.height(startX, startZ);
-        int goalY = goal.getX() == goalX && goal.getZ() == goalZ ? goal.getY() : terrain.height(goalX, goalZ);
+        int startX = start.getX(), startZ = start.getZ(), goalX = goal.getX(), goalZ = goal.getZ();
+        int startY = start.getY(), goalY = goal.getY();
+        int startGridX = PathfindingHelper.snapToGrid(startX, step);
+        int startGridZ = PathfindingHelper.snapToGrid(startZ, step);
+        boolean offGridStart = startX != startGridX || startZ != startGridZ;
+        boolean offGridGoal = Math.floorMod(goalX, step) != 0 || Math.floorMod(goalZ, step) != 0;
         if (surfaceOnly && (terrain.isColumnWater(startX, startZ) || terrain.isColumnWater(goalX, goalZ))) {
             return null;
         }
@@ -195,15 +193,23 @@ final class CoarseHeightAwarePlanner {
             }
             expanded++;
 
-            for (int direction = 0; direction < DIRECTIONS.length; direction++) {
-                int nextX = current.x() + DIRECTIONS[direction][0] * step;
-                int nextZ = current.z() + DIRECTIONS[direction][1] * step;
+            // 精采端点可在粗网格之间。从入口连到所在格四角，靠近出口时补最后一段。
+            // 接入边和普通边共用坡度、禁区和建筑检查，不能靠吸附端点省去高差。
+            boolean entryLink = offGridStart && current.parent() == null;
+            int neighbors = entryLink ? 4 : DIRECTIONS.length;
+            boolean exitLink = (offGridGoal || entryLink)
+                    && Math.max(Math.abs(current.x() - goalX), Math.abs(current.z() - goalZ)) <= step;
+            for (int direction = 0; direction < neighbors + (exitLink ? 1 : 0); direction++) {
+                int nextX = direction == neighbors ? goalX : entryLink
+                        ? startGridX + (direction & 1) * step : current.x() + DIRECTIONS[direction][0] * step;
+                int nextZ = direction == neighbors ? goalZ : entryLink
+                        ? startGridZ + (direction / 2) * step : current.z() + DIRECTIONS[direction][1] * step;
                 if (!corridor.contains(nextX, nextZ) || !terrain.contains(nextX, nextZ)) continue;
                 // 换村口后的包围盒对地表和洞内搜索都有效，让合法绕行有机会进入队列。
                 if (hasBan && ban.intersectsSegment(current.x(), current.z(), nextX, nextZ)) continue;
                 double horizontal = Math.hypot(nextX - current.x(), nextZ - current.z());
                 // 默认坡限按站计；斜走的栅格不会凭空多出 √2 倍的可铺站数。
-                double gradeDistance = byArc ? horizontal : step;
+                double gradeDistance = byArc ? horizontal : Math.max(Math.abs(nextX - current.x()), Math.abs(nextZ - current.z()));
                 int riseBudget = singleBlockStations ? 1 : (int) Math.floor(maxRisePerBlock * gradeDistance);
                 double length = current.length + horizontal;
                 // 巨树预留还是 BAND 的整列禁令，平面无解不能借多层搜索穿过去。
@@ -216,14 +222,17 @@ final class CoarseHeightAwarePlanner {
                 boolean fixed = goalColumn || startColumn;
                 int top = goalColumn ? goalY : startColumn ? startY : terrainY;
                 int firstDepth = 0, lastDepth = 0, depthStep = layers.step();
+                // 允许在旱地先垫坡再入洞。湿列仍使用后续跨越判定，不把填土当桥面。
+                int fill = !fixed && layers.maxFill() > 0 && !terrain.isRoutingWater(nextX, nextZ)
+                        ? layers.maxFill() : 0;
                 if (!fixed && singleBlockStations) {
                     // 一格站具备真实整数高程，定深和量化地表都只枚举可达的三格范围。
                     int bottom = surfaceOnly ? top : Math.max(COARSE_MIN_BUILD_Y, top - layers.maxDepth());
-                    firstDepth = Math.max(surfaceOnly ? -quantization : 0, top - current.y() - riseBudget);
+                    firstDepth = Math.max(surfaceOnly ? -quantization : -fill, top - current.y() - riseBudget);
                     lastDepth = top - Math.max(bottom, current.y() - riseBudget);
                     depthStep = 1;
                 } else if (!fixed && !surfaceOnly) {
-                    firstDepth = layers.firstReachableDepth(top, current.high + riseBudget);
+                    firstDepth = layers.firstReachableDepth(top, current.high + riseBudget, fill);
                     lastDepth = layers.lastReachableDepth(top, current.low - riseBudget);
                 }
                 // 在写入最优状态前剔除重复列，否则短回环会先占位置，合法的折返到不了出口。
@@ -263,7 +272,8 @@ final class CoarseHeightAwarePlanner {
                                 ? 120.0D + config.nearWaterCost() : 0.0D);
                         sampledWater = true;
                     }
-                    double tunnelPenalty = Math.max(0, terrainY - nextY) * 2.5D;
+                    // 拟建路基也有造价，避免把可以贴地施工的道路无故抬高。
+                    double earthworkPenalty = Math.abs((double) terrainY - nextY) * 2.5D;
                     double grade = rise / Math.max(1.0D, horizontal);
                     double turnPenalty = current.direction() < 0 || current.direction() == direction
                             ? 0.0D : 4.0D;
@@ -272,7 +282,7 @@ final class CoarseHeightAwarePlanner {
                     double nextCost = current.cost()
                             + horizontal
                             + rise * RISE_UNIT_COST
-                            + tunnelPenalty
+                            + earthworkPenalty
                             + grade * grade * 90.0D
                             + waterPenalty
                             + turnPenalty
@@ -313,12 +323,19 @@ final class CoarseHeightAwarePlanner {
         }
     }
 
-    /** 列内高程需同时满足埋深、世界下界和上一站的可达坡度。 */
-    private record TunnelLayers(int maxDepth, int step) {
-        private static final TunnelLayers SURFACE = new TunnelLayers(0, 1);
+    private static TunnelLayers tunnelLayers(int depth, double extraClimb) {
+        // 只有发现爬升缺口才细分洞深和开填方层，普通走廊用原来较少的高程状态。
+        return extraClimb > 0.0D
+                ? new TunnelLayers(depth, ConfigService.get().planning().surfaceFillMaxBlocks(), 1)
+                : new TunnelLayers(depth, 0, COARSE_TUNNEL_VERTICAL_STEP);
+    }
 
-        int firstReachableDepth(int ground, int reachableTop) {
-            return Math.ceilDiv(Math.max(0, ground - reachableTop), step) * step;
+    /** 列内高程与前站的可达坡度相交，给盘山地表、引道和洞身共用。 */
+    private record TunnelLayers(int maxDepth, int maxFill, int step) {
+        private static final TunnelLayers SURFACE = new TunnelLayers(0, 0, 1);
+
+        int firstReachableDepth(int ground, int reachableTop, int fill) {
+            return Math.ceilDiv(Math.max(-fill, ground - reachableTop), step) * step;
         }
 
         int lastReachableDepth(int ground, int reachableBottom) {

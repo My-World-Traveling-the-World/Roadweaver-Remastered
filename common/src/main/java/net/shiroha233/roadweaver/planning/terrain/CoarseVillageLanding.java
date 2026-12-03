@@ -14,83 +14,81 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 final class CoarseVillageLanding {
-    private static final int STEEP_APPROACH_HEIGHT = 24;
-
     private CoarseVillageLanding() {}
 
-    // 首选沿海入口只确认一列。首选失败后才展开其余面，避免每条沿海路都补采。
-    record Candidates(BlockPos preferred, Supplier<List<BlockPos>> options) {}
+    // 首选只确认一列。首选失败后才展开其余面，避免普通连接重复精采。
+    record Candidates(BlockPos preferred, Supplier<List<BlockPos>> options, boolean wetBoundary) {
+        boolean isWet(BlockPos point) { return wetBoundary && preferred.equals(point); }
+    }
 
-    static Integer confirmedDryHeight(BlockPos point, AccurateHeightSampler accurate,
+    record Column(int height, boolean dry) {}
+
+    static Column sampleBoundary(BlockPos point, AccurateHeightSampler accurate,
             StreamsReflowingCompat.SamplingSession streams) {
         if (streams.isFailed()) return null;
+        boolean wet = false;
         if (streams.isAvailable()) {
             var river = streams.sample(point.getX(), point.getZ());
             var lake = streams.sampleLake(point.getX(), point.getZ());
-            if (river.isUnknown() || lake.isUnknown() || river.inChannel() || lake.present()) return null;
+            if (river.isUnknown() || lake.isUnknown()) return null;
+            wet = river.inChannel() || lake.present();
         }
         long key = AccurateHeightSample.key(point.getX(), point.getZ());
         var sample = accurate.cachedSample(point.getX(), point.getZ());
         if (sample == null) sample = accurate.sampleByChunk(List.of(point)).get(key);
         // 海滩的粗高度可能来自海床。只在候选入口读取精采确认干湿。
-        return sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()
-                ? null : accurate.surfaceHeight(sample);
+        return sample == null ? null : new Column(accurate.surfaceHeight(sample),
+                !wet && sample.worldSurfaceWg() <= sample.oceanFloorWg());
     }
 
-    static Candidates candidates(BoundingBox box, BlockPos original, BlockPos other, int step,
-            PathTerrainField terrain, Function<BlockPos, Integer> dryHeight) {
-        if (box == null) return new Candidates(original, () -> List.of(original));
-        var faces = faces(box, original, other, step);
+    static Candidates candidates(BoundingBox box, BlockPos original, BlockPos other,
+            PathTerrainField terrain, Function<BlockPos, Column> sample) {
+        if (box == null) return new Candidates(original, () -> List.of(original), false);
+        var faces = faces(box, original, other);
         var direct = faces.getFirst();
-        boolean covered = terrain.contains(direct.getX(), direct.getZ());
-        BlockPos evidence = covered ? direct : original;
-        int ground = terrain.height(evidence.getX(), evidence.getZ());
-        boolean coastal = terrain.isColumnWater(evidence.getX(), evidence.getZ()) || ground <= terrain.seaLevel() + 3;
-        // 从谷地上山和从高处下到村庄需要同样的坡长。缓坡旱地沿用原入口。
-        if (!coastal && Math.abs((long) ground - other.getY()) < STEEP_APPROACH_HEIGHT) {
-            return new Candidates(original, () -> List.of(original));
-        }
-        Integer directHeight = covered ? dryHeight.apply(direct) : null;
-        BlockPos directLanding = directHeight == null ? null : direct.atY(directHeight);
-        if (coastal && directLanding != null) {
+        Column directColumn = terrain.contains(direct.getX(), direct.getZ()) ? sample.apply(direct) : null;
+        BlockPos directLanding = directColumn != null && directColumn.dry() ? direct.atY(directColumn.height()) : null;
+        // 先验证真正交点的坡面。只在该交点不可建时，打开村界上的其他候选。
+        if (directLanding != null) {
             return new Candidates(directLanding, () ->
-                    confirmedOptions(original, directLanding, faces, terrain, dryHeight));
+                    confirmedOptions(directLanding, faces, terrain, sample), false);
         }
-        var options = confirmedOptions(original, directLanding, faces, terrain, dryHeight);
-        // 旧入口留给实测对照，不用粗列高程给它抢占首选旱岸。
-        var best = options.stream().skip(directLanding != null && directLanding.equals(original) ? 0 : 1)
-                .min(Comparator.comparingDouble(landing -> cost(landing, other))).orElse(original);
-        return new Candidates(best, () -> options);
+        var options = confirmedOptions(directLanding, faces, terrain, sample);
+        var best = options.stream().min(Comparator.comparingDouble(landing -> cost(landing, other)));
+        if (best.isPresent()) return new Candidates(best.get(), () -> options, false);
+        // 确证的湿交点仍可给近岸引道精修。没有可靠高程时，本次不发布村口草稿。
+        if (directColumn == null) return new Candidates(null, List::of, false);
+        var wetBoundary = direct.atY(directColumn.height());
+        return new Candidates(wetBoundary, () -> List.of(wetBoundary), true);
     }
 
-    private static List<BlockPos> confirmedOptions(BlockPos original, BlockPos directLanding,
-            List<BlockPos> faces, PathTerrainField terrain, Function<BlockPos, Integer> dryHeight) {
+    private static List<BlockPos> confirmedOptions(BlockPos directLanding, List<BlockPos> faces,
+            PathTerrainField terrain, Function<BlockPos, Column> sample) {
         var options = new ArrayList<BlockPos>();
-        options.add(original);
-        if (directLanding != null && !original.equals(directLanding)) options.add(directLanding);
+        if (directLanding != null) options.add(directLanding);
         for (BlockPos face : faces.subList(1, faces.size())) {
             if (!terrain.contains(face.getX(), face.getZ())) continue;
-            Integer height = dryHeight.apply(face);
-            if (height != null) {
-                BlockPos landing = face.atY(height);
-                if (!original.equals(landing)) options.add(landing);
-            }
+            var column = sample.apply(face);
+            if (column != null && column.dry()) options.add(face.atY(column.height()));
         }
         return options;
     }
 
-    private static List<BlockPos> faces(BoundingBox box, BlockPos center, BlockPos other, int step) {
-        int west = Math.floorDiv(box.minX() - 1, step) * step;
-        int east = (Math.floorDiv(box.maxX(), step) + 1) * step;
-        int north = Math.floorDiv(box.minZ() - 1, step) * step;
-        int south = (Math.floorDiv(box.maxZ(), step) + 1) * step;
-        int x = gridInside(other.getX(), box.minX(), box.maxX(), step);
-        int z = gridInside(other.getZ(), box.minZ(), box.maxZ(), step);
+    private static List<BlockPos> faces(BoundingBox box, BlockPos center, BlockPos other) {
+        int west = box.minX() - 1, east = box.maxX() + 1, north = box.minZ() - 1, south = box.maxZ() + 1;
+        int x = Math.clamp(other.getX(), box.minX(), box.maxX());
+        int z = Math.clamp(other.getZ(), box.minZ(), box.maxZ());
         var rows = new ArrayList<>(List.of(new BlockPos(west, 0, z), new BlockPos(east, 0, z),
                 new BlockPos(x, 0, north), new BlockPos(x, 0, south)));
         rows.sort(Comparator.comparingDouble(p -> horizontal(p, other)));
-        int centerX = gridInside(center.getX(), box.minX(), box.maxX(), step);
-        int centerZ = gridInside(center.getZ(), box.minZ(), box.maxZ(), step);
+        var intersection = outwardIntersection(box, center, other, west, east, north, south);
+        if (intersection != null) {
+            // 对角连线的出盒点通常既不在正中也不等于另一结构的投影。
+            rows.remove(intersection);
+            rows.addFirst(intersection);
+        }
+        int centerX = Math.clamp(center.getX(), box.minX(), box.maxX());
+        int centerZ = Math.clamp(center.getZ(), box.minZ(), box.maxZ());
         // 每面还试中部，避免朝对端的投影恰好落在同一条海湾边上。
         for (BlockPos middle : List.of(new BlockPos(west, 0, centerZ), new BlockPos(east, 0, centerZ),
                 new BlockPos(centerX, 0, north), new BlockPos(centerX, 0, south))) {
@@ -99,11 +97,20 @@ final class CoarseVillageLanding {
         return rows;
     }
 
-    private static int gridInside(int at, int min, int max, int step) {
-        int least = -Math.floorDiv(-min, step) * step;
-        int greatest = Math.floorDiv(max, step) * step;
-        if (least > greatest) return Math.floorDiv(min, step) * step;
-        return Math.clamp(Math.floorDiv(at, step) * step, least, greatest);
+    private static BlockPos outwardIntersection(BoundingBox box, BlockPos center, BlockPos other,
+            int west, int east, int north, int south) {
+        if (center.getX() < box.minX() || center.getX() > box.maxX()
+                || center.getZ() < box.minZ() || center.getZ() > box.maxZ()) return null;
+        double dx = (double) other.getX() - center.getX(), dz = (double) other.getZ() - center.getZ();
+        double tx = dx == 0 ? Double.POSITIVE_INFINITY : ((dx > 0 ? box.maxX() : box.minX()) - center.getX()) / dx;
+        double tz = dz == 0 ? Double.POSITIVE_INFINITY : ((dz > 0 ? box.maxZ() : box.minZ()) - center.getZ()) / dz;
+        if (Math.min(tx, tz) >= 1.0D) return null;
+        if (tx <= tz) {
+            int z = Math.clamp((int) Math.round(center.getZ() + tx * dz), box.minZ(), box.maxZ());
+            return new BlockPos(dx < 0 ? west : east, 0, z);
+        }
+        int x = Math.clamp((int) Math.round(center.getX() + tz * dx), box.minX(), box.maxX());
+        return new BlockPos(x, 0, dz < 0 ? north : south);
     }
 
     private static double cost(BlockPos landing, BlockPos other) {

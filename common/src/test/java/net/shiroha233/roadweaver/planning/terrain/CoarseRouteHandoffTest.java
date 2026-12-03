@@ -1,0 +1,135 @@
+package net.shiroha233.roadweaver.planning.terrain;
+
+import java.util.List;
+import java.util.stream.IntStream;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.bridge.BandPathfinder;
+import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.PathResult;
+import net.shiroha233.roadweaver.planning.RouteProfileTendency;
+import net.shiroha233.roadweaver.planning.terrain.CoarseSurfacePreferenceTest.Field;
+import net.shiroha233.roadweaver.planning.terrain.CoarseSurfacePreferenceTest.QuantizedSlope;
+import org.junit.jupiter.api.Test;
+import static net.shiroha233.roadweaver.planning.terrain.CoarseSurfacePreferenceTest.config;
+import static net.shiroha233.roadweaver.planning.terrain.CoarseSurfacePreferenceTest.dry;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** 从实际粗搜入口验证村口与路面类型，避免用最终精修掩盖粗稿计算错误。 */
+final class CoarseRouteHandoffTest {
+    @Test void dryVillagesStartAtTheBoundingBoxIntersectionsBeforeSearching() {
+        var grid = config();
+        var terrain = new Field((x, z) -> 80, false);
+        var from = new BlockPos(16, 80, 0);
+        var to = new BlockPos(80, 80, 24);
+        var first = new BoundingBox(8, 64, -16, 31, 96, 16);
+        var last = new BoundingBox(64, 64, 8, 96, 96, 40);
+        var entry = new BlockPos(32, 79, 6);
+        var exit = new BlockPos(63, 81, 18);
+        var connection = new StructureConnection(from, to);
+        try {
+            // 斜线出盒点与村中心、另一端的坐标投影都不同，不能围绕中心先解整段路。
+            var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection,
+                    grid, null, terrain, from, to, 8, (a, b, width, level, cache, field, cfg) -> {
+                        assertEquals(entry, a);
+                        assertEquals(exit, b);
+                        assertTrue(cfg.corridorBan().intersectsSegment(8, 0, 32, 0));
+                        assertTrue(cfg.corridorBan().intersectsSegment(63, 18, 80, 18));
+                        return PathResult.raw(List.of(a, new BlockPos(40, 80, 8), new BlockPos(48, 80, 16), b));
+                    }, StreamsReflowingCompat.openSession(null), first, last, point -> dry(point.getX() == 32 ? 79 : 81)));
+            assertNotNull(draft.path());
+            assertEquals(entry, draft.path().getFirst());
+            assertEquals(exit, draft.path().getLast());
+            assertEquals(0.0D, draft.deficit());
+        } finally {
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
+    @Test void aWetBoundaryStaysAtTheIntersectionAndNeedsAnApproach() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var village = new BlockPos(24, 64, 0);
+        var destination = new BlockPos(0, 64, 0);
+        var terrain = new Field((x, z) -> x == 16 && z == 0 ? 63 : 64, (x, z) -> x == 16 && z == 0 ? 5 : 0);
+        var connection = new StructureConnection(village, destination);
+        var box = new BoundingBox(17, 55, -4, 28, 90, 4);
+        var route = IntStream.rangeClosed(0, 4)
+                .mapToObj(i -> new BlockPos(16 - 4 * i, i == 0 ? 63 : 64, 0)).toList();
+        try {
+            // 湿口也从盒外精采坐标出发，只有接岸后的方案才算完成。
+            var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection,
+                    grid, null, terrain, village, destination, 4,
+                    (a, b, width, level, cache, field, cfg) -> {
+                        assertEquals(route.getFirst(), a);
+                        return PathResult.raw(route);
+                    },
+                    StreamsReflowingCompat.openSession(null), box, null, point -> point.equals(route.getFirst().atY(0))
+                            ? new CoarseVillageLanding.Column(63, false) : null));
+            assertNotNull(draft.path());
+            assertEquals(65, draft.path().getFirst().getY(), "草稿已有可抬升的湿站");
+            assertTrue(draft.deficit() > 0, "村界湿站不可当成已经接通的干端点");
+        } finally {
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
+    @Test void realBandAndThreeDimensionalSolverKeepOffGridBoundaryCoordinates() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var start = new BlockPos(5, 72, 1);
+        var exit = new BlockPos(30, 74, 1);
+        var left = new BoundingBox(0, 55, -5, 4, 90, 6);
+        var right = new BoundingBox(31, 55, -5, 36, 90, 6);
+        var field = new Field((x, z) -> 73, false);
+        var terrain = new ConfirmedLandingTerrain(field, start, exit);
+        var ban = net.shiroha233.roadweaver.pathfinding.impl.CorridorBan.villageBoxes(left, right);
+        grid.setCorridorBan(ban);
+        // 两端最近的格子有一面贴村。真实寻路器须把短接线算进坡度与禁区，而不是改坐标。
+        var band = new BandPathfinder().findRawPath(start, exit, null, null, terrain, grid).rawPath();
+        var heights = CoarseHeightAwarePlanner.findAfterPlanarMiss(null, start, exit, terrain, grid, 5_000);
+        assertFalse(band.isEmpty(), "平面寻路应能接上盒外的两个真实端点");
+        assertNotNull(heights, "三维候选也须用同一对端点");
+        for (var route : List.of(band, heights)) {
+            assertEquals(start, route.getFirst());
+            assertEquals(exit, route.getLast());
+            assertFalse(ban.intersectsPath(route));
+        }
+    }
+
+    @Test void coarseSearchCanFillTheApproachThenClimbThroughAMountain() {
+        var grid = config();
+        grid.setPathGridStep(2);
+        int[] ground = {64, 64, 64, 79, 80, 81, 82, 83, 72};
+        var terrain = new QuantizedSlope(x -> ground[x / 2], 16, 2);
+        var start = new BlockPos(0, 64, 0);
+        var exit = new BlockPos(16, 72, 0);
+        var connection = new StructureConnection(start, exit);
+        var planning = ConfigService.get().planning();
+        int oldFill = planning.surfaceFillMaxBlocks();
+        int oldDepth = planning.tunnelDepthBlocks();
+        try {
+            planning.setTunnelDepthBlocks(12);
+            planning.setSurfaceFillMaxBlocks(2);
+            var streams = StreamsReflowingCompat.openSession(null);
+            // 平面没有可用草稿。唯一可施工的线须先垫高 1、2 格，之后才能进入持续爬升的洞身。
+            var draft = RawPathSearch.measure(() -> RawPathSearch.solve(null, connection, grid, null, terrain,
+                    start, exit, 2, (a, b, w, l, c, t, g) -> PathResult.failure(), streams));
+            var expected = IntStream.rangeClosed(0, 8).mapToObj(i -> new BlockPos(2 * i, 64 + i, 0)).toList();
+            assertEquals(expected, draft.path());
+            assertEquals(0.0D, draft.deficit());
+            var profile = RawPathSearch.applyHeightAwareModes(draft.path(), terrain, grid, streams);
+            assertArrayEquals(new byte[]{0, 0, 0, 4, 4, 4, 4, 4, 0}, profile.sketch().modes());
+            planning.setSurfaceFillMaxBlocks(1);
+            assertNull(CoarseHeightAwarePlanner.findAfterPlanarMiss(null, start, exit, terrain, grid, 260_000),
+                    "玩家只允许填一格时，不能以违规路基交付同一条线");
+        } finally {
+            planning.setSurfaceFillMaxBlocks(oldFill);
+            planning.setTunnelDepthBlocks(oldDepth);
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
+}

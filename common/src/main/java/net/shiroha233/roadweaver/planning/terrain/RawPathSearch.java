@@ -135,36 +135,35 @@ final class RawPathSearch {
         }
         var accurate = cache.getAccurateSampler(level);
         return solveWithVillageLandings(level, connection, config, cache, terrain, start, end, step, pathfinder,
-                rivers, first, last, point -> CoarseVillageLanding.confirmedDryHeight(point, accurate, rivers));
+                rivers, first, last, point -> CoarseVillageLanding.sampleBoundary(point, accurate, rivers));
     }
 
     // 注入旱岸查询，离线用例能走与开局相同的换口、禁入和粗坡面交接。
     static List<BlockPos> solveWithVillageLandings(ServerLevel level, StructureConnection connection,
             PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain, BlockPos start,
             BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers,
-            BoundingBox first, BoundingBox last, Function<BlockPos, Integer> dryHeight) {
-        var entries = CoarseVillageLanding.candidates(first, start, end, step, terrain, dryHeight);
-        var exits = CoarseVillageLanding.candidates(last, end, start, step, terrain, dryHeight);
+            BoundingBox first, BoundingBox last, Function<BlockPos, CoarseVillageLanding.Column> boundarySample) {
+        // 拓扑据点坐标用来算交点，粗网格坐标只给没有村界的普通起终点。
+        var from = connection.from().atY(start.getY());
+        var to = connection.to().atY(end.getY());
+        var entries = CoarseVillageLanding.candidates(first, first == null ? start : from, to, terrain, boundarySample);
+        var exits = CoarseVillageLanding.candidates(last, last == null ? end : to, from, terrain, boundarySample);
+        if (entries.preferred() == null || exits.preferred() == null) return null;
         var original = new VillageApproach(start, end);
         var preferred = new VillageApproach(entries.preferred(), exits.preferred());
         Function<VillageApproach, LandingDraft> search = approach -> searchLanding(level, connection, config, cache,
-                terrain, step, pathfinder, rivers, first, last, original, approach);
+                terrain, step, pathfinder, rivers, first, last, approach,
+                entries.isWet(approach.entry()), exits.isWet(approach.exit()));
 
         var best = search.apply(preferred);
         if (best.buildable()) return publishLanding(connection, original, best);
-        if (!preferred.equals(original)) {
-            var oldEntrance = search.apply(original);
-            // 原入口可以接坡时直接保留。缺口相同也优先保留原有连接。
-            if (oldEntrance.buildable()) return publishLanding(connection, original, oldEntrance);
-            if (oldEntrance.draft().path() != null && oldEntrance.deficit() <= best.deficit()) best = oldEntrance;
-        }
 
         var alternatives = new ArrayList<VillageApproach>();
         var exitOptions = exits.options().get();
         for (BlockPos entry : entries.options().get()) {
             for (BlockPos exit : exitOptions) {
                 var approach = new VillageApproach(entry, exit);
-                if (!approach.equals(original) && !approach.equals(preferred) && !approach.sameColumn()) {
+                if (!approach.equals(preferred) && !approach.sameColumn()) {
                     alternatives.add(approach);
                 }
             }
@@ -208,23 +207,23 @@ final class RawPathSearch {
     private static LandingDraft searchLanding(ServerLevel level, StructureConnection connection,
             PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain, int step,
             Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers, BoundingBox first, BoundingBox last,
-            VillageApproach original, VillageApproach approach) {
+            VillageApproach approach, boolean wetEntry, boolean wetExit) {
         var entry = approach.entry();
         var exit = approach.exit();
         var tendency = RouteProfileTendency.get(connection);
-        if (approach.sameColumn() && !approach.equals(original))
+        if (approach.sameColumn())
             return new LandingDraft(approach, new Draft(null, 0), tendency);
 
-        boolean movedEntry = !entry.equals(original.entry()), movedExit = !exit.equals(original.exit());
-        var villageBan = CorridorBan.villageBoxes(movedEntry ? first : null, movedExit ? last : null);
+        var villageBan = CorridorBan.villageBoxes(first, last);
         var routeConfig = config;
         var routeTerrain = terrain;
-        if (movedEntry || movedExit) {
-            // 从确认的旱口绕村，精采只覆盖该入口，线段仍不得穿回换口的包围盒。
+        if (first != null || last != null) {
+            // 精采只覆盖入口列，整个候选的线段不得穿回两端的村庄包围盒。
             routeConfig = config.snapshot();
             routeConfig.setCoarseSearchPadding(Math.max(128, config.coarseSearchPadding()));
             routeConfig.setCorridorBan(villageBan);
-            routeTerrain = new ConfirmedLandingTerrain(terrain, movedEntry ? entry : null, movedExit ? exit : null);
+            routeTerrain = new ConfirmedLandingTerrain(terrain, first != null && !wetEntry ? entry : null,
+                    last != null && !wetExit ? exit : null);
         }
         var candidateConfig = routeConfig;
         var candidateTerrain = routeTerrain;
@@ -232,6 +231,10 @@ final class RawPathSearch {
             Draft draft = measure(() -> searchCandidate(level, connection, candidateConfig, cache, candidateTerrain,
                     entry, exit, step, pathfinder, rivers));
             if (draft.path() != null && villageBan.intersectsPath(draft.path())) draft = new Draft(null, 0);
+            if (draft.path() != null && (wetEntry || wetExit) && draft.deficit() == 0.0D) {
+                // 确认湿口只交给精修尝试接岸。粗稿上的跨越净空不能代替村界的实际地面。
+                draft = new Draft(draft.path(), 2.0D);
+            }
             return new LandingDraft(approach, draft, RouteProfileTendency.get(connection));
         } finally {
             // 未入选的路线不能把桥隧倾向留给后续精修。
