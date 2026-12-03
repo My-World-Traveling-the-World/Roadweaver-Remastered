@@ -114,6 +114,42 @@ final class RoadProfileRecoveryTest {
         }
     }
 
+    @Test void wetMouthCanRiseWhileAnAddedApproachMeetsDryGround() {
+        var village = new BoundingBox(0, 0, -8, 12, 100, 8);
+        var road = PathPostProcessor.rasterizeStations(IntStream.rangeClosed(0, 32)
+                .mapToObj(i -> new BlockPos(-2 - i, 63, 8)).toList(), 3);
+        // 原面没有旱口可换。拐角外侧有岸，原湿站留在路线中才有足够距离接坡。
+        CulvertPlanner.Probe isolated = (x, z) -> x >= -8 && z <= 10
+                ? CulvertPlanner.Water.wet(63, 40) : CulvertPlanner.Water.dry();
+        CulvertPlanner.Probe water = (x, z) -> x == 0 && z >= 8 ? CulvertPlanner.Water.dry() : isolated.at(x, z);
+        ToIntBiFunction<Integer, Integer> terrain = (x, z) -> water.at(x, z).water() ? 63 : 64;
+        for (boolean fromStart : new boolean[]{true, false}) {
+            var input = fromStart ? road : road.reversed();
+            int endpoint = fromStart ? 0 : input.size() - 1;
+            var original = assertThrows(ProfileConflict.Rejected.class, () -> entranceProfile(input, water, terrain));
+            assertEquals(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, endpoint, endpoint, 65, 63),
+                    original.conflict());
+            var result = RoadProfileRecovery.solve(input, 3, path -> entranceProfile(path, water, terrain),
+                    (path, conflict, accept) -> VillageDryApproach.tryWetEnd(path, fromStart, 3, village,
+                            water, terrain, true, accept),
+                    (path, station, conflict, accept) -> fail("旱岸引道可抬升原湿端，应在局部换线前通过"));
+            var stations = fromStart ? result.segments() : result.segments().reversed();
+            var heights = fromStart ? result.heights() : result.heights().reversed();
+            int raisedStation = stations.indexOf(road.getFirst());
+            assertTrue(raisedStation >= 2, "湿端应保留在引道中间并留出接坡距离");
+            assertEquals(64, heights.getFirst(), "新端点仍落在实际岸上");
+            assertEquals(65, heights.get(raisedStation), "只抬到水面所需的净空");
+            assertTrue(stations.getFirst().positions().size() >= 3, "首站保留道路全宽的干岸");
+            assertTrue(stations.getFirst().positions().stream().noneMatch(p -> water.at(p.getX(), p.getZ()).water()));
+            assertSame(road.getLast(), stations.getLast());
+            assertTrue(stations.stream().flatMap(s -> s.positions().stream()).noneMatch(village::isInside));
+            for (int i = 2; i <= raisedStation; i++) assertTrue(Math.abs(heights.get(i) - heights.get(i - 2)) <= 1);
+        }
+        // 外侧干岸仍然存在，只隔断干岸与村子的接触，不能宣布村口已经连通。
+        assertSame(road, VillageDryApproach.tryWetEnd(road, true, 3, village, isolated,
+                (x, z) -> isolated.at(x, z).water() ? 63 : 64, true, candidate -> fail("孤立干岸不可进入纵断面")));
+    }
+
     @Test void lateWaterConflictPublishesTheNewMouthAndTheSolvedProfile() {
         var stations = villageLine();
         var gap = new RoadSpan(stations.get(11).middlePos(), stations.get(12).middlePos(), SpanType.PROTECTED_GAP);

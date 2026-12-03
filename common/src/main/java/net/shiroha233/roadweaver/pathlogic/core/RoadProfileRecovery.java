@@ -1,6 +1,7 @@
 /* 文件职责：真实纵断面拒绝后，复核同端点的地表候选。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
@@ -235,8 +236,68 @@ final class VillageDryApproach {
         var alternate = tryAlternateFaces(road, fromStart, width, village, original, anchor, water, height, accept);
         if (alternate != road) return alternate;
         // 两轮近口都失败后再沿原面搜远岸。逐列检查能找到恰好够放全路幅的窄口。
-        return trySameFace(road, fromStart, width, village, original, end, index, water, height, accept,
+        var farther = trySameFace(road, fromStart, width, village, original, end, index, water, height, accept,
                 RADIUS + 1, MAX_ALTERNATE_LEAD);
+        if (farther != road) return farther;
+        // 换口会替换一截原路。仍接不上时补一条干岸引道，让原来的湿端成为可抬升的跨越站。
+        return tryRaisedApproach(road, fromStart, width, village, water, height, accept);
+    }
+
+    private static List<RoadSegmentPlacement> tryRaisedApproach(List<RoadSegmentPlacement> road, boolean fromStart, int width,
+            BoundingBox village, CulvertPlanner.Probe water, ToIntBiFunction<Integer, Integer> height,
+            Predicate<List<RoadSegmentPlacement>> accept) {
+        int endpoint = fromStart ? 0 : road.size() - 1;
+        var wetMouth = road.get(endpoint).middlePos();
+        var next = road.get(fromStart ? 1 : endpoint - 1).middlePos();
+        int forwardX = next.getX() - wetMouth.getX();
+        int forwardZ = next.getZ() - wetMouth.getZ();
+        var originalColumns = new LongOpenHashSet(road.size());
+        for (var station : road) originalColumns.add(columnKey(station.middlePos()));
+        int checked = 0;
+        for (int distance = 1; distance <= RADIUS; distance++) {
+            for (int dx = -distance; dx <= distance; dx++) {
+                int dz = distance - Math.abs(dx);
+                for (int sign = -1; sign <= (dz == 0 ? -1 : 1); sign += 2) {
+                    int signedZ = dz * sign;
+                    // 干岸应在湿口的侧面或后方，避免把引道折回正在施工的桥面。
+                    if (dx * forwardX + signedZ * forwardZ > 0) continue;
+                    var bank = wetMouth.offset(dx, 0, signedZ);
+                    int villageX = Math.clamp(bank.getX(), village.minX(), village.maxX());
+                    int villageZ = Math.clamp(bank.getZ(), village.minZ(), village.maxZ());
+                    int bankGap = Math.abs(bank.getX() - villageX) + Math.abs(bank.getZ() - villageZ);
+                    if (bankGap == 0 || bankGap > width + LANDING_REACH
+                            || !dry(water.at(bank.getX(), bank.getZ()))) continue;
+                    bank = bank.atY(height.applyAsInt(bank.getX(), bank.getZ()));
+                    if (!dryFlatLink(bank, villageX, villageZ, water, height, true)
+                            && !dryFlatLink(bank, villageX, villageZ, water, height, false)) continue;
+                    // 短引道逐格给纵断面分配坡长，不能因站距为两格丢掉近岸可用的接坡距离。
+                    var lead = clipBankLead(PathMetricsOps.rasterizeLocalRepair(List.of(bank, wetMouth), width, 1),
+                            village, water);
+                    if (lead.isEmpty()) continue;
+                    var added = lead.subList(0, lead.size() - 1);
+                    if (added.stream().anyMatch(station ->
+                            originalColumns.contains(columnKey(station.middlePos())))) continue;
+                    // 新端锚在实际旱地，湿端保留在路上。跨度提取与纵断面按新站序计算桥面和坡道。
+                    var candidate = splice(road, fromStart, endpoint, lead);
+                    if (accept.test(candidate)) return candidate;
+                    if (++checked >= PROFILE_TRIES) return road;
+                }
+            }
+        }
+        return road;
+    }
+
+    private static boolean dryFlatLink(BlockPos bank, int villageX, int villageZ, CulvertPlanner.Probe water,
+            ToIntBiFunction<Integer, Integer> height, boolean xFirst) {
+        // 用四邻的实际同高旱地确认岸口连到村界。接村这几列保持原样，不能借村内填方消除落差。
+        int x = bank.getX();
+        int z = bank.getZ();
+        while (x != villageX || z != villageZ) {
+            if (x != villageX && (xFirst || z == villageZ)) x += Integer.signum(villageX - x);
+            else z += Integer.signum(villageZ - z);
+            if (!dry(water.at(x, z)) || height.applyAsInt(x, z) != bank.getY()) return false;
+        }
+        return true;
     }
 
     private static List<RoadSegmentPlacement> trySameFace(List<RoadSegmentPlacement> road, boolean fromStart,
@@ -360,14 +421,26 @@ final class VillageDryApproach {
         var column = face.position(side, 0);
         if (!dry(water.at(column.getX(), column.getZ()))) return null;
         var bank = column.atY(height.applyAsInt(column.getX(), column.getZ()));
-        var lead = PathMetricsOps.rasterizeLocalRepair(List.of(bank, anchor), width).stream()
+        var lead = clipBankLead(PathMetricsOps.rasterizeLocalRepair(List.of(bank, anchor), width), village, water);
+        return lead.isEmpty() ? null : splice(road, fromStart, index, lead);
+    }
+
+    private static List<RoadSegmentPlacement> clipBankLead(List<RoadSegmentPlacement> stations, BoundingBox village,
+            CulvertPlanner.Probe water) {
+        // 中心线进入村庄即判失败。只裁边缘重叠的列，保留已有的包围盒保护口径。
+        var lead = stations.stream()
                 .map(station -> new RoadSegmentPlacement(station.middlePos(), station.positions().stream()
                         .filter(p -> !withinVillage(village, p)).toList())).toList();
         if (lead.size() < 2 || lead.getFirst().positions().stream().anyMatch(p -> !dry(water.at(p.getX(), p.getZ())))) {
-            return null;
+            return List.of();
         }
         // 村界裁切仍用包围盒。检查实际栅格占地，避免转角时路缘切进村里。
-        if (lead.stream().anyMatch(s -> s.positions().isEmpty() || withinVillage(village, s.middlePos()))) return null;
+        if (lead.stream().anyMatch(s -> s.positions().isEmpty() || withinVillage(village, s.middlePos()))) return List.of();
+        return lead;
+    }
+
+    private static List<RoadSegmentPlacement> splice(List<RoadSegmentPlacement> road, boolean fromStart, int index,
+            List<RoadSegmentPlacement> lead) {
         var candidate = new ArrayList<RoadSegmentPlacement>(road.size() + lead.size());
         if (fromStart) {
             candidate.addAll(lead.subList(0, lead.size() - 1));
@@ -377,6 +450,10 @@ final class VillageDryApproach {
             candidate.addAll(lead.subList(0, lead.size() - 1).reversed());
         }
         return List.copyOf(candidate);
+    }
+
+    private static long columnKey(BlockPos pos) {
+        return pos.getX() & 0xffffffffL | (long) pos.getZ() << 32;
     }
 
     private static boolean dry(CulvertPlanner.Water water) {

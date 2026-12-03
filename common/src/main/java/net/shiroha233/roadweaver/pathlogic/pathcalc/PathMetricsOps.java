@@ -568,7 +568,12 @@ public final class PathMetricsOps {
 
     /** 局部替代必须使用正式道路站距和横截面；失配时不交付半份结果。 */
     public static List<RoadSegmentPlacement> rasterizeLocalRepair(List<BlockPos> candidate, int width) {
-        var dense = PathPostProcessor.densifyStationGaps(candidate, 2);
+        return rasterizeLocalRepair(candidate, width, 2);
+    }
+
+    /** 让短接坡可以逐格保留高程自由度，其他局部修线沿用原站距。 */
+    public static List<RoadSegmentPlacement> rasterizeLocalRepair(List<BlockPos> candidate, int width, int maxStationStep) {
+        var dense = PathPostProcessor.densifyStationGaps(candidate, maxStationStep);
         var rebuilt = PathPostProcessor.rasterizeStations(dense, width);
         return rebuilt == null || rebuilt.size() != dense.size() ? List.of() : rebuilt;
     }
