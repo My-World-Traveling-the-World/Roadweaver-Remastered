@@ -151,6 +151,33 @@ class PinnedApproachTest {
     }
 
     @Test
+    void rejectedShortBranchDoesNotHideTheLongBranchWithTheSameExit() {
+        var start = new BlockPos(10, 64, 0);
+        var end = new BlockPos(40, 64, 0);
+        var field = new CoarseSurfacePreferenceTest.Field((x, z) -> 64, (x, z) -> {
+            // 南北两支在出口前共用长直段。只比较汇合后的高程和方向会丢掉远侧路线。
+            boolean sharedExit = x >= 30 && x <= 40 && z == 0;
+            boolean branches = x >= 10 && x <= 30 && z >= -7 && z <= 1
+                    && (x == 10 || x == 30 || z == 1 || z == -7);
+            return sharedExit || branches ? 0 : 12;
+        });
+        var config = CoarseSurfacePreferenceTest.config();
+        var first = CoarseHeightAwarePlanner.findPinnedApproach(null, start, end, field, config, 48, 0);
+        assertNotNull(first);
+        assertTrue(first.contains(new BlockPos(25, 64, 1)));
+        var tried = new java.util.ArrayList<List<BlockPos>>();
+        var accepted = CoarseHeightAwarePlanner.findPinnedApproach(null, start, end, field, config, 48, 0, candidate -> {
+            tried.add(candidate);
+            return candidate.contains(new BlockPos(25, 64, -7));
+        });
+        assertEquals(2, tried.size(), "远侧路线要先于只改末端几格的候选送验");
+        assertEquals(first, tried.getFirst());
+        assertNotNull(accepted);
+        assertEquals(first.subList(first.size() - 8, first.size()),
+                accepted.subList(accepted.size() - 8, accepted.size()));
+    }
+
+    @Test
     void highApproachStaysOutsideItsVillageAndKeepsExistingBans() {
         var existingBox = new BoundingBox(30, 60, 1, 35, 90, 10);
         var village = new BoundingBox(18, 60, 1, 26, 70, 4);

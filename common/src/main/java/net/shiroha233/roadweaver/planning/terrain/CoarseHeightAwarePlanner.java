@@ -34,6 +34,9 @@ final class CoarseHeightAwarePlanner {
     private static final double PINNED_APPROACH_HEURISTIC_WEIGHT = 8.0D;
     // 每个候选都可能需要重算一条路的纵断面，局部搜索不能无限提交终验。
     private static final int PINNED_APPROACH_CANDIDATES = 3;
+    // 备选窗口只是试另一侧山坡，有限额度耗尽后应尽快把队列还给主搜索。
+    private static final int PINNED_ALTERNATE_STATE_LIMIT = 6_000;
+    private static final int PINNED_ALTERNATE_CLEARANCE_SQUARED = 4 * 4;
     /** 补充候选的预算独立封顶，避免长距离山脊拖慢开局所有路线。 */
     private static final int SURFACE_STATE_LIMIT = 24_000;
     private static final long SURFACE_TIME_LIMIT_NANOS = 300_000_000L;
@@ -134,11 +137,12 @@ final class CoarseHeightAwarePlanner {
         var planning = ConfigService.get().planning();
         var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
         long deadline = System.nanoTime() + SearchBudgetPolicy.repairWindowBudgetNanos();
+        var budget = new PinnedBudget(deadline, new ExpansionCount(), null);
         // 从山脚向村口展开，避免有限预算耗在高处的无效洞深。返回时保持原路线的连接方向。
         boolean reverse = start.getY() > goal.getY();
         var path = find(reverse ? goal : start, reverse ? start : goal, terrain, config.withPathGridStep(1),
                 SearchBudgetPolicy.repairWindowStateLimit(),
-                false, true, maxLength, level, missingClimbDistance, layers, deadline,
+                false, true, maxLength, level, missingClimbDistance, layers, budget,
                 candidate -> accept.test(reverse ? candidate.reversed() : candidate));
         return reverse && path != null ? path.reversed() : path;
     }
@@ -147,12 +151,12 @@ final class CoarseHeightAwarePlanner {
             PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, boolean avoidBuildings, double maxLength,
             ServerLevel level, double extraClimb, TunnelLayers layers) {
         return find(start, goal, terrain, config, maxExpandedStates, surfaceOnly, avoidBuildings, maxLength,
-                level, extraClimb, layers, 0L, null);
+                level, extraClimb, layers, null, null);
     }
 
     private static List<BlockPos> find(BlockPos start, BlockPos goal, PathTerrainField terrain,
             PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, boolean avoidBuildings, double maxLength,
-            ServerLevel level, double extraClimb, TunnelLayers layers, long pinnedDeadline,
+            ServerLevel level, double extraClimb, TunnelLayers layers, PinnedBudget pinned,
             Predicate<List<BlockPos>> acceptPinnedApproach) {
         if (start == null || goal == null || terrain == null || config == null
                 || !terrain.contains(start.getX(), start.getZ())
@@ -166,7 +170,7 @@ final class CoarseHeightAwarePlanner {
         int startGridZ = PathfindingHelper.snapToGrid(startZ, step);
         boolean offGridStart = startX != startGridX || startZ != startGridZ;
         boolean offGridGoal = Math.floorMod(goalX, step) != 0 || Math.floorMod(goalZ, step) != 0;
-        boolean dryApproach = pinnedDeadline != 0L;
+        boolean dryApproach = pinned != null;
         if ((surfaceOnly || dryApproach) && (terrain.isColumnWater(startX, startZ) || terrain.isColumnWater(goalX, goalZ))) {
             return null;
         }
@@ -194,7 +198,7 @@ final class CoarseHeightAwarePlanner {
                 null, 0.0D);
         open.add(first);
         best.put(first.key(singleBlockStations), 0.0D);
-        int expanded = 0;
+        var count = dryApproach ? pinned.count() : new ExpansionCount();
         var tried = dryApproach ? new ArrayList<List<BlockPos>>(PINNED_APPROACH_CANDIDATES) : null;
         var ban = config.corridorBan();
         boolean hasBan = ban != null && !ban.isEmpty();
@@ -212,10 +216,10 @@ final class CoarseHeightAwarePlanner {
         long started = surfaceOnly ? System.nanoTime() : 0L;
         long budget = extraClimb >= 64.0 ? SURFACE_TIME_LIMIT_NANOS * 3 : SURFACE_TIME_LIMIT_NANOS;
         int quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
-        while (!open.isEmpty() && expanded < maxExpandedStates) {
-            if ((expanded & 63) == 0) {
+        while (!open.isEmpty() && count.expanded < maxExpandedStates) {
+            if ((count.expanded & 63) == 0) {
                 if (Thread.currentThread().isInterrupted()) return null;
-                if (dryApproach && System.nanoTime() - pinnedDeadline >= 0L) return null;
+                if (dryApproach && System.nanoTime() - pinned.deadline() >= 0L) return null;
                 if (surfaceOnly && System.nanoTime() - started >= budget) {
                     // 壁钟耗尽不代表确定无解，下一遍仍应完整比较地表候选。
                     RawPathSearch.markIncompleteSearch();
@@ -232,13 +236,30 @@ final class CoarseHeightAwarePlanner {
                 if (!dryApproach) return path;
                 // 首个逐格候选的路幅可能自交。让未展开的队列继续工作，不重算地形或重启搜索。
                 if (tried.contains(path)) continue;
-                if (System.nanoTime() - pinnedDeadline >= 0L) return null;
+                if (System.nanoTime() - pinned.deadline() >= 0L) return null;
                 if (acceptPinnedApproach.test(path)) return path;
                 tried.add(path);
+                if (tried.size() == 1 && pinned.excludedMiddle() == null) {
+                    // 路线汇合后，较贵的中段会被状态表合并掉。用一部分剩余预算绕开首稿中段，
+                    // 给另一条走法一次终验机会，回来还可以继续原队列。
+                    int alternateLimit = count.expanded + Math.min(PINNED_ALTERNATE_STATE_LIMIT,
+                            (maxExpandedStates - count.expanded) / 2);
+                    long now = System.nanoTime();
+                    long remaining = pinned.deadline() - now;
+                    if (alternateLimit > count.expanded && remaining > 0L) {
+                        var alternateBudget = new PinnedBudget(now + remaining / 2, count, path.get(path.size() / 2));
+                        var alternate = find(start, goal, terrain, config, alternateLimit, surfaceOnly, avoidBuildings,
+                                maxLength, level, extraClimb, layers, alternateBudget, candidate -> true);
+                        if (alternate != null && System.nanoTime() - pinned.deadline() < 0L) {
+                            if (acceptPinnedApproach.test(alternate)) return alternate;
+                            tried.add(alternate);
+                        }
+                    }
+                }
                 if (tried.size() == PINNED_APPROACH_CANDIDATES) return null;
                 continue;
             }
-            expanded++;
+            count.expanded++;
 
             // 精采端点可在粗网格之间。从入口连到所在格四角，靠近出口时补最后一段。
             // 接入边和普通边共用坡度、禁区和建筑检查，不能靠吸附端点省去高差。
@@ -259,6 +280,8 @@ final class CoarseHeightAwarePlanner {
                 double gradeDistance = byArc ? horizontal : Math.max(Math.abs(nextX - current.x()), Math.abs(nextZ - current.z()));
                 int riseBudget = singleBlockStations ? 1 : (int) Math.floor(maxRisePerBlock * gradeDistance);
                 double length = current.length + horizontal;
+                // 保留固定入口及拼接点。避开的只有首稿中段周围几格，仍需遵守原有禁行和施工坡度。
+                if (dryApproach && (nextX != goalX || nextZ != goalZ) && pinned.blocksMiddle(nextX, nextZ)) continue;
                 // 巨树预留还是 BAND 的整列禁令，平面无解不能借多层搜索穿过去。
                 if (hasTrees && trees.intersects(current.x(), current.z(), nextX, nextZ)) continue;
                 // 干地接坡依赖地形上界；遇水交回现有跨越与换岸流程。
@@ -430,6 +453,18 @@ final class CoarseHeightAwarePlanner {
     }
 
     private record StateKey(int x, int low, int upperOrExcess, int z, int direction) {
+    }
+
+    private static final class ExpansionCount {
+        private int expanded;
+    }
+
+    private record PinnedBudget(long deadline, ExpansionCount count, BlockPos excludedMiddle) {
+        boolean blocksMiddle(int x, int z) {
+            return excludedMiddle != null
+                    && Bounds.horizontalDistanceSquared(x, z, excludedMiddle.getX(), excludedMiddle.getZ())
+                    < PINNED_ALTERNATE_CLEARANCE_SQUARED;
+        }
     }
 
     private static final class Node {
