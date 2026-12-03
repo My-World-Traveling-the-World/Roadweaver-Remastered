@@ -8,7 +8,7 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathfinding.SpanConflictResolver;
 import net.shiroha233.roadweaver.pathfinding.FillBridgeExtender;
-import net.shiroha233.roadweaver.planning.terrain.StructureRepair;
+import net.shiroha233.roadweaver.planning.terrain.ProfileSurfaceRepair;
 import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -195,8 +195,8 @@ public final class Road {
             var preparation = RoadProfileRecovery.solve(segments, width,
                     candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams),
                     (candidate, conflict, accept) -> tryVillageApproaches(candidate, width, cache, streams, conflict, accept),
-                    (line, station, conflict, accept) -> StructureRepair.tryProfileSurface(line, station, conflict, width, level,
-                            connection, cache.getAccurateSampler(level), genConfig.pathfinding(), accept));
+                    (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, width, level,
+                            connection, cache, genConfig.pathfinding(), accept));
             if (preparation.segments() != segments) {
                 segments = preparation.segments();
                 PathFinalizeOps.refreshPlanningSnapshot(level, connection,
@@ -511,8 +511,8 @@ public final class Road {
                 }
                 PathfindingCostConfig detourCfg = genConfig.pathfinding().snapshot();
                 detourCfg.sanitize();
-                List<BlockPos> repaired = StructureRepair.repairStructureIntersectionsAtExactClearance(
-                        centreProfile, level, cache.getAccurateSampler(level), detourCfg, connection, 50);
+                List<BlockPos> repaired = RoadPathCalculator.repairStructureAtExactClearance(
+                        centreProfile, level, cache, detourCfg, connection, 50);
                 if (repaired == null || repaired.size() < 2 || repaired.equals(centreProfile)) {
                     LOGGER.warn("【局部绕行不可用，结束结构修复】 " + "RoadWeaver structure repair loop exiting: local detour unavailable "
                                     + "reason={} attempt={} nodes={}->{} connection={}->{}",

@@ -11,7 +11,6 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
@@ -20,7 +19,6 @@ import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
-import java.util.function.Predicate;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -486,12 +484,5 @@ public final class StructureRepair {
         // is protected as well; this is a collision radius, not extra building
         // padding and remains independent from the 100-block terrain window.
         return Math.max(0, (int) Math.ceil(width / 2.0D));
-    }
-
-    /** 保持调用方共用局部避让入口；接坡策略与建筑冲突策略各自演进。 */
-    public static boolean tryProfileSurface(List<BlockPos> path, int station, ProfileConflict conflict, int width,
-            ServerLevel level, StructureConnection connection, AccurateHeightSampler sampler,
-            PathfindingCostConfig config, Predicate<List<BlockPos>> accept) {
-        return ProfileSurfaceRepair.trySurface(path, station, conflict, width, level, connection, sampler, config, accept);
     }
 }

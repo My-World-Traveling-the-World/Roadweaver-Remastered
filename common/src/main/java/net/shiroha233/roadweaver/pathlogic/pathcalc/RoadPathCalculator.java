@@ -582,6 +582,13 @@ public final class RoadPathCalculator {
     }
 
     /** 最终结构修复循环复用剖面重建入口，避免另写一套目标高度计算。 */
+    public static List<BlockPos> repairStructureAtExactClearance(List<BlockPos> profile, ServerLevel level,
+            TerrainSamplingCache cache, PathfindingCostConfig config, StructureConnection connection, int margin) {
+        // 结构先绕开再重建横断面。两个步骤在道路几何这一层共用同一精采缓存。
+        return StructureRepair.repairStructureIntersectionsAtExactClearance(
+                profile, level, cache.getAccurateSampler(level), config, connection, margin);
+    }
+
     public static RoadData rebuildRoadDataFromProfile(RoadData road,
                                                        List<BlockPos> profile,
                                                        ServerLevel level,

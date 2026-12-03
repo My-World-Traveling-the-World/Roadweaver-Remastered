@@ -1,6 +1,7 @@
 /* 文件职责：为精确纵断面冲突寻找有界地表旁路，候选能否施工由正式纵断面决定。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Predicate;
@@ -9,25 +10,31 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-final class ProfileSurfaceRepair {
+public final class ProfileSurfaceRepair {
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/ProfileSurfaceRepair");
 
     private ProfileSurfaceRepair() {}
 
     record Window(int center, int radius, int exclusion) {}
 
-    static boolean trySurface(List<BlockPos> path, int station, ProfileConflict conflict, int width,
-            ServerLevel level, StructureConnection connection, AccurateHeightSampler sampler,
+    /** 纵断面失败后只精查一个接坡或避让窗口，以便重用旧路其余部分。 */
+    public static boolean trySurface(List<BlockPos> path, int station, ProfileConflict conflict, int width,
+            ServerLevel level, StructureConnection connection, TerrainSamplingCache cache,
             PathfindingCostConfig config, Predicate<List<BlockPos>> accept) {
         int limit = SnapshotOrchestrator.clampCircleProbeRadius(AccurateGradeRepairPlanner.heightAnomalyDetourMaxBlocks());
         int step = config.localRepairGridStep();
         var repairConfig = config.withPathGridStep(step);
+        var sampler = cache.getAccurateSampler(level);
+        var approach = pinnedApproach(path, conflict, limit);
+        if (approach != null && tryPinnedApproach(path, conflict, approach, width, level, connection, cache, config, accept)) {
+            return true;
+        }
         for (Window window : windows(path, station, conflict, width, limit)) {
             BlockPos center = path.get(window.center());
             int radius = window.radius();
@@ -66,6 +73,91 @@ final class ProfileSurfaceRepair {
             }
             LOGGER.info("【纵断面局部绕行未接受】 center={} radius={} step={} window={}..{} reason={} {}",
                     center, radius, step, from, to, verdict, searchDiag);
+        }
+        return false;
+    }
+
+    record PinnedApproach(int from, int to, BlockPos center, int radius) {}
+
+    static PinnedApproach pinnedApproach(List<BlockPos> path, ProfileConflict conflict, int limit) {
+        int endpoint = conflict.station(), join = conflict.limitingStation();
+        if (conflict.reason() != ProfileConflict.Reason.LOCKED_HEIGHT
+                || endpoint != 0 && endpoint != path.size() - 1
+                || join <= 0 || join >= path.size() - 1
+                || conflict.requiredMinY() <= conflict.reachableMaxY()) return null;
+        var a = path.get(endpoint);
+        var b = path.get(join);
+        // 围绕两端而不是低点开窗，让搜索能把真实村口锁高和完整的接坡距离一起考虑。
+        int x = (int) Math.floorDiv((long) a.getX() + b.getX(), 2L);
+        int z = (int) Math.floorDiv((long) a.getZ() + b.getZ(), 2L);
+        double required = Math.max(Math.hypot(a.getX() - x, a.getZ() - z),
+                Math.hypot(b.getX() - x, b.getZ() - z));
+        if (required == 0 || required > limit) return null;
+        // 过近的冲突也给折返留空间；大窗口仍受玩家设置限制。
+        int radius = Math.min(limit, Math.max(24, (int) Math.ceil(required) + 32));
+        return new PinnedApproach(Math.min(endpoint, join), Math.max(endpoint, join), new BlockPos(x, b.getY(), z), radius);
+    }
+
+    private static boolean tryPinnedApproach(List<BlockPos> path, ProfileConflict conflict, PinnedApproach window, int width,
+            ServerLevel level, StructureConnection connection, TerrainSamplingCache cache,
+            PathfindingCostConfig config, Predicate<List<BlockPos>> accept) {
+        var sampler = cache.getAccurateSampler(level);
+        var rawStart = path.get(window.from());
+        var rawEnd = path.get(window.to());
+        // 折返不能从粗稿的 Y 继续爬；固定端来自纵断面见证，另一端用真实接地点高度。
+        var start = rawStart.atY(window.from() == conflict.station() ? conflict.requiredMinY()
+                : sampler.surfaceHeight(rawStart.getX(), rawStart.getZ()));
+        var end = rawEnd.atY(window.to() == conflict.station() ? conflict.requiredMinY()
+                : sampler.surfaceHeight(rawEnd.getX(), rawEnd.getZ()));
+        var center = window.center();
+        int radius = window.radius();
+        // 横断面比中心线宽，给结构探测额外保留实际路幅。
+        AccurateGradeRepairPlanner.awaitLocalStructureCircle(level, connection, center, radius + (width + 1) / 2);
+        var terrain = FullRegionPlanningAdapter.sampleLocalTerrain(level, cache, center, radius,
+                config.localRepairGridStep(), start, end);
+        List<BlockPos> replacement;
+        try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
+            double grade = CoarseHeightAwarePlanner.surfaceGradeLimit();
+            var original = path.subList(window.from(), window.to() + 1);
+            double length = AccurateGradeRepairPlanner.routeLength(original);
+            // 限制站用精采地表接回，少了失败见证中的填方余量，搜索的行程要计入这部分高差。
+            double deficit = Math.max((double) conflict.requiredMinY() - conflict.reachableMaxY(),
+                    Math.abs((double) end.getY() - start.getY()) - (original.size() - 1) * grade);
+            double maxLength = CoarseHeightAwarePlanner.surfaceLengthBudget(length, 1.0D, deficit, grade);
+            replacement = CoarseHeightAwarePlanner.findPinnedApproach(level, start, end, terrain,
+                    config, maxLength, deficit / grade);
+        } finally {
+            terrain.dispose();
+        }
+        if (replacement == null) {
+            LOGGER.debug("【固定村口接坡未找到候选】 center={} radius={} window={}..{}",
+                    center, radius, window.from(), window.to());
+            return false;
+        }
+        if (touchesExterior(path, window, replacement)) return false;
+        var candidate = new ArrayList<BlockPos>(path.size() - (window.to() - window.from() + 1) + replacement.size());
+        candidate.addAll(path.subList(0, window.from()));
+        candidate.addAll(replacement);
+        candidate.addAll(path.subList(window.to() + 1, path.size()));
+        // 新草稿仍由正式纵断面和施工检查验收，局部估算不能替代保护列、覆土和路幅检查。
+        if (RawPathSearch.keepAllowedReplacement(config, path, candidate) != candidate
+                || !accept.test(List.copyOf(candidate))) return false;
+        LOGGER.info("【固定村口接坡接受】 center={} radius={} window={}..{} 施工站={}",
+                center, radius, window.from(), window.to(), replacement.size());
+        return true;
+    }
+
+    static boolean touchesExterior(List<BlockPos> path, PinnedApproach window, List<BlockPos> replacement) {
+        var exterior = new LongOpenHashSet(path.size() - (window.to() - window.from() + 1));
+        // 折返可延长爬升，但不能叠在保留的前缀或后缀上，留下上下互堵的同列路面。
+        for (int i = 0; i < path.size(); i++) {
+            if (i < window.from() || i > window.to()) {
+                var pos = path.get(i);
+                exterior.add(Bounds.key(pos.getX(), pos.getZ()));
+            }
+        }
+        for (var pos : replacement) {
+            if (exterior.contains(Bounds.key(pos.getX(), pos.getZ()))) return true;
         }
         return false;
     }

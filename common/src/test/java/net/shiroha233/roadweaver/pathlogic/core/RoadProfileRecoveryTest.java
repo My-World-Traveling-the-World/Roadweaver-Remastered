@@ -277,6 +277,19 @@ final class RoadProfileRecoveryTest {
                 "下一轮必须用精采坐标选窗，正式站号不能作为粗线路下标");
     }
 
+    @Test
+    void aNewShoulderCannotOverlapAnOlderLaneAtAnotherHeight() {
+        var sharedColumn = new BlockPos(2, 0, 2);
+        var old = new RoadSegmentPlacement(new BlockPos(2, 91, 0), List.of(sharedColumn));
+        var newStation = new RoadSegmentPlacement(new BlockPos(2, 24, 4), List.of(sharedColumn));
+        var result = List.of(old, newStation);
+        // 粗稿坐标 Y 没有施工含义；用纵断面算出的高度区分允许的半砖接坡与上下路面争用。
+        assertFalse(RoadProfileRecovery.clashesAtNewFootprint(List.of(old),
+                new RoadProfileRecovery.Profile(result, List.of(), List.of(64, 65))));
+        assertTrue(RoadProfileRecovery.clashesAtNewFootprint(List.of(old),
+                new RoadProfileRecovery.Profile(result, List.of(), List.of(64, 66))));
+    }
+
     private static RoadProfileRecovery.Profile profile(List<RoadSegmentPlacement> segments) {
         int n = segments.size();
         var y = segments.stream().map(RoadSegmentPlacement::middlePos)

@@ -118,9 +118,26 @@ final class CoarseHeightAwarePlanner {
                 ? Math.min(grade, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D) : grade;
     }
 
+    /** 固定村口搜索复用地表和隧道高程状态；自带预算，避免为一段接坡重算整条路。 */
+    static List<BlockPos> findPinnedApproach(ServerLevel level, BlockPos start, BlockPos goal, PathTerrainField terrain,
+            PathfindingCostConfig config, double maxLength, double missingClimbDistance) {
+        var planning = ConfigService.get().planning();
+        var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
+        long deadline = System.nanoTime() + SearchBudgetPolicy.repairWindowBudgetNanos();
+        return find(start, goal, terrain, config.withPathGridStep(1), SearchBudgetPolicy.repairWindowStateLimit(),
+                false, true, maxLength, level, missingClimbDistance, layers, deadline);
+    }
+
     private static List<BlockPos> find(BlockPos start, BlockPos goal, PathTerrainField terrain,
             PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, boolean avoidBuildings, double maxLength,
             ServerLevel level, double extraClimb, TunnelLayers layers) {
+        return find(start, goal, terrain, config, maxExpandedStates, surfaceOnly, avoidBuildings, maxLength,
+                level, extraClimb, layers, 0L);
+    }
+
+    private static List<BlockPos> find(BlockPos start, BlockPos goal, PathTerrainField terrain,
+            PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, boolean avoidBuildings, double maxLength,
+            ServerLevel level, double extraClimb, TunnelLayers layers, long pinnedDeadline) {
         if (start == null || goal == null || terrain == null || config == null
                 || !terrain.contains(start.getX(), start.getZ())
                 || !terrain.contains(goal.getX(), goal.getZ())) {
@@ -133,7 +150,8 @@ final class CoarseHeightAwarePlanner {
         int startGridZ = PathfindingHelper.snapToGrid(startZ, step);
         boolean offGridStart = startX != startGridX || startZ != startGridZ;
         boolean offGridGoal = Math.floorMod(goalX, step) != 0 || Math.floorMod(goalZ, step) != 0;
-        if (surfaceOnly && (terrain.isColumnWater(startX, startZ) || terrain.isColumnWater(goalX, goalZ))) {
+        boolean dryApproach = pinnedDeadline != 0L;
+        if ((surfaceOnly || dryApproach) && (terrain.isColumnWater(startX, startZ) || terrain.isColumnWater(goalX, goalZ))) {
             return null;
         }
 
@@ -176,6 +194,7 @@ final class CoarseHeightAwarePlanner {
         while (!open.isEmpty() && expanded < maxExpandedStates) {
             if ((expanded & 63) == 0) {
                 if (Thread.currentThread().isInterrupted()) return null;
+                if (dryApproach && System.nanoTime() - pinnedDeadline >= 0L) return null;
                 if (surfaceOnly && System.nanoTime() - started >= budget) {
                     // 壁钟耗尽不代表确定无解，下一遍仍应完整比较地表候选。
                     RawPathSearch.markIncompleteSearch();
@@ -214,7 +233,8 @@ final class CoarseHeightAwarePlanner {
                 double length = current.length + horizontal;
                 // 巨树预留还是 BAND 的整列禁令，平面无解不能借多层搜索穿过去。
                 if (hasTrees && trees.intersects(current.x(), current.z(), nextX, nextZ)) continue;
-                if (surfaceOnly && (length + Math.hypot(goalX - nextX, goalZ - nextZ) > maxLength
+                // 干地接坡依赖地形上界；遇水交回现有跨越与换岸流程。
+                if ((surfaceOnly || dryApproach) && (length + Math.hypot(goalX - nextX, goalZ - nextZ) > maxLength
                         || terrain.isColumnWater(nextX, nextZ))) continue;
                 int terrainY = terrain.height(nextX, nextZ);
                 boolean goalColumn = nextX == goalX && nextZ == goalZ;

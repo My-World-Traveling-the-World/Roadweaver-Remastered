@@ -332,6 +332,8 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.terrain.CoarseRouteHandoffTest"),
                         DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.planning.terrain.PinnedApproachTest"),
+                        DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileCacheConcurrencyTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileSubmitIntervalBillingTest"),

@@ -1,6 +1,7 @@
 /* 文件职责：真实纵断面拒绝后，复核同端点的地表候选。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -63,7 +64,14 @@ final class RoadProfileRecovery {
                 var rebuilt = PathMetricsOps.rasterizeLocalRepair(candidate, width);
                 if (rebuilt.isEmpty() || sameGeometry(segments, rebuilt)) return false;
                 try {
-                    accepted.set(profiles.apply(rebuilt));
+                    var result = profiles.apply(rebuilt);
+                    if (conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
+                            && (conflict.station() == 0 || conflict.station() == line.size() - 1)
+                            && clashesAtNewFootprint(segments, result)) {
+                        Road.LOGGER.debug("【村口绕行的道路横断面高低重叠，拒绝候选】");
+                        return false;
+                    }
+                    accepted.set(result);
                     return true;
                 } catch (ProfileConflict.Rejected nextConflict) {
                     Road.LOGGER.info("【地表绕行仍未通过纵断面】 原因={}", nextConflict.conflict());
@@ -178,6 +186,39 @@ final class RoadProfileRecovery {
             case CUT_BUDGET, SLOPE_WINDOW -> station;
             case COVER, NO_FEASIBLE_PROFILE -> -1;
         };
+    }
+
+    static boolean clashesAtNewFootprint(List<RoadSegmentPlacement> before, Profile candidate) {
+        var oldCenters = new LongOpenHashSet(before.size());
+        for (var station : before) oldCenters.add(footprintKey(station.middlePos()));
+        var newColumns = new LongOpenHashSet();
+        for (var station : candidate.segments()) {
+            if (!oldCenters.contains(footprintKey(station.middlePos()))) {
+                for (var column : station.positions()) newColumns.add(footprintKey(column));
+            }
+        }
+        if (newColumns.isEmpty()) return false;
+        var minimum = new Long2IntOpenHashMap(newColumns.size());
+        var maximum = new Long2IntOpenHashMap(newColumns.size());
+        minimum.defaultReturnValue(Integer.MAX_VALUE);
+        maximum.defaultReturnValue(Integer.MIN_VALUE);
+        // 同列高度差达到两格时，上层的路基可能占用下层净空。只检查新绕行接触的列，避免牵动原路其他部分。
+        for (int i = 0; i < candidate.segments().size(); i++) {
+            int y = candidate.heights().get(i);
+            for (var column : candidate.segments().get(i).positions()) {
+                long key = footprintKey(column);
+                if (!newColumns.contains(key)) continue;
+                int lo = Math.min(minimum.get(key), y), hi = Math.max(maximum.get(key), y);
+                if ((long) hi - lo >= 2) return true;
+                minimum.put(key, lo);
+                maximum.put(key, hi);
+            }
+        }
+        return false;
+    }
+
+    private static long footprintKey(BlockPos pos) {
+        return (long) pos.getX() << 32 | (pos.getZ() & 0xffffffffL);
     }
 
     private static boolean sameGeometry(List<RoadSegmentPlacement> a, List<RoadSegmentPlacement> b) {

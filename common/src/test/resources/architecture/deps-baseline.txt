@@ -151,7 +151,7 @@ pipeline -> topology                           10
 planning -> bridge                             5
 planning -> compat                             12
 planning -> config                             75
-planning -> core                               98
+planning -> core                               97
 planning -> generation                         30
 planning -> map                                5
 planning -> metric                             3
