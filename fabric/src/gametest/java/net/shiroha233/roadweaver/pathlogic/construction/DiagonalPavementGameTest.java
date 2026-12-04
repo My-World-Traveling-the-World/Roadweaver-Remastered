@@ -23,6 +23,52 @@ import java.util.stream.IntStream;
 
 public final class DiagonalPavementGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void consecutiveDryPortalStationsBuildHalfBlockGrades(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(512, 0, -512));
+        level.getChunk(chunk.x, chunk.z);
+        var start = new BlockPos(chunk.getMinBlockX() + 4, level.getMinBuildHeight() + 10, chunk.getMinBlockZ() + 7);
+        var centers = IntStream.range(0, 8).mapToObj(i -> start.east(i).above(i / 2)).toList();
+        var segments = PathPostProcessor.rasterizeStations(centers, 5);
+        // 保留实底并留出明挖净空，整段走实际洞口施工和后续清障路径。
+        for (var station : segments) {
+            for (var column : station.positions()) {
+                for (int y = start.getY() - 1; y < start.getY() + 3; y++) {
+                    level.setBlock(new BlockPos(column.getX(), y, column.getZ()), Blocks.STONE.defaultBlockState(), 3);
+                }
+            }
+        }
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), segments,
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)),
+                centers.stream().map(BlockPos::getY).toList(), 1651L, 1652L);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            RoadShardStorage.addRoads(level, List.of(road));
+            PathFeature.replayLoadedChunk(level, chunk, 41);
+            if (!RoadConstructionLedger.isComplete(level, chunk, fingerprint)) helper.fail("干洞口未完成施工");
+            // 三次完整抬升都必须经过低侧底半砖，高侧仍落整块，不削薄支撑。
+            for (int i = 0; i < centers.size(); i++) {
+                var center = centers.get(i);
+                boolean half = i % 2 == 1 && i + 1 < centers.size();
+                for (int z = -1; z <= 1; z++) {
+                    var pos = center.south(z);
+                    var surface = level.getBlockState(pos);
+                    if (!level.getBlockState(pos.below()).is(Blocks.STONE_BRICKS)
+                            || (half ? !surface.is(Blocks.STONE_BRICK_SLAB)
+                                || surface.getValue(SlabBlock.TYPE) != SlabType.BOTTOM : !surface.isAir())
+                            || !level.isEmptyBlock(pos.above()) || !level.isEmptyBlock(pos.above(2))) {
+                        helper.fail("干洞口第 " + i + " 站未按半格铺平 " + pos + " " + surface);
+                    }
+                }
+            }
+        } finally {
+            RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void twoDiagonalDropsFromTheMouthHaveContinuousHalfSteps(GameTestHelper helper) {
         var level = helper.getLevel();
         var east = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(768, 0, 768));

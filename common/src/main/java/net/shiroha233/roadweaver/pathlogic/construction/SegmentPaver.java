@@ -228,11 +228,11 @@ public final class SegmentPaver {
         var diagonal = spans == null ? null : DiagonalPavement.transition(positions, segmentIndex, centers,
                 targetY, spans, grade.preserveTunnelGrade(), dryPortal);
         boolean slabTransition = false;
-        if (!directCrossing && !grade.preserveTunnelGrade()
+        if (!directCrossing && (!grade.preserveTunnelGrade() || dryPortal)
                 && (roadType == 1 || slabMaterials != null && !slabMaterials.isEmpty())) {
             // 自然路从实际落列的群系取半砖，存档的全路材料列表可以为空。
             // 本站已压平到实际铺装列。邻站也取它自己的铺装列，斜坡切片跨区块时无需等邻块落地。
-            int surfaceY = heights[0];
+            int surfaceY = dryPortal ? neighborSurfaceY(targetY, segmentIndex, heights[0]) : heights[0];
             slabTransition = road == null ? grade.slabTransition() : isHalfStepStation(
                     neighborPavementY(road.roadSegmentList(), spans, centers, targetY, segmentIndex - 1, surfaceY),
                     surfaceY,
@@ -397,7 +397,10 @@ public final class SegmentPaver {
 
             // 普通整砖写在 pos.below()；只补路面分支已在 pos 写了整砖，不能按同一零点再加半格。
             if (columnAction == ColumnAction.PAVE_NORMAL && !baseMats.isEmpty() && slabs != null && !slabs.isEmpty()) {
-                if (diagonalY == DiagonalPavement.UNCHANGED && slabTransition && !wallProtection.test(pos)) {
+                // 干洞口保留逐列整数断面。只在低站自己的高度加半砖，避免已插值到高侧的列再抬半格。
+                if (diagonalY == DiagonalPavement.UNCHANGED && slabTransition
+                        && (!dryPortal || y == neighborSurfaceY(targetY, segmentIndex, y))
+                        && !wallProtection.test(pos) && (!dryPortal || world.isEmptyBlock(pos))) {
                     BlockState slabState = slabs.get(random.nextInt(slabs.size()));
                     if (slabState.getBlock() instanceof SlabBlock) {
                         slabState = slabState.setValue(SlabBlock.TYPE, SlabType.BOTTOM);
