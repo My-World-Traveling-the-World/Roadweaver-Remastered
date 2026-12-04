@@ -37,6 +37,26 @@ final class CoarseRouteHandoffTest {
         assertNull(window.splice(line, List.of(window.low(), line.getFirst(), window.high())));
     }
 
+    @Test void rejectedCoarseClimbKeepsTheQueueForADifferentApproach() {
+        var grid = config();
+        grid.setPathGridStep(2);
+        var start = new BlockPos(0, 64, 0);
+        var exit = new BlockPos(16, 68, 0);
+        // 地形足够宽，可从多个方向接近高点。验收首条失败后，必须从原队列交出另一路线。
+        var field = new Field((x, z) -> 64 + Math.clamp(x / 4, 0, 4), false);
+        var attempts = new java.util.ArrayList<List<BlockPos>>();
+        var search = CoarseHeightAwarePlanner.findCoarseClimb(null, start, exit, field,
+                grid, 10_000, 4.0D, path -> {
+                    attempts.add(path);
+                    return attempts.size() == 2;
+                });
+        assertEquals(2, search.candidates());
+        assertNotEquals(attempts.getFirst(), attempts.getLast());
+        assertEquals(attempts.getLast(), search.path());
+        assertEquals(exit, search.path().getLast());
+        assertTrue(search.expanded() <= 10_000);
+    }
+
     @Test void dryVillagesStartAtTheBoundingBoxIntersectionsBeforeSearching() {
         var grid = config();
         var terrain = new Field((x, z) -> 80, false);
