@@ -205,6 +205,9 @@ final class CoarseHeightAwarePlanner {
         var ban = config.corridorBan();
         boolean hasBan = ban != null && !ban.isEmpty();
         int roadRadius = planningRoadRadius();
+        // 洞身要容下净空、洞顶和上层铺面，粗搜也不能让两个路腿争用同一高度。
+        int foldClearance = Math.max(ConfigService.get().roadAppearance().roadClearHeight(),
+                ConfigService.get().roadAppearance().tunnelClearHeight()) + 3;
         // 快照覆盖整个候选走廊，不能让绕坡绕出 BAND 原始查询范围后漏掉巨树。
         int margin = (int) Math.ceil(corridor.lateralLimit() + corridor.endpointPadding());
         var trees = avoidBuildings ? planningTreeMask(level,
@@ -320,6 +323,9 @@ final class CoarseHeightAwarePlanner {
                     int low = Math.max(nextY, current.low - riseBudget);
                     int high = Math.min(surfaceTop, current.high + riseBudget);
                     if (low > high) continue;
+                    if (!surfaceOnly && !dryApproach && config.coarseDetourDisk() && needsDistinctCenterline
+                            && current.conflictsWithEarlierLeg(nextX, nextZ, low, high,
+                            roadRadius, foldClearance)) continue;
                     int rise = Math.max(0, Math.max(nextY - current.high, current.low - surfaceTop));
                     int slopeExcess = 0;
                     if (singleBlockStations) {
@@ -513,10 +519,23 @@ final class CoarseHeightAwarePlanner {
             for (Node node = this; node != null && nextX >= node.minX && nextX <= node.maxX
                     && nextZ >= node.minZ && nextZ <= node.maxZ; node = node.parent) {
                 if (node.x == nextX && node.z == nextZ) return true;
-                // 同一网格中，交叉的两条斜边占用同一个格子的中点。
                 Node before = node.parent;
                 if (diagonal && before != null && node.x != before.x && node.z != before.z
                         && node.x + before.x == x + nextX && node.z + before.z == z + nextZ) return true;
+            }
+            return false;
+        }
+
+        private boolean conflictsWithEarlierLeg(int nextX, int nextZ, int nextLow, int nextHigh,
+                                                int roadRadius, int clearance) {
+            int width = roadRadius * 2;
+            double edgeLength = Math.hypot(nextX - x, nextZ - z);
+            for (Node node = this; node != null && nextX >= node.minX - width && nextX <= node.maxX + width
+                    && nextZ >= node.minZ - width && nextZ <= node.maxZ + width; node = node.parent) {
+                double direct = Math.hypot(nextX - node.x, nextZ - node.z);
+                // 相邻站在同一坡面上共列属于正常接坡，绕出一个路幅再回来才是另一条路腿。
+                if (direct > width || length + edgeLength - node.length <= direct + 2.0 * width) continue;
+                if (overlappingFoldHeights(nextLow, nextHigh, node.low, node.high, clearance)) return true;
             }
             return false;
         }
@@ -531,6 +550,10 @@ final class CoarseHeightAwarePlanner {
         private StateKey key(boolean singleBlockStations) {
             return new StateKey(x, low, singleBlockStations ? slopeExcess : high, z, direction);
         }
+    }
+
+    static boolean overlappingFoldHeights(int aLow, int aHigh, int bLow, int bHigh, int clearance) {
+        return Math.max(aLow, bLow) - Math.min(aHigh, bHigh) < clearance;
     }
 
     private record Corridor(int startX, int startZ, int goalX, int goalZ,

@@ -334,6 +334,7 @@ final class RawPathSearch {
                             result.rawPath(), start, end, terrain, config, true));
             var routeProfile = applyCoarseTerrainModes(route, terrain, config, streams);
             List<BlockPos> modeRoute = routeProfile.stations();
+            var routeChoices = new CoarseRouteChoices(routeProfile);
             // The live Streams channel is part of the route classification:
             // a rerouted river leaves the vanilla river biome, and without
             // this probe the route resolves as river=0 -> TUNNEL_FIRST and
@@ -369,6 +370,18 @@ final class RawPathSearch {
                     profileMode, tendency, step);
             double initialDeficit = routeProfile.sketch().gradeDeficit();
             boolean structureProblem = hasCoarseStructureConflict(modeRoute, terrain, step);
+            // 先用粗横断面找有支撑的山腰走廊，精采才确认可保留的岩顶和切方。
+            if (mountain && config.coarseDetourDisk()) {
+                var shelf = CoarseSlopeShelf.shift(routeProfile, (x, z) ->
+                        terrain.contains(x, z) && !terrain.isRoutingWater(x, z) ? terrain.height(x, z) : Integer.MIN_VALUE,
+                        step, planningRoadRadius(), planning.surfaceFillMaxBlocks());
+                if (shelf != null && allowedByCorridor(config, shelf)) {
+                    var candidate = applyHeightAwareModes(shelf, terrain, config, streams);
+                    if (!hasCoarseStructureConflict(candidate.stations(), terrain, step)) {
+                        routeChoices.offer(candidate);
+                    }
+                }
+            }
             // 共用跨越走廊不改线；开局有独立过水段时仍可只重搜无关的陆地山坡。
             var sharedCrossing = config.corridorAttract();
             if (planning.coarseHeightAwareEnabled() && profileMode.prefersExistingSurface()
@@ -395,12 +408,13 @@ final class RawPathSearch {
                         LOGGER.info("【粗规划找到地表绕坡候选】 originalNodes={} surfaceNodes={} step={} wholeRoad={} slopeDeficit={}",
                                 modeRoute.size(), surface.path().size(), step, wholeRoad, surfaceDeficit);
                         routeProfile = surfaceProfile;
+                        routeChoices.offer(surfaceProfile);
                         modeRoute = surfaceProfile.stations();
                         structureProblem = hasCoarseStructureConflict(modeRoute, terrain, step);
                         // 地表绕坡能减少隧道，但未解的接坡与障碍仍需和三维走廊比较。
                         if (surfaceDeficit == 0.0D && !structureProblem) {
                             RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, surfaceProfile.needsTunnel()));
-                            return exportSketch(surfaceProfile);
+                            return routeChoices.publish(surfaceProfile, exportSketch(surfaceProfile));
                         }
                     }
                 }
@@ -428,6 +442,7 @@ final class RawPathSearch {
                     boolean candidateBuildable = candidateDeficit == 0.0D;
                     boolean currentClear = !structureProblem;
                     boolean candidateClear = !hasCoarseStructureConflict(heightAware, terrain, step);
+                    if (candidateClear) routeChoices.offer(candidateProfile);
                     // Structure avoidance is front-loaded: if the straight
                     // corridor is blocked by a building but the height-aware
                     // reroute clears it, take the reroute instead of leaving a
@@ -453,7 +468,7 @@ final class RawPathSearch {
             if (routeProfile.needsTunnel()) {
                 var hintedTerrain = new TunnelHintTerrainField(terrain, routeProfile.surface(), modeRoute, step);
                 // 三维走廊本身带洞内标高，空提示再搜只会重复原求解并可能覆盖已选剖面。
-                if (!hintedTerrain.hasHints()) return exportSketch(routeProfile);
+                if (!hintedTerrain.hasHints()) return routeChoices.publish(routeProfile, exportSketch(routeProfile));
                 // 2026-11-14 修复（审计 NEW-8）：这次隧道提示重搜原先在 HARD 作用域之外
                 // 直接调 findRawPath —— 此时 BuildingObstacleMode 已回落到 PENALTY，
                 // 硬障碍被全部无视。与主搜索同一口径包进 HARD 作用域。
@@ -476,12 +491,12 @@ final class RawPathSearch {
                             LOGGER.info("【考虑隧道的粗规划绕行已接受】 RoadWeaver coarse tunnel-aware reroute accepted: originalNodes={} reroutedNodes={} step={}",
                                     route.size(), rerouted.size(), step);
                             RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, candidate.needsTunnel()));
-                            return exportSketch(candidate);
+                            return routeChoices.publish(candidate, exportSketch(candidate));
                         }
                     }
                 }
             }
-            return exportSketch(routeProfile);
+            return routeChoices.publish(routeProfile, exportSketch(routeProfile));
     }
 
     private static List<BlockPos> recoverAfterPlanarMiss(ServerLevel level, StructureConnection connection, PathfindingCostConfig config,

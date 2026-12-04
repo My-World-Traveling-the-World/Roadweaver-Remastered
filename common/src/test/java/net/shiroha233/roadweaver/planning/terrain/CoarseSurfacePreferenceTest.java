@@ -33,6 +33,39 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CoarseSurfacePreferenceTest {
+    @Test void cliffShelfMovesToSupportedSideAndKeepsBothApproaches() {
+        var path = IntStream.rangeClosed(0, 16).mapToObj(i -> new BlockPos(i * 4, 80, 0)).toList();
+        var terrain = new Field((x, z) -> z < -1 && x >= 20 && x <= 44 ? 70 : 80, (x, z) -> 0);
+        var sketch = new CoarseRouteSketch(new byte[path.size()], new int[path.size()], 0);
+        var initial = new RawPathSearch.CoarseProfile(path, path, false, false, sketch);
+        var shifted = CoarseSlopeShelf.shift(initial, terrain::height, 4, 2, 4);
+        assertNotNull(shifted);
+        assertEquals(path.getFirst(), shifted.getFirst());
+        assertEquals(path.getLast(), shifted.getLast());
+        assertTrue(shifted.get(7).getZ() >= 2, "初始外侧缺支撑，只能向靠山的一侧走");
+        assertNull(CoarseSlopeShelf.shift(initial, (x, z) -> 80, 4, 2, 4));
+    }
+
+    @Test void keepsALocallyDifferentCoarseCorridorForFinalPlanning() {
+        var path = IntStream.rangeClosed(0, 32).mapToObj(i -> new BlockPos(i * 4, 80, 0)).toList();
+        var shelf = new ArrayList<>(path);
+        shelf.set(14, path.get(14).offset(0, 0, 5));
+        var sketch = new CoarseRouteSketch(new byte[path.size()], new int[path.size()], 0);
+        var primary = new RawPathSearch.CoarseProfile(path, path, false, false, sketch);
+        var choices = new CoarseRouteChoices(primary);
+        choices.offer(new RawPathSearch.CoarseProfile(shelf, shelf, false, false, sketch));
+        choices.offer(new RawPathSearch.CoarseProfile(shelf, shelf, false, false, sketch));
+        var result = choices.publish(primary, sketch.plannedRoute(path));
+        var alternatives = net.shiroha233.roadweaver.core.model.PlannedRoute.alternativesOf(result);
+        assertEquals(1, alternatives.size());
+        assertEquals(shelf, alternatives.getFirst());
+    }
+
+    @Test void foldedRoadLegNeedsSpaceFromBothAllowedHeightIntervals() {
+        assertTrue(CoarseHeightAwarePlanner.overlappingFoldHeights(70, 72, 77, 79, 8));
+        assertFalse(CoarseHeightAwarePlanner.overlappingFoldHeights(77, 79, 67, 69, 8));
+    }
+
     @Test void fineSurfaceCanRiseOnAlternatingStationsButNotOnConsecutiveStations() {
         var grid = config();
         grid.setPathGridStep(1);

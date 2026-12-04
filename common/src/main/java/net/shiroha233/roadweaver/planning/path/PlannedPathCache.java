@@ -46,6 +46,11 @@ public final class PlannedPathCache {
 
     private PlannedPathCache() {}
 
+    /** 备选只来自仍在内存的粗稿，读回的旧格式路径按原流程定稿。 */
+    public static List<PlannedRoute> planningAlternatives(List<BlockPos> primary) {
+        return PlannedRoute.alternativesOf(primary);
+    }
+
     public static void register(ServerLevel level,
                                 TerrainSamplingMode effectiveMode,
                                 PathfindingCostConfig config,

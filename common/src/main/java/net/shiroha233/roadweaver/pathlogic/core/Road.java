@@ -118,12 +118,48 @@ public final class Road {
 
     RoadData generateRoad(boolean persistImmediately, int finalStructureAttempt) {
         if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
+        // 运行期禁令必须重搜，缓存草图无法兑现本轮新增的结构避让。
+        long lookupStarted = System.nanoTime();
+        var corridorBan = genConfig.pathfinding().corridorBan();
+        var primary = corridorBan != null && !corridorBan.isEmpty() ? null
+                : PlannedPathCache.find(level, connection, TerrainSamplingSessions.forLevel(level).effectiveMode(),
+                        genConfig.pathfinding()).orElse(null);
+        var choices = PlannedPathCache.planningAlternatives(primary);
+        long lookupNanos = System.nanoTime() - lookupStarted;
+        if (choices.isEmpty()) return generateRoadCandidate(persistImmediately, finalStructureAttempt, primary, lookupNanos);
+        ProfileConflict.Rejected lastConflict = null;
+        try {
+            RoadData result = generateRoadCandidate(persistImmediately, finalStructureAttempt, primary, lookupNanos);
+            if (result != null) return result;
+        } catch (ProfileConflict.Rejected failure) {
+            lastConflict = failure;
+        }
+        // 首稿未能定稿才精采备选，刷新相应走廊快照后沿用同一套发布检查。
+        for (var choice : choices) {
+            if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
+            PathFinalizeOps.refreshPlanningSnapshot(level, connection, choice);
+            LOGGER.info("【精修预先保留的粗规划备选】 connection={}->{} 草稿站数={}",
+                    connection.from(), connection.to(), choice.size());
+            try {
+                RoadData result = generateRoadCandidate(persistImmediately, finalStructureAttempt, choice, 0);
+                if (result != null) return result;
+            } catch (ProfileConflict.Rejected failure) {
+                lastConflict = failure;
+            }
+        }
+        if (lastConflict != null) throw lastConflict;
+        return null;
+    }
+
+    private RoadData generateRoadCandidate(boolean persistImmediately, int finalStructureAttempt,
+                                           List<BlockPos> planned, long lookupNanos) {
         long roadStartedAt = System.nanoTime();
         // 跨度回写（批 2 方案 A）：开场清掉上一条路可能残留的解。
         // 关闭时这是空操作；开启时保证「一条路最多消费一次、绝不跨路串味」。
         ModeDpBridge.clearStash();
         // 逐路计时：本线程一条路一份，阶段代码写、finally 打一行。
         DetailedRoadGenerationStats.beginRouteTiming(connection.from() + "->" + connection.to());
+        DetailedRoadGenerationStats.recordPlannedPathLookup(lookupNanos);
         boolean completed = false;
         BlockPos rawStart = connection.from();
         BlockPos rawEnd = connection.to();
@@ -151,19 +187,11 @@ public final class Road {
 
         TerrainSamplingCache cache = new TerrainSamplingCache();
         PathTerrainField terrain = null;
-        long plannedLookupStartedAt = System.nanoTime();
-        // 改道必须重搜：原路线的缓存键没有运行期禁令，重用它会直接跳过新约束。
-        var corridorBan = genConfig.pathfinding().corridorBan();
-        Optional<List<BlockPos>> planned = corridorBan != null && !corridorBan.isEmpty()
-                ? Optional.empty()
-                : PlannedPathCache.find(level, connection,
-                        TerrainSamplingSessions.forLevel(level).effectiveMode(), genConfig.pathfinding());
-        DetailedRoadGenerationStats.recordPlannedPathLookup(System.nanoTime() - plannedLookupStartedAt);
         try {
             PathCalculationResult pathResult;
-            if (planned.isPresent()) {
+            if (planned != null) {
                 pathResult = PathFinalizeOps.calculateFromPlannedPath(
-                        planned.get(), width, level, cache, genConfig, connection);
+                        planned, width, level, cache, genConfig, connection);
             } else {
                 pathResult = PathMetricsOps.calculateAStarRoadPathDetailed(
                         rawStart, rawEnd, width, level, cache, genConfig);
