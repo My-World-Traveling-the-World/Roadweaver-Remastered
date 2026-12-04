@@ -408,9 +408,7 @@ public final class Road {
                 }
                 if ("ordinary_construction_in_water".equals(waterValidation.reason())
                         && waterCollision != null) {
-                    // A narrow, shallow watercourse is neither a bridge job nor a gap: lift the deck just
-                    // above the water and let the stream keep flowing under it. Without this the route
-                    // either lost a station (protected gap) or filled the bed into a dam.
+                    // 浅水抬起路面留出过水断面，以免路基填成坝。
                     var roadCfg = ConfigService.get();
                     if (roadCfg != null && roadCfg.culvertEnabled()) {
                         CulvertPlanner.Result culvert = CulvertPlanner.cross(rd,
@@ -436,8 +434,7 @@ public final class Road {
                 }
                 if ("ordinary_construction_in_water".equals(waterValidation.reason())
                         && waterCollision != null) {
-                    // 0.8.322：旧兜底只标第一个碰撞点；一条路有多个 1 格水洼时第二格仍会
-                    // 让整条路被拒（真机 15.21 存档 617/619 两格）。改成循环标记。
+                    // 同一条路可能碰到多个独立水洼，按实际碰撞逐个保留缺口。
                     RoadData gapped = FinalRoadWaterValidator.retainProtectedGaps(
                             rd, FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
                             candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams));
@@ -454,6 +451,18 @@ public final class Road {
                                 waterCollision == null ? null : waterCollision.position(),
                                 waterCollision == null ? null : waterCollision.source());
                     }
+                }
+            }
+            // 自动规划可在定稿前绕开实测流体，手绘路线保留玩家画出的走向。
+            if (automatic && !waterValidation.safe()) {
+                var detour = LoadedFluidRoadRepair.tryRepair(level, connection, rd, cache, streams, waterValidation);
+                if (detour != rd) {
+                    rd = detour;
+                    segments = rd.roadSegmentList();
+                    spans = rd.spans();
+                    targetY = rd.targetY();
+                    waterValidation = FinalRoadWaterValidator.ValidationResult.success();
+                    waterCollision = null;
                 }
             }
             if (RoadBuildEvidence.enabled()) LOGGER.info("【路线最终水域校验证据】 " + "{}", RoadBuildEvidence.validation(
@@ -476,10 +485,7 @@ public final class Road {
                         level, connection, rd, localRetryStep());
                 return null;
             }
-            // Task 3: bounded local structure-repair loop. A final volume
-            // collision no longer discards the sampling cache and re-runs the
-            // whole route recursively; the collided building is avoided with
-            // one exact-clearance local detour and the route is re-validated.
+            // 只在撞到真实保护体积后尝试局部绕行，继续使用已采的地形。
             DetailedRoadGenerationStats.recordPlanningRepair(System.nanoTime() - planningRepairStartedAt);
             long finalValidationStartedAt = System.nanoTime();
             FinalRoadStructureValidator.ValidationResult structureValidation = null;
@@ -510,9 +516,7 @@ public final class Road {
                     break;
                 }
                 StructureAvoidanceService.forceVerticalObstacle(level, connection, collision.owner());
-                // Keep the current route available for the later local-repair
-                // wave. The old discard made that wave lose its only path and
-                // report "missing persisted route path".
+                // 后续精修需要当前站序，否则会丢失已定位的改线窗口。
                 RoadPlanningService.rebindGeneratedRouteForRetry(
                         level, connection, rd, localRetryStep());
                 if (collision.position() != null) {
@@ -574,8 +578,10 @@ public final class Road {
                                 rebuiltWater.reason(), structureAttempt + 1, rawStart, rawEnd);
                         break;
                     }
-                    RoadData gappedWater = FinalRoadWaterValidator.retainProtectedGapAt(
-                            rebuilt, rebuiltWaterCollision.segmentIndex());
+                    // 绕开建筑不能把危险流体或缺采样伪报为普通水域缺口。
+                    RoadData gappedWater = "ordinary_construction_in_water".equals(rebuiltWater.reason())
+                            ? FinalRoadWaterValidator.retainProtectedGapAt(rebuilt, rebuiltWaterCollision.segmentIndex())
+                            : null;
                     if (gappedWater == null
                             || !FinalRoadWaterValidator.validate(level, gappedWater, cache, streams).safe()) {
                         LOGGER.warn("【绕行后无法保留水域保护缺口，结束结构修复】 " + "RoadWeaver structure repair loop exiting: post-detour water gap retention failed "
