@@ -41,7 +41,7 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
                 helper.fail("原洞口必须先证实撞岩浆 " + failure);
             }
             var detour = LoadedFluidRoadRepair.tryRepair(road, failure, 4,
-                    candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, null).safe());
+                    candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, null), candidate -> true);
             if (detour == road || detour.spans().size() != 1 || detour.spans().getFirst().start().equals(tunnel.start())) {
                 helper.fail("岩浆仍占洞口，没有选出真实旁路");
             }
@@ -56,6 +56,46 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
             }
         } finally {
             level.setBlock(lava, Blocks.AIR.defaultBlockState(), 2);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void detourExtendsToSecondLoadedHazard(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(1280, 0, -1280));
+        for (int i = 0; i < 5; i++) level.getChunk(chunk.x + i, chunk.z);
+        int y = level.getMinBuildHeight() + 20;
+        var start = new BlockPos(chunk.getMinBlockX() + 1, y, chunk.getMinBlockZ() + 7);
+        var centers = IntStream.range(0, 64).mapToObj(start::east).toList();
+        var sections = PathPostProcessor.rasterizeStations(centers, 3);
+        var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), sections,
+                List.of(), centers.stream().map(BlockPos::getY).toList(), 1931L, 1932L);
+        var first = centers.get(20);
+        var other = centers.get(44);
+        level.setBlock(first, Blocks.LAVA.defaultBlockState(), 2);
+        level.setBlock(other, Blocks.LAVA.defaultBlockState(), 2);
+        try {
+            var cache = new TerrainSamplingCache();
+            FinalRoadWaterValidator.WaterValidation verify = candidate ->
+                    FinalRoadWaterValidator.validate(level, candidate, cache, null);
+            var failure = verify.validate(road);
+            if (!RoadFluidClearance.REFUSAL.equals(failure.reason()) || !first.equals(failure.collision().position())) {
+                helper.fail("必须先看到前段岩浆 " + failure);
+            }
+            var detour = LoadedFluidRoadRepair.tryRepair(road, failure, 4, verify, candidate -> true);
+            if (detour == road || !verify.validate(detour).safe()
+                    || !detour.targetY().equals(road.targetY())
+                    || detour.roadSegmentList().getFirst() != sections.getFirst()
+                    || detour.roadSegmentList().getLast() != sections.getLast()) {
+                helper.fail("候选未绕过相距 24 站的两处岩浆并接回原路");
+            }
+            if (!level.getBlockState(first).is(Blocks.LAVA) || !level.getBlockState(other).is(Blocks.LAVA)) {
+                helper.fail("绕行不应改动既有流体");
+            }
+        } finally {
+            level.setBlock(first, Blocks.AIR.defaultBlockState(), 2);
+            level.setBlock(other, Blocks.AIR.defaultBlockState(), 2);
         }
         helper.succeed();
     }

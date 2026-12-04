@@ -23,19 +23,18 @@ import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 final class LoadedFluidRoadRepair {
+    private static final int MAX_HAZARD_SPREAD = 32;
+    private static final int MAX_WINDOW_EXTENSIONS = 3;
+
     private LoadedFluidRoadRepair() {}
 
     static RoadData tryRepair(ServerLevel level, StructureConnection connection, RoadData road,
             TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams,
             FinalRoadWaterValidator.ValidationResult failure) {
         var structureEnabled = ConfigService.get().structureAvoidanceEnabled();
-        return tryRepair(road, failure, ConfigService.get().bridgeRampSegments(), candidate -> {
+        return tryRepair(road, failure, ConfigService.get().bridgeRampSegments(),
+                candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams), candidate -> {
             // 先验流体和挖填，失败的候选不用扩大结构快照。
-            var water = FinalRoadWaterValidator.validate(level, candidate, cache, streams);
-            if (!water.safe()) {
-                Road.LOGGER.info("【绕行仍触及流体或缺少地形】 原因={} 碰撞={}", water.reason(), water.collision());
-                return false;
-            }
             if (!RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)) {
                 Road.LOGGER.info("【绕行路幅超出挖填能力】 owners={}->{}", road.ownerA2dKey(), road.ownerB2dKey());
                 return false;
@@ -51,8 +50,8 @@ final class LoadedFluidRoadRepair {
     }
 
     static RoadData tryRepair(RoadData road, FinalRoadWaterValidator.ValidationResult failure,
-                             int bridgeRamp, Predicate<RoadData> accept) {
-        if (!RoadFluidClearance.REFUSAL.equals(failure.reason())) return road;
+            int bridgeRamp, FinalRoadWaterValidator.WaterValidation validateFluid, Predicate<RoadData> accept) {
+        if (!RoadFluidClearance.REFUSAL.equals(failure.reason()) || failure.collision() == null) return road;
         var hit = failure.collision();
         var sections = road.roadSegmentList();
         int station = hit.segmentIndex();
@@ -70,32 +69,54 @@ final class LoadedFluidRoadRepair {
         for (int distance : new int[]{clearance, clearance + 4}) {
             for (int direction : new int[]{side, -side}) {
                 int offset = direction * distance;
-                var candidate = shift(road, centers, station, shiftZ, offset, bridgeRamp);
-                String reason = "geometry_or_locked_span";
-                if (candidate != null) {
-                    if (accept.test(candidate)) {
-                        Road.LOGGER.info("【定稿已绕开有害流体】 owners={}->{} 站={} 坐标={} 侧移={}",
-                                road.ownerA2dKey(), road.ownerB2dKey(), station, hit.position(), offset);
-                        return candidate;
-                    }
-                    reason = "final_validation_rejected";
-                }
-                Road.LOGGER.info("【有害流体绕行候选未接受】 owners={}->{} 站={} 坐标={} 侧移={} 原因={}",
-                        road.ownerA2dKey(), road.ownerB2dKey(), station, hit.position(), offset, reason);
+                var candidate = tryOffset(road, centers, station, shiftZ, offset, bridgeRamp, validateFluid, accept);
+                if (candidate != null) return candidate;
             }
         }
         return road;
+    }
+
+    private static RoadData tryOffset(RoadData road, List<BlockPos> centers, int station, boolean shiftZ, int offset,
+            int bridgeRamp, FinalRoadWaterValidator.WaterValidation validateFluid, Predicate<RoadData> accept) {
+        int first = station, last = station;
+        for (int extension = 0; extension <= MAX_WINDOW_EXTENSIONS; extension++) {
+            var candidate = shift(road, centers, first, last, shiftZ, offset, bridgeRamp);
+            if (candidate == null) {
+                Road.LOGGER.info("【有害流体绕行候选几何或锁定跨度不符】 owners={}->{} 站={}..{} 侧移={}",
+                        road.ownerA2dKey(), road.ownerB2dKey(), first, last, offset);
+                return null;
+            }
+            var validation = validateFluid.validate(candidate);
+            if (validation.safe()) {
+                if (!accept.test(candidate)) return null;
+                Road.LOGGER.info("【定稿已绕开有害流体】 owners={}->{} 站={}..{} 侧移={}",
+                        road.ownerA2dKey(), road.ownerB2dKey(), first, last, offset);
+                return candidate;
+            }
+            var hit = validation.collision();
+            Road.LOGGER.info("【绕行仍触及流体或缺少地形】 站={}..{} 侧移={} 原因={} 碰撞={}",
+                    first, last, offset, validation.reason(), hit);
+            if (!RoadFluidClearance.REFUSAL.equals(validation.reason()) || hit == null) return null;
+            int next = hit.segmentIndex();
+            // 只延长被实际查到的险段。已完整横移仍撞流体时，当前侧要换方向或距离。
+            if (next >= first && next <= last) return null;
+            int expandedFirst = Math.min(first, next), expandedLast = Math.max(last, next);
+            if (expandedLast - expandedFirst > MAX_HAZARD_SPREAD) return null;
+            first = expandedFirst;
+            last = expandedLast;
+        }
+        return null;
     }
 
     private static List<BlockPos> centers(RoadData road) {
         return road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
     }
 
-    private static RoadData shift(RoadData road, List<BlockPos> centers, int station, boolean shiftZ, int offset,
+    private static RoadData shift(RoadData road, List<BlockPos> centers, int firstHazard, int lastHazard, boolean shiftZ, int offset,
                                   int bridgeRamp) {
         int length = Math.abs(offset);
-        int offsetStart = station - length - 2;
-        int offsetEnd = station + length + 2;
+        int offsetStart = firstHazard - length - 2;
+        int offsetEnd = lastHazard + length + 2;
         if (offsetStart < 0 || offsetEnd >= centers.size()) return null;
         int from = Math.max(0, offsetStart - 3), to = Math.min(centers.size() - 1, offsetEnd + 3);
         int sampleStart = Math.max(0, from - 4), sampleEnd = Math.min(centers.size() - 1, to + 4);
