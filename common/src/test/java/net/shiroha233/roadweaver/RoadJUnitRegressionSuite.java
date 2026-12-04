@@ -281,6 +281,9 @@ public final class RoadJUnitRegressionSuite {
                                 "net.shiroha233.roadweaver.config.sub.PlanningConfigTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.ExistingRoadAttachmentTest"),
+                        // 借道只在支路和主路终验接通后才能交给区块施工。
+                        DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.generation.InitialNetworkAttachmentTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.EndpointReuseStatusTest"),
                         DiscoverySelectors.selectClass(

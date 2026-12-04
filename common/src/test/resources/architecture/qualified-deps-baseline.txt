@@ -26,7 +26,7 @@ pathlogic -> decoration                      2
 pathlogic -> generation                      2
 pathlogic -> pathfinding                     1
 pathlogic -> persistence                     2
-pathlogic -> planning                        12
+pathlogic -> planning                        13
 pathlogic -> postprocess                     1
 pathlogic -> runtime                         2
 persistence -> generation                    1

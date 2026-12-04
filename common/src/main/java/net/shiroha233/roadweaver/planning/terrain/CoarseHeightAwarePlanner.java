@@ -86,13 +86,20 @@ final class CoarseHeightAwarePlanner {
     }
 
     /** 复用圆内粗地形补足接坡长度，先从低处展开，防止先贴住高位村口再倒推不够长的坡。 */
-    static List<BlockPos> findCoarseClimb(ServerLevel level, BlockPos low, BlockPos high, PathTerrainField terrain,
+    record ClimbSearch(List<BlockPos> path, int expanded, String outcome) {}
+
+    static ClimbSearch findCoarseClimb(ServerLevel level, BlockPos low, BlockPos high, PathTerrainField terrain,
             PathfindingCostConfig config, int states, double missingHeight) {
         double extra = missingHeight / surfaceGradeLimit();
         var planning = ConfigService.get().planning();
         var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
-        return find(low, high, terrain, config, states,
-                false, true, Double.POSITIVE_INFINITY, level, extra, layers);
+        var count = new ExpansionCount();
+        var path = find(low, high, terrain, config, states,
+                false, true, Double.POSITIVE_INFINITY, level, extra, layers, null, null, count);
+        // 没有产物时区分预算耗尽与用完队列，便于确定该调预算还是改候选。
+        String outcome = path != null ? "found" : Thread.currentThread().isInterrupted() ? "cancelled"
+                : count.expanded >= states ? "state_budget" : count.expanded == 0 ? "blocked_start" : "frontier_exhausted";
+        return new ClimbSearch(path, count.expanded, outcome);
     }
 
     private static boolean blocksBuilding(BlockPos pos, int radius) {
@@ -153,7 +160,7 @@ final class CoarseHeightAwarePlanner {
         var path = find(reverse ? goal : start, reverse ? start : goal, terrain, config.withPathGridStep(1),
                 SearchBudgetPolicy.repairWindowStateLimit(),
                 false, true, maxLength, level, missingClimbDistance, layers, budget,
-                candidate -> accept.test(reverse ? candidate.reversed() : candidate));
+                candidate -> accept.test(reverse ? candidate.reversed() : candidate), budget.count());
         return reverse && path != null ? path.reversed() : path;
     }
 
@@ -161,13 +168,13 @@ final class CoarseHeightAwarePlanner {
             PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, boolean avoidBuildings, double maxLength,
             ServerLevel level, double extraClimb, TunnelLayers layers) {
         return find(start, goal, terrain, config, maxExpandedStates, surfaceOnly, avoidBuildings, maxLength,
-                level, extraClimb, layers, null, null);
+                level, extraClimb, layers, null, null, new ExpansionCount());
     }
 
     private static List<BlockPos> find(BlockPos start, BlockPos goal, PathTerrainField terrain,
             PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, boolean avoidBuildings, double maxLength,
             ServerLevel level, double extraClimb, TunnelLayers layers, PinnedBudget pinned,
-            Predicate<List<BlockPos>> acceptPinnedApproach) {
+            Predicate<List<BlockPos>> acceptPinnedApproach, ExpansionCount count) {
         if (start == null || goal == null || terrain == null || config == null
                 || !terrain.contains(start.getX(), start.getZ())
                 || !terrain.contains(goal.getX(), goal.getZ())) {
@@ -210,7 +217,6 @@ final class CoarseHeightAwarePlanner {
                 null, 0.0D);
         open.add(first);
         best.put(first.key(singleBlockStations), 0.0D);
-        var count = dryApproach ? pinned.count() : new ExpansionCount();
         var tried = dryApproach ? new ArrayList<List<BlockPos>>(PINNED_APPROACH_CANDIDATES) : null;
         var ban = config.corridorBan();
         boolean hasBan = ban != null && !ban.isEmpty();
@@ -264,7 +270,7 @@ final class CoarseHeightAwarePlanner {
                     if (alternateLimit > count.expanded && remaining > 0L) {
                         var alternateBudget = new PinnedBudget(now + remaining / 2, count, path.get(path.size() / 2));
                         var alternate = find(start, goal, terrain, config, alternateLimit, surfaceOnly, avoidBuildings,
-                                maxLength, level, extraClimb, layers, alternateBudget, candidate -> true);
+                                maxLength, level, extraClimb, layers, alternateBudget, candidate -> true, count);
                         if (alternate != null && System.nanoTime() - pinned.deadline() < 0L) {
                             if (acceptPinnedApproach.test(alternate)) return alternate;
                             tried.add(alternate);

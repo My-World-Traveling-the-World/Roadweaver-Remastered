@@ -160,7 +160,14 @@ public final class TargetYComputation {
                 startBoundary = crossingPreciseHeight(accurate, startCross, terrainY[0]);
                 applySingleBoundaryGrade(smoothed, 0, startBoundary);
             }
-            if (endUnknown) {
+            var junction = net.shiroha233.roadweaver.planning.path.PlannedJunctionPins.end(level, connection);
+            if (junction != null) {
+                // 支路只能在主路发布的标高交接，纵断面从接点向村口分配坡长。
+                endBoundary = junction.getY();
+                endVillage = true;
+                endUnknown = false;
+                applySingleBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
+            } else if (endUnknown) {
                 endSharedProfile = UnknownEndpointHeightRegistry.lockedProfile(
                         PlanningUtils.pos2dKey(connection.to()));
                 if (endSharedProfile != null && endSharedProfile.length > 0) {

@@ -338,6 +338,21 @@ public final class InitialPlanWaiter {
                         configuredStep, roadTasks.size(), resolved.size(), waveClean, waveProtectedGap,
                         remaining.size(), filteredRouteCount, elapsedMs(detailedGenerationStartedAt));
 
+                // 已成路的这一批在内存里就能供借道挑选，先试接入再为失败线做精修。
+                Map<PlannedPathKey, InitialNetworkAttachment.Candidate> attachments;
+                try {
+                    attachments = InitialNetworkAttachment.run(level, remaining, list, generatedRoads, resolved,
+                            configuredStep, ConfigService.get().planning().attachToExistingRoadRadiusBlocks());
+                } catch (ExecutionException failure) {
+                    if (failure.getCause() instanceof CancellationException cancelled) throw cancelled;
+                    LOGGER.warn("【借道批次未完成，未解决连接继续局部规划】 [ROAD-ATTACH-FAILED]", failure.getCause());
+                    attachments = Map.of();
+                }
+                if (!attachments.isEmpty()) {
+                    var attachedKeys = attachments.keySet();
+                    remaining.removeIf(edge -> attachedKeys.contains(PlannedPathKey.of(edge)));
+                }
+
                 // The first batch is now complete.  Unresolved routes get one
                 // explicit local repair wave before any topology candidate is
                 // considered.  This phase is deliberately separate from the
@@ -534,7 +549,7 @@ public final class InitialPlanWaiter {
                 BatchGenerationResult finalBatch = new BatchGenerationResult(
                         Map.copyOf(resolved), List.copyOf(generatedRoads));
                 DetailedRoadGenerationStats.logSummary(System.nanoTime() - detailedGenerationStartedAt);
-                PersistedBatch persisted = persistInitialRoadBatch(level, finalBatch);
+                PersistedBatch persisted = persistInitialRoadBatch(level, finalBatch, attachments.values());
                 initialConstructionChunks = persisted.chunkKeys();
                 batchUpdateConnectionStatus(provider, level, finalBatch.results(), persisted,
                         supplementalConnections);

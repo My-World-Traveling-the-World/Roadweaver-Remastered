@@ -77,6 +77,10 @@ public final class ConstructionSpanMasks {
             tunnels=t;reuses=r;gaps=g;
         }
         public int size(){return flags.length;}
+        /** 跨度有一端未定位时，不用这份掩码证明主路的接点可用。 */
+        public int unmatchedCount() {
+            return unmatched;
+        }
         public boolean preserveGradeAt(int i){return (flags[i]&PRESERVE)!=0;}
         public boolean directCrossingAt(int i){return (flags[i]&DIRECT)!=0;}
         public boolean networkReuseAt(int i){return (flags[i]&REUSE)!=0;}

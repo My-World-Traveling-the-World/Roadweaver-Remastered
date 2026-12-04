@@ -62,13 +62,13 @@ decoration -> persistence                        2
 generation -> compat                             10
 generation -> config                             28
 # 2026-11-22：跨阶段传递中立的剖面拒绝见证，同时清理拆分遗留的核心模型导入。
-generation -> core                               47
+generation -> core                               51
 generation -> map                                10
 generation -> pathfinding                        17
 # 回填使用施工共用的曲桥落列，才能安排只被弯后甲板触及的区块。
-generation -> pathlogic                          74
-generation -> persistence                        48
-generation -> planning                           85
+generation -> pathlogic                          75
+generation -> persistence                        49
+generation -> planning                           89
 generation -> postprocess                        3
 generation -> runtime                            18
 generation -> structures                         15
@@ -151,12 +151,12 @@ pipeline -> topology                           10
 planning -> bridge                             5
 planning -> compat                             12
 planning -> config                             75
-planning -> core                               97
+planning -> core                               98
 planning -> generation                         30
 planning -> map                                5
 planning -> metric                             3
 planning -> network                            5
-planning -> pathfinding                        57
+planning -> pathfinding                        58
 planning -> pathlogic                          84
 planning -> persistence                        29
 planning -> pipeline                           2

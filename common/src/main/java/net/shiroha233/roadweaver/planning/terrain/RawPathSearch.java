@@ -24,8 +24,6 @@ import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
-import net.minecraft.core.Holder;
-import net.minecraft.world.level.biome.Biome;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -91,18 +89,21 @@ final class RawPathSearch {
         int step = config.effectivePathGridStep();
         int startX = PathfindingHelper.snapToGrid(connection.from().getX(), step);
         int startZ = PathfindingHelper.snapToGrid(connection.from().getZ(), step);
-        int endX = PathfindingHelper.snapToGrid(connection.to().getX(), step);
-        int endZ = PathfindingHelper.snapToGrid(connection.to().getZ(), step);
+        // 已定稿主路的接点不能吸到粗网格，也不能拿原地形重算路面高。
+        BlockPos junction = net.shiroha233.roadweaver.planning.path.PlannedJunctionPins.end(level, connection);
+        int endX = junction == null ? PathfindingHelper.snapToGrid(connection.to().getX(), step) : junction.getX();
+        int endZ = junction == null ? PathfindingHelper.snapToGrid(connection.to().getZ(), step) : junction.getZ();
         if (!terrain.contains(startX, startZ) || !terrain.contains(endX, endZ)) {
             return null;
         }
         BlockPos start = new BlockPos(startX, terrain.height(startX, startZ), startZ);
-        BlockPos end = new BlockPos(endX, terrain.height(endX, endZ), endZ);
+        BlockPos end = junction == null ? new BlockPos(endX, terrain.height(endX, endZ), endZ) : junction;
         Pathfinder pathfinder = PathfinderFactory.create(config.pathfindingAlgorithm());
         try (StructureAvoidanceService.PlanningScope ignored =
                      StructureAvoidanceService.activatePlanningSnapshot(
                              level, snapshotOwner == null ? connection : snapshotOwner, additionalRoadRadius)) {
             var rivers = StreamsReflowingCompat.openSession(level);
+            if (junction != null) terrain = new ConfirmedLandingTerrain(terrain, null, junction);
             // 只继承碰撞保护。拼接口在原路中间，不能用原道路的村盒重新挑选接入点。
             if (snapshotOwner != null) {
                 return solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
@@ -116,9 +117,10 @@ final class RawPathSearch {
                 return solveWithVillageLandings(level, connection, config, cache, terrain,
                         start, end, step, pathfinder, rivers, checkpoint);
             }
+            var searchTerrain = terrain;
             long trees = HugeTreeReservation.routingRevision();
             return InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), activeRoutingSnapshot(), trees,
-                    () -> solveWithVillageLandings(level, connection, config, cache, terrain,
+                    () -> solveWithVillageLandings(level, connection, config, cache, searchTerrain,
                             start, end, step, pathfinder, rivers, checkpoint),
                     () -> captureDraftProfile(connection),
                     rivers::planningEvidence, StreamsReflowingCompat.SamplingSession.PlanningEvidence.class,
@@ -426,16 +428,21 @@ final class RawPathSearch {
                     ? CoarseClimbSplice.findWindow(routeProfile) : null;
             if (climb != null) {
                 // 从原三维预算划出一部分给缺坡段，避免拓宽圆后又为每条路追加整轮搜索。
+                long climbStarted = System.nanoTime();
                 int climbStates = heightAwareStates / 3;
                 heightAwareStates -= climbStates;
-                var approach = CoarseHeightAwarePlanner.findCoarseClimb(level, climb.low(), climb.high(), terrain,
+                var search = CoarseHeightAwarePlanner.findCoarseClimb(level, climb.low(), climb.high(), terrain,
                         config, climbStates, climb.witness().missingHeight());
+                var approach = search.path();
                 // 局部接坡保留既定跨水方案；新跨越由整线候选统一比较。
-                var detour = approach == null || approach.stream()
-                        .anyMatch(pos -> terrain.isColumnWater(pos.getX(), pos.getZ()))
-                        ? null : climb.splice(routeProfile.stations(), approach);
+                boolean wet = approach != null && approach.stream()
+                        .anyMatch(pos -> terrain.isColumnWater(pos.getX(), pos.getZ()));
+                var detour = approach == null || wet ? null : climb.splice(routeProfile.stations(), approach);
+                String decision = approach == null ? search.outcome() : wet ? "new_crossing"
+                        : detour == null ? "splice_overlap_or_endpoint" : "outside_corridor";
                 if (detour != null && allowedByCorridor(config, detour)) {
                     var candidate = applyHeightAwareModes(detour, terrain, config, streams);
+                    decision = "grade_unchanged_or_protected";
                     if (improvesCoarseGrade(currentDeficit, candidate.sketch().gradeDeficit())
                             && !hasCoarseStructureConflict(candidate.stations(), terrain, step)) {
                         routeChoices.offer(candidate);
@@ -443,10 +450,18 @@ final class RawPathSearch {
                         modeRoute = candidate.stations();
                         currentDeficit = candidate.sketch().gradeDeficit();
                         structureProblem = false;
+                        decision = "selected";
                         LOGGER.info("【粗规划缺坡段接坡已选中】 from={} to={} 原缺高={} 新缺高={}",
                                 start, end, climb.witness().missingHeight(), currentDeficit);
                     }
                 }
+                LOGGER.info("【粗规划接坡候选诊断】 [ROAD-CLIMB] from={} to={} low={} high={} missingY={} expanded={} limit={} result={} elapsedMs={}",
+                        connection.from(), connection.to(), climb.low(), climb.high(), climb.witness().missingHeight(),
+                        search.expanded(), climbStates, decision, (System.nanoTime() - climbStarted) / 1_000_000L);
+            } else if (config.coarseDetourDisk() && currentDeficit >= 12 && routeProfile.sketch().climb() != null) {
+                // 保留未进入三维搜索的证据，避免把跨越窗口拒绝误判成算力不足。
+                LOGGER.info("【粗规划接坡窗口不可用】 [ROAD-CLIMB] from={} to={} missingY={} step={} result=window_unavailable",
+                        connection.from(), connection.to(), currentDeficit, step);
             }
             if (wantsHeightAware(
                     planning.coarseHeightAwareEnabled(),
@@ -899,59 +914,5 @@ final class RawPathSearch {
                 profile.stations().isEmpty() ? null : profile.stations().getFirst(),
                 profile.stations().isEmpty() ? null : profile.stations().getLast());
         return profile.sketch().plannedRoute(profile.stations());
-    }
-
-    private static final class TunnelHintTerrainField implements PathTerrainField {
-        private final PathTerrainField delegate;
-        private final Map<Long, Integer> hints = new HashMap<>();
-        private final int step;
-
-        private TunnelHintTerrainField(PathTerrainField delegate,
-                                       List<BlockPos> original,
-                                       List<BlockPos> hinted,
-                                       int step) {
-            this.delegate = delegate;
-            this.step = Math.max(1, step);
-            for (int i = 0; i < original.size(); i++) {
-                BlockPos source = original.get(i);
-                BlockPos target = hinted.get(i);
-                if (target.getY() + 2 < source.getY()) {
-                    hints.put(key(source.getX(), source.getZ()), target.getY());
-                }
-            }
-        }
-
-        private boolean hasHints() { return !hints.isEmpty(); }
-
-        @Override public int seaLevel() { return delegate.seaLevel(); }
-
-        @Override public int height(int x, int z) {
-            Integer exact = hints.get(key(x, z));
-            return exact != null ? exact : delegate.height(x, z);
-        }
-
-        @Override public int oceanFloor(int x, int z) { return delegate.oceanFloor(x, z); }
-        @Override public boolean isColumnWater(int x, int z) { return delegate.isColumnWater(x, z); }
-        @Override public boolean isNearWater(int x, int z, int distance) { return delegate.isNearWater(x, z, distance); }
-        @Override public Holder<Biome> biome(int x, int z) { return delegate.biome(x, z); }
-        @Override public boolean contains(int x, int z) { return delegate.contains(x, z); }
-        @Override public int step() { return step; }
-        @Override public boolean hasAccurateSample(int x, int z) { return delegate.hasAccurateSample(x, z); }
-        @Override public boolean isWaterBiome(int x, int z) { return delegate.isWaterBiome(x, z); }
-        // 覆土提示只改高度，不绕开地形既有的合并水标记读取。
-        @Override public boolean isRoutingWater(int x, int z) { return delegate.isRoutingWater(x, z); }
-
-        @Override public SampleBundle sampleBundle(int x, int z) {
-            SampleBundle base = delegate.sampleBundle(x, z);
-            int plannedHeight = height(x, z);
-            return new SampleBundle(plannedHeight, base.oceanFloor(), base.columnWater(),
-                    base.waterBiome(), base.waterDepth());
-        }
-
-        @Override public void dispose() { }
-
-        private static long key(int x, int z) {
-            return ((long) x << 32) ^ (z & 0xffffffffL);
-        }
     }
 }

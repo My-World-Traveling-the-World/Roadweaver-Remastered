@@ -116,7 +116,8 @@ public final class InitialRoutePersistOps {
         }
     }
 
-    public static PersistedBatch persistInitialRoadBatch(ServerLevel level, BatchGenerationResult batch) {
+    public static PersistedBatch persistInitialRoadBatch(ServerLevel level, BatchGenerationResult batch,
+            java.util.Collection<InitialNetworkAttachment.Candidate> attachments) {
         var roads = batch.roads();
         if (roads.isEmpty()) return new PersistedBatch(Set.of(), Set.of(), Set.of());
         var playerOwners = new HashSet<PlannedPathKey>();
@@ -137,14 +138,14 @@ public final class InitialRoutePersistOps {
                 ThreadPoolManager.configuredSharedWorkerThreads(),
                 ThreadPoolManager.initialGenerationThreadCapacity()));
         try {
-            return persistInitialRoadBatchInternal(level, roads, playerOwners);
+            return persistInitialRoadBatchInternal(level, roads, playerOwners, attachments);
         } finally {
             ThreadPoolManager.setSharedRuntimeThreads(ThreadPoolManager.configuredSharedWorkerThreads());
         }
     }
 
     private static PersistedBatch persistInitialRoadBatchInternal(ServerLevel level, List<RoadData> roads,
-                                                                  Set<PlannedPathKey> playerOwners) {
+            Set<PlannedPathKey> playerOwners, java.util.Collection<InitialNetworkAttachment.Candidate> attachments) {
         long postProcessStartedAt = System.nanoTime();
         InitialGenerationProgressTracker.enterStage(
                 InitialGenerationStage.POST_PROCESSING, "merging_final_network");
@@ -258,6 +259,14 @@ public final class InitialRoutePersistOps {
                 finalRoadSlowestNanos.get() / 1_000_000L,
                 ThreadPoolManager.currentSharedRuntimeThreads());
         InitialGenerationProgressTracker.recordConstructionChunksDone(connected.size());
+        // 合并和终验可能改掉主路。两条路仍在同高接通时才交给区块施工。
+        var rejectedAttachments = InitialNetworkAttachment.rejectUnconnected(roadsToPersist, attachments,
+                fingerprint -> RoadShardStorage.loadByFingerprint(level, fingerprint));
+        if (!rejectedAttachments.isEmpty()) {
+            roadsToPersist.removeIf(road -> rejectedAttachments.contains(ownerKey(road)));
+            persistedEdges.removeAll(rejectedAttachments);
+            protectedEdges.removeAll(rejectedAttachments);
+        }
         long persistStartedAt = System.nanoTime();
         var constructionChunks = RoadShardStorage.addRoads(level, roadsToPersist);
         // 停服时存储会拒绝交付，不能把只通过几何验收的边报告成已落盘。
