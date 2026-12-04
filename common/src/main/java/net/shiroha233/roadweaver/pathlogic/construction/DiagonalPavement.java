@@ -16,10 +16,12 @@ final class DiagonalPavement {
             ConstructionSpanMasks.Masks masks, boolean tunnel, boolean portal) {
         if (profile == null || profile.length != centers.size() || tunnel && !portal
                 || !allowsTransition(masks, station)) return null;
-        boolean before = eligible(station - 1, centers, profile, masks, tunnel);
-        boolean after = eligible(station, centers, profile, masks, tunnel);
-        if (!before && !after) return null;
-        IntPredicate eligibleEdge = edge -> edge == station ? after : before;
+        boolean before = eligibleLongEdge(station - 1, centers, profile, masks, tunnel);
+        boolean after = eligibleLongEdge(station, centers, profile, masks, tunnel);
+        if (!portal && !before && !after) return null;
+        // 后一站也可能重铺同一列。干洞口共列时跟随整数铺面的投影边，避免把前站的半砖盖回整砖。
+        IntPredicate eligibleEdge = edge -> (edge == station && after) || (edge == station - 1 && before)
+                || (portal && unitPortalEdge(edge, centers, profile, masks));
         int[] heights = new int[columns.size()];
         for (int i = 0; i < heights.length; i++) {
             heights[i] = RoadHeightInterpolator.getDiagonalTransitionHalfY(columns.get(i), station,
@@ -28,17 +30,28 @@ final class DiagonalPavement {
         return heights;
     }
 
-    private static boolean eligible(int edge, List<BlockPos> centers, int[] profile,
+    private static boolean eligibleLongEdge(int edge, List<BlockPos> centers, int[] profile,
             ConstructionSpanMasks.Masks masks, boolean tunnel) {
         if (edge < 0 || edge + 1 >= centers.size() || !allowsTransition(masks, edge)
                 || !allowsTransition(masks, edge + 1)) return false;
-        // 两格对角的四邻步正好走出半格坡度。洞口只修改朝地表出去的边。
-        if (tunnel && masks.tunnelAt(edge) && masks.tunnelAt(edge + 1)) return false;
         var first = centers.get(edge);
         var second = centers.get(edge + 1);
-        return Math.abs((long) profile[edge + 1] - profile[edge]) == 2
-                && Math.abs(first.getX() - second.getX()) == 2
-                && Math.abs(first.getZ() - second.getZ()) == 2;
+        int dx = Math.abs(first.getX() - second.getX());
+        int dz = Math.abs(first.getZ() - second.getZ());
+        long rise = Math.abs((long) profile[edge + 1] - profile[edge]);
+        // 两格斜升仍只用于普通路和洞口向地表的过渡。
+        if (tunnel && masks.tunnelAt(edge) && masks.tunnelAt(edge + 1)) return false;
+        return dx == 2 && dz == 2 && rise == 2;
+    }
+
+    private static boolean unitPortalEdge(int edge, List<BlockPos> centers, int[] profile,
+            ConstructionSpanMasks.Masks masks) {
+        // 一格斜升的正交拐点落于中点，底半砖用原铺面格即可接平，不改整数断面。
+        if (!allowsTransition(masks, edge) || !allowsTransition(masks, edge + 1)) return false;
+        var first = centers.get(edge);
+        var next = centers.get(edge + 1);
+        return Math.abs(first.getX() - next.getX()) == 1 && Math.abs(first.getZ() - next.getZ()) == 1
+                && Math.abs((long) profile[edge + 1] - profile[edge]) == 1;
     }
 
     private static boolean allowsTransition(ConstructionSpanMasks.Masks masks, int station) {

@@ -69,6 +69,44 @@ public final class DiagonalPavementGameTest implements FabricGameTest {
     }
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void unitDiagonalInDryPortalHasAnOrthogonalHalfStep(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(640, 0, -640));
+        level.getChunk(chunk.x, chunk.z);
+        var low = new BlockPos(chunk.getMinBlockX() + 7, level.getMinBuildHeight() + 12, chunk.getMinBlockZ() + 7);
+        // 保留实机第 929..932 站的折线与坡度，复现拐角处两条投影边争用侧列。
+        var centers = List.of(low.offset(-3, -1, 1), low.offset(-2, -1, 2), low.offset(-1, 0, 1), low,
+                low.offset(1, 1, 1), low.offset(2, 1, 0), low.offset(3, 2, -1), low.offset(4, 2, 0));
+        var segments = PathPostProcessor.rasterizeStations(centers, 5);
+        for (var station : segments) {
+            for (var column : station.positions()) {
+                for (int y = low.getY() - 2; y < low.getY() + 2; y++) {
+                    level.setBlock(new BlockPos(column.getX(), y, column.getZ()), Blocks.STONE.defaultBlockState(), 3);
+                }
+            }
+        }
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), segments,
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)),
+                centers.stream().map(BlockPos::getY).toList(), 1661L, 1662L);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            RoadShardStorage.addRoads(level, List.of(road));
+            PathFeature.replayLoadedChunk(level, chunk, 41);
+            if (!RoadConstructionLedger.isComplete(level, chunk, fingerprint)) helper.fail("斜坡干洞口未完成施工");
+            var knee = low.east();
+            var slab = level.getBlockState(knee);
+            if (!slab.is(Blocks.STONE_BRICK_SLAB) || slab.getValue(SlabBlock.TYPE) != SlabType.BOTTOM
+                    || !level.isEmptyBlock(knee.above()) || !level.isEmptyBlock(knee.above(2))) {
+                helper.fail("斜升一格的正交拐点缺少半砖或净空 " + knee + " " + slab);
+            }
+        } finally {
+            RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void twoDiagonalDropsFromTheMouthHaveContinuousHalfSteps(GameTestHelper helper) {
         var level = helper.getLevel();
         var east = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(768, 0, 768));

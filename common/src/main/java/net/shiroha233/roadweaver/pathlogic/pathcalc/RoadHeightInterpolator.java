@@ -105,7 +105,7 @@ public final class RoadHeightInterpolator {
         return (int) Math.round(interpolated);
     }
 
-    /** 只在连续两格的对角高差上插半格，借用原投影的局部归属，避开折返另一支。 */
+    /** 沿整数铺面的同一局部投影取半格，调用方限定哪些边可以使用半砖。 */
     public static int getDiagonalTransitionHalfY(BlockPos column, int station,
             List<BlockPos> centers, int[] profile, IntPredicate eligibleEdge) {
         int anchor = Math.min(centers.size() - 2, station);
@@ -113,7 +113,7 @@ public final class RoadHeightInterpolator {
                 Math.max(0, anchor - LOCAL_SEGMENT_RADIUS),
                 Math.min(centers.size() - 2, anchor + LOCAL_SEGMENT_RADIUS));
         int edge = projection.segmentIndex();
-        if ((edge != station - 1 && edge != station) || !eligibleEdge.test(edge)) return Integer.MIN_VALUE;
+        if (!eligibleEdge.test(edge)) return Integer.MIN_VALUE;
         double t = projection.t();
         if (t <= 0 || t >= 1) return Integer.MIN_VALUE;
         return (int) Math.round(2.0 * (profile[edge] + t * (profile[edge + 1] - profile[edge])));
