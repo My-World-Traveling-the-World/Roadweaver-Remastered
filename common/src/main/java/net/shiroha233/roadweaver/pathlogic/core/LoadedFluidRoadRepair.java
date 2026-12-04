@@ -25,6 +25,8 @@ import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 final class LoadedFluidRoadRepair {
     private static final int MAX_HAZARD_SPREAD = 32;
     private static final int MAX_WINDOW_EXTENSIONS = 3;
+    private static final int MAX_DETOUR_WINDOWS = 3;
+    private static final int MAX_FLUID_VALIDATIONS = 24;
 
     private LoadedFluidRoadRepair() {}
 
@@ -51,16 +53,21 @@ final class LoadedFluidRoadRepair {
 
     static RoadData tryRepair(RoadData road, FinalRoadWaterValidator.ValidationResult failure,
             int bridgeRamp, FinalRoadWaterValidator.WaterValidation validateFluid, Predicate<RoadData> accept) {
-        if (!RoadFluidClearance.REFUSAL.equals(failure.reason()) || failure.collision() == null) return road;
+        var repaired = tryWindow(road, failure, new DetourBudget(bridgeRamp, validateFluid, accept), MAX_DETOUR_WINDOWS);
+        return repaired == null ? road : repaired;
+    }
+
+    private static RoadData tryWindow(RoadData road, FinalRoadWaterValidator.ValidationResult failure,
+            DetourBudget budget, int windowsLeft) {
+        if (windowsLeft == 0 || !RoadFluidClearance.REFUSAL.equals(failure.reason()) || failure.collision() == null) return null;
         var hit = failure.collision();
-        var sections = road.roadSegmentList();
         int station = hit.segmentIndex();
-        if (station <= 0 || station >= sections.size() - 1) return road;
+        if (station <= 0 || station >= road.roadSegmentList().size() - 1) return null;
         var centers = centers(road);
         var before = centers.get(station - 1);
         var after = centers.get(station + 1);
         int dx = after.getX() - before.getX(), dz = after.getZ() - before.getZ();
-        if (dx == 0 && dz == 0) return road;
+        if (dx == 0 && dz == 0) return null;
         boolean shiftZ = Math.abs(dx) >= Math.abs(dz);
         int clearance = road.width() / 2 + 3;
         // 按实际冲突列决定先往哪边走。横移保留原逐站高度，近岸或近村口也不必重锁高度。
@@ -69,26 +76,28 @@ final class LoadedFluidRoadRepair {
         for (int distance : new int[]{clearance, clearance + 4}) {
             for (int direction : new int[]{side, -side}) {
                 int offset = direction * distance;
-                var candidate = tryOffset(road, centers, station, shiftZ, offset, bridgeRamp, validateFluid, accept);
+                if (budget.remaining == 0) return null;
+                var candidate = tryOffset(road, centers, station, shiftZ, offset, budget, windowsLeft);
                 if (candidate != null) return candidate;
             }
         }
-        return road;
+        return null;
     }
 
     private static RoadData tryOffset(RoadData road, List<BlockPos> centers, int station, boolean shiftZ, int offset,
-            int bridgeRamp, FinalRoadWaterValidator.WaterValidation validateFluid, Predicate<RoadData> accept) {
+            DetourBudget budget, int windowsLeft) {
         int first = station, last = station;
-        for (int extension = 0; extension <= MAX_WINDOW_EXTENSIONS; extension++) {
-            var candidate = shift(road, centers, first, last, shiftZ, offset, bridgeRamp);
+        for (int extension = 0; extension <= MAX_WINDOW_EXTENSIONS && budget.remaining > 0; extension++) {
+            var candidate = shift(road, centers, first, last, shiftZ, offset, budget.bridgeRamp);
             if (candidate == null) {
                 Road.LOGGER.info("【有害流体绕行候选几何或锁定跨度不符】 owners={}->{} 站={}..{} 侧移={}",
                         road.ownerA2dKey(), road.ownerB2dKey(), first, last, offset);
                 return null;
             }
-            var validation = validateFluid.validate(candidate);
+            budget.remaining--;
+            var validation = budget.validateFluid.validate(candidate);
             if (validation.safe()) {
-                if (!accept.test(candidate)) return null;
+                if (!budget.accept.test(candidate)) return null;
                 Road.LOGGER.info("【定稿已绕开有害流体】 owners={}->{} 站={}..{} 侧移={}",
                         road.ownerA2dKey(), road.ownerB2dKey(), first, last, offset);
                 return candidate;
@@ -101,11 +110,30 @@ final class LoadedFluidRoadRepair {
             // 只延长被实际查到的险段。已完整横移仍撞流体时，当前侧要换方向或距离。
             if (next >= first && next <= last) return null;
             int expandedFirst = Math.min(first, next), expandedLast = Math.max(last, next);
-            if (expandedLast - expandedFirst > MAX_HAZARD_SPREAD) return null;
+            if (expandedLast - expandedFirst > MAX_HAZARD_SPREAD) {
+                // 相距较远的两段各自绕行，前一段的候选暂存。整条通过后才交给发布方。
+                int shoulder = Math.abs(offset) + 5;
+                if (next >= first - shoulder && next <= last + shoulder) return null;
+                return tryWindow(candidate, validation, budget, windowsLeft - 1);
+            }
             first = expandedFirst;
             last = expandedLast;
         }
         return null;
+    }
+
+    private static final class DetourBudget {
+        private final int bridgeRamp;
+        private final FinalRoadWaterValidator.WaterValidation validateFluid;
+        private final Predicate<RoadData> accept;
+        private int remaining = MAX_FLUID_VALIDATIONS;
+
+        private DetourBudget(int bridgeRamp, FinalRoadWaterValidator.WaterValidation validateFluid,
+                             Predicate<RoadData> accept) {
+            this.bridgeRamp = bridgeRamp;
+            this.validateFluid = validateFluid;
+            this.accept = accept;
+        }
     }
 
     private static List<BlockPos> centers(RoadData road) {

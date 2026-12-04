@@ -62,25 +62,36 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void detourExtendsToSecondLoadedHazard(GameTestHelper helper) {
+        verifyDetourAcrossLoadedHazards(helper, 1280, 20, 44);
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void detourComposesSeparateLoadedHazardWindows(GameTestHelper helper) {
+        verifyDetourAcrossLoadedHazards(helper, 1488, 20, 44, 88);
+        helper.succeed();
+    }
+
+    private static void verifyDetourAcrossLoadedHazards(GameTestHelper helper, int fixtureOffset, int... hazardStations) {
         var level = helper.getLevel();
-        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(1280, 0, -1280));
-        for (int i = 0; i < 5; i++) level.getChunk(chunk.x + i, chunk.z);
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(fixtureOffset, 0, -fixtureOffset));
+        int length = hazardStations[hazardStations.length - 1] + 20;
+        for (int i = 0; i <= length / 16; i++) level.getChunk(chunk.x + i, chunk.z);
         int y = level.getMinBuildHeight() + 20;
         var start = new BlockPos(chunk.getMinBlockX() + 1, y, chunk.getMinBlockZ() + 7);
-        var centers = IntStream.range(0, 64).mapToObj(start::east).toList();
+        var centers = IntStream.range(0, length).mapToObj(start::east).toList();
         var sections = PathPostProcessor.rasterizeStations(centers, 3);
         var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), sections,
                 List.of(), centers.stream().map(BlockPos::getY).toList(), 1931L, 1932L);
-        var first = centers.get(20);
-        var other = centers.get(44);
-        level.setBlock(first, Blocks.LAVA.defaultBlockState(), 2);
-        level.setBlock(other, Blocks.LAVA.defaultBlockState(), 2);
+        var hazards = IntStream.of(hazardStations).mapToObj(centers::get).toList();
+        for (var hazard : hazards) level.setBlock(hazard, Blocks.LAVA.defaultBlockState(), 2);
         try {
             var cache = new TerrainSamplingCache();
             FinalRoadWaterValidator.WaterValidation verify = candidate ->
                     FinalRoadWaterValidator.validate(level, candidate, cache, null);
             var failure = verify.validate(road);
-            if (!RoadFluidClearance.REFUSAL.equals(failure.reason()) || !first.equals(failure.collision().position())) {
+            if (!RoadFluidClearance.REFUSAL.equals(failure.reason())
+                    || !hazards.getFirst().equals(failure.collision().position())) {
                 helper.fail("必须先看到前段岩浆 " + failure);
             }
             var detour = LoadedFluidRoadRepair.tryRepair(road, failure, 4, verify, candidate -> true);
@@ -88,15 +99,13 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
                     || !detour.targetY().equals(road.targetY())
                     || detour.roadSegmentList().getFirst() != sections.getFirst()
                     || detour.roadSegmentList().getLast() != sections.getLast()) {
-                helper.fail("候选未绕过相距 24 站的两处岩浆并接回原路");
+                helper.fail("候选未绕过全部岩浆并接回原路");
             }
-            if (!level.getBlockState(first).is(Blocks.LAVA) || !level.getBlockState(other).is(Blocks.LAVA)) {
+            if (hazards.stream().anyMatch(hazard -> !level.getBlockState(hazard).is(Blocks.LAVA))) {
                 helper.fail("绕行不应改动既有流体");
             }
         } finally {
-            level.setBlock(first, Blocks.AIR.defaultBlockState(), 2);
-            level.setBlock(other, Blocks.AIR.defaultBlockState(), 2);
+            for (var hazard : hazards) level.setBlock(hazard, Blocks.AIR.defaultBlockState(), 2);
         }
-        helper.succeed();
     }
 }
