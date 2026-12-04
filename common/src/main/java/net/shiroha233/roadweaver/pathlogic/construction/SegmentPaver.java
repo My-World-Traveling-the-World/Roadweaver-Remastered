@@ -236,9 +236,9 @@ public final class SegmentPaver {
             if (road == null) {
                 slabTransition = grade.slabTransition();
             } else {
-                // 只在短跨与岸路相接的低侧加半砖。短跨中段不走普通坡面修整。
-                int before = crossingNeighborY(road, spans, centers, targetY, segmentIndex - 1, surfaceY, directCrossing);
-                int after = crossingNeighborY(road, spans, centers, targetY, segmentIndex + 1, surfaceY, directCrossing);
+                // 短跨内部也可能逐站抬升。用定稿高程补半砖，沟底仍跳过普通挖填。
+                int before = neighborPavementY(road.roadSegmentList(), spans, centers, targetY, segmentIndex - 1, surfaceY);
+                int after = neighborPavementY(road.roadSegmentList(), spans, centers, targetY, segmentIndex + 1, surfaceY);
                 slabTransition = isHalfStepStation(before, surfaceY, after);
             }
         }
@@ -448,12 +448,6 @@ public final class SegmentPaver {
         var column = neighbor.positions().get(nearest);
         return RoadHeightInterpolator.getInterpolatedYNear(
                 column.getX(), column.getZ(), centers, targetY, index, 2);
-    }
-
-    private static int crossingNeighborY(RoadData road, ConstructionSpanMasks.Masks spans, List<BlockPos> centers,
-            int[] targetY, int index, int surfaceY, boolean directCrossing) {
-        if (directCrossing && index >= 0 && index < spans.size() && spans.directCrossingAt(index)) return surfaceY;
-        return neighborPavementY(road.roadSegmentList(), spans, centers, targetY, index, surfaceY);
     }
 
     static boolean isHalfStepStation(int beforeY, int surfaceY, int afterY) {

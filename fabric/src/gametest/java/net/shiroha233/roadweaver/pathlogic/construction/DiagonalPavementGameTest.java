@@ -25,7 +25,7 @@ import java.util.stream.IntStream;
 
 public final class DiagonalPavementGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
-    public void shortCrossingDeckMeetsHigherBankAcrossChunkBoundary(GameTestHelper helper) {
+    public void risingShortCrossingDeckMeetsHigherBankAcrossChunkBoundary(GameTestHelper helper) {
         var level = helper.getLevel();
         var left = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(1056, 0, -1056));
         var right = new ChunkPos(left.x + 1, left.z);
@@ -35,7 +35,7 @@ public final class DiagonalPavementGameTest implements FabricGameTest {
         var centers = IntStream.range(0, 8).mapToObj(start::east).toList();
         var stations = centers.stream()
                 .map(center -> new RoadSegmentPlacement(center, List.of(center.north(), center, center.south()))).toList();
-        var heights = IntStream.range(0, 8).map(i -> start.getY() + (i > 4 ? 1 : 0)).boxed().toList();
+        var heights = IntStream.of(0, 0, 0, 1, 1, 2, 2, 2).map(i -> start.getY() + i).boxed().toList();
         for (int i = 0; i < stations.size(); i++) {
             for (var column : stations.get(i).positions()) {
                 for (int dy = -4; dy <= 4; dy++) level.setBlock(column.above(dy), Blocks.AIR.defaultBlockState(), 2);
@@ -55,13 +55,15 @@ public final class DiagonalPavementGameTest implements FabricGameTest {
             if (!RoadConstructionLedger.isComplete(level, left, fingerprint)
                     || !RoadConstructionLedger.isComplete(level, right, fingerprint)) helper.fail("两岸没有施工完成");
             for (int z = -1; z <= 1; z++) {
-                var low = centers.get(4).south(z);
-                var slab = level.getBlockState(low);
-                if (!slab.is(Blocks.STONE_BRICK_SLAB) || slab.getValue(SlabBlock.TYPE) != SlabType.BOTTOM
-                        || !level.getBlockState(low.below()).is(Blocks.STONE_BRICKS)
-                        || !level.getBlockState(low.east()).is(Blocks.STONE_BRICKS)
-                        || !level.isEmptyBlock(low.east().above()) || !level.isEmptyBlock(low.above())) {
-                    helper.fail("跨区块短跨出口未形成全宽半格接坡 " + low);
+                for (int station : new int[]{2, 4}) {
+                    var low = centers.get(station).south(z).atY(heights.get(station));
+                    var slab = level.getBlockState(low);
+                    if (!slab.is(Blocks.STONE_BRICK_SLAB) || slab.getValue(SlabBlock.TYPE) != SlabType.BOTTOM
+                            || !level.getBlockState(low.below()).is(Blocks.STONE_BRICKS)
+                            || !level.getBlockState(low.east()).is(Blocks.STONE_BRICKS)
+                            || !level.isEmptyBlock(low.east().above()) || !level.isEmptyBlock(low.above())) {
+                        helper.fail("短跨第 " + station + " 站未形成全宽半格接坡 " + low);
+                    }
                 }
                 if (!level.isEmptyBlock(centers.get(2).south(z).below(2))) helper.fail("短跨填塞了沟底净空");
             }
