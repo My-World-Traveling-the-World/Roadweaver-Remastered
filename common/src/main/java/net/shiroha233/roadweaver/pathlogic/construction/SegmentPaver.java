@@ -244,6 +244,18 @@ public final class SegmentPaver {
                 if (diagonal[i] != DiagonalPavement.UNCHANGED) heights[i] = DiagonalPavement.pavingHeight(diagonal[i]);
             }
         }
+        // 即使线路定稿时区块尚未生成，也不能在出现岩浆后落下铺面并把切片记成竣工。
+        int fluidCheckHeight = grade.preserveTunnelGrade() ? cfg.tunnelClearHeight() : cfg.roadClearHeight();
+        for (int i = 0; i < positions.size(); i++) {
+            BlockPos surface = positions.get(i).atY(heights[i]);
+            if (wallProtection.test(surface)) continue;
+            BlockPos fluid = RoadFluidClearance.firstHazard(world, surface, fluidCheckHeight);
+            if (fluid != null) {
+                logSkippedStation(road, segmentIndex, RoadFluidClearance.REFUSAL, fluid, 0);
+                if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.REFUSAL);
+                return false;
+            }
+        }
         // 0.9.065：洞身段禁止向上清空（岩体就是顶）；洞口明挖段与普通路段不受影响。
         boolean tunnelBody = tunnelBodyStation(grade.preserveTunnelGrade(), openCutStation);
         int[] tunnelSpan = grade.preserveTunnelGrade()

@@ -85,6 +85,16 @@ final class CoarseHeightAwarePlanner {
         return reconstructedIsClear(path, pos -> blocksBuilding(pos, radius), step);
     }
 
+    /** 复用圆内粗地形补足接坡长度，先从低处展开，防止先贴住高位村口再倒推不够长的坡。 */
+    static List<BlockPos> findCoarseClimb(ServerLevel level, BlockPos low, BlockPos high, PathTerrainField terrain,
+            PathfindingCostConfig config, int states, double missingHeight) {
+        double extra = missingHeight / surfaceGradeLimit();
+        var planning = ConfigService.get().planning();
+        var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
+        return find(low, high, terrain, config, states,
+                false, true, Double.POSITIVE_INFINITY, level, extra, layers);
+    }
+
     private static boolean blocksBuilding(BlockPos pos, int radius) {
         return StructureAvoidanceService.shouldAvoidPlanning(pos, radius) || blocksVillageCluster(pos, radius);
     }

@@ -34,8 +34,8 @@ allprojects {
 	apply plugin: 'architectury-plugin'
 	
 	group = 'net.shiroha233.roadweaver'
-	// 山地候选变化，独立版本便于用同一世界种子复查。
-	version = '2.3.1-1.21.1-plaincraft-direct-core.0.9.204'
+	// 缺坡优先规划和流体保护需要独立版本用于同种子对照。
+	version = '2.3.1-1.21.1-plaincraft-direct-core.0.9.205'
 	repositories {
 		maven { url = 'https://maven.architectury.dev/' }
 		maven { url = 'https://maven.fabricmc.net/' }

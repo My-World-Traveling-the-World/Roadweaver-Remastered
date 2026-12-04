@@ -106,7 +106,8 @@ public final class FinalRoadWaterValidator {
         StreamsReflowingCompat.SamplingSession riverSession = streams == null
                 ? StreamsReflowingCompat.openSession(level) : streams;
         int seaLevel = level.getSeaLevel();
-        return riverSession.withQueryBatch(() -> validate(road, ConfigService.get().tunnelClearHeight(), (x, z) -> {
+        var config = ConfigService.get();
+        return riverSession.withQueryBatch(() -> validate(road, config.tunnelClearHeight(), (x, z) -> {
             // 单列河流 API 失败也要用精采列验算，哨兵高度会错误放行低于水面的道路。
             var water = riverSession.confirmedSurfaceWater(x, z);
             if (water != null) {
@@ -115,7 +116,8 @@ public final class FinalRoadWaterValidator {
             AccurateHeightSample sample = samples.get(AccurateHeightSample.key(x, z));
             if (sample == null) return WaterColumn.unavailable();
             return terrainWater(sample, cache.isWaterLike(level, x, z), seaLevel);
-        }));
+        }, (surface, inTunnel) -> net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance.firstHazard(
+                level, surface, inTunnel ? config.tunnelClearHeight() : config.roadClearHeight())));
     }
 
     /** 涵洞与终验用同一采样口径，不能让后台规划请求实地区块。 */
@@ -152,6 +154,11 @@ public final class FinalRoadWaterValidator {
     }
 
     static ValidationResult validate(RoadData road, int tunnelClearHeight, ColumnSource columns) {
+        return validate(road, tunnelClearHeight, columns, (surface, tunnel) -> null);
+    }
+
+    private static ValidationResult validate(RoadData road, int tunnelClearHeight, ColumnSource columns,
+            java.util.function.BiFunction<BlockPos, Boolean, BlockPos> hazards) {
         if (road == null || columns == null || road.roadSegmentList() == null || road.targetY() == null
                 || road.roadSegmentList().size() != road.targetY().size()) {
             return ValidationResult.failure("invalid_road", new Collision(
@@ -178,6 +185,13 @@ public final class FinalRoadWaterValidator {
             int targetY = road.targetY().get(index);
             for (BlockPos position : segment.positions()) {
                 if (position == null) continue;
+                // 岩浆拒绝走独立原因，终验不能把它交给涉水跨度或留缺口兜底。
+                BlockPos hazard = hazards.apply(position.atY(targetY), tunnel[index]);
+                if (hazard != null) {
+                    return ValidationResult.failure("non_water_fluid_in_clearance",
+                            new Collision(index, hazard, targetY, Integer.MIN_VALUE, Integer.MIN_VALUE,
+                                    tunnel[index] ? SpanType.TUNNEL : null, "loaded_non_water_fluid"));
+                }
                 WaterColumn column = columns.sample(position.getX(), position.getZ());
                 checkedColumns++;
                 if (column == null || !column.available()) {

@@ -244,6 +244,9 @@ class WallPavementProtectionTest {
                         case "getSeaLevel" -> 63;
                         case "getHeight" -> 64;
                         case "getBlockState" -> state((BlockPos) args[0]);
+                        // 夹具内的方块都已加载，流体状态与同一份方块状态一致。
+                        case "hasChunk" -> true;
+                        case "getFluidState" -> state((BlockPos) args[0]).getFluidState();
                         case "setBlock" -> {
                             writes.put(((BlockPos) args[0]).immutable(), (BlockState) args[1]);
                             yield true;

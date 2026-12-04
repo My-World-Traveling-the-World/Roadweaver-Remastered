@@ -8,8 +8,13 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.pathfinding.ShortCrossingGeometry;
 
-record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit) {
+record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit, EndpointClimb climb) {
     static final byte ROAD = 0, CULVERT = 1, SHORT_CROSSING = 2, BRIDGE = 3, TUNNEL = 4;
+    record EndpointClimb(int end, int limiting, double missingHeight) {}
+
+    CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit) {
+        this(modes, heights, gradeDeficit, null);
+    }
 
     /** 跨水高程以两岸和水位为依据；覆土段允许从山下通过，不能用地表高度评价。 */
     static CoarseRouteSketch build(List<BlockPos> path, int[] ground, int[] tunnelY, int[] waterTop, int[] depth,
@@ -71,18 +76,35 @@ record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit) {
         // 全线双向可达包络只需两扫，能发现多站接坡不够；逐边检查会放过累计高度矛盾。
         if (depth[0] == 0) upper[0] = lower[0] = ground[0];
         if (depth[n - 1] == 0) upper[n - 1] = lower[n - 1] = ground[n - 1];
+        EndpointClimb climb = null;
         if (stationAllowances != null) {
             CoarseStationSlope.upperEnvelope(upper, 0, n, stationAllowances);
         } else {
             // 水面宽度和插值仍用实际距离；默认坡限只按八邻域铺装站数累积。
-            for (int i = 1; i < n; i++) upper[i] = Math.min(upper[i], upper[i - 1]
-                    + grade * (arcGrade ? distance[i] - distance[i - 1] : gradeDistance(path.get(i - 1), path.get(i), false)));
-            for (int i = n - 2; i >= 0; i--) upper[i] = Math.min(upper[i], upper[i + 1]
-                    + grade * (arcGrade ? distance[i + 1] - distance[i] : gradeDistance(path.get(i), path.get(i + 1), false)));
+            // 传播时保留低点见证。端点接不上时，搜索范围应覆盖低点到村口的整段坡。
+            int source = 0;
+            for (int i = 1; i < n; i++) {
+                double reachable = upper[i - 1] + grade * gradeDistance(path.get(i - 1), path.get(i), arcGrade);
+                if (reachable < upper[i]) upper[i] = reachable;
+                else source = i;
+            }
+            if (depth[n - 1] == 0 && source > 0 && source < n - 1 && lower[n - 1] > upper[n - 1]) {
+                climb = new EndpointClimb(n - 1, source, lower[n - 1] - upper[n - 1]);
+            }
+            source = n - 1;
+            for (int i = n - 2; i >= 0; i--) {
+                double reachable = upper[i + 1] + grade * gradeDistance(path.get(i), path.get(i + 1), arcGrade);
+                if (reachable < upper[i]) upper[i] = reachable;
+                else source = i;
+            }
+            if (depth[0] == 0 && source > 0 && source < n - 1 && lower[0] > upper[0]
+                    && (climb == null || lower[0] - upper[0] > climb.missingHeight())) {
+                climb = new EndpointClimb(0, source, lower[0] - upper[0]);
+            }
         }
         double deficit = 0;
         for (int i = 0; i < n; i++) deficit = Math.max(deficit, lower[i] - upper[i]);
-        return new CoarseRouteSketch(modes, planned, deficit);
+        return new CoarseRouteSketch(modes, planned, deficit, climb);
     }
 
     static double gradeDistance(BlockPos a, BlockPos b, boolean arcGrade) {
@@ -132,6 +154,50 @@ record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit) {
             result.set(i, new BlockPos(point.getX(), heights[i], point.getZ()));
         }
         return result == null ? stations : List.copyOf(result);
+    }
+}
+
+/** 只替换包络指出的缺坡段，保留有水路段与其余已经选好的施工站。 */
+final class CoarseClimbSplice {
+    private CoarseClimbSplice() {}
+
+    static Window findWindow(RawPathSearch.CoarseProfile profile) {
+        var witness = profile.sketch().climb();
+        if (witness == null || witness.missingHeight() < 12) return null;
+        var line = profile.stations();
+        int first = Math.min(witness.end(), witness.limiting());
+        int last = Math.max(witness.end(), witness.limiting());
+        for (int i = first; i <= last; i++) {
+            byte mode = profile.sketch().modes()[i];
+            if (mode != CoarseRouteSketch.ROAD && mode != CoarseRouteSketch.TUNNEL) return null;
+        }
+        var high = line.get(witness.end());
+        var low = line.get(witness.limiting());
+        if (low.getY() >= high.getY()) return null;
+        return new Window(witness, low, high, first, last);
+    }
+
+    /** 找到可单独搜索的干陆窗口后，才从整线预算扣除接坡搜索的份额。 */
+    record Window(CoarseRouteSketch.EndpointClimb witness, BlockPos low, BlockPos high, int first, int last) {
+        List<BlockPos> splice(List<BlockPos> line, List<BlockPos> replacement) {
+            if (replacement.size() < 2
+                    || !low.equals(replacement.getFirst()) || !high.equals(replacement.getLast())) return null;
+            if (witness.end() == first) replacement = replacement.reversed();
+            // 新接坡不能回到保留段中覆盖另一站的同列路面。
+            var exterior = new java.util.HashSet<Long>();
+            for (int i = 0; i < first; i++) exterior.add(column(line.get(i)));
+            for (int i = last + 1; i < line.size(); i++) exterior.add(column(line.get(i)));
+            for (var point : replacement) if (exterior.contains(column(point))) return null;
+            var result = new ArrayList<BlockPos>(line.size() - (last - first + 1) + replacement.size());
+            result.addAll(line.subList(0, first));
+            result.addAll(replacement);
+            result.addAll(line.subList(last + 1, line.size()));
+            return result;
+        }
+    }
+
+    private static long column(BlockPos point) {
+        return (long) point.getX() << 32 | (point.getZ() & 0xffffffffL);
     }
 }
 

@@ -30,6 +30,7 @@ import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
+import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.HeightProfileService;
 import net.shiroha233.roadweaver.pathlogic.bridge.BuoyMarkerPlanner;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
@@ -251,9 +252,9 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 for (var refusal : refusals.values()) {
                     long roadFingerprint = refusal.fingerprint();
                     // 同区块的道路独立结案，拒建记录不得连带终止未给出原因的其它道路。
-                    // 若已提交保护缺口，仍可按重放后查实的填方超限结案，免得同一断口再次入队。
+                    // 超限填方或岩浆导致的断口仍记为未完工，免得重放后记成已通行。
                     if (incompleteRoads.contains(roadFingerprint)
-                            && (!gapRepairApplied || refusal.stations().values().stream().anyMatch(PathFeature::isTerrainFillFailure))) {
+                            && (!gapRepairApplied || refusal.stations().values().stream().anyMatch(PathFeature::mustRemainUnbuilt))) {
                         markCurrentConstruction(roadFingerprint,
                                 () -> RoadConstructionLedger.markAbandoned(server, currentChunk, roadFingerprint));
                         abandoned.add(roadFingerprint);
@@ -343,9 +344,9 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         var reports = new LinkedHashMap<Long, java.util.function.UnaryOperator<RoadData>>(refusals.size());
         for (var accumulator : refusals.values()) {
             if (accumulator.stations().isEmpty()) continue;
-            // 超预算的地形断口要留在未完工证据里。跳过这些站会让重放把断路记成已完工。
+            // 超预算填方或岩浆阻断要留在未完工证据里。跳过这些站会让重放把断路记成已完工。
             var gapStations = accumulator.stations().entrySet().stream()
-                    .filter(entry -> !isTerrainFillFailure(entry.getValue()))
+                    .filter(entry -> !mustRemainUnbuilt(entry.getValue()))
                     .map(Map.Entry::getKey)
                     .toList();
             if (!gapStations.isEmpty()) {
@@ -367,8 +368,10 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         }
     }
 
-    private static boolean isTerrainFillFailure(String reason) {
-        return "fill-too-deep".equals(reason) || "fill-too-deep-center".equals(reason);
+    private static boolean mustRemainUnbuilt(String reason) {
+        // 岩浆和超限填方都是真正的施工断口。终止重复补建时也不能把原路记为完工。
+        return "fill-too-deep".equals(reason) || "fill-too-deep-center".equals(reason)
+                || RoadFluidClearance.REFUSAL.equals(reason);
     }
 
     /** 道路切片含临时共用跨度，按冻结的存档输入合并拒建。 */

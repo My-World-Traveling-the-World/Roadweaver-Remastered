@@ -19,6 +19,24 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 从实际粗搜入口验证村口与路面类型，避免用最终精修掩盖粗稿计算错误。 */
 final class CoarseRouteHandoffTest {
+    @Test void coarseEnvelopeReplansOnlyTheClimbFromTheLimitingColumn() {
+        var line = IntStream.range(0, 5).mapToObj(i -> new BlockPos(i * 4, i < 3 ? 64 : 100, 0)).toList();
+        var heights = line.stream().mapToInt(BlockPos::getY).toArray();
+        var sketch = CoarseRouteSketch.build(line, heights, heights, new int[5], new int[5],
+                2, 2, 8, 0.5, 12, 6, 2, 10, false, null);
+        assertEquals(new CoarseRouteSketch.EndpointClimb(4, 2, 30), sketch.climb());
+        // 低点之后需要额外路程，保留前缀。搜索端按低到高传递。
+        var detour = List.of(line.get(2), new BlockPos(8, 67, 6), line.getLast());
+        var profile = new RawPathSearch.CoarseProfile(line, line, false, false, sketch);
+        var window = CoarseClimbSplice.findWindow(profile);
+        assertNotNull(window);
+        assertEquals(line.get(2), window.low());
+        assertEquals(line.getLast(), window.high());
+        var joined = window.splice(line, detour);
+        assertEquals(List.of(line.get(0), line.get(1), detour.get(0), detour.get(1), detour.get(2)), joined);
+        assertNull(window.splice(line, List.of(window.low(), line.getFirst(), window.high())));
+    }
+
     @Test void dryVillagesStartAtTheBoundingBoxIntersectionsBeforeSearching() {
         var grid = config();
         var terrain = new Field((x, z) -> 80, false);

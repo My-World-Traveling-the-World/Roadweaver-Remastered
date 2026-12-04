@@ -23,6 +23,52 @@ import java.util.stream.IntStream;
 
 public final class DiagonalPavementGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void lavaBesideOrdinaryCutCannotLeaveASignedOffRoad(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(896, 0, -896));
+        level.getChunk(chunk.x, chunk.z);
+        var start = new BlockPos(chunk.getMinBlockX() + 4, level.getMinBuildHeight() + 10, chunk.getMinBlockZ() + 8);
+        var centers = IntStream.range(0, 7).mapToObj(start::east).toList();
+        var segments = PathPostProcessor.rasterizeStations(centers, 3);
+        var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), segments,
+                List.of(), centers.stream().map(BlockPos::getY).toList(), 1861L, 1862L);
+        for (var station : segments) {
+            for (var column : station.positions()) {
+                // 栅格只给出水平占地，铺面基层和岩浆口要布置在计划标高。
+                var surface = column.atY(start.getY());
+                level.setBlock(surface.below(), Blocks.STONE.defaultBlockState(), 2);
+                level.setBlock(surface, Blocks.AIR.defaultBlockState(), 2);
+            }
+        }
+        var edge = segments.get(3).positions().stream().max(java.util.Comparator.comparingInt(BlockPos::getZ))
+                .orElseThrow().atY(start.getY());
+        var inlet = edge.south();
+        // 岩浆先放在路幅外，切去净空后它可直接流入同高的边缘列。
+        level.setBlock(inlet, Blocks.LAVA.defaultBlockState(), 2);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            var validation = net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator.validate(
+                    level, road, new net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache(), null);
+            if (validation.safe() || !RoadFluidClearance.REFUSAL.equals(validation.reason())
+                    || !inlet.equals(validation.collision().position())) {
+                helper.fail("定稿没有识别路幅外的岩浆入口 " + inlet + " " + validation
+                        + " fluid=" + level.getFluidState(inlet)
+                        + " chunkNow=" + (level.getChunkSource().getChunkNow(chunk.x, chunk.z) != null));
+            }
+            RoadShardStorage.addRoads(level, List.of(road));
+            PathFeature.replayLoadedChunk(level, chunk, 41);
+            if (RoadConstructionLedger.isComplete(level, chunk, fingerprint)) {
+                helper.fail("岩浆旁的未施工站不得结案为完工");
+            }
+            if (!level.getBlockState(edge.below()).is(Blocks.STONE)) helper.fail("岩浆旁的拒建站不应覆盖基层");
+            if (!level.getBlockState(inlet).is(Blocks.LAVA)) helper.fail("铺路不应擅自移除路幅外的岩浆");
+        } finally {
+            RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void consecutiveDryPortalStationsBuildHalfBlockGrades(GameTestHelper helper) {
         var level = helper.getLevel();
         var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(512, 0, -512));

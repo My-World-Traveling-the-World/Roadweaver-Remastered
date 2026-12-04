@@ -420,12 +420,40 @@ final class RawPathSearch {
                 }
             }
             double currentDeficit = routeProfile.sketch().gradeDeficit();
+            int heightAwareStates = planning.heightAwareStateLimit();
+            var climb = config.coarseDetourDisk() && planning.coarseHeightAwareEnabled()
+                    && (sharedCrossing == null || sharedCrossing.isEmpty())
+                    ? CoarseClimbSplice.findWindow(routeProfile) : null;
+            if (climb != null) {
+                // 从原三维预算划出一部分给缺坡段，避免拓宽圆后又为每条路追加整轮搜索。
+                int climbStates = heightAwareStates / 3;
+                heightAwareStates -= climbStates;
+                var approach = CoarseHeightAwarePlanner.findCoarseClimb(level, climb.low(), climb.high(), terrain,
+                        config, climbStates, climb.witness().missingHeight());
+                // 局部接坡保留既定跨水方案；新跨越由整线候选统一比较。
+                var detour = approach == null || approach.stream()
+                        .anyMatch(pos -> terrain.isColumnWater(pos.getX(), pos.getZ()))
+                        ? null : climb.splice(routeProfile.stations(), approach);
+                if (detour != null && allowedByCorridor(config, detour)) {
+                    var candidate = applyHeightAwareModes(detour, terrain, config, streams);
+                    if (improvesCoarseGrade(currentDeficit, candidate.sketch().gradeDeficit())
+                            && !hasCoarseStructureConflict(candidate.stations(), terrain, step)) {
+                        routeChoices.offer(candidate);
+                        routeProfile = candidate;
+                        modeRoute = candidate.stations();
+                        currentDeficit = candidate.sketch().gradeDeficit();
+                        structureProblem = false;
+                        LOGGER.info("【粗规划缺坡段接坡已选中】 from={} to={} 原缺高={} 新缺高={}",
+                                start, end, climb.witness().missingHeight(), currentDeficit);
+                    }
+                }
+            }
             if (wantsHeightAware(
                     planning.coarseHeightAwareEnabled(),
                     currentDeficit > 0.0D || structureProblem, tunnelFirst && routeProfile.needsTunnel(), mountain)) {
                 // 地表局部改线可以减小缺口，三维搜索仍需要原缺口对应的走廊宽度。
                 List<BlockPos> heightAware = CoarseHeightAwarePlanner.find(
-                        start, end, terrain, config, planning.heightAwareStateLimit(),
+                        start, end, terrain, config, heightAwareStates,
                         initialDeficit);
                 if (heightAware != null && heightAware.size() >= 2
                         && allowedByCorridor(config, heightAware)) {
