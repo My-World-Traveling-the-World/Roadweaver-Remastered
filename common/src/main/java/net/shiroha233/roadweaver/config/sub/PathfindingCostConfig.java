@@ -57,7 +57,7 @@ public final class PathfindingCostConfig implements SubConfig {
     private transient net.shiroha233.roadweaver.pathfinding.impl.CorridorBan corridorBan;
     /** 只给粗规划困难候选更多搜索范围，不写入玩家配置。 */
     private transient int coarseSearchPadding;
-    // 只由开局圆形粗采的那一次搜索设置，精修不继承这个采样范围。
+    // 只在圆形粗采的配置快照中启用，精修和持久化配置不继承这个范围。
     private transient boolean coarseDetourDisk;
 
     private int corridorAttractRadius = RoadConstants.DEFAULT_CORRIDOR_ATTRACT_RADIUS;
@@ -267,7 +267,12 @@ public final class PathfindingCostConfig implements SubConfig {
 
     public boolean coarseDetourDisk() { return coarseDetourDisk; }
 
-    public void enableCoarseDetourDisk() { coarseDetourDisk = true; }
+    public PathfindingCostConfig forCoarseDetourDisk() {
+        // 调用方也会用原配置精采，所以圆形范围只写到本次粗规划的副本。
+        var copy = snapshot();
+        copy.coarseDetourDisk = true;
+        return copy;
+    }
 
     public void setCorridorBan(net.shiroha233.roadweaver.pathfinding.impl.CorridorBan v) {
         this.corridorBan = v;

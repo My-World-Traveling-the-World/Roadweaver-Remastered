@@ -58,14 +58,32 @@ final class CoarseTerrainTileSubmitIntervalBillingTest {
         var bounds = CoarseRegionBounds.aligned(id, -1536, -1536, 1536, 1536, 4);
         var line = new CoarseTerrainRegionSampler.Corridor(-1024, 0, 1024, 0);
         var narrow = CoarseTerrainRegionSampler.corridorTileKeys(bounds, 8, java.util.List.of(line), 256);
-        var disk = CoarseTerrainRegionSampler.detourTileKeys(bounds, 8, line, 256,
-                new CoarseTerrainRegionSampler.DiameterDisk(line));
+        var disk = CoarseTerrainRegionSampler.roadDiskTileKeys(bounds, 8, java.util.List.of(line), 256);
         // 侧方山腰在原路带之外。端点附近的旧瓦片也须保留，避免损失原村口。
         var side = CoarseTerrainTileKey.forBlock(id, -128, 896, 4, 8);
         org.junit.jupiter.api.Assertions.assertFalse(narrow.contains(side));
         assertTrue(disk.contains(side), "圆内的侧方走廊须进入粗规划地形");
         assertTrue(disk.containsAll(narrow));
         org.junit.jupiter.api.Assertions.assertFalse(disk.contains(CoarseTerrainTileKey.forBlock(id, 896, 896, 4, 8)));
+    }
+
+    @Test
+    void firstBatchKeepsBothDisksBeyondTheRequestBoxAndDeduplicatesTheirTiles() {
+        var id = net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld");
+        var request = CoarseRegionBounds.aligned(id, -1024, 0, 1024, 256, 4);
+        var north = new CoarseTerrainRegionSampler.Corridor(-1024, 0, 1024, 0);
+        var south = new CoarseTerrainRegionSampler.Corridor(-1024, 256, 1024, 256);
+        var southReverse = new CoarseTerrainRegionSampler.Corridor(1024, 256, -1024, 256);
+        var roads = java.util.List.of(north, south, southReverse);
+        var bounds = CoarseTerrainRegionSampler.roadDiskBounds(request, roads, 256);
+        var tiles = CoarseTerrainRegionSampler.roadDiskTileKeys(bounds, 8, roads, 256);
+        // 两个圆分别伸出请求框的南北边，端点互换也不能把重叠瓦片重复加入批次。
+        assertTrue(bounds.contains(0, -1024));
+        assertTrue(bounds.contains(0, 1280));
+        assertTrue(tiles.contains(CoarseTerrainTileKey.forBlock(id, 0, -896, 4, 8)));
+        assertTrue(tiles.contains(CoarseTerrainTileKey.forBlock(id, 0, 1152, 4, 8)));
+        assertEquals(tiles, CoarseTerrainRegionSampler.roadDiskTileKeys(bounds, 8, roads.subList(0, 2), 256));
+        assertEquals(tiles.size(), new java.util.HashSet<>(tiles).size());
     }
 
     private static final int BANDS = 6;

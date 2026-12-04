@@ -195,10 +195,9 @@ public final class BandPathfinder implements Pathfinder {
 
         // 精采、隧道提示或共桥优惠会改求解输入；只复用开局重复调用的原始粗求解。
         var reuse = InitialBandSolveReuse.current();
-        if (reuse != null && !hasBan && !hasAttract && !config.coarseDetourDisk() && padding == BOUNDS_PADDING
-                && terrain == reuse.activeTerrain()) {
+        if (reuse != null && !hasBan && !hasAttract && terrain == reuse.activeTerrain()) {
             return reuse.solve(new InitialBandSolveReuse.Key(start, end, buildingObstacleMode()),
-                    new InitialBandSolveReuse.Parameters(width, clearance, step, waterCost.wet(), waterCost.dry(),
+                    new InitialBandSolveReuse.Parameters(width, clearance, step, paddingX, paddingZ, waterCost.wet(), waterCost.dry(),
                             config.finslerGradeWeight(), config.finslerObstacleWeight(), config.elasticBandStiffness()),
                     routingSnapshot.get(), trees,
                     () -> solve(start, end, terrain, config, step, minX, minZ, columns, rows, clearance,

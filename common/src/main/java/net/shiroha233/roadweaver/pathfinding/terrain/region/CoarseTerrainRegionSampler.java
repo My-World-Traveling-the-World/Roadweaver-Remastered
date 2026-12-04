@@ -58,32 +58,14 @@ public final class CoarseTerrainRegionSampler {
                                              int maxBlockZ,
                                              int step,
                                              CoarseTerrainSamplingProgress progress) {
-        return sampleCorridors(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ, step, progress, List.of(), 0);
+        return sampleRoadDisks(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ, step, progress, List.of(), 0);
     }
 
     public record Corridor(int fromX, int fromZ, int toX, int toZ) {}
 
-    public static CoarseTerrainRegion sampleCorridors(ServerLevel level, int minBlockX, int minBlockZ,
+    public static CoarseTerrainRegion sampleRoadDisks(ServerLevel level, int minBlockX, int minBlockZ,
             int maxBlockX, int maxBlockZ, int step, CoarseTerrainSamplingProgress progress,
             List<Corridor> corridors, int radius) {
-        return sampleRegion(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ, step, progress,
-                corridors, radius, null);
-    }
-
-    public static CoarseTerrainRegion sampleDetourDisk(ServerLevel level, Corridor line, int step, int corridorRadius) {
-        var disk = new DiameterDisk(line);
-        // 圆在两端收窄，保留原走廊供村口换侧和接坡。
-        int minX = Math.min(disk.minX(), Math.min(line.fromX(), line.toX()) - corridorRadius);
-        int maxX = Math.max(disk.maxX(), Math.max(line.fromX(), line.toX()) + corridorRadius);
-        int minZ = Math.min(disk.minZ(), Math.min(line.fromZ(), line.toZ()) - corridorRadius);
-        int maxZ = Math.max(disk.maxZ(), Math.max(line.fromZ(), line.toZ()) + corridorRadius);
-        return sampleRegion(level, minX, minZ, maxX, maxZ, step, CoarseTerrainSamplingProgress.NONE,
-                List.of(line), corridorRadius, disk);
-    }
-
-    private static CoarseTerrainRegion sampleRegion(ServerLevel level, int minBlockX, int minBlockZ,
-            int maxBlockX, int maxBlockZ, int step, CoarseTerrainSamplingProgress progress,
-            List<Corridor> corridors, int radius, DiameterDisk disk) {
         if (level == null) {
             throw new IllegalArgumentException("level must not be null");
         }
@@ -91,19 +73,14 @@ public final class CoarseTerrainRegionSampler {
                 ? CoarseTerrainSamplingProgress.NONE
                 : progress;
         int safeStep = Math.max(RoadConstants.PATH_GRID_STEP_MIN, step);
-        CoarseRegionBounds bounds = CoarseRegionBounds.aligned(
+        var requestBounds = CoarseRegionBounds.aligned(
                 level.dimension().location(), minBlockX, minBlockZ, maxBlockX, maxBlockZ, safeStep);
+        CoarseRegionBounds bounds = roadDiskBounds(requestBounds, corridors, radius);
         boolean initialGeneration = InitialGenManager.isActive()
                 || RuntimeLoadPolicy.isChunkyPreflightActive();
         int tileChunks = resolveTileSizeChunks(bounds.step(), initialGeneration);
-        List<CoarseTerrainTileKey> keys;
-        if (disk != null) {
-            keys = detourTileKeys(bounds, tileChunks, corridors.getFirst(), radius, disk);
-        } else if (corridors.isEmpty()) {
-            keys = collectTileKeys(bounds, initialGeneration);
-        } else {
-            keys = corridorTileKeys(bounds, tileChunks, corridors, radius);
-        }
+        List<CoarseTerrainTileKey> keys = corridors.isEmpty() ? collectTileKeys(bounds, initialGeneration)
+                : roadDiskTileKeys(bounds, tileChunks, corridors, radius);
         if (keys.size() > RoadConstants.COARSE_REGION_MAX_TILES) {
             throw new IllegalArgumentException("coarse region tile count too large: " + keys.size());
         }
@@ -165,15 +142,40 @@ public final class CoarseTerrainRegionSampler {
         return List.copyOf(keys);
     }
 
-    static List<CoarseTerrainTileKey> detourTileKeys(CoarseRegionBounds bounds, int tileChunks, Corridor line,
-                                                   int corridorRadius, DiameterDisk disk) {
-        var keys = new java.util.LinkedHashSet<>(corridorTileKeys(bounds, tileChunks, List.of(line), corridorRadius));
+    static CoarseRegionBounds roadDiskBounds(CoarseRegionBounds request, List<Corridor> corridors, int radius) {
+        if (corridors.isEmpty()) return request;
+        int minX = request.minX(), minZ = request.minZ(), maxX = request.maxX(), maxZ = request.maxZ();
+        // 规划矩形只包含连线端点时，圆会伸出边界。保留原接入范围，再把圆纳入视图。
+        for (var line : corridors) {
+            var disk = new DiameterDisk(line);
+            minX = Math.min(minX, Math.min(disk.minX(), Math.min(line.fromX(), line.toX()) - radius));
+            minZ = Math.min(minZ, Math.min(disk.minZ(), Math.min(line.fromZ(), line.toZ()) - radius));
+            maxX = Math.max(maxX, Math.max(disk.maxX(), Math.max(line.fromX(), line.toX()) + radius));
+            maxZ = Math.max(maxZ, Math.max(disk.maxZ(), Math.max(line.fromZ(), line.toZ()) + radius));
+        }
+        return CoarseRegionBounds.aligned(request.dimensionId(), minX, minZ, maxX, maxZ, request.step());
+    }
+
+    static List<CoarseTerrainTileKey> roadDiskTileKeys(CoarseRegionBounds bounds, int tileChunks,
+                                                      List<Corridor> corridors, int radius) {
+        // 保留村口接坡原走廊，整批合并瓦片，交叉的圆只向缓存请求一次。
+        var keys = new java.util.LinkedHashSet<>(corridorTileKeys(bounds, tileChunks, corridors, radius));
+        for (var line : corridors) {
+            var disk = new DiameterDisk(line);
+            // 圆已全在原走廊里，短线无需继续枚举。
+            if (disk.radius() > radius) addDiskTiles(bounds, tileChunks, disk, keys);
+        }
+        return List.copyOf(keys);
+    }
+
+    private static void addDiskTiles(CoarseRegionBounds bounds, int tileChunks, DiameterDisk disk,
+                                     java.util.Set<CoarseTerrainTileKey> keys) {
         int size = tileChunks * RoadConstants.CHUNK_SIZE_BLOCKS;
         int loX = Math.max(bounds.minX(), disk.minX());
         int hiX = Math.min(bounds.maxX(), disk.maxX());
         int loZ = Math.max(bounds.minZ(), disk.minZ());
         int hiZ = Math.min(bounds.maxZ(), disk.maxZ());
-        if (loX > hiX || loZ > hiZ) return List.copyOf(keys);
+        if (loX > hiX || loZ > hiZ) return;
         double radiusSquared = disk.radius() * disk.radius();
         // 只请求与圆相交的瓦片。边缘整片复用现有缓存，避免为每个圆重复采样。
         for (int z = Math.floorDiv(loZ, size); z <= Math.floorDiv(hiZ, size); z++) {
@@ -187,10 +189,9 @@ public final class CoarseTerrainRegionSampler {
                 }
             }
         }
-        return List.copyOf(keys);
     }
 
-    record DiameterDisk(double x, double z, double radius) {
+    private record DiameterDisk(double x, double z, double radius) {
         DiameterDisk(Corridor line) {
             this((line.fromX() + (double) line.toX()) * 0.5, (line.fromZ() + (double) line.toZ()) * 0.5,
                     Math.hypot((double) line.toX() - line.fromX(), (double) line.toZ() - line.fromZ()) * 0.5);

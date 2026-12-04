@@ -111,8 +111,8 @@ public final class InitialBandSolveReuse {
     }
 
     record Key(BlockPos start, BlockPos end, BuildingObstacleMode mode) {}
-    // 把会改变度量与平滑的实参一并比较；不从第二遍的全局配置反推第一遍输入。
-    record Parameters(int width, int clearance, int step, double water, double land,
+    // 搜索窗口也决定解是否可复用，同一圆形地形上用不同边界求出的路径不能混用。
+    record Parameters(int width, int clearance, int step, int paddingX, int paddingZ, double water, double land,
                       double gradeWeight, double obstacleWeight, double stiffness) {}
     private record Entry(CoarseTerrainRegion.SolveTerrain terrain, Parameters parameters,
                          PlanningSnapshot structures, PlanningMask trees, PathResult result) {}
