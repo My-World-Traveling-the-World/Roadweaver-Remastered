@@ -95,7 +95,8 @@ public final class InitialPlanLifecycleOps {
                                                     ServerLevel level,
                                                     Map<PlannedPathKey, GenResult> results,
                                                     PersistedBatch persisted,
-                                                    List<StructureConnection> supplementalConnections) {
+                                                    List<StructureConnection> supplementalConnections,
+                                                    Map<PlannedPathKey, InitialNetworkAttachment.Candidate> attachments) {
         if ((results == null || results.isEmpty())
                 && (supplementalConnections == null || supplementalConnections.isEmpty())) return;
 
@@ -129,6 +130,14 @@ public final class InitialPlanLifecycleOps {
             if (result == null) continue;
             StructureConnection effective = result.effectiveConnection() != null ? result.effectiveConnection() : original;
             PlannedPathKey effectiveKey = PlannedPathKey.of(effective);
+            if (attachments.containsKey(k) && !persisted.edges().contains(effectiveKey)
+                    && persisted.edges().contains(InitialNetworkAttachment.flatKey(original))) {
+                // 借道终验失败时，已通过终验并落盘的直达线应继续作为实际连接。
+                effective = original;
+                effectiveKey = InitialNetworkAttachment.flatKey(original);
+                LOGGER.info("【借道未通过终验，已交付直达路线】 [ROAD-ATTACH-DIRECT] from={} to={}",
+                        original.from(), original.to());
+            }
             ConnectionStatus newStatus = terminalStatus(
                     result.result() == RoadGenerationService.InitialTaskResult.COMPLETED, effectiveKey, persisted);
             boolean completed = newStatus != ConnectionStatus.FAILED;
@@ -227,7 +236,7 @@ public final class InitialPlanLifecycleOps {
                 net.shiroha233.roadweaver.planning.PlanningUtils.posFrom2dKey(road.ownerB2dKey()));
     }
 
-    public static void flushAndFinish(ServerLevel level) {
+    public static void flushAndFinish(ServerLevel level, List<StructureConnection> publishedJunctions) {
         InitialGenerationProgressTracker.enterStage(InitialGenerationStage.POST_PROCESSING, "finalizing_network");
         long startedAt = System.nanoTime();
         RoadShardStorage.flushAll(level);
@@ -240,13 +249,13 @@ public final class InitialPlanLifecycleOps {
                 flushMs, elapsedMs(startedAt));
         // 0.8.355：收尾汇总 —— 明确写出「本轮一共做了什么、哪些是复用的」，
         // 这是玩家判断「这次有没有白跑」的唯一依据。
-        logCompletionSummary(level);
+        logCompletionSummary(level, publishedJunctions);
         active = false;
         InitialGenerationProgressTracker.updateConnections(total.get(), generating.get(), done.get(), failed.get());
         InitialGenerationProgressTracker.finish();
     }
 
-    public static void logCompletionSummary(ServerLevel level) {
+    private static void logCompletionSummary(ServerLevel level, List<StructureConnection> publishedJunctions) {
         try {
             List<StructureConnection> all = WorldDataProvider.getInstance().getStructureConnections(level);
             int completed = countByStatus(all, ConnectionStatus.COMPLETED);
@@ -261,11 +270,11 @@ public final class InitialPlanLifecycleOps {
                             + "generation entirely; only failed routes stay eligible for later repair waves.",
                     completed + protectedGap + failed + filtered + stillPending,
                     completed, protectedGap, failed, filtered, stillPending);
-            var connectivity = InitialNetworkConnectivity.summarize(all, level.getSharedSpawnPos());
-            LOGGER.info("【已发布可连接路网，仅统计无保护缺口的计划边】 [INITIAL-REALIZED-TOPOLOGY] "
-                            + "endpoints={} components={} largest={} spawnComponent={}",
+            var connectivity = InitialNetworkConnectivity.summarize(all, publishedJunctions, level.getSharedSpawnPos());
+            LOGGER.info("【已发布可连接路网，含已终验的借道路口】 [INITIAL-REALIZED-TOPOLOGY] "
+                            + "endpoints={} components={} largest={} spawnComponent={} junctions={}",
                     connectivity.endpoints(), connectivity.components(), connectivity.largest(),
-                    connectivity.spawnComponent());
+                    connectivity.spawnComponent(), publishedJunctions.size());
         } catch (Throwable ignored) {
             // 汇总日志失败不能影响收尾。
         }

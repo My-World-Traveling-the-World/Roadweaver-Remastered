@@ -34,8 +34,8 @@ allprojects {
 	apply plugin: 'architectury-plugin'
 	
 	group = 'net.shiroha233.roadweaver'
-	// 用独立版本区分开局借道和接坡诊断的实机日志。
-	version = '2.3.1-1.21.1-plaincraft-direct-core.0.9.206'
+	// 直达和借道终验在新档中需要用独立版本区分快照和日志。
+	version = '2.3.1-1.21.1-plaincraft-direct-core.0.9.207'
 	repositories {
 		maven { url = 'https://maven.architectury.dev/' }
 		maven { url = 'https://maven.fabricmc.net/' }

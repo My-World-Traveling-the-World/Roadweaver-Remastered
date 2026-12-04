@@ -56,6 +56,54 @@ class InitialNetworkAttachmentTest {
                 List.of(donor, branch(candidate, 76)), List.of(candidate), id -> null));
     }
 
+    @Test void directAndBorrowingCompareTravelAndConstructionSeparately() {
+        // 同样省新建路的候选中，过长的共用段不能用更少的新建量抵消。
+        assertTrue(InitialNetworkAttachment.worthReplacing(120, 60, 65));
+        assertFalse(InitialNetworkAttachment.worthReplacing(120, 60, 100));
+        assertFalse(InitialNetworkAttachment.worthReplacing(120, 100, 15));
+    }
+
+    @Test void onlyPublishedBorrowingReplacesTheDirectRoute() {
+        var donor = mainRoad(x -> 75, List.of());
+        var candidate = InitialNetworkAttachment.candidates(original, List.of(donor), Set.of(), 64).getFirst();
+        var goodBranch = branch(candidate, 75);
+        var branchKey = PlannedPathKey.of(candidate.branch());
+        var originalKey = PlannedPathKey.of(original);
+        assertEquals(Set.of(originalKey), InitialNetworkAttachment.discardAlternatives(
+                List.of(donor, goodBranch), List.of(candidate), id -> null));
+        assertEquals(Set.of(branchKey), InitialNetworkAttachment.discardAlternatives(
+                List.of(goodBranch), List.of(candidate), id -> null));
+        assertEquals(Set.of(branchKey), InitialNetworkAttachment.discardAlternatives(
+                List.of(donor, branch(candidate, 76)), List.of(candidate), id -> null));
+    }
+
+    @Test void networkSummaryJoinsThePublishedBranchToTheMiddleOfItsDonor() {
+        var donor = mainRoad(x -> 75, List.of());
+        var candidate = InitialNetworkAttachment.candidates(original, List.of(donor), Set.of(), 64).getFirst();
+        var mainEdge = new StructureConnection(a, b, ConnectionStatus.COMPLETED);
+        var spur = new StructureConnection(c, candidate.anchor().atY(0), ConnectionStatus.COMPLETED);
+        var spurKey = PlannedPathKey.of(spur);
+        var all = List.of(mainEdge, spur);
+        // 施工主路只有 A–B 所有者边，接点不在端点上。必须纳入已发布的共用路段。
+        var persisted = new InitialGenManager.PersistedBatch(Set.of(PlannedPathKey.of(mainEdge), spurKey), Set.of(), Set.of());
+        var joins = InitialNetworkAttachment.publishedJunctions(List.of(candidate), persisted);
+        assertEquals(new InitialNetworkConnectivity.Summary(4, 1, 4, 4), InitialNetworkConnectivity.summarize(all, joins, c));
+        var unpublished = new InitialGenManager.PersistedBatch(Set.of(PlannedPathKey.of(mainEdge)), Set.of(), Set.of());
+        assertTrue(InitialNetworkAttachment.publishedJunctions(List.of(candidate), unpublished).isEmpty());
+    }
+
+    @Test void unsettledAlternativesCannotServeAsDonorsDuringBatchMerge() {
+        var donor = mainRoad(x -> 75, List.of());
+        var candidate = InitialNetworkAttachment.candidates(original, List.of(donor), Set.of(), 64).getFirst();
+        var branch = branch(candidate, 75);
+        var direct = new RoadData(3, 0, List.of(), List.of(), branch.roadSegmentList(), List.of(),
+                branch.targetY(), PlanningUtils.pos2dKey(c), PlanningUtils.pos2dKey(b));
+        var inputs = InitialRoutePersistOps.partitionMergeInputs(List.of(direct, donor, branch), List.of(candidate));
+        // 直达和支路都尚未发布，只有已经确定的主路能在批量合并中捐赠。
+        assertEquals(List.of(donor), inputs.network());
+        assertEquals(List.of(direct, branch), inputs.alternatives());
+    }
+
     private RoadData mainRoad(IntUnaryOperator height, List<RoadSpan> spans) {
         var stations = IntStream.rangeClosed(0, 70).mapToObj(x -> station(new BlockPos(x, 0, 0))).toList();
         var heights = IntStream.rangeClosed(0, 70).map(height).boxed().toList();

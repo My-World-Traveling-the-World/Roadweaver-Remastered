@@ -160,9 +160,11 @@ public final class InitialRoutePersistOps {
         // Candidate retries are already resolved by the caller. Merge the final
         // successful routes as one immutable topology before writing any road
         // data or starting construction.
+        var mergeInputs = partitionMergeInputs(roads, attachments);
         ExistingRoadJunctionService.MergeBatchResult mergeBatch =
-                ExistingRoadJunctionService.connectPlannedBatchDetailed(level, roads);
-        List<RoadData> connected = mergeBatch.roads();
+                ExistingRoadJunctionService.connectPlannedBatchDetailed(level, mergeInputs.network());
+        List<RoadData> connected = new ArrayList<>(mergeBatch.roads());
+        connected.addAll(mergeInputs.alternatives());
         Set<Long> refinedRoadFingerprints = mergeBatch.refinedRoadFingerprints();
         long mergeMs = elapsedMs(postProcessStartedAt);
         // msPerRoad is the number E3 needs: nine roads and 22 seconds is either a fixed geometry cost
@@ -260,7 +262,7 @@ public final class InitialRoutePersistOps {
                 ThreadPoolManager.currentSharedRuntimeThreads());
         InitialGenerationProgressTracker.recordConstructionChunksDone(connected.size());
         // 合并和终验可能改掉主路。两条路仍在同高接通时才交给区块施工。
-        var rejectedAttachments = InitialNetworkAttachment.rejectUnconnected(roadsToPersist, attachments,
+        var rejectedAttachments = InitialNetworkAttachment.discardAlternatives(roadsToPersist, attachments,
                 fingerprint -> RoadShardStorage.loadByFingerprint(level, fingerprint));
         if (!rejectedAttachments.isEmpty()) {
             roadsToPersist.removeIf(road -> rejectedAttachments.contains(ownerKey(road)));
@@ -283,6 +285,22 @@ public final class InitialRoutePersistOps {
 
     public static long elapsedMs(long startedAtNanos) {
         return (System.nanoTime() - startedAtNanos) / 1_000_000L;
+    }
+
+    record MergeInputs(List<RoadData> network, List<RoadData> alternatives) {}
+
+    static MergeInputs partitionMergeInputs(List<RoadData> roads,
+            Iterable<InitialNetworkAttachment.Candidate> attachments) {
+        var provisionalEdges = InitialNetworkAttachment.provisionalEdges(attachments);
+        List<RoadData> network = new ArrayList<>(roads.size());
+        List<RoadData> alternatives = new ArrayList<>(provisionalEdges.size());
+        for (var road : roads) {
+            if (road == null) continue;
+            // 两个备选都走终验。先隔离它们，才能防止未发布的路线被其它道路当作主路。
+            if (road.hasOwnerPair() && provisionalEdges.contains(ownerKey(road))) alternatives.add(road);
+            else network.add(road);
+        }
+        return new MergeInputs(network, alternatives);
     }
 
     public static int protectedGapRuns(RoadData road) {

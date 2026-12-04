@@ -430,9 +430,10 @@ final class RawPathSearch {
                 // 从原三维预算划出一部分给缺坡段，避免拓宽圆后又为每条路追加整轮搜索。
                 long climbStarted = System.nanoTime();
                 int climbStates = heightAwareStates / 3;
-                heightAwareStates -= climbStates;
                 var search = CoarseHeightAwarePlanner.findCoarseClimb(level, climb.low(), climb.high(), terrain,
                         config, climbStates, climb.witness().missingHeight());
+                // 接坡提前结束时归还未用的状态预算，避免起点被挡就压缩整路寻路。
+                heightAwareStates -= search.expanded();
                 var approach = search.path();
                 // 局部接坡保留既定跨水方案；新跨越由整线候选统一比较。
                 boolean wet = approach != null && approach.stream()
@@ -440,28 +441,33 @@ final class RawPathSearch {
                 var detour = approach == null || wet ? null : climb.splice(routeProfile.stations(), approach);
                 String decision = approach == null ? search.outcome() : wet ? "new_crossing"
                         : detour == null ? "splice_overlap_or_endpoint" : "outside_corridor";
+                double candidateDeficit = Double.NaN;
                 if (detour != null && allowedByCorridor(config, detour)) {
                     var candidate = applyHeightAwareModes(detour, terrain, config, streams);
-                    decision = "grade_unchanged_or_protected";
-                    if (improvesCoarseGrade(currentDeficit, candidate.sketch().gradeDeficit())
-                            && !hasCoarseStructureConflict(candidate.stations(), terrain, step)) {
+                    candidateDeficit = candidate.sketch().gradeDeficit();
+                    boolean improved = improvesCoarseGrade(currentDeficit, candidateDeficit);
+                    boolean blocked = improved && hasCoarseStructureConflict(candidate.stations(), terrain, step);
+                    decision = !improved ? "grade_not_improved" : blocked ? "structure_conflict" : "selected";
+                    if (improved && !blocked) {
                         routeChoices.offer(candidate);
                         routeProfile = candidate;
                         modeRoute = candidate.stations();
                         currentDeficit = candidate.sketch().gradeDeficit();
                         structureProblem = false;
-                        decision = "selected";
                         LOGGER.info("【粗规划缺坡段接坡已选中】 from={} to={} 原缺高={} 新缺高={}",
                                 start, end, climb.witness().missingHeight(), currentDeficit);
                     }
                 }
-                LOGGER.info("【粗规划接坡候选诊断】 [ROAD-CLIMB] from={} to={} low={} high={} missingY={} expanded={} limit={} result={} elapsedMs={}",
+                LOGGER.info("【粗规划接坡候选诊断】 [ROAD-CLIMB] from={} to={} low={} high={} missingY={} expanded={} limit={} candidateMissingY={} result={} elapsedMs={}",
                         connection.from(), connection.to(), climb.low(), climb.high(), climb.witness().missingHeight(),
-                        search.expanded(), climbStates, decision, (System.nanoTime() - climbStarted) / 1_000_000L);
-            } else if (config.coarseDetourDisk() && currentDeficit >= 12 && routeProfile.sketch().climb() != null) {
+                        search.expanded(), climbStates, candidateDeficit, decision, (System.nanoTime() - climbStarted) / 1_000_000L);
+            } else if (config.coarseDetourDisk() && currentDeficit >= 12) {
                 // 保留未进入三维搜索的证据，避免把跨越窗口拒绝误判成算力不足。
-                LOGGER.info("【粗规划接坡窗口不可用】 [ROAD-CLIMB] from={} to={} missingY={} step={} result=window_unavailable",
-                        connection.from(), connection.to(), currentDeficit, step);
+                LOGGER.info("【粗规划接坡窗口不可用】 [ROAD-CLIMB] from={} to={} missingY={} step={} result={}",
+                        connection.from(), connection.to(), currentDeficit, step,
+                        !planning.coarseHeightAwareEnabled() ? "height_search_disabled"
+                                : sharedCrossing != null && !sharedCrossing.isEmpty() ? "shared_crossing"
+                                : routeProfile.sketch().climb() == null ? "no_endpoint_witness" : "window_unavailable");
             }
             if (wantsHeightAware(
                     planning.coarseHeightAwareEnabled(),

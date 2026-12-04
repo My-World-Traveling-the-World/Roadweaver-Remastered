@@ -16,7 +16,14 @@ final class InitialNetworkConnectivity {
     private int largest;
 
     static Summary summarize(List<StructureConnection> connections, BlockPos spawn) {
+        return summarize(connections, List.of(), spawn);
+    }
+
+    static Summary summarize(List<StructureConnection> connections, List<StructureConnection> verifiedJunctions,
+                             BlockPos spawn) {
         var graph = from(connections);
+        // 只有发布阶段确认过主路和支路接缝的借道才算连通。
+        for (var junction : verifiedJunctions) graph.join(junction);
         var atSpawn = spawn == null ? null : graph.nodes.get(key(spawn));
         // 不把最近结构冒充出生点端点；未配置出生点接入时这里自然为零。
         return new Summary(graph.nodes.size(), graph.components, graph.largest,

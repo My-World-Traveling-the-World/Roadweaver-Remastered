@@ -141,6 +141,7 @@ public final class InitialPlanWaiter {
                     countByStatus(list, ConnectionStatus.PROTECTED_GAP));
 
             Set<Long> initialConstructionChunks = Set.of();
+            List<StructureConnection> publishedJunctions = List.of();
             if (!roadTasks.isEmpty()) {
                 // Publish the original route phase before any startup-wide
                 // river/height prewarm.  Otherwise the HUD shows the aggregate
@@ -341,7 +342,7 @@ public final class InitialPlanWaiter {
                 // 已成路的这一批在内存里就能供借道挑选，先试接入再为失败线做精修。
                 Map<PlannedPathKey, InitialNetworkAttachment.Candidate> attachments;
                 try {
-                    attachments = InitialNetworkAttachment.run(level, remaining, list, generatedRoads, resolved,
+                    attachments = InitialNetworkAttachment.run(level, remaining, roadTasks, list, generatedRoads, resolved,
                             configuredStep, ConfigService.get().planning().attachToExistingRoadRadiusBlocks());
                 } catch (ExecutionException failure) {
                     if (failure.getCause() instanceof CancellationException cancelled) throw cancelled;
@@ -552,7 +553,8 @@ public final class InitialPlanWaiter {
                 PersistedBatch persisted = persistInitialRoadBatch(level, finalBatch, attachments.values());
                 initialConstructionChunks = persisted.chunkKeys();
                 batchUpdateConnectionStatus(provider, level, finalBatch.results(), persisted,
-                        supplementalConnections);
+                        supplementalConnections, attachments);
+                publishedJunctions = InitialNetworkAttachment.publishedJunctions(attachments.values(), persisted);
             }
             ensureInitialConnectionsTerminal(provider, level);
             // Planning is complete, so publish every affected chunk to the
@@ -567,7 +569,7 @@ public final class InitialPlanWaiter {
             // never force-load the road footprint.
             LOGGER.info("【初始规划就绪，方块施工等待区块实际加载】 " + "RoadWeaver initial planning ready; physical construction deferred to Chunky/player-loaded chunks: chunks={}",
                     initialConstructionChunks.size());
-            flushAndFinish(level);
+            flushAndFinish(level, publishedJunctions);
         } catch (Throwable failure) {
             abort("blockUntilDone", failure);
         } finally {

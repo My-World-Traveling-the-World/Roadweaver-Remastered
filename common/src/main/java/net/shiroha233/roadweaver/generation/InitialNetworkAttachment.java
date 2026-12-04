@@ -34,26 +34,34 @@ final class InitialNetworkAttachment {
     private static final int MAX_PER_ROUTE = 3;
     private static final int MAX_PER_BATCH = 8;
     private static final int MIN_ANCHOR_SPACING = 16;
+    private static final int MIN_NEW_BLOCKS_SAVED = 32;
+    private static final double MAX_TOTAL_DETOUR = 1.25;
 
     private InitialNetworkAttachment() {}
 
     record Candidate(StructureConnection original, StructureConnection branch, PlannedPathKey donor,
-                     long savedDonor, BlockPos anchor, double score) {}
+                     long savedDonor, BlockPos anchor, double score, double donorLength) {}
 
-    /** 在整路重算前先用已验收主路；每轮限量，避免借道失败又重采整张网。 */
+    /** 先处理直达失败的边，再试能明显减少新建工程的成路。两类候选共用同一预算。 */
     static Map<PlannedPathKey, Candidate> run(ServerLevel level, List<StructureConnection> pending,
-            List<StructureConnection> current, List<RoadData> generated, Map<PlannedPathKey, GenResult> resolved,
+            List<StructureConnection> requested, List<StructureConnection> current,
+            List<RoadData> generated, Map<PlannedPathKey, GenResult> resolved,
             int step, int radius) throws InterruptedException, ExecutionException {
-        if (pending.isEmpty() || radius <= 0) return Map.of();
+        if (radius <= 0) return Map.of();
         var occupied = new HashSet<PlannedPathKey>();
         for (var edge : current) occupied.add(PlannedPathKey.of(edge));
+        var comparisons = new LinkedHashSet<>(pending);
+        comparisons.addAll(requested);
         var proposed = new ArrayList<Candidate>();
         int inspected = 0;
-        for (var edge : pending) {
+        for (var edge : comparisons) {
             if (proposed.size() >= MAX_PER_BATCH || inspected++ >= MAX_PER_BATCH) break;
             if (ConnectionDeletionService.shouldAbort(level, edge)
                     || RoadGenerationService.isPlayerRouteSafe(level, edge)) continue;
             var donors = new LinkedHashSet<>(generated);
+            var direct = directRoad(edge, resolved);
+            boolean compareDirect = direct != null && !direct.hasProtectedGap();
+            if (compareDirect && direct.roadSegmentList().size() < MIN_NEW_BLOCKS_SAVED + 8) continue;
             var saved = new HashSet<Long>();
             for (var target : List.of(edge.from(), edge.to())) {
                 var roads = awaitInitialFuture(level, RoadShardStorage.queryRectAsync(level,
@@ -63,8 +71,11 @@ final class InitialNetworkAttachment {
             }
             var options = candidates(edge, donors, saved, radius);
             int before = proposed.size();
+            double directLength = compareDirect ? length(direct) : 0;
             for (var candidate : options) {
                 if (proposed.size() >= MAX_PER_BATCH) break;
+                double lowerBound = distance(candidate.branch().from(), candidate.anchor());
+                if (compareDirect && !worthReplacing(directLength, lowerBound, candidate.donorLength())) continue;
                 if (occupied.add(PlannedPathKey.of(candidate.branch()))) proposed.add(candidate);
             }
             LOGGER.info("【开局规划借道筛选】 [ROAD-ATTACH-OPTIONS] from={} to={} donors={} eligible={} submitted={}",
@@ -86,20 +97,37 @@ final class InitialNetworkAttachment {
             drafts = InitialRouteSubmitOps.submitAndCollectAtStep(level, branches, step);
         }
         var accepted = new HashMap<PlannedPathKey, Candidate>();
+        var acceptedCosts = new HashMap<PlannedPathKey, Double>();
+        var proposedDonors = new HashSet<PlannedPathKey>();
+        for (var candidate : proposed) proposedDonors.add(candidate.donor());
         for (var candidate : proposed) {
             var originalKey = PlannedPathKey.of(candidate.original());
             var branchKey = PlannedPathKey.of(candidate.branch());
             var result = drafts.results().get(branchKey);
             RoadData branch = result == null ? null : result.road();
-            String reason = accepted.containsKey(originalKey) ? "preferred_candidate_already_selected"
-                    : branch == null ? "no_buildable_branch"
+            RoadData direct = directRoad(candidate.original(), resolved);
+            boolean compareDirect = direct != null && !direct.hasProtectedGap();
+            double directLength = compareDirect ? length(direct) : 0;
+            double branchLength = branch == null ? Double.POSITIVE_INFINITY : length(branch);
+            double cost = cost(branchLength, candidate.donorLength());
+            String reason = branch == null ? "no_buildable_branch"
                     : branch.hasProtectedGap() ? "branch_protected_gap"
-                    : !matchesBranch(branch, candidate) ? "branch_anchor_mismatch" : "selected";
-            LOGGER.info("【开局规划借道结果】 [ROAD-ATTACH-CANDIDATE] from={} to={} anchor={} donor={} score={} reason={} conflict={}",
+                    : !matchesBranch(branch, candidate) ? "branch_anchor_mismatch"
+                    : compareDirect && proposedDonors.contains(ownerKey(direct)) ? "direct_used_as_donor"
+                    : compareDirect && !worthReplacing(directLength, branchLength, candidate.donorLength()) ? "direct_preferred"
+                    : cost >= acceptedCosts.getOrDefault(originalKey, Double.POSITIVE_INFINITY) ? "better_branch_exists"
+                    : "shortlisted";
+            LOGGER.info("【开局规划借道结果】 [ROAD-ATTACH-CANDIDATE] from={} to={} anchor={} donor={} directLength={} branchLength={} donorLength={} reason={} conflict={}",
                     candidate.original().from(), candidate.original().to(), candidate.anchor(), candidate.donor(),
-                    candidate.score(), reason, result == null ? null : result.profileConflict());
-            if (!"selected".equals(reason)) continue;
+                    directLength, branchLength, candidate.donorLength(), reason, result == null ? null : result.profileConflict());
+            if (!"shortlisted".equals(reason)) continue;
             accepted.put(originalKey, candidate);
+            acceptedCosts.put(originalKey, cost);
+        }
+        for (var entry : accepted.entrySet()) {
+            var originalKey = entry.getKey();
+            var candidate = entry.getValue();
+            RoadData branch = drafts.results().get(PlannedPathKey.of(candidate.branch())).road();
             resolved.put(originalKey, new GenResult(originalKey, candidate.branch(),
                     RoadGenerationService.InitialTaskResult.COMPLETED, branch));
             generated.add(branch);
@@ -109,6 +137,30 @@ final class InitialNetworkAttachment {
         InitialGenerationProgressTracker.settleRoutePhase(phase, accepted.size(), proposed.size() - accepted.size(),
                 0, 0, "finished");
         return Map.copyOf(accepted);
+    }
+
+    private static RoadData directRoad(StructureConnection edge, Map<PlannedPathKey, GenResult> resolved) {
+        var result = resolved.get(PlannedPathKey.of(edge));
+        if (result == null || result.road() == null || !result.road().hasOwnerPair()) return null;
+        return ownerKey(result.road()).equals(flatKey(edge)) ? result.road() : null;
+    }
+
+    static boolean worthReplacing(double direct, double branch, double donor) {
+        // 留出明显的新建量差额，避免为省几格把玩家导向长距离绕路。
+        return direct - branch >= MIN_NEW_BLOCKS_SAVED && branch + donor <= direct * MAX_TOTAL_DETOUR;
+    }
+
+    private static double cost(double branch, double donor) {
+        return branch + (branch + donor) * 0.5;
+    }
+
+    private static double length(RoadData road) {
+        double length = 0;
+        var stations = road.roadSegmentList();
+        for (int i = 1; i < stations.size(); i++) {
+            length += distance(stations.get(i - 1).middlePos(), stations.get(i).middlePos());
+        }
+        return length;
     }
 
     /** 按新建支路定采样范围，不能为几个路口重新采出生点全域。 */
@@ -168,7 +220,7 @@ final class InitialNetworkAttachment {
             if (newLength + remaining > direct * 1.75 || newLength >= direct) continue;
             // 以原路所有者键和实际定稿高度分别验收，避免把坐标对象携带的地表 Y 当成路面。
             var branch = new StructureConnection(source.atY(0), anchor.atY(0), ConnectionStatus.PLANNED);
-            found.add(new Candidate(original, branch, key, savedDonor, anchor, newLength + (newLength + remaining) * 0.5));
+            found.add(new Candidate(original, branch, key, savedDonor, anchor, cost(newLength, remaining), remaining));
         }
     }
 
@@ -222,7 +274,41 @@ final class InitialNetworkAttachment {
         return rejected;
     }
 
-    private static PlannedPathKey flatKey(StructureConnection edge) {
+    static Set<PlannedPathKey> discardAlternatives(List<RoadData> finalRoads, Iterable<Candidate> attachments,
+                                                   LongFunction<RoadData> saved) {
+        var discarded = rejectUnconnected(finalRoads, attachments, saved);
+        for (var candidate : attachments) {
+            // 借道最终通过才删除原直达线；备选没通过时仍可下发已经终验的原线。
+            if (!discarded.contains(flatKey(candidate.branch()))) discarded.add(flatKey(candidate.original()));
+        }
+        return discarded;
+    }
+
+    static Set<PlannedPathKey> provisionalEdges(Iterable<Candidate> attachments) {
+        var edges = new HashSet<PlannedPathKey>();
+        for (var candidate : attachments) {
+            // 两个备选还未决定，不能让其它道路在批量合并时依赖其中任何一条。
+            edges.add(flatKey(candidate.original()));
+            edges.add(flatKey(candidate.branch()));
+        }
+        return edges;
+    }
+
+    static List<StructureConnection> publishedJunctions(Iterable<Candidate> attachments, PersistedBatch persisted) {
+        var junctions = new ArrayList<StructureConnection>();
+        for (var candidate : attachments) {
+            var branch = candidate.branch();
+            var key = flatKey(branch);
+            if (!persisted.edges().contains(key) || persisted.protectedEdges().contains(key)) continue;
+            var original = candidate.original();
+            var goal = branch.from().equals(original.from().atY(0)) ? original.to() : original.from();
+            // 主路的所有者边不会在接点拆开，用已验收的共用路段补齐统计图。
+            junctions.add(new StructureConnection(candidate.anchor(), goal, ConnectionStatus.COMPLETED));
+        }
+        return junctions;
+    }
+
+    static PlannedPathKey flatKey(StructureConnection edge) {
         return PlannedPathKey.of(edge.from().atY(0), edge.to().atY(0));
     }
 
