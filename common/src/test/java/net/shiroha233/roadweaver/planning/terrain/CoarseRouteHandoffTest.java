@@ -8,6 +8,7 @@ import net.shiroha233.roadweaver.bridge.BandPathfinder;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.planning.terrain.CoarseSurfacePreferenceTest.Field;
@@ -55,6 +56,46 @@ final class CoarseRouteHandoffTest {
         assertEquals(attempts.getLast(), search.path());
         assertEquals(exit, search.path().getLast());
         assertTrue(search.expanded() <= 10_000);
+    }
+
+    @Test void coarseClimbCanReturnAboveItsFirstPassButNeedsRoomForBothRoadLegs() {
+        var grid = config().forCoarseDetourDisk();
+        grid.setPathGridStep(4);
+        // 低线从西向东经过交点，沿北侧折返，再从高线向南经过同列。
+        var start = new BlockPos(4, 64, 0);
+        var exit = new BlockPos(20, 88, 8);
+        var terrain = new Field((x, z) -> {
+            if (z == 0 && x >= 4 && x <= 40) return x == 20 ? 82 : 64 + (x - 4) / 2;
+            if (x == 40 && z >= -16 && z <= 0 || z == -16 && x >= 20 && x <= 40) return 86;
+            if (x == 20 && z >= -16 && z <= 8) return 87;
+            return 400;
+        }, false);
+        // 山体占住交点四个斜角，使一次普通转向不能偷走折返后的通道。
+        var ban = CorridorBan.NONE;
+        for (int x : new int[]{18, 22}) {
+            for (int z : new int[]{-2, 2}) ban = ban.withVillageBox(new BoundingBox(x, 0, z, x, 255, z));
+        }
+        grid.setCorridorBan(ban);
+        var appearance = ConfigService.get().roadAppearance();
+        int width = appearance.roadWidth();
+        int previousClearance = appearance.tunnelClearHeight();
+        try {
+            appearance.setRoadWidth(3);
+            appearance.setTunnelClearHeight(3);
+            var search = CoarseHeightAwarePlanner.findCoarseClimb(null, start, exit, terrain, grid, 30_000, 12,
+                    path -> true);
+            assertNotNull(search.path(), search::outcome);
+            var decks = search.path().stream().filter(p -> p.getX() == 20 && p.getZ() == 0).toList();
+            assertEquals(2, decks.size());
+            assertTrue(decks.getLast().getY() - decks.getFirst().getY() >= 8);
+
+            appearance.setTunnelClearHeight(18);
+            assertNull(CoarseHeightAwarePlanner.findCoarseClimb(null, start, exit, terrain, grid, 30_000, 12,
+                    path -> true).path(), "更高洞顶与上层坡面相冲突");
+        } finally {
+            appearance.setTunnelClearHeight(previousClearance);
+            appearance.setRoadWidth(width);
+        }
     }
 
     @Test void failedClimbReportsTheUnsampledEdgeItTriedToEnter() {

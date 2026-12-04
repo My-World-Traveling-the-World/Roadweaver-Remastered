@@ -210,6 +210,7 @@ final class CoarseHeightAwarePlanner {
         // 缺坡路线允许折返。先按还要爬多高估算剩余行程，避免预算都花在出口附近的短路径上。
         double climbGrade = !surfaceOnly && extraClimb > 0.0D ? maxRisePerBlock : 0.0D;
         boolean needsDistinctCenterline = singleBlockStations || climbGrade > 0.0D || avoidBuildings && !surfaceOnly;
+        boolean compareFoldVolumes = !surfaceOnly && !dryApproach && config.coarseDetourDisk() && needsDistinctCenterline;
         // 接坡预算有限，优先展开已经贴近固定村口高度的候选，避免状态耗在绕低谷。
         double heuristicWeight = Math.max(dryApproach ? PINNED_APPROACH_HEURISTIC_WEIGHT : 0.5D,
                 config.heuristicWeight());
@@ -338,8 +339,12 @@ final class CoarseHeightAwarePlanner {
                     firstDepth = layers.firstReachableDepth(top, current.high + riseBudget, fill);
                     lastDepth = layers.lastReachableDepth(top, current.low - riseBudget);
                 }
-                // 在写入最优状态前剔除重复列，否则短回环会先占位置，合法的折返到不了出口。
-                if (firstDepth > lastDepth || needsDistinctCenterline && current.revisitsCenterline(nextX, nextZ)) continue;
+                // 平面和逐格短接坡仍拒绝回访。粗三维候选要等下一站的高程区间确定再比较施工体积。
+                if (firstDepth > lastDepth || !compareFoldVolumes && needsDistinctCenterline
+                        && current.revisitsCenterline(nextX, nextZ)) continue;
+                var fold = compareFoldVolumes ? current.foldLimits(nextX, nextZ, horizontal, roadRadius, foldClearance)
+                        : FoldLimits.UNBOUNDED;
+                if (fold.floor() > fold.ceiling()) continue;
                 // 同一列的各个洞身高程共用水文，只有保护体积随高度变化。
                 double waterPenalty = 0.0D;
                 boolean sampledWater = false;
@@ -349,10 +354,7 @@ final class CoarseHeightAwarePlanner {
                     // 传递前面整条路径的可达高程区间，不能每过一站就重新领取量化余量。
                     int low = Math.max(nextY, current.low - riseBudget);
                     int high = Math.min(surfaceTop, current.high + riseBudget);
-                    if (low > high) continue;
-                    if (!surfaceOnly && !dryApproach && config.coarseDetourDisk() && needsDistinctCenterline
-                            && current.conflictsWithEarlierLeg(nextX, nextZ, low, high,
-                            roadRadius, foldClearance)) continue;
+                    if (low > high || low < fold.floor() || high > fold.ceiling()) continue;
                     int rise = Math.max(0, Math.max(nextY - current.high, current.low - surfaceTop));
                     int slopeExcess = 0;
                     if (singleBlockStations) {
@@ -553,18 +555,43 @@ final class CoarseHeightAwarePlanner {
             return false;
         }
 
-        private boolean conflictsWithEarlierLeg(int nextX, int nextZ, int nextLow, int nextHigh,
-                                                int roadRadius, int clearance) {
+        private FoldLimits foldLimits(int nextX, int nextZ, double edgeLength, int roadRadius, int clearance) {
             int width = roadRadius * 2;
-            double edgeLength = Math.hypot(nextX - x, nextZ - z);
-            for (Node node = this; node != null && nextX >= node.minX - width && nextX <= node.maxX + width
-                    && nextZ >= node.minZ - width && nextZ <= node.maxZ + width; node = node.parent) {
-                double direct = Math.hypot(nextX - node.x, nextZ - node.z);
-                // 相邻站在同一坡面上共列属于正常接坡，绕出一个路幅再回来才是另一条路腿。
-                if (direct > width || length + edgeLength - node.length <= direct + 2.0 * width) continue;
-                if (overlappingFoldHeights(nextLow, nextHigh, node.low, node.high, clearance)) return true;
+            int lowX = Math.min(x, nextX), highX = Math.max(x, nextX);
+            int lowZ = Math.min(z, nextZ), highZ = Math.max(z, nextZ);
+            int floor = Integer.MIN_VALUE, ceiling = Integer.MAX_VALUE;
+            for (Node node = this; node != null && highX >= node.minX - width && lowX <= node.maxX + width
+                    && highZ >= node.minZ - width && lowZ <= node.maxZ + width; node = node.parent) {
+                Node before = node.parent;
+                int fromX = before == null ? node.x : before.x;
+                int fromZ = before == null ? node.z : before.z;
+                int gap = Math.max(Math.max(lowX - Math.max(node.x, fromX), Math.min(node.x, fromX) - highX),
+                        Math.max(lowZ - Math.max(node.z, fromZ), Math.min(node.z, fromZ) - highZ));
+                if (gap > width) continue;
+                boolean sameColumn = node.x == nextX && node.z == nextZ;
+                boolean crosses = gap <= 0 && before != null
+                        && crossesEdge(x, z, nextX, nextZ, node.x, node.z, fromX, fromZ);
+                // 连续坡面本来就会重叠一个路幅，回到旧列或直接穿过旧中心线时没有这个豁免。
+                if (!sameColumn && !crosses && (length + edgeLength - node.length
+                        <= Math.hypot(nextX - node.x, nextZ - node.z) + 2.0 * width
+                        || !withinRoadWidth(nextX, nextZ, node, before, width))) continue;
+                int oldLow = before == null ? node.low : Math.min(node.low, before.low);
+                int oldHigh = before == null ? node.high : Math.max(node.high, before.high);
+                // 同一方向的所有候选高程共用这次历史路腿扫描。新边须整个留在旧边下方或上方。
+                if (overlappingFoldHeights(low, high, oldLow, oldHigh, clearance)) return FoldLimits.BLOCKED;
+                if (low > oldHigh) floor = Math.max(floor, oldHigh + clearance);
+                else ceiling = Math.min(ceiling, oldLow - clearance);
             }
-            return false;
+            return floor == Integer.MIN_VALUE && ceiling == Integer.MAX_VALUE
+                    ? FoldLimits.UNBOUNDED : new FoldLimits(floor, ceiling);
+        }
+
+        private boolean withinRoadWidth(int nextX, int nextZ, Node node, Node before, int width) {
+            double widthSquared = (double) width * width;
+            if (distanceSquaredToEdge(node.x, node.z, x, z, nextX, nextZ) <= widthSquared) return true;
+            return before != null && (distanceSquaredToEdge(before.x, before.z, x, z, nextX, nextZ) <= widthSquared
+                    || distanceSquaredToEdge(x, z, before.x, before.z, node.x, node.z) <= widthSquared
+                    || distanceSquaredToEdge(nextX, nextZ, before.x, before.z, node.x, node.z) <= widthSquared);
         }
 
         private int x() { return x; }
@@ -581,6 +608,33 @@ final class CoarseHeightAwarePlanner {
 
     static boolean overlappingFoldHeights(int aLow, int aHigh, int bLow, int bHigh, int clearance) {
         return Math.max(aLow, bLow) - Math.min(aHigh, bHigh) < clearance;
+    }
+
+    private record FoldLimits(int floor, int ceiling) {
+        private static final FoldLimits UNBOUNDED = new FoldLimits(Integer.MIN_VALUE, Integer.MAX_VALUE);
+        private static final FoldLimits BLOCKED = new FoldLimits(1, 0);
+    }
+
+    private static boolean crossesEdge(int ax, int az, int bx, int bz, int cx, int cz, int dx, int dz) {
+        // 接入村界的边不一定贴粗网格，共享转弯顶点也不算两条中心线互穿。
+        int c = sideOfEdge(ax, az, bx, bz, cx, cz);
+        int d = sideOfEdge(ax, az, bx, bz, dx, dz);
+        if (c * d >= 0) return false;
+        return sideOfEdge(cx, cz, dx, dz, ax, az) * sideOfEdge(cx, cz, dx, dz, bx, bz) < 0;
+    }
+
+    private static int sideOfEdge(int ax, int az, int bx, int bz, int x, int z) {
+        return Long.signum(((long) bx - ax) * ((long) z - az) - ((long) bz - az) * ((long) x - ax));
+    }
+
+    private static double distanceSquaredToEdge(int x, int z, int fromX, int fromZ, int toX, int toZ) {
+        double dx = (double) toX - fromX, dz = (double) toZ - fromZ;
+        double px = (double) x - fromX, pz = (double) z - fromZ;
+        double lengthSquared = dx * dx + dz * dz;
+        if (lengthSquared == 0) return px * px + pz * pz;
+        double progress = Math.clamp((px * dx + pz * dz) / lengthSquared, 0.0, 1.0);
+        double offsetX = px - progress * dx, offsetZ = pz - progress * dz;
+        return offsetX * offsetX + offsetZ * offsetZ;
     }
 
     private record Corridor(int startX, int startZ, int goalX, int goalZ,
