@@ -23,6 +23,40 @@ import java.util.stream.IntStream;
 
 public final class DiagonalPavementGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void loadedPortalExcavationRejectsLavaAboveTheWalkingClearance(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(624, 0, -624));
+        level.getChunk(chunk.x, chunk.z);
+        var start = new BlockPos(chunk.getMinBlockX() + 4, level.getMinBuildHeight() + 20, chunk.getMinBlockZ() + 7);
+        var centers = IntStream.range(0, 5).mapToObj(start::east).toList();
+        var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(),
+                PathPostProcessor.rasterizeStations(centers, 3),
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)),
+                centers.stream().map(BlockPos::getY).toList(), 1901L, 1902L);
+        int walkingClearance = net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder.clearHeight();
+        var lava = start.above(walkingClearance + 2);
+        // 岩浆位于平常可通行净空以外，但在洞口削到地表之前必须经过这一格。
+        level.setBlock(lava, Blocks.LAVA.defaultBlockState(), 2);
+        try {
+            if (RoadFluidClearance.firstHazard(level, start, walkingClearance) != null) {
+                helper.fail("夹具要求岩浆高于普通净空");
+            }
+            var sampled = new net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache();
+            var result = net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator.validate(level, road, sampled, null);
+            if (result.safe() || !RoadFluidClearance.REFUSAL.equals(result.reason())
+                    || !lava.equals(result.collision().position()) || result.collision().segmentIndex() != 0) {
+                helper.fail("规划遗漏洞口明挖区域内的岩浆 " + result);
+            }
+        } finally {
+            level.setBlock(lava, Blocks.AIR.defaultBlockState(), 2);
+        }
+        if (net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.firstLoadedPortalFluid(level, road) != null) {
+            helper.fail("岩浆移除后不能继续拒绝洞口");
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void lavaBesideOrdinaryCutCannotLeaveASignedOffRoad(GameTestHelper helper) {
         var level = helper.getLevel();
         var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(896, 0, -896));

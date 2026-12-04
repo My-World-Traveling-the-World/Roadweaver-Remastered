@@ -82,6 +82,44 @@ public final class TunnelStationRoles {
         return spanPlan(level, road, centers, profile, new Span(first, last)).isPortal(index);
     }
 
+    public record PortalFluid(int station, BlockPos position) {}
+
+    public static PortalFluid firstLoadedPortalFluid(ServerLevel level, RoadData road) {
+        if (!PlannedSectionBuilder.hasTunnel(road)) return null;
+        var centers = road.roadSegmentList().stream().map(section -> section.middlePos()).toList();
+        var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(road, 0);
+        for (var item : road.spans()) {
+            var span = PlannedSectionBuilder.tunnelRange(centers, item);
+            if (span == null) continue;
+            for (int station = span.start(); station <= span.end(); station++) {
+                if (masks.protectedGapAt(station) || masks.networkReuseAt(station)) continue;
+                var center = centers.get(station);
+                // 用洞口和旁边施工列的最大外扩预筛，避免为未加载地形创建断面。
+                int margin = road.width() + 4;
+                if (!hasLoadedChunkNear(level, center, margin)) continue;
+                var section = PlannedSectionBuilder.plannedSection(road.roadSegmentList().get(station),
+                        station, centers, profile, span.start());
+                if (section == null) continue;
+                var fluid = PortalSafetyRules.firstLoadedPortalFluid(level, section);
+                // 只在有流体时复核是否为明挖角色。密封洞顶外的流体不应拒绝洞身。
+                if (fluid != null && spanPlan(level, road, centers, profile, span).isPortal(station)) {
+                    return new PortalFluid(station, fluid);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasLoadedChunkNear(ServerLevel level, BlockPos center, int margin) {
+        for (int cz = (center.getZ() - margin) >> 4; cz <= (center.getZ() + margin) >> 4; cz++) {
+            for (int cx = (center.getX() - margin) >> 4; cx <= (center.getX() + margin) >> 4; cx++) {
+                if (level.getChunkSource().getChunkNow(cx, cz) != null) return true;
+            }
+        }
+        return false;
+    }
+
     /** 定稿复用保护终验已经算出的断面，避免为确认明挖再读取一次原地形。 */
     static boolean isOpenCutOnly(ServerLevel level, RoadData road, List<BlockPos> centers,
                                  int[] profile, Span span) {

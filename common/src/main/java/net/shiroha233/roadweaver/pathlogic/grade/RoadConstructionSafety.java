@@ -10,6 +10,8 @@
 
 package net.shiroha233.roadweaver.pathlogic.grade;
 
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionGround;
+
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import net.shiroha233.roadweaver.config.ModConfig;
@@ -111,20 +113,10 @@ public final class RoadConstructionSafety {
 
     /** 返回实地上方可施工高度，树冠不作为路基。 */
     public static int terrainHeight(WorldGenLevel world, int x, int z) {
-        int minY = world.getMinBuildHeight();
         int top = Math.max(
                 world.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z),
                 world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z)) - 1;
-        if (top < minY) return minY;
-
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos(x, top, z);
-        if (!world.getBlockState(cursor).getFluidState().isEmpty()) return top + 1;
-        for (int y = top, lower = Math.max(minY, top - 128); y >= lower; y--) {
-            cursor.setY(y);
-            BlockState state = world.getBlockState(cursor);
-            if (isGround(state)) return y + 1;
-        }
-        return Math.max(minY, top + 1);
+        return ConstructionGround.height(world, x, z, top, world.getMinBuildHeight());
     }
 
     /** 岩层覆土使用海床与实地判据，不把整段水深算成石头厚度。 */
@@ -137,7 +129,7 @@ public final class RoadConstructionSafety {
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos(x, top, z);
         for (int y = top, lower = Math.max(minY, top - 128); y >= lower; y--) {
             cursor.setY(y);
-            if (isGround(world.getBlockState(cursor))) return y + 1;
+            if (ConstructionGround.isGround(world.getBlockState(cursor))) return y + 1;
         }
         return Math.max(minY, top + 1);
     }
@@ -167,7 +159,7 @@ public final class RoadConstructionSafety {
                 cursor.setY(y);
                 var state = world.getBlockState(cursor);
                 if (!state.getFluidState().isEmpty()) break;
-                if (isGround(state)) {
+                if (ConstructionGround.isGround(state)) {
                     result[i] = y + 1;
                     break;
                 }
@@ -921,11 +913,6 @@ public final class RoadConstructionSafety {
                 || (fluidId != null && fluidId.getNamespace().contains("stream"));
     }
 
-    private static boolean isGround(BlockState state) {
-        if (state.isAir() || !state.getFluidState().isEmpty() || state.is(BlockTags.LOGS) || state.is(BlockTags.LEAVES)) return false;
-        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
-        return state.blocksMotion() && (id == null || !"tanshugetrees".equals(id.getNamespace()));
-    }
 
     static boolean isProtectedState(BlockState state) {
         if (state.isAir()) return false;

@@ -71,6 +71,14 @@ public final class FinalRoadWaterValidator {
                     -1, null, Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE, null,
                     "invalid_road"));
         }
+        var portalFluid = net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.firstLoadedPortalFluid(level, road);
+        if (portalFluid != null) {
+            // 与普通净空冲突共用不可留缺口的拒绝类型，细分来源以便从日志区分洞口清障。
+            int station = portalFluid.station();
+            return ValidationResult.failure("non_water_fluid_in_clearance",
+                    new Collision(station, portalFluid.position(), road.targetY().get(station),
+                            Integer.MIN_VALUE, Integer.MIN_VALUE, SpanType.TUNNEL, "loaded_portal_excavation_fluid"));
+        }
 
         LinkedHashMap<Long, BlockPos> positions = new LinkedHashMap<>();
         for (RoadSegmentPlacement segment : road.roadSegmentList()) {

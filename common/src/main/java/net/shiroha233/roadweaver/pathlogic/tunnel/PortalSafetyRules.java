@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionGround;
 import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.core.Road;
@@ -207,8 +208,7 @@ final class PortalSafetyRules {
                     return SafetyCheck.failure("unavailable-loaded-portal-column", column);
                 }
                 int terrain = TunnelReadTiming.terrain(world, column.getX(), column.getZ());
-                int clearTo = Math.min(MAX_PORTAL_CLEAR_HEIGHT,
-                        Math.max(clearHeight(), terrain - column.getY() + 1));
+                int clearTo = portalClearHeight(terrain, column.getY());
                 if (column.getY() < world.getMinBuildHeight()
                         || column.getY() + clearTo >= world.getMaxBuildHeight()) {
                     return SafetyCheck.failure("invalid-portal-height", column);
@@ -216,8 +216,8 @@ final class PortalSafetyRules {
                 int fromDy = section.isRoadColumn(column) ? 0 : 1;
                 for (int dy = fromDy; dy <= clearTo; dy++) {
                     BlockPos volume = column.above(dy);
-                    if (!TunnelReadTiming.block(world, volume).getFluidState().isEmpty()
-                            && !TunnelReadTiming.block(world, volume).getFluidState().is(FluidTags.WATER)) {
+                    var fluid = TunnelReadTiming.block(world, volume).getFluidState();
+                    if (!fluid.isEmpty() && !fluid.is(FluidTags.WATER)) {
                         return SafetyCheck.failure("fluid-in-portal", volume);
                     }
                 }
@@ -233,6 +233,24 @@ final class PortalSafetyRules {
         } catch (RuntimeException unavailableWorldgenColumn) {
             return SafetyCheck.failure("unavailable-portal-column", section.lantern());
         }
+    }
+
+    /** 读取明挖断面实际会触碰的已加载列；洞顶之外的流体不属于本次清障。 */
+    static BlockPos firstLoadedPortalFluid(ServerLevel level, PlannedSection section) {
+        for (var column : section.interior()) {
+            int x = column.getX(), z = column.getZ(), roadY = column.getY();
+            var chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+            if (chunk == null) continue;
+            int terrainY = ConstructionGround.loadedHeight(chunk, x, z);
+            int top = Math.min(chunk.getMaxBuildHeight() - 1, roadY + portalClearHeight(terrainY, roadY));
+            int first = Math.max(chunk.getMinBuildHeight(), roadY + (section.isRoadColumn(column) ? 0 : 1));
+            var cursor = column.mutable();
+            for (int y = first; y <= top; y++) {
+                var fluid = chunk.getFluidState(cursor.setY(y));
+                if (!fluid.isEmpty() && !fluid.is(FluidTags.WATER)) return cursor.immutable();
+            }
+        }
+        return null;
     }
 
     static SafetyCheck junctionSafe(WorldGenLevel world, RoadData road, PlannedSection section,

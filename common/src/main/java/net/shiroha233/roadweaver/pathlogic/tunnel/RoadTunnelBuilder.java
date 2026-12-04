@@ -74,6 +74,11 @@ public final class RoadTunnelBuilder {
     /** 顶板在净空上方一格封口，避免将可步行净空算入实体屋顶。 */
     public static int roofOffset() { return clearHeight() + 1; }
 
+    /** 明挖净空随地表抬升。终验和施工共用上限，以便提前排查会随开挖暴露的流体。 */
+    static int portalClearHeight(int terrainY, int roadY) {
+        return Math.min(MAX_PORTAL_CLEAR_HEIGHT, Math.max(clearHeight(), terrainY - roadY + 1));
+    }
+
     /** 覆土决定密封或开放口部，不能把地表薄层一律封成洞体。 */
     public static int minOverburden() { return roofOffset() + 1; }
     /** 顶板与开放水之间保留实岩层；海床高度须先扣顶板偏移再扣覆土，不能把水当岩石。
