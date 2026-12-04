@@ -152,14 +152,14 @@ pipeline -> metric                             6
 pipeline -> topology                           10
 # 开局采样会话持有桥接层的短期复用对象；只跨开局两次粗规划，不进入游玩期。
 planning -> bridge                             5
-planning -> compat                             12
-planning -> config                             75
+planning -> compat                             13
+planning -> config                             76
 planning -> core                               98
 planning -> generation                         30
 planning -> map                                5
 planning -> metric                             3
 planning -> network                            5
-planning -> pathfinding                        58
+planning -> pathfinding                        60
 planning -> pathlogic                          84
 planning -> persistence                        29
 planning -> pipeline                           2

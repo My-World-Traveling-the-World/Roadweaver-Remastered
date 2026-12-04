@@ -54,6 +54,28 @@ final class CoarseRouteHandoffTest {
         assertNull(window.splice(raised, roofClear, 4, 8));
     }
 
+    @Test void lockedEntryProbesOnlyItsNeighborsBeforeSpendingTheCoarseBudget() {
+        var goal = new BlockPos(21, 88, -3);
+        var terrain = new Field((x, z) -> 79, false);
+        var usable = new BlockPos(24, 0, -4);
+        var sampled = new java.util.HashSet<BlockPos>();
+        var check = CoarseClimbLanding.check(terrain, goal, 4, false, 0.5, 12, 3, pos -> {
+            sampled.add(pos);
+            return dry(pos.equals(usable) ? 84 : 79);
+        });
+        assertFalse(check.blocked());
+        assertEquals(java.util.Set.of(new BlockPos(20, 0, -4), new BlockPos(20, 0, 0),
+                usable, new BlockPos(24, 0, 0)), sampled);
+        assertEquals(4, check.sampled());
+        assertEquals(84, check.terrain().height(usable.getX(), usable.getZ()));
+        assertEquals(79, check.terrain().height(28, -4));
+        assertTrue(CoarseClimbLanding.check(terrain, goal, 4, false, 0.5, 12, 3, pos -> dry(79)).blocked());
+        assertFalse(CoarseClimbLanding.check(terrain, goal, 4, false, 0.5, 12, 3, pos -> null).blocked());
+        var alreadyReachable = new Field((x, z) -> 85, false);
+        assertSame(alreadyReachable, CoarseClimbLanding.check(alreadyReachable, goal, 4, false, 0.5, 12, 3,
+                pos -> fail("可接的粗入口不触发精采")).terrain());
+    }
+
     @Test void rejectedCoarseClimbKeepsTheQueueForADifferentApproach() {
         var grid = config();
         grid.setPathGridStep(2);

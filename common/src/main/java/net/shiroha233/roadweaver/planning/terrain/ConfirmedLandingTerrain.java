@@ -2,15 +2,22 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import java.util.List;
+import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 
-record ConfirmedLandingTerrain(PathTerrainField delegate, BlockPos entry, BlockPos exit) implements PathTerrainField {
+record ConfirmedLandingTerrain(PathTerrainField delegate, BlockPos entry, BlockPos exit,
+                               Map<Long, BlockPos> approach) implements PathTerrainField {
+    ConfirmedLandingTerrain(PathTerrainField delegate, BlockPos entry, BlockPos exit) {
+        this(delegate, entry, exit, Map.of());
+    }
+
     private BlockPos at(int x, int z) {
         if (covers(entry, x, z)) return entry;
-        return covers(exit, x, z) ? exit : null;
+        if (covers(exit, x, z)) return exit;
+        return approach.isEmpty() ? null : approach.get(BlockPos.asLong(x, 0, z));
     }
 
     private static boolean covers(BlockPos pin, int x, int z) {
@@ -24,8 +31,8 @@ record ConfirmedLandingTerrain(PathTerrainField delegate, BlockPos entry, BlockP
     }
 
     private void pin(BlockPos station, int index, int[] profile) {
-        BlockPos confirmed = at(station.getX(), station.getZ());
-        if (confirmed != null) profile[index] = confirmed.getY();
+        if (covers(entry, station.getX(), station.getZ())) profile[index] = entry.getY();
+        else if (covers(exit, station.getX(), station.getZ())) profile[index] = exit.getY();
     }
 
     @Override public int seaLevel() { return delegate.seaLevel(); }
@@ -33,7 +40,9 @@ record ConfirmedLandingTerrain(PathTerrainField delegate, BlockPos entry, BlockP
     @Override public int step() { return delegate.step(); }
     @Override public int verticalSampleStep() { return delegate.verticalSampleStep(); }
     @Override public Holder<Biome> biome(int x, int z) { return delegate.biome(x, z); }
-    @Override public boolean hasAccurateSample(int x, int z) { return delegate.hasAccurateSample(x, z); }
+    @Override public boolean hasAccurateSample(int x, int z) {
+        return approach.containsKey(BlockPos.asLong(x, 0, z)) || delegate.hasAccurateSample(x, z);
+    }
     // 村口是旱地仍可紧邻水岸，邻近水域的避让代价应继续生效。
     @Override public boolean isNearWater(int x, int z, int distance) { return delegate.isNearWater(x, z, distance); }
 

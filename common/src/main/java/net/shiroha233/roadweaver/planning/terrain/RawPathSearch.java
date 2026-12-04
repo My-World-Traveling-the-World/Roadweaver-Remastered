@@ -463,14 +463,18 @@ final class RawPathSearch {
                 var base = routeProfile;
                 double baseDeficit = currentDeficit;
                 var selected = new CoarseProfile[1];
-                var search = CoarseHeightAwarePlanner.findCoarseClimb(level, climb.low(), climb.high(), terrain,
+                var landing = CoarseClimbLanding.inWorld(level, cache, terrain, climb.high(), step, streams);
+                var climbTerrain = landing.terrain();
+                var search = landing.blocked()
+                        ? new CoarseHeightAwarePlanner.ClimbSearch(null, 0, 0, "locked_entry_unreachable")
+                        : CoarseHeightAwarePlanner.findCoarseClimb(level, climb.low(), climb.high(), climbTerrain,
                         config, climbStates, climb.witness().missingHeight(), approach -> {
                             // 局部接坡必须保留既定跨越。拼回整条路复核后才能结束搜索。
-                            boolean wet = approach.stream().anyMatch(pos -> terrain.isColumnWater(pos.getX(), pos.getZ()));
+                            boolean wet = approach.stream().anyMatch(pos -> climbTerrain.isColumnWater(pos.getX(), pos.getZ()));
                             var detour = wet ? null : climb.splice(base.sketch().seedCrossings(base.stations()),
                                     approach, planningRoadRadius() * 2, CoarseHeightAwarePlanner.foldClearance());
                             boolean inCorridor = detour != null && allowedByCorridor(config, detour);
-                            var candidate = inCorridor ? applyHeightAwareModes(detour, terrain, config, streams) : null;
+                            var candidate = inCorridor ? applyHeightAwareModes(detour, climbTerrain, config, streams) : null;
                             double deficit = candidate == null ? Double.NaN : candidate.sketch().gradeDeficit();
                             String decision = wet ? "new_crossing" : detour == null ? "splice_overlap_or_endpoint"
                                     : !inCorridor ? "outside_corridor" : !improvesCoarseGrade(baseDeficit, deficit)
@@ -494,10 +498,10 @@ final class RawPathSearch {
                     LOGGER.info("【粗规划缺坡段接坡已选中】 from={} to={} 原缺高={} 新缺高={}",
                             start, end, climb.witness().missingHeight(), currentDeficit);
                 }
-                LOGGER.info("【粗规划接坡候选诊断】 [ROAD-CLIMB] from={} to={} low={} high={} missingY={} expanded={} limit={} candidates={} candidateMissingY={} result={} elapsedMs={}",
+                LOGGER.info("【粗规划接坡候选诊断】 [ROAD-CLIMB] from={} to={} low={} high={} missingY={} expanded={} limit={} candidates={} candidateMissingY={} result={} elapsedMs={} entrySamples={}",
                         connection.from(), connection.to(), climb.low(), climb.high(), climb.witness().missingHeight(),
                         search.expanded(), climbStates, search.candidates(), candidate == null ? Double.NaN : currentDeficit,
-                        search.outcome(), (System.nanoTime() - climbStarted) / 1_000_000L);
+                        search.outcome(), (System.nanoTime() - climbStarted) / 1_000_000L, landing.sampled());
             } else if (config.coarseDetourDisk() && currentDeficit >= 12) {
                 // 保留未进入三维搜索的证据，避免把跨越窗口拒绝误判成算力不足。
                 LOGGER.info("【粗规划接坡窗口不可用】 [ROAD-CLIMB] from={} to={} missingY={} step={} result={}",
