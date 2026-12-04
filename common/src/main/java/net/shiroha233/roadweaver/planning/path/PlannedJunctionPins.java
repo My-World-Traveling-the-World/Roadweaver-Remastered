@@ -20,7 +20,7 @@ public final class PlannedJunctionPins implements AutoCloseable {
     }
 
     public static BlockPos end(ServerLevel level, StructureConnection connection) {
-        var pins = level == null ? null : ACTIVE.get(level);
+        var pins = level == null || connection == null ? null : ACTIVE.get(level);
         return pins == null ? null : pins.get(PlannedPathKey.of(connection));
     }
 

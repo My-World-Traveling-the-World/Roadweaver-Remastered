@@ -50,6 +50,10 @@ public final class TargetYComputation {
     /** 剖面 AB 实验窗口：允许填多高。实验参数，非生产值。 */
     private static final int PROFILE_AB_MAX_FILL = 12;
 
+    static BlockPos plannedJunctionEnd(ServerLevel level, StructureConnection connection) {
+        return net.shiroha233.roadweaver.planning.path.PlannedJunctionPins.end(level, connection);
+    }
+
     public static List<Integer> computeTargetY(ServerLevel level, List<RoadSegmentPlacement> segments,
                                                    List<RoadSpan> spans, TerrainSamplingCache cache,
                                                    PathTerrainField terrain,
@@ -160,7 +164,7 @@ public final class TargetYComputation {
                 startBoundary = crossingPreciseHeight(accurate, startCross, terrainY[0]);
                 applySingleBoundaryGrade(smoothed, 0, startBoundary);
             }
-            var junction = net.shiroha233.roadweaver.planning.path.PlannedJunctionPins.end(level, connection);
+            var junction = plannedJunctionEnd(level, connection);
             if (junction != null) {
                 // 支路只能在主路发布的标高交接，纵断面从接点向村口分配坡长。
                 endBoundary = junction.getY();

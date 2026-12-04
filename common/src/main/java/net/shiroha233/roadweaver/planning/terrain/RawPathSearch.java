@@ -14,6 +14,7 @@ import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
+import net.shiroha233.roadweaver.planning.path.PlannedJunctionPins;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.Pathfinder;
 import net.shiroha233.roadweaver.pathfinding.PathfinderFactory;
@@ -106,7 +107,7 @@ final class RawPathSearch {
         int startX = PathfindingHelper.snapToGrid(connection.from().getX(), step);
         int startZ = PathfindingHelper.snapToGrid(connection.from().getZ(), step);
         // 已定稿主路的接点不能吸到粗网格，也不能拿原地形重算路面高。
-        BlockPos junction = net.shiroha233.roadweaver.planning.path.PlannedJunctionPins.end(level, connection);
+        BlockPos junction = PlannedJunctionPins.end(level, connection);
         int endX = junction == null ? PathfindingHelper.snapToGrid(connection.to().getX(), step) : junction.getX();
         int endZ = junction == null ? PathfindingHelper.snapToGrid(connection.to().getZ(), step) : junction.getZ();
         if (!terrain.contains(startX, startZ) || !terrain.contains(endX, endZ)) {
@@ -129,15 +130,16 @@ final class RawPathSearch {
             if (ban != null && !ban.isEmpty()) {
                 return solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
             }
-            if (attract != null && !attract.isEmpty()) {
+            // 借道的主路标高来自本批定稿，不能按平面连接键套用旧粗稿。
+            if (junction != null || attract != null && !attract.isEmpty()) {
                 return solveWithVillageLandings(level, connection, config, cache, terrain,
-                        start, end, step, pathfinder, rivers, checkpoint);
+                        start, end, step, pathfinder, rivers, checkpoint, junction != null);
             }
             var searchTerrain = terrain;
             long trees = HugeTreeReservation.routingRevision();
             return InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), activeRoutingSnapshot(), trees,
                     () -> solveWithVillageLandings(level, connection, config, cache, searchTerrain,
-                            start, end, step, pathfinder, rivers, checkpoint),
+                            start, end, step, pathfinder, rivers, checkpoint, false),
                     () -> captureDraftProfile(connection),
                     rivers::planningEvidence, StreamsReflowingCompat.SamplingSession.PlanningEvidence.class,
                     evidence -> evidence.matches(rivers), () -> HugeTreeReservation.routingRevision() == trees);
@@ -178,7 +180,7 @@ final class RawPathSearch {
     private static List<BlockPos> solveWithVillageLandings(ServerLevel level, StructureConnection connection,
             PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
             BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers,
-            CoarseCorridorPlanningAdapter.DraftCheckpoint checkpoint) {
+            CoarseCorridorPlanningAdapter.DraftCheckpoint checkpoint, boolean fixedEnd) {
         var first = activeVillageApproachBox(connection, true);
         var last = activeVillageApproachBox(connection, false);
         if (first == null && last == null) {
@@ -186,7 +188,7 @@ final class RawPathSearch {
         }
         var accurate = cache.getAccurateSampler(level);
         return solveWithVillageLandings(level, connection, config, cache, terrain, start, end, step, pathfinder,
-                rivers, first, last, point -> CoarseVillageLanding.sampleBoundary(point, accurate, rivers), checkpoint);
+                rivers, first, last, point -> CoarseVillageLanding.sampleBoundary(point, accurate, rivers), checkpoint, fixedEnd);
     }
 
     // 注入旱岸查询，离线用例能走与开局相同的换口、禁入和粗坡面交接。
@@ -195,7 +197,7 @@ final class RawPathSearch {
             BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers,
             BoundingBox first, BoundingBox last, Function<BlockPos, CoarseVillageLanding.Column> boundarySample) {
         return solveWithVillageLandings(level, connection, config, cache, terrain, start, end, step, pathfinder,
-                rivers, first, last, boundarySample, null);
+                rivers, first, last, boundarySample, null, false);
     }
 
     static List<BlockPos> solveWithVillageLandings(ServerLevel level, StructureConnection connection,
@@ -203,16 +205,28 @@ final class RawPathSearch {
             BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers,
             BoundingBox first, BoundingBox last, Function<BlockPos, CoarseVillageLanding.Column> boundarySample,
             CoarseCorridorPlanningAdapter.DraftCheckpoint checkpoint) {
+        return solveWithVillageLandings(level, connection, config, cache, terrain, start, end, step, pathfinder,
+                rivers, first, last, boundarySample, checkpoint, false);
+    }
+
+    static List<BlockPos> solveWithVillageLandings(ServerLevel level, StructureConnection connection,
+            PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain, BlockPos start,
+            BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers,
+            BoundingBox first, BoundingBox last, Function<BlockPos, CoarseVillageLanding.Column> boundarySample,
+            CoarseCorridorPlanningAdapter.DraftCheckpoint checkpoint, boolean fixedEnd) {
         // 拓扑据点坐标用来算交点，粗网格坐标只给没有村界的普通起终点。
         var from = connection.from().atY(start.getY());
-        var to = connection.to().atY(end.getY());
+        // 接点附近也可能查到村盒。支路只在起点选村口，终点交给主路的坐标与路面。
+        var to = fixedEnd ? end : connection.to().atY(end.getY());
+        var exitVillage = fixedEnd ? null : last;
         var entries = CoarseVillageLanding.candidates(first, first == null ? start : from, to, terrain, boundarySample);
-        var exits = CoarseVillageLanding.candidates(last, last == null ? end : to, from, terrain, boundarySample);
+        var exits = CoarseVillageLanding.candidates(exitVillage, exitVillage == null ? end : to,
+                from, terrain, boundarySample);
         if (entries.preferred() == null || exits.preferred() == null) return null;
         var original = new VillageApproach(start, end);
         var preferred = new VillageApproach(entries.preferred(), exits.preferred());
         Function<VillageApproach, LandingDraft> search = approach -> searchLanding(level, connection, config, cache,
-                terrain, step, pathfinder, rivers, first, last, approach,
+                terrain, step, pathfinder, rivers, first, last, approach, fixedEnd,
                 entries.isWet(approach.entry()), exits.isWet(approach.exit()));
 
         var best = search.apply(preferred);
@@ -273,7 +287,7 @@ final class RawPathSearch {
     private static LandingDraft searchLanding(ServerLevel level, StructureConnection connection,
             PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain, int step,
             Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers, BoundingBox first, BoundingBox last,
-            VillageApproach approach, boolean wetEntry, boolean wetExit) {
+            VillageApproach approach, boolean fixedEnd, boolean wetEntry, boolean wetExit) {
         var entry = approach.entry();
         var exit = approach.exit();
         var tendency = RouteProfileTendency.get(connection);
@@ -284,12 +298,12 @@ final class RawPathSearch {
         var routeConfig = config;
         var routeTerrain = terrain;
         if (first != null || last != null) {
-            // 精采只覆盖入口列，整个候选的线段不得穿回两端的村庄包围盒。
+            // 精采只覆盖入口列。即使借道跳过终点换口，支路也不得穿入附近的村盒。
             routeConfig = config.snapshot();
             routeConfig.setCoarseSearchPadding(Math.max(128, config.coarseSearchPadding()));
             routeConfig.setCorridorBan(villageBan);
             routeTerrain = new ConfirmedLandingTerrain(terrain, first != null && !wetEntry ? entry : null,
-                    last != null && !wetExit ? exit : null);
+                    fixedEnd || last != null && !wetExit ? exit : null);
         }
         var candidateConfig = routeConfig;
         var candidateTerrain = routeTerrain;

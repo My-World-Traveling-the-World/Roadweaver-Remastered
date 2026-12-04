@@ -202,7 +202,7 @@ public final class Road {
             if (rawSegments == null || rawSegments.size() < 5) return null;
 
             List<RoadSegmentPlacement> segments = StructureRoadOffsetService.trimPathNearStructure(
-                    level, rawSegments, rawStart, rawEnd);
+                    level, rawSegments, rawStart, rawEnd, TargetYComputation.plannedJunctionEnd(level, connection) != null);
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (segments == null || segments.size() < 5) return null;
             if (pathResult.terrain() != null) {
@@ -210,10 +210,7 @@ public final class Road {
             }
             StreamsReflowingCompat.SamplingSession streams = StreamsReflowingCompat.openSession(level);
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-            // Startup performs one global, awaited Streams prewarm before any
-            // road workers are submitted. Never enqueue a second river prewarm
-            // from an RW-Initial road worker: it steals the road lane and can
-            // make every route wait behind a duplicate river task.
+            // 开局发布道路任务前已等河流预热完毕，单路工人不能重复占用道路队列预热。
             if (InitialGenManager.isActive()) {
                 InitialGenerationProgressTracker.advanceCurrentRoadTask(420, "road_span_extraction");
             }
@@ -742,6 +739,9 @@ public final class Road {
             TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams, ProfileConflict conflict,
             java.util.function.Predicate<List<RoadSegmentPlacement>> accept) {
         boolean fromStart = conflict.station() == 0;
+        boolean fixedEnd = TargetYComputation.plannedJunctionEnd(level, connection) != null;
+        // 定稿的主路接点由接坡搜索连接；村界换口只能调整支路的来源一侧。
+        if (!fromStart && fixedEnd) return;
         var end = (fromStart ? segments.getFirst() : segments.getLast()).middlePos();
         var village = ObstacleJudge.villageApproachBox(level, connection, end, fromStart);
         var water = FinalRoadWaterValidator.probe(level, cache, streams);
@@ -755,7 +755,7 @@ public final class Road {
             return;
         }
         var opposite = (fromStart ? segments.getLast() : segments.getFirst()).middlePos();
-        var otherVillage = ObstacleJudge.villageApproachBox(level, connection, opposite, !fromStart);
+        var otherVillage = fixedEnd ? null : ObstacleJudge.villageApproachBox(level, connection, opposite, !fromStart);
         var selected = VillageDryApproach.tryWetEnd(segments, fromStart, width, village, water, accurate::surfaceHeight, true,
                 candidate -> {
                     // 两端都涉水时也能同时调整，否则单端方案会被另一端的锁高否决。

@@ -42,7 +42,12 @@ public final class StructureRoadOffsetService {
             List<RoadSegmentPlacement> segments,
             BlockPos rawStart,
             BlockPos rawEnd) {
+        return trimPathNearStructure(level, segments, rawStart, rawEnd, false);
+    }
 
+    public static List<RoadSegmentPlacement> trimPathNearStructure(
+            ServerLevel level, List<RoadSegmentPlacement> segments,
+            BlockPos rawStart, BlockPos rawEnd, boolean fixedEnd) {
         if (segments == null || segments.size() < 3) return segments;
         if (!Level.OVERWORLD.equals(level.dimension())) return segments;
 
@@ -50,10 +55,11 @@ public final class StructureRoadOffsetService {
         // named structures, and unknown endpoints keep their own handling.
         BoundingBox startVillageBox = detectCategory(level, rawStart) == StructureCategory.VILLAGE
                 ? villageBounds(level, rawStart) : null;
-        BoundingBox endVillageBox = detectCategory(level, rawEnd) == StructureCategory.VILLAGE
+        BoundingBox endVillageBox = !fixedEnd && detectCategory(level, rawEnd) == StructureCategory.VILLAGE
                 ? villageBounds(level, rawEnd) : null;
         int startOffset = startVillageBox == null ? getOffsetBlocksForEndpoint(level, rawStart) : 0;
-        int endOffset = endVillageBox == null ? getOffsetBlocksForEndpoint(level, rawEnd) : 0;
+        // 接点已经按主路的施工站定稿，通用的结构退距会把支路与主路剪断。
+        int endOffset = !fixedEnd && endVillageBox == null ? getOffsetBlocksForEndpoint(level, rawEnd) : 0;
 
         if (startOffset <= 0 && endOffset <= 0 && startVillageBox == null && endVillageBox == null) {
             return segments;

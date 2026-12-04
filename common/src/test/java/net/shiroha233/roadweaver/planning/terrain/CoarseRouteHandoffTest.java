@@ -103,6 +103,38 @@ final class CoarseRouteHandoffTest {
         }
     }
 
+    @Test void borrowingKeepsTheExactDonorStationWhenBothEndsHaveVillageBoxes() {
+        var grid = config();
+        grid.setPathGridStep(4);
+        var terrain = new Field((x, z) -> 80, false);
+        var source = new BlockPos(16, 0, 0);
+        var pin = new BlockPos(61, 82, 0);
+        var connection = new StructureConnection(source, pin.atY(0));
+        var sourceBox = new BoundingBox(8, 64, -8, 31, 96, 8);
+        var donorVillage = new BoundingBox(62, 64, -8, 80, 96, 8);
+        var entry = new BlockPos(32, 80, 0);
+        var checkpoint = new CoarseCorridorPlanningAdapter.DraftCheckpoint();
+        try {
+            var path = RawPathSearch.solveWithVillageLandings(null, connection, grid, null, terrain,
+                    source.atY(80), pin, 4, (a, b, width, level, cache, field, cfg) -> {
+                        assertEquals(entry, a);
+                        assertEquals(pin, b);
+                        assertEquals(82, field.height(b.getX(), b.getZ()));
+                        assertTrue(cfg.corridorBan().intersectsSegment(16, 0, 32, 0));
+                        assertTrue(cfg.corridorBan().intersectsSegment(61, 0, 64, 0));
+                        return PathResult.raw(List.of(a, new BlockPos(44, 80, 0), new BlockPos(56, 81, 0), b));
+                    }, StreamsReflowingCompat.openSession(null), sourceBox, donorVillage, point -> {
+                        assertEquals(entry.atY(0), point.atY(0));
+                        return dry(80);
+                    }, checkpoint, true);
+            assertNotNull(path);
+            assertEquals(entry, path.getFirst());
+            assertEquals(pin, path.getLast());
+        } finally {
+            RouteProfileTendency.clear(connection);
+        }
+    }
+
     @Test void aWetBoundaryStaysAtTheIntersectionAndNeedsAnApproach() {
         var grid = config();
         grid.setPathGridStep(4);
