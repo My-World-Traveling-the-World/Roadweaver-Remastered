@@ -56,7 +56,7 @@ final class CoarseRouteHandoffTest {
 
     @Test void lockedEntryProbesOnlyItsNeighborsBeforeSpendingTheCoarseBudget() {
         var goal = new BlockPos(21, 88, -3);
-        var terrain = new Field((x, z) -> 79, false);
+        var terrain = new Field((x, z) -> x == 28 ? 83 : 79, false);
         var usable = new BlockPos(24, 0, -4);
         var sampled = new java.util.HashSet<BlockPos>();
         var check = CoarseClimbLanding.check(terrain, goal, 4, false, 0.5, 12, 3, pos -> {
@@ -68,12 +68,36 @@ final class CoarseRouteHandoffTest {
                 usable, new BlockPos(24, 0, 0)), sampled);
         assertEquals(4, check.sampled());
         assertEquals(84, check.terrain().height(usable.getX(), usable.getZ()));
-        assertEquals(79, check.terrain().height(28, -4));
+        assertEquals(83, check.terrain().height(28, -4));
         assertTrue(CoarseClimbLanding.check(terrain, goal, 4, false, 0.5, 12, 3, pos -> dry(79)).blocked());
         assertFalse(CoarseClimbLanding.check(terrain, goal, 4, false, 0.5, 12, 3, pos -> null).blocked());
         var alreadyReachable = new Field((x, z) -> 85, false);
         assertSame(alreadyReachable, CoarseClimbLanding.check(alreadyReachable, goal, 4, false, 0.5, 12, 3,
                 pos -> fail("可接的粗入口不触发精采")).terrain());
+    }
+
+    @Test void lockedEntryMendsASecondRingWhenTheCoarseBoundaryCannotConnect() {
+        var goal = new BlockPos(20, 88, 0);
+        var field = new Field((x, z) -> x >= 32 ? 82 : 74, false);
+        var grid = config().forCoarseDetourDisk();
+        grid.setPathGridStep(4);
+        var start = new BlockPos(40, 82, 0);
+        assertNull(CoarseHeightAwarePlanner.findCoarseClimb(null, start, goal, field, grid, 4_000, 4.0,
+                path -> true).path());
+        var sampled = new java.util.HashSet<BlockPos>();
+        var landing = CoarseClimbLanding.check(field, goal, 4, false, 0.5, 12, 3, pos -> {
+            sampled.add(pos);
+            int height = pos.getX() == 24 ? 85 : pos.getX() == 28 ? 83 : 74;
+            return dry(height);
+        });
+        assertFalse(landing.blocked());
+        assertTrue(sampled.contains(new BlockPos(28, 0, 0)));
+        assertTrue(sampled.stream().allMatch(pos -> Math.abs(pos.getX() - 20) <= 8 && Math.abs(pos.getZ()) <= 8));
+        var path = CoarseHeightAwarePlanner.findCoarseClimb(null, start, goal, landing.terrain(), grid, 4_000, 4.0,
+                candidate -> true).path();
+        assertNotNull(path);
+        assertEquals(start, path.getFirst());
+        assertEquals(goal, path.getLast());
     }
 
     @Test void rejectedCoarseClimbKeepsTheQueueForADifferentApproach() {

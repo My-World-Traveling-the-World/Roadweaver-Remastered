@@ -3,6 +3,11 @@ package net.shiroha233.roadweaver.planning.terrain;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -34,7 +39,7 @@ record CoarseClimbLanding(PathTerrainField terrain, int sampled, boolean blocked
             for (int z = Math.floorDiv(goal.getZ() - step, step) * step; z <= goal.getZ() + step; z += step) {
                 int dx = Math.abs(x - goal.getX()), dz = Math.abs(z - goal.getZ());
                 if (Math.max(dx, dz) > step || (dx == 0 && dz == 0)) continue;
-                int rise = (int) Math.floor((arcGrade ? Math.hypot(dx, dz) : Math.max(dx, dz)) * grade);
+                int rise = riseBudget(dx, dz, arcGrade, grade);
                 if (terrain.contains(x, z) && !terrain.isColumnWater(x, z)
                         && fits(goal.getY(), terrain.height(x, z), rise, cut, fill)) {
                     return new CoarseClimbLanding(terrain, 0, false);
@@ -62,8 +67,49 @@ record CoarseClimbLanding(PathTerrainField terrain, int sampled, boolean blocked
             confirmed.put(position.asLong(), position.atY(column.height()));
             reachable |= fits(goal.getY(), column.height(), neighbor.rise(), cut, fill);
         }
+        if (reachable) {
+            for (var position : disconnectedBoundary(terrain, goal, neighbors, confirmed, step, arcGrade, grade, cut, fill)) {
+                var column = sample.apply(position);
+                if (column == null) continue;
+                sampled++;
+                if (column.dry()) confirmed.put(position.asLong(), position.atY(column.height()));
+            }
+        }
         var checked = confirmed.isEmpty() ? terrain : new ConfirmedLandingTerrain(terrain, null, null, confirmed);
         return new CoarseClimbLanding(checked, sampled, !reachable && !unknown);
+    }
+
+    private static Set<BlockPos> disconnectedBoundary(PathTerrainField terrain, BlockPos goal, List<Neighbor> neighbors,
+            Map<Long, BlockPos> confirmed, int step, boolean arcGrade, double grade, int cut, int fill) {
+        var innerColumns = new HashSet<Long>();
+        innerColumns.add(BlockPos.asLong(goal.getX(), 0, goal.getZ()));
+        for (var neighbor : neighbors) innerColumns.add(neighbor.column().asLong());
+        var outer = new LinkedHashSet<BlockPos>();
+        for (var neighbor : neighbors) {
+            var inner = confirmed.get(neighbor.column().asLong());
+            if (inner == null) continue;
+            int low = Math.max(inner.getY() - cut, goal.getY() - neighbor.rise());
+            int high = Math.min(inner.getY() + fill, goal.getY() + neighbor.rise());
+            if (low > high) continue;
+            for (int dx = -step; dx <= step; dx += step) {
+                for (int dz = -step; dz <= step; dz += step) {
+                    int x = inner.getX() + dx, z = inner.getZ() + dz;
+                    if (innerColumns.contains(BlockPos.asLong(x, 0, z)) || !terrain.contains(x, z)) continue;
+                    int rise = riseBudget(dx, dz, arcGrade, grade);
+                    // 有一条粗边接得上精测入口，直接交给扩搜。否则只补足接不到的外圈施工列。
+                    int ground = terrain.height(x, z);
+                    if (!terrain.isColumnWater(x, z) && ground + fill >= low - rise && ground - cut <= high + rise) {
+                        return Set.of();
+                    }
+                    outer.add(new BlockPos(x, 0, z));
+                }
+            }
+        }
+        return outer;
+    }
+
+    private static int riseBudget(int dx, int dz, boolean arcGrade, double grade) {
+        return (int) Math.floor((arcGrade ? Math.hypot(dx, dz) : Math.max(Math.abs(dx), Math.abs(dz))) * grade);
     }
 
     private static boolean fits(int goal, int ground, int rise, int cut, int fill) {
