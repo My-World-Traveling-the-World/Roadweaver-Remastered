@@ -1,7 +1,10 @@
 package net.shiroha233.roadweaver.generation;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.function.IntUnaryOperator;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
@@ -104,6 +107,58 @@ class InitialNetworkAttachmentTest {
         assertEquals(List.of(direct, branch), inputs.alternatives());
     }
 
+    @Test void failedNearestApproachLeavesAFartherUnpublishedDonorConnection() {
+        var donor = mainRoad(x -> 75, List.of());
+        var options = InitialNetworkAttachment.candidates(original, List.of(donor), Set.of(), 64);
+        var nearest = options.getFirst();
+        var farther = options.get(1);
+        assertEquals(0, farther.savedDonor());
+        assertTrue(nearest.anchor().distSqr(c) < farther.anchor().distSqr(c));
+        var nearestKey = PlannedPathKey.of(nearest.branch());
+        var fartherKey = PlannedPathKey.of(farther.branch());
+        var originalKey = PlannedPathKey.of(original);
+        var failure = RoadGenerationService.InitialTaskResult.FAILED;
+        var success = RoadGenerationService.InitialTaskResult.COMPLETED;
+        var lowApproach = new net.shiroha233.roadweaver.core.model.ProfileConflict(
+                net.shiroha233.roadweaver.core.model.ProfileConflict.Reason.LOCKED_HEIGHT, 2, 0, 75, 72);
+        // 最近接点由纵断面拒绝。第二个接点的产物必须经过生产比选与发布校验。
+        var fartherRoad = completeBranch(farther);
+        assertTrue(net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.validateFinalRoad(fartherRoad).valid());
+        var drafts = Map.of(nearestKey, new InitialGenManager.GenResult(nearestKey, nearest.branch(), failure, null, lowApproach),
+                fartherKey, new InitialGenManager.GenResult(fartherKey, farther.branch(), success, fartherRoad));
+        var selected = InitialNetworkAttachment.selectCandidates(options, drafts, Map.of(
+                originalKey, new InitialGenManager.GenResult(originalKey, original, failure, null, lowApproach)));
+        assertEquals(Map.of(originalKey, farther), selected);
+        assertEquals(Set.of(originalKey), InitialNetworkAttachment.discardAlternatives(
+                List.of(donor, drafts.get(fartherKey).road()), selected.values(), id -> fail("同批主路无需读盘")));
+        var main = new StructureConnection(a, b, ConnectionStatus.COMPLETED);
+        var spur = new StructureConnection(c, farther.anchor().atY(0), ConnectionStatus.COMPLETED);
+        var persisted = new InitialGenManager.PersistedBatch(Set.of(PlannedPathKey.of(main), fartherKey), Set.of(), Set.of());
+        var junctions = InitialNetworkAttachment.publishedJunctions(selected.values(), persisted);
+        assertEquals(4, InitialNetworkConnectivity.summarize(List.of(main, spur), junctions, c).spawnComponent());
+    }
+
+    @Test void sameAnchorDoesNotHideOverlappingRoadSurfacesAtDifferentHeights() {
+        var donor = mainRoad(x -> 75, List.of());
+        var candidate = InitialNetworkAttachment.candidates(original, List.of(donor), Set.of(), 64).getFirst();
+        var flat = branch(candidate, 75);
+        // 支路端点仍与主路同高，但相邻的施工列将跨在主路一侧上方。
+        var stepped = new RoadData(3, 0, List.of(), List.of(), flat.roadSegmentList(), List.of(),
+                List.of(76, 76, 75), flat.ownerA2dKey(), flat.ownerB2dKey());
+        assertTrue(InitialNetworkAttachment.matchesBranch(stepped, candidate));
+        assertEquals(Set.of(PlannedPathKey.of(candidate.branch())), InitialNetworkAttachment.rejectUnconnected(
+                List.of(donor, stepped), List.of(candidate), id -> null));
+        // 重复三次中心列并没有形成三格宽路幅。
+        var end = candidate.anchor().atY(0);
+        var narrowStations = List.of(flat.roadSegmentList().get(0), flat.roadSegmentList().get(1),
+                new RoadSegmentPlacement(end, List.of(end, end, end)));
+        var narrow = new RoadData(3, 0, List.of(), List.of(), narrowStations, List.of(),
+                flat.targetY(), flat.ownerA2dKey(), flat.ownerB2dKey());
+        assertTrue(InitialNetworkAttachment.matchesBranch(narrow, candidate));
+        assertEquals(Set.of(PlannedPathKey.of(candidate.branch())), InitialNetworkAttachment.rejectUnconnected(
+                List.of(donor, narrow), List.of(candidate), id -> null));
+    }
+
     private RoadData mainRoad(IntUnaryOperator height, List<RoadSpan> spans) {
         var stations = IntStream.rangeClosed(0, 70).mapToObj(x -> station(new BlockPos(x, 0, 0))).toList();
         var heights = IntStream.rangeClosed(0, 70).map(height).boxed().toList();
@@ -115,12 +170,30 @@ class InitialNetworkAttachmentTest {
         // 终验只比较借道接缝，给支路一个逐格走到接点的最小几何。
         var anchor = candidate.anchor();
         var end = anchor.atY(0);
-        var stations = List.of(station(end.south(2)), station(end.south()), station(end));
+        var stations = java.util.stream.Stream.of(end.south(2), end.south(), end)
+                .map(pos -> new RoadSegmentPlacement(pos, List.of(pos.west(), pos, pos.east()))).toList();
         return new RoadData(3, 0, List.of(), List.of(), stations, List.of(), List.of(height, height, height),
                 PlanningUtils.pos2dKey(candidate.branch().from()), PlanningUtils.pos2dKey(candidate.branch().to()));
     }
 
+    private RoadData completeBranch(InitialNetworkAttachment.Candidate candidate) {
+        // 让成功的夹具确实从 C 铺到接点，便于检查发布分量而不是只凭伪造所有者编号。
+        var anchor = candidate.anchor();
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        int sign = Integer.signum(anchor.getX() - c.getX());
+        for (int x = c.getX(); x != anchor.getX(); x += sign) {
+            stations.add(station(new BlockPos(x, 0, c.getZ())));
+        }
+        for (int z = c.getZ(); z >= anchor.getZ(); z--) {
+            var pos = new BlockPos(anchor.getX(), 0, z);
+            stations.add(new RoadSegmentPlacement(pos, List.of(pos.west(), pos, pos.east())));
+        }
+        return new RoadData(3, 0, List.of(), List.of(), stations, List.of(),
+                Collections.nCopies(stations.size(), anchor.getY()),
+                PlanningUtils.pos2dKey(candidate.branch().from()), PlanningUtils.pos2dKey(candidate.branch().to()));
+    }
+
     private static RoadSegmentPlacement station(BlockPos pos) {
-        return new RoadSegmentPlacement(pos, List.of(pos));
+        return new RoadSegmentPlacement(pos, List.of(pos.north(), pos, pos.south()));
     }
 }

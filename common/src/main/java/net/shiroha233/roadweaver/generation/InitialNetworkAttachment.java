@@ -1,6 +1,7 @@
 /* 文件职责：在开局规划中比较接入已定稿道路的候选。 */
 package net.shiroha233.roadweaver.generation;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -40,7 +41,7 @@ final class InitialNetworkAttachment {
     private InitialNetworkAttachment() {}
 
     record Candidate(StructureConnection original, StructureConnection branch, PlannedPathKey donor,
-                     long savedDonor, BlockPos anchor, double score, double donorLength) {}
+                     long savedDonor, BlockPos anchor, double score, double donorLength, RoadData donorDraft) {}
 
     /** 先处理直达失败的边，再试能明显减少新建工程的成路。两类候选共用同一预算。 */
     static Map<PlannedPathKey, Candidate> run(ServerLevel level, List<StructureConnection> pending,
@@ -96,34 +97,7 @@ final class InitialNetworkAttachment {
             InitialGenerationProgressTracker.setRoutePhaseOperation(phase, "generating");
             drafts = InitialRouteSubmitOps.submitAndCollectAtStep(level, branches, step);
         }
-        var accepted = new HashMap<PlannedPathKey, Candidate>();
-        var acceptedCosts = new HashMap<PlannedPathKey, Double>();
-        var proposedDonors = new HashSet<PlannedPathKey>();
-        for (var candidate : proposed) proposedDonors.add(candidate.donor());
-        for (var candidate : proposed) {
-            var originalKey = PlannedPathKey.of(candidate.original());
-            var branchKey = PlannedPathKey.of(candidate.branch());
-            var result = drafts.results().get(branchKey);
-            RoadData branch = result == null ? null : result.road();
-            RoadData direct = directRoad(candidate.original(), resolved);
-            boolean compareDirect = direct != null && !direct.hasProtectedGap();
-            double directLength = compareDirect ? length(direct) : 0;
-            double branchLength = branch == null ? Double.POSITIVE_INFINITY : length(branch);
-            double cost = cost(branchLength, candidate.donorLength());
-            String reason = branch == null ? "no_buildable_branch"
-                    : branch.hasProtectedGap() ? "branch_protected_gap"
-                    : !matchesBranch(branch, candidate) ? "branch_anchor_mismatch"
-                    : compareDirect && proposedDonors.contains(ownerKey(direct)) ? "direct_used_as_donor"
-                    : compareDirect && !worthReplacing(directLength, branchLength, candidate.donorLength()) ? "direct_preferred"
-                    : cost >= acceptedCosts.getOrDefault(originalKey, Double.POSITIVE_INFINITY) ? "better_branch_exists"
-                    : "shortlisted";
-            LOGGER.info("【开局规划借道结果】 [ROAD-ATTACH-CANDIDATE] from={} to={} anchor={} donor={} directLength={} branchLength={} donorLength={} reason={} conflict={}",
-                    candidate.original().from(), candidate.original().to(), candidate.anchor(), candidate.donor(),
-                    directLength, branchLength, candidate.donorLength(), reason, result == null ? null : result.profileConflict());
-            if (!"shortlisted".equals(reason)) continue;
-            accepted.put(originalKey, candidate);
-            acceptedCosts.put(originalKey, cost);
-        }
+        var accepted = selectCandidates(proposed, drafts.results(), resolved);
         for (var entry : accepted.entrySet()) {
             var originalKey = entry.getKey();
             var candidate = entry.getValue();
@@ -136,6 +110,43 @@ final class InitialNetworkAttachment {
                 proposed.size(), accepted.size(), (System.nanoTime() - started) / 1_000_000L);
         InitialGenerationProgressTracker.settleRoutePhase(phase, accepted.size(), proposed.size() - accepted.size(),
                 0, 0, "finished");
+        return accepted;
+    }
+
+    /** 按真实生成的候选选路，单个接点拒绝也要继续比较其余接点。 */
+    static Map<PlannedPathKey, Candidate> selectCandidates(List<Candidate> proposed,
+            Map<PlannedPathKey, GenResult> drafts, Map<PlannedPathKey, GenResult> resolved) {
+        var accepted = new HashMap<PlannedPathKey, Candidate>();
+        var acceptedCosts = new HashMap<PlannedPathKey, Double>();
+        var proposedDonors = new HashSet<PlannedPathKey>();
+        for (var candidate : proposed) proposedDonors.add(candidate.donor());
+        for (var candidate : proposed) {
+            var originalKey = PlannedPathKey.of(candidate.original());
+            var branchKey = PlannedPathKey.of(candidate.branch());
+            var result = drafts.get(branchKey);
+            RoadData branch = result != null && result.result() == RoadGenerationService.InitialTaskResult.COMPLETED
+                    ? result.road() : null;
+            RoadData direct = directRoad(candidate.original(), resolved);
+            boolean compareDirect = direct != null && !direct.hasProtectedGap();
+            double directLength = compareDirect ? length(direct) : 0;
+            double branchLength = branch == null ? Double.POSITIVE_INFINITY : length(branch);
+            double cost = cost(branchLength, candidate.donorLength());
+            String rejection = branch == null ? "no_buildable_branch"
+                    : branch.hasProtectedGap() ? "branch_protected_gap"
+                    : !matchesBranch(branch, candidate) ? "branch_anchor_mismatch"
+                    : seamRejection(branch, candidate.donorDraft(), candidate);
+            String reason = rejection != null ? rejection
+                    : compareDirect && proposedDonors.contains(ownerKey(direct)) ? "direct_used_as_donor"
+                    : compareDirect && !worthReplacing(directLength, branchLength, candidate.donorLength()) ? "direct_preferred"
+                    : cost >= acceptedCosts.getOrDefault(originalKey, Double.POSITIVE_INFINITY) ? "better_branch_exists"
+                    : "shortlisted";
+            LOGGER.info("【开局规划借道结果】 [ROAD-ATTACH-CANDIDATE] from={} to={} anchor={} donor={} directLength={} branchLength={} donorLength={} reason={} conflict={}",
+                    candidate.original().from(), candidate.original().to(), candidate.anchor(), candidate.donor(),
+                    directLength, branchLength, candidate.donorLength(), reason, result == null ? null : result.profileConflict());
+            if (!"shortlisted".equals(reason)) continue;
+            accepted.put(originalKey, candidate);
+            acceptedCosts.put(originalKey, cost);
+        }
         return Map.copyOf(accepted);
     }
 
@@ -220,7 +231,7 @@ final class InitialNetworkAttachment {
             if (newLength + remaining > direct * 1.75 || newLength >= direct) continue;
             // 以原路所有者键和实际定稿高度分别验收，避免把坐标对象携带的地表 Y 当成路面。
             var branch = new StructureConnection(source.atY(0), anchor.atY(0), ConnectionStatus.PLANNED);
-            found.add(new Candidate(original, branch, key, savedDonor, anchor, cost(newLength, remaining), remaining));
+            found.add(new Candidate(original, branch, key, savedDonor, anchor, cost(newLength, remaining), remaining, road));
         }
     }
 
@@ -232,13 +243,27 @@ final class InitialNetworkAttachment {
     }
 
     static boolean matchesDonor(RoadData road, Candidate candidate) {
-        if (!usableDonor(road) || !ownerKey(road).equals(candidate.donor())) return false;
+        return donorStation(road, candidate) >= 0;
+    }
+
+    private static int donorStation(RoadData road, Candidate candidate) {
+        if (!usableDonor(road) || !ownerKey(road).equals(candidate.donor())) return -1;
         var mask = ConstructionSpanMasks.of(road, 8);
-        if (mask.unmatchedCount() != 0) return false;
+        if (mask.unmatchedCount() != 0) return -1;
         for (int i = 2; i + 2 < road.roadSegmentList().size(); i++) {
-            if (isJoinable(mask, i) && matchesStation(road, i, candidate.anchor())) return true;
+            if (isJoinable(mask, i) && matchesStation(road, i, candidate.anchor())) return i;
         }
-        return false;
+        return -1;
+    }
+
+    private static String seamRejection(RoadData branch, RoadData donor, Candidate candidate) {
+        int join = donorStation(donor, candidate);
+        if (join < 0) return "donor_missing_or_anchor_changed";
+        var original = candidate.original();
+        var goal = candidate.branch().from().equals(original.from().atY(0)) ? original.to() : original.from();
+        return checkSeam(branch, donor, join, candidate.anchor(),
+                distance(donor.roadSegmentList().getFirst().middlePos(), goal)
+                        < distance(donor.roadSegmentList().getLast().middlePos(), goal));
     }
 
     private static boolean usableDonor(RoadData road) {
@@ -266,10 +291,11 @@ final class InitialNetworkAttachment {
             if (donor == null && candidate.savedDonor() != 0) donor = saved.apply(candidate.savedDonor());
             String reason = branch == null ? "branch_not_finalized"
                     : !matchesBranch(branch, candidate) ? "branch_anchor_changed"
-                    : !matchesDonor(donor, candidate) ? "donor_missing_or_anchor_changed" : "selected";
-            if (!"selected".equals(reason)) rejected.add(branchKey);
+                    : seamRejection(branch, donor, candidate);
+            if (reason != null) rejected.add(branchKey);
             LOGGER.info("【开局借道路口终验】 [ROAD-ATTACH-FINAL] from={} to={} anchor={} reason={}",
-                    candidate.original().from(), candidate.original().to(), candidate.anchor(), reason);
+                    candidate.original().from(), candidate.original().to(), candidate.anchor(),
+                    reason == null ? "selected" : reason);
         }
         return rejected;
     }
@@ -319,5 +345,49 @@ final class InitialNetworkAttachment {
 
     private static double distance(BlockPos a, BlockPos b) {
         return Math.hypot((double) a.getX() - b.getX(), (double) a.getZ() - b.getZ());
+    }
+
+    private static String checkSeam(RoadData branch, RoadData donor, int join, BlockPos anchor, boolean goalAtStart) {
+        int branchLast = branch.roadSegmentList().size() - 1;
+        int branchEnd = branch.roadSegmentList().getFirst().middlePos().atY(anchor.getY()).equals(anchor) ? 0 : branchLast;
+        int branchStep = branchEnd == 0 ? 1 : -1;
+        int donorStep = goalAtStart ? -1 : 1;
+        // 检查主路朝目的地的出口。横向支路和顺向合流共用同一个施工列判据。
+        int radius = Math.max(2, (Math.max(branch.width(), donor.width()) + 1) / 2 + 1);
+        var branchColumns = columns(branch, branchEnd, branchStep, radius);
+        var donorColumns = columns(donor, join, donorStep, radius);
+        var behindDonor = columns(donor, join, -donorStep, radius);
+        if (branchColumns == null || donorColumns == null || behindDonor == null) return "junction_approach_width_or_span";
+        // 两份施工计划都会写重合列。路表高程不同会使较高路面盖住下方净空或形成台阶。
+        for (var column : branchColumns.entrySet()) {
+            var forward = donorColumns.get(column.getKey());
+            var backward = behindDonor.get(column.getKey());
+            if ((forward != null && !column.getValue().equals(forward))
+                    || (backward != null && !column.getValue().equals(backward))) return "junction_shared_column_grade";
+        }
+        return null;
+    }
+
+    private static Map<Long, Integer> columns(RoadData road, int start, int direction, int radius) {
+        var mask = ConstructionSpanMasks.of(road, 0);
+        if (mask.unmatchedCount() != 0) return null;
+        var columns = new HashMap<Long, Integer>();
+        var stations = road.roadSegmentList();
+        var footprint = new LongOpenHashSet();
+        for (int offset = 0; offset <= radius; offset++) {
+            int i = start + direction * offset;
+            if (i < 0 || i >= stations.size()) return offset >= 2 ? columns : null;
+            // 洞口、桥面和缺口使用各自的断面，不能当作可从侧面接入的普通铺面。
+            if (mask.preserveGradeAt(i) || mask.tunnelAt(i) || mask.protectedGapAt(i)) return null;
+            var station = stations.get(i);
+            footprint.clear();
+            for (var pos : station.positions()) {
+                long key = pos.atY(0).asLong();
+                footprint.add(key);
+                columns.merge(key, road.targetY().get(i), Math::max);
+            }
+            if (!footprint.contains(station.middlePos().atY(0).asLong()) || footprint.size() < road.width()) return null;
+        }
+        return columns;
     }
 }
