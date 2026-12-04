@@ -11,9 +11,11 @@ import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.properties.SlabType;
 import net.shiroha233.roadweaver.config.PresetService;
 import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.PathFeature;
+import net.shiroha233.roadweaver.pathlogic.junction.AttachmentSeamProfile;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
@@ -22,6 +24,72 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 public final class DiagonalPavementGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void repairedBranchPavesAHalfBlockApproachOntoTheDonor(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(960, 0, -960));
+        level.getChunk(chunk.x, chunk.z);
+        var anchor = new BlockPos(chunk.getMinBlockX() + 7, level.getMinBuildHeight() + 10, chunk.getMinBlockZ() + 4);
+        var donorStations = IntStream.rangeClosed(-5, 5).mapToObj(anchor::east)
+                .map(center -> new RoadSegmentPlacement(center, List.of(center.north(), center, center.south()))).toList();
+        var branchStations = IntStream.rangeClosed(0, 8).mapToObj(anchor::south)
+                .map(center -> new RoadSegmentPlacement(center, List.of(center.west(), center, center.east()))).toList();
+        var materials = List.of(Blocks.STONE_BRICKS.defaultBlockState());
+        var slabs = List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState());
+        int y = anchor.getY();
+        var donor = new RoadData(3, 0, materials, slabs, donorStations, List.of(),
+                java.util.Collections.nCopies(donorStations.size(), y), 1951L, 1952L);
+        var draft = new RoadData(3, 0, materials, slabs, branchStations, List.of(),
+                IntStream.rangeClosed(0, 8).map(i -> y + Math.min(2, (i + 1) / 2)).boxed().toList(), 1953L, 1954L);
+        var repaired = AttachmentSeamProfile.repair(draft, donor, 5, anchor, 1);
+        if (repaired == null) {
+            helper.fail("接点正确但共列标高不平的支路未能修坡");
+            return;
+        }
+        for (var station : java.util.stream.Stream.concat(donorStations.stream(), branchStations.stream()).toList()) {
+            for (var column : station.positions()) {
+                level.setBlock(column.below(), Blocks.STONE.defaultBlockState(), 2);
+                for (int dy = 0; dy < 5; dy++) level.setBlock(column.above(dy), Blocks.AIR.defaultBlockState(), 2);
+            }
+        }
+        long main = RoadShardStorage.computeFingerprint(donor);
+        long spur = RoadShardStorage.computeFingerprint(repaired);
+        try {
+            RoadShardStorage.addRoads(level, List.of(donor, repaired));
+            PathFeature.replayLoadedChunk(level, chunk, 41);
+            if (!RoadConstructionLedger.isComplete(level, chunk, main)
+                    || !RoadConstructionLedger.isComplete(level, chunk, spur)) helper.fail("接坡区块未结案");
+            var walk = new java.util.ArrayList<BlockPos>();
+            for (int z = 8; z >= 0; z--) walk.add(anchor.south(z));
+            for (int x = 1; x <= 4; x++) walk.add(anchor.east(x));
+            int previous = Integer.MIN_VALUE;
+            for (var column : walk) {
+                int top = Integer.MIN_VALUE;
+                for (int dy = 2; dy >= -1; dy--) {
+                    var surface = column.above(dy);
+                    var state = level.getBlockState(surface);
+                    if (state.is(Blocks.STONE_BRICKS)) top = (y + dy + 1) * 2;
+                    if (state.is(Blocks.STONE_BRICK_SLAB) && state.getValue(SlabBlock.TYPE) == SlabType.BOTTOM) {
+                        top = (y + dy) * 2 + 1;
+                    }
+                    if (top == Integer.MIN_VALUE) continue;
+                    if (!level.isEmptyBlock(surface.above()) || !level.isEmptyBlock(surface.above(2))) {
+                        helper.fail("接坡净空不足 " + surface);
+                    }
+                    break;
+                }
+                if (top == Integer.MIN_VALUE || previous != Integer.MIN_VALUE && Math.abs(top - previous) > 1) {
+                    helper.fail("支路到主路出现超过半格的台阶 " + column + " previous=" + previous + " top=" + top);
+                }
+                previous = top;
+            }
+        } finally {
+            RoadShardStorage.deleteRoad(level, spur);
+            RoadShardStorage.deleteRoad(level, main);
+        }
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void loadedPortalExcavationRejectsLavaAboveTheWalkingClearance(GameTestHelper helper) {
         var level = helper.getLevel();

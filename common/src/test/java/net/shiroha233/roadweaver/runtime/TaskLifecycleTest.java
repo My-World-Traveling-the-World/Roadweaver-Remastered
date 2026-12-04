@@ -426,11 +426,12 @@ class TaskLifecycleTest {
         assertEquals(0, ((Set<?>) f.get(worker)).size());
     }
 
-    @Test void allSevenProductionCompletionSitesUseTrackedFactories() throws Exception {
-        // 真实 ServerLevel 留给真机；语法树钉住迁移的七处出口，注释及失效辅助方法不算接线。
+    @Test void productionCompletionSitesUseTrackedFactories() throws Exception {
+        // 真实 ServerLevel 留给真机；语法树钉住生产出口，注释及失效辅助方法不算接线。
         Map<String, Map<String, Integer>> expected = Map.of(
                 "pathlogic/junction/ExistingRoadJunctionService.java", Map.of("refine:ThreadPoolManager.supplyAsync", 1),
-                "generation/InitialRoutePersistOps.java", Map.of("persistInitialRoadBatchInternal:ThreadPoolManager.supplyAsync", 1),
+                "generation/InitialRoutePersistOps.java", Map.of("persistInitialRoadBatchInternal:ThreadPoolManager.supplyAsync", 1,
+                        "checkAttachmentApproaches:ThreadPoolManager.supplyAsync", 1),
                 "postprocess/RoadSnapService.java", Map.of("snapAroundConnectionAsync:ThreadPoolManager.runAsync", 1,
                         "snapAllRoadsAsync:ThreadPoolManager.runAsync", 1),
                 "client/map/MapSnapshotLoading.java", Map.of("scheduleSingleplayer:ComputeService.supplyMapReadAsync", 1),

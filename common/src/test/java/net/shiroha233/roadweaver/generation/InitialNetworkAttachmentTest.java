@@ -159,6 +159,38 @@ class InitialNetworkAttachmentTest {
                 List.of(donor, narrow), List.of(candidate), id -> null));
     }
 
+    @Test void branchApproachRepairsSharedColumnsBeforeSelectionAndChecksTheResult() {
+        var donor = mainRoad(x -> 75, List.of());
+        var option = InitialNetworkAttachment.candidates(original, List.of(donor), Set.of(), 64).getFirst();
+        var branch = completeBranch(option);
+        var stations = branch.roadSegmentList();
+        var heights = stations.stream().map(station -> {
+            int z = station.middlePos().getZ();
+            return z == 0 ? 75 : z < 3 ? 76 : 77;
+        }).toList();
+        var mismatched = new RoadData(branch.width(), branch.roadType(), branch.materials(), branch.slabMaterials(),
+                stations, branch.spans(), heights, branch.ownerA2dKey(), branch.ownerB2dKey());
+        var originalKey = PlannedPathKey.of(original);
+        var branchKey = PlannedPathKey.of(option.branch());
+        var drafts = Map.of(branchKey, new InitialGenManager.GenResult(branchKey, option.branch(),
+                RoadGenerationService.InitialTaskResult.COMPLETED, mismatched));
+        assertTrue(InitialNetworkAttachment.selectCandidates(List.of(option), drafts, Map.of()).isEmpty());
+
+        var checked = InitialNetworkAttachment.repairApproaches(List.of(option), drafts, 1, (candidate, attachment) -> candidate);
+        var repaired = checked.get(branchKey).road();
+        assertEquals(List.of(76, 75, 75), repaired.targetY().subList(heights.size() - 3, heights.size()));
+        assertEquals(77, repaired.targetY().getFirst());
+        assertEquals(stations, repaired.roadSegmentList());
+        assertEquals(mismatched.spans(), repaired.spans());
+        assertEquals(Map.of(originalKey, option), InitialNetworkAttachment.selectCandidates(List.of(option), checked, Map.of()));
+        assertEquals(Set.of(originalKey), InitialNetworkAttachment.discardAlternatives(
+                List.of(donor, repaired), List.of(option), id -> null));
+
+        var rejected = InitialNetworkAttachment.repairApproaches(List.of(option), drafts, 1, (candidate, attachment) -> null);
+        assertSame(mismatched, rejected.get(branchKey).road());
+        assertTrue(InitialNetworkAttachment.selectCandidates(List.of(option), rejected, Map.of()).isEmpty());
+    }
+
     private RoadData mainRoad(IntUnaryOperator height, List<RoadSpan> spans) {
         var stations = IntStream.rangeClosed(0, 70).mapToObj(x -> station(new BlockPos(x, 0, 0))).toList();
         var heights = IntStream.rangeClosed(0, 70).map(height).boxed().toList();

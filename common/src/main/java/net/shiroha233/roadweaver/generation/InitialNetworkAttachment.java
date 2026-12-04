@@ -1,7 +1,6 @@
 /* 文件职责：在开局规划中比较接入已定稿道路的候选。 */
 package net.shiroha233.roadweaver.generation;
 
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -11,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.function.BiFunction;
 import java.util.function.LongFunction;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -19,6 +19,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.junction.AttachmentSeamProfile;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RouteRefinementOps;
@@ -97,11 +98,12 @@ final class InitialNetworkAttachment {
             InitialGenerationProgressTracker.setRoutePhaseOperation(phase, "generating");
             drafts = InitialRouteSubmitOps.submitAndCollectAtStep(level, branches, step);
         }
-        var accepted = selectCandidates(proposed, drafts.results(), resolved);
+        var checked = awaitInitialFuture(level, InitialRoutePersistOps.checkAttachmentApproaches(level, proposed, drafts.results()));
+        var accepted = selectCandidates(proposed, checked, resolved);
         for (var entry : accepted.entrySet()) {
             var originalKey = entry.getKey();
             var candidate = entry.getValue();
-            RoadData branch = drafts.results().get(PlannedPathKey.of(candidate.branch())).road();
+            RoadData branch = checked.get(PlannedPathKey.of(candidate.branch())).road();
             resolved.put(originalKey, new GenResult(originalKey, candidate.branch(),
                     RoadGenerationService.InitialTaskResult.COMPLETED, branch));
             generated.add(branch);
@@ -111,6 +113,37 @@ final class InitialNetworkAttachment {
         InitialGenerationProgressTracker.settleRoutePhase(phase, accepted.size(), proposed.size() - accepted.size(),
                 0, 0, "finished");
         return accepted;
+    }
+
+    static Map<PlannedPathKey, GenResult> repairApproaches(List<Candidate> proposed, Map<PlannedPathKey, GenResult> drafts,
+            int risePerTwo, BiFunction<RoadData, Candidate, RoadData> validate) {
+        var checked = new HashMap<>(drafts);
+        for (var candidate : proposed) {
+            var key = PlannedPathKey.of(candidate.branch());
+            var result = drafts.get(key);
+            if (result == null || result.result() != RoadGenerationService.InitialTaskResult.COMPLETED
+                    || result.road() == null || !matchesBranch(result.road(), candidate)) continue;
+            var donor = candidate.donorDraft();
+            int join = donorStation(donor, candidate);
+            if (join < 0) continue;
+            var branch = result.road();
+            if (!"junction_shared_column_grade".equals(AttachmentSeamProfile.rejection(
+                    branch, donor, join, candidate.anchor()))) continue;
+            var repaired = AttachmentSeamProfile.repair(branch, donor, join, candidate.anchor(), risePerTwo);
+            if (repaired == null) {
+                LOGGER.info("【开局借道接缝超出可修坡窗口】 [ROAD-ATTACH-SEAM] anchor={} result=profile_infeasible",
+                        candidate.anchor());
+                continue;
+            }
+            var validated = validate.apply(repaired, candidate);
+            boolean safe = validated != null && matchesBranch(validated, candidate)
+                    && seamRejection(validated, donor, candidate) == null;
+            LOGGER.info("【开局借道接缝试修】 [ROAD-ATTACH-SEAM] anchor={} result={}", candidate.anchor(),
+                    safe ? "approach_validated" : "approach_rejected");
+            if (safe) checked.put(key, new GenResult(result.originalKey(), result.effectiveConnection(),
+                    result.result(), validated, result.profileConflict()));
+        }
+        return checked;
     }
 
     /** 按真实生成的候选选路，单个接点拒绝也要继续比较其余接点。 */
@@ -259,11 +292,7 @@ final class InitialNetworkAttachment {
     private static String seamRejection(RoadData branch, RoadData donor, Candidate candidate) {
         int join = donorStation(donor, candidate);
         if (join < 0) return "donor_missing_or_anchor_changed";
-        var original = candidate.original();
-        var goal = candidate.branch().from().equals(original.from().atY(0)) ? original.to() : original.from();
-        return checkSeam(branch, donor, join, candidate.anchor(),
-                distance(donor.roadSegmentList().getFirst().middlePos(), goal)
-                        < distance(donor.roadSegmentList().getLast().middlePos(), goal));
+        return AttachmentSeamProfile.rejection(branch, donor, join, candidate.anchor());
     }
 
     private static boolean usableDonor(RoadData road) {
@@ -347,47 +376,4 @@ final class InitialNetworkAttachment {
         return Math.hypot((double) a.getX() - b.getX(), (double) a.getZ() - b.getZ());
     }
 
-    private static String checkSeam(RoadData branch, RoadData donor, int join, BlockPos anchor, boolean goalAtStart) {
-        int branchLast = branch.roadSegmentList().size() - 1;
-        int branchEnd = branch.roadSegmentList().getFirst().middlePos().atY(anchor.getY()).equals(anchor) ? 0 : branchLast;
-        int branchStep = branchEnd == 0 ? 1 : -1;
-        int donorStep = goalAtStart ? -1 : 1;
-        // 检查主路朝目的地的出口。横向支路和顺向合流共用同一个施工列判据。
-        int radius = Math.max(2, (Math.max(branch.width(), donor.width()) + 1) / 2 + 1);
-        var branchColumns = columns(branch, branchEnd, branchStep, radius);
-        var donorColumns = columns(donor, join, donorStep, radius);
-        var behindDonor = columns(donor, join, -donorStep, radius);
-        if (branchColumns == null || donorColumns == null || behindDonor == null) return "junction_approach_width_or_span";
-        // 两份施工计划都会写重合列。路表高程不同会使较高路面盖住下方净空或形成台阶。
-        for (var column : branchColumns.entrySet()) {
-            var forward = donorColumns.get(column.getKey());
-            var backward = behindDonor.get(column.getKey());
-            if ((forward != null && !column.getValue().equals(forward))
-                    || (backward != null && !column.getValue().equals(backward))) return "junction_shared_column_grade";
-        }
-        return null;
-    }
-
-    private static Map<Long, Integer> columns(RoadData road, int start, int direction, int radius) {
-        var mask = ConstructionSpanMasks.of(road, 0);
-        if (mask.unmatchedCount() != 0) return null;
-        var columns = new HashMap<Long, Integer>();
-        var stations = road.roadSegmentList();
-        var footprint = new LongOpenHashSet();
-        for (int offset = 0; offset <= radius; offset++) {
-            int i = start + direction * offset;
-            if (i < 0 || i >= stations.size()) return offset >= 2 ? columns : null;
-            // 洞口、桥面和缺口使用各自的断面，不能当作可从侧面接入的普通铺面。
-            if (mask.preserveGradeAt(i) || mask.tunnelAt(i) || mask.protectedGapAt(i)) return null;
-            var station = stations.get(i);
-            footprint.clear();
-            for (var pos : station.positions()) {
-                long key = pos.atY(0).asLong();
-                footprint.add(key);
-                columns.merge(key, road.targetY().get(i), Math::max);
-            }
-            if (!footprint.contains(station.middlePos().atY(0).asLong()) || footprint.size() < road.width()) return null;
-        }
-        return columns;
-    }
 }

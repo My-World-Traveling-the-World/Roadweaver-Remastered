@@ -289,6 +289,35 @@ public final class InitialRoutePersistOps {
 
     record MergeInputs(List<RoadData> network, List<RoadData> alternatives) {}
 
+    static CompletableFuture<Map<PlannedPathKey, GenResult>> checkAttachmentApproaches(ServerLevel level,
+            List<InitialNetworkAttachment.Candidate> options, Map<PlannedPathKey, GenResult> drafts) {
+        return ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.POSTPROCESS, () -> {
+            var cache = new TerrainSamplingCache();
+            var streams = StreamsReflowingCompat.openSession(level);
+            var appearance = ConfigService.get().roadAppearance();
+            int risePerTwo = appearance.slopeLimitEnabled() ? Math.max(1, appearance.maxSlopeStepPerTwoSegments()) : -1;
+            return InitialNetworkAttachment.repairApproaches(options, drafts, risePerTwo, (road, option) -> {
+                try {
+                    // 接缝改高后按实地列重算跨度，并用与发布一致的挖填、水和保护体积判据。
+                    var reconciled = RoadPlanConsistencyService.reconcile(level, road, cache, null, streams,
+                            ConfigService.get().bridgeMinWaterDepth());
+                    if (reconciled == null || !RoadDataValidator.validateFinalRoad(reconciled).valid()
+                            || !RoadPathCalculator.hasBuildableConstructionHeight(reconciled, level, cache)
+                            || !FinalRoadWaterValidator.validate(level, reconciled, cache, streams).safe()
+                            || !FinalRoadStructureValidator.validate(level, option.branch(), reconciled, cache, streams).safe()) {
+                        return null;
+                    }
+                    return reconciled;
+                } catch (CancellationException cancelled) {
+                    throw cancelled;
+                } catch (RuntimeException failure) {
+                    LOGGER.warn("【开局借道接缝复验异常，继续比较其余接点】 anchor={}", option.anchor(), failure);
+                    return null;
+                }
+            });
+        });
+    }
+
     static MergeInputs partitionMergeInputs(List<RoadData> roads,
             Iterable<InitialNetworkAttachment.Candidate> attachments) {
         var provisionalEdges = InitialNetworkAttachment.provisionalEdges(attachments);
