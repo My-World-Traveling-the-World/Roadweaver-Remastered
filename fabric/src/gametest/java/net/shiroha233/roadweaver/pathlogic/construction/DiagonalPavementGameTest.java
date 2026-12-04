@@ -26,8 +26,14 @@ import java.util.stream.IntStream;
 public final class DiagonalPavementGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void repairedBranchPavesAHalfBlockApproachOntoTheDonor(GameTestHelper helper) {
+        var origin = helper.absolutePos(BlockPos.ZERO);
+        verifyRepairedApproach(helper, new ChunkPos(origin.offset(960, 0, -960)), true);
+        verifyRepairedApproach(helper, new ChunkPos(origin.offset(992, 0, -960)), false);
+        helper.succeed();
+    }
+
+    private static void verifyRepairedApproach(GameTestHelper helper, ChunkPos chunk, boolean donorFirst) {
         var level = helper.getLevel();
-        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(960, 0, -960));
         level.getChunk(chunk.x, chunk.z);
         var anchor = new BlockPos(chunk.getMinBlockX() + 7, level.getMinBuildHeight() + 10, chunk.getMinBlockZ() + 4);
         var donorStations = IntStream.rangeClosed(-5, 5).mapToObj(anchor::east)
@@ -55,7 +61,12 @@ public final class DiagonalPavementGameTest implements FabricGameTest {
         long main = RoadShardStorage.computeFingerprint(donor);
         long spur = RoadShardStorage.computeFingerprint(repaired);
         try {
-            RoadShardStorage.addRoads(level, List.of(donor, repaired));
+            RoadShardStorage.addRoads(level, List.of(donorFirst ? donor : repaired));
+            PathFeature.replayLoadedChunk(level, chunk, 41);
+            if (!RoadConstructionLedger.isComplete(level, chunk, donorFirst ? main : spur)) {
+                helper.fail("先发布的道路未完成施工");
+            }
+            RoadShardStorage.addRoads(level, List.of(donorFirst ? repaired : donor));
             PathFeature.replayLoadedChunk(level, chunk, 41);
             if (!RoadConstructionLedger.isComplete(level, chunk, main)
                     || !RoadConstructionLedger.isComplete(level, chunk, spur)) helper.fail("接坡区块未结案");
@@ -79,7 +90,8 @@ public final class DiagonalPavementGameTest implements FabricGameTest {
                     break;
                 }
                 if (top == Integer.MIN_VALUE || previous != Integer.MIN_VALUE && Math.abs(top - previous) > 1) {
-                    helper.fail("支路到主路出现超过半格的台阶 " + column + " previous=" + previous + " top=" + top);
+                    helper.fail("支路到主路出现超过半格的台阶 " + column + " previous=" + previous
+                            + " top=" + top + " donorFirst=" + donorFirst);
                 }
                 previous = top;
             }
@@ -87,7 +99,6 @@ public final class DiagonalPavementGameTest implements FabricGameTest {
             RoadShardStorage.deleteRoad(level, spur);
             RoadShardStorage.deleteRoad(level, main);
         }
-        helper.succeed();
     }
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)

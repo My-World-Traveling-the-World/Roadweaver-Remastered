@@ -3,8 +3,10 @@ package net.shiroha233.roadweaver.pathlogic.junction;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -58,6 +60,19 @@ public final class AttachmentSeamProfile {
             }
         }
         if (count < seam.branchFootprints().size()) return null;
+        if (seam.branchUsesSlabs()) {
+            // 两条路可能按不同顺序清理共用列。上坡第一块半砖必须落在支路自己负责的列。
+            for (int offset = 0; offset < seam.branchFootprints().size(); offset++) {
+                for (long column : seam.branchFootprints().get(offset)) {
+                    Integer donorY = seam.donorColumns().get(column);
+                    if (donorY == null) continue;
+                    lower[offset] = Math.max(lower[offset], donorY);
+                    if (offset > 0) upper[offset - 1] = Math.min(upper[offset - 1], donorY);
+                    if (offset + 1 == count) return null;
+                    upper[offset + 1] = Math.min(upper[offset + 1], donorY);
+                }
+            }
+        }
         var reachable = ProfileFeasibility.upperEnvelope(upper, RoadConstants.MAX_HEIGHT_STEP, risePerTwo);
         // 每一列至少要有一站能达到主路铺面的高度。优先沿用原坡面最接近的一站。
         for (var shared : seam.donorColumns().entrySet()) {
@@ -104,7 +119,13 @@ public final class AttachmentSeamProfile {
                 donorColumns.containsKey(column) && oppositeColumns.containsKey(column)
                         && !donorColumns.get(column).equals(oppositeColumns.get(column)));
         donorColumns.putAll(oppositeColumns);
-        return new Seam(end, direction, approach, donorColumns, donorOverlap);
+        var donorTransitions = new HashSet<Long>();
+        if (usesSlabs(donor)) {
+            addTransitions(donorTransitions, forward, donor.targetY(), join, 1);
+            addTransitions(donorTransitions, backward, donor.targetY(), join, -1);
+        }
+        donorOverlap |= approach.stream().flatMap(List::stream).anyMatch(donorTransitions::contains);
+        return new Seam(end, direction, approach, donorColumns, donorOverlap, usesSlabs(branch));
     }
 
     private static List<List<Long>> footprints(RoadData road, int start, int direction, int radius) {
@@ -136,10 +157,32 @@ public final class AttachmentSeamProfile {
         }
     }
 
+    private static boolean usesSlabs(RoadData road) {
+        return road.roadType() == 1 || !road.slabMaterials().isEmpty();
+    }
+
+    private static void addTransitions(Set<Long> columns, List<List<Long>> footprints,
+            List<Integer> heights, int start, int direction) {
+        for (int offset = 0; offset < footprints.size(); offset++) {
+            int index = start + direction * offset;
+            int y = heights.get(index);
+            // 复用普通铺设的低侧半砖条件。坡折落在共用列时两路可以互相覆盖。
+            if ((index > 0 && heights.get(index - 1) - y == 1)
+                    || (index + 1 < heights.size() && heights.get(index + 1) - y == 1)) {
+                columns.addAll(footprints.get(offset));
+            }
+        }
+    }
+
     private record Seam(int branchEnd, int branchDirection, List<List<Long>> branchFootprints,
-                        Map<Long, Integer> donorColumns, boolean donorOverlap) {
+                        Map<Long, Integer> donorColumns, boolean donorOverlap, boolean branchUsesSlabs) {
         boolean matches(List<Integer> profile) {
             if (donorOverlap) return false;
+            if (branchUsesSlabs) {
+                var transitions = new HashSet<Long>();
+                addTransitions(transitions, branchFootprints, profile, branchEnd, branchDirection);
+                if (transitions.stream().anyMatch(donorColumns::containsKey)) return false;
+            }
             var branchColumns = new HashMap<Long, Integer>();
             addHeights(branchColumns, branchFootprints, profile, branchEnd, branchDirection);
             for (var entry : branchColumns.entrySet()) {
