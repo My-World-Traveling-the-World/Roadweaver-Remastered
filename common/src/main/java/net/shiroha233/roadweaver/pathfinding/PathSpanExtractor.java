@@ -941,27 +941,14 @@ public final class PathSpanExtractor {
     static int indexOfXz(List<BlockPos> centers, BlockPos target) {
         if (centers == null || target == null) return -1;
         long key = xzKey(target);
+        int fallback = -1;
         for (int i = 0; i < centers.size(); i++) {
-            if (xzKey(centers.get(i)) == key) return i;
+            var center = centers.get(i);
+            if (target.equals(center)) return i;
+            // 桥隧工况继续精确区分层，只有端点漂移时才取同列首站。
+            if (fallback < 0 && xzKey(center) == key) fallback = i;
         }
-        return -1;
-    }
-
-    /** 一次跨度处理共用XZ到站号索引，避免每个跨度重复全路扫描。 */
-    static Map<Long, Integer> xzIndex(List<BlockPos> centers) {
-        Map<Long, Integer> index = new HashMap<>(centers == null ? 0 : centers.size() * 2);
-        if (centers == null) return index;
-        for (int i = 0; i < centers.size(); i++) {
-            BlockPos center = centers.get(i);
-            if (center != null) index.putIfAbsent(xzKey(center), i);
-        }
-        return index;
-    }
-
-    static int indexOfXz(Map<Long, Integer> index, BlockPos target) {
-        if (index == null || target == null) return -1;
-        Integer found = index.get(xzKey(target));
-        return found == null ? -1 : found;
+        return fallback;
     }
 
     static long xzKey(BlockPos pos) {

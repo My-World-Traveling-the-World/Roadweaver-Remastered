@@ -6,6 +6,7 @@ package net.shiroha233.roadweaver.pathfinding;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.minecraft.core.BlockPos;
@@ -20,12 +21,12 @@ import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.SplittableRandom;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWaterLike;
@@ -66,10 +67,8 @@ public final class SpanConflictResolver {
         if (spans == null || spans.isEmpty() || centers == null || centers.isEmpty()) {
             return spans == null ? List.of() : List.copyOf(spans);
         }
-        // One x/z -> index lookup per call: the per-span loops below would
-        // otherwise rescan the whole center list for every span endpoint,
-        // turning an O(spans + centers) pass into O(spans * centers).
-        Map<Long, Integer> centerIndex = xzIndex(centers);
+        // 同一条路线可能在不同高度两次通过一个列。跨度合并按实际站序，只建一次索引。
+        var centerIndex = RoadSpanStationIndex.firstMatch(centers);
         List<RoadSpan> result = new ArrayList<>();
         List<int[]> ranges = new ArrayList<>();
         // T-26: bridge ranges are collected on the same pass so they can be
@@ -84,9 +83,9 @@ public final class SpanConflictResolver {
                 passthrough.add(span);
                 continue;
             }
-            int start = indexOfXz(centerIndex, span.start());
-            int end = indexOfXz(centerIndex, span.end());
-            if (start < 0 || end < 0) {
+            Integer start = centerIndex.find(span.start());
+            Integer end = centerIndex.find(span.end());
+            if (start == null || end == null) {
                 // Unresolvable endpoint: keep the span untouched. TUNNEL used to
                 // be dropped here and still is; a BRIDGE was kept, so it stays
                 // kept (it simply cannot join the merge below).
@@ -96,7 +95,7 @@ public final class SpanConflictResolver {
             // Keep the pre-existing drop of single-station TUNNELs; a
             // one-station BRIDGE was always retained, so it still is here and
             // simply participates in the merge below.
-            if (start == end && span.type() == SpanType.TUNNEL) continue;
+            if (start.equals(end) && span.type() == SpanType.TUNNEL) continue;
             int from = Math.min(start, end);
             int to = Math.max(start, end);
             if (span.type() == SpanType.TUNNEL) ranges.add(new int[]{from, to});
@@ -105,7 +104,7 @@ public final class SpanConflictResolver {
         result.addAll(passthrough);
         mergeRangesInto(result, centers, ranges, SpanType.TUNNEL);
         mergeRangesInto(result, centers, bridgeRanges, SpanType.BRIDGE);
-        return resolveOverlappingWaterSpans(result, centers, centerIndex);
+        return resolveOverlappingWaterSpans(result, centers, centerIndex::find);
     }
 
     /** 同物理类型的重叠或相邻跨度合并后统一插值，避免共享站被两次剖面覆盖产生错层。
@@ -163,20 +162,31 @@ public final class SpanConflictResolver {
      */
     public static List<RoadSpan> resolveOverlappingWaterSpans(List<RoadSpan> spans,
                                                                List<BlockPos> centers) {
-        return resolveOverlappingWaterSpans(spans, centers, xzIndex(centers));
+        return resolveOverlappingWaterSpans(spans, centers, RoadSpanStationIndex.firstMatch(centers)::find);
     }
 
     public static List<RoadSpan> resolveOverlappingWaterSpans(List<RoadSpan> spans,
                                                                List<BlockPos> centers,
                                                                Map<Long, Integer> centerIndex) {
+        // 调用方原索引用于缺失坐标，精确匹配必须以实际站序为准。
+        var actual = RoadSpanStationIndex.firstMatch(centers);
+        return resolveOverlappingWaterSpans(spans, centers, point -> {
+            Integer found = actual.find(point);
+            return found != null || centerIndex == null || point == null ? found : centerIndex.get(xzKey(point));
+        });
+    }
+
+    private static List<RoadSpan> resolveOverlappingWaterSpans(List<RoadSpan> spans,
+                                                               List<BlockPos> centers,
+                                                               Function<BlockPos, Integer> centerIndex) {
         int n = centers.size();
         boolean[] tunnel = new boolean[n];
         boolean anyTunnel = false;
         for (RoadSpan span : spans) {
             if (span == null || span.type() != SpanType.TUNNEL) continue;
-            int start = indexOfXz(centerIndex, span.start());
-            int end = indexOfXz(centerIndex, span.end());
-            if (start < 0 || end < 0) continue;
+            Integer start = centerIndex.apply(span.start());
+            Integer end = centerIndex.apply(span.end());
+            if (start == null || end == null) continue;
             for (int i = Math.min(start, end); i <= Math.max(start, end); i++) {
                 tunnel[i] = true;
                 anyTunnel = true;
@@ -190,9 +200,9 @@ public final class SpanConflictResolver {
                 result.add(span);
                 continue;
             }
-            int start = indexOfXz(centerIndex, span.start());
-            int end = indexOfXz(centerIndex, span.end());
-            if (start < 0 || end < 0) {
+            Integer start = centerIndex.apply(span.start());
+            Integer end = centerIndex.apply(span.end());
+            if (start == null || end == null) {
                 result.add(span);
                 continue;
             }
@@ -255,18 +265,16 @@ public final class SpanConflictResolver {
         }
 
         List<BlockPos> centers = new ArrayList<>(segments.size());
-        Map<Long, Integer> indices = new java.util.HashMap<>();
         for (int i = 0; i < segments.size(); i++) {
-            BlockPos center = segments.get(i).middlePos();
-            centers.add(center);
-            indices.putIfAbsent(xzKey(center), i);
+            centers.add(segments.get(i).middlePos());
         }
+        var indices = RoadSpanStationIndex.firstMatch(centers);
         boolean[] tunnel = new boolean[segments.size()];
         if (provisionalTunnels != null) {
             for (RoadSpan span : provisionalTunnels) {
                 if (span == null || span.type() != SpanType.TUNNEL) continue;
-                Integer start = indices.get(xzKey(span.start()));
-                Integer end = indices.get(xzKey(span.end()));
+                Integer start = indices.find(span.start());
+                Integer end = indices.find(span.end());
                 if (start == null || end == null) continue;
                 for (int i = Math.min(start, end); i <= Math.max(start, end); i++) tunnel[i] = true;
             }
@@ -282,8 +290,8 @@ public final class SpanConflictResolver {
                 retained.add(span);
                 continue;
             }
-            Integer start = indices.get(xzKey(span.start()));
-            Integer end = indices.get(xzKey(span.end()));
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
             if (start == null || end == null) {
                 retained.add(span);
                 continue;

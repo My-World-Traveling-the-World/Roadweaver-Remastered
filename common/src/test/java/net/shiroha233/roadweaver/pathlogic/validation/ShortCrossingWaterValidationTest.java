@@ -15,6 +15,23 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ShortCrossingWaterValidationTest {
+    @Test void finalSpanResolutionKeepsAHighBridgeAboveALowerTunnel() {
+        var low = new BlockPos(0, 42, 0);
+        var high = low.above(12);
+        var centers = new java.util.ArrayList<BlockPos>();
+        for (int i = 0; i <= 24; i++) centers.add(low.east(i).above(i / 2));
+        for (int i = 23; i >= 2; i--) centers.add(high.east(i).north());
+        centers.add(high.east(2));
+        centers.add(high.east());
+        centers.add(high);
+        var tunnel = new RoadSpan(low, centers.get(2), SpanType.TUNNEL);
+        var bridge = new RoadSpan(high.east(2), high, SpanType.BRIDGE);
+        var spans = List.of(tunnel, bridge);
+        // 重叠的是投影，两个工段的站序和高程不同，定稿不能把桥当成洞身删掉。
+        assertEquals(spans, SpanConflictResolver.resolvePhysicalSpanOverlaps(spans, centers));
+        assertEquals(spans, SpanConflictResolver.resolveOverlappingWaterSpans(spans, centers));
+    }
+
     @Test void submergedLowerTunnelDoesNotGiveItsSpanToTheUpperRoad() {
         var low = new BlockPos(0, 40, 0);
         var high = low.above(10);

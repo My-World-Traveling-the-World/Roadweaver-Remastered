@@ -92,7 +92,8 @@ network -> planning                           1
 pathfinding -> bridge                             2
 pathfinding -> compat                             5
 pathfinding -> config                             20
-pathfinding -> core                               35
+# 规划定稿与保护体积共用三维跨度索引，各自保留近站匹配规则。
+pathfinding -> core                               36
 pathfinding -> generation                         13
 pathfinding -> map                                4
 pathfinding -> pathlogic                          21

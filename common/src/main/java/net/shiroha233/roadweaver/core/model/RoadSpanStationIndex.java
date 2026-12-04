@@ -2,33 +2,52 @@
 package net.shiroha233.roadweaver.core.model;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 
 public final class RoadSpanStationIndex {
     private record Station(BlockPos position, int index) {}
 
-    private final Map<Long, Station> lastByColumn = new HashMap<>();
+    private final Map<Long, Station> byColumn = new HashMap<>();
     private final Map<BlockPos, Integer> stacked = new HashMap<>();
+    private final boolean preferLast;
+
+    public RoadSpanStationIndex() {
+        this(true);
+    }
+
+    private RoadSpanStationIndex(boolean preferLast) {
+        this.preferLast = preferLast;
+    }
+
+    /** 规划沿用首站回退，避免调整只有高程漂移的原跨度。 */
+    public static RoadSpanStationIndex firstMatch(List<BlockPos> centers) {
+        var index = new RoadSpanStationIndex(false);
+        for (int i = 0; i < centers.size(); i++) index.add(centers.get(i), i);
+        return index;
+    }
 
     public void add(BlockPos center, int index) {
         if (center == null) return;
         var next = new Station(center, index);
-        var previous = lastByColumn.put(column(center), next);
+        long column = column(center);
+        var previous = preferLast ? byColumn.put(column, next) : byColumn.putIfAbsent(column, next);
         // 只有同列异高需要保存另一层。普通道路的站不重复建立三维索引。
         if (previous != null && !center.equals(previous.position())) {
-            stacked.put(previous.position(), previous.index());
+            if (preferLast) stacked.put(previous.position(), previous.index());
+            else stacked.putIfAbsent(center, index);
         }
     }
 
     public Integer find(BlockPos endpoint) {
         if (endpoint == null) return null;
-        var last = lastByColumn.get(column(endpoint));
-        if (last == null) return null;
-        if (endpoint.equals(last.position())) return last.index();
+        var fallback = byColumn.get(column(endpoint));
+        if (fallback == null) return null;
+        if (endpoint.equals(fallback.position())) return fallback.index();
         var exact = stacked.get(endpoint);
-        // 仅高度漂移时沿用同列末站的旧规则，保住仍可定位的历史跨度。
-        return exact == null ? last.index() : exact;
+        // 仅高度漂移时沿用调用方原有的同列回退。
+        return exact == null ? fallback.index() : exact;
     }
 
     private static long column(BlockPos point) {
