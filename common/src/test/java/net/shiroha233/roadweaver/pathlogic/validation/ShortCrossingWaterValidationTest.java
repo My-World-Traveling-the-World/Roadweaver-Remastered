@@ -15,6 +15,27 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ShortCrossingWaterValidationTest {
+    @Test void mergingRecomputedSpansKeepsBothBridgeLayersAcrossAJunctionRewrite() {
+        var low = new BlockPos(0, 50, 0);
+        var high = low.above(12);
+        var centers = new java.util.ArrayList<BlockPos>();
+        for (int i = 0; i <= 24; i++) centers.add(low.east(i).above(i / 2));
+        for (int i = 23; i >= 2; i--) centers.add(high.east(i).north());
+        centers.add(high.east(2));
+        centers.add(high.east());
+        centers.add(high);
+        var placements = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var lower = new RoadSpan(low, centers.get(2), SpanType.BRIDGE);
+        var upper = new RoadSpan(high.east(2), high, SpanType.BRIDGE);
+        var stale = new RoadSpan(high.west(30), high, SpanType.BRIDGE);
+        var road = new RoadData(3, 0, List.of(), List.of(), placements, List.of(upper, stale),
+                centers.stream().map(BlockPos::getY).toList(), 31, 32);
+        // 地形重算只得到下层桥。既有上层桥仍有真实端点，陈旧的桥起点没有，二者不能一起吞掉。
+        var result = RoadPlanConsistencyService.mergeRecomputedSpans(road, List.of(lower));
+        assertEquals(List.of(lower, upper), result.spans().stream().filter(s -> s.type() == SpanType.BRIDGE).toList());
+        assertTrue(RoadDataValidator.validateFinalRoad(result).valid());
+    }
+
     @Test void finalSpanResolutionKeepsAHighBridgeAboveALowerTunnel() {
         var low = new BlockPos(0, 42, 0);
         var high = low.above(12);

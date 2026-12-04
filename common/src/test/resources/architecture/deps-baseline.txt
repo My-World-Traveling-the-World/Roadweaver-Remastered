@@ -121,7 +121,7 @@ pathlogic -> config                             83
 #   需要 RoadData / RoadFootprint / RoadShardStorage（+1 core、+2 persistence）。
 #   方向正确：业务层(pathlogic) 依赖基础设施(persistence)，不是反过来。
 # 流体和保护体积终验与施工共用跨度端点索引，避免重复按平面坐标找站。
-pathlogic -> core                               218
+pathlogic -> core                               219
 pathlogic -> decoration                         26
 pathlogic -> generation                         58
 # 2026-11-15 批2：89 -> 91。GroundBanSources 与 ModeDpBridge 各引入一次

@@ -10,15 +10,14 @@ import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer.Rejection;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
@@ -111,9 +110,12 @@ public final class RoadPlanConsistencyService {
                 physical, road.roadSegmentList(), road.targetY(), level, cache);
         physical = FillBridgeExtender.refineFinalFillBridgeSpans(
                 physical, road.roadSegmentList(), road.targetY(), level, cache);
-        physical = SpanConflictResolver.resolvePhysicalSpanOverlaps(
-                physical, centersOf(road.roadSegmentList()));
+        return mergeRecomputedSpans(road, physical);
+    }
 
+    static RoadData mergeRecomputedSpans(RoadData road, List<RoadSpan> physical) {
+        var centers = centersOf(road.roadSegmentList());
+        physical = SpanConflictResolver.resolvePhysicalSpanOverlaps(physical, centers);
         List<RoadSpan> metadata = new ArrayList<>();
         if (road.spans() != null) {
             for (RoadSpan span : road.spans()) {
@@ -130,13 +132,8 @@ public final class RoadPlanConsistencyService {
         }
         int staleSpanCount = 0;
         ArrayList<RoadSpan> merged = new ArrayList<>(physical);
-        Map<Long, Integer> stationIndex = new HashMap<>();
-        for (int i = 0; i < road.roadSegmentList().size(); i++) {
-            RoadSegmentPlacement segment = road.roadSegmentList().get(i);
-            if (segment != null && segment.middlePos() != null) {
-                stationIndex.putIfAbsent(xzKey(segment.middlePos()), i);
-            }
-        }
+        // 路口合并后重算的桥只替代同层跨度，另一层的已定稿桥仍需交付。
+        var stationIndex = RoadSpanStationIndex.firstMatch(centers);
         for (RoadSpan span : metadata) {
             // T-26: BRIDGE / ROAD_CROSSING in road.spans() are the *inputs* this
             // service just recomputed into `physical`. Re-adding one whose
@@ -159,8 +156,8 @@ public final class RoadPlanConsistencyService {
                 // 2123..2249 与 2214..2317 并存）。而 normalizeTunnelSpans 对解析不到端点的
                 // BRIDGE 也只做 passthrough、不参与合并 ⇒ 后续任何归一都清不掉它。
                 // 正确做法是在追加这一步就丢弃：端点解析不到 ⇒ 该跨度描述的是已经不存在的站点。
-                boolean startKnown = span.start() != null && stationIndex.containsKey(xzKey(span.start()));
-                boolean endKnown = span.end() != null && stationIndex.containsKey(xzKey(span.end()));
+                boolean startKnown = stationIndex.find(span.start()) != null;
+                boolean endKnown = stationIndex.find(span.end()) != null;
                 if (!startKnown || !endKnown) {
                     staleSpanCount++;
                     continue;
@@ -172,8 +169,8 @@ public final class RoadPlanConsistencyService {
                         || existing.start() == null || existing.end() == null) {
                     continue;
                 }
-                if (xzKey(existing.start()) == xzKey(span.start())
-                        && xzKey(existing.end()) == xzKey(span.end())) {
+                if (sameStation(stationIndex, existing.start(), span.start())
+                        && sameStation(stationIndex, existing.end(), span.end())) {
                     duplicate = true;
                     break;
                 }
@@ -198,8 +195,7 @@ public final class RoadPlanConsistencyService {
         //    RoadSpanProfileOps.applyCrossingProfiles 的"后写覆盖前写"。
         // 不动任何高度、不动选线。
         int spanCountBeforeFinalNormalize = merged.size();
-        merged = new ArrayList<>(SpanConflictResolver.resolvePhysicalSpanOverlaps(
-                merged, centersOf(road.roadSegmentList())));
+        merged = new ArrayList<>(SpanConflictResolver.resolvePhysicalSpanOverlaps(merged, centers));
         if (merged.size() != spanCountBeforeFinalNormalize) {
             org.slf4j.LoggerFactory.getLogger("roadweaver").info(
                     "【道路跨度已规范化】 " + "RoadWeaver [ROAD-SPAN-NORMALIZE] owner={}->{} spans {} -> {}",
@@ -252,8 +248,12 @@ public final class RoadPlanConsistencyService {
         return centers;
     }
 
-    private static long xzKey(net.minecraft.core.BlockPos pos) {
-        return pos == null ? Long.MIN_VALUE : ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
+    private static boolean sameStation(RoadSpanStationIndex index,
+            net.minecraft.core.BlockPos a, net.minecraft.core.BlockPos b) {
+        if (a == null || b == null) return false;
+        if (a.equals(b)) return true;
+        var station = index.find(a);
+        return station != null && station.equals(index.find(b));
     }
 
     /** 同类跨度重叠按站序而非空间盒判断，避免折返路两个相近桥被误当同桥。
@@ -264,14 +264,14 @@ public final class RoadPlanConsistencyService {
      * <p>Compared in <em>station</em> space, not block space: a curved or
      * switchback route can bring two distant route positions close together in
      * x/z, and bounding-box testing would then drop a genuine second bridge.
-     * {@code stationIndex} maps each center's xz to its position in the route,
+     * {@code stationIndex} maps each center's full position to its position in the route,
      * the same lookup {@code PathSpanExtractor} uses for its own merges.</p>
      */
-    private static boolean overlaps(RoadSpan a, RoadSpan b, Map<Long, Integer> stationIndex) {
-        Integer a0 = stationIndex.get(xzKey(a.start()));
-        Integer a1 = stationIndex.get(xzKey(a.end()));
-        Integer b0 = stationIndex.get(xzKey(b.start()));
-        Integer b1 = stationIndex.get(xzKey(b.end()));
+    private static boolean overlaps(RoadSpan a, RoadSpan b, RoadSpanStationIndex stationIndex) {
+        Integer a0 = stationIndex.find(a.start());
+        Integer a1 = stationIndex.find(a.end());
+        Integer b0 = stationIndex.find(b.start());
+        Integer b1 = stationIndex.find(b.end());
         if (a0 == null || a1 == null || b0 == null || b1 == null) return false;
         int aMin = Math.min(a0, a1);
         int aMax = Math.max(a0, a1);
