@@ -42,6 +42,8 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final int FIRST_RADIUS = 256;
     private static final int RETRY_RADIUS = 640;
+    // 默认主连边上限为 2048 格，超长连接继续用有界扩廊，避免采样面积随距离平方增长。
+    private static final int DETOUR_DISK_MAX_DIAMETER = 2048;
 
     @Override
     public Result plan(Request request) {
@@ -227,22 +229,29 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         if (Thread.currentThread().isInterrupted()) throw new CancellationException();
         var c = corridor(edge);
         var tendency = RouteProfileTendency.get(edge);
-        var terrain = CoarseTerrainRegionSampler.sampleCorridors(request.level(),
-                Math.min(c.fromX(), c.toX()) - RETRY_RADIUS, Math.min(c.fromZ(), c.toZ()) - RETRY_RADIUS,
-                Math.max(c.fromX(), c.toX()) + RETRY_RADIUS, Math.max(c.fromZ(), c.toZ()) + RETRY_RADIUS,
-                request.pathfinding().effectivePathGridStep(), null, List.of(c), RETRY_RADIUS);
+        int step = request.pathfinding().effectivePathGridStep();
+        double diameter = Math.hypot((double) c.toX() - c.fromX(), (double) c.toZ() - c.fromZ());
+        boolean useDisk = request.initialSolvePass() == InitialSolvePass.REPLAY && step >= 4
+                && diameter > 2 * FIRST_RADIUS && diameter <= DETOUR_DISK_MAX_DIAMETER;
+        // 只给开局需要扩大搜索的连接补圆内的粗地形，避免动态规划采样开销随距离平方增长。
+        var terrain = useDisk ? CoarseTerrainRegionSampler.sampleDetourDisk(request.level(), c, step, FIRST_RADIUS)
+                : CoarseTerrainRegionSampler.sampleCorridors(request.level(),
+                        Math.min(c.fromX(), c.toX()) - RETRY_RADIUS, Math.min(c.fromZ(), c.toZ()) - RETRY_RADIUS,
+                        Math.max(c.fromX(), c.toX()) + RETRY_RADIUS, Math.max(c.fromZ(), c.toZ()) + RETRY_RADIUS,
+                        step, null, List.of(c), RETRY_RADIUS);
         try {
             var extended = request.pathfinding().snapshot();
             // 扩瓦片同时扩寻路窗口，保证新增地形确实进入寻路。
             // 细网格的稠密 BAND 数组有面积成本。大范围只在粗档展开，精档保留窄窗口。
             extended.setCoarseSearchPadding(Math.min(RETRY_RADIUS,
                     128 * request.pathfinding().effectivePathGridStep()));
+            if (useDisk) extended.enableCoarseDetourDisk();
             var wider = RawPathSearch.measure(() ->
                     RawPathSearch.find(request.level(), edge, extended, cache, terrain, 0, null, checkpoint));
             boolean accepted = wider.path() != null
                     && (first.path() == null || wider.deficit() < first.deficit());
-            LOGGER.info("【粗规划扩大走廊】 from={} to={} initialDeficit={} expandedDeficit={} accepted={}",
-                    edge.from(), edge.to(), first.deficit(), wider.deficit(), accepted);
+            LOGGER.info("【粗规划扩大走廊】 from={} to={} initialDeficit={} expandedDeficit={} accepted={} diameterDisk={}",
+                    edge.from(), edge.to(), first.deficit(), wider.deficit(), accepted, useDisk);
             if (accepted) return wider;
             RouteProfileTendency.set(edge, tendency);
             return first;

@@ -175,7 +175,9 @@ final class CoarseHeightAwarePlanner {
             return null;
         }
 
-        Corridor corridor = Corridor.forRoute(startX, startZ, goalX, goalZ, step, extraClimb);
+        // 粗阶段扩搜时允许三维候选走到圆的两侧，实际范围仍受已采样瓦片限制。
+        Corridor corridor = Corridor.forRoute(startX, startZ, goalX, goalZ, step, extraClimb,
+                !dryApproach && config.coarseDetourDisk());
         double maxRisePerBlock = surfaceGradeLimit();
         var appearance = ConfigService.get().roadAppearance();
         boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
@@ -533,11 +535,13 @@ final class CoarseHeightAwarePlanner {
 
     private record Corridor(int startX, int startZ, int goalX, int goalZ,
                             double directLength, double lateralLimit, double endpointPadding) {
-        static Corridor forRoute(int startX, int startZ, int goalX, int goalZ, int step, double extraClimb) {
+        static Corridor forRoute(int startX, int startZ, int goalX, int goalZ, int step, double extraClimb,
+                                 boolean useDetourDisk) {
             double dx = goalX - startX;
             double dz = goalZ - startZ;
             double direct = Math.max(1.0D, Math.hypot(dx, dz));
             double lateral = Math.min(640.0D, Math.max(step * 18.0D, direct * 0.50D + extraClimb * 0.75D));
+            if (useDetourDisk) lateral = Math.max(lateral, direct * 0.50D);
             double padding = Math.max(step * 6.0D, Math.min(144.0D, direct * 0.20D));
             return new Corridor(startX, startZ, goalX, goalZ, direct, lateral, padding);
         }

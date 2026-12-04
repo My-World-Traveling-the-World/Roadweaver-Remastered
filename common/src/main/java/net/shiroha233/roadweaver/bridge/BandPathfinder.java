@@ -168,10 +168,20 @@ public final class BandPathfinder implements Pathfinder {
         boolean hasBan = ban != null && !ban.isEmpty();
         boolean hasAttract = attract != null && !attract.isEmpty();
 
-        int minX = Math.min(start.getX(), end.getX()) - padding;
-        int maxX = Math.max(start.getX(), end.getX()) + padding;
-        int minZ = Math.min(start.getZ(), end.getZ()) - padding;
-        int maxZ = Math.max(start.getZ(), end.getZ()) + padding;
+        int paddingX = padding;
+        int paddingZ = padding;
+        if (config.coarseDetourDisk()) {
+            // 只扩大圆伸出端点矩形的方向，避免同时给两个方向分配更大的 BAND 数组。
+            double dx = Math.abs((double) end.getX() - start.getX());
+            double dz = Math.abs((double) end.getZ() - start.getZ());
+            double radius = Math.hypot(dx, dz) * 0.5;
+            paddingX = Math.max(padding, (int) Math.ceil(radius - dx * 0.5));
+            paddingZ = Math.max(padding, (int) Math.ceil(radius - dz * 0.5));
+        }
+        int minX = Math.min(start.getX(), end.getX()) - paddingX;
+        int maxX = Math.max(start.getX(), end.getX()) + paddingX;
+        int minZ = Math.min(start.getZ(), end.getZ()) - paddingZ;
+        int maxZ = Math.max(start.getZ(), end.getZ()) + paddingZ;
 
         int blockWidth = maxX - minX + 1;
         int blockDepth = maxZ - minZ + 1;
@@ -185,7 +195,7 @@ public final class BandPathfinder implements Pathfinder {
 
         // 精采、隧道提示或共桥优惠会改求解输入；只复用开局重复调用的原始粗求解。
         var reuse = InitialBandSolveReuse.current();
-        if (reuse != null && !hasBan && !hasAttract && padding == BOUNDS_PADDING
+        if (reuse != null && !hasBan && !hasAttract && !config.coarseDetourDisk() && padding == BOUNDS_PADDING
                 && terrain == reuse.activeTerrain()) {
             return reuse.solve(new InitialBandSolveReuse.Key(start, end, buildingObstacleMode()),
                     new InitialBandSolveReuse.Parameters(width, clearance, step, waterCost.wet(), waterCost.dry(),

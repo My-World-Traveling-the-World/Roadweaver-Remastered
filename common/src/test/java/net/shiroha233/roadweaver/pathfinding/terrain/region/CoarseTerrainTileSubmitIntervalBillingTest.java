@@ -52,6 +52,22 @@ final class CoarseTerrainTileSubmitIntervalBillingTest {
     }
 
 
+    @Test
+    void diameterDiskAddsSideTerrainWithoutLosingTheApproaches() {
+        var id = net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld");
+        var bounds = CoarseRegionBounds.aligned(id, -1536, -1536, 1536, 1536, 4);
+        var line = new CoarseTerrainRegionSampler.Corridor(-1024, 0, 1024, 0);
+        var narrow = CoarseTerrainRegionSampler.corridorTileKeys(bounds, 8, java.util.List.of(line), 256);
+        var disk = CoarseTerrainRegionSampler.detourTileKeys(bounds, 8, line, 256,
+                new CoarseTerrainRegionSampler.DiameterDisk(line));
+        // 侧方山腰在原路带之外。端点附近的旧瓦片也须保留，避免损失原村口。
+        var side = CoarseTerrainTileKey.forBlock(id, -128, 896, 4, 8);
+        org.junit.jupiter.api.Assertions.assertFalse(narrow.contains(side));
+        assertTrue(disk.contains(side), "圆内的侧方走廊须进入粗规划地形");
+        assertTrue(disk.containsAll(narrow));
+        org.junit.jupiter.api.Assertions.assertFalse(disk.contains(CoarseTerrainTileKey.forBlock(id, 896, 896, 4, 8)));
+    }
+
     private static final int BANDS = 6;
     private static final int INTERVAL_MS = 150;
     private static final int BILLED_ONCE_UPPER_BOUND_MS = 400;
