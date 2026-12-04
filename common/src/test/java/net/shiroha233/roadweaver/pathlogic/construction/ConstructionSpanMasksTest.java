@@ -18,7 +18,8 @@ class ConstructionSpanMasksTest {
         var random=new Random(4911);int marked=0;
         for(int trial=0;trial<100;trial++) {
             var centers=new ArrayList<BlockPos>();int x=-80,z=-80;
-            for(int i=0;i<80;i++){x+=random.nextInt(5)-2;z+=random.nextInt(5)-2;centers.add(new BlockPos(x,40+i%20,z));}
+            // 冻结对拍覆盖平面旧规则；同列不同高度的行为另有具体预期，不拿旧错误当标准。
+            for(int i=0;i<80;i++){x+=random.nextInt(5)-2;z+=random.nextInt(5)-2;centers.add(new BlockPos(x,40+Math.floorMod(x+z,20),z));}
             var spans=new ArrayList<RoadSpan>();
             // 涵洞开始保留正式坡度；旧类型按原算法逐位对拍，涵洞另有行为验收。
             for(var type:SpanType.values())if(type!=SpanType.CULVERT)for(int j=0;j<3;j++) {
@@ -34,16 +35,31 @@ class ConstructionSpanMasksTest {
         }
         assertTrue(marked>1000,"必须有真实命中，不能用全空掩码对拍");
     }
-    @Test void exactMatchUsesLastDuplicateButNearestTieUsesFirstAndFourBlockLimit() {
+    @Test void sameColumnFallbackAndNearbyTieKeepLegacyOrder() {
         var c=List.of(new BlockPos(0,64,0),new BlockPos(2,64,0),new BlockPos(0,75,0),new BlockPos(10,64,0));
-        var exact=road(c,List.of(new RoadSpan(c.getFirst(),c.getFirst(),SpanType.TUNNEL)));
-        assertArrayEquals(new boolean[]{false,false,true,false},ConstructionSpanMasks.build(c,exact,0).tunnel());
+        var drift = new BlockPos(0, 100, 0);
+        var sameColumn = road(c, List.of(new RoadSpan(drift, drift, SpanType.TUNNEL)));
+        assertArrayEquals(new boolean[]{false,false,true,false},ConstructionSpanMasks.build(c,sameColumn,0).tunnel());
         var tie=road(c,List.of(new RoadSpan(new BlockPos(1,0,0),new BlockPos(1,99,0),SpanType.NETWORK_REUSE)));
         assertArrayEquals(new boolean[]{true,false,false,false},ConstructionSpanMasks.build(c,tie,0).networkReuse());
         var at4=road(c,List.of(new RoadSpan(new BlockPos(14,0,0),new BlockPos(14,0,0),SpanType.PROTECTED_GAP)));
         assertTrue(ConstructionSpanMasks.build(c,at4,0).protectedGap()[3]);
         var at5=road(c,List.of(new RoadSpan(new BlockPos(15,0,0),new BlockPos(15,0,0),SpanType.PROTECTED_GAP)));
         assertArrayEquals(new boolean[4],ConstructionSpanMasks.build(c,at5,0).protectedGap());
+    }
+    @Test void stackedSpanMasksUseTheirSavedHeightAndRespectReverseStationOrder() {
+        var low = new BlockPos(0, 40, 0);
+        var high = low.above(9);
+        var centers = List.of(low, low.east(), low.east(2), high.east(2), high.east(), high);
+        var spans = List.of(new RoadSpan(low, centers.get(2), SpanType.TUNNEL),
+                new RoadSpan(high, centers.get(4), SpanType.BRIDGE));
+        var forward = ConstructionSpanMasks.build(centers, road(centers, spans), 0);
+        assertArrayEquals(new boolean[]{true, true, true, false, false, false}, forward.tunnel());
+        assertArrayEquals(new boolean[]{false, false, false, false, true, true}, forward.preserveGrade());
+        var reversed = centers.reversed();
+        var backward = ConstructionSpanMasks.build(reversed, road(reversed, spans), 0);
+        assertArrayEquals(new boolean[]{false, false, false, true, true, true}, backward.tunnel());
+        assertArrayEquals(new boolean[]{true, true, false, false, false, false}, backward.preserveGrade());
     }
     @Test void preserveGradeRequiresExactEndpointsAndUsesClosedRampExpansion() {
         var c=centers(12);var span=new RoadSpan(c.get(7),c.get(4),SpanType.ROAD_CROSSING);

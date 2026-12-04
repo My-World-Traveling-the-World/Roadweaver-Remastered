@@ -15,6 +15,33 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ShortCrossingWaterValidationTest {
+    @Test void submergedLowerTunnelDoesNotGiveItsSpanToTheUpperRoad() {
+        var low = new BlockPos(0, 40, 0);
+        var high = low.above(10);
+        // 用隧道从水底经过，两岸各走一段陆路爬坡，最后从上层原列经过。
+        var centers = new java.util.ArrayList<BlockPos>();
+        centers.add(low.west());
+        centers.add(low);
+        for (int i = 1; i <= 20; i++) centers.add(low.east(i).above(i / 2));
+        centers.add(high.east(20).north());
+        for (int i = 19; i >= 0; i--) centers.add(high.east(i).north());
+        centers.add(high);
+        var placements = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var tunnel = new RoadSpan(centers.getFirst(), low, SpanType.TUNNEL);
+        var road = new RoadData(3, 0, List.of(), List.of(), placements, List.of(tunnel),
+                centers.stream().map(BlockPos::getY).toList(), 1, 2);
+        FinalRoadWaterValidator.ColumnSource probe = (x, z) -> x == 0 && z == 0
+                ? FinalRoadWaterValidator.WaterColumn.wet(48, 45, "test") : FinalRoadWaterValidator.WaterColumn.dry();
+        assertTrue(FinalRoadWaterValidator.validate(road, 3, probe).safe(),
+                "下层洞身在河床以下，上层路面本身高于水面");
+        // 抬高水面后，只有上层路应拒绝，不能借到下层隧道的保护标签。
+        var flooded = FinalRoadWaterValidator.validate(road, 3, (x, z) -> x == 0 && z == 0
+                ? FinalRoadWaterValidator.WaterColumn.wet(51, 45, "test") : FinalRoadWaterValidator.WaterColumn.dry());
+        assertFalse(flooded.safe());
+        assertEquals(centers.size() - 1, flooded.collision().segmentIndex());
+        assertNull(flooded.collision().activeSpan());
+    }
+
     @Test void tunnelTrimmingKeepsASingleStationDirectCrossing() {
         var centers = IntStream.range(0, 12).mapToObj(i -> new BlockPos(i, 70, 0)).toList();
         var placements = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();

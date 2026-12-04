@@ -28,14 +28,14 @@ public final class ConstructionSpanMasks {
     public static Masks build(List<BlockPos> centers,RoadData road,int rampSegments) {
         byte[] flags=new byte[centers.size()];int unmatched=0;
         if(road==null || road.spans().isEmpty())return new Masks(flags,0);
-        Map<Long,Integer> indices=new HashMap<>();
-        for(int i=0;i<centers.size();i++)indices.put(xzKey(centers.get(i)),i);
+        var indices = new RoadSpanStationIndex();
+        for (int i = 0; i < centers.size(); i++) indices.add(centers.get(i), i);
         int ramps=Math.max(0,rampSegments);
         for(var span:road.spans()) {
             if(span==null)continue;
             // 涵洞与短跨都按规划路面落块，防止实时高度复算重新跟随水底。
             if(span.type()==SpanType.BRIDGE || span.type()==SpanType.ROAD_CROSSING || span.type()==SpanType.CULVERT) {
-                Integer first=indices.get(xzKey(span.start())),second=indices.get(xzKey(span.end()));
+                Integer first = indices.find(span.start()), second = indices.find(span.end());
                 if(first!=null && second!=null)mark(flags,Math.max(0,Math.min(first,second)-ramps),
                         Math.min(flags.length-1,Math.max(first,second)+ramps),PRESERVE);
             }
@@ -52,10 +52,11 @@ public final class ConstructionSpanMasks {
     private static void mark(byte[] flags,int start,int end,int bit) {
         for(int i=start;i<=end;i++)flags[i]|=(byte)bit;
     }
-    /** 同XZ取最后站，近站并列取最早站；保留原int距离口径，避免优化改变极端输入。 */
-    private static Integer resolveStationIndex(Map<Long,Integer> indices,List<BlockPos> centers,BlockPos target) {
+    /** 优先精确三维站，其次同列，近站仍并列取最早站，避免改变原有容差。 */
+    private static Integer resolveStationIndex(RoadSpanStationIndex indices,List<BlockPos> centers,BlockPos target) {
         if(target==null || centers.isEmpty())return null;
-        Integer exact=indices.get(xzKey(target));if(exact!=null)return exact;
+        Integer exact = indices.find(target);
+        if (exact != null) return exact;
         int best=-1,bestDist=Integer.MAX_VALUE;
         for(int i=0;i<centers.size();i++) {
             BlockPos c=centers.get(i);if(c==null)continue;
@@ -63,9 +64,6 @@ public final class ConstructionSpanMasks {
             if(d<bestDist){bestDist=d;best=i;}
         }
         return best>=0 && bestDist<=SPAN_MASK_FALLBACK_TOLERANCE?best:null;
-    }
-    private static long xzKey(BlockPos pos) {
-        return pos==null?Long.MIN_VALUE:((long)pos.getX()<<32)|(pos.getZ()&0xffffffffL);
     }
     /** 私有位数组不外泄；生产按站只读，显式导出返回副本用于诊断和独立对拍。 */
     public static final class Masks {

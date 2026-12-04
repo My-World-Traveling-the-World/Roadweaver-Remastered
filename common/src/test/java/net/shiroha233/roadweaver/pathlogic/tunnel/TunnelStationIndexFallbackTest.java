@@ -36,6 +36,18 @@ class TunnelStationIndexFallbackTest {
     }
 
     @Test
+    void upperTunnelRangeDoesNotIncludeAnEarlierLowerLeg() {
+        var low = new BlockPos(10, 40, 0);
+        var high = low.above(9);
+        var centers = List.of(low, low.east(), low.east(2), high.east(2), high.east(), high);
+        var tunnel = new net.shiroha233.roadweaver.core.model.RoadSpan(high.east(), high,
+                net.shiroha233.roadweaver.core.model.SpanType.TUNNEL);
+        // 两个洞口投影都踩过下层。用生产区间解析确认只覆盖上层。
+        assertEquals(new Span(4, 5), PlannedSectionBuilder.tunnelRange(centers, tunnel));
+        assertEquals(new Span(0, 1), PlannedSectionBuilder.tunnelRange(centers.reversed(), tunnel));
+    }
+
+    @Test
     void driftWithinToleranceMatchesNearestStation() {
         List<BlockPos> centers = line(10, 8);
         // 目标比第 3 个站偏 2 格：重建后坐标漂移就是这个量级

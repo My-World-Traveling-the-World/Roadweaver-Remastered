@@ -186,6 +186,28 @@ class VolumePlannerVisitTest {
     }
 
     @Test
+    void protectionVisitsTheLowerTunnelAndUpperRoadAtTheirOwnHeights() {
+        var low = new BlockPos(0, 60, 0);
+        var high = low.above(8);
+        var centers = new ArrayList<BlockPos>();
+        for (int i = 0; i <= 16; i++) centers.add(low.east(i).above(i / 2));
+        for (int i = 15; i >= 0; i--) centers.add(high.east(i).south());
+        centers.add(high);
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p,
+                List.of(p.north(), p, p.south()))).toList();
+        var tunnel = new net.shiroha233.roadweaver.core.model.RoadSpan(low, centers.get(2),
+                net.shiroha233.roadweaver.core.model.SpanType.TUNNEL);
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(tunnel),
+                centers.stream().map(BlockPos::getY).toList(), 71L, 72L);
+        var volumes = collect(road, flatContext(68));
+        // 上层端点共列，体积不能把轴线之间的其他站都变成洞口。
+        assertTrue(volumes.stream().anyMatch(v -> v.segmentIndex() == 0 && v.kind() == Kind.TUNNEL_PORTAL));
+        assertTrue(volumes.stream().anyMatch(v -> v.segmentIndex() == centers.size() - 1 && v.kind() == Kind.ROAD));
+        assertFalse(volumes.stream().anyMatch(v -> v.segmentIndex() > 2
+                && (v.kind() == Kind.TUNNEL_PORTAL || v.kind() == Kind.TUNNEL)));
+    }
+
+    @Test
     void 每一站的每一列都要有体积不能漏列() {
         int groundY = 64;
         RoadData road = straightRoad(4, groundY);

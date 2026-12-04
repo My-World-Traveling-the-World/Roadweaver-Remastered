@@ -10,6 +10,7 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
@@ -17,7 +18,6 @@ import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -173,14 +173,22 @@ public final class FinalRoadWaterValidator {
                     -1, null, Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE, null, "invalid_road"));
         }
         int size = road.roadSegmentList().size();
-        boolean[] bridge = spanMask(road, SpanType.BRIDGE);
-        boolean[] crossing = spanMask(road, SpanType.ROAD_CROSSING);
-        boolean[] tunnel = spanMask(road, SpanType.TUNNEL);
+        // 共用一次站索引。桥、隧、缺口在同一 X/Z 的不同路层上不能互相覆盖。
+        var indices = new RoadSpanStationIndex();
+        if (!road.spans().isEmpty()) {
+            for (int i = 0; i < size; i++) {
+                var segment = road.roadSegmentList().get(i);
+                if (segment != null) indices.add(segment.middlePos(), i);
+            }
+        }
+        boolean[] bridge = spanMask(road, SpanType.BRIDGE, indices);
+        boolean[] crossing = spanMask(road, SpanType.ROAD_CROSSING, indices);
+        boolean[] tunnel = spanMask(road, SpanType.TUNNEL, indices);
         // A culvert is a dry deck over open water: the bed is left alone, so the station is legal even
         // though its surface is above the water rather than inside it.
-        boolean[] culvert = spanMask(road, SpanType.CULVERT);
-        boolean[] reused = spanMask(road, SpanType.NETWORK_REUSE);
-        boolean[] protectedGap = spanMask(road, SpanType.PROTECTED_GAP);
+        boolean[] culvert = spanMask(road, SpanType.CULVERT, indices);
+        boolean[] reused = spanMask(road, SpanType.NETWORK_REUSE, indices);
+        boolean[] protectedGap = spanMask(road, SpanType.PROTECTED_GAP, indices);
         // Counted while scanning: when this validation fails, "how much water did this road actually
         // touch" is the first thing the next investigation needs, and a single collision point cannot
         // say whether the route clips one puddle or runs down a river.
@@ -311,21 +319,12 @@ public final class FinalRoadWaterValidator {
         return finalResult != null && finalResult.safe() ? current : null;
     }
 
-    private static boolean[] spanMask(RoadData road, SpanType type) {
-        List<RoadSegmentPlacement> segments = road.roadSegmentList();
-        boolean[] mask = new boolean[segments.size()];
-        if (road.spans() == null || road.spans().isEmpty()) return mask;
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int index = 0; index < segments.size(); index++) {
-            RoadSegmentPlacement segment = segments.get(index);
-            if (segment != null && segment.middlePos() != null) {
-                indices.put(xzKey(segment.middlePos()), index);
-            }
-        }
+    private static boolean[] spanMask(RoadData road, SpanType type, RoadSpanStationIndex indices) {
+        boolean[] mask = new boolean[road.roadSegmentList().size()];
         for (RoadSpan span : road.spans()) {
             if (span == null || span.type() != type || span.start() == null || span.end() == null) continue;
-            Integer start = indices.get(xzKey(span.start()));
-            Integer end = indices.get(xzKey(span.end()));
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
             if (start == null || end == null) continue;
             for (int index = Math.min(start, end); index <= Math.max(start, end); index++) {
                 mask[index] = true;
@@ -377,7 +376,4 @@ public final class FinalRoadWaterValidator {
         }
     }
 
-    private static long xzKey(BlockPos pos) {
-        return pos == null ? Long.MIN_VALUE : ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
-    }
 }

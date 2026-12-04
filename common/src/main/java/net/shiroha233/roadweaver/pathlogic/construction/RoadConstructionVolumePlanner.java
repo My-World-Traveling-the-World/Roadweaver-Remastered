@@ -19,6 +19,7 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater;
 import net.shiroha233.roadweaver.pathlogic.bridge.ScenicBridgeShell;
@@ -35,7 +36,6 @@ import net.shiroha233.roadweaver.util.Line;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -792,12 +792,13 @@ public final class RoadConstructionVolumePlanner {
         private static SpanMasks from(List<BlockPos> centers, List<RoadSpan> spans) {
             SpanMasks masks = new SpanMasks(centers.size());
             if (spans == null || spans.isEmpty()) return masks;
-            Map<Long, Integer> indices = new HashMap<>();
-            for (int i = 0; i < centers.size(); i++) indices.put(xzKey(centers.get(i)), i);
+            // 保护终验必须和施工使用同一层的站号，否则会漏查真正要挖的洞口。
+            var indices = new RoadSpanStationIndex();
+            for (int i = 0; i < centers.size(); i++) indices.add(centers.get(i), i);
             for (RoadSpan span : spans) {
                 if (span == null || span.start() == null || span.end() == null || span.type() == null) continue;
-                Integer startIndex = indices.get(xzKey(span.start()));
-                Integer endIndex = indices.get(xzKey(span.end()));
+                Integer startIndex = indices.find(span.start());
+                Integer endIndex = indices.find(span.end());
                 if (startIndex == null || endIndex == null) continue;
                 int from = Math.min(startIndex, endIndex);
                 int to = Math.max(startIndex, endIndex);
@@ -826,7 +827,4 @@ public final class RoadConstructionVolumePlanner {
         }
     }
 
-    private static long xzKey(BlockPos pos) {
-        return pos == null ? Long.MIN_VALUE : ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
-    }
 }

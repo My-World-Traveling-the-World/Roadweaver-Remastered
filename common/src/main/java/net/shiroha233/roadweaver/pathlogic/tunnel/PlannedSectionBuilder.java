@@ -170,7 +170,7 @@ public final class PlannedSectionBuilder {
     }
 
     /**
-     * 站索引反查：先精确 XZ，失配时退化为「最近的站」（0.9.080）。
+     * 站索引反查：优先精确三维坐标，原定位规则用于漂移端点。
      *
      * <p>为什么必须有兜底：`RoadSpan` 只存 BlockPos 不存站索引，而站序列会被
      * `ExistingRoadJunctionService.mergeRoads` / `Road.rebuild` 重建过，
@@ -182,9 +182,14 @@ public final class PlannedSectionBuilder {
     public static int indexOf(List<BlockPos> centers, BlockPos target) {
         if (target == null || centers == null || centers.isEmpty()) return -1;
         long targetKey = xzKey(target);
+        int sameColumn = -1;
         for (int i = 0; i < centers.size(); i++) {
-            if (xzKey(centers.get(i)) == targetKey) return i;
+            var center = centers.get(i);
+            if (target.equals(center)) return i;
+            // 继续查同列的另一层，避免上层洞口错绑到较早经过的下层。
+            if (sameColumn < 0 && xzKey(center) == targetKey) sameColumn = i;
         }
+        if (sameColumn >= 0) return sameColumn;
         int best = -1;
         int bestDist = Integer.MAX_VALUE;
         for (int i = 0; i < centers.size(); i++) {
