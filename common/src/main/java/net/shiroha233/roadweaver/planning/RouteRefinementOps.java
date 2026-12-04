@@ -555,7 +555,8 @@ public final class RouteRefinementOps {
 
             int step) {
 
-        return refineInitialBatchAsync(level, samplingBounds, connectionsToPlan, step, null, 0, true);
+        return refineInitialBatchAsync(level, samplingBounds, connectionsToPlan, step,
+                RoadTerrainPlanningPort.InitialSolvePass.REPLAY);
 
     }
 
@@ -665,19 +666,16 @@ public final class RouteRefinementOps {
 
 
 
-    public static CompletableFuture<Void> refineInitialBatchAsync(
-            ServerLevel level,
-            int[] samplingBounds,
-            List<StructureConnection> connectionsToPlan,
-            int step,
-            BlockPos samplingCenter,
-            int samplingRadius) {
-        return refineInitialBatchAsync(level, samplingBounds, connectionsToPlan, step, samplingCenter, samplingRadius, false);
+    /** 借道由多个接点组成，一个接点超时不能让其它接点失去终验机会。 */
+    public static CompletableFuture<Void> refineInitialAttachmentBatchAsync(
+            ServerLevel level, int[] samplingBounds, List<StructureConnection> connectionsToPlan, int step) {
+        return refineInitialBatchAsync(level, samplingBounds, connectionsToPlan, step,
+                RoadTerrainPlanningPort.InitialSolvePass.SUPPLEMENT);
     }
 
     private static CompletableFuture<Void> refineInitialBatchAsync(
             ServerLevel level, int[] samplingBounds, List<StructureConnection> connectionsToPlan,
-            int step, BlockPos samplingCenter, int samplingRadius, boolean replayInitialSolve) {
+            int step, RoadTerrainPlanningPort.InitialSolvePass pass) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())
                 || connectionsToPlan == null || connectionsToPlan.isEmpty()) {
             return CompletableFuture.completedFuture(null);
@@ -696,9 +694,9 @@ public final class RouteRefinementOps {
         long epoch = ThreadPoolManager.currentEpoch();
         List<StructureConnection> tasks = List.copyOf(connectionsToPlan);
         LOGGER.info("【初始精修批次已调度】 " + "RoadWeaver initial refinement batch scheduled: step={} bounds=[{},{} -> {},{}] "
-                        + "samplingMask={} center={} radius={} connections={}",
+                        + "samplingMask=false center=null radius=0 connections={} pass={}",
                 pathfinding.effectivePathGridStep(), bounds[0], bounds[1], bounds[2], bounds[3],
-                samplingCenter != null, samplingCenter, Math.max(0, samplingRadius), tasks.size());
+                tasks.size(), pass);
         return ComputeService.supplyAsync(ThreadPoolManager.TaskRole.INITIAL, () -> {
             if (!ThreadPoolManager.isEpoch(epoch)) return null;
             RoadTerrainPlanningPort.Request request = new RoadTerrainPlanningPort.Request(
@@ -706,10 +704,9 @@ public final class RouteRefinementOps {
                     new RoadTerrainPlanningPort.Bounds(bounds[0], bounds[1], bounds[2], bounds[3]),
                     tasks,
                     pathfinding,
-                    samplingCenter,
-                    samplingRadius,
-                    replayInitialSolve ? RoadTerrainPlanningPort.InitialSolvePass.REPLAY
-                            : RoadTerrainPlanningPort.InitialSolvePass.NONE);
+                    null,
+                    0,
+                    pass);
             RoadTerrainPlanningPort.Result result = TERRAIN_PLANNING.plan(request);
             if (!ThreadPoolManager.isEpoch(epoch)) return null;
             result = filterSuppressedPaths(level, result);
@@ -723,6 +720,6 @@ public final class RouteRefinementOps {
         }).thenCompose(result -> result == null || result.paths().isEmpty()
                         || !ThreadPoolManager.isEpoch(epoch)
                 ? CompletableFuture.completedFuture(null)
-                : prepareLocalSnapshotsAndPaths(level, result, samplingCenter, samplingRadius));
+                : prepareLocalSnapshotsAndPaths(level, result, null, 0));
     }
 }

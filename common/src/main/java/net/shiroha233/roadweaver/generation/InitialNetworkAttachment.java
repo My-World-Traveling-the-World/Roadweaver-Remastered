@@ -93,7 +93,7 @@ final class InitialNetworkAttachment {
         try (var ignored = new PlannedJunctionPins(level, pins)) {
             awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, branches));
             var bounds = branchBounds(branches);
-            awaitInitialFuture(level, RouteRefinementOps.refineInitialBatchAsync(level, bounds, branches, step, null, 0));
+            awaitInitialFuture(level, RouteRefinementOps.refineInitialAttachmentBatchAsync(level, bounds, branches, step));
             InitialGenerationProgressTracker.setRoutePhaseOperation(phase, "generating");
             drafts = InitialRouteSubmitOps.submitAndCollectAtStep(level, branches, step);
         }

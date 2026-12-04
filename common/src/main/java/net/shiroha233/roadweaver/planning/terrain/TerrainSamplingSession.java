@@ -52,7 +52,7 @@ public final class TerrainSamplingSession {
 
     InitialBandSolveReuse initialBand(RoadTerrainPlanningPort.InitialSolvePass pass) {
         return switch (pass) {
-            case NONE -> null;
+            case NONE, SUPPLEMENT -> null;
             case CAPTURE -> initialBand.updateAndGet(previous ->
                     previous == null ? new InitialBandSolveReuse() : previous);
             case REPLAY -> initialBand.getAndSet(null);

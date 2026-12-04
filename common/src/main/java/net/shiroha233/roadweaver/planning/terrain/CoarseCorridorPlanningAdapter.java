@@ -152,7 +152,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             logPathReuse(CrossingNegotiation.stats(agreement, paths));
         }
         checkActive(cancelled);
-        restoreTimedOutDrafts(paths, tendencies, batch.timedOut(), timedOutDrafts, replay
+        restoreTimedOutDrafts(paths, tendencies, batch.timedOut(), timedOutDrafts, request.initialSolvePass(), replay
                 ? connection -> PlannedPathCache.find(
                         request.level(), connection, TerrainSamplingMode.COARSE_CORRIDOR, request.pathfinding())
                 : null);
@@ -190,20 +190,20 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
     static void restoreTimedOutDrafts(Map<StructureConnection, List<BlockPos>> paths,
             Map<StructureConnection, RouteProfileTendency.Tendency> tendencies, Set<StructureConnection> timedOut,
             Map<StructureConnection, RouteProfileTendency.Draft<RawPathSearch.Draft>> timedOutDrafts,
-            Function<StructureConnection, Optional<List<BlockPos>>> initialPath) {
+            InitialSolvePass pass, Function<StructureConnection, Optional<List<BlockPos>>> initialPath) {
         for (var connection : timedOut) {
             var checkpoint = timedOutDrafts.get(connection);
             if (checkpoint != null) {
                 paths.put(connection, checkpoint.result().path());
                 tendencies.put(connection, checkpoint.tendency());
                 LOGGER.warn("【开局单路粗搜超时，交接已选粗稿供精修】 from={} to={} pass={} stations={} slopeDeficit={}",
-                        connection.from(), connection.to(), initialPath == null ? InitialSolvePass.CAPTURE : InitialSolvePass.REPLAY,
+                        connection.from(), connection.to(), pass,
                         checkpoint.result().path().size(), checkpoint.result().deficit());
                 continue;
             }
             if (initialPath == null) {
-                LOGGER.warn("【开局首轮粗搜单路超时，交由下轮复核】 from={} to={}",
-                        connection.from(), connection.to());
+                LOGGER.warn("【开局单路粗搜超时且暂无草稿，继续其余路线】 from={} to={} pass={}",
+                        connection.from(), connection.to(), pass);
                 continue;
             }
             var fallback = initialPath.apply(connection);

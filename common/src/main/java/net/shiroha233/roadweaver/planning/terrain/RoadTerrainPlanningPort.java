@@ -16,8 +16,8 @@ import java.util.Objects;
 public interface RoadTerrainPlanningPort {
     Result plan(Request request);
 
-    /** 两个开局生产入口显式登记；游玩期、全域精采和补线没有这次交接。 */
-    enum InitialSolvePass { NONE, CAPTURE, REPLAY }
+    /** 开局补线也保留已完成草稿，但不消费首轮寻路缓存。 */
+    enum InitialSolvePass { NONE, CAPTURE, REPLAY, SUPPLEMENT }
 
     record Bounds(int minX, int minZ, int maxX, int maxZ) {
         public Bounds {

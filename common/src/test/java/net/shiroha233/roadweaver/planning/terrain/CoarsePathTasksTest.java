@@ -412,7 +412,8 @@ class CoarsePathTasksTest {
         var handoff = new LinkedHashMap<>(batch.finished());
         var consulted = new ArrayList<StructureConnection>();
 
-        CoarseCorridorPlanningAdapter.restoreTimedOutDrafts(handoff, new LinkedHashMap<>(), batch.timedOut(), Map.of(), connection -> {
+        CoarseCorridorPlanningAdapter.restoreTimedOutDrafts(handoff, new LinkedHashMap<>(), batch.timedOut(), Map.of(),
+                RoadTerrainPlanningPort.InitialSolvePass.REPLAY, connection -> {
             consulted.add(connection);
             return connection.equals(cached) ? Optional.of(oldDraft) : Optional.empty();
         });
@@ -439,6 +440,7 @@ class CoarsePathTasksTest {
         var paths = new LinkedHashMap<>(batch.finished());
         var tendencies = new LinkedHashMap<StructureConnection, RouteProfileTendency.Tendency>();
         CoarseCorridorPlanningAdapter.restoreTimedOutDrafts(paths, tendencies, batch.timedOut(), narrow,
+                RoadTerrainPlanningPort.InitialSolvePass.REPLAY,
                 ignored -> fail("本轮已经有粗稿，不应丢掉它再读首轮存档"));
         assertTrue(expanded.isCancelled());
         assertEquals(Map.of(edge, secondPass), paths);
@@ -477,7 +479,8 @@ class CoarsePathTasksTest {
                             p -> CoarseSurfacePreferenceTest.dry(terrain.height(p.getX(), p.getZ())), checkpoint)));
             await(startedAlternative);
             for (var pass : List.of(RoadTerrainPlanningPort.InitialSolvePass.CAPTURE,
-                    RoadTerrainPlanningPort.InitialSolvePass.REPLAY)) {
+                    RoadTerrainPlanningPort.InitialSolvePass.REPLAY,
+                    RoadTerrainPlanningPort.InitialSolvePass.SUPPLEMENT)) {
                 var pending = immediateTimeout();
                 var handoff = new LinkedHashMap<StructureConnection, List<BlockPos>>();
                 var tendencies = new LinkedHashMap<StructureConnection, RouteProfileTendency.Tendency>();
@@ -485,8 +488,8 @@ class CoarsePathTasksTest {
                 var batch = CoarsePathTasks.collectInitialPass(Map.of(edge, pending), 180_000L, pass, false,
                         timedOut -> snapshot.put(timedOut, checkpoint.seal()));
                 CoarseCorridorPlanningAdapter.restoreTimedOutDrafts(handoff, tendencies, batch.timedOut(), snapshot,
-                        pass == RoadTerrainPlanningPort.InitialSolvePass.CAPTURE ? null
-                                : ignored -> fail("复核当前轮选中的草稿应优先交接"));
+                        pass, pass == RoadTerrainPlanningPort.InitialSolvePass.REPLAY
+                                ? ignored -> fail("复核当前轮选中的草稿应优先交接") : null);
                 assertTrue(pending.isCancelled());
                 var route = assertInstanceOf(PlannedRoute.class, handoff.get(edge));
                 assertEquals(fromBoundary, route.getFirst());
@@ -508,6 +511,25 @@ class CoarsePathTasksTest {
             planning.setCoarseHeightAwareEnabled(before);
             RouteProfileTendency.clear(edge);
         }
+    }
+
+    @Test void startupAttachmentTimeoutDoesNotAbortOtherBranchesOrConsumeReplay() {
+        var session = new TerrainSamplingSession(net.shiroha233.roadweaver.config.sub.TerrainSamplingMode.COARSE_CORRIDOR);
+        var captured = session.initialBand(RoadTerrainPlanningPort.InitialSolvePass.CAPTURE);
+        var slow = immediateTimeout();
+        var ready = CompletableFuture.completedFuture(PATH);
+        var reported = new ArrayList<String>();
+        var pass = RoadTerrainPlanningPort.InitialSolvePass.SUPPLEMENT;
+        var batch = CoarsePathTasks.collectInitialPass(twoPaths(slow, ready), 180_000L, pass, true, reported::add);
+        // 实机借道时一个接点未完成，其它接点仍须交给规划终验。
+        assertEquals(Map.of("sibling", PATH), batch.finished());
+        assertEquals(Set.of("first"), batch.timedOut());
+        assertEquals(List.of("first"), reported);
+        assertTrue(slow.isCancelled());
+        assertFalse(ready.isCancelled());
+        assertFalse(Thread.currentThread().isInterrupted());
+        assertNull(session.initialBand(pass));
+        assertSame(captured, session.initialBand(RoadTerrainPlanningPort.InitialSolvePass.REPLAY));
     }
 
     @Test void unselectedSearchCannotOverwritePublishedTendency() throws Exception {
