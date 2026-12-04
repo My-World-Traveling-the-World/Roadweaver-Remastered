@@ -57,6 +57,23 @@ final class CoarseRouteHandoffTest {
         assertTrue(search.expanded() <= 10_000);
     }
 
+    @Test void failedClimbReportsTheUnsampledEdgeItTriedToEnter() {
+        var grid = config();
+        grid.setPathGridStep(2);
+        var start = new BlockPos(0, 64, 0);
+        var exit = new BlockPos(16, 68, 0);
+        var missing = new java.util.HashSet<BlockPos>();
+        // 地形只提供一列正常走廊，拒绝所有送验结果以使搜索真正触到采样边缘。
+        var terrain = new QuantizedSlope(x -> 64 + x / 4, 16, 2);
+        var draft = RawPathSearch.measure(() -> CoarseHeightAwarePlanner.findCoarseClimb(null, start, exit,
+                terrain, grid, 200, 4.0, candidate -> false).path(),
+                (x, z) -> missing.add(new BlockPos(x, 0, z)));
+        assertNull(draft.path());
+        assertTrue(missing.contains(new BlockPos(0, 0, 2)) || missing.contains(new BlockPos(2, 0, 2)));
+        assertTrue(missing.stream().noneMatch(pos -> terrain.contains(pos.getX(), pos.getZ())));
+        assertNull(RawPathSearch.missingTerrainProbe());
+    }
+
     @Test void dryVillagesStartAtTheBoundingBoxIntersectionsBeforeSearching() {
         var grid = config();
         var terrain = new Field((x, z) -> 80, false);

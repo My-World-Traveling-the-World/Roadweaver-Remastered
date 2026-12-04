@@ -42,6 +42,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final int FIRST_RADIUS = 256;
     private static final int RETRY_RADIUS = 640;
+    private static final int MAX_FRONTIER_TILES = 6;
 
     @Override
     public Result plan(Request request) {
@@ -97,13 +98,16 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                     var candidate = RouteProfileTendency.evaluate(connection, () -> {
                         Supplier<List<BlockPos>> search = () -> RawPathSearch.find(
                                 request.level(), connection, coarseConfig, cache, terrain, 0, null, checkpoint);
-                        var first = RawPathSearch.measure(() -> startup == null ? search.get()
-                                : startup.inPass(replay, terrain, terrainIdentity, replayInputs, search));
+                        Supplier<List<BlockPos>> draftSearch = () -> startup == null ? search.get()
+                                : startup.inPass(replay, terrain, terrainIdentity, replayInputs, search);
+                        var missing = terrain.new MissingTiles(MAX_FRONTIER_TILES);
+                        var first = request.initialSolvePass() == InitialSolvePass.CAPTURE
+                                ? RawPathSearch.measure(draftSearch) : RawPathSearch.measure(draftSearch, missing::note);
                         // 复用草稿和没有村界的路线也能从当前轮正常交接，并保留本轮继续扩廊的机会。
                         if (checkpoint != null) checkpoint.offer(first, RouteProfileTendency.get(connection));
                         // 开局第一轮只做初稿，补扫结构之后才为接不上坡的连接扩廊。
                         if (request.initialSolvePass() == InitialSolvePass.CAPTURE || !first.needsWiderSearch()) return first;
-                        return retryWider(request, cache, connection, first, checkpoint);
+                        return retryWider(request, cache, connection, first, checkpoint, missing);
                     });
                     settleProgress.accept(connection);
                     return candidate;
@@ -225,16 +229,35 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
     }
 
     private static RawPathSearch.Draft retryWider(Request request, TerrainSamplingCache cache,
-            StructureConnection edge, RawPathSearch.Draft first, DraftCheckpoint checkpoint) {
+            StructureConnection edge, RawPathSearch.Draft first, DraftCheckpoint checkpoint,
+            CoarseTerrainRegion.MissingTiles missing) {
         if (Thread.currentThread().isInterrupted()) throw new CancellationException();
-        var c = corridor(edge);
         var tendency = RouteProfileTendency.get(edge);
+        long started = System.nanoTime();
+        var targeted = CoarseTerrainRegionSampler.sampleMissing(request.level(), missing);
+        if (targeted != null) {
+            var result = retryOnTerrain(request, cache, edge, first, checkpoint, targeted,
+                    missing.size(), "searched_frontier", started);
+            if (result.path() != null) return result;
+            RouteProfileTendency.set(edge, tendency);
+        }
+        // 首稿没有可用路径时继续按原范围寻路。整稿复用和平面寻路目前没有边界见证。
+        var c = corridor(edge);
         int step = request.pathfinding().effectivePathGridStep();
-        // 难路仅补足原有扩廊能到达的地形，圆内瓦片仍由同一缓存提供。
-        var terrain = CoarseTerrainRegionSampler.sampleRoadDisks(request.level(),
+        started = System.nanoTime();
+        var wide = CoarseTerrainRegionSampler.sampleRoadDisks(request.level(),
                 Math.min(c.fromX(), c.toX()) - RETRY_RADIUS, Math.min(c.fromZ(), c.toZ()) - RETRY_RADIUS,
                 Math.max(c.fromX(), c.toX()) + RETRY_RADIUS, Math.max(c.fromZ(), c.toZ()) + RETRY_RADIUS,
                 step, null, List.of(c), RETRY_RADIUS);
+        var result = retryOnTerrain(request, cache, edge, first, checkpoint, wide,
+                missing.size(), "full_corridor", started);
+        if (result == first) RouteProfileTendency.set(edge, tendency);
+        return result;
+    }
+
+    private static RawPathSearch.Draft retryOnTerrain(Request request, TerrainSamplingCache cache,
+            StructureConnection edge, RawPathSearch.Draft first, DraftCheckpoint checkpoint,
+            CoarseTerrainRegion terrain, int frontierTiles, String sampling, long started) {
         try {
             var extended = request.pathfinding().forCoarseDetourDisk();
             // 扩瓦片同时扩寻路窗口，保证新增地形确实进入寻路。
@@ -245,11 +268,11 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
                     RawPathSearch.find(request.level(), edge, extended, cache, terrain, 0, null, checkpoint));
             boolean accepted = wider.path() != null
                     && (first.path() == null || wider.deficit() < first.deficit());
-            LOGGER.info("【粗规划扩大走廊】 from={} to={} initialDeficit={} expandedDeficit={} accepted={} diameterDisk=true",
-                    edge.from(), edge.to(), first.deficit(), wider.deficit(), accepted);
-            if (accepted) return wider;
-            RouteProfileTendency.set(edge, tendency);
-            return first;
+            LOGGER.info("【粗规划扩大走廊】 [ROAD-COARSE-RETRY] from={} to={} firstHasPath={} initialDeficit={} "
+                            + "expandedDeficit={} accepted={} frontierTiles={} sampling={} elapsedMs={} diameterDisk=true",
+                    edge.from(), edge.to(), first.path() != null, first.deficit(), wider.deficit(), accepted,
+                    frontierTiles, sampling, elapsedMillis(started));
+            return accepted ? wider : first;
         } finally {
             terrain.dispose();
         }

@@ -63,6 +63,13 @@ public final class CoarseTerrainRegionSampler {
 
     public record Corridor(int fromX, int fromZ, int toX, int toZ) {}
 
+    /** 只加载搜索遇到的几个空瓦片，与首轮地形共享已完成的瓦片。 */
+    public static CoarseTerrainRegion sampleMissing(ServerLevel level, CoarseTerrainRegion.MissingTiles missing) {
+        if (missing.size() == 0) return null;
+        var extra = loadTiles(level, missing.keys(), CoarseTerrainSamplingProgress.NONE);
+        return extra.isEmpty() ? null : missing.join(extra);
+    }
+
     public static CoarseTerrainRegion sampleRoadDisks(ServerLevel level, int minBlockX, int minBlockZ,
             int maxBlockX, int maxBlockZ, int step, CoarseTerrainSamplingProgress progress,
             List<Corridor> corridors, int radius) {

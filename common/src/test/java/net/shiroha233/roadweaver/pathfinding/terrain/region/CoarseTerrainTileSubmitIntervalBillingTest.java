@@ -68,6 +68,40 @@ final class CoarseTerrainTileSubmitIntervalBillingTest {
     }
 
     @Test
+    void frontierLoadsOnlyNewTilesAndKeepsTheSharedFirstPassIntact() {
+        var id = net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld");
+        var original = CoarseTerrainTileKey.forBlock(id, 0, 0, 4, 8);
+        var measured = CoarseRegionBounds.aligned(id, 0, 0, 124, 124, 4);
+        var baseTile = flatTile(original, 75);
+        var base = new CoarseTerrainRegion(measured, 63, java.util.Map.of(original, baseTile));
+        var missing = base.new MissingTiles(2);
+        missing.note(4, 0);
+        missing.note(-4, 0);
+        missing.note(-8, 0);
+        missing.note(128, 0);
+        missing.note(0, 128);
+        var west = CoarseTerrainTileKey.forBlock(id, -4, 0, 4, 8);
+        var east = CoarseTerrainTileKey.forBlock(id, 128, 0, 4, 8);
+        // 已有瓦片和同一瓦片的重复见证都不消费预算，补采视图只加入确有证据的两侧。
+        assertEquals(java.util.List.of(west, east), missing.keys());
+        var expanded = missing.join(java.util.Map.of(west, flatTile(west, 85), east, flatTile(east, 95)));
+        assertEquals(75, expanded.height(4, 0));
+        assertEquals(85, expanded.height(-4, 0));
+        assertEquals(95, expanded.height(128, 0));
+        org.junit.jupiter.api.Assertions.assertFalse(expanded.contains(0, 128));
+        org.junit.jupiter.api.Assertions.assertFalse(base.contains(-4, 0));
+        assertEquals(base.solveTerrain().tileRevisions().get(original), expanded.solveTerrain().tileRevisions().get(original));
+    }
+
+    private static CoarseTerrainTile flatTile(CoarseTerrainTileKey key, int height) {
+        int samples = key.sampleWidth() * key.sampleHeight();
+        var heights = new short[samples];
+        java.util.Arrays.fill(heights, (short) height);
+        return new CoarseTerrainTile(key, 63, key.sampleWidth(), key.sampleHeight(), heights,
+                heights, new byte[samples], new int[samples]);
+    }
+
+    @Test
     void firstBatchKeepsBothDisksBeyondTheRequestBoxAndDeduplicatesTheirTiles() {
         var id = net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld");
         var request = CoarseRegionBounds.aligned(id, -1024, 0, 1024, 256, 4);

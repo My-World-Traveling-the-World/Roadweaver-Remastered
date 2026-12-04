@@ -242,6 +242,7 @@ final class CoarseHeightAwarePlanner {
         long started = surfaceOnly ? System.nanoTime() : 0L;
         long budget = extraClimb >= 64.0 ? SURFACE_TIME_LIMIT_NANOS * 3 : SURFACE_TIME_LIMIT_NANOS;
         int quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
+        var missingTerrain = RawPathSearch.missingTerrainProbe();
         while (!open.isEmpty() && count.expanded < maxExpandedStates) {
             if ((count.expanded & 63) == 0) {
                 if (Thread.currentThread().isInterrupted()) return null;
@@ -298,9 +299,14 @@ final class CoarseHeightAwarePlanner {
                         ? startGridX + (direction & 1) * step : current.x() + DIRECTIONS[direction][0] * step;
                 int nextZ = direction == neighbors ? goalZ : entryLink
                         ? startGridZ + (direction / 2) * step : current.z() + DIRECTIONS[direction][1] * step;
-                if (!corridor.contains(nextX, nextZ) || !terrain.contains(nextX, nextZ)) continue;
+                if (!corridor.contains(nextX, nextZ)) continue;
                 // 换村口后的包围盒对地表和洞内搜索都有效，让合法绕行有机会进入队列。
                 if (hasBan && ban.intersectsSegment(current.x(), current.z(), nextX, nextZ)) continue;
+                if (!terrain.contains(nextX, nextZ)) {
+                    // 只有从已展开节点实际走到的边才是补采证据，矩形空角无需加载。
+                    if (missingTerrain != null) missingTerrain.note(nextX, nextZ);
+                    continue;
+                }
                 double horizontal = Math.hypot(nextX - current.x(), nextZ - current.z());
                 // 默认坡限按站计；斜走的栅格不会凭空多出 √2 倍的可铺站数。
                 double gradeDistance = byArc ? horizontal : Math.max(Math.abs(nextX - current.x()), Math.abs(nextZ - current.z()));

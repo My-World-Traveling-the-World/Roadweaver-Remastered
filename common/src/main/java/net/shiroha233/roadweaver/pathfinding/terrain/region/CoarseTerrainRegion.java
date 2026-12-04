@@ -7,6 +7,8 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -73,6 +75,42 @@ public final class CoarseTerrainRegion implements PathTerrainField {
 
     public CoarseRegionBounds bounds() {
         return bounds;
+    }
+
+    /** 每条路只保留优先队列首先碰到的几个缺地瓦片。 */
+    public final class MissingTiles {
+        private final int limit;
+        private final LinkedHashSet<CoarseTerrainTileKey> keys = new LinkedHashSet<>();
+
+        public MissingTiles(int limit) {
+            this.limit = limit;
+        }
+
+        public void note(int x, int z) {
+            if (keys.size() >= limit || tiles == null) return;
+            var key = CoarseTerrainTileKey.forBlock(bounds.dimensionId(), x, z, bounds.step(), tileSizeChunks);
+            // 同一片可能碰到几十个边界格。首轮已在内存的瓦片也无需重新采样。
+            if (!tiles.containsKey(key)) keys.add(key);
+        }
+
+        List<CoarseTerrainTileKey> keys() { return List.copyOf(keys); }
+
+        public int size() { return keys.size(); }
+
+        CoarseTerrainRegion join(Map<CoarseTerrainTileKey, CoarseTerrainTile> extra) {
+            var combined = new HashMap<>(tiles);
+            combined.putAll(extra);
+            int minX = bounds.minX(), minZ = bounds.minZ(), maxX = bounds.maxX(), maxZ = bounds.maxZ();
+            for (var key : extra.keySet()) {
+                minX = Math.min(minX, key.minBlockX());
+                minZ = Math.min(minZ, key.minBlockZ());
+                maxX = Math.max(maxX, key.maxBlockXExclusive() - 1);
+                maxZ = Math.max(maxZ, key.maxBlockZExclusive() - 1);
+            }
+            // 使用全新的视图和原有瓦片引用，不能扩大并行中其它连接的首轮视图。
+            return new CoarseTerrainRegion(CoarseRegionBounds.aligned(bounds.dimensionId(), minX, minZ, maxX, maxZ,
+                    bounds.step()), seaLevel, combined, verticalSampleStep);
+        }
     }
 
     /** BAND 还会读格点之间的高度；用实际粗瓦片身份而非网格大小判断等价。 */

@@ -39,10 +39,26 @@ final class RawPathSearch {
     // 每个候选都需要粗寻路。限制额外比选，避免高山或海湾把两侧村口变成批量重搜。
     private static final int EXTRA_LANDING_ATTEMPTS = 4;
     private static final ThreadLocal<double[]> DRAFT_DEFICIT = new ThreadLocal<>();
+    private static final ThreadLocal<MissingTerrain> MISSING_TERRAIN = new ThreadLocal<>();
     private RawPathSearch() {}
 
     record Draft(List<BlockPos> path, double deficit) {
         boolean needsWiderSearch() { return path == null || deficit > 0.0D; }
+    }
+
+    @FunctionalInterface
+    interface MissingTerrain { void note(int x, int z); }
+
+    static MissingTerrain missingTerrainProbe() { return MISSING_TERRAIN.get(); }
+
+    /** 只在这条粗稿的工作线程收集边界见证，局部精修不能沿用旧路线的补采点。 */
+    static Draft measure(java.util.function.Supplier<List<BlockPos>> search, MissingTerrain probe) {
+        MISSING_TERRAIN.set(probe);
+        try {
+            return measure(search);
+        } finally {
+            MISSING_TERRAIN.remove();
+        }
     }
 
     static Draft measure(java.util.function.Supplier<List<BlockPos>> search) {
