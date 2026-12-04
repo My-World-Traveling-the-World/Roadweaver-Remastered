@@ -35,7 +35,7 @@ allprojects {
 	
 	group = 'net.shiroha233.roadweaver'
 	// 粗地形坡度候选变化，独立版本便于用同一世界种子复查。
-	version = '2.3.1-1.21.1-plaincraft-direct-core.0.9.201'
+	version = '2.3.1-1.21.1-plaincraft-direct-core.0.9.202'
 	repositories {
 		maven { url = 'https://maven.architectury.dev/' }
 		maven { url = 'https://maven.fabricmc.net/' }

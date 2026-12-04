@@ -39,6 +39,32 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class RoadDataValidatorFailureModesTest {
 
+    @Test
+    void ordinarySlopeRestoresAPlatformWithoutMovingTunnelLanding() {
+        // 原存档第 862..869 站含 169→170→171，每两站限一格的配置需要重新分配接坡高度。
+        var heights = List.of(168, 168, 169, 169, 169, 170, 171, 171, 171, 172, 172, 173, 174, 174);
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < heights.size(); i++) {
+            var center = new BlockPos(1865 + i, heights.get(i), -892);
+            stations.add(new RoadSegmentPlacement(center, List.of(center.north(), center, center.south())));
+        }
+        var span = new RoadSpan(stations.get(11).middlePos(), stations.getLast().middlePos(), SpanType.TUNNEL);
+        var draft = new RoadData(3, 0, List.of(), List.of(), stations, List.of(span), heights, 1L, 2L);
+        assertTrue(RoadDataValidator.validateFinalRoad(draft).valid());
+        assertTrue(draft.targetY().get(6) - draft.targetY().get(4) > 1);
+
+        var revised = RoadDataValidator.softenOrdinaryGrade(draft, 1);
+        assertEquals(168, revised.targetY().getFirst());
+        assertEquals(heights.subList(8, heights.size()), revised.targetY().subList(8, heights.size()));
+        assertEquals(draft.spans(), revised.spans());
+        assertEquals(draft.roadSegmentList(), revised.roadSegmentList());
+        for (int i = 2; i <= 8; i++) {
+            assertTrue(Math.abs(revised.targetY().get(i) - revised.targetY().get(i - 2)) <= 1);
+            assertTrue(Math.abs(revised.targetY().get(i) - heights.get(i)) <= 1);
+        }
+        assertEquals(heights, RoadDataValidator.softenOrdinaryGrade(draft, 2).targetY());
+    }
+
     /** 造一条 n 站的直路：X 每站 +2，Y 恒 64，Z 固定。 */
     private static RoadData road(int n) {
         List<RoadSegmentPlacement> segments = new ArrayList<>();

@@ -23,6 +23,7 @@ import net.shiroha233.roadweaver.util.WeakIdentityCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 
 /** 合流后、落盘前检查最终结构约束，不能拿合流前结果替代。 */
 public final class RoadDataValidator {
@@ -232,6 +233,78 @@ public final class RoadDataValidator {
                     Math.abs((long) targetY.get(firstExcessStep) - targetY.get(firstExcessStep - 1)));
         }
         return ValidationResult.success();
+    }
+
+    /** 给逐格定稿的普通路坡面预留半砖平台。物理跨度、路口和数据中固定的两端继续保高。 */
+    static RoadData softenOrdinaryGrade(RoadData road, int risePerTwo) {
+        if (risePerTwo != 1) return road;
+        var original = road.targetY();
+        boolean needsRepair = false;
+        for (int i = 2; i < original.size(); i++) {
+            if (Math.abs((long) original.get(i) - original.get(i - 2)) > risePerTwo) {
+                needsRepair = true;
+                break;
+            }
+        }
+        if (!needsRepair) return road;
+
+        var segments = road.roadSegmentList();
+        boolean[] fixed = new boolean[segments.size()];
+        var exact = new HashMap<Long, Integer>();
+        var horizontal = new HashMap<Long, Integer>();
+        for (int i = 0; i < segments.size(); i++) {
+            BlockPos center = segments.get(i).middlePos();
+            exact.putIfAbsent(positionKey(center), i);
+            horizontal.put(xzKey(center), i);
+        }
+        for (var span : road.spans()) {
+            Integer first = lookupSpanIndex(exact, horizontal, span.start());
+            Integer last = lookupSpanIndex(exact, horizontal, span.end());
+            if (first == null || last == null) return road;
+            // 洞口和桥端附近的逐列铺装会读两站以外的剖面，给现有接缝保留两站缓冲。
+            java.util.Arrays.fill(fixed, Math.max(0, Math.min(first, last) - 2),
+                    Math.min(fixed.length, Math.max(first, last) + 3), true);
+        }
+
+        var adjusted = new ArrayList<>(original);
+        for (int from = 0; from < segments.size(); ) {
+            if (fixed[from]) { from++; continue; }
+            int to = from;
+            while (to + 1 < segments.size() && !fixed[to + 1]
+                    && isUnitStationLink(segments.get(to), segments.get(to + 1))) to++;
+            if (to - from >= 2) softenGradeRun(original, adjusted, from, to, risePerTwo);
+            from = to + 1;
+        }
+        if (adjusted.equals(original)) return road;
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                segments, road.spans(), adjusted, road.ownerA2dKey(), road.ownerB2dKey());
+    }
+
+    private static boolean isUnitStationLink(RoadSegmentPlacement a, RoadSegmentPlacement b) {
+        var first = a.middlePos();
+        var next = b.middlePos();
+        return Math.max(Math.abs(first.getX() - next.getX()), Math.abs(first.getZ() - next.getZ())) == 1;
+    }
+
+    private static void softenGradeRun(List<Integer> original, List<Integer> adjusted, int from, int to, int risePerTwo) {
+        for (int i = from + 2; i <= to; i++) {
+            if (Math.abs((long) original.get(i) - original.get(i - 2)) <= risePerTwo) continue;
+            // 保留接入较稀疏站序或物理跨度的两端，把中间的升高最多挪动一格。
+            int[] preferred = new int[to - from + 1];
+            int[] lower = new int[preferred.length], upper = new int[preferred.length];
+            for (int j = 0; j < preferred.length; j++) {
+                int y = original.get(from + j);
+                int freedom = j == 0 || j + 1 == preferred.length ? 0 : 1;
+                preferred[j] = y;
+                lower[j] = y - freedom;
+                upper[j] = y + freedom;
+            }
+            ProfileFeasibility.project(preferred, lower, upper, RoadConstants.MAX_HEIGHT_STEP, risePerTwo)
+                    .ifPresent(result -> {
+                        for (int j = 0; j < result.length; j++) adjusted.set(from + j, result[j]);
+                    });
+            return;
+        }
     }
 
     private static ValidationResult heightStepFailure(String reason, List<RoadSegmentPlacement> segments,

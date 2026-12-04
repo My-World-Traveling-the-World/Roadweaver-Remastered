@@ -485,9 +485,11 @@ public final class InitialRoutePersistOps {
                     }
                 }
                 // 开局合并可能重写跨度，自动改写等终态路口通过验收后进行。
+                var appearance = ConfigService.get().roadAppearance();
                 road = RoadPlanConsistencyService.finalizeTunnelRoles(
                         level, road, roadsideCache, streams,
-                        automatic ? candidate -> checks.structure().apply(candidate).safe() : null);
+                        automatic ? candidate -> checks.structure().apply(candidate).safe() : null,
+                        appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : -1);
                 markRoadCorridorPrepared(road.roadSegmentList());
                 try {
                     RandomSource random = RandomSource.create(level.getSeed()

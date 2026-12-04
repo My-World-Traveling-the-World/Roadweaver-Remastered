@@ -22,6 +22,7 @@ import java.util.Map;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer.Rejection;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 
 /** 每次路口或修复改线后从最终几何和剖面重分类物理跨度，避免沿用旧桥隧坐标。
  *
@@ -36,15 +37,31 @@ public final class RoadPlanConsistencyService {
     /** 最终合并后发布同一份桥隧数据供终验与施工。 */
     public static RoadData finalizeTunnelRoles(ServerLevel level, RoadData road, TerrainSamplingCache cache,
             StreamsReflowingCompat.SamplingSession streams, java.util.function.Predicate<RoadData> structureSafe) {
+        return finalizeTunnelRoles(level, road, cache, streams, structureSafe, -1);
+    }
+
+    public static RoadData finalizeTunnelRoles(ServerLevel level, RoadData road, TerrainSamplingCache cache,
+            StreamsReflowingCompat.SamplingSession streams, java.util.function.Predicate<RoadData> structureSafe,
+            int ordinaryRisePerTwo) {
         if (level == null) return road;
         RoadData selected = road;
         if (structureSafe != null) {
+            // 定稿以后才知道缩线和接驳留下了哪些短陡坡。变化后的路幅仍须通过全部原有施工终验。
+            var softened = RoadDataValidator.softenOrdinaryGrade(road, ordinaryRisePerTwo);
+            if (softened != road && RoadDataValidator.validateFinalRoad(softened).valid()
+                    && RoadPathCalculator.hasBuildableConstructionHeight(softened, level, cache)
+                    && FinalRoadWaterValidator.validate(level, softened, cache, streams).safe()
+                    && structureSafe.test(softened)) {
+                selected = softened;
+                LOGGER.info("【最终普通路坡面已补足半砖平台】 owners={} -> {}", road.ownerA2dKey(), road.ownerB2dKey());
+            }
             // 末次修坡与路口改写都已结束。用新路堑的施工体积复验，才允许改动发布的跨度。
             try {
-                selected = DryRoadCutFinalizer.prefer(level, road, cache, candidate -> {
+                RoadData beforeCut = selected;
+                selected = DryRoadCutFinalizer.prefer(level, beforeCut, cache, candidate -> {
                     var geometry = RoadDataValidator.validateFinalRoad(candidate);
                     if (!geometry.valid()) return new Rejection(geometry.reason(), geometry.position());
-                    var stamp = DryRoadCutStampSafety.rejection(level, road, candidate, cache, streams);
+                    var stamp = DryRoadCutStampSafety.rejection(level, beforeCut, candidate, cache, streams);
                     if (stamp != null) return stamp;
                     var water = FinalRoadWaterValidator.validate(level, candidate, cache, streams);
                     if (!water.safe()) return new Rejection(water.reason(),
