@@ -833,6 +833,8 @@
   "config.roadweaver.option.planning.surfaceFillMaxBlocks.tooltip": "粗规划过渡检查的填方预算；最终施工还受山地/平原填方和地形倾向约束。",
   "config.roadweaver.option.planning.dryDepressionBridgeDepth": "干洼地架桥深度",
   "config.roadweaver.option.planning.dryDepressionBridgeDepth.tooltip": "干燥洼地深于此值时用短桥跨越，避免先挖再填",
+  "config.roadweaver.option.planning.shortCrossingMaxWidthBlocks": "短跨最大宽度",
+  "config.roadweaver.option.planning.shortCrossingMaxWidthBlocks.tooltip": "沿路线计算窄河和干沟的水平宽度。涵洞另外受水深限制。默认 12 格。",
   "config.roadweaver.option.planning.passThroughVillageClipping": "允许穿村裁切",
   "config.roadweaver.option.planning.passThroughVillageClipping.tooltip": "按村庄包围盒裁切道路，保留村内既有连接；关闭后改为绕村。不会裁掉村庄房屋。",
   "config.roadweaver.option.planning.mountainOverburdenBlocks": "山地最小覆土",

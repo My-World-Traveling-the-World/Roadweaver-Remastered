@@ -62,6 +62,10 @@ public final class RoadConstants {
     public static final int COMPUTE_THREADS_MAX = 128;
 
     public static final int DEFAULT_BRIDGE_DECK_CLEARANCE = 2;
+    /** 窄河和干沟共用同一个水平宽度门槛，三段规划都按此配置。 */
+    public static final int DEFAULT_SHORT_CROSSING_MAX_WIDTH = 12;
+    public static final int SHORT_CROSSING_MIN_WIDTH_LIMIT = 2;
+    public static final int SHORT_CROSSING_MAX_WIDTH_LIMIT = 32;
     public static final int BRIDGE_DECK_CLEARANCE_MIN = 1;
     public static final int BRIDGE_DECK_CLEARANCE_MAX = 8;
     /** 零表示不限制桥长，长海峡仍保留桥梁能力。 */

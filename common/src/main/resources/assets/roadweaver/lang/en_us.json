@@ -833,6 +833,8 @@
   "config.roadweaver.option.planning.surfaceFillMaxBlocks.tooltip": "Fill budget for coarse route transition checks. Final construction also applies mountain/plain limits and terrain policy.",
   "config.roadweaver.option.planning.dryDepressionBridgeDepth": "Dry depression bridge depth",
   "config.roadweaver.option.planning.dryDepressionBridgeDepth.tooltip": "A land valley deeper than this many blocks is bridged instead of filled. Lower values create more bridges on shallow dry dips.",
+  "config.roadweaver.option.planning.shortCrossingMaxWidthBlocks": "Maximum short crossing width",
+  "config.roadweaver.option.planning.shortCrossingMaxWidthBlocks.tooltip": "Horizontal width along the road for narrow waterways and dry gaps. Culverts have a separate water depth limit. Default: 12 blocks.",
   "config.roadweaver.option.planning.passThroughVillageClipping": "Allow village clipping",
   "config.roadweaver.option.planning.passThroughVillageClipping.tooltip": "Clip roads against village bounding boxes while retaining existing village connections. This never cuts away village buildings.",
   "config.roadweaver.option.planning.mountainOverburdenBlocks": "Mountain minimum overburden",

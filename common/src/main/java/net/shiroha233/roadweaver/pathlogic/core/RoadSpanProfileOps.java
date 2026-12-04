@@ -318,15 +318,18 @@ public final class RoadSpanProfileOps {
                 BridgeDeckProfile.applyStableBankRanges(
                         profile, centers.stream().mapToInt(BlockPos::getY).toArray(),
                         List.of(new int[]{range.start(), range.end()}), Integer.MIN_VALUE);
-            } else if (range.type() == SpanType.ROAD_CROSSING
-                    && PathSpanExtractor.crossingWidthBlocks(centers, range.start(), range.end())
-                            <= PathSpanExtractor.ROAD_CROSSING_MAX_WIDTH_BLOCKS) {
+            } else if (range.type() == SpanType.ROAD_CROSSING) {
+                // 跨度已包含接岸站。复量整个跨度会把合格短跨误当长桥。
                 applyShortFordClearance(profile, range, highestWater, minimumDeck, cfg);
             } else {
                 BridgeDeckProfile.applyFixedRange(profile, range.start(), range.end(), minimumDeck,
                         cfg.bridgeRampSegments());
             }
         }
+    }
+
+    static int shortCrossingMaxWidth() {
+        return ConfigService.get().planning().shortCrossingMaxWidthBlocks();
     }
 
     /** 涉水甲板按水位与净空确定，邻岸只降不升接入，避免误用高桥甲板把浅滩两岸抬成台阶。

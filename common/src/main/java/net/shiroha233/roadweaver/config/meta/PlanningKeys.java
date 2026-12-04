@@ -131,6 +131,13 @@ public final class PlanningKeys {
                     "干燥洼地深于此值时用短桥跨越，避免先挖再填",
                     "格", ""),
 
+            ConfigKey.integer("shortCrossingMaxWidthBlocks", RoadConstants.DEFAULT_SHORT_CROSSING_MAX_WIDTH,
+                    RoadConstants.SHORT_CROSSING_MIN_WIDTH_LIMIT, RoadConstants.SHORT_CROSSING_MAX_WIDTH_LIMIT,
+                    ConfigCategory.CROSSING, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
+                    "短跨最大宽度", "Maximum short crossing width",
+                    "沿路线计算窄河和干沟的水平宽度。涵洞另外受水深限制。默认 12 格。",
+                    "格", ""),
+
             ConfigKey.bool("passThroughVillageClipping", true,
                     ConfigCategory.STRUCTURE, ConfigTier.BASIC, ConfigStatus.ACTIVE,
                     "允许穿村裁切",

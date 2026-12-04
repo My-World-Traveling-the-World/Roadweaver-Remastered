@@ -117,7 +117,7 @@ public final class AccuratePathHeightResolver {
             }
         }
         applyCrossings(path, exactHeights, waterFloor, wet, tunnelHints, targetY, crossing,
-                planning.dryDepressionBridgeDepth());
+                planning.dryDepressionBridgeDepth(), planning.shortCrossingMaxWidthBlocks());
         // 精采阶段也会求一次坡面，单列计时以免把算法时间误归给地形查询。
         long gradeStarted = gradeTiming == null ? 0L : System.nanoTime();
         int[] gradeProfile = RoadGradePlanner.planContinuousCrossingProfile(
@@ -164,10 +164,10 @@ public final class AccuratePathHeightResolver {
     }
 
     static void applyCrossings(List<BlockPos> path, int[] ground, int[] waterFloor, boolean[] wet,
-                               boolean[] tunnel, int[] target, boolean[] splits, int dryDrop) {
+                               boolean[] tunnel, int[] target, boolean[] splits, int dryDrop, int maxShortWidth) {
         boolean[] occupied = wet.clone();
         for (int i = 0; i < path.size(); i++) occupied[i] |= tunnel[i];
-        for (var notch : ShortCrossingGeometry.dryNotches(path, ground, dryDrop, occupied)) {
+        for (var notch : ShortCrossingGeometry.dryNotches(path, ground, dryDrop, occupied, maxShortWidth)) {
             for (int i = notch.left() + 1; i < notch.right(); i++) {
                 // 旱沟两岸需由精采重新证实，粗剖面的抬升不能把山尖误判为跨越。
                 target[i] = bankHeight(path, ground, notch.left(), notch.right(), i);

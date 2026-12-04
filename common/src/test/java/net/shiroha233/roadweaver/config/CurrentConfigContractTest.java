@@ -85,6 +85,20 @@ final class CurrentConfigContractTest {
     }
 
     @Test
+    void shortCrossingWidthSurvivesMenuAndSnapshotAndInvalidatesPlanning() throws Exception {
+        var config = ConfigService.decodeCurrent(JsonParser.parseString("{\"planning\":{}}").getAsJsonObject());
+        assertEquals(12, config.planning().shortCrossingMaxWidthBlocks());
+        var before = payloads(config);
+        var option = net.shiroha233.roadweaver.config.meta.ConfigOption.bind(config).stream()
+                .filter(v -> v.id().equals("planning.shortCrossingMaxWidthBlocks")).findFirst().orElseThrow();
+        option.save(16);
+        assertEquals(16, config.snapshot().planning().shortCrossingMaxWidthBlocks());
+        assertBothChanged(before, payloads(config));
+        config.planning().setShortCrossingMaxWidthBlocks(9000);
+        assertEquals(32, config.planning().shortCrossingMaxWidthBlocks());
+    }
+
+    @Test
     void currentDecoderIgnoresLegacyHintsWithoutRewritingExplicitNewBudgets() {
         var root = GSON.toJsonTree(new ModConfig()).getAsJsonObject();
         var performance = root.getAsJsonObject("performance");

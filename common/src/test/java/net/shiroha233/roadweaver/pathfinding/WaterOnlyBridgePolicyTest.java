@@ -58,11 +58,11 @@ public final class WaterOnlyBridgePolicyTest {
         int[] notch = {95,95,95,95,-32,-32,-32,99,99,99,99};
         var path = IntStream.range(0, notch.length).mapToObj(i -> new BlockPos(i, 0, 0)).toList();
         var clear = new boolean[notch.length];
-        assertTrue(ShortCrossingGeometry.dryNotches(path, peak, 6, clear).isEmpty());
-        assertTrue(ShortCrossingGeometry.dryNotches(path, fakeBanks, 6, clear).isEmpty());
-        assertTrue(ShortCrossingGeometry.dryNotches(path, cliff, 6, clear).isEmpty());
+        assertTrue(ShortCrossingGeometry.dryNotches(path, peak, 6, clear, 12).isEmpty());
+        assertTrue(ShortCrossingGeometry.dryNotches(path, fakeBanks, 6, clear, 12).isEmpty());
+        assertTrue(ShortCrossingGeometry.dryNotches(path, cliff, 6, clear, 12).isEmpty());
         assertEquals(List.of(new ShortCrossingGeometry.Notch(3, 7)),
-                ShortCrossingGeometry.dryNotches(path, notch, 6, clear));
+                ShortCrossingGeometry.dryNotches(path, notch, 6, clear, 12));
     }
 
     @Test void fullWetWidthDecidesShortSpanEvenWithDeepMiddle() {
@@ -70,16 +70,36 @@ public final class WaterOnlyBridgePolicyTest {
         java.util.Arrays.fill(ground, 84);
         var path = IntStream.range(0, ground.length).mapToObj(i -> new BlockPos(i, ground[i], 0)).toList();
         var selected = new ArrayList<RoadSpan>();
-        ShortCrossingGeometry.appendPlannedWetSpan(selected, path, ground, 7, 10, 60, 2, 6, 2, 4);
+        ShortCrossingGeometry.appendPlannedWetSpan(selected, path, ground, 7, 10, 60, 2, 6, 2, 4, 12);
         assertEquals(List.of(new RoadSpan(path.get(7), path.get(10), SpanType.CULVERT)), selected);
         selected.clear();
-        ShortCrossingGeometry.appendPlannedWetSpan(selected, path, ground, 7, 10, 60, 42, 6, 2, 4);
+        ShortCrossingGeometry.appendPlannedWetSpan(selected, path, ground, 7, 10, 60, 42, 6, 2, 4, 12);
         assertEquals(1, selected.size());
         assertEquals(SpanType.ROAD_CROSSING, selected.getFirst().type());
         selected.clear();
-        ShortCrossingGeometry.appendPlannedWetSpan(selected, path, ground, 7, 23, 60, 42, 6, 2, 4);
+        ShortCrossingGeometry.appendPlannedWetSpan(selected, path, ground, 7, 23, 60, 42, 6, 2, 4, 12);
         assertEquals(1, selected.size());
         assertEquals(SpanType.BRIDGE, selected.getFirst().type());
+    }
+
+    @Test void changingConfiguredWidthReclassifiesTheSameDeepWaterInProduction() {
+        var config = net.shiroha233.roadweaver.config.ConfigService.get().planning();
+        int saved = config.shortCrossingMaxWidthBlocks();
+        var terrain = new WetReach(16);
+        var centers = IntStream.range(0, 24).mapToObj(x -> new BlockPos(x, terrain.height(x, 0), 0)).toList();
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        try {
+            // 两个方向的干岸都已取证，改变门槛是本夹具唯一改变的输入。
+            for (int limit : new int[]{15, 16}) {
+                config.setShortCrossingMaxWidthBlocks(limit);
+                var spans = new ArrayList<RoadSpan>();
+                PathSpanExtractor.collectBridgeSpans(spans, segments, centers, null, null, terrain, null, Map.of(), null, 4);
+                assertEquals(List.of(new RoadSpan(centers.get(3), centers.get(20),
+                        limit == 15 ? SpanType.BRIDGE : SpanType.ROAD_CROSSING)), spans);
+            }
+        } finally {
+            config.setShortCrossingMaxWidthBlocks(saved);
+        }
     }
 
     @Test void actualWaterSpanCollectionReachesBothStableBanksInEitherDirection() {

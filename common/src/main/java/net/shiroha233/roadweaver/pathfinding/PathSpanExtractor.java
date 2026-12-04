@@ -67,8 +67,6 @@ public final class PathSpanExtractor {
     static final double UNDERSEA_TUNNEL_SELECTION_PROBABILITY = 0.5D;
     /** 海底隧道延伸到陆侧的接近段，避免在岸线突然封口。 */
     public static final int UNDERSEA_APPROACH_TUNNEL_BLOCKS = 128;
-    /** 窄水域按水平宽度判短跨越，不能只看站数。 */
-    public static final int ROAD_CROSSING_MAX_WIDTH_BLOCKS = 12;
     /** 浅干凹地在有限端点坡差内允许整平，避免全部升级为桥。 */
     static final int MAX_DRY_CROSSING_ENDPOINT_DELTA = 3;
     /** 搜索越过直接边缘以确认真实峡谷，避免单列噪声拉出过短跨越。 */
@@ -623,6 +621,8 @@ public final class PathSpanExtractor {
         var appearance = ConfigService.get().roadAppearance();
         int maxCulvert = appearance.culvertEnabled() ? appearance.culvertMaxStations() : 0;
         int maxCulvertDepth = appearance.culvertMaxWaterDepth();
+        // 同一批跨度使用同一个阈值，避免配置变动让不同湿段采用不同口径。
+        int maxShortWidth = ConfigService.get().planning().shortCrossingMaxWidthBlocks();
         // 即使水浅于桥梁阈值，也要看完整湿段，避免浅岸掩盖深水或遗漏涵洞。
         int minWaterDepth = 1;
         boolean[] waterMask = new boolean[centers.size()];
@@ -671,7 +671,7 @@ public final class PathSpanExtractor {
                 highestWaterSurface = Math.max(highestWaterSurface, waterSample.waterSurfaceY());
             } else if (!water && inWater) {
                 ShortCrossingGeometry.appendPlannedWetSpan(spans, centers, surfaceY, waterStart, i - 1, highestWaterSurface,
-                        deepest, maxCulvert, maxCulvertDepth, authoritative ? 0 : bridgeMinWaterDepth);
+                        deepest, maxCulvert, maxCulvertDepth, authoritative ? 0 : bridgeMinWaterDepth, maxShortWidth);
                 deepest = 0;
                 authoritative = false;
                 logWaterMaskDiag(waterStart, i - 1, runStations, runFootprint,
@@ -685,7 +685,7 @@ public final class PathSpanExtractor {
 
         if (inWater && waterStart >= 0) {
             ShortCrossingGeometry.appendPlannedWetSpan(spans, centers, surfaceY, waterStart, centers.size() - 1, highestWaterSurface,
-                    deepest, maxCulvert, maxCulvertDepth, authoritative ? 0 : bridgeMinWaterDepth);
+                    deepest, maxCulvert, maxCulvertDepth, authoritative ? 0 : bridgeMinWaterDepth, maxShortWidth);
             logWaterMaskDiag(waterStart, centers.size() - 1, runStations, runFootprint,
                     runFullWet, runPartlyWet, runSingleColumnWet);
         }
@@ -694,7 +694,7 @@ public final class PathSpanExtractor {
             boolean[] physical = FillBridgeExtender.specialSpanMask(spans, centers);
             for (int i = 0; i < waterMask.length; i++) waterMask[i] |= physical[i];
         }
-        for (var notch : ShortCrossingGeometry.dryNotches(centers, surfaceY, dryDepressionBridgeDepth(), waterMask)) {
+        for (var notch : ShortCrossingGeometry.dryNotches(centers, surfaceY, dryDepressionBridgeDepth(), waterMask, maxShortWidth)) {
             spans.add(new RoadSpan(centers.get(notch.left()), centers.get(notch.right()), SpanType.ROAD_CROSSING));
         }
     }
@@ -807,7 +807,8 @@ public final class PathSpanExtractor {
     }
 
     static SpanType crossingTypeForWidth(int widthBlocks) {
-        return widthBlocks <= ROAD_CROSSING_MAX_WIDTH_BLOCKS
+        // 填方发现的跨越也沿用粗规划和精采的水平宽度门槛。
+        return widthBlocks <= ConfigService.get().planning().shortCrossingMaxWidthBlocks()
                 ? SpanType.ROAD_CROSSING
                 : SpanType.BRIDGE;
     }

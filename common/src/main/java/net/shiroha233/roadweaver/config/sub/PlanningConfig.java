@@ -60,6 +60,8 @@ public final class PlanningConfig implements SubConfig {
     private int surfaceFillMaxBlocks = 2;
     /** 干凹地达到桥接深度时交给桥/跨越分类，与普通填方预算分开。 */
     private int dryDepressionBridgeDepth = 6;
+    // 跨越宽度和涵洞水深分开，深沟同样可以由两岸直接架过。
+    private int shortCrossingMaxWidthBlocks = RoadConstants.DEFAULT_SHORT_CROSSING_MAX_WIDTH;
     /** T-23: 对沿途非端点村庄聚合盒执行分段裁剪(站点落为保护缺口)。默认启用。 */
     private boolean passThroughVillageClipping = true;
     /** 连续覆土达到此阈值才视为山地候选，避免单点噪声触发隧道。 */
@@ -324,6 +326,7 @@ public final class PlanningConfig implements SubConfig {
         surfaceCutMaxBlocks = Math.max(0, Math.min(16, surfaceCutMaxBlocks));
         surfaceFillMaxBlocks = Math.max(0, Math.min(16, surfaceFillMaxBlocks));
         dryDepressionBridgeDepth = Math.max(2, Math.min(16, dryDepressionBridgeDepth));
+        setShortCrossingMaxWidthBlocks(shortCrossingMaxWidthBlocks);
         mountainOverburdenBlocks = Math.max(2, Math.min(32, mountainOverburdenBlocks));
         tunnelMinRun = Math.max(2, Math.min(16, tunnelMinRun));
         switchbackStrength = Math.max(0, Math.min(100, switchbackStrength));
@@ -390,6 +393,7 @@ public final class PlanningConfig implements SubConfig {
         copy.surfaceCutMaxBlocks = this.surfaceCutMaxBlocks;
         copy.surfaceFillMaxBlocks = this.surfaceFillMaxBlocks;
         copy.dryDepressionBridgeDepth = this.dryDepressionBridgeDepth;
+        copy.shortCrossingMaxWidthBlocks = this.shortCrossingMaxWidthBlocks;
         copy.passThroughVillageClipping = this.passThroughVillageClipping;
         copy.mountainOverburdenBlocks = this.mountainOverburdenBlocks;
         copy.tunnelMinRun = this.tunnelMinRun;
@@ -466,6 +470,13 @@ public final class PlanningConfig implements SubConfig {
     public int surfaceFillMaxBlocks() { return surfaceFillMaxBlocks; }
     public void setSurfaceFillMaxBlocks(int v) { this.surfaceFillMaxBlocks = v; }
     public int dryDepressionBridgeDepth() { return dryDepressionBridgeDepth; }
+    public int shortCrossingMaxWidthBlocks() { return shortCrossingMaxWidthBlocks; }
+
+    public void setShortCrossingMaxWidthBlocks(int width) {
+        // 避免配置误输把长桥降格成短跨，也给干沟探测保留固定扫描上界。
+        shortCrossingMaxWidthBlocks = Math.clamp(width, RoadConstants.SHORT_CROSSING_MIN_WIDTH_LIMIT,
+                RoadConstants.SHORT_CROSSING_MAX_WIDTH_LIMIT);
+    }
 
     public boolean passThroughVillageClipping() { return passThroughVillageClipping; }
 

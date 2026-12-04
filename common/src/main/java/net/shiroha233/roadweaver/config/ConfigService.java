@@ -132,6 +132,8 @@ public final class ConfigService {
         root.addProperty("planningAlgorithm", INSTANCE.planning().planningAlgorithm().name());
         root.addProperty("terrainSamplingMode", INSTANCE.planning().terrainSamplingMode().name());
         root.addProperty("terrainProfileMode", INSTANCE.planning().terrainProfileMode().name());
+        // 短跨和普通桥的施工方式不同。门槛变化后，新一轮预热须按新策略规划。
+        root.addProperty("shortCrossingMaxWidthBlocks", INSTANCE.planning().shortCrossingMaxWidthBlocks());
         // 已完成覆盖也依赖地形策略；性能和界面配置仍不参与，避免无关调参重跑预热。
         root.add("terrainProfile", GSON.toJsonTree(INSTANCE.terrainProfile()));
         root.addProperty("pathfindingAlgorithm", INSTANCE.pathfindingCost().pathfindingAlgorithm().name());

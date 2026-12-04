@@ -905,7 +905,7 @@ final class RawPathSearch {
             // 初筛看坡限和挖填窗口；精修仍以真实结构入口、占地与地形为准。
             var sketch = CoarseRouteSketch.build(path, sampledTerrain, tunnelAwareProfile, waterTop, depth,
                     planning.surfaceCutMaxBlocks(), planning.surfaceFillMaxBlocks(),
-                    planning.mountainOverburdenBlocks(), draftGrade, 12,
+                    planning.mountainOverburdenBlocks(), draftGrade, planning.shortCrossingMaxWidthBlocks(),
                     appearance.culvertEnabled() ? appearance.culvertMaxStations() : 0, appearance.culvertMaxWaterDepth(),
                     planning.dryDepressionBridgeDepth(), byArc, stationAllowances);
             return new CoarseProfile(path, List.copyOf(result), changed > 0, hasWater, sketch);

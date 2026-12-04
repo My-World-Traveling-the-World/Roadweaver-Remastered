@@ -57,15 +57,30 @@ final class ExactCrossingSeedsTest {
         boolean[] wet = new boolean[9], tunnel = new boolean[9], splits = new boolean[9];
         int[] ground = {80, 80, 80, 80, 55, 80, 80, 80, 80};
         int[] target = ground.clone();
-        AccuratePathHeightResolver.applyCrossings(path, ground, new int[9], wet, tunnel, target, splits, 6);
+        AccuratePathHeightResolver.applyCrossings(path, ground, new int[9], wet, tunnel, target, splits, 6, 12);
         assertEquals(80, target[4]);
         assertTrue(splits[4]);
         int[] peak = {64, 64, 64, 64, 85, 64, 64, 64, 64};
         splits = new boolean[9];
         target = peak.clone();
-        AccuratePathHeightResolver.applyCrossings(path, peak, new int[9], wet, tunnel, target, splits, 6);
+        AccuratePathHeightResolver.applyCrossings(path, peak, new int[9], wet, tunnel, target, splits, 6, 12);
         assertArrayEquals(peak, target);
         for (boolean split : splits) assertFalse(split);
+    }
+
+    @Test
+    void dryCrossingLimitMeasuresTheGapWithoutChargingForTheBanks() {
+        int[] ground = {80, 80, 80, 80, 20, 20, 20, 20, 80, 80, 80, 80};
+        var path = IntStream.range(0, ground.length).mapToObj(x -> new BlockPos(x, ground[x], 0)).toList();
+        for (int width : new int[]{3, 4}) {
+            // 用同一块四格深沟对拍精采口径，只有把岸排除在沟宽外才会在四格档抬升。
+            var target = ground.clone();
+            var crossing = new boolean[ground.length];
+            AccuratePathHeightResolver.applyCrossings(path, ground, new int[ground.length],
+                    new boolean[ground.length], new boolean[ground.length], target, crossing, 6, width);
+            assertEquals(width == 4 ? 80 : 20, target[4]);
+            assertEquals(width == 4, crossing[7]);
+        }
     }
 
     @Test
@@ -76,12 +91,12 @@ final class ExactCrossingSeedsTest {
         boolean[] wet = {false, true, true, false};
         int[] target = ground.clone();
         AccuratePathHeightResolver.applyCrossings(path, ground, floor, wet, new boolean[4],
-                target, wet.clone(), 6);
+                target, wet.clone(), 6, 12);
         assertArrayEquals(new int[]{78, 81, 84, 84}, target);
         // Water above both banks still supplies a hard minimum for the crossing.
         floor[2] = 86;
         AccuratePathHeightResolver.applyCrossings(path, ground, floor, wet, new boolean[4],
-                target, wet.clone(), 6);
+                target, wet.clone(), 6, 12);
         assertEquals(86, target[1]);
         assertEquals(86, target[2]);
     }
@@ -95,7 +110,7 @@ final class ExactCrossingSeedsTest {
         boolean[] wet = {false, true, true, false};
         int[] target = ground.clone();
         // 精采看到水后仍做跨越。只有已选桥站携带有界的桥面高度。
-        AccuratePathHeightResolver.applyCrossings(draft, ground, floor, wet, new boolean[4], target, wet.clone(), 6);
+        AccuratePathHeightResolver.applyCrossings(draft, ground, floor, wet, new boolean[4], target, wet.clone(), 6, 12);
         assertArrayEquals(new int[]{78, 80, 84, 84}, target);
     }
 }

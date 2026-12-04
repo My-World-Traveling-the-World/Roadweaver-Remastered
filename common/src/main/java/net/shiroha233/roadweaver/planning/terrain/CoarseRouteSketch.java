@@ -38,7 +38,7 @@ record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit, Endpo
             }
             occupied[i] = depth[i] > 0 || modes[i] == TUNNEL;
         }
-        for (var notch : ShortCrossingGeometry.dryNotches(path, ground, dryDrop, occupied)) {
+        for (var notch : ShortCrossingGeometry.dryNotches(path, ground, dryDrop, occupied, maxShort)) {
             int left = notch.left(), right = notch.right();
             for (int i = left + 1; i < right; i++) {
                 double t = (distance[i] - distance[left]) / (distance[right] - distance[left]);

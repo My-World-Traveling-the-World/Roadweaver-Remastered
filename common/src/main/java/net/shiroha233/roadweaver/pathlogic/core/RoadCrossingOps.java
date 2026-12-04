@@ -99,7 +99,8 @@ public final class RoadCrossingOps {
         long dx = (long) end.getX() - start.getX();
         long dz = (long) end.getZ() - start.getZ();
         double distance = Math.sqrt((double) dx * dx + (double) dz * dz);
-        return distance <= 12.0D ? SpanType.ROAD_CROSSING : SpanType.BRIDGE;
+        // 精修补上的局部跨越也按玩家设置分类，否则首稿和冲突恢复会用两套宽度。
+        return distance <= shortCrossingMaxWidth() ? SpanType.ROAD_CROSSING : SpanType.BRIDGE;
     }
 
     public static int indexOfCenter(List<RoadSegmentPlacement> segments, BlockPos point) {

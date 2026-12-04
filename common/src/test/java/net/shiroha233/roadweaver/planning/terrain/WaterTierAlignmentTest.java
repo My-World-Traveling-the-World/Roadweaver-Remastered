@@ -1,6 +1,6 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
-import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
+import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -12,10 +12,9 @@ import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
  *
  * <p>过水的价目分三档（{@code waterCrossingCost}）：涵洞 → 窄水（{@code run × narrowPer}）→
  * 宽水（{@code base + per × run}）。而桥到底建不建，由
- * {@code PathSpanExtractor.crossingTypeForWidth} 按 {@code ROAD_CROSSING_MAX_WIDTH_BLOCKS}
- * 这个<b>另一个</b>常量决定。</p>
+ * {@code PathSpanExtractor.crossingTypeForWidth} 按 {@code shortCrossingMaxWidthBlocks} 决定。</p>
  *
- * <p>两个边界不一致，因此存在一条「错位带」：{@code ROAD_CROSSING_MAX_WIDTH_BLOCKS < run ≤
+ * <p>默认边界不一致，因此存在一条「错位带」：{@code shortCrossingMaxWidthBlocks < run ≤
  * narrowWaterMaxWidth}。落在带内的过水**选线时按窄水小桥计价**（默认 20 × run，13 格只要 260），
  * 但**建造时已经按 BRIDGE 处理**（26~40 倍的实际工程）。0.9.028 那局实测 63 次过水里就有 1 次
  * 落在带内（{@code widthBlocks=18}）。</p>
@@ -41,12 +40,12 @@ final class WaterTierAlignmentTest {
     @Test
     void buildBoundaryIsStillTwelve() {
         // 建造档：width > 12 就建 BRIDGE。这个数字一改，「错位带」的位置就整体平移。
-        assertEquals(12, PathSpanExtractor.ROAD_CROSSING_MAX_WIDTH_BLOCKS);
+        assertEquals(12, new PlanningConfig().shortCrossingMaxWidthBlocks());
     }
 
     @Test
     void mismatchBandIsExactlyThirteenThroughTwenty() {
-        int buildBoundary = PathSpanExtractor.ROAD_CROSSING_MAX_WIDTH_BLOCKS;
+        int buildBoundary = new PlanningConfig().shortCrossingMaxWidthBlocks();
         assertTrue(NARROW_MAX_WIDTH > buildBoundary, "narrow tier must extend past the build boundary");
 
         // 带内 (buildBoundary, NARROW_MAX_WIDTH]：计价仍是窄水（run × narrowPer）。
