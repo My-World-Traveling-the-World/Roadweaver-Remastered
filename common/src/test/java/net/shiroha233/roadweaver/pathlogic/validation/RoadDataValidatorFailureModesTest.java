@@ -40,6 +40,34 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RoadDataValidatorFailureModesTest {
 
     @Test
+    void reloadingPreservesTwoTunnelSpansWithTheSameHorizontalEndpoints() {
+        var low = new BlockPos(0, 50, 0);
+        var high = low.above(12);
+        var centers = new ArrayList<BlockPos>();
+        for (int i = 0; i <= 24; i++) centers.add(low.east(i).above(i / 2));
+        for (int i = 23; i >= 2; i--) centers.add(high.east(i).north(1));
+        centers.add(high.east(2));
+        centers.add(high.east());
+        centers.add(high);
+        var sections = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p.north(), p, p.south()))).toList();
+        var lower = new RoadSpan(centers.getFirst(), centers.get(2), SpanType.TUNNEL);
+        var upper = new RoadSpan(high.east(2), high, SpanType.TUNNEL);
+        var repeated = new RoadSpan(lower.end(), lower.start(), SpanType.TUNNEL);
+        var heights = centers.stream().map(BlockPos::getY).toList();
+        var road = new RoadData(3, 0, List.of(), List.of(), sections, List.of(lower, upper, repeated), heights, 51L, 52L);
+        var ops = net.minecraft.nbt.NbtOps.INSTANCE;
+        var encoded = RoadData.CODEC.encodeStart(ops, road).getOrThrow();
+        var decoded = RoadData.CODEC.parse(ops, encoded).getOrThrow();
+        assertEquals(road, decoded);
+
+        // 使用区块存储读档时的真实归一入口。反向重复应清掉，另一层的洞口必须保留。
+        var restored = RoadDataValidator.normalizeLegacyRoad(decoded);
+        assertEquals(List.of(lower, upper), restored.spans());
+        assertEquals(heights, restored.targetY());
+        assertTrue(RoadDataValidator.validateFinalRoad(restored).valid());
+    }
+
+    @Test
     void ordinarySlopeRestoresAPlatformWithoutMovingTunnelLanding() {
         // 原存档第 862..869 站含 169→170→171，每两站限一格的配置需要重新分配接坡高度。
         var heights = List.of(168, 168, 169, 169, 169, 170, 171, 171, 171, 172, 172, 173, 174, 174);

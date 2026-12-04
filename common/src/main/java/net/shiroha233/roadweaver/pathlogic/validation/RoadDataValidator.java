@@ -11,6 +11,8 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
+import net.shiroha233.roadweaver.core.model.SpanType;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -545,11 +547,12 @@ public final class RoadDataValidator {
     public static RoadData normalizeLegacyRoad(RoadData road) {
         if (road == null || road.roadSegmentList() == null || road.roadSegmentList().size() < 5) return null;
         List<RoadSegmentPlacement> segments = road.roadSegmentList();
-        Set<Long> centers = new HashSet<>();
-        for (RoadSegmentPlacement segment : segments) {
+        var centers = new RoadSpanStationIndex();
+        for (int index = 0; index < segments.size(); index++) {
+            var segment = segments.get(index);
             if (segment == null || segment.middlePos() == null
                     || segment.positions() == null || segment.positions().isEmpty()) return null;
-            centers.add(xzKey(segment.middlePos()));
+            centers.add(segment.middlePos(), index);
         }
 
         List<Integer> normalizedY = new ArrayList<>(segments.size());
@@ -560,24 +563,27 @@ public final class RoadDataValidator {
         }
 
         List<RoadSpan> normalizedSpans = new ArrayList<>();
-        Set<String> spanKeys = new HashSet<>();
+        Set<StationSpanKey> spanKeys = new HashSet<>();
         if (road.spans() != null) {
             for (RoadSpan span : road.spans()) {
-                if (span == null || span.start() == null || span.end() == null || span.type() == null
-                        || !centers.contains(xzKey(span.start())) || !centers.contains(xzKey(span.end()))) continue;
+                if (span == null || span.type() == null) continue;
+                var start = centers.find(span.start());
+                var end = centers.find(span.end());
+                if (start == null || end == null) continue;
                 if (span.start().equals(span.end())
                         && span.type() != net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP
                         && span.type() != net.shiroha233.roadweaver.core.model.SpanType.JUNCTION_ANCHOR
                         && !isSingleStationCrossing(span)) continue;
-                long first = Math.min(xzKey(span.start()), xzKey(span.end()));
-                long second = Math.max(xzKey(span.start()), xzKey(span.end()));
-                String key = span.type() + ":" + first + ":" + second;
+                // 同一段可能以相反方向写入两次。按恢复出的站号去重，保留同投影的另一层。
+                var key = new StationSpanKey(span.type(), Math.min(start, end), Math.max(start, end));
                 if (spanKeys.add(key)) normalizedSpans.add(span);
             }
         }
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
                 segments, normalizedSpans, normalizedY, road.ownerA2dKey(), road.ownerB2dKey());
     }
+
+    private record StationSpanKey(SpanType type, int first, int last) {}
 
     private static boolean isSingleStationCrossing(RoadSpan span) {
         // 隧道裁去重叠站后，剩下的一站仍可能要按短跨铺设。端点必须指向同一坐标，
