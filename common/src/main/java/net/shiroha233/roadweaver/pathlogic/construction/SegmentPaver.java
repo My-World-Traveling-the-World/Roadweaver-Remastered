@@ -228,15 +228,19 @@ public final class SegmentPaver {
         var diagonal = spans == null ? null : DiagonalPavement.transition(positions, segmentIndex, centers,
                 targetY, spans, grade.preserveTunnelGrade(), dryPortal);
         boolean slabTransition = false;
-        if (!directCrossing && (!grade.preserveTunnelGrade() || dryPortal)
+        if ((!grade.preserveTunnelGrade() || dryPortal)
                 && (roadType == 1 || slabMaterials != null && !slabMaterials.isEmpty())) {
             // 自然路从实际落列的群系取半砖，存档的全路材料列表可以为空。
             // 本站已压平到实际铺装列。邻站也取它自己的铺装列，斜坡切片跨区块时无需等邻块落地。
             int surfaceY = dryPortal ? neighborSurfaceY(targetY, segmentIndex, heights[0]) : heights[0];
-            slabTransition = road == null ? grade.slabTransition() : isHalfStepStation(
-                    neighborPavementY(road.roadSegmentList(), spans, centers, targetY, segmentIndex - 1, surfaceY),
-                    surfaceY,
-                    neighborPavementY(road.roadSegmentList(), spans, centers, targetY, segmentIndex + 1, surfaceY));
+            if (road == null) {
+                slabTransition = grade.slabTransition();
+            } else {
+                // 只在短跨与岸路相接的低侧加半砖。短跨中段不走普通坡面修整。
+                int before = crossingNeighborY(road, spans, centers, targetY, segmentIndex - 1, surfaceY, directCrossing);
+                int after = crossingNeighborY(road, spans, centers, targetY, segmentIndex + 1, surfaceY, directCrossing);
+                slabTransition = isHalfStepStation(before, surfaceY, after);
+            }
         }
         if (diagonal != null && !grade.preserveTunnelGrade()) {
             // 普通填挖用逐列高度，终验据同一算法检查新体积。洞口沿用原整数断面。
@@ -444,6 +448,12 @@ public final class SegmentPaver {
         var column = neighbor.positions().get(nearest);
         return RoadHeightInterpolator.getInterpolatedYNear(
                 column.getX(), column.getZ(), centers, targetY, index, 2);
+    }
+
+    private static int crossingNeighborY(RoadData road, ConstructionSpanMasks.Masks spans, List<BlockPos> centers,
+            int[] targetY, int index, int surfaceY, boolean directCrossing) {
+        if (directCrossing && index >= 0 && index < spans.size() && spans.directCrossingAt(index)) return surfaceY;
+        return neighborPavementY(road.roadSegmentList(), spans, centers, targetY, index, surfaceY);
     }
 
     static boolean isHalfStepStation(int beforeY, int surfaceY, int afterY) {
