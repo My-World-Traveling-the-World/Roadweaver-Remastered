@@ -228,8 +228,7 @@ final class CoarseHeightAwarePlanner {
         boolean hasBan = ban != null && !ban.isEmpty();
         int roadRadius = planningRoadRadius();
         // 洞身要容下净空、洞顶和上层铺面，粗搜也不能让两个路腿争用同一高度。
-        int foldClearance = Math.max(ConfigService.get().roadAppearance().roadClearHeight(),
-                ConfigService.get().roadAppearance().tunnelClearHeight()) + 3;
+        int foldClearance = foldClearance();
         // 快照覆盖整个候选走廊，不能让绕坡绕出 BAND 原始查询范围后漏掉巨树。
         int margin = (int) Math.ceil(corridor.lateralLimit() + corridor.endpointPadding());
         var trees = avoidBuildings ? planningTreeMask(level,
@@ -574,7 +573,7 @@ final class CoarseHeightAwarePlanner {
                 // 连续坡面本来就会重叠一个路幅，回到旧列或直接穿过旧中心线时没有这个豁免。
                 if (!sameColumn && !crosses && (length + edgeLength - node.length
                         <= Math.hypot(nextX - node.x, nextZ - node.z) + 2.0 * width
-                        || !withinRoadWidth(nextX, nextZ, node, before, width))) continue;
+                        || !withinRoadWidth(x, z, nextX, nextZ, fromX, fromZ, node.x, node.z, width))) continue;
                 int oldLow = before == null ? node.low : Math.min(node.low, before.low);
                 int oldHigh = before == null ? node.high : Math.max(node.high, before.high);
                 // 同一方向的所有候选高程共用这次历史路腿扫描。新边须整个留在旧边下方或上方。
@@ -584,14 +583,6 @@ final class CoarseHeightAwarePlanner {
             }
             return floor == Integer.MIN_VALUE && ceiling == Integer.MAX_VALUE
                     ? FoldLimits.UNBOUNDED : new FoldLimits(floor, ceiling);
-        }
-
-        private boolean withinRoadWidth(int nextX, int nextZ, Node node, Node before, int width) {
-            double widthSquared = (double) width * width;
-            if (distanceSquaredToEdge(node.x, node.z, x, z, nextX, nextZ) <= widthSquared) return true;
-            return before != null && (distanceSquaredToEdge(before.x, before.z, x, z, nextX, nextZ) <= widthSquared
-                    || distanceSquaredToEdge(x, z, before.x, before.z, node.x, node.z) <= widthSquared
-                    || distanceSquaredToEdge(nextX, nextZ, before.x, before.z, node.x, node.z) <= widthSquared);
         }
 
         private int x() { return x; }
@@ -610,17 +601,30 @@ final class CoarseHeightAwarePlanner {
         return Math.max(aLow, bLow) - Math.min(aHigh, bHigh) < clearance;
     }
 
+    static int foldClearance() {
+        var appearance = ConfigService.get().roadAppearance();
+        return Math.max(appearance.roadClearHeight(), appearance.tunnelClearHeight()) + 3;
+    }
+
     private record FoldLimits(int floor, int ceiling) {
         private static final FoldLimits UNBOUNDED = new FoldLimits(Integer.MIN_VALUE, Integer.MAX_VALUE);
         private static final FoldLimits BLOCKED = new FoldLimits(1, 0);
     }
 
-    private static boolean crossesEdge(int ax, int az, int bx, int bz, int cx, int cz, int dx, int dz) {
+    static boolean crossesEdge(int ax, int az, int bx, int bz, int cx, int cz, int dx, int dz) {
         // 接入村界的边不一定贴粗网格，共享转弯顶点也不算两条中心线互穿。
         int c = sideOfEdge(ax, az, bx, bz, cx, cz);
         int d = sideOfEdge(ax, az, bx, bz, dx, dz);
         if (c * d >= 0) return false;
         return sideOfEdge(cx, cz, dx, dz, ax, az) * sideOfEdge(cx, cz, dx, dz, bx, bz) < 0;
+    }
+
+    static boolean withinRoadWidth(int ax, int az, int bx, int bz, int cx, int cz, int dx, int dz, int width) {
+        double widthSquared = (double) width * width;
+        return distanceSquaredToEdge(dx, dz, ax, az, bx, bz) <= widthSquared
+                || distanceSquaredToEdge(cx, cz, ax, az, bx, bz) <= widthSquared
+                || distanceSquaredToEdge(ax, az, cx, cz, dx, dz) <= widthSquared
+                || distanceSquaredToEdge(bx, bz, cx, cz, dx, dz) <= widthSquared;
     }
 
     private static int sideOfEdge(int ax, int az, int bx, int bz, int x, int z) {

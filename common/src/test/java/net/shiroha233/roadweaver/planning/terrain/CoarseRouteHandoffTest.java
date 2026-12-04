@@ -33,9 +33,25 @@ final class CoarseRouteHandoffTest {
         assertNotNull(window);
         assertEquals(line.get(2), window.low());
         assertEquals(line.getLast(), window.high());
-        var joined = window.splice(line, detour);
+        var joined = window.splice(line, detour, 4, 8);
         assertEquals(List.of(line.get(0), line.get(1), detour.get(0), detour.get(1), detour.get(2)), joined);
-        assertNull(window.splice(line, List.of(window.low(), line.getFirst(), window.high())));
+        assertNull(window.splice(line, List.of(window.low(), line.getFirst(), window.high()), 4, 8));
+    }
+
+    @Test void coarseClimbSplicesAcrossARetainedLegOnlyWhenTheWholeWidthClears() {
+        var low = new BlockPos(16, 64, 0);
+        var high = new BlockPos(8, 81, 12);
+        var atLowHeight = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 64, 0), low, high);
+        var window = new CoarseClimbSplice.Window(new CoarseRouteSketch.EndpointClimb(3, 2, 12), low, high, 2, 3);
+        var roofClear = List.of(low, new BlockPos(24, 68, 0), new BlockPos(24, 72, -12),
+                new BlockPos(8, 76, -12), new BlockPos(8, 80, 0), high);
+        var joined = window.splice(atLowHeight, roofClear, 4, 8);
+        assertNotNull(joined);
+        assertEquals(List.of(64, 80), joined.stream().filter(p -> p.getX() == 8 && p.getZ() == 0)
+                .map(BlockPos::getY).toList());
+        // 折返点的中心列没有重复，但整条接坡的宽度已伸入较高的旧路体积。
+        var raised = List.of(new BlockPos(0, 73, 2), new BlockPos(8, 72, 2), low, high);
+        assertNull(window.splice(raised, roofClear, 4, 8));
     }
 
     @Test void rejectedCoarseClimbKeepsTheQueueForADifferentApproach() {

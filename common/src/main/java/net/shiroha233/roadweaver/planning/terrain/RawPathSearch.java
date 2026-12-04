@@ -467,7 +467,8 @@ final class RawPathSearch {
                         config, climbStates, climb.witness().missingHeight(), approach -> {
                             // 局部接坡必须保留既定跨越。拼回整条路复核后才能结束搜索。
                             boolean wet = approach.stream().anyMatch(pos -> terrain.isColumnWater(pos.getX(), pos.getZ()));
-                            var detour = wet ? null : climb.splice(base.stations(), approach);
+                            var detour = wet ? null : climb.splice(base.sketch().seedCrossings(base.stations()),
+                                    approach, planningRoadRadius() * 2, CoarseHeightAwarePlanner.foldClearance());
                             boolean inCorridor = detour != null && allowedByCorridor(config, detour);
                             var candidate = inCorridor ? applyHeightAwareModes(detour, terrain, config, streams) : null;
                             double deficit = candidate == null ? Double.NaN : candidate.sketch().gradeDeficit();
