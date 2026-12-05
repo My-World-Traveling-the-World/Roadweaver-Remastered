@@ -19,6 +19,8 @@ import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
 
 /** 隧道分类仍由原物理判据提供；不启用联合模式回写，也不改变桥掩码来源。 */
 final class TargetProfileRepair {
+    private static final int MIN_STEEP_GRADE_DEFICIT = 12;
+
     private TargetProfileRepair() {}
 
     /** 拒绝类型由既有施工边界识别，诊断输入层只接收标量，避免增加反向层依赖。 */
@@ -60,8 +62,23 @@ final class TargetProfileRepair {
     static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
             ProfileDpSource.Constraints constraints, LongConsumer windowTiming, LongConsumer dpTiming,
             Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {
+        return solveForRoad(terrain, crossing, cut, fill, step, two, constraints,
+                windowTiming, dpTiming, false, tunnels, centers);
+    }
+
+    static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
+            ProfileDpSource.Constraints constraints, LongConsumer windowTiming, LongConsumer dpTiming,
+            boolean allowSteepApproach, Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {
         long started = windowTiming == null ? 0L : System.nanoTime();
         try {
+            if (allowSteepApproach && step == 1 && two == 1) {
+                try {
+                    return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels,
+                            conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers);
+                } catch (ProfileConflict.Rejected failure) {
+                    return solveSteepApproach(terrain, crossing, cut, fill, constraints, tunnels, failure, centers);
+                }
+            }
             return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels,
                     conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers);
         } finally {
@@ -73,6 +90,45 @@ final class TargetProfileRepair {
     private static Optional<int[]> solve(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
             ProfileDpSource.Constraints constraints, Function<List<Integer>, boolean[]> tunnels,
             Consumer<ProfileConflict> rejected, LongConsumer dpTiming, List<BlockPos> centers) {
+        return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels, rejected, dpTiming, centers, null);
+    }
+
+    private static Optional<int[]> solveSteepApproach(int[] terrain, boolean[] crossing, int cut, int fill,
+            ProfileDpSource.Constraints constraints, Function<List<Integer>, boolean[]> tunnels,
+            ProfileConflict.Rejected failure, List<BlockPos> centers) {
+        var conflict = failure.conflict();
+        int entry = conflict.station(), limiter = conflict.limitingStation();
+        if (conflict.reason() != ProfileConflict.Reason.LOCKED_HEIGHT
+                || (entry != 0 && entry != terrain.length - 1) || !constraints.pinned(entry)
+                || limiter < 0 || limiter >= terrain.length
+                || (long) conflict.requiredMinY() - conflict.reachableMaxY() < MIN_STEEP_GRADE_DEFICIT) throw failure;
+        int first = Math.min(entry, limiter), last = Math.max(entry, limiter);
+        boolean[] wholeStepPairs = new boolean[Math.max(0, terrain.length - 2)];
+        int eligible = 0;
+        for (int i = first; i + 2 <= last; i++) {
+            // 跨越和村口相邻的干地仍共用原窗口。水工站所在三站不能走陡坡豁免。
+            if (crossing != null && (crossing[i] || crossing[i + 1] || crossing[i + 2])
+                    || constraints.deckFloor() != null && (constraints.deckFloor()[i] != Integer.MIN_VALUE
+                    || constraints.deckFloor()[i + 1] != Integer.MIN_VALUE
+                    || constraints.deckFloor()[i + 2] != Integer.MIN_VALUE)) continue;
+            wholeStepPairs[i] = true;
+            eligible++;
+        }
+        if (eligible == 0) throw failure;
+        var rejected = new ProfileConflict[1];
+        var result = solve(terrain, crossing, cut, fill, 1, 1, constraints, tunnels,
+                reason -> rejected[0] = reason, null, centers, wholeStepPairs);
+        LOGGER.info("【高山整格接坡试算】 [ROAD-STEEP-APPROACH] entry={} fromStation={} toStation={} missingY={} allowedPairs={} result={} conflict={}",
+                centers == null ? entry : centers.get(entry), first, last,
+                conflict.requiredMinY() - conflict.reachableMaxY(), eligible,
+                result.isPresent() ? "profile_ready" : "profile_rejected", rejected[0]);
+        if (result.isEmpty()) throw failure;
+        return result;
+    }
+
+    private static Optional<int[]> solve(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
+            ProfileDpSource.Constraints constraints, Function<List<Integer>, boolean[]> tunnels,
+            Consumer<ProfileConflict> rejected, LongConsumer dpTiming, List<BlockPos> centers, boolean[] wholeStepPairs) {
         if (rejectCoveredPin(terrain, constraints, rejected)) return Optional.empty();
         if (constraints.deckFloor() != null) {
             for (int i = 0; i < terrain.length; i++) {
@@ -87,7 +143,7 @@ final class TargetProfileRepair {
         // 两次窗口检查只读边界；通过可行性证明后才为实际DP分配一次代价矩阵。
         var initial = ProfileDpSource.prepareBounds(terrain, crossing, cut, fill, step, two, constraints);
         // 最高合规包络只是用于找山体与洞口的预览，未通过下界证明前绝不作为成品返回。
-        var preview = ProfileFeasibility.upperEnvelope(initial.hi(), step, two);
+        var preview = ProfileFeasibility.upperEnvelope(initial.hi(), step, two, wholeStepPairs);
         for (int i = 0; i < terrain.length; i++) {
             // 检查的是锁高存在性，洞口在零点以下也不许移动。
             if (initial.pinned(i) && preview[i] != initial.pin()[i]) {
@@ -122,7 +178,7 @@ final class TargetProfileRepair {
                 // 已选隧道的挖深不属于地表路预算；有限高度域仍由本路已采地形限定。
                 lower[i] = floor;
                 tunnelStations++;
-            } else if (preview[i] < lower[i] && !(crossing != null && crossing[i] && lower[i] > terrain[i])
+            } else if (preview[i] < lower[i] && !(crossing != null && (wholeStepPairs != null || lower[i] > terrain[i]) && crossing[i])
                     && (constraints.deckFloor() == null || constraints.deckFloor()[i] == Integer.MIN_VALUE)) {
                 // 施工端本来接纳有界局部路堑；只补到可行包络所必需的高度，不整体放大玩家设置。
                 if (cut == 0 || (long) terrain[i] - preview[i] > RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH) {
@@ -138,9 +194,9 @@ final class TargetProfileRepair {
             }
         }
         // 先以线性包络证明窗口有解，再付出 DP 成本；无解不调用旧平滑或提高填方。
-        var feasible = ProfileFeasibility.project(terrain, lower, upper, step, two);
+        var feasible = ProfileFeasibility.project(terrain, lower, upper, step, two, wholeStepPairs);
         if (feasible.isEmpty()) {
-            var roof = ProfileFeasibility.upperEnvelope(upper, step, two);
+            var roof = ProfileFeasibility.upperEnvelope(upper, step, two, wholeStepPairs);
             for (int i = 0; i < lower.length; i++) {
                 if (lower[i] <= roof[i]) continue;
                 rejected.accept(conflictAt(ProfileConflict.Reason.SLOPE_WINDOW, i, lower[i],
@@ -151,6 +207,8 @@ final class TargetProfileRepair {
             rejected.accept(new ProfileConflict(ProfileConflict.Reason.NO_FEASIBLE_PROFILE, -1, -1, 0, 0));
             return Optional.empty();
         }
+        // 局部坡限已经在上下界投影中逐站验证。统一坡限的优化器无法表示这份窗口。
+        if (wholeStepPairs != null) return feasible;
         var problem = new ProfileDpSolver.Problem(lower, upper,
                 CostModel.fromTerrain(terrain, lower, upper, CostModel.Settings.defaults(), adjusted,
                         TargetProfileSolver.tunnelReference(centers, terrain.length, adjusted)), step,

@@ -63,6 +63,17 @@ public final class TargetYComputation {
                                      int bridgeMinWaterDepth,
                                      java.util.function.LongConsumer windowTiming, java.util.function.LongConsumer dpTiming,
                                      java.util.function.Function<List<Integer>, boolean[]> tunnelSelector) {
+        return computeTargetY(level, segments, spans, cache, terrain, cfg, streams, connection, bridgeMinWaterDepth,
+                windowTiming, dpTiming, false, tunnelSelector);
+    }
+
+    static List<Integer> computeTargetY(ServerLevel level, List<RoadSegmentPlacement> segments,
+                                     List<RoadSpan> spans, TerrainSamplingCache cache, PathTerrainField terrain,
+                                     RoadGenerationConfig cfg, StreamsReflowingCompat.SamplingSession streams,
+                                     StructureConnection connection, int bridgeMinWaterDepth,
+                                     java.util.function.LongConsumer windowTiming, java.util.function.LongConsumer dpTiming,
+                                     boolean allowSteepApproach,
+                                     java.util.function.Function<List<Integer>, boolean[]> tunnelSelector) {
         int n = segments.size();
         throwIfInterrupted();
         List<BlockPos> centers = new ArrayList<>(n);
@@ -244,7 +255,8 @@ public final class TargetYComputation {
                 cfg, gradeLimits, connection,
                 // 留下实机重放需要的失败站与限制站，外层生成负责按连接汇总。
                 (heights, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
-                         heights, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming, tunnelSelector, centers),
+                         heights, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming, allowSteepApproach,
+                         tunnelSelector, centers),
                         (station, clearance) -> TargetProfileSolver.deckFloorFromWater(
                                 footprintWater.applyAsInt(station), clearance),
                         shortDeckFloors);

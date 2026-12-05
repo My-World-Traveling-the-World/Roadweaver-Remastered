@@ -25,6 +25,55 @@ import java.util.stream.IntStream;
 
 public final class DiagonalPavementGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void finalizedSteepGradeUsesWholeBlocksAcrossChunks(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var left = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(1152, 0, -1152));
+        var right = new ChunkPos(left.x + 1, left.z);
+        level.getChunk(left.x, left.z);
+        level.getChunk(right.x, right.z);
+        var start = new BlockPos(left.getMaxBlockX() - 4, level.getMinBuildHeight() + 10, left.getMinBlockZ() + 7);
+        int[] offsets = {0, 0, 1, 1, 2, 3, 4, 4, 5, 5};
+        var heights = IntStream.of(offsets).map(i -> start.getY() + i).boxed().toList();
+        var stations = IntStream.range(0, heights.size()).mapToObj(i -> {
+            var center = start.east(i);
+            return new RoadSegmentPlacement(center, List.of(center.north(), center, center.south()), i >= 4 && i <= 6);
+        }).toList();
+        for (int i = 0; i < stations.size(); i++) {
+            for (var column : stations.get(i).positions()) {
+                int y = heights.get(i);
+                level.setBlock(column.atY(y - 1), Blocks.STONE.defaultBlockState(), 2);
+                for (int dy = 0; dy < 5; dy++) level.setBlock(column.atY(y + dy), Blocks.AIR.defaultBlockState(), 2);
+            }
+        }
+        var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations, List.of(), heights, 1981L, 1982L);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            RoadShardStorage.addRoads(level, List.of(road));
+            PathFeature.replayLoadedChunk(level, right, 41);
+            PathFeature.replayLoadedChunk(level, left, 41);
+            if (!RoadConstructionLedger.isComplete(level, left, fingerprint)
+                    || !RoadConstructionLedger.isComplete(level, right, fingerprint)) helper.fail("整格接坡没有跨区块完工");
+            for (int side = -1; side <= 1; side++) {
+                for (int i = 0; i < stations.size(); i++) {
+                    var tread = start.east(i).south(side).atY(heights.get(i));
+                    boolean halfStep = i == 1 || i == 3 || i == 7;
+                    var state = level.getBlockState(tread);
+                    if (!level.getBlockState(tread.below()).is(Blocks.STONE_BRICKS)
+                            || (halfStep ? !state.is(Blocks.STONE_BRICK_SLAB) || state.getValue(SlabBlock.TYPE) != SlabType.BOTTOM
+                                    : !state.isAir())
+                            || !level.isEmptyBlock(tread.above()) || !level.isEmptyBlock(tread.above(2))) {
+                        helper.fail("整格接坡或普通路半砖铺错 " + tread + " station=" + i + " block=" + state);
+                    }
+                }
+            }
+        } finally {
+            RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void risingShortCrossingDeckMeetsHigherBankAcrossChunkBoundary(GameTestHelper helper) {
         var level = helper.getLevel();
         var left = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(1056, 0, -1056));

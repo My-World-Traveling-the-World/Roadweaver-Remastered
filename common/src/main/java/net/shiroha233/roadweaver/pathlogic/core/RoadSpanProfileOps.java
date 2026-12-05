@@ -5,6 +5,7 @@ package net.shiroha233.roadweaver.pathlogic.core;
 
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.shiroha233.roadweaver.pathfinding.SpanConflictResolver;
+import net.shiroha233.roadweaver.pathlogic.profile.ModeDpBridge;
 import net.shiroha233.roadweaver.pathfinding.FillBridgeExtender;
 import net.shiroha233.roadweaver.pathfinding.UnderseaTunnelPlanner;
 import net.shiroha233.roadweaver.planning.terrain.StructureRepair;
@@ -90,6 +91,53 @@ import static net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps.*;
  * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class RoadSpanProfileOps {
+    /**
+     * 把 DP 判出的桥隧合并进 spans —— <b>跨度回写的唯一入口</b>。
+     *
+     * <h2>为什么抽成一个方法</h2>
+     * <p>整条路上有<b>两个</b>必须回写的时机，而且它们必须共用同一套语义：</p>
+     * <ol>
+     *   <li>{@code generateRoad} 主路径：spans 首次定稿（{@code phase="main"}）；</li>
+     *   <li>{@code repairFinalHeightConflict} 改写了走廊之后（{@code phase="post-repair"}）——
+     *       那一支会用 {@code extractPhysicalSpans} 重建物理跨度，把上面写回的
+     *       BRIDGE/TUNNEL 丢掉；而 {@code settleProfile} 内部又跑了一次
+     *       {@code computeTargetY}，快照已被更新成「修复后地形」的新解。
+     *       所以必须在那里<b>再合并一次</b>，否则开启回写后 repair 一触发就等于白做。</li>
+     * </ol>
+     *
+     * <h2>三条不可动摇的语义</h2>
+     * <ul>
+     *   <li><b>回写关闭时零行为变化</b>：直接返回入参，不碰快照、不打日志。</li>
+     *   <li><b>没有解就保持原样</b>：{@code consumeStash()} 返回 null（DP 无解 /
+     *       本次没求解）⇒ 原样返回。绝不能因为「DP 没算出来」把旧桥删掉。</li>
+     *   <li><b>merge 不是 replace</b>：{@code mergeByModes} 只替换桥隧段，
+     *       {@code PROTECTED_GAP} / {@code NETWORK_REUSE} / {@code ROAD_CROSSING} /
+     *       {@code JUNCTION_ANCHOR} 全部保留。</li>
+     * </ul>
+     *
+     * @param current  当前 spans
+     * @param phase    日志用阶段名（{@code main} / {@code post-repair}）
+     * @return 合并后的 spans；任何「不该动手」的情形都返回 {@code current} 本身
+     */
+    static List<RoadSpan> applySpanWriteback(List<RoadSpan> current, long ownerA2d, long ownerB2d, String phase) {
+        if (!ModeDpBridge.writebackEnabled()) return current;
+        ModeDpBridge.Stash stash = ModeDpBridge.consumeStash();
+        if (stash == null) {
+            LOGGER.info("【没有暂存跨度解，保留当前跨度】 " + "RoadWeaver [SPAN-WB] phase={} no stashed solution, keeping legacy spans"
+                            + " connection={}->{} {}",
+                    phase, ownerA2d, ownerB2d, ModeDpBridge.writebackStats());
+            return current;
+        }
+        List<RoadSpan> merged = ModeDpBridge.mergeByModes(
+                current, stash.solution().modes(), stash.centers(), stash.stations());
+        ModeDpBridge.noteWritebackApplied();
+        LOGGER.info("【跨度解已写回道路数据】 " + "RoadWeaver [SPAN-WB] phase={} spans written back connection={}->{}"
+                        + " before={} after={} {}",
+                phase, ownerA2d, ownerB2d, current.size(), merged.size(), ModeDpBridge.writebackStats());
+        return merged;
+    }
+
+
     /** 使用当前站序列的精确端点；拒绝靠最近坐标扩大隧道权限。 */
     public static boolean[] excavationMask(List<BlockPos> centers, List<RoadSpan> spans) {
         var positions = new HashMap<BlockPos, Integer>();

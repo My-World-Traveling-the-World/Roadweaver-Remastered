@@ -239,6 +239,9 @@ public final class SegmentPaver {
                 // 短跨内部也可能逐站抬升。用定稿高程补半砖，沟底仍跳过普通挖填。
                 int before = neighborPavementY(road.roadSegmentList(), spans, centers, targetY, segmentIndex - 1, surfaceY);
                 int after = neighborPavementY(road.roadSegmentList(), spans, centers, targetY, segmentIndex + 1, surfaceY);
+                // 整格接坡的低侧留整块。与普通路面相接的一侧仍可按原规则补半砖。
+                if (wholeStepEdge(road.roadSegmentList(), spans, segmentIndex, segmentIndex - 1)) before = surfaceY;
+                if (wholeStepEdge(road.roadSegmentList(), spans, segmentIndex, segmentIndex + 1)) after = surfaceY;
                 slabTransition = isHalfStepStation(before, surfaceY, after);
             }
         }
@@ -453,6 +456,14 @@ public final class SegmentPaver {
     static boolean isHalfStepStation(int beforeY, int surfaceY, int afterY) {
         // 普通路面的整砖顶面是 surfaceY，底半砖写在 surfaceY 并升高半格，要放在相邻一格的低侧。
         return (long) beforeY - surfaceY == 1 || (long) afterY - surfaceY == 1;
+    }
+
+    private static boolean wholeStepEdge(List<RoadSegmentPlacement> segments, ConstructionSpanMasks.Masks spans,
+            int station, int neighbor) {
+        return neighbor >= 0 && neighbor < segments.size() && segments.get(station).steepGrade()
+                && segments.get(neighbor).steepGrade() && !spans.preserveGradeAt(station)
+                && !spans.preserveGradeAt(neighbor) && !spans.protectedGapAt(station) && !spans.protectedGapAt(neighbor)
+                && !spans.networkReuseAt(station) && !spans.networkReuseAt(neighbor);
     }
 
     /** 统一主路面、支撑和半砖的查询，避免额外写块分支各自漏接跨模组保护。 */

@@ -46,6 +46,12 @@ final class RoadProfileRecovery {
     static Profile solve(List<RoadSegmentPlacement> segments, int width,
             Function<List<RoadSegmentPlacement>, Profile> profiles,
             LandingSearch landing, Search search) {
+        return solve(segments, width, profiles, landing, search, null);
+    }
+
+    static Profile solve(List<RoadSegmentPlacement> segments, int width,
+            Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing, Search search,
+            Function<List<RoadSegmentPlacement>, Profile> steepApproach) {
         try {
             return profiles.apply(segments);
         } catch (ProfileConflict.Rejected failure) {
@@ -84,9 +90,40 @@ final class RoadProfileRecovery {
                 }
             });
             if (accepted.get() != null) return accepted.get();
+            if (steepApproach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
+                    && (conflict.station() == 0 || conflict.station() == line.size() - 1)) {
+                try {
+                    var profile = steepApproach.apply(segments);
+                    var clash = clashAtNewFootprint(segments, profile, width,
+                            i -> profile.segments().get(i).steepGrade());
+                    if (clash == null) return profile;
+                    Road.LOGGER.info("【高山整格接坡的路腿净空重叠】 [ROAD-STEEP-APPROACH] pos={} stations={}/{} result=overlap",
+                            clash.column(), clash.earlier(), clash.later());
+                } catch (ProfileConflict.Rejected rejected) {
+                    Road.LOGGER.debug("【高山整格接坡未通过】 [ROAD-STEEP-APPROACH] result=rejected conflict={}", rejected.conflict());
+                }
+            }
             // 留下能在原粗线路上重定位的坐标，下一轮只精采确知失败的局部。
             throw new ProfileConflict.Rejected(conflict.atRepairCenter(line.get(station)));
         }
+    }
+
+    static List<RoadSegmentPlacement> markSteepStations(List<RoadSegmentPlacement> segments, List<Integer> heights) {
+        var marked = new boolean[segments.size()];
+        for (int i = 2; i < marked.length; i++) {
+            long delta = (long) heights.get(i) - heights.get(i - 1);
+            if (Math.abs(delta) == 1 && delta == (long) heights.get(i - 1) - heights.get(i - 2)) {
+                marked[i - 2] = marked[i - 1] = marked[i] = true;
+            }
+        }
+        var result = new ArrayList<>(segments);
+        for (int i = 0; i < result.size(); i++) {
+            var station = segments.get(i);
+            if (station.steepGrade() != marked[i]) {
+                result.set(i, new RoadSegmentPlacement(station.middlePos(), station.positions(), marked[i]));
+            }
+        }
+        return result.equals(segments) ? segments : List.copyOf(result);
     }
 
     /** 施工改线后也可能出现新的岸口冲突；发布时把重算过的站序、跨度和高度一起替换。 */

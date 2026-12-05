@@ -93,7 +93,7 @@ public final class RoadDataValidator {
                     : new java.util.ArrayList<>(previousSegment.positions());
             if (!expanded.contains(inserted)) expanded.add(inserted);
             segments.set(i - 1,
-                    new RoadSegmentPlacement(previous, java.util.List.copyOf(expanded)));
+                    new RoadSegmentPlacement(previous, java.util.List.copyOf(expanded), previousSegment.steepGrade()));
         }
 
         Map<Long, List<Integer>> centerHeights = new HashMap<>();
@@ -258,6 +258,8 @@ public final class RoadDataValidator {
             BlockPos center = segments.get(i).middlePos();
             exact.putIfAbsent(positionKey(center), i);
             horizontal.put(xzKey(center), i);
+            // 整格接坡是终验输入，后处理只为普通坡补半格平台。
+            fixed[i] = segments.get(i).steepGrade();
         }
         for (var span : road.spans()) {
             Integer first = lookupSpanIndex(exact, horizontal, span.start());

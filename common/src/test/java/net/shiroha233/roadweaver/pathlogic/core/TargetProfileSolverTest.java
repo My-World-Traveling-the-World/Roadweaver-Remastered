@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.pathlogic.core;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
@@ -20,6 +21,27 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 直接测生产编排的输入与产物，尤其异常分支不能丢掉已采集的硬约束。 */
 class TargetProfileSolverTest {
+    @Test
+    void wholeBlockFallbackOnlyRelaxesTheFailedDryApproach() {
+        int[] ground = new int[36];
+        for (int i = 0; i < ground.length; i++) ground[i] = 64 + Math.max(0, i - 6);
+        int[] pin = new int[ground.length];
+        boolean[] fixed = new boolean[ground.length];
+        pin[0] = ground[0];
+        pin[ground.length - 1] = ground[ground.length - 1];
+        fixed[0] = fixed[ground.length - 1] = true;
+        var constraints = new ProfileDpSource.Constraints(pin, null, 8, null, fixed);
+        var flatModes = (java.util.function.Function<List<Integer>, boolean[]>) ignored -> new boolean[ground.length];
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
+                ground, null, 0, 0, 1, 1, constraints, null, null, false, flatModes, null));
+        assertArrayEquals(ground, TargetProfileRepair.solveForRoad(
+                ground, null, 0, 0, 1, 1, constraints, null, null, true, flatModes, null).orElseThrow());
+        boolean[] crossing = new boolean[ground.length];
+        crossing[17] = true;
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
+                ground, crossing, 0, 0, 1, 1, constraints, null, null, true, flatModes, null));
+    }
+
     private String oldMode;
     private static final SurfaceGradeLimits LIMITS = new SurfaceGradeLimits(3, 5, 8, 9, 4, 3);
     private static final int[] TERRAIN = {70, 70, 70, 74, 74, 74, 70, 70, 70};
