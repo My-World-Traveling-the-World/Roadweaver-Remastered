@@ -6,7 +6,6 @@ package net.shiroha233.roadweaver.pathlogic.tunnel;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.tags.FluidTags;
@@ -33,7 +32,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.pathlogic.construction.ConstructionGround;
+import net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids;
 import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.core.Road;
@@ -236,19 +235,15 @@ final class PortalSafetyRules {
     }
 
     /** 读取明挖断面实际会触碰的已加载列；洞顶之外的流体不属于本次清障。 */
-    static BlockPos firstLoadedPortalFluid(ServerLevel level, PlannedSection section) {
+    static BlockPos firstLoadedPortalFluid(LoadedRoadFluids snapshot, PlannedSection section) {
         for (var column : section.interior()) {
             int x = column.getX(), z = column.getZ(), roadY = column.getY();
-            var chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
-            if (chunk == null) continue;
-            int terrainY = ConstructionGround.loadedHeight(chunk, x, z);
-            int top = Math.min(chunk.getMaxBuildHeight() - 1, roadY + portalClearHeight(terrainY, roadY));
-            int first = Math.max(chunk.getMinBuildHeight(), roadY + (section.isRoadColumn(column) ? 0 : 1));
-            var cursor = column.mutable();
-            for (int y = first; y <= top; y++) {
-                var fluid = chunk.getFluidState(cursor.setY(y));
-                if (!fluid.isEmpty() && !fluid.is(FluidTags.WATER)) return cursor.immutable();
-            }
+            int terrainY = snapshot.ground(x, z);
+            if (terrainY == Integer.MIN_VALUE) continue;
+            int top = roadY + portalClearHeight(terrainY, roadY);
+            int first = roadY + (section.isRoadColumn(column) ? 0 : 1);
+            var fluid = snapshot.firstHazard(column, first, top);
+            if (fluid != null) return fluid;
         }
         return null;
     }

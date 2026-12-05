@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.minecraft.core.BlockPos;
@@ -23,6 +24,39 @@ import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void backgroundFinalValidationSeesLoadedLavaAboveTunnelMouth(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(2080, 0, -2080));
+        level.getChunk(chunk.x, chunk.z);
+        int y = level.getMinBuildHeight() + 30;
+        var start = new BlockPos(chunk.getMinBlockX() + 2, y, chunk.getMinBlockZ() + 7);
+        var centers = IntStream.range(0, 12).mapToObj(start::east).toList();
+        var sections = PathPostProcessor.rasterizeStations(centers, 3);
+        var tunnel = new RoadSpan(centers.get(3), centers.get(9), SpanType.TUNNEL);
+        var road = new RoadData(3, 0, List.of(), List.of(), sections, List.of(tunnel),
+                centers.stream().map(BlockPos::getY).toList(), 2011L, 2012L);
+        var lava = tunnel.start().above(RoadTunnelBuilder.clearHeight() + 2);
+        level.setBlock(lava, Blocks.LAVA.defaultBlockState(), 2);
+        var future = CompletableFuture.supplyAsync(() ->
+                FinalRoadWaterValidator.validate(level, road, new TerrainSamplingCache(), null));
+        // 服务端仍要跑 tick 才能响应快照请求，这里不能在服务端线程 join 未完成的终验。
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(future.isDone(), "等待后台流体终验"))
+                .thenExecute(() -> {
+                    try {
+                        var result = future.join();
+                        helper.assertTrue(RoadFluidClearance.REFUSAL.equals(result.reason()), "后台漏查已加载岩浆 " + result);
+                        helper.assertTrue(result.collision().position().equals(lava)
+                                && result.collision().segmentIndex() == 3
+                                && result.collision().source().equals("loaded_portal_excavation_fluid"),
+                                "必须定位到洞口开挖体积 " + result);
+                        helper.assertTrue(level.getBlockState(lava).is(Blocks.LAVA), "终验必须保持流体实块");
+                    } finally {
+                        level.setBlock(lava, Blocks.AIR.defaultBlockState(), 2);
+                    }
+                }).thenSucceed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void twoLavaGapsKeepTheOtherRoadColumnsBuildable(GameTestHelper helper) {
         var level = helper.getLevel();

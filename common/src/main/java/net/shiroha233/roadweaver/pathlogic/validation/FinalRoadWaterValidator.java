@@ -26,7 +26,11 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
+import net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids;
+import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
 import net.shiroha233.roadweaver.pathlogic.core.Road;
+import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 import net.shiroha233.roadweaver.postprocess.JunctionTrimOps;
 
 /** 最终水校验阻止普通路面落在表面水中，跨越仍由独立物理跨度处理。 */
@@ -71,15 +75,6 @@ public final class FinalRoadWaterValidator {
                     -1, null, Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE, null,
                     "invalid_road"));
         }
-        var portalFluid = net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.firstLoadedPortalFluid(level, road);
-        if (portalFluid != null) {
-            // 与普通净空共用拒绝类型，标明洞口来源以便绕行或保留相邻缺口。
-            int station = portalFluid.station();
-            return ValidationResult.failure("non_water_fluid_in_clearance",
-                    new Collision(station, portalFluid.position(), road.targetY().get(station),
-                            Integer.MIN_VALUE, Integer.MIN_VALUE, SpanType.TUNNEL, "loaded_portal_excavation_fluid"));
-        }
-
         LinkedHashMap<Long, BlockPos> positions = new LinkedHashMap<>();
         for (RoadSegmentPlacement segment : road.roadSegmentList()) {
             if (segment == null || segment.positions() == null) continue;
@@ -89,6 +84,22 @@ public final class FinalRoadWaterValidator {
             }
         }
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
+        var config = ConfigService.get();
+        boolean tunnels = road.spans().stream().anyMatch(span -> span.type() == SpanType.TUNNEL);
+        int clearance = tunnels ? Math.max(config.tunnelClearHeight(), RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT)
+                : config.roadClearHeight();
+        var fluids = LoadedRoadFluids.capture(level, positions.values(), road.targetY(),
+                Math.max(clearance, config.roadClearHeight()), tunnels);
+        var portalFluid = TunnelStationRoles.firstLoadedPortalFluid(level, road, fluids,
+                TunnelStationRoles.withCachedSurface(accurate::cachedWorldSurfaceWg, TunnelStationRoles.originalGround(level)));
+        if (portalFluid != null) {
+            // 与普通净空共用拒绝类型，标明洞口来源以便绕行或保留相邻缺口。
+            int station = portalFluid.station();
+            return ValidationResult.failure(RoadFluidClearance.REFUSAL,
+                    new Collision(station, portalFluid.position(), road.targetY().get(station),
+                            Integer.MIN_VALUE, Integer.MIN_VALUE, SpanType.TUNNEL, "loaded_portal_excavation_fluid"));
+        }
+
         // Task 2: reuse the sampler's shared chunk/column cache first and only
         // fetch the genuinely missing columns. Every later validate() call for
         // the same road (rerouted, gapped, fallback variants) then hits the
@@ -114,7 +125,6 @@ public final class FinalRoadWaterValidator {
         StreamsReflowingCompat.SamplingSession riverSession = streams == null
                 ? StreamsReflowingCompat.openSession(level) : streams;
         int seaLevel = level.getSeaLevel();
-        var config = ConfigService.get();
         return riverSession.withQueryBatch(() -> validate(road, config.tunnelClearHeight(), (x, z) -> {
             // 单列河流 API 失败也要用精采列验算，哨兵高度会错误放行低于水面的道路。
             var water = riverSession.confirmedSurfaceWater(x, z);
@@ -124,8 +134,8 @@ public final class FinalRoadWaterValidator {
             AccurateHeightSample sample = samples.get(AccurateHeightSample.key(x, z));
             if (sample == null) return WaterColumn.unavailable();
             return terrainWater(sample, cache.isWaterLike(level, x, z), seaLevel);
-        }, (surface, inTunnel) -> net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance.firstHazard(
-                level, surface, inTunnel ? config.tunnelClearHeight() : config.roadClearHeight())));
+        }, (surface, inTunnel) -> fluids.isEmpty() ? null : RoadFluidClearance.firstHazard(
+                fluids, surface, inTunnel ? config.tunnelClearHeight() : config.roadClearHeight())));
     }
 
     /** 涵洞与终验用同一采样口径，不能让后台规划请求实地区块。 */

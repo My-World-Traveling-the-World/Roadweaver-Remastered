@@ -5,6 +5,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids;
 import net.shiroha233.roadweaver.util.WeakIdentityCache;
 import java.util.List;
 import java.util.Map;
@@ -105,6 +106,14 @@ public final class TunnelStationRoles {
 
     public static PortalFluid firstLoadedPortalFluid(ServerLevel level, RoadData road) {
         if (!PlannedSectionBuilder.hasTunnel(road)) return null;
+        var columns = road.roadSegmentList().stream().flatMap(segment -> segment.positions().stream()).toList();
+        var fluids = LoadedRoadFluids.capture(level, columns, road.targetY(), RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT, true);
+        return firstLoadedPortalFluid(level, road, fluids, null);
+    }
+
+    public static PortalFluid firstLoadedPortalFluid(ServerLevel level, RoadData road,
+                                                     LoadedRoadFluids fluids, Ground ground) {
+        if (fluids.isEmpty() || !PlannedSectionBuilder.hasTunnel(road)) return null;
         var centers = road.roadSegmentList().stream().map(section -> section.middlePos()).toList();
         var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
         var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(road, 0);
@@ -116,13 +125,13 @@ public final class TunnelStationRoles {
                 var center = centers.get(station);
                 // 用洞口和旁边施工列的最大外扩预筛，避免为未加载地形创建断面。
                 int margin = road.width() + 4;
-                if (!hasLoadedChunkNear(level, center, margin)) continue;
+                if (!hasHazardChunkNear(fluids, center, margin)) continue;
                 var section = PlannedSectionBuilder.plannedSection(road.roadSegmentList().get(station),
                         station, centers, profile, span.start());
                 if (section == null) continue;
-                var fluid = PortalSafetyRules.firstLoadedPortalFluid(level, section);
+                var fluid = PortalSafetyRules.firstLoadedPortalFluid(fluids, section);
                 // 只在有流体时复核是否为明挖角色。密封洞顶外的流体不应拒绝洞身。
-                if (fluid != null && spanPlan(level, road, centers, profile, span, null).isPortal(station)) {
+                if (fluid != null && spanPlan(level, road, centers, profile, span, ground).isPortal(station)) {
                     return new PortalFluid(station, fluid);
                 }
             }
@@ -130,10 +139,10 @@ public final class TunnelStationRoles {
         return null;
     }
 
-    private static boolean hasLoadedChunkNear(ServerLevel level, BlockPos center, int margin) {
+    private static boolean hasHazardChunkNear(LoadedRoadFluids fluids, BlockPos center, int margin) {
         for (int cz = (center.getZ() - margin) >> 4; cz <= (center.getZ() + margin) >> 4; cz++) {
             for (int cx = (center.getX() - margin) >> 4; cx <= (center.getX() + margin) >> 4; cx++) {
-                if (level.getChunkSource().getChunkNow(cx, cz) != null) return true;
+                if (fluids.mayContainHazard(cx, cz)) return true;
             }
         }
         return false;

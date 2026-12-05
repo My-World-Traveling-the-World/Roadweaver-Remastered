@@ -6,6 +6,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.material.FluidState;
 
 public final class RoadFluidClearance {
     public static final String REFUSAL = "non_water_fluid_in_clearance";
@@ -17,13 +18,26 @@ public final class RoadFluidClearance {
 
     /** 查脚下铺面、净空和可直接流入的相邻格，水由对应的桥涵和封水逻辑处理。 */
     public static BlockPos firstHazard(WorldGenLevel world, BlockPos surface, int clearHeight) {
+        return firstHazard((pos, low, high) -> scanColumn(world, pos, low, high), surface, clearHeight);
+    }
+
+    public static BlockPos firstHazard(LoadedRoadFluids snapshot, BlockPos surface, int clearHeight) {
+        return firstHazard(snapshot::firstHazard, surface, clearHeight);
+    }
+
+    @FunctionalInterface
+    private interface HazardColumn {
+        BlockPos firstHazard(BlockPos.MutableBlockPos pos, int low, int high);
+    }
+
+    private static BlockPos firstHazard(HazardColumn scan, BlockPos surface, int clearHeight) {
         var cursor = surface.mutable();
         int top = surface.getY() + clearHeight;
-        var hazard = scanColumn(world, cursor, surface.getY() - 1, top);
+        var hazard = scan.firstHazard(cursor, surface.getY() - 1, top);
         if (hazard != null) return hazard;
         for (var side : SIDES) {
             cursor.set(surface.getX() + side.getStepX(), surface.getY(), surface.getZ() + side.getStepZ());
-            hazard = scanColumn(world, cursor, surface.getY(), top - 1);
+            hazard = scan.firstHazard(cursor, surface.getY(), top - 1);
             if (hazard != null) return hazard;
         }
         return null;
@@ -37,14 +51,18 @@ public final class RoadFluidClearance {
             if (chunk == null) return null;
             for (int y = low; y <= high; y++) {
                 var fluid = chunk.getFluidState(pos.setY(y));
-                if (!fluid.isEmpty() && !fluid.is(FluidTags.WATER)) return pos.immutable();
+                if (isHazard(fluid)) return pos.immutable();
             }
         } else if (world.hasChunk(cx, cz)) {
             for (int y = low; y <= high; y++) {
                 var fluid = world.getFluidState(pos.setY(y));
-                if (!fluid.isEmpty() && !fluid.is(FluidTags.WATER)) return pos.immutable();
+                if (isHazard(fluid)) return pos.immutable();
             }
         }
         return null;
+    }
+
+    static boolean isHazard(FluidState fluid) {
+        return !fluid.isEmpty() && !fluid.is(FluidTags.WATER);
     }
 }

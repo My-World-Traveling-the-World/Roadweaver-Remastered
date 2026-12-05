@@ -124,7 +124,7 @@ public final class RoadTunnelBuilder {
     static final int DOME_RADIUS = ScenicGlassShell.RADIUS;
     static final int DOME_SPRING = roofOffset() + 2 - DOME_RADIUS;
     /** 洞口只处理局部入口，不能以口部标记剥掉整座山。 */
-    static final int MAX_PORTAL_CLEAR_HEIGHT = 16;
+    public static final int MAX_PORTAL_CLEAR_HEIGHT = 16;
     static final AtomicLong PORTAL_SECTIONS = new AtomicLong();
     static final AtomicLong BLOCKED_SECTIONS = new AtomicLong();
     static final AtomicLong PROTECTED_GAP_SECTIONS = new AtomicLong();
