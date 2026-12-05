@@ -17,6 +17,7 @@ import java.util.function.Consumer;
  */
 public class BridgeSegment {
     private static final int LANDING_TREAD_STATIONS = 8;
+    private static final int CURVED_LANDING_TREAD_STATIONS = 16;
     // 每站只存曲线引用；运行期掩码由区块持有，不跨区块缓存可变结果。
     private final Line[] linesByStation;
     private final boolean[] landing;
@@ -73,8 +74,9 @@ public class BridgeSegment {
         boolean firstLow = profile[first] < profile[second];
         addTread(first, a, profile[first], firstLow);
         addTread(second, b, profile[second], !firstLow);
-        // 模板桥台的弦高会滞后几站。把坡后短平台接到同一个高程，避免过半砖后又跌回旧桥板。
-        for (int offset = 2; offset < LANDING_TREAD_STATIONS; offset++) {
+        // 长弯桥的模板桥台有空列落在八站之外。沿已有同高中心列接到桥身。
+        int treadStations = line.isCurved() ? CURVED_LANDING_TREAD_STATIONS : LANDING_TREAD_STATIONS;
+        for (int offset = 2; offset < treadStations; offset++) {
             int station = first + direction * offset;
             if (station == otherEnd || (station - otherEnd) * direction > 0 || profile[station] != profile[second]) break;
             BlockPos next = line.mapRoadPosition(segments.get(station).middlePos());

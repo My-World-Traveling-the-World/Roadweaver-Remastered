@@ -73,8 +73,14 @@ public final class BridgeBuilder {
         if (placements.isEmpty()) return true;
         // 栏杆、箱子和其它受保护净空仍交给正常桥梁预检。先全部验收，再写本区块的半格。
         if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaces, road,
-                AboveColumnClearer.bridgeHeadroom(config), false)) return false;
+                AboveColumnClearer.bridgeHeadroom(config), false)) {
+            LOGGER.warn("【桥口定稿铺面净空受阻】 [ROAD-BRIDGE-LANDING] chunk={} first={} columns={} result=headroom_blocked",
+                    chunk, surfaces.getFirst(), surfaces.size());
+            return false;
+        }
         placements.forEach((pos, block) -> world.setBlock(pos, block, 3));
+        LOGGER.info("【桥口定稿铺面已接平】 [ROAD-BRIDGE-LANDING] chunk={} first={} columns={} result=placed",
+                chunk, surfaces.getFirst(), surfaces.size());
         return true;
     }
 

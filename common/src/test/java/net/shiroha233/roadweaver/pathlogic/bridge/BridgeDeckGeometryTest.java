@@ -58,6 +58,31 @@ final class BridgeDeckGeometryTest {
         assertFalse(line.isRoadWalkway(east.above()));
     }
 
+    @Test
+    void curvedLandingTreadReachesPastTheMissingTemplateColumns() {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        int[] heights = new int[631];
+        boolean[] bridge = new boolean[heights.length];
+        for (int i = 0; i < heights.length; i++) {
+            var center = new BlockPos(i, 65, 0);
+            stations.add(new RoadSegmentPlacement(center, List.of(center)));
+            bridge[i] = true;
+            heights[i] = 65;
+        }
+        int landing = heights.length - 1;
+        heights[landing] = 64;
+        var geometry = new BridgeSegment(bridge, stations, heights);
+
+        assertTrue(geometry.getLine(landing).isCurved());
+        assertTrue(geometry.landingPavement(landing).halfStep());
+        for (int i = landing - 10; i < landing; i++) {
+            var deck = geometry.landingPavement(i);
+            assertNotNull(deck, "模板外端缺板时，桥口定稿须覆盖站 " + i);
+            assertEquals(64, deck.deck().getY());
+            assertFalse(deck.halfStep());
+        }
+    }
+
     // ---------------- BridgeDeckProfile ----------------
 
     @Test

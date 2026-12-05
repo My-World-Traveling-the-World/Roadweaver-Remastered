@@ -404,12 +404,15 @@ public final class RoadQualityGameTests implements FabricGameTest {
         for (int i = 0; i <= length; i++) {
             var at = start.east(i);
             var open = new ArrayList<BlockPos>();
+            var deck = new ArrayList<BlockPos>();
             for (int z = -7; z <= 7; z++) {
                 var p = at.offset(0, 0, z);
                 var floor = level.getBlockState(p.below());
                 if ((floor.is(Blocks.BIRCH_PLANKS) || floor.is(Blocks.CHERRY_PLANKS)
-                        || floor.is(Blocks.CHERRY_SLAB) || floor.is(Blocks.SEA_LANTERN))
-                        && level.isEmptyBlock(p) && level.isEmptyBlock(p.above())) open.add(p);
+                        || floor.is(Blocks.CHERRY_SLAB) || floor.is(Blocks.SEA_LANTERN))) {
+                    deck.add(p);
+                    if (level.isEmptyBlock(p) && level.isEmptyBlock(p.above())) open.add(p);
+                }
             }
             if (open.size() < 3) helper.fail("长桥这一列没有连续、可走的甲板 " + at + " open=" + open);
             // 真实楼梯或桥栏不应让两列可走的截面只在对角相接。
@@ -417,11 +420,14 @@ public final class RoadQualityGameTests implements FabricGameTest {
             if (i > 0 && open.stream().noneMatch(p -> previousSection.contains(p.west()))) {
                 helper.fail("长桥相邻横断面没有正面相通，接缝 " + at);
             }
-            int middleZ = (open.getFirst().getZ() + open.getLast().getZ()) / 2;
+            // 曲线振幅在跨中达到最大值。由铺板测量，避免一侧栏杆改变净空中点。
+            if (i == length / 2) {
+                int firstOffset = deck.getFirst().getZ() - start.getZ();
+                int lastOffset = deck.getLast().getZ() - start.getZ();
+                bend = Math.abs((firstOffset + lastOffset) / 2);
+            }
             if (i == 0 || i == length) {
                 if (!open.contains(at)) helper.fail("桥头没有接回原中线 " + at);
-            } else {
-                bend = Math.max(bend, Math.abs(middleZ - start.getZ()));
             }
             previous = open;
         }
