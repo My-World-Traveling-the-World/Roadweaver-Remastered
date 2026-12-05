@@ -16,16 +16,13 @@ final class DiagonalPavement {
             ConstructionSpanMasks.Masks masks, boolean tunnel, boolean portal) {
         if (profile == null || profile.length != centers.size() || tunnel && !portal
                 || !allowsTransition(masks, station)) return null;
-        boolean before = eligibleLongEdge(station - 1, centers, profile, masks, tunnel);
-        boolean after = eligibleLongEdge(station, centers, profile, masks, tunnel);
-        if (!portal && !before && !after) return null;
-        // 后一站也可能重铺同一列。干洞口共列时跟随整数铺面的投影边，避免把前站的半砖盖回整砖。
-        IntPredicate eligibleEdge = edge -> (edge == station && after) || (edge == station - 1 && before)
+        // 宽路幅共列可能落在前后两站外的投影边，重铺时也要保留那条边的半格落脚。
+        IntPredicate eligibleEdge = edge -> eligibleLongEdge(edge, centers, profile, masks, tunnel)
                 || (portal && unitPortalEdge(edge, centers, profile, masks));
         int[] heights = new int[columns.size()];
         for (int i = 0; i < heights.length; i++) {
             heights[i] = RoadHeightInterpolator.getDiagonalTransitionHalfY(columns.get(i), station,
-                    centers, profile, eligibleEdge);
+                    centers, profile, eligibleEdge, !tunnel);
         }
         return heights;
     }
@@ -39,9 +36,9 @@ final class DiagonalPavement {
         int dx = Math.abs(first.getX() - second.getX());
         int dz = Math.abs(first.getZ() - second.getZ());
         long rise = Math.abs((long) profile[edge + 1] - profile[edge]);
-        // 稀疏的斜向定稿可能在一轴走一格、另一轴走两格。逐列投影可在两站之间铺出中间高度。
+        // 稀疏斜线升一格也要插入中间落脚，不能把整站都抬半格后仍留下连续整格台阶。
         if (tunnel && masks.tunnelAt(edge) && masks.tunnelAt(edge + 1)) return false;
-        return Math.max(dx, dz) == 2 && Math.min(dx, dz) >= 1 && rise == 2;
+        return Math.max(dx, dz) == 2 && Math.min(dx, dz) >= 1 && rise >= 1 && rise <= 2;
     }
 
     private static boolean unitPortalEdge(int edge, List<BlockPos> centers, int[] profile,

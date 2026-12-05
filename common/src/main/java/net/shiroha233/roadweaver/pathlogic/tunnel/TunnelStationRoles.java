@@ -27,12 +27,14 @@ public final class TunnelStationRoles {
             int offset = index - first;
             if (!resolved[offset]) {
                 long started = System.nanoTime();
+                int columnsBefore = surfaces.size();
                 Ground selected = ground == null ? originalGround(level, surfaces) : ground;
                 portals[offset] = computePortal(road, centers, profile, span, index, selected);
                 resolved[offset] = true;
                 long elapsed = (System.nanoTime() - started) / 1_000_000L;
-                if (elapsed >= 50) LOGGER.info("【隧道单站角色采样耗时】 road={}->{} station={} span={}..{} portal={} elapsedMs={}",
-                        road.ownerA2dKey(), road.ownerB2dKey(), index, span.start(), span.end(), portals[offset], elapsed);
+                if (elapsed >= 50) LOGGER.info("【隧道单站角色采样耗时】 road={}->{} station={} span={}..{} portal={} elapsedMs={} newOriginalColumns={} cachedOriginalColumns={} roadInstance={}",
+                        road.ownerA2dKey(), road.ownerB2dKey(), index, span.start(), span.end(), portals[offset], elapsed,
+                        surfaces.size() - columnsBefore, surfaces.size(), System.identityHashCode(road));
             }
             return portals[offset];
         }

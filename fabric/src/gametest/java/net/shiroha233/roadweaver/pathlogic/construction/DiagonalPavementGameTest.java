@@ -37,6 +37,41 @@ public final class DiagonalPavementGameTest implements FabricGameTest {
         verifyVillageCurve(helper, offsets, 2231);
     }
 
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 300)
+    public void descendingWideMountainSwitchbackKeepsHalfStepConnectivity(GameTestHelper helper) {
+        var level = helper.getLevel();
+        // E17 第 246～257 站，稀疏斜线的同一铺面列可能由相隔三站以上的路幅持有。
+        int[][] offsets = {{0,0,0},{-2,-2,0},{-4,-4,-1},{-2,-6,-1},{0,-8,-2},{2,-10,-3},
+                {4,-12,-4},{6,-14,-5},{8,-16,-7},{6,-18,-8},{4,-20,-8},{2,-22,-9}};
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(-3648, 0, 3648).atY(level.getSeaLevel() + 48);
+        var centers = java.util.Arrays.stream(offsets).map(p -> origin.offset(p[0],p[2],p[1])).toList();
+        for (int x = -10; x <= 14; x++) for (int z = -28; z <= 6; z++) {
+            var column = origin.offset(x,0,z);
+            var closest = centers.stream().min(java.util.Comparator.comparingLong(p -> {
+                long dx = p.getX() - column.getX(), dz = p.getZ() - column.getZ();
+                return dx * dx + dz * dz;
+            })).orElseThrow();
+            level.getChunk(column.getX() >> 4, column.getZ() >> 4);
+            for (int y = origin.getY() - 14; y <= origin.getY() + 5; y++) level.setBlock(column.atY(y),
+                    (y < closest.getY() ? Blocks.STONE : Blocks.AIR).defaultBlockState(), 2);
+        }
+        var stations = PathPostProcessor.rasterizeStations(centers, 5);
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations, List.of(),
+                centers.stream().map(BlockPos::getY).toList(), 2341, 2342);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            RoadShardStorage.addRoads(level, List.of(road));
+            var chunks = stations.stream().flatMap(s -> s.positions().stream()).map(ChunkPos::new)
+                    .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
+            for (var part : chunks.stream().toList().reversed()) PathFeature.replayLoadedChunk(level, part, 41);
+            var result = net.shiroha233.roadweaver.gametest.RoadWalkability.walk(level, List.of(road),
+                    centers.getFirst(), centers.getLast());
+            helper.assertTrue(result.reached(), "宽路幅折返应保留连续半格脚面 " + result);
+        } finally { RoadShardStorage.deleteRoad(level, fingerprint); }
+        helper.succeed();
+    }
+
     private static void verifyVillageCurve(GameTestHelper helper, int[][] offsets, int owner) {
         var level = helper.getLevel();
         int distance = owner == 2201 ? 3328 : 3392;

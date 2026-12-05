@@ -108,6 +108,11 @@ public final class RoadHeightInterpolator {
     /** 沿整数铺面的同一局部投影取半格，调用方限定哪些边可以使用半砖。 */
     public static int getDiagonalTransitionHalfY(BlockPos column, int station,
             List<BlockPos> centers, int[] profile, IntPredicate eligibleEdge) {
+        return getDiagonalTransitionHalfY(column, station, centers, profile, eligibleEdge, false);
+    }
+
+    public static int getDiagonalTransitionHalfY(BlockPos column, int station,
+            List<BlockPos> centers, int[] profile, IntPredicate eligibleEdge, boolean includeEndpoints) {
         int anchor = Math.min(centers.size() - 2, station);
         var projection = findNearestProjection(column.getX(), column.getZ(), centers,
                 Math.max(0, anchor - LOCAL_SEGMENT_RADIUS),
@@ -115,7 +120,8 @@ public final class RoadHeightInterpolator {
         int edge = projection.segmentIndex();
         if (!eligibleEdge.test(edge)) return Integer.MIN_VALUE;
         double t = projection.t();
-        if (t <= 0 || t >= 1) return Integer.MIN_VALUE;
+        // 稀疏普通坡的端点也按整格定稿落脚，额外抬半格会让下一列中间半砖落差达到一格。
+        if (!includeEndpoints && (t <= 0 || t >= 1)) return Integer.MIN_VALUE;
         return (int) Math.round(2.0 * (profile[edge] + t * (profile[edge + 1] - profile[edge])));
     }
 
