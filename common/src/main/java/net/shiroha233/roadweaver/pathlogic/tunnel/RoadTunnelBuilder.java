@@ -465,6 +465,7 @@ public final class RoadTunnelBuilder {
             // Keep the pavement as the floor, but seal the sides and roof with
             // glass so an underwater tunnel becomes a transparent viewing tube.
             placeScenicDome(world, plan, bore, spanStart, spanLength);
+            if (ConfigService.get().tunnelDrySeal()) sealBore(world, plan);
         } else if (plan.portal()) {
             clearLegacyPortalWalls(world, plan);
         } else if (!plan.junction()) {

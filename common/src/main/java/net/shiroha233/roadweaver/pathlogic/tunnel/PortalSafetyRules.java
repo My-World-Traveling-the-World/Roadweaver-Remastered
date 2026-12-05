@@ -121,10 +121,11 @@ final class PortalSafetyRules {
         int sealed = counts[1];
         if (dried > 0 || sealed > 0) {
             long total = DRIED_BORE_CELLS.addAndGet(dried) + SEALED_SHELL_CELLS.addAndGet(sealed);
-            if (total <= 64 || total % 512 == 0) {
+            if (plan.scenic() || total <= 64 || total % 512 == 0) {
                 BlockPos sample = plan.interior().get(plan.interior().size() / 2);
-                LOGGER.info("【密封隧道排水与壳体处理结果】 " + "RoadWeaver tunnel sealed bore dried={} shell={} at {},{} y={} total={}",
-                        dried, sealed, sample.getX(), sample.getZ(), sample.getY(), total);
+                LOGGER.info("【密封隧道排水与壳体处理结果】 [ROAD-TUNNEL-SEAL] "
+                                + "RoadWeaver tunnel sealed bore dried={} shell={} at {},{} y={} total={} scenic={}",
+                        dried, sealed, sample.getX(), sample.getZ(), sample.getY(), total, plan.scenic());
             }
         }
         return new int[]{dried, sealed};

@@ -188,6 +188,43 @@ public final class TunnelLiningGameTest implements FabricGameTest {
     }
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void scenicMouthSealsWaterFromTheAdjacentProtectedGap(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(3840, 0, 3840)
+                .atY(level.getMinBuildHeight() + 30);
+        var chunk = new ChunkPos(origin);
+        for (int x = chunk.x - 1; x <= chunk.x + 1; x++) for (int z = chunk.z - 1; z <= chunk.z + 1; z++) level.getChunk(x, z);
+        for (var position : BlockPos.betweenClosed(origin.offset(-4,-3,-6), origin.offset(16,14,6))) {
+            level.setBlock(position, Blocks.STONE.defaultBlockState(), 2);
+        }
+        var centers = java.util.stream.IntStream.rangeClosed(0, 12).mapToObj(origin::east).toList();
+        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var heights = java.util.Collections.nCopies(centers.size(), origin.getY());
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL),
+                        new RoadSpan(centers.getFirst(), centers.get(2), SpanType.PROTECTED_GAP)), heights, 2361, 2362);
+        int roof = RoadTunnelBuilder.roofOffset();
+        for (int x = 0; x <= 12; x++) for (int z = -3; z <= 3; z++) for (int dy = 0; dy < roof; dy++) {
+            level.setBlock(origin.offset(x,dy,z), Blocks.AIR.defaultBlockState(), 2);
+        }
+        level.setBlock(centers.get(3).above(roof), Blocks.LIGHT_BLUE_STAINED_GLASS.defaultBlockState(), 2);
+        var source = centers.get(2).above(2);
+        level.setBlock(source, Blocks.WATER.defaultBlockState(), 2);
+        helper.assertTrue(!TunnelBoreFootprint.of(road).contains(source), "夹具水源须在缺口侧，位于实际洞体之外");
+        TunnelStationRoles.prepare(level, road, (x,z,y) -> true);
+        RoadTunnelBuilder.processSegment(level, road, stations.get(3), 3, centers,
+                heights.stream().mapToInt(Integer::intValue).toArray(), plan -> {
+                    helper.assertTrue(plan.active() && !plan.blocked() && plan.scenic() && plan.portal(),
+                            "必须实际经过观景洞口施工入口");
+                    RoadTunnelBuilder.apply(level, plan);
+                });
+        helper.assertTrue(level.getBlockState(source).getBlock() instanceof net.minecraft.world.level.block.StainedGlassBlock,
+                "缺口侧水源须用观景玻璃封护，不能从相邻低处流入已验收洞体");
+        helper.assertTrue(level.isEmptyBlock(centers.get(3).above(2)), "封护不得堵住有效洞身的通行净空");
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void driedScenicPortalKeepsItsGlassShellOnReplay(GameTestHelper helper) {
         var level = helper.getLevel();
         var origin = helper.absolutePos(BlockPos.ZERO).offset(3584, 0, 3584)
