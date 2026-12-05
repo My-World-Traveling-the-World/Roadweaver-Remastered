@@ -119,6 +119,39 @@ public final class RoadHeightInterpolator {
         return (int) Math.round(2.0 * (profile[edge] + t * (profile[edge + 1] - profile[edge])));
     }
 
+    /** 共列按同一路腿的最近定稿站取高程，防止按当前横断面压平后互相覆盖半砖。 */
+    public static int[] stationPavingHeights(List<BlockPos> positions, int station,
+            List<BlockPos> centers, int[] profile) {
+        if (positions == null || positions.isEmpty() || profile == null || centers == null
+                || profile.length != centers.size() || profile.length == 0) {
+            return batchInterpolate(positions, station, centers, profile);
+        }
+        int anchor = Math.max(0, Math.min(station, centers.size() - 1));
+        var center = centers.get(anchor);
+        // 中心列已裁给其它道路的片段沿用原逐列插值，避免更改已有路口的实际接驳高程。
+        if (positions.stream().noneMatch(p -> p.getX() == center.getX() && p.getZ() == center.getZ())) {
+            return batchInterpolate(positions, station, centers, profile);
+        }
+        int[] heights = new int[positions.size()];
+        int radius = Math.max(LOCAL_SEGMENT_RADIUS, positions.size());
+        int first = Math.max(0, station - radius), last = Math.min(centers.size() - 1, station + radius);
+        for (int column = 0; column < positions.size(); column++) {
+            var position = positions.get(column);
+            int owner = anchor;
+            long nearest = Long.MAX_VALUE;
+            for (int index = first; index <= last; index++) {
+                // 共列只共享相邻铺面高程，同列上方或下方的独立路腿仍使用各自定稿层。
+                if (Math.abs((long) profile[index] - profile[anchor]) > 2) continue;
+                long dx = (long) centers.get(index).getX() - position.getX();
+                long dz = (long) centers.get(index).getZ() - position.getZ();
+                long distance = dx * dx + dz * dz;
+                if (distance < nearest) { nearest = distance; owner = index; }
+            }
+            heights[column] = profile[owner];
+        }
+        return heights;
+    }
+
     public static int[] batchInterpolate(List<BlockPos> positions, 
                                          int segmentIndex,
                                          List<BlockPos> centers, 

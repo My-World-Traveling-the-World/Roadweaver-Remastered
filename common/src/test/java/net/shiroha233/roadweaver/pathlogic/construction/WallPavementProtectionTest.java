@@ -222,7 +222,7 @@ class WallPavementProtectionTest {
                 }
             }.scan(unit, null);
             // 原铺装入口和新洞口入口都须把实际长城 API 接到同一个落块循环。
-            for (String finalParam : List.of("openCutStation", "dryTunnelPavement")) {
+            for (String finalParam : List.of("openCutStation", "tunnelPavement")) {
                 var entry = methods.stream().filter(m -> m.getName().contentEquals("paveSegment")
                         && m.getParameters().getLast().getName().contentEquals(finalParam)).findFirst().orElseThrow();
                 var returned = (com.sun.source.tree.ReturnTree) entry.getBody().getStatements().getFirst();

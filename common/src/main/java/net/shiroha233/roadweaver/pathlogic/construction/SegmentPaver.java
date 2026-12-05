@@ -93,26 +93,10 @@ public final class SegmentPaver {
             boolean preserveCrossingGrade) {
         List<BlockPos> positions = seg.positions();
         if (positions.isEmpty()) return SegmentGrade.empty();
-        int[] heights = RoadHeightInterpolator.batchInterpolate(positions, segmentIndex, centers, targetY);
-        // 水位和接坡已经在发布前定稿，现场逐站抬高会破坏桥头及相邻半砖的连续性。
-        // O-08（0.9.027）：横断面压平只看**隧道**豁免，不再被桥/路口的 ramp 带豁免。
-        //
-        // 原来这里是 `if (!preservePlannedGrade)` —— 而 preserveCrossingGrade 的覆盖范围是
-        // 「跨度本体 + 桥头 ±bridgeRampSegments(默认 4) 站」，于是桥头引道整段不压平，
-        // 每一列各走各的高度 ⇒ 真机上就是「桥头逐列阶梯」。
-        //
-        // 压平不会破坏纵向剖面：resolveRoadCrossSection 取的是**最靠近站点中心线的那一列**
-        // 的高度，中心列本来就是它自己的插值高度 ⇒ 中心线（也就是与桥面/另一条路对接的那条线）
-        // 逐格不变，只是同一站的两侧列对齐到它。所以桥面平顺、接缝不动。
-        if (!preserveTunnelGrade) {
-            // Flatten to the height of the column nearest the station's centre line. Taking the median of
-            // the whole cross-section made the plate wander by a block between neighbouring stations
-            // (0,1,0,1 on a slope), because the width columns project onto slightly different points of the
-            // centre line - and on a diagonal that offset is the largest, which is the visible "diagonal
-            // stairs" difference.
-            RoadConstructionSafety.resolveRoadCrossSection(heights,
-                    RoadConstructionSafety.nearestColumnIndex(positions, seg.middlePos()));
-        }
+        int[] heights = preserveTunnelGrade
+                ? RoadHeightInterpolator.batchInterpolate(positions, segmentIndex, centers, targetY)
+                : RoadHeightInterpolator.stationPavingHeights(positions, segmentIndex, centers, targetY);
+        // 普通路共列从同一站取高程，隧道保留原定稿断面的整数插值。
         // 普通路幅的实际脚下地面由定稿坡面定位。洞内仍保留原覆土采样口径。
         int[] terrain = preserveTunnelGrade ? RoadConstructionSafety.sampleTerrain(world, positions)
                 : RoadConstructionSafety.sampleRoadbed(world, positions, heights);
@@ -205,15 +189,15 @@ public final class SegmentPaver {
     static boolean paveSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement seg,
             int segmentIndex, List<BlockPos> centers, int[] targetY, SegmentGrade grade, int roadType,
             List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
-            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean dryTunnelPavement) {
+            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean tunnelPavement) {
         return paveSegment(world, road, seg, segmentIndex, centers, targetY, grade, roadType,
-                materials, slabMaterials, random, cfg, refusalOut, openCutStation, dryTunnelPavement, SegmentPaver::isWallOwned);
+                materials, slabMaterials, random, cfg, refusalOut, openCutStation, tunnelPavement, SegmentPaver::isWallOwned);
     }
 
     private static boolean paveSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement seg,
             int segmentIndex, List<BlockPos> centers, int[] targetY, SegmentGrade grade, int roadType,
             List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
-            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean dryTunnelPavement,
+            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean tunnelPavement,
             java.util.function.Predicate<BlockPos> wallProtection) {
         List<BlockPos> positions = seg.positions();
         if (positions.isEmpty()) return true;
@@ -224,12 +208,12 @@ public final class SegmentPaver {
         var spans = road == null ? null : ConstructionSpanMasks.of(road, cfg.bridgeRampSegments());
         boolean directCrossing = spans != null && spans.directCrossingAt(segmentIndex);
         var diagonal = spans == null ? null : DiagonalPavement.transition(positions, segmentIndex, centers,
-                targetY, spans, grade.preserveTunnelGrade(), dryTunnelPavement);
+                targetY, spans, grade.preserveTunnelGrade(), tunnelPavement);
         // 自然路按落列群系取半砖，存档的全路材料列表可以为空。
-        boolean halfStepPaving = (!grade.preserveTunnelGrade() || dryTunnelPavement)
+        boolean halfStepPaving = (!grade.preserveTunnelGrade() || tunnelPavement)
                 && (roadType == 1 || slabMaterials != null && !slabMaterials.isEmpty());
         if (diagonal != null && !grade.preserveTunnelGrade()) {
-            // 普通填挖用逐列高度，终验据同一算法检查新体积。干隧道沿用原整数断面。
+            // 普通填挖用逐列高度，终验据同一算法检查新体积。隧道沿用原整数断面。
             for (int i = 0; i < heights.length; i++) {
                 if (diagonal[i] != DiagonalPavement.UNCHANGED) heights[i] = DiagonalPavement.pavingHeight(diagonal[i]);
             }
@@ -409,9 +393,9 @@ public final class SegmentPaver {
 
             // 普通整砖写在 pos.below()；只补路面分支已在 pos 写了整砖，不能按同一零点再加半格。
             if (columnAction == ColumnAction.PAVE_NORMAL && !baseMats.isEmpty() && slabs != null && !slabs.isEmpty()) {
-                // 干隧道保留逐列整数断面。只在低站自己的高度加半砖，避免已插值到高侧的列再抬半格。
+                // 隧道保留逐列整数断面。只在低站自己的高度加半砖，避免已插值到高侧的列再抬半格。
                 if (diagonalY == DiagonalPavement.UNCHANGED && slabTransition
-                        && !wallProtection.test(pos) && (!dryTunnelPavement || world.isEmptyBlock(pos))) {
+                        && !wallProtection.test(pos) && (!tunnelPavement || world.isEmptyBlock(pos))) {
                     BlockState slabState = slabs.get(random.nextInt(slabs.size()));
                     if (slabState.getBlock() instanceof SlabBlock) {
                         slabState = slabState.setValue(SlabBlock.TYPE, SlabType.BOTTOM);

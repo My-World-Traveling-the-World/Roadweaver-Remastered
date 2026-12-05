@@ -68,8 +68,8 @@ class ConstructionStationSequenceTest {
         expected=expected.replace(compact("SegmentPaver.planGrade( world,"),compact("access.grade("));
         expected=expected.replace(compact("SegmentPaver.planGrade( world,"),compact("access.grade("));
         expected=expected.replace(compact("SegmentPaver.paveSegment(world,"),compact("access.pave("));
-        // 干燥洞身与洞口共用半格坡面，旧样本没有独立铺面参数。
-        expected=expected.replace(compact("tunnel.portal());"),compact("tunnel.portal(),tunnel.active()&&!tunnel.scenic());"));
+        // 所有隧道共用半格坡面，旧样本没有独立铺面参数。
+        expected=expected.replace(compact("tunnel.portal());"),compact("tunnel.portal(),tunnel.active());"));
         expected=expected.replace(compact("RoadTunnelBuilder.apply(world, tunnel)"),compact("access.apply(tunnel)"));
         expected=expected.replace(compact("SkippedBridgeBankSignPlanner.addIfSkippedBridgeBank( world,"),compact("access.bankSign("));
         expected=expected.replace(compact("DecorationPlanner.addDecoration( world,"),compact("access.decorate("));

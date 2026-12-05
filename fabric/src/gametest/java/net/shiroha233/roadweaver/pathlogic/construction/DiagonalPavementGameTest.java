@@ -26,22 +26,34 @@ import java.util.stream.IntStream;
 public final class DiagonalPavementGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 300)
     public void descendingVillageCurveKeepsHalfStepsAcrossTheCorner(GameTestHelper helper) {
+        int[][] offsets = {{0,0,3},{1,0,2},{2,0,2},{2,1,2},{2,2,1},{3,2,1},{4,2,0}};
+        verifyVillageCurve(helper, offsets, 2201);
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 300)
+    public void ascendingMountainCurveKeepsHalfStepsAcrossSharedColumns(GameTestHelper helper) {
+        int[][] offsets = {{0,0,0},{1,1,1},{2,2,1},{2,3,2},{3,3,2},
+                {3,4,3},{3,5,3},{4,5,4},{5,6,4},{6,7,5}};
+        verifyVillageCurve(helper, offsets, 2231);
+    }
+
+    private static void verifyVillageCurve(GameTestHelper helper, int[][] offsets, int owner) {
         var level = helper.getLevel();
-        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(-3328, 0, 3328));
+        int distance = owner == 2201 ? 3328 : 3392;
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(-distance, 0, distance));
         for (int x = chunk.x - 1; x <= chunk.x + 1; x++) {
             for (int z = chunk.z - 1; z <= chunk.z + 1; z++) level.getChunk(x, z);
         }
         var origin = new BlockPos(chunk.getMaxBlockX() - 2, level.getMinBuildHeight() + 20, chunk.getMinBlockZ() + 8);
-        int[][] offsets = {{0,0,3},{1,0,2},{2,0,2},{2,1,2},{2,2,1},{3,2,1},{4,2,0}};
         var centers = java.util.Arrays.stream(offsets).map(p -> origin.offset(p[0], p[2], p[1])).toList();
-        for (int x = -5; x <= 9; x++) for (int z = -5; z <= 7; z++) {
+        for (int x = -5; x <= 11; x++) for (int z = -5; z <= 12; z++) {
             for (int y = -2; y <= 8; y++) level.setBlock(origin.offset(x,y,z),
                     (y < 5 ? Blocks.STONE : Blocks.AIR).defaultBlockState(), 2);
         }
         var stations = PathPostProcessor.rasterizeStations(centers, 5);
         var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
                 List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations, List.of(),
-                stations.stream().map(s -> s.middlePos().getY()).toList(), 2201, 2202);
+                stations.stream().map(s -> s.middlePos().getY()).toList(), owner, owner + 1);
         long fingerprint = RoadShardStorage.computeFingerprint(road);
         try {
             RoadShardStorage.addRoads(level, List.of(road));

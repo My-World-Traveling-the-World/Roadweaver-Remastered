@@ -18,23 +18,43 @@ import java.util.List;
 public final class TunnelLiningGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
     public void descendingPortalCurveMeetsItsSealedBore(GameTestHelper helper) {
-        var level = helper.getLevel();
-        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(3072, 0, 3072));
-        var origin = new BlockPos(chunk.getMaxBlockX() - 3, level.getMinBuildHeight() + 30, chunk.getMinBlockZ() + 6);
         int[][] offsets = {{0,0,5},{0,1,5},{1,1,4},{1,2,4},{2,2,3},{2,3,3},
                 {2,4,2},{2,5,2},{2,6,1},{3,6,1},{3,7,0}};
+        verifyTunnelCurve(helper, offsets, false, false, 2211);
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void ascendingPortalCurveKeepsItsLowTreads(GameTestHelper helper) {
+        int[][] offsets = {{0,0,0},{1,1,1},{2,2,1},{2,3,2},{3,3,2},
+                {3,4,3},{3,5,3},{4,5,4},{5,6,4},{6,7,5}};
+        verifyTunnelCurve(helper, offsets, true, false, 2221);
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void scenicAscendingCurveKeepsItsSealedHalfStepFloor(GameTestHelper helper) {
+        int[][] offsets = {{0,0,0},{1,1,1},{2,2,1},{2,3,2},{3,3,2},
+                {3,4,3},{3,5,3},{4,5,4},{5,6,4},{6,7,5}};
+        verifyTunnelCurve(helper, offsets, true, true, 2241);
+    }
+
+    private static void verifyTunnelCurve(GameTestHelper helper, int[][] offsets, boolean allPortals, boolean wet, int owner) {
+        var level = helper.getLevel();
+        int distance = wet ? 3200 : allPortals ? 3136 : 3072;
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(distance, 0, distance));
+        var origin = new BlockPos(chunk.getMaxBlockX() - 3, level.getMinBuildHeight() + 30, chunk.getMinBlockZ() + 6);
         var centers = java.util.Arrays.stream(offsets).map(p -> origin.offset(p[0], -35, p[1])).toList();
         var heights = java.util.Arrays.stream(offsets).map(p -> origin.getY() + p[2]).toList();
         for (int x = chunk.x - 1; x <= chunk.x + 1; x++) {
             for (int z = chunk.z - 1; z <= chunk.z + 1; z++) level.getChunk(x,z);
         }
         for (int x = -7; x <= 11; x++) for (int z = -7; z <= 15; z++) {
-            for (int y = -3; y <= 16; y++) level.setBlock(origin.offset(x,y,z), Blocks.STONE.defaultBlockState(), 2);
+            for (int y = -3; y <= 16; y++) level.setBlock(origin.offset(x,y,z),
+                    (wet && y >= 0 ? Blocks.WATER : Blocks.STONE).defaultBlockState(), 2);
         }
         var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
         var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
                 List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations,
-                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, 2211, 2212);
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, owner, owner + 1);
         long fingerprint = net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.computeFingerprint(road);
         try {
             net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.addRoads(level, List.of(road));
@@ -42,13 +62,17 @@ public final class TunnelLiningGameTest implements FabricGameTest {
                     .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
             for (var part : chunks) for (var stored : net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.queryChunk(level, part)) {
                 if (net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.computeFingerprint(stored) == fingerprint) {
-                    TunnelStationRoles.prepare(level, stored, (x,z,roof) -> roof >= origin.getY() + 9);
+                    TunnelStationRoles.prepare(level, stored, (x,z,roof) -> allPortals || roof >= origin.getY() + 9);
                 }
             }
             for (var part : chunks) net.shiroha233.roadweaver.pathlogic.PathFeature.replayLoadedChunk(level, part, 31);
             var result = net.shiroha233.roadweaver.gametest.RoadWalkability.walk(level, List.of(road),
                     centers.getFirst().atY(heights.getFirst()), centers.getLast().atY(heights.getLast()));
-            helper.assertTrue(result.reached(), "下降洞口弯道和洞身应半格连续 " + result);
+            helper.assertTrue(result.reached(), "洞口弯道和洞身应半格连续 " + result);
+            for (int i = 0; i < centers.size(); i++) for (int dy = 0; dy < 3; dy++) {
+                helper.assertTrue(level.getFluidState(centers.get(i).atY(heights.get(i) + dy)).isEmpty(),
+                        "封水断面内应保持通行净空干燥");
+            }
         } finally { net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.deleteRoad(level,fingerprint); }
         helper.succeed();
     }

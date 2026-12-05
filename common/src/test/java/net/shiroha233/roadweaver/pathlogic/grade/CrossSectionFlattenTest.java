@@ -19,40 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * 横截面压平口径测试（2026-11-15）。
- *
- * <h2>背景：体积规划与施工曾经用两套压平口径</h2>
- * <ul>
- *   <li><b>施工侧</b>（`SegmentPaver`）：`resolveRoadCrossSection(heights, terrain,
- *       nearestColumnIndex(positions, seg.middlePos()))` —— <b>用中心线最近列</b>；</li>
- *   <li><b>体积规划</b>（`RoadConstructionVolumePlanner`）：`representativeHeight(heights)`
- *       —— <b>用中位数</b>。</li>
- * </ul>
- *
- * <p>后果是「校验按中位数算高度、施工按中心列铺」，两边 `minY/maxY` 可能差 1~2 格。
- * 2026-11-15 把规划侧改成与施工侧同调。</p>
- *
- * <h2>为什么中位数是错的</h2>
- * <p>`resolveRoadCrossSection` 的 javadoc 已经写明：横截面各列**投影到中心线的位置并不相同**，
- * 取中位数会让相邻站在斜坡上轮流高一格，路面变成 `0,1,0,1` 阶梯而不是坡道。
- * 中心列才是计划坡度真正算出来的那一列。</p>
- *
- * <h2>这组测试守什么</h2>
- * <ol>
- *   <li><b>必要性</b>：非均匀横截面上，中心列口径与中位数口径**确实不同** ——
- *       若哪天有人把规划侧改回中位数，这里能说清「为什么不行」。</li>
- *   <li><b>回退语义</b>：中心列取不到（`centreIndex < 0`）时必须退回中位数，
- *       不能抛异常、也不能保持各列原样。</li>
- *   <li><b>最近列选择</b>：`nearestColumnIndex` 在对称布局下选中间、
- *       在偏置布局下选真正最近的那一列。</li>
- * </ol>
- *
- * <h2>局限（如实说明）</h2>
- * <p>本组测试**不能**证明「体积规划确实调用了中心列口径」—— 那需要构造
- * 能让 `batchInterpolate` 产生非均匀输出的非平凡中心线几何，成本高于收益。
- * 调用关系由代码结构保证（两处都调同一个 `resolveRoadCrossSection`），
- * 本测试负责证明「这个选择在数值上确实有区别、不是空转」。</p>
+/** 保留旧横断面工具的数值语义，并约束规划终验与施工共用新的逐列定稿高程。
+ * 共列重铺和真实弯道的半格通行由实块 GameTest 验证。
  */
 class CrossSectionFlattenTest {
 
@@ -150,20 +118,9 @@ class CrossSectionFlattenTest {
         assertTrue(values.length % 2 == 0);
     }
 
-    /**
-     * 源码级守卫：体积规划必须用中心列口径。
-     *
-     * <h2>为什么需要「读源码」这种笨办法</h2>
-     * <p>行为测试没法区分这件事 —— {@code RoadConstructionVolumePlanner.visit} 拿到的
-     * {@code heights} 在多数几何下本来就是均匀的，两种口径输出相同；
-     * 只有非平凡中心线才会分叉，而构造那种几何的成本高于收益（见类注释的「局限」）。
-     * 所以退一步：直接断言调用关系本身。</p>
-     *
-     * <p>这不是过度设计 —— 本仓库已有先例：{@code RegressionRegistrationTest}
-     * 也是读源码来校验「测试类是否登记进套件」，属于同一类「结构不变式」守卫。</p>
-     */
+    /** 共列不能按当前站各自压平，体积终验与施工必须使用同一份逐列定稿高程。 */
     @Test
-    void 体积规划必须使用中心列口径压平横截面() throws IOException {
+    void 体积规划与施工必须共用逐列定稿高度() throws IOException {
         Path source = Paths.get("src", "main", "java", "net", "shiroha233", "roadweaver",
                 "pathlogic", "construction", "RoadConstructionVolumePlanner.java");
         assertTrue(Files.isRegularFile(source),
@@ -172,10 +129,10 @@ class CrossSectionFlattenTest {
 
         String text = new String(Files.readAllBytes(source), StandardCharsets.UTF_8);
 
-        assertTrue(text.contains("RoadConstructionSafety.resolveRoadCrossSection"),
-                "体积规划不再调用 resolveRoadCrossSection —— 也就是说它回到了"
-                        + "「用中位数压平」的旧口径，与施工侧 SegmentPaver 不一致。"
-                        + "这会让「校验算的方块」和「施工改的方块」差 1~2 格。");
+        String paver = Files.readString(source.resolveSibling("SegmentPaver.java"), StandardCharsets.UTF_8);
+        assertTrue(text.contains("RoadHeightInterpolator.stationPavingHeights")
+                        && paver.contains("RoadHeightInterpolator.stationPavingHeights"),
+                "体积终验与施工必须共用逐列定稿高度，防止共列被各站重铺为不同高度");
 
         assertFalse(text.contains("RoadConstructionSafety.representativeHeight"),
                 "体积规划又直接调用了 representativeHeight —— 那是中位数口径。"

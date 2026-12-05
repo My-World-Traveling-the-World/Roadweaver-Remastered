@@ -10,6 +10,17 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 稳定纯读口与冻结动态算法在静态世界逐值对拍；动态读次数由原测试继续约束。 */
 class StableHeightWindowTest {
+    @Test void sharedPavementColumnsKeepStackedRoadLegsSeparate() {
+        var centers = new ArrayList<BlockPos>();
+        for (int y : new int[]{80, 88}) for (int x = 0; x < 4; x++) centers.add(new BlockPos(x, y, 0));
+        var columns = new ArrayList<BlockPos>();
+        columns.add(BlockPos.ZERO);
+        for (int z = 1; z < 16; z++) columns.add(new BlockPos(0, 0, z));
+        int[] profile = centers.stream().mapToInt(BlockPos::getY).toArray();
+        assertEquals(80, RoadHeightInterpolator.stationPavingHeights(columns, 0, centers, profile)[0]);
+        assertEquals(88, RoadHeightInterpolator.stationPavingHeights(columns, 4, centers, profile)[0]);
+    }
+
     @Test void prefixMeansMatchFrozenAcrossChunksNegativeHeightsAndRadii() {
         var random = new Random(48129);
         for (int trial = 0; trial < 100; trial++) {

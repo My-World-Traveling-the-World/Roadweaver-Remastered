@@ -320,6 +320,9 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
         var level = helper.getLevel();
         var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(2080, 0, -2080));
         level.getChunk(chunk.x, chunk.z);
+        // 该用例检验已加载实块，后台快照返回前不能让 GameTest 外的区块被卸载。
+        level.setChunkForced(chunk.x, chunk.z, true);
+        level.setChunkForced(chunk.x + 1, chunk.z, true);
         int y = level.getMinBuildHeight() + 30;
         var start = new BlockPos(chunk.getMinBlockX() + 2, y, chunk.getMinBlockZ() + 7);
         var centers = IntStream.range(0, 12).mapToObj(start::east).toList();
@@ -344,6 +347,8 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
                         helper.assertTrue(level.getBlockState(lava).is(Blocks.LAVA), "终验必须保持流体实块");
                     } finally {
                         level.setBlock(lava, Blocks.AIR.defaultBlockState(), 2);
+                        level.setChunkForced(chunk.x, chunk.z, false);
+                        level.setChunkForced(chunk.x + 1, chunk.z, false);
                     }
                 }).thenSucceed();
     }
