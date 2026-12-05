@@ -80,6 +80,32 @@ class TunnelPortalAdvanceTest {
     private static final double STEP = 8.0D;
 
     @Test
+    void constructionResolvesOnlyTheRequestedTunnelStationAndReusesIt() {
+        var centers = java.util.stream.IntStream.range(0, 320).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        int[] profile = centers.stream().mapToInt(BlockPos::getY).toArray();
+        var road = new RoadData(3, 0, List.of(), List.of(), stations,
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)),
+                java.util.Collections.nCopies(centers.size(), 64), 2311, 2312);
+        var reads = new ArrayList<Integer>();
+        TunnelStationRoles.Ground ground = (x, z, roof) -> { reads.add(x); return false; };
+        assertTrue(TunnelStationRoles.isPortal(null, road, centers, profile, 0, 0, 319, ground));
+        assertEquals(List.of(), reads, "已知端点不应在施工线程计算整条隧道的原始噪声地形");
+        assertFalse(TunnelStationRoles.isPortal(null, road, centers, profile, 160, 0, 319, ground));
+        assertFalse(TunnelStationRoles.isPortal(null, road, centers, profile, 160, 0, 319, ground));
+        assertFalse(TunnelStationRoles.isPortal(null, road, centers, profile, 160, 0, 319));
+        assertEquals(List.of(160), reads, "施工只需判断当前站，重复查询必须复用");
+        TunnelStationRoles.prepare(null, road, ground);
+        assertEquals(318, reads.size(), "规划预备仍需补齐其余未解析站");
+        assertEquals(318, new java.util.HashSet<>(reads).size(), "补齐时不得重算已有站");
+        for (int i = 0; i < centers.size(); i++) {
+            assertEquals(i == 0 || i == centers.size() - 1,
+                    TunnelStationRoles.isPortal(null, road, centers, profile, i, 0, 319, ground));
+        }
+        assertEquals(318, reads.size());
+    }
+
+    @Test
     void portalRolesReuseOriginalSurfaceAndFallBackOnlyForMissingColumns() {
         var centers = java.util.stream.IntStream.range(0, 5).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
         var stations = centers.stream().map(center -> new RoadSegmentPlacement(center, List.of(center))).toList();
