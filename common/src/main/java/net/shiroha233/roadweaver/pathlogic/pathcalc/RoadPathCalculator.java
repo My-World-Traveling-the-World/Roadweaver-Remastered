@@ -24,6 +24,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
@@ -883,11 +884,9 @@ public final class RoadPathCalculator {
         int size = road == null || road.roadSegmentList() == null ? 0 : road.roadSegmentList().size();
         boolean[] mask = new boolean[size];
         if (size == 0 || road.spans() == null) return mask;
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int i = 0; i < size; i++) {
-            RoadSegmentPlacement segment = road.roadSegmentList().get(i);
-            if (segment != null && segment.middlePos() != null) indices.putIfAbsent(xzKey(segment.middlePos()), i);
-        }
+        // 同列折返按跨度保存的三维端点找路层，不能把另一层普通路当成隧道跳过挖填检查。
+        var indices = RoadSpanStationIndex.firstMatch(road.roadSegmentList().stream()
+                .map(segment -> segment == null ? null : segment.middlePos()).toList());
         for (RoadSpan span : road.spans()) {
             if (span == null || (span.type() != net.shiroha233.roadweaver.core.model.SpanType.BRIDGE
                     && span.type() != net.shiroha233.roadweaver.core.model.SpanType.ROAD_CROSSING
@@ -897,8 +896,8 @@ public final class RoadPathCalculator {
                     && span.type() != net.shiroha233.roadweaver.core.model.SpanType.TUNNEL_JUNCTION
                     && span.type() != net.shiroha233.roadweaver.core.model.SpanType.NETWORK_REUSE
                     && span.type() != net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP)) continue;
-            Integer start = indices.get(xzKey(span.start()));
-            Integer end = indices.get(xzKey(span.end()));
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
             if (start == null || end == null) continue;
             for (int i = Math.min(start, end); i <= Math.max(start, end); i++) mask[i] = true;
         }

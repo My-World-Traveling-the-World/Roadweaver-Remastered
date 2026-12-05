@@ -66,6 +66,22 @@ class SideFillProfileRepairTest {
     }
 
     @Test
+    void stackedTunnelOnlyBypassesItsOwnRoadLeg() {
+        var stations = new java.util.ArrayList<RoadSegmentPlacement>();
+        for (int y : new int[]{100, 120}) {
+            for (int x = 0; x < 3; x++) {
+                var center = new BlockPos(x, y, 0);
+                stations.add(new RoadSegmentPlacement(center, List.of(center)));
+            }
+        }
+        var tunnel = new RoadSpan(stations.get(3).middlePos(), stations.get(5).middlePos(), SpanType.TUNNEL);
+        var road = new RoadData(1, 0, List.of(), List.of(), stations, List.of(tunnel),
+                stations.stream().map(s -> s.middlePos().getY()).toList(), 0, 1);
+        assertArrayEquals(new boolean[]{false, false, false, true, true, true},
+                RoadPathCalculator.physicalBypassMask(road));
+    }
+
+    @Test
     void rerouteRegradingLocksDistantStationsAndTheExistingTunnel() {
         var road = flatRoad(100, 85);
         var before = road.roadSegmentList();
