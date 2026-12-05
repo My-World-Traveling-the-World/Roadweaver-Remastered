@@ -9,6 +9,13 @@ import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.Path;
+import java.nio.file.Files;
+import net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore;
+import net.shiroha233.roadweaver.persistence.RoadReplacement;
+import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,6 +28,71 @@ import java.util.concurrent.Future;
 import static org.junit.jupiter.api.Assertions.*;
 
 class InitialMergedRoadValidationTest {
+    @Test
+    void fullWidthClashCannotBeAddedOrReplaceAUsableRoad(@TempDir Path root) throws Exception {
+        var invalid = tightReturn(false);
+        var original = tightReturn(true);
+        assertTrue(RoadDataValidator.validateFinalRoad(invalid).valid(), "基本站序合法才能复现发布漏验");
+        assertNotNull(RoadDataValidator.normalizeLegacyRoad(invalid), "读取旧记录仍要保留，发布检查不能静默删路");
+        try (var store = new RoadChunkStore(root)) {
+            assertTrue(store.addRoads(List.of(invalid)).changed().isEmpty());
+            assertTrue(store.loadAll().isEmpty(), "完整路幅争用的新定稿不能写入");
+            store.addRoad(original);
+            byte[] before = Files.readAllBytes(root.resolve("index.json"));
+            var changes = store.replaceRoads(List.of(new RoadReplacement(
+                    RoadShardStorage.computeFingerprint(original), invalid)));
+            assertTrue(changes.changed().isEmpty());
+            assertEquals(List.of(original), store.loadAll(), "改线不通过时保留原路");
+            assertArrayEquals(before, Files.readAllBytes(root.resolve("index.json")));
+        }
+        // 模拟升级前已经写入的旧分片，真实重开存储后仍能读取，也能追加现场缺口。
+        Path shard;
+        try (var files = Files.list(root.resolve("roads"))) { shard = files.findFirst().orElseThrow(); }
+        var tag = new net.minecraft.nbt.CompoundTag();
+        tag.put("road", RoadData.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, invalid).result().orElseThrow());
+        try (var output = new java.io.DataOutputStream(Files.newOutputStream(shard))) {
+            net.minecraft.nbt.NbtIo.write(tag, output);
+        }
+        try (var reopened = new RoadChunkStore(root)) {
+            assertEquals(List.of(invalid), reopened.loadAll());
+            long fingerprint = RoadShardStorage.computeFingerprint(invalid);
+            var committed = reopened.mergeConstructionGaps(Map.of(fingerprint, road -> new RoadData(
+                    road.width(), road.roadType(), road.materials(), road.slabMaterials(), road.roadSegmentList(),
+                    List.of(new net.shiroha233.roadweaver.core.model.RoadSpan(road.roadSegmentList().getFirst().middlePos(),
+                            road.roadSegmentList().getFirst().middlePos(), net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP)),
+                    road.targetY(), road.ownerA2dKey(), road.ownerB2dKey())));
+            assertEquals(RoadChunkStore.GapOutcome.APPLIED, committed.outcome());
+            assertTrue(reopened.loadAll().getFirst().hasProtectedGap());
+        }
+    }
+
+    @Test
+    void mergedFullWidthClashKeepsThePreviouslyValidatedOriginal() {
+        var original = tightReturn(true);
+        var merged = tightReturn(false);
+        var visited = new ArrayList<String>();
+        var result = InitialRoutePersistOps.processFinalRoad(null, merged,
+                Map.of(InitialPlanLifecycleOps.ownerKey(original), original), null, Set.of(),
+                new TerrainSamplingCache(), new InitialRoutePersistOps.FinalChecks(
+                        road -> { visited.add("repair"); return road; },
+                        road -> { visited.add("spans"); return road; },
+                        road -> { visited.add("water"); return new FinalRoadWaterValidator.ValidationResult(true, "", null); },
+                        road -> { visited.add("structure"); return FinalRoadStructureValidator.ValidationResult.success(); }), true);
+        assertSame(original, result.road(), "合并后必须复验完整路幅，冲突时沿用原定稿");
+        assertEquals(List.of("repair", "spans"), visited);
+    }
+
+    private static RoadData tightReturn(boolean flat) {
+        // E17 旧 286～301，中心不重复，只有完整路幅在两个高度争用同列。
+        int[][] offsets = {{0,0,0},{2,-2,0},{4,-4,0},{6,-6,0},{8,-8,-1},{6,-8,-1},
+                {4,-10,-2},{2,-12,-3},{4,-12,-4},{6,-12,-4},{8,-14,-5},{6,-14,-6},
+                {4,-14,-6},{2,-14,-7},{0,-14,-8},{-2,-14,-7}};
+        var centers = java.util.Arrays.stream(offsets).map(p -> new BlockPos(p[0], 111 + p[2], p[1])).toList();
+        var heights = centers.stream().map(p -> flat ? 111 : p.getY()).toList();
+        return new RoadData(5, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(centers, 5),
+                List.of(), heights, 151L, 152L);
+    }
+
     @Test
     void failedHeightPrefetchLeavesOtherBatchesAndRoadPlanningAvailable() {
         var failed = CompletableFuture.failedFuture(new IllegalStateException("sample batch failed"));

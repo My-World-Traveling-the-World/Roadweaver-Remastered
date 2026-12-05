@@ -425,16 +425,23 @@ public final class InitialRoutePersistOps {
                     }
                     road = reconciled;
                 }
-                RoadDataValidator.ValidationResult validation = RoadDataValidator.validateFinalRoad(road);
+                RoadDataValidator.ValidationResult validation = RoadDataValidator.validateForPublication(road);
                 if (!validation.valid() && "invalid-height-step".equals(validation.reason())) {
                     int repairedIndex = validation.index();
                     RoadData smoothed = RoadDataValidator.repairFinalHeightSteps(road);
                     if (smoothed != road) {
                         road = smoothed;
-                        validation = RoadDataValidator.validateFinalRoad(road);
+                        validation = RoadDataValidator.validateForPublication(road);
                         LOGGER.info("【已修复最终道路的局部纵断面】 " + "RoadWeaver repaired finalized local height profile owners={} -> {} index={}",
                                 road.ownerA2dKey(), road.ownerB2dKey(), repairedIndex);
                     }
+                }
+                if (!validation.valid() && "full-width-clearance-conflict".equals(validation.reason())
+                        && original != null && original != road && RoadDataValidator.validateForPublication(original).valid()) {
+                    LOGGER.warn("【路口改写争用完整路幅，保留已终验原路】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{} station={} pos={} detail={}",
+                            road.ownerA2dKey(), road.ownerB2dKey(), validation.index(), validation.position(), validation.detail());
+                    road = original;
+                    validation = RoadDataValidator.validateForPublication(original);
                 }
                 if (!validation.valid()) {
                     LOGGER.error("【最终道路数据无效，拒绝写入】 " + "RoadWeaver rejected invalid finalized initial road owners={} -> {} "
@@ -542,10 +549,24 @@ public final class InitialRoutePersistOps {
                 }
                 // 开局合并可能重写跨度，自动改写等终态路口通过验收后进行。
                 var appearance = ConfigService.get().roadAppearance();
+                var beforeRoles = road;
                 road = RoadPlanConsistencyService.finalizeTunnelRoles(
                         level, road, roadsideCache, streams,
                         automatic ? candidate -> checks.structure().apply(candidate).safe() : null,
                         appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : -1);
+                var finalValidation = RoadDataValidator.validateForPublication(road);
+                if (!finalValidation.valid()) {
+                    LOGGER.warn("【桥隧断面调整未通过最终发布检查，沿用已终验方案】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{} reason={} station={} pos={} detail={}",
+                            road.ownerA2dKey(), road.ownerB2dKey(), finalValidation.reason(), finalValidation.index(),
+                            finalValidation.position(), finalValidation.detail());
+                    road = beforeRoles;
+                    if (!RoadDataValidator.validateForPublication(road).valid()) road = original;
+                    if (!RoadDataValidator.validateForPublication(road).valid()) {
+                        LOGGER.warn("【最终发布没有可用候选，交回规划】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{}",
+                                connectedRoad.ownerA2dKey(), connectedRoad.ownerB2dKey());
+                        return new FinalRoadWork(ownerKey(connectedRoad), null);
+                    }
+                }
                 markRoadCorridorPrepared(road.roadSegmentList());
                 try {
                     RandomSource random = RandomSource.create(level.getSeed()

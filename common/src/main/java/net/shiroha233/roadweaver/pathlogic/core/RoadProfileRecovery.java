@@ -2,8 +2,6 @@
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
@@ -20,10 +18,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
-import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
-import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
-import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 
 /** 在道路落盘前复算替代线；冲突见证对应的是当次站序，不能只把两个索引交给别的路线。 */
 final class RoadProfileRecovery {
@@ -237,89 +232,15 @@ final class RoadProfileRecovery {
         };
     }
 
-    record FootprintClash(BlockPos column, int earlier, int later) {}
-
-    static FootprintClash clashAtNewFootprint(List<RoadSegmentPlacement> before, Profile candidate, int width) {
+    static RoadDataValidator.FootprintClash clashAtNewFootprint(List<RoadSegmentPlacement> before, Profile candidate, int width) {
         return clashAtNewFootprint(before, candidate, width, i -> false);
     }
 
-    static FootprintClash clashAtNewFootprint(List<RoadSegmentPlacement> before, Profile candidate, int width,
+    static RoadDataValidator.FootprintClash clashAtNewFootprint(List<RoadSegmentPlacement> before, Profile candidate, int width,
             java.util.function.IntPredicate heightChanged) {
-        var centers = candidate.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
-        int[] profile = candidate.heights().stream().mapToInt(Integer::intValue).toArray();
         var data = new RoadData(width, 0, List.of(), List.of(), candidate.segments(), candidate.spans(),
                 candidate.heights(), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
-        var masks = ConstructionSpanMasks.of(data, 0);
-        var footprints = new ArrayList<List<BlockPos>>(centers.size());
-        for (int i = 0; i < centers.size(); i++) {
-            var station = candidate.segments().get(i);
-            var section = masks.tunnelAt(i) ? PlannedSectionBuilder.plannedSection(station, i, centers, profile, i) : null;
-            // 比较整幅洞身和侧壁，避免两条路腿只有路肩或衬砌撞在一起时漏检。
-            footprints.add(section == null ? station.positions() : section.shell());
-        }
-        var oldCenters = new LongOpenHashSet(before.size());
-        for (var station : before) oldCenters.add(footprintKey(station.middlePos()));
-        var newColumns = new LongOpenHashSet();
-        for (int i = 0; i < candidate.segments().size(); i++) {
-            var station = candidate.segments().get(i);
-            if (heightChanged.test(i) || !oldCenters.contains(footprintKey(station.middlePos()))) {
-                for (var column : footprints.get(i)) newColumns.add(footprintKey(column));
-            }
-        }
-        if (newColumns.isEmpty()) return null;
-        var visits = new Long2ObjectOpenHashMap<IntArrayList>(newColumns.size());
-        var distance = new double[centers.size()];
-        for (int i = 1; i < centers.size(); i++) {
-            distance[i] = distance[i - 1] + PathMetricsOps.horizontalDistance(centers.get(i - 1), centers.get(i));
-        }
-        // 保留每次经过的站序。只看最高和最低会先撞上正常接坡，也会丢掉真正折返的见证。
-        for (int i = 0; i < candidate.segments().size(); i++) {
-            if (masks.protectedGapAt(i)) continue;
-            for (var column : footprints.get(i)) {
-                int y = masks.tunnelAt(i) ? RoadHeightInterpolator.getInterpolatedYNear(
-                        column.getX(), column.getZ(), centers, profile, i, 2) : profile[i];
-                long key = footprintKey(column);
-                if (!newColumns.contains(key)) continue;
-                var stations = visits.computeIfAbsent(key, ignored -> new IntArrayList(2));
-                for (int j = 0; j < stations.size(); j++) {
-                    int earlier = stations.getInt(j);
-                    int oldY = masks.tunnelAt(earlier) ? RoadHeightInterpolator.getInterpolatedYNear(
-                            column.getX(), column.getZ(), centers, profile, earlier, 2) : profile[earlier];
-                    long separation = Math.abs((long) y - oldY);
-                    // 洞顶、上层路基之外至少留两格岩层，才允许不同路腿同列经过。
-                    boolean stackedTunnel = masks.tunnelAt(i) && masks.tunnelAt(earlier)
-                            && separation >= RoadTunnelBuilder.roofOffset() + 4;
-                    // 普通接坡碰到洞口侧壁时也须计入洞壁外扩，否则同一路腿的弯道会被误认成折返。
-                    int sectionWidth = masks.tunnelAt(i) || masks.tunnelAt(earlier) ? width + 4 : width;
-                    if (separation >= 2 && !stackedTunnel
-                            && !sharesApproach(centers, distance, column, earlier, i, sectionWidth)) {
-                        return new FootprintClash(column, earlier, i);
-                    }
-                }
-                stations.add(i);
-            }
-        }
-        return null;
-    }
-
-    private static boolean sharesApproach(List<BlockPos> centers, double[] distance, BlockPos column,
-            int first, int last, int width) {
-        var start = centers.get(first);
-        var end = centers.get(last);
-        double chord = PathMetricsOps.horizontalDistance(start, end);
-        double travel = distance[last] - distance[first];
-        // 同列中心无法视为两块不同的横坡。多绕出一个全路幅再折回也属于另一条路腿。
-        if (chord == 0 || travel > chord + width) return false;
-        // 连续接坡的共用列应始终在同一段路边，给格点拐角多留一格栅格误差。
-        double reach = width / 2.0D + 1.0D;
-        for (int i = first; i <= last; i++) {
-            if (PathMetricsOps.horizontalDistance(centers.get(i), column) > reach) return false;
-        }
-        return true;
-    }
-
-    private static long footprintKey(BlockPos pos) {
-        return (long) pos.getX() << 32 | (pos.getZ() & 0xffffffffL);
+        return RoadDataValidator.findFootprintClash(data, before, heightChanged);
     }
 
     private static boolean sameGeometry(List<RoadSegmentPlacement> a, List<RoadSegmentPlacement> b) {

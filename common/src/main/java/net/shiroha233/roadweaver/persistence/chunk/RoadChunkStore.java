@@ -265,7 +265,11 @@ public final class RoadChunkStore implements AutoCloseable {
             Set<Long> rewrittenRoads = new LinkedHashSet<>();
             Set<Long> replacementTargets = new LinkedHashSet<>();
             for (RoadReplacement replacement : replacements) {
-                if (replacement == null || !isValidRoad(replacement.newRoad())) continue;
+                if (replacement == null) continue;
+                // 施工追加真实缺口时保留旧档记账，其他路段尚待修复不能阻止报告当前拒建。
+                boolean valid = addingConstructionGaps ? RoadDataValidator.isValidFinalRoad(replacement.newRoad())
+                        : isValidRoad(replacement.newRoad());
+                if (!valid) continue;
 
                 RoadData frozen = RoadSnapshot.freezeForStorage(replacement.newRoad());
                 long newFingerprint = RoadFingerprint.compute(frozen);
@@ -827,7 +831,11 @@ public final class RoadChunkStore implements AutoCloseable {
     }
 
     private static boolean isValidRoad(RoadData road) {
-        return RoadDataValidator.isValidFinalRoad(road);
+        var result = RoadDataValidator.validateForPublication(road);
+        if (!result.valid()) LOGGER.warn("【定稿写入被拒绝，原有道路保留】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{} reason={} station={} pos={} detail={}",
+                road == null ? null : road.ownerA2dKey(), road == null ? null : road.ownerB2dKey(),
+                result.reason(), result.index(), result.position(), result.detail());
+        return result.valid();
     }
 
     /**
