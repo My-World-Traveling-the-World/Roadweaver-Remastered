@@ -54,8 +54,11 @@ final class ScenicDomeBuilder {
     static boolean containsWater(WorldGenLevel world, List<BlockPos> positions) {
         if (world == null || positions == null) return false;
         for (BlockPos position : positions) {
-            if (position != null && TunnelReadTiming.block(world, position).getFluidState().is(FluidTags.WATER)) {
-                return true;
+            if (position == null) continue;
+            // 相邻站已经排干地板也可能仍承受顶板外水压，只检查脚底会把封水段重判成敞开洞口。
+            int top = Math.min(world.getMaxBuildHeight() - 1, position.getY() + roofOffset() + 3);
+            for (int y = position.getY(); y <= top; y++) {
+                if (TunnelReadTiming.block(world, position.atY(y)).getFluidState().is(FluidTags.WATER)) return true;
             }
         }
         return false;

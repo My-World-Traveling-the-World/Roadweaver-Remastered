@@ -45,6 +45,41 @@ public final class TunnelLiningGameTest implements FabricGameTest {
         verifyTunnelCurve(helper, offsets, false, false, 2261, true);
     }
 
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void dryBoreBelowAnOverheadWaterPocketKeepsItsSealedRoof(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(3456, 0, 3456)
+                .atY(level.getMinBuildHeight() + 30);
+        var chunk = new ChunkPos(origin);
+        for (int x = chunk.x - 1; x <= chunk.x + 1; x++) for (int z = chunk.z - 1; z <= chunk.z + 1; z++) level.getChunk(x, z);
+        var centers = java.util.stream.IntStream.rangeClosed(0, 12).mapToObj(origin::east).toList();
+        for (var position : BlockPos.betweenClosed(origin.offset(-4,-3,-5), origin.offset(16,14,5))) {
+            level.setBlock(position, Blocks.STONE.defaultBlockState(), 2);
+        }
+        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var heights = java.util.Collections.nCopies(centers.size(), origin.getY());
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, 2321, 2322);
+        int roof = RoadTunnelBuilder.roofOffset();
+        for (int x = 0; x <= 12; x++) for (int z = -3; z <= 3; z++) for (int dy = 0; dy <= roof; dy++) {
+            level.setBlock(origin.offset(x,dy,z), Blocks.AIR.defaultBlockState(), 2);
+        }
+        for (int x = 4; x <= 8; x++) for (int z = -3; z <= 3; z++) {
+            level.setBlock(origin.offset(x,roof + 1,z), Blocks.WATER.defaultBlockState(), 2);
+        }
+        TunnelStationRoles.prepare(level, road, (x,z,y) -> true);
+        RoadTunnelBuilder.processSegment(level, road, stations.get(6), 6, centers,
+                heights.stream().mapToInt(Integer::intValue).toArray(), plan -> {
+                    helper.assertTrue(plan.active() && !plan.blocked() && plan.scenic(),
+                            "洞内已干而顶板外仍有水时，必须保留封水角色");
+                    RoadTunnelBuilder.apply(level, plan);
+                });
+        helper.assertTrue(level.getBlockState(centers.get(6).above(roof)).getBlock()
+                        instanceof net.minecraft.world.level.block.StainedGlassBlock,
+                "顶板外水囊必须有实际封水玻璃承压");
+        helper.succeed();
+    }
+
     private static void verifyTunnelCurve(GameTestHelper helper, int[][] offsets, boolean allPortals, boolean wet, int owner) {
         verifyTunnelCurve(helper, offsets, allPortals, wet, owner, false);
     }
