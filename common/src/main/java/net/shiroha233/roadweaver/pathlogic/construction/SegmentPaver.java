@@ -225,24 +225,9 @@ public final class SegmentPaver {
         boolean directCrossing = spans != null && spans.directCrossingAt(segmentIndex);
         var diagonal = spans == null ? null : DiagonalPavement.transition(positions, segmentIndex, centers,
                 targetY, spans, grade.preserveTunnelGrade(), dryTunnelPavement);
-        boolean slabTransition = false;
-        if ((!grade.preserveTunnelGrade() || dryTunnelPavement)
-                && (roadType == 1 || slabMaterials != null && !slabMaterials.isEmpty())) {
-            // 自然路从实际落列的群系取半砖，存档的全路材料列表可以为空。
-            // 本站已压平到实际铺装列。邻站也取它自己的铺装列，斜坡切片跨区块时无需等邻块落地。
-            int surfaceY = dryTunnelPavement ? neighborSurfaceY(targetY, segmentIndex, heights[0]) : heights[0];
-            if (road == null) {
-                slabTransition = grade.slabTransition();
-            } else {
-                // 短跨内部也可能逐站抬升。用定稿高程补半砖，沟底仍跳过普通挖填。
-                int before = neighborPavementY(road.roadSegmentList(), spans, centers, targetY, segmentIndex - 1, surfaceY);
-                int after = neighborPavementY(road.roadSegmentList(), spans, centers, targetY, segmentIndex + 1, surfaceY);
-                // 整格接坡的低侧留整块。与普通路面相接的一侧仍可按原规则补半砖。
-                if (wholeStepEdge(road.roadSegmentList(), spans, segmentIndex, segmentIndex - 1)) before = surfaceY;
-                if (wholeStepEdge(road.roadSegmentList(), spans, segmentIndex, segmentIndex + 1)) after = surfaceY;
-                slabTransition = isHalfStepStation(before, surfaceY, after);
-            }
-        }
+        // 自然路按落列群系取半砖，存档的全路材料列表可以为空。
+        boolean halfStepPaving = (!grade.preserveTunnelGrade() || dryTunnelPavement)
+                && (roadType == 1 || slabMaterials != null && !slabMaterials.isEmpty());
         if (diagonal != null && !grade.preserveTunnelGrade()) {
             // 普通填挖用逐列高度，终验据同一算法检查新体积。干隧道沿用原整数断面。
             for (int i = 0; i < heights.length; i++) {
@@ -362,6 +347,8 @@ public final class SegmentPaver {
             }
 
             int diagonalY = diagonal == null ? DiagonalPavement.UNCHANGED : diagonal[i];
+            boolean slabTransition = halfStepPaving && (road == null ? grade.slabTransition()
+                    : isHalfStepColumn(road, spans, centers, targetY, segmentIndex, widthBlock, y));
             if (!baseMats.isEmpty()) {
                 int clearHeight = grade.preserveTunnelGrade() ? cfg.tunnelClearHeight() : cfg.roadClearHeight();
                 if (columnAction == ColumnAction.PAVE_SURFACE_ONLY) {
@@ -424,7 +411,6 @@ public final class SegmentPaver {
             if (columnAction == ColumnAction.PAVE_NORMAL && !baseMats.isEmpty() && slabs != null && !slabs.isEmpty()) {
                 // 干隧道保留逐列整数断面。只在低站自己的高度加半砖，避免已插值到高侧的列再抬半格。
                 if (diagonalY == DiagonalPavement.UNCHANGED && slabTransition
-                        && (!dryTunnelPavement || y == neighborSurfaceY(targetY, segmentIndex, y))
                         && !wallProtection.test(pos) && (!dryTunnelPavement || world.isEmptyBlock(pos))) {
                     BlockState slabState = slabs.get(random.nextInt(slabs.size()));
                     if (slabState.getBlock() instanceof SlabBlock) {
@@ -457,6 +443,28 @@ public final class SegmentPaver {
         var column = neighbor.positions().get(nearest);
         return RoadHeightInterpolator.getInterpolatedYNear(
                 column.getX(), column.getZ(), centers, targetY, index, 2);
+    }
+
+    private static boolean isHalfStepColumn(RoadData road, ConstructionSpanMasks.Masks spans,
+            List<BlockPos> centers, int[] profile, int station, BlockPos column, int surfaceY) {
+        int owner = station;
+        long nearest = Long.MAX_VALUE;
+        // 一列可被相邻站反复铺设，半砖归属取同层最近站，避免后一站清掉前一站的接坡。
+        for (int index = Math.max(0, station - 2); index <= Math.min(profile.length - 1, station + 2); index++) {
+            if (profile[index] != surfaceY) continue;
+            var center = centers.get(index);
+            long dx = (long) center.getX() - column.getX(), dz = (long) center.getZ() - column.getZ();
+            long distance = dx * dx + dz * dz;
+            if (distance < nearest) {
+                owner = index;
+                nearest = distance;
+            }
+        }
+        int before = neighborPavementY(road.roadSegmentList(), spans, centers, profile, owner - 1, surfaceY);
+        int after = neighborPavementY(road.roadSegmentList(), spans, centers, profile, owner + 1, surfaceY);
+        if (wholeStepEdge(road.roadSegmentList(), spans, owner, owner - 1)) before = surfaceY;
+        if (wholeStepEdge(road.roadSegmentList(), spans, owner, owner + 1)) after = surfaceY;
+        return isHalfStepStation(before, surfaceY, after);
     }
 
     static boolean isHalfStepStation(int beforeY, int surfaceY, int afterY) {
