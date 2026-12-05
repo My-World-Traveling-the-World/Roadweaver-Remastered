@@ -116,20 +116,28 @@ public final class FinalRoadWaterValidator {
         StreamsReflowingCompat.SamplingSession riverSession = streams == null
                 ? StreamsReflowingCompat.openSession(level) : streams;
         int seaLevel = level.getSeaLevel();
-        return riverSession.withQueryBatch(() -> validate(road, config.tunnelClearHeight(), (x, z) -> {
-            // 单列河流 API 失败也要用精采列验算，哨兵高度会错误放行低于水面的道路。
-            var water = riverSession.confirmedSurfaceWater(x, z);
-            var loaded = fluids.surfaceWater(x, z);
-            if (loaded != null && (water == null || loaded.surfaceY() >= water.surfaceY())) {
-                return WaterColumn.wet(loaded.surfaceY(), loaded.bedY(), LOADED_SURFACE_WATER);
+        var columns = new ColumnSource() {
+            @Override public WaterColumn sample(int x, int z) {
+                return sample(x, Integer.MIN_VALUE, z);
             }
-            if (water != null) {
-                return WaterColumn.wet(water.surfaceY(), water.bedY(), water.lake() ? "streams_lake" : "streams_channel");
+
+            @Override public WaterColumn sample(int x, int roadY, int z) {
+                // 单列河流 API 失败也要用精采列验算，哨兵高度会错误放行低于水面的道路。
+                var water = riverSession.confirmedSurfaceWater(x, z);
+                var loaded = fluids.surfaceWater(x, roadY, z);
+                if (loaded != null && (water == null || loaded.surfaceY() >= water.surfaceY())) {
+                    return WaterColumn.wet(loaded.surfaceY(), loaded.bedY(), LOADED_SURFACE_WATER);
+                }
+                if (water != null) {
+                    return WaterColumn.wet(water.surfaceY(), water.bedY(), water.lake() ? "streams_lake" : "streams_channel");
+                }
+                AccurateHeightSample sample = samples.get(AccurateHeightSample.key(x, z));
+                if (sample == null) return WaterColumn.unavailable();
+                return terrainWater(sample, cache.isWaterLike(level, x, z), seaLevel);
             }
-            AccurateHeightSample sample = samples.get(AccurateHeightSample.key(x, z));
-            if (sample == null) return WaterColumn.unavailable();
-            return terrainWater(sample, cache.isWaterLike(level, x, z), seaLevel);
-        }, (surface, inTunnel) -> fluids.isEmpty() ? null : RoadFluidClearance.firstHazard(
+        };
+        return riverSession.withQueryBatch(() -> validate(road, config.tunnelClearHeight(), columns,
+                (surface, inTunnel) -> fluids.isEmpty() ? null : RoadFluidClearance.firstHazard(
                 fluids, surface, inTunnel ? config.tunnelClearHeight() : config.roadClearHeight())));
     }
 
@@ -178,15 +186,19 @@ public final class FinalRoadWaterValidator {
         int clearRoad = config.roadClearHeight(), clearTunnel = config.tunnelClearHeight();
         boolean tunnels = road.spans().stream().anyMatch(span -> span.type() == SpanType.TUNNEL);
         int clearance = tunnels ? Math.max(clearTunnel, RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT) : clearRoad;
-        return LoadedRoadFluids.capture(level, positions, road.targetY(), Math.max(clearance, clearRoad), tunnels, surfaceWater);
+        return LoadedRoadFluids.capture(level, positions, road.targetY(), Math.max(clearance, clearRoad), tunnels, surfaceWater,
+                Math.max(clearRoad, clearTunnel));
     }
 
     private static Map<Long, BlockPos> roadColumns(RoadData road) {
         var columns = new LinkedHashMap<Long, BlockPos>();
-        for (RoadSegmentPlacement segment : road.roadSegmentList()) {
+        for (int i = 0; i < road.roadSegmentList().size(); i++) {
+            var segment = road.roadSegmentList().get(i);
             if (segment == null || segment.positions() == null) continue;
             for (BlockPos column : segment.positions()) {
-                if (column != null) columns.putIfAbsent(AccurateHeightSample.key(column.getX(), column.getZ()), column);
+                if (column == null) continue;
+                var planned = i < road.targetY().size() ? column.atY(road.targetY().get(i)) : column;
+                columns.putIfAbsent(planned.asLong(), planned);
             }
         }
         return columns;
@@ -235,9 +247,15 @@ public final class FinalRoadWaterValidator {
     /** 改线和抬跨使用已加载实块水面，未知列继续交给普通规划取样。 */
     public static CulvertPlanner.Probe loadedWaterProbe(ServerLevel level, RoadData road) {
         var fluids = captureFluids(level, road, roadColumns(road).values(), true);
-        return (x, z) -> {
-            var wet = fluids.surfaceWater(x, z);
-            return wet == null ? CulvertPlanner.Water.unavailable() : CulvertPlanner.Water.wet(wet.surfaceY(), wet.bedY());
+        return new CulvertPlanner.Probe() {
+            @Override public CulvertPlanner.Water at(int x, int z) {
+                return at(x, Integer.MIN_VALUE, z);
+            }
+
+            @Override public CulvertPlanner.Water at(int x, int roadY, int z) {
+                var wet = fluids.surfaceWater(x, roadY, z);
+                return wet == null ? CulvertPlanner.Water.unavailable() : CulvertPlanner.Water.wet(wet.surfaceY(), wet.bedY());
+            }
         };
     }
 
@@ -289,7 +307,7 @@ public final class FinalRoadWaterValidator {
                     return ValidationResult.failure(RoadFluidClearance.REFUSAL,
                             clearanceCollision(index, hazard, targetY, tunnel[index]));
                 }
-                WaterColumn column = columns.sample(position.getX(), position.getZ());
+                WaterColumn column = columns.sample(position.getX(), targetY, position.getZ());
                 checkedColumns++;
                 if (column == null || !column.available()) {
                     return ValidationResult.failure("sample_unavailable",
@@ -430,6 +448,10 @@ public final class FinalRoadWaterValidator {
     @FunctionalInterface
     interface ColumnSource {
         WaterColumn sample(int x, int z);
+
+        default WaterColumn sample(int x, int roadY, int z) {
+            return sample(x, z);
+        }
     }
 
     record WaterColumn(boolean available, boolean water, int waterSurfaceY, int bedY, String source) {

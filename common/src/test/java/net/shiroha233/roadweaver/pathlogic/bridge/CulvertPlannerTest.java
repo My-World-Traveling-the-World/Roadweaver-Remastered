@@ -24,6 +24,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 对象，调用方可以据此判断「什么都没改」。
  */
 final class CulvertPlannerTest {
+    @Test
+    void observedWaterQueriesThePlannedRoadLayer() {
+        var road = straightRoad(40, 64);
+        var probe = new CulvertPlanner.Probe() {
+            @Override public CulvertPlanner.Water at(int x, int z) {
+                throw new AssertionError("立体路线不能只按最高地表水查列");
+            }
+            @Override public CulvertPlanner.Water at(int x, int roadY, int z) {
+                return x >= 15 && x <= 20 && roadY == 64 ? CulvertPlanner.Water.wet(64, 63) : CulvertPlanner.Water.dry();
+            }
+        };
+        var raised = CulvertPlanner.crossObserved(road, 20, 1, 8, probe);
+        assertTrue(raised.changed());
+        assertEquals(66, raised.road().targetY().get(17));
+        assertFalse(CulvertPlanner.crossObserved(straightRoad(40, 90), 20, 1, 8, probe).changed());
+    }
 
     private static final int STATIONS = 24;
     private static final int GROUND = 63;

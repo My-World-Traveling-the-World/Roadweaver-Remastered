@@ -20,6 +20,7 @@ import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
+import net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
@@ -29,6 +30,83 @@ import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void coveredWaterNearTheRoadIsPlannedBeforePaving(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(20000, 0, -20000));
+        level.getChunk(chunk.x, chunk.z);
+        level.getChunk(chunk.x + 1, chunk.z);
+        int y = level.getSeaLevel() + 48;
+        var origin = new BlockPos(chunk.getMinBlockX() + 2, y, chunk.getMinBlockZ() + 7);
+        var centers = IntStream.range(0, 26).mapToObj(origin::east).toList();
+        var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(),
+                PathPostProcessor.rasterizeStations(centers, 3), List.of(), centers.stream().map(BlockPos::getY).toList(),
+                2071L, 2072L);
+        var column = centers.get(13).north();
+        level.setBlock(column.below(2), Blocks.STONE.defaultBlockState(), 2);
+        level.setBlock(column.below(), Blocks.WATER.defaultBlockState(), 2);
+        level.setBlock(column, Blocks.STONE.defaultBlockState(), 2);
+        for (var side : Direction.Plane.HORIZONTAL) level.setBlock(column.below().relative(side), Blocks.GLASS.defaultBlockState(), 2);
+        var future = CompletableFuture.supplyAsync(() -> {
+            var cache = new TerrainSamplingCache();
+            var failure = FinalRoadWaterValidator.validate(level, road, cache, null);
+            if (failure.safe() || !FinalRoadWaterValidator.LOADED_SURFACE_WATER.equals(failure.collision().source())) {
+                throw new AssertionError("上方旧路面不能遮住脚下水柱 " + failure);
+            }
+            var probe = FinalRoadWaterValidator.loadedWaterProbe(level, road);
+            var water = probe.at(column.getX(), y, column.getZ());
+            if (!water.water() || water.surfaceY() != y - 1) throw new AssertionError("须读取道路这一层的水 " + water);
+            var candidate = CulvertPlanner.crossObserved(road, 6, 1, 4, probe);
+            if (!candidate.changed() || candidate.road().targetY().get(13) != y + 1
+                    || !FinalRoadWaterValidator.validate(level, candidate.road(), cache, null).safe()) {
+                throw new AssertionError("被覆盖的水体也须先定稿跨越 " + candidate.runs());
+            }
+            return candidate.road();
+        });
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(future.isDone(), "等待下层水规划"))
+                .thenExecute(() -> {
+                    RoadData candidate;
+                    try { candidate = future.join(); }
+                    catch (java.util.concurrent.CompletionException failure) {
+                        helper.fail("下层水规划失败 " + failure.getCause());
+                        return;
+                    }
+                    var profile = candidate.targetY().stream().mapToInt(Integer::intValue).toArray();
+                    var segment = candidate.roadSegmentList().get(13);
+                    var grade = SegmentPaver.planGrade(level, segment, 13, centers, profile, false, true);
+                    var refusals = new java.util.HashMap<Integer, String>();
+                    helper.assertTrue(SegmentPaver.paveSegment(level, candidate, segment, 13, centers, profile, grade, 0,
+                            candidate.materials(), List.of(), net.minecraft.util.RandomSource.create(7), new ModConfig(),
+                            refusals, false), "按新定稿铺装应成功 " + refusals);
+                    helper.assertTrue(level.getBlockState(column).is(Blocks.STONE_BRICKS)
+                            && level.getBlockState(column.below()).is(Blocks.WATER), "路底抬高一格且保留原水槽");
+                }).thenSucceed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void oneColumnKeepsSeparateWaterBodiesForDifferentRoadHeights(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(22048, 0, -22048));
+        level.getChunk(chunk.x, chunk.z);
+        var column = new BlockPos(chunk.getMinBlockX() + 7, level.getSeaLevel() + 48, chunk.getMinBlockZ() + 7);
+        for (int dy : new int[]{-1, 27}) {
+            var water = column.above(dy);
+            level.setBlock(water.below(), Blocks.STONE.defaultBlockState(), 2);
+            level.setBlock(water, Blocks.WATER.defaultBlockState(), 2);
+            for (var side : Direction.Plane.HORIZONTAL) level.setBlock(water.relative(side), Blocks.GLASS.defaultBlockState(), 2);
+        }
+        level.setBlock(column, Blocks.STONE.defaultBlockState(), 2);
+        var probes = List.of(column, column.above(28), column.above(14));
+        var snapshot = LoadedRoadFluids.capture(level, probes, probes.stream().map(BlockPos::getY).toList(), 4, false, true, 4);
+        var low = snapshot.surfaceWater(column.getX(), column.getY(), column.getZ());
+        var high = snapshot.surfaceWater(column.getX(), column.getY() + 28, column.getZ());
+        helper.assertTrue(low != null && low.surfaceY() == column.getY() - 1, "下层读取被覆盖的局部水体");
+        helper.assertTrue(high != null && high.surfaceY() == column.getY() + 27, "上层读取自己的水体");
+        helper.assertTrue(snapshot.surfaceWater(column.getX(), column.getY() + 14, column.getZ()) == null,
+                "有岩层隔开的上层水面不能压到中间旱路");
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 300)
     public void stackedTunnelLegsKeepBothDecksHeadroomAndTheRockBetween(GameTestHelper helper) {
         var level = helper.getLevel();

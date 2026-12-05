@@ -4,9 +4,11 @@ package net.shiroha233.roadweaver.pathlogic.construction;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -30,10 +32,12 @@ public final class LoadedRoadFluids {
 
     private final Map<Long, HazardChunk> chunks;
     private final boolean hasHazards;
+    private final int waterClearance;
 
-    private LoadedRoadFluids(Map<Long, HazardChunk> chunks) {
+    private LoadedRoadFluids(Map<Long, HazardChunk> chunks, int waterClearance) {
         this.chunks = Map.copyOf(chunks);
         this.hasHazards = chunks.values().stream().anyMatch(chunk -> !chunk.sections().isEmpty());
+        this.waterClearance = waterClearance;
     }
 
     /** 服务端线程只复制已加载区块的候选流体段。后台读副本，不能触发区块生成或地形精采。 */
@@ -44,13 +48,22 @@ public final class LoadedRoadFluids {
 
     public static LoadedRoadFluids capture(ServerLevel level, Iterable<BlockPos> roadColumns,
                                           List<Integer> profile, int clearance, boolean portalGround, boolean surfaceWater) {
-        if (profile.isEmpty()) return new LoadedRoadFluids(Map.of());
+        return capture(level, roadColumns, profile, clearance, portalGround, surfaceWater, clearance);
+    }
+
+    /** 局部水体围绕定稿路面查找，洞口流体快照的高程范围独立保留。 */
+    public static LoadedRoadFluids capture(ServerLevel level, Iterable<BlockPos> roadColumns,
+            List<Integer> profile, int clearance, boolean portalGround, boolean surfaceWater, int waterClearance) {
+        if (profile.isEmpty()) return new LoadedRoadFluids(Map.of(), waterClearance);
         // 隧道横断面的插值可能取附近站高，整个剖面的高程范围覆盖这些实际读列。
         int minY = Math.max(level.getMinBuildHeight(), java.util.Collections.min(profile) - 1);
         int maxY = Math.min(level.getMaxBuildHeight() - 1, java.util.Collections.max(profile) + clearance);
         var requested = new LinkedHashMap<Long, BitSet>();
+        var waterProbes = new HashMap<Long, Set<BlockPos>>();
         for (var column : roadColumns) {
             int x = column.getX(), z = column.getZ();
+            if (surfaceWater) waterProbes.computeIfAbsent(ChunkPos.asLong(x >> 4, z >> 4),
+                    ignored -> new HashSet<>()).add(column.immutable());
             addColumn(requested, x, z);
             addColumn(requested, x - 1, z);
             addColumn(requested, x + 1, z);
@@ -69,7 +82,7 @@ public final class LoadedRoadFluids {
         long startedAt = System.nanoTime(), deadline = startedAt + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
         var server = level.getServer();
         if (server.isSameThread()) {
-            found.putAll(readChunks(level, requests, minY, maxY, portalGround, surfaceWater));
+            found.putAll(readChunks(level, requests, minY, maxY, portalGround, surfaceWater, waterProbes, waterClearance));
         } else {
             for (int first = 0; first < requests.size(); first += CHUNKS_PER_TASK) {
                 if (Thread.currentThread().isInterrupted()) throw new CancellationException("已加载流体快照等待中断");
@@ -79,7 +92,7 @@ public final class LoadedRoadFluids {
                 server.execute(() -> {
                     if (future.isCancelled()) return;
                     try {
-                        future.complete(readChunks(level, batch, minY, maxY, portalGround, surfaceWater));
+                        future.complete(readChunks(level, batch, minY, maxY, portalGround, surfaceWater, waterProbes, waterClearance));
                     } catch (RuntimeException failure) {
                         future.completeExceptionally(failure);
                     }
@@ -103,7 +116,12 @@ public final class LoadedRoadFluids {
             LOGGER.debug("【规划已加载流体快照】 [ROAD-FLUID-SNAPSHOT] requestedChunks={} fluidChunks={} worker={} elapsedMs={}",
                     requests.size(), found.size(), !server.isSameThread(), elapsed);
         }
-        return new LoadedRoadFluids(found);
+        long coveredWater = found.values().stream().mapToLong(chunk -> chunk.roadWater().entrySet().stream()
+                .filter(entry -> !entry.getValue().equals(chunk.water().get(localIndex(
+                        BlockPos.getX(entry.getKey()), BlockPos.getZ(entry.getKey()))))).count()).sum();
+        if (coveredWater > 0) LOGGER.info("【规划已读取定稿路面附近的下层水】 [ROAD-LOCAL-WATER] columns={} chunks={} elapsedMs={}",
+                coveredWater, found.size(), elapsed);
+        return new LoadedRoadFluids(found, waterClearance);
     }
 
     private static void addColumn(Map<Long, BitSet> requests, int x, int z) {
@@ -112,7 +130,8 @@ public final class LoadedRoadFluids {
     }
 
     private static Map<Long, HazardChunk> readChunks(ServerLevel level, List<Map.Entry<Long, BitSet>> requests,
-                                                    int minY, int maxY, boolean portalGround, boolean surfaceWater) {
+            int minY, int maxY, boolean portalGround, boolean surfaceWater,
+            Map<Long, Set<BlockPos>> waterProbes, int waterClearance) {
         var result = new HashMap<Long, HazardChunk>();
         for (var request : requests) {
             long key = request.getKey();
@@ -129,9 +148,11 @@ public final class LoadedRoadFluids {
                 }
             }
             var water = surfaceWater ? surfaceWater(chunk, request.getValue()) : Map.<Integer, SurfaceWater>of();
-            if (sections.isEmpty() && water.isEmpty()) continue;
+            var roadWater = surfaceWater ? roadWater(chunk, waterProbes.getOrDefault(key, Set.of()), waterClearance)
+                    : Map.<Long, SurfaceWater>of();
+            if (sections.isEmpty() && water.isEmpty() && roadWater.isEmpty()) continue;
             int[] ground = portalGround && !sections.isEmpty() ? portalGround(chunk, request.getValue()) : null;
-            result.put(key, new HazardChunk(Map.copyOf(sections), ground, water));
+            result.put(key, new HazardChunk(Map.copyOf(sections), ground, water, roadWater));
         }
         return result;
     }
@@ -164,6 +185,30 @@ public final class LoadedRoadFluids {
         return Map.copyOf(water);
     }
 
+    private static Map<Long, SurfaceWater> roadWater(LevelChunk chunk, Set<BlockPos> probes, int clearance) {
+        var water = new HashMap<Long, SurfaceWater>();
+        var cursor = new BlockPos.MutableBlockPos();
+        for (var probe : probes) {
+            int high = Math.min(chunk.getMaxBuildHeight() - 1, probe.getY() + clearance);
+            int low = Math.max(chunk.getMinBuildHeight(), probe.getY() - 2);
+            cursor.set(probe.getX(), high, probe.getZ());
+            for (int y = high; y >= low; y--) {
+                if (!openWater(chunk.getBlockState(cursor.setY(y)))) continue;
+                int top = y, bed = y;
+                // 只沿命中的同一水体求上下界，不把上层岩体或另一层水面混进来。
+                while (top + 1 < chunk.getMaxBuildHeight() && openWater(chunk.getBlockState(cursor.setY(top + 1)))) top++;
+                while (bed > chunk.getMinBuildHeight() && openWater(chunk.getBlockState(cursor.setY(bed - 1)))) bed--;
+                water.put(probe.asLong(), new SurfaceWater(top, bed));
+                break;
+            }
+        }
+        return Map.copyOf(water);
+    }
+
+    private static boolean openWater(BlockState state) {
+        return state.getFluidState().is(FluidTags.WATER) && !state.blocksMotion();
+    }
+
     public boolean mayContainHazard(int chunkX, int chunkZ) {
         var chunk = chunks.get(ChunkPos.asLong(chunkX, chunkZ));
         return chunk != null && !chunk.sections().isEmpty();
@@ -176,6 +221,17 @@ public final class LoadedRoadFluids {
     public SurfaceWater surfaceWater(int x, int z) {
         var chunk = chunks.get(ChunkPos.asLong(x >> 4, z >> 4));
         return chunk == null ? null : chunk.water().get(localIndex(x, z));
+    }
+
+    /** 同列上下两条路读取各自附近的水体，远处有岩层隔开的上层水不会压到下层道路。 */
+    public SurfaceWater surfaceWater(int x, int y, int z) {
+        if (y == Integer.MIN_VALUE) return surfaceWater(x, z);
+        var chunk = chunks.get(ChunkPos.asLong(x >> 4, z >> 4));
+        if (chunk == null) return null;
+        var nearby = chunk.roadWater().get(BlockPos.asLong(x, y, z));
+        if (nearby != null) return nearby;
+        var top = chunk.water().get(localIndex(x, z));
+        return top == null || top.bedY() > (long) y + waterClearance ? null : top;
     }
 
     public int ground(int x, int z) {
@@ -207,5 +263,5 @@ public final class LoadedRoadFluids {
     public record SurfaceWater(int surfaceY, int bedY) {}
 
     private record HazardChunk(Map<Integer, PalettedContainer<BlockState>> sections, int[] ground,
-                               Map<Integer, SurfaceWater> water) {}
+                               Map<Integer, SurfaceWater> water, Map<Long, SurfaceWater> roadWater) {}
 }

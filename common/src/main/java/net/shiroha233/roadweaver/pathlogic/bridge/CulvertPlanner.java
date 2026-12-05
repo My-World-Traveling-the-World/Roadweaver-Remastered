@@ -46,6 +46,10 @@ public final class CulvertPlanner {
     @FunctionalInterface
     public interface Probe {
         Water at(int x, int z);
+
+        default Water at(int x, int roadY, int z) {
+            return at(x, z);
+        }
     }
 
     /** {@code road} 为改写后的数据（没改动时就是入参本身）。 */
@@ -163,7 +167,7 @@ public final class CulvertPlanner {
             required[i] = heights[i];
             if (hardLocked[i]) continue;
             for (var column : road.roadSegmentList().get(i).positions()) {
-                var water = probe.at(column.getX(), column.getZ());
+                var water = probe.at(column.getX(), heights[i], column.getZ());
                 if (water.water()) required[i] = Math.max(required[i], water.surfaceY() + DECK_ABOVE_WATER);
             }
         }
