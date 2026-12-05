@@ -6,6 +6,8 @@ import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.construction.OrdinaryFillPreflight;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.ConstructionContinuity;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
@@ -60,11 +62,36 @@ class SideFillProfileRepairTest {
     }
 
     private static RoadData flatRoad(int y) {
-        var segments = IntStream.range(0, STATIONS).mapToObj(index -> {
+        return flatRoad(y, STATIONS);
+    }
+
+    @Test
+    void rerouteRegradingLocksDistantStationsAndTheExistingTunnel() {
+        var road = flatRoad(100, 85);
+        var before = road.roadSegmentList();
+        var shifted = new java.util.ArrayList<>(before);
+        var center = shifted.get(42).middlePos().south();
+        shifted.set(42, new RoadSegmentPlacement(center, List.of(center.north(), center, center.south())));
+        var tunnel = new RoadSpan(before.get(49).middlePos(), before.get(51).middlePos(), SpanType.TUNNEL);
+        var detour = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                shifted, List.of(tunnel), road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+        var fixed = PathFinalizeOps.detourFixedStations(road, detour);
+        assertTrue(fixed[0]);
+        assertTrue(fixed[9]);
+        assertFalse(fixed[10]);
+        assertFalse(fixed[42]);
+        assertTrue(fixed[50]);
+        assertFalse(fixed[74]);
+        assertTrue(fixed[75]);
+        assertTrue(fixed[84]);
+    }
+
+    private static RoadData flatRoad(int y, int stations) {
+        var segments = IntStream.range(0, stations).mapToObj(index -> {
             var center = new BlockPos(index, y, 0);
             return new RoadSegmentPlacement(center, List.of(center.north(), center, center.south()));
         }).toList();
-        return new RoadData(3, 0, List.of(), List.of(), segments, List.of(), Collections.nCopies(STATIONS, y), 0, 1);
+        return new RoadData(3, 0, List.of(), List.of(), segments, List.of(), Collections.nCopies(stations, y), 0, 1);
     }
 
     private static ConstructionContinuity inspectSideFill(RoadData road) {

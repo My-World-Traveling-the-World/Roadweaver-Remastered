@@ -196,11 +196,17 @@ final class RoadProfileRecovery {
     record FootprintClash(BlockPos column, int earlier, int later) {}
 
     static FootprintClash clashAtNewFootprint(List<RoadSegmentPlacement> before, Profile candidate, int width) {
+        return clashAtNewFootprint(before, candidate, width, i -> false);
+    }
+
+    static FootprintClash clashAtNewFootprint(List<RoadSegmentPlacement> before, Profile candidate, int width,
+            java.util.function.IntPredicate heightChanged) {
         var oldCenters = new LongOpenHashSet(before.size());
         for (var station : before) oldCenters.add(footprintKey(station.middlePos()));
         var newColumns = new LongOpenHashSet();
-        for (var station : candidate.segments()) {
-            if (!oldCenters.contains(footprintKey(station.middlePos()))) {
+        for (int i = 0; i < candidate.segments().size(); i++) {
+            var station = candidate.segments().get(i);
+            if (heightChanged.test(i) || !oldCenters.contains(footprintKey(station.middlePos()))) {
                 for (var column : station.positions()) newColumns.add(footprintKey(column));
             }
         }

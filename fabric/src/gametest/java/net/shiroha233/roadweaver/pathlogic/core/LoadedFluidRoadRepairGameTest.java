@@ -72,6 +72,44 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
         helper.succeed();
     }
 
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void regradedDetourCannotPublishIntoNewlyIntersectedLava(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(1664, 0, -1664));
+        for (int i = 0; i < 4; i++) {
+            for (int z = -1; z <= 1; z++) level.getChunk(chunk.x + i, chunk.z + z);
+        }
+        int y = level.getMinBuildHeight() + 25;
+        var start = new BlockPos(chunk.getMinBlockX() + 1, y, chunk.getMinBlockZ() + 7);
+        var centers = IntStream.range(0, 52).mapToObj(start::east).toList();
+        var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(),
+                PathPostProcessor.rasterizeStations(centers, 3), List.of(),
+                centers.stream().map(BlockPos::getY).toList(), 1941L, 1942L);
+        var hit = centers.get(24);
+        var hazards = List.of(hit, hit.south(4).below(3), hit.north(4).below(3),
+                hit.south(8).below(3), hit.north(8).below(3));
+        for (var hazard : hazards) level.setBlock(hazard, Blocks.LAVA.defaultBlockState(), 2);
+        try {
+            var cache = new TerrainSamplingCache();
+            FinalRoadWaterValidator.WaterValidation verify = candidate ->
+                    FinalRoadWaterValidator.validate(level, candidate, cache, null);
+            var failure = verify.validate(road);
+            if (!RoadFluidClearance.REFUSAL.equals(failure.reason())) helper.fail("原线必须触及岩浆");
+            var refits = new java.util.concurrent.atomic.AtomicInteger();
+            var detour = LoadedFluidRoadRepair.tryRepair(road, failure, 4, verify, candidate -> {
+                refits.incrementAndGet();
+                // 模拟降坡三格后撞到原路基以下的流体。局部仍按两站一格接回原高程。
+                var profile = IntStream.range(0, 52).map(i -> y - Math.max(0, 3 - Math.abs(i - 24) / 2)).boxed().toList();
+                return new RoadData(candidate.width(), candidate.roadType(), candidate.materials(), candidate.slabMaterials(),
+                        candidate.roadSegmentList(), candidate.spans(), profile, candidate.ownerA2dKey(), candidate.ownerB2dKey());
+            }, candidate -> true);
+            if (refits.get() == 0 || detour != road) helper.fail("旁路降低后仍需重新查净空流体");
+        } finally {
+            for (var hazard : hazards) level.setBlock(hazard, Blocks.AIR.defaultBlockState(), 2);
+        }
+        helper.succeed();
+    }
+
     private static void verifyDetourAcrossLoadedHazards(GameTestHelper helper, int fixtureOffset, int... hazardStations) {
         var level = helper.getLevel();
         var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(fixtureOffset, 0, -fixtureOffset));

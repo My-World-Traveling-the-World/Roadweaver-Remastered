@@ -50,6 +50,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -80,6 +81,30 @@ import static net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.*;
  * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class PathFinalizeOps {
+    private static final int DETOUR_APPROACH_STATIONS = 32;
+
+    /** 横移后只允许重拟合受影响的普通路幅与接坡。 */
+    public static RoadData fitDetourProfile(RoadData original, RoadData detour, ServerLevel level, TerrainSamplingCache cache) {
+        var continuity = inspectConstructionContinuity(detour, level, cache, false);
+        if (isBuildableContinuity(continuity)) return detour;
+        if (!continuity.unsafeSideFill()) return null;
+        return repairSideFillProfile(detour, continuity, detourFixedStations(original, detour),
+                candidate -> inspectConstructionContinuity(candidate, level, cache, false));
+    }
+
+    static boolean[] detourFixedStations(RoadData original, RoadData detour) {
+        boolean[] fixed = physicalBypassMask(detour);
+        var editable = new BitSet(fixed.length);
+        // 下降的旁路需要留坡长接回定稿。物理跨度和窗口外的原路保持锁高。
+        for (int station = 1; station < fixed.length - 1; station++) {
+            if (original.roadSegmentList().get(station).equals(detour.roadSegmentList().get(station))) continue;
+            editable.set(Math.max(1, station - DETOUR_APPROACH_STATIONS),
+                    Math.min(fixed.length - 1, station + DETOUR_APPROACH_STATIONS + 1));
+        }
+        for (int station = 0; station < fixed.length; station++) fixed[station] |= !editable.get(station);
+        return fixed;
+    }
+
     public static PathCalculationResult calculateFromPlannedPath(List<BlockPos> plannedPath,
                                                                   int width,
                                                                   ServerLevel level,

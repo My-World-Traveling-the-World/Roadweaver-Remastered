@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.pathlogic.core;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -16,7 +17,6 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
@@ -35,12 +35,9 @@ final class LoadedFluidRoadRepair {
             FinalRoadWaterValidator.ValidationResult failure) {
         var structureEnabled = ConfigService.get().structureAvoidanceEnabled();
         return tryRepair(road, failure, ConfigService.get().bridgeRampSegments(),
-                candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams), candidate -> {
-            // 先验流体和挖填，失败的候选不用扩大结构快照。
-            if (!RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)) {
-                Road.LOGGER.info("【绕行路幅超出挖填能力】 owners={}->{}", road.ownerA2dKey(), road.ownerB2dKey());
-                return false;
-            }
+                candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams),
+                candidate -> PathFinalizeOps.fitDetourProfile(road, candidate, level, cache), candidate -> {
+            // 流体和挖填已通过，才刷新结构快照做最后验收。
             if (!structureEnabled) return true;
             PathFinalizeOps.refreshPlanningSnapshot(level, connection, centers(candidate));
             var structure = FinalRoadStructureValidator.validate(level, connection, candidate, cache, streams);
@@ -53,7 +50,14 @@ final class LoadedFluidRoadRepair {
 
     static RoadData tryRepair(RoadData road, FinalRoadWaterValidator.ValidationResult failure,
             int bridgeRamp, FinalRoadWaterValidator.WaterValidation validateFluid, Predicate<RoadData> accept) {
-        var repaired = tryWindow(road, failure, new DetourBudget(bridgeRamp, validateFluid, accept), MAX_DETOUR_WINDOWS);
+        return tryRepair(road, failure, bridgeRamp, validateFluid, UnaryOperator.identity(), accept);
+    }
+
+    static RoadData tryRepair(RoadData road, FinalRoadWaterValidator.ValidationResult failure,
+            int bridgeRamp, FinalRoadWaterValidator.WaterValidation validateFluid,
+            UnaryOperator<RoadData> fit, Predicate<RoadData> accept) {
+        var budget = new DetourBudget(bridgeRamp, validateFluid, fit, accept);
+        var repaired = tryWindow(road, failure, budget, MAX_DETOUR_WINDOWS);
         return repaired == null ? road : repaired;
     }
 
@@ -97,10 +101,28 @@ final class LoadedFluidRoadRepair {
             budget.remaining--;
             var validation = budget.validateFluid.validate(candidate);
             if (validation.safe()) {
-                if (!budget.accept.test(candidate)) return null;
+                var fitted = budget.fit.apply(candidate);
+                if (fitted == null) {
+                    Road.LOGGER.info("【绕行路幅无法在坡限内贴合地形】 站={}..{} 侧移={}", first, last, offset);
+                    return null;
+                }
+                if (fitted != candidate) {
+                    var profile = new RoadProfileRecovery.Profile(fitted.roadSegmentList(), fitted.spans(), fitted.targetY());
+                    if (RoadProfileRecovery.clashAtNewFootprint(road.roadSegmentList(), profile, fitted.width(),
+                            i -> !candidate.targetY().get(i).equals(fitted.targetY().get(i))) != null
+                            || budget.remaining == 0) return null;
+                    budget.remaining--;
+                    var fittedValidation = budget.validateFluid.validate(fitted);
+                    if (!fittedValidation.safe()) {
+                        Road.LOGGER.info("【旁路重拟合仍触及流体或缺少地形】 原因={} 碰撞={}",
+                                fittedValidation.reason(), fittedValidation.collision());
+                        return null;
+                    }
+                }
+                if (!budget.accept.test(fitted)) return null;
                 Road.LOGGER.info("【定稿已绕开有害流体】 owners={}->{} 站={}..{} 侧移={}",
                         road.ownerA2dKey(), road.ownerB2dKey(), first, last, offset);
-                return candidate;
+                return fitted;
             }
             var hit = validation.collision();
             Road.LOGGER.info("【绕行仍触及流体或缺少地形】 站={}..{} 侧移={} 原因={} 碰撞={}",
@@ -125,13 +147,15 @@ final class LoadedFluidRoadRepair {
     private static final class DetourBudget {
         private final int bridgeRamp;
         private final FinalRoadWaterValidator.WaterValidation validateFluid;
+        private final UnaryOperator<RoadData> fit;
         private final Predicate<RoadData> accept;
         private int remaining = MAX_FLUID_VALIDATIONS;
 
         private DetourBudget(int bridgeRamp, FinalRoadWaterValidator.WaterValidation validateFluid,
-                             Predicate<RoadData> accept) {
+                             UnaryOperator<RoadData> fit, Predicate<RoadData> accept) {
             this.bridgeRamp = bridgeRamp;
             this.validateFluid = validateFluid;
+            this.fit = fit;
             this.accept = accept;
         }
     }

@@ -770,7 +770,7 @@ public final class RoadPathCalculator {
         return null;
     }
 
-    private static ConstructionContinuity inspectConstructionContinuity(RoadData road, ServerLevel level,
+    static ConstructionContinuity inspectConstructionContinuity(RoadData road, ServerLevel level,
             TerrainSamplingCache cache, boolean recordConflict) {
         int segmentCount = road == null || road.roadSegmentList() == null
                 ? 0 : road.roadSegmentList().size();
