@@ -73,6 +73,20 @@ class InitialNetworkAttachmentTest {
         assertTrue(alternatives.stream().noneMatch(option -> option.anchor().getX() == nearest));
     }
 
+    @Test void reservesCandidateSlotsForAnchorsWithFullWidthOnBothSides() {
+        var flat = mainRoad(x -> 75, List.of());
+        int nearest = InitialNetworkAttachment.candidates(original, List.of(flat), Set.of(), 64)
+                .getFirst().anchor().getX();
+        var stations = new ArrayList<>(flat.roadSegmentList());
+        var narrow = stations.get(nearest - 1);
+        stations.set(nearest - 1, new RoadSegmentPlacement(narrow.middlePos(), List.of(narrow.middlePos())));
+        var donor = new RoadData(flat.width(), flat.roadType(), flat.materials(), flat.slabMaterials(),
+                stations, flat.spans(), flat.targetY(), flat.ownerA2dKey(), flat.ownerB2dKey());
+        var alternatives = InitialNetworkAttachment.candidates(original, List.of(donor), Set.of(), 64);
+        assertFalse(alternatives.isEmpty());
+        assertTrue(alternatives.stream().noneMatch(option -> option.anchor().getX() == nearest));
+    }
+
     @Test void directAndBorrowingCompareTravelAndConstructionSeparately() {
         // 同样省新建路的候选中，过长的共用段不能用更少的新建量抵消。
         assertTrue(InitialNetworkAttachment.worthReplacing(120, 60, 65));

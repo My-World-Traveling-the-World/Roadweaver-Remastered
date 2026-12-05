@@ -248,6 +248,7 @@ final class InitialNetworkAttachment {
         if (!road.containsOwner(PlanningUtils.pos2dKey(goal)) || road.containsOwner(PlanningUtils.pos2dKey(source))) return;
         var stations = road.roadSegmentList();
         var mask = ConstructionSpanMasks.of(road, 8);
+        var seamMask = ConstructionSpanMasks.of(road, 0);
         // 站序方向以实测两端判定，存档所有者的顺序不能代替施工站序。
         boolean goalAtStart = distance(stations.getFirst().middlePos(), goal) < distance(stations.getLast().middlePos(), goal);
         double remaining = 0;
@@ -262,7 +263,8 @@ final class InitialNetworkAttachment {
             BlockPos anchor = center.atY(road.targetY().get(i));
             double newLength = distance(source, anchor);
             if (newLength + remaining > direct * 1.75 || newLength >= direct) continue;
-            if (!AttachmentSeamProfile.donorAnchorIsStable(road, i)) continue;
+            if (!AttachmentSeamProfile.donorHasFullApproach(road, i, seamMask)
+                    || !AttachmentSeamProfile.donorAnchorIsStable(road, i)) continue;
             // 以原路所有者键和实际定稿高度分别验收，避免把坐标对象携带的地表 Y 当成路面。
             var branch = new StructureConnection(source.atY(0), anchor.atY(0), ConnectionStatus.PLANNED);
             found.add(new Candidate(original, branch, key, savedDonor, anchor, cost(newLength, remaining), remaining, road));

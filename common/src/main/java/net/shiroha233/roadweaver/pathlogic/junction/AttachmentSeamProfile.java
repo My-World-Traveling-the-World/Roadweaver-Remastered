@@ -19,6 +19,16 @@ public final class AttachmentSeamProfile {
 
     private AttachmentSeamProfile() {}
 
+    /** 主路两侧的施工站必须先满足路口终验要求，合格后才分配支路寻路名额。 */
+    public static boolean donorHasFullApproach(RoadData donor, int join, ConstructionSpanMasks.Masks mask) {
+        if (mask.unmatchedCount() != 0) return false;
+        int radius = approachRadius(donor.width());
+        for (int station = Math.max(0, join - radius); station <= Math.min(mask.size() - 1, join + radius); station++) {
+            if (!ordinary(mask, station) || footprint(donor, station) == null) return false;
+        }
+        return true;
+    }
+
     /** 接点是支路必铺列。主路半砖覆盖该列时，换支路方向也不能避免两路争用铺面。 */
     public static boolean donorAnchorIsStable(RoadData donor, int join) {
         if (!usesSlabs(donor)) return true;
@@ -150,12 +160,17 @@ public final class AttachmentSeamProfile {
             int index = start + direction * offset;
             if (index < 0 || index >= mask.size()) return offset >= 2 ? footprints : null;
             if (!ordinary(mask, index)) return null;
-            var station = road.roadSegmentList().get(index);
-            var columns = station.positions().stream().map(pos -> pos.atY(0).asLong()).distinct().toList();
-            if (!columns.contains(station.middlePos().atY(0).asLong()) || columns.size() < road.width()) return null;
+            var columns = footprint(road, index);
+            if (columns == null) return null;
             footprints.add(columns);
         }
         return footprints;
+    }
+
+    private static List<Long> footprint(RoadData road, int index) {
+        var station = road.roadSegmentList().get(index);
+        var columns = station.positions().stream().map(pos -> pos.atY(0).asLong()).distinct().toList();
+        return columns.size() >= road.width() && columns.contains(station.middlePos().atY(0).asLong()) ? columns : null;
     }
 
     private static boolean ordinary(ConstructionSpanMasks.Masks mask, int index) {
