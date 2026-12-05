@@ -22,6 +22,21 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
     @Test
+    void aContinuousDryApproachUsesTheTunnelShellWidthAtItsMouth() {
+        var centers = List.of(new BlockPos(1958, 131, -1531), new BlockPos(1958, 132, -1530),
+                new BlockPos(1958, 133, -1529), new BlockPos(1959, 134, -1529), new BlockPos(1960, 135, -1529),
+                new BlockPos(1960, 136, -1528), new BlockPos(1960, 137, -1527),
+                new BlockPos(1960, 138, -1526), new BlockPos(1961, 139, -1526), new BlockPos(1962, 140, -1526),
+                new BlockPos(1962, 141, -1525), new BlockPos(1962, 142, -1524), new BlockPos(1963, 143, -1524),
+                new BlockPos(1964, 144, -1524), new BlockPos(1965, 145, -1524), new BlockPos(1965, 146, -1523));
+        var stations = PathPostProcessor.rasterizeStations(centers, 5);
+        var tunnel = new RoadSpan(centers.get(11), centers.getLast(), SpanType.TUNNEL);
+        var profile = new RoadProfileRecovery.Profile(stations, List.of(tunnel), centers.stream().map(BlockPos::getY).toList());
+        assertNull(RoadProfileRecovery.clashAtNewFootprint(stations, profile, 5, i -> true),
+                "同一路腿的普通弯道接进洞壁时，要按包含洞壁的宽度判断连续接坡");
+    }
+
+    @Test
     void tunnelLegsMayShareColumnsWhenTheirCompleteSectionsHaveRoom() {
         var high = layeredTunnel(20);
         assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(high.segments().getFirst()), high, 3),

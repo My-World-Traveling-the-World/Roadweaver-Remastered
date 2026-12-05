@@ -101,8 +101,9 @@ final class RoadProfileRecovery {
                     var clash = clashAtNewFootprint(segments, profile, width,
                             i -> profile.segments().get(i).steepGrade());
                     if (clash == null) return profile;
-                    Road.LOGGER.info("【高山整格接坡的路腿净空重叠】 [ROAD-STEEP-APPROACH] pos={} stations={}/{} result=overlap",
-                            clash.column(), clash.earlier(), clash.later());
+                    Road.LOGGER.info("【高山整格接坡的路腿净空重叠】 [ROAD-STEEP-APPROACH] pos={} stations={}/{} centers={}/{} profileY={}/{} result=overlap",
+                            clash.column(), clash.earlier(), clash.later(), profile.segments().get(clash.earlier()).middlePos(),
+                            profile.segments().get(clash.later()).middlePos(), profile.heights().get(clash.earlier()), profile.heights().get(clash.later()));
                 } catch (ProfileConflict.Rejected rejected) {
                     Road.LOGGER.debug("【高山整格接坡未通过】 [ROAD-STEEP-APPROACH] result=rejected conflict={}", rejected.conflict());
                 }
@@ -287,7 +288,8 @@ final class RoadProfileRecovery {
                     // 洞顶、上层路基之外至少留两格岩层，才允许不同路腿同列经过。
                     boolean stackedTunnel = masks.tunnelAt(i) && masks.tunnelAt(earlier)
                             && separation >= RoadTunnelBuilder.roofOffset() + 4;
-                    int sectionWidth = masks.tunnelAt(i) && masks.tunnelAt(earlier) ? width + 4 : width;
+                    // 普通接坡碰到洞口侧壁时也须计入洞壁外扩，否则同一路腿的弯道会被误认成折返。
+                    int sectionWidth = masks.tunnelAt(i) || masks.tunnelAt(earlier) ? width + 4 : width;
                     if (separation >= 2 && !stackedTunnel
                             && !sharesApproach(centers, distance, column, earlier, i, sectionWidth)) {
                         return new FootprintClash(column, earlier, i);
