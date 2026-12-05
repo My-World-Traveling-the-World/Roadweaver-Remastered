@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
 /** 露天缺覆土的站是明挖，水下缺岩层的站仍需要封水洞身。 */
 public final class TunnelStationRoles {
@@ -113,6 +114,12 @@ public final class TunnelStationRoles {
 
     public static PortalFluid firstLoadedPortalFluid(ServerLevel level, RoadData road,
                                                      LoadedRoadFluids fluids, Ground ground) {
+        return findLoadedPortalFluid(level, road, fluids, ground, hit -> true);
+    }
+
+    /** 可在首个碰撞结束终验，或先收集完所有需要保留的洞口位置。 */
+    public static PortalFluid findLoadedPortalFluid(ServerLevel level, RoadData road,
+                                                   LoadedRoadFluids fluids, Ground ground, Predicate<PortalFluid> stop) {
         if (fluids.isEmpty() || !PlannedSectionBuilder.hasTunnel(road)) return null;
         var centers = road.roadSegmentList().stream().map(section -> section.middlePos()).toList();
         var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
@@ -132,7 +139,8 @@ public final class TunnelStationRoles {
                 var fluid = PortalSafetyRules.firstLoadedPortalFluid(fluids, section);
                 // 只在有流体时复核是否为明挖角色。密封洞顶外的流体不应拒绝洞身。
                 if (fluid != null && spanPlan(level, road, centers, profile, span, ground).isPortal(station)) {
-                    return new PortalFluid(station, fluid);
+                    var hit = new PortalFluid(station, fluid);
+                    if (stop.test(hit)) return hit;
                 }
             }
         }

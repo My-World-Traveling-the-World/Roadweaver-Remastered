@@ -76,7 +76,8 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
                 for (int dy = 0; dy <= 6; dy++) level.setBlock(column.atY(y + dy), Blocks.AIR.defaultBlockState(), 2);
             }
         }
-        var lavaSources = List.of(centers.get(7), centers.get(19));
+        var lavaSources = IntStream.concat(IntStream.rangeClosed(4, 10), IntStream.rangeClosed(16, 22))
+                .mapToObj(centers::get).toList();
         for (var source : lavaSources) level.setBlock(source, Blocks.LAVA.defaultBlockState(), 2);
         long fingerprint = RoadShardStorage.computeFingerprint(road);
         try {
@@ -85,10 +86,17 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
                     FinalRoadWaterValidator.validate(level, candidate, cache, null);
             var failure = verify.validate(road);
             if (!RoadFluidClearance.REFUSAL.equals(failure.reason())) helper.fail("夹具必须先看到真实岩浆");
-            var gapped = LoadedFluidRoadRepair.retainHazardGaps(road, failure, verify);
+            var collisions = FinalRoadWaterValidator.loadedHazardCollisions(level, road, cache);
+            helper.assertTrue(collisions.size() == 18, "两段岩浆带应有 18 个受影响站 " + collisions.size());
+            var rechecks = new java.util.concurrent.atomic.AtomicInteger();
+            var gapped = LoadedFluidRoadRepair.retainHazardGaps(road, collisions, candidate -> {
+                rechecks.incrementAndGet();
+                return verify.validate(candidate);
+            });
+            helper.assertTrue(gapped != road && rechecks.get() == 1, "应合并两处缺口并只做一次整路复验");
             var masks = ConstructionSpanMasks.of(gapped, 0);
             for (int i = 0; i < centers.size(); i++) {
-                boolean nearLava = Math.abs(i - 7) <= 1 || Math.abs(i - 19) <= 1;
+                boolean nearLava = i >= 3 && i <= 11 || i >= 15 && i <= 23;
                 if (masks.protectedGapAt(i) != nearLava) helper.fail("岩浆缺口没有沿受影响的列保留 " + i);
             }
             RoadShardStorage.addRoads(level, List.of(gapped));

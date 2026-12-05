@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.function.BinaryOperator;
 import java.util.function.Predicate;
@@ -28,7 +29,7 @@ final class LoadedFluidRoadRepair {
     private static final int MAX_WINDOW_EXTENSIONS = 3;
     private static final int MAX_DETOUR_WINDOWS = 3;
     private static final int MAX_FLUID_VALIDATIONS = 24;
-    private static final int MAX_FLUID_GAP_STATIONS = 16;
+    private static final int MAX_CONTIGUOUS_FLUID_GAP = 32;
 
     private LoadedFluidRoadRepair() {}
 
@@ -49,7 +50,8 @@ final class LoadedFluidRoadRepair {
             PathFinalizeOps.refreshPlanningSnapshot(level, connection, centers(road));
             return false;
         });
-        return detour != road ? detour : retainHazardGaps(road, failure, validate);
+        if (detour != road || !RoadFluidClearance.REFUSAL.equals(failure.reason())) return detour;
+        return retainHazardGaps(road, FinalRoadWaterValidator.loadedHazardCollisions(level, road, cache), validate);
     }
 
     static RoadData tryRepair(RoadData road, FinalRoadWaterValidator.ValidationResult failure,
@@ -65,33 +67,57 @@ final class LoadedFluidRoadRepair {
         return repaired == null ? road : repaired;
     }
 
-    /** 已实测流体绕不开时，保留原定稿，并逐次确认其余施工列不会掏开同一处流体。 */
-    static RoadData retainHazardGaps(RoadData road, FinalRoadWaterValidator.ValidationResult failure,
+    /** 合并已确认的事故站和洞口两侧安全余量，再终验整条剩余道路。 */
+    static RoadData retainHazardGaps(RoadData road, List<FinalRoadWaterValidator.Collision> collisions,
             FinalRoadWaterValidator.WaterValidation validate) {
-        if (!RoadFluidClearance.REFUSAL.equals(failure.reason()) || failure.collision() == null) return road;
-        var current = road;
-        int marked = 0, size = road.roadSegmentList().size();
-        while (!failure.safe() && RoadFluidClearance.REFUSAL.equals(failure.reason()) && failure.collision() != null) {
-            var hit = failure.collision();
+        if (collisions.isEmpty()) return road;
+        long startedAt = System.nanoTime();
+        int size = road.roadSegmentList().size();
+        var masks = ConstructionSpanMasks.of(road, 0);
+        var marked = new BitSet(size);
+        for (var hit : collisions) {
             int margin = "loaded_portal_excavation_fluid".equals(hit.source()) ? 1 : 0;
             int first = hit.segmentIndex() - margin, last = hit.segmentIndex() + margin;
-            if (first <= 0 || last >= size - 1) return road;
-            var masks = ConstructionSpanMasks.of(current, 0);
-            if (masks.protectedGapAt(hit.segmentIndex())) return road;
+            if (first <= 0 || last >= size - 1) return rejectGap(road, "fixed_endpoint", hit.segmentIndex());
             for (int station = first; station <= last; station++) {
                 if (masks.protectedGapAt(station)) continue;
-                if (masks.junctionAt(station) || masks.networkReuseAt(station) || masks.preserveGradeAt(station)
-                        || ++marked > MAX_FLUID_GAP_STATIONS) return road;
-                current = FinalRoadWaterValidator.retainProtectedGapAt(current, station);
+                if (masks.junctionAt(station) || masks.networkReuseAt(station) || masks.preserveGradeAt(station)) {
+                    return rejectGap(road, "fixed_crossing_or_junction", station);
+                }
+                marked.set(station);
             }
-            Road.LOGGER.info("【有害流体绕行失败，试保留局部缺口】 [ROAD-FLUID-GAP] owners={}->{} fromStation={} toStation={} pos={} source={}",
-                    road.ownerA2dKey(), road.ownerB2dKey(), first, last, hit.position(), hit.source());
-            failure = validate.validate(current);
         }
-        if (marked == 0 || !failure.safe() || !RoadDataValidator.validateFinalRoad(current).valid()) return road;
-        Road.LOGGER.info("【有害流体局部缺口复验通过】 [ROAD-FLUID-GAP] owners={}->{} stations={} result=validated",
-                road.ownerA2dKey(), road.ownerB2dKey(), marked);
-        return current;
+        if (marked.isEmpty()) return road;
+        // 独立岩浆带不共享固定的少量名额，仍限制整条路的缺口比例与单段长度。
+        int limit = Math.min(64, Math.max(24, size / 24));
+        if (marked.cardinality() > limit) return rejectGap(road, "route_budget", marked.cardinality());
+        var centers = centers(road);
+        var spans = new ArrayList<>(road.spans());
+        var ranges = new ArrayList<String>();
+        for (int first = marked.nextSetBit(0); first >= 0; ) {
+            int end = marked.nextClearBit(first);
+            if (end - first > MAX_CONTIGUOUS_FLUID_GAP) return rejectGap(road, "continuous_gap_budget", first);
+            spans.add(new RoadSpan(centers.get(first), centers.get(end - 1), SpanType.PROTECTED_GAP));
+            ranges.add(first + ".." + (end - 1));
+            first = marked.nextSetBit(end);
+        }
+        var candidate = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                road.roadSegmentList(), spans, road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+        var geometry = RoadDataValidator.validateFinalRoad(candidate);
+        if (!geometry.valid()) return rejectGap(road, geometry.reason(), geometry.index());
+        var result = validate.validate(candidate);
+        if (!result.safe()) return rejectGap(road, result.reason(),
+                result.collision() == null ? -1 : result.collision().segmentIndex());
+        Road.LOGGER.info("【有害流体局部缺口复验通过】 [ROAD-FLUID-GAP] owners={}->{} stations={} ranges={} collisions={} budget={} elapsedMs={} result=validated",
+                road.ownerA2dKey(), road.ownerB2dKey(), marked.cardinality(), ranges, collisions.size(), limit,
+                (System.nanoTime() - startedAt) / 1_000_000L);
+        return candidate;
+    }
+
+    private static RoadData rejectGap(RoadData road, String reason, int stationOrCount) {
+        Road.LOGGER.info("【有害流体缺口候选未通过】 [ROAD-FLUID-GAP] owners={}->{} reason={} stationOrCount={} result=rejected",
+                road.ownerA2dKey(), road.ownerB2dKey(), reason, stationOrCount);
+        return road;
     }
 
     private static RoadData tryWindow(RoadData road, FinalRoadWaterValidator.ValidationResult failure,

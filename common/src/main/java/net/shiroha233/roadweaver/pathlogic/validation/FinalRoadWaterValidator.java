@@ -75,29 +75,15 @@ public final class FinalRoadWaterValidator {
                     -1, null, Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE, null,
                     "invalid_road"));
         }
-        LinkedHashMap<Long, BlockPos> positions = new LinkedHashMap<>();
-        for (RoadSegmentPlacement segment : road.roadSegmentList()) {
-            if (segment == null || segment.positions() == null) continue;
-            for (BlockPos position : segment.positions()) {
-                if (position != null) positions.putIfAbsent(
-                        AccurateHeightSample.key(position.getX(), position.getZ()), position);
-            }
-        }
+        var positions = roadColumns(road);
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
         var config = ConfigService.get();
-        boolean tunnels = road.spans().stream().anyMatch(span -> span.type() == SpanType.TUNNEL);
-        int clearance = tunnels ? Math.max(config.tunnelClearHeight(), RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT)
-                : config.roadClearHeight();
-        var fluids = LoadedRoadFluids.capture(level, positions.values(), road.targetY(),
-                Math.max(clearance, config.roadClearHeight()), tunnels);
+        var fluids = captureHazards(level, road, positions.values(), config.roadClearHeight(), config.tunnelClearHeight());
         var portalFluid = TunnelStationRoles.firstLoadedPortalFluid(level, road, fluids,
                 TunnelStationRoles.withCachedSurface(accurate::cachedWorldSurfaceWg, TunnelStationRoles.originalGround(level)));
         if (portalFluid != null) {
             // 与普通净空共用拒绝类型，标明洞口来源以便绕行或保留相邻缺口。
-            int station = portalFluid.station();
-            return ValidationResult.failure(RoadFluidClearance.REFUSAL,
-                    new Collision(station, portalFluid.position(), road.targetY().get(station),
-                            Integer.MIN_VALUE, Integer.MIN_VALUE, SpanType.TUNNEL, "loaded_portal_excavation_fluid"));
+            return ValidationResult.failure(RoadFluidClearance.REFUSAL, portalCollision(road, portalFluid));
         }
 
         // Task 2: reuse the sampler's shared chunk/column cache first and only
@@ -136,6 +122,69 @@ public final class FinalRoadWaterValidator {
             return terrainWater(sample, cache.isWaterLike(level, x, z), seaLevel);
         }, (surface, inTunnel) -> fluids.isEmpty() ? null : RoadFluidClearance.firstHazard(
                 fluids, surface, inTunnel ? config.tunnelClearHeight() : config.roadClearHeight())));
+    }
+
+    /** 缺口回退只需扫一次已加载流体，所有标记完成后再做常规整路水域终验。 */
+    public static List<Collision> loadedHazardCollisions(ServerLevel level, RoadData road, TerrainSamplingCache cache) {
+        var config = ConfigService.get();
+        int clearRoad = config.roadClearHeight(), clearTunnel = config.tunnelClearHeight();
+        var fluids = captureHazards(level, road, roadColumns(road).values(), clearRoad, clearTunnel);
+        if (fluids.isEmpty()) return List.of();
+        var sampler = cache.getAccurateSampler(level);
+        var ground = TunnelStationRoles.withCachedSurface(sampler::cachedWorldSurfaceWg, TunnelStationRoles.originalGround(level));
+        var collisions = new ArrayList<Collision>();
+        TunnelStationRoles.findLoadedPortalFluid(level, road, fluids, ground, hit -> {
+            collisions.add(portalCollision(road, hit));
+            return false;
+        });
+        var indices = stationIndices(road);
+        boolean[] tunnel = spanMask(road, SpanType.TUNNEL, indices);
+        boolean[] reuse = spanMask(road, SpanType.NETWORK_REUSE, indices);
+        boolean[] gap = spanMask(road, SpanType.PROTECTED_GAP, indices);
+        for (int station = 0; station < road.roadSegmentList().size(); station++) {
+            if (reuse[station] || gap[station]) continue;
+            var segment = road.roadSegmentList().get(station);
+            if (segment == null || segment.positions() == null) continue;
+            int targetY = road.targetY().get(station);
+            for (var column : segment.positions()) {
+                if (column == null) continue;
+                var hazard = RoadFluidClearance.firstHazard(fluids, column.atY(targetY),
+                        tunnel[station] ? clearTunnel : clearRoad);
+                if (hazard != null) {
+                    collisions.add(clearanceCollision(station, hazard, targetY, tunnel[station]));
+                    break;
+                }
+            }
+        }
+        return List.copyOf(collisions);
+    }
+
+    private static LoadedRoadFluids captureHazards(ServerLevel level, RoadData road, Iterable<BlockPos> positions,
+                                                  int clearRoad, int clearTunnel) {
+        boolean tunnels = road.spans().stream().anyMatch(span -> span.type() == SpanType.TUNNEL);
+        int clearance = tunnels ? Math.max(clearTunnel, RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT) : clearRoad;
+        return LoadedRoadFluids.capture(level, positions, road.targetY(), Math.max(clearance, clearRoad), tunnels);
+    }
+
+    private static Map<Long, BlockPos> roadColumns(RoadData road) {
+        var columns = new LinkedHashMap<Long, BlockPos>();
+        for (RoadSegmentPlacement segment : road.roadSegmentList()) {
+            if (segment == null || segment.positions() == null) continue;
+            for (BlockPos column : segment.positions()) {
+                if (column != null) columns.putIfAbsent(AccurateHeightSample.key(column.getX(), column.getZ()), column);
+            }
+        }
+        return columns;
+    }
+
+    private static Collision portalCollision(RoadData road, TunnelStationRoles.PortalFluid hit) {
+        return new Collision(hit.station(), hit.position(), road.targetY().get(hit.station()),
+                Integer.MIN_VALUE, Integer.MIN_VALUE, SpanType.TUNNEL, "loaded_portal_excavation_fluid");
+    }
+
+    private static Collision clearanceCollision(int station, BlockPos hit, int targetY, boolean tunnel) {
+        return new Collision(station, hit, targetY, Integer.MIN_VALUE, Integer.MIN_VALUE,
+                tunnel ? SpanType.TUNNEL : null, "loaded_non_water_fluid");
     }
 
     /** 涵洞与终验用同一采样口径，不能让后台规划请求实地区块。 */
@@ -184,13 +233,7 @@ public final class FinalRoadWaterValidator {
         }
         int size = road.roadSegmentList().size();
         // 共用一次站索引。桥、隧、缺口在同一 X/Z 的不同路层上不能互相覆盖。
-        var indices = new RoadSpanStationIndex();
-        if (!road.spans().isEmpty()) {
-            for (int i = 0; i < size; i++) {
-                var segment = road.roadSegmentList().get(i);
-                if (segment != null) indices.add(segment.middlePos(), i);
-            }
-        }
+        var indices = stationIndices(road);
         boolean[] bridge = spanMask(road, SpanType.BRIDGE, indices);
         boolean[] crossing = spanMask(road, SpanType.ROAD_CROSSING, indices);
         boolean[] tunnel = spanMask(road, SpanType.TUNNEL, indices);
@@ -214,9 +257,8 @@ public final class FinalRoadWaterValidator {
                 // 岩浆使用独立拒绝原因，不能当作普通水面交给桥涵处理。
                 BlockPos hazard = hazards.apply(position.atY(targetY), tunnel[index]);
                 if (hazard != null) {
-                    return ValidationResult.failure("non_water_fluid_in_clearance",
-                            new Collision(index, hazard, targetY, Integer.MIN_VALUE, Integer.MIN_VALUE,
-                                    tunnel[index] ? SpanType.TUNNEL : null, "loaded_non_water_fluid"));
+                    return ValidationResult.failure(RoadFluidClearance.REFUSAL,
+                            clearanceCollision(index, hazard, targetY, tunnel[index]));
                 }
                 WaterColumn column = columns.sample(position.getX(), position.getZ());
                 checkedColumns++;
@@ -327,6 +369,17 @@ public final class FinalRoadWaterValidator {
         if (marked == 0 || current == road) return null;
         ValidationResult finalResult = validation.validate(current);
         return finalResult != null && finalResult.safe() ? current : null;
+    }
+
+    private static RoadSpanStationIndex stationIndices(RoadData road) {
+        var indices = new RoadSpanStationIndex();
+        if (!road.spans().isEmpty()) {
+            for (int i = 0; i < road.roadSegmentList().size(); i++) {
+                var segment = road.roadSegmentList().get(i);
+                if (segment != null) indices.add(segment.middlePos(), i);
+            }
+        }
+        return indices;
     }
 
     private static boolean[] spanMask(RoadData road, SpanType type, RoadSpanStationIndex indices) {
