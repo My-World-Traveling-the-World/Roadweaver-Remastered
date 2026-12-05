@@ -383,7 +383,14 @@ public final class RoadPathCalculator {
                 || road.roadSegmentList() == null || road.targetY() == null
                 || road.targetY().size() != road.roadSegmentList().size()) return road;
         ConstructionContinuity continuity = inspectConstructionContinuity(road, level, cache);
-        if (RoadDataValidator.validateFinalRoad(road).valid() && !continuity.requiresRepair()) return road;
+        // 三格填方等软阈值仍在施工硬限内；重跑普通坡求解会改坏已定稿的整格坡、洞口和端高。
+        if (RoadDataValidator.validateFinalRoad(road).valid() && isBuildableContinuity(continuity)) {
+            CONSTRUCTION_CONFLICT_HINTS.remove(PlannedPathKey.of(connection));
+            LOGGER.info("【定稿纵断面通过施工硬限，保留坡度与接点】 [ROAD-CONSTRUCTION-PROFILE] owners={}->{} cut={} fill={} sampledColumns={} steepStations={}",
+                    road.ownerA2dKey(), road.ownerB2dKey(), continuity.maxCutDepth(), continuity.maxFillDepth(),
+                    continuity.sampledColumns(), road.roadSegmentList().stream().filter(RoadSegmentPlacement::steepGrade).count());
+            return road;
+        }
 
         RoadGenerationConfig cfg = RoadGenerationConfig.from(ConfigService.get());
         PathfindingCostConfig fine = cfg.pathfinding().snapshot();
@@ -546,9 +553,9 @@ public final class RoadPathCalculator {
         if (!candidateValidation.valid()) {
             // Logging-only diagnostic: the repaired candidate failed final
             // structural validation.
-            LOGGER.warn("【连续性修复候选数据无效】 " + "RoadWeaver continuity repair candidate invalid reason={} index={} owners={} -> {}",
+            LOGGER.warn("【连续性修复候选数据无效】 " + "RoadWeaver continuity repair candidate invalid reason={} index={} owners={} -> {} detail={}",
                     candidateValidation.reason(), candidateValidation.index(),
-                    road.ownerA2dKey(), road.ownerB2dKey());
+                    road.ownerA2dKey(), road.ownerB2dKey(), candidateValidation.detail());
             return continuity.requiresRepair() ? null : road;
         }
         ConstructionContinuity repairedContinuity = inspectConstructionContinuity(candidate, level, cache);
