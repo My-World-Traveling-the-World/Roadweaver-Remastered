@@ -114,8 +114,10 @@ public final class DryRoadCutFinalizer {
                                   Function<RoadData, Rejection> check) {
         if (!PlannedSectionBuilder.hasTunnel(road)) return road;
         var sampler = cache.getAccurateSampler(level);
+        var ground = TunnelStationRoles.withCachedSurface(sampler::cachedWorldSurfaceWg,
+                TunnelStationRoles.originalGround(level));
         return prefer(road,
-                (centers, profile, span) -> TunnelStationRoles.isOpenCutOnly(level, road, centers, profile, span),
+                (centers, profile, span) -> TunnelStationRoles.isOpenCutOnly(level, road, centers, profile, span, ground),
                 columns -> {
                     var samples = sampler.cachedSamples(columns);
                     return column -> {

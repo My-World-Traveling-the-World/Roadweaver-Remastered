@@ -355,6 +355,12 @@ public final class AccurateHeightSampler {
         return sample;
     }
 
+    /** 原始地表供洞口定稿使用。查不到时由调用方按原地形规则回退。 */
+    public Integer cachedWorldSurfaceWg(int x, int z) {
+        var sample = cachedSample(x, z);
+        return sample == null ? null : sample.worldSurfaceWg();
+    }
+
     public AccurateHeightGrid sampleGrid(AccurateHeightGridRequest request) {
         return sampleGrid(request, AccurateSamplingProgress.NONE);
     }

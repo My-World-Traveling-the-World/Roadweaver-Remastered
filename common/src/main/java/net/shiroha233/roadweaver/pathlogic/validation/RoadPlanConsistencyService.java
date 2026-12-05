@@ -92,7 +92,13 @@ public final class RoadPlanConsistencyService {
                         road.ownerA2dKey(), road.ownerB2dKey(), failure);
             }
         }
-        TunnelStationRoles.prepare(level, selected);
+        if (cache == null) {
+            TunnelStationRoles.prepare(level, selected);
+        } else if (selected.spans().stream().anyMatch(span -> span.type() == SpanType.TUNNEL)) {
+            var sampler = cache.getAccurateSampler(level);
+            TunnelStationRoles.prepare(level, selected, TunnelStationRoles.withCachedSurface(
+                    sampler::cachedWorldSurfaceWg, TunnelStationRoles.originalGround(level)));
+        }
         return selected;
     }
 

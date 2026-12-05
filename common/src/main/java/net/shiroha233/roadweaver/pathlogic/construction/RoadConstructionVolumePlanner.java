@@ -129,17 +129,23 @@ public final class RoadConstructionVolumePlanner {
                           TerrainHeight foundation,
                           WatercourseLookup watercourse,
                           TemplateBridgeProvider templateBridgeProvider,
-                          ServerLevel level) {
+                          ServerLevel level,
+                          TunnelStationRoles.Ground originalTunnelGround) {
         public Context(ModConfig config,
                        TerrainHeight terrain,
                        WatercourseLookup watercourse,
                        TemplateBridgeProvider templateBridgeProvider) {
-            this(config, terrain, terrain, watercourse, templateBridgeProvider, null);
+            this(config, terrain, terrain, watercourse, templateBridgeProvider, null, null);
         }
 
         public Context(ModConfig config, TerrainHeight terrain, TerrainHeight foundation,
                        WatercourseLookup watercourse, TemplateBridgeProvider templateBridgeProvider) {
-            this(config, terrain, foundation, watercourse, templateBridgeProvider, null);
+            this(config, terrain, foundation, watercourse, templateBridgeProvider, null, null);
+        }
+
+        public Context(ModConfig config, TerrainHeight terrain, TerrainHeight foundation,
+                       WatercourseLookup watercourse, TemplateBridgeProvider templateBridgeProvider, ServerLevel level) {
+            this(config, terrain, foundation, watercourse, templateBridgeProvider, level, null);
         }
 
         public Context {
@@ -203,7 +209,11 @@ public final class RoadConstructionVolumePlanner {
                                 level, station.line(), station.segment(), station.middle(), station.previous(),
                                 station.deckY(), station.landing(), templateWater);
                         return new TemplateBridgePlan(planned.blocks(), planned.centerChunkHandles());
-                     }, level);
+                     }, level, TunnelStationRoles.withCachedSurface((x, z) -> {
+                         // 洞口角色必须用生成前的地表，防止已挖过的洞重进后变为明挖路堑。
+                         var sample = samples.get(x, z);
+                         return sample == null ? null : sample.worldSurfaceWg();
+                     }, TunnelStationRoles.originalGround(level)));
         }
 
         private static int cachedSurfaceHeight(ServerLevel level, AccurateHeightSampler sampler,
@@ -497,7 +507,7 @@ public final class RoadConstructionVolumePlanner {
                 ? index == spanStart || index == masks.tunnelEnd[index]
                     || TunnelStationRoles.isPortal(section, (x, z, roofY) -> context.terrain().sample(x, z) <= roofY)
                 : TunnelStationRoles.isPortal(context.level(), road, centers, profile, index,
-                    spanStart, masks.tunnelEnd[index]));
+                    spanStart, masks.tunnelEnd[index], context.originalTunnelGround()));
         Kind kind = junction ? Kind.TUNNEL_JUNCTION : portal ? Kind.TUNNEL_PORTAL : Kind.TUNNEL;
         Set<Long> paved = new HashSet<>();
         for (BlockPos roadColumn : section.road()) paved.add(roadColumn.asLong());

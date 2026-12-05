@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -38,6 +39,25 @@ class TunnelPortalAdvanceTest {
     /** 与 0.9.063 管线用例（{@code TunnelPipelineIntegrationTest}）同一套数据。 */
     /** 名义站距，与 {@code RoadConstants.DEFAULT_PATH_GRID_STEP} 一致；管线用例的站也是每站 8 格。 */
     private static final double STEP = 8.0D;
+
+    @Test
+    void portalRolesReuseOriginalSurfaceAndFallBackOnlyForMissingColumns() {
+        var centers = java.util.stream.IntStream.range(0, 5).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+        var stations = centers.stream().map(center -> new RoadSegmentPlacement(center, List.of(center))).toList();
+        int[] profile = centers.stream().mapToInt(BlockPos::getY).toArray();
+        int roof = 64 + RoadTunnelBuilder.roofOffset();
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(),
+                java.util.Collections.nCopies(5, 64), 1, 2);
+        var samples = Map.of(1, roof + 1, 2, roof);
+        var fallbackCalls = new ArrayList<Integer>();
+        var ground = TunnelStationRoles.withCachedSurface((x, z) -> samples.get(x), (x, z, roofY) -> {
+            fallbackCalls.add(x);
+            return false;
+        });
+        assertArrayEquals(new boolean[]{true, false, true, false, true},
+                TunnelStationRoles.computePortals(road, centers, profile, new Span(0, 4), ground));
+        assertEquals(List.of(3), fallbackCalls);
+    }
 
     @Test
     void coveredCoreStaysEnclosedEvenIfTheEstimatedMouthsMeet() {

@@ -30,12 +30,24 @@ public final class TunnelStationRoles {
         boolean open(int x, int z, int roofY);
     }
 
+    @FunctionalInterface
+    public interface CachedSurface {
+        Integer height(int x, int z);
+    }
+
     public static Ground originalGround(ServerLevel level) {
         var source = level.getChunkSource();
         var generator = source.getGenerator();
         var random = source.getGeneratorState().randomState();
         return (x, z, roofY) -> generator.getBaseHeight(x, z,
                 Heightmap.Types.WORLD_SURFACE_WG, level, random) <= roofY;
+    }
+
+    public static Ground withCachedSurface(CachedSurface surface, Ground fallback) {
+        return (x, z, roofY) -> {
+            Integer height = surface.height(x, z);
+            return height != null ? height <= roofY : fallback.open(x, z, roofY);
+        };
     }
 
     public static void clear() {
@@ -66,20 +78,27 @@ public final class TunnelStationRoles {
 
     /** 发布前为定稿道路建立角色。重开存档时可从原地形和同一套冻结的道路字段复算。 */
     public static void prepare(ServerLevel level, RoadData road) {
+        prepare(level, road, null);
+    }
+
+    public static void prepare(ServerLevel level, RoadData road, Ground ground) {
         if (!PlannedSectionBuilder.hasTunnel(road)) return;
         var centers = road.roadSegmentList().stream().map(section -> section.middlePos()).toList();
         var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
-        var plans = forRoad(level, road);
         for (var item : road.spans()) {
             var span = PlannedSectionBuilder.tunnelRange(centers, item);
-            if (span != null) plans.computeIfAbsent(span,
-                    key -> planSpan(level, road, centers, profile, key));
+            if (span != null) spanPlan(level, road, centers, profile, span, ground);
         }
     }
 
     public static boolean isPortal(ServerLevel level, RoadData road, List<BlockPos> centers,
                                    int[] profile, int index, int first, int last) {
-        return spanPlan(level, road, centers, profile, new Span(first, last)).isPortal(index);
+        return isPortal(level, road, centers, profile, index, first, last, null);
+    }
+
+    public static boolean isPortal(ServerLevel level, RoadData road, List<BlockPos> centers,
+                                   int[] profile, int index, int first, int last, Ground ground) {
+        return spanPlan(level, road, centers, profile, new Span(first, last), ground).isPortal(index);
     }
 
     public record PortalFluid(int station, BlockPos position) {}
@@ -103,7 +122,7 @@ public final class TunnelStationRoles {
                 if (section == null) continue;
                 var fluid = PortalSafetyRules.firstLoadedPortalFluid(level, section);
                 // 只在有流体时复核是否为明挖角色。密封洞顶外的流体不应拒绝洞身。
-                if (fluid != null && spanPlan(level, road, centers, profile, span).isPortal(station)) {
+                if (fluid != null && spanPlan(level, road, centers, profile, span, null).isPortal(station)) {
                     return new PortalFluid(station, fluid);
                 }
             }
@@ -122,8 +141,8 @@ public final class TunnelStationRoles {
 
     /** 定稿复用保护终验已经算出的断面，避免为确认明挖再读取一次原地形。 */
     static boolean isOpenCutOnly(ServerLevel level, RoadData road, List<BlockPos> centers,
-                                 int[] profile, Span span) {
-        return allOpen(spanPlan(level, road, centers, profile, span).portals());
+                                 int[] profile, Span span, Ground ground) {
+        return allOpen(spanPlan(level, road, centers, profile, span, ground).portals());
     }
 
     static boolean allOpen(boolean[] portals) {
@@ -134,19 +153,20 @@ public final class TunnelStationRoles {
     }
 
     private static SpanPlan spanPlan(ServerLevel level, RoadData road, List<BlockPos> centers,
-                                     int[] profile, Span span) {
-        return forRoad(level, road).computeIfAbsent(span, key -> planSpan(level, road, centers, profile, key));
+                                     int[] profile, Span span, Ground ground) {
+        return forRoad(level, road).computeIfAbsent(span, key ->
+                planSpan(road, centers, profile, key, ground == null ? originalGround(level) : ground));
     }
 
-    private static SpanPlan planSpan(ServerLevel level, RoadData road, List<BlockPos> centers,
-                                     int[] profile, Span span) {
-        var ground = originalGround(level);
+    private static SpanPlan planSpan(RoadData road, List<BlockPos> centers, int[] profile, Span span, Ground ground) {
+        long startedAt = System.nanoTime();
         boolean[] portals = computePortals(road, centers, profile, span, ground);
         int sealed = 0;
         for (boolean portal : portals) if (!portal) sealed++;
-        LOGGER.info("【隧道断面已定稿】 road={}->{} span={}..{} start={} end={} portals={} sealed={}",
+        LOGGER.info("【隧道断面已定稿】 road={}->{} span={}..{} start={} end={} portals={} sealed={} elapsedMs={}",
                 road.ownerA2dKey(), road.ownerB2dKey(), span.start(), span.end(),
-                centers.get(span.start()), centers.get(span.end()), portals.length - sealed, sealed);
+                centers.get(span.start()), centers.get(span.end()), portals.length - sealed, sealed,
+                (System.nanoTime() - startedAt) / 1_000_000L);
         return new SpanPlan(span.start(), portals);
     }
 
