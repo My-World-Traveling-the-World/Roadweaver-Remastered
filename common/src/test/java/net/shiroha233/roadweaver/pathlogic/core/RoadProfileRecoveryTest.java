@@ -21,6 +21,48 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
+    @Test void independentFullWidthConflictsCanBeRepairedBeforeTheWholeRouteIsPublished() {
+        var original = twoReturns(false, false);
+        var firstFixed = twoReturns(true, false);
+        var bothFixed = twoReturns(true, true);
+        var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(original, 5);
+        var searches = new AtomicInteger();
+        var result = RoadProfileRecovery.solve(stations, 5,
+                line -> new RoadProfileRecovery.Profile(line, List.of(),
+                        line.stream().map(s -> s.middlePos().getY()).toList()),
+                (line, station, conflict, accept) -> {
+                    int pass = searches.incrementAndGet();
+                    assertTrue(pass <= 2, "修复应持续推进到下一处冲突");
+                    assertTrue(accept.test(pass == 1 ? firstFixed : bothFixed),
+                            "当前折返已修好时，要保留候选继续处理远处旧冲突");
+                });
+        assertEquals(2, searches.get());
+        assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), result, 5),
+                "允许中间修复推进，但最终返回必须没有任何完整路幅冲突");
+    }
+
+    private static List<BlockPos> twoReturns(boolean firstWide, boolean secondWide) {
+        int firstZ = firstWide ? 8 : 2;
+        int secondZ = secondWide ? 28 : 20;
+        return List.of(new BlockPos(0,64,0), new BlockPos(12,64,0), new BlockPos(12,64,firstZ),
+                new BlockPos(0,68,firstZ), new BlockPos(0,68,18), new BlockPos(44,68,18),
+                new BlockPos(44,68,secondZ), new BlockPos(32,72,secondZ), new BlockPos(32,72,36));
+    }
+
+    @Test void aPartialFootprintRepairStillCannotPublishTheRemainingConflict() {
+        var original = twoReturns(false, false);
+        var firstFixed = twoReturns(true, false);
+        var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(original, 5);
+        var searches = new AtomicInteger();
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(stations, 5,
+                line -> new RoadProfileRecovery.Profile(line, List.of(),
+                        line.stream().map(s -> s.middlePos().getY()).toList()),
+                (line, station, conflict, accept) -> {
+                    if (searches.incrementAndGet() == 1) assertTrue(accept.test(firstFixed));
+                }), "第二处冲突没有候选时，已经修好第一处的中间结果仍不可返回发布");
+        assertEquals(2, searches.get());
+    }
+
     @Test void initialOrdinaryProfileRejectsTightFullWidthReturnBeforePublishing() {
         // E17 第 286～301 站，中心不重合，但两条路腿的完整铺面在不同高度争用同列。
         int[][] offsets = {{0,0,0},{2,-2,0},{4,-4,0},{6,-6,0},{8,-8,-1},{6,-8,-1},
