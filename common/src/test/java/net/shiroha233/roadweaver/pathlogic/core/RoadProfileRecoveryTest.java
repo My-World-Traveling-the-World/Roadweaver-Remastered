@@ -21,6 +21,30 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
+    @Test void initialOrdinaryProfileRejectsTightFullWidthReturnBeforePublishing() {
+        // E17 第 286～301 站，中心不重合，但两条路腿的完整铺面在不同高度争用同列。
+        int[][] offsets = {{0,0,0},{2,-2,0},{4,-4,0},{6,-6,0},{8,-8,-1},{6,-8,-1},
+                {4,-10,-2},{2,-12,-3},{4,-12,-4},{6,-12,-4},{8,-14,-5},{6,-14,-6},
+                {4,-14,-6},{2,-14,-7},{0,-14,-8},{-2,-14,-7}};
+        var centers = Arrays.stream(offsets).map(p -> new BlockPos(p[0], 111 + p[2], p[1])).toList();
+        var stations = PathPostProcessor.rasterizeStations(centers, 5);
+        var profile = new RoadProfileRecovery.Profile(stations, List.of(), centers.stream().map(BlockPos::getY).toList());
+        assertNotNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), profile, 5),
+                "已有完整路幅检查应识别这个旧定稿的重叠");
+        var searches = new AtomicInteger();
+        var rejected = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(stations, 5,
+                candidate -> profile, (line, station, conflict, accept) -> searches.incrementAndGet()),
+                "首稿也必须验全路幅，失败时交回规划比选，不能等施工互相挖掉路底");
+        assertEquals(ProfileConflict.Reason.SLOPE_WINDOW, rejected.conflict().reason());
+        assertEquals(1, searches.get());
+        var finalRoad = new RoadData(5, 0, List.of(), List.of(), stations, List.of(), profile.heights(), 1, 2);
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.requireFinalFootprint(finalRoad),
+                "后续编辑过的定稿在最终返回前仍需拒绝同一完整路幅冲突");
+        var sameLevel = new RoadData(5, 0, List.of(), List.of(), stations, List.of(),
+                Collections.nCopies(stations.size(), 111), 1, 2);
+        assertDoesNotThrow(() -> RoadProfileRecovery.requireFinalFootprint(sameLevel), "同高汇入仍允许");
+    }
+
     @Test
     void aContinuousDryApproachUsesTheTunnelShellWidthAtItsMouth() {
         var centers = List.of(new BlockPos(1958, 131, -1531), new BlockPos(1958, 132, -1530),

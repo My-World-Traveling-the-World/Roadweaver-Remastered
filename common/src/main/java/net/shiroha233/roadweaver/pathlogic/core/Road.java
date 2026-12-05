@@ -686,6 +686,8 @@ public final class Road {
                 spans = rd.spans();
                 targetY = rd.targetY();
             }
+            // 流体、结构和洞口修复可能改动首稿，最终返回与发布前再验完整路幅的三维争用。
+            RoadProfileRecovery.requireFinalFootprint(rd);
             if (persistImmediately) {
                 markRoadCorridorPrepared(segments);
             }

@@ -56,11 +56,12 @@ final class RoadProfileRecovery {
     static Profile solve(List<RoadSegmentPlacement> segments, int width,
             Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing, Search search,
             Function<List<RoadSegmentPlacement>, Profile> steepApproach) {
+        Function<List<RoadSegmentPlacement>, Profile> checkedProfiles = line -> checkedProfile(profiles.apply(line), width);
         try {
-            return profiles.apply(segments);
+            return checkedProfiles.apply(segments);
         } catch (ProfileConflict.Rejected failure) {
             var conflict = failure.conflict();
-            var landingResult = tryLandings(segments, profiles, landing, conflict, profile -> true);
+            var landingResult = tryLandings(segments, checkedProfiles, landing, conflict, profile -> true);
             if (landingResult != null) return landingResult;
             var line = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
             int station = repairStation(conflict, line.size());
@@ -75,17 +76,7 @@ final class RoadProfileRecovery {
                 var rebuilt = PathMetricsOps.rasterizeLocalRepair(candidate, width);
                 if (rebuilt.isEmpty() || sameGeometry(segments, rebuilt)) return false;
                 try {
-                    var result = profiles.apply(rebuilt);
-                    if (conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
-                            && (conflict.station() == 0 || conflict.station() == line.size() - 1)) {
-                        var clash = clashAtNewFootprint(segments, result, width);
-                        if (clash != null) {
-                            Road.LOGGER.info("【拒绝村口接坡：不同路腿争用净空】 x={} z={} 站序={}/{} 施工Y={}/{}",
-                                    clash.column().getX(), clash.column().getZ(), clash.earlier(), clash.later(),
-                                    result.heights().get(clash.earlier()), result.heights().get(clash.later()));
-                            return false;
-                        }
-                    }
+                    var result = checkedProfiles.apply(rebuilt);
                     accepted.set(result);
                     return true;
                 } catch (ProfileConflict.Rejected nextConflict) {
@@ -97,13 +88,7 @@ final class RoadProfileRecovery {
             if (steepApproach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
                     && (conflict.station() == 0 || conflict.station() == line.size() - 1)) {
                 try {
-                    var profile = steepApproach.apply(segments);
-                    var clash = clashAtNewFootprint(segments, profile, width,
-                            i -> profile.segments().get(i).steepGrade());
-                    if (clash == null) return profile;
-                    Road.LOGGER.info("【高山整格接坡的路腿净空重叠】 [ROAD-STEEP-APPROACH] pos={} stations={}/{} centers={}/{} profileY={}/{} result=overlap",
-                            clash.column(), clash.earlier(), clash.later(), profile.segments().get(clash.earlier()).middlePos(),
-                            profile.segments().get(clash.later()).middlePos(), profile.heights().get(clash.earlier()), profile.heights().get(clash.later()));
+                    return checkedProfile(steepApproach.apply(segments), width);
                 } catch (ProfileConflict.Rejected rejected) {
                     Road.LOGGER.debug("【高山整格接坡未通过】 [ROAD-STEEP-APPROACH] result=rejected conflict={}", rejected.conflict());
                 }
@@ -111,6 +96,22 @@ final class RoadProfileRecovery {
             // 留下能在原粗线路上重定位的坐标，下一轮只精采确知失败的局部。
             throw new ProfileConflict.Rejected(conflict.atRepairCenter(line.get(station)));
         }
+    }
+
+    static void requireFinalFootprint(RoadData road) {
+        checkedProfile(new Profile(road.roadSegmentList(), road.spans(), road.targetY()), road.width());
+    }
+
+    private static Profile checkedProfile(Profile profile, int width) {
+        // 首稿同样可能是紧折返，不能只验改线新增的列，让施工再互相挖掉两条路腿的路底。
+        var clash = clashAtNewFootprint(List.of(), profile, width);
+        if (clash == null) return profile;
+        Road.LOGGER.info("【定稿完整路幅争用净空，交回规划比选】 [ROAD-PROFILE-FOOTPRINT] pos={} stations={}/{} profileY={}/{}",
+                clash.column(), clash.earlier(), clash.later(), profile.heights().get(clash.earlier()),
+                profile.heights().get(clash.later()));
+        throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
+                clash.later(), clash.earlier(), profile.heights().get(clash.later()),
+                profile.heights().get(clash.earlier()), clash.column()));
     }
 
     static List<RoadSegmentPlacement> markSteepStations(List<RoadSegmentPlacement> segments, List<Integer> heights) {
