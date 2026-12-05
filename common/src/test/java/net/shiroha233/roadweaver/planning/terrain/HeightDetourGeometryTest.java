@@ -2,6 +2,12 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -9,9 +15,49 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class HeightDetourGeometryTest {
+    @Test void pinnedTunnelExitUsesItsDeckHeightBeforeFilteringTerrainLayers() throws ReflectiveOperationException {
+        var route = searchPinnedTunnelExit(67);
+        assertNotNull(route, "洞口地表较低时仍应接回已定稿的半格引道，不能先被地表层范围淘汰");
+        assertEquals(new BlockPos(0, 68, 0), route.getFirst());
+        assertEquals(new BlockPos(8, 67, 0), route.getLast());
+        assertTrue(route.subList(0, route.size() - 1).stream().allMatch(p -> p.getY() == 68));
+    }
+
+    @Test void pinnedTunnelExitStillRejectsAnUnreachableGrade() throws ReflectiveOperationException {
+        assertNull(searchPinnedTunnelExit(71), "固定端点也必须通过原有每水平格最多升一格限制");
+    }
+
+    private static List<BlockPos> searchPinnedTunnelExit(int exitY) throws ReflectiveOperationException {
+        var backend = new AccurateHeightBackend() {
+            @Override public java.util.Map<Long, AccurateHeightChunk> sampleChunks(java.util.Collection<Long> keys) {
+                throw new AssertionError("该局部窗口应按请求列采样");
+            }
+            @Override public java.util.Map<Long, AccurateHeightSample> samplePositions(java.util.Collection<BlockPos> positions) {
+                var result = new java.util.HashMap<Long, AccurateHeightSample>();
+                for (var pos : positions) {
+                    int terrainY = pos.getX() == 8 ? 64 : 100;
+                    result.put(AccurateHeightSample.key(pos.getX(), pos.getZ()),
+                            new AccurateHeightSample(terrainY, terrainY, terrainY));
+                }
+                return result;
+            }
+            @Override public String backendName() { return "pinned-tunnel-exit"; }
+        };
+        // 复用正式采样缓存，只替换地形读口，避免为测试扩大生产构造器的可见范围。
+        var constructor = AccurateHeightSampler.class.getDeclaredConstructor(ServerLevel.class, AccurateHeightBackend.class);
+        constructor.setAccessible(true);
+        var sampler = constructor.newInstance(null, backend);
+        var path = List.of(new BlockPos(0, 68, 0), new BlockPos(8, exitY, 0));
+        return LocalRouteSearch.searchLocalRoute(path, sampler, new PathfindingCostConfig(), 4,
+                (from, to) -> from.getZ() != 0 || to.getZ() != 0 || to.getX() <= from.getX()
+                        || to.getX() != 8 && to.getY() != 68,
+                2, true, 0, null, 60, null, false, false, 5);
+    }
+
     @Test void deepTunnelOnlyEnumeratesReachableHeightsWithoutChangingTheOriginalLayerOrder() {
         for (int ground : new int[]{-50,64,309}) for (int step : new int[]{1,2,4}) {
             for (int floor : new int[]{Integer.MIN_VALUE,-64,12}) for (int current : new int[]{-60,66,141,300}) {

@@ -411,6 +411,8 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         if (startY == null || goalY == null) return null;
         // 完整路幅冲突可能发生在深洞内，修复必须接回已定稿路面，不能重新吸到山顶。
         if (allowTunnel && roadWidth > 0) {
+            LOGGER.info("【局部洞内候选固定定稿接坡】 [ROAD-LOCAL-ENDPOINTS] start={} goal={} sampledY={}/{} floor={} step={}",
+                    start, goal, startY, goalY, tunnelFloorY, step);
             startY = start.getY();
             goalY = goal.getY();
         }
@@ -477,13 +479,15 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                         && isWetColumn(samples.get(AccurateHeightSample.key(nextX, nextZ)))) {
                     continue;
                 }
-                int[] candidateYs = allowTunnel
-                        ? reachableTunnelHeights(terrainY, step, tunnelFloorY, current.y(),
-                                (int) Math.floor(Math.hypot(nextX - current.x(), nextZ - current.z())))
-                        : new int[]{terrainY};
+                int[] candidateYs;
+                // 固定接坡可能高于本列地表；先取定稿高程，再由下面的坡度与占地检查验收。
+                if (nextX == goalX && nextZ == goalZ) candidateYs = new int[]{goalY};
+                else if (nextX == startX && nextZ == startZ) candidateYs = new int[]{startY};
+                else candidateYs = allowTunnel
+                            ? reachableTunnelHeights(terrainY, step, tunnelFloorY, current.y(),
+                                    (int) Math.floor(Math.hypot(nextX - current.x(), nextZ - current.z())))
+                            : new int[]{terrainY};
                 for (int nextY : candidateYs) {
-                    if (nextX == goalX && nextZ == goalZ) nextY = goalY;
-                    if (nextX == startX && nextZ == startZ) nextY = startY;
                 double horizontal = Math.hypot(nextX - current.x(), nextZ - current.z());
                 int rise = Math.abs(nextY - current.y());
                 if (rise > Math.floor(horizontal)) continue;
