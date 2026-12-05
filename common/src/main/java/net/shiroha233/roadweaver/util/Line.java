@@ -99,7 +99,6 @@ public class Line {
     /** 桥梁发布曲线前补齐取整拉开的同高相邻列。每个补列只有一个施工站作者。 */
     public void connectRoadDeck(List<List<BlockPos>> stations, List<BlockPos> centers,
                                 int[] heights, int first, int last) {
-        if (!isCurved()) return;
         var original = new HashSet<BlockPos>();
         var mapped = new HashSet<BlockPos>();
         for (int i = first; i <= last; i++) {

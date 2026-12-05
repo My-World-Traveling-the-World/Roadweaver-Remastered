@@ -37,6 +37,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </ol>
  */
 final class BridgeDeckGeometryTest {
+    @Test
+    void shortBridgePublishesItsNonlinearDeckProfileToEveryTemplateColumn() {
+        var centers = java.util.stream.IntStream.range(0, 24).mapToObj(i -> new BlockPos(i, 64, i / 2)).toList();
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p.atY(0)))).toList();
+        int[] heights = java.util.stream.IntStream.range(0, centers.size()).map(i -> i < 4 || i >= 20 ? 64 : 65).toArray();
+        boolean[] mask = new boolean[stations.size()];
+        java.util.Arrays.fill(mask, true);
+        var bridge = new BridgeSegment(mask, stations, heights);
+        var line = bridge.getLine(0);
+        assertFalse(line.isCurved());
+        for (int i = 0; i < stations.size(); i++) {
+            var center = centers.get(i);
+            assertEquals(heights[i], line.roadDeckHeight(center.getX(), center.getZ(), Integer.MIN_VALUE),
+                    "短桥模板也须消费逐站定稿高程，不能只插值两端 station=" + i);
+            assertTrue(line.roadDeckJoins(stations.get(i).positions()).isEmpty(), "直线映射没有新增平面补列");
+        }
+    }
+
 
     @Test
     void connectsOriginalAdjacentDeckColumnsAcrossTheHistoricCurveRoundingSeam() {

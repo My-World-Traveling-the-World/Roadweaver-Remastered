@@ -40,14 +40,13 @@ public class BridgeSegment {
             while (i < segments.size() && isBridge[i]) i++;
             int last = i - 1;
             var line = spanLine(center(segments, targetY, first), center(segments, targetY, last));
-            if (line.isCurved()) {
-                if (footprints == null) {
-                    footprints = segments.stream().map(RoadSegmentPlacement::positions).toList();
-                    centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
-                }
-                line.connectRoadDeck(footprints, centers, targetY != null && targetY.length == segments.size() ? targetY : null,
-                        first, last);
+            if (footprints == null) {
+                footprints = segments.stream().map(RoadSegmentPlacement::positions).toList();
+                centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
             }
+            // 短桥也会起拱或接坡，模板不能用两端弦高替代逐站定稿。
+            line.connectRoadDeck(footprints, centers, targetY != null && targetY.length == segments.size() ? targetY : null,
+                    first, last);
             // 连续桥段共享同一条曲线，查询不再遍历所有桥段或装箱站号。
             Arrays.fill(linesByStation, first, last + 1, line);
             landing[first] = true;
