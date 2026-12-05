@@ -5,7 +5,10 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.core.BlockPos;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 线段几何计算，提供最近点投影和 Frenet 标架
@@ -15,6 +18,7 @@ public class Line {
     private final Vec3 start;
     private final Vec3 end;
     private final double horizontalBend;
+    private final Map<List<BlockPos>, List<BlockPos>> roadDeckJoins = new IdentityHashMap<>();
     private volatile double measuredLength = -1.0D;
 
     public Line(Vec3 start, Vec3 end) {
@@ -80,7 +84,55 @@ public class Line {
         if (positions == null || positions.isEmpty() || !isCurved()) return positions;
         List<BlockPos> mapped = new ArrayList<>(positions.size());
         for (BlockPos position : positions) mapped.add(mapRoadPosition(position));
+        mapped.addAll(roadDeckJoins(positions));
         return mapped;
+    }
+
+    public List<BlockPos> roadDeckJoins(List<BlockPos> positions) {
+        return roadDeckJoins.getOrDefault(positions, List.of());
+    }
+
+    /** 桥梁发布曲线前补齐取整拉开的同高相邻列。每个补列只有一个施工站作者。 */
+    public void connectRoadDeck(List<List<BlockPos>> stations, int[] heights, int first, int last) {
+        if (!isCurved()) return;
+        var original = new HashSet<BlockPos>();
+        var mapped = new HashSet<BlockPos>();
+        for (int i = first; i <= last; i++) {
+            int height = heights == null ? 0 : heights[i];
+            for (BlockPos column : stations.get(i)) {
+                if (column == null) continue;
+                BlockPos at = column.atY(height);
+                original.add(at);
+                mapped.add(mapRoadPosition(at));
+            }
+        }
+        for (int i = first; i <= last; i++) {
+            int height = heights == null ? 0 : heights[i];
+            var columns = stations.get(i);
+            var added = new ArrayList<BlockPos>();
+            for (BlockPos column : columns) {
+                if (column == null) continue;
+                BlockPos at = column.atY(height);
+                if (original.contains(at.east())) joinDeckPair(at, at.east(), true, mapped, added);
+                if (original.contains(at.south())) joinDeckPair(at, at.south(), false, mapped, added);
+            }
+            if (!added.isEmpty()) roadDeckJoins.put(columns, List.copyOf(added));
+        }
+    }
+
+    private void joinDeckPair(BlockPos a, BlockPos b, boolean alongX,
+            java.util.Set<BlockPos> mapped, List<BlockPos> added) {
+        BlockPos from = mapRoadPosition(a), to = mapRoadPosition(b);
+        int dx = to.getX() - from.getX(), dz = to.getZ() - from.getZ();
+        if (Math.abs(dx) + Math.abs(dz) <= 1) return;
+        // 先沿原相邻边，再补侧向台阶。原桥面已有的体素继续由原站铺设。
+        int x = from.getX(), z = from.getZ();
+        while (x != to.getX() || z != to.getZ()) {
+            if (x != to.getX() && (alongX || z == to.getZ())) x += Integer.signum(dx);
+            else z += Integer.signum(dz);
+            var join = new BlockPos(x, from.getY(), z);
+            if (mapped.add(join)) added.add(join);
+        }
     }
 
     public record ParameterRange(double first, double last) {}

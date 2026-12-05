@@ -38,6 +38,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class BridgeDeckGeometryTest {
 
+    @Test
+    void connectsOriginalAdjacentDeckColumnsAcrossTheHistoricCurveRoundingSeam() {
+        var start = new BlockPos(-2282, 65, 735);
+        var west = new BlockPos(-2277, 65, 780);
+        var east = new BlockPos(-2277, 65, 781);
+        var end = new BlockPos(-1652, 65, 1091);
+        var stations = List.of(start, west, east, end).stream()
+                .map(pos -> new RoadSegmentPlacement(pos, List.of(pos.atY(0)))).toList();
+        var geometry = new BridgeSegment(new boolean[]{true, true, true, true}, stations, new int[]{65, 65, 65, 65});
+        var line = geometry.getLine(1);
+        assertEquals(west.atY(0), line.mapRoadPosition(west.atY(0)));
+        assertEquals(east.south().atY(0), line.mapRoadPosition(east.atY(0)));
+        assertEquals(List.of(east), line.roadDeckJoins(stations.get(1).positions()));
+        assertTrue(line.mapRoadPositions(stations.get(1).positions()).contains(east));
+        assertTrue(line.roadDeckJoins(stations.get(2).positions()).isEmpty());
+    }
+
     // ---------------- BridgeDeckProfile ----------------
 
     @Test

@@ -32,6 +32,7 @@ import java.util.List;
 
 /** 沿既有路线程序化建木桥，不把模板外围地形向下投影成填土。 */
 public final class BridgeBuilder {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("roadweaver");
     private static final int BODY_PERIOD = 7;
     private static final int SUPPORT_PHASE = 3;
 
@@ -100,6 +101,8 @@ public final class BridgeBuilder {
         if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.BRIDGE, middle.getX(), middle.getY(), middle.getZ())) return false;
         // 宽墩仍由原中心块布置一次。把它和甲板一起裁列会丢失伸出路幅的支撑。
         boolean ownsPier = placePier && context.writes(middle);
+        var joins = geometryLine == null ? List.<BlockPos>of() : geometryLine.roadDeckJoins(seg.positions());
+        var localJoins = joins.isEmpty() ? joins : joins.stream().filter(context::writes).toList();
         if (geometryLine != null && geometryLine.isCurved()) {
             seg = new RoadSegmentPlacement(
                     geometryLine.mapRoadPosition(seg.middlePos()),
@@ -109,6 +112,15 @@ public final class BridgeBuilder {
             next = geometryLine.mapRoadPosition(next);
         }
         int deckBlockY = deckSurfaceY - 1;
+        for (var join : localJoins) {
+            BlockPos deck = join.atY(deckBlockY);
+            if (world.isOutsideBuildHeight(deck) || isWallOwned(deck)
+                    || RoadConstructionSafety.isProtectedExactConstructionBlock(world, deck, road)) {
+                LOGGER.warn("【弯桥接缝补列被保护阻挡】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} pos={} result=protected",
+                        road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(deck), deck);
+                return false;
+            }
+        }
         int[] edgeRange = edgeProjectionRange(seg, prev, next);
 
         // 0.9.005：桥面净空按「隧道净空」取（默认 5，可用 bridge.clearHeight 覆盖）。
@@ -142,7 +154,14 @@ public final class BridgeBuilder {
             }
             return true;
         }
-        if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, headroom, forced)) return false;
+        if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, headroom, forced)) {
+            if (!localJoins.isEmpty()) {
+                var first = localJoins.getFirst().atY(deckBlockY);
+                LOGGER.warn("【弯桥接缝净空拒建】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} first={} columns={} result=headroom_blocked",
+                        road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(first), first, localJoins.size());
+            }
+            return false;
+        }
 
         for (BlockPos widthPos : seg.positions()) {
             int projection = edgeProjection(widthPos, prev, next);
@@ -150,7 +169,18 @@ public final class BridgeBuilder {
             BlockPos deckPos = new BlockPos(widthPos.getX(), deckBlockY, widthPos.getZ());
             // 材质仍用完整横断面计算。先裁列再计算会在中间造出额外的边栏。
             if (!context.writes(deckPos) || isWallOwned(deckPos)) continue;
-            world.setBlock(deckPos, deckState(bridgePhase, widthSlot, palette), 3);
+            boolean join = joins.contains(widthPos);
+            world.setBlock(deckPos, join ? palette.deck() : deckState(bridgePhase, widthSlot, palette), 3);
+            if (join && !world.getBlockState(deckPos).isFaceSturdy(world, deckPos, Direction.UP)) {
+                LOGGER.warn("【弯桥接缝桥板未落块】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} pos={} result=missing_deck",
+                        road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(deckPos), deckPos);
+                return false;
+            }
+        }
+        if (!localJoins.isEmpty()) {
+            var first = localJoins.getFirst().atY(deckBlockY);
+            LOGGER.info("【弯桥接缝桥板已补齐】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} first={} columns={} result=placed",
+                    road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(first), first, localJoins.size());
         }
         // 水廊侧面要留出封水玻璃，不能沿用露天桥的削坡和支撑步骤。
         if (submerged) {
@@ -170,7 +200,7 @@ public final class BridgeBuilder {
             BlockState rail = Math.floorMod(bridgePhase, BODY_PERIOD) == SUPPORT_PHASE
                     ? palette.accentRail()
                     : palette.rail();
-            placeRails(world, road, seg, middle, prev, next, deckBlockY, rail, context);
+            placeRails(world, road, seg, middle, prev, next, deckBlockY, rail, context, joins);
         }
 
         if (ownsPier) placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette);
@@ -307,7 +337,8 @@ public final class BridgeBuilder {
             BlockPos next,
             int deckBlockY,
             BlockState rail,
-            BridgeSegmentPlanner.Context context
+            BridgeSegmentPlanner.Context context,
+            List<BlockPos> joins
     ) {
         int[] range = edgeProjectionRange(seg, prev, next);
         if (range[0] == range[1]) {
@@ -315,6 +346,7 @@ public final class BridgeBuilder {
         }
         BlockState connectedRail = withRailConnections(rail, middle, prev, next);
         for (BlockPos pos : seg.positions()) {
+            if (joins.contains(pos)) continue;
             int projection = edgeProjection(pos, prev, next);
             if (projection != range[0] && projection != range[1]) {
                 continue;

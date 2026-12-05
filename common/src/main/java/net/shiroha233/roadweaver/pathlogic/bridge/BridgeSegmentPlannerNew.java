@@ -152,6 +152,9 @@ public final class BridgeSegmentPlannerNew {
             BlockPos previous,
             int deckY,
             boolean landingStation) {
+        // 补列需要完整桥板，模板曲线上的装饰体素不能替代这一列。
+        if (line.roadDeckJoins(segment.positions()).stream().anyMatch(
+                column -> ChunkPos.asLong(column) == currentChunk.toLong())) return PlacementResult.NO_DECK;
         double bridgeLength = line.getTotalLength();
         BridgeTemplate bridge = access.template(stableBridgeSeed(line));
         if (bridge == null) {
@@ -485,7 +488,9 @@ public final class BridgeSegmentPlannerNew {
         // 预测和施工用同一口径判断每个区块是否真正有甲板，再决定是否需要验收程序桥。
         boolean wetAbutment = touchesAbutment(bridge, projection) && access.isOpenWater(middle);
         ChunkPos centerChunk = new ChunkPos(middle);
-        return planChunks(bridge, projection, deckY, wetAbutment, centerChunk, footprint, landingStation);
+        Set<Long> joins = new HashSet<>();
+        for (var column : line.roadDeckJoins(segment.positions())) joins.add(ChunkPos.asLong(column));
+        return planChunks(bridge, projection, deckY, wetAbutment, centerChunk, footprint, landingStation, joins);
     }
 
     private static boolean touchesAbutment(BridgeTemplate bridge, List<ProjectedColumn> projection) {
@@ -498,7 +503,7 @@ public final class BridgeSegmentPlannerNew {
     }
 
     private static PlannedBridge planChunks(BridgeTemplate bridge, List<ProjectedColumn> projection, int deckY,
-            boolean wetAbutment, ChunkPos centerChunk, DeckFootprint footprint, boolean landingStation) {
+            boolean wetAbutment, ChunkPos centerChunk, DeckFootprint footprint, boolean landingStation, Set<Long> joins) {
         Map<Long, List<ProjectedColumn>> columnsByChunk = new HashMap<>();
         for (ProjectedColumn column : projection) {
             long chunk = ChunkPos.asLong(column.x() >> 4, column.z() >> 4);
@@ -511,6 +516,7 @@ public final class BridgeSegmentPlannerNew {
         };
         boolean centerChunkHandles = false;
         for (var entry : columnsByChunk.entrySet()) {
+            if (joins.contains(entry.getKey())) continue;
             int before = blocks.size();
             boolean ownsDeck = footprint.chunks().contains(entry.getKey());
             boolean hasAbutment = touchesAbutment(bridge, entry.getValue());
@@ -679,9 +685,8 @@ public final class BridgeSegmentPlannerNew {
         Set<Long> chunks = new HashSet<>();
         if (segment != null && segment.positions() != null) {
             // 只承认与程序桥和净空一致的弯后占地，原弦线不会落甲板。
-            for (BlockPos position : segment.positions()) {
-                if (position == null) continue;
-                BlockPos mapped = line.mapRoadPosition(position);
+            for (BlockPos mapped : line.mapRoadPositions(segment.positions())) {
+                if (mapped == null) continue;
                 columns.add(columnKey(mapped.getX(), mapped.getZ()));
                 chunks.add(ChunkPos.asLong(mapped));
             }

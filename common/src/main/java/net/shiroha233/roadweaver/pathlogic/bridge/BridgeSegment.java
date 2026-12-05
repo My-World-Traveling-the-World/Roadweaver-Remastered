@@ -31,12 +31,18 @@ public class BridgeSegment {
     public BridgeSegment(boolean[] isBridge, List<RoadSegmentPlacement> segments, int[] targetY) {
         linesByStation = new Line[segments.size()];
         landing = new boolean[segments.size()];
+        List<List<BlockPos>> footprints = null;
         for (int i = 0; i < segments.size();) {
             if (!isBridge[i]) { i++; continue; }
             int first = i;
             while (i < segments.size() && isBridge[i]) i++;
             int last = i - 1;
             var line = spanLine(center(segments, targetY, first), center(segments, targetY, last));
+            if (line.isCurved()) {
+                if (footprints == null) footprints = segments.stream().map(RoadSegmentPlacement::positions).toList();
+                line.connectRoadDeck(footprints, targetY != null && targetY.length == segments.size() ? targetY : null,
+                        first, last);
+            }
             // 连续桥段共享同一条曲线，查询不再遍历所有桥段或装箱站号。
             Arrays.fill(linesByStation, first, last + 1, line);
             landing[first] = true;
@@ -118,9 +124,13 @@ public class BridgeSegment {
         var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
         var ranges = forIndex ? BridgeRangeCalculator.indexRanges(centers, road.spans())
                 : BridgeRangeCalculator.compute(centers, road.spans()).mergedRanges();
+        var footprints = segments.stream().map(RoadSegmentPlacement::positions).toList();
+        int[] heights = road.targetY().size() == segments.size()
+                ? road.targetY().stream().mapToInt(Integer::intValue).toArray() : null;
         for (int[] range : ranges) {
             var line = spanLine(centers.get(range[0]).getCenter(), centers.get(range[1]).getCenter());
             boolean curved = line.isCurved();
+            if (curved) line.connectRoadDeck(footprints, heights, range[0], range[1]);
             for (int i = range[0]; i <= range[1]; i++) {
                 var original = segments.get(i).positions();
                 var columns = curved ? line.mapRoadPositions(original) : original;
@@ -168,8 +178,8 @@ public class BridgeSegment {
     /** 用弯后完整甲板判水，让保护终验和各施工区块共享横断面。 */
     public static boolean submerged(RoadSegmentPlacement station, Line line, int deckY, BridgeConstructionWater water) {
         boolean curved = line != null && line.isCurved();
-        for (BlockPos raw : station.positions()) {
-            if (water.covers(curved ? line.mapRoadPosition(raw) : raw, deckY - 1)) return true;
+        for (BlockPos column : curved ? line.mapRoadPositions(station.positions()) : station.positions()) {
+            if (water.covers(column, deckY - 1)) return true;
         }
         return false;
     }

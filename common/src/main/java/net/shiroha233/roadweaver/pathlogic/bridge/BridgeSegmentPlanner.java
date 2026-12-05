@@ -55,9 +55,8 @@ public final class BridgeSegmentPlanner {
         public boolean hasLocalDeck(RoadSegmentPlacement station, Line line) {
             if (!sharedGeometry) return false;
             // 有实际甲板才补做桥。模板投影只擦到本块外侧时，不借机清理自然地形。
-            for (BlockPos original : station.positions()) {
-                BlockPos mapped = line == null || !line.isCurved() ? original : line.mapRoadPosition(original);
-                if (writes(mapped)) return true;
+            for (BlockPos column : line == null ? station.positions() : line.mapRoadPositions(station.positions())) {
+                if (writes(column)) return true;
             }
             return false;
         }
@@ -114,8 +113,8 @@ public final class BridgeSegmentPlanner {
             for (int local = 0; local < count; local++) {
                 int index = stationAt.applyAsInt(local);
                 var line = geometry.getLine(index);
-                for (BlockPos original : stations.get(index).positions()) {
-                    BlockPos column = line == null || !line.isCurved() ? original : line.mapRoadPosition(original);
+                var original = stations.get(index).positions();
+                for (BlockPos column : line == null ? original : line.mapRoadPositions(original)) {
                     int x = column.getX() - baseX, z = column.getZ() - baseZ;
                     if (x >= 0 && x < 16 && z >= 0 && z < 16) columns.set(z * 16 + x);
                 }
