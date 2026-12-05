@@ -364,6 +364,52 @@ public final class DiagonalPavementGameTest implements FabricGameTest {
     }
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void mixedDiagonalRisePavesTheIntermediateHeightAcrossChunks(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var north = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(2176, 0, -2176));
+        var south = new ChunkPos(north.x, north.z + 1);
+        level.getChunk(north.x, north.z);
+        level.getChunk(south.x, south.z);
+        int height = level.getMinBuildHeight() + 16;
+        var low = new BlockPos(north.getMinBlockX() + 8, height, south.getMinBlockZ());
+        var high = low.offset(-1, 2, -2);
+        // 历史 E17 的 243、244 站之间每个中间列分别由前后站持有。
+        var centers = List.of(low.south(2), low.south(), low, high, high.offset(-2, -1, -2),
+                high.offset(-4, -1, -4));
+        var sections = new java.util.ArrayList<>(PathPostProcessor.rasterizeStations(centers, 5));
+        sections.set(2, new RoadSegmentPlacement(low, List.of(low, low.east(), low.west(), low.north(), low.north().east())));
+        sections.set(3, new RoadSegmentPlacement(high,
+                List.of(high, high.east(), high.west(), high.south(), high.south().west())));
+        for (var section : sections) {
+            for (var column : section.positions()) {
+                for (int y = height - 3; y <= height + 7; y++) level.setBlock(column.atY(y),
+                        (y < height ? Blocks.STONE : Blocks.AIR).defaultBlockState(), 2);
+            }
+        }
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), sections, List.of(),
+                centers.stream().map(BlockPos::getY).toList(), 2011L, 2012L);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            RoadShardStorage.addRoads(level, List.of(road));
+            PathFeature.replayLoadedChunk(level, south, 41);
+            PathFeature.replayLoadedChunk(level, north, 41);
+            if (!RoadConstructionLedger.isComplete(level, north, fingerprint)
+                    || !RoadConstructionLedger.isComplete(level, south, fingerprint)) helper.fail("斜坡两侧区块应完工");
+            var walk = List.of(low, low.north().above(), high.south().below(), high);
+            for (var surface : walk) {
+                if (!level.getBlockState(surface.below()).is(Blocks.STONE_BRICKS)
+                        || !level.isEmptyBlock(surface) || !level.isEmptyBlock(surface.above())) {
+                    helper.fail("一乘二斜坡缺少中间铺面或净空 " + surface);
+                }
+            }
+        } finally {
+            RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void twoDiagonalDropsFromTheMouthHaveContinuousHalfSteps(GameTestHelper helper) {
         var level = helper.getLevel();
         var east = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(768, 0, 768));

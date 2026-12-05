@@ -39,9 +39,9 @@ final class DiagonalPavement {
         int dx = Math.abs(first.getX() - second.getX());
         int dz = Math.abs(first.getZ() - second.getZ());
         long rise = Math.abs((long) profile[edge + 1] - profile[edge]);
-        // 两格斜升仍只用于普通路和洞口向地表的过渡。
+        // 稀疏的斜向定稿可能在一轴走一格、另一轴走两格。逐列投影可在两站之间铺出中间高度。
         if (tunnel && masks.tunnelAt(edge) && masks.tunnelAt(edge + 1)) return false;
-        return dx == 2 && dz == 2 && rise == 2;
+        return Math.max(dx, dz) == 2 && Math.min(dx, dz) >= 1 && rise == 2;
     }
 
     private static boolean unitPortalEdge(int edge, List<BlockPos> centers, int[] profile,
