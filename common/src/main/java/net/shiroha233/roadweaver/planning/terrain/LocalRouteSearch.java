@@ -189,6 +189,14 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
                                                   int tunnelFloorY,
                                                   BlockPos conflictCenter,
                                                   boolean localStructureDetour) {
+        return findLocalRoute(original, sampler, config, searchMarginBlocks, obstacle, step, allowTunnel,
+                structureClearance, conflictBox, tunnelFloorY, conflictCenter, localStructureDetour, 0);
+    }
+
+    static List<BlockPos> findLocalRoute(List<BlockPos> original, AccurateHeightSampler sampler,
+            PathfindingCostConfig config, int searchMarginBlocks, EdgeObstacle obstacle, int step,
+            boolean allowTunnel, int structureClearance, BoundingBox conflictBox, int tunnelFloorY,
+            BlockPos conflictCenter, boolean localStructureDetour, int roadWidth) {
         // 0.9.011：陆路闸门。先只走陆路（湿列整列禁行）；只要绕行长度不超过直连距离的
         // landDetourFactor 倍，就直接采用它 —— 这就是「河边走没事，只有实在绕行太远才架桥」。
         // 没有水的时候这一趟的结果与放开水面完全相同，所以不产生额外的搜索代价。
@@ -206,7 +214,7 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
             List<BlockPos> land = searchLocalRoute(original, sampler, config, searchMarginBlocks,
                     obstacle, step, allowTunnel, structureClearance, conflictBox, tunnelFloorY,
-                    conflictCenter, localStructureDetour, true);
+                    conflictCenter, localStructureDetour, true, roadWidth);
             double direct = horizontalDistance(original.get(0), original.get(original.size() - 1));
             // 基准取两支的较松者，缺一不可：
             //  ① 相对直连距离 —— 「绕行」的直观含义，direct 给 8 格下限防退化窗口；
@@ -243,7 +251,7 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
         }
         return searchLocalRoute(original, sampler, config, searchMarginBlocks, obstacle, step,
                 allowTunnel, structureClearance, conflictBox, tunnelFloorY, conflictCenter,
-                localStructureDetour, false);
+                localStructureDetour, false, roadWidth);
     }
 
     /** 0.9.011：单趟 A* 本体。{@code wetBlocked=true} 时湿列整列禁行，供陆路闸门使用。 */
@@ -259,7 +267,8 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
                                                   int tunnelFloorY,
                                                   BlockPos conflictCenter,
                                                   boolean localStructureDetour,
-                                                  boolean wetBlocked) {
+                                                  boolean wetBlocked,
+                                                  int roadWidth) {
         step = Math.max(1, step);
         LAST_LOCAL_SEARCH_DIAG.remove();
         BlockPos start = original.get(0);
@@ -408,6 +417,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         open.add(first);
         best.put(first.key(), 0.0D);
         int expanded = 0;
+        int footprintPruned = 0;
         while (!open.isEmpty() && expanded < expandedStateLimit
                 && System.nanoTime() < searchDeadlineNanos) {
             Node current = open.poll();
@@ -423,6 +433,8 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 // 0.9.062（①）：steep/factor 是这一趟真正用的那两个数。
                 recordLengthCapDiag(lengthBound, lengthFactor, steepChord, chord, originalLength,
                         routeLength(route), prunedByLength, expanded, true);
+                if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} expanded={} result=found",
+                        roadWidth, footprintPruned, expanded);
                 return route;
             }
             expanded++;
@@ -474,6 +486,10 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 double nextLength = current.length() + horizontal;
                 if (lengthBoundPrune && nextLength + remaining - lengthSlack > lengthBound) {
                     prunedByLength++;
+                    continue;
+                }
+                if (roadWidth > 0 && foldConflicts(current, nextX, nextY, nextZ, roadWidth, allowTunnel)) {
+                    footprintPruned++;
                     continue;
                 }
                 BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
@@ -534,6 +550,29 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 localStructureDetour, searchStartedAt, false, budgetExhausted, prunedByLength);
         recordLengthCapDiag(lengthBound, lengthFactor, steepChord, chord, originalLength, -1.0D,
                 prunedByLength, expanded, false);
+        if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} expanded={} result=no_path",
+                roadWidth, footprintPruned, expanded);
         return null;
+    }
+
+    static boolean foldConflicts(Node current, int nextX, int nextY, int nextZ, int width, boolean tunnel) {
+        int lowX = Math.min(current.x(), nextX), highX = Math.max(current.x(), nextX);
+        int lowZ = Math.min(current.z(), nextZ), highZ = Math.max(current.z(), nextZ);
+        int lowY = Math.min(current.y(), nextY), highY = Math.max(current.y(), nextY);
+        double length = current.length() + Math.hypot(nextX - current.x(), nextZ - current.z());
+        for (Node node = current.parent(); node != null; node = node.parent()) {
+            Node before = node.parent() == null ? node : node.parent();
+            if (Math.max(node.x(), before.x()) + width < lowX || Math.min(node.x(), before.x()) - width > highX
+                    || Math.max(node.z(), before.z()) + width < lowZ || Math.min(node.z(), before.z()) - width > highZ) continue;
+            int oldLow = Math.min(node.y(), before.y()), oldHigh = Math.max(node.y(), before.y());
+            if (Math.max(highY, oldHigh) - Math.min(lowY, oldLow) < 2) continue;
+            if (tunnel && Math.max(lowY, oldLow) - Math.min(highY, oldHigh) >= CoarseHeightAwarePlanner.foldClearance()) continue;
+            // 连续坡面允许共列，绕出一个路幅再折回时须把施工高度一同计入。
+            double chord = Math.hypot(nextX - node.x(), nextZ - node.z());
+            if (length - node.length() <= chord + width) continue;
+            if (CoarseHeightAwarePlanner.withinRoadWidth(current.x(), current.z(), nextX, nextZ,
+                    before.x(), before.z(), node.x(), node.z(), width)) return true;
+        }
+        return false;
     }
 }

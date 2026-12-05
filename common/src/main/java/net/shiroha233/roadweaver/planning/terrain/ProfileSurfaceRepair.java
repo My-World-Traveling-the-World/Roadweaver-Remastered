@@ -51,7 +51,7 @@ public final class ProfileSurfaceRepair {
                 var exclude = from < station && station < to ? awayFromColumn(path.get(station), window.exclusion())
                         : AccurateGradeRepairPlanner.EdgeObstacle.NONE;
                 replacement = LocalRouteSearch.findLocalRoute(original, sampler, repairConfig,
-                        radius, exclude, step, false, 0, null, Integer.MIN_VALUE, center);
+                        radius, exclude, step, false, 0, null, Integer.MIN_VALUE, center, false, width);
             }
             String searchDiag = SearchBudgetPolicy.consumeLocalSearchDiag();
             String verdict = replacement == null ? "no_candidate" : "length_rejected";

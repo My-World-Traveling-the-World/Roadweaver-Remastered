@@ -12,6 +12,27 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class HeightDetourGeometryTest {
+    @Test void localExpansionRejectsATightClimbingReturnButKeepsNormalAndSeparatedLegs() {
+        var tight = nodePath(new int[][]{{0,64,0},{8,64,0},{8,65,2},{6,66,2}});
+        assertTrue(LocalRouteSearch.foldConflicts(tight, 4,67,2,5,false), "整幅路尚未留足折返间距，不能只检查中心是否重合");
+        var ordinary = nodePath(new int[][]{{0,64,0},{2,64,0},{4,65,2}});
+        assertFalse(LocalRouteSearch.foldConflicts(ordinary, 6,65,4,5,false), "同一接坡的正常共列继续放行");
+        var wide = nodePath(new int[][]{{0,64,0},{8,64,0},{8,65,10},{6,66,10}});
+        assertFalse(LocalRouteSearch.foldConflicts(wide, 4,67,10,5,false), "有完整横向空间的折返不应被禁止");
+        var upper = nodePath(new int[][]{{0,64,0},{20,64,0},{20,82,10},{4,84,2}});
+        assertFalse(LocalRouteSearch.foldConflicts(upper, 2,84,2,5,true), "洞身之间已有足够净空时允许立体经过");
+    }
+
+    private static AccurateGradeRepairPlanner.Node nodePath(int[][] points) {
+        AccurateGradeRepairPlanner.Node last = null;
+        double length = 0;
+        for (var p : points) {
+            if (last != null) length += Math.hypot(p[0] - last.x(), p[2] - last.z());
+            last = new AccurateGradeRepairPlanner.Node(p[0],p[1],p[2],0,0,length,0,0,last);
+        }
+        return last;
+    }
+
     @Test
     void shardedHairpinCannotLoseItsSectionDirection() {
         // 复现固定路线实测的 375..378 站，第二次经过的路面比第一次低两格。
