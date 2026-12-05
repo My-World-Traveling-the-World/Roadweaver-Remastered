@@ -73,6 +73,62 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
     }
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void refitCanRouteAroundLavaFoundBeyondTheFirstDetour(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(1856, 0, -1856));
+        int length = 96;
+        for (int i = 0; i <= length / 16; i++) level.getChunk(chunk.x + i, chunk.z);
+        int y = level.getMinBuildHeight() + 25;
+        var start = new BlockPos(chunk.getMinBlockX() + 1, y, chunk.getMinBlockZ() + 7);
+        var centers = IntStream.range(0, length).mapToObj(start::east).toList();
+        var sections = PathPostProcessor.rasterizeStations(centers, 3);
+        var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(),
+                sections, List.of(), centers.stream().map(BlockPos::getY).toList(), 1951L, 1952L);
+        int first = 28, second = 66;
+        var firstLava = centers.get(first);
+        var refitLava = centers.get(second).below(2);
+        level.setBlock(firstLava, Blocks.LAVA.defaultBlockState(), 2);
+        level.setBlock(refitLava, Blocks.LAVA.defaultBlockState(), 2);
+        try {
+            var cache = new TerrainSamplingCache();
+            FinalRoadWaterValidator.WaterValidation verify = candidate ->
+                    FinalRoadWaterValidator.validate(level, candidate, cache, null);
+            var failure = verify.validate(road);
+            if (failure.collision() == null || !firstLava.equals(failure.collision().position())) {
+                helper.fail("原剖面应先撞到第一段岩浆");
+            }
+            var profile = IntStream.range(0, length)
+                    .map(i -> y - Math.max(0, 2 - Math.abs(i - second) / 2)).boxed().toList();
+            var detour = LoadedFluidRoadRepair.tryRepair(road, failure, 4, verify, (base, candidate) -> {
+                // 第一段旁路的降坡延伸到后方引道，使原路面以下的岩浆进入施工净空。
+                if (base != road) {
+                    if (!base.targetY().equals(profile) || !candidate.targetY().equals(profile)) {
+                        helper.fail("后续窗口应以上一段拟合后的剖面为基线");
+                    }
+                    return candidate;
+                }
+                var fitted = new RoadData(candidate.width(), candidate.roadType(), candidate.materials(),
+                        candidate.slabMaterials(), candidate.roadSegmentList(), candidate.spans(), profile,
+                        candidate.ownerA2dKey(), candidate.ownerB2dKey());
+                var newFailure = verify.validate(fitted);
+                if (newFailure.collision() == null || !refitLava.equals(newFailure.collision().position())) {
+                    helper.fail("必须复现重拟合才暴露的远处岩浆");
+                }
+                return fitted;
+            }, candidate -> true);
+            if (detour == road || !detour.targetY().equals(profile) || !verify.validate(detour).safe()
+                    || detour.roadSegmentList().get(first).middlePos().equals(firstLava)
+                    || detour.roadSegmentList().get(second).middlePos().equals(centers.get(second))) {
+                helper.fail("降坡后应保留已绕开的前段，再绕过新暴露的岩浆");
+            }
+        } finally {
+            level.setBlock(firstLava, Blocks.AIR.defaultBlockState(), 2);
+            level.setBlock(refitLava, Blocks.AIR.defaultBlockState(), 2);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void regradedDetourCannotPublishIntoNewlyIntersectedLava(GameTestHelper helper) {
         var level = helper.getLevel();
         var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(1664, 0, -1664));
@@ -96,7 +152,7 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
             var failure = verify.validate(road);
             if (!RoadFluidClearance.REFUSAL.equals(failure.reason())) helper.fail("原线必须触及岩浆");
             var refits = new java.util.concurrent.atomic.AtomicInteger();
-            var detour = LoadedFluidRoadRepair.tryRepair(road, failure, 4, verify, candidate -> {
+            var detour = LoadedFluidRoadRepair.tryRepair(road, failure, 4, verify, (base, candidate) -> {
                 refits.incrementAndGet();
                 // 模拟降坡三格后撞到原路基以下的流体。局部仍按两站一格接回原高程。
                 var profile = IntStream.range(0, 52).map(i -> y - Math.max(0, 3 - Math.abs(i - 24) / 2)).boxed().toList();
