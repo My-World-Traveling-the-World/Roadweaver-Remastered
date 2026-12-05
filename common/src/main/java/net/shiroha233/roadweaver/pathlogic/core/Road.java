@@ -410,6 +410,36 @@ public final class Road {
                         waterCollision = waterValidation.collision();
                     }
                 }
+                if (automatic && waterCollision != null
+                        && FinalRoadWaterValidator.LOADED_SURFACE_WATER.equals(waterCollision.source())) {
+                    var observed = CulvertPlanner.crossObserved(rd, shortCrossingMaxWidth(),
+                            genConfig.slopeLimitEnabled() ? genConfig.maxSlopeStepPerTwoSegments() : 2,
+                            ConfigService.get().bridgeRampSegments(),
+                            FinalRoadWaterValidator.loadedWaterProbe(level, rd));
+                    if (observed.changed()) {
+                        var candidate = observed.road();
+                        var geometry = RoadDataValidator.validateFinalRoad(candidate);
+                        if (geometry.valid() && RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)) {
+                            var checked = FinalRoadWaterValidator.validate(level, candidate, cache, streams);
+                            if (checked.safe()) {
+                                rd = candidate;
+                                segments = rd.roadSegmentList();
+                                spans = rd.spans();
+                                targetY = rd.targetY();
+                                waterValidation = checked;
+                                waterCollision = null;
+                            }
+                            LOGGER.info("【已加载地表水跨越复验】 [ROAD-SURFACE-WATER] connection={}->{} runs={} stations={} safe={} reason={}",
+                                    rawStart, rawEnd, observed.runs(), observed.stations(), checked.safe(), checked.reason());
+                        } else {
+                            LOGGER.info("【已加载地表水跨越不能接坡或全幅施工】 [ROAD-SURFACE-WATER] connection={}->{} runs={} stations={} geometry={}",
+                                    rawStart, rawEnd, observed.runs(), observed.stations(), geometry.reason());
+                        }
+                    } else {
+                        LOGGER.info("【已加载地表水跨越未找到可施工的引道】 [ROAD-SURFACE-WATER] connection={}->{} station={}",
+                                rawStart, rawEnd, waterCollision.segmentIndex());
+                    }
+                }
                 if ("ordinary_construction_in_water".equals(waterValidation.reason())
                         && waterCollision != null) {
                     // 浅水抬起路面留出过水断面，以免路基填成坝。

@@ -6,6 +6,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -142,6 +143,66 @@ public final class CulvertPlanner {
                 road.slabMaterials(), road.roadSegmentList(), List.copyOf(spans),
                 targetY, road.ownerA2dKey(), road.ownerB2dKey());
         return new Result(rewritten, runs, stations);
+    }
+
+    /** 将确认淹没的连续路幅作为一段规划。宽水面用桥，窄水面用按两岸接坡的短跨。 */
+    public static Result crossObserved(RoadData road, int maxShortWidth, int perTwo, int bridgeRamp, Probe probe) {
+        int size = road.targetY().size();
+        int[] heights = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        int[] required = new int[size];
+        boolean[] locked = new boolean[size];
+        var masks = ConstructionSpanMasks.of(road, bridgeRamp);
+        for (int i = 0; i < size; i++) {
+            locked[i] = i == 0 || i == size - 1 || masks.preserveGradeAt(i) || masks.tunnelAt(i)
+                    || masks.protectedGapAt(i) || masks.junctionAt(i) || masks.networkReuseAt(i);
+            required[i] = heights[i];
+            if (locked[i]) continue;
+            for (var column : road.roadSegmentList().get(i).positions()) {
+                var water = probe.at(column.getX(), column.getZ());
+                if (water.water()) required[i] = Math.max(required[i], water.surfaceY() + DECK_ABOVE_WATER);
+            }
+        }
+        var spans = new ArrayList<>(road.spans());
+        int runs = 0, stations = 0;
+        int pair = Math.clamp(perTwo, 1, 2);
+        for (int first = 1; first < size - 1; ) {
+            if (required[first] <= heights[first]) {
+                first++;
+                continue;
+            }
+            int last = first, deck = required[first];
+            while (last + 1 < size - 1 && required[last + 1] > road.targetY().get(last + 1)) {
+                last++;
+                deck = Math.max(deck, required[last]);
+            }
+            int start = first, end = last;
+            first = last + 1;
+            if (start == end) {
+                if (!locked[end + 1]) end++;
+                else if (!locked[start - 1]) start--;
+                else continue;
+            }
+            if (!ramp(heights, start, -1, deck, locked, pair, false)
+                    || !ramp(heights, end, 1, deck, locked, pair, false)) continue;
+            for (int i = start; i <= end; i++) {
+                heights[i] = Math.max(heights[i], deck);
+                locked[i] = true; // 下一处相邻的积水不能覆盖已接好的甲板。
+            }
+            ramp(heights, start, -1, deck, locked, pair, true);
+            ramp(heights, end, 1, deck, locked, pair, true);
+            var a = road.roadSegmentList().get(start).middlePos();
+            var b = road.roadSegmentList().get(end).middlePos();
+            var type = a.distSqr(b.atY(a.getY())) <= (long) maxShortWidth * maxShortWidth
+                    ? SpanType.ROAD_CROSSING : SpanType.BRIDGE;
+            spans.add(new RoadSpan(a, b, type));
+            runs++;
+            stations += end - start + 1;
+        }
+        if (runs == 0) return new Result(road, 0, 0);
+        var candidate = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                road.roadSegmentList(), spans, java.util.Arrays.stream(heights).boxed().toList(),
+                road.ownerA2dKey(), road.ownerB2dKey());
+        return new Result(candidate, runs, stations);
     }
 
     private static boolean isWetStation(RoadSegmentPlacement segment, Probe probe) {

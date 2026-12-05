@@ -29,7 +29,8 @@ final class LoadedFluidRoadRepair {
     private static final int MAX_WINDOW_EXTENSIONS = 3;
     private static final int MAX_DETOUR_WINDOWS = 3;
     private static final int MAX_FLUID_VALIDATIONS = 24;
-    private static final int MAX_CONTIGUOUS_FLUID_GAP = 32;
+    private static final int MAX_FLUID_GAP_STATIONS = 128;
+    private static final int MAX_CONTIGUOUS_FLUID_GAP = 64;
 
     private LoadedFluidRoadRepair() {}
 
@@ -88,15 +89,20 @@ final class LoadedFluidRoadRepair {
             }
         }
         if (marked.isEmpty()) return road;
-        // 独立岩浆带不共享固定的少量名额，仍限制整条路的缺口比例与单段长度。
-        int limit = Math.min(64, Math.max(24, size / 24));
-        if (marked.cardinality() > limit) return rejectGap(road, "route_budget", marked.cardinality());
+        // 长路上的实测岩浆带允许独立留缺。较短路线沿用原先可接受的缺口额度。
+        int limit = Math.min(MAX_FLUID_GAP_STATIONS, Math.max(24, size / 10));
+        int continuousLimit = Math.min(MAX_CONTIGUOUS_FLUID_GAP, Math.max(32, size / 12));
+        if (marked.cardinality() > limit) {
+            return rejectGap(road, "route_budget", marked.cardinality(), limit);
+        }
         var centers = centers(road);
         var spans = new ArrayList<>(road.spans());
         var ranges = new ArrayList<String>();
         for (int first = marked.nextSetBit(0); first >= 0; ) {
             int end = marked.nextClearBit(first);
-            if (end - first > MAX_CONTIGUOUS_FLUID_GAP) return rejectGap(road, "continuous_gap_budget", first);
+            if (end - first > continuousLimit) {
+                return rejectGap(road, "continuous_gap_budget_" + first + ".." + (end - 1), end - first, continuousLimit);
+            }
             spans.add(new RoadSpan(centers.get(first), centers.get(end - 1), SpanType.PROTECTED_GAP));
             ranges.add(first + ".." + (end - 1));
             first = marked.nextSetBit(end);
@@ -117,6 +123,12 @@ final class LoadedFluidRoadRepair {
     private static RoadData rejectGap(RoadData road, String reason, int stationOrCount) {
         Road.LOGGER.info("【有害流体缺口候选未通过】 [ROAD-FLUID-GAP] owners={}->{} reason={} stationOrCount={} result=rejected",
                 road.ownerA2dKey(), road.ownerB2dKey(), reason, stationOrCount);
+        return road;
+    }
+
+    private static RoadData rejectGap(RoadData road, String reason, int stations, int limit) {
+        Road.LOGGER.info("【有害流体缺口超过额度】 [ROAD-FLUID-GAP] owners={}->{} reason={} stationOrCount={} budget={} result=rejected",
+                road.ownerA2dKey(), road.ownerB2dKey(), reason, stations, limit);
         return road;
     }
 

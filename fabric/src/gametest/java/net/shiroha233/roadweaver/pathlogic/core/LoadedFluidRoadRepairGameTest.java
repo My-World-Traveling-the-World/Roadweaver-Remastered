@@ -6,6 +6,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.level.ChunkPos;
@@ -15,6 +16,7 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.PathFeature;
+import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
@@ -24,6 +26,59 @@ import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void backgroundFinalValidationPlansAcrossElevatedSurfaceWater(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var left = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(2336, 0, -2336));
+        level.getChunk(left.x, left.z);
+        level.getChunk(left.x + 1, left.z);
+        int y = level.getSeaLevel() + 48;
+        var origin = new BlockPos(left.getMinBlockX() + 2, y, left.getMinBlockZ() + 7);
+        var centers = IntStream.range(0, 26).mapToObj(origin::east).toList();
+        var placements = PathPostProcessor.rasterizeStations(centers, 3);
+        var road = new RoadData(3, 0, List.of(), List.of(), placements, List.of(),
+                centers.stream().map(BlockPos::getY).toList(), 2031L, 2032L);
+        // 高山的水只压住外侧路肩，地形生成器和河道接口都没有这处现成水柱。
+        var column = centers.get(13).north();
+        level.setBlock(column.below(2), Blocks.STONE.defaultBlockState(), 2);
+        for (int dy = -1; dy <= 1; dy++) {
+            for (var side : Direction.Plane.HORIZONTAL) {
+                level.setBlock(column.above(dy).relative(side), Blocks.GLASS.defaultBlockState(), 2);
+            }
+            level.setBlock(column.offset(0, dy, 0), Blocks.WATER.defaultBlockState(), 2);
+        }
+        var future = CompletableFuture.runAsync(() -> {
+            var cache = new TerrainSamplingCache();
+            var failure = FinalRoadWaterValidator.validate(level, road, cache, null);
+            if (failure.safe() || !FinalRoadWaterValidator.LOADED_SURFACE_WATER.equals(failure.collision().source())
+                    || failure.collision().waterSurfaceY() != y + 1) {
+                throw new AssertionError("后台终验必须以实际路肩水位拒绝淹没路面 " + failure);
+            }
+            var candidate = CulvertPlanner.crossObserved(road, 6, 1, 4,
+                    FinalRoadWaterValidator.loadedWaterProbe(level, road));
+            if (!candidate.changed() || candidate.road().targetY().get(13) != y + 3
+                    || candidate.road().targetY().getFirst() != y || candidate.road().targetY().getLast() != y
+                    || !FinalRoadWaterValidator.validate(level, candidate.road(), cache, null).safe()) {
+                throw new AssertionError("短跨必须整幅出水、锁定两端并通过终验 " + candidate.runs());
+            }
+        });
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(future.isDone(), "等待后台地表水规划"))
+                .thenExecute(() -> {
+                    try {
+                        future.join();
+                        helper.assertTrue(level.getBlockState(column).is(Blocks.WATER), "规划应保留原水体");
+                    } finally {
+                        for (int dy = -2; dy <= 1; dy++) {
+                            level.setBlock(column.offset(0, dy, 0), Blocks.AIR.defaultBlockState(), 2);
+                            if (dy < -1) continue;
+                            for (var side : Direction.Plane.HORIZONTAL) {
+                                level.setBlock(column.above(dy).relative(side), Blocks.AIR.defaultBlockState(), 2);
+                            }
+                        }
+                    }
+                }).thenSucceed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
     public void backgroundFinalValidationSeesLoadedLavaAboveTunnelMouth(GameTestHelper helper) {
         var level = helper.getLevel();

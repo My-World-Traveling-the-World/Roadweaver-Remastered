@@ -36,6 +36,7 @@ import net.shiroha233.roadweaver.postprocess.JunctionTrimOps;
 /** 最终水校验阻止普通路面落在表面水中，跨越仍由独立物理跨度处理。 */
 public final class FinalRoadWaterValidator {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
+    public static final String LOADED_SURFACE_WATER = "loaded_surface_water";
 
     private FinalRoadWaterValidator() {
     }
@@ -78,7 +79,7 @@ public final class FinalRoadWaterValidator {
         var positions = roadColumns(road);
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
         var config = ConfigService.get();
-        var fluids = captureHazards(level, road, positions.values(), config.roadClearHeight(), config.tunnelClearHeight());
+        var fluids = captureFluids(level, road, positions.values(), true);
         var portalFluid = TunnelStationRoles.firstLoadedPortalFluid(level, road, fluids,
                 TunnelStationRoles.withCachedSurface(accurate::cachedWorldSurfaceWg, TunnelStationRoles.originalGround(level)));
         if (portalFluid != null) {
@@ -114,6 +115,10 @@ public final class FinalRoadWaterValidator {
         return riverSession.withQueryBatch(() -> validate(road, config.tunnelClearHeight(), (x, z) -> {
             // 单列河流 API 失败也要用精采列验算，哨兵高度会错误放行低于水面的道路。
             var water = riverSession.confirmedSurfaceWater(x, z);
+            var loaded = fluids.surfaceWater(x, z);
+            if (loaded != null && (water == null || loaded.surfaceY() >= water.surfaceY())) {
+                return WaterColumn.wet(loaded.surfaceY(), loaded.bedY(), LOADED_SURFACE_WATER);
+            }
             if (water != null) {
                 return WaterColumn.wet(water.surfaceY(), water.bedY(), water.lake() ? "streams_lake" : "streams_channel");
             }
@@ -128,7 +133,7 @@ public final class FinalRoadWaterValidator {
     public static List<Collision> loadedHazardCollisions(ServerLevel level, RoadData road, TerrainSamplingCache cache) {
         var config = ConfigService.get();
         int clearRoad = config.roadClearHeight(), clearTunnel = config.tunnelClearHeight();
-        var fluids = captureHazards(level, road, roadColumns(road).values(), clearRoad, clearTunnel);
+        var fluids = captureFluids(level, road, roadColumns(road).values(), false);
         if (fluids.isEmpty()) return List.of();
         var sampler = cache.getAccurateSampler(level);
         var ground = TunnelStationRoles.withCachedSurface(sampler::cachedWorldSurfaceWg, TunnelStationRoles.originalGround(level));
@@ -159,11 +164,13 @@ public final class FinalRoadWaterValidator {
         return List.copyOf(collisions);
     }
 
-    private static LoadedRoadFluids captureHazards(ServerLevel level, RoadData road, Iterable<BlockPos> positions,
-                                                  int clearRoad, int clearTunnel) {
+    private static LoadedRoadFluids captureFluids(ServerLevel level, RoadData road, Iterable<BlockPos> positions,
+                                                 boolean surfaceWater) {
+        var config = ConfigService.get();
+        int clearRoad = config.roadClearHeight(), clearTunnel = config.tunnelClearHeight();
         boolean tunnels = road.spans().stream().anyMatch(span -> span.type() == SpanType.TUNNEL);
         int clearance = tunnels ? Math.max(clearTunnel, RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT) : clearRoad;
-        return LoadedRoadFluids.capture(level, positions, road.targetY(), Math.max(clearance, clearRoad), tunnels);
+        return LoadedRoadFluids.capture(level, positions, road.targetY(), Math.max(clearance, clearRoad), tunnels, surfaceWater);
     }
 
     private static Map<Long, BlockPos> roadColumns(RoadData road) {
@@ -209,6 +216,15 @@ public final class FinalRoadWaterValidator {
             WaterColumn column = terrainWater(sample, cache.isWaterLike(level, x, z), seaLevel);
             return column.water() ? CulvertPlanner.Water.wet(column.waterSurfaceY(), column.bedY())
                     : CulvertPlanner.Water.dry();
+        };
+    }
+
+    /** 改线和抬跨使用已加载实块水面，未知列继续交给普通规划取样。 */
+    public static CulvertPlanner.Probe loadedWaterProbe(ServerLevel level, RoadData road) {
+        var fluids = captureFluids(level, road, roadColumns(road).values(), true);
+        return (x, z) -> {
+            var wet = fluids.surfaceWater(x, z);
+            return wet == null ? CulvertPlanner.Water.unavailable() : CulvertPlanner.Water.wet(wet.surfaceY(), wet.bedY());
         };
     }
 
@@ -268,9 +284,11 @@ public final class FinalRoadWaterValidator {
                                     Integer.MIN_VALUE, null, "sample_unavailable"));
                 }
                 if (!column.water()) continue;
-                if (bridge[index]) continue;
+                boolean observed = LOADED_SURFACE_WATER.equals(column.source());
+                if (bridge[index] && !observed) continue;
                 // 短跨用目标路面直接铺；只有跨度标签而甲板仍贴水，会在施工时盖住过水口。
-                int requiredY = (crossing[index] || culvert[index]) ? column.waterSurfaceY() + 2 : column.waterSurfaceY();
+                int requiredY = (crossing[index] || culvert[index] || observed || column.source().startsWith("streams_"))
+                        ? column.waterSurfaceY() + CulvertPlanner.DECK_ABOVE_WATER : column.waterSurfaceY();
                 if (targetY >= requiredY) continue;
                 wetColumns++;
                 // A tunnel whose roof exactly meets the sampled riverbed is
@@ -278,7 +296,7 @@ public final class FinalRoadWaterValidator {
                 // a one-block quantization difference cannot reject an
                 // otherwise valid underwater crossing.
                 if (tunnel[index] && targetY + Math.max(1, tunnelClearHeight) <= column.bedY()) continue;
-                SpanType active = tunnel[index] ? SpanType.TUNNEL
+                SpanType active = bridge[index] ? SpanType.BRIDGE : tunnel[index] ? SpanType.TUNNEL
                         : culvert[index] ? SpanType.CULVERT : crossing[index] ? SpanType.ROAD_CROSSING : null;
                 String spanAt = bridge[index] ? "BRIDGE"
                         : crossing[index] ? "ROAD_CROSSING"
