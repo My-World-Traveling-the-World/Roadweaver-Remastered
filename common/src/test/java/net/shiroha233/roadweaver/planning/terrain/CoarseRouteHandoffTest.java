@@ -20,6 +20,34 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 从实际粗搜入口验证村口与路面类型，避免用最终精修掩盖粗稿计算错误。 */
 final class CoarseRouteHandoffTest {
+    @Test void mountainClimbUsesDynamicDepthAndTwoBlockVerticalQuantization() {
+        assertEquals(new CoarseHeightAwarePlanner.TunnelLayers(68, 3, 2),
+                CoarseHeightAwarePlanner.coarseClimbLayers(12, 3, 56.0D, 4));
+        assertEquals(new CoarseHeightAwarePlanner.TunnelLayers(96, 2, 2),
+                CoarseHeightAwarePlanner.coarseClimbLayers(12, 2, 200.0D, 4));
+        assertEquals(new CoarseHeightAwarePlanner.TunnelLayers(80, 2, 1),
+                CoarseHeightAwarePlanner.coarseClimbLayers(80, 2, 12.0D, 4));
+        assertEquals(new CoarseHeightAwarePlanner.TunnelLayers(48, 2, 1),
+                CoarseHeightAwarePlanner.coarseClimbLayers(12, 2, 36.0D, 2));
+    }
+
+    @Test void footOfMountainCanEnterADeepBoreBeforeGainingHeight() {
+        var grid = config().forCoarseDetourDisk();
+        grid.setPathGridStep(4);
+        var low = new BlockPos(0, 64, 0);
+        var high = new BlockPos(80, 104, 0);
+        var terrain = new Field((x, z) -> x == 0 && z == 0 ? 64 : 104, false);
+        var result = CoarseHeightAwarePlanner.findCoarseClimb(null, low, high, terrain, grid, 30_000, 36.0D,
+                candidate -> true);
+        assertNotNull(result.path(), result::outcome);
+        assertEquals(low, result.path().getFirst());
+        assertEquals(high, result.path().getLast());
+        assertTrue(result.path().stream().anyMatch(p -> terrain.height(p.getX(), p.getZ()) - p.getY() >= 36),
+                "山脚第一步必须能进入真实深洞，不能被十二格贴地层剪掉");
+        assertTrue(result.path().stream().allMatch(p -> terrain.contains(p.getX(), p.getZ())),
+                "返回候选全部来自同一份已有地形，探到范围外的边不会凭空产生高度");
+    }
+
     @Test void coarseEnvelopeReplansOnlyTheClimbFromTheLimitingColumn() {
         var line = IntStream.range(0, 5).mapToObj(i -> new BlockPos(i * 4, i < 3 ? 64 : 100, 0)).toList();
         var heights = line.stream().mapToInt(BlockPos::getY).toArray();

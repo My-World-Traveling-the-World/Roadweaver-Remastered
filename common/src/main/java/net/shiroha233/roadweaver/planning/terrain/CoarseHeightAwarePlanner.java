@@ -94,7 +94,13 @@ final class CoarseHeightAwarePlanner {
             PathfindingCostConfig config, int states, double missingHeight, Predicate<List<BlockPos>> accept) {
         double extra = missingHeight / surfaceGradeLimit();
         var planning = ConfigService.get().planning();
-        var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
+        // 高山接坡不能继续沿用 12 格贴地薄壳和逐格洞深。缺高越大，山脚进洞需要的埋深越大，
+        // 但垂直状态按 2 格量化，最后由精采和定稿补回中间高度，避免同一列产生一百多个等价状态。
+        var layers = coarseClimbLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), missingHeight,
+                config.effectivePathGridStep());
+        org.slf4j.LoggerFactory.getLogger("RoadWeaver/CoarseHeightAwarePlanner").info(
+                "【高山接坡高程搜索范围】 [ROAD-CLIMB-LAYERS] low={} high={} missingY={} depth={} fill={} verticalStep={} states={}",
+                low, high, missingHeight, layers.maxDepth(), layers.maxFill(), layers.step(), states);
         var count = new ExpansionCount();
         // 只有明确缺坡的圆形接坡使用预留额度，默认可把约 8.7 万增至约 26 万。
         if (config != null && config.coarseDetourDisk() && missingHeight >= MIN_CLIMB_RESERVE_DEFICIT) {
@@ -222,7 +228,8 @@ final class CoarseHeightAwarePlanner {
         double heuristicWeight = Math.max(dryApproach ? PINNED_APPROACH_HEURISTIC_WEIGHT : 0.5D,
                 config.heuristicWeight());
         // 逐格搜索升降一格至少支付斜向一步的坡度代价（90 / √2²）。粗网格仍沿用原估价。
-        double riseUnitEstimate = dryApproach ? RISE_UNIT_COST + GRADE_COST / 2.0D : RISE_UNIT_COST;
+        double riseUnitEstimate = dryApproach ? RISE_UNIT_COST + GRADE_COST / 2.0D
+                : extraClimb * maxRisePerBlock >= 24.0D ? RISE_UNIT_COST + GRADE_COST * 0.22D : RISE_UNIT_COST;
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
         Map<StateKey, Double> best = new HashMap<>();
         Node first = new Node(startX, startY, startZ, -1, 0.0D,
@@ -452,8 +459,16 @@ final class CoarseHeightAwarePlanner {
                 : new TunnelLayers(depth, 0, COARSE_TUNNEL_VERTICAL_STEP);
     }
 
+    static TunnelLayers coarseClimbLayers(int configuredDepth, int configuredFill, double missingHeight, int gridStep) {
+        if (missingHeight < 24.0D) return new TunnelLayers(configuredDepth, configuredFill, 1);
+        int requiredDepth = (int) Math.ceil(Math.max(0.0D, missingHeight)) + 12;
+        int maxDepth = Math.max(configuredDepth, Math.min(96, requiredDepth));
+        // 两格细网格的单边只许升一格，洞深奇偶会影响窄口可达性，因此继续逐格枚举。
+        return new TunnelLayers(maxDepth, configuredFill, gridStep >= 4 ? COARSE_TUNNEL_VERTICAL_STEP : 1);
+    }
+
     /** 列内高程与前站的可达坡度相交，给盘山地表、引道和洞身共用。 */
-    private record TunnelLayers(int maxDepth, int maxFill, int step) {
+    record TunnelLayers(int maxDepth, int maxFill, int step) {
         private static final TunnelLayers SURFACE = new TunnelLayers(0, 0, 1);
 
         int firstReachableDepth(int ground, int reachableTop, int fill) {
