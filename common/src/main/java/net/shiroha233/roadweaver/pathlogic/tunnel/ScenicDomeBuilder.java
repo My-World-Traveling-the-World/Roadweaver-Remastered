@@ -51,6 +51,8 @@ import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.*
  * 判据与阈值一字未改（含缩进）。</p>
  */
 final class ScenicDomeBuilder {
+    private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/ScenicDomeBuilder");
+
     static boolean containsWater(WorldGenLevel world, List<BlockPos> positions) {
         if (world == null || positions == null) return false;
         for (BlockPos position : positions) {
@@ -113,6 +115,21 @@ final class ScenicDomeBuilder {
     static void placeScenicDome(WorldGenLevel world, TunnelPlan plan, TunnelBoreFootprint bore,
                                         BlockPos spanStart, double spanLength) {
         if (world == null || plan == null) return;
+        int sealedFloors = 0;
+        BlockPos firstFloor = null;
+        for (var column : plan.interior()) {
+            var floor = column.below();
+            // 扩列没有经过铺路器。上坡底板下的水源会沿相邻低断面回灌，不能只排空脚面及以上。
+            if (!TunnelReadTiming.block(world, floor).getFluidState().is(FluidTags.WATER)
+                    || bore.containsClearance(floor) || isWallOwned(floor)
+                    || RoadConstructionSafety.isProtectedExactConstructionBlock(world, floor, plan.road())) continue;
+            world.setBlock(floor, Blocks.STONE_BRICKS.defaultBlockState(), 3);
+            sealedFloors++;
+            if (firstFloor == null) firstFloor = floor;
+        }
+        if (sealedFloors > 0) {
+            LOGGER.info("【观景洞体扩列底板已封水】 [ROAD-TUNNEL-SEAL] subfloorCells={} first={}", sealedFloors, firstFloor);
+        }
         for (BlockPos wall : plan.walls()) {
             BlockPos nearest = nearestInterior(wall, plan.interior());
             if (nearest == null) continue;

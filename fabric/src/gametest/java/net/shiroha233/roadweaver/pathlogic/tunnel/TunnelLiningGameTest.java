@@ -80,6 +80,113 @@ public final class TunnelLiningGameTest implements FabricGameTest {
         helper.succeed();
     }
 
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void ascendingScenicBoreSealsWaterBelowItsExpandedFloor(GameTestHelper helper) {
+        // E18 的源头在第 636 站扩列底板下一格，回灌要经过多次流体 tick 才到较低路面。
+        int[][] offsets = {{0,0,0},{0,1,1},{0,2,1},{1,2,2},{2,3,2},{3,4,3},{4,5,3},{4,6,4},
+                {5,6,4},{5,7,5},{5,8,5},{6,8,6},{7,9,6},{8,10,7},{9,11,7},{9,12,8},
+                {10,12,8},{10,13,9},{10,14,9},{11,14,10},{11,15,10},{11,16,11},{11,17,11},
+                {12,17,12},{12,18,12},{12,19,13},{13,19,13},{13,20,13},{13,21,13},{14,21,14},{14,22,14}};
+        // 保留旧分片的完整横断面，重栅格化会改变扩列边界，从而漏掉这个旧档回归。
+        int[][] columns = {
+                {0,-1,-1,0,2,0,1,0,0,0,1,-1},
+                {-2,1,1,1,0,2,0,1,-1,2,1,0,-1,1,0,0},
+                {0,4,1,2,0,3,0,2,-1,3,-1,2,0,1,-2,2},
+                {1,2,2,1,1,1,2,0},
+                {1,4,2,3,3,2,1,3,2,2,3,1},
+                {2,4,1,5,3,4,2,5,4,3,3,3,4,2},
+                {5,3,3,5,4,4,4,5,5,4,5,5,6,4},
+                {2,6,3,5,3,6,4,5,4,6,3,7,4,7},
+                {5,5,4,6,5,6,6,5,6,6,7,6},
+                {3,7,4,7,5,6,5,7,4,8,6,6,6,7,5,8},
+                {3,8,4,8,5,7,5,8,4,9,6,8,5,9,5,10},
+                {6,7,7,6,6,8,7,7},
+                {7,9,6,10,8,8,6,9,7,8,8,7},
+                {7,10,8,9,6,11,9,8,8,10,7,11,9,9},
+                {8,11,9,10,10,9,9,11,10,10,10,11,11,10},
+                {7,12,8,11,8,12,9,11,9,12,8,13,9,13},
+                {10,11,9,12,10,12,11,11,11,12,12,12},
+                {8,13,9,13,10,12,10,13,9,14,11,12,11,13,10,14},
+                {8,14,9,14,10,13,10,14,9,15,11,14,10,15},
+                {9,14,11,13,10,14,11,14,12,13,12,14,13,14},
+                {9,15,10,15,11,15,10,16,12,15,11,16,13,15},
+                {9,16,10,16,11,15,11,16,12,15,12,16,13,16},
+                {9,17,10,17,11,16,11,17,10,18,12,17,11,18},
+                {12,16,11,17,12,17,13,16,13,17,14,17},
+                {10,18,11,18,12,17,12,18,11,19,13,17,13,18},
+                {13,19,12,20,10,19,11,19,12,18,12,19,11,20},
+                {13,19,14,18,13,20,14,19,15,19,13,18,12,19},
+                {12,20,13,19,13,20,12,21,14,19,14,20,13,21,15,20,11,20},
+                {11,21,12,21,13,20,13,21,12,22,14,21,13,22},
+                {14,20,13,21,14,21,15,20,14,22,15,21,16,21},
+                {12,22,13,22,14,22,13,23,15,22,14,23,16,22}};
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(3712, 0, 3712));
+        var origin = new BlockPos(chunk.getMinBlockX() + 2, level.getMinBuildHeight() + 30, chunk.getMinBlockZ() + 2);
+        var held = new java.util.LinkedHashSet<ChunkPos>();
+        for (int x = chunk.x - 1; x <= chunk.x + 1; x++) for (int z = chunk.z - 1; z <= chunk.z + 1; z++) {
+            level.getChunk(x, z);
+            var part = new ChunkPos(x, z);
+            if (!level.getForcedChunks().contains(part.toLong())) {
+                level.setChunkForced(x, z, true);
+                held.add(part);
+            }
+        }
+        boolean delayed = false;
+        try {
+            for (var position : BlockPos.betweenClosed(origin.offset(-5,-3,-5), origin.offset(20,25,29))) {
+                level.setBlock(position, Blocks.STONE.defaultBlockState(), 2);
+            }
+            var centers = java.util.Arrays.stream(offsets).map(p -> origin.offset(p[0], -35, p[1])).toList();
+            var heights = java.util.Arrays.stream(offsets).map(p -> origin.getY() + p[2]).toList();
+            var stations = new ArrayList<RoadSegmentPlacement>();
+            for (int i = 0; i < centers.size(); i++) {
+                var positions = new ArrayList<BlockPos>();
+                for (int j = 0; j < columns[i].length; j += 2) {
+                    positions.add(origin.offset(columns[i][j], 0, columns[i][j + 1]).atY(0));
+                }
+                stations.add(new RoadSegmentPlacement(centers.get(i), positions));
+            }
+            var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                    List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations,
+                    List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, 2351, 2352);
+            int[] profile = heights.stream().mapToInt(Integer::intValue).toArray();
+            for (int i = 0; i < centers.size(); i++) {
+                level.setBlock(centers.get(i).atY(profile[i] + RoadTunnelBuilder.roofOffset()),
+                        Blocks.LIGHT_BLUE_STAINED_GLASS.defaultBlockState(), 2);
+            }
+            var section = PlannedSectionBuilder.plannedSection(stations.get(26), 26, centers, profile, 0);
+            var source = origin.offset(15,12,18);
+            helper.assertTrue(section.interior().contains(source.above()) && !section.isRoadColumn(source.above()),
+                    "水源必须位于旧档扩列底板下，普通铺路器不会处理该列");
+            level.setBlock(source, Blocks.WATER.defaultBlockState(), 2);
+            var fingerprint = net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.computeFingerprint(road);
+            net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.addRoads(level, List.of(road));
+            try {
+                var parts = stations.stream().flatMap(s -> s.positions().stream()).map(ChunkPos::new)
+                        .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
+                for (var part : parts) for (var stored : net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.queryChunk(level, part)) {
+                    if (net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.computeFingerprint(stored) == fingerprint) {
+                        TunnelStationRoles.prepare(level, stored, (x,z,roof) -> true);
+                    }
+                }
+                for (var part : parts) net.shiroha233.roadweaver.pathlogic.PathFeature.replayLoadedChunk(level, part, 31);
+            } finally {
+                net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.deleteRoad(level, fingerprint);
+            }
+            helper.assertTrue(level.getFluidState(source).isEmpty(), "扩列底板下的水源必须被实际封护 " + source);
+            helper.runAfterDelay(180, () -> {
+                try {
+                    assertDryCurve(helper, centers, heights);
+                    helper.succeed();
+                } finally { held.forEach(part -> level.setChunkForced(part.x, part.z, false)); }
+            });
+            delayed = true;
+        } finally {
+            if (!delayed) held.forEach(part -> level.setChunkForced(part.x, part.z, false));
+        }
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void driedScenicPortalKeepsItsGlassShellOnReplay(GameTestHelper helper) {
         var level = helper.getLevel();

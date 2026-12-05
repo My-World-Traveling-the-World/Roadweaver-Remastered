@@ -63,12 +63,21 @@ final class TunnelBoreFootprint {
     }
 
     boolean contains(BlockPos position) {
+        return contains(position, -1);
+    }
+
+    /** 底板可以封护，但较低断面在同列的通行净空不能被高处底板回填。 */
+    boolean containsClearance(BlockPos position) {
+        return contains(position, 0);
+    }
+
+    private boolean contains(BlockPos position, int minimumRise) {
         var levels = heights.get(PlannedSectionBuilder.xzKey(position));
         if (levels == null) return false;
         // 检查实际的高度区间。同一列可有两层洞，层间岩体不能因共享 XZ 而失去衬砌。
         for (int i = 0; i < levels.size(); i++) {
             int rise = position.getY() - levels.getInt(i);
-            if (rise >= -1 && rise < roofOffset) return true;
+            if (rise >= minimumRise && rise < roofOffset) return true;
         }
         return false;
     }
