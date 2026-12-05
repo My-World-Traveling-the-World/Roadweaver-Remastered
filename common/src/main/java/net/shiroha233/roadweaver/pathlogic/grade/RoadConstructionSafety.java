@@ -276,7 +276,8 @@ public final class RoadConstructionSafety {
                 continue;
             }
             if (isProtectedPreparedBlock(world, roadBlock, road)) {
-                return GradePreparation.failure("protected-roadbed", roadBlock, 0);
+                // 铺装已有只补表面的分支，预检也须允许它保留原地基，避免整站提前拒建。
+                continue;
             }
             BlockState predictedRoadbed = world.getBlockState(roadBlock);
             if (original < target && predictedRoadbed.isAir()) {
@@ -326,6 +327,7 @@ public final class RoadConstructionSafety {
             int target = profile[i];
             int original = terrain[i];
             BlockPos construction = new BlockPos(column.getX(), target, column.getZ());
+            if (isProtectedPreparedBlock(world, construction.below(), road)) continue;
             // Structure avoidance is resolved during planning.  Repeating the
             // asynchronous lookup here used to turn an approved route into
             // single-column holes while the cache was still warming up.

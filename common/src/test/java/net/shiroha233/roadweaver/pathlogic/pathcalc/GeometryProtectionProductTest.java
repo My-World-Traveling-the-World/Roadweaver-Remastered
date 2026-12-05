@@ -5,12 +5,62 @@ import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class GeometryProtectionProductTest {
+    @Test
+    void oldShardWithoutStoredHeightsStillRebuildsItsProfile() {
+        var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0));
+        var road = new RoadData(1, 0, List.of(), List.of(),
+                centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList(),
+                List.of(), List.of(), 1, 2);
+        var rebuilt = RoadPathCalculator.rebuildRoadDataFromProfileInternal(road, centers, -1);
+        assertNotNull(rebuilt);
+        assertEquals(List.of(64, 64), rebuilt.targetY());
+    }
+
+    @Test
+    void rebuildingKeepsWholeBlockGradeAndOpenSideOnDensifiedOriginalLeg() {
+        var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(4, 66, 0), new BlockPos(8, 68, 0));
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p), true, -1)).toList();
+        var road = new RoadData(3, 0, List.of(), List.of(), segments,
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)),
+                List.of(64, 66, 68), 1, 2);
+        var rebuilt = RoadPathCalculator.rebuildRoadDataFromProfileInternal(road, centers, -1);
+        assertNotNull(rebuilt);
+        assertEquals(5, rebuilt.roadSegmentList().size());
+        assertTrue(rebuilt.roadSegmentList().stream().allMatch(RoadSegmentPlacement::steepGrade));
+        assertTrue(rebuilt.roadSegmentList().stream().allMatch(s -> s.openTunnelSide() == -1));
+    }
+
+    @Test
+    void rebuildingKeepsUpperLayerSpanAndDoesNotGiveItsFlagsToLowerLayer() {
+        var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0),
+                new BlockPos(2, 80, 2), new BlockPos(2, 80, 0), new BlockPos(1, 80, 0), new BlockPos(0, 80, 0));
+        var segments = new java.util.ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < centers.size(); i++) {
+            var p = centers.get(i);
+            segments.add(new RoadSegmentPlacement(p, List.of(p), i >= 3, i >= 3 ? 1 : 0));
+        }
+        var road = new RoadData(3, 0, List.of(), List.of(), segments,
+                List.of(new RoadSpan(centers.get(4), centers.getLast(), SpanType.TUNNEL)),
+                centers.stream().map(BlockPos::getY).toList(), 1, 2);
+        var rebuilt = RoadPathCalculator.rebuildRoadDataFromProfileInternal(road,
+                centers.stream().map(p -> p.above()).toList(), -1);
+        assertNotNull(rebuilt);
+        assertFalse(rebuilt.roadSegmentList().getFirst().steepGrade());
+        assertEquals(0, rebuilt.roadSegmentList().getFirst().openTunnelSide());
+        assertTrue(rebuilt.roadSegmentList().getLast().steepGrade());
+        assertEquals(81, rebuilt.spans().getFirst().start().getY());
+        assertEquals(81, rebuilt.spans().getFirst().end().getY());
+    }
+
     @org.junit.jupiter.api.Test
     void verticalRepairKeepsEveryExistingFootprintColumn() {
         // 保留不对称横截面，重新栅格化会把它铺回原本已经裁掉的一侧。

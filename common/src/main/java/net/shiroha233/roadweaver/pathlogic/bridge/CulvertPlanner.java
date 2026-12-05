@@ -7,6 +7,7 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -147,16 +148,20 @@ public final class CulvertPlanner {
 
     /** 将确认淹没的连续路幅作为一段规划。宽水面用桥，窄水面用按两岸接坡的短跨。 */
     public static Result crossObserved(RoadData road, int maxShortWidth, int perTwo, int bridgeRamp, Probe probe) {
+        if (road == null || probe == null || road.targetY() == null || road.roadSegmentList() == null
+                || road.targetY().size() != road.roadSegmentList().size() || road.targetY().size() < 3) {
+            return new Result(road, 0, 0);
+        }
         int size = road.targetY().size();
         int[] heights = road.targetY().stream().mapToInt(Integer::intValue).toArray();
         int[] required = new int[size];
-        boolean[] locked = new boolean[size];
+        boolean[] hardLocked = new boolean[size];
         var masks = ConstructionSpanMasks.of(road, bridgeRamp);
         for (int i = 0; i < size; i++) {
-            locked[i] = i == 0 || i == size - 1 || masks.preserveGradeAt(i) || masks.tunnelAt(i)
+            hardLocked[i] = i == 0 || i == size - 1 || masks.tunnelAt(i)
                     || masks.protectedGapAt(i) || masks.junctionAt(i) || masks.networkReuseAt(i);
             required[i] = heights[i];
-            if (locked[i]) continue;
+            if (hardLocked[i]) continue;
             for (var column : road.roadSegmentList().get(i).positions()) {
                 var water = probe.at(column.getX(), column.getZ());
                 if (water.water()) required[i] = Math.max(required[i], water.surfaceY() + DECK_ABOVE_WATER);
@@ -170,26 +175,38 @@ public final class CulvertPlanner {
                 first++;
                 continue;
             }
-            int last = first, deck = required[first];
+            int last = first, rise = required[first] - heights[first];
             while (last + 1 < size - 1 && required[last + 1] > road.targetY().get(last + 1)) {
                 last++;
-                deck = Math.max(deck, required[last]);
+                rise = Math.max(rise, required[last] - heights[last]);
             }
             int start = first, end = last;
             first = last + 1;
             if (start == end) {
-                if (!locked[end + 1]) end++;
-                else if (!locked[start - 1]) start--;
+                if (!hardLocked[end + 1]) end++;
+                else if (!hardLocked[start - 1]) start--;
                 else continue;
             }
-            if (!ramp(heights, start, -1, deck, locked, pair, false)
-                    || !ramp(heights, end, 1, deck, locked, pair, false)) continue;
-            for (int i = start; i <= end; i++) {
-                heights[i] = Math.max(heights[i], deck);
-                locked[i] = true; // 下一处相邻的积水不能覆盖已接好的甲板。
+            // 山溪水面沿坡变化，逐站设下界，避免把整条斜向水带压成最高处的水平桥。
+            int padding = Math.max(16, bridgeRamp + rise * 2 + 2);
+            int from = Math.max(0, start - padding), to = Math.min(size - 1, end + padding);
+            int[] preferred = java.util.Arrays.copyOfRange(heights, from, to + 1);
+            int[] lower = preferred.clone(), upper = preferred.clone();
+            int ceiling = java.util.Arrays.stream(required, start, end + 1).max().orElseThrow();
+            for (int i = from; i <= to; i++) {
+                int slot = i - from;
+                if (hardLocked[i] || slot < 2 || to - i < 2) continue;
+                upper[slot] = Math.max(preferred[slot], ceiling);
+                if (i >= start && i <= end) lower[slot] = Math.max(lower[slot], required[i]);
             }
-            ramp(heights, start, -1, deck, locked, pair, true);
-            ramp(heights, end, 1, deck, locked, pair, true);
+            var solved = ProfileFeasibility.project(preferred, lower, upper, 1, pair);
+            if (solved.isEmpty()) {
+                org.slf4j.LoggerFactory.getLogger("roadweaver").info(
+                        "【地表水带接坡空间不足】 [ROAD-SURFACE-WATER] owners={}->{} run={}..{} window={}..{} rise={} perTwo={}",
+                        road.ownerA2dKey(), road.ownerB2dKey(), start, end, from, to, rise, pair);
+                continue;
+            }
+            System.arraycopy(solved.get(), 0, heights, from, preferred.length);
             var a = road.roadSegmentList().get(start).middlePos();
             var b = road.roadSegmentList().get(end).middlePos();
             var type = a.distSqr(b.atY(a.getY())) <= (long) maxShortWidth * maxShortWidth

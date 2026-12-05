@@ -129,7 +129,7 @@ pathlogic -> generation                         58
 #   不再复用旧判定的 isCrossing（解除循环论证）。
 pathlogic -> pathfinding                        79
 # 2026-11-14 批3：RoadConstructionVolumePlanner 用 RoadShardStorage.computeFingerprint 接 BuildFrame。
-pathlogic -> persistence                        23
+pathlogic -> persistence                        22
 pathlogic -> planning                           54
 pathlogic -> postprocess                        20
 pathlogic -> runtime                            18

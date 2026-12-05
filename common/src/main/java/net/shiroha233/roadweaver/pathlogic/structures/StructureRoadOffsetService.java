@@ -48,19 +48,42 @@ public final class StructureRoadOffsetService {
     public static List<RoadSegmentPlacement> trimPathNearStructure(
             ServerLevel level, List<RoadSegmentPlacement> segments,
             BlockPos rawStart, BlockPos rawEnd, boolean fixedEnd) {
+        return trimPathNearStructure(level, segments, rawStart, rawEnd, fixedEnd, null);
+    }
+
+    public static List<RoadSegmentPlacement> trimPathNearStructure(
+            ServerLevel level, List<RoadSegmentPlacement> segments,
+            BlockPos rawStart, BlockPos rawEnd, boolean fixedEnd, PlanningSnapshot snapshot) {
         if (segments == null || segments.size() < 3) return segments;
         if (!Level.OVERWORLD.equals(level.dimension())) return segments;
-
-        // Only villages participate in the boundary-intersection trim; spawn,
-        // named structures, and unknown endpoints keep their own handling.
-        BoundingBox startVillageBox = detectCategory(level, rawStart) == StructureCategory.VILLAGE
-                ? villageBounds(level, rawStart) : null;
-        BoundingBox endVillageBox = !fixedEnd && detectCategory(level, rawEnd) == StructureCategory.VILLAGE
-                ? villageBounds(level, rawEnd) : null;
+        // 结构预热已解析冷区块的村庄盒，裁线必须复用它，避免再退回固定退距。
+        BoundingBox startVillageBox = snapshot == null ? null : snapshot.villageBoundaryAt(rawStart);
+        BoundingBox endVillageBox = fixedEnd || snapshot == null ? null
+                : snapshot.villageBoundaryAt(rawEnd);
+        if (startVillageBox == null && detectCategory(level, rawStart) == StructureCategory.VILLAGE) {
+            startVillageBox = villageBounds(level, rawStart);
+        }
+        if (!fixedEnd && endVillageBox == null && detectCategory(level, rawEnd) == StructureCategory.VILLAGE) {
+            endVillageBox = villageBounds(level, rawEnd);
+        }
         int startOffset = startVillageBox == null ? getOffsetBlocksForEndpoint(level, rawStart) : 0;
         // 接点已经按主路的施工站定稿，通用的结构退距会把支路与主路剪断。
         int endOffset = !fixedEnd && endVillageBox == null ? getOffsetBlocksForEndpoint(level, rawEnd) : 0;
 
+        var trimmed = trimToBoundaries(segments, rawStart, rawEnd, startVillageBox, endVillageBox,
+                startOffset, endOffset);
+        if (trimmed.size() != segments.size()) {
+            org.slf4j.LoggerFactory.getLogger("roadweaver").info(
+                    "【村界交点裁线】 [ROAD-VILLAGE-TRIM] connection={}->{} stations={}->{} startBox={} endBox={} first={} last={}",
+                    rawStart, rawEnd, segments.size(), trimmed.size(), startVillageBox, endVillageBox,
+                    trimmed.getFirst().middlePos(), trimmed.getLast().middlePos());
+        }
+        return trimmed;
+    }
+
+    static List<RoadSegmentPlacement> trimToBoundaries(List<RoadSegmentPlacement> segments,
+            BlockPos rawStart, BlockPos rawEnd, BoundingBox startVillageBox, BoundingBox endVillageBox,
+            int startOffset, int endOffset) {
         if (startOffset <= 0 && endOffset <= 0 && startVillageBox == null && endVillageBox == null) {
             return segments;
         }
@@ -75,7 +98,7 @@ public final class StructureRoadOffsetService {
             // station outside it (the road↔village boundary crossing).
             for (int i = 0; i < n; i++) {
                 BlockPos pos = segments.get(i).middlePos();
-                if (pos != null && !startVillageBox.isInside(pos)) {
+                if (pos != null && !PlanningSnapshot.insideXZ(startVillageBox, pos.getX(), pos.getZ())) {
                     trimStart = i;
                     break;
                 }
@@ -97,7 +120,7 @@ public final class StructureRoadOffsetService {
         if (endVillageBox != null) {
             for (int i = n - 1; i >= 0; i--) {
                 BlockPos pos = segments.get(i).middlePos();
-                if (pos != null && !endVillageBox.isInside(pos)) {
+                if (pos != null && !PlanningSnapshot.insideXZ(endVillageBox, pos.getX(), pos.getZ())) {
                     trimEnd = i + 1;
                     break;
                 }
@@ -151,7 +174,7 @@ public final class StructureRoadOffsetService {
             StructureStart start = entry.getValue();
             if (start == null || !start.isValid()) continue;
             BoundingBox box = start.getBoundingBox();
-            if (box != null && box.isInside(endpoint)) {
+            if (box != null && PlanningSnapshot.insideXZ(box, endpoint.getX(), endpoint.getZ())) {
                 return box;
             }
         }

@@ -19,6 +19,8 @@ import net.shiroha233.roadweaver.pathlogic.PathFeature;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
@@ -26,6 +28,37 @@ import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void unexpectedSurfaceWaterPreservesPublishedGradeAndRecordsRefusal(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(2384, 0, -2384));
+        level.getChunk(chunk.x, chunk.z);
+        int y = level.getSeaLevel() + 48;
+        var origin = new BlockPos(chunk.getMinBlockX() + 3, y, chunk.getMinBlockZ() + 7);
+        var centers = IntStream.range(0, 9).mapToObj(origin::east).toList();
+        var placements = PathPostProcessor.rasterizeStations(centers, 1);
+        var road = new RoadData(1, 0, List.of(), List.of(), placements, List.of(),
+                centers.stream().map(BlockPos::getY).toList(), 2041L, 2042L);
+        var water = centers.get(4);
+        level.setBlock(water.below(), Blocks.STONE.defaultBlockState(), 2);
+        level.setBlock(water, Blocks.WATER.defaultBlockState(), 2);
+        var profile = centers.stream().mapToInt(BlockPos::getY).toArray();
+        var segment = placements.get(4);
+        var grade = SegmentPaver.planGrade(level, segment, 4, centers, profile, false);
+        helper.assertTrue(java.util.Arrays.stream(grade.heights()).allMatch(height -> height == y),
+                "施工不能逐站抬高已发布剖面");
+        var refusals = new java.util.HashMap<Integer, String>();
+        var built = SegmentPaver.paveSegment(level, road, segment, 4, centers, profile, grade, 0,
+                List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(),
+                net.minecraft.util.RandomSource.create(4), new ModConfig(), refusals, false);
+        helper.assertTrue(!built && RoadFluidClearance.WATER_REFUSAL.equals(refusals.get(4)),
+                "现场新增水体须记录拒建原因");
+        helper.assertTrue(level.getBlockState(water).is(Blocks.WATER)
+                && level.getBlockState(water.below()).is(Blocks.STONE), "拒建前不能先改水体或地基");
+        level.setBlock(water, Blocks.AIR.defaultBlockState(), 2);
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
     public void backgroundFinalValidationPlansAcrossElevatedSurfaceWater(GameTestHelper helper) {
         var level = helper.getLevel();

@@ -94,9 +94,7 @@ public final class SegmentPaver {
         List<BlockPos> positions = seg.positions();
         if (positions.isEmpty()) return SegmentGrade.empty();
         int[] heights = RoadHeightInterpolator.batchInterpolate(positions, segmentIndex, centers, targetY);
-        if (!preserveCrossingGrade) {
-            RoadConstructionSafety.prepareCulvertDeck(world, positions, heights, segmentIndex, centers);
-        }
+        // 水位和接坡已经在发布前定稿，现场逐站抬高会破坏桥头及相邻半砖的连续性。
         // O-08（0.9.027）：横断面压平只看**隧道**豁免，不再被桥/路口的 ramp 带豁免。
         //
         // 原来这里是 `if (!preservePlannedGrade)` —— 而 preserveCrossingGrade 的覆盖范围是
@@ -261,6 +259,14 @@ public final class SegmentPaver {
                 logSkippedStation(road, segmentIndex, RoadFluidClearance.REFUSAL, fluid, 0);
                 if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.REFUSAL);
                 return false;
+            }
+            if (!grade.preserveTunnelGrade()) {
+                var water = RoadFluidClearance.firstSurfaceWater(world, surface, fluidCheckHeight);
+                if (water != null) {
+                    logSkippedStation(road, segmentIndex, RoadFluidClearance.WATER_REFUSAL, water, 0);
+                    if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.WATER_REFUSAL);
+                    return false;
+                }
             }
         }
         // 0.9.065：洞身段禁止向上清空（岩体就是顶）；洞口明挖段与普通路段不受影响。

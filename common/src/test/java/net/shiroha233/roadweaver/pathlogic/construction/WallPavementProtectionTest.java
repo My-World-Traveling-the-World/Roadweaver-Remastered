@@ -52,6 +52,26 @@ class WallPavementProtectionTest {
         assertFalse(site.writes.containsKey(WALL.below()), "墙保护不能把原先补洞能力改成覆盖容器");
     }
 
+    @Test void ordinaryPreflightAllowsSurfaceOnlyPavingOverAProtectedFoundation() {
+        var site = new Site(true);
+        var center = new BlockPos(4, 64, 0);
+        var segment = new RoadSegmentPlacement(center, List.of(center));
+        var centers = java.util.stream.IntStream.rangeClosed(2, 6).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var road = new RoadData(1, 0, List.of(), List.of(), segments, List.of(),
+                java.util.Collections.nCopies(5, 64), 1, 2);
+        var refusals = new HashMap<Integer, String>();
+        var profile = new int[]{64, 64, 64, 64, 64};
+        var grade = SegmentPaver.planGrade(site.world(), segment, 2, centers, profile, false);
+        assertTrue(SegmentPaver.paveSegment(site.world(), road, segment, 2, centers, profile,
+                grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), RandomSource.create(8),
+                new ModConfig(), refusals, false, ignored -> false), refusals::toString);
+        assertTrue(refusals.isEmpty());
+        assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(center));
+        assertFalse(site.writes.containsKey(center.below()));
+        assertTrue(site.state(center.below()).is(Blocks.CHEST));
+    }
+
     @Test void wallVetoAlsoStopsOrdinaryRoadbedAndSlabWrites() {
         Site site = new Site(false);
         assertTrue(pave(site, List.of(WALL, OPEN), true));

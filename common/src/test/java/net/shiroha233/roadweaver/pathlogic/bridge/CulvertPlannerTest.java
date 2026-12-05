@@ -138,4 +138,44 @@ final class CulvertPlannerTest {
         assertSame(road, CulvertPlanner.cross(road, 6, 2,
                 waterBetween(2, 4, WATER_SURFACE, BED)).road());
     }
+
+    @Test
+    void observedWaterExtendsAcrossTheOldBridgeApproach() {
+        var base = straightRoad(40, 64);
+        var centers = base.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var bridge = new RoadSpan(centers.get(8), centers.get(18), SpanType.BRIDGE);
+        var road = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                base.roadSegmentList(), List.of(bridge), base.targetY(), base.ownerA2dKey(), base.ownerB2dKey());
+        var result = CulvertPlanner.crossObserved(road, 20, 1, 8, waterBetween(19, 26, 64, 62));
+        assertTrue(result.changed(), "旧桥的接岸范围也可能被真实山溪淹没");
+        assertTrue(result.road().targetY().get(18) >= 65);
+        assertTrue(result.road().targetY().get(19) >= 66);
+        assertEquals(64, result.road().targetY().getFirst());
+        assertEquals(64, result.road().targetY().getLast());
+        for (int i = 2; i < 40; i++) {
+            assertTrue(Math.abs(result.road().targetY().get(i) - result.road().targetY().get(i - 2)) <= 1);
+        }
+    }
+
+    @Test
+    void aRisingMountainStreamUsesItsLocalWaterLevels() {
+        var segments = new ArrayList<RoadSegmentPlacement>();
+        var heights = new ArrayList<Integer>();
+        for (int i = 0; i < 110; i++) {
+            var center = new BlockPos(i, 64 + Math.clamp(i - 15, 0, 70) / 2, 0);
+            segments.add(new RoadSegmentPlacement(center, List.of(center)));
+            heights.add(center.getY());
+        }
+        var road = new RoadData(3, 0, List.of(), List.of(), segments, List.of(), heights, 41L, 42L);
+        var result = CulvertPlanner.crossObserved(road, 20, 1, 8, (x, z) ->
+                x >= 20 && x <= 79 ? CulvertPlanner.Water.wet(heights.get(x), heights.get(x) - 1)
+                        : CulvertPlanner.Water.dry());
+        assertTrue(result.changed(), "连续上升的水带不能统一抬成最高处的水平甲板");
+        assertEquals(SpanType.BRIDGE, result.road().spans().getFirst().type());
+        for (int i = 20; i <= 79; i++) assertTrue(result.road().targetY().get(i) >= heights.get(i) + 2);
+        assertTrue(result.road().targetY().get(20) < result.road().targetY().get(79));
+        for (int i = 2; i < 110; i++) {
+            assertTrue(Math.abs(result.road().targetY().get(i) - result.road().targetY().get(i - 2)) <= 1);
+        }
+    }
 }

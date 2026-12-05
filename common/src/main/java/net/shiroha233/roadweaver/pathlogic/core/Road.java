@@ -29,7 +29,6 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.PathCalcu
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile;
 
 import net.shiroha233.roadweaver.pathlogic.profile.ModeDpBridge;
 import net.minecraft.core.BlockPos;
@@ -43,7 +42,6 @@ import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.planning.RoadPlanningService;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
-import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.structures.precompute.RoadsideStructurePrecomputer;
 import net.shiroha233.roadweaver.structures.precompute.RoadsideVillagePrecomputer;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
@@ -55,11 +53,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
 import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
@@ -202,7 +197,9 @@ public final class Road {
             if (rawSegments == null || rawSegments.size() < 5) return null;
 
             List<RoadSegmentPlacement> segments = StructureRoadOffsetService.trimPathNearStructure(
-                    level, rawSegments, rawStart, rawEnd, TargetYComputation.plannedJunctionEnd(level, connection) != null);
+                    level, rawSegments, rawStart, rawEnd,
+                    TargetYComputation.plannedJunctionEnd(level, connection) != null,
+                    StructureAvoidanceService.requirePlanningSnapshot(level, connection));
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (segments == null || segments.size() < 5) return null;
             if (pathResult.terrain() != null) {

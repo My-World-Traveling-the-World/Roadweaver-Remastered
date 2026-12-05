@@ -5,6 +5,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.AbstractList;
@@ -15,6 +16,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 直接核对过滤产物及整批撤销原因，防止统计不变却误删真实对外道路。 */
 class VillageEndpointFilterTest {
+    @Test
+    void boundaryTrimUsesSnapshotBoxAcrossDifferentEndpointAndTerrainHeights() {
+        var connection = new StructureConnection(new BlockPos(0, 0, 0), new BlockPos(200, 0, 0));
+        var owner = new StructureOwnerKey(0L, "minecraft:village_plains");
+        var box = new BoundingBox(-20, 100, -20, 80, 160, 20);
+        var snapshot = PlanningSnapshot.forRoute(connection, List.of(new OwnedStructureBox(owner, box)),
+                Set.of(), Set.of(), Set.of(owner));
+        var boundary = snapshot.villageApproachBox(connection, connection.from(), true);
+        assertNotNull(boundary, "冷区块直接复用预热盒，不依赖现场区块");
+        var segments = java.util.stream.IntStream.rangeClosed(0, 200).mapToObj(x -> {
+            var center = new BlockPos(x, 190, 0);
+            return new RoadSegmentPlacement(center, List.of(center));
+        }).toList();
+        var trimmed = StructureRoadOffsetService.trimToBoundaries(segments, connection.from(), connection.to(),
+                boundary, null, 0, 0);
+        assertEquals(new BlockPos(81, 190, 0), trimmed.getFirst().middlePos());
+        assertEquals(segments.getLast(), trimmed.getLast(), "已定稿主路接点继续保留");
+    }
+
     private static final BlockPos VILLAGE = new BlockPos(0, 64, 0);
     private static final BlockPos UNKNOWN = new BlockPos(80, 200, 0);
     private static final BlockPos OUTSIDE = new BlockPos(-160, 64, 0);

@@ -5,6 +5,9 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Arrays;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
@@ -63,5 +66,70 @@ public record RoadData(
 
     public boolean hasProtectedGap() {
         return spans.stream().anyMatch(span -> span != null && span.type() == SpanType.PROTECTED_GAP);
+    }
+
+    /** 重建剖面保留原站的施工标记，并按原站身份重绑上下层跨度。 */
+    public RoadData withRebuiltProfile(List<RoadSegmentPlacement> placements, List<Integer> heights) {
+        var rebuilt = new ArrayList<>(placements);
+        var originalCenters = roadSegmentList.stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] originalHeights = new int[roadSegmentList.size()];
+        for (int i = 0; i < originalHeights.length; i++) {
+            // 旧分片允许省略 target_y，重建仍以原中心标高寻找同层的站。
+            originalHeights[i] = i < targetY.size() ? targetY.get(i) : originalCenters.get(i).getY();
+        }
+        var originalIndex = RoadSpanStationIndex.firstMatch(originalCenters);
+        var byColumn = new HashMap<Long, List<Integer>>();
+        for (int i = 0; i < roadSegmentList.size(); i++) {
+            byColumn.computeIfAbsent(column(originalCenters.get(i)), ignored -> new ArrayList<>()).add(i);
+        }
+        var remapped = new HashMap<Integer, BlockPos>();
+        int[] origins = new int[rebuilt.size()];
+        Arrays.fill(origins, -1);
+        for (int i = 0; i < rebuilt.size(); i++) {
+            var center = rebuilt.get(i).middlePos();
+            var matches = byColumn.get(column(center));
+            if (matches == null) continue;
+            // 同列上下层都可能经过，按定稿高度找原站，不能把高层标记和跨度套到低层。
+            int nearest = matches.getFirst();
+            for (int candidate : matches) {
+                if (Math.abs((long) originalHeights[candidate] - heights.get(i))
+                        < Math.abs((long) originalHeights[nearest] - heights.get(i))) nearest = candidate;
+            }
+            origins[i] = nearest;
+            remapped.put(nearest, center);
+            var base = roadSegmentList.get(nearest);
+            var segment = rebuilt.get(i);
+            rebuilt.set(i, new RoadSegmentPlacement(center, segment.positions(), base.steepGrade(), base.openTunnelSide()));
+        }
+        // 加密产生的新站只继承相邻同一条原路腿的共同标记，改线的新占地须重新定稿断面。
+        for (int first = 0; first < origins.length; first++) {
+            if (origins[first] >= 0) continue;
+            int end = first;
+            while (end + 1 < origins.length && origins[end + 1] < 0) end++;
+            if (first > 0 && end + 1 < origins.length && origins[end + 1] == origins[first - 1] + 1) {
+                var before = roadSegmentList.get(origins[first - 1]);
+                var after = roadSegmentList.get(origins[end + 1]);
+                for (int i = first; i <= end; i++) {
+                    var segment = rebuilt.get(i);
+                    rebuilt.set(i, new RoadSegmentPlacement(segment.middlePos(), segment.positions(),
+                            before.steepGrade() && after.steepGrade(),
+                            before.openTunnelSide() == after.openTunnelSide() ? before.openTunnelSide() : 0));
+                }
+            }
+            first = end;
+        }
+        var remappedSpans = new ArrayList<RoadSpan>();
+        for (var span : spans) {
+            if (span == null || span.start() == null || span.end() == null) continue;
+            var start = remapped.get(originalIndex.find(span.start()));
+            var end = remapped.get(originalIndex.find(span.end()));
+            if (start != null && end != null) remappedSpans.add(new RoadSpan(start, end, span.type()));
+        }
+        return new RoadData(width, roadType, materials, slabMaterials, rebuilt, remappedSpans, heights,
+                ownerA2dKey, ownerB2dKey);
+    }
+
+    private static long column(BlockPos point) {
+        return ((long) point.getX() << 32) | (point.getZ() & 0xffffffffL);
     }
 }

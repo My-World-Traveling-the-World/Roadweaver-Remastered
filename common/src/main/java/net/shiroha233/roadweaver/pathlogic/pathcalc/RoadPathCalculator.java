@@ -665,25 +665,7 @@ public final class RoadPathCalculator {
             return null;
         }
 
-        Map<Long, BlockPos> centersByXZ = new HashMap<>();
-        for (RoadSegmentPlacement segment : rebuilt) {
-            if (segment != null && segment.middlePos() != null) {
-                BlockPos center = segment.middlePos();
-                centersByXZ.putIfAbsent(xzKey(center), center);
-            }
-        }
-        List<RoadSpan> remappedSpans = new ArrayList<>();
-        for (RoadSpan span : road.spans()) {
-            if (span == null || span.start() == null || span.end() == null) continue;
-            BlockPos start = centersByXZ.get(xzKey(span.start()));
-            BlockPos end = centersByXZ.get(xzKey(span.end()));
-            if (start != null && end != null) remappedSpans.add(new RoadSpan(start, end, span.type()));
-        }
-        List<Integer> targetY = new ArrayList<>(stations.size());
-        for (BlockPos p : stations) targetY.add(p.getY());
-        return new RoadData(road.width(), road.roadType(), road.materials(),
-                road.slabMaterials(), rebuilt, remappedSpans, targetY,
-                road.ownerA2dKey(), road.ownerB2dKey());
+        return road.withRebuiltProfile(rebuilt, stations.stream().map(BlockPos::getY).toList());
     }
 
     /** 读取并消费最后冲突点，避免粗路平坦时无法定位真实宽路面深沟。

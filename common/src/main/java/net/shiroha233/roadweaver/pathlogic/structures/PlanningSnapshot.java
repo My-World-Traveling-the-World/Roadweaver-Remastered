@@ -561,7 +561,11 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
 
     BoundingBox villageApproachBox(StructureConnection connection, BlockPos position, boolean fromStart) {
         // 与正式裁切共用村庄聚合盒，不给普通结构或出生点引入新的村口。
-        var village = endpointVillageBoxes(closestEndpoint(connection, position, fromStart));
+        return villageBoundaryAt(closestEndpoint(connection, position, fromStart));
+    }
+
+    BoundingBox villageBoundaryAt(BlockPos endpoint) {
+        var village = endpointVillageBoxes(endpoint);
         return village.isEmpty() ? null : aggregateStructureBox(village);
     }
 

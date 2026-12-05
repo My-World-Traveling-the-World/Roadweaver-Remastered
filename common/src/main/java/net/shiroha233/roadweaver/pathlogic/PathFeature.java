@@ -426,13 +426,12 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         // copyForUser() 会深拷贝掩码 —— 区块生成会就地改掩码，共享同一份数组会串味。
         BuildFrame.Frames buildFrame = BuildFrame.of(roadFingerprint, segments, data.spans(), cfg);
         List<BlockPos> middlePositions = buildFrame.middlePositions();
-        BridgeRangeCalculator.RangeResult plannedBridgeResult = buildFrame.copyForUser();
-        BridgeRangeCalculator.RangeResult res = RoadConstructionSafety.promoteRuntimeBridges(
-                world, currentChunk, data, middlePositions, plannedBridgeResult);
+        // 区块施工只读取已发布跨度，现场新增水体按拒建记账，不能另选桥端或改高。
+        BridgeRangeCalculator.RangeResult res = buildFrame.copyForUser();
         boolean[] isBridge = res.isBridge();
         List<int[]> bridgeRanges = res.mergedRanges();
         boolean[] skipSegments = res.skipSegments();
-        // 只读跨度按冻结道路复用；世界高度、隧道退让和桥晋级仍由当前区块独立持有。
+        // 只读跨度按定稿复用，区块单独持有施工状态。
         var spanMasks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(
                 data, cfg.bridgeRampSegments());
 
@@ -470,7 +469,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         // 只有直接消费定稿时，两侧才共享完整的桥梁跨度和高程，可按落列归属施工。
         BridgeSegmentPlanner.Context bridgeCtx = BridgeSegmentPlanner.newContext(
                 currentChunk, segments, bridgeSegment, slice.segmentCount(), slice::segmentIndexAt,
-                usePersisted && res == plannedBridgeResult,
+                usePersisted,
                 net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater.originalTerrain(server));
 
         // 先接同序同步执行器，完整站之间可恢复；跨tick启用必须另验装饰、台账及巨树租约。
@@ -482,8 +481,8 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 i -> processedSegments.add(new ProcessedSegment(slice.source().version(), i)),
                 decorations, random, refusalSink.stations());
         boolean stableBridge = sharedBridges != null && bridgeEnabled && usePersisted
-                && res == plannedBridgeResult && !useBuoysInstead && !bridgeRanges.isEmpty();
-        boolean finishLanding = bridgeEnabled && usePersisted && res == plannedBridgeResult
+                && !useBuoysInstead && !bridgeRanges.isEmpty();
+        boolean finishLanding = bridgeEnabled && usePersisted
                 && !useBuoysInstead && bridgeSegment.hasLandingPavement();
         var built = stableBridge || finishLanding ? new BitSet() : null;
         if (built != null) work.recordBuiltBridgeStations(built);
