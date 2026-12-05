@@ -40,13 +40,14 @@ import java.util.List;
 import java.util.Set;
 import java.util.Arrays;
 import java.util.concurrent.ConcurrentHashMap;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** 最终世界施工只读当前生成区域，禁止为保护或地形检查请求新块。 */
 public final class RoadConstructionSafety {
+    private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     public static final int MAX_CUT_DEPTH = 5;
     /**
      * 路堤（向上填）的单站上限。
@@ -148,7 +149,9 @@ public final class RoadConstructionSafety {
     public static int[] sampleRoadbed(WorldGenLevel world, List<BlockPos> positions, int[] plannedY) {
         int[] result = sampleTerrain(world, positions);
         for (int i = 0; i < result.length; i++) {
-            if (positions.get(i) == null || result[i] - plannedY[i] <= MAX_LOCAL_CENTER_CUT_DEPTH) continue;
+            if (positions.get(i) == null) continue;
+            boolean lowHeightmap = (long) plannedY[i] - result[i] > MAX_LOCAL_CENTER_GRADE_DEPTH;
+            if (!lowHeightmap && (long) result[i] - plannedY[i] <= MAX_LOCAL_CENTER_CUT_DEPTH) continue;
             BlockPos column = positions.get(i);
             int cap = plannedY[i] + MAX_LOCAL_CENTER_CUT_DEPTH;
             int bottom = Math.max(world.getMinBuildHeight(), plannedY[i] - MAX_LOCAL_CENTER_GRADE_DEPTH - 1);
@@ -160,6 +163,8 @@ public final class RoadConstructionSafety {
                 var state = world.getBlockState(cursor);
                 if (!state.getFluidState().isEmpty()) break;
                 if (ConstructionGround.isGround(state)) {
+                    if (lowHeightmap) LOGGER.warn("【路基读高偏低，已按定稿附近实块复核】 [ROAD-ROADBED-HEIGHT] pos={} plannedY={} sampledY={} actualGroundY={}",
+                            column.atY(plannedY[i]), plannedY[i], result[i], y + 1);
                     result[i] = y + 1;
                     break;
                 }

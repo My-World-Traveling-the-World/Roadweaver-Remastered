@@ -608,6 +608,7 @@ public final class RoadJUnitRegressionSuite {
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.compat.StreamsPlanContractAccessTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.compat.StreamsPrewarmCompletionTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.construction.ConstructionTransactionCursorTest"))
+                .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.grade.RoadbedHeightRecoveryTest"))
                 .build();
         SummaryGeneratingListener summary = new SummaryGeneratingListener();
         // ★ 2026-11-15：收集「被 Assumptions 静默跳过」的用例。
