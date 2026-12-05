@@ -92,25 +92,36 @@ public final class PathMetricsOps {
         return path == null ? 0 : path.hashCode();
     }
 
-    /** 冷档结构走廊实测超过两分钟，不能沿用单列采样的短等待来判定整个预测失败。 */
+    /** 结构预测保持有界等待，具体预算与圆窗共用同一派生值。 */
     public static long snapshotWaitTimeoutMs() {
         try {
             return ConfigService.get().planning().structureSnapshotWaitTimeoutMs();
         } catch (Throwable ignored) {
-            return 180_000L;
+            return 90_000L;
         }
     }
 
     public static void awaitPlanningSnapshot(CompletableFuture<Void> future) {
+        awaitPlanningSnapshot(future, null);
+    }
+
+    /** 服务端线程等待时仍要处理后台回投的快照任务，直接 get 会阻塞它自己的完成条件。 */
+    public static void awaitPlanningSnapshot(CompletableFuture<Void> future, MinecraftServer server) {
         long startedAt = System.nanoTime();
         long budgetMs = snapshotWaitTimeoutMs();
+        boolean serverThread = server != null && server.isSameThread();
         String result = "ready";
         try {
             // Bounded wait: predictions run on the dedicated RW-Snapshot pool
             // and always complete, so this only fires if that lane is wedged.
             // Failing the route (topology fallback) beats hanging the road
             // worker forever on an unsafe "proceed without snapshot".
-            future.get(budgetMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+            if (serverThread && !future.isDone()) {
+                long deadline = startedAt + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(budgetMs);
+                server.managedBlock(() -> future.isDone() || Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline);
+            }
+            long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+            future.get(Math.max(0L, budgetMs - elapsedMs), java.util.concurrent.TimeUnit.MILLISECONDS);
         } catch (java.util.concurrent.TimeoutException timedOut) {
             result = "timeout";
             future.cancel(true);
@@ -126,11 +137,14 @@ public final class PathMetricsOps {
             if (cause instanceof RuntimeException runtime) throw runtime;
             if (cause instanceof Error error) throw error;
             throw new IllegalStateException("Road structure-corridor preparation failed", cause);
+        } catch (CancellationException cancelled) {
+            result = "cancelled";
+            throw cancelled;
         } finally {
             long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
             if (elapsedMs >= 1000 || !"ready".equals(result)) {
-                LOGGER.info("【结构走廊快照等待结果】 [ROAD-STRUCTURE-WAIT] result={} elapsedMs={} budgetMs={} futureDone={}",
-                        result, elapsedMs, budgetMs, future.isDone());
+                LOGGER.info("【结构走廊快照等待结果】 [ROAD-STRUCTURE-WAIT] result={} elapsedMs={} budgetMs={} futureDone={} thread={} serverThread={}",
+                        result, elapsedMs, budgetMs, future.isDone(), Thread.currentThread().getName(), serverThread);
             }
         }
     }
@@ -556,7 +570,7 @@ public final class PathMetricsOps {
         // before village-boundary clipping or structure repair reads it.
         try {
             awaitPlanningSnapshot(
-                    ensurePlanningSnapshotForPathAsync(level, ownerConnection, rawPath));
+                    ensurePlanningSnapshotForPathAsync(level, ownerConnection, rawPath), level.getServer());
         } catch (RuntimeException snapshotFailure) {
             LOGGER.warn("【无法为直连路线准备结构走廊】 " + "RoadWeaver could not prepare a structure corridor for direct route connection={}->{}",
                     ownerConnection.from(), ownerConnection.to(), snapshotFailure);

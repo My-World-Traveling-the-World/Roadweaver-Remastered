@@ -12,7 +12,6 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * F 阶段回归：{@link AccurateGradeRepairPlanner#findFirstViolation} 从两层循环
@@ -23,21 +22,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class AccurateGradeRepairPlannerFindViolationTest {
 
-    @Test void coldCorridorSnapshotBudgetCoversObservedWorkAndRemainsBounded() {
+    @Test void snapshotBudgetCoversMeasuredBackgroundWorkAndKeepsTheExistingCeiling() {
         var planning = ConfigService.get().planning();
         int previous = planning.samplingInFlightTimeoutMs();
         try {
-            for (int sampling : new int[]{3000, 12000, 30000}) {
+            planning.setSamplingInFlightTimeoutMs(3000);
+            assertEquals(90_000, planning.structureSnapshotWaitTimeoutMs(), "正常后台快照实测约 63 秒，默认须留出余量");
+            for (int sampling : new int[]{12000, 30000}) {
                 planning.setSamplingInFlightTimeoutMs(sampling);
-                long budget = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.snapshotWaitTimeoutMs();
-                assertTrue(budget >= 180_000, "历史冷走廊已实测超过 120 秒，等待须包含完成余量");
-                assertTrue(budget <= 300_000, "结构预测仍须有明确的等待上限");
-                assertEquals(budget, AccurateGradeRepairPlanner.snapshotWaitTimeoutMs(), "圆窗与路线须共用同一等待口径");
+                assertEquals(120_000, planning.structureSnapshotWaitTimeoutMs(), "不能凭错误的服务端同步等待继续放大上限");
+                assertEquals(planning.structureSnapshotWaitTimeoutMs(), AccurateGradeRepairPlanner.snapshotWaitTimeoutMs());
             }
         } finally {
             planning.setSamplingInFlightTimeoutMs(previous);
         }
     }
+
 
     private static final int LOCAL_WINDOW_BLOCKS = 12;
     private static final int LOCAL_WINDOW_RISE = 10;

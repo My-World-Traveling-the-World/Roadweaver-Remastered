@@ -30,6 +30,24 @@ import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void serverSnapshotWaitPumpsTheTasksReturnedByItsWorker(GameTestHelper helper) {
+        var server = helper.getLevel().getServer();
+        var finished = new CompletableFuture<Void>().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS);
+        var worker = new Thread(() -> server.execute(() -> {
+            if (server.isSameThread()) finished.complete(null);
+            else finished.completeExceptionally(new AssertionError("快照回调须在服务端处理"));
+        }), "roadweaver-snapshot-wait-test");
+        worker.start();
+        try {
+            net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.awaitPlanningSnapshot(finished, server);
+        } catch (RuntimeException failure) {
+            helper.fail("服务端等待快照时未处理后台回投任务 " + failure);
+        }
+        helper.assertTrue(finished.isDone() && !finished.isCompletedExceptionally(), "快照回投必须完成后才能继续终验");
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
     public void coveredWaterNearTheRoadIsPlannedBeforePaving(GameTestHelper helper) {
         var level = helper.getLevel();

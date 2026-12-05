@@ -557,7 +557,7 @@ public final class PathFinalizeOps {
                     SNAPSHOT_WAIT_CACHE.put(key, new SnapshotWaitEntry(fingerprint, future));
                 }
             });
-            awaitPlanningSnapshot(future);
+            awaitPlanningSnapshot(future, level.getServer());
         } finally {
             InitialGenerationProgressTracker.advanceCurrentRoadTask(370, "road_structure_snapshot_ready");
             DetailedRoadGenerationStats.recordStructureCorridor(System.nanoTime() - startedAt);
