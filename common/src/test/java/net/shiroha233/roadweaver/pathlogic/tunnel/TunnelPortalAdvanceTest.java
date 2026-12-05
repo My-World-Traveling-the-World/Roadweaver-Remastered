@@ -80,6 +80,26 @@ class TunnelPortalAdvanceTest {
     private static final double STEP = 8.0D;
 
     @Test
+    void originalTerrainColumnsAreSharedAcrossStationsAndDifferentRoofHeights() {
+        var reads = new ArrayList<BlockPos>();
+        var surfaces = new java.util.HashMap<Long, Integer>();
+        TunnelStationRoles.CachedSurface source = (x, z) -> {
+            reads.add(new BlockPos(x, 0, z));
+            return -32 + x;
+        };
+        var first = TunnelStationRoles.originalGround(source, surfaces);
+        assertFalse(first.open(-17, -33, -50));
+        assertTrue(first.open(-17, -33, -49));
+        assertTrue(first.open(-17, -33, -48));
+        var next = TunnelStationRoles.originalGround(source, surfaces);
+        assertTrue(next.open(-17, -33, -49));
+        assertTrue(next.open(-16, -33, -48));
+        assertTrue(next.open(-17, -32, -49));
+        assertEquals(List.of(new BlockPos(-17, 0, -33), new BlockPos(-16, 0, -33), new BlockPos(-17, 0, -32)), reads,
+                "相邻站同列只算一次原始高度，覆土判据仍各自比较实际顶板高程");
+    }
+
+    @Test
     void constructionResolvesOnlyTheRequestedTunnelStationAndReusesIt() {
         var centers = java.util.stream.IntStream.range(0, 320).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
         var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();

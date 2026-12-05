@@ -21,13 +21,13 @@ public final class TunnelStationRoles {
             new WeakHashMap<>();
     private static final WeakIdentityCache<RoadData, TunnelBoreFootprint> BORES = new WeakIdentityCache<>(128);
 
-    private record SpanPlan(int first, boolean[] portals, boolean[] resolved) {
+    private record SpanPlan(int first, boolean[] portals, boolean[] resolved, Map<Long, Integer> surfaces) {
         synchronized boolean isPortal(ServerLevel level, RoadData road, List<BlockPos> centers, int[] profile,
                                       Span span, int index, Ground ground) {
             int offset = index - first;
             if (!resolved[offset]) {
                 long started = System.nanoTime();
-                Ground selected = ground == null ? originalGround(level) : ground;
+                Ground selected = ground == null ? originalGround(level, surfaces) : ground;
                 portals[offset] = computePortal(road, centers, profile, span, index, selected);
                 resolved[offset] = true;
                 long elapsed = (System.nanoTime() - started) / 1_000_000L;
@@ -51,11 +51,21 @@ public final class TunnelStationRoles {
     }
 
     public static Ground originalGround(ServerLevel level) {
+        return originalGround(level, new ConcurrentHashMap<>());
+    }
+
+    private static Ground originalGround(ServerLevel level, Map<Long, Integer> surfaces) {
         var source = level.getChunkSource();
         var generator = source.getGenerator();
         var random = source.getGeneratorState().randomState();
-        return (x, z, roofY) -> generator.getBaseHeight(x, z,
-                Heightmap.Types.WORLD_SURFACE_WG, level, random) <= roofY;
+        return originalGround((x, z) -> generator.getBaseHeight(x, z,
+                Heightmap.Types.WORLD_SURFACE_WG, level, random), surfaces);
+    }
+
+    static Ground originalGround(CachedSurface source, Map<Long, Integer> surfaces) {
+        // 相邻横断面反复访问同列，缓存原始高度而非覆土布尔值，顶板改变时仍按各自高程判断。
+        return (x, z, roofY) -> surfaces.computeIfAbsent(BlockPos.asLong(x, 0, z),
+                ignored -> source.height(x, z)) <= roofY;
     }
 
     public static Ground withCachedSurface(CachedSurface surface, Ground fallback) {
@@ -224,7 +234,7 @@ public final class TunnelStationRoles {
         // 重进档时角色缓存可能尚未建立，施工查询只解析当前站，不能同步重算数百站的原始地形。
         return forRoad(level, road).computeIfAbsent(span, key -> {
             int count = key.end() - key.start() + 1;
-            return new SpanPlan(key.start(), new boolean[count], new boolean[count]);
+            return new SpanPlan(key.start(), new boolean[count], new boolean[count], new ConcurrentHashMap<>());
         });
     }
 
