@@ -11,6 +11,7 @@ import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.WorldGenLevel;
@@ -360,6 +361,7 @@ public final class RoadTunnelBuilder {
         int clearedCells = 0;
         int missedColumns = 0;
         int lanternsKept = 0;
+        int driedFloorCells = 0;
         int minOverburden = Integer.MAX_VALUE;
         int maxOverburden = Integer.MIN_VALUE;
         for (BlockPos interior : plan.interior()) {
@@ -372,6 +374,14 @@ public final class RoadTunnelBuilder {
             int overburden = rock - interior.getY();
             minOverburden = Math.min(minOverburden, overburden);
             maxOverburden = Math.max(maxOverburden, overburden);
+            // 扩出的侧向洞内列没有经过铺路器，底层水源也必须排干，含水半砖只去水而保留脚面。
+            BlockState floor = TunnelReadTiming.block(world, interior);
+            if (plan.scenic() && floor.getFluidState().is(FluidTags.WATER) && !isWallOwned(interior)
+                    && !RoadConstructionSafety.isProtectedTunnelVolumeWithoutStructures(world, interior, terrain)) {
+                world.setBlock(interior, floor.hasProperty(BlockStateProperties.WATERLOGGED)
+                        ? floor.setValue(BlockStateProperties.WATERLOGGED, false) : Blocks.AIR.defaultBlockState(), 3);
+                driedFloorCells++;
+            }
             // The bore must clear every station up to the roof line. A roof
             // block is placed exactly at roofOffset(), so leaving one original
             // terrain block just below it produced an internal wall inside the
@@ -493,12 +503,12 @@ public final class RoadTunnelBuilder {
         }
         BlockPos sample = plan.interior().get(0);
         LOGGER.info("【隧道断面落块、净空和保留灯笼统计】 " + "RoadWeaver tunnel built role={} columns={} roofed={}/{} overburden={}..{} "
-                        + "cleared={} missed={} lanternsKept={} at {},{} y={} scenic={} enclosed={}",
+                        + "cleared={} missed={} lanternsKept={} at {},{} y={} scenic={} enclosed={} driedFloorCells={}",
                 plan.halfOpen() ? "HALF_OPEN" : plan.portal() ? "PORTAL" : (plan.junction() ? "JUNCTION" : "SEALED"),
                 builtColumns, roofedColumns, plan.interior().size(),
                 minOverburden, maxOverburden,
                 clearedCells, missedColumns, lanternsKept,
-                sample.getX(), sample.getZ(), sample.getY(), plan.scenic(), enclosed);
+                sample.getX(), sample.getZ(), sample.getY(), plan.scenic(), enclosed, driedFloorCells);
         if (plan.portal() && !plan.scenic()) {
             long count = PORTAL_SECTIONS.incrementAndGet();
             if (count <= 8 || count % 128 == 0) {

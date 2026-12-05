@@ -80,6 +80,62 @@ public final class TunnelLiningGameTest implements FabricGameTest {
         helper.succeed();
     }
 
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void scenicLateralClearanceLeavesNoFloorLevelWaterSource(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(3520, 0, 3520)
+                .atY(level.getMinBuildHeight() + 30);
+        var chunk = new ChunkPos(origin);
+        var held = new java.util.LinkedHashSet<ChunkPos>();
+        for (int x = chunk.x - 1; x <= chunk.x + 1; x++) for (int z = chunk.z - 1; z <= chunk.z + 1; z++) {
+            level.getChunk(x, z);
+            var part = new ChunkPos(x, z);
+            if (!level.getForcedChunks().contains(part.toLong())) {
+                level.setChunkForced(x, z, true);
+                held.add(part);
+            }
+        }
+        boolean delayed = false;
+        try {
+            for (var position : BlockPos.betweenClosed(origin.offset(-4,-3,-6), origin.offset(16,14,6))) {
+                level.setBlock(position, Blocks.STONE.defaultBlockState(), 2);
+            }
+            var centers = java.util.stream.IntStream.rangeClosed(0, 12).mapToObj(origin::east).toList();
+            var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+            var heights = java.util.Collections.nCopies(centers.size(), origin.getY());
+            var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
+                    List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, 2331, 2332);
+            int[] profile = heights.stream().mapToInt(Integer::intValue).toArray();
+            var section = PlannedSectionBuilder.plannedSection(stations.get(6), 6, centers, profile, 0);
+            var side = section.interior().stream().filter(p -> !section.isRoadColumn(p)).findFirst().orElseThrow();
+            for (var station : stations) for (var column : station.positions()) {
+                level.setBlock(column.atY(origin.getY()).below(), Blocks.STONE_BRICKS.defaultBlockState(), 2);
+                for (int dy = 0; dy <= RoadTunnelBuilder.roofOffset(); dy++) level.setBlock(column.atY(origin.getY() + dy), Blocks.AIR.defaultBlockState(), 2);
+            }
+            level.setBlock(side, Blocks.WATER.defaultBlockState(), 2);
+            var wetSlab = centers.get(6);
+            level.setBlock(wetSlab, Blocks.STONE_BRICK_SLAB.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, true), 2);
+            TunnelStationRoles.prepare(level, road, (x,z,y) -> true);
+            RoadTunnelBuilder.processSegment(level, road, stations.get(6), 6, centers, profile, plan -> {
+                helper.assertTrue(plan.scenic() && plan.active() && !plan.blocked(), "夹具必须实际进入封水施工");
+                RoadTunnelBuilder.apply(level, plan);
+            });
+            helper.assertTrue(level.getFluidState(side).isEmpty(), "扩出的洞内底列残留水源 " + side);
+            helper.assertTrue(level.getBlockState(wetSlab).is(Blocks.STONE_BRICK_SLAB)
+                            && level.getFluidState(wetSlab).isEmpty(), "含水半砖排水后必须保留实际脚面");
+            helper.runAfterDelay(80, () -> {
+                try {
+                    assertDryCurve(helper, centers, heights);
+                    helper.succeed();
+                } finally { held.forEach(part -> level.setChunkForced(part.x, part.z, false)); }
+            });
+            delayed = true;
+        } finally {
+            if (!delayed) held.forEach(part -> level.setChunkForced(part.x, part.z, false));
+        }
+    }
+
     private static void verifyTunnelCurve(GameTestHelper helper, int[][] offsets, boolean allPortals, boolean wet, int owner) {
         verifyTunnelCurve(helper, offsets, allPortals, wet, owner, false);
     }
