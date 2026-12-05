@@ -20,6 +20,37 @@ import java.util.List;
 
 public final class RoadConstructionRefusalGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void newSurfaceWaterSettlesAsUnbuilt(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(-544, 0, 544));
+        level.getChunk(chunk.x, chunk.z);
+        var start = new BlockPos(chunk.getMinBlockX() + 4, level.getMinBuildHeight() + 12, chunk.getMinBlockZ() + 8);
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < 7; i++) {
+            var center = start.east(i);
+            level.setBlock(center.below(2), Blocks.STONE.defaultBlockState(), 2);
+            level.setBlock(center.below(), Blocks.WATER.defaultBlockState(), 2);
+            for (int dy = 0; dy < 6; dy++) level.setBlock(center.above(dy), Blocks.AIR.defaultBlockState(), 2);
+            stations.add(new RoadSegmentPlacement(center, List.of(center)));
+        }
+        var road = new RoadData(1, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(),
+                stations, List.of(), Collections.nCopies(stations.size(), start.getY()), 1109, 1110);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            RoadShardStorage.addRoads(level, List.of(road));
+            var placement = PathFeature.replayLoadedChunk(level, chunk, 41);
+            var saved = RoadShardStorage.loadByFingerprint(level, fingerprint);
+            helper.assertTrue(placement == PathFeature.LoadedPlacement.NO_PLACEMENT
+                    && !RoadConstructionLedger.isComplete(level, chunk, fingerprint)
+                    && RoadConstructionLedger.isSettled(level, chunk, fingerprint),
+                    "现场新增水拒建必须保留未施工台账");
+            helper.assertTrue(saved != null && !saved.hasProtectedGap(), "新增水不能改写定稿再以跳站冒充完工");
+            helper.assertTrue(level.getBlockState(start.below()).is(Blocks.WATER), "拒建应保留现场水列");
+        } finally { RoadShardStorage.deleteRoad(level, fingerprint); }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void unsupportedFillIsNotACompletedProtectedGap(GameTestHelper helper) {
         var level = helper.getLevel();
         var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(-512, 0, 512));

@@ -369,9 +369,9 @@ public class PathFeature extends Feature<PathFeatureConfig> {
     }
 
     private static boolean mustRemainUnbuilt(String reason) {
-        // 岩浆和超限填方都是真正的施工断口。终止重复补建时也不能把原路记为完工。
+        // 现场新增水、岩浆和超限填方都是真正的施工断口，终止补建时也不能冒充完工。
         return "fill-too-deep".equals(reason) || "fill-too-deep-center".equals(reason)
-                || RoadFluidClearance.REFUSAL.equals(reason);
+                || RoadFluidClearance.REFUSAL.equals(reason) || RoadFluidClearance.WATER_REFUSAL.equals(reason);
     }
 
     /** 道路切片含临时共用跨度，按冻结的存档输入合并拒建。 */

@@ -24,6 +24,36 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 public final class DiagonalPavementGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 300)
+    public void descendingVillageCurveKeepsHalfStepsAcrossTheCorner(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(-3328, 0, 3328));
+        for (int x = chunk.x - 1; x <= chunk.x + 1; x++) {
+            for (int z = chunk.z - 1; z <= chunk.z + 1; z++) level.getChunk(x, z);
+        }
+        var origin = new BlockPos(chunk.getMaxBlockX() - 2, level.getMinBuildHeight() + 20, chunk.getMinBlockZ() + 8);
+        int[][] offsets = {{0,0,3},{1,0,2},{2,0,2},{2,1,2},{2,2,1},{3,2,1},{4,2,0}};
+        var centers = java.util.Arrays.stream(offsets).map(p -> origin.offset(p[0], p[2], p[1])).toList();
+        for (int x = -5; x <= 9; x++) for (int z = -5; z <= 7; z++) {
+            for (int y = -2; y <= 8; y++) level.setBlock(origin.offset(x,y,z),
+                    (y < 5 ? Blocks.STONE : Blocks.AIR).defaultBlockState(), 2);
+        }
+        var stations = PathPostProcessor.rasterizeStations(centers, 5);
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations, List.of(),
+                stations.stream().map(s -> s.middlePos().getY()).toList(), 2201, 2202);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            RoadShardStorage.addRoads(level, List.of(road));
+            PathFeature.replayLoadedChunk(level, new ChunkPos(chunk.x + 1, chunk.z), 41);
+            PathFeature.replayLoadedChunk(level, chunk, 41);
+            var result = net.shiroha233.roadweaver.gametest.RoadWalkability.walk(level, List.of(road),
+                    centers.getFirst(), centers.getLast());
+            helper.assertTrue(result.reached(), "自然档转弯低侧缺少半格接缝 " + result);
+        } finally { RoadShardStorage.deleteRoad(level, fingerprint); }
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void finalizedSteepGradeUsesWholeBlocksAcrossChunks(GameTestHelper helper) {
         var level = helper.getLevel();
