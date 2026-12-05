@@ -21,6 +21,95 @@ import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 public final class BridgeGradeGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void descendingTunnelExitMeetsTheFirstBridgePlatform(GameTestHelper helper) {
+        // 原西路 239～261，洞在 241 结束，桥从 246 起，两站同高平台仍须接回前方半格坡。
+        int[][] offsets = {
+                {0,0,0},
+                {-1,0,0},
+                {-2,0,-1},
+                {-3,0,-1},
+                {-3,-1,-2},
+                {-4,-1,-2},
+                {-5,-1,-3},
+                {-5,-2,-3},
+                {-5,-3,-4},
+                {-6,-3,-4},
+                {-7,-3,-5},
+                {-7,-4,-5},
+                {-8,-4,-5},
+                {-9,-4,-5},
+                {-10,-4,-5},
+                {-11,-4,-5},
+                {-11,-5,-5},
+                {-12,-5,-5},
+                {-13,-5,-5},
+                {-13,-6,-5},
+                {-14,-6,-5},
+                {-15,-6,-5},
+                {-15,-7,-5}};
+        int[][] columns = {
+                {0,1,1,0,0,-1,1,-2,0,0,1,-1,0,-2},
+                {-1,2,-1,0,-1,1,-1,-2,-1,-1},
+                {-2,1,-1,0,-2,2,-2,-1,-2,0,-1,-1,-2,-2},
+                {-3,2,-3,0,-4,1,-3,1,-4,2,-2,0,-3,-1,-4,0,-5,1},
+                {-3,-3,-2,-1,-1,-2,-3,0,-4,-1,-3,-2,-2,-3,-3,-1,-2,-2},
+                {-4,-3,-5,-1,-4,-2,-4,1,-5,0,-4,-1,-3,-2,-4,0,-3,-1},
+                {-5,-2,-6,-1,-7,0,-5,-1,-6,0,-7,-1,-5,0,-6,1,-4,-1,-5,1},
+                {-5,-2,-4,-3,-6,-1,-4,-2,-5,-1,-7,-2,-6,-2,-5,-3,-3,-2},
+                {-4,-3,-3,-4,-5,-2,-3,-3,-6,-3,-5,-4,-4,-5,-5,-3,-4,-4,-5,-5},
+                {-6,-1,-7,-2,-6,-3,-5,-4,-6,-2,-5,-3,-6,-5,-7,-3,-6,-4},
+                {-7,-2,-8,-1,-6,-3,-7,-1,-7,-4,-8,-3,-9,-2,-7,-3,-8,-2},
+                {-7,-4,-6,-5,-6,-4,-5,-5,-7,-3,-7,-6,-8,-4,-7,-5,-6,-6},
+                {-8,-3,-8,-2,-9,-4,-8,-5,-9,-3,-8,-4,-8,-6},
+                {-9,-2,-9,-4,-9,-3,-9,-6,-9,-5},
+                {-10,-3,-9,-4,-10,-2,-10,-5,-10,-4,-9,-5,-10,-6},
+                {-11,-2,-11,-4,-12,-3,-11,-3,-12,-2,-10,-4,-11,-5,-12,-4,-13,-3},
+                {-10,-5,-9,-6,-11,-4,-12,-5,-11,-6,-10,-7,-11,-5,-10,-6,-11,-7},
+                {-12,-3,-13,-4,-12,-5,-11,-6,-12,-4,-11,-5,-12,-7,-13,-5,-12,-6},
+                {-13,-4,-14,-3,-12,-5,-13,-3,-13,-6,-14,-5,-15,-4,-13,-5,-14,-4},
+                {-13,-6,-12,-7,-12,-6,-11,-7,-13,-5,-13,-8,-14,-6,-13,-7,-12,-8},
+                {-14,-8,-14,-5,-13,-6,-14,-4,-15,-6,-14,-7,-15,-5,-14,-6,-13,-7},
+                {-15,-7,-16,-6,-17,-5,-15,-4,-15,-6,-16,-5,-15,-5,-16,-4,-14,-6},
+                {-16,-7,-15,-8,-14,-9,-15,-7,-14,-8,-14,-7,-13,-8,-15,-6}};
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(34560, 0, -34560).atY(level.getSeaLevel() + 48);
+        for (var position : BlockPos.betweenClosed(origin.offset(-24,-10,-15), origin.offset(7,14,8))) {
+            level.setBlock(position, (position.getY() < origin.getY() - 6
+                    ? net.minecraft.world.level.block.Blocks.STONE : net.minecraft.world.level.block.Blocks.AIR).defaultBlockState(), 2);
+        }
+        var centers = java.util.Arrays.stream(offsets).map(p -> origin.offset(p[0],p[2],p[1])).toList();
+        var heights = centers.stream().map(BlockPos::getY).toList();
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < centers.size(); i++) {
+            var positions = new ArrayList<BlockPos>();
+            for (int j = 0; j < columns[i].length; j += 2) {
+                positions.add(origin.offset(columns[i][j],0,columns[i][j + 1]).atY(0));
+            }
+            stations.add(new RoadSegmentPlacement(centers.get(i), positions));
+        }
+        var road = new RoadData(5, 0, List.of(net.minecraft.world.level.block.Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(net.minecraft.world.level.block.Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations,
+                List.of(new RoadSpan(centers.get(0), centers.get(2), SpanType.TUNNEL),
+                        new RoadSpan(centers.get(7), centers.getLast(), SpanType.BRIDGE)), heights, 2381, 2382);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            var chunks = RoadShardStorage.addRoads(level, List.of(road));
+            for (long key : chunks) {
+                var part = new ChunkPos(key);
+                level.getChunk(part.x, part.z);
+            }
+            for (long key : chunks.stream().sorted().toList().reversed()) {
+                PathFeature.replayLoadedChunk(level, new ChunkPos(key), 41);
+            }
+            var result = RoadWalkability.walk(level, List.of(road), centers.getFirst(), centers.getLast());
+            helper.assertTrue(result.reached(), "洞口半格接坡必须连续接到桥口平台 " + result);
+        } finally {
+            RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
     public void legacyShortBridgeKeepsItsDiagonalOrdinaryApproaches(GameTestHelper helper) {
         // 原西路第 104～133 站，桥从 110 起；固定旧横断面才能覆盖进桥前被模板重铺的列。
         int[][] offsets = {

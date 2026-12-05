@@ -58,12 +58,30 @@ public class BridgeSegment {
                 // 只改桥口发生的一格落差。桥体仍保留模板与原曲线，不替楼梯或大高差猜坡。
                 addLandingPavement(segments, targetY, line, first, 1, last);
                 if (last > first + 2) addLandingPavement(segments, targetY, line, last, -1, first);
+                addApproachPavement(segments, targetY, line, first, -1);
+                addApproachPavement(segments, targetY, line, last, 1);
                 for (int station = first; station <= last; station++) {
                     for (var pavement : gradePavements(station)) {
                         line.reserveRoadWalkway(pavement.halfStep() ? pavement.deck() : pavement.deck().above());
                     }
                 }
             }
+        }
+    }
+
+    private void addApproachPavement(List<RoadSegmentPlacement> segments, int[] heights, Line line,
+            int bridgeStation, int direction) {
+        for (int offset = 1; offset <= 2; offset++) {
+            int station = bridgeStation + offset * direction;
+            if (station < 0 || station >= segments.size() || segments.get(station).steepGrade()) continue;
+            var center = segments.get(station).middlePos();
+            // 模板外伸会重铺桥口前的普通半砖。只恢复属于桥端已有路幅的相邻中心列。
+            if (!containsColumn(line, segments.get(bridgeStation).positions(), center)) continue;
+            int height = heights[station];
+            boolean half = heights[Math.max(0, station - 1)] == height + 1
+                    || heights[Math.min(heights.length - 1, station + 1)] == height + 1;
+            // 由已落实的桥端负责收尾，不把普通站伪装成新的桥站。
+            addTread(bridgeStation, center, height, half);
         }
     }
 
