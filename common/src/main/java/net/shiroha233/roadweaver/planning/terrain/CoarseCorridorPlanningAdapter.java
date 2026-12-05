@@ -241,6 +241,12 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             if (result.path() != null) return result;
             RouteProfileTendency.set(edge, tendency);
         }
+        // 高山草稿优先补坡长。有边界见证时上面已补瓦片，普通接缝保留已实测有效的局部扩廊。
+        if (first.path() != null && first.deficit() >= CoarseHeightAwarePlanner.MIN_CLIMB_RESERVE_DEFICIT) {
+            LOGGER.info("【粗规划沿用现有采样走廊】 from={} to={} remainingDeficit={} frontierTiles={}",
+                    edge.from(), edge.to(), first.deficit(), missing.size());
+            return first;
+        }
         // 首稿没有可用路径时继续按原范围寻路。整稿复用和平面寻路目前没有边界见证。
         var c = corridor(edge);
         int step = request.pathfinding().effectivePathGridStep();

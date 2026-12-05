@@ -466,7 +466,7 @@ final class RawPathSearch {
                 var landing = CoarseClimbLanding.inWorld(level, cache, terrain, climb.high(), step, streams);
                 var climbTerrain = landing.terrain();
                 var search = landing.blocked()
-                        ? new CoarseHeightAwarePlanner.ClimbSearch(null, 0, 0, "locked_entry_unreachable")
+                        ? new CoarseHeightAwarePlanner.ClimbSearch(null, 0, 0, "locked_entry_unreachable", 0, 0)
                         : CoarseHeightAwarePlanner.findCoarseClimb(level, climb.low(), climb.high(), climbTerrain,
                         config, climbStates, climb.witness().missingHeight(), approach -> {
                             // 局部接坡必须保留既定跨越。拼回整条路复核后才能结束搜索。
@@ -486,8 +486,8 @@ final class RawPathSearch {
                             selected[0] = candidate;
                             return true;
                         });
-                // 接坡提前结束时归还未用的状态预算，避免起点被挡就压缩整路寻路。
-                heightAwareStates -= search.expanded();
+                // 接坡预留额度独立计算，整路搜索只分摊首段实际用掉的状态。
+                heightAwareStates -= Math.min(climbStates, search.expanded());
                 var candidate = selected[0];
                 if (candidate != null) {
                     routeChoices.offer(candidate);
@@ -498,10 +498,11 @@ final class RawPathSearch {
                     LOGGER.info("【粗规划缺坡段接坡已选中】 from={} to={} 原缺高={} 新缺高={}",
                             start, end, climb.witness().missingHeight(), currentDeficit);
                 }
-                LOGGER.info("【粗规划接坡候选诊断】 [ROAD-CLIMB] from={} to={} low={} high={} missingY={} expanded={} limit={} candidates={} candidateMissingY={} result={} elapsedMs={} entrySamples={}",
+                LOGGER.info("【粗规划接坡候选诊断】 [ROAD-CLIMB] from={} to={} low={} high={} missingY={} expanded={} limit={} candidates={} candidateMissingY={} result={} elapsedMs={} entrySamples={} addedStates={} missingEdges={}",
                         connection.from(), connection.to(), climb.low(), climb.high(), climb.witness().missingHeight(),
-                        search.expanded(), climbStates, search.candidates(), candidate == null ? Double.NaN : currentDeficit,
-                        search.outcome(), (System.nanoTime() - climbStarted) / 1_000_000L, landing.sampled());
+                        search.expanded(), climbStates + search.addedStates(), search.candidates(), candidate == null ? Double.NaN : currentDeficit,
+                        search.outcome(), (System.nanoTime() - climbStarted) / 1_000_000L, landing.sampled(),
+                        search.addedStates(), search.missingEdges());
             } else if (config.coarseDetourDisk() && currentDeficit >= 12) {
                 // 保留未进入三维搜索的证据，避免把跨越窗口拒绝误判成算力不足。
                 LOGGER.info("【粗规划接坡窗口不可用】 [ROAD-CLIMB] from={} to={} missingY={} step={} result={}",

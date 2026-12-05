@@ -120,6 +120,24 @@ final class CoarseRouteHandoffTest {
         assertTrue(search.expanded() <= 10_000);
     }
 
+    @Test void hardClimbContinuesPastItsInitialStateBudgetOnTheSameTerrain() {
+        var grid = config().forCoarseDetourDisk();
+        grid.setPathGridStep(2);
+        var start = new BlockPos(0, 64, 0);
+        var exit = new BlockPos(24, 70, 0);
+        var field = new Field((x, z) -> 64 + Math.clamp(x / 4, 0, 6), false);
+        var baseline = CoarseHeightAwarePlanner.findCoarseClimb(null, start, exit, field, grid, 10_000,
+                12, path -> true);
+        assertNotNull(baseline.path(), baseline::outcome);
+        int initialStates = (baseline.expanded() + 1) / 2;
+        var search = CoarseHeightAwarePlanner.findCoarseClimb(null, start, exit, field, grid, initialStates,
+                12, path -> true);
+        assertEquals(initialStates * 2, search.addedStates());
+        assertTrue(search.expanded() > initialStates);
+        assertEquals(baseline.expanded(), search.expanded(), "继续展开原队列，首轮状态只计算一次");
+        assertEquals(baseline.path(), search.path());
+    }
+
     @Test void coarseClimbCanReturnAboveItsFirstPassButNeedsRoomForBothRoadLegs() {
         var grid = config().forCoarseDetourDisk();
         grid.setPathGridStep(4);

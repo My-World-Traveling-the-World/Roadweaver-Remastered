@@ -27,6 +27,7 @@ import net.shiroha233.roadweaver.core.constants.PathfindingConstants;
  * at the foot of a cliff is not approached by a single impossible drop.
  */
 final class CoarseHeightAwarePlanner {
+    static final double MIN_CLIMB_RESERVE_DEFICIT = 12.0D;
     private static final int COARSE_TUNNEL_VERTICAL_STEP = 2;
     private static final int COARSE_MIN_BUILD_Y = -64;
     private static final double RISE_UNIT_COST = 8.0D;
@@ -86,7 +87,8 @@ final class CoarseHeightAwarePlanner {
     }
 
     /** 复用圆内粗地形补足接坡长度，先从低处展开，防止先贴住高位村口再倒推不够长的坡。 */
-    record ClimbSearch(List<BlockPos> path, int expanded, int candidates, String outcome) {}
+    record ClimbSearch(List<BlockPos> path, int expanded, int candidates, String outcome,
+                       int addedStates, int missingEdges) {}
 
     static ClimbSearch findCoarseClimb(ServerLevel level, BlockPos low, BlockPos high, PathTerrainField terrain,
             PathfindingCostConfig config, int states, double missingHeight, Predicate<List<BlockPos>> accept) {
@@ -94,6 +96,10 @@ final class CoarseHeightAwarePlanner {
         var planning = ConfigService.get().planning();
         var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
         var count = new ExpansionCount();
+        // 只有明确缺坡的圆形接坡使用预留额度，默认可把约 8.7 万增至约 26 万。
+        if (config != null && config.coarseDetourDisk() && missingHeight >= MIN_CLIMB_RESERVE_DEFICIT) {
+            count.climbReserve = states * 2;
+        }
         var candidates = new int[1];
         var path = find(low, high, terrain, config, states,
                 false, true, Double.POSITIVE_INFINITY, level, extra, layers, null, route -> {
@@ -103,8 +109,9 @@ final class CoarseHeightAwarePlanner {
         // 没有产物时区分预算耗尽与用完队列，便于确定该调预算还是改候选。
         String outcome = path != null ? "found" : Thread.currentThread().isInterrupted() ? "cancelled"
                 : candidates[0] >= PINNED_APPROACH_CANDIDATES ? "candidate_limit"
-                : count.expanded >= states ? "state_budget" : count.expanded == 0 ? "blocked_start" : "frontier_exhausted";
-        return new ClimbSearch(path, count.expanded, candidates[0], outcome);
+                : count.expanded >= states + count.addedStates ? "state_budget"
+                : count.expanded == 0 ? "blocked_start" : "frontier_exhausted";
+        return new ClimbSearch(path, count.expanded, candidates[0], outcome, count.addedStates, count.missingEdges);
     }
 
     private static boolean blocksBuilding(BlockPos pos, int radius) {
@@ -243,8 +250,8 @@ final class CoarseHeightAwarePlanner {
         long budget = extraClimb >= 64.0 ? SURFACE_TIME_LIMIT_NANOS * 3 : SURFACE_TIME_LIMIT_NANOS;
         int quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
         var missingTerrain = RawPathSearch.missingTerrainProbe();
-        while (!open.isEmpty() && count.expanded < maxExpandedStates) {
-            if ((count.expanded & 63) == 0) {
+        while (!open.isEmpty()) {
+            if ((count.expanded & 63) == 0 || count.expanded == maxExpandedStates) {
                 if (Thread.currentThread().isInterrupted()) return null;
                 if (dryApproach && System.nanoTime() - pinned.deadline() >= 0L) return null;
                 if (surfaceOnly && System.nanoTime() - started >= budget) {
@@ -252,6 +259,13 @@ final class CoarseHeightAwarePlanner {
                     RawPathSearch.markIncompleteSearch();
                     return null;
                 }
+            }
+            if (count.expanded >= maxExpandedStates) {
+                // 首段预算耗光且尚无可送验的路线才加额度，继续用原队列与高程状态。
+                if (count.climbReserve == 0 || !tried.isEmpty()) break;
+                count.addedStates = count.climbReserve;
+                count.climbReserve = 0;
+                maxExpandedStates += count.addedStates;
             }
             Node current = open.poll();
             Double known = best.get(current.key(singleBlockStations));
@@ -304,6 +318,7 @@ final class CoarseHeightAwarePlanner {
                 if (hasBan && ban.intersectsSegment(current.x(), current.z(), nextX, nextZ)) continue;
                 if (!terrain.contains(nextX, nextZ)) {
                     // 只有从已展开节点实际走到的边才是补采证据，矩形空角无需加载。
+                    count.missingEdges++;
                     if (missingTerrain != null) missingTerrain.note(nextX, nextZ);
                     continue;
                 }
@@ -493,6 +508,9 @@ final class CoarseHeightAwarePlanner {
 
     private static final class ExpansionCount {
         private int expanded;
+        private int climbReserve;
+        private int addedStates;
+        private int missingEdges;
     }
 
     private record PinnedBudget(long deadline, ExpansionCount count, BlockPos excludedMiddle) {
