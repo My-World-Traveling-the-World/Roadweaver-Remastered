@@ -93,7 +93,8 @@ public final class RoadDataValidator {
                     : new java.util.ArrayList<>(previousSegment.positions());
             if (!expanded.contains(inserted)) expanded.add(inserted);
             segments.set(i - 1,
-                    new RoadSegmentPlacement(previous, java.util.List.copyOf(expanded), previousSegment.steepGrade()));
+                    new RoadSegmentPlacement(previous, java.util.List.copyOf(expanded), previousSegment.steepGrade(),
+                            previousSegment.openTunnelSide()));
         }
 
         Map<Long, List<Integer>> centerHeights = new HashMap<>();

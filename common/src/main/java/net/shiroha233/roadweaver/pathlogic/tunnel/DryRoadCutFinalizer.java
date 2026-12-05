@@ -27,6 +27,88 @@ public final class DryRoadCutFinalizer {
 
     private DryRoadCutFinalizer() {}
 
+    /** 在已精采的干地隧道候选中，识别由山侧岩体承托的连续临崖断面。 */
+    public static RoadData preferHalfOpen(ServerLevel level, RoadData road, TerrainSamplingCache cache,
+                                           Function<RoadData, Rejection> check) {
+        if (!PlannedSectionBuilder.hasTunnel(road)) return road;
+        var sampler = cache.getAccurateSampler(level);
+        return preferHalfOpen(road, column -> {
+            var sample = sampler.cachedSample(column.getX(), column.getZ());
+            return sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()
+                    ? UNKNOWN_OR_WET : sampler.surfaceHeight(sample);
+        }, check);
+    }
+
+    static RoadData preferHalfOpen(RoadData road, ToIntFunction<BlockPos> dryGround, Function<RoadData, Rejection> check) {
+        var stations = road.roadSegmentList();
+        var centers = stations.stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] heights = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var revised = new ArrayList<>(stations);
+        int marked = 0;
+        for (var tunnel : road.spans()) {
+            var span = PlannedSectionBuilder.tunnelRange(centers, tunnel);
+            if (span == null || span.end() - span.start() < 4) continue;
+            int[] sides = new int[span.end() - span.start() + 1];
+            for (int i = span.start() + 1; i < span.end(); i++) {
+                var section = PlannedSectionBuilder.plannedSection(stations.get(i), i, centers, heights, span.start());
+                if (section == null) continue;
+                sides[i - span.start()] = openSide(section, centers.get(i - 1), centers.get(i), centers.get(i + 1),
+                        dryGround);
+            }
+            for (int first = 1; first + 1 < sides.length;) {
+                int side = sides[first];
+                if (side == 0) { first++; continue; }
+                int end = first + 1;
+                while (end < sides.length && sides[end] == side) end++;
+                // 保留连续三站以上的断面，避免单列噪声令侧墙反复开合。
+                if (end - first >= 3) for (int j = first; j < end; j++) {
+                    int station = span.start() + j;
+                    var base = stations.get(station);
+                    revised.set(station, new RoadSegmentPlacement(base.middlePos(), base.positions(), base.steepGrade(), side));
+                    marked++;
+                }
+                first = end;
+            }
+        }
+        if (marked == 0) return road;
+        var candidate = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(), revised,
+                road.spans(), road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+        var rejection = check.apply(candidate);
+        LOGGER.info("【半开放山腰断面复验】 [ROAD-HALF-OPEN] road={}->{} stations={} result={} at={}",
+                road.ownerA2dKey(), road.ownerB2dKey(), marked,
+                rejection == null ? "accepted" : rejection.reason(), rejection == null ? null : rejection.position());
+        return rejection == null ? candidate : road;
+    }
+
+    private static int openSide(PlannedSection section, BlockPos before, BlockPos center, BlockPos after,
+                                ToIntFunction<BlockPos> dryGround) {
+        // 路面不能挂空。侧列只检查是否有采样且是干地，免得用一侧看不见的数据授权开壁。
+        for (var column : section.road()) {
+            if (dryGround.applyAsInt(column) < column.getY()) return 0;
+        }
+        for (var column : section.interior()) {
+            if (dryGround.applyAsInt(column) == UNKNOWN_OR_WET) return 0;
+        }
+        int nx = Integer.compare(before.getZ(), after.getZ()), nz = Integer.compare(after.getX(), before.getX());
+        int negative = 0, positive = 0;
+        for (var wall : section.walls()) {
+            int ground = dryGround.applyAsInt(wall);
+            if (ground == UNKNOWN_OR_WET) return 0;
+            int role = ground <= wall.getY() - 2 ? 1
+                    : ground >= wall.getY() + RoadTunnelBuilder.minOverburden() ? -1 : 0;
+            if (role == 0) return 0;
+            int slopeSide = (wall.getX() - center.getX()) * nx + (wall.getZ() - center.getZ()) * nz;
+            if (slopeSide < 0) {
+                if (negative != 0 && negative != role) return 0;
+                negative = role;
+            } else if (slopeSide > 0) {
+                if (positive != 0 && positive != role) return 0;
+                positive = role;
+            }
+        }
+        return negative != 0 && positive == -negative ? -negative : 0;
+    }
+
     /** 只复用精采缓存。规划和保护终验尚未证实的地形，不授权改变施工方式。 */
     public static RoadData prefer(ServerLevel level, RoadData road, TerrainSamplingCache cache,
                                   Function<RoadData, Rejection> check) {

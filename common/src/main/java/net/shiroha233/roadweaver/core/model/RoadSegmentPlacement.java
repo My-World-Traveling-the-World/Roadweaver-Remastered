@@ -9,9 +9,13 @@ import net.minecraft.core.BlockPos;
 /**
  * 道路分段放置数据（中心点 + 方块位置列表）
  */
-public record RoadSegmentPlacement(BlockPos middlePos, List<BlockPos> positions, boolean steepGrade) {
+public record RoadSegmentPlacement(BlockPos middlePos, List<BlockPos> positions, boolean steepGrade, int openTunnelSide) {
     public RoadSegmentPlacement(BlockPos middlePos, List<BlockPos> positions) {
         this(middlePos, positions, false);
+    }
+
+    public RoadSegmentPlacement(BlockPos middlePos, List<BlockPos> positions, boolean steepGrade) {
+        this(middlePos, positions, steepGrade, 0);
     }
 
     /** 冻结调用方的工作列表和游标，避免发布后改坐标使校验与施工看到不同产物；非法空值仍交给校验器报告。 */
@@ -28,7 +32,8 @@ public record RoadSegmentPlacement(BlockPos middlePos, List<BlockPos> positions,
             instance.group(
                     BlockPos.CODEC.fieldOf("middle_pos").forGetter(RoadSegmentPlacement::middlePos),
                     BlockPos.CODEC.listOf().fieldOf("positions").forGetter(RoadSegmentPlacement::positions),
-                    Codec.BOOL.optionalFieldOf("steep_grade", false).forGetter(RoadSegmentPlacement::steepGrade)
+                    Codec.BOOL.optionalFieldOf("steep_grade", false).forGetter(RoadSegmentPlacement::steepGrade),
+                    Codec.intRange(-1, 1).optionalFieldOf("open_tunnel_side", 0).forGetter(RoadSegmentPlacement::openTunnelSide)
             ).apply(instance, RoadSegmentPlacement::new)
     );
 }

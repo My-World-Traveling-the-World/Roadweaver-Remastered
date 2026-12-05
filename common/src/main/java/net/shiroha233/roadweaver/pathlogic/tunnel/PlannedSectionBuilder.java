@@ -94,8 +94,8 @@ public final class PlannedSectionBuilder {
         Map<Long, BlockPos> walls = new LinkedHashMap<>();
         for (BlockPos pos : road) {
             int p = pos.getX() * nx + pos.getZ() * nz;
-            if (p == min) lateral(interior, walls, pos, -1, nx, nz, diagonal);
-            if (p == max) lateral(interior, walls, pos, 1, nx, nz, diagonal);
+            if (p == min) lateral(interior, segment.openTunnelSide() == -1 ? null : walls, pos, -1, nx, nz, diagonal);
+            if (p == max) lateral(interior, segment.openTunnelSide() == 1 ? null : walls, pos, 1, nx, nz, diagonal);
         }
         Map<Long, BlockPos> shell = unique(interior.values());
         shell.putAll(walls);
@@ -116,12 +116,14 @@ public final class PlannedSectionBuilder {
         if (diagonal) {
             add(interior, pos.offset(sign * SIDE_CLEARANCE * nx, 0, 0));
             add(interior, pos.offset(0, 0, sign * SIDE_CLEARANCE * nz));
-            add(walls, pos.offset(sign * WALL_OFFSET * nx, 0, 0));
-            add(walls, pos.offset(0, 0, sign * WALL_OFFSET * nz));
+            if (walls != null) {
+                add(walls, pos.offset(sign * WALL_OFFSET * nx, 0, 0));
+                add(walls, pos.offset(0, 0, sign * WALL_OFFSET * nz));
+            }
             return;
         }
         add(interior, pos.offset(sign * SIDE_CLEARANCE * nx, 0, sign * SIDE_CLEARANCE * nz));
-        add(walls, pos.offset(sign * WALL_OFFSET * nx, 0, sign * WALL_OFFSET * nz));
+        if (walls != null) add(walls, pos.offset(sign * WALL_OFFSET * nx, 0, sign * WALL_OFFSET * nz));
     }
 
     /**

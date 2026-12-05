@@ -158,7 +158,8 @@ public final class TunnelStationRoles {
         for (int i = span.start() + 1; i < span.end(); i++) {
             var section = PlannedSectionBuilder.plannedSection(sections.get(i), i, centers, profile, span.start());
             // 有完整覆土的内部站保留洞顶，洞口长度不能只按两端坡度外推到洞身里面。
-            portals[i - span.start()] = section == null || isPortal(section, ground);
+            portals[i - span.start()] = section == null
+                    || sections.get(i).openTunnelSide() == 0 && isPortal(section, ground);
         }
         return portals;
     }

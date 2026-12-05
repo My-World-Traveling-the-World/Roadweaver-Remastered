@@ -120,7 +120,8 @@ final class RoadProfileRecovery {
         for (int i = 0; i < result.size(); i++) {
             var station = segments.get(i);
             if (station.steepGrade() != marked[i]) {
-                result.set(i, new RoadSegmentPlacement(station.middlePos(), station.positions(), marked[i]));
+                result.set(i, new RoadSegmentPlacement(station.middlePos(), station.positions(), marked[i],
+                        station.openTunnelSide()));
             }
         }
         return result.equals(segments) ? segments : List.copyOf(result);

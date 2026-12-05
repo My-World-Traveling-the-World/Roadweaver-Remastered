@@ -282,7 +282,7 @@ public final class PathFinalizeOps {
             if (dy == 0) continue;
             if (adjusted == null) adjusted = new ArrayList<>(segments);
             adjusted.set(i, new RoadSegmentPlacement(after, old.positions().stream()
-                    .map(column -> column.offset(0, dy, 0)).toList(), old.steepGrade()));
+                    .map(column -> column.offset(0, dy, 0)).toList(), old.steepGrade(), old.openTunnelSide()));
         }
         return adjusted == null ? segments : adjusted;
     }

@@ -200,6 +200,10 @@ public final class RoadTunnelBuilder {
         }
         boolean scenicWater = containsWater(world, section.interior())
                 || containsWater(world, section.walls());
+        boolean halfOpen = !junction && segment.openTunnelSide() != 0;
+        if (halfOpen && scenicWater) {
+            return reject(world, road, centers, span, segmentIndex, "fluid-in-half-open-section", segment.middlePos());
+        }
         // 与终验共用定稿断面，邻块施工顺序不会改变洞口和洞身。
         boolean portal = !junction && TunnelStationRoles.isPortal(world.getLevel(), road, centers,
                 profile, segmentIndex, span.start(), span.end());
@@ -209,10 +213,10 @@ public final class RoadTunnelBuilder {
         } else if (portal) {
             check = portalSafe(world, road, section, state);
         } else {
-            check = sectionSafe(world, road, section, state);
+            check = sectionSafe(world, road, section, state, halfOpen);
         }
         if (!check.safe()) {
-            if (isContinuityOnlyFailure(check.reason())) {
+            if (!halfOpen && isContinuityOnlyFailure(check.reason())) {
                 LOGGER.info("【按连续洞身规则施工当前隧道站点】 " + "RoadWeaver tunnel forced continuous bore segment={} role={} reason={} center={},{}",
                         segmentIndex,
                         junction ? "JUNCTION" : (portal ? "PORTAL" : "SEALED"),
@@ -251,17 +255,17 @@ public final class RoadTunnelBuilder {
             LOGGER.info("【隧道断面角色和覆土高度】 " + "RoadWeaver tunnel section segment={} role={} roadY={} terrainY={} "
                             + "overburden={} center={},{}",
                     segmentIndex,
-                    junction ? "JUNCTION" : (portal ? "PORTAL" : "SEALED"),
+                    halfOpen ? "HALF_OPEN" : junction ? "JUNCTION" : (portal ? "PORTAL" : "SEALED"),
                     roadY, terrainY, terrainY - roadY,
                     center == null ? -1 : center.getX(),
                     center == null ? -1 : center.getZ());
         }
         return new TunnelPlan(section.interior(), section.walls(), section.lantern(),
                 segmentIndex % LANTERN_INTERVAL == 0, road, portal, junction,
-                scenicWater, false, false);
+                scenicWater, false, false, halfOpen);
     }
 
-    static SafetyCheck sectionSafe(WorldGenLevel world, RoadData road, PlannedSection section, SpanState state) {
+    static SafetyCheck sectionSafe(WorldGenLevel world, RoadData road, PlannedSection section, SpanState state, boolean halfOpen) {
         try {
             SafetyCheck roadbed = roadbedSafe(world, road, section);
             if (!roadbed.safe()) return roadbed;
@@ -277,7 +281,7 @@ public final class RoadTunnelBuilder {
                         || column.getY() + roofOffset() >= world.getMaxBuildHeight()) {
                     return SafetyCheck.failure("invalid-section-height", column);
                 }
-                if (rock < column.getY() + minOverburden()) {
+                if (!halfOpen && rock < column.getY() + minOverburden()) {
                     return SafetyCheck.failure("insufficient-overburden", column);
                 }
                 int fromDy = section.isRoadColumn(column) ? 0 : 1;
@@ -285,7 +289,7 @@ public final class RoadTunnelBuilder {
                     BlockPos volume = column.above(dy);
                     BlockState block = TunnelReadTiming.block(world, volume);
                     if (!block.getFluidState().isEmpty()
-                            && !block.getFluidState().is(FluidTags.WATER)) {
+                            && (halfOpen || !block.getFluidState().is(FluidTags.WATER))) {
                         return SafetyCheck.failure("fluid-in-volume", volume);
                     }
                     if (isProtectedTunnelBlock(world, road, volume, block, state, terrain)) {
@@ -467,7 +471,7 @@ public final class RoadTunnelBuilder {
                 }
             }
             // A sealed bore has to stay dry, not merely be carved out of the rock: see sealBore.
-            if (ConfigService.get().tunnelDrySeal()) sealBore(world, plan);
+            if (!plan.halfOpen() && ConfigService.get().tunnelDrySeal()) sealBore(world, plan);
         }
         // A glazed tunnel keeps its lanterns even when the section is a portal.
         //
@@ -486,7 +490,7 @@ public final class RoadTunnelBuilder {
         BlockPos sample = plan.interior().get(0);
         LOGGER.info("【隧道断面落块、净空和保留灯笼统计】 " + "RoadWeaver tunnel built role={} columns={} roofed={}/{} overburden={}..{} "
                         + "cleared={} missed={} lanternsKept={} at {},{} y={}",
-                plan.portal() ? "PORTAL" : (plan.junction() ? "JUNCTION" : "SEALED"),
+                plan.halfOpen() ? "HALF_OPEN" : plan.portal() ? "PORTAL" : (plan.junction() ? "JUNCTION" : "SEALED"),
                 builtColumns, roofedColumns, plan.interior().size(),
                 minOverburden, maxOverburden,
                 clearedCells, missedColumns, lanternsKept,

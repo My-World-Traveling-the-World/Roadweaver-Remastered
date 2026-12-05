@@ -56,6 +56,14 @@ public final class RoadPlanConsistencyService {
             }
             // 末次修坡与路口改写都已结束。用新路堑的施工体积复验，才允许改动发布的跨度。
             try {
+                selected = DryRoadCutFinalizer.preferHalfOpen(level, selected, cache, candidate -> {
+                    var geometry = RoadDataValidator.validateFinalRoad(candidate);
+                    if (!geometry.valid()) return new Rejection(geometry.reason(), geometry.position());
+                    var water = FinalRoadWaterValidator.validate(level, candidate, cache, streams);
+                    if (!water.safe()) return new Rejection(water.reason(),
+                            water.collision() == null ? null : water.collision().position());
+                    return structureSafe.test(candidate) ? null : new Rejection("construction-protection", null);
+                });
                 RoadData beforeCut = selected;
                 selected = DryRoadCutFinalizer.prefer(level, beforeCut, cache, candidate -> {
                     var geometry = RoadDataValidator.validateFinalRoad(candidate);

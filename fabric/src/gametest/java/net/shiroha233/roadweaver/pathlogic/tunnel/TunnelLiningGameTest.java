@@ -16,6 +16,61 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class TunnelLiningGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void dryShelfKeepsOneSideOpenUnderTheRoof(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(1664, 0, 1664));
+        level.getChunk(chunk.x, chunk.z);
+        var origin = new BlockPos(chunk.getMinBlockX() + 4, level.getMinBuildHeight() + 40, chunk.getMinBlockZ() + 7);
+        int roof = RoadTunnelBuilder.roofOffset();
+        var centers = new ArrayList<BlockPos>();
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < 8; i++) {
+            var center = origin.east(i);
+            centers.add(center);
+            stations.add(new RoadSegmentPlacement(center, List.of(center.north(), center, center.south())));
+            // 山在北，临崖侧在南。整路幅在同一岩基上，只有山侧有足够的自然覆土。
+            for (int z = -4; z <= 4; z++) {
+                int top = z <= -2 ? roof + 3 : z <= 1 ? -1 : -4;
+                for (int dy = -5; dy <= roof + 3; dy++) {
+                    level.setBlock(center.south(z).above(dy),
+                            (dy <= top ? Blocks.STONE : Blocks.AIR).defaultBlockState(), 2);
+                }
+            }
+        }
+        var heights = java.util.Collections.nCopies(centers.size(), origin.getY());
+        var road = new RoadData(3, 0, List.of(Blocks.POLISHED_ANDESITE.defaultBlockState()), List.of(), stations,
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, 73L, 74L);
+        var choice = DryRoadCutFinalizer.preferHalfOpen(road,
+                column -> level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE,
+                        column.getX(), column.getZ()), candidate -> null);
+        int i = 3;
+        var center = centers.get(i);
+        var station = choice.roadSegmentList().get(i);
+        if (choice == road || station.openTunnelSide() != 1
+                || choice.roadSegmentList().getFirst().openTunnelSide() != 0) {
+            helper.fail("只应定稿中间连续的北靠山南向敞开断面");
+        }
+        RoadTunnelBuilder.processSegment(level, choice, station, i, centers,
+                heights.stream().mapToInt(Integer::intValue).toArray(), plan -> {
+                    if (!plan.halfOpen() || plan.blocked() || plan.portal()) helper.fail("定稿应进入半开放施工");
+                    RoadTunnelBuilder.apply(level, plan);
+                });
+        for (int z = -1; z <= 1; z++) {
+            var column = center.south(z);
+            if (!level.getBlockState(column.above(roof)).is(Blocks.STONE_BRICKS)
+                    || !level.getBlockState(column.below()).is(Blocks.STONE)) helper.fail("整幅顶部和路基必须保留");
+            for (int dy = 0; dy <= 3; dy++) {
+                if (!level.isEmptyBlock(column.above(dy))) helper.fail("路幅净空被侧墙截断");
+            }
+        }
+        if (!level.getBlockState(center.north(3)).is(Blocks.STONE_BRICKS)
+                || !level.isEmptyBlock(center.south(3)) || !level.isEmptyBlock(center.south(3).above())) {
+            helper.fail("靠山侧铺砖，临崖侧保持敞开");
+        }
+        helper.succeed();
+    }
+
     // 从同种子 0.9.173 存档提取站 345..359，以第 349 站为坐标原点。
     private static final int[][] CENTERS = {
         {0, 2, -4}, {0, 1, -3}, {0, 1, -2}, {0, 0, -1}, {0, 0, 0}, {0, -1, 1},

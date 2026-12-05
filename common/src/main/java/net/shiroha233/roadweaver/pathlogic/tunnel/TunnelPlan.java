@@ -35,7 +35,12 @@ import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.u
  */
 public record TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos lantern, boolean placeLantern,
                          RoadData road, boolean portal, boolean junction, boolean scenic, boolean blocked,
-                         boolean protectedGap) {
+                         boolean protectedGap, boolean halfOpen) {
+    public TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos lantern, boolean placeLantern,
+                      RoadData road, boolean portal, boolean junction, boolean scenic, boolean blocked,
+                      boolean protectedGap) {
+        this(interior, walls, lantern, placeLantern, road, portal, junction, scenic, blocked, protectedGap, false);
+    }
 
     /** 空计划：本段既不是隧道也不需要特殊处理。 */
     static final TunnelPlan NONE =
