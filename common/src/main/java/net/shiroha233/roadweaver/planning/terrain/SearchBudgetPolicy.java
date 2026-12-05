@@ -125,11 +125,16 @@ final class SearchBudgetPolicy {
                                                boolean localDetour, long startedAt,
                                                boolean found, boolean budgetExhausted,
                                                int prunedByLength) {
+        String stop = "no_path";
+        if (found) stop = "found";
+        else if (expanded >= limit) stop = "state_limit";
+        else if (budgetExhausted) stop = "wall_timeout";
         LAST_LOCAL_SEARCH_DIAG.set("expanded=" + expanded + " limit=" + limit
                 + (tunnel ? " tunnel" : " surface")
                 + (localDetour ? " localDetour" : "")
                 + (found ? " found" : " no_path")
                 + (budgetExhausted ? " budget=exhausted" : "")
+                + " stop=" + stop
                 + " prune=length " + prunedByLength
                 + " wallMs=" + (System.nanoTime() - startedAt) / 1_000_000L);
     }

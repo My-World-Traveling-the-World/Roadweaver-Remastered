@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
@@ -31,7 +32,48 @@ final class HeightDetourGeometryTest {
         assertNull(searchPinnedTunnelExit(71), "固定端点也必须通过原有每水平格最多升一格限制");
     }
 
+    @Test void exhaustedStateBudgetDoesNotReportAnImpossibleRoute() throws ReflectiveOperationException {
+        var planning = ConfigService.get().planning();
+        int previousStates = planning.gradeRepairWindowStateLimit();
+        int previousMillis = planning.gradeRepairWindowBudgetMillis();
+        Boolean previousExhausted = AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get();
+        try {
+            planning.setGradeRepairWindowStateLimit(20_000);
+            planning.setGradeRepairWindowBudgetMillis(60_000);
+            var path = List.of(new BlockPos(0, 100, 0), new BlockPos(0, 100, 40),
+                    new BlockPos(8, 64, 40), new BlockPos(8, 64, 0));
+            var route = LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain(), new PathfindingCostConfig(), 4,
+                    (from, to) -> to.getX() == 8 && to.getZ() == 0,
+                    2, true, 0, null, 60, null, false, false, 0);
+            assertNull(route);
+            String diagnostic = SearchBudgetPolicy.consumeLocalSearchDiag();
+            assertTrue(diagnostic.contains("expanded=20000 limit=20000"), diagnostic);
+            assertEquals(Boolean.TRUE, AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get(),
+                    "还留有搜索状态时耗尽额度不能被当作确实无路，进而错误放开陆路闸门");
+            assertTrue(diagnostic.contains("stop=state_limit"), diagnostic);
+
+            LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain(), new PathfindingCostConfig(), 4,
+                    (from, to) -> true, 2, true, 0, null, 60, null, false, false, 0);
+            assertEquals(Boolean.FALSE, AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get());
+            assertTrue(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=no_path"));
+        } finally {
+            planning.setGradeRepairWindowStateLimit(previousStates);
+            planning.setGradeRepairWindowBudgetMillis(previousMillis);
+            SearchBudgetPolicy.consumeLocalSearchDiag();
+            if (previousExhausted == null) AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.remove();
+            else AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(previousExhausted);
+        }
+    }
+
     private static List<BlockPos> searchPinnedTunnelExit(int exitY) throws ReflectiveOperationException {
+        var path = List.of(new BlockPos(0, 68, 0), new BlockPos(8, exitY, 0));
+        return LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain(), new PathfindingCostConfig(), 4,
+                (from, to) -> from.getZ() != 0 || to.getZ() != 0 || to.getX() <= from.getX()
+                        || to.getX() != 8 && to.getY() != 68,
+                2, true, 0, null, 60, null, false, false, 5);
+    }
+
+    private static AccurateHeightSampler sampledTunnelTerrain() throws ReflectiveOperationException {
         var backend = new AccurateHeightBackend() {
             @Override public java.util.Map<Long, AccurateHeightChunk> sampleChunks(java.util.Collection<Long> keys) {
                 throw new AssertionError("该局部窗口应按请求列采样");
@@ -50,12 +92,7 @@ final class HeightDetourGeometryTest {
         // 复用正式采样缓存，只替换地形读口，避免为测试扩大生产构造器的可见范围。
         var constructor = AccurateHeightSampler.class.getDeclaredConstructor(ServerLevel.class, AccurateHeightBackend.class);
         constructor.setAccessible(true);
-        var sampler = constructor.newInstance(null, backend);
-        var path = List.of(new BlockPos(0, 68, 0), new BlockPos(8, exitY, 0));
-        return LocalRouteSearch.searchLocalRoute(path, sampler, new PathfindingCostConfig(), 4,
-                (from, to) -> from.getZ() != 0 || to.getZ() != 0 || to.getX() <= from.getX()
-                        || to.getX() != 8 && to.getY() != 68,
-                2, true, 0, null, 60, null, false, false, 5);
+        return constructor.newInstance(null, backend);
     }
 
     @Test void deepTunnelOnlyEnumeratesReachableHeightsWithoutChangingTheOriginalLayerOrder() {

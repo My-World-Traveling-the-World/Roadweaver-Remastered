@@ -555,7 +555,8 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         // 退出 A* 的三条路径：open 空（确实到不了）、状态数预算耗尽、墙钟预算耗尽。
         // 后两者语义完全相同（一律返回 null，走既有「无解」兜底），只在诊断串里区分，
         // 便于真机验收「预算真的兜住了」而不是又跑满一遍。
-        boolean budgetExhausted = expanded < expandedStateLimit && !open.isEmpty();
+        // 队列尚有状态即为额度中断，状态上限与墙钟上限都不能被陆路闸门当作确实无路。
+        boolean budgetExhausted = !open.isEmpty();
         LAST_SEARCH_BUDGET_EXHAUSTED.set(budgetExhausted);
         recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
                 localStructureDetour, searchStartedAt, false, budgetExhausted, prunedByLength);
