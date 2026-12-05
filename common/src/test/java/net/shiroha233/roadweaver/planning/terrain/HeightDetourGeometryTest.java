@@ -12,6 +12,19 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class HeightDetourGeometryTest {
+    @Test void deepTunnelOnlyEnumeratesReachableHeightsWithoutChangingTheOriginalLayerOrder() {
+        for (int ground : new int[]{-50,64,309}) for (int step : new int[]{1,2,4}) {
+            for (int floor : new int[]{Integer.MIN_VALUE,-64,12}) for (int current : new int[]{-60,66,141,300}) {
+                int[] expected = java.util.Arrays.stream(SearchBudgetPolicy.tunnelHeights(ground,step,floor))
+                        .filter(y -> Math.abs((long) y - current) <= step).toArray();
+                int[] actual = SearchBudgetPolicy.reachableTunnelHeights(ground,step,floor,current,step);
+                org.junit.jupiter.api.Assertions.assertArrayEquals(expected, actual,
+                        "深洞可达层应与原全枚举后筛选一致 ground=" + ground + " current=" + current);
+                assertTrue(actual.length <= 2 * step + 1);
+            }
+        }
+    }
+
     @Test void localExpansionRejectsATightClimbingReturnButKeepsNormalAndSeparatedLegs() {
         var tight = nodePath(new int[][]{{0,64,0},{8,64,0},{8,65,2},{6,66,2}});
         assertTrue(LocalRouteSearch.foldConflicts(tight, 4,67,2,5,false), "整幅路尚未留足折返间距，不能只检查中心是否重合");

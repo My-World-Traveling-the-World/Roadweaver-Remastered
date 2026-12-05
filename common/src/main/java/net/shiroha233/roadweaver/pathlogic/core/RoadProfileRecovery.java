@@ -81,7 +81,9 @@ final class RoadProfileRecovery {
                     line.get(conflict.station()), line.get(conflict.limitingStation()), line.get(station),
                     conflict.requiredMinY(), conflict.reachableMaxY(), conflict.reason());
             var accepted = new AtomicReference<Profile>();
-            search.tryAround(line, station, conflict, candidate -> {
+            var searchLine = before == null ? line : java.util.stream.IntStream.range(0, line.size())
+                    .mapToObj(i -> line.get(i).atY(before.heights().get(i))).toList();
+            search.tryAround(searchLine, station, conflict, candidate -> {
                 // 两端接入位置固定；沿用正式栅格化规则，让坡度 DP 按实际施工站距重新求解。
                 if (!sameColumn(line.getFirst(), candidate.getFirst()) || !sameColumn(line.getLast(), candidate.getLast())) return false;
                 var rebuilt = PathMetricsOps.rasterizeLocalRepair(candidate, width);
@@ -150,9 +152,10 @@ final class RoadProfileRecovery {
         // 首稿同样可能是紧折返，不能只验改线新增的列，让施工再互相挖掉两条路腿的路底。
         var clash = clashAtNewFootprint(List.of(), profile, width);
         if (clash == null) return profile;
-        Road.LOGGER.info("【定稿完整路幅争用净空，交回规划比选】 [ROAD-PROFILE-FOOTPRINT] pos={} stations={}/{} profileY={}/{}",
+        Road.LOGGER.info("【定稿完整路幅争用净空，交回规划比选】 [ROAD-PROFILE-FOOTPRINT] pos={} stations={}/{} profileY={}/{} centers={}/{}",
                 clash.column(), clash.earlier(), clash.later(), profile.heights().get(clash.earlier()),
-                profile.heights().get(clash.later()));
+                profile.heights().get(clash.later()), profile.segments().get(clash.earlier()).middlePos(),
+                profile.segments().get(clash.later()).middlePos());
         throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
                 clash.later(), clash.earlier(), profile.heights().get(clash.later()),
                 profile.heights().get(clash.earlier()), clash.column()));

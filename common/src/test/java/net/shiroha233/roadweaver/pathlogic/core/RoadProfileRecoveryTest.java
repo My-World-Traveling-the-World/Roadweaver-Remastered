@@ -21,6 +21,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
+    @Test void footprintRepairUsesFinalDeckHeightsWhenTheRawLineStillSamplesTheSurface() {
+        var original = twoReturns(false, true);
+        var fixed = twoReturns(true, true);
+        var raw = original.stream().map(p -> p.above(80)).toList();
+        var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(raw, 5);
+        var searches = new AtomicInteger();
+        var result = RoadProfileRecovery.solve(stations, 5,
+                line -> new RoadProfileRecovery.Profile(line, List.of(), line.stream()
+                        .map(s -> s.middlePos().getY() > 100 ? s.middlePos().getY() - 80 : s.middlePos().getY()).toList()),
+                (line, station, conflict, accept) -> {
+                    searches.incrementAndGet();
+                    assertTrue(line.stream().allMatch(p -> p.getY() < 100),
+                            "完整路幅冲突的修复高程必须来自定稿，不能重新把洞身端点锁到山顶");
+                    assertTrue(accept.test(fixed));
+                });
+        assertEquals(1, searches.get());
+        assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), result, 5));
+    }
+
     @Test void independentFullWidthConflictsCanBeRepairedBeforeTheWholeRouteIsPublished() {
         var original = twoReturns(false, false);
         var firstFixed = twoReturns(true, false);

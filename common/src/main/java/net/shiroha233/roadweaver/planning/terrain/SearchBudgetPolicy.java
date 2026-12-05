@@ -400,6 +400,19 @@ final class SearchBudgetPolicy {
         return result;
     }
 
+    /** 先与上一站可达高程相交，深洞只枚举真正能走到的层，保留原序列奇偶和顺序。 */
+    static int[] reachableTunnelHeights(int terrainY, int horizontalStep, int tunnelFloorY, int currentY, int rise) {
+        int verticalStep = Math.max(1, Math.min(2, horizontalStep));
+        int floor = tunnelFloorY == Integer.MIN_VALUE ? terrainY - tunnelDepthBlocks() : tunnelFloorY;
+        int low = Math.max(floor, currentY - rise);
+        int high = Math.min(terrainY, currentY + rise);
+        int first = terrainY - Math.ceilDiv(terrainY - high, verticalStep) * verticalStep;
+        if (first < low) return new int[0];
+        int[] result = new int[(first - low) / verticalStep + 1];
+        for (int i = 0; i < result.length; i++) result[i] = first - i * verticalStep;
+        return result;
+    }
+
     static int expandedStateLimit(int sampledColumns, boolean allowTunnel, int horizontalStep) {
         return expandedStateLimit(sampledColumns, allowTunnel, horizontalStep, false);
     }

@@ -409,6 +409,11 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         Integer startY = heights.get(key(startX, startZ));
         Integer goalY = heights.get(key(goalX, goalZ));
         if (startY == null || goalY == null) return null;
+        // 完整路幅冲突可能发生在深洞内，修复必须接回已定稿路面，不能重新吸到山顶。
+        if (allowTunnel && roadWidth > 0) {
+            startY = start.getY();
+            goalY = goal.getY();
+        }
 
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
         Map<StateKey, Double> best = new HashMap<>();
@@ -473,7 +478,9 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                     continue;
                 }
                 int[] candidateYs = allowTunnel
-                        ? tunnelHeights(terrainY, step, tunnelFloorY) : new int[]{terrainY};
+                        ? reachableTunnelHeights(terrainY, step, tunnelFloorY, current.y(),
+                                (int) Math.floor(Math.hypot(nextX - current.x(), nextZ - current.z())))
+                        : new int[]{terrainY};
                 for (int nextY : candidateYs) {
                     if (nextX == goalX && nextZ == goalZ) nextY = goalY;
                     if (nextX == startX && nextZ == startZ) nextY = startY;
