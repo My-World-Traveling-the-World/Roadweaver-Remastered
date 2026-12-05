@@ -73,7 +73,7 @@ public final class FinalRoadWaterValidator {
         }
         var portalFluid = net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.firstLoadedPortalFluid(level, road);
         if (portalFluid != null) {
-            // 与普通净空冲突共用不可留缺口的拒绝类型，细分来源以便从日志区分洞口清障。
+            // 与普通净空共用拒绝类型，标明洞口来源以便绕行或保留相邻缺口。
             int station = portalFluid.station();
             return ValidationResult.failure("non_water_fluid_in_clearance",
                     new Collision(station, portalFluid.position(), road.targetY().get(station),
@@ -201,7 +201,7 @@ public final class FinalRoadWaterValidator {
             int targetY = road.targetY().get(index);
             for (BlockPos position : segment.positions()) {
                 if (position == null) continue;
-                // 岩浆拒绝走独立原因，终验不能把它交给涉水跨度或留缺口兜底。
+                // 岩浆使用独立拒绝原因，不能当作普通水面交给桥涵处理。
                 BlockPos hazard = hazards.apply(position.atY(targetY), tunnel[index]);
                 if (hazard != null) {
                     return ValidationResult.failure("non_water_fluid_in_clearance",

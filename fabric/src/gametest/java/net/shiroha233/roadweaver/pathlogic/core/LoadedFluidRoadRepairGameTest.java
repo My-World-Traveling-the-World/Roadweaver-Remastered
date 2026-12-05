@@ -13,12 +13,71 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.pathlogic.PathFeature;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
+import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
+import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void twoLavaGapsKeepTheOtherRoadColumnsBuildable(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var left = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(2032, 0, -2032));
+        var right = new ChunkPos(left.x + 1, left.z);
+        level.getChunk(left.x, left.z);
+        level.getChunk(right.x, right.z);
+        int y = level.getMinBuildHeight() + 25;
+        var start = new BlockPos(left.getMinBlockX() + 2, y, left.getMinBlockZ() + 7);
+        var centers = IntStream.range(0, 26).mapToObj(start::east).toList();
+        var sections = PathPostProcessor.rasterizeStations(centers, 3);
+        var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), sections,
+                List.of(), centers.stream().map(BlockPos::getY).toList(), 1991L, 1992L);
+        for (var section : sections) {
+            for (var column : section.positions()) {
+                level.setBlock(column.atY(y - 1), Blocks.STONE.defaultBlockState(), 2);
+                for (int dy = 0; dy <= 6; dy++) level.setBlock(column.atY(y + dy), Blocks.AIR.defaultBlockState(), 2);
+            }
+        }
+        var lavaSources = List.of(centers.get(7), centers.get(19));
+        for (var source : lavaSources) level.setBlock(source, Blocks.LAVA.defaultBlockState(), 2);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            var cache = new TerrainSamplingCache();
+            FinalRoadWaterValidator.WaterValidation verify = candidate ->
+                    FinalRoadWaterValidator.validate(level, candidate, cache, null);
+            var failure = verify.validate(road);
+            if (!RoadFluidClearance.REFUSAL.equals(failure.reason())) helper.fail("夹具必须先看到真实岩浆");
+            var gapped = LoadedFluidRoadRepair.retainHazardGaps(road, failure, verify);
+            var masks = ConstructionSpanMasks.of(gapped, 0);
+            for (int i = 0; i < centers.size(); i++) {
+                boolean nearLava = Math.abs(i - 7) <= 1 || Math.abs(i - 19) <= 1;
+                if (masks.protectedGapAt(i) != nearLava) helper.fail("岩浆缺口没有沿受影响的列保留 " + i);
+            }
+            RoadShardStorage.addRoads(level, List.of(gapped));
+            PathFeature.replayLoadedChunk(level, right, 41);
+            PathFeature.replayLoadedChunk(level, left, 41);
+            if (!RoadConstructionLedger.isComplete(level, left, fingerprint)
+                    || !RoadConstructionLedger.isComplete(level, right, fingerprint)) helper.fail("安全路段未落块完工");
+            for (int i = 0; i < centers.size(); i++) {
+                var floor = level.getBlockState(centers.get(i).below());
+                if (!floor.is(masks.protectedGapAt(i) ? Blocks.STONE : Blocks.STONE_BRICKS)) {
+                    helper.fail("缺口或安全路面被写错 " + i + " " + floor);
+                }
+            }
+            for (var source : lavaSources) {
+                if (!level.getBlockState(source).is(Blocks.LAVA)) helper.fail("原有岩浆方块被改动 " + source);
+            }
+        } finally {
+            RoadShardStorage.deleteRoad(level, fingerprint);
+            for (var source : lavaSources) level.setBlock(source, Blocks.AIR.defaultBlockState(), 2);
+        }
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void detourMovesPortalWithoutChangingRoadGrade(GameTestHelper helper) {
         var level = helper.getLevel();

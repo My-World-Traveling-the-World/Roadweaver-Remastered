@@ -8,7 +8,7 @@ import net.shiroha233.roadweaver.util.WeakIdentityCache;
 /** 不读世界；值只有位标志和计数，不反向持有道路，区块间不能修改共享掩码。 */
 public final class ConstructionSpanMasks {
     private static final WeakIdentityCache<RoadData,Cached> CACHE=new WeakIdentityCache<>(128);
-    private static final int PRESERVE=1,DIRECT=2,REUSE=4,GAP=8,TUNNEL=16;
+    private static final int PRESERVE=1,DIRECT=2,REUSE=4,GAP=8,TUNNEL=16,JUNCTION=32;
     private static final int SPAN_MASK_FALLBACK_TOLERANCE=4;
     private static final java.util.concurrent.atomic.AtomicLong SPAN_MASK_UNMATCHED=new java.util.concurrent.atomic.AtomicLong();
     private record Cached(int ramps,Masks masks) {}
@@ -40,9 +40,13 @@ public final class ConstructionSpanMasks {
                         Math.min(flags.length-1,Math.max(first,second)+ramps),PRESERVE);
             }
             int bit=(span.type()==SpanType.ROAD_CROSSING || span.type()==SpanType.CULVERT)?DIRECT:span.type()==SpanType.NETWORK_REUSE?REUSE:
-                    span.type()==SpanType.PROTECTED_GAP?GAP:span.type()==SpanType.TUNNEL?TUNNEL:0;
+                    span.type()==SpanType.PROTECTED_GAP?GAP:span.type()==SpanType.TUNNEL?TUNNEL:
+                    span.type()==SpanType.JUNCTION_ANCHOR || span.type()==SpanType.TUNNEL_JUNCTION?JUNCTION:0;
             if(bit==0)continue;
-            Integer first=resolveStationIndex(indices,centers,span.start()),second=resolveStationIndex(indices,centers,span.end());
+            Integer first = bit == JUNCTION ? indices.find(span.start()) : resolveStationIndex(indices, centers, span.start());
+            Integer second = bit == JUNCTION ? indices.find(span.end()) : resolveStationIndex(indices, centers, span.end());
+            // 路口元数据可由其他道路持有，它不应改变原有施工跨度的未匹配计数。
+            if (bit == JUNCTION && (first == null || second == null)) continue;
             if(first==null || second==null){unmatched++;continue;}
             mark(flags,Math.max(0,Math.min(first,second)),Math.min(flags.length-1,Math.max(first,second)),bit);
         }
@@ -84,6 +88,7 @@ public final class ConstructionSpanMasks {
         public boolean networkReuseAt(int i){return (flags[i]&REUSE)!=0;}
         public boolean protectedGapAt(int i){return (flags[i]&GAP)!=0;}
         public boolean tunnelAt(int i){return (flags[i]&TUNNEL)!=0;}
+        public boolean junctionAt(int i){return (flags[i]&JUNCTION)!=0;}
         public int tunnelCount(){return tunnels;}
         public int networkReuseCount(){return reuses;}
         public int protectedGapCount(){return gaps;}
