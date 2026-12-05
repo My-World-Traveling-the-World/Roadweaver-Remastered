@@ -19,6 +19,20 @@ public final class AttachmentSeamProfile {
 
     private AttachmentSeamProfile() {}
 
+    /** 接点是支路必铺列。主路半砖覆盖该列时，换支路方向也不能避免两路争用铺面。 */
+    public static boolean donorAnchorIsStable(RoadData donor, int join) {
+        if (!usesSlabs(donor)) return true;
+        var stations = donor.roadSegmentList();
+        var anchor = stations.get(join).middlePos().atY(0);
+        int radius = approachRadius(donor.width());
+        var heights = donor.targetY();
+        for (int i = Math.max(0, join - radius); i <= Math.min(stations.size() - 1, join + radius); i++) {
+            if (!isSlabTransition(heights, i)) continue;
+            if (stations.get(i).positions().stream().anyMatch(column -> column.atY(0).equals(anchor))) return false;
+        }
+        return true;
+    }
+
     /** 两条线均用施工站的全宽占地比较，拒绝跨度、窄站或不连续的接坡。 */
     public static String rejection(RoadData branch, RoadData donor, int join, BlockPos anchor) {
         var seam = read(branch, donor, join, anchor);
@@ -105,7 +119,7 @@ public final class AttachmentSeamProfile {
         int last = branch.roadSegmentList().size() - 1;
         int end = branch.roadSegmentList().getFirst().middlePos().atY(anchor.getY()).equals(anchor) ? 0 : last;
         int direction = end == 0 ? 1 : -1;
-        int radius = Math.max(2, (Math.max(branch.width(), donor.width()) + 1) / 2 + 1);
+        int radius = approachRadius(Math.max(branch.width(), donor.width()));
         var approach = footprints(branch, end, direction, radius);
         var forward = footprints(donor, join, 1, radius);
         var backward = footprints(donor, join, -1, radius);
@@ -161,14 +175,22 @@ public final class AttachmentSeamProfile {
         return road.roadType() == 1 || !road.slabMaterials().isEmpty();
     }
 
+    private static int approachRadius(int width) {
+        return Math.max(2, (width + 1) / 2 + 1);
+    }
+
+    private static boolean isSlabTransition(List<Integer> heights, int index) {
+        int y = heights.get(index);
+        return (index > 0 && heights.get(index - 1) - y == 1)
+                || (index + 1 < heights.size() && heights.get(index + 1) - y == 1);
+    }
+
     private static void addTransitions(Set<Long> columns, List<List<Long>> footprints,
             List<Integer> heights, int start, int direction) {
         for (int offset = 0; offset < footprints.size(); offset++) {
             int index = start + direction * offset;
-            int y = heights.get(index);
             // 复用普通铺设的低侧半砖条件。坡折落在共用列时两路可以互相覆盖。
-            if ((index > 0 && heights.get(index - 1) - y == 1)
-                    || (index + 1 < heights.size() && heights.get(index + 1) - y == 1)) {
+            if (isSlabTransition(heights, index)) {
                 columns.addAll(footprints.get(offset));
             }
         }

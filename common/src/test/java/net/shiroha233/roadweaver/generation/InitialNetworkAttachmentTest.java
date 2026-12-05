@@ -59,6 +59,20 @@ class InitialNetworkAttachmentTest {
                 List.of(donor, branch(candidate, 76)), List.of(candidate), id -> null));
     }
 
+    @Test void reservesCandidateSlotsForAnchorsWithoutADonorHalfStep() {
+        var flat = mainRoad(x -> 75, List.of());
+        int nearest = InitialNetworkAttachment.candidates(original, List.of(flat), Set.of(), 64)
+                .getFirst().anchor().getX();
+        // 更高一格的下一站会让最近接点成为底半砖。候选窗口仍要送验其它接点。
+        var incline = new RoadData(flat.width(), 1, flat.materials(), flat.slabMaterials(),
+                flat.roadSegmentList(), flat.spans(), IntStream.rangeClosed(0, 70)
+                        .map(x -> x <= nearest ? 75 : 76).boxed().toList(),
+                flat.ownerA2dKey(), flat.ownerB2dKey());
+        var alternatives = InitialNetworkAttachment.candidates(original, List.of(incline), Set.of(), 64);
+        assertFalse(alternatives.isEmpty());
+        assertTrue(alternatives.stream().noneMatch(option -> option.anchor().getX() == nearest));
+    }
+
     @Test void directAndBorrowingCompareTravelAndConstructionSeparately() {
         // 同样省新建路的候选中，过长的共用段不能用更少的新建量抵消。
         assertTrue(InitialNetworkAttachment.worthReplacing(120, 60, 65));

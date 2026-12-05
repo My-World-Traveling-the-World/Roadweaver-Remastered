@@ -262,6 +262,7 @@ final class InitialNetworkAttachment {
             BlockPos anchor = center.atY(road.targetY().get(i));
             double newLength = distance(source, anchor);
             if (newLength + remaining > direct * 1.75 || newLength >= direct) continue;
+            if (!AttachmentSeamProfile.donorAnchorIsStable(road, i)) continue;
             // 以原路所有者键和实际定稿高度分别验收，避免把坐标对象携带的地表 Y 当成路面。
             var branch = new StructureConnection(source.atY(0), anchor.atY(0), ConnectionStatus.PLANNED);
             found.add(new Candidate(original, branch, key, savedDonor, anchor, cost(newLength, remaining), remaining, road));
