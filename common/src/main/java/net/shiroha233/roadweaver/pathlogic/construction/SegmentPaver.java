@@ -307,10 +307,11 @@ public final class SegmentPaver {
                     RoadConstructionSafety.isProtectedPreparedBlock(world, pos, road),
                     RoadConstructionSafety.isProtectedPreparedBlock(world, pos.below(), road));
             if (columnAction == ColumnAction.SKIP) {
-                LOGGER.debug("【施工列受保护，本次保留原方块】 " + "RoadWeaver preserved construction column road={} segment={} pos={}",
+                LOGGER.info("【施工列受保护，保留现场并记录未铺列】 [ROAD-PROTECTED-COLUMN] road={} segment={} pos={} block={} locationProtected={}",
                         road != null && road.hasOwnerPair()
                                 ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown",
-                        segmentIndex, pos);
+                        segmentIndex, pos, world.getBlockState(pos),
+                        RoadConstructionSafety.isProtectedPreparedLocation(world, pos, road));
                 continue;
             }
 

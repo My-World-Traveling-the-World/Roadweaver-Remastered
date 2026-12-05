@@ -495,6 +495,11 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         } else {
             state.cursor().runAll(work);
         }
+        if (!refusalSink.stations().isEmpty()) {
+            // 首批告警会节流，分块汇总保留每个拒建站及现场原因，避免把未铺站误诊成接坡坏了。
+            LOGGER.warn("【当前区块道路拒建站明细】 [ROAD-CONSTRUCTION-REFUSALS] road={} chunk={} stations={}",
+                    roadFingerprint, currentChunk, refusalSink.stations());
+        }
         // 坡道必须在模板重复投影结束后落块。共享桥段仍由首次成功建成的一侧负责。
         // 普通站拒建不能拦住本块已铺桥段的接坡，否则重试会跳过已认领的桥站并遗留整格断层。
         if (finishLanding && !BridgeBuilder.finishLandingPavement(world, currentChunk, data, cfg, bridgeSegment, built)) {
