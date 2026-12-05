@@ -53,6 +53,15 @@ public class BridgeSegment {
             landing[first] = true;
             landing[last] = true;
             if (targetY != null && targetY.length == segments.size() && last > first) {
+                if (Arrays.stream(targetY, first, last + 1).anyMatch(height -> height != targetY[first])) {
+                    // 桥身也会爬坡。先按定稿站高发布半格落脚，施工在模板全部投影后统一落实。
+                    for (int station = first; station <= last; station++) {
+                        int height = targetY[station];
+                        boolean halfStep = targetY[Math.max(0, station - 1)] == height + 1
+                                || targetY[Math.min(targetY.length - 1, station + 1)] == height + 1;
+                        addTread(station, line.mapRoadPosition(segments.get(station).middlePos()), height, halfStep);
+                    }
+                }
                 // 只改桥口发生的一格落差。桥体仍保留模板与原曲线，不替楼梯或大高差猜坡。
                 addLandingPavement(segments, targetY, line, first, 1, last);
                 if (last > first + 2) addLandingPavement(segments, targetY, line, last, -1, first);

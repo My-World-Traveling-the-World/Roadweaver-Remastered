@@ -7,6 +7,7 @@
 	"entrypoints": {
 		"fabric-gametest": [
 			"net.shiroha233.roadweaver.gametest.RoadQualityGameTests",
+			"net.shiroha233.roadweaver.gametest.BridgeGradeGameTest",
 			"net.shiroha233.roadweaver.pathlogic.construction.DiagonalPavementGameTest",
 			"net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionRefusalGameTest",
 			"net.shiroha233.roadweaver.generation.InitialAttachmentGameTest",

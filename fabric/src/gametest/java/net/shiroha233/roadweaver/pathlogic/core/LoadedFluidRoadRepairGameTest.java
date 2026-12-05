@@ -36,6 +36,9 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
         var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(20000, 0, -20000));
         level.getChunk(chunk.x, chunk.z);
         level.getChunk(chunk.x + 1, chunk.z);
+        // 后台会分多次向服务端取快照，夹具区块须保留到整次校验结束。
+        level.setChunkForced(chunk.x, chunk.z, true);
+        level.setChunkForced(chunk.x + 1, chunk.z, true);
         int y = level.getSeaLevel() + 48;
         var origin = new BlockPos(chunk.getMinBlockX() + 2, y, chunk.getMinBlockZ() + 7);
         var centers = IntStream.range(0, 26).mapToObj(origin::east).toList();
@@ -65,21 +68,26 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
         });
         helper.startSequence().thenWaitUntil(() -> helper.assertTrue(future.isDone(), "等待下层水规划"))
                 .thenExecute(() -> {
-                    RoadData candidate;
-                    try { candidate = future.join(); }
-                    catch (java.util.concurrent.CompletionException failure) {
-                        helper.fail("下层水规划失败 " + failure.getCause());
-                        return;
+                    try {
+                        RoadData candidate;
+                        try { candidate = future.join(); }
+                        catch (java.util.concurrent.CompletionException failure) {
+                            helper.fail("下层水规划失败 " + failure.getCause());
+                            return;
+                        }
+                        var profile = candidate.targetY().stream().mapToInt(Integer::intValue).toArray();
+                        var segment = candidate.roadSegmentList().get(13);
+                        var grade = SegmentPaver.planGrade(level, segment, 13, centers, profile, false, true);
+                        var refusals = new java.util.HashMap<Integer, String>();
+                        helper.assertTrue(SegmentPaver.paveSegment(level, candidate, segment, 13, centers, profile, grade, 0,
+                                candidate.materials(), List.of(), net.minecraft.util.RandomSource.create(7), new ModConfig(),
+                                refusals, false), "按新定稿铺装应成功 " + refusals);
+                        helper.assertTrue(level.getBlockState(column).is(Blocks.STONE_BRICKS)
+                                && level.getBlockState(column.below()).is(Blocks.WATER), "路底抬高一格且保留原水槽");
+                    } finally {
+                        level.setChunkForced(chunk.x, chunk.z, false);
+                        level.setChunkForced(chunk.x + 1, chunk.z, false);
                     }
-                    var profile = candidate.targetY().stream().mapToInt(Integer::intValue).toArray();
-                    var segment = candidate.roadSegmentList().get(13);
-                    var grade = SegmentPaver.planGrade(level, segment, 13, centers, profile, false, true);
-                    var refusals = new java.util.HashMap<Integer, String>();
-                    helper.assertTrue(SegmentPaver.paveSegment(level, candidate, segment, 13, centers, profile, grade, 0,
-                            candidate.materials(), List.of(), net.minecraft.util.RandomSource.create(7), new ModConfig(),
-                            refusals, false), "按新定稿铺装应成功 " + refusals);
-                    helper.assertTrue(level.getBlockState(column).is(Blocks.STONE_BRICKS)
-                            && level.getBlockState(column.below()).is(Blocks.WATER), "路底抬高一格且保留原水槽");
                 }).thenSucceed();
     }
 

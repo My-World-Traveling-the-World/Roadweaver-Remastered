@@ -39,12 +39,13 @@ public final class BridgeBuilder {
     private BridgeBuilder() {
     }
 
-    /** 桥口的中心通行列在本块模板和程序桥全部写完后统一接平，避免后落模板把半砖盖住。 */
+    /** 桥口与桥身的定稿接坡在本块模板全部写完后统一铺，避免后落模板盖住半砖。 */
     public static boolean finishLandingPavement(WorldGenLevel world, ChunkPos chunk, RoadData road, ModConfig config,
             BridgeSegment geometry, java.util.BitSet built) {
         var palette = BridgeMaterialPalette.forRange(road, 0, 0);
         var placements = new java.util.LinkedHashMap<BlockPos, BlockState>();
         var surfaces = new java.util.ArrayList<BlockPos>();
+        int firstStation = Integer.MAX_VALUE, lastStation = -1, halfSteps = 0;
         for (var entry : geometry.landingPavements().entrySet()) {
             if (!built.get(entry.getKey())) continue;
             var pavement = entry.getValue();
@@ -69,6 +70,9 @@ public final class BridgeBuilder {
                 placements.put(deck, existing.isCollisionShapeFullBlock(world, deck) ? existing : palette.deck());
             }
             surfaces.add(surface);
+            firstStation = Math.min(firstStation, entry.getKey());
+            lastStation = Math.max(lastStation, entry.getKey());
+            if (pavement.halfStep()) halfSteps++;
         }
         if (placements.isEmpty()) return true;
         // 栏杆、箱子和其它受保护净空仍交给正常桥梁预检。先全部验收，再写本区块的半格。
@@ -79,8 +83,8 @@ public final class BridgeBuilder {
             return false;
         }
         placements.forEach((pos, block) -> world.setBlock(pos, block, 3));
-        LOGGER.info("【桥口定稿铺面已接平】 [ROAD-BRIDGE-LANDING] chunk={} first={} columns={} result=placed",
-                chunk, surfaces.getFirst(), surfaces.size());
+        LOGGER.info("【桥梁定稿半格铺面已落实】 [ROAD-BRIDGE-LANDING] chunk={} stations={}..{} first={} columns={} halfSteps={} result=placed",
+                chunk, firstStation, lastStation, surfaces.getFirst(), surfaces.size(), halfSteps);
         return true;
     }
 
