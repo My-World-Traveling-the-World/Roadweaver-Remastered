@@ -348,6 +348,8 @@ public final class RoadTunnelBuilder {
         BlockState stone = Blocks.STONE_BRICKS.defaultBlockState();
         // 弯道两侧的截面会相交，必须先保留整条定稿隧道的通行体积，再落衬砌。
         var bore = TunnelBoreFootprint.of(plan.road());
+        // 水下浅埋段也可能被标作洞口，观景封水壳仍需连续顶板，不能等流体 tick 后回灌。
+        boolean enclosed = plan.scenic() || (!plan.portal() && !plan.junction());
         BlockPos spanStart = plan.interior().isEmpty() ? null : plan.interior().get(0);
         double spanLength = scenicSpanLength(plan);
         int builtColumns = 0;
@@ -411,14 +413,14 @@ public final class RoadTunnelBuilder {
             // sealed and portal sections alike. A portal with no cover stays
             // open as the natural mouth, so the tunnel connects without a
             // canyon and without a floating roof.
-            if (!plan.junction() && !plan.portal() && clearTop == roofOffset()) {
+            if (enclosed && clearTop == roofOffset()) {
                 BlockPos roof = interior.above(roofOffset());
                 if (!bore.contains(roof)
                         && !RoadConstructionSafety.isProtectedTunnelVolumeWithoutStructures(world, roof, terrain) && !isWallOwned(roof)) {
                     world.setBlock(roof, plan.scenic() ? glass : stone, 3);
                     roofedColumns++;
                 }
-            } else if (!plan.junction() && !plan.portal() && overburden >= 1 && clearTop >= roofOffset() - 1) {
+            } else if (enclosed && overburden >= 1 && clearTop >= roofOffset() - 1) {
                 // Task 13: shallow-cover tolerance. A column with 1..N
                 // overburden below the roof line used to be left without
                 // any cover (roofed=0/N), which let loose surface blocks
@@ -491,13 +493,13 @@ public final class RoadTunnelBuilder {
         }
         BlockPos sample = plan.interior().get(0);
         LOGGER.info("【隧道断面落块、净空和保留灯笼统计】 " + "RoadWeaver tunnel built role={} columns={} roofed={}/{} overburden={}..{} "
-                        + "cleared={} missed={} lanternsKept={} at {},{} y={}",
+                        + "cleared={} missed={} lanternsKept={} at {},{} y={} scenic={} enclosed={}",
                 plan.halfOpen() ? "HALF_OPEN" : plan.portal() ? "PORTAL" : (plan.junction() ? "JUNCTION" : "SEALED"),
                 builtColumns, roofedColumns, plan.interior().size(),
                 minOverburden, maxOverburden,
                 clearedCells, missedColumns, lanternsKept,
-                sample.getX(), sample.getZ(), sample.getY());
-        if (plan.portal()) {
+                sample.getX(), sample.getZ(), sample.getY(), plan.scenic(), enclosed);
+        if (plan.portal() && !plan.scenic()) {
             long count = PORTAL_SECTIONS.incrementAndGet();
             if (count <= 8 || count % 128 == 0) {
                 BlockPos center = plan.interior().get(plan.interior().size() / 2);

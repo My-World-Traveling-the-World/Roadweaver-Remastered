@@ -49,13 +49,22 @@ public final class TunnelLiningGameTest implements FabricGameTest {
         }
         for (int x = -7; x <= 11; x++) for (int z = -7; z <= 15; z++) {
             for (int y = -3; y <= 16; y++) level.setBlock(origin.offset(x,y,z),
-                    (wet && y >= 0 ? Blocks.WATER : Blocks.STONE).defaultBlockState(), 2);
+                    (wet && y >= 0 && z >= 2 && z <= 5 ? Blocks.WATER : Blocks.STONE).defaultBlockState(), 2);
         }
         var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
         var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
                 List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations,
                 List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, owner, owner + 1);
         long fingerprint = net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.computeFingerprint(road);
+        var held = new java.util.LinkedHashSet<ChunkPos>();
+        if (wet) for (int x = chunk.x - 1; x <= chunk.x + 1; x++) for (int z = chunk.z - 1; z <= chunk.z + 1; z++) {
+            var part = new ChunkPos(x, z);
+            if (!level.getForcedChunks().contains(part.toLong())) {
+                level.setChunkForced(x, z, true);
+                held.add(part);
+            }
+        }
+        boolean delayed = false;
         try {
             net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.addRoads(level, List.of(road));
             var chunks = stations.stream().flatMap(s -> s.positions().stream()).map(ChunkPos::new)
@@ -69,12 +78,35 @@ public final class TunnelLiningGameTest implements FabricGameTest {
             var result = net.shiroha233.roadweaver.gametest.RoadWalkability.walk(level, List.of(road),
                     centers.getFirst().atY(heights.getFirst()), centers.getLast().atY(heights.getLast()));
             helper.assertTrue(result.reached(), "洞口弯道和洞身应半格连续 " + result);
-            for (int i = 0; i < centers.size(); i++) for (int dy = 0; dy < 3; dy++) {
-                helper.assertTrue(level.getFluidState(centers.get(i).atY(heights.get(i) + dy)).isEmpty(),
-                        "封水断面内应保持通行净空干燥");
+            assertDryCurve(helper, centers, heights);
+            if (wet) {
+                // 刚挖出的空气要经过流体 tick 后再验，才能抓住玻璃壳缺顶造成的回灌。
+                helper.runAfterDelay(80, () -> {
+                    try {
+                        assertDryCurve(helper, centers, heights);
+                        // 洞内排干后再次处理相邻断面，也必须识别顶板外的水压并保留封水壳。
+                        RoadTunnelBuilder.processSegment(level, road, stations.get(5), 5, centers,
+                                heights.stream().mapToInt(Integer::intValue).toArray(), plan ->
+                                        helper.assertTrue(plan.scenic(), "排干的水下断面不能退成开放洞口"));
+                        helper.succeed();
+                    } finally { held.forEach(part -> level.setChunkForced(part.x, part.z, false)); }
+                });
+                delayed = true;
+            } else {
+                helper.succeed();
             }
-        } finally { net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.deleteRoad(level,fingerprint); }
-        helper.succeed();
+        } finally {
+            net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.deleteRoad(level,fingerprint);
+            if (!delayed) held.forEach(part -> level.setChunkForced(part.x, part.z, false));
+        }
+    }
+
+    private static void assertDryCurve(GameTestHelper helper, List<BlockPos> centers, List<Integer> heights) {
+        for (int i = 0; i < centers.size(); i++) for (int dy = 0; dy < 3; dy++) {
+            var position = centers.get(i).atY(heights.get(i) + dy);
+            helper.assertTrue(helper.getLevel().getFluidState(position).isEmpty(),
+                    "封水断面经过流体 tick 后应保持干燥 station=" + i + " pos=" + position);
+        }
     }
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
