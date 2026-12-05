@@ -53,6 +53,9 @@ final class BridgeDeckGeometryTest {
         assertEquals(List.of(east), line.roadDeckJoins(stations.get(1).positions()));
         assertTrue(line.mapRoadPositions(stations.get(1).positions()).contains(east));
         assertTrue(line.roadDeckJoins(stations.get(2).positions()).isEmpty());
+        assertTrue(line.isRoadWalkway(east));
+        assertTrue(line.isRoadWalkway(east.south()));
+        assertFalse(line.isRoadWalkway(east.above()));
     }
 
     // ---------------- BridgeDeckProfile ----------------

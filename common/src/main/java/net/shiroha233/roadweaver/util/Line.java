@@ -9,6 +9,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 线段几何计算，提供最近点投影和 Frenet 标架
@@ -19,6 +20,7 @@ public class Line {
     private final Vec3 end;
     private final double horizontalBend;
     private final Map<List<BlockPos>, List<BlockPos>> roadDeckJoins = new IdentityHashMap<>();
+    private final Set<BlockPos> roadWalkway = new HashSet<>();
     private volatile double measuredLength = -1.0D;
 
     public Line(Vec3 start, Vec3 end) {
@@ -93,7 +95,8 @@ public class Line {
     }
 
     /** 桥梁发布曲线前补齐取整拉开的同高相邻列。每个补列只有一个施工站作者。 */
-    public void connectRoadDeck(List<List<BlockPos>> stations, int[] heights, int first, int last) {
+    public void connectRoadDeck(List<List<BlockPos>> stations, List<BlockPos> centers,
+                                int[] heights, int first, int last) {
         if (!isCurved()) return;
         var original = new HashSet<BlockPos>();
         var mapped = new HashSet<BlockPos>();
@@ -118,6 +121,25 @@ public class Line {
             }
             if (!added.isEmpty()) roadDeckJoins.put(columns, List.copyOf(added));
         }
+        if (heights == null) return;
+        for (int i = first; i <= last; i++) {
+            BlockPos center = mapRoadPosition(centers.get(i).atY(heights[i]));
+            if (mapped.contains(center)) roadWalkway.add(center);
+            if (i == first || heights[i] != heights[i - 1]) continue;
+            BlockPos previous = mapRoadPosition(centers.get(i - 1).atY(heights[i]));
+            int dx = center.getX() - previous.getX(), dz = center.getZ() - previous.getZ();
+            // 两站之间的错格只保留中心通行需要的列，边缘补板仍可安装护栏。
+            if (Math.abs(dx) + Math.abs(dz) == 2) {
+                BlockPos firstTurn = previous.offset(Integer.signum(dx), 0, 0);
+                BlockPos secondTurn = previous.offset(0, 0, Integer.signum(dz));
+                if (mapped.contains(firstTurn)) roadWalkway.add(firstTurn);
+                if (mapped.contains(secondTurn)) roadWalkway.add(secondTurn);
+            }
+        }
+    }
+
+    public boolean isRoadWalkway(BlockPos surface) {
+        return roadWalkway.contains(surface);
     }
 
     private void joinDeckPair(BlockPos a, BlockPos b, boolean alongX,

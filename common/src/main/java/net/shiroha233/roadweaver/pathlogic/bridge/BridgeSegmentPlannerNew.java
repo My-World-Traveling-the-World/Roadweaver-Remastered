@@ -10,6 +10,7 @@ package net.shiroha233.roadweaver.pathlogic.bridge;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.FenceBlock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.block.state.BlockState;
@@ -175,6 +176,10 @@ public final class BridgeSegmentPlannerNew {
         List<TemplatePlacement> placements = new ArrayList<>();
         TemplateBlockConsumer collect = (pos, state) -> {
             if (!ownsTarget(currentChunk, pos)) {
+                return false;
+            }
+            if (state.getBlock() instanceof FenceBlock && line.isRoadWalkway(pos)) {
+                LOGGER.debug("【模板桥护栏避让通行列】 [ROAD-BRIDGE-RAIL] pos={} result=walkway_reserved", pos);
                 return false;
             }
             // Per-voxel wall veto: the bridge stops at the wall instead of overwriting it.
@@ -490,7 +495,7 @@ public final class BridgeSegmentPlannerNew {
         ChunkPos centerChunk = new ChunkPos(middle);
         Set<Long> joins = new HashSet<>();
         for (var column : line.roadDeckJoins(segment.positions())) joins.add(ChunkPos.asLong(column));
-        return planChunks(bridge, projection, deckY, wetAbutment, centerChunk, footprint, landingStation, joins);
+        return planChunks(bridge, line, projection, deckY, wetAbutment, centerChunk, footprint, landingStation, joins);
     }
 
     private static boolean touchesAbutment(BridgeTemplate bridge, List<ProjectedColumn> projection) {
@@ -502,7 +507,7 @@ public final class BridgeSegmentPlannerNew {
         return false;
     }
 
-    private static PlannedBridge planChunks(BridgeTemplate bridge, List<ProjectedColumn> projection, int deckY,
+    private static PlannedBridge planChunks(BridgeTemplate bridge, Line line, List<ProjectedColumn> projection, int deckY,
             boolean wetAbutment, ChunkPos centerChunk, DeckFootprint footprint, boolean landingStation, Set<Long> joins) {
         Map<Long, List<ProjectedColumn>> columnsByChunk = new HashMap<>();
         for (ProjectedColumn column : projection) {
@@ -511,6 +516,7 @@ public final class BridgeSegmentPlannerNew {
         }
         var blocks = new ArrayList<BlockPos>();
         TemplateBlockConsumer collectAll = (pos, state) -> {
+            if (state.getBlock() instanceof FenceBlock && line.isRoadWalkway(pos)) return false;
             blocks.add(pos);
             return true;
         };

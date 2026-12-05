@@ -32,6 +32,7 @@ public class BridgeSegment {
         linesByStation = new Line[segments.size()];
         landing = new boolean[segments.size()];
         List<List<BlockPos>> footprints = null;
+        List<BlockPos> centers = null;
         for (int i = 0; i < segments.size();) {
             if (!isBridge[i]) { i++; continue; }
             int first = i;
@@ -39,8 +40,11 @@ public class BridgeSegment {
             int last = i - 1;
             var line = spanLine(center(segments, targetY, first), center(segments, targetY, last));
             if (line.isCurved()) {
-                if (footprints == null) footprints = segments.stream().map(RoadSegmentPlacement::positions).toList();
-                line.connectRoadDeck(footprints, targetY != null && targetY.length == segments.size() ? targetY : null,
+                if (footprints == null) {
+                    footprints = segments.stream().map(RoadSegmentPlacement::positions).toList();
+                    centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
+                }
+                line.connectRoadDeck(footprints, centers, targetY != null && targetY.length == segments.size() ? targetY : null,
                         first, last);
             }
             // 连续桥段共享同一条曲线，查询不再遍历所有桥段或装箱站号。
@@ -130,7 +134,7 @@ public class BridgeSegment {
         for (int[] range : ranges) {
             var line = spanLine(centers.get(range[0]).getCenter(), centers.get(range[1]).getCenter());
             boolean curved = line.isCurved();
-            if (curved) line.connectRoadDeck(footprints, heights, range[0], range[1]);
+            if (curved) line.connectRoadDeck(footprints, centers, heights, range[0], range[1]);
             for (int i = range[0]; i <= range[1]; i++) {
                 var original = segments.get(i).positions();
                 var columns = curved ? line.mapRoadPositions(original) : original;

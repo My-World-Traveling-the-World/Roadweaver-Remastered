@@ -200,7 +200,7 @@ public final class BridgeBuilder {
             BlockState rail = Math.floorMod(bridgePhase, BODY_PERIOD) == SUPPORT_PHASE
                     ? palette.accentRail()
                     : palette.rail();
-            placeRails(world, road, seg, middle, prev, next, deckBlockY, rail, context, joins);
+            placeRails(world, road, seg, middle, prev, next, deckBlockY, rail, context, joins, geometryLine);
         }
 
         if (ownsPier) placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette);
@@ -338,7 +338,8 @@ public final class BridgeBuilder {
             int deckBlockY,
             BlockState rail,
             BridgeSegmentPlanner.Context context,
-            List<BlockPos> joins
+            List<BlockPos> joins,
+            Line geometryLine
     ) {
         int[] range = edgeProjectionRange(seg, prev, next);
         if (range[0] == range[1]) {
@@ -352,6 +353,12 @@ public final class BridgeBuilder {
                 continue;
             }
             BlockPos railPos = new BlockPos(pos.getX(), deckBlockY + 1, pos.getZ());
+            if (geometryLine != null && geometryLine.isRoadWalkway(railPos)) {
+                if (context.writes(railPos)) {
+                    LOGGER.debug("【程序桥护栏避让通行列】 [ROAD-BRIDGE-RAIL] pos={} result=walkway_reserved", railPos);
+                }
+                continue;
+            }
             if (context.writes(railPos) && !RoadConstructionSafety.isProtectedExactConstructionBlock(world, railPos, road)
                     && !isWallOwned(railPos)) {
                 world.setBlock(railPos, connectedRail, 3);
