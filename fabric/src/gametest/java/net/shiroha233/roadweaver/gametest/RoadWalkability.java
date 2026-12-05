@@ -16,10 +16,15 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 
 public final class RoadWalkability {
     private RoadWalkability() {}
-    private record Foot(BlockPos column, int top2) {}
+    private record Foot(BlockPos column, int top2, boolean steep) {}
     public record Result(boolean reached, int visited, BlockPos nearest, int top2) {}
 
     public static Result walk(ServerLevel level, List<RoadData> roads, BlockPos start, BlockPos end) {
+        return walk(level, roads, start, end, false);
+    }
+
+    public static Result walk(ServerLevel level, List<RoadData> roads, BlockPos start, BlockPos end,
+                              boolean allowMarkedFullSteps) {
         var allowed = new HashMap<BlockPos, List<Foot>>();
         for (var road : roads) for (int i = 0; i < road.roadSegmentList().size(); i++) {
             int planned = road.targetY().get(i);
@@ -32,14 +37,14 @@ public final class RoadWalkability {
                     if (!state.is(Blocks.STONE_BRICKS) && !state.is(BlockTags.SLABS)
                             && !state.is(BlockTags.PLANKS) && !state.is(Blocks.SEA_LANTERN)) continue;
                     int top2 = 2 * y + (int) Math.round(2 * state.getCollisionShape(level, floor).max(Direction.Axis.Y));
-                    var foot = new Foot(key, top2);
+                    var foot = new Foot(key, top2, road.roadSegmentList().get(i).steepGrade());
                     if (level.noCollision(body(key, key, top2 / 2.0)) && !floors.contains(foot)) floors.add(foot);
                 }
             }
         }
         var queue = new ArrayDeque<>(allowed.getOrDefault(start.atY(0), List.of()));
         var seen = new HashSet<>(queue);
-        var nearest = new Foot(start.atY(0), 2 * start.getY());
+        var nearest = new Foot(start.atY(0), 2 * start.getY(), false);
         while (!queue.isEmpty()) {
             var current = queue.removeFirst();
             if (current.column().distSqr(end.atY(0)) < nearest.column().distSqr(end.atY(0))) nearest = current;
@@ -47,7 +52,8 @@ public final class RoadWalkability {
             for (var side : Direction.Plane.HORIZONTAL) {
                 var adjacent = current.column().relative(side);
                 for (var next : allowed.getOrDefault(adjacent, List.of())) {
-                    if (Math.abs(next.top2() - current.top2()) > 1 || seen.contains(next)
+                    int limit = allowMarkedFullSteps && current.steep() && next.steep() ? 2 : 1;
+                    if (Math.abs(next.top2() - current.top2()) > limit || seen.contains(next)
                             || !level.noCollision(body(current.column(), adjacent, Math.max(next.top2(), current.top2()) / 2.0))) continue;
                     seen.add(next);
                     queue.addLast(next);

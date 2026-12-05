@@ -37,9 +37,22 @@ public final class TunnelLiningGameTest implements FabricGameTest {
         verifyTunnelCurve(helper, offsets, true, true, 2241);
     }
 
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void markedMountainTunnelCurveKeepsEachWholeStepFloor(GameTestHelper helper) {
+        // E17 第 53～61 站，折弯时相邻断面的侧向净空不能清掉中心脚下的一阶。
+        int[][] offsets = {{0,0,8},{0,-1,7},{1,-1,6},{1,-2,5},{1,-3,4},
+                {1,-4,3},{2,-4,2},{2,-5,1},{2,-6,0}};
+        verifyTunnelCurve(helper, offsets, false, false, 2261, true);
+    }
+
     private static void verifyTunnelCurve(GameTestHelper helper, int[][] offsets, boolean allPortals, boolean wet, int owner) {
+        verifyTunnelCurve(helper, offsets, allPortals, wet, owner, false);
+    }
+
+    private static void verifyTunnelCurve(GameTestHelper helper, int[][] offsets, boolean allPortals, boolean wet,
+                                          int owner, boolean wholeSteps) {
         var level = helper.getLevel();
-        int distance = wet ? 3200 : allPortals ? 3136 : 3072;
+        int distance = wholeSteps ? 3264 : wet ? 3200 : allPortals ? 3136 : 3072;
         var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(distance, 0, distance));
         var origin = new BlockPos(chunk.getMaxBlockX() - 3, level.getMinBuildHeight() + 30, chunk.getMinBlockZ() + 6);
         var centers = java.util.Arrays.stream(offsets).map(p -> origin.offset(p[0], -35, p[1])).toList();
@@ -47,11 +60,12 @@ public final class TunnelLiningGameTest implements FabricGameTest {
         for (int x = chunk.x - 1; x <= chunk.x + 1; x++) {
             for (int z = chunk.z - 1; z <= chunk.z + 1; z++) level.getChunk(x,z);
         }
-        for (int x = -7; x <= 11; x++) for (int z = -7; z <= 15; z++) {
+        for (int x = -7; x <= 11; x++) for (int z = -13; z <= 15; z++) {
             for (int y = -3; y <= 16; y++) level.setBlock(origin.offset(x,y,z),
                     (wet && y >= 0 && z >= 2 && z <= 5 ? Blocks.WATER : Blocks.STONE).defaultBlockState(), 2);
         }
-        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5).stream()
+                .map(s -> new RoadSegmentPlacement(s.middlePos(), s.positions(), wholeSteps)).toList();
         var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
                 List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations,
                 List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, owner, owner + 1);
@@ -75,9 +89,16 @@ public final class TunnelLiningGameTest implements FabricGameTest {
                 }
             }
             for (var part : chunks) net.shiroha233.roadweaver.pathlogic.PathFeature.replayLoadedChunk(level, part, 31);
+            if (wholeSteps) for (int i = 0; i < centers.size(); i++) {
+                var surface = centers.get(i).atY(heights.get(i));
+                helper.assertTrue(level.getBlockState(surface.below()).is(Blocks.STONE_BRICKS)
+                                && level.isEmptyBlock(surface) && level.isEmptyBlock(surface.above())
+                                && level.isEmptyBlock(surface.above(2)),
+                        "整格坡中心必须保留定稿路底和跳跃净空 station=" + i + " pos=" + surface);
+            }
             var result = net.shiroha233.roadweaver.gametest.RoadWalkability.walk(level, List.of(road),
-                    centers.getFirst().atY(heights.getFirst()), centers.getLast().atY(heights.getLast()));
-            helper.assertTrue(result.reached(), "洞口弯道和洞身应半格连续 " + result);
+                    centers.getFirst().atY(heights.getFirst()), centers.getLast().atY(heights.getLast()), wholeSteps);
+            helper.assertTrue(result.reached(), "洞口弯道和洞身应按已定稿步高连续 " + result);
             assertDryCurve(helper, centers, heights);
             if (wet) {
                 // 刚挖出的空气要经过流体 tick 后再验，才能抓住玻璃壳缺顶造成的回灌。

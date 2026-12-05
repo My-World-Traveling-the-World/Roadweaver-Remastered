@@ -328,12 +328,19 @@ final class PortalSafetyRules {
     }
 
     static void clearLegacyPortalWalls(WorldGenLevel world, TunnelPlan plan) {
+        var bore = TunnelBoreFootprint.of(plan.road());
+        int retained = 0;
         for (BlockPos wall : plan.walls()) {
             for (int dy = 0; dy <= 3; dy++) {
                 BlockPos position = wall.above(dy);
                 BlockState state = TunnelReadTiming.block(world, position);
                 if (!state.is(Blocks.STONE_BRICKS)
                         || RoadConstructionSafety.isProtectedPreparedLocation(world, position, plan.road())) continue;
+                // 弯道的旧侧墙列可落在邻站路底上，材质相同也不能清掉定稿三维通行体积。
+                if (bore.contains(position)) {
+                    retained++;
+                    continue;
+                }
                 // 这里只认「石砖」就删 —— 长城的墙带正是 stone_bricks，所以必须否决长城列，
                 // 否则任何贴着墙的隧道洞口都会在墙上开一条竖缝。
                 if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
@@ -342,6 +349,8 @@ final class PortalSafetyRules {
                 world.setBlock(position, Blocks.AIR.defaultBlockState(), 3);
             }
         }
+        if (retained > 0) LOGGER.info("【洞口清旧墙已避让定稿路底与通行体积】 road={}->{} retained={}",
+                plan.road().ownerA2dKey(), plan.road().ownerB2dKey(), retained);
     }
 
     static boolean isOwnedTunnelLantern(BlockState block, BlockPos position, Set<Long> plannedLanterns) {
