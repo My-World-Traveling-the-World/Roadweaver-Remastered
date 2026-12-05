@@ -80,6 +80,35 @@ class TunnelPortalAdvanceTest {
     private static final double STEP = 8.0D;
 
     @Test
+    void originalGroundReusesAccurateSamplesAndComputesOnlyMissingColumns() {
+        var samples = Map.of(new BlockPos(-17, 0, -33), -49, new BlockPos(-16, 0, -33), -48);
+        var restored = new ArrayList<BlockPos>();
+        var calculated = new ArrayList<BlockPos>();
+        var surfaces = new java.util.HashMap<Long, Integer>();
+        TunnelStationRoles.CachedSurface cached = (x, z) -> {
+            var column = new BlockPos(x, 0, z);
+            restored.add(column);
+            return samples.get(column);
+        };
+        TunnelStationRoles.CachedSurface fallback = (x, z) -> {
+            calculated.add(new BlockPos(x, 0, z));
+            return -32;
+        };
+        var ground = TunnelStationRoles.originalGround(cached, fallback, surfaces);
+        assertFalse(ground.open(-17, -33, -50));
+        assertTrue(ground.open(-17, -33, -49));
+        assertTrue(ground.open(-16, -33, -48));
+        assertFalse(ground.open(-17, -32, -33));
+        assertTrue(ground.open(-17, -32, -32));
+        var next = TunnelStationRoles.originalGround(cached, fallback, surfaces);
+        assertTrue(next.open(-17, -33, -49));
+        assertTrue(next.open(-17, -32, -32));
+        assertEquals(List.of(new BlockPos(-17, 0, -33), new BlockPos(-16, 0, -33), new BlockPos(-17, 0, -32)), restored,
+                "同列的已有精采和缺列检查都只做一次，不因站或顶板高度改变重复读盘");
+        assertEquals(List.of(new BlockPos(-17, 0, -32)), calculated, "只有样本库确实缺少的列才重新生成噪声");
+    }
+
+    @Test
     void originalTerrainColumnsAreSharedAcrossStationsAndDifferentRoofHeights() {
         var reads = new ArrayList<BlockPos>();
         var surfaces = new java.util.HashMap<Long, Integer>();

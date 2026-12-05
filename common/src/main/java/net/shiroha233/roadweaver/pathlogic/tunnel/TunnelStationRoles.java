@@ -6,6 +6,7 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.util.WeakIdentityCache;
 import java.util.List;
 import java.util.Map;
@@ -60,8 +61,20 @@ public final class TunnelStationRoles {
         var source = level.getChunkSource();
         var generator = source.getGenerator();
         var random = source.getGeneratorState().randomState();
-        return originalGround((x, z) -> generator.getBaseHeight(x, z,
+        var accurate = AccurateHeightSampler.create(level);
+        return originalGround(accurate::cachedWorldSurfaceWg, (x, z) -> generator.getBaseHeight(x, z,
                 Heightmap.Types.WORLD_SURFACE_WG, level, random), surfaces);
+    }
+
+    static Ground originalGround(CachedSurface cached, CachedSurface source, Map<Long, Integer> surfaces) {
+        return originalGround((x, z) -> {
+            // 精采样本按当前存档隔离，重进可从原有样本库恢复，不能每列再扫描高世界的整段噪声。
+            Integer height = cached.height(x, z);
+            if (height == null) return source.height(x, z);
+            if (surfaces.isEmpty()) LOGGER.info("【隧道原始地形首列复用已有精采】 [ROAD-TUNNEL-SAMPLE] source=accurate x={} z={} surfaceY={}",
+                    x, z, height);
+            return height;
+        }, surfaces);
     }
 
     static Ground originalGround(CachedSurface source, Map<Long, Integer> surfaces) {
