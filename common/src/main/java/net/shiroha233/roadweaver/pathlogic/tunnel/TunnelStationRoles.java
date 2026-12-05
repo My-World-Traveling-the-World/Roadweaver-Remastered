@@ -105,6 +105,43 @@ public final class TunnelStationRoles {
 
     public record PortalFluid(int station, BlockPos position) {}
 
+    public record BoreFluid(int station, BlockPos position) {}
+
+    /** 与施工共用完整洞身断面，涵盖路幅之外会被开挖或铺衬砌的列。 */
+    public static BoreFluid findLoadedBoreFluid(RoadData road, LoadedRoadFluids fluids, Predicate<BoreFluid> stop) {
+        if (fluids.isEmpty() || !PlannedSectionBuilder.hasTunnel(road)) return null;
+        var centers = road.roadSegmentList().stream().map(section -> section.middlePos()).toList();
+        var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(road, 0);
+        for (int station = 0; station < centers.size(); station++) {
+            if (!masks.tunnelAt(station) || masks.protectedGapAt(station) || masks.networkReuseAt(station)
+                    || !hasHazardChunkNear(fluids, centers.get(station), road.width() + 4)) continue;
+            var section = PlannedSectionBuilder.plannedSection(road.roadSegmentList().get(station),
+                    station, centers, profile, station);
+            if (section == null) continue;
+            var position = firstLoadedBoreFluid(fluids, section);
+            if (position != null) {
+                var hit = new BoreFluid(station, position);
+                if (stop.test(hit)) return hit;
+            }
+        }
+        return null;
+    }
+
+    private static BlockPos firstLoadedBoreFluid(LoadedRoadFluids fluids, PlannedSection section) {
+        for (var column : section.interior()) {
+            int from = section.isRoadColumn(column) ? 0 : 1;
+            var hit = fluids.firstHazard(column, column.getY() + from,
+                    column.getY() + RoadTunnelBuilder.roofOffset());
+            if (hit != null) return hit;
+        }
+        for (var column : section.walls()) {
+            var hit = fluids.firstHazard(column, column.getY(), column.getY() + RoadTunnelBuilder.roofOffset());
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
     public static PortalFluid firstLoadedPortalFluid(ServerLevel level, RoadData road) {
         if (!PlannedSectionBuilder.hasTunnel(road)) return null;
         var columns = road.roadSegmentList().stream().flatMap(segment -> segment.positions().stream()).toList();

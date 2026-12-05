@@ -21,6 +21,27 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
+    @Test
+    void tunnelLegsMayShareColumnsWhenTheirCompleteSectionsHaveRoom() {
+        var high = layeredTunnel(20);
+        assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(high.segments().getFirst()), high, 3),
+                "上下层洞顶和路基之外有岩层时，应允许同列折返");
+        var low = layeredTunnel(6);
+        assertNotNull(RoadProfileRecovery.clashAtNewFootprint(List.of(low.segments().getFirst()), low, 3),
+                "只给中心线错开几格仍会侵入全幅洞身，必须拒绝");
+    }
+
+    private static RoadProfileRecovery.Profile layeredTunnel(int rise) {
+        var centers = new java.util.ArrayList<BlockPos>();
+        for (int x = 0; x <= 50; x++) centers.add(new BlockPos(x, 64 + Math.max(0, x - 10) * rise / 40, 0));
+        for (int z = 1; z <= 10; z++) centers.add(new BlockPos(50, 64 + rise, z));
+        for (int x = 49; x >= 0; x--) centers.add(new BlockPos(x, 64 + rise, 10));
+        for (int z = 9; z >= 0; z--) centers.add(new BlockPos(0, 64 + rise, z));
+        return new RoadProfileRecovery.Profile(PathPostProcessor.rasterizeStations(centers, 3),
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)),
+                centers.stream().map(BlockPos::getY).toList());
+    }
+
     private static final BoundingBox VILLAGE = new BoundingBox(-10, 0, -12, 0, 100, 12);
     private static final CulvertPlanner.Probe WET_SHOULDER = (x, z) -> x == 1 && z == 1
             ? CulvertPlanner.Water.wet(63, 62) : CulvertPlanner.Water.dry();

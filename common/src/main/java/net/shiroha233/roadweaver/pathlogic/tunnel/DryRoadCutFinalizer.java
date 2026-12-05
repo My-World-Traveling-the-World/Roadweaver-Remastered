@@ -11,6 +11,8 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
+import net.shiroha233.roadweaver.pathlogic.core.LoadedFluidRoadRepair;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -20,12 +22,83 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.function.Function;
 import java.util.function.ToIntFunction;
+import java.util.function.Predicate;
 
 public final class DryRoadCutFinalizer {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final int UNKNOWN_OR_WET = Integer.MIN_VALUE;
 
     private DryRoadCutFinalizer() {}
+
+    /** 普通路临崖侧填不下时，先比较向山内短移的全宽断面，再交回原有整路终验。 */
+    public static RoadData repairSideFill(ServerLevel level, RoadData road, TerrainSamplingCache cache,
+            int first, int last, int conflict, int bridgeRamp, Predicate<RoadData> accept) {
+        var sampler = cache.getAccurateSampler(level);
+        return repairSideFill(road, first, last, conflict, bridgeRamp, columns -> {
+            var samples = sampler.samplePositions(columns);
+            return column -> {
+                var sample = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
+                return sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()
+                        ? UNKNOWN_OR_WET : sampler.surfaceHeight(sample);
+            };
+        }, accept);
+    }
+
+    static RoadData repairSideFill(RoadData road, int first, int last, int conflict, int bridgeRamp,
+            Function<List<BlockPos>, ToIntFunction<BlockPos>> loadDryTerrain, Predicate<RoadData> accept) {
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        if (first < 1 || last >= centers.size() - 1 || conflict < first || conflict > last) return road;
+        int start = Math.max(1, first - 4), end = Math.min(centers.size() - 2, last + 4);
+        var before = centers.get(first - 1);
+        var after = centers.get(last + 1);
+        boolean shiftZ = Math.abs(after.getX() - before.getX()) >= Math.abs(after.getZ() - before.getZ());
+        long startedAt = System.nanoTime();
+        for (int distance = 1; distance <= Math.max(3, road.width() + 2); distance++) {
+            for (int side : new int[]{-1, 1}) {
+                int offset = side * distance;
+                var shifted = LoadedFluidRoadRepair.shift(road, centers, start, end, shiftZ, offset, bridgeRamp);
+                if (shifted == null) {
+                    LOGGER.info("【靠山切入候选受既有跨度或路幅交叠阻挡】 [ROAD-SHELF] owners={}->{} window={}..{} offset={}",
+                            road.ownerA2dKey(), road.ownerB2dKey(), start, end, offset);
+                    continue;
+                }
+                var moved = shifted.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+                var spans = new ArrayList<>(shifted.spans());
+                spans.add(new RoadSpan(moved.get(start), moved.get(end), SpanType.TUNNEL));
+                var candidate = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                        shifted.roadSegmentList(), spans, shifted.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+                int[] heights = candidate.targetY().stream().mapToInt(Integer::intValue).toArray();
+                var columns = new ArrayList<BlockPos>();
+                for (int i = start; i <= end; i++) {
+                    var section = PlannedSectionBuilder.plannedSection(candidate.roadSegmentList().get(i),
+                            i, moved, heights, start);
+                    if (section != null) columns.addAll(section.shell());
+                }
+                // 仅补这个靠山候选的路幅、侧壁与顶部列，复用已有精采缓存。
+                var dryGround = loadDryTerrain.apply(columns);
+                candidate = preferHalfOpen(candidate, dryGround, ignored -> null);
+                if (candidate.roadSegmentList().get(conflict).openTunnelSide() == 0) {
+                    LOGGER.info("【靠山切入尚无连续承托的敞开断面】 [ROAD-SHELF] window={}..{} offset={} columns={}",
+                            start, end, offset, columns.size());
+                    continue;
+                }
+                // 端部和未敞开的站也必须能挖填。不能仅靠加隧道标签绕过普通路的侧填预算。
+                boolean widthFits = fitsDryRoad(candidate.roadSegmentList(), moved, heights, new Span(start, end), dryGround);
+                var geometry = RoadDataValidator.validateFinalRoad(candidate);
+                boolean accepted = widthFits && geometry.valid() && accept.test(candidate);
+                if (!accepted) {
+                    LOGGER.info("【靠山切入未通过全幅或整路复验】 [ROAD-SHELF] window={}..{} offset={} widthFits={} geometry={} routeAccepted={}",
+                            start, end, offset, widthFits, geometry.reason(), accepted);
+                    continue;
+                }
+                LOGGER.info("【普通山腰已向山内切入并定稿敞开侧】 [ROAD-SHELF] owners={}->{} window={}..{} offset={} columns={} elapsedMs={}",
+                        road.ownerA2dKey(), road.ownerB2dKey(), start, end, offset, columns.size(),
+                        (System.nanoTime() - startedAt) / 1_000_000L);
+                return candidate;
+            }
+        }
+        return road;
+    }
 
     /** 在已精采的干地隧道候选中，识别由山侧岩体承托的连续临崖断面。 */
     public static RoadData preferHalfOpen(ServerLevel level, RoadData road, TerrainSamplingCache cache,
@@ -94,8 +167,8 @@ public final class DryRoadCutFinalizer {
         for (var wall : section.walls()) {
             int ground = dryGround.applyAsInt(wall);
             if (ground == UNKNOWN_OR_WET) return 0;
-            int role = ground <= wall.getY() - 2 ? 1
-                    : ground >= wall.getY() + RoadTunnelBuilder.minOverburden() ? -1 : 0;
+            // 顶板可以人工铺设，山侧只须有切入和立墙的原岩，不能继续要求天然岩顶。
+            int role = ground <= wall.getY() - 2 ? 1 : ground >= wall.getY() + 1 ? -1 : 0;
             if (role == 0) return 0;
             int slopeSide = (wall.getX() - center.getX()) * nx + (wall.getZ() - center.getZ()) * nz;
             if (slopeSide < 0) {

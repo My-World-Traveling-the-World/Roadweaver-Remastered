@@ -312,7 +312,8 @@ public final class RoadTunnelBuilder {
                         || wall.getY() + roofOffset() >= world.getMaxBuildHeight()) {
                     return SafetyCheck.failure("invalid-wall-height", wall);
                 }
-                if (rock < wall.getY() + minOverburden()) {
+                // 敞开断面的顶部由人工顶板承担，山侧有原岩立墙即可。
+                if (rock < wall.getY() + (halfOpen ? 1 : minOverburden())) {
                     return SafetyCheck.failure("insufficient-wall-overburden", wall);
                 }
                 for (int dy = 0; dy <= roofOffset(); dy++) {
@@ -456,7 +457,8 @@ public final class RoadTunnelBuilder {
                 // The old test used the walkable surface, which for a seabed column is always far above the
                 // roof, so the skip never fired there; and on a hillside it fired on the whole column,
                 // leaving a one-column gap in the lining for the sea to pour through.
-                if (TunnelReadTiming.rock(world, wall.getX(), wall.getZ())
+                // 半开放段已定稿人工侧墙，天然岩体只需承托墙基，余下墙高按图铺设。
+                if (!plan.halfOpen() && TunnelReadTiming.rock(world, wall.getX(), wall.getZ())
                         < wall.getY() + roofOffset() && !isWaterAboveRoof(world, wall)) continue;
                 for (int dy = 0; dy <= roofOffset(); dy++) {
                     BlockPos volume = wall.above(dy);

@@ -50,6 +50,9 @@ class PinnedApproachTest {
         assertTrue(ProfileSurfaceRepair.touchesExterior(line, window,
                 List.of(join, retained.above(3), village)),
                 "高度不同的同列也会压住保留的路幅");
+        assertFalse(ProfileSurfaceRepair.touchesExterior(line, window,
+                List.of(join, retained.above(20), village)),
+                "净空足够的另一层应进入全幅复验，不能只凭同列提前淘汰");
     }
 
     @Test

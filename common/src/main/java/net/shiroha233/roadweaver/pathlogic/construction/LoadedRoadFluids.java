@@ -56,6 +56,13 @@ public final class LoadedRoadFluids {
             addColumn(requested, x + 1, z);
             addColumn(requested, x, z - 1);
             addColumn(requested, x, z + 1);
+            if (portalGround) {
+                // 隧道侧壁在路幅外两格，跨块的衬砌列也须进入同一份只读快照。
+                addColumn(requested, x - 2, z);
+                addColumn(requested, x + 2, z);
+                addColumn(requested, x, z - 2);
+                addColumn(requested, x, z + 2);
+            }
         }
         var requests = List.copyOf(requested.entrySet());
         var found = new HashMap<Long, HazardChunk>();

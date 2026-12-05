@@ -35,6 +35,7 @@ import net.shiroha233.roadweaver.pathlogic.construction.OrdinaryFillPreflight;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
+import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.MinecraftServer;
@@ -406,6 +407,16 @@ public final class RoadPathCalculator {
                 && continuity.conflictSegment() < physicalBypass.length
                 && physicalBypass[continuity.conflictSegment()];
         if (continuity.unsafeSideFill()) {
+            var window = conflictWidth(road, continuity);
+            var shelf = DryRoadCutFinalizer.repairSideFill(level, road, cache, window.start(), window.end(),
+                    continuity.conflictSegment(), ConfigService.get().bridgeRampSegments(),
+                    next -> hasBuildableConstructionHeight(next, level, cache));
+            if (shelf != road) {
+                refreshPlanningSnapshot(level, connection,
+                        shelf.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+                CONSTRUCTION_CONFLICT_HINTS.remove(PlannedPathKey.of(connection));
+                return shelf;
+            }
             var adjusted = repairSideFillProfile(road, continuity, physicalBypass,
                     next -> inspectConstructionContinuity(next, level, cache, false));
             if (adjusted != null) {

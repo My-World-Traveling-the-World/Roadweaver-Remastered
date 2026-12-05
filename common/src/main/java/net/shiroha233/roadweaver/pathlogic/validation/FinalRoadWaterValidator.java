@@ -80,6 +80,10 @@ public final class FinalRoadWaterValidator {
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
         var config = ConfigService.get();
         var fluids = captureFluids(level, road, positions.values(), true);
+        var boreFluid = TunnelStationRoles.findLoadedBoreFluid(road, fluids, hit -> true);
+        if (boreFluid != null) {
+            return ValidationResult.failure(RoadFluidClearance.REFUSAL, boreCollision(road, boreFluid));
+        }
         var portalFluid = TunnelStationRoles.firstLoadedPortalFluid(level, road, fluids,
                 TunnelStationRoles.withCachedSurface(accurate::cachedWorldSurfaceWg, TunnelStationRoles.originalGround(level)));
         if (portalFluid != null) {
@@ -138,6 +142,10 @@ public final class FinalRoadWaterValidator {
         var sampler = cache.getAccurateSampler(level);
         var ground = TunnelStationRoles.withCachedSurface(sampler::cachedWorldSurfaceWg, TunnelStationRoles.originalGround(level));
         var collisions = new ArrayList<Collision>();
+        TunnelStationRoles.findLoadedBoreFluid(road, fluids, hit -> {
+            collisions.add(boreCollision(road, hit));
+            return false;
+        });
         TunnelStationRoles.findLoadedPortalFluid(level, road, fluids, ground, hit -> {
             collisions.add(portalCollision(road, hit));
             return false;
@@ -187,6 +195,11 @@ public final class FinalRoadWaterValidator {
     private static Collision portalCollision(RoadData road, TunnelStationRoles.PortalFluid hit) {
         return new Collision(hit.station(), hit.position(), road.targetY().get(hit.station()),
                 Integer.MIN_VALUE, Integer.MIN_VALUE, SpanType.TUNNEL, "loaded_portal_excavation_fluid");
+    }
+
+    private static Collision boreCollision(RoadData road, TunnelStationRoles.BoreFluid hit) {
+        return new Collision(hit.station(), hit.position(), road.targetY().get(hit.station()),
+                Integer.MIN_VALUE, Integer.MIN_VALUE, SpanType.TUNNEL, "loaded_tunnel_shell_fluid");
     }
 
     private static Collision clearanceCollision(int station, BlockPos hit, int targetY, boolean tunnel) {

@@ -35,6 +35,45 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </ol>
  */
 class TunnelPortalAdvanceTest {
+    @Test
+    void anOrdinaryCliffRoadMovesIntoTheMountainAndPublishesAnOpenSide() {
+        var road = cliffRoad();
+        var selected = DryRoadCutFinalizer.repairSideFill(road, 20, 40, 30, 4,
+                columns -> TunnelPortalAdvanceTest::cliffGround, candidate -> true);
+        assertTrue(selected != road, "普通路也必须参与靠山切入，不能只处理已有隧道");
+        var middle = selected.roadSegmentList().get(30);
+        assertEquals(-3, middle.middlePos().getZ());
+        assertEquals(1, middle.openTunnelSide());
+        assertTrue(middle.positions().stream().allMatch(p -> cliffGround(p) >= 64));
+        assertTrue(selected.spans().stream().anyMatch(s -> s.type() == SpanType.TUNNEL));
+        assertEquals(road.targetY(), selected.targetY());
+        assertEquals(road.roadSegmentList().getFirst(), selected.roadSegmentList().getFirst());
+        assertEquals(road.roadSegmentList().getLast(), selected.roadSegmentList().getLast());
+    }
+
+    @Test
+    void rejectedOrUnsampledCliffCandidatesDoNotReplaceTheOriginalRoute() {
+        var road = cliffRoad();
+        assertSame(road, DryRoadCutFinalizer.repairSideFill(road, 20, 40, 30, 4,
+                columns -> TunnelPortalAdvanceTest::cliffGround, candidate -> false));
+        assertSame(road, DryRoadCutFinalizer.repairSideFill(road, 20, 40, 30, 4,
+                columns -> column -> Integer.MIN_VALUE, candidate -> {
+                    throw new AssertionError("缺少地形的断面不可授权施工");
+                }));
+    }
+
+    private static RoadData cliffRoad() {
+        var centers = java.util.stream.IntStream.range(0, 60).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        return new RoadData(5, 0, List.of(), List.of(),
+                net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5),
+                List.of(), java.util.Collections.nCopies(60, 64), 121L, 122L);
+    }
+
+    private static int cliffGround(BlockPos column) {
+        if (column.getX() < 20 || column.getX() > 40) return 64;
+        return column.getZ() <= -3 ? 66 : column.getZ() < 0 ? 64 : 55;
+    }
+
 
     /** 与 0.9.063 管线用例（{@code TunnelPipelineIntegrationTest}）同一套数据。 */
     /** 名义站距，与 {@code RoadConstants.DEFAULT_PATH_GRID_STEP} 一致；管线用例的站也是每站 8 格。 */

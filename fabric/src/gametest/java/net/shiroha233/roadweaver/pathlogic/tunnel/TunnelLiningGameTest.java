@@ -16,6 +16,61 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class TunnelLiningGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 300)
+    public void ordinaryCliffRoadCutsIntoTheMountainAndBuildsItsOpenGallery(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(2496, 0, 2496));
+        for (int x = chunk.x; x <= chunk.x + 4; x++) {
+            for (int z = chunk.z - 1; z <= chunk.z + 1; z++) level.getChunk(x, z);
+        }
+        int y = level.getSeaLevel() + 48;
+        var origin = new BlockPos(chunk.getMinBlockX() + 3, y, chunk.getMinBlockZ() + 8);
+        var centers = java.util.stream.IntStream.range(0, 60).mapToObj(origin::east).toList();
+        for (int i = 0; i < centers.size(); i++) for (int z = -10; z <= 6; z++) {
+            int height = i < 20 || i > 40 ? 0 : z <= -3 ? 2 : z < 0 ? 0 : -9;
+            for (int dy = -12; dy <= 14; dy++) {
+                level.setBlock(centers.get(i).offset(0, dy, z),
+                        (dy < height ? Blocks.STONE : Blocks.AIR).defaultBlockState(), 2);
+            }
+        }
+        var placements = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var road = new RoadData(5, 0, List.of(Blocks.POLISHED_ANDESITE.defaultBlockState()), List.of(), placements,
+                List.of(), java.util.Collections.nCopies(60, y), 127L, 128L);
+        var selected = DryRoadCutFinalizer.repairSideFill(road, 20, 40, 30, 4,
+                columns -> column -> level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE,
+                        column.getX(), column.getZ()), candidate -> true);
+        helper.assertTrue(selected != road && selected.roadSegmentList().get(30).middlePos().getZ() == origin.getZ() - 3,
+                "应从普通路向山内切三格，不能继续在崖外填九格");
+        var moved = selected.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] profile = selected.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var cfg = new net.shiroha233.roadweaver.config.ModConfig();
+        for (int i = 20; i <= 40; i++) {
+            int station = i;
+            var segment = selected.roadSegmentList().get(i);
+            RoadTunnelBuilder.processSegment(level, selected, segment, i, moved, profile, plan -> {
+                helper.assertTrue(plan.halfOpen() && !plan.blocked() && !plan.portal(), "挂壁站必须按已定稿断面施工");
+                var grade = net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.planGrade(
+                        level, segment, station, moved, profile, true, false);
+                var refusals = new java.util.HashMap<Integer, String>();
+                helper.assertTrue(net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.paveSegment(
+                        level, selected, segment, station, moved, profile, grade, 0, selected.materials(), List.of(),
+                        net.minecraft.util.RandomSource.create(5), cfg, refusals, false), "路幅必须实际落块 " + refusals);
+                RoadTunnelBuilder.apply(level, plan);
+            });
+            for (var column : segment.positions()) {
+                var surface = column.atY(y);
+                helper.assertTrue(level.getBlockState(surface.below()).is(Blocks.POLISHED_ANDESITE)
+                        && level.getBlockState(surface.above(RoadTunnelBuilder.roofOffset())).is(Blocks.STONE_BRICKS),
+                        "整幅路底和人工顶板必须连续");
+                for (int dy = 0; dy < 3; dy++) helper.assertTrue(level.isEmptyBlock(surface.above(dy)), "路幅净空应通畅");
+            }
+        }
+        var middle = moved.get(30);
+        helper.assertTrue(level.getBlockState(middle.north(4)).is(Blocks.STONE_BRICKS)
+                && level.isEmptyBlock(middle.south(4)), "靠山侧封壁，临崖侧敞开");
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void dryShelfKeepsOneSideOpenUnderTheRoof(GameTestHelper helper) {
         var level = helper.getLevel();

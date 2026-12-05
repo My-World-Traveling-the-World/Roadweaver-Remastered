@@ -1,7 +1,7 @@
 /* 文件职责：为精确纵断面冲突寻找有界地表旁路，候选能否施工由正式纵断面决定。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Predicate;
@@ -171,16 +171,20 @@ public final class ProfileSurfaceRepair {
     }
 
     static boolean touchesExterior(List<BlockPos> path, PinnedApproach window, List<BlockPos> replacement) {
-        var exterior = new LongOpenHashSet(path.size() - (window.to() - window.from() + 1));
-        // 折返可延长爬升，但不能叠在保留的前缀或后缀上，留下上下互堵的同列路面。
+        var exterior = new Long2ObjectOpenHashMap<List<Integer>>(path.size() - (window.to() - window.from() + 1));
+        // 粗筛保留每层高度。只拒绝净空不足的重叠，足够高的另一层还要交给正式全幅终验。
         for (int i = 0; i < path.size(); i++) {
             if (i < window.from() || i > window.to()) {
                 var pos = path.get(i);
-                exterior.add(Bounds.key(pos.getX(), pos.getZ()));
+                exterior.computeIfAbsent(Bounds.key(pos.getX(), pos.getZ()), ignored -> new ArrayList<>()).add(pos.getY());
             }
         }
         for (var pos : replacement) {
-            if (exterior.contains(Bounds.key(pos.getX(), pos.getZ()))) return true;
+            var levels = exterior.get(Bounds.key(pos.getX(), pos.getZ()));
+            if (levels == null) continue;
+            for (int y : levels) {
+                if (Math.abs((long) pos.getY() - y) < CoarseHeightAwarePlanner.foldClearance() + 2) return true;
+            }
         }
         return false;
     }

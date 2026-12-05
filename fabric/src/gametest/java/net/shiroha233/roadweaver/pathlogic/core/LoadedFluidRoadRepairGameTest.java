@@ -22,16 +22,105 @@ import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 300)
+    public void stackedTunnelLegsKeepBothDecksHeadroomAndTheRockBetween(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(14624, 0, -14624));
+        for (int x = chunk.x - 1; x <= chunk.x + 4; x++) {
+            for (int z = chunk.z - 1; z <= chunk.z + 1; z++) level.getChunk(x, z);
+        }
+        var origin = new BlockPos(chunk.getMinBlockX() + 3, level.getSeaLevel() + 48, chunk.getMinBlockZ() + 4);
+        var centers = new java.util.ArrayList<BlockPos>();
+        for (int x = 0; x <= 50; x++) centers.add(origin.east(x).above(Math.max(0, x - 10) / 2));
+        for (int z = 1; z <= 10; z++) centers.add(origin.offset(50, 20, z));
+        for (int x = 49; x >= 0; x--) centers.add(origin.offset(x, 20, 10));
+        for (int z = 9; z >= 0; z--) centers.add(origin.offset(0, 20, z));
+        for (int x = -4; x <= 54; x++) for (int z = -4; z <= 14; z++) {
+            for (int dy = -2; dy <= 35; dy++) level.setBlock(origin.offset(x, dy, z), Blocks.STONE.defaultBlockState(), 2);
+        }
+        var placements = PathPostProcessor.rasterizeStations(centers, 3);
+        var heights = centers.stream().map(BlockPos::getY).toList();
+        var spans = List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL));
+        var road = new RoadData(3, 0, List.of(Blocks.POLISHED_ANDESITE.defaultBlockState()), List.of(),
+                placements, spans, heights, 2061L, 2062L);
+        helper.assertTrue(RoadProfileRecovery.clashAtNewFootprint(List.of(placements.getFirst()),
+                new RoadProfileRecovery.Profile(placements, spans, heights), 3) == null, "有足够岩层的全幅折返应能进入施工");
+        TunnelStationRoles.prepare(level, road, (x, z, roofY) ->
+                level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, x, z) <= roofY);
+        int low = 1, high = placements.size() - 2;
+        var common = placements.get(low).positions().stream().filter(a -> placements.get(high).positions().stream()
+                .anyMatch(b -> a.getX() == b.getX() && a.getZ() == b.getZ())).findFirst().orElseThrow();
+        int[] profile = heights.stream().mapToInt(Integer::intValue).toArray();
+        for (int station : new int[]{high, low}) {
+            var segment = placements.get(station);
+            RoadTunnelBuilder.processSegment(level, road, segment, station, centers, profile, plan -> {
+                helper.assertTrue(!plan.blocked() && !plan.portal(), "两层交错处应为可施工洞身");
+                var grade = SegmentPaver.planGrade(level, segment, station, centers, profile, true, false);
+                var refusals = new java.util.HashMap<Integer, String>();
+                helper.assertTrue(SegmentPaver.paveSegment(level, road, segment, station, centers, profile, grade,
+                        0, road.materials(), List.of(), net.minecraft.util.RandomSource.create(6), new ModConfig(),
+                        refusals, false), "两层实际路面均需铺出 " + refusals);
+                RoadTunnelBuilder.apply(level, plan);
+            });
+        }
+        for (int floor : new int[]{origin.getY(), origin.getY() + 20}) {
+            var surface = common.atY(floor);
+            helper.assertTrue(level.getBlockState(surface.below()).is(Blocks.POLISHED_ANDESITE), "两层路面不能互相覆盖");
+            for (int dy = 0; dy < 3; dy++) helper.assertTrue(level.isEmptyBlock(surface.above(dy)), "两层净空都须保留");
+        }
+        int rock = origin.getY() + RoadTunnelBuilder.roofOffset() + 1;
+        helper.assertTrue(level.getBlockState(common.atY(rock)).is(Blocks.STONE)
+                && level.getBlockState(common.atY(rock + 1)).is(Blocks.STONE), "层间至少两格原岩必须保留");
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void backgroundValidationSeesLavaInTheSideShellAcrossAChunkBorder(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(10528, 0, -10528));
+        level.getChunk(chunk.x, chunk.z);
+        level.getChunk(chunk.x, chunk.z - 1);
+        int y = level.getSeaLevel() + 48;
+        var origin = new BlockPos(chunk.getMinBlockX() + 3, y, chunk.getMinBlockZ() + 2);
+        var centers = IntStream.range(0, 10).mapToObj(origin::east).toList();
+        var placements = PathPostProcessor.rasterizeStations(centers, 3);
+        var road = new RoadData(3, 0, List.of(), List.of(), placements,
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)),
+                centers.stream().map(BlockPos::getY).toList(), 2051L, 2052L);
+        for (var center : centers) for (int z = -4; z <= 4; z++) {
+            for (int dy = -1; dy <= RoadTunnelBuilder.roofOffset() + 8; dy++) {
+                level.setBlock(center.offset(0, dy, z), Blocks.STONE.defaultBlockState(), 2);
+            }
+        }
+        var lava = centers.get(5).north(3).above(2);
+        level.setBlock(lava, Blocks.LAVA.defaultBlockState(), 2);
+        // 人工山体的原始断面已知，先按同一地表记录封闭洞身，避免测试被平坦生成器判成明挖。
+        TunnelStationRoles.prepare(level, road, (x, z, roofY) ->
+                level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, x, z) <= roofY);
+        var future = CompletableFuture.supplyAsync(() ->
+                FinalRoadWaterValidator.validate(level, road, new TerrainSamplingCache(), null));
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(future.isDone(), "等待后台洞壁流体终验"))
+                .thenExecute(() -> {
+                    var result = future.join();
+                    helper.assertTrue(!result.safe() && RoadFluidClearance.REFUSAL.equals(result.reason())
+                            && "loaded_tunnel_shell_fluid".equals(result.collision().source())
+                            && lava.equals(result.collision().position()), "不能漏掉路幅外跨块的洞壁岩浆 " + result);
+                    helper.assertTrue(level.getBlockState(lava).is(Blocks.LAVA), "终验只读，不改原岩浆");
+                    level.setBlock(lava, Blocks.STONE.defaultBlockState(), 2);
+                }).thenSucceed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void unexpectedSurfaceWaterPreservesPublishedGradeAndRecordsRefusal(GameTestHelper helper) {
         var level = helper.getLevel();
-        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(2384, 0, -2384));
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(6432, 0, -6432));
         level.getChunk(chunk.x, chunk.z);
         int y = level.getSeaLevel() + 48;
         var origin = new BlockPos(chunk.getMinBlockX() + 3, y, chunk.getMinBlockZ() + 7);
@@ -87,8 +176,10 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
                     || failure.collision().waterSurfaceY() != y + 1) {
                 throw new AssertionError("后台终验必须以实际路肩水位拒绝淹没路面 " + failure);
             }
-            var candidate = CulvertPlanner.crossObserved(road, 6, 1, 4,
-                    FinalRoadWaterValidator.loadedWaterProbe(level, road));
+            var probe = FinalRoadWaterValidator.loadedWaterProbe(level, road);
+            var originalWater = probe.at(column.getX(), column.getZ());
+            if (!originalWater.water()) throw new AssertionError("夹具的原水柱在快照间被覆盖 " + column + " " + originalWater);
+            var candidate = CulvertPlanner.crossObserved(road, 6, 1, 4, probe);
             if (!candidate.changed() || candidate.road().targetY().get(13) != y + 3
                     || candidate.road().targetY().getFirst() != y || candidate.road().targetY().getLast() != y
                     || !FinalRoadWaterValidator.validate(level, candidate.road(), cache, null).safe()) {
@@ -98,7 +189,11 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
         helper.startSequence().thenWaitUntil(() -> helper.assertTrue(future.isDone(), "等待后台地表水规划"))
                 .thenExecute(() -> {
                     try {
-                        future.join();
+                        try {
+                            future.join();
+                        } catch (java.util.concurrent.CompletionException failure) {
+                            helper.fail("后台地表水规划失败 " + failure.getCause());
+                        }
                         helper.assertTrue(level.getBlockState(column).is(Blocks.WATER), "规划应保留原水体");
                     } finally {
                         for (int dy = -2; dy <= 1; dy++) {

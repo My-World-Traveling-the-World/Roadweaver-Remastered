@@ -13,6 +13,19 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class LoadedFluidRoadRepairTest {
+    @Test void shiftingAWindowKeepsItsWholeBlockGradePermission() {
+        var base = road();
+        var placements = base.roadSegmentList().stream().map(s ->
+                new net.shiroha233.roadweaver.core.model.RoadSegmentPlacement(s.middlePos(), s.positions(), true)).toList();
+        var road = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(), placements,
+                base.spans(), base.targetY(), base.ownerA2dKey(), base.ownerB2dKey());
+        var centers = placements.stream().map(s -> s.middlePos()).toList();
+        var shifted = LoadedFluidRoadRepair.shift(road, centers, 40, 48, true, 3, 4);
+        assertNotNull(shifted);
+        assertTrue(shifted.roadSegmentList().get(44).middlePos().getZ() > 0);
+        assertTrue(shifted.roadSegmentList().stream().allMatch(s -> s.steepGrade()));
+    }
+
     @Test void confirmedLongLavaBeltLeavesTheRestOfTheRoadBuildable() {
         var road = road();
         var hitStations = IntStream.of(234, 235, 236, 237, 238, 239, 240, 243, 244, 248, 251,

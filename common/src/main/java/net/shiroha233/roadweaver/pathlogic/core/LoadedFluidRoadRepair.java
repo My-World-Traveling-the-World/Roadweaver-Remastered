@@ -24,7 +24,7 @@ import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
-final class LoadedFluidRoadRepair {
+public final class LoadedFluidRoadRepair {
     private static final int MAX_HAZARD_SPREAD = 32;
     private static final int MAX_WINDOW_EXTENSIONS = 3;
     private static final int MAX_DETOUR_WINDOWS = 3;
@@ -234,8 +234,9 @@ final class LoadedFluidRoadRepair {
         return road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
     }
 
-    private static RoadData shift(RoadData road, List<BlockPos> centers, int firstHazard, int lastHazard, boolean shiftZ, int offset,
-                                  int bridgeRamp) {
+    /** 有界横移共用于避险和靠山切入，保留窗外原路及每站已定稿的施工标记。 */
+    public static RoadData shift(RoadData road, List<BlockPos> centers, int firstHazard, int lastHazard, boolean shiftZ, int offset,
+                                 int bridgeRamp) {
         int length = Math.abs(offset);
         int offsetStart = firstHazard - length - 2;
         int offsetEnd = lastHazard + length + 2;
@@ -270,7 +271,12 @@ final class LoadedFluidRoadRepair {
         // 栅格化只替换受影响的落列。多取前后站供归属计算，窗外原路幅继续复用。
         var raster = PathPostProcessor.rasterizeStations(slice, road.width());
         var sections = new ArrayList<>(road.roadSegmentList());
-        for (int i = from; i <= to; i++) sections.set(i, raster.get(i - sampleStart));
+        for (int i = from; i <= to; i++) {
+            var next = raster.get(i - sampleStart);
+            var previous = road.roadSegmentList().get(i);
+            sections.set(i, new RoadSegmentPlacement(next.middlePos(), next.positions(),
+                    previous.steepGrade(), previous.openTunnelSide()));
+        }
         var profile = new RoadProfileRecovery.Profile(sections, spans, road.targetY());
         var candidate = RoadProfileRecovery.withProfile(road, profile);
         if (!RoadDataValidator.validateFinalRoad(candidate).valid()

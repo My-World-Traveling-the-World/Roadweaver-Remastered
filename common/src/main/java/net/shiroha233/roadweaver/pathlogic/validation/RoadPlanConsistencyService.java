@@ -131,6 +131,7 @@ public final class RoadPlanConsistencyService {
         var centers = centersOf(road.roadSegmentList());
         physical = SpanConflictResolver.resolvePhysicalSpanOverlaps(physical, centers);
         List<RoadSpan> metadata = new ArrayList<>();
+        var stationIndex = RoadSpanStationIndex.firstMatch(centers);
         if (road.spans() != null) {
             for (RoadSpan span : road.spans()) {
                 if (span == null) continue;
@@ -139,7 +140,8 @@ public final class RoadPlanConsistencyService {
                         || span.type() == SpanType.JUNCTION_ANCHOR
                         || span.type() == SpanType.TUNNEL_JUNCTION
                         || span.type() == SpanType.BRIDGE
-                        || span.type() == SpanType.ROAD_CROSSING) {
+                        || span.type() == SpanType.ROAD_CROSSING
+                        || keepsHalfOpenSpan(road, span, stationIndex)) {
                     metadata.add(span);
                 }
             }
@@ -147,7 +149,6 @@ public final class RoadPlanConsistencyService {
         int staleSpanCount = 0;
         ArrayList<RoadSpan> merged = new ArrayList<>(physical);
         // 路口合并后重算的桥只替代同层跨度，另一层的已定稿桥仍需交付。
-        var stationIndex = RoadSpanStationIndex.firstMatch(centers);
         for (RoadSpan span : metadata) {
             // T-26: BRIDGE / ROAD_CROSSING in road.spans() are the *inputs* this
             // service just recomputed into `physical`. Re-adding one whose
@@ -227,6 +228,17 @@ public final class RoadPlanConsistencyService {
                 road.ownerA2dKey(), road.ownerB2dKey());
         reconciled = RoadDataValidator.normalizeDuplicateJunctions(reconciled);
         return RoadDataValidator.repairFinalHeightSteps(reconciled);
+    }
+
+    private static boolean keepsHalfOpenSpan(RoadData road, RoadSpan span, RoadSpanStationIndex index) {
+        if (span.type() != SpanType.TUNNEL) return false;
+        var first = index.find(span.start());
+        var last = index.find(span.end());
+        if (first == null || last == null) return false;
+        for (int i = Math.min(first, last); i <= Math.max(first, last); i++) {
+            if (road.roadSegmentList().get(i).openTunnelSide() != 0) return true;
+        }
+        return false;
     }
 
     /** 端点与弯道少列本身有效；空列或畸形占地才拒绝，避免强制每站满宽。
