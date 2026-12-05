@@ -1,6 +1,7 @@
 /* 文件职责：线段几何计算，提供最近点投影和 Frenet 标架。 */
 package net.shiroha233.roadweaver.util;
 
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.core.BlockPos;
 
@@ -21,6 +22,7 @@ public class Line {
     private final double horizontalBend;
     private final Map<List<BlockPos>, List<BlockPos>> roadDeckJoins = new IdentityHashMap<>();
     private final Set<BlockPos> roadWalkway = new HashSet<>();
+    private Long2IntOpenHashMap roadDeckHeights;
     private volatile double measuredLength = -1.0D;
 
     public Line(Vec3 start, Vec3 end) {
@@ -122,6 +124,15 @@ public class Line {
             if (!added.isEmpty()) roadDeckJoins.put(columns, List.copyOf(added));
         }
         if (heights == null) return;
+        // 同一曲线列可能被相邻站投影两次。按固定站序归属，避免区块回填顺序改变模板标高。
+        roadDeckHeights = new Long2IntOpenHashMap(mapped.size());
+        for (int i = first; i <= last; i++) {
+            for (BlockPos column : mapRoadPositions(stations.get(i))) {
+                if (column != null) {
+                    roadDeckHeights.putIfAbsent(BlockPos.asLong(column.getX(), 0, column.getZ()), heights[i]);
+                }
+            }
+        }
         for (int i = first; i <= last; i++) {
             BlockPos center = mapRoadPosition(centers.get(i).atY(heights[i]));
             if (mapped.contains(center)) roadWalkway.add(center);
@@ -136,6 +147,10 @@ public class Line {
                 if (mapped.contains(secondTurn)) roadWalkway.add(secondTurn);
             }
         }
+    }
+
+    public int roadDeckHeight(int x, int z, int fallback) {
+        return roadDeckHeights == null ? fallback : roadDeckHeights.getOrDefault(BlockPos.asLong(x, 0, z), fallback);
     }
 
     public boolean isRoadWalkway(BlockPos surface) {

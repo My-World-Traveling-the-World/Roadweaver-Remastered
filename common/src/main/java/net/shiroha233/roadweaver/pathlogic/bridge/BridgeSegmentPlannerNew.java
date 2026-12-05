@@ -568,16 +568,19 @@ public final class BridgeSegmentPlannerNew {
         for (ProjectedColumn column : projection) {
             double localX = clampColumnToBody ? Math.max(bodyLow, Math.min(bodyHigh, column.templateX()))
                     : column.templateX();
-            // 纵坡上的模板是按曲线体素取整，允许桥身相差一格。桥口仍须与引道同高。
-            int footY = landingStation ? deckY : (int) Math.ceil(column.centerY());
-            boolean walkable = column.onRoad() && Math.abs(footY - deckY) <= 1;
+            // 定稿甲板优先使用逐列高度。端点弦的插值原点会让模板和程序补板交替错一格。
+            int plannedY = column.plannedY();
+            boolean hasPlannedDeck = plannedY != Integer.MIN_VALUE;
+            double templateY = hasPlannedDeck ? plannedY : column.centerY();
+            int footY = hasPlannedDeck ? plannedY : landingStation ? deckY : (int) Math.ceil(templateY);
+            boolean walkable = column.onRoad() && (hasPlannedDeck ? footY == deckY : Math.abs(footY - deckY) <= 1);
             // Line 的截面法线始终竖直。用曲线上该列的高度裁掉网格外的候选，
             // 多保留一格供非整数桥高取整，边界仍交给模板的原始浮点运算。
-            double baseY = Math.floor(column.centerY()) + voxelMinY;
+            double baseY = Math.floor(templateY) + voxelMinY;
             int firstY = (int) Math.max(deckY - 60, baseY);
             int lastY = (int) Math.min(deckY + 20, baseY + voxelHeight);
             for (int y = lastY; y >= firstY; y--) {
-                double dy = y - column.centerY();
+                double dy = y - templateY;
                 // 沿用点积原有运算顺序，模板恰好贴体素边界时也不能换格。
                 double localY = column.normalX() + dy * column.normalY() + column.normalZ();
                 double localZ = column.binormalX() + dy * column.binormalY() + column.binormalZ();
@@ -626,7 +629,7 @@ public final class BridgeSegmentPlannerNew {
                 columns.add(new ProjectedColumn(x, z, localX, frame.closestPoint.y,
                         offset.x * frame.normal0.x, frame.normal0.y, offset.z * frame.normal0.z,
                         offset.x * frame.binormal0.x, frame.binormal0.y, offset.z * frame.binormal0.z,
-                        roadColumns.contains(columnKey(x, z))));
+                        roadColumns.contains(columnKey(x, z)), line.roadDeckHeight(x, z, Integer.MIN_VALUE)));
             }
         }
         return columns;
@@ -634,7 +637,7 @@ public final class BridgeSegmentPlannerNew {
 
     private record ProjectedColumn(int x, int z, double templateX, double centerY,
                                    double normalX, double normalY, double normalZ,
-                                   double binormalX, double binormalY, double binormalZ, boolean onRoad) {}
+                                   double binormalX, double binormalY, double binormalZ, boolean onRoad, int plannedY) {}
 
     @FunctionalInterface
     private interface TemplateBlockConsumer {

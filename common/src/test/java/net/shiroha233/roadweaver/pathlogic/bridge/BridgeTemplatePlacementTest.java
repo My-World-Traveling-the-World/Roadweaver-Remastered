@@ -201,6 +201,35 @@ class BridgeTemplatePlacementTest {
     }
 
     @Test
+    void curvedTemplateFollowsRaisedDeckBetweenLowerSpanEnds() {
+        // E1 桥内定稿高出两端一格。模板站和邻近程序补列必须仍在同一标高。
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        var heights = new int[129];
+        var bridge = new boolean[129];
+        for (int i = 0; i < heights.length; i++) {
+            var center = new BlockPos(i - 64, DECK, 0);
+            stations.add(new RoadSegmentPlacement(center, List.of(center, center.north(), center.south())));
+            bridge[i] = true;
+            heights[i] = i > 0 && i < heights.length - 1 ? DECK + 1 : DECK;
+        }
+        int station = 64;
+        var line = new BridgeSegment(bridge, stations, heights).getLine(station);
+        var segment = stations.get(station);
+        var previous = stations.get(station - 1).middlePos();
+        var center = line.mapRoadPosition(segment.middlePos()).atY(DECK + 1);
+        var site = new Site(null);
+        var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(
+                site, line, segment, segment.middlePos(), previous, DECK + 1, false);
+        assertTrue(plan.centerChunkHandles());
+        assertTrue(plan.blocks().contains(center.below()));
+        assertFalse(plan.blocks().contains(center.below(2)));
+        assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(
+                site, new ChunkPos(center), ROAD, line, segment, segment.middlePos(), previous, DECK + 1, false));
+        assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(center.below()));
+        assertFalse(site.written.containsKey(center.below(2)));
+    }
+
+    @Test
     void 模板甲板撞保护块时拒绝且不落块() {
         // 水上桥口直接用桥身列；确保保护 veto 落在实际访问的体素上。
         Site site = new Site(FLOOR);
