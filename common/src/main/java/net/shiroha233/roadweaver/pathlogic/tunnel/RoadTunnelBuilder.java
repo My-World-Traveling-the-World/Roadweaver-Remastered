@@ -205,6 +205,11 @@ public final class RoadTunnelBuilder {
         if (halfOpen && scenicWater) {
             return reject(world, road, centers, span, segmentIndex, "fluid-in-half-open-section", segment.middlePos());
         }
+        if (!halfOpen && !scenicWater && hasScenicShell(world, section)) {
+            scenicWater = true;
+            LOGGER.info("【复建保留已排干观景隧道的封水壳】 [ROAD-TUNNEL-SEAL] segment={} center={} source=existing-glass",
+                    segmentIndex, segment.middlePos());
+        }
         // 与终验共用定稿断面，邻块施工顺序不会改变洞口和洞身。
         boolean portal = !junction && TunnelStationRoles.isPortal(world.getLevel(), road, centers,
                 profile, segmentIndex, span.start(), span.end());

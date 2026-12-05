@@ -64,6 +64,19 @@ final class ScenicDomeBuilder {
         return false;
     }
 
+    static boolean hasScenicShell(WorldGenLevel world, PlannedSection section) {
+        // 排干后的复建可能已看不到近处水，既有定稿玻璃壳仍须保留，不能重新挖成开放洞口。
+        for (var column : section.interior()) {
+            if (TunnelReadTiming.block(world, column.above(roofOffset())).getBlock()
+                    instanceof net.minecraft.world.level.block.StainedGlassBlock) return true;
+        }
+        for (var column : section.walls()) {
+            if (TunnelReadTiming.block(world, column.above()).getBlock()
+                    instanceof net.minecraft.world.level.block.StainedGlassBlock) return true;
+        }
+        return false;
+    }
+
     /** 观景壳按完整洞体长度归一渐变，避免分块断色。 */
     static double scenicSpanLength(TunnelPlan plan) {
         if (plan == null || plan.interior().size() < 2) return 0.0D;

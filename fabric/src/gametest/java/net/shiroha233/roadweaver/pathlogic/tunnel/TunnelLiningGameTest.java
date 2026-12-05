@@ -81,6 +81,51 @@ public final class TunnelLiningGameTest implements FabricGameTest {
     }
 
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void driedScenicPortalKeepsItsGlassShellOnReplay(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(3584, 0, 3584)
+                .atY(level.getMinBuildHeight() + 30);
+        var chunk = new ChunkPos(origin);
+        for (int x = chunk.x - 1; x <= chunk.x + 1; x++) for (int z = chunk.z - 1; z <= chunk.z + 1; z++) level.getChunk(x, z);
+        var centers = java.util.stream.IntStream.rangeClosed(0, 12).mapToObj(origin::east).toList();
+        for (var position : BlockPos.betweenClosed(origin.offset(-4,-3,-8), origin.offset(16,14,8))) {
+            level.setBlock(position, Blocks.STONE.defaultBlockState(), 2);
+        }
+        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var heights = java.util.Collections.nCopies(centers.size(), origin.getY());
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, 2341, 2342);
+        int roof = RoadTunnelBuilder.roofOffset();
+        for (int x = 0; x <= 12; x++) for (int z = -3; z <= 3; z++) for (int dy = 0; dy <= roof; dy++) {
+            level.setBlock(origin.offset(x,dy,z), Blocks.AIR.defaultBlockState(), 2);
+        }
+        for (int x = 4; x <= 8; x++) for (int z = -3; z <= 3; z++) {
+            level.setBlock(origin.offset(x,roof + 1,z), Blocks.WATER.defaultBlockState(), 2);
+        }
+        TunnelStationRoles.prepare(level, road, (x,z,y) -> true);
+        int[] profile = heights.stream().mapToInt(Integer::intValue).toArray();
+        RoadTunnelBuilder.processSegment(level, road, stations.get(6), 6, centers, profile,
+                plan -> RoadTunnelBuilder.apply(level, plan));
+        for (var position : BlockPos.betweenClosed(origin.offset(-4,0,-8), origin.offset(16,14,8))) {
+            if (level.getFluidState(position).is(net.minecraft.tags.FluidTags.WATER)) {
+                level.setBlock(position, Blocks.AIR.defaultBlockState(), 2);
+            }
+        }
+        var section = PlannedSectionBuilder.plannedSection(stations.get(6), 6, centers, profile, 0);
+        helper.assertTrue(!ScenicDomeBuilder.containsWater(level, section.interior())
+                        && !ScenicDomeBuilder.containsWater(level, section.walls()), "复建夹具应已无近处水");
+        helper.assertTrue(level.getBlockState(centers.get(6).above(roof)).getBlock()
+                instanceof net.minecraft.world.level.block.StainedGlassBlock, "首轮必须实际铺出封水顶板");
+        RoadTunnelBuilder.processSegment(level, road, stations.get(6), 6, centers, profile, plan -> {
+            helper.assertTrue(plan.active() && !plan.blocked() && plan.scenic(), "已排干的观景壳复建不能退成开放洞口");
+            RoadTunnelBuilder.apply(level, plan);
+        });
+        helper.assertTrue(level.getBlockState(centers.get(6).above(roof)).getBlock()
+                instanceof net.minecraft.world.level.block.StainedGlassBlock, "复建必须保留实际封水顶板");
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void scenicLateralClearanceLeavesNoFloorLevelWaterSource(GameTestHelper helper) {
         var level = helper.getLevel();
         var origin = helper.absolutePos(BlockPos.ZERO).offset(3520, 0, 3520)
