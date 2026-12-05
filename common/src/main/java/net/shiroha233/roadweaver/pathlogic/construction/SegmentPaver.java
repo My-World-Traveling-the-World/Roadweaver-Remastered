@@ -449,8 +449,9 @@ public final class SegmentPaver {
             List<BlockPos> centers, int[] profile, int station, BlockPos column, int surfaceY) {
         int owner = station;
         long nearest = Long.MAX_VALUE;
+        int count = profile == null ? 0 : Math.min(profile.length, centers.size());
         // 一列可被相邻站反复铺设，半砖归属取同层最近站，避免后一站清掉前一站的接坡。
-        for (int index = Math.max(0, station - 2); index <= Math.min(profile.length - 1, station + 2); index++) {
+        for (int index = Math.max(0, station - 2); index <= Math.min(count - 1, station + 2); index++) {
             if (profile[index] != surfaceY) continue;
             var center = centers.get(index);
             long dx = (long) center.getX() - column.getX(), dz = (long) center.getZ() - column.getZ();

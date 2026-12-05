@@ -72,6 +72,19 @@ class WallPavementProtectionTest {
         assertTrue(site.state(center.below()).is(Blocks.CHEST));
     }
 
+    @Test void legacyRoadWithoutTargetHeightsKeepsItsSuppliedSurface() {
+        var site = new Site(false);
+        var centers = java.util.stream.IntStream.rangeClosed(2, 6).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var road = new RoadData(1, 0, List.of(), List.of(), segments, List.of(), List.of(), 1, 2);
+        var grade = new SegmentPaver.SegmentGrade(new int[]{64}, new int[]{64}, false, false, false);
+        var refusals = new HashMap<Integer, String>();
+        assertTrue(SegmentPaver.paveSegment(site.world(), road, segments.get(2), 2, centers, null,
+                grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
+                RandomSource.create(8), new ModConfig(), refusals, false, ignored -> false), refusals::toString);
+        assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(centers.get(2).below()));
+    }
+
     @Test void wallVetoAlsoStopsOrdinaryRoadbedAndSlabWrites() {
         Site site = new Site(false);
         assertTrue(pave(site, List.of(WALL, OPEN), true));
