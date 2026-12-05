@@ -100,7 +100,8 @@ public final class InitialAttachmentGameTest implements FabricGameTest {
                             "借道支路和主路的施工台账必须完成 " + column);
                 }
             }
-            helper.assertTrue(RoadWalkability.canWalk(level, finalized, c, b), "须沿实际半格铺面从 C 经接点走到 B");
+            var walk = RoadWalkability.walk(level, finalized, c, b);
+            helper.assertTrue(walk.reached(), "须沿实际半格铺面从 C 经接点走到 B " + walk);
         } finally {
             RoadShardStorage.deleteRoad(level, branchFingerprint);
             RoadShardStorage.deleteRoad(level, donorFingerprint);

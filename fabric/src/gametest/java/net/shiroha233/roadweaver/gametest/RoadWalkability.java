@@ -17,8 +17,9 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 public final class RoadWalkability {
     private RoadWalkability() {}
     private record Foot(BlockPos column, int top2) {}
+    public record Result(boolean reached, int visited, BlockPos nearest, int top2) {}
 
-    public static boolean canWalk(ServerLevel level, List<RoadData> roads, BlockPos start, BlockPos end) {
+    public static Result walk(ServerLevel level, List<RoadData> roads, BlockPos start, BlockPos end) {
         var allowed = new HashMap<BlockPos, List<Foot>>();
         for (var road : roads) for (int i = 0; i < road.roadSegmentList().size(); i++) {
             int planned = road.targetY().get(i);
@@ -38,9 +39,11 @@ public final class RoadWalkability {
         }
         var queue = new ArrayDeque<>(allowed.getOrDefault(start.atY(0), List.of()));
         var seen = new HashSet<>(queue);
+        var nearest = new Foot(start.atY(0), 2 * start.getY());
         while (!queue.isEmpty()) {
             var current = queue.removeFirst();
-            if (current.column().equals(end.atY(0))) return true;
+            if (current.column().distSqr(end.atY(0)) < nearest.column().distSqr(end.atY(0))) nearest = current;
+            if (current.column().equals(end.atY(0))) return new Result(true, seen.size(), current.column(), current.top2());
             for (var side : Direction.Plane.HORIZONTAL) {
                 var adjacent = current.column().relative(side);
                 for (var next : allowed.getOrDefault(adjacent, List.of())) {
@@ -51,7 +54,7 @@ public final class RoadWalkability {
                 }
             }
         }
-        return false;
+        return new Result(false, seen.size(), nearest.column(), nearest.top2());
     }
 
     private static AABB body(BlockPos from, BlockPos to, double y) {

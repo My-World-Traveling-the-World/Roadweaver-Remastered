@@ -490,6 +490,12 @@ public final class PlanningConfig implements SubConfig {
     public void setSwitchbackStrength(int v) { this.switchbackStrength = v; }
     public int heightAwareStateLimit() { return heightAwareStateLimit; }
     public void setHeightAwareStateLimit(int v) { this.heightAwareStateLimit = v; }
+    /** 冷档走廊预测有独立的派生等待预算，不增加存档或配置字段。 */
+    public long structureSnapshotWaitTimeoutMs() {
+        long samplingWait = Math.max(100, Math.min(30_000, samplingInFlightTimeoutMs));
+        return Math.max(180_000L, Math.min(300_000L, samplingWait * 20L));
+    }
+
     public int samplingInFlightTimeoutMs() { return samplingInFlightTimeoutMs; }
     public void setSamplingInFlightTimeoutMs(int v) { this.samplingInFlightTimeoutMs = v; }
     public double autoMountainThresholdFraction() { return autoMountainThresholdFraction; }

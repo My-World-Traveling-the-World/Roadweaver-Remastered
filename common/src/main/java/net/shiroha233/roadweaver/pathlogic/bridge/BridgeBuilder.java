@@ -48,31 +48,32 @@ public final class BridgeBuilder {
         int firstStation = Integer.MAX_VALUE, lastStation = -1, halfSteps = 0;
         for (var entry : geometry.landingPavements().entrySet()) {
             if (!built.get(entry.getKey())) continue;
-            var pavement = entry.getValue();
-            BlockPos deck = pavement.deck();
-            if (ChunkPos.asLong(deck) != chunk.toLong()) continue;
-            BlockPos surface = deck.above();
-            // 水廊保留原桥面和玻璃。模板桥口可能在桥板下有水，不能用河床是否湿来筛选。
-            if (world.getFluidState(deck).is(FluidTags.WATER) || world.getFluidState(surface).is(FluidTags.WATER)) continue;
-            if (world.isOutsideBuildHeight(deck) || isWallOwned(deck)
-                    || RoadConstructionSafety.isProtectedExactConstructionBlock(world, deck, road)) return false;
-            if (pavement.halfStep()) {
-                BlockPos support = deck.below();
-                // 半砖下需要完整铺面。原模板没有盖到这列时补同一桥板材质。
-                if (!world.getBlockState(support).isCollisionShapeFullBlock(world, support)) {
-                    if (world.isOutsideBuildHeight(support) || isWallOwned(support)
-                            || RoadConstructionSafety.isProtectedExactConstructionBlock(world, support, road)) return false;
-                    placements.put(support, palette.deck());
+            for (var pavement : entry.getValue()) {
+                BlockPos deck = pavement.deck();
+                if (ChunkPos.asLong(deck) != chunk.toLong()) continue;
+                BlockPos surface = deck.above();
+                // 水廊保留原桥面和玻璃。模板桥口可能在桥板下有水，不能用河床是否湿来筛选。
+                if (world.getFluidState(deck).is(FluidTags.WATER) || world.getFluidState(surface).is(FluidTags.WATER)) continue;
+                if (world.isOutsideBuildHeight(deck) || isWallOwned(deck)
+                        || RoadConstructionSafety.isProtectedExactConstructionBlock(world, deck, road)) return false;
+                if (pavement.halfStep()) {
+                    BlockPos support = deck.below();
+                    // 半砖下需要完整铺面。原模板没有盖到这列时补同一桥板材质。
+                    if (!world.getBlockState(support).isCollisionShapeFullBlock(world, support)) {
+                        if (world.isOutsideBuildHeight(support) || isWallOwned(support)
+                                || RoadConstructionSafety.isProtectedExactConstructionBlock(world, support, road)) return false;
+                        placements.put(support, palette.deck());
+                    }
+                    placements.put(deck, palette.edgeDeck().setValue(SlabBlock.TYPE, SlabType.BOTTOM));
+                } else {
+                    BlockState existing = world.getBlockState(deck);
+                    placements.put(deck, existing.isCollisionShapeFullBlock(world, deck) ? existing : palette.deck());
                 }
-                placements.put(deck, palette.edgeDeck().setValue(SlabBlock.TYPE, SlabType.BOTTOM));
-            } else {
-                BlockState existing = world.getBlockState(deck);
-                placements.put(deck, existing.isCollisionShapeFullBlock(world, deck) ? existing : palette.deck());
+                surfaces.add(surface);
+                firstStation = Math.min(firstStation, entry.getKey());
+                lastStation = Math.max(lastStation, entry.getKey());
+                if (pavement.halfStep()) halfSteps++;
             }
-            surfaces.add(surface);
-            firstStation = Math.min(firstStation, entry.getKey());
-            lastStation = Math.max(lastStation, entry.getKey());
-            if (pavement.halfStep()) halfSteps++;
         }
         if (placements.isEmpty()) return true;
         // 栏杆、箱子和其它受保护净空仍交给正常桥梁预检。先全部验收，再写本区块的半格。

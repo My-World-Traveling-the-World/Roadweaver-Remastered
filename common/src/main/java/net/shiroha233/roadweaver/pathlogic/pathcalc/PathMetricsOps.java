@@ -92,36 +92,46 @@ public final class PathMetricsOps {
         return path == null ? 0 : path.hashCode();
     }
 
-    /** 快照预测等待有上下界，与采样等待区分，避免无限阻塞。 */
+    /** 冷档结构走廊实测超过两分钟，不能沿用单列采样的短等待来判定整个预测失败。 */
     public static long snapshotWaitTimeoutMs() {
         try {
-            long samplingTimeoutMs = Math.max(100, Math.min(30_000,
-                    ConfigService.get().planning().samplingInFlightTimeoutMs()));
-            return Math.max(5_000L, Math.min(120_000L, samplingTimeoutMs * 10L));
+            return ConfigService.get().planning().structureSnapshotWaitTimeoutMs();
         } catch (Throwable ignored) {
-            return 30_000L;
+            return 180_000L;
         }
     }
 
     public static void awaitPlanningSnapshot(CompletableFuture<Void> future) {
+        long startedAt = System.nanoTime();
+        long budgetMs = snapshotWaitTimeoutMs();
+        String result = "ready";
         try {
             // Bounded wait: predictions run on the dedicated RW-Snapshot pool
             // and always complete, so this only fires if that lane is wedged.
             // Failing the route (topology fallback) beats hanging the road
             // worker forever on an unsafe "proceed without snapshot".
-            future.get(snapshotWaitTimeoutMs(), java.util.concurrent.TimeUnit.MILLISECONDS);
+            future.get(budgetMs, java.util.concurrent.TimeUnit.MILLISECONDS);
         } catch (java.util.concurrent.TimeoutException timedOut) {
+            result = "timeout";
             future.cancel(true);
             throw new CancellationException("Road structure-corridor prediction timed out");
         } catch (InterruptedException interrupted) {
+            result = "interrupted";
             future.cancel(true);
             Thread.currentThread().interrupt();
             throw new CancellationException("Road structure-corridor wait interrupted");
         } catch (ExecutionException failure) {
+            result = "failed";
             Throwable cause = failure.getCause();
             if (cause instanceof RuntimeException runtime) throw runtime;
             if (cause instanceof Error error) throw error;
             throw new IllegalStateException("Road structure-corridor preparation failed", cause);
+        } finally {
+            long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+            if (elapsedMs >= 1000 || !"ready".equals(result)) {
+                LOGGER.info("【结构走廊快照等待结果】 [ROAD-STRUCTURE-WAIT] result={} elapsedMs={} budgetMs={} futureDone={}",
+                        result, elapsedMs, budgetMs, future.isDone());
+            }
         }
     }
 

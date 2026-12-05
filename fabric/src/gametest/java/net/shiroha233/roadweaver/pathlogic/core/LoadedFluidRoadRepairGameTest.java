@@ -240,6 +240,8 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
         var left = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(2336, 0, -2336));
         level.getChunk(left.x, left.z);
         level.getChunk(left.x + 1, left.z);
+        level.setChunkForced(left.x, left.z, true);
+        level.setChunkForced(left.x + 1, left.z, true);
         int y = level.getSeaLevel() + 48;
         var origin = new BlockPos(left.getMinBlockX() + 2, y, left.getMinBlockZ() + 7);
         var centers = IntStream.range(0, 26).mapToObj(origin::east).toList();
@@ -289,6 +291,8 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
                                 level.setBlock(column.above(dy).relative(side), Blocks.AIR.defaultBlockState(), 2);
                             }
                         }
+                        level.setChunkForced(left.x, left.z, false);
+                        level.setChunkForced(left.x + 1, left.z, false);
                     }
                 }).thenSucceed();
     }

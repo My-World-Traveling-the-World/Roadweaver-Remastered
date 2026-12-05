@@ -555,8 +555,7 @@ public final class RoadConstructionVolumePlanner {
             return visitScenicBridge(visitor, context, segment, line, previous,
                     centers.get(Math.min(centers.size() - 1, index + 2)), profile[index] - 1, index);
         }
-        var landingPavement = bridgeSegment.landingPavement(index);
-        if (landingPavement != null) {
+        for (var landingPavement : bridgeSegment.gradePavements(index)) {
             BlockPos deck = landingPavement.deck();
             int bottom = deck.getY() - (landingPavement.halfStep() ? 1 : 0);
             int headroom = AboveColumnClearer.bridgeHeadroom(context.config());

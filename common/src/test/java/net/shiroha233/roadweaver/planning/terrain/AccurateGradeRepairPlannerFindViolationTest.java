@@ -12,6 +12,7 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * F 阶段回归：{@link AccurateGradeRepairPlanner#findFirstViolation} 从两层循环
@@ -21,6 +22,22 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * 违反窗口的 start/end/rise/length 必须完全相同，包括"无违反"的情形。</p>
  */
 final class AccurateGradeRepairPlannerFindViolationTest {
+
+    @Test void coldCorridorSnapshotBudgetCoversObservedWorkAndRemainsBounded() {
+        var planning = ConfigService.get().planning();
+        int previous = planning.samplingInFlightTimeoutMs();
+        try {
+            for (int sampling : new int[]{3000, 12000, 30000}) {
+                planning.setSamplingInFlightTimeoutMs(sampling);
+                long budget = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.snapshotWaitTimeoutMs();
+                assertTrue(budget >= 180_000, "历史冷走廊已实测超过 120 秒，等待须包含完成余量");
+                assertTrue(budget <= 300_000, "结构预测仍须有明确的等待上限");
+                assertEquals(budget, AccurateGradeRepairPlanner.snapshotWaitTimeoutMs(), "圆窗与路线须共用同一等待口径");
+            }
+        } finally {
+            planning.setSamplingInFlightTimeoutMs(previous);
+        }
+    }
 
     private static final int LOCAL_WINDOW_BLOCKS = 12;
     private static final int LOCAL_WINDOW_RISE = 10;

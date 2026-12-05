@@ -21,7 +21,7 @@ public class BridgeSegment {
     // 每站只存曲线引用；运行期掩码由区块持有，不跨区块缓存可变结果。
     private final Line[] linesByStation;
     private final boolean[] landing;
-    private final Map<Integer, LandingPavement> landingPavement = new LinkedHashMap<>();
+    private final Map<Integer, List<LandingPavement>> landingPavement = new LinkedHashMap<>();
 
     public record LandingPavement(BlockPos deck, boolean halfStep) {}
 
@@ -54,17 +54,53 @@ public class BridgeSegment {
             landing[last] = true;
             if (targetY != null && targetY.length == segments.size() && last > first) {
                 if (Arrays.stream(targetY, first, last + 1).anyMatch(height -> height != targetY[first])) {
-                    // 桥身也会爬坡。先按定稿站高发布半格落脚，施工在模板全部投影后统一落实。
-                    for (int station = first; station <= last; station++) {
-                        int height = targetY[station];
-                        boolean halfStep = targetY[Math.max(0, station - 1)] == height + 1
-                                || targetY[Math.min(targetY.length - 1, station + 1)] == height + 1;
-                        addTread(station, line.mapRoadPosition(segments.get(station).middlePos()), height, halfStep);
-                    }
+                    addGradedPavement(segments, targetY, line, first, last);
                 }
                 // 只改桥口发生的一格落差。桥体仍保留模板与原曲线，不替楼梯或大高差猜坡。
                 addLandingPavement(segments, targetY, line, first, 1, last);
                 if (last > first + 2) addLandingPavement(segments, targetY, line, last, -1, first);
+                for (int station = first; station <= last; station++) {
+                    for (var pavement : gradePavements(station)) {
+                        line.reserveRoadWalkway(pavement.halfStep() ? pavement.deck() : pavement.deck().above());
+                    }
+                }
+            }
+        }
+    }
+
+    private void addGradedPavement(List<RoadSegmentPlacement> segments, int[] heights, Line line, int first, int last) {
+        int[] feet = new int[last - first + 1];
+        for (int station = first; station <= last; station++) {
+            int height = heights[station];
+            boolean half = heights[Math.max(0, station - 1)] == height + 1
+                    || heights[Math.min(heights.length - 1, station + 1)] == height + 1;
+            feet[station - first] = 2 * height + (half ? 1 : 0);
+            addTread(station, line.mapRoadPosition(segments.get(station).middlePos()), height, half);
+        }
+        for (int station = first + 1; station <= last; station++) {
+            var previous = line.mapRoadPosition(segments.get(station - 1).middlePos());
+            var current = line.mapRoadPosition(segments.get(station).middlePos());
+            int dx = current.getX() - previous.getX(), dz = current.getZ() - previous.getZ();
+            int distance = Math.abs(dx) + Math.abs(dz);
+            var cursor = previous;
+            // 曲线取整还可能把一次斜移拉成三步。逐列插入现有路幅内的落脚，不增加道路宽度。
+            for (int step = 1; step < distance; step++) {
+                var turns = new ArrayList<BlockPos>(2);
+                if (cursor.getX() != current.getX()) turns.add(cursor.offset(Integer.signum(dx), 0, 0));
+                if (cursor.getZ() != current.getZ()) turns.add(cursor.offset(0, 0, Integer.signum(dz)));
+                BlockPos chosen = null;
+                for (var turn : turns) {
+                    int owner = containsColumn(line, segments.get(station - 1).positions(), turn) ? station - 1
+                            : containsColumn(line, segments.get(station).positions(), turn) ? station : -1;
+                    if (owner < 0) continue;
+                    int before = feet[station - first - 1], after = feet[station - first];
+                    int foot = before + Math.round((float) (after - before) * step / distance);
+                    addTread(owner, turn, Math.floorDiv(foot, 2), (foot & 1) != 0);
+                    chosen = turn;
+                    break;
+                }
+                if (chosen == null) break;
+                cursor = chosen;
             }
         }
     }
@@ -99,27 +135,36 @@ public class BridgeSegment {
     private void addTread(int station, BlockPos column, int height, boolean halfStep) {
         var pavement = new LandingPavement(column.atY(halfStep ? height : height - 1), halfStep);
         // 短跨度两边的平台可能重合。交接半砖优先于另一端的平台补板。
-        if (halfStep) landingPavement.put(station, pavement);
-        else landingPavement.putIfAbsent(station, pavement);
+        var pavements = landingPavement.computeIfAbsent(station, ignored -> new ArrayList<>());
+        for (int i = 0; i < pavements.size(); i++) {
+            if (!pavements.get(i).deck().atY(0).equals(column.atY(0))) continue;
+            if (halfStep) pavements.set(i, pavement);
+            return;
+        }
+        pavements.add(pavement);
     }
 
     private static boolean containsColumn(Line line, List<BlockPos> columns, BlockPos center) {
-        for (BlockPos raw : columns) {
-            BlockPos column = line.mapRoadPosition(raw);
+        for (BlockPos column : line.mapRoadPositions(columns)) {
             if (column.getX() == center.getX() && column.getZ() == center.getZ()) return true;
         }
         return false;
     }
 
     public LandingPavement landingPavement(int station) {
-        return landingPavement.get(station);
+        var pavements = landingPavement.get(station);
+        return pavements == null ? null : pavements.getFirst();
+    }
+
+    public List<LandingPavement> gradePavements(int station) {
+        return List.copyOf(landingPavement.getOrDefault(station, List.of()));
     }
 
     public boolean hasLandingPavement() {
         return !landingPavement.isEmpty();
     }
 
-    Map<Integer, LandingPavement> landingPavements() {
+    Map<Integer, List<LandingPavement>> landingPavements() {
         return landingPavement;
     }
 

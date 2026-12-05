@@ -118,8 +118,13 @@ public class Line {
             for (BlockPos column : columns) {
                 if (column == null) continue;
                 BlockPos at = column.atY(height);
-                if (original.contains(at.east())) joinDeckPair(at, at.east(), true, mapped, added);
-                if (original.contains(at.south())) joinDeckPair(at, at.south(), false, mapped, added);
+                // 接缝两侧的定稿站高可以差一格。只找同高邻列会在斜向坡桥上漏掉整条补板。
+                for (int rise = -1; rise <= 1; rise++) {
+                    var east = at.east().above(rise);
+                    var south = at.south().above(rise);
+                    if (original.contains(east)) joinDeckPair(at, east, true, mapped, added);
+                    if (original.contains(south)) joinDeckPair(at, south, false, mapped, added);
+                }
             }
             if (!added.isEmpty()) roadDeckJoins.put(columns, List.copyOf(added));
         }
@@ -155,6 +160,12 @@ public class Line {
 
     public boolean isRoadWalkway(BlockPos surface) {
         return roadWalkway.contains(surface);
+    }
+
+    /** 半格脚面与斜向转角都要避开模板栏杆，甲板高度仍由定稿接坡表负责。 */
+    public void reserveRoadWalkway(BlockPos surface) {
+        roadWalkway.add(surface);
+        roadWalkway.add(surface.above());
     }
 
     private void joinDeckPair(BlockPos a, BlockPos b, boolean alongX,

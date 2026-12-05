@@ -52,6 +52,37 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class VolumePlannerVisitTest {
     @Test
+    void diagonalBridgeTreadsAndSupportsEnterThePublishedConstructionVolume() {
+        var centers = java.util.stream.IntStream.rangeClosed(0, 112)
+                .mapToObj(i -> new BlockPos(i, 0, Math.round(i * 0.4F))).toList();
+        var heights = java.util.stream.IntStream.rangeClosed(0, 112).map(i -> 80 + Math.min(i, 112 - i) / 2).boxed().toList();
+        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var spans = List.of(new net.shiroha233.roadweaver.core.model.RoadSpan(centers.getFirst(), centers.getLast(),
+                net.shiroha233.roadweaver.core.model.SpanType.BRIDGE));
+        var road = new RoadData(5, 0, List.of(), List.of(), stations, spans, heights, 1L, 2L);
+        boolean[] bridgeMask = new boolean[centers.size()];
+        java.util.Arrays.fill(bridgeMask, true);
+        var bridge = new net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment(bridgeMask, stations,
+                heights.stream().mapToInt(Integer::intValue).toArray());
+        var volumes = collect(road, flatContext(64));
+        int turns = 0;
+        for (int i = 0; i < stations.size(); i++) {
+            var treads = bridge.gradePavements(i);
+            turns += Math.max(0, treads.size() - 1);
+            for (var tread : treads) {
+                int owner = i;
+                var deck = tread.deck();
+                int bottom = deck.getY() - (tread.halfStep() ? 1 : 0);
+                assertTrue(volumes.stream().anyMatch(volume -> volume.segmentIndex() == owner && volume.kind() == Kind.BRIDGE_DECK
+                        && volume.x() == deck.getX() && volume.z() == deck.getZ()
+                        && volume.minY() <= bottom && volume.maxY() >= deck.getY() + 2),
+                        "斜向落脚、支撑与净空必须在发布前可见 " + i + " " + tread);
+            }
+        }
+        assertTrue(turns > 10, "夹具须包含实际斜向补板，不能只验站心");
+    }
+
+    @Test
     void exactSamplesAreReusedOnlyInsideOneValidationAndMissesCanRecover() {
         var initial = new AccurateHeightSample(64, 57, 67);
         var later = new AccurateHeightSample(70, 52, 76);

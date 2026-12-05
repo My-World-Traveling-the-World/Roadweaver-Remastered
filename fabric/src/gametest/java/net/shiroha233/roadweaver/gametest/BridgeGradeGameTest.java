@@ -22,10 +22,23 @@ import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 public final class BridgeGradeGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
     public void risingAndFallingTemplateBridgeKeepsHalfBlockGradesAcrossChunks(GameTestHelper helper) {
+        verifyBridge(helper, false);
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void diagonalTemplateBridgeKeepsHalfBlockGradesAcrossChunks(GameTestHelper helper) {
+        verifyBridge(helper, true);
+        helper.succeed();
+    }
+
+    private static void verifyBridge(GameTestHelper helper, boolean diagonal) {
         var level = helper.getLevel();
-        var start = helper.absolutePos(BlockPos.ZERO).offset(26144, 0, -26144).atY(level.getSeaLevel() + 48);
+        int offset = diagonal ? 28208 : 26144;
+        var start = helper.absolutePos(BlockPos.ZERO).offset(offset, 0, -offset).atY(level.getSeaLevel() + 48);
         int length = 112;
-        var centers = IntStream.rangeClosed(0, length).mapToObj(start::east).toList();
+        var centers = IntStream.rangeClosed(0, length)
+                .mapToObj(i -> start.offset(i, 0, diagonal ? Math.round(i * 0.4F) : 0)).toList();
         var heights = IntStream.rangeClosed(0, length)
                 .map(i -> start.getY() + Math.min(i, length - i) / 2).boxed().toList();
         var road = new RoadData(5, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(centers, 5),
@@ -54,11 +67,24 @@ public final class BridgeGradeGameTest implements FabricGameTest {
                 PathFeature.replayLoadedChunk(level, chunk, 41);
                 helper.assertTrue(RoadConstructionLedger.isComplete(level, chunk, fingerprint), "坡桥区块未完工 " + chunk);
             }
-            helper.assertTrue(RoadWalkability.canWalk(level, List.of(actualFootprint),
-                    mapped.getFirst().middlePos(), mapped.getLast().middlePos()), "连续升降长弯桥须按实块半格走到对岸");
+            var walk = RoadWalkability.walk(level, List.of(actualFootprint), mapped.getFirst().middlePos(), mapped.getLast().middlePos());
+            if (!walk.reached()) {
+                for (int i = 0; i < mapped.size(); i++) {
+                    var center = mapped.get(i).middlePos();
+                    if (Math.abs(center.getX() - walk.nearest().getX()) + Math.abs(center.getZ() - walk.nearest().getZ()) > 5) continue;
+                    System.out.println("BRIDGE-WALK-PLAN station=" + i + " center=" + center + " target=" + heights.get(i)
+                            + " treads=" + bridge.gradePavements(i) + " columns=" + mapped.get(i).positions());
+                }
+                int floor = Math.floorDiv(walk.top2(), 2);
+                for (var column : BlockPos.betweenClosed(walk.nearest().offset(-1, 0, -1), walk.nearest().offset(2, 0, 2))) {
+                    var states = IntStream.rangeClosed(floor - 2, floor + 3)
+                            .mapToObj(y -> y + "=" + level.getBlockState(column.atY(y))).toList();
+                    System.out.println("BRIDGE-WALK-BLOCKED " + column + " " + states);
+                }
+            }
+            helper.assertTrue(walk.reached(), "连续升降长弯桥须按实块半格走到对岸 " + walk);
         } finally {
             RoadShardStorage.deleteRoad(level, fingerprint);
         }
-        helper.succeed();
     }
 }

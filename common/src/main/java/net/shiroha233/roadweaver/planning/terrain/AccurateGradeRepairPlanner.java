@@ -549,13 +549,7 @@ public final class AccurateGradeRepairPlanner {
 
     /** 快照等待按采样等待派生且限制在明确范围，避免永久阻塞。 */
     static long snapshotWaitTimeoutMs() {
-        try {
-            long samplingTimeoutMs = Math.max(100, Math.min(30_000,
-                    ConfigService.get().planning().samplingInFlightTimeoutMs()));
-            return Math.max(5_000L, Math.min(120_000L, samplingTimeoutMs * 10L));
-        } catch (Throwable ignored) {
-            return 30_000L;
-        }
+        return ConfigService.get().planning().structureSnapshotWaitTimeoutMs();
     }
 
     static void awaitLocalStructureCircle(ServerLevel level,
