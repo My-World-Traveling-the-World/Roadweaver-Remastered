@@ -496,9 +496,13 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             state.cursor().runAll(work);
         }
         // 坡道必须在模板重复投影结束后落块。共享桥段仍由首次成功建成的一侧负责。
-        if (finishLanding && state.completed()
-                && !BridgeBuilder.finishLandingPavement(world, currentChunk, data, cfg, bridgeSegment, built)) {
+        // 普通站拒建不能拦住本块已铺桥段的接坡，否则重试会跳过已认领的桥站并遗留整格断层。
+        if (finishLanding && !BridgeBuilder.finishLandingPavement(world, currentChunk, data, cfg, bridgeSegment, built)) {
             state.fail();
+            // 收尾本身失败时撤回桥站认领，避免同次缺口重试误把未完成的半格铺面当作已完成。
+            for (int index = built.nextSetBit(0); index >= 0; index = built.nextSetBit(index + 1)) {
+                processedSegments.remove(new ProcessedSegment(slice.source().version(), index));
+            }
         }
         if (stableBridge && state.completed()) sharedBridges.recordCompleted(data, bridgeRanges, spanMasks, built);
         LOGGER.info("【道路区块片段施工结果】 " + "RoadWeaver road slice result road={} chunk={} segments={} bridge={} tunnel={} "
