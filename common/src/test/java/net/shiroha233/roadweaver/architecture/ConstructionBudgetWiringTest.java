@@ -61,7 +61,7 @@ class ConstructionBudgetWiringTest {
             Map.entry("tunnel",List.of("{RoadTunnelBuilder.processSegment(world,data,seg,index,centers,profile,junction,consumer);}")),
             Map.entry("terrain",List.of("{return RoadConstructionSafety.terrainHeight(world,x,z);}")),
             Map.entry("grade",List.of("{return SegmentPaver.planGrade(world,seg,index,centers,profile,tunnel,crossing);}")),
-            Map.entry("pave",List.of("{return SegmentPaver.paveSegment(world,data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals);}","{return SegmentPaver.paveSegment(world,data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,portal,dryPortal);}")),
+            Map.entry("pave",List.of("{return SegmentPaver.paveSegment(world,data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals);}","{return SegmentPaver.paveSegment(world,data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,portal,dryTunnelPavement);}")),
             Map.entry("apply",List.of("{RoadTunnelBuilder.apply(world,plan);}")),
             Map.entry("bankSign",List.of("{SkippedBridgeBankSignPlanner.addIfSkippedBridgeBank(world,decorations,averaged,next,prev,width,skipped,index);}")),
             Map.entry("decorate",List.of("{DecorationPlanner.addDecoration(world,decorations,averaged,index,next,prev,centers,width,random,intervalStation,interval,mode);}"))

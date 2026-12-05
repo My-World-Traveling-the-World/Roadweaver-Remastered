@@ -31,7 +31,7 @@ public interface ConstructionStationAccess {
     boolean pave(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, SegmentPaver.SegmentGrade grade, int type, List<BlockState> materials, List<BlockState> slabs, RandomSource random, ModConfig cfg, Map<Integer,String> refusals);
     boolean pave(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile,
                  SegmentPaver.SegmentGrade grade, int type, List<BlockState> materials, List<BlockState> slabs,
-                 RandomSource random, ModConfig cfg, Map<Integer,String> refusals, boolean portal, boolean dryPortal);
+                 RandomSource random, ModConfig cfg, Map<Integer,String> refusals, boolean portal, boolean dryTunnelPavement);
     void apply(net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan plan);
     void bankSign(Set<Decoration> decorations, BlockPos averaged, BlockPos next, BlockPos prev, int width, boolean[] skipped, int index);
     void decorate(Set<Decoration> decorations, BlockPos averaged, int index, BlockPos next, BlockPos prev, List<BlockPos> centers, int width, RandomSource random, boolean intervalStation, int interval, DecorationPlanner.Mode mode);

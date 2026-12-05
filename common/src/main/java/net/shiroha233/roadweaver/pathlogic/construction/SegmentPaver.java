@@ -205,15 +205,15 @@ public final class SegmentPaver {
     static boolean paveSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement seg,
             int segmentIndex, List<BlockPos> centers, int[] targetY, SegmentGrade grade, int roadType,
             List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
-            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean dryPortal) {
+            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean dryTunnelPavement) {
         return paveSegment(world, road, seg, segmentIndex, centers, targetY, grade, roadType,
-                materials, slabMaterials, random, cfg, refusalOut, openCutStation, dryPortal, SegmentPaver::isWallOwned);
+                materials, slabMaterials, random, cfg, refusalOut, openCutStation, dryTunnelPavement, SegmentPaver::isWallOwned);
     }
 
     private static boolean paveSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement seg,
             int segmentIndex, List<BlockPos> centers, int[] targetY, SegmentGrade grade, int roadType,
             List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
-            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean dryPortal,
+            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean dryTunnelPavement,
             java.util.function.Predicate<BlockPos> wallProtection) {
         List<BlockPos> positions = seg.positions();
         if (positions.isEmpty()) return true;
@@ -224,13 +224,13 @@ public final class SegmentPaver {
         var spans = road == null ? null : ConstructionSpanMasks.of(road, cfg.bridgeRampSegments());
         boolean directCrossing = spans != null && spans.directCrossingAt(segmentIndex);
         var diagonal = spans == null ? null : DiagonalPavement.transition(positions, segmentIndex, centers,
-                targetY, spans, grade.preserveTunnelGrade(), dryPortal);
+                targetY, spans, grade.preserveTunnelGrade(), dryTunnelPavement);
         boolean slabTransition = false;
-        if ((!grade.preserveTunnelGrade() || dryPortal)
+        if ((!grade.preserveTunnelGrade() || dryTunnelPavement)
                 && (roadType == 1 || slabMaterials != null && !slabMaterials.isEmpty())) {
             // 自然路从实际落列的群系取半砖，存档的全路材料列表可以为空。
             // 本站已压平到实际铺装列。邻站也取它自己的铺装列，斜坡切片跨区块时无需等邻块落地。
-            int surfaceY = dryPortal ? neighborSurfaceY(targetY, segmentIndex, heights[0]) : heights[0];
+            int surfaceY = dryTunnelPavement ? neighborSurfaceY(targetY, segmentIndex, heights[0]) : heights[0];
             if (road == null) {
                 slabTransition = grade.slabTransition();
             } else {
@@ -244,7 +244,7 @@ public final class SegmentPaver {
             }
         }
         if (diagonal != null && !grade.preserveTunnelGrade()) {
-            // 普通填挖用逐列高度，终验据同一算法检查新体积。洞口沿用原整数断面。
+            // 普通填挖用逐列高度，终验据同一算法检查新体积。干隧道沿用原整数断面。
             for (int i = 0; i < heights.length; i++) {
                 if (diagonal[i] != DiagonalPavement.UNCHANGED) heights[i] = DiagonalPavement.pavingHeight(diagonal[i]);
             }
@@ -422,10 +422,10 @@ public final class SegmentPaver {
 
             // 普通整砖写在 pos.below()；只补路面分支已在 pos 写了整砖，不能按同一零点再加半格。
             if (columnAction == ColumnAction.PAVE_NORMAL && !baseMats.isEmpty() && slabs != null && !slabs.isEmpty()) {
-                // 干洞口保留逐列整数断面。只在低站自己的高度加半砖，避免已插值到高侧的列再抬半格。
+                // 干隧道保留逐列整数断面。只在低站自己的高度加半砖，避免已插值到高侧的列再抬半格。
                 if (diagonalY == DiagonalPavement.UNCHANGED && slabTransition
-                        && (!dryPortal || y == neighborSurfaceY(targetY, segmentIndex, y))
-                        && !wallProtection.test(pos) && (!dryPortal || world.isEmptyBlock(pos))) {
+                        && (!dryTunnelPavement || y == neighborSurfaceY(targetY, segmentIndex, y))
+                        && !wallProtection.test(pos) && (!dryTunnelPavement || world.isEmptyBlock(pos))) {
                     BlockState slabState = slabs.get(random.nextInt(slabs.size()));
                     if (slabState.getBlock() instanceof SlabBlock) {
                         slabState = slabState.setValue(SlabBlock.TYPE, SlabType.BOTTOM);

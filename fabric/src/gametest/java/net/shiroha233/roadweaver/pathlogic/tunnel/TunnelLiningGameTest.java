@@ -16,6 +16,57 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class TunnelLiningGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void sealedDryTunnelKeepsHalfStepTreadsAcrossChunks(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(2816, 0, 2816)
+                .atY(level.getMinBuildHeight() + 30);
+        var centers = java.util.stream.IntStream.rangeClosed(0, 40)
+                .mapToObj(i -> origin.offset(i, i / 2, Math.round(i * .4f))).toList();
+        for (var chunk : java.util.stream.IntStream.rangeClosed(-1, 3)
+                .mapToObj(i -> new ChunkPos(origin.east(i * 16))).toList()) {
+            for (int z = chunk.z - 1; z <= chunk.z + 2; z++) level.getChunk(chunk.x, z);
+        }
+        for (int x = -6; x <= 46; x++) for (int z = -8; z <= 24; z++) {
+            for (int y = -2; y <= 30; y++) {
+                level.setBlock(origin.offset(x, y, z), Blocks.STONE.defaultBlockState(), 2);
+            }
+        }
+        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations,
+                List.of(new RoadSpan(stations.getFirst().middlePos(), stations.getLast().middlePos(), SpanType.TUNNEL)),
+                stations.stream().map(s -> s.middlePos().getY()).toList(), 2191, 2192);
+        long fingerprint = net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.computeFingerprint(road);
+        try {
+            TunnelStationRoles.prepare(level, road, (x, z, roof) -> false);
+            helper.assertTrue(!TunnelStationRoles.isPortal(level, road,
+                    stations.stream().map(RoadSegmentPlacement::middlePos).toList(),
+                    road.targetY().stream().mapToInt(Integer::intValue).toArray(), 20, 0, stations.size() - 1),
+                    "夹具中段必须是封闭洞身");
+            net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.addRoads(level, List.of(road));
+            var chunks = new java.util.LinkedHashSet<ChunkPos>();
+            for (var station : stations) for (var p : station.positions()) chunks.add(new ChunkPos(p));
+            // 存储冻结了 RoadData 实例，角色缓存要预热实际施工读取的那份道路。
+            for (var chunk : chunks) {
+                for (var stored : net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.queryChunk(level, chunk)) {
+                    if (net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.computeFingerprint(stored) == fingerprint) {
+                        TunnelStationRoles.prepare(level, stored, (x, z, roof) -> false);
+                    }
+                }
+            }
+            var reverse = new ArrayList<>(chunks);
+            java.util.Collections.reverse(reverse);
+            for (var chunk : reverse) net.shiroha233.roadweaver.pathlogic.PathFeature.replayLoadedChunk(level, chunk, 31);
+            var result = net.shiroha233.roadweaver.gametest.RoadWalkability.walk(level, List.of(road),
+                    centers.getFirst(), centers.getLast());
+            helper.assertTrue(result.reached(), "洞身必须半格连续通行 " + result);
+        } finally {
+            net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 300)
     public void ordinaryCliffRoadCutsIntoTheMountainAndBuildsItsOpenGallery(GameTestHelper helper) {
         var level = helper.getLevel();

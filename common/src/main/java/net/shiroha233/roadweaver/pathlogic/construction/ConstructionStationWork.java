@@ -207,10 +207,10 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                     }
                     SegmentPaver.SegmentGrade grade = access.grade( seg, i, middlePositions, baseYArr, tunnel.active(),
                             spanMasks.preserveGradeAt(i));
-                    // 水下观景段沿用封水断面，只有露天干洞口用逐列半格。
+                    // 干燥洞身与洞口共用半格铺面；封水观景段继续使用原封护断面。
                     boolean paved = access.pave( data, seg, i, middlePositions, baseYArr, grade,
                             roadType, materials, slabMaterials, random, cfg, refusals,
-                            tunnel.portal(), tunnel.portal() && !tunnel.scenic());
+                            tunnel.portal(), tunnel.active() && !tunnel.scenic());
                     if (!paved) {
                         if (refusals.containsKey(i)) state.refuse(i);
                         state.fail();

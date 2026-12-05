@@ -38,9 +38,9 @@ public record WorldConstructionStationAccess(WorldGenLevel world, ServerLevel se
     @Override public boolean pave(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, SegmentPaver.SegmentGrade grade, int type, List<BlockState> materials, List<BlockState> slabs, RandomSource random, ModConfig cfg, Map<Integer,String> refusals) { return SegmentPaver.paveSegment(world,data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals); }
     @Override public boolean pave(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers,
             int[] profile, SegmentPaver.SegmentGrade grade, int type, List<BlockState> materials, List<BlockState> slabs,
-            RandomSource random, ModConfig cfg, Map<Integer,String> refusals, boolean portal, boolean dryPortal) {
+            RandomSource random, ModConfig cfg, Map<Integer,String> refusals, boolean portal, boolean dryTunnelPavement) {
         return SegmentPaver.paveSegment(world, data, seg, index, centers, profile, grade,
-                type, materials, slabs, random, cfg, refusals, portal, dryPortal);
+                type, materials, slabs, random, cfg, refusals, portal, dryTunnelPavement);
     }
     @Override public void apply(net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan plan) { RoadTunnelBuilder.apply(world,plan); }
     @Override public void bankSign(Set<Decoration> decorations, BlockPos averaged, BlockPos next, BlockPos prev, int width, boolean[] skipped, int index) { SkippedBridgeBankSignPlanner.addIfSkippedBridgeBank(world,decorations,averaged,next,prev,width,skipped,index); }
