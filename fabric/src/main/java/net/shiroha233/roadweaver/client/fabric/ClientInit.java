@@ -219,9 +219,7 @@ public class ClientInit implements ClientModInitializer {
             // 取会话里**全部**路线（含 READY 的）—— READY 的才是重进世界后
             // 最需要恢复 kind/高度的那些。
             var routes = net.shiroha233.roadweaver.route.editor.RouteEditorSession.get().allRoutes();
-            if (routes.isEmpty()) {
-                return;
-            }
+            // 提交元数据可能已落盘而编辑文件尚未保存，空编辑表也要让服务端恢复已接纳任务。
             server.execute(() -> {
                 try {
                     net.shiroha233.roadweaver.route.RouteBuildService

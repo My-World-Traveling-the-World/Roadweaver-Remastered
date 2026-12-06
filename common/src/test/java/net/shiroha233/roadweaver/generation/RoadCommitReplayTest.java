@@ -21,6 +21,8 @@ import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.core.model.ConstructionGapReport;
 import net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore;
+import net.shiroha233.roadweaver.persistence.files.FileStoragePathResolver;
+import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
@@ -30,6 +32,8 @@ import net.shiroha233.roadweaver.route.RouteBuildRegistry;
 import net.shiroha233.roadweaver.route.RouteBuildService;
 import net.shiroha233.roadweaver.route.RouteKind;
 import net.shiroha233.roadweaver.route.RoutePoint;
+import net.shiroha233.roadweaver.route.RouteStatus;
+import net.shiroha233.roadweaver.route.RouteStorage;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
 import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
 import org.junit.jupiter.api.Test;
@@ -330,9 +334,251 @@ class RoadCommitReplayTest {
         var edited = extension.replacePoint(2, new RoutePoint(newEnd.offset(32, 5, -32), RouteKind.ROAD));
         inTemporaryWorld(root, level -> {
             // 用尚未提交的第三版重开，不能把草稿的路径和高程指派给已接纳连接。
+            assertTrue(RouteStorage.saveAll(level, Map.of(edited.id(), edited)));
+            var editorFile = FileStoragePathResolver.categoryRoot(level, "routes").resolve("routes.json");
+            var editorBytes = Files.readAllBytes(editorFile);
             assertEquals(4, RouteBuildService.rebuildRegistryFromStorage(level, List.of(edited)));
             assertAcceptedRoutes(level, original, extension, oldBridge, oldTunnel, newTunnel, originalPaths.getFirst());
+            assertArrayEquals(editorBytes, Files.readAllBytes(editorFile), "恢复施工意图不能覆盖最新未提交草稿");
         });
+    }
+
+    @Test void acceptedBatchesRestoreWhenEditorFileIsMissingOrUnreadable(@TempDir Path root) throws Exception {
+        var start = new BlockPos(0, 80, 0);
+        var shared = new BlockPos(64, 80, 0);
+        var oldCorner = new BlockPos(80, 72, 64);
+        var oldEnd = new BlockPos(128, 72, 64);
+        var newEnd = new BlockPos(96, 80, -64);
+        var original = PlayerRoute.create("编辑文件未落盘的旧桥隧")
+                .append(start, RouteKind.BRIDGE).append(shared, RouteKind.BRIDGE)
+                .append(oldCorner, RouteKind.TUNNEL).append(oldEnd, RouteKind.TUNNEL);
+        var extension = original.removePoint(3).removePoint(2)
+                .withSegmentKind(0, RouteKind.TUNNEL).withSegmentKind(1, RouteKind.TUNNEL)
+                .append(newEnd, RouteKind.TUNNEL);
+        var oldBridge = new StructureConnection(start, shared);
+        var oldTunnel = new StructureConnection(oldCorner, oldEnd);
+        var newTunnel = new StructureConnection(shared, newEnd);
+        var originalPath = new ArrayList<List<BlockPos>>();
+        inTemporaryWorld(root, level -> {
+            assertEquals(3, RouteBuildService.submit(level, original));
+            originalPath.add(handDrawnPath(level, oldBridge));
+            assertEquals(1, RouteBuildService.submit(level, extension));
+        });
+
+        inTemporaryWorld(root, level -> {
+            var editorFile = FileStoragePathResolver.categoryRoot(level, "routes").resolve("routes.json");
+            assertFalse(Files.exists(editorFile), "只落盘接纳记录，模拟随后编辑文件保存失败");
+            var editorRoutes = RouteStorage.loadAll(level);
+            assertTrue(editorRoutes.isEmpty());
+            assertEquals(4, RouteBuildService.rebuildRegistryFromStorage(level, editorRoutes.values()));
+            assertAcceptedRoutes(level, original, extension, oldBridge, oldTunnel, newTunnel, originalPath.getFirst());
+            assertTrue(StructureFileStorage.hasPlayerPreload(level, original.id()), "恢复须保留已提交的续建意图");
+            assertFalse(Files.exists(editorFile), "恢复登记不能另写空编辑表或用提交快照替换草稿");
+        });
+
+        inTemporaryWorld(root, level -> {
+            var editorFile = FileStoragePathResolver.categoryRoot(level, "routes").resolve("routes.json");
+            Files.createDirectories(editorFile);
+            var marker = editorFile.resolve("keep-original");
+            Files.writeString(marker, "编辑文件暂时无法读取");
+            var editorRoutes = RouteStorage.loadAll(level);
+            assertTrue(editorRoutes.isEmpty());
+            assertEquals(4, RouteBuildService.rebuildRegistryFromStorage(level, editorRoutes.values()));
+            assertAcceptedRoutes(level, original, extension, oldBridge, oldTunnel, newTunnel, originalPath.getFirst());
+            assertFalse(RouteStorage.saveAll(level, editorRoutes), "重建施工登记不能解除编辑文件的读失败保护");
+            assertEquals("编辑文件暂时无法读取", Files.readString(marker));
+        });
+    }
+
+    @Test void unreadableSubmissionFileDoesNotFallBackToEditorOrWriteEitherFile(@TempDir Path root) throws Exception {
+        var route = PlayerRoute.create("已保存但接纳记录不可读")
+                .append(new BlockPos(0, 80, 0), RouteKind.BRIDGE)
+                .append(new BlockPos(64, 80, 0), RouteKind.BRIDGE).withStatus(RouteStatus.READY);
+        inTemporaryWorld(root, level -> {
+            assertTrue(RouteStorage.saveAll(level, Map.of(route.id(), route)));
+            var editorFile = FileStoragePathResolver.categoryRoot(level, "routes").resolve("routes.json");
+            var editorBytes = Files.readAllBytes(editorFile);
+            var stateFile = FileStoragePathResolver.categoryRoot(level, "structures").resolve("state.json");
+            Files.createDirectories(stateFile);
+            var marker = stateFile.resolve("keep-original");
+            Files.writeString(marker, "接纳记录暂时无法读取");
+            assertEquals(0, RouteBuildService.rebuildRegistryFromStorage(level, List.of(route)));
+            assertEquals(0, RouteBuildRegistry.totalRegistered(level));
+            assertArrayEquals(editorBytes, Files.readAllBytes(editorFile));
+            assertEquals("接纳记录暂时无法读取", Files.readString(marker));
+        });
+    }
+
+    @Test void cancelledRouteStaysDeletedAndCannotReclaimANewOwnersEdge(@TempDir Path root) throws Exception {
+        var start = new BlockPos(0, 80, 0);
+        var end = new BlockPos(64, 80, 0);
+        var edge = new StructureConnection(start, end);
+        var cancelled = PlayerRoute.create("取消的桥").append(start, RouteKind.BRIDGE).append(end, RouteKind.BRIDGE);
+        var replacement = PlayerRoute.create("新主人的隧道").append(start, RouteKind.TUNNEL).append(end, RouteKind.TUNNEL);
+        var replacementPath = new ArrayList<List<BlockPos>>();
+        inTemporaryWorld(root, level -> {
+            assertEquals(1, RouteBuildService.submit(level, cancelled));
+            assertEquals(1, RouteBuildService.cancel(level, cancelled));
+            RouteBuildRegistry.removeRoute(level, cancelled.id());
+            assertTrue(RouteStorage.saveAll(level, Map.of()), "模拟删除编辑路线后保存空编辑表");
+            assertTrue(StructureFileStorage.playerRouteSubmissions(level, cancelled.id()).isEmpty());
+            assertTrue(StructureFileStorage.getStructureConnections(level).isEmpty());
+        });
+        inTemporaryWorld(root, level -> {
+            assertEquals(0, RouteBuildService.rebuildRegistryFromStorage(level, RouteStorage.loadAll(level).values()));
+            assertNull(RouteBuildRegistry.lookup(level, edge));
+            assertEquals(0, RouteBuildService.rebuildRegistryFromStorage(level,
+                    List.of(cancelled.withStatus(RouteStatus.READY))), "遗留 READY 编辑条目也不能复活已取消连接");
+            assertEquals(1, RouteBuildService.submit(level, replacement));
+            replacementPath.add(handDrawnPath(level, edge));
+        });
+        inTemporaryWorld(root, level -> {
+            assertEquals(1, RouteBuildService.rebuildRegistryFromStorage(level, RouteStorage.loadAll(level).values()));
+            assertEquals(replacement.id(), RouteBuildRegistry.lookup(level, edge).routeId());
+            assertNull(RouteBuildRegistry.getRoute(level, cancelled.id()));
+            assertEquals(replacementPath.getFirst(), handDrawnPath(level, edge));
+            assertConstructionIntent(level, edge, 80, SpanType.TUNNEL);
+        });
+    }
+
+    @Test void cancellingPendingEdgesRetainsTheStartedBatchesIntent(@TempDir Path root) throws Exception {
+        var start = new BlockPos(0, 80, 0);
+        var middle = new BlockPos(64, 80, 0);
+        var end = new BlockPos(128, 80, 0);
+        var route = PlayerRoute.create("保留已开工的桥")
+                .append(start, RouteKind.BRIDGE).append(middle, RouteKind.TUNNEL).append(end, RouteKind.TUNNEL);
+        var started = new StructureConnection(start, middle,
+                net.shiroha233.roadweaver.core.model.ConnectionStatus.GENERATING);
+        var pending = new StructureConnection(middle, end);
+        inTemporaryWorld(root, level -> {
+            assertEquals(2, RouteBuildService.submit(level, route));
+            StructureFileStorage.setStructureConnections(level, List.of(started, pending));
+            assertEquals(1, RouteBuildService.cancel(level, route));
+            assertEquals(List.of(started), StructureFileStorage.getStructureConnections(level));
+        });
+        inTemporaryWorld(root, level -> {
+            assertEquals(1, RouteBuildService.rebuildRegistryFromStorage(level, List.of()));
+            assertNotNull(RouteBuildRegistry.lookup(level, started));
+            assertNull(RouteBuildRegistry.lookup(level, pending));
+            assertConstructionIntent(level, started, 80, SpanType.BRIDGE);
+        });
+    }
+
+    @Test void legacyCancelledMetadataCannotRestoreAbsentEdgesOrReclaimANewOwner(@TempDir Path root) throws Exception {
+        var start = new BlockPos(0, 80, 0);
+        var end = new BlockPos(64, 80, 0);
+        var edge = new StructureConnection(start, end);
+        var old = PlayerRoute.create("旧版取消后遗留的桥").append(start, RouteKind.BRIDGE).append(end, RouteKind.BRIDGE);
+        var next = PlayerRoute.create("新接纳的隧道").append(start, RouteKind.TUNNEL).append(end, RouteKind.TUNNEL);
+        inTemporaryWorld(root, level -> assertEquals(1, RouteBuildService.submit(level, old)));
+        var stateFile = root.resolve("round114/data/roadweaver/persistence/structures/minecraft_overworld/state.json");
+        var state = com.google.gson.JsonParser.parseString(Files.readString(stateFile)).getAsJsonObject();
+        // 模拟旧版已删连接却未裁提交记录，读取恢复本身不能改写这个历史文件。
+        state.add("connections", new com.google.gson.JsonArray());
+        Files.writeString(stateFile, state.toString());
+        var originalBytes = Files.readAllBytes(stateFile);
+        inTemporaryWorld(root, level -> {
+            assertEquals(0, RouteBuildService.rebuildRegistryFromStorage(level, List.of()));
+            assertNull(RouteBuildRegistry.lookup(level, edge));
+            assertArrayEquals(originalBytes, Files.readAllBytes(stateFile));
+            assertEquals(1, RouteBuildService.submit(level, next));
+            assertTrue(StructureFileStorage.playerRouteSubmissions(level, old.id()).isEmpty());
+        });
+        inTemporaryWorld(root, level -> {
+            assertEquals(1, RouteBuildService.rebuildRegistryFromStorage(level, List.of()));
+            assertEquals(next.id(), RouteBuildRegistry.lookup(level, edge).routeId());
+            assertNull(RouteBuildRegistry.getRoute(level, old.id()));
+            assertConstructionIntent(level, edge, 80, SpanType.TUNNEL);
+        });
+    }
+
+    @Test void invalidEarlierSnapshotDoesNotBlockALaterHealthyBatch(@TempDir Path root) throws Exception {
+        var start = new BlockPos(0, 80, 0);
+        var middle = new BlockPos(64, 80, 0);
+        var end = new BlockPos(128, 80, 0);
+        var original = PlayerRoute.create("部分提交损坏")
+                .append(start, RouteKind.BRIDGE).append(middle, RouteKind.TUNNEL).append(end, RouteKind.TUNNEL);
+        var extension = original.removePoint(2).append(new BlockPos(96, 80, 0), RouteKind.TUNNEL);
+        var oldBridge = new StructureConnection(start, middle);
+        var healthyTunnel = new StructureConnection(middle, extension.end());
+        var healthyPath = new ArrayList<List<BlockPos>>();
+        inTemporaryWorld(root, level -> {
+            assertEquals(2, RouteBuildService.submit(level, original));
+            assertEquals(1, RouteBuildService.submit(level, extension));
+            healthyPath.add(handDrawnPath(level, healthyTunnel));
+        });
+        var stateFile = root.resolve("round114/data/roadweaver/persistence/structures/minecraft_overworld/state.json");
+        var state = com.google.gson.JsonParser.parseString(Files.readString(stateFile)).getAsJsonObject();
+        var meta = state.getAsJsonObject("meta");
+        String key = "player_route_submissions:" + original.id();
+        var batches = com.google.gson.JsonParser.parseString(meta.get(key).getAsString()).getAsJsonArray();
+        batches.get(0).getAsJsonObject().addProperty("snapshot", "{broken");
+        meta.addProperty(key, batches.toString());
+        Files.writeString(stateFile, state.toString());
+        var originalBytes = Files.readAllBytes(stateFile);
+        inTemporaryWorld(root, level -> {
+            assertEquals(1, RouteBuildService.rebuildRegistryFromStorage(level, List.of()));
+            assertNull(RouteBuildRegistry.lookup(level, oldBridge));
+            assertEquals(extension.points(), RouteBuildRegistry.routeFor(level, healthyTunnel).points());
+            assertEquals(healthyPath.getFirst(), handDrawnPath(level, healthyTunnel));
+            assertConstructionIntent(level, healthyTunnel, 80, SpanType.TUNNEL);
+            assertArrayEquals(originalBytes, Files.readAllBytes(stateFile), "单批读取失败不能改写原始接纳记录");
+        });
+    }
+
+    @Test void conflictingLegacyOwnersSkipOnlyTheDisputedEdge(@TempDir Path root) throws Exception {
+        var start = new BlockPos(0, 80, 0);
+        var middle = new BlockPos(64, 80, 0);
+        var end = new BlockPos(128, 80, 0);
+        var first = PlayerRoute.create("旧档的桥")
+                .append(start, RouteKind.BRIDGE).append(middle, RouteKind.BRIDGE).append(end, RouteKind.BRIDGE);
+        var second = PlayerRoute.create("同边残留的隧道")
+                .append(start, RouteKind.TUNNEL).append(middle, RouteKind.TUNNEL);
+        var disputed = new StructureConnection(start, middle);
+        var unique = new StructureConnection(middle, end);
+        inTemporaryWorld(root, level -> assertEquals(2, RouteBuildService.submit(level, first)));
+        var stateFile = root.resolve("round114/data/roadweaver/persistence/structures/minecraft_overworld/state.json");
+        var state = com.google.gson.JsonParser.parseString(Files.readString(stateFile)).getAsJsonObject();
+        var record = new com.google.gson.JsonObject();
+        record.addProperty("snapshot", PlayerRoute.CODEC.encodeStart(com.mojang.serialization.JsonOps.INSTANCE, second)
+                .getOrThrow(IllegalArgumentException::new).toString());
+        var edges = new com.google.gson.JsonArray();
+        edges.add(StructureFileStorage.playerEdge(disputed));
+        record.add("edges", edges);
+        var batches = new com.google.gson.JsonArray();
+        batches.add(record);
+        state.getAsJsonObject("meta").addProperty("player_route_submissions:" + second.id(), batches.toString());
+        Files.writeString(stateFile, state.toString());
+        var originalBytes = Files.readAllBytes(stateFile);
+        inTemporaryWorld(root, level -> {
+            assertEquals(1, RouteBuildService.rebuildRegistryFromStorage(level, List.of()));
+            assertNull(RouteBuildRegistry.lookup(level, disputed), "持久归属矛盾时不能按枚举顺序择主");
+            assertEquals(first.id(), RouteBuildRegistry.lookup(level, unique).routeId());
+            assertConstructionIntent(level, unique, 80, SpanType.BRIDGE);
+            assertArrayEquals(originalBytes, Files.readAllBytes(stateFile));
+        });
+    }
+
+    @Test void clientJoinRestoresSubmittedTasksEvenWithoutEditorRoutes() throws Exception {
+        var repo = Path.of("").toAbsolutePath();
+        if (!Files.isDirectory(repo.resolve("fabric"))) repo = repo.getParent();
+        var source = repo.resolve("fabric/src/main/java/net/shiroha233/roadweaver/client/fabric/ClientInit.java");
+        var compiler = javax.tools.ToolProvider.getSystemJavaCompiler();
+        try (var files = compiler.getStandardFileManager(null, null, java.nio.charset.StandardCharsets.UTF_8)) {
+            var parse = (com.sun.source.util.JavacTask) compiler.getTask(null, files, null, List.of("-proc:none"),
+                    null, files.getJavaFileObjects(source));
+            var bodies = new ArrayList<String>();
+            new com.sun.source.util.TreeScanner<Void, Void>() {
+                @Override
+                public Void visitMethod(com.sun.source.tree.MethodTree method, Void unused) {
+                    if (method.getName().contentEquals("rebuildRouteRegistry")) bodies.add(method.getBody().toString());
+                    return super.visitMethod(method, unused);
+                }
+            }.scan(parse.parse(), null);
+            assertEquals(1, bodies.size());
+            assertFalse(bodies.getFirst().contains("routes.isEmpty()"), "空编辑表仍须调度已接纳任务恢复");
+            assertTrue(bodies.getFirst().contains("rebuildRegistryFromStorage(level, routes)"));
+        }
     }
 
     private static void assertAcceptedRoutes(ServerLevel level, PlayerRoute first, PlayerRoute later,

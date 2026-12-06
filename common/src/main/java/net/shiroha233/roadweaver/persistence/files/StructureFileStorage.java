@@ -152,6 +152,8 @@ public final class StructureFileStorage {
         StateData state = state(level);
         state.connections = normalizeConnections(connections);
         state.connections.removeIf(connection -> isSuppressed(state, connection.from(), connection.to()));
+        if (!state.readFailed) PlayerRouteSubmissions.retainCurrentEdges(state.meta,
+                state.connections.stream().map(StructureFileStorage::playerEdge).collect(java.util.stream.Collectors.toSet()));
         save(level, state);
     }
 
@@ -173,6 +175,12 @@ public final class StructureFileStorage {
         return state.readFailed ? List.of() : PlayerRouteSubmissions.read(state.meta, route);
     }
 
+    /** 接纳记录与编辑文件分开落盘，重进不能依赖编辑文件仍含有每个已提交 UUID。 */
+    public static synchronized Set<java.util.UUID> playerRouteSubmissionIds(ServerLevel level) {
+        var state = state(level);
+        return state.readFailed ? Set.of() : PlayerRouteSubmissions.ids(state.meta);
+    }
+
     static List<StructureConnection> claimPlayerEdges(StateData state, java.util.UUID route,
             List<StructureConnection> proposed, String submittedRoute) {
         var occupied = new HashSet<PlannedPathKey>();
@@ -182,6 +190,9 @@ public final class StructureFileStorage {
             if (!isSuppressed(state, c.from(), c.to()) && occupied.add(PlannedPathKey.of(c))) accepted.add(c);
         }
         if (accepted.isEmpty()) return List.of();
+        // 老版本取消可能只删连接；新边接纳前先裁旧所有权，再与本次接纳结果一起落盘。
+        if (!state.readFailed) PlayerRouteSubmissions.retainCurrentEdges(state.meta,
+                state.connections.stream().map(StructureFileStorage::playerEdge).collect(java.util.stream.Collectors.toSet()));
         var acceptedEdges = new java.util.LinkedHashSet<String>();
         for (var connection : accepted) acceptedEdges.add(playerEdge(connection));
         // 同一 UUID 可多次提交，每一批只拥有本次实际接纳的边。

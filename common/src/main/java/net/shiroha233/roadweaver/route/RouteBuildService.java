@@ -258,8 +258,7 @@ public final class RouteBuildService {
         // 即使连接列表已清空，也要撤销这条路线尚在等待的票据和施工状态。
         RouteChunkPreloader.forgetPending(level, route.id());
         clearSavedPreload(level, route.id());
-        WorldDataProvider provider = WorldDataProvider.getInstance();
-        List<StructureConnection> existing = provider.getStructureConnections(level);
+        List<StructureConnection> existing = StructureFileStorage.getStructureConnections(level);
         if (existing == null || existing.isEmpty()) {
             return 0;
         }
@@ -279,7 +278,7 @@ public final class RouteBuildService {
             remaining.add(c);
         }
         if (removed > 0) {
-            provider.setStructureConnections(level, remaining);
+            StructureFileStorage.setStructureConnections(level, remaining);
         }
         LOGGER.info("取消手绘路线 route={} 移除连接={}", route.id(), removed);
         return removed;
@@ -324,52 +323,103 @@ public final class RouteBuildService {
      */
     public static int rebuildRegistryFromStorage(ServerLevel level,
                                                  java.util.Collection<PlayerRoute> routes) {
-        if (level == null || routes == null || routes.isEmpty()) {
+        if (level == null || routes == null) {
             return 0;
+        }
+        var editedRoutes = new java.util.LinkedHashMap<java.util.UUID, PlayerRoute>();
+        for (PlayerRoute edited : routes) {
+            if (edited != null) editedRoutes.put(edited.id(), edited);
+        }
+        var routeIds = new java.util.LinkedHashSet<>(editedRoutes.keySet());
+        routeIds.addAll(StructureFileStorage.playerRouteSubmissionIds(level));
+        if (routeIds.isEmpty()) return 0;
+        var persistedEdges = StructureFileStorage.getStructureConnections(level).stream()
+                .map(StructureFileStorage::playerEdge).collect(java.util.stream.Collectors.toSet());
+        var submissionsByRoute = new java.util.HashMap<java.util.UUID, List<StructureFileStorage.PlayerRouteSubmission>>();
+        var edgeOwners = new java.util.HashMap<String, java.util.Set<java.util.UUID>>();
+        for (var routeId : routeIds) {
+            try {
+                var submissions = StructureFileStorage.playerRouteSubmissions(level, routeId);
+                submissionsByRoute.put(routeId, submissions);
+                if (submissions == null) continue;
+                for (var submission : submissions) {
+                    for (String edge : submission.edges()) {
+                        edgeOwners.computeIfAbsent(edge, ignored -> new java.util.HashSet<>()).add(routeId);
+                    }
+                }
+            } catch (RuntimeException invalid) {
+                submissionsByRoute.remove(routeId);
+                LOGGER.warn("重建手绘路线的接纳清单失败，保留原记录 route={}", routeId, invalid);
+            }
+        }
+        for (var entry : edgeOwners.entrySet()) {
+            if (entry.getValue().size() > 1) LOGGER.warn("手绘接纳边归属不唯一，跳过争议边而保留其余分段 edge={} routes={}",
+                    entry.getKey(), entry.getValue());
         }
         int total = 0;
         TerrainSamplingCache cache = new TerrainSamplingCache();
         RouteSmoother.HeightProvider heightProvider = groundProvider(level, cache);
-        for (PlayerRoute edited : routes) {
-            if (edited == null) continue;
+        for (var routeId : routeIds) {
+            if (!submissionsByRoute.containsKey(routeId)) continue;
             try {
-                var submissions = StructureFileStorage.playerRouteSubmissions(level, edited.id());
+                var edited = editedRoutes.get(routeId);
+                var submissions = submissionsByRoute.get(routeId);
+                // 旧档可能已有相互矛盾的所有权，不能靠 UUID 枚举先后替玩家选定桥隧意图。
+                var existingEdges = new java.util.HashSet<>(persistedEdges);
+                existingEdges.removeIf(edge -> {
+                    var owners = edgeOwners.get(edge);
+                    return owners != null && (owners.size() != 1 || !owners.contains(routeId));
+                });
                 if (submissions == null) {
                     // 早期存档没有接纳记录，只能从已提交状态的编辑路线恢复。
-                    total += restoreSubmission(level, edited, null, heightProvider);
+                    total += restoreSubmission(level, routeId, edited, null, existingEdges, heightProvider);
                 } else {
+                    int batch = 0;
                     for (var submission : submissions) {
-                        total += restoreSubmission(level, edited, submission, heightProvider);
+                        batch++;
+                        try {
+                            total += restoreSubmission(level, routeId, edited, submission, existingEdges, heightProvider);
+                        } catch (RuntimeException invalid) {
+                            LOGGER.warn("重建手绘路线的单批接纳记录失败，继续恢复其余批次 route={} batch={}",
+                                    routeId, batch, invalid);
+                        }
                     }
                 }
-                if (StructureFileStorage.hasPlayerPreload(level, edited.id())
-                        && RouteBuildRegistry.getRoute(level, edited.id()) != null) {
+                if (StructureFileStorage.hasPlayerPreload(level, routeId)
+                        && RouteBuildRegistry.getRoute(level, routeId) != null) {
                     // 恢复时等连接结算后再按施工台账筛区块，避免重新请求完工块。
-                    RouteChunkPreloader.enqueuePending(level, edited.id());
+                    RouteChunkPreloader.enqueuePending(level, routeId);
                 }
             } catch (Throwable t) {
-                LOGGER.warn("重建手绘路线登记失败 route={}", edited.id(), t);
+                LOGGER.warn("重建手绘路线登记失败 route={}", routeId, t);
             }
         }
         if (total > 0) {
-            LOGGER.info("RoadWeaver 重进世界：从存档重建手绘路线登记 routes={} 连接={}",
-                    routes.size(), total);
+            LOGGER.info("RoadWeaver 重进世界：从存档重建手绘路线登记 routes={} 无编辑条目的已提交路线={} 连接={}",
+                    routeIds.size(), routeIds.size() - editedRoutes.size(), total);
         }
         return total;
     }
 
-    private static int restoreSubmission(ServerLevel level, PlayerRoute edited,
-            StructureFileStorage.PlayerRouteSubmission submission, RouteSmoother.HeightProvider heightProvider) {
+    private static int restoreSubmission(ServerLevel level, java.util.UUID routeId, @Nullable PlayerRoute edited,
+            StructureFileStorage.PlayerRouteSubmission submission, java.util.Set<String> existingEdges,
+            RouteSmoother.HeightProvider heightProvider) {
         PlayerRoute route = submission == null || submission.snapshot() == null ? edited : PlayerRoute.CODEC.parse(
                 com.mojang.serialization.JsonOps.INSTANCE, com.google.gson.JsonParser.parseString(submission.snapshot()))
                 .getOrThrow(IllegalArgumentException::new).withStatus(RouteStatus.READY);
+        if (route == null || !routeId.equals(route.id())) {
+            LOGGER.warn("手绘路线接纳记录缺少有效控制点，保留原记录并跳过恢复 route={}", routeId);
+            return 0;
+        }
         if (!route.isDrawable() || route.status() != RouteStatus.READY && route.status() != RouteStatus.BUILDING) return 0;
         InjectionPlan plan = RouteInjector.plan(level, route, heightProvider);
+        // 接纳快照只能恢复仍存在的持久连接，旧编辑状态不能复活已经取消的边。
+        var remaining = new java.util.HashSet<>(existingEdges);
         if (submission != null) {
-            // 先用完整控制点复原曲线，再筛本批实际接纳的边。重复边只消费一次。
-            var remaining = new java.util.HashSet<>(submission.edges());
-            plan.segments().removeIf(seg -> !remaining.remove(StructureFileStorage.playerEdge(seg.connection())));
+            remaining.retainAll(submission.edges());
         }
+        // 先用完整控制点复原曲线，再筛本批实际接纳的边。重复边只消费一次。
+        plan.segments().removeIf(seg -> !remaining.remove(StructureFileStorage.playerEdge(seg.connection())));
         if (plan.isEmpty()) return 0;
         int restored = RouteBuildRegistry.registerPlan(level, route, plan);
         // 重启时需按原批次补回路径缓存，保证施工仍沿着玩家画的走线。
