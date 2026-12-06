@@ -221,7 +221,8 @@ public final class Road {
                             connection, cache, genConfig.pathfinding(), accept),
                     automatic && genConfig.tunnelClearHeight() >= 3 && ConfigService.get().roadClearHeight() >= 3
                             && TargetYComputation.plannedJunctionEnd(level, connection) == null
-                            ? candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, true) : null);
+                            ? candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, true) : null,
+                    ProfileFailureFiles.footprintSink(this, width, type, materials, slabMaterials));
             if (preparation.segments() != segments) {
                 boolean geometryChanged = !preparation.segments().stream().map(RoadSegmentPlacement::middlePos).toList()
                         .equals(segments.stream().map(RoadSegmentPlacement::middlePos).toList());

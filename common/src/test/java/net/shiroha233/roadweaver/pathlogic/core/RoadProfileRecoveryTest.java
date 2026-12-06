@@ -5,6 +5,13 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.ToIntBiFunction;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.concurrent.atomic.AtomicReference;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -17,10 +24,76 @@ import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
+    @Test
+    void terminalFootprintRejectionWritesAndReopensEveryActualStation(@TempDir Path directory) throws IOException {
+        var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(twoReturns(false, true), 5);
+        var profile = new RoadProfileRecovery.Profile(stations, List.of(),
+                stations.stream().map(s -> s.middlePos().getY()).toList());
+        var expected = RoadProfileRecovery.clashAtNewFootprint(List.of(), profile, 5);
+        assertNotNull(expected);
+        var snapshot = new AtomicReference<Path>();
+        var witness = new AtomicReference<ProfileConflict>();
+        var road = new RoadData(5, 0, List.of(), List.of(), stations, profile.spans(), profile.heights(), 1280, 1840);
+        var json = RoadData.CODEC.encodeStart(JsonOps.INSTANCE, road).getOrThrow();
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(stations, 5,
+                line -> profile, (line, conflict, accept) -> {}, (line, station, conflict, accept) -> {}, null,
+                (rejected, conflict) -> {
+                    assertSame(profile, rejected, "写入的是实际物理定稿站序");
+                    witness.set(conflict);
+                    try {
+                        snapshot.set(ProfileFailureFiles.writeFootprint(directory.resolve("save-a"),
+                                "minecraft:overworld", "1280->1840", conflict.toString(), json));
+                    } catch (IOException failure) {
+                        throw new UncheckedIOException(failure);
+                    }
+                }));
+        assertNotNull(snapshot.get(), "最终SLOPE_WINDOW必须留下完整路幅夹具");
+        var saved = JsonParser.parseString(Files.readString(snapshot.get())).getAsJsonObject();
+        assertEquals("physical_footprint", saved.get("phase").getAsString());
+        assertEquals(witness.get().toString(), saved.get("conflict").getAsString());
+        var reopened = RoadData.CODEC.parse(JsonOps.INSTANCE, saved.get("road")).getOrThrow();
+        assertEquals(road, reopened, "横断面、所有站点高度、跨度和所有者均须完整保存");
+        assertEquals(expected, RoadProfileRecovery.clashAtNewFootprint(List.of(),
+                new RoadProfileRecovery.Profile(reopened.roadSegmentList(), reopened.spans(), reopened.targetY()), 5));
+        assertEquals(snapshot.get(), ProfileFailureFiles.writeFootprint(directory.resolve("save-a"),
+                "minecraft:overworld", "1280->1840", witness.get().toString(), json));
+        var other = ProfileFailureFiles.writeFootprint(directory.resolve("save-b"),
+                "minecraft:overworld", "1280->1840", witness.get().toString(), json);
+        assertNotEquals(snapshot.get(), other);
+        assertEquals(snapshot.get().getFileName(), other.getFileName());
+        try (var files = Files.list(snapshot.get().getParent())) {
+            assertEquals(1, files.count(), "重复拒绝不能堆积相同快照和临时文件");
+        }
+    }
+
+    @Test
+    void footprintDiagnosticFailurePreservesTheRealPlanningRejection() {
+        var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(twoReturns(false, true), 5);
+        var profile = new RoadProfileRecovery.Profile(stations, List.of(), stations.stream().map(s -> s.middlePos().getY()).toList());
+        var clash = RoadProfileRecovery.clashAtNewFootprint(List.of(), profile, 5);
+        var failure = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(stations, 5,
+                line -> profile, (line, conflict, accept) -> {}, (line, station, conflict, accept) -> {}, null,
+                (rejected, conflict) -> { throw new IllegalStateException("diagnostic-full-disk"); }));
+        assertEquals(ProfileConflict.Reason.SLOPE_WINDOW, failure.conflict().reason());
+        assertEquals(clash.earlier(), failure.conflict().limitingStation());
+        assertEquals(clash.later(), failure.conflict().station());
+    }
+
+    @Test
+    void acceptedProfileDoesNotWriteAFootprintFailure() {
+        var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(twoReturns(true, true), 5);
+        var profile = new RoadProfileRecovery.Profile(stations, List.of(), stations.stream().map(s -> s.middlePos().getY()).toList());
+        assertSame(profile, RoadProfileRecovery.solve(stations, 5, line -> profile,
+                (line, conflict, accept) -> fail("有效路线不需换入口"),
+                (line, station, conflict, accept) -> fail("有效路线不需局部重搜"), null,
+                (rejected, conflict) -> fail("有效路线不能记录失败快照")));
+    }
+
     @Test void footprintRepairUsesFinalDeckHeightsWhenTheRawLineStillSamplesTheSurface() {
         var original = twoReturns(false, true);
         var fixed = twoReturns(true, true);

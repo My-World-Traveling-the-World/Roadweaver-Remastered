@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.function.ToIntBiFunction;
+import java.util.function.BiConsumer;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import java.util.concurrent.atomic.AtomicReference;
@@ -53,12 +54,19 @@ final class RoadProfileRecovery {
     static Profile solve(List<RoadSegmentPlacement> segments, int width,
             Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing, Search search,
             Function<List<RoadSegmentPlacement>, Profile> steepApproach) {
-        return solve(segments, width, profiles, landing, search, steepApproach, MAX_FOOTPRINT_REPAIRS);
+        return solve(segments, width, profiles, landing, search, steepApproach, (profile, conflict) -> {});
+    }
+
+    static Profile solve(List<RoadSegmentPlacement> segments, int width,
+            Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing, Search search,
+            Function<List<RoadSegmentPlacement>, Profile> steepApproach, BiConsumer<Profile, ProfileConflict> failureOutput) {
+        return solve(segments, width, profiles, landing, search, steepApproach, MAX_FOOTPRINT_REPAIRS, failureOutput);
     }
 
     private static Profile solve(List<RoadSegmentPlacement> segments, int width,
             Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing, Search search,
-            Function<List<RoadSegmentPlacement>, Profile> steepApproach, int repairsRemaining) {
+            Function<List<RoadSegmentPlacement>, Profile> steepApproach, int repairsRemaining,
+            BiConsumer<Profile, ProfileConflict> failureOutput) {
         Function<List<RoadSegmentPlacement>, Profile> checkedProfiles = line -> checkedProfile(profiles.apply(line), width);
         Profile initial = null;
         try {
@@ -70,13 +78,17 @@ final class RoadProfileRecovery {
             if (before != null && repairsRemaining == 0) {
                 Road.LOGGER.info("【整条路的多处路幅修复已达轮次上限】 [ROAD-PROFILE-FOOTPRINT] result=repair_limit pos={}",
                         conflict.repairCenter());
+                recordFootprintFailure(failureOutput, before, conflict);
                 throw failure;
             }
             var landingResult = tryLandings(segments, checkedProfiles, landing, conflict, profile -> true);
             if (landingResult != null) return landingResult;
             var line = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
             int station = repairStation(conflict, line.size());
-            if (station < 0) throw failure;
+            if (station < 0) {
+                recordFootprintFailure(failureOutput, before, conflict);
+                throw failure;
+            }
             Road.LOGGER.info("【纵断面冲突进入地表绕行】 拒绝站={} 限制站={} 修复中心={} 所需高度={} 可达高度={} 类型={}",
                     line.get(conflict.station()), line.get(conflict.limitingStation()), line.get(station),
                     conflict.requiredMinY(), conflict.reachableMaxY(), conflict.reason());
@@ -113,7 +125,7 @@ final class RoadProfileRecovery {
                 // 只把当前已修复的候选留在规划内，继续修下一处旧冲突，最终返回仍验整条路。
                 Road.LOGGER.info("【当前路幅冲突已修复，继续规划其余冲突】 [ROAD-PROFILE-FOOTPRINT] remainingPasses={} stations={}",
                         repairsRemaining - 1, next.segments().size());
-                return solve(next.segments(), width, profiles, landing, search, steepApproach, repairsRemaining - 1);
+                return solve(next.segments(), width, profiles, landing, search, steepApproach, repairsRemaining - 1, failureOutput);
             }
             if (steepApproach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
                     && (conflict.station() == 0 || conflict.station() == line.size() - 1)) {
@@ -124,7 +136,19 @@ final class RoadProfileRecovery {
                 }
             }
             // 留下能在原粗线路上重定位的坐标，下一轮只精采确知失败的局部。
+            recordFootprintFailure(failureOutput, before, conflict);
             throw new ProfileConflict.Rejected(conflict.atRepairCenter(line.get(station)));
+        }
+    }
+
+    private static void recordFootprintFailure(BiConsumer<Profile, ProfileConflict> output,
+            Profile profile, ProfileConflict conflict) {
+        if (profile == null) return;
+        try {
+            output.accept(profile, conflict);
+        } catch (RuntimeException failure) {
+            // 诊断损坏不能覆盖真实规划拒绝，也不能把未通过的路线交付施工。
+            Road.LOGGER.warn("【完整路幅失败快照交接失败】 conflict={} cause={}", conflict, failure.toString());
         }
     }
 
