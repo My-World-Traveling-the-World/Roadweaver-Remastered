@@ -18,6 +18,80 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 同走廊调坡仍经实际纵断面DP和整幅洞身验收，覆盖实测折返形状与真实硬约束。 */
 final class ProfileFootprintHeightRepairTest {
     @Test
+    void equalCenterHeightsStillRepairAnActualInterpolatedTunnelFootprintConflict() {
+        var before = equalCenterFootprintProfile();
+        var clash = RoadProfileRecovery.clashAtNewFootprint(List.of(), before, 5);
+        assertNotNull(clash);
+        assertEquals(5, clash.earlier());
+        assertEquals(17, clash.later());
+        assertEquals(81, before.heights().get(clash.earlier()));
+        assertEquals(81, before.heights().get(clash.later()));
+        var centers = before.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] heights = before.heights().stream().mapToInt(Integer::intValue).toArray();
+        int firstY = net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator.getInterpolatedYNear(
+                clash.column().getX(), clash.column().getZ(), centers, heights, clash.earlier(), 2);
+        int lastY = net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator.getInterpolatedYNear(
+                clash.column().getX(), clash.column().getZ(), centers, heights, clash.later(), 2);
+        assertEquals(79, firstY);
+        assertEquals(81, lastY, "碰撞来自邻站插值，两中心等高仍不足以证明整幅无争用");
+        var road = new net.shiroha233.roadweaver.core.model.RoadData(5, 0, List.of(), List.of(),
+                before.segments(), before.spans(), before.heights(), 17, 42);
+        var calls = new AtomicInteger();
+        var repaired = RoadProfileRecovery.repairFinalFootprint(road, line -> {
+            calls.incrementAndGet();
+            return coveredCorridorProfile(line, -1, -1, -1);
+        }, (line, station, conflict, accept) -> fail("同高平台可以消除插值争用，无须改XY"),
+                (profile, conflict) -> fail("成功候选不应记录终态拒绝"));
+        assertEquals(1, calls.get(), "低中高相同只形成一案，仍走一次原正式DP");
+        assertEquals(java.util.Collections.nCopies(before.segments().size(), 81), repaired.targetY());
+        assertEquals(road.ownerA2dKey(), repaired.ownerA2dKey());
+        assertEquals(road.ownerB2dKey(), repaired.ownerB2dKey());
+        for (int i = 0; i < before.segments().size(); i++) {
+            assertSame(before.segments().get(i), repaired.roadSegmentList().get(i));
+        }
+        assertDoesNotThrow(() -> RoadProfileRecovery.requireFinalFootprint(repaired));
+        assertSame(repaired, RoadProfileRecovery.repairFinalFootprint(repaired,
+                line -> fail("没有真实整幅碰撞时不得凭空改高或重新求解"),
+                (line, station, conflict, accept) -> fail("无碰撞不应改线"),
+                (profile, conflict) -> fail("无碰撞不写拒绝")));
+    }
+
+    @Test
+    void anEqualHeightPlatformRejectionConsumesOnlyOneSharedTrial() {
+        var before = equalCenterFootprintProfile();
+        var clash = RoadProfileRecovery.clashAtNewFootprint(List.of(), before, 5);
+        var conflict = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, clash.later(), clash.earlier(),
+                before.heights().get(clash.later()), before.heights().get(clash.earlier()), clash.column());
+        var budget = new ProfileFootprintHeightRepair.Budget(3);
+        var calls = new AtomicInteger();
+        assertNull(ProfileFootprintHeightRepair.tryCandidates(before, 5, conflict, line -> {
+            calls.incrementAndGet();
+            throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.COVER, 8, 8, 81, 80));
+        }, java.util.function.Function.identity(), budget));
+        assertEquals(1, calls.get(), "同高试案拒绝后也不能重复占用低中高三个名额");
+        assertTrue(budget.take());
+        assertTrue(budget.take());
+        assertFalse(budget.take());
+        assertFalse(unretainedConstraints(before.segments()).pinnedStations()[8]);
+    }
+
+    private static RoadProfileRecovery.Profile equalCenterFootprintProfile() {
+        int[][] turn = {{-1,80,0},{-2,79,0},{-3,79,-1},{-4,79,-2},{-5,79,-3},{-6,80,-3},{-7,80,-2},
+                {-7,81,-1},{-7,81,0},{-6,81,1},{-5,81,2},{-4,81,2},{-3,81,1},{-3,81,0}};
+        var points = new java.util.ArrayList<BlockPos>();
+        for (int z = 6; z >= 1; z--) points.add(new BlockPos(0, 81, z));
+        points.add(new BlockPos(0, 80, 0));
+        for (int[] point : turn) points.add(new BlockPos(point[0], point[1], point[2]));
+        for (int z = -1; z >= -6; z--) points.add(new BlockPos(-3, 81, z));
+        var stations = PathPostProcessor.rasterizeStations(points, 5);
+        var tunnel = new RoadSpan(points.getFirst(), points.getLast(), SpanType.TUNNEL);
+        var draft = new RoadProfileRecovery.Profile(stations, List.of(tunnel), points.stream().map(BlockPos::getY).toList());
+        // 模拟已有合法中心剖面，先按逐站原高程通过正式DP，再交给真实整幅验收发现插值争用。
+        return RoadProfileRecovery.solveRetainingExterior(stations, draft, stations,
+                line -> coveredCorridorProfile(line, -1, -1, -1));
+    }
+
+    @Test
     void metadataInsertedStationsKeepTheExistingFlatDeckWhileNewExteriorStationsStayFree() {
         for (var type : List.of(SpanType.NETWORK_REUSE, SpanType.PROTECTED_GAP, SpanType.JUNCTION_ANCHOR)) {
             var original = PathPostProcessor.rasterizeStations(IntStream.rangeClosed(0, 4)

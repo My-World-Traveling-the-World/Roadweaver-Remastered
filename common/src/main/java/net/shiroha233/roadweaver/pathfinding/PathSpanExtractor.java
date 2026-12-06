@@ -871,7 +871,8 @@ public final class PathSpanExtractor {
         if (spans == null || centers == null || centers.isEmpty()) return;
         int start = Math.max(0, Math.min(waterStart, centers.size() - 1));
         int end = Math.max(start, Math.min(waterEnd, centers.size() - 1));
-        var centerIndex = RoadSpanStationIndex.firstMatch(centers);
+        // 追加首个跨越或仅有同类跨度时无须反查旧端点，延迟到确实裁剪时再建索引。
+        RoadSpanStationIndex centerIndex = null;
         if (type == SpanType.BRIDGE) {
             List<RoadSpan> retained = new ArrayList<>();
             for (RoadSpan existing : spans) {
@@ -879,6 +880,7 @@ public final class PathSpanExtractor {
                     retained.add(existing);
                     continue;
                 }
+                if (centerIndex == null) centerIndex = RoadSpanStationIndex.firstMatch(centers);
                 Integer oldStart = centerIndex.findExact(existing.start());
                 Integer oldEnd = centerIndex.findExact(existing.end());
                 if (oldStart == null || oldEnd == null) {
@@ -912,6 +914,7 @@ public final class PathSpanExtractor {
         remaining.add(new int[]{start, end});
         for (RoadSpan existing : spans) {
             if (existing == null || existing.type() != SpanType.BRIDGE) continue;
+            if (centerIndex == null) centerIndex = RoadSpanStationIndex.firstMatch(centers);
             Integer bridgeStart = centerIndex.findExact(existing.start());
             Integer bridgeEnd = centerIndex.findExact(existing.end());
             if (bridgeStart == null || bridgeEnd == null) continue;
@@ -939,13 +942,16 @@ public final class PathSpanExtractor {
 
     static boolean[] crossingMask(List<RoadSpan> spans, List<BlockPos> centers) {
         boolean[] result = new boolean[centers.size()];
+        RoadSpanStationIndex centerIndex = null;
         for (RoadSpan span : spans) {
             // 涵洞下方留空通水，该站不能又被识别成地表下的隧道。
             if (span.type() != SpanType.BRIDGE && span.type() != SpanType.ROAD_CROSSING
                     && span.type() != SpanType.CULVERT) continue;
-            int start = indexOfXz(centers, span.start());
-            int end = indexOfXz(centers, span.end());
-            if (start < 0 || end < 0) continue;
+            // 一轮掩码共用同一站序索引，不能为每个跨度端点重新分配整路映射。
+            if (centerIndex == null) centerIndex = RoadSpanStationIndex.firstMatch(centers);
+            Integer start = centerIndex.find(span.start());
+            Integer end = centerIndex.find(span.end());
+            if (start == null || end == null) continue;
             for (int i = Math.min(start, end); i <= Math.max(start, end); i++) result[i] = true;
         }
         return result;

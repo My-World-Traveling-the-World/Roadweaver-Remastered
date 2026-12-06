@@ -34,7 +34,7 @@ final class ProfileFootprintHeightRepair {
         if (a < 0 || b < 0 || a >= n || b >= n || a == b) return null;
         int low = Math.min(before.heights().get(a), before.heights().get(b));
         int high = Math.max(before.heights().get(a), before.heights().get(b));
-        if (low == high) return null;
+        // 两中心等高仍可能因邻站插值争用洞壳，同高平台保留一案，由后面的去重共用原额度。
         // 横断面插值会读取前后两站，平台须盖住这些真实取高站，避免只压平碰撞中心。
         int first = Math.max(0, Math.min(a, b) - 2), last = Math.min(n - 1, Math.max(a, b) + 2);
         int[] trials = {low, low + (high - low) / 2, high};

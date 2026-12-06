@@ -2,6 +2,8 @@ package net.shiroha233.roadweaver.pathfinding;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -16,13 +18,16 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.AbstractList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * 管线级证据：相同山体和剖面，缓坡按默认策略保留地表，显式隧道优先仍能出洞；
@@ -34,6 +39,89 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 这与真机唯一的差别是 footprint 采样被中心列代替，不影响判据本身。</p>
  */
 class TunnelPipelineIntegrationTest {
+
+    @Test
+    void crossingMaskBuildsOneIndexForEverySpanAndKeepsCodecLayers() {
+        var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0),
+                new BlockPos(3, 64, 0), new BlockPos(4, 64, 0), new BlockPos(4, 68, 1), new BlockPos(4, 72, 2),
+                new BlockPos(4, 76, 3), new BlockPos(4, 80, 4), new BlockPos(3, 80, 4), new BlockPos(2, 80, 4),
+                new BlockPos(2, 80, 3), new BlockPos(2, 80, 2), new BlockPos(2, 80, 1), new BlockPos(2, 80, 0));
+        var spans = List.of(new RoadSpan(centers.get(0), centers.get(4), SpanType.BRIDGE),
+                new RoadSpan(centers.get(6), centers.get(8), SpanType.ROAD_CROSSING),
+                new RoadSpan(centers.get(10), centers.get(14), SpanType.CULVERT));
+        var counted = new CountedCenters(centers);
+        var mask = PathSpanExtractor.crossingMask(spans, counted);
+        assertEquals(centers.size(), counted.reads, "多跨度一轮只读取一遍中心来建立索引");
+        for (int i = 0; i < mask.length; i++) {
+            assertEquals(i != 5 && i != 9, mask[i], "站=" + i);
+        }
+
+        var placements = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p.atY(0)))).toList();
+        var road = new RoadData(5, 0, List.of(), List.of(), placements, spans,
+                centers.stream().map(BlockPos::getY).toList(), 17, 42);
+        var encoded = RoadData.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, road).getOrThrow();
+        var reopened = RoadData.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, encoded).getOrThrow();
+        assertEquals(road, reopened);
+        var reopenedCenters = new CountedCenters(reopened.roadSegmentList().stream()
+                .map(RoadSegmentPlacement::middlePos).toList());
+        assertArrayEquals(mask, PathSpanExtractor.crossingMask(reopened.spans(), reopenedCenters));
+        assertEquals(centers.size(), reopenedCenters.reads);
+
+        var unused = new CountedCenters(centers);
+        PathSpanExtractor.crossingMask(List.of(new RoadSpan(centers.get(0), centers.get(4), SpanType.TUNNEL)), unused);
+        assertEquals(0, unused.reads, "没有物理跨越时不建立未使用的整路索引");
+    }
+
+    @Test
+    void waterSpanAppendBuildsAnIndexOnlyWhenOldOppositeSpansNeedResolution() {
+        var centers = java.util.stream.IntStream.range(0, 20).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+        for (var type : List.of(SpanType.BRIDGE, SpanType.ROAD_CROSSING)) {
+            var counted = new CountedCenters(centers);
+            var spans = new ArrayList<>(List.of(new RoadSpan(centers.get(10), centers.get(14), SpanType.TUNNEL)));
+            PathSpanExtractor.appendNormalizedWaterSpan(spans, counted, 0, 3, type);
+            assertEquals(2, counted.reads, "没有待裁剪的旧跨越时只取新跨度两端 " + type);
+            assertEquals(new RoadSpan(centers.get(0), centers.get(3), type), spans.getLast());
+
+            var opposite = type == SpanType.BRIDGE ? SpanType.ROAD_CROSSING : SpanType.BRIDGE;
+            counted = new CountedCenters(centers);
+            spans = new ArrayList<>(List.of(new RoadSpan(centers.get(10), centers.get(12), opposite),
+                    new RoadSpan(centers.get(14), centers.get(16), opposite)));
+            PathSpanExtractor.appendNormalizedWaterSpan(spans, counted, 0, 3, type);
+            assertEquals(centers.size() + 2, counted.reads, "多个旧跨度解析共用一份索引 " + type);
+        }
+    }
+
+    @Test
+    void sharedCrossingIndexRetainsDriftFallbackAndRejectsUnresolvedHintDuplicates() {
+        var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0));
+        var drifted = new RoadSpan(new BlockPos(0, 60, 0), new BlockPos(2, 60, 0), SpanType.CULVERT);
+        assertArrayEquals(new boolean[]{true, true, true}, PathSpanExtractor.crossingMask(List.of(drifted), centers),
+                "共享索引仍保留原有同列漂移回退");
+        var duplicate = List.of(new BlockPos(0, 150, 0), new BlockPos(1, 150, 0), new BlockPos(0, 150, 0));
+        var ambiguous = new RoadSpan(duplicate.get(1), new BlockPos(0, 150, 0), SpanType.BRIDGE);
+        assertThrows(ProfileConflict.Rejected.class, () -> PathSpanExtractor.crossingMask(List.of(ambiguous), duplicate),
+                "共享索引不能让失去原引用的重复提示端点静默落到第一条路腿");
+    }
+
+    private static final class CountedCenters extends AbstractList<BlockPos> {
+        private final List<BlockPos> values;
+        private int reads;
+
+        private CountedCenters(List<BlockPos> values) {
+            this.values = values;
+        }
+
+        @Override
+        public BlockPos get(int index) {
+            reads++;
+            return values.get(index);
+        }
+
+        @Override
+        public int size() {
+            return values.size();
+        }
+    }
 
     @Test void insertedHintDuplicatesKeepTheFutureWaterSpanInItsOwnStationRange() {
         var original=List.of(new BlockPos(0,150,0),new BlockPos(4,150,0),new BlockPos(4,150,4),
