@@ -80,8 +80,9 @@ final class InitialNetworkAttachment {
                 if (compareDirect && !worthReplacing(directLength, lowerBound, candidate.donorLength())) continue;
                 if (occupied.add(PlannedPathKey.of(candidate.branch()))) proposed.add(candidate);
             }
-            LOGGER.info("【开局规划借道筛选】 [ROAD-ATTACH-OPTIONS] from={} to={} donors={} eligible={} submitted={}",
-                    edge.from(), edge.to(), donors.size(), options.size(), proposed.size() - before);
+            LOGGER.info("【开局规划借道筛选】 [ROAD-ATTACH-OPTIONS] from={} to={} donors={} eligible={} submitted={} directAvailable={} economicFilter={}",
+                    edge.from(), edge.to(), donors.size(), options.size(), proposed.size() - before, compareDirect,
+                    compareDirect ? "compare_actual_direct" : "connectivity_first");
         }
         if (proposed.isEmpty()) return Map.of();
         var branches = proposed.stream().map(Candidate::branch).toList();
@@ -252,7 +253,6 @@ final class InitialNetworkAttachment {
         // 站序方向以实测两端判定，存档所有者的顺序不能代替施工站序。
         boolean goalAtStart = distance(stations.getFirst().middlePos(), goal) < distance(stations.getLast().middlePos(), goal);
         double remaining = 0;
-        double direct = distance(source, goal);
         for (int offset = 0, last = stations.size() - 1; offset <= last; offset++) {
             int i = goalAtStart ? offset : last - offset;
             BlockPos center = stations.get(i).middlePos();
@@ -262,7 +262,7 @@ final class InitialNetworkAttachment {
                     || distance(center, source) < 8) continue;
             BlockPos anchor = center.atY(road.targetY().get(i));
             double newLength = distance(source, anchor);
-            if (newLength + remaining > direct * 1.75 || newLength >= direct) continue;
+            // 直达失败时应先争取连通；只有存在可通的直达成稿，外层才按其实际长度比较工程量。
             if (!AttachmentSeamProfile.donorHasFullApproach(road, i, seamMask)
                     || !AttachmentSeamProfile.donorAnchorIsStable(road, i)) continue;
             // 以原路所有者键和实际定稿高度分别验收，避免把坐标对象携带的地表 Y 当成路面。

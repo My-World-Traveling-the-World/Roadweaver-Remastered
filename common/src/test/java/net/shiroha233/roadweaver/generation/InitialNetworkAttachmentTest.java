@@ -166,6 +166,51 @@ class InitialNetworkAttachmentTest {
         assertEquals(4, InitialNetworkConnectivity.summarize(List.of(main, spur), junctions, c).spawnComponent());
     }
 
+    @Test void failedDirectRouteCanUseAFartherAnchorBeyondStraightLineDetourLimits() {
+        var source = b.south(20);
+        var edge = new StructureConnection(source, b, ConnectionStatus.PLANNED);
+        var donor = mainRoad(x -> 75, List.of());
+        var options = InitialNetworkAttachment.candidates(edge, List.of(donor), Set.of(), 64);
+        assertEquals(3, options.size());
+        var nearest = options.getFirst();
+        var farther = options.get(1);
+        double straightLength = Math.sqrt(source.distSqr(b));
+        double branchLowerBound = Math.sqrt(source.distSqr(farther.anchor().atY(0)));
+        assertTrue(source.distSqr(nearest.anchor().atY(0)) < source.distSqr(farther.anchor().atY(0)));
+        assertTrue(branchLowerBound >= straightLength);
+        assertTrue(branchLowerBound + farther.donorLength() > straightLength * 1.75);
+
+        var nearestKey = PlannedPathKey.of(nearest.branch());
+        var fartherKey = PlannedPathKey.of(farther.branch());
+        var originalKey = PlannedPathKey.of(edge);
+        var failure = RoadGenerationService.InitialTaskResult.FAILED;
+        var success = RoadGenerationService.InitialTaskResult.COMPLETED;
+        var conflict = new net.shiroha233.roadweaver.core.model.ProfileConflict(
+                net.shiroha233.roadweaver.core.model.ProfileConflict.Reason.LOCKED_HEIGHT, 2, 0, 75, 72);
+        var fartherRoad = completeBranch(farther);
+        assertTrue(net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.validateFinalRoad(fartherRoad).valid());
+        var drafts = Map.of(
+                nearestKey, new InitialGenManager.GenResult(nearestKey, nearest.branch(), failure, null, conflict),
+                fartherKey, new InitialGenManager.GenResult(fartherKey, farther.branch(), success, fartherRoad));
+        var failedDirect = Map.of(originalKey, new InitialGenManager.GenResult(originalKey, edge, failure, null, conflict));
+        var selected = InitialNetworkAttachment.selectCandidates(options, drafts, failedDirect);
+        assertEquals(Map.of(originalKey, farther), selected);
+        assertEquals(Set.of(originalKey), InitialNetworkAttachment.discardAlternatives(
+                List.of(donor, fartherRoad), selected.values(), id -> fail("同批主路无需读盘")));
+        assertEquals(Set.of(fartherKey), InitialNetworkAttachment.rejectUnconnected(
+                List.of(fartherRoad), selected.values(), id -> null));
+
+        // 可通直达仍使用实际工程量比较，放开远接点不应让较贵借道取代这条短直路。
+        var directStations = IntStream.rangeClosed(0, 20).mapToObj(offset -> {
+            var pos = source.north(offset);
+            return new RoadSegmentPlacement(pos, List.of(pos.west(), pos, pos.east()));
+        }).toList();
+        var direct = new RoadData(3, 0, List.of(), List.of(), directStations, List.of(),
+                Collections.nCopies(directStations.size(), 75), PlanningUtils.pos2dKey(source), PlanningUtils.pos2dKey(b));
+        var completedDirect = Map.of(originalKey, new InitialGenManager.GenResult(originalKey, edge, success, direct));
+        assertTrue(InitialNetworkAttachment.selectCandidates(options, drafts, completedDirect).isEmpty());
+    }
+
     @Test void sameAnchorDoesNotHideOverlappingRoadSurfacesAtDifferentHeights() {
         var donor = mainRoad(x -> 75, List.of());
         var candidate = InitialNetworkAttachment.candidates(original, List.of(donor), Set.of(), 64).getFirst();
@@ -239,12 +284,13 @@ class InitialNetworkAttachmentTest {
     private RoadData completeBranch(InitialNetworkAttachment.Candidate candidate) {
         // 让成功的夹具确实从 C 铺到接点，便于检查发布分量而不是只凭伪造所有者编号。
         var anchor = candidate.anchor();
+        var source = candidate.branch().from();
         var stations = new ArrayList<RoadSegmentPlacement>();
-        int sign = Integer.signum(anchor.getX() - c.getX());
-        for (int x = c.getX(); x != anchor.getX(); x += sign) {
-            stations.add(station(new BlockPos(x, 0, c.getZ())));
+        int sign = Integer.signum(anchor.getX() - source.getX());
+        for (int x = source.getX(); x != anchor.getX(); x += sign) {
+            stations.add(station(new BlockPos(x, 0, source.getZ())));
         }
-        for (int z = c.getZ(); z >= anchor.getZ(); z--) {
+        for (int z = source.getZ(); z >= anchor.getZ(); z--) {
             var pos = new BlockPos(anchor.getX(), 0, z);
             stations.add(new RoadSegmentPlacement(pos, List.of(pos.west(), pos, pos.east())));
         }
