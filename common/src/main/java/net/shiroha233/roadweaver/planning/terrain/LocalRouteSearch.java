@@ -23,12 +23,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.PriorityQueue;
 import java.util.function.Predicate;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -480,26 +478,23 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         if (roadWidth > 0) LOGGER.info("【局部候选启发权重】 [ROAD-LOCAL-HEURISTIC] profilePerTwo={} weight={}",
                 profilePerTwo, searchHeuristicWeight);
 
-        PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
-        Map<StateKey, Double> best = new HashMap<>();
         Node first = new Node(startX, startY, startZ, -1, 0.0D, 0.0D, 0,
                 allowTunnel && roadWidth > 0 ? pinnedTunnelHeuristic(
                         heuristic(startX, startZ, goalX, goalZ), startY, goalY, step, profilePerTwo)
                         * searchHeuristicWeight
                         : heuristic(startX, startZ, goalX, goalZ) * searchHeuristicWeight, null);
-        open.add(first);
-        best.put(first.key(), 0.0D);
+        var frontiers = new LocalCandidateFrontiers(first, goalX, goalZ, profilePerTwo >= 0 && accept != null,
+                expandedStateLimit, searchDeadlineNanos);
         int expanded = 0;
         int footprintPruned = 0;
         int footprintDeferred = 0;
         int[] foldTriggers = new int[1];
         int gradePruned = 0;
         var rejectedPaths = accept == null ? null : new ArrayList<List<BlockPos>>(3);
-        while (!open.isEmpty() && expanded < expandedStateLimit
-                && System.nanoTime() < searchDeadlineNanos) {
-            Node current = open.poll();
-            Double known = best.get(current.key());
-            if (known == null || current.cost() > known + 0.0001D) continue;
+        while (expanded < expandedStateLimit && System.nanoTime() < searchDeadlineNanos
+                && frontiers.prepare(expanded, System.nanoTime())) {
+            Node current = frontiers.poll();
+            if (!frontiers.current(current)) continue;
             if (current.x() == goalX && current.z() == goalZ && (!pinnedEndpoints || current.y() == goalY)) {
                 List<BlockPos> route = reconstruct(current);
                 route.set(0, start);
@@ -507,12 +502,17 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 if (accept != null) {
                     if (rejectedPaths.contains(route)) continue;
                     boolean accepted = accept.test(route);
-                    LOGGER.info("【局部候选完整规划验收】 [ROAD-LOCAL-CANDIDATE] candidate={} tunnel={} width={} stations={} expanded={} accepted={}",
-                            rejectedPaths.size() + 1, allowTunnel, roadWidth, route.size(), expanded, accepted);
+                    LOGGER.info("【局部候选完整规划验收】 [ROAD-LOCAL-CANDIDATE] candidate={} objective={} tunnel={} width={} stations={} length={} engineeringCost={} expanded={} accepted={}",
+                            rejectedPaths.size() + 1, frontiers.objective(), allowTunnel, roadWidth, route.size(),
+                            routeLength(route), current.cost(), expanded, accepted);
                     if (!accepted) {
                         rejectedPaths.add(List.copyOf(route));
-                        // 保留原队列和同一预算，首条几何可达不等于已通过整路剖面。
-                        if (rejectedPaths.size() < 3) continue;
+                        // 正式候选仍共三次验收；首条拒绝后在原额度内预留一次不同目标父链。
+                        if (rejectedPaths.size() < 3) {
+                            frontiers.rejected(expanded, System.nanoTime());
+                            continue;
+                        }
+                        frontiers.finish("candidate_limit", expanded);
                         LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
                         recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel, localStructureDetour,
                                 searchStartedAt, false, true, prunedByLength, "candidate_limit");
@@ -522,6 +522,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                     }
                 }
                 LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
+                frontiers.finish("found", expanded);
                 recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
                         localStructureDetour, searchStartedAt, true, false, prunedByLength);
                 // 0.9.059（③）：长度上界诊断（cap 与这条路的实际长度、弦长同框）。
@@ -533,6 +534,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 return route;
             }
             expanded++;
+            frontiers.expanded();
             if ((expanded & 2047) == 0) {
                 // 0.9.001：原循环体内完全没有中断检查 —— 建路 worker 被取消后这条 A*
                 // 仍会跑满 90 000 次展开（真机 95 秒）。语义与同文件
@@ -667,21 +669,20 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 int incomingRise = profilePerTwo < 0 ? 0 : nextY - current.y()
                         - Math.round((float) (nextY - current.y()) * (stationParts - 1) / stationParts);
                 StateKey state = new StateKey(nextX, nextY, nextZ, direction, incomingRise);
-                Double old = best.get(state);
-                if (old != null && old <= nextCost) continue;
+                if (!frontiers.improves(state, nextCost, nextLength)) continue;
                 double remainingHeuristic = allowTunnel && roadWidth > 0
                         ? pinnedTunnelHeuristic(remaining, nextY, goalY, step, profilePerTwo) : remaining;
                 Node next = new Node(nextX, nextY, nextZ, direction, nextCost, nextLength,
                         nextWetRun, nextCost + remainingHeuristic * searchHeuristicWeight, current, incomingRise);
-                best.put(state, nextCost);
-                open.add(next);
+                frontiers.offer(next);
                 }
             }
         }
         // 状态键没有完整父链；队列耗尽只说明本次搜索未交付，不代表所有折返走法都已排除。
         // 状态或墙钟额度中断仍返回 null 交回上层换方案，诊断必须保留本次停止原因。
         // 队列尚有状态即为额度中断，状态上限与墙钟上限都不能被陆路闸门当作确实无路。
-        boolean budgetExhausted = !open.isEmpty();
+        boolean budgetExhausted = frontiers.hasWork();
+        frontiers.finish(budgetExhausted ? "budget_exhausted" : "queue_empty", expanded);
         LAST_SEARCH_BUDGET_EXHAUSTED.set(budgetExhausted);
         recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
                 localStructureDetour, searchStartedAt, false, budgetExhausted, prunedByLength);

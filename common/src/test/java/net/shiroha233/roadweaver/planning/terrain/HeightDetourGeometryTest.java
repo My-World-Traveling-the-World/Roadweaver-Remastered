@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -69,6 +70,168 @@ final class HeightDetourGeometryTest {
                 assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 1).getY()) <= 1);
                 if (i >= 2) assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 2).getY()) <= 1,
                         "实际两格距离的普通接坡不能连升两格 " + dense);
+            }
+        }
+    }
+
+    @Test
+    void anOpenClimbingWindowKeepsTheShorterRouteAfterTheCheaperVIsRejected() throws ReflectiveOperationException {
+        var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 76, 0));
+        for (int step : new int[]{2, 4}) {
+            var seen = new java.util.ArrayList<List<BlockPos>>();
+            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84),
+                    new PathfindingCostConfig(), 12, (from, to) -> false, step, true, 0, null, 64, null,
+                    false, 3, 1, candidate -> {
+                        seen.add(List.copyOf(candidate));
+                        return AccurateGradeRepairPlanner.routeLength(candidate) <= 16.001D;
+                    });
+            assertNotNull(route, "开放窗口的合法直路不能被更便宜的V形占满候选，step=" + step);
+            assertEquals(2, seen.size(), "造价候选被拒后，第二个正式验收留给独立长度目标");
+            assertTrue(AccurateGradeRepairPlanner.routeLength(seen.getFirst()) > 20);
+            assertEquals(16.0D, AccurateGradeRepairPlanner.routeLength(route), 1.0E-9D);
+            assertTrue(route.stream().allMatch(p -> p.getZ() == 0));
+            assertEquals(path.getFirst(), route.getFirst());
+            assertEquals(path.getLast(), route.getLast());
+            assertOrdinaryUnitGrade(route);
+            assertTrue(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=found"));
+        }
+    }
+
+    @Test
+    void rejectingTheLengthCandidateResumesTheOriginalCostQueueForTheThirdValidation() throws ReflectiveOperationException {
+        var seen = new java.util.ArrayList<List<BlockPos>>();
+        var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 76, 0));
+        var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84),
+                new PathfindingCostConfig(), 12, (from, to) -> false, 2, true, 0, null, 64, null,
+                false, 3, 1, candidate -> {
+                    seen.add(List.copyOf(candidate));
+                    return seen.size() == 3;
+                });
+        assertNotNull(route);
+        assertEquals(3, seen.size());
+        assertEquals(3, new java.util.HashSet<>(seen).size());
+        assertEquals(16.0D, AccurateGradeRepairPlanner.routeLength(seen.get(1)), 1.0E-9D);
+        assertTrue(AccurateGradeRepairPlanner.routeLength(route) > 20, "长度方案也失败后仍能继续原有造价候选");
+        assertEquals(seen.getLast(), route);
+        SearchBudgetPolicy.consumeLocalSearchDiag();
+    }
+
+    @Test
+    void lengthCandidatesUseTheSameProtectedEdgesAndOrdinaryGradeChecks() throws ReflectiveOperationException {
+        var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 76, 0));
+        for (int step : new int[]{2, 4}) {
+            AccurateGradeRepairPlanner.EdgeObstacle blocked = (from, to) -> from.getX() == 8 && from.getZ() == 0
+                    || to.getX() == 8 && to.getZ() == 0;
+            var seen = new java.util.ArrayList<List<BlockPos>>();
+            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84),
+                    new PathfindingCostConfig(), 12, blocked, step, true, 0, null, 64, null,
+                    false, 3, 1, candidate -> {
+                        seen.add(List.copyOf(candidate));
+                        for (int i = 1; i < candidate.size(); i++) {
+                            assertFalse(blocked.blocked(candidate.get(i - 1), candidate.get(i)));
+                        }
+                        assertOrdinaryUnitGrade(candidate);
+                        return seen.size() == 2;
+                    });
+            assertNotNull(route);
+            assertEquals(2, seen.size());
+            assertTrue(AccurateGradeRepairPlanner.routeLength(route) > 16, "直路被保护列挡住后必须按真实边绕开");
+            assertTrue(AccurateGradeRepairPlanner.routeLength(route)
+                    < AccurateGradeRepairPlanner.routeLength(seen.getFirst()));
+            assertEquals(path.getFirst(), route.getFirst());
+            assertEquals(path.getLast(), route.getLast());
+            SearchBudgetPolicy.consumeLocalSearchDiag();
+        }
+    }
+
+    @Test
+    void duplicateRoutesDoNotConsumeTheThreeSharedFormalValidations() throws ReflectiveOperationException {
+        Boolean previous = AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get();
+        try {
+            var seen = new java.util.ArrayList<List<BlockPos>>();
+            var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 68, 0));
+            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84),
+                    new PathfindingCostConfig(), 6, (from, to) -> false, 2, true, 0, null, 64, null,
+                    false, 3, 1, candidate -> {
+                        assertFalse(seen.contains(candidate), "长度目标再次遇到首条路线时不能重复调用整路终验");
+                        seen.add(List.copyOf(candidate));
+                        return false;
+                    });
+            assertNull(route);
+            assertEquals(3, seen.size());
+            assertTrue(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=candidate_limit"));
+            assertEquals(Boolean.TRUE, AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get());
+        } finally {
+            SearchBudgetPolicy.consumeLocalSearchDiag();
+            if (previous == null) {
+                AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.remove();
+            } else {
+                AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(previous);
+            }
+        }
+    }
+
+    @Test
+    void independentLengthStatesKeepShorterParentsAndUseEngineeringCostOnlyForLengthTies() {
+        var first = new AccurateGradeRepairPlanner.Node(0, 68, 0, -1, 0, 0, 0, 0, null);
+        var costParent = new AccurateGradeRepairPlanner.Node(8, 72, 0, 0, 100, 20, 0, 100, first);
+        var frontiers = new LocalCandidateFrontiers(first, 16, 0, true, 100, 1_000L);
+        assertEquals(first, frontiers.poll());
+        frontiers.offer(costParent);
+        assertFalse(frontiers.improves(costParent.key(), 120, 16), "原造价表会丢掉更短但较贵的同状态父链");
+        frontiers.rejected(20, 200L);
+        assertEquals("horizontal_length", frontiers.objective());
+        assertEquals(first, frontiers.poll());
+        assertTrue(frontiers.improves(costParent.key(), 120, 16));
+        var shorter = new AccurateGradeRepairPlanner.Node(8, 72, 0, 0, 120, 16, 0, 120, first);
+        frontiers.offer(shorter);
+        assertFalse(frontiers.improves(shorter.key(), 130, 16));
+        assertTrue(frontiers.improves(shorter.key(), 110, 16));
+        var cheaperTie = new AccurateGradeRepairPlanner.Node(8, 72, 0, 0, 110, 16, 0, 110, first);
+        frontiers.offer(cheaperTie);
+        assertFalse(frontiers.current(shorter));
+        assertTrue(frontiers.current(cheaperTie));
+        frontiers.rejected(30, 300L);
+        assertEquals("engineering_cost", frontiers.objective());
+        assertSame(costParent, frontiers.poll(), "恢复时不能清空或重建原造价父链");
+        assertFalse(frontiers.improves(costParent.key(), 120, 16));
+    }
+
+    @Test
+    void theLengthSliceUsesHalfTheRemainingStatesAndTimeAndCanOnlyStartOnce() {
+        var first = new AccurateGradeRepairPlanner.Node(0, 68, 0, -1, 0, 0, 0, 0, null);
+        for (String stop : List.of("state", "wall", "queue")) {
+            var frontiers = new LocalCandidateFrontiers(first, 16, 0, true, 100, 1_000L);
+            assertEquals(first, frontiers.poll());
+            var paused = new AccurateGradeRepairPlanner.Node(2, 69, 0, 0, 10, 2, 0, 10, first);
+            frontiers.offer(paused);
+            frontiers.rejected(20, 200L);
+            assertTrue(frontiers.prepare(59, 599L));
+            assertEquals("horizontal_length", frontiers.objective());
+            if (stop.equals("state")) {
+                assertTrue(frontiers.prepare(60, 599L));
+            } else if (stop.equals("wall")) {
+                assertTrue(frontiers.prepare(21, 600L));
+            } else {
+                assertEquals(first, frontiers.poll());
+                assertTrue(frontiers.prepare(21, 300L));
+            }
+            assertEquals("engineering_cost", frontiers.objective());
+            assertSame(paused, frontiers.poll());
+            frontiers.rejected(61, 700L);
+            assertEquals("engineering_cost", frontiers.objective(), "正式验收仍共三次，不能为每次拒绝重开长度额度");
+        }
+        var legacy = new LocalCandidateFrontiers(first, 16, 0, false, 100, 1_000L);
+        legacy.rejected(20, 200L);
+        assertEquals("engineering_cost", legacy.objective());
+    }
+
+    private static void assertOrdinaryUnitGrade(List<BlockPos> route) {
+        var dense = net.shiroha233.roadweaver.postprocess.PathPostProcessor.densifyStationGaps(route, 1);
+        for (int i = 1; i < dense.size(); i++) {
+            assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 1).getY()) <= 1);
+            if (i >= 2) {
+                assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 2).getY()) <= 1);
             }
         }
     }
