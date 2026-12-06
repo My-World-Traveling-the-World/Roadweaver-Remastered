@@ -1,4 +1,4 @@
-/* 文件职责：在 Fabric 服务端关卡准备阶段触发 RoadWeaver 初始化。 */
+/* 文件职责：接线 Fabric 服务端道路初始化，并按需观测完整 Tick 调用耗时。 */
 package net.shiroha233.roadweaver.mixin.fabric;
 
 // 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
@@ -12,7 +12,12 @@ import net.shiroha233.roadweaver.compat.RoadRiverStartupProbe;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.runtime.ServerTickTimingStats;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import java.util.function.BooleanSupplier;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -26,6 +31,26 @@ import org.slf4j.LoggerFactory;
 @Mixin(MinecraftServer.class)
 public abstract class MinecraftServerMixin {
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver");
+    @Unique private final ServerTickTimingStats roadweaver$serverTickTimings = ServerTickTimingStats.createIfEnabled();
+
+    @WrapOperation(method = "runServer", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/server/MinecraftServer;tickServer(Ljava/util/function/BooleanSupplier;)V"),
+            require = 1, allow = 1)
+    private void roadweaver$measureCompleteTick(MinecraftServer server, BooleanSupplier hasTimeLeft,
+            Operation<Void> original) {
+        if (roadweaver$serverTickTimings == null) {
+            original.call(server, hasTimeLeft);
+            return;
+        }
+        // 在调用外侧收尾，Fabric 的全部 END 回调和单人服覆盖方法均已同步结束。
+        roadweaver$serverTickTimings.measureTick(() -> original.call(server, hasTimeLeft));
+    }
+
+    @Inject(method = "stopServer", at = @At("HEAD"))
+    private void roadweaver$flushCompleteTickTimings(CallbackInfo ci) {
+        if (roadweaver$serverTickTimings != null) roadweaver$serverTickTimings.flush();
+    }
+
     @Inject(method = "prepareLevels", at = @At("HEAD"))
     private void roadweaver$preloadBeforePrepareLevels(ChunkProgressListener listener, CallbackInfo ci) {
         MinecraftServer server = (MinecraftServer)(Object)this;

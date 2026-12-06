@@ -581,6 +581,7 @@ public final class RoadJUnitRegressionSuite {
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.terrain.InitialBandHandoffTest"),
                 // 停服终态必须随全量执行，避免只在定向任务中通过。
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.runtime.TaskLifecycleTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.runtime.ServerTickTimingStatsTest"),
                 // 分配前校验必须随全量运行，避免大范围异常被整型溢出伪装成小请求。
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.metric.GridLayoutTest"),
                 // 压缩状态必须与冻结的整场版本对拍场值和终态拓扑。
