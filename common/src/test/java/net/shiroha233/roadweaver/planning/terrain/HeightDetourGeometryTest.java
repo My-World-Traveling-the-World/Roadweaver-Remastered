@@ -21,6 +21,27 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class HeightDetourGeometryTest {
+    @Test void mountainTunnelBudgetHonorsExplicitStatesWithoutUsingTheBuildingCap() {
+        var planning = ConfigService.get().planning();
+        int previous = planning.gradeRepairWindowStateLimit();
+        try {
+            planning.setGradeRepairWindowStateLimit(360_000);
+            assertEquals(360_000, SearchBudgetPolicy.expandedStateLimit(50_000, true, 2, false));
+            assertEquals(360_000, SearchBudgetPolicy.expandedStateLimit(1, true, 1, false));
+            assertEquals(24_000, SearchBudgetPolicy.expandedStateLimit(50_000, true, 1, true),
+                    "建筑逐格绕行继续使用独立额度");
+            planning.setGradeRepairWindowStateLimit(90_000);
+            assertEquals(90_000, SearchBudgetPolicy.expandedStateLimit(1, true, 1, false));
+            assertEquals(240_000, SearchBudgetPolicy.expandedStateLimit(50_000, true, 2, false),
+                    "按地形列数自动推导的额度继续封顶");
+            planning.setGradeRepairWindowStateLimit(999_999);
+            assertEquals(500_000, SearchBudgetPolicy.expandedStateLimit(1, true, 2, false),
+                    "显式预算仍须服从已有配置范围");
+        } finally {
+            planning.setGradeRepairWindowStateLimit(previous);
+        }
+    }
+
     @Test void localProfileSearchContinuesAfterTheFirstCompleteRouteIsRejected() throws ReflectiveOperationException {
         var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 68, 0));
         var seen = new java.util.ArrayList<List<BlockPos>>();

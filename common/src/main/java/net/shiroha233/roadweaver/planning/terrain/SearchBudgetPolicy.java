@@ -443,9 +443,9 @@ final class SearchBudgetPolicy {
         int verticalStep = Math.max(1, Math.min(2, horizontalStep));
         int verticalLevels = tunnelDepthBlocks() / verticalStep + 1;
         long requested = Math.max(0L, (long) sampledColumns) * verticalLevels;
-        int limit = (int) Math.min(MAX_TUNNEL_EXPANDED_STATES,
-                Math.max(base, requested));
-        return horizontalStep == 1 ? Math.min(MAX_EXACT_BUILDING_EXPANDED_STATES, limit) : limit;
+        // 24万仅限制按地形列数自动推导的额度；玩家明确给的额度不能再被旧默认硬上限压回。
+        // 建筑逐格绕行已在上面的独立分支限流，普通山路不能误用建筑的2.4万状态上限。
+        return (int) Math.max(base, Math.min(MAX_TUNNEL_EXPANDED_STATES, requested));
     }
 
     static int repairWindowStateLimit() {

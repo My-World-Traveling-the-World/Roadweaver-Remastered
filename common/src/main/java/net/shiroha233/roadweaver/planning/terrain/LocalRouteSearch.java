@@ -343,6 +343,9 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             expandedStateLimit = expandedStateLimit / 4;
             searchDeadlineNanos = searchStartedAt + repairWindowBudgetNanos() / 4L;
         }
+        if (roadWidth > 0) LOGGER.info("【完整路幅局部搜索实际预算】 [ROAD-LOCAL-BUDGET] configuredStates={} effectiveStates={} budgetMs={} step={} tunnel={} building={} landGate={} sampledColumns={}",
+                repairWindowStateLimit(), expandedStateLimit, (searchDeadlineNanos - searchStartedAt) / 1_000_000L,
+                step, allowTunnel, localStructureDetour, wetBlocked, requests.size());
         // 0.9.009 / 0.9.011：临河与过水代价参数（每搜索读一次配置，不在展开循环里读）
         double waterBase = 200.0D;
         double waterPerStation = 150.0D;
