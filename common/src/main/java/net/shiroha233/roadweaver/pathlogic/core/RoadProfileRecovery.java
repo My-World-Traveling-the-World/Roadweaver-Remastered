@@ -22,12 +22,15 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 
 /** 在道路落盘前复算替代线；冲突见证对应的是当次站序，不能只把两个索引交给别的路线。 */
 final class RoadProfileRecovery {
     private static final int MAX_FOOTPRINT_REPAIRS = 8;
     record Profile(List<RoadSegmentPlacement> segments, List<RoadSpan> spans, List<Integer> heights) {}
+    private record RetainedHeights(List<BlockPos> centers, int[] heights, boolean[] fixed, boolean[] wholeStepPairs) {}
+    private static final ThreadLocal<RetainedHeights> RETAINED_HEIGHTS = new ThreadLocal<>();
 
     @FunctionalInterface
     interface Search {
@@ -104,7 +107,7 @@ final class RoadProfileRecovery {
                 var rebuilt = rebuildLocalCandidate(searchLine, segments, candidate, width);
                 if (rebuilt.isEmpty() || sameGeometry(segments, rebuilt)) return false;
                 try {
-                    var result = profiles.apply(rebuilt);
+                    var result = solveRetainingExterior(segments, before, rebuilt, profiles);
                     if (before == null) checkedProfile(result, width);
                     else {
                         var clash = localFootprintClash(before, result, width, conflict.repairCenter());
@@ -148,6 +151,74 @@ final class RoadProfileRecovery {
             recordFootprintFailure(failureOutput, before, conflict);
             throw new ProfileConflict.Rejected(conflict.atRepairCenter(line.get(station)));
         }
+    }
+
+    static Profile solveRetainingExterior(List<RoadSegmentPlacement> original, Profile before,
+            List<RoadSegmentPlacement> candidate, Function<List<RoadSegmentPlacement>, Profile> solve) {
+        if (before == null) return solve.apply(candidate);
+        int prefix = 0, suffix = 0;
+        while (prefix < Math.min(original.size(), candidate.size())
+                && sameColumn(original.get(prefix).middlePos(), candidate.get(prefix).middlePos())) prefix++;
+        while (suffix < Math.min(original.size() - prefix, candidate.size() - prefix)
+                && sameColumn(original.get(original.size() - suffix - 1).middlePos(),
+                        candidate.get(candidate.size() - suffix - 1).middlePos())) suffix++;
+        int[] previous = new int[candidate.size()];
+        java.util.Arrays.fill(previous, -1);
+        for (int i = 0; i < prefix; i++) previous[i] = i;
+        for (int i = 0; i < suffix; i++) previous[candidate.size() - i - 1] = original.size() - i - 1;
+        int[] heights = new int[candidate.size()];
+        boolean[] fixed = new boolean[candidate.size()];
+        boolean[] wholeStepPairs = new boolean[Math.max(0, candidate.size() - 2)];
+        int count = 0;
+        for (int i = 0; i < candidate.size(); i++) {
+            int old = previous[i];
+            if (old < 0) continue;
+            heights[i] = before.heights().get(old);
+            fixed[i] = true;
+            count++;
+            // 只沿用已定稿、连续三站都未改动的整格许可，新候选仍须单独取得豁免。
+            if (i >= 2 && old >= 2 && fixed[i - 1] && fixed[i - 2]
+                    && previous[i - 1] == old - 1 && previous[i - 2] == old - 2
+                    && original.get(old).steepGrade() && original.get(old - 1).steepGrade() && original.get(old - 2).steepGrade()) {
+                wholeStepPairs[i - 2] = true;
+            }
+        }
+        var enclosing = RETAINED_HEIGHTS.get();
+        // 同一候选的预览、正式DP和施工回落同步执行，按本线程作用域共享锁高，结束立即恢复。
+        RETAINED_HEIGHTS.set(new RetainedHeights(candidate.stream().map(RoadSegmentPlacement::middlePos).toList(),
+                heights, fixed, wholeStepPairs));
+        Road.LOGGER.info("【局部重算锁定窗口外定稿高程】 [ROAD-PROFILE-PINS] stations={} retained={}", candidate.size(), count);
+        try {
+            return solve.apply(candidate);
+        } finally {
+            if (enclosing == null) RETAINED_HEIGHTS.remove();
+            else RETAINED_HEIGHTS.set(enclosing);
+        }
+    }
+
+    static boolean[] retainedWholeStepPairs(List<BlockPos> centers) {
+        var retained = RETAINED_HEIGHTS.get();
+        if (retained == null || !retained.centers().equals(centers)) return null;
+        for (boolean permitted : retained.wholeStepPairs()) if (permitted) return retained.wholeStepPairs().clone();
+        return null;
+    }
+
+    static ProfileDpSource.Constraints retainHeightConstraints(List<BlockPos> centers, ProfileDpSource.Constraints constraints) {
+        var retained = RETAINED_HEIGHTS.get();
+        if (retained == null || !retained.centers().equals(centers)) return constraints;
+        int[] pin = constraints.pin().clone();
+        boolean[] fixed = constraints.pinnedStations().clone();
+        for (int i = 0; i < fixed.length; i++) {
+            if (!retained.fixed()[i]) continue;
+            if (fixed[i] && pin[i] != retained.heights()[i]) {
+                throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT,
+                        i, i, pin[i], retained.heights()[i]));
+            }
+            pin[i] = retained.heights()[i];
+            fixed[i] = true;
+        }
+        return new ProfileDpSource.Constraints(pin,
+                constraints.mustBeCovered(), constraints.minCover(), constraints.deckFloor(), fixed);
     }
 
     static List<RoadSegmentPlacement> rebuildLocalCandidate(List<BlockPos> source,

@@ -208,14 +208,17 @@ final class TargetProfileSolver {
             LOGGER.warn("【桥面下界采样失败，本次不施加该下界】 " + "RoadWeaver profile deckFloor sampling failed, using no lower bound: {}",
                     deckFailure.toString());
         }
-        var constraints = new ProfileDpSource.Constraints(pin, tunnelMask, minCover, deckFloor, fixed);
+        var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
+                new ProfileDpSource.Constraints(pin, tunnelMask, minCover, deckFloor, fixed));
         int perTwo = Math.max(1, cfg.maxSlopeStepPerTwoSegments());
         int maxStep = Math.max(1, (perTwo + 1) / 2);
         int maxCut = Math.max(0, gradeLimits.plainCut());
         int maxFill = Math.max(0, gradeLimits.plainFill());
         Optional<int[]> solved;
         try {
-            solved = solver.solve(terrainY, isCrossing, maxCut, maxFill, maxStep, perTwo, constraints);
+            // 统一二阶坡限的DP不能表示旧整格段的局部许可，交给同约束的逐段可行性求解。
+            solved = perTwo == 1 && RoadProfileRecovery.retainedWholeStepPairs(centers) != null ? Optional.empty()
+                    : solver.solve(terrainY, isCrossing, maxCut, maxFill, maxStep, perTwo, constraints);
         } catch (RuntimeException failure) {
             // 不捕获虚拟机错误；数学窗口修复放到 catch 外，真正无解不能再被当作求解器异常兜一遍。
             LOGGER.warn("【纵断面DP执行失败，转入施工窗口复核】 stations={} cause={}", n, failure.toString());
@@ -228,7 +231,7 @@ final class TargetProfileSolver {
             return solved;
         }
         LOGGER.warn("【纵断面地表窗口不可行，复核已选隧道与局部施工预算】 stations={} cut={} fill={} perTwo={} pins={} decks={} connection={}->{}",
-                n, maxCut, maxFill, perTwo, countPinned(fixed), countDeckFloors(deckFloor),
+                n, maxCut, maxFill, perTwo, countPinned(constraints.pinnedStations()), countDeckFloors(deckFloor),
                 connection == null ? "?" : connection.from(), connection == null ? "?" : connection.to());
         Optional<int[]> repaired;
         try {repaired=repair.solve(terrainY,isCrossing,maxCut,maxFill,maxStep,perTwo,constraints);}

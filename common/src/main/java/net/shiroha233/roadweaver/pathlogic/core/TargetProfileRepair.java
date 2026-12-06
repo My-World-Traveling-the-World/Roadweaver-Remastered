@@ -71,16 +71,17 @@ final class TargetProfileRepair {
             boolean allowSteepApproach, Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {
         long started = windowTiming == null ? 0L : System.nanoTime();
         try {
+            boolean[] retainedPairs = step == 1 && two == 1 ? RoadProfileRecovery.retainedWholeStepPairs(centers) : null;
             if (allowSteepApproach && step == 1 && two == 1) {
                 try {
                     return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels,
-                            conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers);
+                            conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers, retainedPairs);
                 } catch (ProfileConflict.Rejected failure) {
                     return solveSteepApproach(terrain, crossing, cut, fill, constraints, tunnels, failure, centers);
                 }
             }
             return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels,
-                    conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers);
+                    conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers, retainedPairs);
         } finally {
             // 早退和冲突也占用纵断面预算，仍需计入总窗口。
             if (windowTiming != null) windowTiming.accept(System.nanoTime() - started);
@@ -103,7 +104,8 @@ final class TargetProfileRepair {
                 || limiter < 0 || limiter >= terrain.length
                 || (long) conflict.requiredMinY() - conflict.reachableMaxY() < MIN_STEEP_GRADE_DEFICIT) throw failure;
         int first = Math.min(entry, limiter), last = Math.max(entry, limiter);
-        boolean[] wholeStepPairs = new boolean[Math.max(0, terrain.length - 2)];
+        boolean[] wholeStepPairs = RoadProfileRecovery.retainedWholeStepPairs(centers);
+        if (wholeStepPairs == null) wholeStepPairs = new boolean[Math.max(0, terrain.length - 2)];
         int eligible = 0;
         for (int i = first; i + 2 <= last; i++) {
             // 跨越和村口相邻的干地仍共用原窗口。水工站所在三站不能走陡坡豁免。

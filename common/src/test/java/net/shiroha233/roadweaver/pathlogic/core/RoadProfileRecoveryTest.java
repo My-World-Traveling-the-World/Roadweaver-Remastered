@@ -30,6 +30,85 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
     @Test
+    void retainedWholeBlockGradesStayLocalAndThePinScopeClosesAfterRejection() {
+        var source = IntStream.rangeClosed(0, 30).mapToObj(x -> new BlockPos(x, 88, 0)).toList();
+        var stations = new java.util.ArrayList<>(PathPostProcessor.rasterizeStations(source, 5));
+        for (int i = 0; i < 9; i++) {
+            var station = stations.get(i);
+            stations.set(i, new RoadSegmentPlacement(station.middlePos(), station.positions(), true));
+        }
+        var profile = new RoadProfileRecovery.Profile(stations, List.of(),
+                IntStream.range(0, stations.size()).map(i -> 80 + Math.min(i, 8)).boxed().toList());
+        var line = IntStream.range(0, stations.size()).mapToObj(i -> source.get(i).atY(profile.heights().get(i))).toList();
+        var candidate = new java.util.ArrayList<>(line);
+        candidate.set(20, candidate.get(20).south(4));
+        var rebuilt = RoadProfileRecovery.rebuildLocalCandidate(line, stations, candidate, 5);
+        var config = new net.shiroha233.roadweaver.config.ModConfig();
+        config.roadAppearance().setMaxSlopeStepPerTwoSegments(1);
+        var result = RoadProfileRecovery.solveRetainingExterior(stations, profile, rebuilt, next -> {
+            var centers = next.stream().map(RoadSegmentPlacement::middlePos).toList();
+            int[] terrain = new int[next.size()];
+            Arrays.fill(terrain, 88);
+            var solved = TargetProfileSolver.applyProfileSolver(null, centers, terrain, terrain, null, null,
+                    new boolean[terrain.length], 88, 88, net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config),
+                    new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(8, 8, 8, 8, 4, 3), null,
+                    (ground, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
+                            ground, crossing, cut, fill, step, two, constraints, null, null, false,
+                            ignored -> new boolean[terrain.length], centers)).orElseThrow();
+            assertArrayEquals(IntStream.range(0, 9).map(i -> 80 + i).toArray(), Arrays.copyOf(solved, 9));
+            var allowed = RoadProfileRecovery.retainedWholeStepPairs(centers);
+            assertTrue(allowed[0]);
+            assertFalse(allowed[18], "新改线窗口不能继承远处旧山路的整格许可");
+            return new RoadProfileRecovery.Profile(next, List.of(), Arrays.stream(solved).boxed().toList());
+        });
+        var centers = result.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
+        assertNull(RoadProfileRecovery.retainedWholeStepPairs(centers));
+        assertThrows(IllegalStateException.class, () -> RoadProfileRecovery.solveRetainingExterior(stations, profile, rebuilt,
+                next -> { throw new IllegalStateException("rejected-candidate"); }));
+        assertNull(RoadProfileRecovery.retainedWholeStepPairs(centers), "拒绝路径也必须释放锁高作用域");
+    }
+
+    @Test
+    void localProfileDpKeepsRetainedDeckHeightsAndReleasesThePins() {
+        var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(twoReturns(false, true), 5);
+        var profile = new RoadProfileRecovery.Profile(stations, List.of(),
+                stations.stream().map(s -> s.middlePos().getY()).toList());
+        java.util.function.Function<List<RoadSegmentPlacement>, RoadProfileRecovery.Profile> solve = candidate -> {
+            var centers = candidate.stream().map(RoadSegmentPlacement::middlePos).toList();
+            int[] terrain = centers.stream().mapToInt(p -> p.getY() + 2).toArray();
+            var config = new net.shiroha233.roadweaver.config.ModConfig();
+            config.roadAppearance().setMaxSlopeStepPerTwoSegments(2);
+            var heights = TargetProfileSolver.applyProfileSolver(null, centers, terrain, terrain, null, null,
+                    new boolean[terrain.length], terrain[0], terrain[terrain.length - 1],
+                    net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config),
+                    new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(8, 8, 8, 8, 4, 3), null).orElseThrow();
+            return new RoadProfileRecovery.Profile(candidate, List.of(), Arrays.stream(heights).boxed().toList());
+        };
+        var repaired = RoadProfileRecovery.solve(stations, 5,
+                candidate -> candidate == stations ? profile : solve.apply(candidate),
+                (line, station, conflict, accept) -> assertTrue(accept.test(twoReturns(true, true))));
+        int retained = 0;
+        for (int i = 0; i < repaired.segments().size(); i++) {
+            int previous = -1;
+            for (int j = 0; j < stations.size(); j++) if (repaired.segments().get(i) == stations.get(j)) previous = j;
+            if (previous < 0) continue;
+            retained++;
+            assertEquals(profile.heights().get(previous), repaired.heights().get(i),
+                    "远处几何未变的站点必须接回原定稿高度，不能被整路DP拉向新的地表偏好");
+        }
+        assertTrue(retained > 20);
+        int prefix = 0;
+        while (stations.get(prefix).middlePos().atY(0).equals(repaired.segments().get(prefix).middlePos().atY(0))) {
+            assertEquals(profile.heights().get(prefix), repaired.heights().get(prefix),
+                    "连接缝横断面虽需重建，其原接点高度同样必须固定");
+            prefix++;
+        }
+        var unpinned = solve.apply(repaired.segments());
+        assertEquals(repaired.segments().getLast().middlePos().getY() + 2, unpinned.heights().getLast(),
+                "局部求解结束后不能把锁高泄漏给后续路线或独立求解");
+    }
+
+    @Test
     void localRasterizationKeepsTheOriginalTerrainFootprintAndFlagsOutsideTheWindow() {
         var centers = IntStream.rangeClosed(0, 40).filter(x -> (x & 1) == 0)
                 .mapToObj(x -> new BlockPos(x, 150, 0)).toList();
