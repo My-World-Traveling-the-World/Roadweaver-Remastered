@@ -12,13 +12,14 @@
 - 首次预检仅两项依赖记账失败，见`build/verification-09304-preflight.log`。缓存使用常规ConfigService导入，索引及配置依赖按实际增量记录，完整守卫通过。
 - 成品`fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.304.jar`，7730523字节，SHA256 `c86da5d5e044f8a204f98191159273992ed1f483fea3b17103dfa3a72e81c0ae`。正式客户端仍为0.9.160。
 - 生产提交分别为借道`8c59001f`、索引复用`238862cd`及铺面保留`ae367ca5`。0.9.304本地验证通过，真实高山候选、全幅落块及区间通行等待同一冻结件的合并隔离验收。
+- 版本交接已推送`53b0a1b4`，工作区当次干净。合并验收任务`hrun-mxbpl6lx-8cf129`已交专属Harness会话，旧目标仍active时用`/goal edit`替换为本批目标并排队。先让旧后台历史波次自然结束，再验0.9.304已有几何施工与两条新规划，成功后继续历史重点。主代理用dsh_wait等待最终回传，期间并行核对主仓其它既有要求。
 
 ### 本地隔离助手维护
 
 这两处为现有`_audit`助手源码维护。源码已备份并经JDK21编译，实际服务部署与效果由下一次Harness批次记录。
 
-- `../_audit/roadweaver-harness-retest/_natural_waves_09251/src/net/shiroha233/roadweaver/audit/NaturalRoadWaves.java`共用正式普通列、洞身逐列插值和曲桥甲板高度，保护缺口使用正式掩码，同列跨度歧义拒审。schema2记录每列期望高度、中心高度及取高来源，缺列/材料未确认列在撤票前保存实块、碰撞顶、净空和流体断面。旧观察检查点重新取证。源码SHA256 `36debff4897ecec5a15ef795367f3aeaa63bed529c2bb6582e6d4db5e3f9f313`，编译与10项静态守卫见`build/audit-helper-09304/verification.json`。
-- `../_audit/roadweaver-harness-retest/_fresh_route_09284/src/net/shiroha233/roadweaver/pathlogic/core/FreshRouteCompare.java`在昂贵规划前预检真实发布接口，addRoads返回值按区块键处理，落盘按等值读回判断，after计数移至发布之后，保留实际finalRoad证据。接口预检通过，错误ownerKey类的隔离副本按预期拒绝，见`build/audit-helper-09304/fresh-contract-{pass,negative}.log`。源码SHA256 `9489d16046516aa6520dea99a1a5e3f3ba7da5e23463a10a5421649b716adbfc`。
+- `../_audit/roadweaver-harness-retest/_natural_waves_09251/src/net/shiroha233/roadweaver/audit/NaturalRoadWaves.java`共用正式普通列、洞身逐列插值和曲桥甲板高度，保护缺口使用正式掩码，同列跨度歧义拒审。schema2记录每列期望高度、中心高度及取高来源，缺列/材料未确认列在撤票前保存实块、碰撞顶、净空和流体断面。旧观察检查点重新取证。派发前源码SHA256 `36debff4897ecec5a15ef795367f3aeaa63bed529c2bb6582e6d4db5e3f9f313`，编译与10项静态守卫见`build/audit-helper-09304/verification.json`。
+- `../_audit/roadweaver-harness-retest/_fresh_route_09284/src/net/shiroha233/roadweaver/pathlogic/core/FreshRouteCompare.java`在昂贵规划前预检真实发布接口，addRoads返回值按区块键处理，落盘按等值读回判断，after计数移至发布之后，保留实际finalRoad证据。接口预检通过，错误ownerKey类的隔离副本按预期拒绝，见`build/audit-helper-09304/fresh-contract-{pass,negative}.log`。派发前源码SHA256 `9489d16046516aa6520dea99a1a5e3f3ba7da5e23463a10a5421649b716adbfc`。
 
 ## 2026-12-06 · 0.9.303 独立长度候选与等高洞壳平台
 
