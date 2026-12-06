@@ -93,7 +93,8 @@ pathfinding -> bridge                             2
 pathfinding -> compat                             5
 pathfinding -> config                             20
 # 规划定稿与保护体积共用三维跨度索引，各自保留近站匹配规则。
-pathfinding -> core                               36
+# 2026-12-06：首次求坡前共用三维跨度索引，临时同提示路层按原引用消歧，定稿按真实高度存档。
+pathfinding -> core                               37
 pathfinding -> generation                         13
 pathfinding -> map                                4
 pathfinding -> pathlogic                          20
@@ -121,7 +122,8 @@ pathlogic -> config                             83
 #   需要 RoadData / RoadFootprint / RoadShardStorage（+1 core、+2 persistence）。
 #   方向正确：业务层(pathlogic) 依赖基础设施(persistence)，不是反过来。
 # 流体和保护体积终验与施工共用跨度端点索引，避免重复按平面坐标找站。
-pathlogic -> core                               221
+# 2026-12-06：单位站、原路约束及同走廊平台助手新增8处既有模型引用，两个求坡掩码各新增1处共用跨度索引。
+pathlogic -> core                               231
 pathlogic -> decoration                         26
 pathlogic -> generation                         58
 # 2026-11-15 批2：89 -> 91。GroundBanSources 与 ModeDpBridge 各引入一次
@@ -131,7 +133,8 @@ pathlogic -> pathfinding                        78
 # 2026-11-14 批3：RoadConstructionVolumePlanner 用 RoadShardStorage.computeFingerprint 接 BuildFrame。
 pathlogic -> persistence                        22
 pathlogic -> planning                           54
-pathlogic -> postprocess                        20
+# 单位施工站补齐及稳定断面预筛共用既有路幅栅格，不新增依赖方向。
+pathlogic -> postprocess                        21
 pathlogic -> runtime                            18
 pathlogic -> search                             10
 pathlogic -> spec                               1

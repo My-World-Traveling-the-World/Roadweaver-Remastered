@@ -535,6 +535,9 @@ public final class RoadJUnitRegressionSuite {
                 // 求解异常必须保留与正常路径相同的端点、桥面及覆土约束。
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.TargetProfileSolverTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RoadProfileRecoveryTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.ProfileFootprintHeightRepairTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RoadUnitStationsTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.core.model.RoadSpanStationIndexTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.LoadedFluidRoadRepairTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.FinalBridgeClassificationTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.WaterOnlyBridgePolicyTest"),

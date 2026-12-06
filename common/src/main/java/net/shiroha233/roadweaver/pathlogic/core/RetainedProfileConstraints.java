@@ -1,0 +1,130 @@
+/* 文件职责：局部重算保留原路约束，区分真实锚点、复用剖面和可释放草稿。 */
+package net.shiroha233.roadweaver.pathlogic.core;
+
+import java.util.Arrays;
+import java.util.List;
+import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+
+final class RetainedProfileConstraints {
+    private RetainedProfileConstraints() {}
+
+    static int[] retainedStationMapping(List<RoadSegmentPlacement> original,
+            List<RoadSegmentPlacement> candidate, int prefix, int suffix) {
+        int[] previous = new int[candidate.size()];
+        java.util.Arrays.fill(previous, -1);
+        int old = 0;
+        for (int i = 0; i < candidate.size() && old < original.size(); i++) {
+            if (candidate.get(i) == original.get(old)) previous[i] = old++;
+        }
+        // 单位站规范化只插入新站。按原对象子序列保留所有旧站，而不只保留首尾两段。
+        if (old == original.size()) return previous;
+        java.util.Arrays.fill(previous, -1);
+        for (int i = 0; i < prefix; i++) previous[i] = i;
+        for (int i = 0; i < suffix; i++) previous[candidate.size() - i - 1] = original.size() - i - 1;
+        return previous;
+    }
+
+    static boolean[] retainedAnchors(RoadProfileRecovery.Profile before) {
+        var anchors = new boolean[before.segments().size()];
+        anchors[0] = anchors[anchors.length - 1] = true;
+        var centers = before.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
+        for (var span : before.spans()) {
+            // before 尚未全幅终验，洞身和桥跨只是本轮方案，要跟随接坡重排高度。
+            // 真正固定的接点、保护元数据在此保留，覆土及桥面下界每轮由正式求解重建。
+            if (!RoadCrossingOps.isConstructionRepairMetadata(span)) continue;
+            int start = centers.indexOf(span.start()), end = centers.indexOf(span.end());
+            if (start < 0 || end < 0) {
+                // 元数据未能定位时保守保留全部高程，由原终验决定是否拒绝该候选。
+                java.util.Arrays.fill(anchors, true);
+                return anchors;
+            }
+            java.util.Arrays.fill(anchors, Math.min(start, end), Math.max(start, end) + 1, true);
+        }
+        return anchors;
+    }
+
+    static boolean releaseConflictingDraftHeights(boolean[] fixed, int[] previous, boolean[] anchors, boolean[] trial,
+            ProfileConflict conflict, int attempt) {
+        int station = conflict.station(), limiter = conflict.limitingStation();
+        if (conflict.reason() != ProfileConflict.Reason.LOCKED_HEIGHT
+                && conflict.reason() != ProfileConflict.Reason.SLOPE_WINDOW
+                || station < 0 || station >= fixed.length || limiter < 0 || limiter >= fixed.length) return false;
+        int first = Math.min(station, limiter), last = Math.max(station, limiter), released = 0;
+        for (int i = first; i <= last; i++) {
+            if (!fixed[i] || previous[i] < 0 || anchors[previous[i]] || trial != null && trial[i]) continue;
+            fixed[i] = false;
+            released++;
+        }
+        if (released == 0) return false;
+        // 只释放失败见证连接的临时草稿高程。原求解入口每轮重新构造真实接点、桥面和覆土约束。
+        // 旧路腿的整格许可仍由连续三站原标记提供，高程调整不把许可扩散到新走线。
+        Road.LOGGER.info("【接坡限制跨出局部窗口，联动重算相关草稿高度】 [ROAD-PROFILE-EXPAND] attempt={} window={}..{} released={} reason={} requiredY={} reachableY={}",
+                attempt, first, last, released, conflict.reason(), conflict.requiredMinY(), conflict.reachableMaxY());
+        return true;
+    }
+
+    static void apply(List<RoadSegmentPlacement> original, RoadProfileRecovery.Profile before,
+            List<RoadSegmentPlacement> candidate, int[] previous, int[] heights, boolean[] fixed,
+            boolean[] wholeStepPairs) {
+        int[] indices = new int[original.size()];
+        Arrays.fill(indices, -1);
+        for (int i = 0; i < previous.length; i++) {
+            int old = previous[i];
+            if (old >= 0 && candidate.get(i) == original.get(old)) indices[old] = i;
+        }
+        // 只有完整保留原站对象的单位插站可延续已交付剖面，XY改线仍走原候选终验。
+        for (int index : indices) if (index < 0) return;
+        boolean[] protectedEdges = new boolean[Math.max(0, original.size() - 1)];
+        var centers = original.stream().map(RoadSegmentPlacement::middlePos).toList();
+        for (var span : before.spans()) {
+            if (!RoadCrossingOps.isConstructionRepairMetadata(span)) continue;
+            int a = centers.indexOf(span.start()), b = centers.indexOf(span.end());
+            if (a < 0 || b < 0) throw rejected(-1, -1);
+            Arrays.fill(protectedEdges, Math.min(a, b), Math.max(a, b), true);
+        }
+        boolean[] permittedSteps = new boolean[Math.max(0, candidate.size() - 1)];
+        int insertedPins = 0;
+        for (int old = 0; old < protectedEdges.length; old++) {
+            int first = indices[old], last = indices[old + 1], parts = last - first;
+            boolean steep = original.get(old).steepGrade() && original.get(old + 1).steepGrade();
+            if (parts == 1 && steep) permittedSteps[first] = true;
+            if (!protectedEdges[old]) continue;
+            BlockPos from = centers.get(old), to = centers.get(old + 1);
+            int distance = Math.max(Math.abs(to.getX() - from.getX()), Math.abs(to.getZ() - from.getZ()));
+            if (parts != Math.max(1, distance)) throw rejected(first, last);
+            for (int part = 1; part < parts; part++) {
+                int station = first + part;
+                var center = candidate.get(station).middlePos();
+                if (center.getX() != interpolate(from.getX(), to.getX(), part, parts)
+                        || center.getZ() != interpolate(from.getZ(), to.getZ(), part, parts)) throw rejected(first, last);
+                // 新列沿原实物剖面插值，不能追随桥下或填方下的地形偏好产生虚拟上下坡。
+                heights[station] = interpolate(before.heights().get(old), before.heights().get(old + 1), part, parts);
+                fixed[station] = true;
+                insertedPins++;
+            }
+            if (steep) Arrays.fill(permittedSteps, first, last, true);
+        }
+        int addedPairs = 0;
+        for (int i = 0; i < wholeStepPairs.length; i++) {
+            if (wholeStepPairs[i] || !permittedSteps[i] || !permittedSteps[i + 1]) continue;
+            wholeStepPairs[i] = true;
+            addedPairs++;
+        }
+        if (insertedPins > 0 || addedPairs > 0) Road.LOGGER.info(
+                "【单位插站保留原主路与保护剖面】 [ROAD-PROFILE-METADATA] insertedPins={} inheritedWholePairs={}",
+                insertedPins, addedPairs);
+    }
+
+    private static int interpolate(int from, int to, int part, int parts) {
+        return (int) Math.round(from + ((long) to - from) * part / (double) parts);
+    }
+
+    private static ProfileConflict.Rejected rejected(int first, int last) {
+        Road.LOGGER.info("【受保护原路腿的插站形状不一致，拒绝改写共用区间】 [ROAD-PROFILE-METADATA] result=rejected stations={}..{}",
+                first, last);
+        return new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.NO_FEASIBLE_PROFILE,
+                first, last, 0, 0));
+    }
+}

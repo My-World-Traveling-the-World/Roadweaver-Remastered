@@ -7,6 +7,7 @@ import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.minecraft.core.BlockPos;
@@ -870,6 +871,7 @@ public final class PathSpanExtractor {
         if (spans == null || centers == null || centers.isEmpty()) return;
         int start = Math.max(0, Math.min(waterStart, centers.size() - 1));
         int end = Math.max(start, Math.min(waterEnd, centers.size() - 1));
+        var centerIndex = RoadSpanStationIndex.firstMatch(centers);
         if (type == SpanType.BRIDGE) {
             List<RoadSpan> retained = new ArrayList<>();
             for (RoadSpan existing : spans) {
@@ -877,9 +879,9 @@ public final class PathSpanExtractor {
                     retained.add(existing);
                     continue;
                 }
-                int oldStart = centers.indexOf(existing.start());
-                int oldEnd = centers.indexOf(existing.end());
-                if (oldStart < 0 || oldEnd < 0) {
+                Integer oldStart = centerIndex.findExact(existing.start());
+                Integer oldEnd = centerIndex.findExact(existing.end());
+                if (oldStart == null || oldEnd == null) {
                     retained.add(existing);
                     continue;
                 }
@@ -910,9 +912,9 @@ public final class PathSpanExtractor {
         remaining.add(new int[]{start, end});
         for (RoadSpan existing : spans) {
             if (existing == null || existing.type() != SpanType.BRIDGE) continue;
-            int bridgeStart = centers.indexOf(existing.start());
-            int bridgeEnd = centers.indexOf(existing.end());
-            if (bridgeStart < 0 || bridgeEnd < 0) continue;
+            Integer bridgeStart = centerIndex.findExact(existing.start());
+            Integer bridgeEnd = centerIndex.findExact(existing.end());
+            if (bridgeStart == null || bridgeEnd == null) continue;
             int left = Math.min(bridgeStart, bridgeEnd);
             int right = Math.max(bridgeStart, bridgeEnd);
             List<int[]> next = new ArrayList<>();
@@ -957,15 +959,9 @@ public final class PathSpanExtractor {
 
     static int indexOfXz(List<BlockPos> centers, BlockPos target) {
         if (centers == null || target == null) return -1;
-        long key = xzKey(target);
-        int fallback = -1;
-        for (int i = 0; i < centers.size(); i++) {
-            var center = centers.get(i);
-            if (target.equals(center)) return i;
-            // 桥隧工况继续精确区分层，只有端点漂移时才取同列首站。
-            if (fallback < 0 && xzKey(center) == key) fallback = i;
-        }
-        return fallback;
+        // 新站与旧路层的提示可重合，临时端点引用必须在首次掩码建立前消解。
+        Integer index = RoadSpanStationIndex.firstMatch(centers).find(target);
+        return index == null ? -1 : index;
     }
 
     static long xzKey(BlockPos pos) {

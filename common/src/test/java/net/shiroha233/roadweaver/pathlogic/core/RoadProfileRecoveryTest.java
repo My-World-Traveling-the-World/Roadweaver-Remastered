@@ -521,15 +521,18 @@ final class RoadProfileRecoveryTest {
         var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(twoReturns(false, false), 5);
         var accepted = new AtomicReference<RoadProfileRecovery.Profile>();
         var searches = new AtomicInteger();
-        var solves = new AtomicInteger();
+        var solvedGeometries = new java.util.HashSet<List<BlockPos>>();
+        var recomputedAccepted = new AtomicInteger();
         var result = RoadProfileRecovery.solve(stations, 5, candidate -> {
-            solves.incrementAndGet();
+            var geometry = candidate.stream().map(s -> s.middlePos().atY(0)).toList();
+            solvedGeometries.add(geometry);
             var previous = accepted.get();
             // 模拟脱离局部锁高作用域后，全局地形偏好把未改动路面拉高。
             int offset = previous != null && previous.segments() == candidate ? 8 : 0;
+            if (offset != 0) recomputedAccepted.incrementAndGet();
             var profile = new RoadProfileRecovery.Profile(candidate, List.of(), candidate.stream()
                     .map(s -> s.middlePos().getY() + offset).toList());
-            if (candidate != stations && previous == null) accepted.set(profile);
+            if (!geometry.equals(stations.stream().map(s -> s.middlePos().atY(0)).toList()) && previous == null) accepted.set(profile);
             return profile;
         }, (line, station, conflict, accept) -> {
             int pass = searches.incrementAndGet();
@@ -538,7 +541,8 @@ final class RoadProfileRecoveryTest {
             assertTrue(accept.test(twoReturns(true, pass == 2)));
         });
         assertEquals(2, searches.get());
-        assertEquals(3, solves.get(), "首稿与两条实际改线各解一次，已验收中间结果应直接交接");
+        assertEquals(3, solvedGeometries.size(), "同走廊高程试案之外，仍只有首稿与两条实际改线");
+        assertEquals(0, recomputedAccepted.get(), "已验收中间剖面必须直接交接，不能脱离其作用域再次求解");
         assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), result, 5));
     }
 

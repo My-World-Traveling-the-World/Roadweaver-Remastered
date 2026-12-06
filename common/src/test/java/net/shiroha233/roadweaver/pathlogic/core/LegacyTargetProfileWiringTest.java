@@ -10,6 +10,26 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LegacyTargetProfileWiringTest {
+    @Test void crossingMasksResolveTemporaryEndpointsBeforeTheFirstProfileWithoutColumnFallback() throws Exception {
+        Path root=Files.isDirectory(Path.of("src/main/java"))?Path.of("src/main/java"):Path.of("common/src/main/java");
+        var compiler=ToolProvider.getSystemJavaCompiler();
+        assertNotNull(compiler);
+        try(var files=compiler.getStandardFileManager(null,null,java.nio.charset.StandardCharsets.UTF_8)) {
+            var task=(JavacTask)compiler.getTask(null,files,null,List.of("-proc:none"),null,
+                    files.getJavaFileObjects(root.resolve("net/shiroha233/roadweaver/pathlogic/core/TargetYComputation.java")));
+            var unit=task.parse().iterator().next();
+            var calls=new ArrayList<String>();
+            new TreeScanner<Void,Void>() {
+                public Void visitMethodInvocation(MethodInvocationTree call,Void unused) {
+                    if(call.getMethodSelect().toString().startsWith("indexMap.")) calls.add(call.toString());
+                    return super.visitMethodInvocation(call,unused);
+                }
+            }.scan(unit,null);
+            assertEquals(List.of("indexMap.findExact(sp.start())","indexMap.findExact(sp.end())"),calls,
+                    "第一轮桥涵掩码不能先按asLong首末站吞掉端点身份，也不能新增XZ回退");
+        }
+    }
+
     @Test
     void legacyRunsOnlyInDpAbsentBranchAndRetainsRealWorldPortOrder() throws Exception {
         Path root = Files.isDirectory(Path.of("src/main/java")) ? Path.of("src/main/java") : Path.of("common/src/main/java");

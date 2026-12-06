@@ -35,6 +35,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class TunnelPipelineIntegrationTest {
 
+    @Test void insertedHintDuplicatesKeepTheFutureWaterSpanInItsOwnStationRange() {
+        var original=List.of(new BlockPos(0,150,0),new BlockPos(4,150,0),new BlockPos(4,150,4),
+                new BlockPos(2,150,4),new BlockPos(2,150,0));
+        var centers=net.shiroha233.roadweaver.postprocess.PathPostProcessor.densifyStationGaps(original,1);
+        var bridge=new RoadSpan(original.get(3),original.get(4),SpanType.BRIDGE);
+        var mask=PathSpanExtractor.crossingMask(List.of(bridge),centers);
+        for(int station=0;station<mask.length;station++) assertEquals(station>=10,mask[station],"站="+station);
+        var spans=new ArrayList<>(List.of(bridge));
+        PathSpanExtractor.appendNormalizedWaterSpan(spans,centers,0,3,SpanType.ROAD_CROSSING);
+        var crossing=spans.stream().filter(s->s.type()==SpanType.ROAD_CROSSING).findFirst().orElseThrow();
+        assertEquals(centers.get(3),crossing.end(),"高层桥的末端不能误绑低层新站并裁掉早段跨越");
+    }
+
     private static final int STATIONS = 71;
     private static final int BASE = 64;
 

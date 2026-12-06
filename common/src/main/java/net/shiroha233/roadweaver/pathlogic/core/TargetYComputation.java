@@ -12,6 +12,7 @@ import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolv
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
@@ -99,17 +100,13 @@ public final class TargetYComputation {
         boolean[] isBridge = new boolean[n];
         List<SpanRange> crossingRanges = new ArrayList<>();
         if (spans != null && !spans.isEmpty()) {
-            Map<Long, Integer> indexMap = new HashMap<>();
-            for (int i = 0; i < centers.size(); i++) {
-                throwIfInterrupted();
-                indexMap.put(centers.get(i).asLong(), i);
-            }
+            var indexMap = RoadSpanStationIndex.firstMatch(centers);
             for (RoadSpan sp : spans) {
                 throwIfInterrupted();
                 if (sp.type() != SpanType.BRIDGE && sp.type() != SpanType.ROAD_CROSSING
                         && sp.type() != SpanType.CULVERT) continue;
-                Integer si = indexMap.get(sp.start().asLong());
-                Integer ei = indexMap.get(sp.end().asLong());
+                Integer si = indexMap.findExact(sp.start());
+                Integer ei = indexMap.findExact(sp.end());
                 if (si == null || ei == null) continue;
                 int a = Math.max(0, Math.min(si, ei));
                 int b = Math.min(n - 1, Math.max(si, ei));

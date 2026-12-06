@@ -197,6 +197,12 @@ public final class Road {
                     StructureAvoidanceService.requirePlanningSnapshot(level, connection));
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (segments == null || segments.size() < 5) return null;
+            var unitSegments = RoadUnitStations.normalize(segments, width);
+            if (unitSegments != segments) {
+                LOGGER.info("【正式求坡前补齐单位施工站】 [ROAD-PROFILE-UNIT] stage=initial originalStations={} unitStations={} inserted={}",
+                        segments.size(), unitSegments.size(), unitSegments.size() - segments.size());
+                segments = unitSegments;
+            }
             if (pathResult.terrain() != null) {
                 terrain = pathResult.terrain();
             }
@@ -786,13 +792,31 @@ public final class Road {
             PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams) {
         if (!automatic) return road;
         boolean steep = road.roadSegmentList().stream().anyMatch(RoadSegmentPlacement::steepGrade);
-        var repaired = RoadProfileRecovery.repairFinalFootprint(road,
+        var unitPreparation = RoadUnitStations.prepare(road);
+        var normalized = unitPreparation.road();
+        if (normalized != road) {
+            LOGGER.info("【后处理补齐单位施工站并复核新增路幅】 [ROAD-PROFILE-UNIT] stage=postprocessing originalStations={} unitStations={} inserted={}",
+                    road.roadSegmentList().size(), normalized.roadSegmentList().size(),
+                    normalized.roadSegmentList().size() - road.roadSegmentList().size());
+            var baseline = unitPreparation.before();
+            var before = new RoadProfileRecovery.Profile(baseline.roadSegmentList(), baseline.spans(), baseline.targetY());
+            var profile = RoadProfileRecovery.solveRetainingExterior(baseline.roadSegmentList(), before,
+                    normalized.roadSegmentList(), candidate -> {
+                        // 新列必须进入原精采和求解，旧站高度及主路锚由恢复作用域按身份保留。
+                        var solved = solveInitialProfile(candidate, level, cache, terrain, streams, steep);
+                        return new RoadProfileRecovery.Profile(solved.segments(),
+                                RoadProfileRecovery.retainConstructionMetadata(solved.spans(), baseline.spans()), solved.heights());
+                    });
+            normalized = RoadProfileRecovery.withProfile(normalized, profile);
+        }
+        final RoadData prepared = normalized;
+        var repaired = RoadProfileRecovery.repairFinalFootprint(prepared,
                 candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, steep),
-                (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, road.width(),
+                (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, prepared.width(),
                         level, connection, cache, genConfig.pathfinding(), accept),
-                ProfileFailureFiles.footprintSink(this, road));
+                ProfileFailureFiles.footprintSink(this, prepared));
         if (repaired == road) return road;
-        var physical = applySpanWriteback(repaired.spans(), road.ownerA2dKey(), road.ownerB2dKey(), "post-footprint");
+        var physical = applySpanWriteback(repaired.spans(), prepared.ownerA2dKey(), prepared.ownerB2dKey(), "post-footprint");
         repaired = RoadProfileRecovery.withProfile(repaired, new RoadProfileRecovery.Profile(
                 repaired.roadSegmentList(), physical, repaired.targetY()));
         PathFinalizeOps.refreshPlanningSnapshot(level, connection,
@@ -874,9 +898,9 @@ public final class Road {
         var heights = computeTargetY(level, segments, spans, cache, terrain, genConfig, streams, allowSteepApproach);
         spans = PathSpanExtractor.refineTunnelSpans(spans, segments, heights, level, cache);
         var planned = allowSteepApproach ? RoadProfileRecovery.markSteepStations(segments, heights)
-                : RoadProfileRecovery.clearSteepStations(segments);
+                : RoadProfileRecovery.retainPermittedSteepStations(segments, heights);
         // 桥头延伸与最终干谷分类都在恢复边界内，后期冲突也有机会寻找同端点旁路。
-        return RoadProfileRecovery.finish(new RoadProfileRecovery.Profile(planned, spans, heights),
+        var finished = RoadProfileRecovery.finish(new RoadProfileRecovery.Profile(planned, spans, heights),
                 current -> FillBridgeExtender.extendExistingStreamsBridgeApproaches(current, segments, streams),
                 current -> {
                     var settled = settleProfile(planned, current, level, cache, terrain, genConfig, streams);
@@ -884,6 +908,11 @@ public final class Road {
                 },
                 current -> FillBridgeExtender.refineFinalFillBridgeSpans(
                         current.spans(), segments, current.heights(), level, cache));
+        // 首轮还没有定稿高度时只能临时消解同提示坐标；发布前必须变成可往返存档的真实路层。
+        var canonical = RoadUnitStations.canonicalize(finished);
+        if (canonical != finished) LOGGER.info("【定稿高程消除同列路层端点歧义】 [ROAD-PROFILE-UNIT] stage=profile stations={}",
+                canonical.segments().size());
+        return canonical;
     }
 
     /**
@@ -907,7 +936,7 @@ public final class Road {
         List<Integer> profile = computeTargetY(level, segments, mutable, cache, terrain, genConfig, streams, steep);
         List<RoadSpan> refined = PathSpanExtractor.refineTunnelSpans(mutable, segments, profile, level, cache);
         var planned = steep ? RoadProfileRecovery.markSteepStations(segments, profile)
-                : RoadProfileRecovery.clearSteepStations(segments);
+                : RoadProfileRecovery.retainPermittedSteepStations(segments, profile);
         return new SettledProfile(planned, refined, profile);
     }
 
