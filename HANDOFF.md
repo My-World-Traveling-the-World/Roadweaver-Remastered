@@ -1,5 +1,19 @@
 # RoadWeaver 开发指南与交接
 
+## 2026-12-07 · 0.9.308 相邻平台联动、真实支撑与完整Tick计时
+
+本批代码与本地验证已完成，隔离服待派发。2391项离线回归零跳过、中止和失败，81项GameTest、完整构建、Fabric/API验包及3个错误前置包拒绝通过，Python契约5项和证据21项通过。正式客户端仍为0.9.160。
+
+- 平台按实际相邻见证扩大核心，每次同步重留接坡窗口。单次过远或过大扩核继续交其它候选，实际E17/E1局部片段由原失败转为正式坡限及完整路幅通过。洞身同高中心仍争用时纳入真实投影支撑边，普通路再读取与正式铺面共用的owner，覆盖E18的735/736和1062取高遗漏。日志保留platform、repairWindow、supportEdge、supportOwner、addedStations及拒绝原因。
+- 平台continuation在原ThreadLocal作用域内完成，前一已验核心保留TRIAL来源。真实E18的83→76联立直接拒绝，83→77可行，异常、取消及正常返回均恢复作用域。正式求解的锁高见证还可补试low/mid/high之外的合法边界高度，如142→141，去重且每案继续扣同路额度。
+- 只有整路恢复入口允许将释放草稿后显露的独立冲突交给下一处恢复，返回结果强制重新验完整路幅。原局部候选仍检查新增与改高列。真实1101站E18冻结回放证明原8轮/24试案会提前截断，正式整路调整为12轮、共享48试案，内部依赖释放单独保留8次。状态搜索与粗采预算仍分别记账，未增加全域采样。
+- 冻结全路、native2/deck35/crossing39及挖填约束的正式重放已越过先前多处冲突，推进到末端1060/1078洞壳。两层差7格仍欠岩层，放宽单平台增长后又触发前244核心与终点258的真实约束，普通坡还差3格。保留现门槛，交实际几何搜索及物理重分类，未宣称整路通过。证据`build/e18-recovery-308/production-09308/`与`build/e18-last-conflict-308/RESULT.md`。局部夹具使用明确的合成引道，不能代替原服地形证明。
+- 共用现有MixinExtras在runServer调用点包住整个tickServer虚派发，含全部同步Fabric回调。默认关闭，诊断属性`roadweaver.serverTickTimings=on`；每服务端实例独立统计200tick窗口及累计最大值，停服补尾窗，异常tick也记账。81项GameTest实际转换及开启日志已通过，记录200+43次与3177.0143ms最大值，后者仅为GameTest环境。完整整网实测仍待隔离服。
+- 新增44项回归，恢复链及七组扩核/支撑/高度/预算负控有效；作用域两组、独立交接两组、投影API、普通owner和完整tick两组负控均准确报红，恢复通过且生产源码未被负控改写。证据分别在`build/adjacent-platform-next/`、`build/platform-continuation-308/`、`build/independent-platform-308/`、`build/projection-support-308/`、`build/ordinary-owner-308/`、`build/full-tick-review-308/`。切片邻域543个实际PavementCell及6种mask与封存全路逐值一致。
+- 本机Gradle8.8/JDK21及`--daemon`完整入口2分12秒通过，日志`build/verification-09308-complete.log`，GameTest XML实有81个testcase且零failure/error/skipped。成品7760521字节，SHA256 `741765ab68b0a4d2b7c354467b545d85532d4fc21c6395e000afa62fd9d0d4ea`，摘要`build/validation308/release.json`，已复制独立冻结件并核对0.9.307冻结散列。平台生产提交`a658dec2`，作用域`f54588eb`，完整tick`371d3a55`。
+
+后续用原Harness专属会话合并复验三条高山、1056及岩浆。仅对确有新规划内容的道路做生产施工和重进，已有旧路证据继续明确归属。现有实块助手的上下2格容差、泛木材及整格许可合并限制已审查记录在`build/strict-footprint-review-308/review.txt`，严格完整计划验收、统一16路对拍、全幅区块计数、减少抖动、真实客户端/旧档/整包继续列为未完成。
+
 ## 2026-12-07 · 0.9.307 五路回传与相邻冲突复盘
 
 任务`hrun-mxbxrvqq-159bf1`于北京时间2026年12月6日23:18结束，已取得dsh_wait最终回传并独立核对冻结件、原始日志及完整NBT。报告`../_audit/roadweaver-harness-retest/_fresh_route_09284/REPORT_MOUNTAIN_RECOVERY_09307.md`已更正。正式客户端仍为0.9.160。

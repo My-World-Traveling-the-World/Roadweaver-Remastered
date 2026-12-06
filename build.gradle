@@ -35,7 +35,7 @@ allprojects {
 	
 	group = 'net.shiroha233.roadweaver'
 	// 直达和借道终验在新档中需要用独立版本区分快照和日志。
-version = '2.3.1-1.21.1-plaincraft-direct-core.0.9.307'
+version = '2.3.1-1.21.1-plaincraft-direct-core.0.9.308'
 	repositories {
 		maven { url = 'https://maven.architectury.dev/' }
 		maven { url = 'https://maven.fabricmc.net/' }
