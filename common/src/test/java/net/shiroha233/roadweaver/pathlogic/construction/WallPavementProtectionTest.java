@@ -34,6 +34,110 @@ class WallPavementProtectionTest {
                     .waterFogColor(0).skyColor(0).build())
             .generationSettings(BiomeGenerationSettings.EMPTY).mobSpawnSettings(MobSpawnSettings.EMPTY).build());
 
+    @Test void materialFreeProfileStillExposesItsPurePavementGeometry() {
+        for (boolean tunnel : List.of(false, true)) {
+            var road = geometryRoad(0, List.of(), List.of(), tunnel);
+            var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+            int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+            var masks = ConstructionSpanMasks.of(road, 0);
+            var mode = SegmentPaver.pavementMode(road);
+            assertEquals(new SegmentPaver.PavementMode(false, false, false), mode);
+            var geometry = SegmentPaver.plannedPavementGeometry(road, 1, centers, profile, masks, tunnel, mode);
+            assertEquals(road.roadSegmentList().get(1).positions().size(), geometry.size());
+            assertTrue(geometry.stream().allMatch(cell -> cell.material() == SegmentPaver.PavementMaterial.BASE));
+            assertTrue(SegmentPaver.plannedOrdinaryPavement(road, 1, centers, profile, masks).isEmpty());
+            assertTrue(SegmentPaver.plannedTunnelPavement(road, 1, centers, profile, masks).isEmpty(),
+                    "材料未配置时，实际施工查询继续沿用不铺设的原行为");
+        }
+    }
+
+    @Test void materialFreeProfileKeepsTheExplicitHalfStepModeOfItsSourceRoad() {
+        for (boolean tunnel : List.of(false, true)) {
+            var thin = geometryRoad(0, List.of(), List.of(), tunnel);
+            var centers = thin.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+            int[] profile = thin.targetY().stream().mapToInt(Integer::intValue).toArray();
+            var masks = ConstructionSpanMasks.of(thin, 0);
+            var half = SegmentPaver.pavementMode(0, List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()));
+            var geometry = SegmentPaver.plannedPavementGeometry(thin, 1, centers, profile, masks, tunnel, half);
+            var midpoint = new BlockPos(1, 64, 1);
+            assertTrue(geometry.contains(new SegmentPaver.PavementCell(midpoint, 65,
+                    SegmentPaver.PavementMaterial.BOTTOM_SLAB)), "稀疏斜边中点必须保留实际底半砖形状");
+            var whole = SegmentPaver.plannedPavementGeometry(thin, 1, centers, profile, masks, tunnel,
+                    new SegmentPaver.PavementMode(false, false, false));
+            assertTrue(whole.contains(new SegmentPaver.PavementCell(midpoint, 65, SegmentPaver.PavementMaterial.BASE)));
+            assertFalse(whole.stream().anyMatch(cell -> cell.material() == SegmentPaver.PavementMaterial.BOTTOM_SLAB
+                    || cell.material() == SegmentPaver.PavementMaterial.SLAB_CHOICE));
+        }
+    }
+
+    @Test void pureGeometryUsesTheSuppliedModeEvenWhenRoadListsSuggestAnotherShape() {
+        var road = geometryRoad(0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), true);
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var geometry = SegmentPaver.plannedPavementGeometry(road, 1, centers, profile,
+                ConstructionSpanMasks.of(road, 0), true, new SegmentPaver.PavementMode(false, false, false));
+        assertTrue(geometry.stream().allMatch(cell -> cell.material() == SegmentPaver.PavementMaterial.BASE),
+                "纯入口不能再从临时RoadData的材料列表覆盖调用方携带的真实模式");
+    }
+
+    @Test void naturalAndNonSlabModesKeepTheirWholeBlockFallback() {
+        var natural = SegmentPaver.pavementMode(1, List.of());
+        var nonSlab = SegmentPaver.pavementMode(0, List.of(Blocks.COBBLESTONE.defaultBlockState()));
+        assertEquals(new SegmentPaver.PavementMode(true, true, true), natural);
+        assertEquals(new SegmentPaver.PavementMode(false, true, true), nonSlab);
+        assertEquals(new SegmentPaver.PavementMode(false, true, false), SegmentPaver.pavementMode(0,
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState())));
+        for (boolean tunnel : List.of(false, true)) {
+            var road = geometryRoad(0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                    List.of(Blocks.COBBLESTONE.defaultBlockState()), tunnel);
+            var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+            int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+            var masks = ConstructionSpanMasks.of(road, 0);
+            for (var mode : List.of(natural, nonSlab)) {
+                var geometry = SegmentPaver.plannedPavementGeometry(road, 1, centers, profile, masks, tunnel, mode);
+                var fallback = new SegmentPaver.PavementCell(new BlockPos(1, 64, 1), 65,
+                        SegmentPaver.PavementMaterial.BASE_FALLBACK);
+                assertTrue(geometry.contains(fallback), "自然路或非半砖候选都可能在原路基格放整块");
+                assertTrue(SegmentPaver.matchesPavementCell(null, road, fallback, Blocks.STONE_BRICKS.defaultBlockState()));
+            }
+        }
+    }
+
+    @Test void actualAndPurePavementQueriesAgreeAcrossEveryStationAndSupportedMode() {
+        var slabs = List.of(List.<BlockState>of(), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
+                List.of(Blocks.COBBLESTONE.defaultBlockState()),
+                List.of(Blocks.COBBLESTONE.defaultBlockState(), Blocks.STONE_BRICK_SLAB.defaultBlockState()));
+        for (boolean tunnel : List.of(false, true)) {
+            for (int roadType : List.of(0, 1)) {
+                for (var selected : slabs) {
+                    var road = geometryRoad(roadType,
+                            roadType == 1 ? List.of() : List.of(Blocks.STONE_BRICKS.defaultBlockState()), selected, tunnel);
+                    var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+                    int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+                    var masks = ConstructionSpanMasks.of(road, 0);
+                    for (int station = 0; station < centers.size(); station++) {
+                        var expected = tunnel ? SegmentPaver.plannedTunnelPavement(road, station, centers, profile, masks)
+                                : SegmentPaver.plannedOrdinaryPavement(road, station, centers, profile, masks);
+                        assertFalse(expected.isEmpty());
+                        assertEquals(expected, SegmentPaver.plannedPavementGeometry(road, station, centers, profile,
+                                masks, tunnel, SegmentPaver.pavementMode(road)));
+                    }
+                }
+            }
+        }
+    }
+
+    private static RoadData geometryRoad(int roadType, List<BlockState> materials, List<BlockState> slabs,
+            boolean tunnel) {
+        var centers = java.util.stream.IntStream.range(0, 5).mapToObj(i -> new BlockPos(i * 2, 64 + i, i * 2)).toList();
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p,
+                List.of(p.atY(0), p.offset(-1, 0, -1).atY(0)))).toList();
+        var spans = tunnel ? List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL))
+                : List.<RoadSpan>of();
+        return new RoadData(3, roadType, materials, slabs, stations, spans, centers.stream().map(BlockPos::getY).toList(), 1, 2);
+    }
+
     @Test void wallVetoStopsSurfaceOnlyWritesButNeighborStillPaves() {
         Site site = new Site(true);
         var refusals = new HashMap<Integer, String>();

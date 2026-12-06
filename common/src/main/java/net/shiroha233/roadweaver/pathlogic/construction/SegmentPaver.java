@@ -446,6 +446,20 @@ public final class SegmentPaver {
         public BlockPos materialPosition() { return position.atY(materialY); }
     }
 
+    /** 规划只携带会影响实际形状的用材特征，不必给尚未发布的剖面填入虚构材料。 */
+    public record PavementMode(boolean natural, boolean halfSteps, boolean baseFallback) {}
+
+    public static PavementMode pavementMode(int roadType, List<BlockState> slabs) {
+        boolean natural = roadType == 1;
+        boolean halfSteps = natural || slabs != null && !slabs.isEmpty();
+        boolean baseFallback = natural || slabs != null && slabs.stream().anyMatch(s -> !(s.getBlock() instanceof SlabBlock));
+        return new PavementMode(natural, halfSteps, baseFallback);
+    }
+
+    public static PavementMode pavementMode(RoadData road) {
+        return pavementMode(road.roadType(), road.slabMaterials());
+    }
+
     public static List<PavementCell> plannedTunnelPavement(RoadData road, int station,
             List<BlockPos> centers, int[] profile, ConstructionSpanMasks.Masks spans) {
         return plannedPavement(road, station, centers, profile, spans, true);
@@ -460,13 +474,20 @@ public final class SegmentPaver {
     private static List<PavementCell> plannedPavement(RoadData road, int station,
             List<BlockPos> centers, int[] profile, ConstructionSpanMasks.Masks spans, boolean tunnel) {
         if (road == null || road.roadType() != 1 && road.materials().isEmpty()) return List.of();
+        return plannedPavementGeometry(road, station, centers, profile, spans, tunnel, pavementMode(road));
+    }
+
+    /** 纯形状入口不读世界或材料是否存在，正式施工入口仍先执行无材料不铺的原约定。 */
+    public static List<PavementCell> plannedPavementGeometry(RoadData road, int station,
+            List<BlockPos> centers, int[] profile, ConstructionSpanMasks.Masks spans,
+            boolean tunnel, PavementMode mode) {
+        if (road == null) return List.of();
         var segment = road.roadSegmentList().get(station);
         var columns = segment.positions();
         int[] heights = tunnel ? RoadHeightInterpolator.batchInterpolate(columns, station, centers, profile)
                 : RoadConstructionVolumePlanner.ordinaryRoadHeights(centers, profile, spans, segment, station);
         var diagonal = DiagonalPavement.transition(columns, station, centers, profile, spans, tunnel, tunnel);
-        boolean natural = road.roadType() == 1;
-        boolean halfSteps = natural || !road.slabMaterials().isEmpty();
+        boolean halfSteps = mode.halfSteps();
         var result = new ArrayList<PavementCell>(columns.size() * 2);
         for (int i = 0; i < columns.size(); i++) {
             int y = heights[i];
@@ -475,8 +496,7 @@ public final class SegmentPaver {
             var pavement = pavementShape(halfY, y, transition);
             var surface = columns.get(i).atY(y);
             // 自然路的群系材料在现场选择，无半砖的群系仍会在原格铺整砖。
-            boolean baseFallback = natural || road.slabMaterials().stream().anyMatch(s -> !(s.getBlock() instanceof SlabBlock));
-            if (!halfSteps || !pavement.baseSlab() || baseFallback) {
+            if (!halfSteps || !pavement.baseSlab() || mode.baseFallback()) {
                 result.add(new PavementCell(surface.below(), y, halfSteps && pavement.baseSlab()
                         ? PavementMaterial.BASE_FALLBACK : PavementMaterial.BASE));
             }
