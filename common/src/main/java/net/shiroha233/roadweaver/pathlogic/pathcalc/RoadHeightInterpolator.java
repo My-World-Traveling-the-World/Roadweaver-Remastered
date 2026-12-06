@@ -138,34 +138,52 @@ public final class RoadHeightInterpolator {
     /** 共列按同一路腿的最近定稿站取高程，防止按当前横断面压平后互相覆盖半砖。 */
     public static int[] stationPavingHeights(List<BlockPos> positions, int station,
             List<BlockPos> centers, int[] profile) {
-        if (positions == null || positions.isEmpty() || profile == null || centers == null
-                || profile.length != centers.size() || profile.length == 0) {
-            return batchInterpolate(positions, station, centers, profile);
-        }
-        int anchor = Math.max(0, Math.min(station, centers.size() - 1));
-        var center = centers.get(anchor);
-        // 中心列已裁给其它道路的片段沿用原逐列插值，避免更改已有路口的实际接驳高程。
-        if (positions.stream().noneMatch(p -> p.getX() == center.getX() && p.getZ() == center.getZ())) {
+        if (!usesStationPavingOwner(positions, station, centers, profile)) {
             return batchInterpolate(positions, station, centers, profile);
         }
         int[] heights = new int[positions.size()];
-        int radius = Math.max(LOCAL_SEGMENT_RADIUS, positions.size());
-        int first = Math.max(0, station - radius), last = Math.min(centers.size() - 1, station + radius);
         for (int column = 0; column < positions.size(); column++) {
-            var position = positions.get(column);
-            int owner = anchor;
-            long nearest = Long.MAX_VALUE;
-            for (int index = first; index <= last; index++) {
-                // 共列只共享相邻铺面高程，同列上方或下方的独立路腿仍使用各自定稿层。
-                if (Math.abs((long) profile[index] - profile[anchor]) > 2) continue;
-                long dx = (long) centers.get(index).getX() - position.getX();
-                long dz = (long) centers.get(index).getZ() - position.getZ();
-                long distance = dx * dx + dz * dz;
-                if (distance < nearest) { nearest = distance; owner = index; }
-            }
+            int owner = findStationPavingOwner(positions.get(column), positions.size(), station, centers, profile);
             heights[column] = profile[owner];
         }
         return heights;
+    }
+
+    /** 普通铺面争用需约束真实取高站；已裁掉中心的片段仍走投影，返回 -1 交原投影支撑处理。 */
+    public static int stationPavingOwner(BlockPos column, List<BlockPos> positions, int station,
+            List<BlockPos> centers, int[] profile) {
+        if (column == null || !usesStationPavingOwner(positions, station, centers, profile)) return -1;
+        return findStationPavingOwner(column, positions.size(), station, centers, profile);
+    }
+
+    private static boolean usesStationPavingOwner(List<BlockPos> positions, int station,
+            List<BlockPos> centers, int[] profile) {
+        if (positions == null || positions.isEmpty() || profile == null || centers == null
+                || profile.length != centers.size() || profile.length == 0) return false;
+        var center = centers.get(Math.max(0, Math.min(station, centers.size() - 1)));
+        // 中心列已裁给其它道路的片段沿用原逐列插值，避免更改已有路口的实际接驳高程。
+        return positions.stream().anyMatch(p -> p.getX() == center.getX() && p.getZ() == center.getZ());
+    }
+
+    private static int findStationPavingOwner(BlockPos column, int columnCount, int station,
+            List<BlockPos> centers, int[] profile) {
+        int anchor = Math.max(0, Math.min(station, centers.size() - 1));
+        int radius = Math.max(LOCAL_SEGMENT_RADIUS, columnCount);
+        int first = Math.max(0, station - radius), last = Math.min(centers.size() - 1, station + radius);
+        int owner = anchor;
+        long nearest = Long.MAX_VALUE;
+        for (int index = first; index <= last; index++) {
+            // 共列只共享相邻铺面高程，同列上方或下方的独立路腿仍使用各自定稿层。
+            if (Math.abs((long) profile[index] - profile[anchor]) > 2) continue;
+            long dx = (long) centers.get(index).getX() - column.getX();
+            long dz = (long) centers.get(index).getZ() - column.getZ();
+            long distance = dx * dx + dz * dz;
+            if (distance < nearest) {
+                nearest = distance;
+                owner = index;
+            }
+        }
+        return owner;
     }
 
     public static int[] batchInterpolate(List<BlockPos> positions, 

@@ -24,7 +24,10 @@ import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 
 /** 在道路落盘前复算替代线；冲突见证对应的是当次站序，不能只把两个索引交给别的路线。 */
 final class RoadProfileRecovery {
-    private static final int MAX_FOOTPRINT_REPAIRS = 8;
+    // 实测长路有超过八处独立争用，逐处已能修复，不能仍由原短链额度提前否决整路。
+    private static final int MAX_FOOTPRINT_REPAIRS = 12;
+    private static final int MAX_PLATFORM_TRIALS = 48;
+    private static final int MAX_RETAINED_PROFILE_RETRIES = 8;
     record Profile(List<RoadSegmentPlacement> segments, List<RoadSpan> spans, List<Integer> heights,
                    PavementMode pavementMode) {
         Profile(List<RoadSegmentPlacement> segments, List<RoadSpan> spans, List<Integer> heights) {
@@ -73,7 +76,7 @@ final class RoadProfileRecovery {
             Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing, Search search,
             Function<List<RoadSegmentPlacement>, Profile> steepApproach, BiConsumer<Profile, ProfileConflict> failureOutput) {
         return solve(segments, width, profiles, landing, search, steepApproach, MAX_FOOTPRINT_REPAIRS, failureOutput,
-                null, new ProfileFootprintHeightRepair.Budget(MAX_FOOTPRINT_REPAIRS * 3));
+                null, new ProfileFootprintHeightRepair.Budget(MAX_PLATFORM_TRIALS));
     }
 
     private static Profile solve(List<RoadSegmentPlacement> segments, int width,
@@ -100,7 +103,7 @@ final class RoadProfileRecovery {
             if (landingResult != null) return landingResult;
             var heightRepair = before == null ? null : ProfileFootprintHeightRepair.tryCandidates(before, width,
                     conflict, profiles, next -> continueFootprintRepairs(next, width, profiles, landing, search,
-                            steepApproach, repairsRemaining, failureOutput, heightBudget), heightBudget);
+                            steepApproach, repairsRemaining, failureOutput, heightBudget), heightBudget, true);
             if (heightRepair != null) return heightRepair;
             var line = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
             int station = repairStation(conflict, line.size());
@@ -322,7 +325,7 @@ final class RoadProfileRecovery {
                     result = solve.apply(candidate);
                     break;
                 } catch (ProfileConflict.Rejected failure) {
-                    if (!mayExtend || attempt >= MAX_FOOTPRINT_REPAIRS
+                    if (!mayExtend || attempt >= MAX_RETAINED_PROFILE_RETRIES
                             || !RetainedProfileConstraints.releaseConflictingDraftHeights(fixed, previous, anchors, trial, failure.conflict(), attempt + 1)) {
                         throw failure;
                     }
@@ -505,7 +508,7 @@ final class RoadProfileRecovery {
         return withProfile(road, result);
     }
 
-    private static Profile checkedProfile(Profile profile, int width) {
+    static Profile checkedProfile(Profile profile, int width) {
         // 首稿同样可能是紧折返，不能只验改线新增的列，让施工再互相挖掉两条路腿的路底。
         var clash = clashAtNewFootprint(List.of(), profile, width);
         if (clash == null) return profile;

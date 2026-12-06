@@ -35,7 +35,7 @@ final class LocalCandidateFootprintRepairTest {
         assertEquals(profiles.before.heights().getLast(), result.heights().getLast());
         for (int i = 0; i < 8; i++) assertEquals(profiles.before.heights().get(i), result.heights().get(i));
         assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), result, 5));
-        assertTrue(profiles.initialTrials.size() + profiles.localTrials.size() <= 24);
+        assertTrue(profiles.initialTrials.size() + profiles.localTrials.size() <= 48);
         assertFalse(constraints(result.segments(), false).pinnedStations()[33], "试案结束应释放临时平台约束");
     }
 
@@ -122,14 +122,14 @@ final class LocalCandidateFootprintRepairTest {
         assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(profiles.source, 5,
                 profiles, (line, station, conflict, accept) -> {
                     // 人工搜索回调多交几条线，只用来钉住共享额度，生产搜索仍沿用自己的候选上限。
-                    for (int offset = 1; offset <= 9; offset++) {
+                    for (int offset = 1; offset <= 18; offset++) {
                         profiles.beginCandidate();
                         assertFalse(accept.test(detour(profiles.source, offset)));
                     }
                 }));
         assertEquals(3, profiles.initialTrials.size());
-        assertEquals(21, profiles.localTrials.size(), "原线已花3次，后续所有新几何合计只剩21次平台正式试案");
-        assertEquals(9, profiles.rawCandidates);
+        assertEquals(45, profiles.localTrials.size(), "原线已花3次，后续所有新几何合计只剩45次平台正式试案");
+        assertEquals(18, profiles.rawCandidates);
     }
 
     @Test
