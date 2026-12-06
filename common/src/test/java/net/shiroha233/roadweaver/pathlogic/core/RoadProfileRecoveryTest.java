@@ -30,6 +30,37 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
     @Test
+    void localRasterizationKeepsTheOriginalTerrainFootprintAndFlagsOutsideTheWindow() {
+        var centers = IntStream.rangeClosed(0, 40).filter(x -> (x & 1) == 0)
+                .mapToObj(x -> new BlockPos(x, 150, 0)).toList();
+        var original = new java.util.ArrayList<>(PathPostProcessor.rasterizeStations(centers, 5));
+        var clipped = new RoadSegmentPlacement(centers.get(3), List.of(centers.get(3).atY(0)), true, -1);
+        original.set(3, clipped);
+        var source = centers.stream().map(p -> p.atY(70)).toList();
+        var candidate = new java.util.ArrayList<>(source);
+        candidate.set(10, candidate.get(10).south(6));
+        var rebuilt = RoadProfileRecovery.rebuildLocalCandidate(source, original, candidate, 5);
+        assertSame(clipped, rebuilt.get(3), "局部改线不能重造远处已裁路幅和整格开敞标记");
+        assertEquals(150, rebuilt.get(3).middlePos().getY(), "原地形提示必须保留，定稿Y另行存储");
+        assertSame(original.getLast(), rebuilt.getLast(), "变长后的候选仍按尾部对齐原站点");
+        assertTrue(rebuilt.stream().anyMatch(s -> s.middlePos().getZ() == 6), "实际改线段必须重新落列");
+        assertSame(original, RoadProfileRecovery.rebuildLocalCandidate(source, original, source, 5),
+                "无几何改动时继续复用全部站点");
+        var recovered = RoadProfileRecovery.solve(original, 5, stations -> {
+            if (stations == original) {
+                throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.CUT_BUDGET, 10, 9, 70, 69));
+            }
+            assertSame(clipped, stations.get(3), "正式恢复入口也必须复用窗口外已裁横断面");
+            return new RoadProfileRecovery.Profile(stations, List.of(), Collections.nCopies(stations.size(), 70));
+        }, (line, station, conflict, accept) -> {
+            var detour = new java.util.ArrayList<>(line);
+            detour.set(10, detour.get(10).south(6));
+            assertTrue(accept.test(detour));
+        });
+        assertSame(clipped, recovered.segments().get(3));
+    }
+
+    @Test
     void rawSurfaceHeightDoesNotTurnASecondOldFootprintConflictIntoANewOne() {
         var original = twoReturns(false, false);
         var firstFixed = twoReturns(true, false);

@@ -95,12 +95,13 @@ final class RoadProfileRecovery {
                     line.get(conflict.station()), line.get(conflict.limitingStation()), line.get(station),
                     conflict.requiredMinY(), conflict.reachableMaxY(), conflict.reason());
             var accepted = new AtomicReference<Profile>();
+            var savedCandidateFailure = new boolean[1];
             var searchLine = before == null ? line : java.util.stream.IntStream.range(0, line.size())
                     .mapToObj(i -> line.get(i).atY(before.heights().get(i))).toList();
             search.tryAround(searchLine, station, conflict, candidate -> {
                 // 两端接入位置固定；沿用正式栅格化规则，让坡度 DP 按实际施工站距重新求解。
                 if (!sameColumn(line.getFirst(), candidate.getFirst()) || !sameColumn(line.getLast(), candidate.getLast())) return false;
-                var rebuilt = PathMetricsOps.rasterizeLocalRepair(candidate, width);
+                var rebuilt = rebuildLocalCandidate(searchLine, segments, candidate, width);
                 if (rebuilt.isEmpty() || sameGeometry(segments, rebuilt)) return false;
                 try {
                     var result = profiles.apply(rebuilt);
@@ -111,6 +112,12 @@ final class RoadProfileRecovery {
                             Road.LOGGER.info("【局部改线仍有路幅冲突或引入新的冲突】 [ROAD-PROFILE-FOOTPRINT] result=local_rejected pos={} stations={}/{} profileY={}/{}",
                                     clash.column(), clash.earlier(), clash.later(), result.heights().get(clash.earlier()),
                                     result.heights().get(clash.later()));
+                            if (!savedCandidateFailure[0]) {
+                                savedCandidateFailure[0] = true;
+                                recordFootprintFailure(failureOutput, result, new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
+                                        clash.later(), clash.earlier(), result.heights().get(clash.later()),
+                                        result.heights().get(clash.earlier()), clash.column()));
+                            }
                             return false;
                         }
                     }
@@ -141,6 +148,28 @@ final class RoadProfileRecovery {
             recordFootprintFailure(failureOutput, before, conflict);
             throw new ProfileConflict.Rejected(conflict.atRepairCenter(line.get(station)));
         }
+    }
+
+    static List<RoadSegmentPlacement> rebuildLocalCandidate(List<BlockPos> source,
+            List<RoadSegmentPlacement> original, List<BlockPos> candidate, int width) {
+        var rebuilt = PathMetricsOps.rasterizeLocalRepair(candidate, width);
+        if (rebuilt.isEmpty() || source.size() != original.size()) return rebuilt;
+        int prefix = 0;
+        while (prefix < Math.min(source.size(), rebuilt.size())
+                && source.get(prefix).equals(rebuilt.get(prefix).middlePos())) prefix++;
+        if (prefix == source.size() && prefix == rebuilt.size()) return original;
+        int suffix = 0;
+        while (suffix < Math.min(source.size() - prefix, rebuilt.size() - prefix)
+                && source.get(source.size() - suffix - 1).equals(rebuilt.get(rebuilt.size() - suffix - 1).middlePos())) suffix++;
+        // 落列器按相邻线段及前后两站分配横断面，连接缝各留三站重建，其余复用原站点。
+        // 原站点还持有原地形Y、已裁横断面、整格及开敞侧标记，不能被整路重栅格抹掉。
+        int head = Math.max(0, prefix - 3), tail = Math.max(0, suffix - 3);
+        var result = new ArrayList<>(rebuilt);
+        for (int i = 0; i < head; i++) result.set(i, original.get(i));
+        for (int i = 0; i < tail; i++) result.set(result.size() - i - 1, original.get(original.size() - i - 1));
+        Road.LOGGER.info("【局部改线复用窗口外原站点】 [ROAD-PROFILE-REUSE] original={} candidate={} retainedHead={} retainedTail={}",
+                original.size(), result.size(), head, tail);
+        return result;
     }
 
     private static void recordFootprintFailure(BiConsumer<Profile, ProfileConflict> output,
@@ -198,7 +227,8 @@ final class RoadProfileRecovery {
             if (!keepsConstructionMetadata(road, candidate)) {
                 throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.NO_FEASIBLE_PROFILE, -1, -1, 0, 0));
             }
-            return profiles.apply(candidate);
+            var profile = profiles.apply(candidate);
+            return new Profile(profile.segments(), retainConstructionMetadata(profile.spans(), road.spans()), profile.heights());
         }, (candidate, conflict, accept) -> {}, search, null, failureOutput);
         return withProfile(road, result);
     }
