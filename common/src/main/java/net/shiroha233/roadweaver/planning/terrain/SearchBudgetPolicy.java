@@ -234,8 +234,8 @@ final class SearchBudgetPolicy {
 
     static double profileLengthBudget(double existingCap, double originalLength, double rise, int step, int perTwo) {
         if (perTwo < 1) return existingCap;
-        // 搜索网格较粗时，正式站仍至多相隔两格，按实际高差补足平台所需路程。
-        double grade = Math.min(1.0D, perTwo / (2.0D * Math.min(2, Math.max(1, step))));
+        // 正式新窗口逐格落站，每两站的高度差就是每两格的预算，搜索网格不应改变实际坡限。
+        double grade = Math.min(1.0D, perTwo / 2.0D);
         double deficit = Math.max(0.0D, rise - originalLength * grade);
         return Math.max(existingCap, CoarseHeightAwarePlanner.surfaceLengthBudget(originalLength, 1.0D, deficit, grade));
     }

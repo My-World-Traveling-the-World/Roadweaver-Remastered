@@ -30,7 +30,7 @@ final class HeightDetourGeometryTest {
         assertFalse(LocalRouteSearch.profileGradeAllowed(rising, 70, 1, 1));
         assertTrue(LocalRouteSearch.profileGradeAllowed(flat, 70, 1, 1));
         assertFalse(LocalRouteSearch.profileGradeAllowed(flat, 71, 2, 1),
-                "四格边加密成两站后仍不能连升两格");
+                "两格边逐格落站后仍不能连续升两格");
     }
 
     @Test void localTunnelCandidateAlreadyHasEnoughStationsForTheOrdinaryGrade() throws ReflectiveOperationException {
@@ -40,11 +40,32 @@ final class HeightDetourGeometryTest {
                     new PathfindingCostConfig(), 12, (from, to) -> false, step, true, 0, null, 64,
                     null, false, 3, 1, candidate -> true);
             assertNotNull(route, "已留绕行空间的普通洞内接坡应有实际候选，step=" + step);
-            var dense = net.shiroha233.roadweaver.postprocess.PathPostProcessor.densifyStationGaps(route, 2);
+            var dense = net.shiroha233.roadweaver.postprocess.PathPostProcessor.densifyStationGaps(route, 1);
             for (int i = 1; i < dense.size(); i++) {
                 assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 1).getY()) <= 1);
                 if (i >= 2) assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 2).getY()) <= 1,
                         "交给纵断面之前就应留足普通坡长，不能连续两站升两格 " + dense);
+            }
+        }
+    }
+
+    @Test void ordinaryTunnelClimbUsesTheSamePhysicalGradeAtDifferentSearchSteps() throws ReflectiveOperationException {
+        var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 76, 0));
+        for (int step : new int[]{2, 4}) {
+            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84),
+                    new PathfindingCostConfig(), 12, (from, to) -> from.getZ() != 0 || to.getZ() != 0,
+                    step, true, 0, null, 64,
+                    null, false, 3, 1, candidate -> AccurateGradeRepairPlanner.routeLength(candidate) <= 16.001D);
+            assertNotNull(route, "水平16格升8格已有半格铺面能力，粗网格不应要求额外折返，step=" + step);
+            assertEquals(path.getFirst(), route.getFirst());
+            assertEquals(path.getLast(), route.getLast());
+            var dense = net.shiroha233.roadweaver.postprocess.PathPostProcessor.densifyStationGaps(route, 1);
+            assertEquals(17, dense.size());
+            for (int i = 1; i < dense.size(); i++) {
+                assertEquals(1, dense.get(i).getX() - dense.get(i - 1).getX());
+                assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 1).getY()) <= 1);
+                if (i >= 2) assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 2).getY()) <= 1,
+                        "实际两格距离的普通接坡不能连升两格 " + dense);
             }
         }
     }

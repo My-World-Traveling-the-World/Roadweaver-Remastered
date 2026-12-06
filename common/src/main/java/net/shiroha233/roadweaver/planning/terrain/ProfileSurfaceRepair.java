@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -28,14 +29,52 @@ public final class ProfileSurfaceRepair {
             ServerLevel level, StructureConnection connection, TerrainSamplingCache cache,
             PathfindingCostConfig config, Predicate<List<BlockPos>> accept) {
         int limit = SnapshotOrchestrator.clampCircleProbeRadius(AccurateGradeRepairPlanner.heightAnomalyDetourMaxBlocks());
-        int step = config.localRepairGridStep();
-        var repairConfig = config.withPathGridStep(step);
-        var sampler = cache.getAccurateSampler(level);
         int perTwo = CoarseHeightAwarePlanner.ordinaryGradePerTwo();
         var approach = pinnedApproach(path, conflict, limit);
         if (approach != null && tryPinnedApproach(path, conflict, approach, width, level, connection, cache, config, accept)) {
             return true;
         }
+        return tryGradeModes(path, station, conflict, limit, perTwo, grade -> tryWindows(path, station, conflict, width,
+                level, connection, cache, config, limit, grade, perTwo == 1 && grade == 2, accept));
+    }
+
+    /** 所有普通窗口都比较完才增加一轮高山整格候选，实际交付仍由同一个正式验收回调决定。 */
+    static boolean tryGradeModes(List<BlockPos> path, int station, ProfileConflict conflict, int limit,
+            int ordinaryPerTwo, IntPredicate search) {
+        if (search.test(ordinaryPerTwo)) return true;
+        return ordinaryPerTwo == 1
+                && (conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
+                        || conflict.reason() == ProfileConflict.Reason.SLOPE_WINDOW)
+                && ((long) conflict.requiredMinY() - conflict.reachableMaxY() >= 12L
+                        || localHeightRange(path, station, limit) >= 12L)
+                && search.test(2);
+    }
+
+    private static long localHeightRange(List<BlockPos> path, int station, int radius) {
+        var center = path.get(station);
+        int from = circleContextBoundary(path, station, center, radius, -1);
+        int to = circleContextBoundary(path, station, center, radius, 1);
+        int minY = center.getY(), maxY = center.getY();
+        // 正式冲突只差一格时，附近高山仍可能需要整格接坡；远山不能影响当前普通路段。
+        for (int i = from; i <= to; i++) {
+            int y = path.get(i).getY();
+            minY = Math.min(minY, y);
+            maxY = Math.max(maxY, y);
+        }
+        return (long) maxY - minY;
+    }
+
+    private static boolean tryWindows(List<BlockPos> path, int station, ProfileConflict conflict, int width,
+            ServerLevel level, StructureConnection connection, TerrainSamplingCache cache,
+            PathfindingCostConfig config, int limit, int perTwo, boolean wholeBlock,
+            Predicate<List<BlockPos>> accept) {
+        int step = config.localRepairGridStep();
+        var repairConfig = config.withPathGridStep(step);
+        var sampler = cache.getAccurateSampler(level);
+        String grade = wholeBlock ? "whole_block" : "ordinary";
+        if (wholeBlock) LOGGER.info("【普通方案未接受，进入高山整格局部候选】 [ROAD-PROFILE-GRADE] grade={} perTwo={} reason={} missingY={} localRelief={} center={} radius={}",
+                grade, perTwo, conflict.reason(), (long) conflict.requiredMinY() - conflict.reachableMaxY(),
+                localHeightRange(path, station, limit), path.get(station), limit);
         for (Window window : windows(path, station, conflict, width, limit)) {
             BlockPos center = path.get(window.center());
             int radius = window.radius();
@@ -76,19 +115,19 @@ public final class ProfileSurfaceRepair {
                                         }
                                     }
                                 }
-                                LOGGER.info("【纵断面局部候选淘汰原因】 [ROAD-PROFILE-CANDIDATE] mode={} center={} candidate={} reason={} stations={}",
-                                        tunnel ? "tunnel" : "surface", center, attempts[0], verdict[0], candidateRoute.size());
+                                LOGGER.info("【纵断面局部候选淘汰原因】 [ROAD-PROFILE-CANDIDATE] mode={} grade={} perTwo={} center={} candidate={} reason={} stations={}",
+                                        tunnel ? "tunnel" : "surface", grade, perTwo, center, attempts[0], verdict[0], candidateRoute.size());
                                 return false;
                             }));
                 }
                 String searchDiag = SearchBudgetPolicy.consumeLocalSearchDiag();
                 if (replacement != null) {
-                    LOGGER.info("【纵断面局部绕行接受】 [ROAD-PROFILE-SEARCH] mode={} center={} radius={} window={}..{} candidates={} {}",
-                            tunnel ? "tunnel" : "surface", center, radius, from, to, attempts[0], searchDiag);
+                    LOGGER.info("【纵断面局部绕行接受】 [ROAD-PROFILE-SEARCH] mode={} grade={} perTwo={} center={} radius={} window={}..{} candidates={} {}",
+                            tunnel ? "tunnel" : "surface", grade, perTwo, center, radius, from, to, attempts[0], searchDiag);
                     return true;
                 }
-                LOGGER.info("【纵断面局部绕行未接受】 [ROAD-PROFILE-SEARCH] mode={} center={} radius={} step={} window={}..{} reason={} candidates={} {}",
-                        tunnel ? "tunnel" : "surface", center, radius, step, from, to, verdict[0], attempts[0], searchDiag);
+                LOGGER.info("【纵断面局部绕行未接受】 [ROAD-PROFILE-SEARCH] mode={} grade={} perTwo={} center={} radius={} step={} window={}..{} reason={} candidates={} {}",
+                        tunnel ? "tunnel" : "surface", grade, perTwo, center, radius, step, from, to, verdict[0], attempts[0], searchDiag);
             }
         }
         return false;

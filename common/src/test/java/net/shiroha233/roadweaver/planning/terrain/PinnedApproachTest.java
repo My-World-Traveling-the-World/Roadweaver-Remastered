@@ -14,6 +14,111 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PinnedApproachTest {
     @Test
+    void wholeBlockMountainSearchStartsOnlyAfterAllOrdinaryCandidatesFail() {
+        var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 76, 0), new BlockPos(16, 88, 0));
+        var mountain = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 2, 160, 159);
+        var attempted = new java.util.ArrayList<Integer>();
+        assertTrue(ProfileSurfaceRepair.tryGradeModes(path, 1, mountain, 24, 1, perTwo -> {
+            attempted.add(perTwo);
+            return perTwo == 2;
+        }));
+        assertEquals(List.of(1, 2), attempted,
+                "普通地表与洞内窗口都未接受后，才能用整格高山坡再比较同一组窗口");
+        attempted.clear();
+        assertTrue(ProfileSurfaceRepair.tryGradeModes(path, 1, mountain, 24, 1, perTwo -> {
+            attempted.add(perTwo);
+            return true;
+        }));
+        assertEquals(List.of(1), attempted, "普通方案能建时保持普通半格坡");
+    }
+
+    @Test
+    void wholeBlockMountainSearchUsesTheTwelveBlockDeficitBoundary() {
+        var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 64, 0), new BlockPos(16, 64, 0));
+        for (int deficit : new int[]{11, 12}) {
+            var attempted = new java.util.ArrayList<Integer>();
+            var conflict = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 2, 160, 160 - deficit);
+            assertFalse(ProfileSurfaceRepair.tryGradeModes(path, 1, conflict, 24, 1, perTwo -> {
+                attempted.add(perTwo);
+                return false;
+            }));
+            assertEquals(deficit == 12 ? List.of(1, 2) : List.of(1), attempted,
+                    "平缓窗口仍需至少12格正式爬升缺口才能追加整格候选");
+        }
+    }
+
+    @Test
+    void aMountainWindowCanUseWholeBlocksForSmallLockedAndSlopeConflicts() {
+        for (var reason : List.of(ProfileConflict.Reason.LOCKED_HEIGHT, ProfileConflict.Reason.SLOPE_WINDOW)) {
+            for (int relief : new int[]{11, 12}) {
+                var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 64, 0), new BlockPos(16, 64 + relief, 0));
+                var conflict = new ProfileConflict(reason, 0, 2, 160, 159);
+                var attempted = new java.util.ArrayList<Integer>();
+                assertFalse(ProfileSurfaceRepair.tryGradeModes(path, 1, conflict, 24, 1, perTwo -> {
+                    attempted.add(perTwo);
+                    return false;
+                }));
+                assertEquals(relief == 12 ? List.of(1, 2) : List.of(1), attempted,
+                        "高山局部落差达到12格时，小缺口和隔站坡限冲突也应比较整格走法");
+            }
+        }
+    }
+
+    @Test
+    void ordinaryGapsAndNonGradeConflictsDoNotEnableWholeBlockSearch() {
+        var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 64, 0), new BlockPos(16, 64, 0));
+        for (var reason : List.of(ProfileConflict.Reason.LOCKED_HEIGHT, ProfileConflict.Reason.COVER,
+                ProfileConflict.Reason.SLOPE_WINDOW)) {
+            var attempted = new java.util.ArrayList<Integer>();
+            var conflict = new ProfileConflict(reason, 0, 2, 160, reason == ProfileConflict.Reason.COVER ? 140 : 159);
+            assertFalse(ProfileSurfaceRepair.tryGradeModes(path, 1, conflict, 24, 1, perTwo -> {
+                attempted.add(perTwo);
+                return false;
+            }));
+            assertEquals(List.of(1), attempted);
+        }
+        var mountain = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 76, 0), new BlockPos(16, 88, 0));
+        var cover = new ProfileConflict(ProfileConflict.Reason.COVER, 0, 2, 160, 140);
+        var coverAttempts = new java.util.ArrayList<Integer>();
+        assertFalse(ProfileSurfaceRepair.tryGradeModes(mountain, 1, cover, 24, 1, perTwo -> {
+            coverAttempts.add(perTwo);
+            return false;
+        }));
+        assertEquals(List.of(1), coverAttempts, "高山覆土冲突仍须按正式覆土约束解决");
+        for (int configured : new int[]{-1, 0, 2, 3}) {
+            var attempted = new java.util.ArrayList<Integer>();
+            assertFalse(ProfileSurfaceRepair.tryGradeModes(path, 1, new ProfileConflict(
+                    ProfileConflict.Reason.LOCKED_HEIGHT, 0, 2, 160, 140), 24, configured, perTwo -> {
+                        attempted.add(perTwo);
+                        return false;
+                    }));
+            assertEquals(List.of(configured), attempted, "非普通半格配置不能隐式替换玩家坡限");
+        }
+        var attempted = new java.util.ArrayList<Integer>();
+        assertFalse(ProfileSurfaceRepair.tryGradeModes(path, 1, new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT,
+                0, 2, Integer.MAX_VALUE, Integer.MIN_VALUE), 24, 1, perTwo -> {
+                    attempted.add(perTwo);
+                    return false;
+                }));
+        assertEquals(List.of(1, 2), attempted, "高差判断须用long，极端高度不应溢出为负缺口");
+    }
+
+    @Test
+    void aDistantMountainDoesNotEnableWholeBlocksInTheFlatRepairWindow() {
+        var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 64, 0), new BlockPos(16, 64, 0),
+                new BlockPos(256, 200, 0), new BlockPos(8, 200, 0));
+        for (var reason : List.of(ProfileConflict.Reason.LOCKED_HEIGHT, ProfileConflict.Reason.SLOPE_WINDOW)) {
+            var attempted = new java.util.ArrayList<Integer>();
+            assertFalse(ProfileSurfaceRepair.tryGradeModes(path, 1,
+                    new ProfileConflict(reason, 0, 2, 160, 159), 24, 1, perTwo -> {
+                        attempted.add(perTwo);
+                        return false;
+                    }));
+            assertEquals(List.of(1), attempted, "只看当前连续圆窗，远山及出圈后的其他路腿不能放宽普通坡");
+        }
+    }
+
+    @Test
     void aCircleRepairKeepsTheWholeContiguousFoldInsteadOfAnArcLengthSlice() {
         var line = new java.util.ArrayList<BlockPos>();
         line.add(new BlockPos(-14, 64, 0));
@@ -33,12 +138,13 @@ class PinnedApproachTest {
     void pinnedClimbLengthIsReservedInsideTheExistingRepairBudget() {
         double baseline = 221.08326112068522;
         double oldCap = baseline * 1.05;
-        for (int step : new int[]{2, 4}) {
+        for (int step : new int[]{1, 2, 4}) {
             double budget = SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 62, step, 1);
-            assertTrue(budget >= 248, "1056真实高差62格，正式两格站距的普通坡长至少需要约248格");
-            assertTrue(budget <= baseline * 2, "仍沿用现有有界追加路程，不能无限放大搜索");
+            assertEquals(oldCap, budget, "1056真实高差62格，普通单位站坡至少约124格，原221格走廊已留足距离");
+            double shortBudget = SearchBudgetPolicy.profileLengthBudget(100.0D, 100.0D, 62, step, 1);
+            assertTrue(shortBudget >= 124.0D, "短走廊仍须补足62格爬升需要的普通坡长");
+            assertTrue(shortBudget <= 200.0D, "仍沿用现有有界追加路程，不能无限放大搜索");
         }
-        assertEquals(oldCap, SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 62, 1, 1));
         assertEquals(oldCap, SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 0, 2, 1));
         assertEquals(oldCap, SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 62, 2, -1));
     }

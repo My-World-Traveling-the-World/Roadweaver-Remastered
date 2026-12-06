@@ -469,16 +469,24 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         if (profilePerTwo >= 0) {
             double previousCap = lengthBound;
             lengthBound = profileLengthBudget(lengthBound, originalLength, Math.abs((double) goalY - startY), step, profilePerTwo);
-            LOGGER.info("【局部候选按实际爬升预留路程】 [ROAD-LOCAL-GRADE] perTwo={} verticalStep=1 rise={} lengthCap={} previousCap={}",
+            LOGGER.info("【局部候选按实际爬升预留路程】 [ROAD-LOCAL-GRADE] perTwo={} stationStep=1 verticalStep=1 rise={} lengthCap={} previousCap={}",
                     profilePerTwo, Math.abs((double) goalY - startY), lengthBound, previousCap);
         }
+
+        // 纵断面局部搜索沿用现有配置的启发权重，优先把有限展开投向能接回定高终点的层。
+        // 未带正式纵坡约束的旧调用仍使用原来的 A* 权重 1，避免改变其它修复口径。
+        double searchHeuristicWeight = profilePerTwo >= 0 && Double.isFinite(config.heuristicWeight())
+                ? Math.max(0.0D, config.heuristicWeight()) : 1.0D;
+        if (roadWidth > 0) LOGGER.info("【局部候选启发权重】 [ROAD-LOCAL-HEURISTIC] profilePerTwo={} weight={}",
+                profilePerTwo, searchHeuristicWeight);
 
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
         Map<StateKey, Double> best = new HashMap<>();
         Node first = new Node(startX, startY, startZ, -1, 0.0D, 0.0D, 0,
                 allowTunnel && roadWidth > 0 ? pinnedTunnelHeuristic(
                         heuristic(startX, startZ, goalX, goalZ), startY, goalY, step, profilePerTwo)
-                        : heuristic(startX, startZ, goalX, goalZ), null);
+                        * searchHeuristicWeight
+                        : heuristic(startX, startZ, goalX, goalZ) * searchHeuristicWeight, null);
         open.add(first);
         best.put(first.key(), 0.0D);
         int expanded = 0;
@@ -577,7 +585,8 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 double horizontal = Math.hypot(nextX - current.x(), nextZ - current.z());
                 int rise = Math.abs(nextY - current.y());
                 if (rise > Math.floor(horizontal)) continue;
-                int stationParts = Math.max(1, (Math.max(Math.abs(nextX - current.x()), Math.abs(nextZ - current.z())) + 1) / 2);
+                // 搜索网格只决定一次走多远；正式新窗口逐格落站，不能按两格一站多要求一倍坡长。
+                int stationParts = Math.max(1, Math.max(Math.abs(nextX - current.x()), Math.abs(nextZ - current.z())));
                 if (profilePerTwo >= 0 && !profileGradeAllowed(current, nextY, stationParts, profilePerTwo)) {
                     gradePruned++;
                     continue;
@@ -638,9 +647,10 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 StateKey state = new StateKey(nextX, nextY, nextZ, direction, incomingRise);
                 Double old = best.get(state);
                 if (old != null && old <= nextCost) continue;
+                double remainingHeuristic = allowTunnel && roadWidth > 0
+                        ? pinnedTunnelHeuristic(remaining, nextY, goalY, step, profilePerTwo) : remaining;
                 Node next = new Node(nextX, nextY, nextZ, direction, nextCost, nextLength,
-                        nextWetRun, nextCost + (allowTunnel && roadWidth > 0
-                        ? pinnedTunnelHeuristic(remaining, nextY, goalY, step, profilePerTwo) : remaining), current, incomingRise);
+                        nextWetRun, nextCost + remainingHeuristic * searchHeuristicWeight, current, incomingRise);
                 best.put(state, nextCost);
                 open.add(next);
                 }
@@ -665,7 +675,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         int previous = current.y() - current.incomingRise();
         int last = current.y();
         boolean hasPrevious = current.parent() != null;
-        // 与正式加密相同地按两格最大站距插值，检查每站及隔站坡限，粗边不能跳过平台。
+        // 与正式新窗口相同地逐格插值。相邻及隔站坡限按实际施工站检查，粗网格不能跳过平台。
         for (int part = 1; part <= parts; part++) {
             int y = current.y() + Math.round((float) (nextY - current.y()) * part / parts);
             if (Math.abs(y - last) > Math.max(1, (perTwo + 1) / 2)
@@ -685,7 +695,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         double rise = Math.abs((long) goalY - y);
         if (perTwo > 0) {
             // 至少要付出隔站坡限要求的行程，首末各留一个网格的短接余量，仍是代价下界。
-            horizontal = Math.max(horizontal, (2.0D * rise / perTwo - 1.0D) * Math.min(step, 2) - 2.0D * step);
+            horizontal = Math.max(horizontal, 2.0D * rise / perTwo - 1.0D - 2.0D * step);
         }
         // 每步整格高差，dy²至少为|dy|，单步水平距²至多2*step²。
         // 把必付爬升及坡度代价的下界交给A*，避免深洞窗口只按XZ距离向无助于接坡的层扩散。
