@@ -229,7 +229,9 @@ public final class DetailedRoadGenerationStats {
                 + GRADE_REPAIR_NANOS.sum() + STRUCTURE_CORRIDOR_NANOS.sum()
                 + GLOBAL_REROUTE_NANOS.sum() + SEGMENT_BUILD_NANOS.sum()
                 + CONSTRUCTION_SETUP_NANOS.sum() + STREAMS_PREWARM_NANOS.sum()
-                + SPAN_EXTRACTION_NANOS.sum() + TARGET_HEIGHT_NANOS.sum();
+                + SPAN_EXTRACTION_NANOS.sum() + TARGET_HEIGHT_NANOS.sum()
+                // 修复与终验也是独立阶段，子项耗时仍只由父项计入变化检测。
+                + PLANNING_REPAIR_NANOS.sum() + FINAL_VALIDATION_NANOS.sum();
     }
 
     /**

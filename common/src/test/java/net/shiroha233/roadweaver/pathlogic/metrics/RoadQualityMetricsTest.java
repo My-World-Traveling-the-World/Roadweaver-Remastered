@@ -6,8 +6,11 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -58,6 +61,38 @@ final class RoadQualityMetricsTest {
 
         assertTrue(report.continuityBreaks() >= 2, "a 3-block jump breaks both of its edges");
         assertTrue(report.gradeP95() > 0.0D);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void crossingEntryAndExitStepsOnlyCountAsSeams(boolean crossingBeforeStep, boolean reverse) {
+        RoadData base = road(6, i -> i < 2 ? 64 : 67, 3);
+        var segments = new ArrayList<>(base.roadSegmentList());
+        var targetY = new ArrayList<>(base.targetY());
+        int first = crossingBeforeStep ? 0 : 2;
+        RoadSpan crossing = new RoadSpan(segments.get(first).middlePos(),
+                segments.get(first + 1).middlePos(), SpanType.ROAD_CROSSING);
+        if (reverse) {
+            Collections.reverse(segments);
+            Collections.reverse(targetY);
+        }
+        RoadData withCrossing = new RoadData(3, 0, List.of(), List.of(), segments, List.of(crossing), targetY,
+                RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+
+        RoadQualityMetrics.Report report = RoadQualityMetrics.evaluate(withCrossing);
+
+        assertEquals(0, report.continuityBreaks(), "跨越两端高差均应由接缝指标记录");
+        assertEquals(1, report.seamSteps(), "反向遍历也必须保留同一处接缝高差");
+        assertEquals(0, report.junctionGradeSteps());
+        assertEquals(2.0D / 6, report.crossingShare(), 1e-9);
+    }
+
+    @Test
+    void theSameStepOnOrdinaryPavementStillCountsAsABreak() {
+        RoadQualityMetrics.Report report = RoadQualityMetrics.evaluate(road(6, i -> i < 2 ? 64 : 67, 3));
+
+        assertEquals(1, report.continuityBreaks());
+        assertEquals(0, report.seamSteps());
     }
 
     @Test

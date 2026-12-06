@@ -259,13 +259,13 @@ public final class RoadQualityMetrics {
             if (previous == null || current == null) continue;
             int deltaY = Math.abs(road.targetY().get(i) - road.targetY().get(i - 1));
             double horizontal = horizontal(previous, current);
-            boolean special = bridge[i] || tunnel[i] || crossing[i] || bridge[i - 1] || tunnel[i - 1];
             // R-10（0.9.027）：接缝台阶专门核一次 —— 相邻两站里「一站在特殊跨度上、另一站不在」，
             // 且高差 > 1。这类台阶原来既不算 breaks（特殊跨度被排除）又两边都被掩码盖住，看不见。
             boolean specialHere = bridge[i] || tunnel[i] || crossing[i];
             boolean specialPrev = bridge[i - 1] || tunnel[i - 1] || crossing[i - 1];
             if (specialHere != specialPrev && deltaY > 1) seamSteps++;
-            if (!special && deltaY > 1) breaks++;
+            // 接口两侧使用同一掩码，避免跨越出口被重复记成普通路面断点。
+            if (!(specialHere || specialPrev) && deltaY > 1) breaks++;
             if (bridge[i] && bridge[i - 1] && deltaY > 1) bridgeJumps++;
             if (crossing[i] && crossing[i - 1] && deltaY > 1) junctionSteps++;
             if (horizontal > 0.0D) {
