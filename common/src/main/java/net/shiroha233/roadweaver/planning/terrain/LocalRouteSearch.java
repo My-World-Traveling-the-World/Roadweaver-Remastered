@@ -296,6 +296,7 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
         LAST_LOCAL_SEARCH_DIAG.remove();
         BlockPos start = original.get(0);
         BlockPos goal = original.get(original.size() - 1);
+        boolean pinnedEndpoints = roadWidth > 0;
         int radius = Math.max(step, searchMarginBlocks);
         Bounds bounds = conflictCenter == null
                 ? Bounds.around(original, radius, step, conflictBox)
@@ -303,7 +304,7 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
         Collection<BlockPos> requests = conflictCenter == null
                 ? bounds.positions(step)
                 : bounds.positionsWithinRadius(step, conflictCenter, radius);
-        if (conflictCenter != null) {
+        if (conflictCenter != null || pinnedEndpoints) {
             // The local detour must always have usable entry and exit samples.
             // They may lie just outside the circle after grid snapping, but
             // remain part of the original local corridor and must not make a
@@ -428,17 +429,21 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         int riverDistanceGridW = riverDistanceField == null ? 0
                 : (bounds.maxX() - bounds.minX()) / step + 1;
 
-        int startX = nearestGrid(start.getX(), bounds.minX(), step);
-        int startZ = nearestGrid(start.getZ(), bounds.minZ(), step);
-        int goalX = nearestGrid(goal.getX(), bounds.minX(), step);
-        int goalZ = nearestGrid(goal.getZ(), bounds.minZ(), step);
+        int startX = pinnedEndpoints ? start.getX() : nearestGrid(start.getX(), bounds.minX(), step);
+        int startZ = pinnedEndpoints ? start.getZ() : nearestGrid(start.getZ(), bounds.minZ(), step);
+        int goalX = pinnedEndpoints ? goal.getX() : nearestGrid(goal.getX(), bounds.minX(), step);
+        int goalZ = pinnedEndpoints ? goal.getZ() : nearestGrid(goal.getZ(), bounds.minZ(), step);
+        int startGridX = Math.floorDiv(startX, step) * step;
+        int startGridZ = Math.floorDiv(startZ, step) * step;
+        boolean offGridStart = pinnedEndpoints && (startX != startGridX || startZ != startGridZ);
+        boolean offGridGoal = pinnedEndpoints && (Math.floorMod(goalX, step) != 0 || Math.floorMod(goalZ, step) != 0);
         Integer startY = heights.get(key(startX, startZ));
         Integer goalY = heights.get(key(goalX, goalZ));
         if (startY == null || goalY == null) return null;
         // 完整路幅冲突可能发生在深洞内，修复必须接回已定稿路面，不能重新吸到山顶。
-        if (allowTunnel && roadWidth > 0) {
-            LOGGER.info("【局部洞内候选固定定稿接坡】 [ROAD-LOCAL-ENDPOINTS] start={} goal={} sampledY={}/{} floor={} step={} heuristic=required_grade",
-                    start, goal, startY, goalY, tunnelFloorY, step);
+        if (pinnedEndpoints) {
+            LOGGER.info("【局部候选固定定稿接坡】 [ROAD-LOCAL-ENDPOINTS] start={} goal={} sampledY={}/{} floor={} step={} tunnel={} pinnedXZ=true",
+                    start, goal, startY, goalY, tunnelFloorY, step, allowTunnel);
             startY = start.getY();
             goalY = goal.getY();
         }
@@ -459,7 +464,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
             Node current = open.poll();
             Double known = best.get(current.key());
             if (known == null || current.cost() > known + 0.0001D) continue;
-            if (current.x() == goalX && current.z() == goalZ) {
+            if (current.x() == goalX && current.z() == goalZ && (!pinnedEndpoints || current.y() == goalY)) {
                 List<BlockPos> route = reconstruct(current);
                 route.set(0, start);
                 route.set(route.size() - 1, goal);
@@ -505,9 +510,17 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                         "road_grade_search");
             }
             Node parent = current.parent();
-            for (int direction = 0; direction < DIRECTIONS.length; direction++) {
-                int nextX = current.x() + DIRECTIONS[direction][0] * step;
-                int nextZ = current.z() + DIRECTIONS[direction][1] * step;
+            // 定稿接点可位于网格之间。入口连到所在格四角，出口补实际短边，不能事后改写端点。
+            boolean entryLink = offGridStart && parent == null;
+            int neighbors = entryLink ? 4 : DIRECTIONS.length;
+            boolean exitLink = (offGridGoal || entryLink)
+                    && Math.max(Math.abs(current.x() - goalX), Math.abs(current.z() - goalZ)) <= step;
+            for (int direction = 0; direction < neighbors + (exitLink ? 1 : 0); direction++) {
+                int nextX = direction == neighbors ? goalX : entryLink
+                        ? startGridX + (direction & 1) * step : current.x() + DIRECTIONS[direction][0] * step;
+                int nextZ = direction == neighbors ? goalZ : entryLink
+                        ? startGridZ + (direction / 2) * step : current.z() + DIRECTIONS[direction][1] * step;
+                if (nextX == current.x() && nextZ == current.z()) continue;
                 // 同一条边折回不能靠改变 Y 爬升。施工无法为折返点确定断面，搜相邻新列继续爬坡。
                 if (parent != null && nextX == parent.x() && nextZ == parent.z()) continue;
                 if (!bounds.contains(nextX, nextZ)) continue;

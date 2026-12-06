@@ -21,6 +21,40 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class HeightDetourGeometryTest {
+    @Test void anOffGridPinnedExitCannotHideAnIllegalLastStep() throws ReflectiveOperationException {
+        for (boolean tunnel : new boolean[]{false, true}) for (int origin : new int[]{0, -16}) {
+            assertNull(searchShortPinnedExit(origin, 72, tunnel),
+                    "距实际出口一格的路面不能连升两格，不能先吸到两格外再改写终点");
+        }
+    }
+
+    @Test void anOffGridPinnedExitKeepsItsExactColumnAndLegalFinalLink() throws ReflectiveOperationException {
+        for (boolean tunnel : new boolean[]{false, true}) for (int origin : new int[]{0, -16}) {
+            var route = searchShortPinnedExit(origin, 74, tunnel);
+            assertNotNull(route);
+            assertEquals(new BlockPos(origin, 68, 0), route.getFirst());
+            assertEquals(new BlockPos(origin + 7, 74, 0), route.getLast());
+            assertEquals(origin + 6, route.get(route.size() - 2).getX());
+            for (int i = 1; i < route.size(); i++) {
+                var previous = route.get(i - 1);
+                var next = route.get(i);
+                double distance = Math.hypot(next.getX() - previous.getX(), next.getZ() - previous.getZ());
+                assertTrue(distance <= 2 && Math.abs(next.getY() - previous.getY()) <= Math.floor(distance),
+                        "短接边也必须按真实距离验坡 " + previous + "->" + next);
+            }
+        }
+    }
+
+    private static List<BlockPos> searchShortPinnedExit(int origin, int penultimateHeight, boolean tunnel)
+            throws ReflectiveOperationException {
+        var path = List.of(new BlockPos(origin, 68, 0), new BlockPos(origin + 7, 74, 0));
+        return LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain((x, z) -> tunnel ? 100
+                        : x == origin + 6 ? penultimateHeight : 68 + Math.clamp(x - origin, 0, 6)),
+                new PathfindingCostConfig(), 4, (from, to) -> from.getZ() != 0 || to.getZ() != 0
+                        || to.getX() <= from.getX() || to.getX() == origin + 6 && to.getY() != penultimateHeight,
+                2, tunnel, 0, null, 60, null, false, false, 5);
+    }
+
     @Test void mountainTunnelBudgetHonorsExplicitStatesWithoutUsingTheBuildingCap() {
         var planning = ConfigService.get().planning();
         int previous = planning.gradeRepairWindowStateLimit();
