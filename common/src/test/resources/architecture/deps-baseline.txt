@@ -111,7 +111,8 @@ pathlogic -> compat                             19
 #    （与 DP 剖面求解同参，否则 AB 比的是两套坡度）。
 # 第50轮：施工站动作拆成执行器/接口/适配器，原有方向不变；重复类型声明增加引用次数。
 # config 78→81、core 196→202、decoration 21→26、util 9→10、worldgen 3→4。
-pathlogic -> config                             83
+# 2026-12-06：洞身铺面索引冻结桥头接坡配置，缓存按该配置失效，沿用现有配置读取方向。
+pathlogic -> config                             85
 # ★ 2026-11-14：217 -> 219。新增 pathlogic/profile/ModeDpBridge（桥隧 AB 观测桥）
 #   需要 core.model.RoadSpan 与 core.model.SpanType 来表达「一段桥/隧道」，
 #   这是把 ModeDpSolver 的逐站模式翻译回跨度所必需的 2 个 import。

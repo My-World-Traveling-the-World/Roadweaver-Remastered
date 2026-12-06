@@ -45,6 +45,248 @@ public final class TunnelLiningGameTest implements FabricGameTest {
         verifyTunnelCurve(helper, offsets, false, false, 2261, true);
     }
 
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void neighboringBoreKeepsTheWholeStepRoadWidthAcrossChunkRebuilds(GameTestHelper helper) {
+        verifyNeighboringPavement(helper, true, 2381);
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void neighboringBoreKeepsItsPlannedHalfSlabAcrossChunkRebuilds(GameTestHelper helper) {
+        verifyNeighboringPavement(helper, false, 2391);
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void scenicNeighborDriesOnlyTheExactPlannedBottomSlab(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(4096, 0, 4096));
+        var origin = new BlockPos(chunk.getMinBlockX() + 7, level.getMinBuildHeight() + 48, chunk.getMinBlockZ() + 9);
+        for (int x = chunk.x - 1; x <= chunk.x + 1; x++) {
+            for (int z = chunk.z - 1; z <= chunk.z + 1; z++) level.getChunk(x, z);
+        }
+        for (var position : BlockPos.betweenClosed(origin.offset(-8, -16, -12), origin.offset(10, 18, 9))) {
+            level.setBlock(position, Blocks.STONE.defaultBlockState(), 2);
+        }
+        var road = neighboringPavementRoad(origin, false, 2401);
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        TunnelStationRoles.prepare(level, road, (x, z, roof) -> true);
+        paveTunnelStation(helper, road, centers, profile, 3);
+        var pavement = origin.offset(-1, 0, -1);
+        var dry = level.getBlockState(pavement);
+        helper.assertTrue(dry.is(Blocks.STONE_BRICK_SLAB)
+                        && dry.getValue(net.minecraft.world.level.block.SlabBlock.TYPE)
+                                == net.minecraft.world.level.block.state.properties.SlabType.BOTTOM,
+                "必须由真实铺路器产生底半砖");
+        level.setBlock(pavement, dry.setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, true), 2);
+        RoadTunnelBuilder.processSegment(level, road, road.roadSegmentList().get(4), 4, centers, profile, plan -> {
+            helper.assertTrue(plan.active() && !plan.blocked() && plan.scenic(), "含水半砖须经过观景封水入口");
+            RoadTunnelBuilder.apply(level, plan);
+            helper.assertTrue(level.getBlockState(pavement).equals(dry) && level.getFluidState(pavement).isEmpty(),
+                    "准确计划底半砖只去水，不能被扩列清掉实体");
+            var wrong = List.of(Blocks.ANDESITE_SLAB.defaultBlockState(),
+                    dry.setValue(net.minecraft.world.level.block.SlabBlock.TYPE,
+                            net.minecraft.world.level.block.state.properties.SlabType.TOP));
+            for (var state : wrong) {
+                level.setBlock(pavement, state, 2);
+                RoadTunnelBuilder.apply(level, plan);
+                helper.assertTrue(level.isEmptyBlock(pavement), "错材料或顶半砖不属于本次定稿铺面 " + state);
+            }
+            var unplanned = pavement.above(2);
+            level.setBlock(unplanned, dry, 2);
+            RoadTunnelBuilder.apply(level, plan);
+            helper.assertTrue(level.isEmptyBlock(unplanned), "非计划净空里的同材质底半砖仍须清除");
+        });
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void pavementUsesTheOriginalMaterialHeightAndRebuildsItsRampCache(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(4160, 0, 4160));
+        var origin = new BlockPos(chunk.getMinBlockX() + 7, level.getMinBuildHeight() + 48, chunk.getMinBlockZ() + 9);
+        for (int x = chunk.x - 1; x <= chunk.x + 1; x++) {
+            for (int z = chunk.z - 1; z <= chunk.z + 1; z++) level.getChunk(x, z);
+        }
+        for (var position : BlockPos.betweenClosed(origin.offset(-8, -16, -12), origin.offset(10, 18, 9))) {
+            level.setBlock(position, Blocks.STONE.defaultBlockState(), 2);
+        }
+        var template = neighboringPavementRoad(origin, false, 2411);
+        var road = new RoadData(template.width(), 0, template.materials(), List.of(Blocks.COBBLESTONE.defaultBlockState()),
+                template.roadSegmentList(), template.spans(), template.targetY(), 2411, 2412);
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        TunnelStationRoles.prepare(level, road, (x, z, roof) -> true);
+        var pavement = origin.offset(-1, 0, -1);
+        paveTunnelStation(helper, road, centers, profile, 3);
+        helper.assertTrue(level.getBlockState(pavement).is(Blocks.COBBLESTONE),
+                "现有非半砖材料配置仍须经过实际上铺分支落块");
+        paveTunnelStation(helper, road, centers, profile, 4);
+        helper.assertTrue(level.getBlockState(pavement).is(Blocks.COBBLESTONE),
+                "准确计划的非半砖上铺不能在相邻扩列里被删除");
+
+        var natural = new RoadData(road.width(), 1, List.of(), List.of(), road.roadSegmentList(), road.spans(),
+                road.targetY(), 2421, 2422);
+        var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(natural,
+                net.shiroha233.roadweaver.config.ConfigService.get().bridgeRampSegments());
+        var cell = net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver
+                .plannedTunnelPavement(natural, 3, centers, profile, masks).stream()
+                .filter(c -> c.position().getY() == c.materialY() - 1).findFirst().orElseThrow();
+        var observed = new java.util.concurrent.atomic.AtomicReference<BlockPos>();
+        var sampled = (net.minecraft.world.level.WorldGenLevel) java.lang.reflect.Proxy.newProxyInstance(
+                TunnelLiningGameTest.class.getClassLoader(), new Class<?>[]{net.minecraft.world.level.WorldGenLevel.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("getBiome")) observed.compareAndSet(null, ((BlockPos) arguments[0]).immutable());
+                    return method.invoke(level, arguments);
+                });
+        net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.matchesPavementCell(
+                sampled, natural, cell, Blocks.STONE_BRICKS.defaultBlockState());
+        helper.assertTrue(cell.materialPosition().equals(observed.get()),
+                "自然路必须按原铺装surfaceY选材，不能在底板下一格重选竖向群系");
+
+        var cfg = net.shiroha233.roadweaver.config.ConfigService.get();
+        int oldRamps = cfg.bridgeRampSegments();
+        try {
+            var before = TunnelBoreFootprint.of(road);
+            cfg.bridge().setRampSegments(oldRamps + 1);
+            var after = TunnelBoreFootprint.of(road);
+            helper.assertTrue(before != after && after.rampSegments() == oldRamps + 1,
+                    "热改桥头范围后须重建计划铺面，不能仅按洞高复用旧缓存");
+        } finally {
+            cfg.bridge().setRampSegments(oldRamps);
+        }
+        helper.succeed();
+    }
+
+    private static void verifyNeighboringPavement(GameTestHelper helper, boolean wholeSteps, int owner) {
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(wholeSteps ? 3968 : 4032, 0, 3968));
+        var origin = new BlockPos(chunk.getMaxBlockX() - 1, level.getMinBuildHeight() + 48, chunk.getMinBlockZ() + 9);
+        for (int x = chunk.x - 1; x <= chunk.x + 1; x++) {
+            for (int z = chunk.z - 1; z <= chunk.z + 1; z++) level.getChunk(x, z);
+        }
+        for (var position : BlockPos.betweenClosed(origin.offset(-8, -16, -12), origin.offset(10, 18, 9))) {
+            level.setBlock(position, Blocks.STONE.defaultBlockState(), 2);
+        }
+        var road = neighboringPavementRoad(origin, wholeSteps, owner);
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        TunnelStationRoles.prepare(level, road, (x, z, roof) -> true);
+        int source = wholeSteps ? 4 : 3;
+        int expanded = wholeSteps ? 8 : 4;
+        var pavement = wholeSteps ? origin.offset(2, -1, 0) : origin.offset(-1, 0, -1);
+        var section = PlannedSectionBuilder.plannedSection(road.roadSegmentList().get(expanded), expanded, centers, profile, 0);
+        helper.assertTrue(section.interior().stream().anyMatch(p -> p.getX() == pavement.getX()
+                        && p.getZ() == pavement.getZ() && !section.isRoadColumn(p)
+                        && p.getY() < pavement.getY()),
+                "夹具必须由较低相邻站的扩列清空真实路面格");
+        paveTunnelStation(helper, road, centers, profile, source);
+        var expected = level.getBlockState(pavement);
+        helper.assertTrue(wholeSteps ? expected.is(Blocks.STONE_BRICKS)
+                        : expected.is(Blocks.STONE_BRICK_SLAB)
+                        && expected.getValue(net.minecraft.world.level.block.SlabBlock.TYPE)
+                                == net.minecraft.world.level.block.state.properties.SlabType.BOTTOM,
+                "源站必须通过真实铺路器先铺出预期整砖或半砖");
+        level.setBlock(pavement.above(3), Blocks.STONE_BRICKS.defaultBlockState(), 2);
+        paveTunnelStation(helper, road, centers, profile, expanded);
+        helper.assertTrue(level.getBlockState(pavement).equals(expected), "扩列不得清掉相邻站已铺路面 " + pavement);
+        helper.assertTrue(level.isEmptyBlock(pavement.above(3)), "净空中的同材料方块仍须挖除");
+        level.setBlock(pavement, Blocks.AIR.defaultBlockState(), 2);
+        helper.assertTrue(!TunnelBoreFootprint.of(road).preservesPavement(level, road, pavement,
+                level.getBlockState(pavement)), "尚未落块的计划路面不能被当作已有实体");
+        paveTunnelStation(helper, road, centers, profile, expanded);
+        helper.assertTrue(level.isEmptyBlock(pavement), "反序先挖侧向净空不得凭材料补写缺块");
+        paveTunnelStation(helper, road, centers, profile, source);
+        long fingerprint = net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.computeFingerprint(road);
+        try {
+            net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.addRoads(level, List.of(road));
+            var parts = road.roadSegmentList().stream().flatMap(s -> s.positions().stream()).map(ChunkPos::new)
+                    .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
+            helper.assertTrue(parts.size() > 1, "夹具必须跨越区块边界");
+            for (int pass = 0; pass < 3; pass++) {
+                if (pass > 0) {
+                    var ids = new java.util.LinkedHashMap<Long, java.util.Set<Long>>();
+                    for (var part : parts) ids.put(part.toLong(), java.util.Set.of(fingerprint));
+                    var reopened = new java.util.LinkedHashSet<Long>();
+                    helper.assertTrue(net.shiroha233.roadweaver.persistence.RoadConstructionLedger
+                            .revokeForReplacement(level, ids, reopened), "复建必须实际撤销施工台账");
+                    net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache.invalidate(level, ids.keySet());
+                    net.shiroha233.roadweaver.generation.DeferredInitialRoadConstructionService
+                            .onRoadStorageChanged(level, ids.keySet(), ids.keySet());
+                }
+                var ordered = new ArrayList<>(parts);
+                if ((pass & 1) != 0) java.util.Collections.reverse(ordered);
+                for (var part : ordered) {
+                    for (var stored : net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.queryChunk(level, part)) {
+                        if (net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.computeFingerprint(stored) == fingerprint) {
+                            TunnelStationRoles.prepare(level, stored, (x, z, roof) -> true);
+                        }
+                    }
+                    net.shiroha233.roadweaver.pathlogic.PathFeature.replayLoadedChunk(level, part, 31);
+                }
+                helper.assertTrue(level.getBlockState(pavement).equals(expected),
+                        "跨区块正序、反序与复建均须保留计划路面 pass=" + pass);
+                helper.assertTrue(level.isEmptyBlock(pavement.above()) && level.isEmptyBlock(pavement.above(2)),
+                        "只保留铺面体素，不能把上方岩石一起保留");
+            }
+        } finally {
+            net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
+    private static void paveTunnelStation(GameTestHelper helper, RoadData road, List<BlockPos> centers,
+            int[] profile, int index) {
+        var segment = road.roadSegmentList().get(index);
+        RoadTunnelBuilder.processSegment(helper.getLevel(), road, segment, index, centers, profile, plan -> {
+            helper.assertTrue(plan.active() && !plan.blocked(), "必须经过有效隧道施工入口 station=" + index);
+            var grade = net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.planGrade(
+                    helper.getLevel(), segment, index, centers, profile, true, false);
+            var refusals = new java.util.HashMap<Integer, String>();
+            helper.assertTrue(net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.paveSegment(
+                            helper.getLevel(), road, segment, index, centers, profile, grade, road.roadType(),
+                            road.materials(), road.slabMaterials(), net.minecraft.util.RandomSource.create(31),
+                            new net.shiroha233.roadweaver.config.ModConfig(), refusals, plan.portal()),
+                    "真实铺面分支必须成功 " + refusals);
+            RoadTunnelBuilder.apply(helper.getLevel(), plan);
+        });
+    }
+
+    private static RoadData neighboringPavementRoad(BlockPos origin, boolean wholeSteps, int owner) {
+        // E17 的 51..65 站与原始横断面，保留扩列真实落在较高路面里的局部几何。
+        int[][] offsets = {{-2,4,2},{-1,3,2},{-1,2,1},{-1,1,0},{0,0,0},{0,-1,-1},{0,-2,-2},
+                {0,-3,-3},{1,-4,-3},{1,-5,-4},{1,-6,-5},{2,-7,-5},{2,-8,-6},{3,-9,-6},{3,-9,-7}};
+        int[][] columns = {
+                {-4,1,-3,0,-3,2,-2,1,-3,1,-2,3,-2,2,-1,3},
+                {-1,2,-2,2,0,3,-1,4,1,2,-1,3,0,2,0,4,1,3},
+                {-1,0,-2,1,-2,0,-3,1,0,1,-1,2,-1,1,1,1,0,2},
+                {-3,0,-2,-1,-3,-1,-2,-2,-1,0,-2,0,-1,-1,0,0,-1,1},
+                {0,-1,-1,0,1,0,0,1,0,0,2,1,1,2,1,1,2,0},
+                {-1,-2,-2,-1,0,-1,0,-2,-1,-1,2,-1,1,-1},
+                {-1,-2,-2,-2,1,-2,0,-1,0,-2,2,-2,1,-1},
+                {-2,-3,-1,-4,-2,-4,-1,-5,0,-3,-1,-3,0,-4,1,-3,0,-2},
+                {1,-4,0,-3,2,-3,1,-2,1,-3,3,-2,2,-1,2,-2,3,-3},
+                {0,-5,-1,-4,1,-4,1,-5,0,-4,3,-4,2,-3,2,-4,1,-3},
+                {0,-5,1,-6,-1,-5,0,-6,2,-5,1,-4,1,-5,-1,-6,0,-7},
+                {2,-5,2,-6,1,-5,3,-4,3,-5,2,-4,4,-4,3,-3},
+                {2,-7,1,-6,1,-7,3,-6,2,-5,2,-6,1,-8,0,-7},
+                {3,-6,3,-7,2,-6,4,-5,5,-6,4,-6,3,-5,5,-5,4,-4},
+                {3,-8,2,-7,2,-8,1,-7,4,-7,3,-7,5,-7}};
+        var centers = java.util.Arrays.stream(offsets).map(p -> origin.offset(p[0],
+                wholeSteps ? p[1] : Math.floorDiv(p[1], 2), p[2])).toList();
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < centers.size(); i++) {
+            var positions = new ArrayList<BlockPos>();
+            for (int column = 0; column < columns[i].length; column += 2) {
+                positions.add(origin.offset(columns[i][column], 0, columns[i][column + 1]).atY(0));
+            }
+            stations.add(new RoadSegmentPlacement(centers.get(i), positions, wholeSteps));
+        }
+        return new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations,
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)),
+                centers.stream().map(BlockPos::getY).toList(), owner, owner + 1);
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
     public void dryBoreBelowAnOverheadWaterPocketKeepsItsSealedRoof(GameTestHelper helper) {
         var level = helper.getLevel();

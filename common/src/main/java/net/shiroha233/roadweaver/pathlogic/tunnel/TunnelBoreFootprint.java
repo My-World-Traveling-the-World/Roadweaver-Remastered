@@ -4,20 +4,29 @@ package net.shiroha233.roadweaver.pathlogic.tunnel;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.block.state.BlockState;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 
 import java.util.BitSet;
+import java.util.ArrayList;
 
 final class TunnelBoreFootprint {
-    private static final TunnelBoreFootprint EMPTY = new TunnelBoreFootprint(0);
+    private static final TunnelBoreFootprint EMPTY = new TunnelBoreFootprint(0, 0);
 
     private final int roofOffset;
+    private final int rampSegments;
     private final Long2ObjectOpenHashMap<IntArrayList> heights = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<ArrayList<SegmentPaver.PavementCell>> pavement = new Long2ObjectOpenHashMap<>();
 
-    private TunnelBoreFootprint(int roofOffset) {
+    private TunnelBoreFootprint(int roofOffset, int rampSegments) {
         this.roofOffset = roofOffset;
+        this.rampSegments = rampSegments;
     }
 
     static TunnelBoreFootprint of(RoadData road) {
@@ -31,8 +40,10 @@ final class TunnelBoreFootprint {
         return roofOffset;
     }
 
+    int rampSegments() { return rampSegments; }
+
     static TunnelBoreFootprint build(RoadData road, int roof) {
-        var footprint = new TunnelBoreFootprint(roof);
+        var footprint = new TunnelBoreFootprint(roof, ConfigService.get().bridgeRampSegments());
         var tunnel = new BitSet();
         var skipped = new BitSet();
         var segments = road.roadSegmentList();
@@ -49,10 +60,16 @@ final class TunnelBoreFootprint {
         }
         tunnel.andNot(skipped);
         int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var masks = ConstructionSpanMasks.of(road, footprint.rampSegments);
         for (int index = tunnel.nextSetBit(0); index >= 0; index = tunnel.nextSetBit(index + 1)) {
             // 断面只依赖相邻中心和定稿高度，与当前区块和施工先后无关。
             var section = PlannedSectionBuilder.plannedSection(segments.get(index), index, centers, profile, index);
             if (section == null) continue;
+            for (var cell : SegmentPaver.plannedTunnelPavement(road, index, centers, profile, masks)) {
+                long key = cell.position().asLong();
+                var candidates = footprint.pavement.computeIfAbsent(key, ignored -> new ArrayList<>(1));
+                if (!candidates.contains(cell)) candidates.add(cell);
+            }
             for (BlockPos column : section.interior()) {
                 var levels = footprint.heights.computeIfAbsent(PlannedSectionBuilder.xzKey(column),
                         ignored -> new IntArrayList(1));
@@ -60,6 +77,16 @@ final class TunnelBoreFootprint {
             }
         }
         return footprint;
+    }
+
+    /** 只保留当前确实存在的计划铺面，首次开挖的空气和错层路材都不能成为免挖锚。 */
+    boolean preservesPavement(WorldGenLevel world, RoadData road, BlockPos position, BlockState state) {
+        var candidates = pavement.get(position.asLong());
+        if (candidates == null) return false;
+        for (var cell : candidates) {
+            if (SegmentPaver.matchesPavementCell(world, road, cell, state)) return true;
+        }
+        return false;
     }
 
     boolean contains(BlockPos position) {

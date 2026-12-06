@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.pathlogic.tunnel;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
@@ -97,7 +98,9 @@ public final class TunnelStationRoles {
 
     static TunnelBoreFootprint bore(RoadData road, int roof) {
         var cached = BORES.get(road);
-        if (cached != null && cached.roofOffset() == roof) return cached;
+        // 半砖几何也受桥头保高范围影响，热改引道长度后不能沿用旧铺面格。
+        if (cached != null && cached.roofOffset() == roof
+                && cached.rampSegments() == ConfigService.get().bridgeRampSegments()) return cached;
         // 净空是纯几何，按定稿道路和配置高度复用。冷构建在缓存锁外执行，避免其他道路等待长洞计算。
         var footprint = TunnelBoreFootprint.build(road, roof);
         BORES.put(road, footprint);

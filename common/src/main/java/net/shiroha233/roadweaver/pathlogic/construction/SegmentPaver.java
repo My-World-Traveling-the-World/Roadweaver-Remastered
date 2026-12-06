@@ -21,6 +21,7 @@ import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
@@ -334,14 +335,13 @@ public final class SegmentPaver {
 
             int diagonalY = diagonal == null ? DiagonalPavement.UNCHANGED : diagonal[i];
             // 洞内整数断面保持原位，半砖可在原路基格或其上方，二者均在已验收洞体内。
-            boolean diagonalHalfAbove = diagonalY != DiagonalPavement.UNCHANGED && (diagonalY & 1) != 0
-                    && DiagonalPavement.pavingHeight(diagonalY) == y + 1;
             if (tunnelPavement && diagonalY != DiagonalPavement.UNCHANGED) {
                 if (firstTunnelTransition < 0) firstTunnelTransition = i;
                 tunnelTransitions++;
             }
             boolean slabTransition = halfStepPaving && (road == null ? grade.slabTransition()
                     : isHalfStepColumn(road, spans, centers, targetY, segmentIndex, widthBlock, y));
+            var pavement = pavementShape(diagonalY, y, slabTransition);
             if (!baseMats.isEmpty()) {
                 int clearHeight = grade.preserveTunnelGrade() ? cfg.tunnelClearHeight() : cfg.roadClearHeight();
                 if (columnAction == ColumnAction.PAVE_SURFACE_ONLY) {
@@ -368,8 +368,7 @@ public final class SegmentPaver {
                 } else {
                     // 半格列直接换铺面格材质，继续走正常保护和净空检查。洞口不可迁移原铺面格。
                     List<BlockState> pavingMats = baseMats;
-                    if (diagonalY != DiagonalPavement.UNCHANGED && (diagonalY & 1) != 0
-                            && y == DiagonalPavement.pavingHeight(diagonalY) && slabs != null && !slabs.isEmpty()) {
+                    if (pavement.baseSlab() && slabs != null && !slabs.isEmpty()) {
                         var slab = slabs.get(random.nextInt(slabs.size()));
                         if (slab.getBlock() instanceof SlabBlock) {
                             pavingMats = List.of(slab.setValue(SlabBlock.TYPE, SlabType.BOTTOM));
@@ -403,7 +402,7 @@ public final class SegmentPaver {
             // 普通整砖写在 pos.below()；只补路面分支已在 pos 写了整砖，不能按同一零点再加半格。
             if (columnAction == ColumnAction.PAVE_NORMAL && !baseMats.isEmpty() && slabs != null && !slabs.isEmpty()) {
                 // 隧道保留逐列整数断面。只在低站自己的高度加半砖，避免已插值到高侧的列再抬半格。
-                if ((diagonalY == DiagonalPavement.UNCHANGED && slabTransition || diagonalHalfAbove)
+                if (pavement.upperSlab()
                         && !wallProtection.test(pos) && (!tunnelPavement || world.isEmptyBlock(pos))) {
                     BlockState slabState = slabs.get(random.nextInt(slabs.size()));
                     if (slabState.getBlock() instanceof SlabBlock) {
@@ -427,6 +426,74 @@ public final class SegmentPaver {
             TunnelClearLedger.report(tunnelScope);
         }
         return true;
+    }
+
+    /** 仅列出铺装实际占用的方块格，不能把洞身净空或整个共列都当作路面保护。 */
+    public enum PavementMaterial { BASE, BASE_FALLBACK, BOTTOM_SLAB, SLAB_CHOICE }
+
+    public record PavementCell(BlockPos position, int materialY, PavementMaterial material) {
+        public BlockPos materialPosition() { return position.atY(materialY); }
+    }
+
+    public static List<PavementCell> plannedTunnelPavement(RoadData road, int station,
+            List<BlockPos> centers, int[] profile, ConstructionSpanMasks.Masks spans) {
+        if (road == null || road.roadType() != 1 && road.materials().isEmpty()) return List.of();
+        var segment = road.roadSegmentList().get(station);
+        var columns = segment.positions();
+        int[] heights = RoadHeightInterpolator.batchInterpolate(columns, station, centers, profile);
+        var diagonal = DiagonalPavement.transition(columns, station, centers, profile, spans, true, true);
+        boolean natural = road.roadType() == 1;
+        boolean halfSteps = natural || !road.slabMaterials().isEmpty();
+        var result = new ArrayList<PavementCell>(columns.size() * 2);
+        for (int i = 0; i < columns.size(); i++) {
+            int y = heights[i];
+            int halfY = diagonal == null ? DiagonalPavement.UNCHANGED : diagonal[i];
+            boolean transition = halfSteps && isHalfStepColumn(road, spans, centers, profile, station, columns.get(i), y);
+            var pavement = pavementShape(halfY, y, transition);
+            var surface = columns.get(i).atY(y);
+            // 自然路的群系材料在现场选择，无半砖的群系仍会在原格铺整砖。
+            boolean baseFallback = natural || road.slabMaterials().stream().anyMatch(s -> !(s.getBlock() instanceof SlabBlock));
+            if (!halfSteps || !pavement.baseSlab() || baseFallback) {
+                result.add(new PavementCell(surface.below(), y, halfSteps && pavement.baseSlab()
+                        ? PavementMaterial.BASE_FALLBACK : PavementMaterial.BASE));
+            }
+            if (halfSteps && pavement.baseSlab()) result.add(new PavementCell(surface.below(), y, PavementMaterial.BOTTOM_SLAB));
+            if (halfSteps && pavement.upperSlab()) result.add(new PavementCell(surface, y, PavementMaterial.SLAB_CHOICE));
+        }
+        return result;
+    }
+
+    /** 几何命中后才核对计划用材与半砖形状，净空里的同材质石块不会因此免挖。 */
+    public static boolean matchesPavementCell(WorldGenLevel world, RoadData road, PavementCell cell, BlockState state) {
+        if (state.isAir() || !state.getFluidState().isEmpty()) return false;
+        var position = cell.materialPosition();
+        var material = road.roadType() == 1
+                ? resolveNaturalMaterials(world, position,
+                        world.getBiome(position).unwrapKey().map(key -> key.location()).orElse(null))
+                : new NaturalMaterials(road.materials(), road.slabMaterials());
+        if (cell.material() == PavementMaterial.BASE || cell.material() == PavementMaterial.BASE_FALLBACK) {
+            if (cell.material() == PavementMaterial.BASE_FALLBACK && material.slabs() != null && !material.slabs().isEmpty()
+                    && material.slabs().stream().allMatch(s -> s.getBlock() instanceof SlabBlock)) return false;
+            return material.base().stream().anyMatch(s -> s.equals(state));
+        }
+        if (material.slabs() == null) return false;
+        return material.slabs().stream().anyMatch(candidate -> {
+            if (candidate.getBlock() instanceof SlabBlock) {
+                // 封水只去掉含水状态，其余半砖属性仍须与实际选材一致。
+                return candidate.setValue(SlabBlock.TYPE, SlabType.BOTTOM)
+                        .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, false).equals(state);
+            }
+            return cell.material() == PavementMaterial.SLAB_CHOICE && candidate.equals(state);
+        });
+    }
+
+    private record PavementShape(boolean baseSlab, boolean upperSlab) {}
+
+    private static PavementShape pavementShape(int halfY, int y, boolean slabTransition) {
+        boolean half = halfY != DiagonalPavement.UNCHANGED && (halfY & 1) != 0;
+        return new PavementShape(half && y == DiagonalPavement.pavingHeight(halfY),
+                halfY == DiagonalPavement.UNCHANGED && slabTransition
+                        || half && DiagonalPavement.pavingHeight(halfY) == y + 1);
     }
 
     private static int neighborPavementY(List<RoadSegmentPlacement> segments, ConstructionSpanMasks.Masks spans,
