@@ -11,14 +11,30 @@ import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalOceanTunnelPlanner;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import org.junit.jupiter.api.Test;
+import com.sun.source.tree.AssignmentTree;
+import com.sun.source.tree.BlockTree;
+import com.sun.source.tree.EnhancedForLoopTree;
+import com.sun.source.tree.ExpressionStatementTree;
+import com.sun.source.tree.IfTree;
+import com.sun.source.tree.MethodInvocationTree;
+import com.sun.source.tree.MethodTree;
+import com.sun.source.tree.VariableTree;
+import com.sun.source.util.JavacTask;
+import com.sun.source.util.TreeScanner;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
+import javax.tools.ToolProvider;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * 隧道从河床下穿过判据测试（2026-11-15）。
@@ -44,6 +60,68 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </ol>
  */
 class TunnelBelowWaterBedTest {
+
+    @Test
+    void eachUnderseaOperationLazilySharesOneOriginalSemanticsStationIndex() throws Exception {
+        // 世界与群系读取留给既有实服入口；语法树钉住两处真实循环共用已验证的分层定位器。
+        Path sourceRoot = Files.isDirectory(Path.of("src/main/java"))
+                ? Path.of("src/main/java") : Path.of("common/src/main/java");
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        assertNotNull(compiler);
+        try (var files = compiler.getStandardFileManager(null, null, java.nio.charset.StandardCharsets.UTF_8)) {
+            var task = (JavacTask) compiler.getTask(null, files, null, List.of("-proc:none"), null,
+                    files.getJavaFileObjects(sourceRoot.resolve(
+                            "net/shiroha233/roadweaver/pathfinding/UnderseaTunnelPlanner.java")));
+            var methods = new ArrayList<MethodTree>();
+            new TreeScanner<Void, Void>() {
+                @Override
+                public Void visitMethod(MethodTree method, Void unused) {
+                    methods.add(method);
+                    return super.visitMethod(method, unused);
+                }
+            }.scan(task.parse().iterator().next(), null);
+            for (var name : List.of("convertLongOceanBridgesToUnderseaTunnels", "applyUnderseaTunnelProfile")) {
+                var method = methods.stream().filter(value -> value.getName().contentEquals(name)).findFirst()
+                        .orElseThrow(() -> new AssertionError("缺少正式海底规划入口 " + name));
+                var statements = method.getBody().getStatements();
+                var index = statements.stream().filter(statement -> statement instanceof VariableTree variable
+                        && variable.getName().contentEquals("centerIndex")).map(VariableTree.class::cast).findFirst()
+                        .orElseThrow(() -> new AssertionError(name + " 没有操作级共享索引"));
+                assertEquals("RoadSpanStationIndex", index.getType().toString());
+                assertEquals("null", index.getInitializer().toString());
+                var loop = statements.stream().filter(statement -> statement instanceof EnhancedForLoopTree value
+                        && value.getVariable().getName().contentEquals("span"))
+                        .map(EnhancedForLoopTree.class::cast).findFirst()
+                        .orElseThrow(() -> new AssertionError(name + " 没有正式跨度循环"));
+                assertTrue(statements.indexOf(index) < statements.indexOf(loop), "索引必须属于本次操作，不能每轮跨度重新声明");
+                var body = assertInstanceOf(BlockTree.class, loop.getStatement());
+                var guard = body.getStatements().stream().filter(statement -> statement instanceof IfTree value
+                        && value.getCondition().toString().equals("(centerIndex == null)"))
+                        .map(IfTree.class::cast).findFirst()
+                        .orElseThrow(() -> new AssertionError(name + " 没有共享索引的惰性初始化判据"));
+                var assignment = assertInstanceOf(AssignmentTree.class, assertInstanceOf(ExpressionStatementTree.class,
+                        assertInstanceOf(BlockTree.class, guard.getThenStatement()).getStatements().getFirst()).getExpression());
+                assertEquals("centerIndex", assignment.getVariable().toString());
+                assertEquals("RoadSpanStationIndex.firstMatch(centers)", assignment.getExpression().toString());
+                var calls = new ArrayList<MethodInvocationTree>();
+                new TreeScanner<Void, Void>() {
+                    @Override
+                    public Void visitMethodInvocation(MethodInvocationTree call, Void unused) {
+                        calls.add(call);
+                        return super.visitMethodInvocation(call, unused);
+                    }
+                }.scan(method.getBody(), null);
+                assertEquals(1, calls.stream().filter(call -> call.getMethodSelect().toString()
+                        .equals("RoadSpanStationIndex.firstMatch")).count(), "一轮最多建立一个索引");
+                assertEquals(List.of("span.start()", "span.end()"), calls.stream()
+                        .filter(call -> call.getMethodSelect().toString().equals("centerIndex.find"))
+                        .map(call -> call.getArguments().getFirst().toString()).toList(),
+                        "两端共用find，不能改成仅认三维坐标而丢掉同列漂移回退");
+                assertTrue(calls.stream().noneMatch(call -> call.getMethodSelect().toString().equals("indexOfXz")),
+                        "逐端点兼容入口会再次为整条路建立索引");
+            }
+        }
+    }
 
     @Test
     void finalOceanTunnelKeepsDryEntrancesAndTheWholeBoreBelowTheBed() {

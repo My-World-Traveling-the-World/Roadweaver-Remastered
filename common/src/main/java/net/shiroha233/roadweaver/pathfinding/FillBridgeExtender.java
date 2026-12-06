@@ -5,6 +5,7 @@ package net.shiroha233.roadweaver.pathfinding;
 
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.minecraft.core.BlockPos;
@@ -129,14 +130,19 @@ public final class FillBridgeExtender {
         List<int[]> ranges = new ArrayList<>();
         List<RoadSpan> result = new ArrayList<>();
         boolean changed = false;
+        RoadSpanStationIndex centerIndex = null;
         for (RoadSpan span : existing) {
             if (span == null || span.type() != SpanType.BRIDGE) {
                 if (span != null) result.add(span);
                 continue;
             }
-            int start = indexOfXz(centers, span.start());
-            int end = indexOfXz(centers, span.end());
-            if (start < 0 || end < 0) {
+            // 同一轮接岸共用站序索引，没有桥时不为整路分配映射。
+            if (centerIndex == null) {
+                centerIndex = RoadSpanStationIndex.firstMatch(centers);
+            }
+            Integer start = centerIndex.find(span.start());
+            Integer end = centerIndex.find(span.end());
+            if (start == null || end == null) {
                 result.add(span);
                 continue;
             }
@@ -220,6 +226,7 @@ public final class FillBridgeExtender {
     public static boolean[] specialSpanMask(List<RoadSpan> spans, List<BlockPos> centers) {
         boolean[] special = new boolean[centers.size()];
         if (spans == null) return special;
+        RoadSpanStationIndex centerIndex = null;
         for (RoadSpan span : spans) {
             if (span == null || (span.type() != SpanType.BRIDGE
                     && span.type() != SpanType.ROAD_CROSSING
@@ -228,9 +235,13 @@ public final class FillBridgeExtender {
                     && span.type() != SpanType.NETWORK_REUSE
                     && span.type() != SpanType.CULVERT
                     && span.type() != SpanType.PROTECTED_GAP)) continue;
-            int start = indexOfXz(centers, span.start());
-            int end = indexOfXz(centers, span.end());
-            if (start < 0 || end < 0) continue;
+            // 桥、洞和保护区间共享一次定位，不能逐端点重复建立全路索引。
+            if (centerIndex == null) {
+                centerIndex = RoadSpanStationIndex.firstMatch(centers);
+            }
+            Integer start = centerIndex.find(span.start());
+            Integer end = centerIndex.find(span.end());
+            if (start == null || end == null) continue;
             for (int index = Math.min(start, end); index <= Math.max(start, end); index++) special[index] = true;
         }
         return special;

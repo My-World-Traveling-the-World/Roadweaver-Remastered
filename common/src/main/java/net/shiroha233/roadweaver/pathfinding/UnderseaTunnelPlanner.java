@@ -6,6 +6,7 @@ package net.shiroha233.roadweaver.pathfinding;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.minecraft.core.BlockPos;
@@ -71,14 +72,19 @@ public final class UnderseaTunnelPlanner {
         Map<Long, AccurateHeightSample> centerSamples = sampledCenters == null ? Map.of() : sampledCenters;
         List<RoadSpan> result = new ArrayList<>();
         int converted = 0;
+        RoadSpanStationIndex centerIndex = null;
         for (RoadSpan span : existing) {
             if (span == null || span.type() != SpanType.BRIDGE) {
                 if (span != null) result.add(span);
                 continue;
             }
-            int start = indexOfXz(centers, span.start());
-            int end = indexOfXz(centers, span.end());
-            if (start < 0 || end < 0) {
+            // 每轮转换只建一份索引，普通无桥路线不承担这份全路分配。
+            if (centerIndex == null) {
+                centerIndex = RoadSpanStationIndex.firstMatch(centers);
+            }
+            Integer start = centerIndex.find(span.start());
+            Integer end = centerIndex.find(span.end());
+            if (start == null || end == null) {
                 result.add(span);
                 continue;
             }
@@ -176,11 +182,16 @@ public final class UnderseaTunnelPlanner {
         Map<Long, AccurateHeightSample> samples = sampledCenters == null ? Map.of() : sampledCenters;
         ArrayList<Integer> result = new ArrayList<>(targetY);
         int safeClear = Math.max(2, Math.min(16, clearHeight));
+        RoadSpanStationIndex centerIndex = null;
         for (RoadSpan span : spans) {
             if (span == null || span.type() != SpanType.TUNNEL) continue;
-            int start = indexOfXz(centers, span.start());
-            int end = indexOfXz(centers, span.end());
-            if (start < 0 || end < 0) continue;
+            // 海底剖面逐跨度复用同一站序，保留同列漂移回退和重复提示拒绝语义。
+            if (centerIndex == null) {
+                centerIndex = RoadSpanStationIndex.firstMatch(centers);
+            }
+            Integer start = centerIndex.find(span.start());
+            Integer end = centerIndex.find(span.end());
+            if (start == null || end == null) continue;
             int from = Math.min(start, end);
             int to = Math.max(start, end);
             int firstWater = -1;

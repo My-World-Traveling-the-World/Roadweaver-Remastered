@@ -94,7 +94,8 @@ pathfinding -> compat                             5
 pathfinding -> config                             20
 # 规划定稿与保护体积共用三维跨度索引，各自保留近站匹配规则。
 # 2026-12-06：首次求坡前共用三维跨度索引，临时同提示路层按原引用消歧，定稿按真实高度存档。
-pathfinding -> core                               37
+# 2026-12-06：桥头接岸与海底隧道逐操作复用现有跨度索引，各增加一处模型导入。
+pathfinding -> core                               39
 pathfinding -> generation                         13
 pathfinding -> map                                4
 pathfinding -> pathlogic                          20

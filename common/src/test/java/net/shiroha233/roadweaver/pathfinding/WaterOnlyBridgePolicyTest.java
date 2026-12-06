@@ -8,14 +8,18 @@ import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.biome.Biome;
 import net.shiroha233.roadweaver.compat.StreamsSamplingFixture;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 
 import java.util.List;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -49,6 +53,108 @@ public final class WaterOnlyBridgePolicyTest {
 
     /** 表面高度（centers 与 targetY 的基准）。 */
     private static final int SURFACE = 64;
+
+    @Test
+    void specialSpanMaskReusesOneIndexAndKeepsStackedLayersAfterCodec() {
+        var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0),
+                new BlockPos(3, 64, 0), new BlockPos(4, 64, 0), new BlockPos(4, 68, 1), new BlockPos(4, 72, 2),
+                new BlockPos(4, 76, 3), new BlockPos(4, 80, 4), new BlockPos(3, 80, 4), new BlockPos(2, 80, 4),
+                new BlockPos(2, 80, 3), new BlockPos(2, 80, 2), new BlockPos(2, 80, 1), new BlockPos(2, 80, 0));
+        var spans = List.of(new RoadSpan(centers.get(0), centers.get(4), SpanType.BRIDGE),
+                new RoadSpan(centers.get(6), centers.get(8), SpanType.NETWORK_REUSE),
+                new RoadSpan(centers.get(10), centers.get(14), SpanType.PROTECTED_GAP));
+        var counted = new CountedCenters(centers);
+
+        var mask = FillBridgeExtender.specialSpanMask(spans, counted);
+
+        assertEquals(centers.size(), counted.reads, "同轮多跨度只能读取一遍中心建立索引");
+        for (int i = 0; i < mask.length; i++) {
+            assertEquals(i != 5 && i != 9, mask[i], "站=" + i);
+        }
+        var placements = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p.atY(0)))).toList();
+        var road = new RoadData(5, 0, List.of(), List.of(), placements, spans,
+                centers.stream().map(BlockPos::getY).toList(), 17, 42);
+        var encoded = RoadData.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, road).getOrThrow();
+        var reopened = RoadData.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, encoded).getOrThrow();
+        assertEquals(road, reopened);
+        var reopenedCenters = new CountedCenters(reopened.roadSegmentList().stream()
+                .map(RoadSegmentPlacement::middlePos).toList());
+        assertArrayEquals(mask, FillBridgeExtender.specialSpanMask(reopened.spans(), reopenedCenters));
+        assertEquals(centers.size(), reopenedCenters.reads);
+
+        var unused = new CountedCenters(centers);
+        FillBridgeExtender.specialSpanMask(List.of(new RoadSpan(centers.get(0), centers.get(4), SpanType.JUNCTION_ANCHOR)), unused);
+        assertEquals(0, unused.reads, "没有相关跨度时不分配整路索引");
+    }
+
+    @Test
+    void corridorExtensionReusesOneIndexAndKeepsUnchangedBridges() throws Exception {
+        var centers = line(40);
+        var spans = List.of(new RoadSpan(centers.get(3), centers.get(7), SpanType.BRIDGE),
+                new RoadSpan(centers.get(20), centers.get(25), SpanType.BRIDGE));
+        var counted = new CountedCenters(centers);
+
+        assertEquals(spans, extendWithDryBanks(spans, counted));
+
+        assertEquals(centers.size(), counted.reads, "多个既有桥接岸只建立一个全路索引");
+        var unused = new CountedCenters(centers);
+        var tunnels = List.of(new RoadSpan(centers.get(3), centers.get(7), SpanType.TUNNEL));
+        assertEquals(tunnels, extendWithDryBanks(tunnels, unused));
+        assertEquals(0, unused.reads, "无桥的兼容入口无须建立索引");
+        var drifted = List.of(new RoadSpan(centers.get(3).below(4), centers.get(7).below(4), SpanType.BRIDGE));
+        assertEquals(drifted, extendWithDryBanks(drifted, centers), "既有同列高程漂移仍按原接岸回退");
+    }
+
+    @Test
+    void bridgeIndexKeepsTemporaryHintLayersAndRejectsMissingReferences() throws Exception {
+        var original = List.of(new BlockPos(0, 150, 0), new BlockPos(4, 150, 0), new BlockPos(4, 150, 4),
+                new BlockPos(2, 150, 4), new BlockPos(2, 150, 0));
+        var centers = net.shiroha233.roadweaver.postprocess.PathPostProcessor.densifyStationGaps(original, 1);
+        var upper = new RoadSpan(original.get(3), original.get(4), SpanType.BRIDGE);
+        var mask = FillBridgeExtender.specialSpanMask(List.of(upper), centers);
+        for (int i = 0; i < mask.length; i++) {
+            assertEquals(i >= 10, mask[i], "临时上层端点不能落到前方新站，站=" + i);
+        }
+        assertEquals(List.of(upper), extendWithDryBanks(List.of(upper), centers));
+        var unresolved = new RoadSpan(original.get(3), new BlockPos(2, 150, 0), SpanType.BRIDGE);
+        assertThrows(ProfileConflict.Rejected.class, () -> FillBridgeExtender.specialSpanMask(List.of(unresolved), centers));
+        var failure = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                () -> extendWithDryBanks(List.of(unresolved), centers));
+        assertInstanceOf(ProfileConflict.Rejected.class, failure.getCause());
+        assertArrayEquals(new boolean[]{true, true, true}, FillBridgeExtender.specialSpanMask(
+                List.of(new RoadSpan(new BlockPos(0, 60, 0), new BlockPos(2, 60, 0), SpanType.CULVERT)),
+                line(3)), "掩码定位也保留同列漂移回退");
+    }
+
+    private static Object extendWithDryBanks(List<RoadSpan> spans, List<BlockPos> centers) throws Exception {
+        var columnType = Class.forName(FillBridgeExtender.class.getName() + "$BankColumn");
+        var dry = java.util.Arrays.stream(columnType.getEnumConstants())
+                .filter(value -> value.toString().equals("DRY")).findFirst().orElseThrow();
+        var method = FillBridgeExtender.class.getDeclaredMethod("extendBridgesIntoCorridor",
+                List.class, List.class, IntFunction.class);
+        method.setAccessible(true);
+        return method.invoke(null, spans, centers, (IntFunction<Object>) ignored -> dry);
+    }
+
+    private static final class CountedCenters extends AbstractList<BlockPos> {
+        private final List<BlockPos> values;
+        private int reads;
+
+        private CountedCenters(List<BlockPos> values) {
+            this.values = values;
+        }
+
+        @Override
+        public BlockPos get(int index) {
+            reads++;
+            return values.get(index);
+        }
+
+        @Override
+        public int size() {
+            return values.size();
+        }
+    }
 
     @Test void rejectsIsolatedPeakAndOneSidedCliffButCrossesADeepNotch() {
         // 落差形状相同，但孤峰在岸外立即下降，不能冒充连续的岸。
