@@ -15,8 +15,6 @@ package net.shiroha233.roadweaver.pathlogic.grade;
 import net.minecraft.core.BlockPos;
 import static net.shiroha233.roadweaver.pathlogic.grade.GradeOptimizer.*;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.sub.PlanningConfig;
-import net.shiroha233.roadweaver.core.constants.GradeCap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.Arrays;

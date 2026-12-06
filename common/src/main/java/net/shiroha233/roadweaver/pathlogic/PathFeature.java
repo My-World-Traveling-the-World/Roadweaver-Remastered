@@ -27,6 +27,7 @@ import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.decoration.system.DecorationExecutor;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
 import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
+import net.shiroha233.roadweaver.pathlogic.construction.BridgeApproachVolumes;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
@@ -464,7 +465,8 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         } else {
             baseYArr = smoothedYArr;
         }
-        BridgeSegment bridgeSegment = new BridgeSegment(isBridge, segments, baseYArr);
+        BridgeSegment bridgeSegment = new BridgeSegment(isBridge, segments, baseYArr,
+                BridgeApproachVolumes.forRoad(data, isBridge, baseYArr, cfg, buildFrame));
         int deckY = server.getSeaLevel() + cfg.bridgeDeckClearance();
         // 只有直接消费定稿时，两侧才共享完整的桥梁跨度和高程，可按落列归属施工。
         BridgeSegmentPlanner.Context bridgeCtx = BridgeSegmentPlanner.newContext(

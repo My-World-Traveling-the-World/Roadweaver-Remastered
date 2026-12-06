@@ -2,7 +2,11 @@ package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
+import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.pathlogic.construction.BridgeApproachVolumes;
+import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.util.Line;
 import org.junit.jupiter.api.Test;
@@ -37,6 +41,40 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </ol>
  */
 final class BridgeDeckGeometryTest {
+    @Test void bridgeApproachCacheKeepsSeparateLayersAndRechecksProfilesConfigurationAndColumns() {
+        var centers = List.of(new BlockPos(0,64,0), new BlockPos(8,73,0), new BlockPos(0,90,0));
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p.atY(0)))).toList();
+        var road = new RoadData(1,0,List.of(),List.of(),segments,List.of(),List.of(64,73,90),11,12);
+        var config = new ModConfig();
+        config.roadAppearance().setRoadClearHeight(4);
+        var frame = BuildFrame.of(28411, segments, road.spans(), config);
+        var bridges = new boolean[]{false,true,false};
+        var profile = new int[]{64,73,90};
+        var original = BridgeApproachVolumes.forRoad(road, bridges, profile, config, frame);
+        assertSame(original, BridgeApproachVolumes.forRoad(road, bridges, profile, config, frame));
+        assertTrue(original.test(new BlockPos(0,63,0)), "普通路基也须避免被模板覆盖");
+        assertTrue(original.test(new BlockPos(0,90,0)), "同列上层仍独立保留");
+        assertFalse(original.test(new BlockPos(0,77,0)), "上下层之间的岩层不能合并成通行禁区");
+        assertFalse(original.test(new BlockPos(8,73,0)), "桥本体仍由原模板负责");
+
+        profile[0] = 65;
+        var raised = BridgeApproachVolumes.forRoad(road, bridges, profile, config, frame);
+        assertFalse(raised.test(new BlockPos(0,63,0)), "定稿高程变化后不能复用旧路基范围");
+        assertTrue(original.test(new BlockPos(0,63,0)), "旧快照不受传入数组后来修改影响");
+        assertFalse(raised.test(new BlockPos(0,70,0)));
+        config.roadAppearance().setRoadClearHeight(6);
+        assertTrue(BridgeApproachVolumes.forRoad(road, bridges, profile, config, frame).test(new BlockPos(0,70,0)));
+
+        var changed = new ArrayList<>(segments);
+        changed.set(0, new RoadSegmentPlacement(centers.getFirst(), List.of(new BlockPos(1,0,0))));
+        var clipped = new RoadData(1,0,List.of(),List.of(),changed,List.of(),List.of(64,73,90),11,12);
+        var sameFrame = BuildFrame.of(28411, clipped.roadSegmentList(), clipped.spans(), config);
+        assertSame(frame, sameFrame, "建造帧只按中心与跨度复用，铺装列仍须额外核对");
+        var moved = BridgeApproachVolumes.forRoad(clipped, bridges, profile, config, sameFrame);
+        assertFalse(moved.test(new BlockPos(0,65,0)), "横断面裁切后不再保护原有低层列");
+        assertTrue(moved.test(new BlockPos(1,66,0)), "新铺装列按真实逐列插值保留");
+    }
+
     @Test
     void shortBridgePublishesItsNonlinearDeckProfileToEveryTemplateColumn() {
         var centers = java.util.stream.IntStream.range(0, 24).mapToObj(i -> new BlockPos(i, 64, i / 2)).toList();

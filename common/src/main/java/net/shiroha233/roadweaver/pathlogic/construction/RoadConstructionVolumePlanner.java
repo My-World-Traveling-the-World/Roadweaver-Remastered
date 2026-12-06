@@ -321,10 +321,10 @@ public final class RoadConstructionVolumePlanner {
         ModConfig config = ConfigService.get();
         // 与 PathFeature 共用同一份按路缓存；spans 已进入 BuildFrame 的缓存键。
         // validSegments 与 centers 一一对应，保持旧调用对空站点的过滤语义。
-        BridgeRangeCalculator.RangeResult bridgeRanges = BuildFrame.of(
-                RoadShardStorage.computeFingerprint(road), validSegments, road.spans(), config)
-                .copyForUser();
-        BridgeSegment bridgeSegment = new BridgeSegment(bridgeRanges.isBridge(), segments, profile);
+        var frame = BuildFrame.of(RoadShardStorage.computeFingerprint(road), validSegments, road.spans(), config);
+        BridgeRangeCalculator.RangeResult bridgeRanges = frame.copyForUser();
+        BridgeSegment bridgeSegment = new BridgeSegment(bridgeRanges.isBridge(), segments, profile,
+                BridgeApproachVolumes.forRoad(road, bridgeRanges.isBridge(), profile, config, frame));
         LinkedHashMap<Long, BlockPos> unique = new LinkedHashMap<>();
         java.util.function.Consumer<BlockPos> add = position -> {
             if (position != null) unique.putIfAbsent(columnKey(position.getX(), position.getZ()), position);
@@ -395,10 +395,10 @@ public final class RoadConstructionVolumePlanner {
         SpanMasks masks = SpanMasks.from(centers, road.spans());
         var pavementMasks = ConstructionSpanMasks.of(road, context.config().bridgeRampSegments());
         // 体积规划不再另算一套桥范围；copyForUser 防止后续就地修改污染缓存。
-        BridgeRangeCalculator.RangeResult bridgeRanges = BuildFrame.of(
-                RoadShardStorage.computeFingerprint(road), segments, road.spans(), context.config())
-                .copyForUser();
-        BridgeSegment bridgeSegment = new BridgeSegment(bridgeRanges.isBridge(), segments, profile);
+        var frame = BuildFrame.of(RoadShardStorage.computeFingerprint(road), segments, road.spans(), context.config());
+        BridgeRangeCalculator.RangeResult bridgeRanges = frame.copyForUser();
+        BridgeSegment bridgeSegment = new BridgeSegment(bridgeRanges.isBridge(), segments, profile,
+                BridgeApproachVolumes.forRoad(road, bridgeRanges.isBridge(), profile, context.config(), frame));
         var pierSweeps = templatePierAudit == null ? null : new TemplatePierSweeps(context, templatePierAudit);
 
         for (int index = 0; index < segments.size(); index++) {

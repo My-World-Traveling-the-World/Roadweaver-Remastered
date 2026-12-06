@@ -30,6 +30,11 @@ public class BridgeSegment {
     }
 
     public BridgeSegment(boolean[] isBridge, List<RoadSegmentPlacement> segments, int[] targetY) {
+        this(isBridge, segments, targetY, null);
+    }
+
+    public BridgeSegment(boolean[] isBridge, List<RoadSegmentPlacement> segments, int[] targetY,
+            java.util.function.Predicate<BlockPos> approachVolume) {
         linesByStation = new Line[segments.size()];
         landing = new boolean[segments.size()];
         List<List<BlockPos>> footprints = null;
@@ -40,6 +45,7 @@ public class BridgeSegment {
             while (i < segments.size() && isBridge[i]) i++;
             int last = i - 1;
             var line = spanLine(center(segments, targetY, first), center(segments, targetY, last));
+            if (approachVolume != null) line.setApproachVolume(approachVolume);
             if (footprints == null) {
                 footprints = segments.stream().map(RoadSegmentPlacement::positions).toList();
                 centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();

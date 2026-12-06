@@ -174,8 +174,13 @@ public final class BridgeSegmentPlannerNew {
         int maxZ = Math.min(currentChunk.getMaxBlockZ(), Math.max(previous.getZ(), middle.getZ()) + 10);
 
         List<TemplatePlacement> placements = new ArrayList<>();
+        var omittedApproach = new ArrayList<BlockPos>();
         TemplateBlockConsumer collect = (pos, state) -> {
             if (!ownsTarget(currentChunk, pos)) {
+                return false;
+            }
+            if (line.isApproachVolume(pos)) {
+                omittedApproach.add(pos);
                 return false;
             }
             if (state.getBlock() instanceof FenceBlock && line.isRoadWalkway(pos)) {
@@ -199,11 +204,16 @@ public final class BridgeSegmentPlannerNew {
         boolean repairedLanding = false;
         if (hasAbutment && !clampToBody && !visit.handles(ownsDeck, landingStation)) {
             placements.clear();
+            omittedApproach.clear();
             visit = visitTemplateBlocks(
                     bridge, projection, deckY, landingStation, true, collect);
             repairedLanding = landingStation;
         }
 
+        if (!omittedApproach.isEmpty()) {
+            LOGGER.info("【桥模板避让定稿接坡体积】 [ROAD-BRIDGE-APPROACH] chunk={} first={} omitted={} result=filtered",
+                    currentChunk, omittedApproach.getFirst(), omittedApproach.size());
+        }
         if (!visit.handles(ownsDeck, landingStation)) return PlacementResult.NO_DECK;
         // 投影也会收集站点前后及路幅外的模板件。保留其保护块，同时允许路幅内的甲板施工。
         for (var iterator = placements.iterator(); iterator.hasNext(); ) {
@@ -516,6 +526,7 @@ public final class BridgeSegmentPlannerNew {
         }
         var blocks = new ArrayList<BlockPos>();
         TemplateBlockConsumer collectAll = (pos, state) -> {
+            if (line.isApproachVolume(pos)) return false;
             if (state.getBlock() instanceof FenceBlock && line.isRoadWalkway(pos)) return false;
             blocks.add(pos);
             return true;

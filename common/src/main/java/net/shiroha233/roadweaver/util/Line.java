@@ -22,6 +22,7 @@ public class Line {
     private final double horizontalBend;
     private final Map<List<BlockPos>, List<BlockPos>> roadDeckJoins = new IdentityHashMap<>();
     private final Set<BlockPos> roadWalkway = new HashSet<>();
+    private java.util.function.Predicate<BlockPos> approachVolume = pos -> false;
     private Long2IntOpenHashMap roadDeckHeights;
     private volatile double measuredLength = -1.0D;
 
@@ -159,6 +160,14 @@ public class Line {
 
     public boolean isRoadWalkway(BlockPos surface) {
         return roadWalkway.contains(surface);
+    }
+
+    public void setApproachVolume(java.util.function.Predicate<BlockPos> volume) {
+        approachVolume = volume;
+    }
+
+    public boolean isApproachVolume(BlockPos pos) {
+        return approachVolume.test(pos);
     }
 
     /** 半格脚面与斜向转角都要避开模板栏杆，甲板高度仍由定稿接坡表负责。 */
