@@ -111,7 +111,8 @@ public final class ProfileSurfaceRepair {
                                     verdict[0] = "corridor_rejected";
                                     if (RawPathSearch.keepAllowedReplacement(config, path, candidate) == candidate) {
                                         verdict[0] = "profile_or_geometry_rejected";
-                                        if (accept.test(List.copyOf(candidate))) {
+                                        if (net.shiroha233.roadweaver.pathlogic.core.ProfileCandidateScope
+                                                .testLocalCandidate(candidate, wholeBlock, accept)) {
                                             verdict[0] = "accepted";
                                             return true;
                                         }

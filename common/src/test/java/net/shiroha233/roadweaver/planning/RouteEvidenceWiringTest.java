@@ -35,10 +35,18 @@ class RouteEvidenceWiringTest {
                 "新候选的具体整格许可必须进入真实纵断面回调");
         assertEquals("isCrossing", arguments.get(arguments.size() - 4).toString(),
                 "整格许可必须排除完整桥涵和干跨，不能只传桥掩码");
-        var proposal = assertInstanceOf(LambdaExpressionTree.class, arguments.get(arguments.size() - 3));
-        var proposalCall = assertInstanceOf(MethodInvocationTree.class, proposal.getBody());
-        assertEquals("LegacyTargetProfile.proposeMountainProfile", proposalCall.getMethodSelect().toString(),
-                "严格修复失败后才生成固定走廊调坡候选，正常入口必须接到现有旧式能力");
+        assertEquals("fixedCorridor", arguments.get(arguments.size() - 3).toString());
+        var registered = only(calls(target, "LegacyTargetProfile.candidate"));
+        var proposalCall = assertInstanceOf(MethodInvocationTree.class, registered.getLeaf());
+        var declaration = assertInstanceOf(VariableTree.class, registered.getParentPath().getLeaf());
+        assertEquals("fixedCorridor", declaration.getName().toString());
+        assertEquals(List.of("proposalInitial", "proposalStations", "cfg", "proposalLocks"),
+                proposalCall.getArguments().stream().map(Object::toString).toList());
+        var legacy = parse("pathlogic/core/LegacyTargetProfile.java");
+        var proposal = only(calls(legacy, "proposeMountainProfile"));
+        assertInstanceOf(LambdaExpressionTree.class, proposal.getParentPath().getLeaf(),
+                "旧式提案须保持按需计算，完整路幅恢复可以取到同走廊注册结果");
+        only(calls(legacy, "ProfileCandidateScope.registerLegacy"));
         assertEquals("tunnelSelector", arguments.get(arguments.size() - 2).toString());
         assertEquals("centers", arguments.getLast().toString());
     }

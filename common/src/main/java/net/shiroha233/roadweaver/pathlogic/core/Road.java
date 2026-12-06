@@ -219,13 +219,13 @@ public final class Road {
             // 这时已有正式宽度的站序。先复用它定位问题，不能等到存出 RoadData 才允许绕行。
             var routeTerrain = terrain;
             var preparation = RoadProfileRecovery.solve(segments, width,
-                    candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, false, pavementMode),
+                    ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, false, pavementMode)),
                     (candidate, conflict, accept) -> tryVillageApproaches(this, automatic, candidate, width,
                             FinalRoadWaterValidator.probe(level, cache, streams), cache.getAccurateSampler(level), conflict, accept),
                     (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, width, level,
                             connection, cache, genConfig.pathfinding(), accept),
                     allowsSteepApproach(level)
-                            ? candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, true, pavementMode) : null,
+                            ? ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, true, pavementMode)) : null,
                     ProfileFailureFiles.footprintSink(this, width, type, materials, slabMaterials));
             if (preparation.segments() != segments) {
                 boolean geometryChanged = !preparation.segments().stream().map(RoadSegmentPlacement::middlePos).toList()
@@ -692,6 +692,19 @@ public final class Road {
                 spans = rd.spans();
                 targetY = rd.targetY();
             }
+            if (automatic) {
+                RoadData qualityInput = rd;
+                rd = RoadRouteQualityImprover.improve(qualityInput,
+                        candidate -> RoadPathCalculator.rebuildRoadDataFromProfile(qualityInput, candidate, level, cache, connection),
+                        candidate -> {
+                            if (!RoadDataValidator.validateForPublication(candidate).valid()
+                                    || !RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)) return false;
+                            PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                                    candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+                            return FinalRoadWaterValidator.validate(level, candidate, cache, streams).safe()
+                                    && FinalRoadStructureValidator.validate(level, connection, candidate, cache, streams).safe();
+                        });
+            }
             // 流体、结构和洞口修复可能改动首稿，最终返回与发布前再验完整路幅的三维争用。
             RoadData beforeFinalFootprint = rd;
             rd = repairPostprocessedFootprint(rd, cache, terrain, streams);
@@ -817,7 +830,7 @@ public final class Road {
         }
         final RoadData prepared = normalized;
         var repaired = RoadProfileRecovery.repairFinalFootprint(prepared,
-                candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, steep, pavementMode),
+                ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, steep, pavementMode)),
                 (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, prepared.width(),
                         level, connection, cache, genConfig.pathfinding(), accept),
                 ProfileFailureFiles.footprintSink(this, prepared));

@@ -134,6 +134,16 @@ final class TargetProfileRepair {
     private static Optional<int[]> solveWithFixedCorridor(int[] terrain, boolean[] crossing, int cut, int fill,
             int step, int two, ProfileDpSource.Constraints constraints, Function<List<Integer>, boolean[]> tunnels,
             LongConsumer dpTiming, List<BlockPos> centers, boolean[] wholeStepPairs, Supplier<int[]> proposal) {
+        if (ProfileCandidateScope.requested(centers)) {
+            int[] reference = ProfileCandidateScope.reference(centers, proposal);
+            if (reference == null || reference.length != terrain.length) {
+                throw new IllegalArgumentException("完整走廊候选缺少对应站序的高程提案");
+            }
+            LOGGER.info("【完整走廊提案进入真实约束投影】 [ROAD-FIXED-CORRIDOR] source={} stations={} reference=proposal constraints=retained",
+                    ProfileCandidateScope.source(), terrain.length);
+            return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels,
+                    conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers, wholeStepPairs, reference);
+        }
         try {
             return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels,
                     conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers, wholeStepPairs);
@@ -147,7 +157,7 @@ final class TargetProfileRepair {
                 for (int i = 0; i < seed.length; i++) {
                     if (seed[i] != terrain[i]) changed++;
                 }
-                // 旧式调坡只帮助物理选洞。地形、真实锁高和施工窗口仍进入同一个严格求解入口。
+                // 旧式走法既帮助物理选洞，也作为投影与优化偏好；真实地形上下界和全部硬锚仍独立限定。
                 var result = solve(terrain, crossing, cut, fill, step, two, constraints, tunnels,
                         conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers, wholeStepPairs, seed);
                 LOGGER.info("【固定走廊调坡候选复核结果】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_legacy stations={} changedStations={} result={} elapsedMs={} originalConflict={}",
@@ -304,7 +314,8 @@ final class TargetProfileRepair {
             }
         }
         // 先以线性包络证明窗口有解，再付出 DP 成本；无解不调用旧平滑或提高填方。
-        var feasible = ProfileFeasibility.project(terrain, lower, upper, step, two, wholeStepPairs);
+        int[] reference = seed == null ? terrain : seed;
+        var feasible = ProfileFeasibility.project(reference, lower, upper, step, two, wholeStepPairs);
         if (feasible.isEmpty()) {
             var roof = ProfileFeasibility.upperEnvelope(upper, step, two, wholeStepPairs);
             for (int i = 0; i < lower.length; i++) {
@@ -320,8 +331,9 @@ final class TargetProfileRepair {
         // 局部坡限已经在上下界投影中逐站验证。统一坡限的优化器无法表示这份窗口。
         if (wholeStepPairs != null) return feasible;
         var problem = new ProfileDpSolver.Problem(lower, upper,
-                CostModel.fromTerrain(terrain, lower, upper, CostModel.Settings.defaults(), adjusted,
-                        TargetProfileSolver.tunnelReference(centers, terrain.length, adjusted)), step,
+                CostModel.fromTerrain(reference, lower, upper, CostModel.Settings.defaults(),
+                        seed == null ? adjusted : null,
+                        seed == null ? TargetProfileSolver.tunnelReference(centers, terrain.length, adjusted) : null), step,
                 prepared.pin(), two, prepared.pinnedStations());
         long solveStarted = dpTiming == null ? 0L : System.nanoTime();
         Optional<int[]> optimized;

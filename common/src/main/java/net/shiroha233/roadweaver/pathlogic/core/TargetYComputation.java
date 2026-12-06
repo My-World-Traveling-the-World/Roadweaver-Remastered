@@ -265,6 +265,7 @@ public final class TargetYComputation {
         var proposalLocks = new LegacyTargetProfile.BoundaryLocks(structureGradesLocked,
                 startVillage, endVillage, startUnknown, endUnknown,
                 startSharedProfile, endSharedProfile, startBoundary, endBoundary);
+        var fixedCorridor = LegacyTargetProfile.candidate(proposalInitial, proposalStations, cfg, proposalLocks);
         try {
             dpProfile = TargetProfileSolver.applyProfileSolver(level, centers, smoothed,
                 terrainY, isBridge, tunnelMask, pinnedMask, startBoundary, endBoundary,
@@ -273,7 +274,7 @@ public final class TargetYComputation {
                 (heights, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
                          heights, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming, allowSteepApproach,
                          plannedWholeStepPairs, isCrossing,
-                         () -> LegacyTargetProfile.proposeMountainProfile(proposalInitial, proposalStations, cfg, proposalLocks),
+                         fixedCorridor,
                          tunnelSelector, centers),
                         (station, clearance) -> TargetProfileSolver.deckFloorFromWater(
                                 footprintWater.applyAsInt(station), clearance),

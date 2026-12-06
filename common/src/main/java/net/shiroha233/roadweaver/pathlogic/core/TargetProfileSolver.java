@@ -217,7 +217,8 @@ final class TargetProfileSolver {
         Optional<int[]> solved;
         try {
             // 统一二阶坡限的DP不能表示旧整格段的局部许可，交给同约束的逐段可行性求解。
-            solved = perTwo == 1 && RoadProfileRecovery.retainedWholeStepPairs(centers) != null ? Optional.empty()
+            solved = ProfileCandidateScope.requested(centers)
+                    || perTwo == 1 && RoadProfileRecovery.retainedWholeStepPairs(centers) != null ? Optional.empty()
                     : solver.solve(terrainY, isCrossing, maxCut, maxFill, maxStep, perTwo, constraints);
         } catch (RuntimeException failure) {
             // 不捕获虚拟机错误；数学窗口修复放到 catch 外，真正无解不能再被当作求解器异常兜一遍。
@@ -230,9 +231,15 @@ final class TargetProfileSolver {
                     connection == null ? "?" : connection.from(), connection == null ? "?" : connection.to());
             return solved;
         }
-        LOGGER.warn("【纵断面地表窗口不可行，复核已选隧道与局部施工预算】 stations={} cut={} fill={} perTwo={} pins={} decks={} connection={}->{}",
-                n, maxCut, maxFill, perTwo, countPinned(constraints.pinnedStations()), countDeckFloors(deckFloor),
-                connection == null ? "?" : connection.from(), connection == null ? "?" : connection.to());
+        if (ProfileCandidateScope.requested(centers)) {
+            LOGGER.info("【完整路幅恢复按候选剖面重新投影】 source={} stations={} cut={} fill={} perTwo={} pins={} decks={}",
+                    ProfileCandidateScope.source(), n, maxCut, maxFill, perTwo,
+                    countPinned(constraints.pinnedStations()), countDeckFloors(deckFloor));
+        } else {
+            LOGGER.warn("【纵断面地表窗口不可行，复核已选隧道与局部施工预算】 stations={} cut={} fill={} perTwo={} pins={} decks={} connection={}->{}",
+                    n, maxCut, maxFill, perTwo, countPinned(constraints.pinnedStations()), countDeckFloors(deckFloor),
+                    connection == null ? "?" : connection.from(), connection == null ? "?" : connection.to());
+        }
         Optional<int[]> repaired;
         try {repaired=repair.solve(terrainY,isCrossing,maxCut,maxFill,maxStep,perTwo,constraints);}
         catch(RuntimeException failure) {

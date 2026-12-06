@@ -16,6 +16,22 @@ import static net.shiroha233.roadweaver.pathlogic.core.Road.*;
 
 final class LegacyTargetProfile {
     private LegacyTargetProfile() {}
+    static java.util.function.Supplier<int[]> candidate(int[] initial, Stations stations,
+            RoadGenerationConfig cfg, BoundaryLocks locks) {
+        int[] frozen = initial.clone();
+        var inputs = new Stations(List.copyOf(stations.centers()), stations.terrainY().clone(),
+                stations.isCrossing().clone(), stations.tunnelMask().clone(), stations.pinnedMask().clone(),
+                List.copyOf(stations.crossingRanges()));
+        var boundaries = new BoundaryLocks(locks.structureGradesLocked(), locks.startVillage(), locks.endVillage(),
+                locks.startUnknown(), locks.endUnknown(),
+                locks.startSharedProfile() == null ? null : locks.startSharedProfile().clone(),
+                locks.endSharedProfile() == null ? null : locks.endSharedProfile().clone(),
+                locks.startBoundary(), locks.endBoundary());
+        java.util.function.Supplier<int[]> proposal = () -> proposeMountainProfile(frozen, inputs, cfg, boundaries);
+        // 普通DP成功时不计算旧方案；完整路幅随后失败时，恢复器仍能发现本走廊有另一份实际剖面。
+        ProfileCandidateScope.registerLegacy(stations.centers());
+        return proposal;
+    }
     /** 同一组站位及掩码整体传递，避免搬迁时把桥掩码与钉高掩码互换。 */
     record Stations(List<BlockPos> centers, int[] terrainY, boolean[] isCrossing,
                     boolean[] tunnelMask, boolean[] pinnedMask, List<SpanRange> crossingRanges) {}
