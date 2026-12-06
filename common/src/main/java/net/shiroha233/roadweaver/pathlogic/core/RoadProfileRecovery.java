@@ -7,6 +7,8 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.function.ToIntBiFunction;
 import java.util.function.BiConsumer;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -154,15 +156,17 @@ final class RoadProfileRecovery {
 
     private static RoadDataValidator.FootprintClash localFootprintClash(Profile before, Profile candidate,
             int width, BlockPos conflict) {
-        var previous = new HashMap<BlockPos, Integer>();
+        var previous = new HashMap<BlockPos, Set<Integer>>();
         for (int i = 0; i < before.segments().size(); i++) {
-            previous.put(before.segments().get(i).middlePos(), before.heights().get(i));
+            previous.computeIfAbsent(before.segments().get(i).middlePos().atY(0), ignored -> new HashSet<>())
+                    .add(before.heights().get(i));
         }
         // 新占地、改高列和本次冲突邻域都必须已安全，不能用远处未修的旧冲突否决修复进展。
+        // 中心携带原地形Y，局部搜索携带定稿Y，比较身份须用XZ及各层真实路面高。
         return clashAtNewFootprint(before.segments(), candidate, width, i -> {
             var center = candidate.segments().get(i).middlePos();
-            Integer oldY = previous.get(center);
-            return oldY == null || oldY.intValue() != candidate.heights().get(i)
+            Set<Integer> oldY = previous.get(center.atY(0));
+            return oldY == null || !oldY.contains(candidate.heights().get(i))
                     || conflict != null && Math.max(Math.abs((long) center.getX() - conflict.getX()),
                             Math.abs((long) center.getZ() - conflict.getZ())) <= width + 4;
         });

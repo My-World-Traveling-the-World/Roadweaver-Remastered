@@ -30,6 +30,26 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
     @Test
+    void rawSurfaceHeightDoesNotTurnASecondOldFootprintConflictIntoANewOne() {
+        var original = twoReturns(false, false);
+        var firstFixed = twoReturns(true, false);
+        var bothFixed = twoReturns(true, true);
+        var raw = original.stream().map(p -> p.above(80)).toList();
+        var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(raw, 5);
+        var calls = new AtomicInteger();
+        var selected = RoadProfileRecovery.solve(stations, 5,
+                line -> new RoadProfileRecovery.Profile(line, List.of(), line.stream()
+                        .map(s -> s.middlePos().getY() > 100 ? s.middlePos().getY() - 80 : s.middlePos().getY()).toList()),
+                (line, station, conflict, accept) -> {
+                    int round = calls.getAndIncrement();
+                    assertTrue(accept.test(round == 0 ? firstFixed : bothFixed),
+                            "原地形Y与定稿Y不同，远处同一旧冲突仍应留给下一轮处理");
+                });
+        assertEquals(2, calls.get(), "两处旧冲突应逐处修复，不能在第一处改线后就否决整条路");
+        assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), selected, 5));
+    }
+
+    @Test
     void postprocessingConflictCanReturnToLocalPlanningBeforeTheFinalGates() {
         var line = twoReturns(false, true);
         var fixed = twoReturns(true, true);
