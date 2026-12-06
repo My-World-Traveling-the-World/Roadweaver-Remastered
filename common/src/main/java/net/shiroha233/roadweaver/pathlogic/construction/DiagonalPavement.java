@@ -37,7 +37,8 @@ final class DiagonalPavement {
         int dz = Math.abs(first.getZ() - second.getZ());
         long rise = Math.abs((long) profile[edge + 1] - profile[edge]);
         // 稀疏斜线升一格也要插入中间落脚，不能把整站都抬半格后仍留下连续整格台阶。
-        if (tunnel && masks.tunnelAt(edge) && masks.tunnelAt(edge + 1)) return false;
+        // 洞内稀疏斜边升一格同样需要半格落脚，升两格的整格接坡沿用原断面。
+        if (tunnel && masks.tunnelAt(edge) && masks.tunnelAt(edge + 1) && rise != 1) return false;
         return Math.max(dx, dz) == 2 && Math.min(dx, dz) >= 1 && rise >= 1 && rise <= 2;
     }
 

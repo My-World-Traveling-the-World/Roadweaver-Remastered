@@ -24,6 +24,80 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 public final class DiagonalPavementGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void sealedTunnelSparseCornerKeepsHalfStepsAcrossChunks(GameTestHelper helper) {
+        // 冷档1056线1105～1125站，1115到1116的斜弯原来只按整列四舍五入，缺少半格落脚。
+        int[][] samples = {
+                {0,0,0,-64},{1,0,1,-64},{2,0,1,-64},{2,1,2,-64},{3,1,2,-64},
+                {4,1,3,-64},{5,1,3,-64},{6,1,4,-63},{6,2,4,-63},{7,2,5,-63},
+                {8,3,5,-63},{9,1,6,-61},{10,-1,6,-58},{10,-3,7,-56},{11,-5,7,-54},
+                {12,-7,8,-51},{13,-9,8,-49},{14,-11,8,-47},{14,-13,7,-44},
+                {15,-15,7,-42},{16,-17,6,-40}};
+        int[][] columns = {
+                {0,1,1,0,-1,1,0,0,-1,0,0,-1,0,2},
+                {1,0,2,-1,0,1,1,-1,0,0,1,-2,1,1,2,0},
+                {2,-1,1,0,2,-2,2,1,3,0,2,0,3,-1},
+                {2,3,2,2,1,2,2,1,1,1,2,0},
+                {3,2,4,1,3,1,4,0,3,0,3,-1,3,3},
+                {4,1,4,0,4,-1,4,3,4,2},
+                {5,0,4,1,5,-1,5,3,5,2,5,1,4,2},
+                {6,-1,7,1,8,0,6,1,7,0,6,0,5,1},
+                {6,4,6,3,5,3,6,2,5,2,6,1},
+                {7,3,8,2,7,2,8,1,7,1,8,0},
+                {8,4,7,5,8,3,7,4,7,3,8,2},
+                {11,2,11,1,10,2,10,1,9,2,9,1,9,0,8,1,8,0,7,1,7,0},
+                {12,0,11,0,12,-1,11,-1,12,-2,10,0,10,-1,11,-2,9,-1,10,-2,9,-2,8,-1,8,-2},
+                {9,-4,8,-3,8,-4,12,-3,11,-3,10,-3,10,-4,9,-3},
+                {11,-6,10,-5,10,-6,9,-5,9,-6,13,-4,13,-5,12,-4,12,-5,11,-4,11,-5},
+                {12,-7,12,-8,11,-7,11,-8,10,-7,10,-8,14,-6,14,-7,13,-6,13,-7,12,-6},
+                {11,-10,14,-9,13,-8,13,-9,13,-10,12,-9,12,-10,11,-9,15,-8,15,-9,14,-8},
+                {13,-12,12,-11,12,-12,15,-10,16,-11,15,-11,16,-12,14,-10,14,-11,15,-12,13,-11,14,-12,16,-10},
+                {14,-13,14,-14,13,-13,13,-14,12,-13,12,-14,16,-13,15,-13},
+                {13,-16,16,-15,15,-14,15,-15,15,-16,14,-15,14,-16,13,-15,17,-14,17,-15,16,-14},
+                {15,-18,14,-17,14,-18,18,-17,17,-16,17,-17,16,-16,16,-17,16,-18,15,-17,18,-16}};
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(-45056, 0, 45056).atY(level.getSeaLevel() + 80);
+        for (var pos : BlockPos.betweenClosed(origin.offset(-7,-5,-25), origin.offset(25,25,10))) {
+            level.setBlock(pos, Blocks.STONE.defaultBlockState(), 2);
+        }
+        var centers = java.util.Arrays.stream(samples).map(p -> origin.offset(p[0],p[3],p[1])).toList();
+        var heights = java.util.Arrays.stream(samples).map(p -> origin.getY() + p[2]).toList();
+        var stations = new java.util.ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < samples.length; i++) {
+            var positions = new java.util.ArrayList<BlockPos>();
+            for (int j = 0; j < columns[i].length; j += 2) {
+                positions.add(origin.offset(columns[i][j],0,columns[i][j + 1]).atY(0));
+            }
+            stations.add(new RoadSegmentPlacement(centers.get(i), positions));
+        }
+        var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations,
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, 28011, 28012);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            var chunks = RoadShardStorage.addRoads(level, List.of(road));
+            var stored = RoadShardStorage.loadByFingerprint(level, fingerprint);
+            // 固定夹具已在整条路顶上铺出足够岩体，角色读取同一份原岩证据。
+            net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.prepare(level, stored, (x,z,roof) -> false);
+            for (long key : chunks.stream().sorted().toList().reversed()) {
+                var chunk = new ChunkPos(key);
+                level.getChunk(chunk.x, chunk.z);
+                PathFeature.replayLoadedChunk(level, chunk, 41);
+                if (centers.stream().anyMatch(p -> p.getX() >> 4 == chunk.x && p.getZ() >> 4 == chunk.z)) {
+                    helper.assertTrue(RoadConstructionLedger.isComplete(level, chunk, fingerprint), "洞内斜弯拥有站点的区块须完工");
+                }
+            }
+            var knee = origin.offset(9,5,2);
+            var slab = level.getBlockState(knee);
+            helper.assertTrue(slab.is(Blocks.STONE_BRICK_SLAB) && slab.getValue(SlabBlock.TYPE) == SlabType.BOTTOM,
+                    "洞内斜弯应保留中间半砖 " + knee + " " + slab);
+            var result = net.shiroha233.roadweaver.gametest.RoadWalkability.walk(level, List.of(road),
+                    centers.getFirst().atY(heights.getFirst()), centers.getLast().atY(heights.getLast()));
+            helper.assertTrue(result.reached(), "洞内稀疏斜弯必须按普通半格连续通行 " + result);
+        } finally { RoadShardStorage.deleteRoad(level, fingerprint); }
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 300)
     public void descendingVillageCurveKeepsHalfStepsAcrossTheCorner(GameTestHelper helper) {
         int[][] offsets = {{0,0,3},{1,0,2},{2,0,2},{2,1,2},{2,2,1},{3,2,1},{4,2,0}};

@@ -287,6 +287,7 @@ public final class SegmentPaver {
             }
         }
         Map<ResourceLocation, NaturalMaterials> naturalMaterials = roadType == 1 ? new HashMap<>() : Map.of();
+        int tunnelTransitions = 0, firstTunnelTransition = -1;
 
         for (int i = 0; i < positions.size(); i++) {
             BlockPos widthBlock = positions.get(i);
@@ -332,6 +333,13 @@ public final class SegmentPaver {
             }
 
             int diagonalY = diagonal == null ? DiagonalPavement.UNCHANGED : diagonal[i];
+            // 洞内整数断面保持原位，半砖可在原路基格或其上方，二者均在已验收洞体内。
+            boolean diagonalHalfAbove = diagonalY != DiagonalPavement.UNCHANGED && (diagonalY & 1) != 0
+                    && DiagonalPavement.pavingHeight(diagonalY) == y + 1;
+            if (tunnelPavement && diagonalY != DiagonalPavement.UNCHANGED) {
+                if (firstTunnelTransition < 0) firstTunnelTransition = i;
+                tunnelTransitions++;
+            }
             boolean slabTransition = halfStepPaving && (road == null ? grade.slabTransition()
                     : isHalfStepColumn(road, spans, centers, targetY, segmentIndex, widthBlock, y));
             if (!baseMats.isEmpty()) {
@@ -395,7 +403,7 @@ public final class SegmentPaver {
             // 普通整砖写在 pos.below()；只补路面分支已在 pos 写了整砖，不能按同一零点再加半格。
             if (columnAction == ColumnAction.PAVE_NORMAL && !baseMats.isEmpty() && slabs != null && !slabs.isEmpty()) {
                 // 隧道保留逐列整数断面。只在低站自己的高度加半砖，避免已插值到高侧的列再抬半格。
-                if (diagonalY == DiagonalPavement.UNCHANGED && slabTransition
+                if ((diagonalY == DiagonalPavement.UNCHANGED && slabTransition || diagonalHalfAbove)
                         && !wallProtection.test(pos) && (!tunnelPavement || world.isEmptyBlock(pos))) {
                     BlockState slabState = slabs.get(random.nextInt(slabs.size()));
                     if (slabState.getBlock() instanceof SlabBlock) {
@@ -404,6 +412,12 @@ public final class SegmentPaver {
                     world.setBlock(pos, slabState, 3);
                 }
             }
+        }
+        if (tunnelTransitions > 0) {
+            LOGGER.info("【洞内稀疏斜坡采用定稿半格方案】 [ROAD-TUNNEL-GRADE] road={} segment={} columns={} first={} halfY={}",
+                    road.hasOwnerPair() ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown",
+                    segmentIndex, tunnelTransitions, positions.get(firstTunnelTransition).atY(heights[firstTunnelTransition]),
+                    diagonal[firstTunnelTransition]);
         }
         // Road shoulders are intentionally disabled. Keep the planned road
         // grade and footprint only; extending side columns caused unwanted
