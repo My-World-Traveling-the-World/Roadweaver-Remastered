@@ -13,6 +13,8 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.PresetService;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.config.PathFeatureConfig;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.PathCalculationResult;
@@ -25,6 +27,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
@@ -77,6 +80,37 @@ import static net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.*;
  * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class EndpointProfileOps {
+    /** 村界换口仍由原端点约束驱动，编排只负责交付当次候选。 */
+    static void tryVillageApproaches(Road owner, boolean automatic, List<RoadSegmentPlacement> segments, int width,
+            CulvertPlanner.Probe water, AccurateHeightSampler accurate, ProfileConflict conflict,
+            java.util.function.Predicate<List<RoadSegmentPlacement>> accept) {
+        var level = owner.level;
+        var connection = owner.connection;
+        boolean fromStart = conflict.station() == 0;
+        boolean fixedEnd = TargetYComputation.plannedJunctionEnd(level, connection) != null;
+        if (!fromStart && fixedEnd) return;
+        var end = (fromStart ? segments.getFirst() : segments.getLast()).middlePos();
+        var village = ObstacleJudge.villageApproachBox(level, connection, end, fromStart);
+        if (conflict.station() != conflict.limitingStation()) {
+            if (automatic && conflict.requiredMinY() > conflict.reachableMaxY()) {
+                VillageDryApproach.tryLowerEnd(segments, fromStart, width, village, water, accurate::surfaceHeight,
+                        conflict.requiredMinY(), accept);
+            }
+            return;
+        }
+        var opposite = (fromStart ? segments.getLast() : segments.getFirst()).middlePos();
+        var otherVillage = fixedEnd ? null : ObstacleJudge.villageApproachBox(level, connection, opposite, !fromStart);
+        var selected = VillageDryApproach.tryWetEnd(segments, fromStart, width, village, water, accurate::surfaceHeight, true,
+                candidate -> {
+                    var both = VillageDryApproach.tryEnd(candidate, !fromStart, width, otherVillage, water,
+                            accurate::surfaceHeight, accept);
+                    return both != candidate || accept.test(candidate);
+                });
+        if (selected == segments) {
+            VillageDryApproach.tryEnd(segments, !fromStart, width, otherVillage, water, accurate::surfaceHeight, accept);
+        }
+    }
+
     public static void logEndpointProfile(String stage,
                                            StructureConnection connection,
                                            int[] profile,

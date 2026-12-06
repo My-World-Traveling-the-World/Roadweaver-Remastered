@@ -59,7 +59,6 @@ import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureRoadOffsetService;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
@@ -216,7 +215,8 @@ public final class Road {
             var routeTerrain = terrain;
             var preparation = RoadProfileRecovery.solve(segments, width,
                     candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, false),
-                    (candidate, conflict, accept) -> tryVillageApproaches(candidate, width, cache, streams, conflict, accept),
+                    (candidate, conflict, accept) -> tryVillageApproaches(this, automatic, candidate, width,
+                            FinalRoadWaterValidator.probe(level, cache, streams), cache.getAccurateSampler(level), conflict, accept),
                     (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, width, level,
                             connection, cache, genConfig.pathfinding(), accept),
                     automatic && genConfig.tunnelClearHeight() >= 3 && ConfigService.get().roadClearHeight() >= 3
@@ -340,6 +340,7 @@ public final class Road {
             rd = RoadDataValidator.repairFinalHeightSteps(rd);
             // 水域、结构、路边建筑和存档都必须看到同一条最终道路，包括玩家指定的桥高与隧道。
             rd = buildIntent.apply(rd);
+            rd = repairPostprocessedFootprint(rd, cache, terrain, streams);
             segments = rd.roadSegmentList();
             spans = rd.spans();
             targetY = rd.targetY();
@@ -688,7 +689,7 @@ public final class Road {
                 targetY = rd.targetY();
             }
             // 流体、结构和洞口修复可能改动首稿，最终返回与发布前再验完整路幅的三维争用。
-            RoadProfileRecovery.requireFinalFootprint(rd);
+            RoadProfileRecovery.requireFinalFootprint(rd, ProfileFailureFiles.footprintSink(this, rd));
             if (persistImmediately) {
                 markRoadCorridorPrepared(segments);
             }
@@ -756,7 +757,8 @@ public final class Road {
             var physical = applySpanWriteback(settled.spans(),
                     repaired.ownerA2dKey(), repaired.ownerB2dKey(), "post-repair");
             return new RoadProfileRecovery.Profile(settled.segments(), physical, settled.targetY());
-        }, (segments, conflict, accept) -> tryVillageApproaches(segments, repaired.width(), cache, streams, conflict, accept),
+        }, (segments, conflict, accept) -> tryVillageApproaches(this, automatic, segments, repaired.width(),
+                FinalRoadWaterValidator.probe(level, cache, streams), cache.getAccurateSampler(level), conflict, accept),
                 candidate -> RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache));
         var segments = result.roadSegmentList();
         if (segments.equals(repaired.roadSegmentList())) return result;
@@ -772,38 +774,26 @@ public final class Road {
                 segments, List.copyOf(spans), result.targetY()));
     }
 
-    private void tryVillageApproaches(List<RoadSegmentPlacement> segments, int width,
-            TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams, ProfileConflict conflict,
-            java.util.function.Predicate<List<RoadSegmentPlacement>> accept) {
-        boolean fromStart = conflict.station() == 0;
-        boolean fixedEnd = TargetYComputation.plannedJunctionEnd(level, connection) != null;
-        // 定稿的主路接点由接坡搜索连接；村界换口只能调整支路的来源一侧。
-        if (!fromStart && fixedEnd) return;
-        var end = (fromStart ? segments.getFirst() : segments.getLast()).middlePos();
-        var village = ObstacleJudge.villageApproachBox(level, connection, end, fromStart);
-        var water = FinalRoadWaterValidator.probe(level, cache, streams);
-        var accurate = cache.getAccurateSampler(level);
-        if (conflict.station() != conflict.limitingStation()) {
-            // 远处低洼限制了接坡长度。自动路线可换到村界另一处真实的低口，仍锁各自地面高程。
-            if (automatic && conflict.requiredMinY() > conflict.reachableMaxY()) {
-                VillageDryApproach.tryLowerEnd(segments, fromStart, width, village, water, accurate::surfaceHeight,
-                        conflict.requiredMinY(), accept);
-            }
-            return;
-        }
-        var opposite = (fromStart ? segments.getLast() : segments.getFirst()).middlePos();
-        var otherVillage = fixedEnd ? null : ObstacleJudge.villageApproachBox(level, connection, opposite, !fromStart);
-        var selected = VillageDryApproach.tryWetEnd(segments, fromStart, width, village, water, accurate::surfaceHeight, true,
-                candidate -> {
-                    // 两端都涉水时也能同时调整，否则单端方案会被另一端的锁高否决。
-                    var both = VillageDryApproach.tryEnd(candidate, !fromStart, width, otherVillage, water,
-                            accurate::surfaceHeight, accept);
-                    return both != candidate || accept.test(candidate);
-                });
-        if (selected == segments) {
-            VillageDryApproach.tryEnd(segments, !fromStart, width, otherVillage, water, accurate::surfaceHeight, accept);
-        }
-        // 后续仍走原有体积、覆土、净空和保护校验；接入位置改变时调用方会刷新结构证据。
+    private RoadData repairPostprocessedFootprint(RoadData road, TerrainSamplingCache cache,
+            PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams) {
+        if (!automatic) return road;
+        boolean steep = road.roadSegmentList().stream().anyMatch(RoadSegmentPlacement::steepGrade);
+        var repaired = RoadProfileRecovery.repairFinalFootprint(road,
+                candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, steep),
+                (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, road.width(),
+                        level, connection, cache, genConfig.pathfinding(), accept),
+                ProfileFailureFiles.footprintSink(this, road));
+        if (repaired == road) return road;
+        var physical = applySpanWriteback(repaired.spans(), road.ownerA2dKey(), road.ownerB2dKey(), "post-footprint");
+        repaired = RoadProfileRecovery.withProfile(repaired, new RoadProfileRecovery.Profile(
+                repaired.roadSegmentList(), physical, repaired.targetY()));
+        PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                repaired.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+        var fitted = RoadPathCalculator.repairFinalHeightConflict(repaired, level, cache, connection);
+        if (fitted == null) throw new ProfileConflict.Rejected(new ProfileConflict(
+                ProfileConflict.Reason.NO_FEASIBLE_PROFILE, -1, -1, 0, 0));
+        RoadProfileRecovery.requireFinalFootprint(fitted, ProfileFailureFiles.footprintSink(this, fitted));
+        return fitted;
     }
 
     RoadData tryRiverRepair(RoadData road,

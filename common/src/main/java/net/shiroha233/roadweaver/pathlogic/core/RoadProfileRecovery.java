@@ -169,7 +169,34 @@ final class RoadProfileRecovery {
     }
 
     static void requireFinalFootprint(RoadData road) {
-        checkedProfile(new Profile(road.roadSegmentList(), road.spans(), road.targetY()), road.width());
+        requireFinalFootprint(road, (profile, conflict) -> {});
+    }
+
+    static void requireFinalFootprint(RoadData road, BiConsumer<Profile, ProfileConflict> failureOutput) {
+        var profile = new Profile(road.roadSegmentList(), road.spans(), road.targetY());
+        try {
+            checkedProfile(profile, road.width());
+        } catch (ProfileConflict.Rejected failure) {
+            recordFootprintFailure(failureOutput, profile, failure.conflict());
+            throw failure;
+        }
+    }
+
+    /** 后处理换高或重分类后也要有机会规划局部旁路，不能直到发布前才发现争用。 */
+    static RoadData repairFinalFootprint(RoadData road, Function<List<RoadSegmentPlacement>, Profile> profiles,
+            Search search, BiConsumer<Profile, ProfileConflict> failureOutput) {
+        var initial = new Profile(road.roadSegmentList(), road.spans(), road.targetY());
+        if (clashAtNewFootprint(List.of(), initial, road.width()) == null) return road;
+        Road.LOGGER.info("【后处理路幅冲突交回局部规划】 [ROAD-PROFILE-FOOTPRINT] phase=postprocessing owners={}->{} stations={}",
+                road.ownerA2dKey(), road.ownerB2dKey(), road.roadSegmentList().size());
+        var result = solve(road.roadSegmentList(), road.width(), candidate -> {
+            if (candidate == road.roadSegmentList()) return initial;
+            if (!keepsConstructionMetadata(road, candidate)) {
+                throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.NO_FEASIBLE_PROFILE, -1, -1, 0, 0));
+            }
+            return profiles.apply(candidate);
+        }, (candidate, conflict, accept) -> {}, search, null, failureOutput);
+        return withProfile(road, result);
     }
 
     private static Profile checkedProfile(Profile profile, int width) {

@@ -27,6 +27,10 @@ final class ProfileFailureFiles {
     private static final Gson JSON=new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
     private ProfileFailureFiles(){}
 
+    static BiConsumer<RoadProfileRecovery.Profile, ProfileConflict> footprintSink(Road owner, RoadData road) {
+        return footprintSink(owner, road.width(), road.roadType(), road.materials(), road.slabMaterials());
+    }
+
     static BiConsumer<RoadProfileRecovery.Profile, ProfileConflict> footprintSink(Road owner, int width, int type,
             List<BlockState> materials, List<BlockState> slabMaterials) {
         return (profile, conflict) -> {

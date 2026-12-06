@@ -30,6 +30,47 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
     @Test
+    void postprocessingConflictCanReturnToLocalPlanningBeforeTheFinalGates() {
+        var line = twoReturns(false, true);
+        var fixed = twoReturns(true, true);
+        var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(line, 5);
+        var original = new RoadData(5, 0, List.of(), List.of(), stations, List.of(),
+                stations.stream().map(s -> s.middlePos().getY()).toList(), 12, 34);
+        var searches = new AtomicInteger();
+        var recovered = RoadProfileRecovery.repairFinalFootprint(original,
+                candidate -> new RoadProfileRecovery.Profile(candidate, List.of(), candidate.stream()
+                        .map(s -> s.middlePos().getY()).toList()),
+                (path, station, conflict, accept) -> {
+                    searches.incrementAndGet();
+                    assertTrue(accept.test(fixed), "后处理改坏的路幅应仍可交出同端点的合法旁路");
+                }, (profile, conflict) -> fail("已修复的后处理路线不应留下终态失败快照"));
+        assertEquals(1, searches.get());
+        assertEquals(original.ownerA2dKey(), recovered.ownerA2dKey());
+        assertEquals(original.ownerB2dKey(), recovered.ownerB2dKey());
+        assertDoesNotThrow(() -> RoadProfileRecovery.requireFinalFootprint(recovered));
+        assertSame(recovered, RoadProfileRecovery.repairFinalFootprint(recovered,
+                candidate -> { throw new AssertionError("无冲突不应重算剖面"); },
+                (path, station, conflict, accept) -> fail("无冲突不应重搜"),
+                (profile, conflict) -> fail("无冲突不应写快照")));
+    }
+
+    @Test
+    void latePublicationFootprintFailureAlsoDeliversItsActualProfile() {
+        var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(twoReturns(false, true), 5);
+        var road = new RoadData(5, 0, List.of(), List.of(), stations, List.of(),
+                stations.stream().map(s -> s.middlePos().getY()).toList(), 12, 34);
+        var captured = new AtomicReference<RoadProfileRecovery.Profile>();
+        var witness = new AtomicReference<ProfileConflict>();
+        var rejected = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.requireFinalFootprint(road,
+                (profile, conflict) -> { captured.set(profile); witness.set(conflict); }));
+        assertNotNull(captured.get(), "末尾验收也必须保留后处理后的完整输入");
+        assertEquals(road.roadSegmentList(), captured.get().segments());
+        assertEquals(road.targetY(), captured.get().heights());
+        assertEquals(rejected.conflict(), witness.get());
+        assertNotNull(witness.get().repairCenter());
+    }
+
+    @Test
     void terminalFootprintRejectionWritesAndReopensEveryActualStation(@TempDir Path directory) throws IOException {
         var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(twoReturns(false, true), 5);
         var profile = new RoadProfileRecovery.Profile(stations, List.of(),
