@@ -2,7 +2,7 @@
 
 ## 2026-12-07 · 0.9.308 相邻平台联动、真实支撑与完整Tick计时
 
-本批代码与本地验证已完成，隔离服待派发。2391项离线回归零跳过、中止和失败，81项GameTest、完整构建、Fabric/API验包及3个错误前置包拒绝通过，Python契约5项和证据21项通过。正式客户端仍为0.9.160。
+本批代码与本地验证已完成。五路隔离任务`hrun-mxc54qd5-16033f`已于北京时间2026年12月7日01:54交原专属会话，冻结提交`a1ed8bb8c8b6566e43ee76da3bb0e5a48615ba5b`，dsh_wait等待完整回传。2391项离线回归零跳过、中止和失败，81项GameTest、完整构建、Fabric/API验包及3个错误前置包拒绝通过，Python契约5项和证据21项通过。正式客户端仍为0.9.160。
 
 - 平台按实际相邻见证扩大核心，每次同步重留接坡窗口。单次过远或过大扩核继续交其它候选，实际E17/E1局部片段由原失败转为正式坡限及完整路幅通过。洞身同高中心仍争用时纳入真实投影支撑边，普通路再读取与正式铺面共用的owner，覆盖E18的735/736和1062取高遗漏。日志保留platform、repairWindow、supportEdge、supportOwner、addedStations及拒绝原因。
 - 平台continuation在原ThreadLocal作用域内完成，前一已验核心保留TRIAL来源。真实E18的83→76联立直接拒绝，83→77可行，异常、取消及正常返回均恢复作用域。正式求解的锁高见证还可补试low/mid/high之外的合法边界高度，如142→141，去重且每案继续扣同路额度。
@@ -12,7 +12,7 @@
 - 新增44项回归，恢复链及七组扩核/支撑/高度/预算负控有效；作用域两组、独立交接两组、投影API、普通owner和完整tick两组负控均准确报红，恢复通过且生产源码未被负控改写。证据分别在`build/adjacent-platform-next/`、`build/platform-continuation-308/`、`build/independent-platform-308/`、`build/projection-support-308/`、`build/ordinary-owner-308/`、`build/full-tick-review-308/`。切片邻域543个实际PavementCell及6种mask与封存全路逐值一致。
 - 本机Gradle8.8/JDK21及`--daemon`完整入口2分12秒通过，日志`build/verification-09308-complete.log`，GameTest XML实有81个testcase且零failure/error/skipped。成品7760521字节，SHA256 `741765ab68b0a4d2b7c354467b545d85532d4fc21c6395e000afa62fd9d0d4ea`，摘要`build/validation308/release.json`，已复制独立冻结件并核对0.9.307冻结散列。平台生产提交`a658dec2`，作用域`f54588eb`，完整tick`371d3a55`。
 
-后续用原Harness专属会话合并复验三条高山、1056及岩浆。仅对确有新规划内容的道路做生产施工和重进，已有旧路证据继续明确归属。现有实块助手的上下2格容差、泛木材及整格许可合并限制已审查记录在`build/strict-footprint-review-308/review.txt`，严格完整计划验收、统一16路对拍、全幅区块计数、减少抖动、真实客户端/旧档/整包继续列为未完成。
+原Harness专属会话本批合并复验三条高山、1056及岩浆，仅对确有新规划内容的道路做生产施工和重进。主仓派发前干净且与origin/main一致，已确认0.9.307任务结束。等待期间不读取本次隔离输出或重复开服，已有旧路证据继续明确归属。现有实块助手的上下2格容差、泛木材及整格许可合并限制已审查记录在`build/strict-footprint-review-308/review.txt`，严格完整计划验收、统一16路对拍、全幅区块计数、减少抖动、真实客户端/旧档/整包继续列为未完成。
 
 ## 2026-12-07 · 0.9.307 五路回传与相邻冲突复盘
 
