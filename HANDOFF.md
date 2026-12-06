@@ -9,7 +9,19 @@
 - 完整日志`build/verification-09303-complete.log`，2265项离线通过，零跳过、中止和失败。70项GameTest通过，XML实际70个testcase且零failure/error/skipped，Fabric/API及3项错误包拒绝通过。
 - 双目标整类27项通过。禁用独立长度目标的build副本5项失败，取消半额切片的副本1项失败，恢复版新增6项全过，冻结三文件哈希前后相同。日志`build/candidate-diversity-*-09303.log`。等高平台旧实现负控2项失败，恢复版49项全过，见`build/repair303-equal/`。共享索引旧实现负控读中心90次而预期15次，恢复版13项通过，见`build/span-index303-negative.log`与`build/span-index303-check.log`。
 - 成品`fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.303.jar`，7723854字节，SHA256 `703dfbf465eacc1b45c88a6df9db9eb45ac5ee612beb9a3154ce151141ff5e50`。
-- 0.9.302的Harness任务`hrun-mxblx7rf-04cb46`尚待最终回传，继续用dsh_wait等待，不读取运行输出。0.9.303尚未实服验收，正式客户端仍为0.9.160。
+- 0.9.303已推送9c48ec3f，尚未实服验收，正式客户端仍为0.9.160。用户要求后续合并相关任务成批本地验证，再用一个冻结件跑隔离服。
+
+### 0.9.302 已产出证据的独立核验
+
+Harness任务`hrun-mxblx7rf-04cb46`回传`stopped_by_user`，终止时间为北京时间2026年12月6日18:00:21，未提交模型最终报告。只读核对已有文件，两个后台波次各normal、撤台账重放、capture三轮均有完成标记和停服尾。没有续发、重开或取消该会话。
+
+- 180首轮两条均取得RoadData，助手在错误类反射ownerKey失败而未落盘。180b修反射后又把addRoads返回的区块键集合当作指纹集合，误报拒绝；原始PUBLISH行已有等值读回和19→20→21，下一轮索引与NBT也确有两路。PLAN_RESULT的roadStoreAfter在发布前读取，不能据其unchanged判未落盘。
+- 180c起点已有21路，E17本次679857ms失败，1056在68842ms规划并发布为PROTECTED_GAP。随后只清理E17至20路，500档E17在512985ms规划、正式发布和读回成功，指纹891091074327736985，20→21，网络当时COMPLETED。180b在180000状态也已落盘相同指纹，因此这几档不能解释为相同道路初始状态的纯预算对拍。
+- 1056指纹5455548868522511240的capture原始日志1645～1663行记录中心区块78/78、29缺口站，非缺口6493列missing0、materialUnconfirmed1，8个非缺口区间严格半格均通过。
+- E17 capture原始日志1754～1760行记录中心区块114/114、保护缺口383～388共6站。0～382允许具体整格标记后通过，严格半格停在6；389～1601严格半格通过。12054个非缺口列中missing18、materialUnconfirmed35。两路均不能表述为跨缺口全线连通。
+- E17逐列只读NBT与正式断面复核，18项missing中9项因真实路幅插值比中心站低3格而被助手center±2漏判。另已确认至少19个station-column、15个实际XZ的路材被邻站较低洞内扩列清空，站8在normal有路材、撤台账重放后消失，是复建破坏的直接前后证据。保护缺口在统计时已排除，不能解释这18/35。下一批0.9.304修真实施工覆写及助手逐列取高口径。
+- revoke为助手主动撤施工台账、失效缓存并显式逐波补建，没有恢复原地形。captureOnly跳过显式重放，仍加载区块。通行图允许可走天然脚面并另计材料，区间walk通过不等于全幅铺装全部确认。
+- 原始证据在`../_audit/roadweaver-harness-retest/_fresh_route_09284/`。规划见`mountain302_180{,b,c}_meta.json`、`e17_302_500_meta.json`和对应stdout，波次见`evidence_302_waves/`、`evidence_302_e17_waves/`及capture日志。`mountain302_waves_meta.json`被后跑E17脚本覆盖，仅剩E17汇总，1056须看原始日志与检查点。
 
 ## 2026-12-06 · 0.9.302 单位站、原路约束与全幅折返修复
 
