@@ -481,6 +481,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         var work = new net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork(inputs, state,
                 new net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess(world, server),
                 i -> processedSegments.add(new ProcessedSegment(slice.source().version(), i)),
+                i -> processedSegments.remove(new ProcessedSegment(slice.source().version(), i)),
                 decorations, random, refusalSink.stations());
         boolean stableBridge = sharedBridges != null && bridgeEnabled && usePersisted
                 && !useBuoysInstead && !bridgeRanges.isEmpty();

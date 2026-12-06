@@ -107,6 +107,13 @@ class ConstructionStationSequenceTest {
         // 只剔除新增的桥站成功记录和其失败退出。其余读写顺序仍与原实现逐项比对。
         actual=compact(actual).replace("if(builtBridgeStations!=null)builtBridgeStations.set(i);", "")
                 .replace("i,middle);return;}}}else{access.tunnel", "i,middle);}}}else{access.tunnel");
+        assertEquals(5, actual.split("releaseClaim\\.accept\\(i\\);", -1).length - 1,
+                "只有五个显式拒建分支撤回认领，异常仍由事务终止且不得重放");
+        actual = actual.replace("releaseClaim.accept(i);", "");
+        // 新增保护拒建必须交回缺口结算；只允许这一处显式改变，其他世界操作继续对拍。
+        String protectedRefusal = compact("refusals.putIfAbsent(i, \"protected-tunnel-volume\"); state.refuse(i); state.fail();");
+        assertTrue(actual.contains(protectedRefusal));
+        actual = actual.replace(protectedRefusal, "");
         assertEquals(compact(expected),actual,"仅允许循环控制和状态载体转换，世界写/随机/拒绝/装饰顺序必须相同");
     }
     private static String compact(String value){return value.replaceAll("\\s+","");}

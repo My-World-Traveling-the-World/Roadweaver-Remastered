@@ -177,6 +177,60 @@ class RoadCommitReplayTest {
         });
     }
 
+    @Test void constructionGapsOverlayPublishedBridgeAndTunnelTypesAfterDiskReopen(@TempDir Path root) {
+        var base = road(false);
+        var centers = base.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        for (var type : List.of(SpanType.TUNNEL, SpanType.ROAD_CROSSING, SpanType.CULVERT,
+                SpanType.BRIDGE, SpanType.TUNNEL_JUNCTION, SpanType.JUNCTION_ANCHOR)) {
+            var originalSpan = new RoadSpan(centers.get(1), centers.get(8), type);
+            var original = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                    base.roadSegmentList(), List.of(originalSpan), base.targetY(), base.ownerA2dKey(), base.ownerB2dKey());
+            long fingerprint = RoadShardStorage.computeFingerprint(original);
+            var report = new ConstructionGapReport(original, List.of(3, 4));
+            Path directory = root.resolve(type.name());
+            try (var store = new RoadChunkStore(directory)) {
+                store.addRoads(List.of(original));
+                assertEquals(RoadChunkStore.GapOutcome.APPLIED,
+                        store.mergeConstructionGaps(Map.of(fingerprint, report::mergeInto)).outcome(), type.name());
+                assertEquals(RoadChunkStore.GapOutcome.UNCHANGED,
+                        store.mergeConstructionGaps(Map.of(fingerprint, report::mergeInto)).outcome());
+            }
+            try (var reopened = new RoadChunkStore(directory)) {
+                var loaded = reopened.loadAll().getFirst();
+                assertEquals(List.of(originalSpan,
+                        new RoadSpan(centers.get(3), centers.get(4), SpanType.PROTECTED_GAP)), loaded.spans());
+                assertEquals(original.roadSegmentList(), loaded.roadSegmentList());
+                assertEquals(original.targetY(), loaded.targetY());
+            }
+        }
+    }
+
+    @Test void refusalGapsDoNotClaimReusedStationsOrMergeAcrossAnExistingGap() {
+        var base = road(false);
+        var centers = base.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var reuse = new RoadSpan(centers.get(4), centers.get(5), SpanType.NETWORK_REUSE);
+        var existing = new RoadSpan(centers.get(8), centers.get(8), SpanType.PROTECTED_GAP);
+        var original = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                base.roadSegmentList(), List.of(reuse, existing), base.targetY(), base.ownerA2dKey(), base.ownerB2dKey());
+        var merged = new ConstructionGapReport(original, List.of(3, 4, 5, 6, 7, 8, 9)).mergeInto(original);
+        assertEquals(List.of(reuse, existing,
+                new RoadSpan(centers.get(3), centers.get(3), SpanType.PROTECTED_GAP),
+                new RoadSpan(centers.get(6), centers.get(7), SpanType.PROTECTED_GAP),
+                new RoadSpan(centers.get(9), centers.get(9), SpanType.PROTECTED_GAP)), merged.spans());
+        assertSame(original, new ConstructionGapReport(original, List.of(4, 5, 8)).mergeInto(original));
+    }
+
+    @Test void existingUpperReuseDoesNotBlockARefusalOnTheLowerRoadLayer() {
+        var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0),
+                new BlockPos(2, 80, 1), new BlockPos(1, 80, 0), new BlockPos(0, 80, 0));
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var upper = new RoadSpan(centers.get(4), centers.get(5), SpanType.NETWORK_REUSE);
+        var original = new RoadData(1, 0, List.of(), List.of(), segments, List.of(upper),
+                centers.stream().map(BlockPos::getY).toList(), 41, 42);
+        var merged = new ConstructionGapReport(original, List.of(0, 1, 4, 5)).mergeInto(original);
+        assertEquals(List.of(upper, new RoadSpan(centers.get(0), centers.get(1), SpanType.PROTECTED_GAP)), merged.spans());
+    }
+
     @Test void sameRoadHeightReplacementReopensConstructionAndBlocksOldPlan(@TempDir Path root) throws Exception {
         var original = road(false);
         var other = road(true, -4);

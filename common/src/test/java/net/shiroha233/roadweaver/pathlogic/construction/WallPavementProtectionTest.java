@@ -36,7 +36,9 @@ class WallPavementProtectionTest {
 
     @Test void wallVetoStopsSurfaceOnlyWritesButNeighborStillPaves() {
         Site site = new Site(true);
-        assertTrue(pave(site, List.of(WALL, OPEN), true));
+        var refusals = new HashMap<Integer, String>();
+        assertFalse(pave(site, List.of(WALL, OPEN), true, refusals));
+        assertEquals(Map.of(0, "protected-column:great-wall"), refusals);
         assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(OPEN),
                 "夹具必须真正执行只补路面的直接写入分支，不能全段空转");
         assertFalse(site.writes.keySet().stream().anyMatch(p -> sameColumn(p, WALL)),
@@ -87,10 +89,39 @@ class WallPavementProtectionTest {
 
     @Test void wallVetoAlsoStopsOrdinaryRoadbedAndSlabWrites() {
         Site site = new Site(false);
-        assertTrue(pave(site, List.of(WALL, OPEN), true));
+        assertFalse(pave(site, List.of(WALL, OPEN), true));
         assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(OPEN.below()),
                 "普通分支必须确实铺出路基");
         assertFalse(site.writes.keySet().stream().anyMatch(p -> sameColumn(p, WALL)));
+    }
+
+    @Test void protectedSurfaceKeepsItsBlockAndBuildsSafeColumnsBeforeReportingTheGap() {
+        for (var columns : List.of(List.of(WALL, OPEN), List.of(OPEN, WALL))) {
+            var site = new Site(false);
+            site.initial.put(WALL, Blocks.BEDROCK.defaultBlockState());
+            var refusals = new HashMap<Integer, String>();
+            assertFalse(pave(site, columns, false, refusals));
+            assertEquals(Map.of(0, "protected-column:surface"), refusals);
+            assertTrue(site.state(WALL).is(Blocks.BEDROCK));
+            assertFalse(site.writes.keySet().stream().anyMatch(p -> sameColumn(p, WALL)));
+            assertTrue(site.state(OPEN.below()).is(Blocks.STONE_BRICKS),
+                    "受保护列前后出现时，其余路面仍须真正落块");
+        }
+    }
+
+    @Test void skippedProtectionIsIncompleteEvenWithoutARefusalCollector() {
+        var site = new Site(false);
+        assertFalse(pave(site, List.of(WALL, OPEN), true, null));
+        assertTrue(site.state(OPEN.below()).is(Blocks.STONE_BRICKS));
+    }
+
+    @Test void aProtectedRoadbedWithItsSurfaceActuallyPavedHasNoGap() {
+        var site = new Site(true);
+        var refusals = new HashMap<Integer, String>();
+        assertTrue(pave(site, List.of(OPEN), false, refusals));
+        assertTrue(refusals.isEmpty());
+        assertTrue(site.state(OPEN).is(Blocks.STONE_BRICKS));
+        assertTrue(site.state(OPEN.below()).is(Blocks.CHEST));
     }
 
     @Test void preservedDryApproachBuildsItsRoadbedAndHalfStep() {
@@ -240,6 +271,10 @@ class WallPavementProtectionTest {
     }
 
     private static boolean pave(Site site, List<BlockPos> columns, boolean protect) {
+        return pave(site, columns, protect, new HashMap<>());
+    }
+
+    private static boolean pave(Site site, List<BlockPos> columns, boolean protect, Map<Integer, String> refusals) {
         int[] heights = columns.stream().mapToInt(BlockPos::getY).toArray();
         // 采用桥头已确定纵断面，跳过地形预算，仍走正式的单列保护和全部铺材分支。
         return SegmentPaver.paveSegment(site.world(), null, new RoadSegmentPlacement(OPEN, columns),
@@ -247,7 +282,7 @@ class WallPavementProtectionTest {
                 new SegmentPaver.SegmentGrade(heights, heights.clone(), false, true, !site.containers),
                 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
                 List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), RandomSource.create(8),
-                new ModConfig(), new HashMap<>(), false, pos -> {
+                new ModConfig(), refusals, false, pos -> {
                     site.queries.add(pos);
                     return protect && sameColumn(pos, WALL);
                 });
@@ -259,11 +294,13 @@ class WallPavementProtectionTest {
 
     private static final class Site {
         final boolean containers;
+        final Map<BlockPos, BlockState> initial = new HashMap<>();
         final Map<BlockPos, BlockState> writes = new HashMap<>();
         final List<BlockPos> queries = new ArrayList<>();
         Site(boolean containers) { this.containers = containers; }
         BlockState state(BlockPos pos) {
             if (writes.containsKey(pos)) return writes.get(pos);
+            if (initial.containsKey(pos)) return initial.get(pos);
             if (pos.getY() == 63) return (containers ? Blocks.CHEST : Blocks.STONE).defaultBlockState();
             return (pos.getY() < 63 ? Blocks.STONE : Blocks.AIR).defaultBlockState();
         }

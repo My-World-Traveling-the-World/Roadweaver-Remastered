@@ -30,6 +30,109 @@ import java.util.stream.IntStream;
 
 public final class RoadConstructionRefusalGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void protectedCrossingColumnPersistsItsGapAndKeepsTheOtherColumns(GameTestHelper helper) {
+        verifyProtectedStationGap(helper, false);
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void protectedTunnelStationPersistsItsGapAndBuildsTheSafeBore(GameTestHelper helper) {
+        verifyProtectedStationGap(helper, true);
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void protectedGapCannotCompleteAnotherStationBlockedByLava(GameTestHelper helper) {
+        verifyProtectedStationGap(helper, false, true);
+    }
+
+    private static void verifyProtectedStationGap(GameTestHelper helper, boolean tunnel) {
+        verifyProtectedStationGap(helper, tunnel, false);
+    }
+
+    private static void verifyProtectedStationGap(GameTestHelper helper, boolean tunnel, boolean lava) {
+        var level = helper.getLevel();
+        var left = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(lava ? -60192 : tunnel ? -60128 : -60096, 0, 60416));
+        var start = new BlockPos(left.getMaxBlockX() - 6, level.getSeaLevel() + 80, left.getMinBlockZ() + 8);
+        for (int x = left.x - 1; x <= left.x + 2; x++) {
+            for (int z = left.z - 1; z <= left.z + 1; z++) level.getChunk(x, z);
+        }
+        for (var pos : BlockPos.betweenClosed(start.offset(-4, -4, -6), start.offset(20, 15, 6))) {
+            level.setBlock(pos, (pos.getY() < start.getY() || tunnel ? Blocks.STONE : Blocks.AIR).defaultBlockState(), 2);
+        }
+        var centers = IntStream.range(0, 16).mapToObj(start::east).toList();
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p.north(), p, p.south()))).toList();
+        var physical = new net.shiroha233.roadweaver.core.model.RoadSpan(centers.get(tunnel ? 0 : 2),
+                centers.get(tunnel ? 15 : 13), tunnel ? net.shiroha233.roadweaver.core.model.SpanType.TUNNEL
+                        : net.shiroha233.roadweaver.core.model.SpanType.ROAD_CROSSING);
+        var road = new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
+                List.of(physical), Collections.nCopies(16, start.getY()), lava ? 30521 : tunnel ? 30511 : 30501,
+                lava ? 30522 : tunnel ? 30512 : 30502);
+        var blocked = centers.get(6).south();
+        level.setBlock(blocked, Blocks.BEDROCK.defaultBlockState(), 2);
+        var lavaBlock = centers.get(4).below();
+        if (lava) level.setBlock(lavaBlock, Blocks.LAVA.defaultBlockState(), 2);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        boolean signs = ConfigService.get().roadAppearance().roadSignsEnabled();
+        ConfigService.get().roadAppearance().setRoadSignsEnabled(false);
+        try {
+            var chunks = RoadShardStorage.addRoads(level, List.of(road));
+            for (long key : chunks.stream().sorted().toList().reversed()) {
+                var part = new ChunkPos(key);
+                if (tunnel) {
+                    for (var stored : RoadShardStorage.queryChunk(level, part)) {
+                        if (RoadShardStorage.computeFingerprint(stored) == fingerprint) {
+                            net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.prepare(level, stored, (x, z, roof) -> false);
+                        }
+                    }
+                }
+                PathFeature.replayLoadedChunk(level, part, 41);
+            }
+            var saved = RoadShardStorage.loadByFingerprint(level, fingerprint);
+            helper.assertTrue(saved != null && saved.spans().contains(physical), "缺口不能删除原桥隧工段");
+            var masks = ConstructionSpanMasks.of(saved, 0);
+            for (int i = 0; i < centers.size(); i++) {
+                helper.assertTrue(masks.protectedGapAt(i) == (i == 6), "只持久化真正受阻的施工站 station=" + i);
+                if (i == 6 || lava && i == 4) continue;
+                for (var column : stations.get(i).positions()) {
+                    helper.assertTrue(level.getBlockState(column.below()).is(Blocks.STONE_BRICKS),
+                            "保护缺口两边的安全路幅必须继续落块 " + column);
+                }
+            }
+            helper.assertTrue(level.getBlockState(blocked).is(Blocks.BEDROCK), "受保护方块必须原位保留");
+            if (!tunnel) {
+                helper.assertTrue(level.getBlockState(centers.get(6).below()).is(Blocks.STONE_BRICKS)
+                                && level.getBlockState(centers.get(6).north().below()).is(Blocks.STONE_BRICKS),
+                        "短跨同站未受阻的列必须在返回拒建前铺完");
+            }
+            for (long key : chunks) {
+                boolean remainsBlocked = lava && new ChunkPos(lavaBlock).toLong() == key;
+                helper.assertTrue(RoadConstructionLedger.isComplete(level, new ChunkPos(key), fingerprint) != remainsBlocked,
+                        "缺口落盘后仍按实际阻挡分别结案，岩浆拒建不能吞成完工");
+                helper.assertTrue(RoadConstructionLedger.isSettled(level, new ChunkPos(key), fingerprint),
+                        "保护缺口与岩浆拒建均需真实台账，避免无记录反复施工");
+            }
+            RoadShardStorage.flushAll(level);
+            RoadConstructionLedger.flush(level);
+            RoadShardStorage.closeConnection(level);
+            RoadConstructionLedger.clearAll();
+            var reopened = RoadShardStorage.loadByFingerprint(level, fingerprint);
+            helper.assertTrue(reopened != null && reopened.equals(saved), "缺口必须经真实磁盘读回保持");
+            for (long key : chunks) {
+                var part = new ChunkPos(key);
+                boolean remainsBlocked = lava && new ChunkPos(lavaBlock).toLong() == key;
+                helper.assertTrue(RoadConstructionLedger.isComplete(level, part, fingerprint) != remainsBlocked,
+                        "重读后保留完工与拒建的实际结案台账");
+                PathFeature.replayLoadedChunk(level, part, 41);
+            }
+            helper.assertTrue(level.getBlockState(blocked).is(Blocks.BEDROCK), "重复施工不能碰已记账的保护缺口");
+            if (lava) helper.assertTrue(level.getBlockState(lavaBlock).is(Blocks.LAVA), "岩浆拒建保留现场并保持未完工");
+        } finally {
+            ConfigService.get().roadAppearance().setRoadSignsEnabled(signs);
+            RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
     public void ownSignsAndLampsSurviveRepeatedRoadConstruction(GameTestHelper helper) {
         var level = helper.getLevel();
         var chunk = new ChunkPos(helper.absolutePos(BlockPos.ZERO).offset(-60000, 0, 60000));

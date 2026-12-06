@@ -82,6 +82,70 @@ class ConstructionStationWorkTest {
         assertFalse(fixture.state.completed());
     }
 
+    @Test void protectedTunnelReportsItsGapWithoutCancellingLaterSafeStations() {
+        var fixture = new Fixture(0);
+        fixture.allowSuccess = true;
+        fixture.protectTunnel = true;
+        fixture.state.cursor().runAll(fixture.work());
+        assertEquals(Map.of(8, "protected-tunnel-volume"), fixture.refusals);
+        assertTrue(fixture.state.refused(8));
+        assertFalse(fixture.state.completed());
+        assertFalse(fixture.events.stream().anyMatch(e -> e.startsWith("pave:8:") || e.equals("apply:8")));
+        assertTrue(fixture.events.contains("apply:9"), "拒建只影响本站，后续安全断面继续施工");
+        assertFalse(fixture.state.refused(5), "主路复用已有归属，不得转成本路缺口");
+        assertFalse(fixture.state.refused(6), "已有保护缺口不能重复拒建");
+    }
+
+    @Test void gapReplayRechecksLavaWithoutReplayingSuccessfulStations() {
+        var fixture = new Fixture(0);
+        fixture.allowSuccess = true;
+        fixture.protectTunnel = true;
+        fixture.lavaPave = true;
+        fixture.state.cursor().runAll(fixture.work());
+        assertEquals(Map.of(8, "protected-tunnel-volume", 10, RoadFluidClearance.REFUSAL), fixture.refusals);
+        assertFalse(fixture.claimed.contains(8));
+        assertFalse(fixture.claimed.contains(10));
+        long builtBefore = fixture.events.stream().filter("apply:9"::equals).count();
+
+        // 对应事务更新保护缺口后清空拒绝表，原失败站仍必须重新报告岩浆。
+        fixture.refusals.clear();
+        fixture.protectTunnel = false;
+        var retry = fixture.retryState();
+        retry.cursor().runAll(fixture.work(retry));
+        assertFalse(retry.completed());
+        assertEquals(Map.of(10, RoadFluidClearance.REFUSAL), fixture.refusals);
+        assertTrue(retry.refused(10));
+        assertEquals(builtBefore, fixture.events.stream().filter("apply:9"::equals).count(),
+                "已经完成的安全站仍保留认领，缺口重放不能重复施工");
+    }
+
+    @Test void explicitBridgeAndTunnelRefusalsReleaseTheirClaimsForRetry() {
+        for (int rejection = 0; rejection < 4; rejection++) {
+            var fixture = new Fixture(0);
+            fixture.allowSuccess = true;
+            fixture.blockTemplate = rejection == 0;
+            fixture.rejectProcedural = rejection == 1;
+            fixture.rejectTunnel = rejection == 2;
+            fixture.protectTunnel = rejection == 3;
+            fixture.state.cursor().runAll(fixture.work());
+            int failed = new int[]{1, 2, 7, 8}[rejection];
+            assertFalse(fixture.state.completed());
+            assertFalse(fixture.claimed.contains(failed));
+            assertTrue(fixture.claimed.contains(9));
+
+            fixture.blockTemplate = false;
+            fixture.rejectProcedural = false;
+            fixture.rejectTunnel = false;
+            fixture.protectTunnel = false;
+            fixture.refusals.clear();
+            var retry = fixture.retryState();
+            retry.cursor().runAll(fixture.work(retry));
+            assertTrue(retry.completed(), "解除实际阻挡后，只有原失败站需要补建");
+            assertTrue(fixture.claimed.contains(failed));
+            assertEquals(1, fixture.events.stream().filter("apply:9"::equals).count());
+        }
+    }
+
     @Test void protectedTemplateRefusalCannotSwitchBuilderOrCompleteTheSlice() {
         var fixture = new Fixture(0);
         fixture.allowSuccess = true;
@@ -106,7 +170,10 @@ class ConstructionStationWorkTest {
         boolean throwAfterPave;
         boolean allowSuccess;
         boolean rejectTunnel;
+        boolean protectTunnel;
         boolean blockTemplate;
+        boolean rejectProcedural;
+        boolean lavaPave;
         Fixture(int mode) {
             var segments=new ArrayList<RoadSegmentPlacement>();var ys=new ArrayList<Integer>();
             for(int i=0;i<24;i++){var p=new BlockPos(i,64,0);segments.add(new RoadSegmentPlacement(p,List.of(p,p.offset(0,0,1))));ys.add(64+i%3);}
@@ -141,10 +208,10 @@ class ConstructionStationWorkTest {
                         if (i == 1 && blockTemplate) return PlacementResult.BLOCKED;
                         return i == 2 ? PlacementResult.NO_DECK : PlacementResult.PLACED;
                     }
-                    case "proceduralBridge":events.add("procedural:"+args[13]);return allowSuccess;
+                    case "proceduralBridge":events.add("procedural:"+args[13]);return allowSuccess && !rejectProcedural;
                     case "tunnel": {
                         int i=(int)args[2];events.add("tunnel:"+i+":"+args[5]);
-                        TunnelPlan plan=i==7 && rejectTunnel ? TunnelPlan.blockedPlan():i==8?TunnelPlan.protectedGapPlan():
+                        TunnelPlan plan=i==7 && rejectTunnel ? TunnelPlan.blockedPlan():i==8 && protectTunnel?TunnelPlan.protectedGapPlan():
                             i==9?new TunnelPlan(List.of(new BlockPos(i,64,0)),List.of(),null,false,road,true,false,false,false,false):TunnelPlan.none();
                         @SuppressWarnings("unchecked") var consumer=(java.util.function.Consumer<TunnelPlan>)args[6];
                         consumer.accept(plan);return null;
@@ -156,6 +223,7 @@ class ConstructionStationWorkTest {
                     case "pave": {
                         int i=(int)args[2];events.add("pave:"+i+":"+Arrays.toString((int[])args[4])+":"+random.nextInt()+":"+(args.length==13?args[12]:"surface"));
                         if(throwAfterPave)throw new IllegalStateException("模拟已产生施工副作用后失败");
+                        if(lavaPave && i==10){refusals.put(i,RoadFluidClearance.REFUSAL);return false;}
                         if(!allowSuccess && i==10){refusals.put(i,"protected-column");return false;}return true;
                     }
                     case "apply": {
@@ -171,7 +239,16 @@ class ConstructionStationWorkTest {
             return new RoadSpan(segments.get(i).middlePos(),segments.get(i).middlePos(),type);
         }
         boolean claim(int i){events.add("claim:"+i);return claimed.add(i);}
-        ConstructionStationWork work(){return new ConstructionStationWork(inputs,state,access,this::claim,decorations,random,refusals);}
+        ConstructionStationWork work(){return work(state);}
+        ConstructionStationWork work(ConstructionSliceState nextState) {
+            return new ConstructionStationWork(inputs, nextState, access, this::claim, claimed::remove,
+                    decorations, random, refusals);
+        }
+        ConstructionSliceState retryState() {
+            var retry = new ConstructionSliceState(24, 24, i -> i);
+            retry.profile(state.profile().clone());
+            return retry;
+        }
     }
 
     @Test

@@ -289,13 +289,21 @@ public final class SegmentPaver {
         }
         Map<ResourceLocation, NaturalMaterials> naturalMaterials = roadType == 1 ? new HashMap<>() : Map.of();
         int tunnelTransitions = 0, firstTunnelTransition = -1;
+        boolean protectedColumnsSkipped = false;
 
         for (int i = 0; i < positions.size(); i++) {
             BlockPos widthBlock = positions.get(i);
             int y = heights[i];
             BlockPos pos = new BlockPos(widthBlock.getX(), y, widthBlock.getZ());
             // 墙拥有整列，必须先于“只补路面”判断；下层写块守卫覆盖不到这条直接写入分支。
-            if (wallProtection.test(pos)) continue;
+            if (wallProtection.test(pos)) {
+                protectedColumnsSkipped = true;
+                if (refusalOut != null) refusalOut.putIfAbsent(segmentIndex, "protected-column:great-wall");
+                LOGGER.info("【长城保护列未铺，保留现场并交回缺口结算】 [ROAD-PROTECTED-COLUMN] road={} segment={} pos={} reason=great-wall",
+                        road != null && road.hasOwnerPair()
+                                ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown", segmentIndex, pos);
+                continue;
+            }
 
             // A route-level collision is handled by planning.  This is only a
             // last-resort block guard: do not delete a block entity, a huge
@@ -309,6 +317,8 @@ public final class SegmentPaver {
                     RoadConstructionSafety.isProtectedPreparedBlock(world, pos, road),
                     RoadConstructionSafety.isProtectedPreparedBlock(world, pos.below(), road));
             if (columnAction == ColumnAction.SKIP) {
+                protectedColumnsSkipped = true;
+                if (refusalOut != null) refusalOut.putIfAbsent(segmentIndex, "protected-column:surface");
                 LOGGER.info("【施工列受保护，保留现场并记录未铺列】 [ROAD-PROTECTED-COLUMN] road={} segment={} pos={} block={} locationProtected={}",
                         road != null && road.hasOwnerPair()
                                 ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown",
@@ -425,7 +435,8 @@ public final class SegmentPaver {
         if (tunnelScope != null && segmentIndex >= tunnelScope.spanLast()) {
             TunnelClearLedger.report(tunnelScope);
         }
-        return true;
+        // 先建完同站其它安全列，再让区块事务持久化受影响站的缺口，不能把跳列吞成整幅竣工。
+        return !protectedColumnsSkipped;
     }
 
     /** 仅列出铺装实际占用的方块格，不能把洞身净空或整个共列都当作路面保护。 */

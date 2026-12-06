@@ -1,10 +1,7 @@
 /* 文件职责：把区块拒建站合并到最新持久化道路，避免覆盖其他区块的缺口。 */
 package net.shiroha233.roadweaver.core.model;
 
-import net.minecraft.core.BlockPos;
-
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 
 public record ConstructionGapReport(RoadData previous, List<Integer> stations) {
@@ -31,20 +28,27 @@ public record ConstructionGapReport(RoadData previous, List<Integer> stations) {
     public RoadData mergeInto(RoadData current) {
         if (!matches(current)) return null;
         var segments = current.roadSegmentList();
-        var indices = new HashMap<Long, Integer>();
-        for (int i = 0; i < segments.size(); i++) indices.putIfAbsent(xzKey(segments.get(i).middlePos()), i);
+        var indices = new RoadSpanStationIndex();
+        for (int i = 0; i < segments.size(); i++) indices.add(segments.get(i).middlePos(), i);
         var blocked = new boolean[segments.size()];
         for (RoadSpan span : current.spans()) {
-            var from = indices.get(xzKey(span.start()));
-            var to = indices.get(xzKey(span.end()));
+            // 桥隧仍保留原施工类型，保护缺口按站叠加；主路复用段始终由原道路记账。
+            if (span.type() != SpanType.PROTECTED_GAP && span.type() != SpanType.NETWORK_REUSE) continue;
+            var from = indices.find(span.start());
+            var to = indices.find(span.end());
             if (from == null || to == null) continue;
-            // 先留住已确认的桥隧、共用路和保护缺口，不以旧报告覆盖已知跨度。
             java.util.Arrays.fill(blocked, Math.min(from, to), Math.max(from, to) + 1, true);
         }
         var spans = new ArrayList<>(current.spans());
         int first = -1, last = -1;
         for (int index : stations) {
-            if (blocked[index]) continue;
+            if (blocked[index]) {
+                if (first >= 0) {
+                    spans.add(new RoadSpan(segments.get(first).middlePos(), segments.get(last).middlePos(), SpanType.PROTECTED_GAP));
+                    first = -1;
+                }
+                continue;
+            }
             if (first >= 0 && index != last + 1) {
                 spans.add(new RoadSpan(segments.get(first).middlePos(), segments.get(last).middlePos(), SpanType.PROTECTED_GAP));
                 first = -1;
@@ -59,7 +63,4 @@ public record ConstructionGapReport(RoadData previous, List<Integer> stations) {
                         segments, spans, current.targetY(), current.ownerA2dKey(), current.ownerB2dKey());
     }
 
-    private static long xzKey(BlockPos pos) {
-        return ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
-    }
 }

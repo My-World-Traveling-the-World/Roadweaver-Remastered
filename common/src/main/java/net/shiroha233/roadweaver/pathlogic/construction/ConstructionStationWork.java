@@ -22,6 +22,7 @@ import java.util.*;
 
 
 import java.util.function.IntPredicate;
+import java.util.function.IntConsumer;
 
 public final class ConstructionStationWork implements java.util.function.IntConsumer {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
@@ -54,6 +55,7 @@ public final class ConstructionStationWork implements java.util.function.IntCons
     private final ConstructionSliceState state;
     private final ConstructionStationAccess access;
     private final IntPredicate claim;
+    private final IntConsumer releaseClaim;
     private final Set<Decoration> decorations;
     private final RandomSource random;
     private final Map<Integer,String> refusals;
@@ -61,7 +63,13 @@ public final class ConstructionStationWork implements java.util.function.IntCons
     public ConstructionStationWork(Inputs inputs, ConstructionSliceState state,
             ConstructionStationAccess access, IntPredicate claim, Set<Decoration> decorations,
             RandomSource random, Map<Integer,String> refusals) {
+        this(inputs, state, access, claim, i -> {}, decorations, random, refusals);
+    }
+    public ConstructionStationWork(Inputs inputs, ConstructionSliceState state,
+            ConstructionStationAccess access, IntPredicate claim, IntConsumer releaseClaim,
+            Set<Decoration> decorations, RandomSource random, Map<Integer,String> refusals) {
         this.inputs=inputs;this.state=state;this.access=access;this.claim=claim;
+        this.releaseClaim=releaseClaim;
         this.decorations=decorations;this.random=random;this.refusals=refusals;
     }
 
@@ -162,6 +170,7 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                 if (template == PlacementResult.BLOCKED) {
                     if (ownsDeck) {
                         state.fail();
+                        releaseClaim.accept(i);
                         LOGGER.warn("【模板桥遇到保护方块或净空受阻，站点暂未完工】 road={} segment={} pos={}",
                                 roadFingerprint, i, middle);
                     }
@@ -176,6 +185,7 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                             deckY, segmentIndex, random, cfg, bridgeRanges, baseYArr, i, bridgeCtx, line);
                     if (!placedFallback) {
                         state.fail();
+                        releaseClaim.accept(i);
                         LOGGER.warn("【桥梁站点施工失败】 " + "RoadWeaver bridge segment construction failed road={} segment={} pos={}",
                                 data.hasOwnerPair() ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown",
                                 i, middle);
@@ -199,10 +209,16 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                                     data != null && data.hasOwnerPair()
                                             ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown",
                                     i, middle);
+                            // 隧道预检只返回拒建计划，不写存档；统一交回区块事务叠加缺口并重编译。
+                            refusals.putIfAbsent(i, "protected-tunnel-volume");
+                            state.refuse(i);
+                            state.fail();
+                            releaseClaim.accept(i);
                             return;
                         }
                         // 拒建站保持原定稿。按地表高程落块会把洞身接成断崖，还可能碰到计划外建筑。
                         state.fail();
+                        releaseClaim.accept(i);
                         return;
                     }
                     SegmentPaver.SegmentGrade grade = access.grade( seg, i, middlePositions, baseYArr, tunnel.active(),
@@ -214,6 +230,8 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                     if (!paved) {
                         if (refusals.containsKey(i)) state.refuse(i);
                         state.fail();
+                        // 同次缺口重放仍须重验失败站，不能让此前认领吞掉岩浆等未完工原因。
+                        releaseClaim.accept(i);
                         // Do not apply a tunnel shell after its road deck or
                         // clearance preflight failed. That created orphaned
                         // tunnel mouths/platforms and disconnected routes.
