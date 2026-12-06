@@ -6,10 +6,19 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig.TerrainProfileMode;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
+import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
+import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -28,6 +37,193 @@ class TunnelPipelineIntegrationTest {
 
     private static final int STATIONS = 71;
     private static final int BASE = 64;
+
+    @Test
+    void aLowProfileThroughAWideFlatMountainAddsPhysicalTunnelCoreWithoutProminence() {
+        int[] terrain = new int[STATIONS];
+        java.util.Arrays.fill(terrain, BASE + 32);
+        var stations = segments(terrain);
+        var low = new ArrayList<>(java.util.Collections.nCopies(STATIONS, BASE + 32));
+        for (int i = 20; i <= 50; i++) low.set(i, BASE);
+        assertTrue(java.util.Arrays.stream(TunnelEnvelopeCriterion.prominence(terrain,
+                TunnelEnvelopeCriterion.ENVELOPE_HALF_WINDOW_STATIONS,
+                TunnelEnvelopeCriterion.ENVELOPE_QUANTILE)).allMatch(value -> value < TunnelEnvelopeCriterion.MIN_PROMINENCE_BLOCKS));
+        assertTrue(refineInMode(stations, low, TerrainProfileMode.AUTO).stream()
+                .anyMatch(span -> span.type() == SpanType.TUNNEL && span.start().getX() <= 20 * 8
+                        && span.end().getX() >= 50 * 8), "宽平山没有独立包络突起，真实低位剖面仍能提供覆土洞身");
+        assertFalse(refineInMode(stations, surfaceProfile(terrain), TerrainProfileMode.AUTO).stream()
+                .anyMatch(span -> span.type() == SpanType.TUNNEL), "贴地路线不能因整片山地较高就被封成隧道");
+        for (int i = 0; i < low.size(); i++) low.set(i, terrain[i]);
+        low.set(35, BASE);
+        assertFalse(refineInMode(stations, low, TerrainProfileMode.AUTO).stream()
+                .anyMatch(span -> span.type() == SpanType.TUNNEL), "单站深挖不足以形成连续洞身");
+    }
+
+    @Test
+    void fullConstructionSectionNeedsEveryDryCoveredColumn() throws ReflectiveOperationException {
+        var stations = fullWidthFlatMountain();
+        var low = fiveStationLowProfile();
+        var columns = tunnelColumns(stations, low);
+        var sampler = offlineSampler();
+        var first = PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, columns, sampler);
+        assertTrue(hasTunnel(first),
+                "已采齐的低位路幅、净空和侧墙列应由生产分类器识别洞身");
+        assertEquals(first, PathSpanExtractor.refineTunnelSpansWithSamples(first, stations, low, columns, sampler),
+                "最终低位剖面重新分类仍须保留实际洞身，不能只在预览掩码中临时存在");
+        long edge = AccurateHeightSample.key(22 * 8, 3);
+        assertTrue(columns.containsKey(edge), "反例必须落在铺面外、施工侧壁所在列");
+        var missing = new HashMap<>(columns);
+        missing.remove(edge);
+        assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, missing, sampler)),
+                "侧墙缺采不能借中心高程认定全幅岩顶");
+        assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, Map.of(), sampler)),
+                "真实采样器零命中时也不能回退离线中心地形夹具");
+        int cover = Math.max(SurfaceGradeLimits.capture().tunnelCoreOverburden(), RoadTunnelBuilder.minOverburden());
+        var shallow = new HashMap<>(columns);
+        shallow.put(edge, drySample(BASE + cover - 1));
+        assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, shallow, sampler)),
+                "中间一站侧墙浅覆土将五站核心分成两个不足三站的片段");
+        var wet = new HashMap<>(columns);
+        wet.put(edge, new AccurateHeightSample(BASE + 33, BASE + 32, BASE + 33));
+        assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, wet, sampler)),
+                "中心干燥而侧墙湿列时不能新增陆上洞身");
+    }
+
+    @Test
+    void missingLiveSamplingContextDoesNotAuthorizeTheOfflineLowProfileCore() throws ReflectiveOperationException {
+        var stations = fullWidthFlatMountain();
+        var low = fiveStationLowProfile();
+        assertTrue(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(
+                List.of(), stations, low, Map.of(), null, true)), "明确无世界的离线夹具保留中心地形回放");
+        assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(
+                List.of(), stations, low, Map.of(), null, false)), "实服缺cache不能把未确认断面当成离线中心地形授权");
+        assertTrue(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(
+                List.of(), stations, low, tunnelColumns(stations, low), offlineSampler(), false)),
+                "实服已提供真实采样器和全断面列时仍能形成低位洞身");
+    }
+
+    @Test
+    void lowProfileCoreUsesTheConfiguredClearHeightAndTheDiagonalShell() throws ReflectiveOperationException {
+        var stations = fullWidthFlatMountain();
+        var low = new ArrayList<>(fiveStationLowProfile());
+        for (int i = 20; i <= 24; i++) low.set(i, BASE + 20);
+        var columns = tunnelColumns(stations, low);
+        var sampler = offlineSampler();
+        var appearance = ConfigService.get().roadAppearance();
+        int saved = appearance.tunnelClearHeight();
+        try {
+            appearance.setTunnelClearHeight(5);
+            assertTrue(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, columns, sampler)));
+            appearance.setTunnelClearHeight(16);
+            assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, columns, sampler)),
+                    "12格采样覆土足够默认净空，放大净空后不够岩顶就不能新增洞身");
+        } finally {
+            appearance.setTunnelClearHeight(saved);
+        }
+        var diagonal = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < STATIONS; i++) {
+            var center = new BlockPos(i * 8, BASE + 32, i * 8);
+            diagonal.add(new RoadSegmentPlacement(center, List.of(center)));
+        }
+        var deep = fiveStationLowProfile();
+        var diagonalColumns = tunnelColumns(diagonal, deep);
+        assertTrue(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), diagonal, deep, diagonalColumns, sampler)));
+        assertTrue(diagonalColumns.containsKey(AccurateHeightSample.key(22 * 8 - 2, 22 * 8)));
+        diagonalColumns.remove(AccurateHeightSample.key(22 * 8 - 2, 22 * 8));
+        assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), diagonal, deep, diagonalColumns, sampler)),
+                "斜向断面沿两轴展开的侧墙列也必须真实采齐");
+    }
+
+    @Test
+    void lowProfileCoreRespectsLandSwitchAndAllPhysicalCrossings() throws ReflectiveOperationException {
+        var stations = fullWidthFlatMountain();
+        var low = fiveStationLowProfile();
+        var columns = tunnelColumns(stations, low);
+        var sampler = offlineSampler();
+        var appearance = ConfigService.get().roadAppearance();
+        boolean saved = appearance.landTunnelEnabled();
+        try {
+            appearance.setLandTunnelEnabled(false);
+            assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, columns, sampler)));
+        } finally {
+            appearance.setLandTunnelEnabled(saved);
+        }
+        for (var type : List.of(SpanType.BRIDGE, SpanType.ROAD_CROSSING, SpanType.CULVERT)) {
+            var crossing = new RoadSpan(stations.get(20).middlePos(), stations.get(24).middlePos(), type);
+            var spans = PathSpanExtractor.refineTunnelSpansWithSamples(List.of(crossing), stations, low, columns, sampler);
+            assertFalse(hasTunnel(spans), "桥、涵洞和干跨不能因低位剖面被改成陆上隧道 " + type);
+            assertTrue(spans.stream().anyMatch(span -> span.type() == type));
+        }
+    }
+
+    @Test
+    void lowProfileMouthsStopAtMissingOrWetConstructionColumns() throws ReflectiveOperationException {
+        var stations = fullWidthFlatMountain();
+        var low = fiveStationLowProfile();
+        var columns = tunnelColumns(stations, low);
+        var sampler = offlineSampler();
+        long edge = AccurateHeightSample.key(19 * 8, 3);
+        for (boolean wet : List.of(false, true)) {
+            var blocked = new HashMap<>(columns);
+            if (wet) blocked.put(edge, new AccurateHeightSample(BASE + 33, BASE + 32, BASE + 33));
+            else blocked.remove(edge);
+            var spans = PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, blocked, sampler);
+            assertTrue(hasTunnel(spans), "缺采口部旁边的连续安全洞身仍可独立形成候选");
+            assertTrue(spans.stream().filter(span -> span.type() == SpanType.TUNNEL)
+                    .allMatch(span -> span.start().getX() >= 20 * 8), "洞口外扩不能吞入缺采或湿边列");
+        }
+    }
+
+    private static boolean hasTunnel(List<RoadSpan> spans) {
+        return spans.stream().anyMatch(span -> span.type() == SpanType.TUNNEL);
+    }
+
+    private static List<RoadSegmentPlacement> fullWidthFlatMountain() {
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < STATIONS; i++) {
+            var center = new BlockPos(i * 8, BASE + 32, 0);
+            stations.add(new RoadSegmentPlacement(center, List.of(center.offset(0, 0, -1), center, center.offset(0, 0, 1))));
+        }
+        return stations;
+    }
+
+    private static List<Integer> fiveStationLowProfile() {
+        var low = new ArrayList<>(java.util.Collections.nCopies(STATIONS, BASE + 32));
+        for (int i = 20; i <= 24; i++) low.set(i, BASE);
+        return low;
+    }
+
+    private static Map<Long, AccurateHeightSample> tunnelColumns(List<RoadSegmentPlacement> stations, List<Integer> target) {
+        var centers = stations.stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] profile = target.stream().mapToInt(Integer::intValue).toArray();
+        var samples = new HashMap<Long, AccurateHeightSample>();
+        for (int i = 0; i < stations.size(); i++) {
+            var section = PlannedSectionBuilder.plannedSection(stations.get(i), i, centers, profile, i);
+            for (var column : section.shell()) samples.put(AccurateHeightSample.key(column.getX(), column.getZ()), drySample(BASE + 32));
+        }
+        return samples;
+    }
+
+    private static AccurateHeightSample drySample(int height) {
+        return new AccurateHeightSample(height, height, height);
+    }
+
+    private static AccurateHeightSampler offlineSampler() throws ReflectiveOperationException {
+        var constructor = AccurateHeightSampler.class.getDeclaredConstructor(
+                net.minecraft.server.level.ServerLevel.class, AccurateHeightBackend.class);
+        constructor.setAccessible(true);
+        return constructor.newInstance(null, new AccurateHeightBackend() {
+            @Override
+            public Map<Long, AccurateHeightChunk> sampleChunks(java.util.Collection<Long> keys) {
+                return Map.of();
+            }
+
+            @Override
+            public String backendName() {
+                return "fixture";
+            }
+        });
+    }
 
     /** 对称帐篷山：20 起 30 站，峰高 12。 */
     private static int[] mountainProfile() {

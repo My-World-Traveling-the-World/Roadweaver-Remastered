@@ -96,7 +96,7 @@ pathfinding -> config                             20
 pathfinding -> core                               36
 pathfinding -> generation                         13
 pathfinding -> map                                4
-pathfinding -> pathlogic                          21
+pathfinding -> pathlogic                          20
 pathfinding -> persistence                        3
 pathfinding -> pipeline                           1
 pathfinding -> runtime                            8

@@ -13,9 +13,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BiomeTags;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
+import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
@@ -115,7 +114,9 @@ public final class TunnelFootprintSampler {
             TerrainSamplingCache cache) {
         if (segments == null || level == null || cache == null) return Map.of();
         List<BlockPos> positions = new ArrayList<>();
-        for (RoadSegmentPlacement segment : segments) {
+        int[] profile = targetY.stream().mapToInt(Integer::intValue).toArray();
+        for (int i = 0; i < segments.size(); i++) {
+            var segment = segments.get(i);
             if (segment == null) continue;
             // 0.9.063：中心站列**必须**被采到 —— 突起度判据吃的是中心站的地形高度，
             // 而 footprint 不保证包含中心列（见 RoadSnapService 的 footprint 构造）。
@@ -123,8 +124,64 @@ public final class TunnelFootprintSampler {
             if (segment.middlePos() != null) positions.add(segment.middlePos());
             if (segment.positions() == null) continue;
             positions.addAll(segment.positions());
+            // 新低位洞身按施工净空和侧壁验覆土，不能只采铺面后凭中心列推断整幅岩顶。
+            var section = PlannedSectionBuilder.plannedSection(segment, i, centers, profile, i);
+            if (section != null) positions.addAll(section.shell());
         }
         return positions.isEmpty() ? Map.of() : cache.getAccurateSampler(level).samplePositions(positions);
+    }
+
+    /** 固定走廊的低位剖面可以形成宽山洞身，独立包络没有突起时仍按已有列验证候选。 */
+    static void appendLowProfileTunnels(List<RoadSpan> result, List<RoadSegmentPlacement> segments,
+            List<BlockPos> centers, List<Integer> targetY, boolean[] crossing,
+            Map<Long, AccurateHeightSample> samples, AccurateHeightSampler accurate, SurfaceGradeLimits limits) {
+        int[] profile = targetY.stream().mapToInt(Integer::intValue).toArray();
+        int cover = Math.max(limits.tunnelCoreOverburden(), RoadTunnelBuilder.minOverburden());
+        long[] minimum = new long[segments.size()];
+        boolean[] blocked = crossing.clone();
+        for (int i = 0; i < minimum.length; i++) {
+            minimum[i] = minimumSealedOverburden(segments.get(i), centers, profile, samples, accurate, i);
+            // 缺样和湿列不能被洞口外扩吞入；浅覆土仍可由原规则选择开放洞口。
+            blocked[i] |= minimum[i] == Long.MIN_VALUE;
+        }
+        int start = -1;
+        long runCover = Long.MAX_VALUE;
+        for (int i = 0; i <= minimum.length; i++) {
+            boolean core = i < minimum.length && !blocked[i] && minimum[i] >= cover;
+            if (core) {
+                if (start < 0) start = i;
+                runCover = Math.min(runCover, minimum[i]);
+            } else if (start >= 0) {
+                if (i - start >= TUNNEL_RUN_MIN_LENGTH) {
+                    LOGGER.info("【低位剖面形成全幅采样覆土洞身候选】 [ROAD-TUNNEL-CORE] source=low_profile seg={}..{} stations={} minimumCover={} requiredCover={}",
+                            start, i - 1, i - start, runCover, cover);
+                    appendTunnelWithSurfaceMouths(result, segments, centers, targetY, blocked,
+                            samples, accurate, start, i - 1, limits);
+                }
+                start = -1;
+                runCover = Long.MAX_VALUE;
+            }
+        }
+    }
+
+    private static long minimumSealedOverburden(RoadSegmentPlacement segment, List<BlockPos> centers,
+            int[] profile, Map<Long, AccurateHeightSample> samples, AccurateHeightSampler accurate, int index) {
+        if (accurate == null && (samples == null || samples.isEmpty())) {
+            // 离线旧用例用中心Y提供地形夹具；实服缺任一断面列时不允许退回这个分支。
+            return (long) centers.get(index).getY() - profile[index];
+        }
+        if (accurate == null || samples == null) return Long.MIN_VALUE;
+        var section = PlannedSectionBuilder.plannedSection(segment, index, centers, profile, index);
+        if (section == null || section.shell().isEmpty()) return Long.MIN_VALUE;
+        long minimum = Long.MAX_VALUE;
+        for (var column : section.shell()) {
+            var sample = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
+            if (sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()) return Long.MIN_VALUE;
+            // 采样地表与海床共同提供保守覆土证据，逐列使用施工插值高度，不把水面算作岩顶。
+            int surface = Math.min(accurate.surfaceHeight(sample), sample.oceanFloorWg());
+            minimum = Math.min(minimum, (long) surface - column.getY());
+        }
+        return minimum;
     }
 
     public static boolean fullWidthSurfaceConnected(List<RoadSegmentPlacement> segments,

@@ -245,15 +245,29 @@ public final class PathSpanExtractor {
                                                     List<Integer> targetY,
                                                     ServerLevel level,
                                                     TerrainSamplingCache cache) {
+        if (segments == null || targetY == null || segments.size() != targetY.size() || segments.size() < 3)
+            return refineTunnelSpansWithSamples(existing, segments, targetY, Map.of(), null);
+        var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
+        Map<Long, AccurateHeightSample> samples = sampleTunnelFootprints(segments, centers, targetY, level, cache);
+        AccurateHeightSampler accurate = level != null && cache != null ? cache.getAccurateSampler(level) : null;
+        return refineTunnelSpansWithSamples(existing, segments, targetY, samples, accurate, level == null);
+    }
+
+    /** 公共入口和离线集成夹具共用已采列判据，实服缺列不会转成中心地形猜测。 */
+    static List<RoadSpan> refineTunnelSpansWithSamples(List<RoadSpan> existing, List<RoadSegmentPlacement> segments,
+            List<Integer> targetY, Map<Long, AccurateHeightSample> footprintSamples, AccurateHeightSampler accurate) {
+        return refineTunnelSpansWithSamples(existing, segments, targetY, footprintSamples, accurate, true);
+    }
+
+    static List<RoadSpan> refineTunnelSpansWithSamples(List<RoadSpan> existing, List<RoadSegmentPlacement> segments,
+            List<Integer> targetY, Map<Long, AccurateHeightSample> footprintSamples, AccurateHeightSampler accurate,
+            boolean offlineFixture) {
         List<RoadSpan> result = new ArrayList<>();
         if (existing != null) for (RoadSpan span : existing) if (span != null && span.type() != SpanType.TUNNEL) result.add(span);
         if (segments == null || targetY == null || segments.size() != targetY.size() || segments.size() < 3) return result;
 
         List<BlockPos> centers = new ArrayList<>(segments.size());
         for (RoadSegmentPlacement segment : segments) centers.add(segment.middlePos());
-        Map<Long, AccurateHeightSample> footprintSamples = sampleTunnelFootprints(
-                segments, centers, targetY, level, cache);
-        AccurateHeightSampler accurate = level != null && cache != null ? cache.getAccurateSampler(level) : null;
         boolean[] bridge = crossingMask(result, centers);
         // 0.9.063（任务二）：地形高度与突起度不再是「只在取证开关下算」的只读诊断 —— 它们是
         // 生产判据的输入。基准换成了**独立山体包络**（TunnelEnvelopeCriterion），不再用
@@ -403,6 +417,9 @@ public final class PathSpanExtractor {
         if (diagnosticProminence != null) {
             logBumpRuns(terrainHeight, diagnosticProminence, targetY, bridge, oldBuriedFlags);
         }
+        // 实服缺采样上下文时不新增低位许可，只有明确无世界的离线夹具可使用中心地形。
+        if (landTunnelSwitch && (accurate != null || offlineFixture))
+            appendLowProfileTunnels(result, segments, centers, targetY, bridge, footprintSamples, accurate, limits);
         return normalizeTunnelSpans(result, centers);
     }
 
