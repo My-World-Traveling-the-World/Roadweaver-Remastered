@@ -15,6 +15,22 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class GeometryProtectionProductTest {
     @Test
+    void footprintRepairAlsoRunsAfterTheLastFluidStructureAndTunnelRoleChanges() throws java.io.IOException {
+        String road = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "src/main/java/net/shiroha233/roadweaver/pathlogic/core/Road.java"));
+        int roles = road.indexOf("rd = RoadPlanConsistencyService.finalizeTunnelRoles");
+        int repair = road.indexOf("rd = repairPostprocessedFootprint(rd, cache, terrain, streams);", roles);
+        int publication = road.indexOf("RoadShardStorage.addRoad(level, rd)", roles);
+        assertTrue(roles >= 0 && repair > roles && publication > repair,
+                "最后洞口角色和流体修复之后仍需规划旁路，不能仅在第一次后处理时检查");
+        String finalGates = road.substring(repair, publication);
+        assertTrue(finalGates.contains("FinalRoadWaterValidator.validate(level, rd, cache, streams).safe()"));
+        assertTrue(finalGates.contains("FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe()"));
+        assertTrue(finalGates.contains("RoadDataValidator.validateForPublication(rd).valid()"));
+        assertTrue(finalGates.contains("RoadProfileRecovery.requireFinalFootprint(rd, ProfileFailureFiles.footprintSink(this, rd))"));
+    }
+
+    @Test
     void directCoarsePlanningKeepsTheExactOwnerKeyForVillageAndJunctionSnapshots() {
         for (var points : List.of(List.of(new BlockPos(1280, 0, 1808), new BlockPos(1840, 0, 464)),
                 List.of(new BlockPos(1056, 68, -1200), new BlockPos(2016, 235, -816)))) {

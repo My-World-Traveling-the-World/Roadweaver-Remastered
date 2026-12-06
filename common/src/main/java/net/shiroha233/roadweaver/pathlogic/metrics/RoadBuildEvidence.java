@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.metrics;
 
 import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.spec.RoadSpec;
 import net.shiroha233.roadweaver.planning.RouteEvidenceId;
 import net.shiroha233.roadweaver.util.WeakIdentityCache;
 import net.minecraft.core.BlockPos;
@@ -19,14 +20,37 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public final class RoadBuildEvidence {
+    private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
+    private static final AtomicInteger SPEC_VIOLATIONS = new AtomicInteger();
     // 分站、跨度与外层列表均已冻结；只缓存诊断摘要，弱键不延长道路存活，也不碰持久身份。
     private static final WeakIdentityCache<RoadData, String> CONTENTS =
             new WeakIdentityCache<>(4096);
     private static final boolean ENABLED = "on".equalsIgnoreCase(System.getProperty("roadweaver.buildabilityShadow"));
     private RoadBuildEvidence() {}
     public static boolean enabled() { return ENABLED; }
+
+    /** 规格诊断统一收在证据层，保持原字段与限流，诊断失败不能改变成路结果。 */
+    public static void logSpecIntegrity(RoadData rd, BlockPos from, BlockPos to) {
+        try {
+            RoadSpec spec = RoadSpec.from(rd);
+            LOGGER.info("【道路规格自检通过】 " + "RoadWeaver road spec OK connection={}->{} stations={} sections={} uncovered={}",
+                    from, to, spec.stationCount(), spec.sections().size(), spec.uncoveredStations());
+        } catch (RoadSpec.SpecViolationException e) {
+            int seen = SPEC_VIOLATIONS.incrementAndGet();
+            if (seen <= 3 || seen % 50 == 0) {
+                LOGGER.warn("RoadWeaver road spec VIOLATION connection={}->{} (累计 {} 条): {}",
+                        from, to, seen, e.getMessage());
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("【道路规格自检失败】 " + "RoadWeaver road spec self-check failed connection={}->{}: {}",
+                    from, to, t.toString());
+        }
+    }
 
     public record Product(int stations, long pavementEntries, int bridgeSpans, int tunnelSpans,
                           int reuseSpans, int protectedGapSpans) {}
