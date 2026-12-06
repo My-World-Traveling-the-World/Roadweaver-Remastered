@@ -30,6 +30,32 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
     @Test
+    void mixedGradeFailureNamesTheActualDistantLimiter() {
+        var stations = IntStream.range(0, 5).mapToObj(i -> new RoadSegmentPlacement(new BlockPos(i, 10, 0),
+                List.of(new BlockPos(i, 0, 0)), i < 3)).toList();
+        var before = new RoadProfileRecovery.Profile(stations, List.of(), List.of(10, 9, 8, 9, 6));
+        var centers = stations.stream().map(RoadSegmentPlacement::middlePos).toList();
+        var config = new net.shiroha233.roadweaver.config.ModConfig();
+        config.roadAppearance().setMaxSlopeStepPerTwoSegments(1);
+        var rejected = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solveRetainingExterior(
+                stations, before, stations, next -> {
+                    int[] terrain = {10, 10, 10, 10, 10};
+                    TargetProfileSolver.applyProfileSolver(null, centers, terrain, terrain, null, null, new boolean[5],
+                            10, 10, net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config),
+                            new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(10, 10, 8, 8, 4, 3), null,
+                            (ground, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
+                                    ground, crossing, cut, fill, step, two, constraints, null, null, false,
+                                    ignored -> new boolean[5], centers));
+                    throw new AssertionError("原高程有真实坡限冲突，不能发布");
+                }));
+        assertEquals(0, rejected.conflict().station());
+        assertEquals(4, rejected.conflict().limitingStation(),
+                "0到2属于已许可整格对，真正压低0号站的是4号站，不能用统一半格公式虚报2号站");
+        assertEquals(10, rejected.conflict().requiredMinY());
+        assertEquals(9, rejected.conflict().reachableMaxY());
+    }
+
+    @Test
     void retainedWholeBlockGradesStayLocalAndThePinScopeClosesAfterRejection() {
         var source = IntStream.rangeClosed(0, 30).mapToObj(x -> new BlockPos(x, 88, 0)).toList();
         var stations = new java.util.ArrayList<>(PathPostProcessor.rasterizeStations(source, 5));
@@ -281,6 +307,31 @@ final class RoadProfileRecoveryTest {
                     assertTrue(accept.test(fixed));
                 });
         assertEquals(1, searches.get());
+        assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), result, 5));
+    }
+
+    @Test void theNextFootprintRepairKeepsTheProfileThatWasJustAccepted() {
+        var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(twoReturns(false, false), 5);
+        var accepted = new AtomicReference<RoadProfileRecovery.Profile>();
+        var searches = new AtomicInteger();
+        var solves = new AtomicInteger();
+        var result = RoadProfileRecovery.solve(stations, 5, candidate -> {
+            solves.incrementAndGet();
+            var previous = accepted.get();
+            // 模拟脱离局部锁高作用域后，全局地形偏好把未改动路面拉高。
+            int offset = previous != null && previous.segments() == candidate ? 8 : 0;
+            var profile = new RoadProfileRecovery.Profile(candidate, List.of(), candidate.stream()
+                    .map(s -> s.middlePos().getY() + offset).toList());
+            if (candidate != stations && previous == null) accepted.set(profile);
+            return profile;
+        }, (line, station, conflict, accept) -> {
+            int pass = searches.incrementAndGet();
+            if (pass == 2) assertEquals(accepted.get().heights().getFirst(), line.getFirst().getY(),
+                    "继续下一处时须带上刚通过的逐站高度，不能在无锁高作用域中整路重算");
+            assertTrue(accept.test(twoReturns(true, pass == 2)));
+        });
+        assertEquals(2, searches.get());
+        assertEquals(3, solves.get(), "首稿与两条实际改线各解一次，已验收中间结果应直接交接");
         assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), result, 5));
     }
 

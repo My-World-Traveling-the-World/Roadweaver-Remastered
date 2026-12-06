@@ -150,7 +150,7 @@ final class TargetProfileRepair {
             // 检查的是锁高存在性，洞口在零点以下也不许移动。
             if (initial.pinned(i) && preview[i] != initial.pin()[i]) {
                 rejected.accept(conflictAt(ProfileConflict.Reason.LOCKED_HEIGHT, i, initial.pin()[i],
-                        initial.hi(), preview[i], step, two));
+                        initial.hi(), preview[i], step, two, wholeStepPairs));
                 return Optional.empty();
             }
         }
@@ -188,7 +188,7 @@ final class TargetProfileRepair {
                             i, terrain[i], preview[i], RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH);
                     int allowedCut = cut == 0 ? 0 : RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH;
                     rejected.accept(conflictAt(ProfileConflict.Reason.CUT_BUDGET, i, terrain[i] - allowedCut,
-                            initial.hi(), preview[i], step, two));
+                            initial.hi(), preview[i], step, two, wholeStepPairs));
                     return Optional.empty();
                 }
                 lower[i] = preview[i];
@@ -202,7 +202,7 @@ final class TargetProfileRepair {
             for (int i = 0; i < lower.length; i++) {
                 if (lower[i] <= roof[i]) continue;
                 rejected.accept(conflictAt(ProfileConflict.Reason.SLOPE_WINDOW, i, lower[i],
-                        upper, roof[i], step, two));
+                        upper, roof[i], step, two, wholeStepPairs));
                 return Optional.empty();
             }
             // 理论上包络应给出见证；若实现异常，保留独立分类，不捏造站号。
@@ -246,15 +246,29 @@ final class TargetProfileRepair {
      * 每两步可走一条隔站边，或走两条相邻边，取较严格的高差约束。
      */
     private static ProfileConflict conflictAt(ProfileConflict.Reason reason, int station, int minY,
-                                              int[] upper, int maxY, int step, int perTwo) {
+                                              int[] upper, int maxY, int step, int perTwo, boolean[] wholeStepPairs) {
         int adjacent = perTwo < 0 ? step : Math.min(step, perTwo);
-        long pair = perTwo < 0 ? 2L * adjacent : Math.min(2L * adjacent, perTwo);
         // 优先站点本身；窗口自身冲突时，不应误称由远处同值上界导致。
         int limiting = station;
         if (upper[station] != maxY) {
+            // 整格许可只放宽部分隔站边，须沿同一带权链反查，统一坡限公式会虚报附近旧站。
+            long[] distance = new long[upper.length];
+            for (int i = station - 1; i >= 0; i--) {
+                distance[i] = distance[i + 1] + adjacent;
+                if (perTwo >= 0 && i + 2 <= station) {
+                    int pair = wholeStepPairs != null && wholeStepPairs[i] ? 2 : perTwo;
+                    distance[i] = Math.min(distance[i], distance[i + 2] + pair);
+                }
+            }
+            for (int i = station + 1; i < upper.length; i++) {
+                distance[i] = distance[i - 1] + adjacent;
+                if (perTwo >= 0 && i - 2 >= station) {
+                    int pair = wholeStepPairs != null && wholeStepPairs[i - 2] ? 2 : perTwo;
+                    distance[i] = Math.min(distance[i], distance[i - 2] + pair);
+                }
+            }
             for (int i = 0; i < upper.length; i++) {
-                int distance = Math.abs(i - station);
-                if ((long) upper[i] + distance / 2 * pair + (long) (distance % 2) * adjacent == maxY) {
+                if ((long) upper[i] + distance[i] == maxY) {
                     limiting = i;
                     break;
                 }

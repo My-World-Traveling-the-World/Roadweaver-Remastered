@@ -65,17 +65,18 @@ final class RoadProfileRecovery {
     static Profile solve(List<RoadSegmentPlacement> segments, int width,
             Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing, Search search,
             Function<List<RoadSegmentPlacement>, Profile> steepApproach, BiConsumer<Profile, ProfileConflict> failureOutput) {
-        return solve(segments, width, profiles, landing, search, steepApproach, MAX_FOOTPRINT_REPAIRS, failureOutput);
+        return solve(segments, width, profiles, landing, search, steepApproach, MAX_FOOTPRINT_REPAIRS, failureOutput, null);
     }
 
     private static Profile solve(List<RoadSegmentPlacement> segments, int width,
             Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing, Search search,
             Function<List<RoadSegmentPlacement>, Profile> steepApproach, int repairsRemaining,
-            BiConsumer<Profile, ProfileConflict> failureOutput) {
+            BiConsumer<Profile, ProfileConflict> failureOutput, Profile prepared) {
         Function<List<RoadSegmentPlacement>, Profile> checkedProfiles = line -> checkedProfile(profiles.apply(line), width);
         Profile initial = null;
         try {
-            initial = profiles.apply(segments);
+            // 继续下一处时交接刚验收的完整剖面，不能脱离局部锁高作用域再整路求解。
+            initial = prepared == null ? profiles.apply(segments) : prepared;
             return checkedProfile(initial, width);
         } catch (ProfileConflict.Rejected failure) {
             var conflict = failure.conflict();
@@ -137,7 +138,7 @@ final class RoadProfileRecovery {
                 // 只把当前已修复的候选留在规划内，继续修下一处旧冲突，最终返回仍验整条路。
                 Road.LOGGER.info("【当前路幅冲突已修复，继续规划其余冲突】 [ROAD-PROFILE-FOOTPRINT] remainingPasses={} stations={}",
                         repairsRemaining - 1, next.segments().size());
-                return solve(next.segments(), width, profiles, landing, search, steepApproach, repairsRemaining - 1, failureOutput);
+                return solve(next.segments(), width, profiles, landing, search, steepApproach, repairsRemaining - 1, failureOutput, next);
             }
             if (steepApproach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
                     && (conflict.station() == 0 || conflict.station() == line.size() - 1)) {
