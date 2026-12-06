@@ -52,6 +52,50 @@ import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.*
  */
 final class ScenicDomeBuilder {
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/ScenicDomeBuilder");
+    record SealConflict(BlockPos position, int roadStation) {}
+
+    /** 外扩装饰可收窄，贴洞墙和顶板却必须封水；后者撞定稿接入路时交回拒建。 */
+    static SealConflict requiredSealConflict(WorldGenLevel world, TunnelPlan plan, TunnelBoreFootprint bore) {
+        if (!plan.scenic()) return null;
+        for (var column : plan.interior()) {
+            var floor = column.below();
+            int floorStation = bore.ordinaryStationAt(floor);
+            if (floorStation >= 0 && !bore.containsClearance(floor)
+                    && TunnelReadTiming.block(world, floor).getFluidState().is(FluidTags.WATER)
+                    && !isWallOwned(floor)
+                    && !RoadConstructionSafety.isProtectedExactConstructionBlock(world, floor, plan.road())) {
+                return new SealConflict(floor, floorStation);
+            }
+            var roof = column.above(roofOffset());
+            int station = bore.ordinaryStationAt(roof);
+            if (station >= 0 && !bore.contains(roof)) return new SealConflict(roof, station);
+        }
+        int top = DOME_SPRING + DOME_RADIUS;
+        for (var wall : plan.walls()) {
+            for (int dy = 0; dy <= top; dy++) {
+                var volume = wall.above(dy);
+                int station = bore.ordinaryStationAt(volume);
+                if (station >= 0 && !bore.contains(volume)) return new SealConflict(volume, station);
+            }
+        }
+        if (ConfigService.get().tunnelDrySeal()) {
+            // 凹面与纵向端缘也会由逐格封水器补墙，须在铺路和清洞之前拒绝真实的水墙冲突。
+            for (var column : plan.interior()) {
+                for (int dy = 1; dy <= roofOffset(); dy++) {
+                    var inside = column.above(dy);
+                    for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                        var shell = inside.relative(side);
+                        int station = bore.ordinaryStationAt(shell);
+                        if (station >= 0 && !bore.contains(shell)
+                                && TunnelReadTiming.block(world, shell).getFluidState().is(FluidTags.WATER)) {
+                            return new SealConflict(shell, station);
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
 
     static boolean containsWater(WorldGenLevel world, List<BlockPos> positions) {
         if (world == null || positions == null) return false;
@@ -116,6 +160,9 @@ final class ScenicDomeBuilder {
                                         BlockPos spanStart, double spanLength) {
         if (world == null || plan == null) return;
         int sealedFloors = 0;
+        int optionalShellSkipped = 0;
+        BlockPos firstSkipped = null;
+        int firstRoadStation = -1;
         BlockPos firstFloor = null;
         for (var column : plan.interior()) {
             var floor = column.below();
@@ -155,6 +202,13 @@ final class ScenicDomeBuilder {
                 int top = DOME_SPRING + ScenicGlassShell.archRise(outward);
                 for (int dy = 0; dy <= top; dy++) {
                     BlockPos glassPos = column.above(dy);
+                    int roadStation = bore.ordinaryStationAt(glassPos);
+                    if (outward > 0 && roadStation >= 0) {
+                        // 远于承压侧墙的玻璃只属外扩装饰，不能封住同一路的普通接入路幅。
+                        optionalShellSkipped++;
+                        if (firstSkipped == null) { firstSkipped = glassPos; firstRoadStation = roadStation; }
+                        continue;
+                    }
                     // 玻璃也是实体，侧窗转弯时同样要让开相邻断面的净空。
                     if (bore.contains(glassPos) || isWallOwned(glassPos)
                             || RoadConstructionSafety.isProtectedExactConstructionBlock(world, glassPos, plan.road())) {
@@ -164,5 +218,7 @@ final class ScenicDomeBuilder {
                 }
             }
         }
+        if (optionalShellSkipped > 0) LOGGER.info("【观景外扩侧壳避让定稿道路净空】 [ROAD-SCENIC-CLEARANCE] role=optional roadStation={} first={} skipped={}",
+                firstRoadStation, firstSkipped, optionalShellSkipped);
     }
 }

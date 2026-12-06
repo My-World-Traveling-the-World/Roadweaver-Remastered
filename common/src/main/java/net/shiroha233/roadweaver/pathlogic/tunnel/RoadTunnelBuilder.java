@@ -213,6 +213,15 @@ public final class RoadTunnelBuilder {
         // 与终验共用定稿断面，邻块施工顺序不会改变洞口和洞身。
         boolean portal = !junction && TunnelStationRoles.isPortal(world.getLevel(), road, centers,
                 profile, segmentIndex, span.start(), span.end());
+        var proposed = new TunnelPlan(section.interior(), section.walls(), section.lantern(),
+                segmentIndex % LANTERN_INTERVAL == 0, road, portal, junction,
+                scenicWater, false, false, halfOpen);
+        var sealConflict = ScenicDomeBuilder.requiredSealConflict(world, proposed, TunnelBoreFootprint.of(road));
+        if (sealConflict != null) {
+            LOGGER.warn("【观景必需封水壳与定稿道路净空冲突，本站拒建】 [ROAD-SCENIC-CLEARANCE] role=required segment={} roadStation={} pos={} reason=scenic-seal-conflicts-planned-road",
+                    segmentIndex, sealConflict.roadStation(), sealConflict.position());
+            return TunnelPlan.blockedPlan("scenic-seal-conflicts-planned-road");
+        }
         SafetyCheck check;
         if (junction) {
             check = junctionSafe(world, road, section, state, externalJunction);
@@ -266,9 +275,7 @@ public final class RoadTunnelBuilder {
                     center == null ? -1 : center.getX(),
                     center == null ? -1 : center.getZ());
         }
-        return new TunnelPlan(section.interior(), section.walls(), section.lantern(),
-                segmentIndex % LANTERN_INTERVAL == 0, road, portal, junction,
-                scenicWater, false, false, halfOpen);
+        return proposed;
     }
 
     static SafetyCheck sectionSafe(WorldGenLevel world, RoadData road, PlannedSection section, SpanState state, boolean halfOpen) {

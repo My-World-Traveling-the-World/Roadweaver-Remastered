@@ -12,21 +12,31 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
+import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
+import net.shiroha233.roadweaver.persistence.chunk.RoadFingerprint;
 
 import java.util.BitSet;
 import java.util.ArrayList;
 
 final class TunnelBoreFootprint {
-    private static final TunnelBoreFootprint EMPTY = new TunnelBoreFootprint(0, 0);
+    private static final TunnelBoreFootprint EMPTY = new TunnelBoreFootprint(0, 0, 0, null);
 
     private final int roofOffset;
     private final int rampSegments;
+    private final int roadClearHeight;
+    private final BridgeRangeCalculator.Settings bridgeSettings;
     private final Long2ObjectOpenHashMap<IntArrayList> heights = new Long2ObjectOpenHashMap<>();
     private final Long2ObjectOpenHashMap<ArrayList<SegmentPaver.PavementCell>> pavement = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<ArrayList<OrdinaryClearance>> ordinaryClearance = new Long2ObjectOpenHashMap<>();
+    private record OrdinaryClearance(int station, int low, int high) {}
 
-    private TunnelBoreFootprint(int roofOffset, int rampSegments) {
+    private TunnelBoreFootprint(int roofOffset, int rampSegments, int roadClearHeight,
+            BridgeRangeCalculator.Settings bridgeSettings) {
         this.roofOffset = roofOffset;
         this.rampSegments = rampSegments;
+        this.roadClearHeight = roadClearHeight;
+        this.bridgeSettings = bridgeSettings;
     }
 
     static TunnelBoreFootprint of(RoadData road) {
@@ -41,9 +51,13 @@ final class TunnelBoreFootprint {
     }
 
     int rampSegments() { return rampSegments; }
+    int roadClearHeight() { return roadClearHeight; }
+    BridgeRangeCalculator.Settings bridgeSettings() { return bridgeSettings; }
 
     static TunnelBoreFootprint build(RoadData road, int roof) {
-        var footprint = new TunnelBoreFootprint(roof, ConfigService.get().bridgeRampSegments());
+        var config = ConfigService.get();
+        var footprint = new TunnelBoreFootprint(roof, config.bridgeRampSegments(), Math.max(1, config.roadClearHeight()),
+                BridgeRangeCalculator.Settings.from(config));
         var tunnel = new BitSet();
         var skipped = new BitSet();
         var segments = road.roadSegmentList();
@@ -61,6 +75,18 @@ final class TunnelBoreFootprint {
         tunnel.andNot(skipped);
         int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
         var masks = ConstructionSpanMasks.of(road, footprint.rampSegments);
+        // 只在冷构建计算一次指纹，复用施工帧的桥范围，不在每个洞站重新扫全路或重跑桥分类。
+        var bridge = BuildFrame.of(RoadFingerprint.compute(road), segments, road.spans(), config).copyForUser().isBridge();
+        for (int index = 0; index < segments.size(); index++) {
+            if (tunnel.get(index) || skipped.get(index) || bridge[index]) continue;
+            for (var cell : SegmentPaver.plannedOrdinaryPavement(road, index, centers, profile, masks)) {
+                int y = cell.position().getY();
+                // 半砖或整砖的脚面向上取整均触及 y+净空；上铺半砖会额外贡献自己的较高一格。
+                int high = y + Math.max(2, footprint.roadClearHeight);
+                footprint.ordinaryClearance.computeIfAbsent(PlannedSectionBuilder.xzKey(cell.position()),
+                        ignored -> new ArrayList<>(1)).add(new OrdinaryClearance(index, y, high));
+            }
+        }
         for (int index = tunnel.nextSetBit(0); index >= 0; index = tunnel.nextSetBit(index + 1)) {
             // 断面只依赖相邻中心和定稿高度，与当前区块和施工先后无关。
             var section = PlannedSectionBuilder.plannedSection(segments.get(index), index, centers, profile, index);
@@ -77,6 +103,14 @@ final class TunnelBoreFootprint {
             }
         }
         return footprint;
+    }
+
+    /** 返回实际冲突的普通站号，分层道路只保留各自有限的施工与通行高度。 */
+    int ordinaryStationAt(BlockPos position) {
+        var ranges = ordinaryClearance.get(PlannedSectionBuilder.xzKey(position));
+        if (ranges == null) return -1;
+        for (var range : ranges) if (position.getY() >= range.low() && position.getY() <= range.high()) return range.station();
+        return -1;
     }
 
     /** 只保留当前确实存在的计划铺面，首次开挖的空气和错层路材都不能成为免挖锚。 */

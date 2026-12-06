@@ -133,7 +133,8 @@ pathlogic -> generation                         58
 #   不再复用旧判定的 isCrossing（解除循环论证）。
 pathlogic -> pathfinding                        78
 # 2026-11-14 批3：RoadConstructionVolumePlanner 用 RoadShardStorage.computeFingerprint 接 BuildFrame。
-pathlogic -> persistence                        22
+# 2026-12-06：观景净空冷构建复用正式道路指纹与施工帧，增加一次现有持久层指纹导入。
+pathlogic -> persistence                        23
 pathlogic -> planning                           54
 # 单位施工站补齐及稳定断面预筛共用既有路幅栅格，不新增依赖方向。
 pathlogic -> postprocess                        21

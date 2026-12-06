@@ -35,7 +35,13 @@ import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.u
  */
 public record TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos lantern, boolean placeLantern,
                          RoadData road, boolean portal, boolean junction, boolean scenic, boolean blocked,
-                         boolean protectedGap, boolean halfOpen) {
+                         boolean protectedGap, boolean halfOpen, String refusalReason) {
+    public TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos lantern, boolean placeLantern,
+                      RoadData road, boolean portal, boolean junction, boolean scenic, boolean blocked,
+                      boolean protectedGap, boolean halfOpen) {
+        this(interior, walls, lantern, placeLantern, road, portal, junction, scenic, blocked, protectedGap, halfOpen, null);
+    }
+
     public TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos lantern, boolean placeLantern,
                       RoadData road, boolean portal, boolean junction, boolean scenic, boolean blocked,
                       boolean protectedGap) {
@@ -66,6 +72,12 @@ public record TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos
 
     public static TunnelPlan blockedPlan() {
         return BLOCKED;
+    }
+
+    /** 必需封护与定稿通行体积冲突时，将原因交回施工结算，不能悄悄记成已建。 */
+    public static TunnelPlan blockedPlan(String reason) {
+        return new TunnelPlan(List.of(), List.of(), null, false, null, false, false, false,
+                true, false, false, java.util.Objects.requireNonNull(reason));
     }
 
     public static TunnelPlan protectedGapPlan() {

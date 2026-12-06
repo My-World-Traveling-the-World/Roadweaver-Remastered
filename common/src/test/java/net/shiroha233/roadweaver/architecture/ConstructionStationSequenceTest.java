@@ -114,6 +114,9 @@ class ConstructionStationSequenceTest {
         String protectedRefusal = compact("refusals.putIfAbsent(i, \"protected-tunnel-volume\"); state.refuse(i); state.fail();");
         assertTrue(actual.contains(protectedRefusal));
         actual = actual.replace(protectedRefusal, "");
+        String explicitRefusal = compact("if (tunnel.refusalReason() != null) { refusals.putIfAbsent(i, tunnel.refusalReason()); state.refuse(i); }");
+        assertTrue(actual.contains(explicitRefusal));
+        actual = actual.replace(explicitRefusal, "");
         assertEquals(compact(expected),actual,"仅允许循环控制和状态载体转换，世界写/随机/拒绝/装饰顺序必须相同");
     }
     private static String compact(String value){return value.replaceAll("\\s+","");}

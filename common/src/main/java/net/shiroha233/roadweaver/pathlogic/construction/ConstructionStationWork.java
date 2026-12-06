@@ -217,6 +217,10 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                             return;
                         }
                         // 拒建站保持原定稿。按地表高程落块会把洞身接成断崖，还可能碰到计划外建筑。
+                        if (tunnel.refusalReason() != null) {
+                            refusals.putIfAbsent(i, tunnel.refusalReason());
+                            state.refuse(i);
+                        }
                         state.fail();
                         releaseClaim.accept(i);
                         return;

@@ -96,6 +96,19 @@ class ConstructionStationWorkTest {
         assertFalse(fixture.state.refused(6), "已有保护缺口不能重复拒建");
     }
 
+    @Test void requiredScenicSealConflictRemainsAnExplicitUnbuiltStation() {
+        var fixture = new Fixture(0);
+        fixture.allowSuccess = true;
+        fixture.scenicSealConflict = true;
+        fixture.state.cursor().runAll(fixture.work());
+        assertEquals(Map.of(7, "scenic-seal-conflicts-planned-road"), fixture.refusals);
+        assertTrue(fixture.state.refused(7));
+        assertFalse(fixture.state.completed());
+        assertFalse(fixture.claimed.contains(7));
+        assertFalse(fixture.events.stream().anyMatch(event -> event.startsWith("pave:7:") || event.equals("apply:7")));
+        assertTrue(fixture.events.contains("apply:9"));
+    }
+
     @Test void gapReplayRechecksLavaWithoutReplayingSuccessfulStations() {
         var fixture = new Fixture(0);
         fixture.allowSuccess = true;
@@ -174,6 +187,7 @@ class ConstructionStationWorkTest {
         boolean blockTemplate;
         boolean rejectProcedural;
         boolean lavaPave;
+        boolean scenicSealConflict;
         Fixture(int mode) {
             var segments=new ArrayList<RoadSegmentPlacement>();var ys=new ArrayList<Integer>();
             for(int i=0;i<24;i++){var p=new BlockPos(i,64,0);segments.add(new RoadSegmentPlacement(p,List.of(p,p.offset(0,0,1))));ys.add(64+i%3);}
@@ -211,7 +225,8 @@ class ConstructionStationWorkTest {
                     case "proceduralBridge":events.add("procedural:"+args[13]);return allowSuccess && !rejectProcedural;
                     case "tunnel": {
                         int i=(int)args[2];events.add("tunnel:"+i+":"+args[5]);
-                        TunnelPlan plan=i==7 && rejectTunnel ? TunnelPlan.blockedPlan():i==8 && protectTunnel?TunnelPlan.protectedGapPlan():
+                        TunnelPlan plan=i==7 && scenicSealConflict ? TunnelPlan.blockedPlan("scenic-seal-conflicts-planned-road")
+                            :i==7 && rejectTunnel ? TunnelPlan.blockedPlan():i==8 && protectTunnel?TunnelPlan.protectedGapPlan():
                             i==9?new TunnelPlan(List.of(new BlockPos(i,64,0)),List.of(),null,false,road,true,false,false,false,false):TunnelPlan.none();
                         @SuppressWarnings("unchecked") var consumer=(java.util.function.Consumer<TunnelPlan>)args[6];
                         consumer.accept(plan);return null;

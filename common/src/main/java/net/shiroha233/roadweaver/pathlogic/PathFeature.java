@@ -372,6 +372,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
     private static boolean mustRemainUnbuilt(String reason) {
         // 现场新增水、岩浆和超限填方都是真正的施工断口，终止补建时也不能冒充完工。
         return "fill-too-deep".equals(reason) || "fill-too-deep-center".equals(reason)
+                || "scenic-seal-conflicts-planned-road".equals(reason)
                 || RoadFluidClearance.REFUSAL.equals(reason) || RoadFluidClearance.WATER_REFUSAL.equals(reason);
     }
 

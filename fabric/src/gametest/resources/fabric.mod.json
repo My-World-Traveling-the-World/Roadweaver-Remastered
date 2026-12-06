@@ -14,7 +14,8 @@
 			"net.shiroha233.roadweaver.generation.InitialAttachmentGameTest",
 			"net.shiroha233.roadweaver.pathlogic.core.LoadedFluidRoadRepairGameTest",
 			"net.shiroha233.roadweaver.pathlogic.structures.RoadCutGameTest",
-			"net.shiroha233.roadweaver.pathlogic.tunnel.TunnelLiningGameTest"
+			"net.shiroha233.roadweaver.pathlogic.tunnel.TunnelLiningGameTest",
+			"net.shiroha233.roadweaver.pathlogic.tunnel.ScenicApproachClearanceGameTest"
 		]
 	},
 	"depends": {

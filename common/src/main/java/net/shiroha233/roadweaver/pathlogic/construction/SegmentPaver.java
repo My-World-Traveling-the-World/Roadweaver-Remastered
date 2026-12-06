@@ -448,11 +448,23 @@ public final class SegmentPaver {
 
     public static List<PavementCell> plannedTunnelPavement(RoadData road, int station,
             List<BlockPos> centers, int[] profile, ConstructionSpanMasks.Masks spans) {
+        return plannedPavement(road, station, centers, profile, spans, true);
+    }
+
+    /** 普通接入段与洞身共用真实铺面形状，观景侧壳不能占据其半格或整格落脚净空。 */
+    public static List<PavementCell> plannedOrdinaryPavement(RoadData road, int station,
+            List<BlockPos> centers, int[] profile, ConstructionSpanMasks.Masks spans) {
+        return plannedPavement(road, station, centers, profile, spans, false);
+    }
+
+    private static List<PavementCell> plannedPavement(RoadData road, int station,
+            List<BlockPos> centers, int[] profile, ConstructionSpanMasks.Masks spans, boolean tunnel) {
         if (road == null || road.roadType() != 1 && road.materials().isEmpty()) return List.of();
         var segment = road.roadSegmentList().get(station);
         var columns = segment.positions();
-        int[] heights = RoadHeightInterpolator.batchInterpolate(columns, station, centers, profile);
-        var diagonal = DiagonalPavement.transition(columns, station, centers, profile, spans, true, true);
+        int[] heights = tunnel ? RoadHeightInterpolator.batchInterpolate(columns, station, centers, profile)
+                : RoadConstructionVolumePlanner.ordinaryRoadHeights(centers, profile, spans, segment, station);
+        var diagonal = DiagonalPavement.transition(columns, station, centers, profile, spans, tunnel, tunnel);
         boolean natural = road.roadType() == 1;
         boolean halfSteps = natural || !road.slabMaterials().isEmpty();
         var result = new ArrayList<PavementCell>(columns.size() * 2);
