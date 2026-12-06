@@ -36,7 +36,7 @@ final class RoadProfileRecovery {
         }
     }
     private record RetainedHeights(List<BlockPos> centers, int[] heights, boolean[] fixed, boolean[] wholeStepPairs,
-                                  boolean[] trial) {}
+                                  boolean[] trial, boolean[] soft) {}
     private static final ThreadLocal<RetainedHeights> RETAINED_HEIGHTS = new ThreadLocal<>();
 
     @FunctionalInterface
@@ -123,21 +123,39 @@ final class RoadProfileRecovery {
                 if (rebuilt.isEmpty() || sameGeometry(segments, rebuilt)) return false;
                 try {
                     var result = solveRetainingExterior(segments, before, rebuilt, profiles);
-                    if (before == null) checkedProfile(result, width);
-                    else {
-                        var clash = localFootprintClash(before, result, width, conflict.repairCenter());
-                        if (clash != null) {
-                            Road.LOGGER.info("【局部改线仍有路幅冲突或引入新的冲突】 [ROAD-PROFILE-FOOTPRINT] result=local_rejected pos={} stations={}/{} profileY={}/{}",
-                                    clash.column(), clash.earlier(), clash.later(), result.heights().get(clash.earlier()),
-                                    result.heights().get(clash.later()));
-                            if (!savedCandidateFailure[0]) {
-                                savedCandidateFailure[0] = true;
-                                recordFootprintFailure(failureOutput, result, new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
-                                        clash.later(), clash.earlier(), result.heights().get(clash.later()),
-                                        result.heights().get(clash.earlier()), clash.column()));
-                            }
-                            return false;
+                    var clash = before == null ? clashAtNewFootprint(List.of(), result, width)
+                            : localFootprintClash(before, result, width, conflict.repairCenter());
+                    if (clash != null) {
+                        var localConflict = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
+                                clash.later(), clash.earlier(), result.heights().get(clash.later()),
+                                result.heights().get(clash.earlier()), clash.column());
+                        // 新几何已通过正式定高，仍可能只差局部平台，不能直接丢弃其可修的宽路幅。
+                        // 无旧稿时整路验收；有旧稿时对照所有新增、改高列，不能只看平台附近。
+                        Road.LOGGER.info("【局部改线已定高，复用平台额度修复完整路幅】 [ROAD-PROFILE-FOOTPRINT] result=local_profile_ready action=fixed_corridor pos={} stations={}/{} budget=shared",
+                                clash.column(), clash.earlier(), clash.later());
+                        var repaired = ProfileFootprintHeightRepair.tryCandidates(result, width, localConflict,
+                                profiles, next -> {
+                                    var remaining = before == null ? clashAtNewFootprint(List.of(), next, width)
+                                            : localFootprintClash(before, next, width, conflict.repairCenter());
+                                    if (remaining != null) {
+                                        throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
+                                                remaining.later(), remaining.earlier(), next.heights().get(remaining.later()),
+                                                next.heights().get(remaining.earlier()), remaining.column()));
+                                    }
+                                    return next;
+                                }, heightBudget);
+                        if (repaired != null) {
+                            accepted.set(repaired);
+                            return true;
                         }
+                        Road.LOGGER.info("【局部改线仍有路幅冲突或引入新的冲突】 [ROAD-PROFILE-FOOTPRINT] result=local_rejected pos={} stations={}/{} profileY={}/{}",
+                                clash.column(), clash.earlier(), clash.later(), result.heights().get(clash.earlier()),
+                                result.heights().get(clash.later()));
+                        if (!savedCandidateFailure[0]) {
+                            savedCandidateFailure[0] = true;
+                            recordFootprintFailure(failureOutput, result, localConflict);
+                        }
+                        return false;
                     }
                     accepted.set(result);
                     return true;
@@ -153,10 +171,19 @@ final class RoadProfileRecovery {
             }
             if (steepApproach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
                     && (conflict.station() == 0 || conflict.station() == line.size() - 1)) {
+                Profile steep = null;
                 try {
-                    return checkedProfile(steepApproach.apply(segments), width);
+                    steep = steepApproach.apply(segments);
                 } catch (ProfileConflict.Rejected rejected) {
                     Road.LOGGER.debug("【高山整格接坡未通过】 [ROAD-STEEP-APPROACH] result=rejected conflict={}", rejected.conflict());
+                }
+                if (steep != null) {
+                    // 整格许可只解决纵断面，宽路幅仍须走原平台与改线恢复，不能被旧普通坡失败吞掉。
+                    // 复用同一额度并关闭重复整格回落；随后失败要保留当前全幅见证，不能退回最初锁高原因。
+                    Road.LOGGER.info("【高山整格剖面已定高，继续完整路幅恢复】 [ROAD-STEEP-APPROACH] result=profile_ready action=full_width_recovery stations={} remainingRepairs={} budget=shared",
+                            steep.segments().size(), repairsRemaining);
+                    return solve(steep.segments(), width, profiles, landing, search, null, repairsRemaining,
+                            failureOutput, steep, heightBudget);
                 }
             }
             // 留下能在原粗线路上重定位的坐标，下一轮只精采确知失败的局部。
@@ -263,14 +290,19 @@ final class RoadProfileRecovery {
             for (int i = 0; i < wholeStepPairs.length; i++) wholeStepPairs[i] |= enclosing.wholeStepPairs()[i];
         }
         // 同一候选的预览、正式DP和施工回落同步执行，按本线程作用域共享锁高，结束立即恢复。
-        RETAINED_HEIGHTS.set(new RetainedHeights(centers, heights, fixed, wholeStepPairs, trial));
+        boolean[] anchors = RetainedProfileConstraints.retainedAnchors(before);
+        boolean[] soft = new boolean[fixed.length];
+        for (int i = 0; i < fixed.length; i++) {
+            soft[i] = mayExtend && fixed[i] && previous[i] >= 0 && !anchors[previous[i]]
+                    && (trial == null || !trial[i]);
+        }
+        RETAINED_HEIGHTS.set(new RetainedHeights(centers, heights, fixed, wholeStepPairs, trial, soft));
         int count = 0, wholePairCount = 0;
         for (boolean pinned : fixed) if (pinned) count++;
         for (boolean permitted : wholeStepPairs) if (permitted) wholePairCount++;
         Road.LOGGER.info("【局部重算优先保留窗口外草稿高程】 [ROAD-PROFILE-PINS] stations={} retained={} retainedWholePairs={}",
                 candidate.size(), count, wholePairCount);
         try {
-            boolean[] anchors = RetainedProfileConstraints.retainedAnchors(before);
             for (int attempt = 0; ; attempt++) {
                 try {
                     return solve.apply(candidate);
@@ -295,8 +327,19 @@ final class RoadProfileRecovery {
     }
 
     static ProfileDpSource.Constraints retainHeightConstraints(List<BlockPos> centers, ProfileDpSource.Constraints constraints) {
+        return retainHeightConstraints(centers, constraints, -1, -1);
+    }
+
+    static ProfileDpSource.Constraints retainHeightConstraints(List<BlockPos> centers,
+            ProfileDpSource.Constraints constraints, int step, int perTwo) {
         var retained = RETAINED_HEIGHTS.get();
         if (retained == null || !retained.centers().equals(centers)) return constraints;
+        if (step >= 0) {
+            // 按正式坡限一次找出必然矛盾的草稿锁高，避免每次只放两站就耗尽依赖重解轮次。
+            RetainedProfileConstraints.releaseIncompatibleDraftHeights(retained.heights(), retained.fixed(),
+                    retained.soft(), constraints, step, perTwo,
+                    step == 1 && perTwo == 1 ? retained.wholeStepPairs() : null);
+        }
         int[] pin = constraints.pin().clone();
         boolean[] fixed = constraints.pinnedStations().clone();
         for (int i = 0; i < fixed.length; i++) {

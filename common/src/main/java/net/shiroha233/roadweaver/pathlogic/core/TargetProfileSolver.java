@@ -208,10 +208,10 @@ final class TargetProfileSolver {
             LOGGER.warn("【桥面下界采样失败，本次不施加该下界】 " + "RoadWeaver profile deckFloor sampling failed, using no lower bound: {}",
                     deckFailure.toString());
         }
-        var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
-                new ProfileDpSource.Constraints(pin, tunnelMask, minCover, deckFloor, fixed));
         int perTwo = Math.max(1, cfg.maxSlopeStepPerTwoSegments());
         int maxStep = Math.max(1, (perTwo + 1) / 2);
+        var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
+                new ProfileDpSource.Constraints(pin, tunnelMask, minCover, deckFloor, fixed), maxStep, perTwo);
         int maxCut = Math.max(0, gradeLimits.plainCut());
         int maxFill = Math.max(0, gradeLimits.plainFill());
         Optional<int[]> solved;

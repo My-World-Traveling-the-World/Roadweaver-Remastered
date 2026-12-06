@@ -22,6 +22,119 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 同走廊调坡仍经实际纵断面DP和整幅洞身验收，覆盖实测折返形状与真实硬约束。 */
 final class ProfileFootprintHeightRepairTest {
     @Test
+    void aSteepFallbackStillRunsTheFormalPlatformAndFullWidthRecovery() {
+        var source = steepFallbackCorridor();
+        var calls = new AtomicInteger();
+        var steepCalls = new AtomicInteger();
+        var result = RoadProfileRecovery.solve(source.roadSegmentList(), 5, line -> {
+            calls.incrementAndGet();
+            return steepFallbackProfile(source, line, false);
+        }, (line, conflict, accept) -> {}, (line, station, conflict, accept) -> {}, line -> {
+            steepCalls.incrementAndGet();
+            return steepFallbackProfile(source, line, true);
+        });
+        assertEquals(1, steepCalls.get(), "整格剖面交接之后不能重新调用整格回落重置恢复额度");
+        assertTrue(calls.get() > 1, "整格剖面仍须进入已有平台约束和正式求解");
+        assertEquals(100, result.heights().getFirst());
+        assertEquals(84, result.heights().getLast());
+        assertNotEquals(source.targetY(), result.heights());
+        var road = new RoadData(5, 0, source.materials(), source.slabMaterials(), result.segments(),
+                result.spans(), result.heights(), source.ownerA2dKey(), source.ownerB2dKey());
+        assertTrue(net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.validateForPublication(road).valid(),
+                "真实端点、铺面形状和全幅净空必须在同一候选中通过");
+        assertFalse(unretainedConstraints(result.segments()).pinnedStations()[20], "试案退出后不能泄漏平台锁高");
+    }
+
+    @Test
+    void aRejectedSteepProfileKeepsItsFullWidthWitnessAndDoesNotRestartTheFallback() {
+        var source = steepFallbackCorridor();
+        var calls = new AtomicInteger();
+        var searches = new AtomicInteger();
+        var steepCalls = new AtomicInteger();
+        var recorded = new AtomicReference<ProfileConflict>();
+        var failure = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(
+                source.roadSegmentList(), 5, line -> {
+                    calls.incrementAndGet();
+                    if (line.stream().anyMatch(RoadSegmentPlacement::steepGrade)) {
+                        throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.COVER,
+                                20, 23, 88, 85));
+                    }
+                    return steepFallbackProfile(source, line, false);
+                }, (line, conflict, accept) -> {},
+                (line, station, conflict, accept) -> searches.incrementAndGet(), line -> {
+                    steepCalls.incrementAndGet();
+                    return steepFallbackProfile(source, line, true);
+                }, (profile, conflict) -> recorded.set(conflict)));
+        assertEquals(ProfileConflict.Reason.SLOPE_WINDOW, failure.conflict().reason(),
+                "取得可定高整格剖面之后，最终失败应保留其全幅冲突，不能回报最初普通坡长不足");
+        assertEquals(23, failure.conflict().station());
+        assertEquals(20, failure.conflict().limitingStation());
+        assertEquals(source.roadSegmentList().get(23).middlePos(), failure.conflict().repairCenter(),
+                "再次精采仍按当前失败站的中心定位");
+        assertNotNull(recorded.get());
+        assertEquals(failure.conflict().reason(), recorded.get().reason());
+        assertEquals(failure.conflict().station(), recorded.get().station());
+        assertEquals(failure.conflict().limitingStation(), recorded.get().limitingStation());
+        assertEquals(new BlockPos(15, 0, 3), recorded.get().repairCenter(), "失败快照保留实际争用列");
+        assertEquals(1, steepCalls.get());
+        assertEquals(4, calls.get(), "原普通求解一次、三个平台高度各一次，覆土失败不得额外解锁重试");
+        assertEquals(2, searches.get(), "普通约束和随后全幅冲突各交接一次几何搜索");
+    }
+
+    @Test
+    void aRejectedSteepSolverStillReportsTheOriginalOrdinaryEndpointConflict() {
+        var source = steepFallbackCorridor();
+        var steepCalls = new AtomicInteger();
+        var failure = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(
+                source.roadSegmentList(), 5, line -> steepFallbackProfile(source, line, false),
+                (line, conflict, accept) -> {}, (line, station, conflict, accept) -> {}, line -> {
+                    steepCalls.incrementAndGet();
+                    throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.COVER,
+                            20, 23, 88, 85));
+                }));
+        assertEquals(1, steepCalls.get());
+        assertEquals(ProfileConflict.Reason.LOCKED_HEIGHT, failure.conflict().reason());
+        assertEquals(100, failure.conflict().requiredMinY());
+        assertEquals(96, failure.conflict().reachableMaxY());
+    }
+
+    private static RoadData steepFallbackCorridor() {
+        var points = new java.util.ArrayList<BlockPos>();
+        for (int i = -8; i < 0; i++) points.add(new BlockPos(i, 100, 0));
+        for (var point : new int[][]{{0, 100, 0}, {4, 96, 0}, {8, 92, 1}, {12, 88, 3}, {16, 84, 6}}) {
+            points.add(new BlockPos(point[0], point[1], point[2]));
+        }
+        // 24 格走廊下降 16 格，普通坡长真实不足。取得整格许可后，折弯路幅仍需平台修复。
+        return RoadUnitStations.normalize(new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), PathPostProcessor.rasterizeStations(points, 5),
+                List.of(), points.stream().map(BlockPos::getY).toList(), 1, 2));
+    }
+
+    private static RoadProfileRecovery.Profile steepFallbackProfile(RoadData source,
+            List<RoadSegmentPlacement> line, boolean whole) {
+        var planned = whole ? line.stream()
+                .map(station -> new RoadSegmentPlacement(station.middlePos(), station.positions(), true)).toList() : line;
+        var centers = planned.stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] terrain = source.targetY().stream().mapToInt(Integer::intValue).toArray();
+        int[] pin = new int[terrain.length];
+        boolean[] fixed = new boolean[terrain.length], covered = new boolean[terrain.length];
+        fixed[0] = fixed[fixed.length - 1] = true;
+        pin[0] = terrain[0];
+        pin[pin.length - 1] = terrain[terrain.length - 1];
+        var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
+                new ProfileDpSource.Constraints(pin, covered, 0, null, fixed));
+        boolean[] permitted = null;
+        if (whole) {
+            permitted = new boolean[Math.max(0, terrain.length - 2)];
+            Arrays.fill(permitted, true);
+        }
+        int[] heights = TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, constraints,
+                null, null, whole, permitted, null, ignored -> covered, centers).orElseThrow();
+        return new RoadProfileRecovery.Profile(planned, List.of(), Arrays.stream(heights).boxed().toList(),
+                SegmentPaver.pavementMode(source));
+    }
+
+    @Test
     void everyWitnessBasedCoreExpansionConsumesTheExistingSharedBudget() {
         var stations = observedReturn(false, 28);
         var before = coveredCorridorProfile(stations, -1, -1, -1);

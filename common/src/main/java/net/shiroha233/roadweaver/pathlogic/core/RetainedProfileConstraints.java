@@ -6,6 +6,8 @@ import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 
 final class RetainedProfileConstraints {
     private RetainedProfileConstraints() {}
@@ -63,6 +65,39 @@ final class RetainedProfileConstraints {
         Road.LOGGER.info("【接坡限制跨出局部窗口，联动重算相关草稿高度】 [ROAD-PROFILE-EXPAND] attempt={} window={}..{} released={} reason={} requiredY={} reachableY={}",
                 attempt, first, last, released, conflict.reason(), conflict.requiredMinY(), conflict.reachableMaxY());
         return true;
+    }
+
+    static int releaseIncompatibleDraftHeights(int[] heights, boolean[] fixed, boolean[] soft,
+            ProfileDpSource.Constraints nativeConstraints, int step, int perTwo, boolean[] wholeStepPairs) {
+        int[] upper = new int[heights.length], inverseLower = new int[heights.length];
+        Arrays.fill(upper, Integer.MAX_VALUE);
+        Arrays.fill(inverseLower, Integer.MAX_VALUE);
+        int hard = 0, nativePins = 0;
+        for (int i = 0; i < heights.length; i++) {
+            // 原生入口高程优先于同站旧草稿；保留的真实锚点和外层平台也参与接坡约束。
+            boolean nativePin = nativeConstraints.pinned(i);
+            if (!nativePin && (!fixed[i] || soft[i])) continue;
+            if (nativePin) nativePins++;
+            int height = nativePin ? nativeConstraints.pin()[i] : heights[i];
+            upper[i] = height;
+            // ~h 等于 -h-1，完整映射 int 高程域，MIN_VALUE 也不会在求负时溢出。
+            inverseLower[i] = ~height;
+            hard++;
+        }
+        if (hard == 0) return 0;
+        upper = ProfileFeasibility.upperEnvelope(upper, step, perTwo, wholeStepPairs);
+        inverseLower = ProfileFeasibility.upperEnvelope(inverseLower, step, perTwo, wholeStepPairs);
+        int released = 0;
+        for (int i = 0; i < heights.length; i++) {
+            if (!fixed[i] || !soft[i] || heights[i] <= upper[i] && heights[i] >= ~inverseLower[i]) continue;
+            // 只释放已经证明不能接回硬锚点的草稿，避免一轮轮沿同坡旧高程前进两站。
+            fixed[i] = false;
+            released++;
+        }
+        if (released > 0) Road.LOGGER.info(
+                "【沿真实锚点一次释放必然冲突的草稿高度】 [ROAD-PROFILE-ENVELOPE] released={} nativePins={} hardPins={} step={} perTwo={}",
+                released, nativePins, hard, step, perTwo);
+        return released;
     }
 
     static void apply(List<RoadSegmentPlacement> original, RoadProfileRecovery.Profile before,
