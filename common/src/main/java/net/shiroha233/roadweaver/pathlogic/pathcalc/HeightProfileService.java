@@ -81,6 +81,25 @@ public final class HeightProfileService {
         return finish(StableHeightWindow.build(positions, chunk, radius, height), slope, step);
     }
 
+    /** 直接传入无 target_y 的兼容调用共用整路原始列，不能让区块归属改变同站剖面。 */
+    public static HeightProfile buildOriginal(List<BlockPos> positions, int radius,
+            boolean slope, int step, java.util.function.IntBinaryOperator originalHeight) {
+        int n = positions.size();
+        long[] sums = new long[n + 1];
+        for (int i = 0; i < n; i++) {
+            var center = positions.get(i);
+            sums[i + 1] = sums[i] + originalHeight.applyAsInt(center.getX(), center.getZ());
+        }
+        int[] averaged = new int[n];
+        for (int i = 0; i < n; i++) {
+            int first = radius < 0 ? i : (int) Math.max(0L, (long) i - radius);
+            int end = radius < 0 ? i + 1 : (int) Math.min(n, (long) i + radius + 1);
+            averaged[i] = (int) Math.round((double) (sums[end] - sums[first]) / (end - first));
+        }
+        // 仅稳定取高与均值窗口，调坡仍走已有两遍约束，不另造旧档专用规则。
+        return finish(averaged, slope, step);
+    }
+
     /** 两条读取路径共用原两遍坡限，稳定窗口只改变读取复用而不另算一套剖面。 */
     private static HeightProfile finish(int[] baseYArr, boolean slopeLimitEnabled, int maxSlopeStepPerTwoSegments) {
         int n = baseYArr.length;

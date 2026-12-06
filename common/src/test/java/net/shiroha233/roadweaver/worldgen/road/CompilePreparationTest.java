@@ -178,16 +178,77 @@ class CompilePreparationTest {
     }
 
     static void same(RoadChunkPlan a,RoadChunkPlan b) {
-        assertEquals(a.chunkPos(),b.chunkPos());assertEquals(a.revision(),b.revision());assertEquals(a.slices().size(),b.slices().size());
-        for(int k=0;k<a.slices().size();k++){var x=a.slices().get(k);var y=b.slices().get(k);assertEquals(x.road(),y.road());assertEquals(x.segmentCount(),y.segmentCount());
-            for(int i=0;i<x.segmentCount();i++)assertEquals(x.segmentIndexAt(i),y.segmentIndexAt(i));
-            for(int i=0;i<x.road().roadSegmentList().size();i++)assertEquals(x.isTunnelJunction(i),y.isTunnelJunction(i));}
+        assertEquals(a.chunkPos(),b.chunkPos());
+        assertEquals(a.revision(),b.revision());
+        for (var frozen : a.slices()) {
+            var actual = b.slices().stream().filter(slice -> slice.road().equals(frozen.road())).findFirst().orElseThrow();
+            for (int station = 0; station < frozen.road().roadSegmentList().size(); station++) {
+                assertEquals(frozen.isTunnelJunction(station), actual.isTunnelJunction(station));
+            }
+        }
+        for (var actual : b.slices()) {
+            var frozen = a.slices().stream().filter(slice -> slice.road().equals(actual.road())).findFirst().orElse(null);
+            var expected = new TreeSet<Integer>();
+            if (frozen != null) for (int i = 0; i < frozen.segmentCount(); i++) expected.add(frozen.segmentIndexAt(i));
+            addTunnelShellStations(actual, expected);
+            assertFalse(expected.isEmpty(), "新增切片须有实际洞壳触达，不能扩派普通道路");
+            assertEquals(new ArrayList<>(expected), java.util.stream.IntStream.range(0, actual.segmentCount())
+                    .map(actual::segmentIndexAt).boxed().toList(), "旧站序保留，仅补洞壳触达及其两站施工邻域");
+        }
         var x=a.densityStamp();var y=b.densityStamp();
         for(int z=0;z<16;z++)for(int i=0;i<16;i++){
             assertEquals(x.targetY(i,z),y.targetY(i,z));assertEquals(x.isOccupied(i,z),y.isOccupied(i,z));
             assertEquals(x.fillLateral(i,z),y.fillLateral(i,z));assertEquals(x.carveLateral(i,z),y.carveLateral(i,z));
             for(int h=50;h<90;h++)assertEquals(x.density(a.chunkPos().getMinBlockX()+i,h,a.chunkPos().getMinBlockZ()+z),y.density(b.chunkPos().getMinBlockX()+i,h,b.chunkPos().getMinBlockZ()+z));
         }
+    }
+
+    private static void addTunnelShellStations(RoadChunkSlice slice, Set<Integer> expected) {
+        var road = slice.road();
+        var stations = road.roadSegmentList();
+        var centers = stations.stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] profile = road.targetY().size() == stations.size()
+                ? road.targetY().stream().mapToInt(Integer::intValue).toArray() : new int[stations.size()];
+        var tunnel = FrozenRoadChunkPlanCompiler.buildSpanMask(stations, road.spans(), SpanType.TUNNEL);
+        var reuse = FrozenRoadChunkPlanCompiler.buildSpanMask(stations, road.spans(), SpanType.NETWORK_REUSE);
+        var gap = FrozenRoadChunkPlanCompiler.buildSpanMask(stations, road.spans(), SpanType.PROTECTED_GAP);
+        for (int station = 0; station < stations.size(); station++) {
+            if (!(tunnel != null && tunnel[station]) && !slice.isTunnelJunction(station)) continue;
+            if (reuse != null && reuse[station] || gap != null && gap[station]) continue;
+            var section = net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.plannedSection(
+                    stations.get(station), station, centers, profile, station);
+            if (section == null || !shellTouches(section, slice.chunkPos())) continue;
+            // 旧编译器仍提供原站序和密度的独立期望，新增范围从断面按方向枚举。
+            expected.add(station);
+            for (int neighbor = Math.max(0, station - 2); neighbor <= Math.min(stations.size() - 1, station + 2); neighbor++) {
+                if (reuse == null || !reuse[neighbor]) expected.add(neighbor);
+            }
+        }
+    }
+
+    private static boolean shellTouches(net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSection section, ChunkPos chunk) {
+        var columns = new HashSet<>(section.shell());
+        for (var interior : section.interior()) {
+            columns.add(interior.north());
+            columns.add(interior.south());
+            columns.add(interior.east());
+            columns.add(interior.west());
+        }
+        for (var wall : section.walls()) {
+            var nearest = section.interior().stream().min(Comparator.comparingLong(column -> {
+                long dx = (long) wall.getX() - column.getX();
+                long dz = (long) wall.getZ() - column.getZ();
+                return dx * dx + dz * dz;
+            })).orElse(null);
+            if (nearest == null) continue;
+            int dx = Integer.compare(wall.getX(), nearest.getX());
+            int dz = Integer.compare(wall.getZ(), nearest.getZ());
+            if (dx == 0 && dz == 0) dx = 1;
+            for (int offset = 0; offset <= net.shiroha233.roadweaver.decoration.ScenicGlassShell.RADIUS; offset++) {
+                columns.add(wall.offset(dx * offset, 0, dz * offset));
+            }
+        }
+        return columns.stream().anyMatch(position -> new ChunkPos(position).equals(chunk));
     }
 }
 

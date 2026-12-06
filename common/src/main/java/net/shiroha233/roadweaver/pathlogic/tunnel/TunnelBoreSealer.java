@@ -17,6 +17,7 @@ final class TunnelBoreSealer {
         boolean protectedVolume(BlockPos position, BlockState state, int terrain);
         boolean wallOwned(BlockPos position);
         void write(BlockPos position, BlockState state);
+        default boolean owns(BlockPos position) { return true; }
 
         default boolean water(BlockState state) {
             return state.getFluidState().is(FluidTags.WATER);
@@ -39,7 +40,7 @@ final class TunnelBoreSealer {
                 // 同一次访问里没有写入前复用状态；不能跨循环缓存，否则会看不见刚封好的相邻墙体。
                 BlockState insideState = port.block(inside);
                 if (port.water(insideState)) {
-                    if (!port.wallOwned(inside)) {
+                    if (port.owns(inside) && !port.wallOwned(inside)) {
                         port.write(inside, air);
                         dried++;
                     }
@@ -49,6 +50,7 @@ final class TunnelBoreSealer {
                 if (!insideState.isAir()) continue;
                 for (int[] side : SIDES) {
                     BlockPos shell = inside.offset(side[0], 0, side[1]);
+                    if (!port.owns(shell)) continue;
                     BlockState shellState = port.block(shell);
                     if (!port.water(shellState)) continue;
                     // 两个断面之间的水要由下一站清走，封成石砖会堵住它的洞内净空。

@@ -1,0 +1,242 @@
+/* 文件职责：真实挖填和铺装读写口验证分块边界、原始坡面许可与可恢复缺块。 */
+package net.shiroha233.roadweaver.pathlogic.construction;
+
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntBinaryOperator;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeGenerationSettings;
+import net.minecraft.world.level.biome.BiomeSpecialEffects;
+import net.minecraft.world.level.biome.MobSpawnSettings;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
+import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ConstructionChunkSafetyTest {
+    private static final BlockPos CENTER = new BlockPos(15, 64, 4);
+    private static final BlockPos SIDE = CENTER.east();
+    private static final List<BlockPos> COLUMNS = List.of(CENTER, SIDE);
+    private static final Holder<Biome> BIOME = Holder.direct(new Biome.BiomeBuilder()
+            .hasPrecipitation(true).temperature(0.5F).downfall(0.5F)
+            .specialEffects(new BiomeSpecialEffects.Builder().fogColor(0).waterColor(0)
+                    .waterFogColor(0).skyColor(0).build())
+            .generationSettings(BiomeGenerationSettings.EMPTY).mobSpawnSettings(MobSpawnSettings.EMPTY).build());
+
+    @Test void originalCenterIsMemoizedOnlyWithinItsOwnSourceAndSignedColumn() {
+        var calls = new AtomicInteger();
+        IntBinaryOperator original = (x, z) -> 50 + calls.incrementAndGet();
+        var first = OriginalConstructionTerrain.memoized(original);
+        assertEquals(51, first.applyAsInt(-1, 2));
+        assertEquals(51, first.applyAsInt(-1, 2));
+        assertEquals(52, first.applyAsInt(2, -1));
+        assertEquals(2, calls.get());
+        assertEquals(53, OriginalConstructionTerrain.memoized(original).applyAsInt(-1, 2),
+                "下一次施工重新依赖同存档原始来源，不能借全局临时缓存伪装重进恢复");
+    }
+
+    @Test void sixAndEightBlockSideFillsKeepTheirAllowanceInBothOrdersAndAfterSourceRecreation() {
+        for (int depth : List.of(6, 8)) {
+            for (boolean reverse : List.of(false, true)) {
+                var site = new Site(64 - depth);
+                var order = reverse ? List.of(new ChunkPos(1, 0), new ChunkPos(0, 0))
+                        : List.of(new ChunkPos(0, 0), new ChunkPos(1, 0));
+                for (int pass = 0; pass < 3; pass++) {
+                    for (var chunk : order) {
+                        site.current = chunk;
+                        // 重建只读来源，证明许可来自原始列而非上次中心块保留的临时状态。
+                        var original = OriginalConstructionTerrain.memoized((x, z) -> 64 - depth);
+                        var result = prepare(site, original);
+                        assertTrue(result.ready(), result::toString);
+                    }
+                }
+                for (var column : COLUMNS) {
+                    for (int y = 64 - depth; y < 64; y++) {
+                        assertTrue(site.state(column.atY(y)).is(Blocks.DIRT),
+                                "全部既有8格以内侧填须真实填实 " + column.atY(y));
+                    }
+                }
+                assertFalse(site.writes.isEmpty());
+            }
+        }
+    }
+
+    @Test void originalFlatCenterCannotAuthorizeASixBlockSideFill() {
+        var site = new Site(58);
+        site.initialGround.put(columnKey(CENTER), 64);
+        site.current = new ChunkPos(1, 0);
+        var result = prepare(site, (x, z) -> 64);
+        assertFalse(result.ready());
+        assertEquals("fill-too-deep", result.reason());
+        assertEquals(6, result.depth());
+        assertTrue(site.writes.isEmpty());
+    }
+
+    @Test void validOriginalAllowanceCannotAuthorizeANewNineBlockCenterFill() {
+        var site = new Site(55);
+        site.current = new ChunkPos(1, 0);
+        var result = prepare(site, (x, z) -> 58);
+        assertFalse(result.ready());
+        assertEquals("fill-too-deep-center", result.reason());
+        assertTrue(site.writes.isEmpty());
+    }
+
+    @Test void originalNineBlockFillCannotWidenTheFiveBlockSideLimit() {
+        var site = new Site(58);
+        site.initialGround.put(columnKey(CENTER), 64);
+        site.current = new ChunkPos(1, 0);
+        var result = prepare(site, (x, z) -> 55);
+        assertFalse(result.ready());
+        assertEquals("fill-too-deep", result.reason());
+        assertTrue(site.writes.isEmpty());
+    }
+
+    @Test void fullCrossSectionCutOnlyChangesTheCurrentChunk() {
+        var site = new Site(70);
+        site.current = new ChunkPos(1, 0);
+        assertTrue(prepare(site, (x, z) -> 70).ready());
+        assertTrue(site.state(SIDE.above(3)).isAir());
+        assertTrue(site.state(CENTER.above(3)).is(Blocks.STONE));
+        site.current = new ChunkPos(0, 0);
+        assertTrue(prepare(site, (x, z) -> 70).ready());
+        assertTrue(site.state(CENTER.above(3)).isAir());
+    }
+
+    @Test void unavailableWaterObservationMustEscapeBeforeAnyFill() {
+        var site = new Site(58);
+        site.current = new ChunkPos(1, 0);
+        site.waterReadDeferred = true;
+        assertThrows(RoadChunkPlan.Deferred.class, () -> prepare(site, (x, z) -> 58));
+        assertTrue(site.writes.isEmpty(), "缺列不能被观水兼容catch当作无水后继续施工");
+    }
+
+    @Test void actualPaverKeepsBothChunksPavementAndOnlyWritesItsAssignedColumns() {
+        var site = new Site(64);
+        var road = crossing();
+        for (var chunk : List.of(new ChunkPos(1, 0), new ChunkPos(0, 0), new ChunkPos(1, 0))) {
+            site.current = chunk;
+            assertTrue(pave(site, road));
+        }
+        assertTrue(site.state(CENTER.below()).is(Blocks.STONE_BRICKS));
+        assertTrue(site.state(SIDE.below()).is(Blocks.STONE_BRICKS));
+        assertTrue(site.state(CENTER).isAir());
+        assertTrue(site.state(SIDE).isAir());
+    }
+
+    @Test void missingNeighborDefersActualPaverAndCanRetryWithoutAnImplicitRead() {
+        var site = new Site(64);
+        var road = crossing();
+        site.current = new ChunkPos(0, 0);
+        site.missing = new ChunkPos(1, 0);
+        assertThrows(RoadChunkPlan.Deferred.class, () -> pave(site, road));
+        assertTrue(site.writes.isEmpty());
+        site.missing = null;
+        assertTrue(pave(site, road));
+        assertTrue(site.state(CENTER.below()).is(Blocks.STONE_BRICKS));
+        assertTrue(site.state(SIDE.below()).is(Blocks.STONE));
+    }
+
+    private static RoadConstructionSafety.GradePreparation prepare(Site site, IntBinaryOperator original) {
+        int[] terrain = COLUMNS.stream().mapToInt(site::height).toArray();
+        return RoadConstructionSafety.prepareRoadGrade(site.world(), null, CENTER, COLUMNS,
+                new int[]{64, 64}, terrain, site.current, original);
+    }
+
+    private static RoadData crossing() {
+        var centers = java.util.stream.IntStream.range(0, 5).mapToObj(i -> CENTER.offset(0, 0, i - 2)).toList();
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p.atY(0), p.east().atY(0)))).toList();
+        return new RoadData(3, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
+                List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.ROAD_CROSSING)),
+                java.util.Collections.nCopies(5, 64), 1, 2);
+    }
+
+    private static boolean pave(Site site, RoadData road) {
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var station = road.roadSegmentList().get(2);
+        return SegmentPaver.paveSegment(site.world(), road, station, 2, centers, new int[]{64, 64, 64, 64, 64},
+                new SegmentPaver.SegmentGrade(new int[]{64, 64}, new int[]{64, 64}, false, true, false),
+                0, road.materials(), road.slabMaterials(), RandomSource.create(309), new ModConfig(),
+                new HashMap<>(), false, false, site.current);
+    }
+
+    private static long columnKey(BlockPos position) {
+        return BlockPos.asLong(position.getX(), 0, position.getZ());
+    }
+
+    private static final class Site {
+        final int ground;
+        final Map<Long, Integer> initialGround = new HashMap<>();
+        final Map<BlockPos, BlockState> blocks = new HashMap<>();
+        final List<BlockPos> writes = new ArrayList<>();
+        ChunkPos current;
+        ChunkPos missing;
+        boolean waterReadDeferred;
+
+        Site(int ground) { this.ground = ground; }
+
+        BlockState state(BlockPos position) {
+            return blocks.getOrDefault(position, (position.getY() < initialGround.getOrDefault(columnKey(position), ground)
+                    ? Blocks.STONE : Blocks.AIR).defaultBlockState());
+        }
+
+        int height(BlockPos position) {
+            for (int y = 96; y >= -64; y--) if (!state(position.atY(y)).isAir()) return y + 1;
+            return -64;
+        }
+
+        private void requireReadable(BlockPos position) {
+            if (missing != null && missing.equals(new ChunkPos(position))) {
+                throw new AssertionError("读取缺块之前必须先交回等待 " + position);
+            }
+        }
+
+        WorldGenLevel world() {
+            return (WorldGenLevel) Proxy.newProxyInstance(WorldGenLevel.class.getClassLoader(),
+                    new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
+                        case "getLevel" -> null;
+                        case "getMinBuildHeight" -> -64;
+                        case "getMaxBuildHeight" -> 320;
+                        case "getSeaLevel" -> 63;
+                        case "getBiome" -> BIOME;
+                        case "hasChunk" -> missing == null || missing.x != (int) args[0] || missing.z != (int) args[1];
+                        case "getHeight" -> {
+                            if (waterReadDeferred) throw new RoadChunkPlan.Deferred();
+                            var column = new BlockPos((int) args[1], 0, (int) args[2]);
+                            requireReadable(column);
+                            yield height(column);
+                        }
+                        case "getBlockState" -> {
+                            var position = (BlockPos) args[0];
+                            requireReadable(position);
+                            yield state(position);
+                        }
+                        case "getFluidState" -> state((BlockPos) args[0]).getFluidState();
+                        case "setBlock" -> {
+                            var position = ((BlockPos) args[0]).immutable();
+                            assertTrue(ConstructionChunkBounds.contains(current, position),
+                                    "实际施工写块越界 current=" + current + " position=" + position);
+                            blocks.put(position, (BlockState) args[1]);
+                            writes.add(position);
+                            yield true;
+                        }
+                        default -> throw new AssertionError("未声明世界访问 " + method.getName());
+                    });
+        }
+    }
+}

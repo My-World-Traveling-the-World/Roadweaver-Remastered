@@ -6,6 +6,7 @@ package net.shiroha233.roadweaver.pathlogic.construction;
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.SlabType;
@@ -92,6 +93,12 @@ public final class SegmentPaver {
             int[] targetY,
             boolean preserveTunnelGrade,
             boolean preserveCrossingGrade) {
+        return planGrade(world, seg, segmentIndex, centers, targetY, preserveTunnelGrade, preserveCrossingGrade, null);
+    }
+
+    public static SegmentGrade planGrade(WorldGenLevel world, RoadSegmentPlacement seg, int segmentIndex,
+            List<BlockPos> centers, int[] targetY, boolean preserveTunnelGrade, boolean preserveCrossingGrade,
+            ChunkPos currentChunk) {
         List<BlockPos> positions = seg.positions();
         if (positions.isEmpty()) return SegmentGrade.empty();
         int[] heights = preserveTunnelGrade
@@ -99,7 +106,12 @@ public final class SegmentPaver {
                 : RoadHeightInterpolator.stationPavingHeights(positions, segmentIndex, centers, targetY);
         // 普通路共列从同一站取高程，隧道保留原定稿断面的整数插值。
         // 普通路幅的实际脚下地面由定稿坡面定位。洞内仍保留原覆土采样口径。
-        int[] terrain = preserveTunnelGrade ? RoadConstructionSafety.sampleTerrain(world, positions)
+        boolean localPavement = positions.stream().anyMatch(pos -> ConstructionChunkBounds.contains(currentChunk, pos));
+        if (localPavement) for (var position : positions) {
+            ConstructionChunkBounds.requireAvailable(world, currentChunk, position, segmentIndex);
+        }
+        int[] terrain = !localPavement ? heights.clone() : preserveTunnelGrade
+                ? RoadConstructionSafety.sampleTerrain(world, positions)
                 : RoadConstructionSafety.sampleRoadbed(world, positions, heights);
         int surfaceY = RoadConstructionSafety.representativeHeight(heights);
         int beforeY = neighborSurfaceY(targetY, segmentIndex - 1, surfaceY);
@@ -200,9 +212,34 @@ public final class SegmentPaver {
             List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
             ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean tunnelPavement,
             java.util.function.Predicate<BlockPos> wallProtection) {
+        return paveSegment(world, road, seg, segmentIndex, centers, targetY, grade, roadType, materials,
+                slabMaterials, random, cfg, refusalOut, openCutStation, tunnelPavement, wallProtection, null);
+    }
+
+    public static boolean paveSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement seg,
+            int segmentIndex, List<BlockPos> centers, int[] targetY, SegmentGrade grade, int roadType,
+            List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
+            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean tunnelPavement,
+            ChunkPos currentChunk) {
+        return paveSegment(world, road, seg, segmentIndex, centers, targetY, grade, roadType, materials,
+                slabMaterials, random, cfg, refusalOut, openCutStation, tunnelPavement, SegmentPaver::isWallOwned, currentChunk);
+    }
+
+    private static boolean paveSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement seg,
+            int segmentIndex, List<BlockPos> centers, int[] targetY, SegmentGrade grade, int roadType,
+            List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
+            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean tunnelPavement,
+            java.util.function.Predicate<BlockPos> wallProtection, ChunkPos currentChunk) {
         List<BlockPos> positions = seg.positions();
         if (positions.isEmpty()) return true;
         if (grade == null || grade.heights().length != positions.size()) return false;
+        if (positions.stream().noneMatch(pos -> ConstructionChunkBounds.contains(currentChunk, pos))) return true;
+        for (var position : positions) {
+            ConstructionChunkBounds.requireAvailable(world, currentChunk, position, segmentIndex);
+            if (currentChunk != null) for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                ConstructionChunkBounds.requireAvailable(world, currentChunk, position.relative(side), segmentIndex);
+            }
+        }
 
         int[] heights = grade.heights();
         // 保高标记还包含旱岸引道。跨越本体跳过切填，避免把干沟和水道填死。
@@ -266,7 +303,7 @@ public final class SegmentPaver {
             }
             RoadConstructionSafety.GradePreparation preparation =
                     RoadConstructionSafety.prepareRoadGrade(
-                            world, road, seg.middlePos(), positions, heights, grade.terrain());
+                            world, road, seg.middlePos(), positions, heights, grade.terrain(), currentChunk);
             if (!preparation.ready()) {
                 logSkippedStation(road, segmentIndex, preparation.reason(),
                         preparation.position(), preparation.depth());
@@ -293,6 +330,7 @@ public final class SegmentPaver {
 
         for (int i = 0; i < positions.size(); i++) {
             BlockPos widthBlock = positions.get(i);
+            if (!ConstructionChunkBounds.contains(currentChunk, widthBlock)) continue;
             int y = heights[i];
             BlockPos pos = new BlockPos(widthBlock.getX(), y, widthBlock.getZ());
             // 墙拥有整列，必须先于“只补路面”判断；下层写块守卫覆盖不到这条直接写入分支。
@@ -582,7 +620,7 @@ public final class SegmentPaver {
         return (long) beforeY - surfaceY == 1 || (long) afterY - surfaceY == 1;
     }
 
-    private static boolean wholeStepEdge(List<RoadSegmentPlacement> segments, ConstructionSpanMasks.Masks spans,
+    public static boolean wholeStepEdge(List<RoadSegmentPlacement> segments, ConstructionSpanMasks.Masks spans,
             int station, int neighbor) {
         return neighbor >= 0 && neighbor < segments.size() && segments.get(station).steepGrade()
                 && segments.get(neighbor).steepGrade() && !spans.preserveGradeAt(station)

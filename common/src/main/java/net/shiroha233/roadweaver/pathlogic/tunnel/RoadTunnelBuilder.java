@@ -146,6 +146,12 @@ public final class RoadTunnelBuilder {
     public static void processSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement segment,
             int segmentIndex, List<BlockPos> centers, int[] profile, boolean externalJunction,
             Consumer<TunnelPlan> construction) {
+        processSegment(world, road, segment, segmentIndex, centers, profile, externalJunction, construction, null);
+    }
+
+    public static void processSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement segment,
+            int segmentIndex, List<BlockPos> centers, int[] profile, boolean externalJunction,
+            Consumer<TunnelPlan> construction, net.minecraft.world.level.ChunkPos currentChunk) {
         if (construction == null) return;
         Span span = findSpan(road == null ? null : road.spans(), centers, segmentIndex);
         boolean junction = externalJunction || isInSpan(road == null ? null : road.spans(), centers,
@@ -168,7 +174,7 @@ public final class RoadTunnelBuilder {
         try (var timing = TunnelReadTiming.begin("probe", segment == null ? null : segment.middlePos())) {
             prepareSpanState(world, state, road, centers, profile, span);
             plan = preflight(world, road, segment, segmentIndex, centers, profile,
-                    span, state, junction, externalJunction);
+                    span, state, junction, externalJunction, currentChunk);
             if (timing != null) timing.completed = true;
         }
         construction.accept(plan);
@@ -189,6 +195,12 @@ public final class RoadTunnelBuilder {
     static TunnelPlan preflight(WorldGenLevel world, RoadData road, RoadSegmentPlacement segment,
             int segmentIndex, List<BlockPos> centers, int[] profile, Span span, SpanState state,
             boolean junction, boolean externalJunction) {
+        return preflight(world, road, segment, segmentIndex, centers, profile, span, state, junction, externalJunction, null);
+    }
+
+    private static TunnelPlan preflight(WorldGenLevel world, RoadData road, RoadSegmentPlacement segment,
+            int segmentIndex, List<BlockPos> centers, int[] profile, Span span, SpanState state,
+            boolean junction, boolean externalJunction, net.minecraft.world.level.ChunkPos currentChunk) {
         if (world == null || road == null || segment == null || centers == null || profile == null) {
             return TunnelPlan.blockedPlan();
         }
@@ -198,6 +210,11 @@ public final class RoadTunnelBuilder {
         PlannedSection section = plannedSection(segment, segmentIndex, centers, profile, span.start());
         if (section == null) {
             return reject(world, road, centers, span, segmentIndex, "invalid-section", null);
+        }
+        // 完整断面决定角色与安全，缺邻列要在首次世界读取前等待，不能把加载失败容忍成可挖。
+        if (currentChunk != null) for (var column : TunnelConstructionFootprint.constructionColumns(section)) {
+            net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds
+                    .requireAvailable(world, currentChunk, column, segmentIndex);
         }
         boolean scenicWater = containsWater(world, section.interior())
                 || containsWater(world, section.walls());
@@ -350,14 +367,25 @@ public final class RoadTunnelBuilder {
 
     /** 在铺路器写入选定甲板后调用，避免壳层覆盖或悬离实际路面。 */
     public static void apply(WorldGenLevel world, TunnelPlan plan) {
+        apply(world, plan, null);
+    }
+
+    public static void apply(WorldGenLevel world, TunnelPlan plan, net.minecraft.world.level.ChunkPos currentChunk) {
         if (world == null || plan == null || !plan.active()) return;
+        if (currentChunk != null) {
+            var section = new PlannedSection(List.of(), plan.interior(), plan.walls(), plan.shell(), plan.lantern());
+            for (var column : TunnelConstructionFootprint.constructionColumns(section)) {
+                net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds
+                        .requireAvailable(world, currentChunk, column, -1);
+            }
+        }
         try (var timing = TunnelReadTiming.begin("apply", plan.interior().isEmpty() ? null : plan.interior().get(0))) {
-            applyActive(world, plan);
+            applyActive(world, plan, currentChunk);
             if (timing != null) timing.completed = true;
         }
     }
 
-    private static void applyActive(WorldGenLevel world, TunnelPlan plan) {
+    private static void applyActive(WorldGenLevel world, TunnelPlan plan, net.minecraft.world.level.ChunkPos currentChunk) {
         BlockState stone = Blocks.STONE_BRICKS.defaultBlockState();
         // 弯道两侧的截面会相交，必须先保留整条定稿隧道的通行体积，再落衬砌。
         var bore = TunnelBoreFootprint.of(plan.road());
@@ -378,6 +406,7 @@ public final class RoadTunnelBuilder {
         int minOverburden = Integer.MAX_VALUE;
         int maxOverburden = Integer.MIN_VALUE;
         for (BlockPos interior : plan.interior()) {
+            if (!net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, interior)) continue;
             // Per column, so a long tunnel fades instead of changing tint per section.
             BlockState glass = scenicGlassState(scenicProgress(interior, spanStart, spanLength));
             int terrain = TunnelReadTiming.terrain(world, interior.getX(), interior.getZ());
@@ -487,12 +516,13 @@ public final class RoadTunnelBuilder {
         if (plan.scenic()) {
             // Keep the pavement as the floor, but seal the sides and roof with
             // glass so an underwater tunnel becomes a transparent viewing tube.
-            placeScenicDome(world, plan, bore, spanStart, spanLength);
-            if (ConfigService.get().tunnelDrySeal()) sealBore(world, plan);
+            placeScenicDome(world, plan, bore, spanStart, spanLength, currentChunk);
+            if (ConfigService.get().tunnelDrySeal()) sealBore(world, plan, currentChunk);
         } else if (plan.portal()) {
-            clearLegacyPortalWalls(world, plan);
+            clearLegacyPortalWalls(world, plan, currentChunk);
         } else if (!plan.junction()) {
             for (BlockPos wall : plan.walls()) {
+                if (!net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, wall)) continue;
                 int terrain = TunnelReadTiming.terrain(world, wall.getX(), wall.getZ());
                 // Skip a wall column only when the rock itself runs out *and* no open water sits above it.
                 // The old test used the walkable surface, which for a seabed column is always far above the
@@ -514,7 +544,7 @@ public final class RoadTunnelBuilder {
                 }
             }
             // A sealed bore has to stay dry, not merely be carved out of the rock: see sealBore.
-            if (!plan.halfOpen() && ConfigService.get().tunnelDrySeal()) sealBore(world, plan);
+            if (!plan.halfOpen() && ConfigService.get().tunnelDrySeal()) sealBore(world, plan, currentChunk);
         }
         // A glazed tunnel keeps its lanterns even when the section is a portal.
         //
@@ -523,7 +553,8 @@ public final class RoadTunnelBuilder {
         // so the viewing tube would have had no lamps at all. Scenic sections are enclosed by
         // the glass dome either way, so they are lit like any sealed section.
         boolean litSection = plan.scenic() || (!plan.portal() && !plan.junction());
-        if (litSection && plan.lantern() != null && plan.placeLantern()) {
+        if (litSection && plan.lantern() != null && plan.placeLantern()
+                && net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, plan.lantern())) {
             BlockPos lantern = plan.lantern().above(clearHeight());
             if (!RoadConstructionSafety.isProtectedTunnelVolumeWithoutStructures(world, lantern, terrainHeightAt(world, plan.lantern())) && !isWallOwned(lantern)) {
                 world.setBlock(lantern,

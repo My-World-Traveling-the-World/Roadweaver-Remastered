@@ -11,7 +11,8 @@ class ConstructionStationSequenceTest {
     @Test void synchronousCursorRetainsFrozenWorldOperationBody() throws Exception {
         String old=Files.readString(Path.of("src/test/resources/construction/station-loop-3e2af6a.java.txt"));
         String production=Files.readString(Path.of("src/main/java/net/shiroha233/roadweaver/pathlogic/construction/ConstructionStationWork.java"));
-        String[] before={null},after={null};
+        String[] before={null};
+        MethodTree[] accept={null};
         scan(old,new TreeScanner<Void,Void>() {
             @Override public Void visitForLoop(ForLoopTree tree,Void unused){
                 if(tree.getCondition().toString().contains("localIndex < slice.segmentCount()"))before[0]=tree.getStatement().toString();
@@ -20,11 +21,48 @@ class ConstructionStationSequenceTest {
         });
         scan(production,new TreeScanner<Void,Void>() {
             @Override public Void visitMethod(MethodTree tree,Void unused){
-                if(tree.getName().contentEquals("accept"))after[0]=tree.getBody().toString();
+                if(tree.getName().contentEquals("accept"))accept[0]=tree;
                 return super.visitMethod(tree,unused);
             }
         });
-        assertNotNull(before[0]);assertNotNull(after[0]);
+        assertNotNull(before[0]);assertNotNull(accept[0]);
+        var guardedTunnels=new ArrayList<TryTree>();
+        var chunkCalls=new HashMap<String,List<MethodInvocationTree>>();
+        new TreeScanner<Void,Void>() {
+            @Override public Void visitTry(TryTree tree,Void unused) {
+                guardedTunnels.add(tree);
+                return super.visitTry(tree,unused);
+            }
+            @Override public Void visitMethodInvocation(MethodInvocationTree tree,Void unused) {
+                String name=tree.getMethodSelect().toString();
+                if(List.of("access.tunnel","access.grade","access.pave","access.apply").contains(name))
+                    chunkCalls.computeIfAbsent(name,key->new ArrayList<>()).add(tree);
+                return super.visitMethodInvocation(tree,unused);
+            }
+        }.scan(accept[0].getBody(),null);
+        assertEquals(1,guardedTunnels.size(),"单站只给隧道施工增加临时依赖回退边界");
+        var guardedTunnel=guardedTunnels.getFirst();
+        assertTrue(guardedTunnel.getResources().isEmpty());
+        assertNull(guardedTunnel.getFinallyBlock());
+        assertEquals(1,guardedTunnel.getBlock().getStatements().size());
+        var tunnelStatement=assertInstanceOf(ExpressionStatementTree.class,guardedTunnel.getBlock().getStatements().getFirst());
+        var tunnelCall=assertInstanceOf(MethodInvocationTree.class,tunnelStatement.getExpression());
+        assertEquals("access.tunnel",tunnelCall.getMethodSelect().toString());
+        assertEquals(1,guardedTunnel.getCatches().size());
+        var unavailable=guardedTunnel.getCatches().getFirst();
+        assertEquals("RoadChunkPlan.Deferred",unavailable.getParameter().getType().toString());
+        assertEquals("unavailable",unavailable.getParameter().getName().toString());
+        assertEquals(compact("{releaseClaim.accept(i);throw unavailable;}"),compact(unavailable.getBlock().toString()),
+                "临时依赖异常须只撤销本站认领并原样抛回事务");
+        var chunkArgumentCounts=Map.of("access.tunnel",8,"access.grade",7,"access.pave",15,"access.apply",2);
+        for(var entry:chunkArgumentCounts.entrySet()) {
+            var calls=chunkCalls.get(entry.getKey());
+            assertNotNull(calls,entry.getKey());
+            assertEquals(1,calls.size(),"施工端口只能调用一次 "+entry.getKey());
+            assertEquals(entry.getValue().intValue(),calls.getFirst().getArguments().size(),entry.getKey());
+            assertEquals("currentChunk",calls.getFirst().getArguments().getLast().toString(),
+                    "每个施工操作须收到同一个当前区块 "+entry.getKey());
+        }
         String expected=before[0].replace("int i = slice.segmentIndexAt(localIndex);","").replace("continue;","return;")
                 .replace("completed[0] = false;","state.fail();").replace("constructionRefused[i] = true;","state.refuse(i);")
                 .replace("!(constructionRefused != null && i < constructionRefused.length && constructionRefused[i])","!state.refused(i)");
@@ -78,7 +116,7 @@ class ConstructionStationSequenceTest {
         assertTrue(expected.contains(oldDecoration));
         expected=expected.replace(oldDecoration,compact("access.decorate(decorations, middle.atY(baseYForThis),"));
         expected=expected.replace(compact("refusalSink.stations()"),compact("refusals"));
-        String actual=after[0];
+        String actual=accept[0].getBody().toString();
         actual=actual.replace("RoadData data = inputs.data();","");
         actual=actual.replace("long roadFingerprint = inputs.roadFingerprint();","");
         actual=actual.replace("ChunkPos currentChunk = inputs.currentChunk();","");
@@ -104,11 +142,36 @@ class ConstructionStationSequenceTest {
         actual=actual.replace("BridgeSegmentPlanner.Context bridgeCtx = inputs.bridgeCtx();","");
         actual=actual.replace("BuildFrame.Frames buildFrame = inputs.buildFrame();","");
         actual=actual.replace("int[] baseYArr = state.profile();","");
+        actual=compact(actual);
+        // 已锁定异常种类、撤销和重抛顺序，只剔除此处包装再继续冻结世界操作对拍。
+        actual=replaceOnce(actual,guardedTunnel.toString(),tunnelStatement.toString());
+        for(String name:List.of("access.tunnel","access.grade","access.pave","access.apply")) {
+            var call=chunkCalls.get(name).getFirst();
+            String originalCall=call.getMethodSelect()+"("+call.getArguments().subList(0,call.getArguments().size()-1)
+                    .stream().map(Object::toString).collect(java.util.stream.Collectors.joining(","))+")";
+            actual=replaceOnce(actual,call.toString(),originalCall);
+        }
+        // 边界站按真实路幅和隧道体积准入，并锁住先判路面、按事务懒建洞壳的顺序。
+        assertTrue(compact(production).contains("privateTunnelConstructionFootprinttunnelFootprint;"),
+                "洞壳索引须由本次施工事务持有，不能每站重建或跨定稿共用");
+        actual=replaceOnce(actual,"""
+                if (!centerOwned && !templateBridgeCandidate) {
+                    boolean localPavement = segments.get(i).positions().stream().anyMatch((pos) -> contains(currentChunk, pos));
+                    if (!localPavement) {
+                        if (tunnelFootprint == null) {
+                            tunnelFootprint = TunnelConstructionFootprint.of(data);
+                        }
+                        if (!tunnelFootprint.stationTouchesChunk(i, currentChunk, slice.isTunnelJunction(i))) return;
+                    }
+                }
+                ""","if (!centerOwned && !templateBridgeCandidate) return;");
+        actual=replaceOnce(actual,"if (centerOwned && cfg.roadAppearance().roadSignsEnabled())",
+                "if (cfg.roadAppearance().roadSignsEnabled())");
         // 只剔除新增的桥站成功记录和其失败退出。其余读写顺序仍与原实现逐项比对。
-        actual=compact(actual).replace("if(builtBridgeStations!=null)builtBridgeStations.set(i);", "")
+        actual=actual.replace("if(builtBridgeStations!=null)builtBridgeStations.set(i);", "")
                 .replace("i,middle);return;}}}else{access.tunnel", "i,middle);}}}else{access.tunnel");
         assertEquals(5, actual.split("releaseClaim\\.accept\\(i\\);", -1).length - 1,
-                "只有五个显式拒建分支撤回认领，异常仍由事务终止且不得重放");
+                "剔除临时依赖异常后，仍只有五个显式拒建分支撤回认领");
         actual = actual.replace("releaseClaim.accept(i);", "");
         // 新增保护拒建必须交回缺口结算；只允许这一处显式改变，其他世界操作继续对拍。
         String protectedRefusal = compact("refusals.putIfAbsent(i, \"protected-tunnel-volume\"); state.refuse(i); state.fail();");
@@ -120,6 +183,13 @@ class ConstructionStationSequenceTest {
         assertEquals(compact(expected),actual,"仅允许循环控制和状态载体转换，世界写/随机/拒绝/装饰顺序必须相同");
     }
     private static String compact(String value){return value.replaceAll("\\s+","");}
+    private static String replaceOnce(String source,String added,String original) {
+        String target=compact(added);
+        int occurrence=source.indexOf(target);
+        assertTrue(occurrence>=0,"允许变化必须出现在冻结对拍正文中 "+target);
+        assertEquals(occurrence,source.lastIndexOf(target),"允许变化只能出现一次 "+target);
+        return source.replace(target,compact(original));
+    }
     private static void scan(String source,TreeScanner<Void,Void> visitor) throws Exception {
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var file=new SimpleJavaFileObject(java.net.URI.create("string:///Fixture.java"),JavaFileObject.Kind.SOURCE){

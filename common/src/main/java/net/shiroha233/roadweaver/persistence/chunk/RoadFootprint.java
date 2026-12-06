@@ -6,6 +6,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionFootprint;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -52,7 +53,7 @@ public final class RoadFootprint {
         return from(road, false);
     }
 
-    /** 施工检索也覆盖弯后甲板。用途与纵断面探测既有路时所用的原始路幅分开。 */
+    /** 施工检索覆盖弯后甲板、洞壳及潜在封水玻璃，纵断面探测仍使用原始路幅。 */
     static RoadFootprint forConstruction(RoadData road) {
         return from(road, true);
     }
@@ -85,7 +86,11 @@ public final class RoadFootprint {
             }
         }
         // 派生分片与完工台账也要找到只有玻璃的区块，磁盘字段与键格式保持原样。
-        if (forConstruction) BridgeSegment.visitIndexedConstructionColumns(road, builder::add);
+        if (forConstruction) {
+            BridgeSegment.visitIndexedConstructionColumns(road, builder::add);
+            // 洞壁可独占铺面之外的邻块，施工派发和完工台账也必须看到这些实际落块列。
+            TunnelConstructionFootprint.of(road).visitColumns(builder::add);
+        }
         return builder.build();
     }
 

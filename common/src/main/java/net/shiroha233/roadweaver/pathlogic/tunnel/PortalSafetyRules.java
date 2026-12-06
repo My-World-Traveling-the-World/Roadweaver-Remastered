@@ -98,6 +98,10 @@ final class PortalSafetyRules {
      * wall off the entrance the player walks through.
      */
     static int[] sealBore(WorldGenLevel world, TunnelPlan plan) {
+        return sealBore(world, plan, null);
+    }
+
+    static int[] sealBore(WorldGenLevel world, TunnelPlan plan, net.minecraft.world.level.ChunkPos currentChunk) {
         if (world == null || plan == null || plan.interior().isEmpty()) return new int[]{0, 0};
         // 集中世界边界，使离线夹具能验证封水的真实写入顺序和保护判断。
         int[] counts = TunnelBoreSealer.seal(plan, roofOffset(), new TunnelBoreSealer.Port() {
@@ -115,6 +119,9 @@ final class PortalSafetyRules {
             }
             @Override public void write(BlockPos position, BlockState state) {
                 world.setBlock(position, state, 3);
+            }
+            @Override public boolean owns(BlockPos position) {
+                return net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, position);
             }
         });
         int dried = counts[0];
@@ -329,9 +336,14 @@ final class PortalSafetyRules {
     }
 
     static void clearLegacyPortalWalls(WorldGenLevel world, TunnelPlan plan) {
+        clearLegacyPortalWalls(world, plan, null);
+    }
+
+    static void clearLegacyPortalWalls(WorldGenLevel world, TunnelPlan plan, net.minecraft.world.level.ChunkPos currentChunk) {
         var bore = TunnelBoreFootprint.of(plan.road());
         int retained = 0;
         for (BlockPos wall : plan.walls()) {
+            if (!net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, wall)) continue;
             for (int dy = 0; dy <= 3; dy++) {
                 BlockPos position = wall.above(dy);
                 BlockState state = TunnelReadTiming.block(world, position);

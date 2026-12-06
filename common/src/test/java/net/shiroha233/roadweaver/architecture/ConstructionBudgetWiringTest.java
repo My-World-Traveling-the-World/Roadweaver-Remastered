@@ -52,6 +52,31 @@ class ConstructionBudgetWiringTest {
     }
     @Test void worldStationAdapterOnlyForwardsOriginalOperationsInOriginalArgumentOrder() throws Exception {
         var adapter=methods("pathlogic/construction/WorldConstructionStationAccess.java");
+        var parsedAdapter=parsedMethods(Path.of("src/main/java/net/shiroha233/roadweaver/pathlogic/construction/WorldConstructionStationAccess.java"));
+        var chunkForwarding=Map.of(
+            "tunnel","{RoadTunnelBuilder.processSegment(world,data,seg,index,centers,profile,junction,consumer,chunk);}",
+            "grade","{return SegmentPaver.planGrade(world,seg,index,centers,profile,tunnel,crossing,chunk);}",
+            "pave","{return SegmentPaver.paveSegment(world,data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,portal,tunnelPavement,chunk);}",
+            "apply","{RoadTunnelBuilder.apply(world,plan,chunk);}"
+        );
+        // 区块重载只追加施工归属，先逐项锁定它的签名和转发，再核对全部旧重载。
+        for(var entry:chunkForwarding.entrySet()) {
+            var overloads=parsedAdapter.get(entry.getKey()).stream()
+                .filter(method->!method.getParameters().isEmpty()
+                    && compact(method.getParameters().getLast().toString()).equals("ChunkPoschunk")).toList();
+            assertEquals(1,overloads.size(),"每个施工端口只能追加一个区块重载 "+entry.getKey());
+            var overload=overloads.getFirst();
+            var parameters=overload.getParameters();
+            var originalParameters=parameters.subList(0,parameters.size()-1).stream()
+                .map(parameter->compact(parameter.toString())).toList();
+            assertTrue(parsedAdapter.get(entry.getKey()).stream().anyMatch(method->
+                method.getParameters().stream().map(parameter->compact(parameter.toString())).toList().equals(originalParameters)
+                    && compact(method.getReturnType().toString()).equals(compact(overload.getReturnType().toString()))),
+                "追加区块参数前的签名及返回类型必须沿用原重载 "+entry.getKey());
+            assertEquals(compact(entry.getValue()),compact(overload.getBody().toString()),
+                "施工区块必须按末位原样转发，且不夹带其他操作 "+entry.getKey());
+            assertTrue(adapter.get(entry.getKey()).remove(overload.getBody().toString()));
+        }
         var expected=Map.ofEntries(
             Map.entry("seaLevel",List.of("{return server.getSeaLevel();}")),
             Map.entry("height",List.of("{return world.getHeight(type,x,z);}")),

@@ -502,6 +502,14 @@ public final class DiagonalPavementGameTest implements FabricGameTest {
                 centers.stream().map(BlockPos::getY).toList(), 1661L, 1662L);
         long fingerprint = RoadShardStorage.computeFingerprint(road);
         try {
+            // 完整洞壳含侧向封护列，先由夹具加载依赖，再单独验证当前块半格铺面。
+            var dependencies = new java.util.LinkedHashSet<Long>();
+            net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionFootprint.of(road)
+                    .visitColumns(column -> dependencies.add(ChunkPos.asLong(column.getX() >> 4, column.getZ() >> 4)));
+            for (long key : dependencies) {
+                var dependency = new ChunkPos(key);
+                level.getChunk(dependency.x, dependency.z);
+            }
             RoadShardStorage.addRoads(level, List.of(road));
             PathFeature.replayLoadedChunk(level, chunk, 41);
             if (!RoadConstructionLedger.isComplete(level, chunk, fingerprint)) helper.fail("斜坡干洞口未完成施工");

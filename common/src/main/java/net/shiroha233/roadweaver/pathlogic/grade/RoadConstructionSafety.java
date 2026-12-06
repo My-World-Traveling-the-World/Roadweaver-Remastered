@@ -20,12 +20,8 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.BlockTags;
-import net.minecraft.tags.FluidTags;
-import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -87,10 +83,6 @@ public final class RoadConstructionSafety {
     private static final int MAX_CROSS_SECTION_FILL_DEPTH = 5;
     private static final int MAX_SHOULDER_DEPTH = 5;
     private static final int RUNTIME_BRIDGE_CHUNK_RADIUS = 5;
-    private static final int MAX_WATER_SCAN_DEPTH = 128;
-    /** 水深逐格下探的硬上界（判据上限可配 1..4，这里留足余量；超出部分由判据拒绝）。 */
-    private static final int MAX_WATER_DEPTH_SCAN = 8;
-    private static final int MAX_WATER_ROOF_THICKNESS = 8;
     private static final ConcurrentHashMap<RuntimeBridgeKey, List<RuntimeRange>> RUNTIME_BRIDGES =
             new ConcurrentHashMap<>();
 
@@ -220,6 +212,21 @@ public final class RoadConstructionSafety {
     /** 铺材前限制挖填量，避免局部列绕过路基预算。 */
     public static GradePreparation prepareRoadGrade(WorldGenLevel world, RoadData road,
             BlockPos center, List<BlockPos> positions, int[] profile, int[] terrain) {
+        return prepareRoadGrade(world, road, center, positions, profile, terrain, null);
+    }
+
+    /** 完整横断面保留中心挖填分类，落块只交给当前区块，避免侧列换块后改变施工上限。 */
+    public static GradePreparation prepareRoadGrade(WorldGenLevel world, RoadData road,
+            BlockPos center, List<BlockPos> positions, int[] profile, int[] terrain, ChunkPos currentChunk) {
+        return prepareRoadGrade(world, road, center, positions, profile, terrain, currentChunk,
+                currentChunk == null ? null : net.shiroha233.roadweaver.pathlogic.construction.OriginalConstructionTerrain
+                        .source(world.getLevel()));
+    }
+
+    /** 原始中心列决定既有5/8格侧填许可，实地逐列预检和当前块写入仍按现状执行。 */
+    public static GradePreparation prepareRoadGrade(WorldGenLevel world, RoadData road,
+            BlockPos center, List<BlockPos> positions, int[] profile, int[] terrain, ChunkPos currentChunk,
+            java.util.function.IntBinaryOperator originalHeight) {
         if (!matching(positions, profile, terrain)) {
             return GradePreparation.failure("invalid-cross-section", null, 0);
         }
@@ -241,16 +248,28 @@ public final class RoadConstructionSafety {
         }
         int centerCutDepth = Math.max(0, terrain[centerIndex] - profile[centerIndex]);
         int centerFillDepth = Math.max(0, profile[centerIndex] - terrain[centerIndex]);
+        int allowanceCutDepth = centerCutDepth;
+        int allowanceFillDepth = centerFillDepth;
+        if (originalHeight != null) {
+            var centerColumn = positions.get(centerIndex);
+            int original = originalHeight.applyAsInt(centerColumn.getX(), centerColumn.getZ());
+            int originalCut = Math.max(0, original - profile[centerIndex]);
+            int originalFill = Math.max(0, profile[centerIndex] - original);
+            // 原始列只恢复本就合法的短挖填许可。超限来源不能扩大侧填，也不能代替当前实块的中心上限。
+            boolean originalExtended = isExtendedCenterGrade(originalCut, originalFill);
+            allowanceCutDepth = originalExtended ? originalCut : 0;
+            allowanceFillDepth = originalExtended ? originalFill : 0;
+        }
         // The route planner has already selected the longitudinal grade. A
         // short six-to-eight-block cut/fill on an otherwise ordinary surface
         // road is a construction pass, not a route failure. The old neighbor
         // target check rejected valid continuous slopes whenever the sampled
         // station spacing or a repaired profile differed by one extra block.
-        boolean extendedCenterGrade = isExtendedCenterGrade(centerCutDepth, centerFillDepth);
+        boolean extendedCenterGrade = isExtendedCenterGrade(allowanceCutDepth, allowanceFillDepth);
         // A wall centre is a construction boundary, not a route failure. Its own depth must not
         // make an ordinary side column fail the whole station.
-        int stationCenterCutDepth = wallColumn[centerIndex] ? 0 : centerCutDepth;
-        int stationCenterFillDepth = wallColumn[centerIndex] ? 0 : centerFillDepth;
+        int stationCenterCutDepth = wallColumn[centerIndex] ? 0 : allowanceCutDepth;
+        int stationCenterFillDepth = wallColumn[centerIndex] ? 0 : allowanceFillDepth;
         if (!wallColumn[centerIndex]
                 && centerCutDepth > MAX_CUT_DEPTH && centerCutDepth > MAX_LOCAL_CENTER_CUT_DEPTH) {
             BlockPos centerColumn = positions.get(centerIndex);
@@ -317,7 +336,7 @@ public final class RoadConstructionSafety {
                         continue;
                     }
                     BlockState state = world.getBlockState(volume);
-                    if (isWaterState(state)) {
+                    if (ConstructionWaterObservation.isWaterState(state)) {
                         return GradePreparation.failure("water-in-fill-volume", volume, depth);
                     }
                     if (isProtectedPreparedBlock(world, volume, road)) {
@@ -328,6 +347,8 @@ public final class RoadConstructionSafety {
         }
         for (int i = 0; i < positions.size(); i++) {
             BlockPos column = positions.get(i);
+            if (currentChunk != null && column != null
+                    && (column.getX() >> 4 != currentChunk.x || column.getZ() >> 4 != currentChunk.z)) continue;
             if (column == null || hasWatercourseNearby(world, column) || wallColumn[i]) continue;
             int target = profile[i];
             int original = terrain[i];
@@ -728,7 +749,7 @@ public final class RoadConstructionSafety {
                 column.getX(), fromY, column.getZ())) return;
         for (int y = fromY; y < targetY; y++) {
             BlockPos pos = new BlockPos(column.getX(), y, column.getZ());
-            if (isWaterState(world.getBlockState(pos))
+            if (ConstructionWaterObservation.isWaterState(world.getBlockState(pos))
                     || isVerifiedPreparedStructureBlock(world, pos, road)) return;
         }
         for (int y = fromY; y < targetY; y++) {
@@ -855,69 +876,18 @@ public final class RoadConstructionSafety {
     }
 
     private static int waterSurfaceY(WorldGenLevel world, BlockPos pos) {
-        return observeWater(world, pos).surfaceY();
+        return ConstructionWaterObservation.observe(world, pos).surfaceY();
     }
 
     private static int waterOverhead(WorldGenLevel world, BlockPos pos) {
-        WaterObservation observation = observeWater(world, pos);
+        var observation = ConstructionWaterObservation.observe(world, pos);
         return observation.surfaceY() < world.getMinBuildHeight()
                 ? Integer.MAX_VALUE
                 : Math.max(0, observation.topY() - observation.surfaceY());
     }
 
-    private static WaterObservation observeWater(WorldGenLevel world, BlockPos pos) {
-        try {
-            int top = Math.max(
-                    world.getHeight(Heightmap.Types.WORLD_SURFACE_WG, pos.getX(), pos.getZ()),
-                    world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, pos.getX(), pos.getZ())) - 1;
-            int lower = Math.max(world.getMinBuildHeight(), top - MAX_WATER_SCAN_DEPTH);
-            int roofThickness = 0;
-            boolean openBelowRoof = false;
-            for (int y = Math.min(top, world.getMaxBuildHeight() - 1); y >= lower; y--) {
-                BlockState state = world.getBlockState(new BlockPos(pos.getX(), y, pos.getZ()));
-                if (isWaterState(state)) {
-                    int depth = 0;
-                    // 扫描上界与「涵洞水深上限」解耦：那是个可配值（1..4），
-                    // 若拿它当扫描上界，配成 4 时这里仍只扫到 3 层 ⇒ 报回的 depth 偏小、
-                    // 可能把「实际深 5 层」误报成 3 层从而通过判据。
-                    // 用一个足够大的固定上界，超限的部分由判据负责拒绝。
-                    for (int waterY = y; waterY >= world.getMinBuildHeight()
-                            && depth <= MAX_WATER_DEPTH_SCAN; waterY--) {
-                        if (!isWaterState(world.getBlockState(new BlockPos(pos.getX(), waterY, pos.getZ())))) break;
-                        depth++;
-                    }
-                    return new WaterObservation(y, depth, top);
-                }
-                if (state.isAir() || !state.getFluidState().isEmpty()) {
-                    if (!state.getFluidState().isEmpty()) return WaterObservation.NONE;
-                    openBelowRoof = true;
-                    continue;
-                }
-                if (state.blocksMotion()) {
-                    if (openBelowRoof || ++roofThickness > MAX_WATER_ROOF_THICKNESS) {
-                        return WaterObservation.NONE;
-                    }
-                }
-            }
-            return WaterObservation.NONE;
-        } catch (RuntimeException ignored) {
-            return WaterObservation.NONE;
-        }
-    }
-
     private static int waterDepth(WorldGenLevel world, BlockPos pos) {
-        return observeWater(world, pos).depth();
-    }
-
-    private static boolean isWaterState(BlockState state) {
-        if (state == null) return false;
-        var fluid = state.getFluidState();
-        if (fluid.isEmpty()) return false;
-        if (fluid.is(FluidTags.WATER)) return true;
-        ResourceLocation blockId = BuiltInRegistries.BLOCK.getKey(state.getBlock());
-        ResourceLocation fluidId = BuiltInRegistries.FLUID.getKey(fluid.getType());
-        return (blockId != null && blockId.getNamespace().contains("stream"))
-                || (fluidId != null && fluidId.getNamespace().contains("stream"));
+        return ConstructionWaterObservation.observe(world, pos).depth();
     }
 
 
@@ -966,8 +936,4 @@ public final class RoadConstructionSafety {
 
     private record RuntimeRange(int start, int end) { }
 
-    private record WaterObservation(int surfaceY, int depth, int topY) {
-        private static final WaterObservation NONE =
-                new WaterObservation(Integer.MIN_VALUE, 0, Integer.MIN_VALUE);
-    }
 }

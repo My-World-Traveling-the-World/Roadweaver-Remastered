@@ -1,0 +1,103 @@
+/* 文件职责：按已保存跨度懒建隧道本站施工列，统一索引、区块触达与封水玻璃的潜在占地。 */
+package net.shiroha233.roadweaver.pathlogic.tunnel;
+
+import java.util.BitSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.function.Consumer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.ChunkPos;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.SpanType;
+
+/** 只读持久化几何，不查询世界、覆土或现场洞口角色。 */
+public final class TunnelConstructionFootprint {
+    private final List<RoadSegmentPlacement> stations;
+    private final List<BlockPos> centers;
+    private final int[] heights;
+    private final BitSet tunnel;
+    private final BitSet skipped;
+
+    private TunnelConstructionFootprint(RoadData road) {
+        stations = road.roadSegmentList();
+        centers = stations.stream().map(RoadSegmentPlacement::middlePos).toList();
+        // 旧档缺少定高时仍可索引XZ；占位高度只供断面水平投影，不能作为施工定高交付。
+        heights = road.targetY().size() == stations.size()
+                ? road.targetY().stream().mapToInt(Integer::intValue).toArray() : new int[stations.size()];
+        tunnel = new BitSet(stations.size());
+        skipped = new BitSet(stations.size());
+        for (var span : road.spans()) {
+            var type = span.type();
+            if (type != SpanType.TUNNEL && type != SpanType.TUNNEL_JUNCTION
+                    && type != SpanType.NETWORK_REUSE && type != SpanType.PROTECTED_GAP) continue;
+            int first = PlannedSectionBuilder.indexOf(centers, span.start());
+            int last = PlannedSectionBuilder.indexOf(centers, span.end());
+            if (first < 0 || last < 0) continue;
+            var mask = type == SpanType.NETWORK_REUSE || type == SpanType.PROTECTED_GAP ? skipped : tunnel;
+            mask.set(Math.min(first, last), Math.max(first, last) + 1);
+        }
+        tunnel.andNot(skipped);
+    }
+
+    public static TunnelConstructionFootprint of(RoadData road) {
+        return new TunnelConstructionFootprint(road);
+    }
+
+    public boolean stationTouchesChunk(int station, ChunkPos chunk) {
+        return stationTouchesChunk(station, chunk, false);
+    }
+
+    /** 编译器已确认的跨道路洞内路口也复用同一断面，显式缺口和借道归属仍优先。 */
+    public boolean stationTouchesChunk(int station, ChunkPos chunk, boolean forceTunnelJunction) {
+        var section = section(station, forceTunnelJunction);
+        if (section == null) return false;
+        for (var column : constructionColumns(section)) {
+            if ((column.getX() >> 4) == chunk.x && (column.getZ() >> 4) == chunk.z) return true;
+        }
+        return false;
+    }
+
+    public PlannedSection section(int station, boolean forceTunnelJunction) {
+        if (station < 0 || station >= stations.size() || skipped.get(station)
+                || !forceTunnelJunction && !tunnel.get(station)) return null;
+        // 断面只在本站确实进入索引或区块筛选时构造，避免每个邻块先算整条路的全部洞壳。
+        return PlannedSectionBuilder.plannedSection(stations.get(station), station, centers, heights, station);
+    }
+
+    /** 现场是否有水尚未确定，索引须先覆盖封水和观景玻璃可能落块的列。 */
+    public static List<BlockPos> constructionColumns(PlannedSection section) {
+        if (section == null) return List.of();
+        var columns = new LinkedHashMap<Long, BlockPos>();
+        for (var column : section.shell()) columns.putIfAbsent(PlannedSectionBuilder.xzKey(column), column);
+        for (var interior : section.interior()) {
+            for (var direction : Direction.Plane.HORIZONTAL) {
+                var column = interior.relative(direction);
+                columns.putIfAbsent(PlannedSectionBuilder.xzKey(column), column);
+            }
+        }
+        for (var wall : section.walls()) {
+            var nearest = RoadTunnelBuilder.nearestInterior(wall, section.interior());
+            if (nearest == null) continue;
+            int dx = Integer.compare(wall.getX() - nearest.getX(), 0);
+            int dz = Integer.compare(wall.getZ() - nearest.getZ(), 0);
+            if (dx == 0 && dz == 0) dx = 1;
+            for (int outward = 0; outward <= RoadTunnelBuilder.DOME_RADIUS; outward++) {
+                var column = wall.offset(dx * outward, 0, dz * outward);
+                columns.putIfAbsent(PlannedSectionBuilder.xzKey(column), column);
+            }
+        }
+        return List.copyOf(columns.values());
+    }
+
+    public void visitStationColumns(int station, boolean forceTunnelJunction, Consumer<BlockPos> visitor) {
+        constructionColumns(section(station, forceTunnelJunction)).forEach(visitor);
+    }
+
+    public void visitColumns(Consumer<BlockPos> visitor) {
+        for (int station = tunnel.nextSetBit(0); station >= 0; station = tunnel.nextSetBit(station + 1)) {
+            visitStationColumns(station, false, visitor);
+        }
+    }
+}

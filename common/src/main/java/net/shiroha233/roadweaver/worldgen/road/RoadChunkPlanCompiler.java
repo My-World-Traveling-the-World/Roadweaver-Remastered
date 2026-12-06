@@ -12,6 +12,7 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.persistence.chunk.RoadFingerprint;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionFootprint;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -160,6 +161,8 @@ public final class RoadChunkPlanCompiler {
                     road, placements, tunnelMask, tunnelJunctions);
             int[] allTunnelJunctions = mergeMarkedIndices(tunnelJunctionMask, externalTunnelJunctions);
             boolean[] allTunnelJunctionMask = booleanMask(placements.size(), allTunnelJunctions);
+            var tunnelFootprint = tunnelMask != null || allTunnelJunctions.length > 0
+                    ? TunnelConstructionFootprint.of(road) : null;
             List<Integer> localIndices = new ArrayList<>();
             int chunkMinX = chunkPos.getMinBlockX();
             int chunkMinZ = chunkPos.getMinBlockZ();
@@ -194,6 +197,10 @@ public final class RoadChunkPlanCompiler {
                     // adjacent chunks while their connecting edge passes through
                     // this one, and the raster pass stamps by edge.
                     boolean touches = RoadChunkIntersection.intersectsChunk(placement, chunkMinX, chunkMinZ, chunkMaxX, chunkMaxZ, featureMargin);
+                    // 洞壳可独自跨进邻块，该块也必须拿到施工站，才能按区块补齐侧壁和洞顶。
+                    if (!touches && ((tunnelMask != null && tunnelMask[i]) || allTunnelJunctionMask[i])) {
+                        touches = tunnelFootprint.stationTouchesChunk(i, chunkPos, allTunnelJunctionMask[i]);
+                    }
                     if (!touches && i > 0 && placements.get(i - 1) != null) {
                         touches = RoadChunkIntersection.segmentIntersectsChunk(placements.get(i - 1).middlePos(),
                                 placement.middlePos(), chunkMinX - featureMargin, chunkMinZ - featureMargin,

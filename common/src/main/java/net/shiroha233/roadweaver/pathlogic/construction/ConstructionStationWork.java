@@ -16,6 +16,8 @@ import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkSlice;
+import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionFootprint;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.*;
@@ -60,6 +62,7 @@ public final class ConstructionStationWork implements java.util.function.IntCons
     private final RandomSource random;
     private final Map<Integer,String> refusals;
     private BitSet builtBridgeStations;
+    private TunnelConstructionFootprint tunnelFootprint;
     public ConstructionStationWork(Inputs inputs, ConstructionSliceState state,
             ConstructionStationAccess access, IntPredicate claim, Set<Decoration> decorations,
             RandomSource random, Map<Integer,String> refusals) {
@@ -113,8 +116,16 @@ public final class ConstructionStationWork implements java.util.function.IntCons
             int segmentIndex = Math.max(0, Math.min(segments.size() - 2, i));
             boolean centerOwned = contains(currentChunk, middle);
             boolean templateBridgeCandidate = bridgeEnabled && isBridge[i];
-            if (!centerOwned && !templateBridgeCandidate)
-                return;
+            if (!centerOwned && !templateBridgeCandidate) {
+                boolean localPavement = segments.get(i).positions().stream().anyMatch(pos -> contains(currentChunk, pos));
+                if (!localPavement) {
+                    // 同一施工事务的定稿不变，洞壳索引只建一次，避免每个邻块站重复扫描整路。
+                    if (tunnelFootprint == null) {
+                        tunnelFootprint = TunnelConstructionFootprint.of(data);
+                    }
+                    if (!tunnelFootprint.stationTouchesChunk(i, currentChunk, slice.isTunnelJunction(i))) return;
+                }
+            }
             if (!claim.test(i))
                 return;
 
@@ -194,57 +205,63 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                 }
                 if (builtBridgeStations != null) builtBridgeStations.set(i);
             } else {
-                access.tunnel( data, seg, i, middlePositions, baseYArr,
-                        slice.isTunnelJunction(i), tunnel -> {
-                    if (tunnel.blocked()) {
-                        if (tunnel.protectedGap()) {
-                            // One genuinely hard-protected volume (confirmed
-                            // structure block, bedrock, block entity, reserved
-                            // trunk, sanctuary) stops excavation at exactly
-                            // this station. Skip it as an explicit protected
-                            // gap: the span keeps building as a tunnel around
-                            // it, the chunk completes, and the backfill loop
-                            // never retries it.
-                            LOGGER.warn("【隧道站点按保护缺口跳过，跨度仍保持隧道类型】 " + "RoadWeaver tunnel station skipped as PROTECTED_GAP road={} segment={} pos={} action=skip_station span_stays_tunnel",
-                                    data != null && data.hasOwnerPair()
-                                            ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown",
-                                    i, middle);
-                            // 隧道预检只返回拒建计划，不写存档；统一交回区块事务叠加缺口并重编译。
-                            refusals.putIfAbsent(i, "protected-tunnel-volume");
-                            state.refuse(i);
+                try {
+                    access.tunnel( data, seg, i, middlePositions, baseYArr,
+                            slice.isTunnelJunction(i), tunnel -> {
+                        if (tunnel.blocked()) {
+                            if (tunnel.protectedGap()) {
+                                // One genuinely hard-protected volume (confirmed
+                                // structure block, bedrock, block entity, reserved
+                                // trunk, sanctuary) stops excavation at exactly
+                                // this station. Skip it as an explicit protected
+                                // gap: the span keeps building as a tunnel around
+                                // it, the chunk completes, and the backfill loop
+                                // never retries it.
+                                LOGGER.warn("【隧道站点按保护缺口跳过，跨度仍保持隧道类型】 " + "RoadWeaver tunnel station skipped as PROTECTED_GAP road={} segment={} pos={} action=skip_station span_stays_tunnel",
+                                        data != null && data.hasOwnerPair()
+                                                ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown",
+                                        i, middle);
+                                // 隧道预检只返回拒建计划，不写存档；统一交回区块事务叠加缺口并重编译。
+                                refusals.putIfAbsent(i, "protected-tunnel-volume");
+                                state.refuse(i);
+                                state.fail();
+                                releaseClaim.accept(i);
+                                return;
+                            }
+                            // 拒建站保持原定稿。按地表高程落块会把洞身接成断崖，还可能碰到计划外建筑。
+                            if (tunnel.refusalReason() != null) {
+                                refusals.putIfAbsent(i, tunnel.refusalReason());
+                                state.refuse(i);
+                            }
                             state.fail();
                             releaseClaim.accept(i);
                             return;
                         }
-                        // 拒建站保持原定稿。按地表高程落块会把洞身接成断崖，还可能碰到计划外建筑。
-                        if (tunnel.refusalReason() != null) {
-                            refusals.putIfAbsent(i, tunnel.refusalReason());
-                            state.refuse(i);
+                        SegmentPaver.SegmentGrade grade = access.grade( seg, i, middlePositions, baseYArr, tunnel.active(),
+                                spanMasks.preserveGradeAt(i), currentChunk);
+                        // 所有隧道共用半格铺面，观景封护在同一完整路基外施工。
+                        boolean paved = access.pave( data, seg, i, middlePositions, baseYArr, grade,
+                                roadType, materials, slabMaterials, random, cfg, refusals,
+                                tunnel.portal(), tunnel.active(), currentChunk);
+                        if (!paved) {
+                            if (refusals.containsKey(i)) state.refuse(i);
+                            state.fail();
+                            // 同次缺口重放仍须重验失败站，不能让此前认领吞掉岩浆等未完工原因。
+                            releaseClaim.accept(i);
+                            // Do not apply a tunnel shell after its road deck or
+                            // clearance preflight failed. That created orphaned
+                            // tunnel mouths/platforms and disconnected routes.
+                            return;
                         }
-                        state.fail();
-                        releaseClaim.accept(i);
-                        return;
-                    }
-                    SegmentPaver.SegmentGrade grade = access.grade( seg, i, middlePositions, baseYArr, tunnel.active(),
-                            spanMasks.preserveGradeAt(i));
-                    // 所有隧道共用半格铺面，观景封护在同一完整路基外施工。
-                    boolean paved = access.pave( data, seg, i, middlePositions, baseYArr, grade,
-                            roadType, materials, slabMaterials, random, cfg, refusals,
-                            tunnel.portal(), tunnel.active());
-                    if (!paved) {
-                        if (refusals.containsKey(i)) state.refuse(i);
-                        state.fail();
-                        // 同次缺口重放仍须重验失败站，不能让此前认领吞掉岩浆等未完工原因。
-                        releaseClaim.accept(i);
-                        // Do not apply a tunnel shell after its road deck or
-                        // clearance preflight failed. That created orphaned
-                        // tunnel mouths/platforms and disconnected routes.
-                        return;
-                    }
-                    access.apply(tunnel);
-                });
+                        access.apply(tunnel, currentChunk);
+                    }, currentChunk);
+                } catch (RoadChunkPlan.Deferred unavailable) {
+                    // 临时依赖不可读不得进入永久拒单台账，原事务重入时仅重验未完成站。
+                    releaseClaim.accept(i);
+                    throw unavailable;
+                }
 
-                if (cfg.roadAppearance().roadSignsEnabled()) {
+                if (centerOwned && cfg.roadAppearance().roadSignsEnabled()) {
                     access.bankSign(
                             decorations,
                             averaged,

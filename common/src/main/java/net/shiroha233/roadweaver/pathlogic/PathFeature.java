@@ -397,7 +397,10 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             return true;
         }
 
-        RoadData data = slice.road();
+        // 正常旧NBT已由存储层归一；直接传入空target_y的兼容调用也须给各块同一整路剖面。
+        RoadData data = slice.road().targetY().size() == slice.road().roadSegmentList().size() ? slice.road()
+                : constructionProfile(slice.road(), cfg, averagingRadius,
+                        net.shiroha233.roadweaver.pathlogic.construction.OriginalConstructionTerrain.source(server));
         long roadFingerprint = slice.fingerprint();
         RefusalAccumulator refusalSink = refusals.computeIfAbsent(roadFingerprint,
                 ignored -> new RefusalAccumulator(slice.source().road(), roadFingerprint));
@@ -531,6 +534,20 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                     roadFingerprint, currentChunk, tunnelStations, tunnelJunctionStations, segments.size());
         }
         return state.completed();
+    }
+
+    static RoadData constructionProfile(RoadData road, ModConfig cfg, int averagingRadius,
+            java.util.function.IntBinaryOperator originalHeight) {
+        var segments = road.roadSegmentList();
+        if (road.targetY().size() == segments.size()) return road;
+        var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
+        var profile = HeightProfileService.buildOriginal(centers, averagingRadius,
+                cfg.slopeLimitEnabled(), cfg.maxSlopeStepPerTwoSegments(), originalHeight);
+        var heights = Arrays.stream(profile.smoothedY()).boxed().toList();
+        LOGGER.info("【兼容无定稿高程调用，按整路原始中心列共用剖面】 [ROAD-CONSTRUCTION-PROFILE] stations={} owners={}->{} source=original",
+                segments.size(), road.ownerA2dKey(), road.ownerB2dKey());
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                segments, road.spans(), heights, road.ownerA2dKey(), road.ownerB2dKey());
     }
 
 

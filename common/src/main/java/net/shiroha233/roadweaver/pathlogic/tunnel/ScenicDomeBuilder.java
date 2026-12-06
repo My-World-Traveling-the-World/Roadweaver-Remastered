@@ -158,6 +158,11 @@ final class ScenicDomeBuilder {
 
     static void placeScenicDome(WorldGenLevel world, TunnelPlan plan, TunnelBoreFootprint bore,
                                         BlockPos spanStart, double spanLength) {
+        placeScenicDome(world, plan, bore, spanStart, spanLength, null);
+    }
+
+    static void placeScenicDome(WorldGenLevel world, TunnelPlan plan, TunnelBoreFootprint bore,
+            BlockPos spanStart, double spanLength, net.minecraft.world.level.ChunkPos currentChunk) {
         if (world == null || plan == null) return;
         int sealedFloors = 0;
         int optionalShellSkipped = 0;
@@ -165,6 +170,7 @@ final class ScenicDomeBuilder {
         int firstRoadStation = -1;
         BlockPos firstFloor = null;
         for (var column : plan.interior()) {
+            if (!net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, column)) continue;
             var floor = column.below();
             // 扩列没有经过铺路器。上坡底板下的水源会沿相邻低断面回灌，不能只排空脚面及以上。
             if (!TunnelReadTiming.block(world, floor).getFluidState().is(FluidTags.WATER)
@@ -199,6 +205,7 @@ final class ScenicDomeBuilder {
             // arch.
             for (int outward = 0; outward <= DOME_RADIUS; outward++) {
                 BlockPos column = wall.offset(dx * outward, 0, dz * outward);
+                if (!net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, column)) continue;
                 int top = DOME_SPRING + ScenicGlassShell.archRise(outward);
                 for (int dy = 0; dy <= top; dy++) {
                     BlockPos glassPos = column.above(dy);
