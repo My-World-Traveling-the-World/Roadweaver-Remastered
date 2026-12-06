@@ -23,6 +23,76 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 直接测生产编排的输入与产物，尤其异常分支不能丢掉已采集的硬约束。 */
 class TargetProfileSolverTest {
     @Test
+    void fixedCorridorProposalIsLazyAndStillNeedsPhysicalTunnelPermission() {
+        int[] terrain = {80, 88, 120, 88, 80};
+        int[] seed = {80, 80, 80, 80, 80};
+        var centers = java.util.stream.IntStream.range(0, terrain.length)
+                .mapToObj(i -> new BlockPos(i, terrain[i], 0)).toList();
+        boolean[] pinned = {true, false, false, false, true};
+        int[] pin = {80, 0, 0, 0, 80};
+        var constraints = new ProfileDpSource.Constraints(pin, null, 8, null, pinned);
+        var proposals = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.function.Supplier<int[]> proposal = () -> {
+            proposals.incrementAndGet();
+            return seed;
+        };
+        java.util.function.Function<List<Integer>, boolean[]> tunnels = preview -> {
+            var selected = new boolean[terrain.length];
+            if (preview.get(1) <= 80 && preview.get(2) <= 112 && preview.get(3) <= 80) {
+                selected[1] = selected[2] = selected[3] = true;
+            }
+            return selected;
+        };
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
+                terrain, null, 5, 4, 1, 1, constraints, tunnels));
+        var result = TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, constraints,
+                null, null, false, null, null, proposal, tunnels, centers).orElseThrow();
+        assertEquals(1, proposals.get(), "普通严格修复失败后只生成一次固定走廊候选");
+        assertEquals(80, result[0]);
+        assertEquals(80, result[4]);
+        assertTrue(result[1] <= 80 && result[3] <= 80, "获准洞身仍满足真实覆土");
+        assertEquals(0, ProfileFallback.violations(result, 1, 1));
+        assertArrayEquals(new int[]{80, 88, 120, 88, 80}, terrain, "候选不能代替真实地形输入");
+        assertArrayEquals(new int[]{80, 80, 80, 80, 80}, seed);
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
+                terrain, null, 5, 4, 1, 1, constraints, null, null, false, null, null, proposal,
+                ignored -> new boolean[terrain.length], centers), "没有物理洞身许可时不能直接交付旧数组");
+        var flat = new int[]{80, 80, 80, 80, 80};
+        int previousCalls = proposals.get();
+        assertTrue(TargetProfileRepair.solveForRoad(flat, null, 5, 4, 1, 1, constraints,
+                null, null, false, null, null, proposal, tunnels, centers).isPresent());
+        assertEquals(previousCalls, proposals.get(), "普通方案已通过时无需重复整段调坡");
+    }
+
+    @Test
+    void fixedCorridorProposalKeepsRealPinsDecksAndShortDryCrossings() {
+        int[] terrain = {80, 88, 120, 88, 80};
+        boolean[] pinned = {true, false, false, false, true};
+        int[] pin = {80, 0, 0, 0, 80};
+        int[] seed = {80, 80, 80, 80, 80};
+        java.util.function.Function<List<Integer>, boolean[]> tunnels = preview -> preview.get(1) <= 80 && preview.get(3) <= 80
+                ? new boolean[]{false, true, true, true, false} : new boolean[terrain.length];
+        var constraints = new ProfileDpSource.Constraints(pin, null, 8, null, pinned);
+        var shortCrossing = new boolean[]{false, false, true, false, false};
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
+                terrain, null, 5, 4, 1, 1, constraints, null, null, false, null, shortCrossing,
+                () -> seed, tunnels, null), "短干跨没有水位下界也不能被深洞候选取代");
+        int[] deckFloor = {Integer.MIN_VALUE, Integer.MIN_VALUE, 100, Integer.MIN_VALUE, Integer.MIN_VALUE};
+        var deck = new ProfileDpSource.Constraints(pin, null, 8, deckFloor, pinned);
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
+                terrain, null, 5, 4, 1, 1, deck, null, null, false, null, null,
+                () -> seed, tunnels, null), "固定走廊候选仍须服从桥面净空下界");
+        var innerPin = pin.clone();
+        var innerFixed = pinned.clone();
+        innerPin[1] = 81;
+        innerFixed[1] = true;
+        var coveredPin = new ProfileDpSource.Constraints(innerPin, null, 8, null, innerFixed);
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
+                terrain, null, 5, 4, 1, 1, coveredPin, null, null, false, null, null,
+                () -> seed, tunnels, null), "候选覆土与真实主路锁高互斥时必须拒绝");
+    }
+
+    @Test
     void newlyPlannedWholeBlockGradesReachTheSolverOnlyAtTheirMarkedStations() {
         int[] ground = {64, 64, 64, 65, 66, 67, 67, 67, 67};
         var centers = java.util.stream.IntStream.range(0, ground.length)

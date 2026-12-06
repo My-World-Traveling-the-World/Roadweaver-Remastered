@@ -1,4 +1,4 @@
-/* 文件职责：保留显式旧模式的剖面编排，顺序与端点锁契约不随拆分改变。 */
+/* 文件职责：保留旧模式编排，并为新版严格求解提供无世界副作用的整段调坡候选。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
 // 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
@@ -28,6 +28,27 @@ final class LegacyTargetProfile {
         void crossing(int[] profile);
         int[] undersea(int[] profile);
     }
+
+    /** 候选只改变本次副本；旧接坡能力须经过新版覆土、锁高和全幅验收后才能发布。 */
+    static int[] proposeMountainProfile(int[] initial, Stations stations,
+            RoadGenerationConfig cfg, BoundaryLocks locks) {
+        if (initial.length == 0) return initial.clone();
+        int[] proposed = proactiveTunnelProfile(initial.clone(), stations, cfg);
+        // 主动入山末次平滑不携带钉高掩码，先恢复原钉高，避免把草稿误当成端点新协议。
+        for (int i = 0; i < proposed.length; i++) {
+            if (stations.pinnedMask()[i]) proposed[i] = initial[i];
+        }
+        applyBoundaryGrades(proposed, locks, locks.startVillage() || locks.startUnknown(),
+                locks.endVillage() || locks.endUnknown());
+        proposed = SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(
+                proposed, stations.isCrossing(), cfg.maxSlopeStepPerTwoSegments(), stations.pinnedMask(),
+                SlopeContinuityEnforcer.configuredStationSpacing(stations.centers()));
+        // 共享接近段包含不止端点一站，整段平滑后仍按原协议重座，由严格求解判断能否接坡。
+        applyBoundaryGrades(proposed, locks, stations.pinnedMask()[0],
+                stations.pinnedMask()[proposed.length - 1]);
+        return proposed;
+    }
+
     static int[] apply(int[] initial, Stations stations, List<RoadSpan> spans,
                        RoadGenerationConfig cfg, BoundaryLocks locks,
                        StructureConnection connection, WorldPasses passes) {
@@ -36,30 +57,11 @@ final class LegacyTargetProfile {
         int n = centers.size();
         int[] terrainY = stations.terrainY();
         boolean[] isCrossing = stations.isCrossing(), tunnelMask = stations.tunnelMask(), pinnedMask = stations.pinnedMask();
-        List<SpanRange> crossingRanges = stations.crossingRanges();
         boolean structureGradesLocked = locks.structureGradesLocked();
         boolean startVillage = locks.startVillage(), endVillage = locks.endVillage();
         boolean startUnknown = locks.startUnknown(), endUnknown = locks.endUnknown();
-        int[] startSharedProfile = locks.startSharedProfile(), endSharedProfile = locks.endSharedProfile();
         int startBoundary = locks.startBoundary(), endBoundary = locks.endBoundary();
-        int[] tunnelProfile;
-        if (crossingRanges.isEmpty()) {
-            tunnelProfile = RoadGradePlanner.applyProactiveTunnelProfile(
-                    smoothed, terrainY, isCrossing,
-                    cfg.slopeLimitEnabled(), cfg.maxSlopeStepPerTwoSegments(), pinnedMask);
-        } else {
-            // 河岸附近仍保留地面爬坡，避免桥与隧道交替交织；护栏只影响主动选隧道。
-            final int riversideTunnelGuard = Math.max(2, cfg.bridgeRampSegments() + 4);
-            boolean[] tunnelGuard = isCrossing.clone();
-            for (SpanRange range : crossingRanges) {
-                int from = Math.max(0, range.start() - riversideTunnelGuard);
-                int to = Math.min(n - 1, range.end() + riversideTunnelGuard);
-                for (int k = from; k <= to; k++) tunnelGuard[k] = true;
-            }
-            tunnelProfile = RoadGradePlanner.applyProactiveTunnelProfile(
-                    smoothed, terrainY, tunnelGuard,
-                    cfg.slopeLimitEnabled(), cfg.maxSlopeStepPerTwoSegments(), pinnedMask);
-        }
+        int[] tunnelProfile = proactiveTunnelProfile(smoothed, stations, cfg);
         if (!Arrays.equals(smoothed, tunnelProfile)) {
             int changed = 0;
             for (int i = 0; i < smoothed.length; i++) {
@@ -69,25 +71,8 @@ final class LegacyTargetProfile {
                     changed, smoothed.length);
             smoothed = tunnelProfile;
         }
+        applyBoundaryGrades(smoothed, locks, startVillage || startUnknown, endVillage || endUnknown);
         if (structureGradesLocked) {
-            if (startVillage || startUnknown) {
-                if (startSharedProfile != null && startSharedProfile.length > 0) {
-                    applySharedApproachProfile(smoothed, 0, startSharedProfile);
-                } else if (startUnknown) {
-                    applyPreferCutBoundaryGrade(smoothed, 0, startBoundary);
-                } else {
-                    applySingleBoundaryGrade(smoothed, 0, startBoundary);
-                }
-            }
-            if (endVillage || endUnknown) {
-                if (endSharedProfile != null && endSharedProfile.length > 0) {
-                    applySharedApproachProfile(smoothed, smoothed.length - 1, endSharedProfile);
-                } else if (endUnknown) {
-                    applyPreferCutBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
-                } else {
-                    applySingleBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
-                }
-            }
             BlockPos startCross = connection.from();
             BlockPos endCross = connection.to();
             LOGGER.info("【建筑边界纵坡与端点高度已锁定】 " + "RoadWeaver structure boundary grades locked connection={}->{} startY={} endY={} "
@@ -114,27 +99,40 @@ final class LegacyTargetProfile {
         smoothed = RoadGradePlanner.removeSingleStationSpikes(smoothed, tunnelMask);
 
         // 后道闭合与去尖峰都可能改入口，末次重座必须晚于它们，避免锁高处留下断崖。
-        if (structureGradesLocked) {
-            if (pinnedMask[0]) {
-                if (startSharedProfile != null && startSharedProfile.length > 0) {
-                    applySharedApproachProfile(smoothed, 0, startSharedProfile);
-                } else if (startUnknown) {
-                    applyPreferCutBoundaryGrade(smoothed, 0, startBoundary);
-                } else {
-                    applySingleBoundaryGrade(smoothed, 0, startBoundary);
-                }
-            }
-            if (pinnedMask[n - 1]) {
-                if (endSharedProfile != null && endSharedProfile.length > 0) {
-                    applySharedApproachProfile(smoothed, n - 1, endSharedProfile);
-                } else if (endUnknown) {
-                    applyPreferCutBoundaryGrade(smoothed, n - 1, endBoundary);
-                } else {
-                    applySingleBoundaryGrade(smoothed, n - 1, endBoundary);
-                }
-            }
-        }
+        if (structureGradesLocked) applyBoundaryGrades(smoothed, locks, pinnedMask[0], pinnedMask[n - 1]);
 
         return smoothed;
+    }
+
+    private static int[] proactiveTunnelProfile(int[] initial, Stations stations, RoadGenerationConfig cfg) {
+        boolean[] tunnelGuard = stations.isCrossing();
+        if (!stations.crossingRanges().isEmpty()) {
+            // 河岸附近仍保留地面爬坡，不能因借用旧候选把桥头一起压成隧道。
+            int riversideTunnelGuard = Math.max(2, cfg.bridgeRampSegments() + 4);
+            tunnelGuard = tunnelGuard.clone();
+            for (SpanRange range : stations.crossingRanges()) {
+                int from = Math.max(0, range.start() - riversideTunnelGuard);
+                int to = Math.min(initial.length - 1, range.end() + riversideTunnelGuard);
+                for (int k = from; k <= to; k++) tunnelGuard[k] = true;
+            }
+        }
+        return RoadGradePlanner.applyProactiveTunnelProfile(initial, stations.terrainY(), tunnelGuard,
+                cfg.slopeLimitEnabled(), cfg.maxSlopeStepPerTwoSegments(), stations.pinnedMask());
+    }
+
+    private static void applyBoundaryGrades(int[] profile, BoundaryLocks locks, boolean start, boolean end) {
+        if (!locks.structureGradesLocked()) return;
+        if (start) applyBoundaryGrade(profile, 0, locks.startSharedProfile(), locks.startUnknown(), locks.startBoundary());
+        if (end) applyBoundaryGrade(profile, profile.length - 1, locks.endSharedProfile(), locks.endUnknown(), locks.endBoundary());
+    }
+
+    private static void applyBoundaryGrade(int[] profile, int endpoint, int[] shared, boolean unknown, int boundary) {
+        if (shared != null && shared.length > 0) {
+            applySharedApproachProfile(profile, endpoint, shared);
+        } else if (unknown) {
+            applyPreferCutBoundaryGrade(profile, endpoint, boundary);
+        } else {
+            applySingleBoundaryGrade(profile, endpoint, boundary);
+        }
     }
 }

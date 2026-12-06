@@ -31,10 +31,14 @@ class RouteEvidenceWiringTest {
         assertEquals("TargetProfileRepair.solveForRoad", call.getMethodSelect().toString());
         // 中心站携带精采后确定的洞内高程，物理选择器仍负责确认洞身。
         var arguments = call.getArguments();
-        assertEquals("plannedWholeStepPairs", arguments.get(arguments.size() - 4).toString(),
+        assertEquals("plannedWholeStepPairs", arguments.get(arguments.size() - 5).toString(),
                 "新候选的具体整格许可必须进入真实纵断面回调");
-        assertEquals("isCrossing", arguments.get(arguments.size() - 3).toString(),
+        assertEquals("isCrossing", arguments.get(arguments.size() - 4).toString(),
                 "整格许可必须排除完整桥涵和干跨，不能只传桥掩码");
+        var proposal = assertInstanceOf(LambdaExpressionTree.class, arguments.get(arguments.size() - 3));
+        var proposalCall = assertInstanceOf(MethodInvocationTree.class, proposal.getBody());
+        assertEquals("LegacyTargetProfile.proposeMountainProfile", proposalCall.getMethodSelect().toString(),
+                "严格修复失败后才生成固定走廊调坡候选，正常入口必须接到现有旧式能力");
         assertEquals("tunnelSelector", arguments.get(arguments.size() - 2).toString());
         assertEquals("centers", arguments.getLast().toString());
     }

@@ -262,6 +262,12 @@ public final class TargetYComputation {
         ProfileTerrainRecorder.record(
                 connection == null ? "?" : connection.from() + "->" + connection.to(), terrainY, isBridge);
         java.util.Optional<int[]> dpProfile;
+        int[] proposalInitial = smoothed.clone();
+        var proposalStations = new LegacyTargetProfile.Stations(centers, terrainY, isCrossing,
+                tunnelMask, pinnedMask, crossingRanges);
+        var proposalLocks = new LegacyTargetProfile.BoundaryLocks(structureGradesLocked,
+                startVillage, endVillage, startUnknown, endUnknown,
+                startSharedProfile, endSharedProfile, startBoundary, endBoundary);
         try {
             dpProfile = TargetProfileSolver.applyProfileSolver(level, centers, smoothed,
                 terrainY, isBridge, tunnelMask, pinnedMask, startBoundary, endBoundary,
@@ -269,7 +275,9 @@ public final class TargetYComputation {
                 // 留下实机重放需要的失败站与限制站，外层生成负责按连接汇总。
                 (heights, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
                          heights, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming, allowSteepApproach,
-                         plannedWholeStepPairs, isCrossing, tunnelSelector, centers),
+                         plannedWholeStepPairs, isCrossing,
+                         () -> LegacyTargetProfile.proposeMountainProfile(proposalInitial, proposalStations, cfg, proposalLocks),
+                         tunnelSelector, centers),
                         (station, clearance) -> TargetProfileSolver.deckFloorFromWater(
                                 footprintWater.applyAsInt(station), clearance),
                         shortDeckFloors);

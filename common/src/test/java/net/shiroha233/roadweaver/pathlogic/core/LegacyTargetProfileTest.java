@@ -65,6 +65,86 @@ class LegacyTargetProfileTest {
         assertEquals(List.of("crossing"), calls);
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 2, 3, 4, 5, 6, 7})
+    void mountainProposalLeavesEveryInputAvailableForStrictRevalidation(int scenario) {
+        Fixture f = fixture(scenario);
+        int[] initial = f.initial().clone(), terrain = f.stations().terrainY().clone();
+        boolean[] crossing = f.stations().isCrossing().clone(), tunnel = f.stations().tunnelMask().clone();
+        boolean[] pinned = f.stations().pinnedMask().clone();
+        var centers = List.copyOf(f.stations().centers());
+        var ranges = List.copyOf(f.stations().crossingRanges());
+        var spans = List.copyOf(f.spans());
+        int[] sharedStart = f.locks().startSharedProfile() == null ? null : f.locks().startSharedProfile().clone();
+        int[] sharedEnd = f.locks().endSharedProfile() == null ? null : f.locks().endSharedProfile().clone();
+
+        int[] proposed = LegacyTargetProfile.proposeMountainProfile(f.initial(), f.stations(), f.config(), f.locks());
+
+        assertNotSame(f.initial(), proposed);
+        assertEquals(initial.length, proposed.length);
+        assertArrayEquals(initial, f.initial());
+        assertArrayEquals(terrain, f.stations().terrainY());
+        assertArrayEquals(crossing, f.stations().isCrossing());
+        assertArrayEquals(tunnel, f.stations().tunnelMask());
+        assertArrayEquals(pinned, f.stations().pinnedMask());
+        assertEquals(centers, f.stations().centers());
+        assertEquals(ranges, f.stations().crossingRanges());
+        assertEquals(spans, f.spans());
+        assertArrayEquals(sharedStart, f.locks().startSharedProfile());
+        assertArrayEquals(sharedEnd, f.locks().endSharedProfile());
+        assertArrayEquals(proposed, LegacyTargetProfile.proposeMountainProfile(
+                f.initial(), f.stations(), f.config(), f.locks()));
+    }
+
+    @Test
+    void mountainProposalCutsIntoSustainedMassifWithoutMovingCrossingHeights() {
+        int[] terrain = {64, 64, 72, 84, 92, 94, 92, 84, 72, 64, 64};
+        var f = mountainFixture(terrain, 2);
+
+        int[] proposed = LegacyTargetProfile.proposeMountainProfile(f.initial(), f.stations(), f.config(), f.locks());
+
+        assertTrue(proposed[4] <= terrain[4] - 7);
+        assertTrue(proposed[5] <= terrain[5] - 7);
+        for (int i = 0; i < proposed.length; i++) assertTrue(proposed[i] <= terrain[i]);
+        f.stations().isCrossing()[4] = true;
+        f.stations().isCrossing()[5] = true;
+        f.stations().crossingRanges().add(new Road.SpanRange(4, 5, SpanType.BRIDGE));
+        int[] crossing = LegacyTargetProfile.proposeMountainProfile(f.initial(), f.stations(), f.config(), f.locks());
+        assertEquals(terrain[4], crossing[4]);
+        assertEquals(terrain[5], crossing[5]);
+    }
+
+    @Test
+    void mountainProposalRetainsInteriorPinAndSharedApproachAfterWholeLineSmoothing() {
+        Fixture f = fixture(5);
+        f.stations().pinnedMask()[6] = true;
+
+        int[] proposed = LegacyTargetProfile.proposeMountainProfile(f.initial(), f.stations(), f.config(), f.locks());
+
+        assertEquals(f.initial()[6], proposed[6]);
+        assertArrayEquals(new int[]{76, 75, 74}, Arrays.copyOfRange(proposed, 0, 3));
+        assertArrayEquals(new int[]{73, 74, 75}, Arrays.copyOfRange(proposed, 10, 13));
+    }
+
+    @Test
+    void unknownBoundaryProposalRearrangesApproachBeyondNinetySixStations() {
+        int[] terrain = new int[241];
+        Arrays.fill(terrain, 110);
+        Fixture f = mountainFixture(terrain, 1);
+        f.stations().pinnedMask()[0] = true;
+        var locks = new LegacyTargetProfile.BoundaryLocks(true, false, false, true, false,
+                null, null, -8, 110);
+
+        int[] proposed = LegacyTargetProfile.proposeMountainProfile(f.initial(), f.stations(), f.config(), locks);
+
+        assertEquals(-8, proposed[0]);
+        assertTrue(proposed[97] < terrain[97], "长段接坡不能退回仅修村口的局部窗口");
+        for (int i = 2; i < proposed.length; i++) {
+            assertTrue(Math.abs(proposed[i] - proposed[i - 2]) <= 1);
+        }
+        assertArrayEquals(terrain, f.initial());
+    }
+
     private static int[] run(Fixture f, LegacyTargetProfile.WorldPasses passes) {
         return LegacyTargetProfile.apply(f.initial(), f.stations(), f.spans(), f.config(), f.locks(), f.connection(), passes);
     }
@@ -72,6 +152,19 @@ class LegacyTargetProfileTest {
     private record Fixture(int[] initial, LegacyTargetProfile.Stations stations, List<RoadSpan> spans,
                            RoadGenerationConfig config, LegacyTargetProfile.BoundaryLocks locks,
                            StructureConnection connection, int scenario) {}
+
+    private static Fixture mountainFixture(int[] terrain, int perTwo) {
+        var centers = new ArrayList<BlockPos>();
+        for (int i = 0; i < terrain.length; i++) centers.add(new BlockPos(i, terrain[i], 0));
+        var config = new ModConfig();
+        config.roadAppearance().setMaxSlopeStepPerTwoSegments(perTwo);
+        var stations = new LegacyTargetProfile.Stations(centers, terrain.clone(), new boolean[terrain.length],
+                new boolean[terrain.length], new boolean[terrain.length], new ArrayList<>());
+        var locks = new LegacyTargetProfile.BoundaryLocks(false, false, false, false, false,
+                null, null, terrain[0], terrain[terrain.length - 1]);
+        return new Fixture(terrain.clone(), stations, new ArrayList<>(), RoadGenerationConfig.from(config), locks,
+                new StructureConnection(centers.getFirst(), centers.getLast()), 0);
+    }
 
     private static Fixture fixture(int scenario) {
         List<BlockPos> centers = new ArrayList<>();
