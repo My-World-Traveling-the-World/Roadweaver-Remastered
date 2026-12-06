@@ -31,6 +31,8 @@ import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
+import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
+import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.MinecraftServer;
@@ -58,7 +60,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
-import net.shiroha233.roadweaver.postprocess.SplineHelper;
+import net.shiroha233.roadweaver.postprocess.PathWidthRasterizer;
 
 // 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.*;
@@ -606,5 +608,123 @@ public final class PathMetricsOps {
         var dense = PathPostProcessor.densifyStationGaps(candidate, maxStationStep);
         var rebuilt = PathPostProcessor.rasterizeStations(dense, width);
         return rebuilt == null || rebuilt.size() != dense.size() ? List.of() : rebuilt;
+    }
+
+    public record LocalFoldClash(BlockPos column, int earlier, int later, long separation, boolean tunnel,
+            String deferredReason) {
+        public boolean deferred() { return deferredReason != null; }
+    }
+
+    private record LocalSection(Map<Long, Integer> heights, String deferredReason) { }
+
+    /** 只检查本次延伸后已稳定的断面，未定尾部继续交给整条候选终验。 */
+    public static LocalFoldClash findStableLocalFold(List<BlockPos> raw, int width, boolean[] rawTunnel) {
+        return findStableLocalFold(raw, width, rawTunnel, null, null);
+    }
+
+    /** 已采断面不足时只报告风险，不能把尚未分类的洞壳提案当成施工事实。 */
+    public static LocalFoldClash findStableLocalFold(List<BlockPos> raw, int width, boolean[] rawTunnel,
+            Map<Long, AccurateHeightSample> samples, Map<Long, Integer> terrainHeights) {
+        if (raw == null || raw.size() < 2) return null;
+        var centers = PathPostProcessor.densifyStationGaps(raw, 1);
+        int lastParts = horizontalParts(raw.get(raw.size() - 2), raw.get(raw.size() - 1));
+        // 本壳最远依赖 k+5 中心，三站核心还要确认右邻壳，因此再留一个未来单位站。
+        int last = centers.size() - 7;
+        int first = Math.max(0, centers.size() - lastParts - 6);
+        if (first > last) return null;
+        int[] profile = centers.stream().mapToInt(BlockPos::getY).toArray();
+        boolean[] tunnel = new boolean[centers.size()];
+        int denseIndex = 0;
+        for (int edge = 1; edge < raw.size(); edge++) {
+            int parts = horizontalParts(raw.get(edge - 1), raw.get(edge));
+            boolean deep = rawTunnel != null && rawTunnel.length == raw.size()
+                    && rawTunnel[edge - 1] && rawTunnel[edge];
+            if (edge == 1) tunnel[0] = deep;
+            for (int part = 1; part <= parts; part++) tunnel[++denseIndex] = deep;
+        }
+        double[] distance = new double[centers.size()];
+        for (int i = 1; i < centers.size(); i++) {
+            distance[i] = distance[i - 1] + horizontalDistance(centers.get(i - 1), centers.get(i));
+        }
+        // 缓存只属于这一次提示命中，不能给几十万搜索节点永久挂整幅施工列。
+        Map<Integer, LocalSection> sections = new HashMap<>();
+        double reach = width + 14.0D;
+        for (int later = first; later <= last; later++) {
+            for (int earlier = 0; earlier < later; earlier++) {
+                var a = centers.get(earlier);
+                var b = centers.get(later);
+                if (Math.abs((long) a.getX() - b.getX()) > reach
+                        || Math.abs((long) a.getZ() - b.getZ()) > reach) continue;
+                var nextSection = localSection(later, centers, profile, tunnel, width, sections, samples, terrainHeights);
+                var newColumns = nextSection.heights();
+                for (var column : newColumns.entrySet()) {
+                    int x = (int) (column.getKey() >> 32), z = (int) (long) column.getKey();
+                    int oldY = tunnel[earlier] ? RoadHeightInterpolator.getInterpolatedYNear(
+                            x, z, centers, profile, earlier, 2) : profile[earlier];
+                    long separation = Math.abs((long) column.getValue() - oldY);
+                    boolean bothTunnel = tunnel[earlier] && tunnel[later];
+                    if (separation < 2 || bothTunnel && separation >= RoadTunnelBuilder.roofOffset() + 4) continue;
+                    var position = new BlockPos(x, column.getValue(), z);
+                    int sectionWidth = tunnel[earlier] || tunnel[later] ? width + 4 : width;
+                    if (!RoadDataValidator.sharesApproach(centers, distance, position, earlier, later, sectionWidth)) {
+                        // 先排除正常接坡，再落旧站的列，普通斜弯不会为所有祖先重复装配洞壳。
+                        var oldSection = localSection(earlier, centers, profile, tunnel, width, sections, samples, terrainHeights);
+                        if (oldSection.heights().containsKey(column.getKey())) {
+                            String reason = nextSection.deferredReason() != null
+                                    ? nextSection.deferredReason() : oldSection.deferredReason();
+                            return new LocalFoldClash(position, earlier, later, separation, tunnel[earlier] || tunnel[later], reason);
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int horizontalParts(BlockPos a, BlockPos b) {
+        return Math.max(1, Math.max(Math.abs(b.getX() - a.getX()), Math.abs(b.getZ() - a.getZ())));
+    }
+
+    private static LocalSection localSection(int station, List<BlockPos> centers, int[] profile,
+            boolean[] tunnel, int width, Map<Integer, LocalSection> sections,
+            Map<Long, AccurateHeightSample> samples, Map<Long, Integer> terrainHeights) {
+        return sections.computeIfAbsent(station, index -> {
+            var placement = PathWidthRasterizer.rasterizeStation(centers, width, index);
+            var section = tunnel[index] ? PlannedSectionBuilder.plannedSection(placement, index, centers, profile, index) : null;
+            var columns = section == null ? placement.positions() : section.shell();
+            Map<Long, Integer> heights = new HashMap<>();
+            for (var column : columns) {
+                int y = tunnel[index] ? RoadHeightInterpolator.getInterpolatedYNear(
+                        column.getX(), column.getZ(), centers, profile, index, 2) : profile[index];
+                heights.put(((long) column.getX() << 32) ^ (column.getZ() & 0xffffffffL), y);
+            }
+            String reason = null;
+            if (tunnel[index] && (samples != null || terrainHeights != null)) {
+                reason = section == null ? "missing_section" : sampledTunnelEvidence(section.shell(), samples, terrainHeights);
+                if (reason == null && (index == 0 || index == centers.size() - 1)) reason = "core_endpoint";
+                // 低位洞身需要连续三站，孤立安全列不能提前授权一个尚未成立的洞壳。
+                for (int neighbor = index - 1; reason == null && neighbor <= index + 1; neighbor += 2) {
+                    if (!tunnel[neighbor]) { reason = "isolated_core"; break; }
+                    var adjacent = PlannedSectionBuilder.plannedSection(PathWidthRasterizer.rasterizeStation(
+                            centers, width, neighbor), neighbor, centers, profile, neighbor);
+                    reason = adjacent == null ? "missing_section" : sampledTunnelEvidence(adjacent.shell(), samples, terrainHeights);
+                }
+            }
+            return new LocalSection(heights, reason);
+        });
+    }
+
+    private static String sampledTunnelEvidence(List<BlockPos> shell, Map<Long, AccurateHeightSample> samples,
+            Map<Long, Integer> terrainHeights) {
+        int cover = Math.max(ConfigService.get().planning().mountainOverburdenBlocks(), RoadTunnelBuilder.minOverburden());
+        for (var column : shell) {
+            long key = AccurateHeightSample.key(column.getX(), column.getZ());
+            var sample = samples == null ? null : samples.get(key);
+            Integer surface = terrainHeights == null ? null : terrainHeights.get(key);
+            if (sample == null || surface == null) return "missing_shell_sample";
+            if (sample.worldSurfaceWg() > sample.oceanFloorWg()) return "wet_shell";
+            if ((long) Math.min(surface, sample.oceanFloorWg()) - column.getY() < cover) return "shallow_shell";
+        }
+        return null;
     }
 }

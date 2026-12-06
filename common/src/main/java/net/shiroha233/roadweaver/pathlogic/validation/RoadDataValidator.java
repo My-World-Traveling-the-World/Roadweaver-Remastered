@@ -121,7 +121,8 @@ public final class RoadDataValidator {
         return null;
     }
 
-    private static boolean sharesApproach(List<BlockPos> centers, double[] distance, BlockPos column,
+    /** 局部搜索与发布终验共用连续接坡判据，不能只凭行程短就放过路幅外折回。 */
+    public static boolean sharesApproach(List<BlockPos> centers, double[] distance, BlockPos column,
             int first, int last, int width) {
         double chord = PathMetricsOps.horizontalDistance(centers.get(first), centers.get(last));
         double travel = distance[last] - distance[first];

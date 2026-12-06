@@ -91,11 +91,13 @@ public final class ProfileSurfaceRepair {
                 List<BlockPos> replacement;
                 var verdict = new String[]{"no_candidate"};
                 var attempts = new int[]{0};
+                var exclude = from < station && station < to ? awayFromColumn(path.get(station), window.exclusion())
+                        : AccurateGradeRepairPlanner.EdgeObstacle.NONE;
+                // 父链只有新窗口，外侧路腿必须随本次正式剖面重新交接；草稿仍可调坡，所以只辅助比选。
+                var exterior = new ExteriorRouteContext(path, from, to, width, tunnel, exclude);
                 try (var scope = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
-                    var exclude = from < station && station < to ? awayFromColumn(path.get(station), window.exclusion())
-                            : AccurateGradeRepairPlanner.EdgeObstacle.NONE;
                     replacement = LocalRouteSearch.findLocalRoute(original, sampler, repairConfig,
-                            radius, exclude, step, tunnel, 0, null,
+                            radius, exterior, step, tunnel, 0, null,
                             tunnel ? Math.max(level.getMinBuildHeight(), Math.min(original.getFirst().getY(),
                                     original.getLast().getY()) - CoarseHeightAwarePlanner.foldClearance()) : Integer.MIN_VALUE,
                             center, false, width, perTwo, candidateRoute -> scope.testInParent(() -> {
@@ -119,6 +121,10 @@ public final class ProfileSurfaceRepair {
                                         tunnel ? "tunnel" : "surface", grade, perTwo, center, attempts[0], verdict[0], candidateRoute.size());
                                 return false;
                             }));
+                } finally {
+                    LOGGER.info("【局部搜索已比较窗口外草稿路腿】 [ROAD-PROFILE-EXTERIOR] mode={} grade={} window={}..{} exteriorEdges={} queries={} penalized={} peakCost={} treatment=soft_cost",
+                            tunnel ? "tunnel" : "surface", grade, from, to, exterior.edgeCount(),
+                            exterior.queries(), exterior.penalized(), exterior.peakCost());
                 }
                 String searchDiag = SearchBudgetPolicy.consumeLocalSearchDiag();
                 if (replacement != null) {

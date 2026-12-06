@@ -9,6 +9,9 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
+import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.postprocess.PathWidthRasterizer;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -304,13 +307,158 @@ final class HeightDetourGeometryTest {
 
     @Test void localExpansionRejectsATightClimbingReturnButKeepsNormalAndSeparatedLegs() {
         var tight = nodePath(new int[][]{{0,64,0},{8,64,0},{8,65,2},{6,66,2}});
-        assertTrue(LocalRouteSearch.foldConflicts(tight, 4,67,2,5,false), "整幅路尚未留足折返间距，不能只检查中心是否重合");
+        assertFalse(LocalRouteSearch.foldConflicts(tight, 4,67,2,5,false), "最后六个单位站及相邻核心壳尚会被后续落列改变，留给完整候选终验");
+        assertTrue(foldAfterStableTail(new int[][]{{0,64,0},{8,64,0},{8,65,2},{6,66,2}},
+                4,67,2,5,false), "断面稳定后整幅路仍未留足折返间距，不能只检查中心是否重合");
         var ordinary = nodePath(new int[][]{{0,64,0},{2,64,0},{4,65,2}});
         assertFalse(LocalRouteSearch.foldConflicts(ordinary, 6,65,4,5,false), "同一接坡的正常共列继续放行");
         var wide = nodePath(new int[][]{{0,64,0},{8,64,0},{8,65,10},{6,66,10}});
         assertFalse(LocalRouteSearch.foldConflicts(wide, 4,67,10,5,false), "有完整横向空间的折返不应被禁止");
         var upper = nodePath(new int[][]{{0,64,0},{20,64,0},{20,82,10},{4,84,2}});
         assertFalse(LocalRouteSearch.foldConflicts(upper, 2,84,2,5,true), "洞身之间已有足够净空时允许立体经过");
+    }
+
+    @Test void aRealMountainReturnChecksShellColumnsAndTheWholeContinuousApproach() {
+        // E17 的 270..283 站。旧行程豁免为 7.828 <= 3.606+5，但共享列离中间中心达 5.831。
+        int[][] points = {{1338,150,1521},{1338,149,1520},{1338,149,1519},{1338,148,1518},
+                {1338,148,1517},{1338,147,1516},{1339,147,1517},{1340,146,1518},
+                {1341,146,1517},{1342,145,1516},{1343,145,1517},{1344,144,1518},{1345,144,1519}};
+        var chain = nodePath(points);
+        assertTrue(LocalRouteSearch.foldConflicts(chain,1346,143,1520,5,false),
+                "同一折返还有271至277站的确定铺面冲突，不依赖先猜成封闭洞身");
+        assertTrue(LocalRouteSearch.foldConflicts(chain,1346,143,1520,5,true),
+                "上下路腿铺面可以不重叠，洞身侧壁共列仍须按正式接坡规则拒绝");
+        var raw = new java.util.ArrayList<BlockPos>();
+        for (var point : points) raw.add(new BlockPos(point[0],point[1],point[2]));
+        raw.add(new BlockPos(1346,143,1520));
+        var deep = new boolean[raw.size()];
+        java.util.Arrays.fill(deep,true);
+        var beforeCoreNeighborStable=java.util.Arrays.copyOf(deep,deep.length-1);
+        assertNull(PathMetricsOps.findStableLocalFold(raw.subList(0,raw.size()-1),5,beforeCoreNeighborStable),
+                "再留一站给右邻洞壳，不能只因本壳稳定就提前硬拒");
+        var clash = PathMetricsOps.findStableLocalFold(raw,5,deep);
+        assertNotNull(clash);
+        assertTrue(clash.tunnel());
+        assertEquals(7,clash.later());
+        var samples = new java.util.HashMap<Long,AccurateHeightSample>();
+        var heights = new java.util.HashMap<Long,Integer>();
+        for (int x=1325;x<=1360;x++) for (int z=1500;z<=1535;z++) {
+            long key=AccurateHeightSample.key(x,z);
+            samples.put(key,new AccurateHeightSample(300,300,300));
+            heights.put(key,300);
+        }
+        var endpoint=PathMetricsOps.findStableLocalFold(raw,5,deep,samples,heights);
+        assertNotNull(endpoint);
+        assertTrue(endpoint.deferred(),"搜索窗口端站缺少前一站，不能确认连续三站核心");
+        assertEquals("core_endpoint",endpoint.deferredReason());
+        // 补入同一实测的264..269站，使相交两站都有真实前后文。
+        raw.addAll(0,List.of(new BlockPos(1341,152,1527),new BlockPos(1340,151,1526),
+                new BlockPos(1339,151,1525),new BlockPos(1338,151,1524),
+                new BlockPos(1338,151,1523),new BlockPos(1338,150,1522)));
+        deep=new boolean[raw.size()];
+        java.util.Arrays.fill(deep,true);
+        var confirmed=PathMetricsOps.findStableLocalFold(raw,5,deep,samples,heights);
+        assertNotNull(confirmed);
+        assertFalse(confirmed.deferred(),"已采全壳干燥且覆土足够才可把壳冲突硬拒");
+        var ownColumns=new java.util.HashSet<BlockPos>();
+        for (int station : new int[]{confirmed.earlier(),confirmed.later()}) {
+            for (var column : tunnelShell(raw,station)) ownColumns.add(column.atY(0));
+        }
+        var neighborColumns=new java.util.ArrayList<BlockPos>();
+        for (int neighbor : new int[]{confirmed.later()-1,confirmed.later()+1}) {
+            neighborColumns.add(tunnelShell(raw,neighbor).stream().filter(p->!ownColumns.contains(p.atY(0)))
+                    .findFirst().orElseThrow(()->new AssertionError("反例需要只属于邻站的断面列")));
+        }
+        for (boolean wetNeighbor : new boolean[]{false,true}) {
+            var isolated=new java.util.HashMap<>(samples);
+            for (var column : neighborColumns) {
+                long neighborKey=AccurateHeightSample.key(column.getX(),column.getZ());
+                if (wetNeighbor) isolated.put(neighborKey,new AccurateHeightSample(301,300,300));
+                else isolated.remove(neighborKey);
+            }
+            var isolatedCore=PathMetricsOps.findStableLocalFold(raw,5,deep,isolated,heights);
+            assertNotNull(isolatedCore);
+            assertTrue(isolatedCore.deferred(),"三站中仅中站完整干燥，邻站缺采或湿列不能成立洞身核心");
+            assertEquals(wetNeighbor?"wet_shell":"missing_shell_sample",isolatedCore.deferredReason());
+        }
+        long key=AccurateHeightSample.key(confirmed.column().getX(),confirmed.column().getZ());
+        for (String reason : List.of("missing_shell_sample","wet_shell","shallow_shell")) {
+            var changed=new java.util.HashMap<>(samples);
+            var changedHeights=new java.util.HashMap<>(heights);
+            switch (reason) {
+                case "missing_shell_sample" -> changed.remove(key);
+                case "wet_shell" -> changed.put(key,new AccurateHeightSample(301,300,300));
+                case "shallow_shell" -> {
+                    int y=confirmed.column().getY();
+                    changed.put(key,new AccurateHeightSample(y,y,y));
+                    changedHeights.put(key,y);
+                }
+            }
+            var uncertain=PathMetricsOps.findStableLocalFold(raw,5,deep,changed,changedHeights);
+            assertNotNull(uncertain);
+            assertTrue(uncertain.deferred(),"同一几何的未确认洞壳只能增加候选代价，原因="+reason);
+            assertEquals(reason,uncertain.deferredReason());
+        }
+        var surface=PathMetricsOps.findStableLocalFold(raw,5,new boolean[raw.size()],java.util.Map.of(),java.util.Map.of());
+        assertNotNull(surface);
+        assertFalse(surface.deferred(),"明确普通路面的实际铺面冲突不依赖洞身覆土采样");
+    }
+
+    private static List<BlockPos> tunnelShell(List<BlockPos> path,int station) {
+        var placement=PathWidthRasterizer.rasterizeStation(path,5,station);
+        return net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.plannedSection(
+                placement,station,path,path.stream().mapToInt(BlockPos::getY).toArray(),station).shell();
+    }
+
+    @Test void tunnelLayersNeedTheSameTenBlocksAsThePublishedConstructionSections() {
+        var appearance = ConfigService.get().roadAppearance();
+        int oldClear = appearance.tunnelClearHeight();
+        try {
+            appearance.setTunnelClearHeight(5);
+            for (int separation : new int[]{8,9,10}) {
+                var raw = List.of(new BlockPos(0,64,0),new BlockPos(30,64,0),new BlockPos(30,64,20),
+                        new BlockPos(-10,64+separation,20),new BlockPos(-10,64+separation,0),
+                        new BlockPos(10,64+separation,0),new BlockPos(15,64+separation,0));
+                var deep = new boolean[raw.size()];
+                java.util.Arrays.fill(deep,true);
+                var clash = PathMetricsOps.findStableLocalFold(raw,5,deep);
+                if (separation == 10) assertNull(clash,"完整洞顶与岩层均留足后允许同列分层");
+                else assertNotNull(clash,"八或九格仍会占用正式洞顶与岩层，差值="+separation);
+            }
+        } finally {
+            appearance.setTunnelClearHeight(oldClear);
+        }
+    }
+
+    @Test void oneStationRasterizationMatchesTheWholeRoadAtBendsAndCrossings() {
+        var raw = List.of(new BlockPos(0,64,0),new BlockPos(8,66,0),new BlockPos(12,68,4),
+                new BlockPos(8,70,8),new BlockPos(4,72,4),new BlockPos(8,74,0),new BlockPos(16,76,0));
+        var dense = PathPostProcessor.densifyStationGaps(raw,1);
+        var repeated = new java.util.ArrayList<>(dense);
+        repeated.add(4,repeated.get(3));
+        repeated.add(4,repeated.get(3).above());
+        for (var path : List.of(dense,repeated)) for (int width : new int[]{1,3,5,8}) {
+            var whole = PathPostProcessor.rasterizeStations(path,width);
+            for (int station = 0; station < path.size(); station++) {
+                assertEquals(new java.util.HashSet<>(whole.get(station).positions()),
+                        new java.util.HashSet<>(PathWidthRasterizer.rasterizeStation(path,width,station).positions()),
+                        "单站必须复用正式落列归属，路宽="+width+" 站="+station);
+            }
+        }
+        var ordinary = List.of(new BlockPos(0,64,0),new BlockPos(2,64,0),new BlockPos(4,65,2),
+                new BlockPos(6,65,4),new BlockPos(12,66,10));
+        var modes = new boolean[ordinary.size()];
+        assertNull(PathMetricsOps.findStableLocalFold(ordinary,5,modes),"正常斜向坡道保持铺面连续");
+        modes[2]=modes[3]=modes[4]=true;
+        assertNull(PathMetricsOps.findStableLocalFold(ordinary,5,modes),"洞口由铺面过渡到洞身时仍可连续接坡");
+    }
+
+    private static boolean foldAfterStableTail(int[][] points, int x, int y, int z, int width, boolean tunnel) {
+        var extended = new java.util.ArrayList<int[]>(java.util.Arrays.asList(points));
+        int dx = Integer.signum(x-points[points.length-1][0]);
+        int dz = Integer.signum(z-points[points.length-1][2]);
+        for (int step=0;step<6;step++) extended.add(new int[]{x+step*dx,y,z+step*dz});
+        return LocalRouteSearch.foldConflicts(nodePath(extended.toArray(int[][]::new)),x+6*dx,y,z+6*dz,width,tunnel);
     }
 
     private static AccurateGradeRepairPlanner.Node nodePath(int[][] points) {

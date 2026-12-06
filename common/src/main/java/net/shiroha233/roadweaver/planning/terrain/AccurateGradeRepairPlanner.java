@@ -885,6 +885,15 @@ public final class AccurateGradeRepairPlanner {
         EdgeObstacle NONE = (from, to) -> false;
 
         boolean blocked(BlockPos from, BlockPos to);
+
+        /** 外围尚可调坡的草稿只增加比选代价，最终可建性仍由正式纵断面判断。 */
+        default double penalty(BlockPos from, BlockPos to) {
+            return 0.0D;
+        }
+
+        default double penalty(BlockPos from, BlockPos to, double travelled) {
+            return penalty(from, to);
+        }
     }
 
     /** 点是否落在冲突盒内（用于"禁止进入建筑盒"的硬绕行重试）。 */

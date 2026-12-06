@@ -9,7 +9,7 @@ import java.util.*;
 import static net.shiroha233.roadweaver.postprocess.SplineHelper.distToSegmentSq;
 
 // 公共入口和曲线入口共用这一套落列；不在拆分时改变半宽、闭区间或列遍历顺序。
-final class PathWidthRasterizer {
+public final class PathWidthRasterizer {
     private PathWidthRasterizer() { }
 
     public static List<RoadSegmentPlacement> rasterizeStations(List<BlockPos> stations, int width) {
@@ -24,6 +24,43 @@ final class PathWidthRasterizer {
             centerDists.add(distance);
         }
         return rasterizeSegments(points, stations, centerDists, width);
+    }
+
+    /** 只重建选定站的铺面列；搜索近折返不能为每个邻居重复栅格化整条父链。 */
+    public static RoadSegmentPlacement rasterizeStation(List<BlockPos> stations, int width, int station) {
+        if (stations == null || stations.size() < 2 || station < 0 || station >= stations.size()) return null;
+        for (int i = 1; i < stations.size(); i++) {
+            var before = stations.get(i - 1);
+            var after = stations.get(i);
+            // 零长边会让累计距离的 hint 停留在更早站，兼容入口按正式全量归属回退。
+            // 搜索相邻节点必有水平位移，不承担这条罕见兼容分支的重栅成本。
+            if (before.getX() == after.getX() && before.getZ() == after.getZ()) {
+                return rasterizeStations(stations, width).get(station);
+            }
+        }
+        Set<BlockPos> columns = new HashSet<>();
+        double halfWidth = width / 2.0D;
+        double halfWidthSquared = halfWidth * halfWidth;
+        // 一条边只向前后两条边找归属，候选站是投影边的任一端，因此只有这六条边可能归本站。
+        for (int edge = Math.max(0, station - 3); edge <= Math.min(stations.size() - 2, station + 2); edge++) {
+            var from = stations.get(edge);
+            var to = stations.get(edge + 1);
+            var a = new Vec2d(from.getX(), from.getZ());
+            var b = new Vec2d(to.getX(), to.getZ());
+            int minX = (int) Math.floor(Math.min(a.x(), b.x()) - halfWidth - 1);
+            int maxX = (int) Math.ceil(Math.max(a.x(), b.x()) + halfWidth + 1);
+            int minZ = (int) Math.floor(Math.min(a.z(), b.z()) - halfWidth - 1);
+            int maxZ = (int) Math.ceil(Math.max(a.z(), b.z()) + halfWidth + 1);
+            for (int x = minX; x <= maxX; x++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    if (distToSegmentSq(x, z, a, b) <= halfWidthSquared
+                            && nearestCenter(x, z, stations, edge) == station) columns.add(new BlockPos(x, 0, z));
+                }
+            }
+        }
+        var center = stations.get(station);
+        if (columns.isEmpty()) columns.add(new BlockPos(center.getX(), 0, center.getZ()));
+        return new RoadSegmentPlacement(center, new ArrayList<>(columns));
     }
 
     static List<RoadSegmentPlacement> rasterizeSegments(List<Vec2d> splinePoints,

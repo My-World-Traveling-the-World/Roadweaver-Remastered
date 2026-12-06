@@ -163,7 +163,8 @@ planning -> map                                5
 planning -> metric                             3
 planning -> network                            5
 planning -> pathfinding                        60
-planning -> pathlogic                          84
+# 窗口外路腿按现有隧道施工净空比较软代价，正式终验继续决定可施工性。
+planning -> pathlogic                          85
 planning -> persistence                        29
 planning -> pipeline                           2
 planning -> runtime                            19

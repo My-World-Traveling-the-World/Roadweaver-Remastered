@@ -12,7 +12,7 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
@@ -491,6 +491,8 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         best.put(first.key(), 0.0D);
         int expanded = 0;
         int footprintPruned = 0;
+        int footprintDeferred = 0;
+        int[] foldTriggers = new int[1];
         int gradePruned = 0;
         var rejectedPaths = accept == null ? null : new ArrayList<List<BlockPos>>(3);
         while (!open.isEmpty() && expanded < expandedStateLimit
@@ -514,8 +516,8 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                         LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
                         recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel, localStructureDetour,
                                 searchStartedAt, false, true, prunedByLength, "candidate_limit");
-                        if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} result=candidate_limit",
-                                roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded);
+                        if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=candidate_limit",
+                                roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded, foldTriggers[0], footprintDeferred, roadWidth / 2.0D);
                         return null;
                     }
                 }
@@ -526,8 +528,8 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 // 0.9.062（①）：steep/factor 是这一趟真正用的那两个数。
                 recordLengthCapDiag(lengthBound, lengthFactor, steepChord, chord, originalLength,
                         routeLength(route), prunedByLength, expanded, true);
-                if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} result=found",
-                        roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded);
+                if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=found",
+                        roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded, foldTriggers[0], footprintDeferred, roadWidth / 2.0D);
                 return route;
             }
             expanded++;
@@ -599,9 +601,28 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                     prunedByLength++;
                     continue;
                 }
-                if (roadWidth > 0 && foldConflicts(current, nextX, nextY, nextZ, roadWidth, allowTunnel)) {
+                // 未指定正式单位坡限的旧入口保留原廉价预筛，避免改变其预算与候选行为。
+                if (roadWidth > 0 && profilePerTwo < 0 && legacyFoldConflicts(current, nextX, nextY, nextZ, roadWidth, allowTunnel)) {
                     footprintPruned++;
                     continue;
+                }
+                var foldClash = roadWidth > 0 && profilePerTwo >= 0 ? findFoldClash(current, nextX, nextY, nextZ,
+                        roadWidth, allowTunnel, heights, samples, foldTriggers) : null;
+                double foldPenalty = 0.0D;
+                if (foldClash != null) {
+                    if (foldClash.deferred()) {
+                        footprintDeferred++;
+                        // 未确认的洞壳只能影响比选代价，完整干燥覆土尚未采齐时不能宣告无路。
+                        foldPenalty = 90.0D * horizontal;
+                    } else footprintPruned++;
+                    if (foldClash.deferred() ? footprintDeferred <= 3 : footprintPruned <= 3) {
+                        LOGGER.info("【局部近折返施工列判据】 [ROAD-LOCAL-FOOTPRINT] reason=stable_shared_column action={} source={} mode={} stations={}/{} column={} separation={} tailDeferred=6",
+                                foldClash.deferred() ? "deferred" : "hard", foldClash.deferred() ? foldClash.deferredReason()
+                                        : foldClash.tunnel() ? "sampled_full_shell" : "surface_columns",
+                                foldClash.tunnel() ? "tunnel_proposal" : "surface", foldClash.earlier(), foldClash.later(),
+                                foldClash.column(), foldClash.separation());
+                    }
+                    if (!foldClash.deferred()) continue;
                 }
                 BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
                 BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
@@ -641,7 +662,8 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 double turnPenalty = current.direction() < 0 || current.direction() == direction ? 0.0D : 4.0D;
                 double tunnelPenalty = Math.max(0, terrainY - nextY) * 2.5D;
                 double nextCost = current.cost() + horizontal + rise * VERTICAL_COST + tunnelPenalty
-                        + grade * grade * GRADE_COST + waterPenalty + riverCost + turnPenalty;
+                        + grade * grade * GRADE_COST + waterPenalty + riverCost + turnPenalty
+                        + foldPenalty + obstacle.penalty(currentPos, nextPos, current.length());
                 int incomingRise = profilePerTwo < 0 ? 0 : nextY - current.y()
                         - Math.round((float) (nextY - current.y()) * (stationParts - 1) / stationParts);
                 StateKey state = new StateKey(nextX, nextY, nextZ, direction, incomingRise);
@@ -656,9 +678,8 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 }
             }
         }
-        // 退出 A* 的三条路径：open 空（确实到不了）、状态数预算耗尽、墙钟预算耗尽。
-        // 后两者语义完全相同（一律返回 null，走既有「无解」兜底），只在诊断串里区分，
-        // 便于真机验收「预算真的兜住了」而不是又跑满一遍。
+        // 状态键没有完整父链；队列耗尽只说明本次搜索未交付，不代表所有折返走法都已排除。
+        // 状态或墙钟额度中断仍返回 null 交回上层换方案，诊断必须保留本次停止原因。
         // 队列尚有状态即为额度中断，状态上限与墙钟上限都不能被陆路闸门当作确实无路。
         boolean budgetExhausted = !open.isEmpty();
         LAST_SEARCH_BUDGET_EXHAUSTED.set(budgetExhausted);
@@ -666,8 +687,8 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 localStructureDetour, searchStartedAt, false, budgetExhausted, prunedByLength);
         recordLengthCapDiag(lengthBound, lengthFactor, steepChord, chord, originalLength, -1.0D,
                 prunedByLength, expanded, false);
-        if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} result=no_path",
-                roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded);
+        if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=no_path",
+                roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded, foldTriggers[0], footprintDeferred, roadWidth / 2.0D);
         return null;
     }
 
@@ -704,6 +725,23 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
     }
 
     static boolean foldConflicts(Node current, int nextX, int nextY, int nextZ, int width, boolean tunnel) {
+        return findFoldClash(current, nextX, nextY, nextZ, width, tunnel, null, null, null) != null;
+    }
+
+    private static PathMetricsOps.LocalFoldClash findFoldClash(Node current, int nextX, int nextY, int nextZ,
+            int width, boolean allowTunnel, Map<Long, Integer> heights, Map<Long, AccurateHeightSample> samples,
+            int[] triggers) {
+        if (!mayFoldNearStableSection(current, nextX, nextY, nextZ, width, allowTunnel)) return null;
+        if (triggers != null) triggers[0]++;
+        var path = reconstruct(current);
+        path.add(new BlockPos(nextX, nextY, nextZ));
+        boolean[] tunnel = new boolean[path.size()];
+        // 允许隧道时只构造壳几何提案；完整已采干壳覆土确认后才可硬筛，其余记风险。
+        Arrays.fill(tunnel, allowTunnel);
+        return PathMetricsOps.findStableLocalFold(path, width, tunnel, samples, heights);
+    }
+
+    private static boolean legacyFoldConflicts(Node current, int nextX, int nextY, int nextZ, int width, boolean tunnel) {
         int lowX = Math.min(current.x(), nextX), highX = Math.max(current.x(), nextX);
         int lowZ = Math.min(current.z(), nextZ), highZ = Math.max(current.z(), nextZ);
         int lowY = Math.min(current.y(), nextY), highY = Math.max(current.y(), nextY);
@@ -715,11 +753,40 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
             int oldLow = Math.min(node.y(), before.y()), oldHigh = Math.max(node.y(), before.y());
             if (Math.max(highY, oldHigh) - Math.min(lowY, oldLow) < 2) continue;
             if (tunnel && Math.max(lowY, oldLow) - Math.min(highY, oldHigh) >= CoarseHeightAwarePlanner.foldClearance()) continue;
-            // 连续坡面允许共列，绕出一个路幅再折回时须把施工高度一同计入。
             double chord = Math.hypot(nextX - node.x(), nextZ - node.z());
             if (length - node.length() <= chord + width) continue;
             if (CoarseHeightAwarePlanner.withinRoadWidth(current.x(), current.z(), nextX, nextZ,
                     before.x(), before.z(), node.x(), node.z(), width)) return true;
+        }
+        return false;
+    }
+
+    private static boolean mayFoldNearStableSection(Node current, int nextX, int nextY, int nextZ,
+            int width, boolean tunnel) {
+        int lowX = Math.min(current.x(), nextX), highX = Math.max(current.x(), nextX);
+        int lowZ = Math.min(current.z(), nextZ), highZ = Math.max(current.z(), nextZ);
+        int lowY = Math.min(current.y(), nextY), highY = Math.max(current.y(), nextY);
+        int tail = 0;
+        for (Node node = current; node.parent() != null && tail < 6; node = node.parent()) {
+            var before = node.parent();
+            tail += Math.max(Math.abs(node.x() - before.x()), Math.abs(node.z() - before.z()));
+            lowX = Math.min(lowX, before.x()); highX = Math.max(highX, before.x());
+            lowZ = Math.min(lowZ, before.z()); highZ = Math.max(highZ, before.z());
+            lowY = Math.min(lowY, before.y()); highY = Math.max(highY, before.y());
+        }
+        int reach = width + (tunnel ? 4 : 0) + 6;
+        double length = current.length() + Math.hypot(nextX - current.x(), nextZ - current.z());
+        boolean nearBend = false;
+        for (Node node = current.parent(); node != null; node = node.parent()) {
+            Node before = node.parent() == null ? node : node.parent();
+            lowY = Math.min(lowY, before.y()); highY = Math.max(highY, before.y());
+            if (nearBend && (long) highY - lowY >= 2) return true;
+            if (Math.max(node.x(), before.x()) + reach < lowX || Math.min(node.x(), before.x()) - reach > highX
+                    || Math.max(node.z(), before.z()) + reach < lowZ || Math.min(node.z(), before.z()) - reach > highZ) continue;
+            double chord = Math.hypot(nextX - node.x(), nextZ - node.z());
+            // 普通转弯不重复装配洞壳；近距回折才给提示，其余仍由完整候选终验收口。
+            nearBend |= length - node.length() > chord + width / 2.0D;
+            if (nearBend && (long) highY - lowY >= 2) return true;
         }
         return false;
     }
