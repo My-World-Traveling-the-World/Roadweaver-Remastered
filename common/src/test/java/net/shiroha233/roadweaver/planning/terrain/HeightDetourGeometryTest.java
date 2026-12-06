@@ -14,12 +14,50 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class HeightDetourGeometryTest {
+    @Test void localProfileSearchContinuesAfterTheFirstCompleteRouteIsRejected() throws ReflectiveOperationException {
+        var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 68, 0));
+        var seen = new java.util.ArrayList<List<BlockPos>>();
+        var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 100),
+                new PathfindingCostConfig(), 6, (from, to) -> false, 2, true, 0, null, 60, null, false, 5,
+                candidate -> { seen.add(List.copyOf(candidate)); return seen.size() == 2; });
+        assertNotNull(route, "首条完整剖面未通过时，应继续原队列比较下一条候选");
+        assertEquals(2, seen.size());
+        assertNotEquals(seen.getFirst(), seen.getLast(), "不得重复交付同一条完整路线");
+        assertEquals(seen.getLast(), route);
+        assertEquals(path.getFirst(), route.getFirst());
+        assertEquals(path.getLast(), route.getLast());
+        assertTrue(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=found"));
+    }
+
+    @Test void rejectedLocalProfileCandidatesHaveTheirOwnStopReason() throws ReflectiveOperationException {
+        Boolean previousExhausted = AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get();
+        try {
+            var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 68, 0));
+            var seen = new java.util.ArrayList<List<BlockPos>>();
+            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 100),
+                    new PathfindingCostConfig(), 6, (from, to) -> false, 2, true, 0, null, 60, null, false, 5,
+                    candidate -> { seen.add(List.copyOf(candidate)); return false; });
+            String diagnostic = SearchBudgetPolicy.consumeLocalSearchDiag();
+            assertNull(route);
+            assertEquals(3, seen.size(), diagnostic);
+            assertEquals(3, new java.util.HashSet<>(seen).size());
+            assertTrue(diagnostic.contains("stop=candidate_limit"), diagnostic);
+            assertEquals(Boolean.TRUE, AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get(),
+                    "候选验收用尽额度仍未证明整个陆地搜索无解，不能因此放开水域");
+        } finally {
+            SearchBudgetPolicy.consumeLocalSearchDiag();
+            if (previousExhausted == null) AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.remove();
+            else AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(previousExhausted);
+        }
+    }
+
     @Test void pinnedTunnelSearchAccountsForTheClimbBeforeExhaustingItsStateBudget() throws ReflectiveOperationException {
         var planning = ConfigService.get().planning();
         int previousStates = planning.gradeRepairWindowStateLimit();

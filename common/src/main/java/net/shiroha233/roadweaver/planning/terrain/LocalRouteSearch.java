@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.function.Predicate;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -199,6 +200,14 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             PathfindingCostConfig config, int searchMarginBlocks, EdgeObstacle obstacle, int step,
             boolean allowTunnel, int structureClearance, BoundingBox conflictBox, int tunnelFloorY,
             BlockPos conflictCenter, boolean localStructureDetour, int roadWidth) {
+        return findLocalRoute(original, sampler, config, searchMarginBlocks, obstacle, step, allowTunnel,
+                structureClearance, conflictBox, tunnelFloorY, conflictCenter, localStructureDetour, roadWidth, null);
+    }
+
+    static List<BlockPos> findLocalRoute(List<BlockPos> original, AccurateHeightSampler sampler,
+            PathfindingCostConfig config, int searchMarginBlocks, EdgeObstacle obstacle, int step,
+            boolean allowTunnel, int structureClearance, BoundingBox conflictBox, int tunnelFloorY,
+            BlockPos conflictCenter, boolean localStructureDetour, int roadWidth, Predicate<List<BlockPos>> accept) {
         // 0.9.011：陆路闸门。先只走陆路（湿列整列禁行）；只要绕行长度不超过直连距离的
         // landDetourFactor 倍，就直接采用它 —— 这就是「河边走没事，只有实在绕行太远才架桥」。
         // 没有水的时候这一趟的结果与放开水面完全相同，所以不产生额外的搜索代价。
@@ -214,16 +223,20 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             // 真机证据：一局 24 次判定累计 pass1Ms = 116,822 ms，其中绝大多数窗口本来就无水。
             long gateStartedAt = System.nanoTime();
             LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
+            double direct = horizontalDistance(original.get(0), original.get(original.size() - 1));
+            double landCap = landDetourCap(direct, routeLength(original), gateFactor);
+            double landCapMetric = landCap + routeClimb(original) * VERTICAL_EQUIV_BLOCKS;
+            Predicate<List<BlockPos>> landAccept = accept == null ? null
+                    : route -> routeLength(route) + routeClimb(route) * VERTICAL_EQUIV_BLOCKS <= landCapMetric
+                            && accept.test(route);
             List<BlockPos> land = searchLocalRoute(original, sampler, config, searchMarginBlocks,
                     obstacle, step, allowTunnel, structureClearance, conflictBox, tunnelFloorY,
-                    conflictCenter, localStructureDetour, true, roadWidth);
-            double direct = horizontalDistance(original.get(0), original.get(original.size() - 1));
+                    conflictCenter, localStructureDetour, true, roadWidth, landAccept);
             // 基准取两支的较松者，缺一不可：
             //  ① 相对直连距离 —— 「绕行」的直观含义，direct 给 8 格下限防退化窗口；
             //  ② 不比原走廊更长（×1.05 容差）—— findLocalRoute 是**局部修复**，原走廊本身
             //     可能就是之字形（长度约 3× 直连）。只看直连会把「完美的陆路修复」误判成
             //     「绕太远」，于是又放开水面、桥照样冒出来，这次改动就白做了。
-            double landCap = landDetourCap(direct, routeLength(original), gateFactor);
             long gateNanos = System.nanoTime() - gateStartedAt;
             String verdict;
             double landLength = -1.0D;
@@ -242,7 +255,6 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
                 // 爬升相近时结果恒等于原来的纯水平比较，只有「陆路要爬的崖明显多于原走廊」
                 // 才会被拒。这样既堵住「爬 25 格崖换 4 格水平」的漏洞，又不改常态行为。
                 double landMetric = landLength + routeClimb(land) * VERTICAL_EQUIV_BLOCKS;
-                double landCapMetric = landCap + routeClimb(original) * VERTICAL_EQUIV_BLOCKS;
                 if (landMetric <= landCapMetric) {
                     recordWaterGateDiag("land", landLength, direct, gateFactor, gateNanos);
                     return land;
@@ -253,7 +265,7 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
         }
         return searchLocalRoute(original, sampler, config, searchMarginBlocks, obstacle, step,
                 allowTunnel, structureClearance, conflictBox, tunnelFloorY, conflictCenter,
-                localStructureDetour, false, roadWidth);
+                localStructureDetour, false, roadWidth, accept);
     }
 
     /** 0.9.011：单趟 A* 本体。{@code wetBlocked=true} 时湿列整列禁行，供陆路闸门使用。 */
@@ -271,6 +283,15 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
                                                   boolean localStructureDetour,
                                                   boolean wetBlocked,
                                                   int roadWidth) {
+        return searchLocalRoute(original, sampler, config, searchMarginBlocks, obstacle, step, allowTunnel,
+                structureClearance, conflictBox, tunnelFloorY, conflictCenter, localStructureDetour, wetBlocked, roadWidth, null);
+    }
+
+    static List<BlockPos> searchLocalRoute(List<BlockPos> original, AccurateHeightSampler sampler,
+            PathfindingCostConfig config, int searchMarginBlocks, EdgeObstacle obstacle, int step,
+            boolean allowTunnel, int structureClearance, BoundingBox conflictBox, int tunnelFloorY,
+            BlockPos conflictCenter, boolean localStructureDetour, boolean wetBlocked, int roadWidth,
+            Predicate<List<BlockPos>> accept) {
         step = Math.max(1, step);
         LAST_LOCAL_SEARCH_DIAG.remove();
         BlockPos start = original.get(0);
@@ -429,6 +450,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         best.put(first.key(), 0.0D);
         int expanded = 0;
         int footprintPruned = 0;
+        var rejectedPaths = accept == null ? null : new ArrayList<List<BlockPos>>(3);
         while (!open.isEmpty() && expanded < expandedStateLimit
                 && System.nanoTime() < searchDeadlineNanos) {
             Node current = open.poll();
@@ -438,6 +460,22 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 List<BlockPos> route = reconstruct(current);
                 route.set(0, start);
                 route.set(route.size() - 1, goal);
+                if (accept != null) {
+                    if (rejectedPaths.contains(route)) continue;
+                    boolean accepted = accept.test(route);
+                    LOGGER.info("【局部候选完整规划验收】 [ROAD-LOCAL-CANDIDATE] candidate={} tunnel={} width={} stations={} expanded={} accepted={}",
+                            rejectedPaths.size() + 1, allowTunnel, roadWidth, route.size(), expanded, accepted);
+                    if (!accepted) {
+                        rejectedPaths.add(List.copyOf(route));
+                        // 保留原队列和同一预算，首条几何可达不等于已通过整路剖面。
+                        if (rejectedPaths.size() < 3) continue;
+                        LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
+                        recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel, localStructureDetour,
+                                searchStartedAt, false, true, prunedByLength, "candidate_limit");
+                        return null;
+                    }
+                }
+                LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
                 recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
                         localStructureDetour, searchStartedAt, true, false, prunedByLength);
                 // 0.9.059（③）：长度上界诊断（cap 与这条路的实际长度、弦长同框）。

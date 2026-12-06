@@ -49,35 +49,45 @@ public final class ProfileSurfaceRepair {
             // 地表候选被拒后在同一窗口比较洞内/混合走法，不能把“地表没有路”当作整个局部无解。
             for (boolean tunnel : new boolean[]{false, true}) {
                 List<BlockPos> replacement;
-                try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
+                var verdict = new String[]{"no_candidate"};
+                var attempts = new int[]{0};
+                try (var scope = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
                     var exclude = from < station && station < to ? awayFromColumn(path.get(station), window.exclusion())
                             : AccurateGradeRepairPlanner.EdgeObstacle.NONE;
                     replacement = LocalRouteSearch.findLocalRoute(original, sampler, repairConfig,
                             radius, exclude, step, tunnel, 0, null,
                             tunnel ? Math.max(level.getMinBuildHeight(), Math.min(original.getFirst().getY(),
                                     original.getLast().getY()) - CoarseHeightAwarePlanner.foldClearance()) : Integer.MIN_VALUE,
-                            center, false, width);
+                            center, false, width, candidateRoute -> scope.testInParent(() -> {
+                                attempts[0]++;
+                                verdict[0] = "length_rejected";
+                                if (candidateLengthAllowed(original, candidateRoute)) {
+                                    var candidate = new ArrayList<BlockPos>(path.size() - original.size() + candidateRoute.size());
+                                    candidate.addAll(path.subList(0, from));
+                                    candidate.addAll(candidateRoute);
+                                    candidate.addAll(path.subList(to + 1, path.size()));
+                                    verdict[0] = "corridor_rejected";
+                                    if (RawPathSearch.keepAllowedReplacement(config, path, candidate) == candidate) {
+                                        verdict[0] = "profile_or_geometry_rejected";
+                                        if (accept.test(List.copyOf(candidate))) {
+                                            verdict[0] = "accepted";
+                                            return true;
+                                        }
+                                    }
+                                }
+                                LOGGER.info("【纵断面局部候选淘汰原因】 [ROAD-PROFILE-CANDIDATE] mode={} center={} candidate={} reason={} stations={}",
+                                        tunnel ? "tunnel" : "surface", center, attempts[0], verdict[0], candidateRoute.size());
+                                return false;
+                            }));
                 }
                 String searchDiag = SearchBudgetPolicy.consumeLocalSearchDiag();
-                String verdict = replacement == null ? "no_candidate" : "length_rejected";
-                if (candidateLengthAllowed(original, replacement)) {
-                    var candidate = new ArrayList<BlockPos>(path.size() - original.size() + replacement.size());
-                    candidate.addAll(path.subList(0, from));
-                    candidate.addAll(replacement);
-                    candidate.addAll(path.subList(to + 1, path.size()));
-                    // 拐出原线不代表可以穿越禁行走廊；正式纵断面再检查固定入口与全线路施工坡度。
-                    if (RawPathSearch.keepAllowedReplacement(config, path, candidate) != candidate) {
-                        verdict = "corridor_rejected";
-                    } else if (accept.test(List.copyOf(candidate))) {
-                        LOGGER.info("【纵断面局部绕行接受】 [ROAD-PROFILE-SEARCH] mode={} center={} radius={} window={}..{} {}",
-                                tunnel ? "tunnel" : "surface", center, radius, from, to, searchDiag);
-                        return true;
-                    } else {
-                        verdict = "profile_or_geometry_rejected";
-                    }
+                if (replacement != null) {
+                    LOGGER.info("【纵断面局部绕行接受】 [ROAD-PROFILE-SEARCH] mode={} center={} radius={} window={}..{} candidates={} {}",
+                            tunnel ? "tunnel" : "surface", center, radius, from, to, attempts[0], searchDiag);
+                    return true;
                 }
-                LOGGER.info("【纵断面局部绕行未接受】 [ROAD-PROFILE-SEARCH] mode={} center={} radius={} step={} window={}..{} reason={} {}",
-                        tunnel ? "tunnel" : "surface", center, radius, step, from, to, verdict, searchDiag);
+                LOGGER.info("【纵断面局部绕行未接受】 [ROAD-PROFILE-SEARCH] mode={} center={} radius={} step={} window={}..{} reason={} candidates={} {}",
+                        tunnel ? "tunnel" : "surface", center, radius, step, from, to, verdict[0], attempts[0], searchDiag);
             }
         }
         return false;
