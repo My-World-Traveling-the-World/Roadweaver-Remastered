@@ -1,5 +1,25 @@
 # RoadWeaver 开发指南与交接
 
+## 2026-12-06 · 0.9.304 隧道铺面保留、绕远借道与索引复用
+
+本批合并0.9.303尚未实服验证的搜索与平台改进，统一用0.9.304冻结件隔离验收。隧道较低断面的扩列开挖按正式铺装几何核对已有整块或底半砖，只保留精确三维格与实际可选材料。自然路使用原铺装surfaceY选材，旧非半砖候选材料继续按实际回退分支处理。观景封水入口对准确计划的含水底半砖去水后保留，洞身缓存随桥头接坡配置失效。新增中文铺面保留统计及pavementKept字段。
+
+借道候选删除按直线距离1.75倍和新建支路长度的无条件硬筛。直达不可用时，较远接点仍进入接坡、沿主路到目标及发布依赖验收；存在有效直达时继续按真实长度和新建量比较。日志增加directAvailable与economicFilter。桥头接岸、特殊跨度掩码及两处海底隧道操作分别共用单次索引，保留旧分层和漂移回退语义。
+
+- 完整日志`build/verification-09304-complete.log`，2270项离线通过，零跳过、中止和失败。74项GameTest通过，XML实际74个testcase且零failure/error/skipped。Fabric/API验包及3项错误包拒绝通过，Python契约5项、证据21项通过。
+- 关闭铺面保留后，74项GameTest中4项新增用例准确失败，覆盖整格、半格、湿半砖及旧非半砖材料。原文件按SHA256恢复后运行上述全套。负控日志及XML在`build/negative-09304/`，恢复哈希`f227dae3cba3425afb0526ea50f54cba2e6855ce50afd38cf206b9ec12cb0d0a`。
+- 借道专项12项通过，最近接点接坡失败、较远方案总路程56格而直线20格时仍可入选，缺主路拒发布，有效短直达继续优先。旧实现隔离副本候选0而预期3，见`build/attachment304-{check,negative}.log`。索引专项18项通过，三个旧实现负控均失败，恢复版再次通过，见`build/span-batch304-*.log`。
+- 首次预检仅两项依赖记账失败，见`build/verification-09304-preflight.log`。缓存使用常规ConfigService导入，索引及配置依赖按实际增量记录，完整守卫通过。
+- 成品`fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.304.jar`，7730523字节，SHA256 `c86da5d5e044f8a204f98191159273992ed1f483fea3b17103dfa3a72e81c0ae`。正式客户端仍为0.9.160。
+- 生产提交分别为借道`8c59001f`、索引复用`238862cd`及铺面保留`ae367ca5`。0.9.304本地验证通过，真实高山候选、全幅落块及区间通行等待同一冻结件的合并隔离验收。
+
+### 本地隔离助手维护
+
+这两处为现有`_audit`助手源码维护。源码已备份并经JDK21编译，实际服务部署与效果由下一次Harness批次记录。
+
+- `../_audit/roadweaver-harness-retest/_natural_waves_09251/src/net/shiroha233/roadweaver/audit/NaturalRoadWaves.java`共用正式普通列、洞身逐列插值和曲桥甲板高度，保护缺口使用正式掩码，同列跨度歧义拒审。schema2记录每列期望高度、中心高度及取高来源，缺列/材料未确认列在撤票前保存实块、碰撞顶、净空和流体断面。旧观察检查点重新取证。源码SHA256 `36debff4897ecec5a15ef795367f3aeaa63bed529c2bb6582e6d4db5e3f9f313`，编译与10项静态守卫见`build/audit-helper-09304/verification.json`。
+- `../_audit/roadweaver-harness-retest/_fresh_route_09284/src/net/shiroha233/roadweaver/pathlogic/core/FreshRouteCompare.java`在昂贵规划前预检真实发布接口，addRoads返回值按区块键处理，落盘按等值读回判断，after计数移至发布之后，保留实际finalRoad证据。接口预检通过，错误ownerKey类的隔离副本按预期拒绝，见`build/audit-helper-09304/fresh-contract-{pass,negative}.log`。源码SHA256 `9489d16046516aa6520dea99a1a5e3f3ba7da5e23463a10a5421649b716adbfc`。
+
 ## 2026-12-06 · 0.9.303 独立长度候选与等高洞壳平台
 
 首条工程造价候选被拒后，在原采样、边检查、累计状态数和绝对截止时间内插入一次独立水平长度搜索，再恢复原造价队列。长度搜索最多使用当时剩余状态和时间的一半，正式整路验收总数仍最多3次。独立best保留较短但较贵的父链，同长度比较原工程代价。旧入口不启新目标。重复完整路线不占验收名额。该补充不保证有限状态搜索覆盖全部父链历史。
@@ -35,7 +55,7 @@ Harness任务`hrun-mxblx7rf-04cb46`回传`stopped_by_user`，终止时间为北�
 - 首次完整验证只在依赖计数、类规模与Java换行守卫报4项失败，日志`build/verification-09302-preflight.log`。原路约束分析拆至`RetainedProfileConstraints`，Recovery有效代码793行，助手113行。依赖增加均为既有模型、跨度索引及栅格复用，按真实增量说明，未放宽类规模与换行守卫。
 - 负控全部使用build隔离副本。停用新预筛2项失败，tail6回退tail5有1项失败，去掉临时引用消歧3项失败，见`build/negative-09302/`。恢复版几何4项、索引6项通过，冻结生产/测试9文件哈希前后相同。平台、嵌套作用域、元数据保高与旧整格标记负控见`build/repair302-check/`，恢复版47项通过。单位站规范化与实际搜索软代价负控分别见`build/unit-stations-span-negative-09302.log`及`build/exterior-context-negative-09302.log`。
 - 成品`fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.302.jar`，7718318字节，SHA256 `baedd1cfdefd28d33ea46253af07508b34fe6499d86c1bfa86369ff862b6b087`。
-- Harness任务`hrun-mxblx7rf-04cb46`已派发，专属会话复用既有小隔离档，先跑E17与1056两条完整连接。正在用dsh_wait等待最终回传。本轮真实新路落盘、施工与通行尚未验证，正式客户端仍为0.9.160。完整任务继续记在[TASKS.md](TASKS.md)。
+- Harness任务`hrun-mxblx7rf-04cb46`由用户停止，已有规划、落盘和区块波次证据的独立核验见文首0.9.302小节。两个后台波次与后续历史波次分别记账，正式客户端仍为0.9.160。完整任务继续记在[TASKS.md](TASKS.md)。
 
 ## 2026-12-06 · 0.9.301 固定走廊调坡与全幅低位洞身
 
