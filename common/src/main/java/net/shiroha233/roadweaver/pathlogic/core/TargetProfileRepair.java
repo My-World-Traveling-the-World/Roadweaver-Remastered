@@ -69,23 +69,65 @@ final class TargetProfileRepair {
     static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
             ProfileDpSource.Constraints constraints, LongConsumer windowTiming, LongConsumer dpTiming,
             boolean allowSteepApproach, Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {
+        return solveForRoad(terrain, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming,
+                allowSteepApproach, null, crossing, tunnels, centers);
+    }
+
+    static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
+            ProfileDpSource.Constraints constraints, LongConsumer windowTiming, LongConsumer dpTiming,
+            boolean allowSteepApproach, boolean[] plannedWholeStepPairs, boolean[] gradeCrossing,
+            Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {
         long started = windowTiming == null ? 0L : System.nanoTime();
         try {
             boolean[] retainedPairs = step == 1 && two == 1 ? RoadProfileRecovery.retainedWholeStepPairs(centers) : null;
+            boolean hasPlannedGrade = allowSteepApproach && plannedWholeStepPairs != null;
+            boolean[] plannedPairs = step == 1 && two == 1
+                    ? plannedWholeStepPairs(allowSteepApproach ? plannedWholeStepPairs : null,
+                            gradeCrossing, constraints, retainedPairs) : null;
+            if (plannedPairs != null || hasPlannedGrade) {
+                // 新高山候选与已定稿旧路一样，按明确标记的三站范围重算，不能把整路普通坡一起放宽。
+                int permitted = 0;
+                if (plannedPairs != null) {
+                    for (boolean pair : plannedPairs) {
+                        if (pair) permitted++;
+                    }
+                }
+                if (hasPlannedGrade) LOGGER.info("【高山候选按定稿标记重算】 [ROAD-STEEP-PLANNED] stations={} allowedPairs={}",
+                        terrain.length, permitted);
+                return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels,
+                        conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers, plannedPairs);
+            }
             if (allowSteepApproach && step == 1 && two == 1) {
                 try {
                     return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels,
-                            conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers, retainedPairs);
+                            conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers, plannedPairs);
                 } catch (ProfileConflict.Rejected failure) {
-                    return solveSteepApproach(terrain, crossing, cut, fill, constraints, tunnels, failure, centers);
+                    return solveSteepApproach(terrain, crossing, gradeCrossing, cut, fill, constraints, tunnels, failure, centers);
                 }
             }
             return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels,
-                    conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers, retainedPairs);
+                    conflict -> { throw new ProfileConflict.Rejected(conflict); }, dpTiming, centers, plannedPairs);
         } finally {
             // 早退和冲突也占用纵断面预算，仍需计入总窗口。
             if (windowTiming != null) windowTiming.accept(System.nanoTime() - started);
         }
+    }
+
+    private static boolean[] plannedWholeStepPairs(boolean[] planned, boolean[] crossing,
+            ProfileDpSource.Constraints constraints, boolean[] retained) {
+        if (planned == null && retained == null) return null;
+        boolean[] pairs = retained == null ? new boolean[planned.length] : retained.clone();
+        boolean any = false;
+        for (int i = 0; i < pairs.length; i++) {
+            // 跨越本体与桥头的净空下界仍按原规则验收，不能从高山许可取得水工陡坡。
+            boolean deck = crossing != null && (crossing[i] || crossing[i + 1] || crossing[i + 2])
+                    || constraints.deckFloor() != null && (constraints.deckFloor()[i] != Integer.MIN_VALUE
+                    || constraints.deckFloor()[i + 1] != Integer.MIN_VALUE
+                    || constraints.deckFloor()[i + 2] != Integer.MIN_VALUE);
+            pairs[i] = !deck && (pairs[i] || planned != null && planned[i]);
+            any |= pairs[i];
+        }
+        return any ? pairs : null;
     }
 
     private static Optional<int[]> solve(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
@@ -94,7 +136,7 @@ final class TargetProfileRepair {
         return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels, rejected, dpTiming, centers, null);
     }
 
-    private static Optional<int[]> solveSteepApproach(int[] terrain, boolean[] crossing, int cut, int fill,
+    private static Optional<int[]> solveSteepApproach(int[] terrain, boolean[] crossing, boolean[] gradeCrossing, int cut, int fill,
             ProfileDpSource.Constraints constraints, Function<List<Integer>, boolean[]> tunnels,
             ProfileConflict.Rejected failure, List<BlockPos> centers) {
         var conflict = failure.conflict();
@@ -104,12 +146,13 @@ final class TargetProfileRepair {
                 || limiter < 0 || limiter >= terrain.length
                 || (long) conflict.requiredMinY() - conflict.reachableMaxY() < MIN_STEEP_GRADE_DEFICIT) throw failure;
         int first = Math.min(entry, limiter), last = Math.max(entry, limiter);
-        boolean[] wholeStepPairs = RoadProfileRecovery.retainedWholeStepPairs(centers);
+        boolean[] wholeStepPairs = plannedWholeStepPairs(null, gradeCrossing, constraints,
+                RoadProfileRecovery.retainedWholeStepPairs(centers));
         if (wholeStepPairs == null) wholeStepPairs = new boolean[Math.max(0, terrain.length - 2)];
         int eligible = 0;
         for (int i = first; i + 2 <= last; i++) {
             // 跨越和村口相邻的干地仍共用原窗口。水工站所在三站不能走陡坡豁免。
-            if (crossing != null && (crossing[i] || crossing[i + 1] || crossing[i + 2])
+            if (gradeCrossing != null && (gradeCrossing[i] || gradeCrossing[i + 1] || gradeCrossing[i + 2])
                     || constraints.deckFloor() != null && (constraints.deckFloor()[i] != Integer.MIN_VALUE
                     || constraints.deckFloor()[i + 1] != Integer.MIN_VALUE
                     || constraints.deckFloor()[i + 2] != Integer.MIN_VALUE)) continue;

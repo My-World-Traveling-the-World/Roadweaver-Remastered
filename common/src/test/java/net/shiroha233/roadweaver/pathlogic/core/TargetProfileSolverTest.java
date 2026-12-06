@@ -4,6 +4,7 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
@@ -21,6 +22,48 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 直接测生产编排的输入与产物，尤其异常分支不能丢掉已采集的硬约束。 */
 class TargetProfileSolverTest {
+    @Test
+    void newlyPlannedWholeBlockGradesReachTheSolverOnlyAtTheirMarkedStations() {
+        int[] ground = {64, 64, 64, 65, 66, 67, 67, 67, 67};
+        var centers = java.util.stream.IntStream.range(0, ground.length)
+                .mapToObj(i -> new BlockPos(i, ground[i], 0)).toList();
+        var segments = java.util.stream.IntStream.range(0, ground.length)
+                .mapToObj(i -> new RoadSegmentPlacement(centers.get(i), List.of(centers.get(i)), i >= 2 && i <= 5)).toList();
+        var constraints = new ProfileDpSource.Constraints(new int[ground.length], null, 8, null, new boolean[ground.length]);
+        var tunnels = (java.util.function.Function<List<Integer>, boolean[]>) ignored -> new boolean[ground.length];
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
+                ground, null, 0, 0, 1, 1, constraints, null, null, false,
+                TargetYComputation.plannedWholeStepPairs(segments), null, tunnels, centers));
+        assertArrayEquals(ground, TargetProfileRepair.solveForRoad(
+                ground, null, 0, 0, 1, 1, constraints, null, null, true,
+                TargetYComputation.plannedWholeStepPairs(segments), null, tunnels, centers).orElseThrow());
+
+        int[] anotherClimb = {64, 65, 66, 66, 66, 67, 68, 68, 68};
+        var firstOnly = java.util.stream.IntStream.range(0, ground.length)
+                .mapToObj(i -> new RoadSegmentPlacement(centers.get(i), List.of(centers.get(i)), i <= 2)).toList();
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
+                anotherClimb, null, 0, 0, 1, 1, constraints, null, null, true,
+                TargetYComputation.plannedWholeStepPairs(firstOnly), null, tunnels, centers),
+                "一处高山许可不能放宽其它未标记普通坡段");
+        boolean[] crossing = new boolean[ground.length];
+        crossing[4] = true;
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
+                ground, crossing, 0, 0, 1, 1, constraints, null, null, true,
+                TargetYComputation.plannedWholeStepPairs(segments), crossing, tunnels, centers),
+                "标记过的高山段也不能从跨越本体取得整格坡许可");
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
+                ground, null, 0, 0, 1, 1, constraints, null, null, true,
+                TargetYComputation.plannedWholeStepPairs(segments), crossing, tunnels, centers),
+                "没有桥掩码和水位下界的短干跨也必须排除整格许可");
+        var previous = new RoadProfileRecovery.Profile(segments, List.of(), Arrays.stream(ground).boxed().toList());
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solveRetainingExterior(
+                segments, previous, segments, retained -> {
+                    var profile = TargetProfileRepair.solveForRoad(ground, crossing, 0, 0, 1, 1,
+                            constraints, null, null, false, tunnels, centers).orElseThrow();
+                    return new RoadProfileRecovery.Profile(retained, List.of(), Arrays.stream(profile).boxed().toList());
+                }), "继承的旧整格许可同样需要排除本次已确认的跨越站");
+    }
+
     @Test
     void wholeBlockFallbackOnlyRelaxesTheFailedDryApproach() {
         int[] ground = new int[36];

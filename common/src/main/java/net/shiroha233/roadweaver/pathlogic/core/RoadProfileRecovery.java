@@ -177,7 +177,7 @@ final class RoadProfileRecovery {
             heights[i] = before.heights().get(old);
             fixed[i] = true;
             count++;
-            // 只沿用已定稿、连续三站都未改动的整格许可，新候选仍须单独取得豁免。
+            // 只沿用旧路腿连续三站的原整格许可，新候选仍须单独取得豁免。
             if (i >= 2 && old >= 2 && fixed[i - 1] && fixed[i - 2]
                     && previous[i - 1] == old - 1 && previous[i - 2] == old - 2
                     && original.get(old).steepGrade() && original.get(old - 1).steepGrade() && original.get(old - 2).steepGrade()) {
@@ -189,14 +189,64 @@ final class RoadProfileRecovery {
         // 同一候选的预览、正式DP和施工回落同步执行，按本线程作用域共享锁高，结束立即恢复。
         RETAINED_HEIGHTS.set(new RetainedHeights(candidate.stream().map(RoadSegmentPlacement::middlePos).toList(),
                 heights, fixed, wholeStepPairs));
-        Road.LOGGER.info("【局部重算锁定窗口外定稿高程】 [ROAD-PROFILE-PINS] stations={} retained={} retainedWholePairs={}",
+        Road.LOGGER.info("【局部重算优先保留窗口外草稿高程】 [ROAD-PROFILE-PINS] stations={} retained={} retainedWholePairs={}",
                 candidate.size(), count, wholePairCount);
         try {
-            return solve.apply(candidate);
+            boolean mayExtend = !sameGeometry(original, candidate);
+            boolean[] anchors = retainedAnchors(before);
+            for (int attempt = 0; ; attempt++) {
+                try {
+                    return solve.apply(candidate);
+                } catch (ProfileConflict.Rejected failure) {
+                    if (!mayExtend || attempt >= MAX_FOOTPRINT_REPAIRS
+                            || !releaseConflictingDraftHeights(fixed, previous, anchors, failure.conflict(), attempt + 1)) {
+                        throw failure;
+                    }
+                }
+            }
         } finally {
             if (enclosing == null) RETAINED_HEIGHTS.remove();
             else RETAINED_HEIGHTS.set(enclosing);
         }
+    }
+
+    private static boolean[] retainedAnchors(Profile before) {
+        var anchors = new boolean[before.segments().size()];
+        anchors[0] = anchors[anchors.length - 1] = true;
+        var centers = before.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
+        for (var span : before.spans()) {
+            // before 尚未全幅终验，洞身和桥跨只是本轮方案，要跟随接坡重排高度。
+            // 真正固定的接点、保护元数据在此保留，覆土及桥面下界每轮由正式求解重建。
+            if (!RoadCrossingOps.isConstructionRepairMetadata(span)) continue;
+            int start = centers.indexOf(span.start()), end = centers.indexOf(span.end());
+            if (start < 0 || end < 0) {
+                // 元数据未能定位时保守保留全部高程，由原终验决定是否拒绝该候选。
+                java.util.Arrays.fill(anchors, true);
+                return anchors;
+            }
+            java.util.Arrays.fill(anchors, Math.min(start, end), Math.max(start, end) + 1, true);
+        }
+        return anchors;
+    }
+
+    private static boolean releaseConflictingDraftHeights(boolean[] fixed, int[] previous, boolean[] anchors,
+            ProfileConflict conflict, int attempt) {
+        int station = conflict.station(), limiter = conflict.limitingStation();
+        if (conflict.reason() != ProfileConflict.Reason.LOCKED_HEIGHT
+                && conflict.reason() != ProfileConflict.Reason.SLOPE_WINDOW
+                || station < 0 || station >= fixed.length || limiter < 0 || limiter >= fixed.length) return false;
+        int first = Math.min(station, limiter), last = Math.max(station, limiter), released = 0;
+        for (int i = first; i <= last; i++) {
+            if (!fixed[i] || previous[i] < 0 || anchors[previous[i]]) continue;
+            fixed[i] = false;
+            released++;
+        }
+        if (released == 0) return false;
+        // 只释放失败见证连接的临时草稿高程。原求解入口每轮重新构造真实接点、桥面和覆土约束。
+        // 旧路腿的整格许可仍由连续三站原标记提供，高程调整不把许可扩散到新走线。
+        Road.LOGGER.info("【接坡限制跨出局部窗口，联动重算相关草稿高度】 [ROAD-PROFILE-EXPAND] attempt={} window={}..{} released={} reason={} requiredY={} reachableY={}",
+                attempt, first, last, released, conflict.reason(), conflict.requiredMinY(), conflict.reachableMaxY());
+        return true;
     }
 
     static boolean[] retainedWholeStepPairs(List<BlockPos> centers) {
@@ -226,7 +276,16 @@ final class RoadProfileRecovery {
 
     static List<RoadSegmentPlacement> rebuildLocalCandidate(List<BlockPos> source,
             List<RoadSegmentPlacement> original, List<BlockPos> candidate, int width) {
-        var rebuilt = PathMetricsOps.rasterizeLocalRepair(candidate, width);
+        // 局部重路由的接坡要按一格施工站密化，才能让普通半格坡在正式DP中看到真实站距。
+        // 外侧旧路可能仍是两格稀疏站，整条路线一律密化会丢掉原站对象、整格许可和横断面标记。
+        List<BlockPos> candidateForRaster = densifyChangedWindow(source, candidate, width);
+        var rebuilt = PathMetricsOps.rasterizeLocalRepair(candidateForRaster, width);
+        // 新接坡的单位站先按候选实际高程标出整格许可，随后才复用窗口外旧站对象。
+        // 这样旧路腿的标记不会扩散到改线段，普通交错半格也不会被误标。
+        if (!rebuilt.isEmpty()) {
+            rebuilt = markSteepStations(rebuilt,
+                    rebuilt.stream().map(station -> station.middlePos().getY()).toList(), true);
+        }
         if (rebuilt.isEmpty() || source.size() != original.size()) return rebuilt;
         int prefix = 0;
         while (prefix < Math.min(source.size(), rebuilt.size())
@@ -244,6 +303,46 @@ final class RoadProfileRecovery {
         Road.LOGGER.info("【局部改线复用窗口外原站点】 [ROAD-PROFILE-REUSE] original={} candidate={} retainedHead={} retainedTail={}",
                 original.size(), result.size(), head, tail);
         return result;
+    }
+
+    private static List<BlockPos> densifyChangedWindow(List<BlockPos> source, List<BlockPos> candidate, int width) {
+        if (source == null || candidate == null || source.size() < 2 || candidate.size() < 2) return candidate;
+        var denseSource = PathMetricsOps.rasterizeLocalRepair(source, width, 1).stream()
+                .map(RoadSegmentPlacement::middlePos).toList();
+        var denseCandidate = PathMetricsOps.rasterizeLocalRepair(candidate, width, 1).stream()
+                .map(RoadSegmentPlacement::middlePos).toList();
+        if (denseSource.isEmpty() || denseCandidate.isEmpty()) return candidate;
+        // 输入可能是同一条折线的稀疏控制点，也可能已经逐站展开；比较单位折线才能正确识别旧路腿。
+        int prefix = 0;
+        while (prefix < Math.min(denseSource.size(), denseCandidate.size())
+                && sameColumn(denseSource.get(prefix), denseCandidate.get(prefix))) prefix++;
+        int suffix = 0;
+        while (suffix < Math.min(denseSource.size() - prefix, denseCandidate.size() - prefix)
+                && sameColumn(denseSource.get(denseSource.size() - suffix - 1),
+                        denseCandidate.get(denseCandidate.size() - suffix - 1))) suffix++;
+        if (prefix == denseSource.size() && prefix == denseCandidate.size()) return source;
+        int[] distances = new int[source.size()];
+        for (int i = 1; i < distances.length; i++) {
+            var previous = source.get(i - 1);
+            var current = source.get(i);
+            distances[i] = distances[i - 1] + Math.max(1, Math.max(Math.abs(current.getX() - previous.getX()),
+                    Math.abs(current.getZ() - previous.getZ())));
+        }
+        int head = 0;
+        while (head < source.size() && distances[head] < prefix) head++;
+        int tail = source.size();
+        while (tail > head && distances[distances.length - 1] - distances[tail - 1] < suffix) tail--;
+        int from = Math.max(0, head - 3), to = Math.min(source.size(), tail + 3);
+        int denseFrom = distances[from];
+        int denseTo = to == source.size() ? denseCandidate.size()
+                : denseCandidate.size() - 1 - (distances[distances.length - 1] - distances[to]);
+        var result = new ArrayList<BlockPos>(source.size() + denseCandidate.size());
+        result.addAll(source.subList(0, from));
+        result.addAll(denseCandidate.subList(denseFrom, denseTo));
+        result.addAll(source.subList(to, source.size()));
+        Road.LOGGER.info("【局部改线只密化新接坡窗口】 [ROAD-PROFILE-DENSIFY] originalStations={} candidateStations={} window={}..{} denseStations={}",
+                source.size(), candidate.size(), from, to, denseTo - denseFrom);
+        return List.copyOf(result);
     }
 
     private static void recordFootprintFailure(BiConsumer<Profile, ProfileConflict> output,
@@ -321,8 +420,25 @@ final class RoadProfileRecovery {
     }
 
     static List<RoadSegmentPlacement> markSteepStations(List<RoadSegmentPlacement> segments, List<Integer> heights) {
+        return markSteepStations(segments, heights, false);
+    }
+
+    /** 搜索草稿的整格标记必须取得本次规划许可，普通求解通过也不能把未许可标记交给施工。 */
+    static List<RoadSegmentPlacement> clearSteepStations(List<RoadSegmentPlacement> segments) {
+        if (segments.stream().noneMatch(RoadSegmentPlacement::steepGrade)) return segments;
+        return segments.stream().map(station -> station.steepGrade()
+                ? new RoadSegmentPlacement(station.middlePos(), station.positions(), false, station.openTunnelSide())
+                : station).toList();
+    }
+
+    private static List<RoadSegmentPlacement> markSteepStations(List<RoadSegmentPlacement> segments,
+            List<Integer> heights, boolean unitStationsOnly) {
         var marked = new boolean[segments.size()];
         for (int i = 2; i < marked.length; i++) {
+            // 新窗口的两格旧外站只是每两格升一格，不能把接缝的稀疏采样误当作整格坡。
+            // 旧终验入口仍沿用原标记规则，避免已有两格站的真实许可被这里重释。
+            if (unitStationsOnly && (!adjacentColumns(segments.get(i - 2).middlePos(), segments.get(i - 1).middlePos())
+                    || !adjacentColumns(segments.get(i - 1).middlePos(), segments.get(i).middlePos()))) continue;
             long delta = (long) heights.get(i) - heights.get(i - 1);
             if (Math.abs(delta) == 1 && delta == (long) heights.get(i - 1) - heights.get(i - 2)) {
                 marked[i - 2] = marked[i - 1] = marked[i] = true;
@@ -337,6 +453,10 @@ final class RoadProfileRecovery {
             }
         }
         return result.equals(segments) ? segments : List.copyOf(result);
+    }
+
+    private static boolean adjacentColumns(BlockPos first, BlockPos second) {
+        return Math.max(Math.abs(first.getX() - second.getX()), Math.abs(first.getZ() - second.getZ())) == 1;
     }
 
     /** 施工改线后也可能出现新的岸口冲突；发布时把重算过的站序、跨度和高度一起替换。 */

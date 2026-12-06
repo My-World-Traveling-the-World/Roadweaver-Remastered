@@ -30,6 +30,213 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 模拟勘测中一列深凹和旁边的缓坡；用真实施工剖面验证候选，不能靠 fake 宣称绕路成功。 */
 final class RoadProfileRecoveryTest {
     @Test
+    void aLocalRerouteCanRepairConflictingDraftHeightsBeyondItsGeometryWindow() {
+        var stations = PathPostProcessor.rasterizeStations(IntStream.rangeClosed(0, 30)
+                .mapToObj(x -> new BlockPos(x, 80, 0)).toList(), 5);
+        var draft = new java.util.ArrayList<>(Collections.nCopies(stations.size(), 80));
+        draft.set(9, 82);
+        var before = new RoadProfileRecovery.Profile(stations, List.of(), List.copyOf(draft));
+        var candidate = new java.util.ArrayList<>(stations);
+        candidate.set(20, new RoadSegmentPlacement(new BlockPos(20, 80, 1), stations.get(20).positions()));
+        var calls = new AtomicInteger();
+        var solved = RoadProfileRecovery.solveRetainingExterior(stations, before, candidate, line -> {
+            calls.incrementAndGet();
+            var centers = line.stream().map(RoadSegmentPlacement::middlePos).toList();
+            var constraints = new ProfileDpSource.Constraints(new int[line.size()], null, 8, null,
+                    new boolean[line.size()]);
+            var enclosing = RoadProfileRecovery.retainHeightConstraints(centers, constraints);
+            var nested = new RoadProfileRecovery.Profile(line, List.of(), Collections.nCopies(line.size(), 60));
+            assertThrows(IllegalStateException.class, () -> RoadProfileRecovery.solveRetainingExterior(line, nested, line,
+                    ignored -> { throw new IllegalStateException("nested-rejected"); }));
+            var restored = RoadProfileRecovery.retainHeightConstraints(centers, constraints);
+            assertArrayEquals(enclosing.pin(), restored.pin(), "嵌套拒绝必须恢复本轮已扩大的外层锁高范围");
+            assertArrayEquals(enclosing.pinnedStations(), restored.pinnedStations());
+            return flatRetainedProfile(line, 80, -1);
+        });
+        assertTrue(calls.get() > 1, "先保留草稿，再按真实高度见证扩大修复范围");
+        assertEquals(Collections.nCopies(stations.size(), 80), solved.heights(),
+                "几何窗口在20站，9站的临时两格尖峰也应能由正式DP消除");
+        assertSame(stations.get(3), solved.segments().get(3));
+        assertEquals(80, solved.heights().get(3), "限制区间之外仍接回原高程");
+        var outside = RoadProfileRecovery.retainHeightConstraints(candidate.stream()
+                .map(RoadSegmentPlacement::middlePos).toList(), new ProfileDpSource.Constraints(
+                        new int[candidate.size()], null, 8, null, new boolean[candidate.size()]));
+        assertFalse(outside.pinnedStations()[9], "整个求解退出后不能泄漏临时锁高");
+    }
+
+    @Test
+    void sharedRoadHeightsCannotBeReleasedWithConflictingDraftHeights() {
+        var stations = PathPostProcessor.rasterizeStations(IntStream.rangeClosed(0, 30)
+                .mapToObj(x -> new BlockPos(x, 80, 0)).toList(), 5);
+        var draft = new java.util.ArrayList<>(Collections.nCopies(stations.size(), 80));
+        draft.set(9, 82);
+        var shared = new RoadSpan(stations.get(8).middlePos(), stations.get(10).middlePos(), SpanType.NETWORK_REUSE);
+        var before = new RoadProfileRecovery.Profile(stations, List.of(shared), List.copyOf(draft));
+        var candidate = new java.util.ArrayList<>(stations);
+        candidate.set(20, new RoadSegmentPlacement(new BlockPos(20, 80, 1), stations.get(20).positions()));
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solveRetainingExterior(stations, before,
+                candidate, line -> flatRetainedProfile(line, 80, -1)),
+                "主路实际标高必须保持，不可借解锁草稿改高");
+    }
+
+    @Test
+    void provisionalTunnelAndBridgeSpansFollowTheProfileExpansion() {
+        var stations = PathPostProcessor.rasterizeStations(IntStream.rangeClosed(0, 30)
+                .mapToObj(x -> new BlockPos(x, 80, 0)).toList(), 5);
+        var candidate = new java.util.ArrayList<>(stations);
+        candidate.set(20, new RoadSegmentPlacement(new BlockPos(20, 80, 1), stations.get(20).positions()));
+        var heights = new java.util.ArrayList<>(Collections.nCopies(stations.size(), 80));
+        heights.set(9, 82);
+        for (var type : List.of(SpanType.TUNNEL, SpanType.TUNNEL_JUNCTION, SpanType.BRIDGE)) {
+            var span = new RoadSpan(stations.get(8).middlePos(), stations.get(10).middlePos(), type);
+            var before = new RoadProfileRecovery.Profile(stations, List.of(span), heights);
+            var calls = new AtomicInteger();
+            var solved = RoadProfileRecovery.solveRetainingExterior(stations,
+                    before, candidate, line -> {
+                        calls.incrementAndGet();
+                        return flatRetainedProfile(line, 80, -1);
+                    });
+            assertTrue(calls.get() > 1, "临时桥隧跨度不能把失败草稿锁成硬约束");
+            assertEquals(Collections.nCopies(stations.size(), 80), solved.heights(),
+                    "尚未终验的洞身和桥跨要跟随接坡重新安排高度");
+        }
+    }
+
+    @Test
+    void expandingDraftHeightsStillRejectsImpossibleRealEndpointAndCoveredPins() {
+        var stations = PathPostProcessor.rasterizeStations(IntStream.rangeClosed(0, 30)
+                .mapToObj(x -> new BlockPos(x, 80, 0)).toList(), 5);
+        var candidate = new java.util.ArrayList<>(stations);
+        candidate.set(20, new RoadSegmentPlacement(new BlockPos(20, 80, 1), stations.get(20).positions()));
+        var draft = new java.util.ArrayList<>(Collections.nCopies(stations.size(), 80));
+        draft.set(draft.size() - 1, 110);
+        var endpoint = new RoadProfileRecovery.Profile(stations, List.of(), List.copyOf(draft));
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solveRetainingExterior(stations,
+                endpoint, candidate, line -> flatRetainedProfile(line, 110, -1)),
+                "真实端点无法接坡时仍拒绝");
+        var covered = new RoadProfileRecovery.Profile(stations, List.of(), Collections.nCopies(stations.size(), 80));
+        var calls = new AtomicInteger();
+        var rejected = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solveRetainingExterior(
+                stations, covered, candidate, line -> {
+                    calls.incrementAndGet();
+                    return flatRetainedProfile(line, 80, 15);
+                }));
+        assertEquals(ProfileConflict.Reason.COVER, rejected.conflict().reason());
+        assertEquals(1, calls.get(), "覆土拒绝不应被解释为临时接坡锁高");
+    }
+
+    @Test
+    void realBridgeDeckFloorCannotBeReleasedWithProvisionalSpanHeights() {
+        var stations = PathPostProcessor.rasterizeStations(IntStream.rangeClosed(0, 30)
+                .mapToObj(x -> new BlockPos(x, 80, 0)).toList(), 5);
+        var candidate = new java.util.ArrayList<>(stations);
+        candidate.set(20, new RoadSegmentPlacement(new BlockPos(20, 80, 1), stations.get(20).positions()));
+        var bridge = new RoadSpan(stations.getFirst().middlePos(), stations.get(2).middlePos(), SpanType.BRIDGE);
+        var before = new RoadProfileRecovery.Profile(stations, List.of(bridge), Collections.nCopies(stations.size(), 80));
+        var rejected = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solveRetainingExterior(
+                stations, before, candidate, line -> flatRetainedProfile(line, 80, -1, 0)));
+        assertEquals(ProfileConflict.Reason.LOCKED_HEIGHT, rejected.conflict().reason());
+        assertEquals(0, rejected.conflict().station(), "实际村口80低于桥面下界81时必须拒绝");
+        assertEquals(81, rejected.conflict().requiredMinY());
+        assertEquals(80, rejected.conflict().reachableMaxY());
+    }
+
+    @Test
+    void localCandidateDensifiesOnlyTheChangedWindowAndKeepsSparseExteriorStations() {
+        var source = IntStream.rangeClosed(0, 30).mapToObj(i -> new BlockPos(i * 2, 68 + i, 0)).toList();
+        var original = new java.util.ArrayList<>(PathPostProcessor.rasterizeStations(source, 5));
+        var candidate = new java.util.ArrayList<>(source);
+        candidate.set(15, new BlockPos(30, 83, 3));
+        candidate.set(16, new BlockPos(32, 84, 4));
+        var rebuilt = RoadProfileRecovery.rebuildLocalCandidate(source, original, candidate, 5);
+        assertSame(original.get(1), rebuilt.get(1), "改变窗口外仍复用旧站对象");
+        assertSame(original.getLast(), rebuilt.getLast(), "尾部旧站对象仍保留");
+        assertTrue(rebuilt.stream().map(RoadSegmentPlacement::middlePos)
+                .anyMatch(p -> p.getX() == 29 || p.getX() == 31), "新窗口应补一格施工站");
+        assertTrue(rebuilt.stream().filter(s -> s.middlePos().getX() >= 24 && s.middlePos().getX() <= 36)
+                .noneMatch(RoadSegmentPlacement::steepGrade), "普通半格接坡的单位密化不能生成整格许可");
+        for (int i = 1; i < rebuilt.size(); i++) {
+            BlockPos previous = rebuilt.get(i - 1).middlePos(), current = rebuilt.get(i).middlePos();
+            if (previous.getX() >= 24 && current.getX() <= 36) {
+                assertTrue(Math.max(Math.abs(current.getX() - previous.getX()),
+                        Math.abs(current.getZ() - previous.getZ())) <= 1,
+                        "改变窗口内的施工站距必须按一格密化");
+            }
+        }
+        int exteriorGap = Math.max(Math.abs(rebuilt.get(1).middlePos().getX()
+                - rebuilt.get(0).middlePos().getX()), Math.abs(rebuilt.get(1).middlePos().getZ()
+                - rebuilt.get(0).middlePos().getZ()));
+        assertEquals(2, exteriorGap, "旧路外段仍保持两格稀疏站距");
+        var wholeSource = source.stream().map(p -> p.atY(p.getY() + p.getX() / 2)).toList();
+        var wholeCandidate = candidate.stream().map(p -> p.atY(p.getY() + p.getX() / 2)).toList();
+        var wholeRebuilt = RoadProfileRecovery.rebuildLocalCandidate(wholeSource,
+                PathPostProcessor.rasterizeStations(wholeSource, 5), wholeCandidate, 5);
+        assertTrue(wholeRebuilt.stream().filter(s -> s.middlePos().getX() >= 24 && s.middlePos().getX() <= 36)
+                .anyMatch(RoadSegmentPlacement::steepGrade), "连续整格接坡应在新窗口标记");
+        var alternating = PathPostProcessor.rasterizeStations(List.of(
+                new BlockPos(0, 80, 0), new BlockPos(1, 80, 0),
+                new BlockPos(2, 81, 0), new BlockPos(3, 81, 0)), 5);
+        assertTrue(RoadProfileRecovery.markSteepStations(alternating,
+                alternating.stream().map(s -> s.middlePos().getY()).toList()).stream()
+                .noneMatch(RoadSegmentPlacement::steepGrade), "交错半格坡不能误标整格许可");
+    }
+
+    @Test
+    void unpermittedCandidateGradesAreClearedBeforeConstructionWithoutLosingTunnelSides() {
+        var placements = PathPostProcessor.rasterizeStations(IntStream.rangeClosed(0, 5)
+                .mapToObj(x -> new BlockPos(x, 80 + x, 0)).toList(), 5);
+        var candidate = new java.util.ArrayList<>(placements);
+        for (int i = 1; i <= 3; i++) {
+            var station = candidate.get(i);
+            candidate.set(i, new RoadSegmentPlacement(station.middlePos(), station.positions(), true, i == 2 ? -1 : 1));
+        }
+        var ordinary = RoadProfileRecovery.clearSteepStations(candidate);
+        assertTrue(ordinary.stream().noneMatch(RoadSegmentPlacement::steepGrade),
+                "普通首轮通过也不能将搜索草稿的未许可整格标记交给施工或下次重算");
+        assertNull(TargetYComputation.plannedWholeStepPairs(ordinary));
+        assertSame(candidate.getFirst(), ordinary.getFirst(), "未标记的旧站继续复用原对象");
+        assertSame(candidate.getLast(), ordinary.getLast());
+        for (int i = 1; i <= 3; i++) {
+            assertEquals(candidate.get(i).middlePos(), ordinary.get(i).middlePos());
+            assertEquals(candidate.get(i).positions(), ordinary.get(i).positions());
+            assertEquals(candidate.get(i).openTunnelSide(), ordinary.get(i).openTunnelSide(),
+                    "取消整格许可不能丢失已选的挂壁开放侧");
+        }
+        assertTrue(candidate.get(2).steepGrade(), "候选原数据保持独立");
+        assertSame(ordinary, RoadProfileRecovery.clearSteepStations(ordinary), "无整格标记时直接复用列表");
+        assertSame(placements, RoadProfileRecovery.clearSteepStations(placements));
+    }
+
+    private static RoadProfileRecovery.Profile flatRetainedProfile(List<RoadSegmentPlacement> line,
+            int lastBoundary, int coveredStation) {
+        return flatRetainedProfile(line, lastBoundary, coveredStation, -1);
+    }
+
+    private static RoadProfileRecovery.Profile flatRetainedProfile(List<RoadSegmentPlacement> line,
+            int lastBoundary, int coveredStation, int deckStation) {
+        int n = line.size();
+        int[] terrain = new int[n];
+        Arrays.fill(terrain, 80);
+        boolean[] fixed = new boolean[n], covered = new boolean[n];
+        fixed[0] = fixed[n - 1] = true;
+        if (coveredStation >= 0) covered[coveredStation] = true;
+        int[] deckFloor = new int[n];
+        Arrays.fill(deckFloor, Integer.MIN_VALUE);
+        if (deckStation >= 0) deckFloor[deckStation] = 81;
+        var centers = line.stream().map(RoadSegmentPlacement::middlePos).toList();
+        var config = new net.shiroha233.roadweaver.config.ModConfig();
+        config.roadAppearance().setMaxSlopeStepPerTwoSegments(1);
+        var solved = TargetProfileSolver.applyProfileSolver(null, centers, terrain, terrain, null, covered, fixed,
+                80, lastBoundary, net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config),
+                new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(8, 8, 8, 8, 4, 3), null,
+                (ground, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
+                        ground, crossing, cut, fill, step, two, constraints, null, null, false,
+                        ignored -> new boolean[n], centers), (station, clearance) -> Integer.MIN_VALUE, deckFloor)
+                .orElseThrow();
+        return new RoadProfileRecovery.Profile(line, List.of(), Arrays.stream(solved).boxed().toList());
+    }
+
+    @Test
     void mixedGradeFailureNamesTheActualDistantLimiter() {
         var stations = IntStream.range(0, 5).mapToObj(i -> new RoadSegmentPlacement(new BlockPos(i, 10, 0),
                 List.of(new BlockPos(i, 0, 0)), i < 3)).toList();
