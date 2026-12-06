@@ -32,6 +32,11 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
+import net.shiroha233.roadweaver.persistence.chunk.RoadFingerprint;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 
@@ -60,20 +65,41 @@ public final class RoadDataValidator {
         var clash = findFootprintClash(road, List.of(), i -> false);
         return clash == null ? data : ValidationResult.failure("full-width-clearance-conflict", clash.later(),
                 clash.column(), "stations=" + clash.earlier() + "/" + clash.later()
-                        + " profileY=" + road.targetY().get(clash.earlier()) + "/" + road.targetY().get(clash.later()));
+                        + " profileY=" + road.targetY().get(clash.earlier()) + "/" + road.targetY().get(clash.later())
+                        + (clash.pavementConflict() == null ? "" : " pavementConflict=" + clash.pavementConflict()));
     }
 
-    public record FootprintClash(BlockPos column, int earlier, int later) {}
+    public record PavementConflict(int pavedStation, int clearingStation, BlockPos pavement,
+                                   int clearanceMinY, long clearanceMaxY) {}
+
+    public record FootprintClash(BlockPos column, int earlier, int later, PavementConflict pavementConflict) {
+        public FootprintClash(BlockPos column, int earlier, int later) {
+            this(column, earlier, later, null);
+        }
+    }
 
     public static FootprintClash findFootprintClash(RoadData candidate, List<RoadSegmentPlacement> before,
             java.util.function.IntPredicate heightChanged) {
+        return findFootprintClash(candidate, before, heightChanged, SegmentPaver.pavementMode(candidate));
+    }
+
+    /** 草稿尚未携带材料时也要按本次真实铺面模式验几何，不能用空材料跳过共列冲突。 */
+    public static FootprintClash findFootprintClash(RoadData candidate, List<RoadSegmentPlacement> before,
+            java.util.function.IntPredicate heightChanged, SegmentPaver.PavementMode pavementMode) {
         var centers = candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         int[] profile = candidate.targetY().stream().mapToInt(Integer::intValue).toArray();
         var masks = ConstructionSpanMasks.of(candidate, 0);
+        boolean[] tunnel = masks.tunnel();
+        for (var span : candidate.spans()) {
+            if (span.type() != SpanType.TUNNEL_JUNCTION) continue;
+            int first = PlannedSectionBuilder.indexOf(centers, span.start());
+            int last = PlannedSectionBuilder.indexOf(centers, span.end());
+            if (first >= 0 && last >= 0) java.util.Arrays.fill(tunnel, Math.min(first, last), Math.max(first, last) + 1, true);
+        }
         var footprints = new ArrayList<List<BlockPos>>(centers.size());
         for (int i = 0; i < centers.size(); i++) {
             var station = candidate.roadSegmentList().get(i);
-            var section = masks.tunnelAt(i) ? PlannedSectionBuilder.plannedSection(station, i, centers, profile, i) : null;
+            var section = tunnel[i] ? PlannedSectionBuilder.plannedSection(station, i, centers, profile, i) : null;
             // 比较整幅洞身和侧壁，避免两条路腿只有路肩或衬砌撞在一起时漏检。
             footprints.add(section == null ? station.positions() : section.shell());
         }
@@ -87,6 +113,7 @@ public final class RoadDataValidator {
             }
         }
         if (newColumns.isEmpty()) return null;
+        var pavement = new PavementClearance(candidate, centers, profile, pavementMode, tunnel);
         var visits = new Long2ObjectOpenHashMap<IntArrayList>(newColumns.size());
         var distance = new double[centers.size()];
         for (int i = 1; i < centers.size(); i++) {
@@ -96,29 +123,96 @@ public final class RoadDataValidator {
         for (int i = 0; i < candidate.roadSegmentList().size(); i++) {
             if (masks.protectedGapAt(i)) continue;
             for (var column : footprints.get(i)) {
-                int y = masks.tunnelAt(i) ? RoadHeightInterpolator.getInterpolatedYNear(
+                int y = tunnel[i] ? RoadHeightInterpolator.getInterpolatedYNear(
                         column.getX(), column.getZ(), centers, profile, i, 2) : profile[i];
                 long key = xzKey(column);
                 if (!newColumns.contains(key)) continue;
                 var stations = visits.computeIfAbsent(key, ignored -> new IntArrayList(2));
                 for (int j = 0; j < stations.size(); j++) {
                     int earlier = stations.getInt(j);
-                    int oldY = masks.tunnelAt(earlier) ? RoadHeightInterpolator.getInterpolatedYNear(
+                    int oldY = tunnel[earlier] ? RoadHeightInterpolator.getInterpolatedYNear(
                             column.getX(), column.getZ(), centers, profile, earlier, 2) : profile[earlier];
                     long separation = Math.abs((long) y - oldY);
                     // 洞顶、上层路基之外至少留两格岩层，才允许不同路腿同列经过。
-                    boolean stackedTunnel = masks.tunnelAt(i) && masks.tunnelAt(earlier)
+                    boolean stackedTunnel = tunnel[i] && tunnel[earlier]
                             && separation >= RoadTunnelBuilder.roofOffset() + 4;
-                    int sectionWidth = masks.tunnelAt(i) || masks.tunnelAt(earlier) ? candidate.width() + 4 : candidate.width();
+                    int sectionWidth = tunnel[i] || tunnel[earlier] ? candidate.width() + 4 : candidate.width();
                     if (separation >= 2 && !stackedTunnel
                             && !sharesApproach(centers, distance, column, earlier, i, sectionWidth)) {
                         return new FootprintClash(column, earlier, i);
                     }
+                    // 连续的中心坡不代表宽路面能同时存在，高处铺面也不能落进低站必需净空。
+                    var conflict = pavement.conflict(column, earlier, i);
+                    if (conflict != null) return new FootprintClash(column, earlier, i, conflict);
                 }
                 stations.add(i);
             }
         }
         return null;
+    }
+
+    /** 一次验收按站懒建铺面列，避免每对共列都重算整站插值和半砖归属。 */
+    private static final class PavementClearance {
+        private final RoadData road;
+        private final List<BlockPos> centers;
+        private final int[] profile;
+        private final ConstructionSpanMasks.Masks masks;
+        private final SegmentPaver.PavementMode mode;
+        private final boolean[] tunnel;
+        private final int roadTop, tunnelTop;
+        private final boolean[] bridge, skippedBridge;
+        private final List<Long2ObjectOpenHashMap<List<SegmentPaver.PavementCell>>> byStation;
+
+        PavementClearance(RoadData road, List<BlockPos> centers, int[] profile, SegmentPaver.PavementMode mode,
+                          boolean[] tunnel) {
+            this.road = road;
+            this.centers = centers;
+            this.profile = profile;
+            this.mode = mode;
+            this.tunnel = tunnel;
+            var config = ConfigService.get();
+            masks = ConstructionSpanMasks.of(road, config.bridgeRampSegments());
+            roadTop = AboveColumnClearer.clearExtent(false, config.roadClearHeight()).topDy();
+            tunnelTop = AboveColumnClearer.clearExtent(true, config.tunnelClearHeight()).topDy();
+            var frame = BuildFrame.of(RoadFingerprint.compute(road), road.roadSegmentList(), road.spans(), config).copyForUser();
+            bridge = frame.isBridge();
+            skippedBridge = frame.skipSegments();
+            byStation = new ArrayList<>(java.util.Collections.nCopies(centers.size(), null));
+        }
+
+        PavementConflict conflict(BlockPos column, int first, int last) {
+            var earlier = at(first, column);
+            var later = at(last, column);
+            if (earlier.isEmpty() || later.isEmpty()) return null;
+            int firstY = earlier.getFirst().materialY(), lastY = later.getFirst().materialY();
+            // 正常相邻半格坡仍共用归并铺面；跨两格以上的高低路幅必须各自保住实体和净空。
+            if (Math.abs((long) firstY - lastY) < 2) return null;
+            boolean firstIsLower = firstY < lastY;
+            int lower = firstIsLower ? first : last;
+            int floor = firstIsLower ? firstY : lastY;
+            long ceiling = (long) floor + (tunnel[lower] ? tunnelTop : roadTop);
+            for (var cell : firstIsLower ? later : earlier) {
+                if (cell.position().getY() >= floor && cell.position().getY() <= ceiling) {
+                    return new PavementConflict(firstIsLower ? last : first, lower, cell.position(), floor, ceiling);
+                }
+            }
+            return null;
+        }
+
+        private List<SegmentPaver.PavementCell> at(int station, BlockPos column) {
+            // 真桥由独立甲板落块，不能用普通铺路器的列和净空替代其三维断面。
+            if (bridge[station] || skippedBridge[station]) return List.of();
+            var cells = byStation.get(station);
+            if (cells == null) {
+                cells = new Long2ObjectOpenHashMap<>();
+                for (var cell : SegmentPaver.plannedPavementGeometry(road, station, centers, profile, masks,
+                        tunnel[station], mode)) {
+                    cells.computeIfAbsent(xzKey(cell.position()), ignored -> new ArrayList<>(2)).add(cell);
+                }
+                byStation.set(station, cells);
+            }
+            return cells.getOrDefault(xzKey(column), List.of());
+        }
     }
 
     /** 局部搜索与发布终验共用连续接坡判据，不能只凭行程短就放过路幅外折回。 */

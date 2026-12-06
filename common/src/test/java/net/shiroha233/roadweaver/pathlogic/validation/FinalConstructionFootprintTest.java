@@ -5,6 +5,7 @@ import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -20,6 +21,80 @@ final class FinalConstructionFootprintTest {
     private static final BlockPos OUTER_COLUMN = new BlockPos(-2, 64, -4);
     private static final RoadConstructionVolumePlanner.Context FLAT =
             new RoadConstructionVolumePlanner.Context(null, (x, z) -> 64, (x, z) -> false, null);
+
+    @Test
+    void continuousCentersDoNotAuthorizeClearingAnotherStationsPavement() {
+        var road = sharedWholeStepApproach(List.of());
+        assertTrue(RoadDataValidator.validateFinalRoad(road).valid(), "中心坡及具体整格标记应先通过原高度校验");
+        var clash = RoadDataValidator.findFootprintClash(road, List.of(), i -> false);
+        assertNotNull(clash);
+        assertEquals(0, clash.earlier());
+        assertEquals(3, clash.later());
+        var witness = clash.pavementConflict();
+        assertNotNull(witness, "拒绝必须有真实铺面进入低站净空的三维见证");
+        assertEquals(0, witness.pavedStation());
+        assertEquals(3, witness.clearingStation());
+        assertEquals(new BlockPos(1348, 302, 1746), witness.pavement());
+        assertEquals(300, witness.clearanceMinY());
+        assertEquals(300L + ConfigService.get().roadClearHeight() - 1, witness.clearanceMaxY());
+        assertEquals("full-width-clearance-conflict", RoadDataValidator.validateForPublication(road).reason());
+    }
+
+    @Test
+    void rebuildingAChangedColumnRechecksItsExistingPavementConflict() {
+        var road = sharedWholeStepApproach(List.of());
+        assertNull(RoadDataValidator.findFootprintClash(road, road.roadSegmentList(), i -> false));
+        assertNotNull(RoadDataValidator.findFootprintClash(road, road.roadSegmentList(), i -> i == 3),
+                "同中心改高的列必须重新进入施工体积验收");
+    }
+
+    @Test
+    void aGapExcludesItsOwnPavementWithoutHidingAnotherSharedColumn() {
+        var road = sharedWholeStepApproach(List.of());
+        var first = road.roadSegmentList().getFirst().middlePos();
+        assertNull(RoadDataValidator.findFootprintClash(sharedWholeStepApproach(
+                List.of(new RoadSpan(first, first, SpanType.PROTECTED_GAP))), List.of(), i -> false));
+        var elsewhere = road.roadSegmentList().get(2).middlePos();
+        assertNotNull(RoadDataValidator.findFootprintClash(sharedWholeStepApproach(
+                List.of(new RoadSpan(elsewhere, elsewhere, SpanType.PROTECTED_GAP))), List.of(), i -> false),
+                "其它站留缺口不能豁免仍会互挖的两站");
+    }
+
+    @Test
+    void ordinaryHalfStepStraightDiagonalAndBendingRoadsRetainTheirSharedColumns() {
+        for (int shape = 0; shape < 4; shape++) {
+            var centers = new ArrayList<BlockPos>();
+            for (int i = 0; i < 33; i++) {
+                int z = switch (shape) {
+                    case 0 -> 0;
+                    case 1 -> i;
+                    case 2 -> i / 4;
+                    default -> (int) Math.round(4 * Math.sin(i / 12.0));
+                };
+                centers.add(new BlockPos(i, 100 + i / 2, z));
+            }
+            var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                    List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), PathPostProcessor.rasterizeStations(centers, 5),
+                    List.of(), centers.stream().map(BlockPos::getY).toList(), 30601, 30602);
+            assertTrue(RoadDataValidator.validateForPublication(road).valid(), "普通半格坡仍须可发布 shape=" + shape);
+        }
+    }
+
+    private static RoadData sharedWholeStepApproach(List<RoadSpan> spans) {
+        // E17 原23..27的中心与冲突列，只留足以独立触发问题的完整站序，材料由实际纯铺面解析。
+        var centers = List.of(new BlockPos(1349, 303, 1748), new BlockPos(1350, 302, 1748),
+                new BlockPos(1350, 301, 1747), new BlockPos(1350, 300, 1746), new BlockPos(1350, 299, 1745));
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        var shared = new BlockPos(1348, 0, 1746);
+        for (int i = 0; i < centers.size(); i++) {
+            var center = centers.get(i);
+            stations.add(new RoadSegmentPlacement(center,
+                    i == 0 || i == 3 ? List.of(center, shared) : List.of(center), true));
+        }
+        return new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations, spans,
+                centers.stream().map(BlockPos::getY).toList(), 30611, 30612);
+    }
 
     @Test
     void constructionEnvelopeIncludesTheRaisedDiagonalSideColumn() {

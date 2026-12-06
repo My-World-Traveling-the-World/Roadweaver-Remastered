@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.PathFeature;
 import net.shiroha233.roadweaver.pathlogic.junction.AttachmentSeamProfile;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
@@ -26,12 +27,13 @@ import java.util.stream.IntStream;
 public final class DiagonalPavementGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
     public void sealedTunnelSparseCornerKeepsHalfStepsAcrossChunks(GameTestHelper helper) {
-        // 冷档1056线1105～1125站，1115到1116的斜弯原来只按整列四舍五入，缺少半格落脚。
+        // 冷档1056线1105～1125站。原剖面侧列互侵净空，完整原稿另存离线拒绝回归。
+        // 正式半格DP保持两端及全部路幅，只将11、13、15站各降一格，仍检查原斜弯落脚。
         int[][] samples = {
                 {0,0,0,-64},{1,0,1,-64},{2,0,1,-64},{2,1,2,-64},{3,1,2,-64},
                 {4,1,3,-64},{5,1,3,-64},{6,1,4,-63},{6,2,4,-63},{7,2,5,-63},
-                {8,3,5,-63},{9,1,6,-61},{10,-1,6,-58},{10,-3,7,-56},{11,-5,7,-54},
-                {12,-7,8,-51},{13,-9,8,-49},{14,-11,8,-47},{14,-13,7,-44},
+                {8,3,5,-63},{9,1,5,-61},{10,-1,6,-58},{10,-3,6,-56},{11,-5,7,-54},
+                {12,-7,7,-51},{13,-9,8,-49},{14,-11,8,-47},{14,-13,7,-44},
                 {15,-15,7,-42},{16,-17,6,-40}};
         int[][] columns = {
                 {0,1,1,0,-1,1,0,0,-1,0,0,-1,0,2},
@@ -73,6 +75,7 @@ public final class DiagonalPavementGameTest implements FabricGameTest {
         var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
                 List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations,
                 List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, 28011, 28012);
+        helper.assertTrue(RoadDataValidator.validateForPublication(road).valid(), "施工夹具须先通过整幅发布终验");
         long fingerprint = RoadShardStorage.computeFingerprint(road);
         try {
             var chunks = RoadShardStorage.addRoads(level, List.of(road));
