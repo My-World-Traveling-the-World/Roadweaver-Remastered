@@ -6,11 +6,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -18,20 +22,297 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 同走廊调坡仍经实际纵断面DP和整幅洞身验收，覆盖实测折返形状与真实硬约束。 */
 final class ProfileFootprintHeightRepairTest {
     @Test
+    void everyWitnessBasedCoreExpansionConsumesTheExistingSharedBudget() {
+        var stations = observedReturn(false, 28);
+        var before = coveredCorridorProfile(stations, -1, -1, -1);
+        var clash = RoadProfileRecovery.clashAtNewFootprint(List.of(), before, 5);
+        assertNotNull(clash);
+        var conflict = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, clash.later(), clash.earlier(),
+                before.heights().get(clash.later()), before.heights().get(clash.earlier()), clash.column());
+        var budget = new ProfileFootprintHeightRepair.Budget(3);
+        var limitedCandidates = java.util.Collections.newSetFromMap(
+                new java.util.IdentityHashMap<List<RoadSegmentPlacement>, Boolean>());
+        assertNull(ProfileFootprintHeightRepair.tryCandidates(before, 5, conflict, line -> {
+            limitedCandidates.add(line);
+            return coveredCorridorProfile(line, -1, -1, -1);
+        }, java.util.function.Function.identity(), budget));
+        assertEquals(3, limitedCandidates.size(), "扩核心的每次正式试案都须消耗同一额度，不能按高度另建重试预算");
+        assertFalse(budget.take());
+        var candidates = java.util.Collections.newSetFromMap(
+                new java.util.IdentityHashMap<List<RoadSegmentPlacement>, Boolean>());
+        var repaired = ProfileFootprintHeightRepair.tryCandidates(before, 5, conflict, line -> {
+            candidates.add(line);
+            return coveredCorridorProfile(line, -1, -1, -1);
+        }, java.util.function.Function.identity(), new ProfileFootprintHeightRepair.Budget(24));
+        assertNotNull(repaired, "实际邻接争用可在既有总额度内按见证收口");
+        assertTrue(candidates.size() > limitedCandidates.size());
+        assertTrue(candidates.size() <= 24);
+        assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), repaired, 5));
+    }
+
+    @Test
+    void repairHaloReleasesOnlyDraftHeightsAndRestoresItsScope() {
+        var stations = observedReturn(false, 28);
+        var heights = stations.stream().map(station -> station.middlePos().getY()).toList();
+        for (var type : List.of(SpanType.NETWORK_REUSE, SpanType.PROTECTED_GAP, SpanType.JUNCTION_ANCHOR)) {
+            var span = new RoadSpan(stations.get(30).middlePos(), stations.get(31).middlePos(), type);
+            var before = new RoadProfileRecovery.Profile(stations, List.of(span), heights);
+            assertThrows(java.util.concurrent.CancellationException.class, () -> RoadProfileRecovery.solveRetainingPlatform(
+                    before, 33, 38, 83, 5, line -> {
+                        var constraints = unretainedConstraints(line);
+                        assertTrue(constraints.pinnedStations()[0]);
+                        assertTrue(constraints.pinnedStations()[line.size() - 1]);
+                        for (int i : new int[]{30, 31}) {
+                            assertTrue(constraints.pinnedStations()[i]);
+                            assertEquals(heights.get(i), constraints.pin()[i]);
+                        }
+                        for (int i : new int[]{28, 29, 32, 39, 43}) assertFalse(constraints.pinnedStations()[i]);
+                        for (int i = 33; i <= 38; i++) {
+                            assertTrue(constraints.pinnedStations()[i]);
+                            assertEquals(83, constraints.pin()[i]);
+                        }
+                        assertTrue(constraints.pinnedStations()[27], "固定接坡窗口之外的正常草稿先保留原高");
+                        int[] nativePins = new int[line.size()];
+                        boolean[] nativeFixed = new boolean[line.size()];
+                        nativePins[32] = 84;
+                        nativeFixed[32] = true;
+                        var nativeConstraints = RoadProfileRecovery.retainHeightConstraints(
+                                line.stream().map(RoadSegmentPlacement::middlePos).toList(),
+                                new ProfileDpSource.Constraints(nativePins, null, 8, null, nativeFixed));
+                        assertTrue(nativeConstraints.pinnedStations()[32]);
+                        assertEquals(84, nativeConstraints.pin()[32], "释放草稿不能消除正式求解原生接点约束");
+                        throw new java.util.concurrent.CancellationException("stop-halo-trial");
+                    }));
+            assertFalse(unretainedConstraints(stations).pinnedStations()[30]);
+            assertFalse(unretainedConstraints(stations).pinnedStations()[33]);
+        }
+    }
+
+    @Test
+    void narrowTunnelCornerRepairsItsCoreWithoutPinningTheApproachToThePlatform() throws Exception {
+        RoadData road;
+        try (var input = new java.io.InputStreamReader(java.util.Objects.requireNonNull(
+                getClass().getResourceAsStream("/construction/1056-sparse-corner.json")),
+                java.nio.charset.StandardCharsets.UTF_8)) {
+            var source = com.google.gson.JsonParser.parseReader(input).getAsJsonObject();
+            road = RoadData.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE,
+                    source.getAsJsonObject("case").get("road")).getOrThrow();
+        }
+        assertEquals(21, road.roadSegmentList().size());
+        assertEquals(180, road.roadSegmentList().stream().mapToInt(station -> station.positions().size()).sum());
+        var before = RoadProfileRecovery.Profile.fromRoad(road);
+        var originalClash = RoadProfileRecovery.clashAtNewFootprint(List.of(), before, road.width());
+        assertNotNull(originalClash);
+        assertEquals(7, originalClash.earlier());
+        assertEquals(9, originalClash.later());
+        var wide = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solveRetainingPlatform(
+                before, 2, 14, 147, line -> narrowCornerProfile(line, before)));
+        assertEquals(ProfileConflict.Reason.LOCKED_HEIGHT, wide.conflict().reason());
+        assertEquals(0, wide.conflict().limitingStation());
+        var repaired = RoadProfileRecovery.repairFinalFootprint(road, line -> narrowCornerProfile(line, before),
+                (line, station, conflict, accept) -> fail("原路线有合法半格接坡，平台不应占用引道迫使改XY"),
+                (profile, conflict) -> fail("通过整幅验收的候选不应写终态拒绝"));
+        assertEquals(road.targetY().getFirst(), repaired.targetY().getFirst());
+        assertEquals(road.targetY().getLast(), repaired.targetY().getLast());
+        assertEquals(road.spans(), repaired.spans());
+        assertEquals(road.ownerA2dKey(), repaired.ownerA2dKey());
+        assertEquals(road.ownerB2dKey(), repaired.ownerB2dKey());
+        for (int i = 0; i < road.roadSegmentList().size(); i++) {
+            assertSame(road.roadSegmentList().get(i), repaired.roadSegmentList().get(i));
+            assertEquals(road.roadSegmentList().get(i).positions(), repaired.roadSegmentList().get(i).positions());
+            if (i > 0) assertTrue(Math.abs(repaired.targetY().get(i) - repaired.targetY().get(i - 1)) <= 1);
+            if (i > 1) assertTrue(Math.abs(repaired.targetY().get(i) - repaired.targetY().get(i - 2)) <= 1,
+                    "释放引道草稿仍须满足普通半格坡限");
+        }
+        assertTrue(net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.validateForPublication(repaired).valid());
+        assertDoesNotThrow(() -> RoadProfileRecovery.requireFinalFootprint(repaired));
+        var centers = repaired.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] profile = repaired.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(repaired, 0);
+        assertTrue(SegmentPaver.plannedTunnelPavement(repaired, 11, centers, profile, masks).stream()
+                .anyMatch(cell -> cell.position().equals(new BlockPos(9, 148, 2))
+                        && cell.material() == SegmentPaver.PavementMaterial.SLAB_CHOICE),
+                "同一拐点仍由实际半砖铺面几何覆盖，不能删除原验收位置来换取通过");
+        assertFalse(unretainedConstraints(road.roadSegmentList()).pinnedStations()[11]);
+    }
+
+    private static RoadProfileRecovery.Profile narrowCornerProfile(List<RoadSegmentPlacement> line,
+            RoadProfileRecovery.Profile before) {
+        int n = line.size();
+        var centers = line.stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] terrain = new int[n];
+        Arrays.fill(terrain, 169);
+        int[] reference = before.heights().stream().mapToInt(Integer::intValue).toArray();
+        boolean[] covered = new boolean[n], pinned = new boolean[n];
+        Arrays.fill(covered, true);
+        pinned[0] = pinned[n - 1] = true;
+        var config = new net.shiroha233.roadweaver.config.ModConfig();
+        config.roadAppearance().setSlopeLimitEnabled(true);
+        config.roadAppearance().setMaxSlopeStepPerTwoSegments(1);
+        TargetProfileSolver.Solver optimizer = (t, crossing, cut, fill, step, two, constraints) ->
+                ProfileDpSource.solve(t, crossing, cut, fill, step, two, constraints, reference);
+        TargetProfileSolver.Solver repair = (t, crossing, cut, fill, step, two, constraints) ->
+                TargetProfileRepair.solveForRoad(t, crossing, cut, fill, step, two, constraints,
+                        null, null, ignored -> covered, centers);
+        var solved = TargetProfileSolver.solve(null, centers, reference, terrain, null, covered, pinned,
+                reference[0], reference[n - 1],
+                net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config),
+                new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(8, 8, 8, 8, 8, 3),
+                null, (station, clearance) -> Integer.MIN_VALUE, optimizer, repair).orElseThrow();
+        return new RoadProfileRecovery.Profile(line, before.spans(), Arrays.stream(solved).boxed().toList(),
+                before.pavementMode());
+    }
+
+    @Test
+    void actualPavementModesReachTheInitialAndPostprocessedPlatformRecovery() {
+        for (int mode = 0; mode < 4; mode++) {
+            var road = sharedPavementRoad(8, mode);
+            var before = RoadProfileRecovery.Profile.fromRoad(road);
+            assertEquals(SegmentPaver.pavementMode(road), before.pavementMode(),
+                    "实际道路进入薄剖面后仍保留自然路、半砖和整砖回落模式");
+            var clash = RoadProfileRecovery.clashAtNewFootprint(List.of(), before, road.width());
+            assertNotNull(clash, "真实铺面模式不能因薄剖面材料列表为空而丢失共列争用");
+            assertNotNull(clash.pavementConflict());
+            var initialCalls = new AtomicInteger();
+            var initial = RoadProfileRecovery.solve(road.roadSegmentList(), road.width(), line -> {
+                if (line == road.roadSegmentList()) return before;
+                initialCalls.incrementAndGet();
+                return sharedPavementProfile(line, before);
+            }, (line, station, conflict, accept) -> fail("坡长有余量时正式平台应先完成修复"));
+            assertTrue(initialCalls.get() > 0);
+            assertEquals(before.pavementMode(), initial.pavementMode());
+            assertEquals(100, initial.heights().getFirst());
+            assertEquals(84, initial.heights().getLast());
+            assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), initial, road.width()));
+
+            var finalCalls = new AtomicInteger();
+            var repaired = RoadProfileRecovery.repairFinalFootprint(road, line -> {
+                finalCalls.incrementAndGet();
+                return sharedPavementProfile(line, before);
+            }, (line, station, conflict, accept) -> fail("后处理应复用同一正式平台修复"),
+                    (profile, conflict) -> fail("通过的平台不应记录终态拒绝"));
+            assertTrue(finalCalls.get() > 0);
+            assertNotSame(road, repaired);
+            assertEquals(road.materials(), repaired.materials());
+            assertEquals(road.slabMaterials(), repaired.slabMaterials());
+            assertDoesNotThrow(() -> RoadProfileRecovery.requireFinalFootprint(repaired));
+        }
+    }
+
+    @Test
+    void saturatedWholeGradeSharedPavementDefersToGeometryAndCannotPublish() {
+        var road = sharedPavementRoad(0, 0);
+        var before = RoadProfileRecovery.Profile.fromRoad(road);
+        var profileCalls = new AtomicInteger();
+        var searches = new AtomicInteger();
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(
+                road.roadSegmentList(), road.width(), line -> {
+                    if (line == road.roadSegmentList()) return before;
+                    profileCalls.incrementAndGet();
+                    return sharedPavementProfile(line, before);
+                }, (line, station, conflict, accept) -> searches.incrementAndGet()));
+        assertTrue(profileCalls.get() > 0, "平台仍须进入正式坡限求解，不能凭几何直接宣称无解");
+        assertEquals(1, searches.get(), "满整格坡没有调坡余量时仍交回既有几何搜索");
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.requireFinalFootprint(road));
+    }
+
+    @Test
+    void aSharedPavementPlatformCannotMoveTheAcceptedMainRoadHeights() {
+        var source = sharedPavementRoad(8, 0);
+        var mainRoad = new RoadSpan(source.roadSegmentList().get(20).middlePos(),
+                source.roadSegmentList().get(23).middlePos(), SpanType.NETWORK_REUSE);
+        var road = new RoadData(source.width(), source.roadType(), source.materials(), source.slabMaterials(),
+                source.roadSegmentList(), List.of(mainRoad), source.targetY(), source.ownerA2dKey(), source.ownerB2dKey());
+        var before = RoadProfileRecovery.Profile.fromRoad(road);
+        var calls = new AtomicInteger();
+        var searches = new AtomicInteger();
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.repairFinalFootprint(road, line -> {
+            calls.incrementAndGet();
+            return sharedPavementProfile(line, before);
+        }, (line, station, conflict, accept) -> searches.incrementAndGet(), (profile, conflict) -> {}));
+        assertTrue(calls.get() > 0);
+        assertEquals(1, searches.get());
+        assertEquals(88, road.targetY().get(20));
+        assertEquals(85, road.targetY().get(23));
+    }
+
+    @Test
+    void bridgeFinishingAndLayerCanonicalizationKeepTheActualPavementMode() {
+        var mode = SegmentPaver.pavementMode(1, List.of());
+        var centers = List.of(new BlockPos(0, 150, 0), new BlockPos(1, 150, 0), new BlockPos(1, 150, 1),
+                new BlockPos(0, 150, 1), new BlockPos(0, 150, 0));
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var upper = new RoadSpan(centers.get(3), centers.getLast(), SpanType.TUNNEL);
+        var before = new RoadProfileRecovery.Profile(stations, List.of(upper), List.of(64, 64, 80, 80, 80), mode);
+        var canonical = RoadUnitStations.canonicalize(before);
+        assertNotSame(before, canonical);
+        assertEquals(mode, canonical.pavementMode());
+        var bridge = new RoadSpan(canonical.segments().getFirst().middlePos(),
+                canonical.segments().get(1).middlePos(), SpanType.BRIDGE);
+        var finished = RoadProfileRecovery.finish(canonical,
+                spans -> List.of(upper, bridge),
+                spans -> new RoadProfileRecovery.Profile(canonical.segments(), spans, canonical.heights(), mode),
+                RoadProfileRecovery.Profile::spans);
+        assertEquals(mode, finished.pavementMode());
+    }
+
+    private static RoadData sharedPavementRoad(int spare, int mode) {
+        int[][] sparse = {{0,100,0},{4,96,0},{8,92,1},{12,88,3},{16,84,6}};
+        var points = new java.util.ArrayList<BlockPos>();
+        for (int i = spare; i > 0; i--) points.add(new BlockPos(-i, 100, 0));
+        for (int[] point : sparse) points.add(new BlockPos(point[0], point[1], point[2]));
+        var stations = PathPostProcessor.rasterizeStations(points, 5).stream()
+                .map(station -> new RoadSegmentPlacement(station.middlePos(), station.positions(), true)).toList();
+        int type = mode == 3 ? 1 : 0;
+        List<BlockState> materials = type == 1 ? List.of() : List.of(Blocks.STONE_BRICKS.defaultBlockState());
+        List<BlockState> slabs = switch (mode) {
+            case 0 -> List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState());
+            case 1 -> List.of(Blocks.STONE.defaultBlockState());
+            default -> List.of();
+        };
+        return RoadUnitStations.normalize(new RoadData(5, type, materials, slabs, stations, List.of(),
+                points.stream().map(BlockPos::getY).toList(), 1, 2));
+    }
+
+    private static RoadProfileRecovery.Profile sharedPavementProfile(List<RoadSegmentPlacement> line,
+            RoadProfileRecovery.Profile before) {
+        int n = line.size();
+        var centers = line.stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] terrain = before.heights().stream().mapToInt(Integer::intValue).toArray();
+        int[] pin = new int[n];
+        boolean[] fixed = new boolean[n];
+        pin[0] = before.heights().getFirst();
+        pin[n - 1] = before.heights().getLast();
+        fixed[0] = fixed[n - 1] = true;
+        var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
+                new ProfileDpSource.Constraints(pin, null, 8, null, fixed));
+        var heights = TargetProfileRepair.solveForRoad(terrain, null, 8, 8, 1, 1, constraints,
+                null, null, ignored -> new boolean[n], centers).orElseThrow();
+        return new RoadProfileRecovery.Profile(line, before.spans(), Arrays.stream(heights).boxed().toList(),
+                before.pavementMode());
+    }
+
+    @Test
     void equalCenterHeightsStillRepairAnActualInterpolatedTunnelFootprintConflict() {
         var before = equalCenterFootprintProfile();
         var clash = RoadProfileRecovery.clashAtNewFootprint(List.of(), before, 5);
         assertNotNull(clash);
-        assertEquals(5, clash.earlier());
-        assertEquals(17, clash.later());
-        assertEquals(81, before.heights().get(clash.earlier()));
-        assertEquals(81, before.heights().get(clash.later()));
+        assertEquals(4, clash.earlier());
+        assertEquals(8, clash.later());
+        assertNotNull(clash.pavementConflict());
+        assertEquals(new BlockPos(-2, 80, 2), clash.pavementConflict().pavement());
+        assertEquals(79, clash.pavementConflict().clearanceMinY());
+        assertEquals(83, clash.pavementConflict().clearanceMaxY());
+        // 原5/17两中心等高的洞壳见证仍保留，新检查只是更早发现4/8的真实铺面争用。
+        var equalCenterColumn = new BlockPos(-4, 81, 1);
+        assertEquals(81, before.heights().get(5));
+        assertEquals(81, before.heights().get(17));
         var centers = before.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
         int[] heights = before.heights().stream().mapToInt(Integer::intValue).toArray();
         int firstY = net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator.getInterpolatedYNear(
-                clash.column().getX(), clash.column().getZ(), centers, heights, clash.earlier(), 2);
+                equalCenterColumn.getX(), equalCenterColumn.getZ(), centers, heights, 5, 2);
         int lastY = net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator.getInterpolatedYNear(
-                clash.column().getX(), clash.column().getZ(), centers, heights, clash.later(), 2);
+                equalCenterColumn.getX(), equalCenterColumn.getZ(), centers, heights, 17, 2);
         assertEquals(79, firstY);
         assertEquals(81, lastY, "碰撞来自邻站插值，两中心等高仍不足以证明整幅无争用");
         var road = new net.shiroha233.roadweaver.core.model.RoadData(5, 0, List.of(), List.of(),
@@ -42,8 +323,9 @@ final class ProfileFootprintHeightRepairTest {
             return coveredCorridorProfile(line, -1, -1, -1);
         }, (line, station, conflict, accept) -> fail("同高平台可以消除插值争用，无须改XY"),
                 (profile, conflict) -> fail("成功候选不应记录终态拒绝"));
-        assertEquals(1, calls.get(), "低中高相同只形成一案，仍走一次原正式DP");
-        assertEquals(java.util.Collections.nCopies(before.segments().size(), 81), repaired.targetY());
+        assertTrue(calls.get() > 0, "更早的铺面争用和原等高洞壳争用都须交给正式DP重算");
+        assertEquals(81, repaired.targetY().getFirst());
+        assertEquals(81, repaired.targetY().getLast());
         assertEquals(road.ownerA2dKey(), repaired.ownerA2dKey());
         assertEquals(road.ownerB2dKey(), repaired.ownerB2dKey());
         for (int i = 0; i < before.segments().size(); i++) {
@@ -59,9 +341,9 @@ final class ProfileFootprintHeightRepairTest {
     @Test
     void anEqualHeightPlatformRejectionConsumesOnlyOneSharedTrial() {
         var before = equalCenterFootprintProfile();
-        var clash = RoadProfileRecovery.clashAtNewFootprint(List.of(), before, 5);
-        var conflict = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, clash.later(), clash.earlier(),
-                before.heights().get(clash.later()), before.heights().get(clash.earlier()), clash.column());
+        // 明确重放原5/17等高洞壳见证，去重预算不应依赖整路“最先发现哪处冲突”的遍历顺序。
+        var conflict = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, 17, 5,
+                before.heights().get(17), before.heights().get(5), new BlockPos(-4, 81, 1));
         var budget = new ProfileFootprintHeightRepair.Budget(3);
         var calls = new AtomicInteger();
         assertNull(ProfileFootprintHeightRepair.tryCandidates(before, 5, conflict, line -> {
@@ -279,7 +561,11 @@ final class ProfileFootprintHeightRepairTest {
                 for (int i = 0; i < 55; i++) assertEquals(first.heights().get(i), solved.heights().get(i),
                         "处理远处第二个折返时，已验收的第一段高程须直接保留");
             }
-            if (line != stations && solved.heights().get(30) != initial.heights().get(30)) firstAccepted.compareAndSet(null, solved);
+            // 求解回调也会收到尚未通过整幅的扩核心中间案，只把本处已验收剖面作为后续保高基准。
+            if (line != stations && solved.heights().get(30) != initial.heights().get(30)
+                    && RoadProfileRecovery.localFootprintClash(initial, solved, 5, stations.get(30).middlePos()) == null) {
+                firstAccepted.compareAndSet(null, solved);
+            }
             return solved;
         }, (line, station, conflict, accept) -> fail("两处有充足引道的洞内相交均应在同走廊解开"));
         assertNotNull(firstAccepted.get());

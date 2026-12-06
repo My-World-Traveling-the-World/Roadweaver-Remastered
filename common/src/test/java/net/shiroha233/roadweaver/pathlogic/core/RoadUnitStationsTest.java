@@ -326,6 +326,11 @@ class RoadUnitStationsTest {
             int normalize = callIndex(initial, "RoadUnitStations.normalize");
             int recovery = callIndex(initial, "RoadProfileRecovery.solve");
             assertTrue(trim < normalize && normalize < recovery);
+            assertTrue(callIndex(initial, "SegmentPaver.pavementMode") < recovery,
+                    "真实选材后的铺面模式必须先于初稿求解进入恢复入口");
+            initial.stream().filter(call -> call.getMethodSelect().toString().equals("solveInitialProfile"))
+                    .forEach(call -> assertEquals("pavementMode", call.getArguments().getLast().toString(),
+                            "普通与整格候选都要交接同一条路的真实铺面模式"));
             assertEquals(List.of("segments", "width"), initial.get(normalize).getArguments().stream().map(Object::toString).toList());
 
             var post = calls(methods.stream().filter(m -> m.getName().contentEquals("repairPostprocessedFootprint")).findFirst().orElseThrow());
@@ -345,7 +350,7 @@ class RoadUnitStationsTest {
             callIndex(profile, "RoadProfileRecovery.retainPermittedSteepStations");
             var settled = calls(methods.stream().filter(m -> m.getName().contentEquals("settleProfile")).findFirst().orElseThrow());
             callIndex(settled, "RoadProfileRecovery.retainPermittedSteepStations");
-            assertEquals(List.of("candidate", "level", "cache", "terrain", "streams", "steep"),
+            assertEquals(List.of("candidate", "level", "cache", "terrain", "streams", "steep", "pavementMode"),
                     direct.getArguments().stream().map(Object::toString).toList());
             var solveCalls = calls(methods.stream().filter(m -> m.getName().contentEquals("solveInitialProfile")).findFirst().orElseThrow());
             assertTrue(callIndex(solveCalls, "computeTargetY") >= 0);

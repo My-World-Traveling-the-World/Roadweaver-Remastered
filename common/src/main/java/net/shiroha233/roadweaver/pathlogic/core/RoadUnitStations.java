@@ -65,7 +65,7 @@ final class RoadUnitStations {
     static RoadProfileRecovery.Profile canonicalize(RoadProfileRecovery.Profile profile) {
         var canonical = canonicalize(profile.segments(), profile.spans(), profile.heights());
         return canonical.segments() == profile.segments() ? profile
-                : new RoadProfileRecovery.Profile(canonical.segments(), canonical.spans(), profile.heights());
+                : new RoadProfileRecovery.Profile(canonical.segments(), canonical.spans(), profile.heights(), profile.pavementMode());
     }
 
     private record Canonical(List<RoadSegmentPlacement> segments, List<RoadSpan> spans) {}

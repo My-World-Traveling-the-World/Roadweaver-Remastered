@@ -18,6 +18,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
@@ -179,7 +180,7 @@ public final class LoadedFluidRoadRepair {
                     return null;
                 }
                 if (fitted != shifted) {
-                    var profile = new RoadProfileRecovery.Profile(fitted.roadSegmentList(), fitted.spans(), fitted.targetY());
+                    var profile = RoadProfileRecovery.Profile.fromRoad(fitted);
                     if (RoadProfileRecovery.clashAtNewFootprint(road.roadSegmentList(), profile, fitted.width(),
                             i -> !shifted.targetY().get(i).equals(fitted.targetY().get(i))) != null
                             || budget.remaining == 0) return null;
@@ -277,7 +278,7 @@ public final class LoadedFluidRoadRepair {
             sections.set(i, new RoadSegmentPlacement(next.middlePos(), next.positions(),
                     previous.steepGrade(), previous.openTunnelSide()));
         }
-        var profile = new RoadProfileRecovery.Profile(sections, spans, road.targetY());
+        var profile = new RoadProfileRecovery.Profile(sections, spans, road.targetY(), SegmentPaver.pavementMode(road));
         var candidate = RoadProfileRecovery.withProfile(road, profile);
         if (!RoadDataValidator.validateFinalRoad(candidate).valid()
                 || RoadProfileRecovery.clashAtNewFootprint(road.roadSegmentList(), profile, road.width()) != null) return null;

@@ -317,9 +317,10 @@ final class RoadProfileRecoveryTest {
                     new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(8, 8, 8, 8, 4, 3), null).orElseThrow();
             return new RoadProfileRecovery.Profile(candidate, List.of(), Arrays.stream(heights).boxed().toList());
         };
-        var repaired = RoadProfileRecovery.solve(stations, 5,
-                candidate -> candidate == stations ? profile : solve.apply(candidate),
-                (line, station, conflict, accept) -> assertTrue(accept.test(twoReturns(true, true))));
+        // 本例专验几何恢复后的外段锁高；同走廊调坡也可合法修复，故直接交接原实际改线候选。
+        var source = stations.stream().map(RoadSegmentPlacement::middlePos).toList();
+        var rebuilt = RoadProfileRecovery.rebuildLocalCandidate(source, stations, twoReturns(true, true), 5);
+        var repaired = RoadProfileRecovery.solveRetainingExterior(stations, profile, rebuilt, solve);
         int retained = 0;
         for (int i = 0; i < repaired.segments().size(); i++) {
             int previous = -1;
@@ -623,8 +624,14 @@ final class RoadProfileRecoveryTest {
         var stations = PathPostProcessor.rasterizeStations(centers, 5);
         var tunnel = new RoadSpan(centers.get(11), centers.getLast(), SpanType.TUNNEL);
         var profile = new RoadProfileRecovery.Profile(stations, List.of(tunnel), centers.stream().map(BlockPos::getY).toList());
-        assertNull(RoadProfileRecovery.clashAtNewFootprint(stations, profile, 5, i -> true),
-                "同一路腿的普通弯道接进洞壁时，要按包含洞壁的宽度判断连续接坡");
+        var conflict = RoadProfileRecovery.clashAtNewFootprint(stations, profile, 5, i -> true);
+        assertNotNull(conflict, "原始整格窄弯的高位铺面落入低站净空，连续路腿也必须交回规划");
+        assertNotNull(conflict.pavementConflict());
+        assertEquals(new BlockPos(1960, 134, -1531), conflict.pavementConflict().pavement());
+        var gentleGrade = new RoadProfileRecovery.Profile(stations, List.of(tunnel),
+                IntStream.range(0, centers.size()).map(i -> 131 + i / 4).boxed().toList());
+        assertNull(RoadProfileRecovery.clashAtNewFootprint(stations, gentleGrade, 5, i -> true),
+                "缓坡实际铺面可并存时，洞口仍按包含侧壁的宽度保留连续接入");
     }
 
     @Test
