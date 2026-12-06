@@ -36,6 +36,8 @@ pathlogic        <-> planning           68 / 84
 pathlogic        <-> postprocess        20 / 17
 pathlogic        <-> runtime            22 / 3
 pathlogic        <-> structures         12 / 2
+# 2026-12-07：worldgen原已通过RoadPreviewProvider全限定名依赖pathlogic，洞壳编译改用显式导入后登记同一既有方向。
+pathlogic        <-> worldgen           7 / 1
 persistence      <-> planning           1 / 29
 persistence      <-> runtime            5 / 5
 persistence      <-> structures         3 / 4

@@ -1,3 +1,6 @@
+# 2026-12-07：完整走廊、严格施工体积和短距去抖新增9处模型、2处兼容、1处装饰、2处采样、1处质量度量引用。
+# 分块施工共用Deferred新增2处已有worldgen方向引用，存储和编译器各复用一次隧道潜在施工占地。
+# 编译器此前已通过RoadPreviewProvider全限定名读取pathlogic，本次显式导入继续使用该既有方向。
 # 2026-11-21：新版配置接线增加一个bridge适配器，共用度量/平滑构造；规划入口显式依赖该适配器与配置快照。依赖方向不变。
 # 2026-12-04：流体绕行沿用定稿层的路幅栅格、地形缓存、河流会话与桥头配置，无新增依赖方向。
 # 2026-12-03：粗稿模式随不可变站序交接。bridge、planning、pathfinding 共享 core 的数据模型，反向依赖不变。
@@ -102,7 +105,7 @@ pathfinding -> pathlogic                          20
 pathfinding -> persistence                        3
 pathfinding -> pipeline                           1
 pathfinding -> runtime                            8
-pathlogic -> compat                             19
+pathlogic -> compat                             21
 # ★ 2026-11-14：87 -> 89。原因是 S7「第 3 级前置 A」把 SurfaceGradeLimits
 #   从 RoadGradePlanner 抽成顶层类型 pathlogic/grade/SurfaceGradeLimits.java，
 #   新文件自带 ConfigService + PlanningConfig 两个 import（凭空多 2 次）。
@@ -127,33 +130,33 @@ pathlogic -> config                             86
 # 流体和保护体积终验与施工共用跨度端点索引，避免重复按平面坐标找站。
 # 2026-12-06：单位站、原路约束及同走廊平台助手新增8处既有模型引用，两个求坡掩码各新增1处共用跨度索引。
 # 2026-12-06：原有 VillageDryApproach 同包独立成文件，接入与调坡各保留实际施工站模型导入。
-pathlogic -> core                               232
+pathlogic -> core                               241
 # 2026-12-06：共列终验复用正式清障范围 clearExtent，避免另造净空上界。
-pathlogic -> decoration                         27
+pathlogic -> decoration                         28
 pathlogic -> generation                         58
 # 2026-11-15 批2：89 -> 91。GroundBanSources 与 ModeDpBridge 各引入一次
 #   pathfinding.terrain.PathTerrainField —— 禁地面掩码需要「水面」这一独立证据源，
 #   不再复用旧判定的 isCrossing（解除循环论证）。
-pathlogic -> pathfinding                        78
+pathlogic -> pathfinding                        80
 # 2026-11-14 批3：RoadConstructionVolumePlanner 用 RoadShardStorage.computeFingerprint 接 BuildFrame。
 # 2026-12-06：观景净空冷构建复用正式道路指纹与施工帧，增加一次现有持久层指纹导入。
 # 2026-12-06：共列终验复用施工帧识别真实桥体，增加一次正式指纹导入。
 pathlogic -> persistence                        24
 pathlogic -> planning                           54
 # 单位施工站补齐及稳定断面预筛共用既有路幅栅格，不新增依赖方向。
-pathlogic -> postprocess                        21
+pathlogic -> postprocess                        22
 pathlogic -> runtime                            18
 pathlogic -> search                             10
 pathlogic -> spec                               1
 pathlogic -> structures                         8
 pathlogic -> util                               11
-pathlogic -> worldgen                           5
+pathlogic -> worldgen                           7
 persistence -> config                             2
 # 2026-12-06：连接有效性、去重及状态优先级迁至小组件，共用原模型与规划键，不增依赖方向。
 persistence -> core                               20
 persistence -> pathfinding                        6
 # 道路分片索引使用同一份曲桥落列，格式与键保持不变。
-persistence -> pathlogic                          7
+persistence -> pathlogic                          8
 persistence -> planning                           2
 persistence -> runtime                            5
 persistence -> structures                         3
@@ -223,6 +226,7 @@ worldgen -> config                             2
 # 2026-11-20：首末站索引迁出，唯一新增引用为RoadSegmentPlacement；无新增层方向。
 worldgen -> core                               14
 worldgen -> persistence                        4
+worldgen -> pathlogic                          1
 
 # 2026-11-15：删掉 18 个 [A] 死代码类后，map -> pathfinding / map -> search /
 # map -> util 这三条边自然消失（撑起它们的是 map/tile 下的几个死类），已移除。

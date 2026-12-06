@@ -424,6 +424,12 @@ public final class RoadJUnitRegressionSuite {
                                 "net.shiroha233.roadweaver.pathfinding.sampling.opencl.GpuMemoryProbeTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompilerReuseOwnershipTest"),
+                        DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.worldgen.road.TunnelChunkPlanCoverageTest"),
+                        DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.persistence.chunk.TunnelConstructionChunkCoverageTest"),
+                        DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionColumnsWriteTest"),
                         org.junit.platform.engine.discovery.DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.generation.InitialMergedRoadValidationTest"),
                         DiscoverySelectors.selectClass(
@@ -546,6 +552,12 @@ public final class RoadJUnitRegressionSuite {
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.OrdinaryPavingSupportTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RetainedProfileSlopeEnvelopeTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RetainedPlatformContinuationTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RoadRouteQualityImproverTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.CompleteCorridorRecoveryTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.LegacyConstructionProfileTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkSafetyTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.construction.PlanningBlockReadsTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.validation.FinalTunnelConstructionVolumesTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.LocalCandidateFootprintRepairTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RoadUnitStationsTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.core.model.RoadSpanStationIndexTest"),
