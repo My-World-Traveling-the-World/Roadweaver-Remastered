@@ -58,7 +58,6 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
-import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.snapToGrid;
 import net.shiroha233.roadweaver.postprocess.SplineHelper;
 
 // 仍留在同包其它类里的常量与工具。
@@ -539,7 +538,7 @@ public final class PathMetricsOps {
         // 仅用显式禁令覆盖快照；普通重载传 null，不能清掉作用域已捕获的改道禁令。
         if (corridorBan != null) pathCfg.setCorridorBan(corridorBan);
         int dGrid = pathCfg.effectivePathGridStep();
-        DirectRouteConnections routeConnections = directRouteConnections(startIn, endIn, dGrid);
+        DirectRouteConnections routeConnections = directRouteConnections(startIn, endIn);
         StructureConnection planningConnection = routeConnections.planningConnection();
         StructureConnection ownerConnection = routeConnections.ownerConnection();
         BlockPos start = planningConnection.from();
@@ -548,6 +547,16 @@ public final class PathMetricsOps {
         int margin = searchMargin(start, end);
         RoadTerrainPlanningPort.Result planned;
         try {
+            // 粗搜也要看到端点村盒。等待最终路径后才准备会让重试绕过村界和建筑保护。
+            long snapshotStarted = System.nanoTime();
+            awaitPlanningSnapshot(preparePlanningSnapshotsAsync(level, List.of(ownerConnection), null, false),
+                    level.getServer());
+            try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, ownerConnection)) {
+                LOGGER.info("【完整粗候选的村界快照】 [ROAD-DIRECT-PLAN] connection={}->{} step={} phase=coarse "
+                                + "fromVillage={} toVillage={} snapshotMs={}", ownerConnection.from(), ownerConnection.to(),
+                        dGrid, activeVillageApproachBox(ownerConnection, true), activeVillageApproachBox(ownerConnection, false),
+                        (System.nanoTime() - snapshotStarted) / 1_000_000L);
+            }
             planned = TERRAIN_PLANNING.plan(new RoadTerrainPlanningPort.Request(
                     level,
                     new RoadTerrainPlanningPort.Bounds(
@@ -558,6 +567,8 @@ public final class PathMetricsOps {
                     List.of(planningConnection),
                     pathCfg));
         } catch (RuntimeException failure) {
+            LOGGER.warn("【完整粗候选准备或搜索失败】 [ROAD-DIRECT-PLAN] connection={}->{} step={} result=failed",
+                    ownerConnection.from(), ownerConnection.to(), dGrid, failure);
             return PathCalculationResult.failure();
         }
         List<BlockPos> rawPath = planned.paths().get(planningConnection);
@@ -579,15 +590,10 @@ public final class PathMetricsOps {
         return finalizePath(rawPath, width, level, cache, null, pathCfg, ownerConnection);
     }
 
-    public static DirectRouteConnections directRouteConnections(BlockPos startIn, BlockPos endIn, int gridStep) {
-        int step = Math.max(1, gridStep);
-        BlockPos planningStart = new BlockPos(
-                snapToGrid(startIn.getX(), step), startIn.getY(), snapToGrid(startIn.getZ(), step));
-        BlockPos planningEnd = new BlockPos(
-                snapToGrid(endIn.getX(), step), endIn.getY(), snapToGrid(endIn.getZ(), step));
-        return new DirectRouteConnections(
-                new StructureConnection(planningStart, planningEnd, ConnectionStatus.PLANNED),
-                new StructureConnection(startIn, endIn, ConnectionStatus.PLANNED));
+    public static DirectRouteConnections directRouteConnections(BlockPos startIn, BlockPos endIn) {
+        // 搜索器内部负责网格吸附；连接键保留真实端点，才能复用同一份村界与路口定稿约束。
+        var owner = new StructureConnection(startIn, endIn, ConnectionStatus.PLANNED);
+        return new DirectRouteConnections(owner, owner);
     }
 
     /** 局部替代必须使用正式道路站距和横截面；失配时不交付半份结果。 */

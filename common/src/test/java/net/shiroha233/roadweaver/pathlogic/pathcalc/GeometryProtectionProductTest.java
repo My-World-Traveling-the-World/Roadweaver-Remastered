@@ -15,6 +15,18 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class GeometryProtectionProductTest {
     @Test
+    void directCoarsePlanningKeepsTheExactOwnerKeyForVillageAndJunctionSnapshots() {
+        for (var points : List.of(List.of(new BlockPos(1280, 0, 1808), new BlockPos(1840, 0, 464)),
+                List.of(new BlockPos(1056, 68, -1200), new BlockPos(2016, 235, -816)))) {
+            var result = PathMetricsOps.directRouteConnections(points.getFirst(), points.getLast());
+            assertEquals(points.getFirst(), result.planningConnection().from());
+            assertEquals(points.getLast(), result.planningConnection().to());
+            assertEquals(result.ownerConnection(), result.planningConnection(),
+                    "粗搜索读取的村界和路口必须属于真实连接");
+        }
+    }
+
+    @Test
     void oldShardWithoutStoredHeightsStillRebuildsItsProfile() {
         var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0));
         var road = new RoadData(1, 0, List.of(), List.of(),
