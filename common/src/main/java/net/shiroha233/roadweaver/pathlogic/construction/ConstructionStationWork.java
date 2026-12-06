@@ -247,7 +247,7 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                 int lampInterval = Math.max(1, cfg.lampInterval());
                 access.decorate(
                         decorations,
-                        averaged,
+                        middle.atY(baseYForThis),
                         segmentIndex,
                         next,
                         prev,

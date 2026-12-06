@@ -37,15 +37,24 @@ public class DistanceSignDecoration extends OrientedDecoration implements BiomeW
     @Override
     public void place() {
         if (wood == null) wood = DEFAULT_WOOD;
-        if (!placeAllowed()) return;
+        // 使用定稿路面选出的高度，已有路牌不能再次抬高地表采样后堆到自己上面。
+        if (!isPlaceAllowedAt(getPos())) return;
         int rotation = getCardinalRotationFromVector(getOrthogonalVector(), isStart);
         DirectionProperties props = getDirectionProperties(rotation);
 
         BlockPos basePos = this.getPos();
         WorldGenLevel world = this.getWorld();
+        BlockPos signPos = basePos.above(2).relative(props.offsetDirection.getOpposite());
+        for (BlockPos pos : new BlockPos[]{basePos, basePos.above(), basePos.above(2), basePos.above(3),
+                signPos, signPos.above()}) {
+            BlockState current = world.getBlockState(pos);
+            if (!current.canBeReplaced() || !current.getFluidState().isEmpty()) {
+                LOGGER.debug("【路牌位置已有方块】 [ROAD-DECORATION-SITE] pos={} block={} reason=occupied", pos, current);
+                return;
+            }
+        }
         ensureFoundation(basePos, world);
 
-        BlockPos signPos = basePos.above(2).relative(props.offsetDirection.getOpposite());
         world.setBlock(signPos,
                 wood.hangingSign().defaultBlockState()
                         .setValue(BlockStateProperties.ROTATION_16, rotation)

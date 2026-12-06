@@ -13,6 +13,18 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class RoadsideLampSearchTest {
     @Test
+    void decorationAlsoClearsTheOtherLegAndSparseBendSegments() {
+        var road = List.of(new BlockPos(0, 64, 0), new BlockPos(20, 64, 0),
+                new BlockPos(20, 64, 12), new BlockPos(0, 64, 12));
+        assertTrue(DecorationPlanner.clearsRoad(new BlockPos(8, 64, -5), road, 5));
+        assertFalse(DecorationPlanner.clearsRoad(new BlockPos(8, 64, 9), road, 5));
+        assertFalse(DecorationPlanner.clearsRoad(new BlockPos(23, 64, 6), road, 5));
+        assertTrue(DecorationPlanner.clearsRoad(new BlockPos(25, 64, 6), road, 5));
+        var diagonal = List.of(new BlockPos(-16, 64, -16), new BlockPos(16, 64, 16));
+        assertFalse(DecorationPlanner.clearsRoad(new BlockPos(2, 64, 0), diagonal, 5));
+    }
+
+    @Test
     void flatStationFindsSameBaseWithOneSupportCheckInsteadOfEightyFour() {
         var road = new BlockPos(8, 64, 8);
         var side = new Vec3i(0, 0, 1);

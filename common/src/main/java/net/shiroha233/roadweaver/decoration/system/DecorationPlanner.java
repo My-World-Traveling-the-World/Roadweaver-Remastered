@@ -6,7 +6,10 @@ package net.shiroha233.roadweaver.decoration.system;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.util.RandomSource;
@@ -22,7 +25,9 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.function.Predicate;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -38,23 +43,18 @@ public final class DecorationPlanner {
 
     public enum Mode { ARTIFICIAL, NATURAL }
 
-    private static final int SIDE_OFFSET = 2;
     private static final List<LampOffset> LAMP_OFFSETS = lampOffsets();
 
-    /**
-     * 已放置路灯底座位置的跨回填去重集合。历史缺陷:同一 chunk 被 backfill
-     * 反复铺装时,每轮 placeChunk 都新建 processedSegments,跨轮次去重失效,
-     * 同一位置被反复放路灯形成密集堆叠(T-34 / 本次 chunk[4,70] 75,1130)。
-     * 这里用底座坐标 BlockPos.asLong() 做进程级去重:同一位置只放一次路灯,
-     * 无论回填几轮。坐标唯一性由 XZ+Y 决定,不同维度道路不会在相同坐标
-     * 交汇,故全局去重安全;内存占用 O(路灯数) 可忽略。仅在 worldgen 后台
-     * 线程访问,ConcurrentHashMap 保证并发安全。
-     */
-    private static final Set<Long> PLACED_LAMP_BASES = ConcurrentHashMap.newKeySet();
+    // 不同存档和维度可以拥有相同坐标；去重必须随实际 ServerLevel 隔离。
+    private static final Map<ServerLevel, Set<Long>> PLACED_LAMP_BASES = new WeakHashMap<>();
 
     /** 服务端停止时清空去重集合。 */
-    public static void clearPlacedLamps() {
+    public static synchronized void clearPlacedLamps() {
         PLACED_LAMP_BASES.clear();
+    }
+
+    private static synchronized Set<Long> placedLamps(WorldGenLevel world) {
+        return PLACED_LAMP_BASES.computeIfAbsent(world.getLevel(), ignored -> ConcurrentHashMap.newKeySet());
     }
 
     public static void placeOnSurface(WorldGenLevel world, BlockPos placePos, List<BlockState> material, RandomSource random, ModConfig cfg, Mode mode) {
@@ -82,7 +82,8 @@ public final class DecorationPlanner {
         Vec3i dir = new Vec3i(nx, 0, nz);
         Vec3i ortho = new Vec3i(-dir.getZ(), 0, dir.getX());
         int halfWidth = Math.max(1, roadWidth / 2);
-        int sideOffset = Math.max(SIDE_OFFSET, halfWidth + 1);
+        // 灯罩和路牌横臂还会向内伸一格，底座之外再留两格，避免补建把自身装饰当作切方阻挡。
+        int sideOffset = halfWidth + 3;
 
         boolean isStartSign = (segmentIndex == 8);
         boolean isEndSign = (segmentIndex == middlePositions.size() - 10);
@@ -91,6 +92,10 @@ public final class DecorationPlanner {
             boolean isStart = isStartSign;
             BlockPos shifted = isStart ? placePos.offset(ortho.getX() * sideOffset, 0, ortho.getZ() * sideOffset)
                     : placePos.offset(-ortho.getX() * sideOffset, 0, -ortho.getZ() * sideOffset);
+            if (!clearsRoad(shifted, middlePositions, sideOffset)) {
+                LOGGER.info("【路牌避让完整路幅】 [ROAD-DECORATION-SITE] segment={} pos={} reason=road_footprint", segmentIndex, shifted);
+                return;
+            }
             int dist = computeApproxDistanceMeters(world, shifted, isStart, middlePositions);
             out.add(new DistanceSignDecoration(shifted, ortho, world, isStart, String.valueOf(dist)));
             return;
@@ -99,14 +104,14 @@ public final class DecorationPlanner {
         // 里程只决定候选，不提前取随机数或检查世界，避免改变施工时的装饰落点。
         if (distanceIntervalStation) {
             boolean left = random.nextBoolean();
-            BlockPos shifted = findRoadsideLampBase(world, placePos, ortho, sideOffset, left);
+            BlockPos shifted = findRoadsideLampBase(world, placePos, ortho, sideOffset, left, middlePositions);
             // A roadside lamp must be supported beside the road at the road
             // height. Never fall back to WORLD_SURFACE_WG: on a cliff or
             // raised road that creates floating or under-road lamps.
             if (shifted == null) return;
             // 跨回填去重:同一底座坐标只放一次路灯,避免 backfill 反复铺装
             // 导致的密集堆叠。O(1) 内存查询,无 CPU 负担。
-            if (!PLACED_LAMP_BASES.add(shifted.asLong())) return;
+            if (!placedLamps(world).add(shifted.asLong())) return;
             // 路灯坐标监测：debug 级记录每次实际放置的路灯落点，用于定位
             // 密集/重复放置问题。chunk 坐标 + 路段站号 + 距离间隔可回溯到
             // 具体是哪次铺装放的路灯。
@@ -136,10 +141,15 @@ public final class DecorationPlanner {
                                                   BlockPos roadPos,
                                                   Vec3i ortho,
                                                   int sideOffset,
-                                                  boolean left) {
+                                                  boolean left,
+                                                  List<BlockPos> middlePositions) {
         LampBaseTiming timing = LAMP_BASE_TIMINGS ? new LampBaseTiming() : null;
+        Set<Long> placed = placedLamps(world);
         BlockPos best = findRoadsideLampBase(roadPos, ortho, sideOffset, left, candidate -> {
             if (timing != null) timing.candidates++;
+            if (!clearsRoad(candidate, middlePositions, sideOffset)) return false;
+            // 重进存档后内存集合为空，已有完整灯柱仍应占住原候选，不能另找位置叠放。
+            if (placed.contains(candidate.asLong()) || existingLamp(world, candidate, timing)) return true;
             return isSupportedLampBase(world, candidate, timing);
         });
         if (timing != null) {
@@ -147,7 +157,42 @@ public final class DecorationPlanner {
             LOGGER.info("【灯座候选检查次数与耗时】 " + "[LAMP-BASE-TIMING] pos={} left={} candidates={} directReads={} found={} searchUs={}",
                     roadPos, left, timing.candidates, timing.directReads, best != null, searchUs);
         }
+        if (best != null && (placed.contains(best.asLong()) || existingLamp(world, best, timing))) {
+            LOGGER.debug("【保留已有路灯】 [ROAD-DECORATION-SITE] pos={} reason=existing_lamp", best);
+            return null;
+        }
         return best;
+    }
+
+    static boolean clearsRoad(BlockPos candidate, List<BlockPos> centers, int clearance) {
+        double limit = (double) clearance * clearance;
+        for (int i = 0; i < centers.size(); i++) {
+            BlockPos a = centers.get(i), b = centers.get(Math.min(i + 1, centers.size() - 1));
+            double dx = b.getX() - a.getX(), dz = b.getZ() - a.getZ();
+            double length = dx * dx + dz * dz;
+            double t = length == 0 ? 0 : Math.clamp(((candidate.getX() - a.getX()) * dx
+                    + (candidate.getZ() - a.getZ()) * dz) / length, 0, 1);
+            double x = candidate.getX() - a.getX() - t * dx;
+            double z = candidate.getZ() - a.getZ() - t * dz;
+            if (x * x + z * z < limit) return false;
+        }
+        return true;
+    }
+
+    private static boolean existingLamp(WorldGenLevel world, BlockPos base, LampBaseTiming timing) {
+        BlockState block = lampBlock(world, base, timing);
+        if (block.is(Blocks.STONE_BRICKS)) {
+            return lampBlock(world, base.above(), timing).is(Blocks.STONE_BRICK_WALL)
+                    && lampBlock(world, base.above(2), timing).is(BlockTags.FENCES)
+                    && lampBlock(world, base.above(3), timing).is(BlockTags.FENCES)
+                    && lampBlock(world, base.above(4), timing).is(Blocks.STONE_BRICK_WALL)
+                    && lampBlock(world, base.above(5), timing).is(Blocks.REDSTONE_LAMP)
+                    && lampBlock(world, base.above(6), timing).is(Blocks.DAYLIGHT_DETECTOR);
+        }
+        return block.is(BlockTags.FENCES)
+                && lampBlock(world, base.above(), timing).is(BlockTags.FENCES)
+                && lampBlock(world, base.above(2), timing).is(BlockTags.FENCES)
+                && lampBlock(world, base.above(3), timing).is(Blocks.LANTERN);
     }
 
     static BlockPos findRoadsideLampBase(BlockPos roadPos, Vec3i ortho, int sideOffset, boolean left,
@@ -191,6 +236,9 @@ public final class DecorationPlanner {
         if (!lampBlock(world, base, timing).canBeReplaced()) return false;
         for (int y = 1; y <= 6; y++) {
             if (!lampBlock(world, base.above(y), timing).canBeReplaced()) return false;
+        }
+        for (Direction side : Direction.Plane.HORIZONTAL) {
+            if (!lampBlock(world, base.above(5).relative(side), timing).canBeReplaced()) return false;
         }
         return true;
     }

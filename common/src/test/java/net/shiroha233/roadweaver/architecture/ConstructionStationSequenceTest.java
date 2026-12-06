@@ -73,6 +73,10 @@ class ConstructionStationSequenceTest {
         expected=expected.replace(compact("RoadTunnelBuilder.apply(world, tunnel)"),compact("access.apply(tunnel)"));
         expected=expected.replace(compact("SkippedBridgeBankSignPlanner.addIfSkippedBridgeBank( world,"),compact("access.bankSign("));
         expected=expected.replace(compact("DecorationPlanner.addDecoration( world,"),compact("access.decorate("));
+        // 装饰使用本站定稿高程，避免补建时把自身灯柱计入地表高度；其余动作顺序仍冻结。
+        String oldDecoration = compact("access.decorate(decorations, averaged,");
+        assertTrue(expected.contains(oldDecoration));
+        expected=expected.replace(oldDecoration,compact("access.decorate(decorations, middle.atY(baseYForThis),"));
         expected=expected.replace(compact("refusalSink.stations()"),compact("refusals"));
         String actual=after[0];
         actual=actual.replace("RoadData data = inputs.data();","");
