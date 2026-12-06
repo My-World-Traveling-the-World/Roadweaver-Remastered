@@ -1,5 +1,30 @@
 # RoadWeaver 开发指南与交接
 
+## 2026-12-06 · 0.9.305 保护缺口、观景避让与重进恢复合并验证
+
+本批按用户要求合并多项修复，完成本地验证后只派一个冻结件做隔离验收。正式客户端仍为0.9.160。
+
+- 普通保护列拒建继续执行其它安全列。洞内保护拒建及隧道、桥涵内部的施工缺口进入正式缺口跨度，显式失败站撤回本次认领，后续刷新缺口后仍重验岩浆等未建站。保护缺口、终态未建与实际通行分别记账。生产提交`7fd7bd4b`，专项27项及4组副本负控通过，日志在`build/protected-columns-305/`。
+- 观景洞身可选外扩玻璃避让本路普通接入段的真实半砖或整格净空。必需侧墙、顶板、四邻水墙和湿底板在任何铺路或清洞之前预检，冲突原因`scenic-seal-conflicts-planned-road`沿TunnelPlan、站动作及PathFeature进入未建台账。桥范围读取既有BuildFrame，缓存随桥参数、引道长度、洞高和普通净空失效。4项新增实块GameTest覆盖E17原238/246断面及必需封水拒建，生产提交`03c01101`。
+- 手绘恢复读取现有持久接纳批次，并校验实际连接、提交快照及唯一所有者。编辑文件写失败后仍能恢复已接纳任务，取消空批次保留，旧提交不能重新抢走后来接纳的边。生产提交`a3c4ce48`。旧Fabric附件先于客户端恢复迁移，一次性标记与连接同次原子落盘，取消后的空表继续有效，源或目标读写失败可重试。连接归并原四方法完整迁至StoredStructureConnections，Storage有效767行，新组件56行，迁移提交`d837da12`。
+- 2292项离线回归通过，零跳过、中止及失败，见`build/verification-09305-gametest-fixture.log`。81项GameTest最终全部通过，XML实际81个testcase且零failure/error/skipped；Fabric/API验包及3个错误前置包拒绝通过，见`build/verification-09305-final.log`。Python契约5项与证据21项通过。
+- 首次预检在类规模和桥范围重复计算两项守卫报红，见`build/verification-09305-preflight.log`。已按职责拆分并改读缓存，依赖仅按真实既有方向增量说明。随后GameTest有1项夹具误取中心高程，正式拒建和未建台账均正确；夹具改按正式逐列PavementCell预铺并逐格比较原方块后，81项通过。修正期间生产源码哈希未变，记录在`build/validation305/`，失败XML保留为`build/gametest-09305-fixture-failure.xml`。
+- 观景可选外壳与必需封水两组副本负控准确报红，正式拒建原因通道负控1项失败而生产正例通过，生产SHA不变，见`build/negative-09305-reason/`。手绘专项整类23项通过，4项迁移负控及旧边归属、取消裁剪、逐批容错负控均准确失败，日志`build/route-migration305-split-check.log`及`route-migration305-negative-*.log`。
+- 成品为`fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.305.jar`，7741244字节，SHA256 `3b2cf63aa3bc02e46a5aa3db0726a03e5f0feb72f8ad4d1e2e61504af73aa3ee`。验收摘要为`build/validation305/release.json`。隔离结果尚未验证。
+
+E17其余8列已用封存0.9.304原路和实际纯铺面核实，1处普通路、7处洞身共列高程相差2～4格，高站铺面处于低站净空内。RoadDataValidator的sharesApproach几何豁免未核真实铺面，现有平台修复因此没有进入。下一批先补共列施工体积守卫，分别验证有坡长余量可平台修复、无余量必须延长几何的真实用例。薄Profile无材料时不能直接用会返回空列表的铺面API证明无冲突。证据在`build/footprint-305/`，这8列尚未修复。历史E1、E18和岩浆线的实际阻断、全幅区块计数、补建最慢tick、真实客户端旧档重进及整包联动继续列为未验证。
+
+## 2026-12-06 · 0.9.304 隔离报告独立更正与下一批
+
+本地0.9.304验证和冻结件有效。Harness首份`REPORT_MOUNTAIN_CYCLE_09304.md`中A/C施工归因有误，更正任务`hrun-mxbr2oxw-cf15fb`已补正确版本的生产补建与重进观察，并由主代理独立核对原始证据。下一批0.9.305合并观景封水避让、手绘恢复和保护缺口记账，完成本地回归后统一隔离验收。
+
+- B原始规划确实加载0.9.304，`runner_stdout_304_B_180.log:255`可核对。两条在180000状态/20000ms档完成正式规划、发布和等值读回。E17规划271893ms、setup113422ms，1056规划77020ms、setup83219ms，无需500档。E17候选2确实使用horizontal_length目标，3案地表被拒后洞内候选通过。
+- A2施工原始启动日志实际加载0.9.302，例如`runner_stdout_304A2_891091074327736985-revoke.log:255`。隧道日志仍为旧前缀，缺少0.9.304新增pavementKept。因此首报告的missing11/materialUnconfirmed27属于旧生产代码加新助手口径，不能用来评价0.9.304施工修复。
+- 相同fingerprint不能证明同一施工输入。RoadFingerprint只包含宽度、类型、中心站与所有者。B前后虽完整placements、标记、targetY和材料相同，spans确有改变。E17删除旧383～388的6站施工保护缺口，1056删除9段共27站施工缺口而只剩原规划2站。正式存储已按spans变化撤旧施工台账，先前A的区块完工与缺口通行不能复用于B，原C复用结论撤销。
+- `readbackEquals`只证明B最终候选与本次读回一致。网络COMPLETED为规划发布状态，实际施工和通行由更正波次另验。真实保护缺口允许保留，必要高山整格区间按具体标记验收。
+
+更正波次`hrun-mxbr2oxw-cf15fb`已完成，报告为`../_audit/roadweaver-harness-retest/_fresh_route_09284/REPORT_MOUNTAIN_CYCLE_09304_CORRECTED.md`。真实C六轮启动行均为0.9.304，隧道新日志有pavementKept，E17 normal/revoke各286，1056各52。E17现无保护缺口，按具体整格标记0～1601实块图可达，严格半格在6止属已许可高山规则差异。全幅仍有10列未通过，不能据中心通行宣布全幅合格。1056施工后14缺口站，6587非缺口列missing0/materialUnconfirmed0，全部非缺口区间普通半格通过。两路normal/revoke/capture均正常停服、exit0、forced0。E17的两列净空被本路观景玻璃壳覆盖，已纳入0.9.305；其余8列共列高度问题继续独立核对，不能仅扩大观察窗口。历史E1/E18/岩浆在真实0.9.304 normal仍有阻断，重建/重进和最慢tick未完成。
+
 ## 2026-12-06 · 0.9.304 隧道铺面保留、绕远借道与索引复用
 
 本批合并0.9.303尚未实服验证的搜索与平台改进，统一用0.9.304冻结件隔离验收。隧道较低断面的扩列开挖按正式铺装几何核对已有整块或底半砖，只保留精确三维格与实际可选材料。自然路使用原铺装surfaceY选材，旧非半砖候选材料继续按实际回退分支处理。观景封水入口对准确计划的含水底半砖去水后保留，洞身缓存随桥头接坡配置失效。新增中文铺面保留统计及pavementKept字段。
