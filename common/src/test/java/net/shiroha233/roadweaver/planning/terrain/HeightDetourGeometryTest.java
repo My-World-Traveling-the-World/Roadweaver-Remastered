@@ -20,6 +20,45 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class HeightDetourGeometryTest {
+    @Test void pinnedTunnelSearchAccountsForTheClimbBeforeExhaustingItsStateBudget() throws ReflectiveOperationException {
+        var planning = ConfigService.get().planning();
+        int previousStates = planning.gradeRepairWindowStateLimit();
+        int previousMillis = planning.gradeRepairWindowBudgetMillis();
+        Boolean previousExhausted = AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get();
+        try {
+            planning.setGradeRepairWindowStateLimit(20_000);
+            planning.setGradeRepairWindowBudgetMillis(60_000);
+            var path = List.of(new BlockPos(0, 68, 0), new BlockPos(32, 100, 0));
+            var route = LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain((x, z) -> 100),
+                    new PathfindingCostConfig(), 8, (from, to) -> false, 2, true, 0, null, 60, null, false, false, 5);
+            String diagnostic = SearchBudgetPolicy.consumeLocalSearchDiag();
+            System.out.println("PINNED-TUNNEL-SEARCH " + diagnostic);
+            assertNotNull(route, "已有完整地形和可达洞内接坡应在两万状态内交出路线 " + diagnostic);
+            assertEquals(path.getFirst(), route.getFirst());
+            assertEquals(path.getLast(), route.getLast());
+            assertTrue(diagnostic.contains("stop=found"), diagnostic);
+            assertTrue(route.stream().anyMatch(p -> p.getY() < 100), "候选须实际穿过深洞层");
+        } finally {
+            planning.setGradeRepairWindowStateLimit(previousStates);
+            planning.setGradeRepairWindowBudgetMillis(previousMillis);
+            SearchBudgetPolicy.consumeLocalSearchDiag();
+            if (previousExhausted == null) AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.remove();
+            else AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(previousExhausted);
+        }
+    }
+
+    @Test void pinnedTunnelHeuristicNeverExceedsTheCostOfAnySingleLegalStep() {
+        for (int step : new int[]{1, 2, 4}) for (boolean diagonal : new boolean[]{false, true}) {
+            double horizontal = diagonal ? Math.sqrt(2.0D) * step : step;
+            for (int rise = 0; rise <= Math.floor(horizontal); rise++) {
+                double actual = horizontal + rise * 8.0D + 90.0D * rise * rise / (horizontal * horizontal);
+                assertTrue(LocalRouteSearch.pinnedTunnelHeuristic(horizontal, 64, 64 + rise, step) <= actual + 1.0e-9);
+                assertEquals(LocalRouteSearch.pinnedTunnelHeuristic(horizontal, 64, 64 + rise, step),
+                        LocalRouteSearch.pinnedTunnelHeuristic(horizontal, 64 + rise, 64, step));
+            }
+        }
+    }
+
     @Test void pinnedTunnelExitUsesItsDeckHeightBeforeFilteringTerrainLayers() throws ReflectiveOperationException {
         var route = searchPinnedTunnelExit(67);
         assertNotNull(route, "洞口地表较低时仍应接回已定稿的半格引道，不能先被地表层范围淘汰");
@@ -74,6 +113,11 @@ final class HeightDetourGeometryTest {
     }
 
     private static AccurateHeightSampler sampledTunnelTerrain() throws ReflectiveOperationException {
+        return sampledTunnelTerrain((x, z) -> x == 8 ? 64 : 100);
+    }
+
+    private static AccurateHeightSampler sampledTunnelTerrain(java.util.function.ToIntBiFunction<Integer, Integer> height)
+            throws ReflectiveOperationException {
         var backend = new AccurateHeightBackend() {
             @Override public java.util.Map<Long, AccurateHeightChunk> sampleChunks(java.util.Collection<Long> keys) {
                 throw new AssertionError("该局部窗口应按请求列采样");
@@ -81,7 +125,7 @@ final class HeightDetourGeometryTest {
             @Override public java.util.Map<Long, AccurateHeightSample> samplePositions(java.util.Collection<BlockPos> positions) {
                 var result = new java.util.HashMap<Long, AccurateHeightSample>();
                 for (var pos : positions) {
-                    int terrainY = pos.getX() == 8 ? 64 : 100;
+                    int terrainY = height.applyAsInt(pos.getX(), pos.getZ());
                     result.put(AccurateHeightSample.key(pos.getX(), pos.getZ()),
                             new AccurateHeightSample(terrainY, terrainY, terrainY));
                 }

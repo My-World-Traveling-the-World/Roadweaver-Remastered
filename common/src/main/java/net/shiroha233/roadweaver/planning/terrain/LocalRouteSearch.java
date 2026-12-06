@@ -67,6 +67,8 @@ import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
  * 代价函数、方向约束与预算一字未改（含缩进）。</p>
  */
 final class LocalRouteSearch {
+    private static final double VERTICAL_COST = 8.0D;
+    private static final double GRADE_COST = 90.0D;
     static List<BlockPos> findLocalRoute(List<BlockPos> original,
                                                   AccurateHeightSampler sampler,
                                                   PathfindingCostConfig config) {
@@ -411,7 +413,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         if (startY == null || goalY == null) return null;
         // 完整路幅冲突可能发生在深洞内，修复必须接回已定稿路面，不能重新吸到山顶。
         if (allowTunnel && roadWidth > 0) {
-            LOGGER.info("【局部洞内候选固定定稿接坡】 [ROAD-LOCAL-ENDPOINTS] start={} goal={} sampledY={}/{} floor={} step={}",
+            LOGGER.info("【局部洞内候选固定定稿接坡】 [ROAD-LOCAL-ENDPOINTS] start={} goal={} sampledY={}/{} floor={} step={} heuristic=required_grade",
                     start, goal, startY, goalY, tunnelFloorY, step);
             startY = start.getY();
             goalY = goal.getY();
@@ -420,7 +422,9 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
         Map<StateKey, Double> best = new HashMap<>();
         Node first = new Node(startX, startY, startZ, -1, 0.0D, 0.0D, 0,
-                heuristic(startX, startZ, goalX, goalZ), null);
+                allowTunnel && roadWidth > 0 ? pinnedTunnelHeuristic(
+                        heuristic(startX, startZ, goalX, goalZ), startY, goalY, step)
+                        : heuristic(startX, startZ, goalX, goalZ), null);
         open.add(first);
         best.put(first.key(), 0.0D);
         int expanded = 0;
@@ -540,13 +544,14 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                         riverPenalty, riverRadius);
                 double turnPenalty = current.direction() < 0 || current.direction() == direction ? 0.0D : 4.0D;
                 double tunnelPenalty = Math.max(0, terrainY - nextY) * 2.5D;
-                double nextCost = current.cost() + horizontal + rise * 8.0D + tunnelPenalty
-                        + grade * grade * 90.0D + waterPenalty + riverCost + turnPenalty;
+                double nextCost = current.cost() + horizontal + rise * VERTICAL_COST + tunnelPenalty
+                        + grade * grade * GRADE_COST + waterPenalty + riverCost + turnPenalty;
                 StateKey state = new StateKey(nextX, nextY, nextZ, direction);
                 Double old = best.get(state);
                 if (old != null && old <= nextCost) continue;
                 Node next = new Node(nextX, nextY, nextZ, direction, nextCost, nextLength,
-                        nextWetRun, nextCost + remaining, current);
+                        nextWetRun, nextCost + (allowTunnel && roadWidth > 0
+                                ? pinnedTunnelHeuristic(remaining, nextY, goalY, step) : remaining), current);
                 best.put(state, nextCost);
                 open.add(next);
                 }
@@ -565,6 +570,14 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} expanded={} result=no_path",
                 roadWidth, footprintPruned, expanded);
         return null;
+    }
+
+    static double pinnedTunnelHeuristic(double horizontal, int y, int goalY, int step) {
+        double rise = Math.abs((long) goalY - y);
+        // 每步整格高差，dy²至少为|dy|，单步水平距²至多2*step²。
+        // 把必付爬升及坡度代价的下界交给A*，避免深洞窗口只按XZ距离向无助于接坡的层扩散。
+        double gradeFloor = GRADE_COST / (2.0D * step * step);
+        return Math.max(horizontal, rise) + rise * (VERTICAL_COST + gradeFloor);
     }
 
     static boolean foldConflicts(Node current, int nextX, int nextY, int nextZ, int width, boolean tunnel) {
