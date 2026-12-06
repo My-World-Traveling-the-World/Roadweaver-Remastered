@@ -208,6 +208,15 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             PathfindingCostConfig config, int searchMarginBlocks, EdgeObstacle obstacle, int step,
             boolean allowTunnel, int structureClearance, BoundingBox conflictBox, int tunnelFloorY,
             BlockPos conflictCenter, boolean localStructureDetour, int roadWidth, Predicate<List<BlockPos>> accept) {
+        return findLocalRoute(original, sampler, config, searchMarginBlocks, obstacle, step, allowTunnel,
+                structureClearance, conflictBox, tunnelFloorY, conflictCenter, localStructureDetour, roadWidth, -1, accept);
+    }
+
+    static List<BlockPos> findLocalRoute(List<BlockPos> original, AccurateHeightSampler sampler,
+            PathfindingCostConfig config, int searchMarginBlocks, EdgeObstacle obstacle, int step,
+            boolean allowTunnel, int structureClearance, BoundingBox conflictBox, int tunnelFloorY,
+            BlockPos conflictCenter, boolean localStructureDetour, int roadWidth, int profilePerTwo,
+            Predicate<List<BlockPos>> accept) {
         // 0.9.011：陆路闸门。先只走陆路（湿列整列禁行）；只要绕行长度不超过直连距离的
         // landDetourFactor 倍，就直接采用它 —— 这就是「河边走没事，只有实在绕行太远才架桥」。
         // 没有水的时候这一趟的结果与放开水面完全相同，所以不产生额外的搜索代价。
@@ -231,7 +240,7 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
                             && accept.test(route);
             List<BlockPos> land = searchLocalRoute(original, sampler, config, searchMarginBlocks,
                     obstacle, step, allowTunnel, structureClearance, conflictBox, tunnelFloorY,
-                    conflictCenter, localStructureDetour, true, roadWidth, landAccept);
+                    conflictCenter, localStructureDetour, true, roadWidth, profilePerTwo, landAccept);
             // 基准取两支的较松者，缺一不可：
             //  ① 相对直连距离 —— 「绕行」的直观含义，direct 给 8 格下限防退化窗口；
             //  ② 不比原走廊更长（×1.05 容差）—— findLocalRoute 是**局部修复**，原走廊本身
@@ -265,7 +274,7 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
         }
         return searchLocalRoute(original, sampler, config, searchMarginBlocks, obstacle, step,
                 allowTunnel, structureClearance, conflictBox, tunnelFloorY, conflictCenter,
-                localStructureDetour, false, roadWidth, accept);
+                localStructureDetour, false, roadWidth, profilePerTwo, accept);
     }
 
     /** 0.9.011：单趟 A* 本体。{@code wetBlocked=true} 时湿列整列禁行，供陆路闸门使用。 */
@@ -292,6 +301,16 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             boolean allowTunnel, int structureClearance, BoundingBox conflictBox, int tunnelFloorY,
             BlockPos conflictCenter, boolean localStructureDetour, boolean wetBlocked, int roadWidth,
             Predicate<List<BlockPos>> accept) {
+        return searchLocalRoute(original, sampler, config, searchMarginBlocks, obstacle, step, allowTunnel,
+                structureClearance, conflictBox, tunnelFloorY, conflictCenter, localStructureDetour, wetBlocked,
+                roadWidth, -1, accept);
+    }
+
+    static List<BlockPos> searchLocalRoute(List<BlockPos> original, AccurateHeightSampler sampler,
+            PathfindingCostConfig config, int searchMarginBlocks, EdgeObstacle obstacle, int step,
+            boolean allowTunnel, int structureClearance, BoundingBox conflictBox, int tunnelFloorY,
+            BlockPos conflictCenter, boolean localStructureDetour, boolean wetBlocked, int roadWidth,
+            int profilePerTwo, Predicate<List<BlockPos>> accept) {
         step = Math.max(1, step);
         LAST_LOCAL_SEARCH_DIAG.remove();
         BlockPos start = original.get(0);
@@ -458,6 +477,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         best.put(first.key(), 0.0D);
         int expanded = 0;
         int footprintPruned = 0;
+        int gradePruned = 0;
         var rejectedPaths = accept == null ? null : new ArrayList<List<BlockPos>>(3);
         while (!open.isEmpty() && expanded < expandedStateLimit
                 && System.nanoTime() < searchDeadlineNanos) {
@@ -480,6 +500,8 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                         LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
                         recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel, localStructureDetour,
                                 searchStartedAt, false, true, prunedByLength, "candidate_limit");
+                        if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} result=candidate_limit",
+                                roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded);
                         return null;
                     }
                 }
@@ -490,8 +512,8 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 // 0.9.062（①）：steep/factor 是这一趟真正用的那两个数。
                 recordLengthCapDiag(lengthBound, lengthFactor, steepChord, chord, originalLength,
                         routeLength(route), prunedByLength, expanded, true);
-                if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} expanded={} result=found",
-                        roadWidth, footprintPruned, expanded);
+                if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} result=found",
+                        roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded);
                 return route;
             }
             expanded++;
@@ -542,13 +564,18 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 if (nextX == goalX && nextZ == goalZ) candidateYs = new int[]{goalY};
                 else if (nextX == startX && nextZ == startZ) candidateYs = new int[]{startY};
                 else candidateYs = allowTunnel
-                            ? reachableTunnelHeights(terrainY, step, tunnelFloorY, current.y(),
+                            ? reachableTunnelHeights(terrainY, profilePerTwo >= 0 ? 1 : step, tunnelFloorY, current.y(),
                                     (int) Math.floor(Math.hypot(nextX - current.x(), nextZ - current.z())))
                             : new int[]{terrainY};
                 for (int nextY : candidateYs) {
                 double horizontal = Math.hypot(nextX - current.x(), nextZ - current.z());
                 int rise = Math.abs(nextY - current.y());
                 if (rise > Math.floor(horizontal)) continue;
+                int stationParts = Math.max(1, (Math.max(Math.abs(nextX - current.x()), Math.abs(nextZ - current.z())) + 1) / 2);
+                if (profilePerTwo >= 0 && !profileGradeAllowed(current, nextY, stationParts, profilePerTwo)) {
+                    gradePruned++;
+                    continue;
+                }
                 // R7：长度上界剪枝放在最贵的 edgeIntersectsProtected / obstacle.blocked 之前，
                 // 只用一个已算好的启发值做比较。能到这里说明垂直与网格都已通过。
                 double remaining = heuristic(nextX, nextZ, goalX, goalZ);
@@ -600,12 +627,14 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 double tunnelPenalty = Math.max(0, terrainY - nextY) * 2.5D;
                 double nextCost = current.cost() + horizontal + rise * VERTICAL_COST + tunnelPenalty
                         + grade * grade * GRADE_COST + waterPenalty + riverCost + turnPenalty;
-                StateKey state = new StateKey(nextX, nextY, nextZ, direction);
+                int incomingRise = profilePerTwo < 0 ? 0 : nextY - current.y()
+                        - Math.round((float) (nextY - current.y()) * (stationParts - 1) / stationParts);
+                StateKey state = new StateKey(nextX, nextY, nextZ, direction, incomingRise);
                 Double old = best.get(state);
                 if (old != null && old <= nextCost) continue;
                 Node next = new Node(nextX, nextY, nextZ, direction, nextCost, nextLength,
                         nextWetRun, nextCost + (allowTunnel && roadWidth > 0
-                                ? pinnedTunnelHeuristic(remaining, nextY, goalY, step) : remaining), current);
+                        ? pinnedTunnelHeuristic(remaining, nextY, goalY, step) : remaining), current, incomingRise);
                 best.put(state, nextCost);
                 open.add(next);
                 }
@@ -621,9 +650,25 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 localStructureDetour, searchStartedAt, false, budgetExhausted, prunedByLength);
         recordLengthCapDiag(lengthBound, lengthFactor, steepChord, chord, originalLength, -1.0D,
                 prunedByLength, expanded, false);
-        if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} expanded={} result=no_path",
-                roadWidth, footprintPruned, expanded);
+        if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} result=no_path",
+                roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded);
         return null;
+    }
+
+    static boolean profileGradeAllowed(Node current, int nextY, int parts, int perTwo) {
+        int previous = current.y() - current.incomingRise();
+        int last = current.y();
+        boolean hasPrevious = current.parent() != null;
+        // 与正式加密相同地按两格最大站距插值，检查每站及隔站坡限，粗边不能跳过平台。
+        for (int part = 1; part <= parts; part++) {
+            int y = current.y() + Math.round((float) (nextY - current.y()) * part / parts);
+            if (Math.abs(y - last) > Math.max(1, (perTwo + 1) / 2)
+                    || hasPrevious && Math.abs(y - previous) > perTwo) return false;
+            previous = last;
+            last = y;
+            hasPrevious = true;
+        }
+        return true;
     }
 
     static double pinnedTunnelHeuristic(double horizontal, int y, int goalY, int step) {

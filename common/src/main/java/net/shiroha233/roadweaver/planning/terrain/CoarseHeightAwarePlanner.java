@@ -155,10 +155,14 @@ final class CoarseHeightAwarePlanner {
     }
 
     static double surfaceGradeLimit() {
-        var appearance = ConfigService.get().roadAppearance();
         double grade = Math.max(0.1D, maxGradeFraction());
-        return appearance.slopeLimitEnabled()
-                ? Math.min(grade, Math.max(1, appearance.maxSlopeStepPerTwoSegments()) / 2.0D) : grade;
+        int perTwo = ordinaryGradePerTwo();
+        return perTwo >= 0 ? Math.min(grade, perTwo / 2.0D) : grade;
+    }
+
+    static int ordinaryGradePerTwo() {
+        var appearance = ConfigService.get().roadAppearance();
+        return appearance.slopeLimitEnabled() ? Math.max(1, appearance.maxSlopeStepPerTwoSegments()) : -1;
     }
 
     /** 固定村口搜索复用地表和隧道高程状态；自带预算，避免为一段接坡重算整条路。 */

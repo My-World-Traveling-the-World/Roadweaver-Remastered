@@ -21,6 +21,34 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class HeightDetourGeometryTest {
+    @Test void theIncomingGradeIsPartOfTheLocalSearchState() {
+        var risingParent = new AccurateGradeRepairPlanner.Node(0, 68, 0, 0, 0, 0, 0, 0, null);
+        var flatParent = new AccurateGradeRepairPlanner.Node(0, 69, 0, 0, 0, 0, 0, 0, null);
+        var rising = new AccurateGradeRepairPlanner.Node(2, 69, 0, 0, 1, 2, 0, 1, risingParent, 1);
+        var flat = new AccurateGradeRepairPlanner.Node(2, 69, 0, 0, 1, 2, 0, 1, flatParent, 0);
+        assertNotEquals(rising.key(), flat.key(), "同列同高同向，前一站的坡度不同，下一步可走的高度也不同");
+        assertFalse(LocalRouteSearch.profileGradeAllowed(rising, 70, 1, 1));
+        assertTrue(LocalRouteSearch.profileGradeAllowed(flat, 70, 1, 1));
+        assertFalse(LocalRouteSearch.profileGradeAllowed(flat, 71, 2, 1),
+                "四格边加密成两站后仍不能连升两格");
+    }
+
+    @Test void localTunnelCandidateAlreadyHasEnoughStationsForTheOrdinaryGrade() throws ReflectiveOperationException {
+        for (int step : new int[]{2, 4}) {
+            var path = List.of(new BlockPos(0, 68, 0), new BlockPos(0, 70, 10), new BlockPos(8, 72, 0));
+            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 80),
+                    new PathfindingCostConfig(), 12, (from, to) -> false, step, true, 0, null, 64,
+                    null, false, 3, 1, candidate -> true);
+            assertNotNull(route, "已留绕行空间的普通洞内接坡应有实际候选，step=" + step);
+            var dense = net.shiroha233.roadweaver.postprocess.PathPostProcessor.densifyStationGaps(route, 2);
+            for (int i = 1; i < dense.size(); i++) {
+                assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 1).getY()) <= 1);
+                if (i >= 2) assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 2).getY()) <= 1,
+                        "交给纵断面之前就应留足普通坡长，不能连续两站升两格 " + dense);
+            }
+        }
+    }
+
     @Test void anOffGridPinnedExitCannotHideAnIllegalLastStep() throws ReflectiveOperationException {
         for (boolean tunnel : new boolean[]{false, true}) for (int origin : new int[]{0, -16}) {
             assertNull(searchShortPinnedExit(origin, 72, tunnel),

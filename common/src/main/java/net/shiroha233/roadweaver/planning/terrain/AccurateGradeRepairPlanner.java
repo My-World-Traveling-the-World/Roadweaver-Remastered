@@ -895,7 +895,8 @@ public final class AccurateGradeRepairPlanner {
                 && pos.getY() >= box.minY() && pos.getY() <= box.maxY();
     }
 
-    record StateKey(int x, int y, int z, int direction) {
+    record StateKey(int x, int y, int z, int direction, int incomingRise) {
+        StateKey(int x, int y, int z, int direction) { this(x, y, z, direction, 0); }
     }
 
     /*
@@ -908,9 +909,12 @@ public final class AccurateGradeRepairPlanner {
      * 进 key 会让状态数最坏 ×7，不可接受；同状态以不同 wetRun 被去重属可接受近似。
      */
     record Node(int x, int y, int z, int direction, double cost, double length,
-                        int wetRun, double score, Node parent) {
+                        int wetRun, double score, Node parent, int incomingRise) {
+        Node(int x, int y, int z, int direction, double cost, double length, int wetRun, double score, Node parent) {
+            this(x, y, z, direction, cost, length, wetRun, score, parent, 0);
+        }
         StateKey key() {
-            return new StateKey(x, y, z, direction);
+            return new StateKey(x, y, z, direction, incomingRise);
         }
     }
 

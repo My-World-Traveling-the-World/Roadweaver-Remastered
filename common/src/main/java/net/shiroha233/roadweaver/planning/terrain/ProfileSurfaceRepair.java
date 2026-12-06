@@ -31,6 +31,7 @@ public final class ProfileSurfaceRepair {
         int step = config.localRepairGridStep();
         var repairConfig = config.withPathGridStep(step);
         var sampler = cache.getAccurateSampler(level);
+        int perTwo = CoarseHeightAwarePlanner.ordinaryGradePerTwo();
         var approach = pinnedApproach(path, conflict, limit);
         if (approach != null && tryPinnedApproach(path, conflict, approach, width, level, connection, cache, config, accept)) {
             return true;
@@ -58,7 +59,7 @@ public final class ProfileSurfaceRepair {
                             radius, exclude, step, tunnel, 0, null,
                             tunnel ? Math.max(level.getMinBuildHeight(), Math.min(original.getFirst().getY(),
                                     original.getLast().getY()) - CoarseHeightAwarePlanner.foldClearance()) : Integer.MIN_VALUE,
-                            center, false, width, candidateRoute -> scope.testInParent(() -> {
+                            center, false, width, perTwo, candidateRoute -> scope.testInParent(() -> {
                                 attempts[0]++;
                                 verdict[0] = "length_rejected";
                                 if (candidateLengthAllowed(original, candidateRoute)) {
