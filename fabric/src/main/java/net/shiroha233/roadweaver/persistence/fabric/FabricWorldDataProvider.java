@@ -37,14 +37,9 @@ public class FabricWorldDataProvider extends WorldDataProvider {
 
     @Override
     public List<StructureConnection> getStructureConnections(ServerLevel level) {
-        List<StructureConnection> current = StructureFileStorage.getStructureConnections(level);
-        if (!current.isEmpty()) return current;
-        List<StructureConnection> legacy = ((AttachmentTarget) level).getAttached(WorldDataAttachment.CONNECTED_STRUCTURES);
-        if (legacy != null && !legacy.isEmpty()) {
-            StructureFileStorage.setStructureConnections(level, legacy);
-            return StructureFileStorage.getStructureConnections(level);
-        }
-        return current;
+        StructureFileStorage.migrateLegacyConnections(level,
+                () -> ((AttachmentTarget) level).getAttached(WorldDataAttachment.CONNECTED_STRUCTURES));
+        return StructureFileStorage.getStructureConnections(level);
     }
 
     @Override

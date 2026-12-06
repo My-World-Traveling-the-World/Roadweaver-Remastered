@@ -559,25 +559,132 @@ class RoadCommitReplayTest {
         });
     }
 
+    @Test void legacyConnectionMigrationRestoresReadyRoutesOnceAndPreservesCancellation(@TempDir Path root) throws Exception {
+        var route = PlayerRoute.create("附件里的旧桥")
+                .append(new BlockPos(0, 80, 0), RouteKind.BRIDGE)
+                .append(new BlockPos(64, 80, 0), RouteKind.BRIDGE).withStatus(RouteStatus.READY);
+        var edge = new StructureConnection(route.start(), route.end());
+        var sourceReads = new java.util.concurrent.atomic.AtomicInteger();
+        inTemporaryWorld(root, level -> {
+            assertTrue(RouteStorage.saveAll(level, Map.of(route.id(), route)));
+            StructureFileStorage.migrateLegacyConnections(level, () -> {
+                sourceReads.incrementAndGet();
+                return List.of(edge);
+            });
+            assertEquals(List.of(edge), StructureFileStorage.getStructureConnections(level));
+            assertEquals(1, RouteBuildService.rebuildRegistryFromStorage(level, RouteStorage.loadAll(level).values()));
+            assertConstructionIntent(level, edge, 80, SpanType.BRIDGE);
+            assertEquals(1, RouteBuildService.cancel(level, route));
+            StructureFileStorage.migrateLegacyConnections(level, () -> fail("取消后的空表不能再次读取旧附件"));
+            assertTrue(StructureFileStorage.getStructureConnections(level).isEmpty());
+        });
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.migrateLegacyConnections(level, () -> fail("迁移完成标记必须跨重进保留"));
+            assertTrue(StructureFileStorage.getStructureConnections(level).isEmpty());
+            assertEquals(0, RouteBuildService.rebuildRegistryFromStorage(level, RouteStorage.loadAll(level).values()));
+        });
+        assertEquals(1, sourceReads.get());
+    }
+
+    @Test void migrationSourceAndTargetReadFailuresCannotMarkSuccess(@TempDir Path root) throws Exception {
+        var edge = new StructureConnection(new BlockPos(0, 80, 0), new BlockPos(64, 80, 0));
+        inTemporaryWorld(root.resolve("source"), level -> {
+            assertThrows(IllegalStateException.class, () -> StructureFileStorage.migrateLegacyConnections(level,
+                    () -> { throw new IllegalStateException("旧附件读取失败"); }));
+            var file = FileStoragePathResolver.categoryRoot(level, "structures").resolve("state.json");
+            assertFalse(Files.exists(file), "源读取失败不能写迁移标记");
+            StructureFileStorage.migrateLegacyConnections(level, () -> List.of(edge));
+            assertEquals(List.of(edge), StructureFileStorage.getStructureConnections(level));
+        });
+        var targetRoot = root.resolve("target");
+        inTemporaryWorld(targetRoot, level -> {
+            var file = FileStoragePathResolver.categoryRoot(level, "structures").resolve("state.json");
+            Files.createDirectories(file);
+            StructureFileStorage.migrateLegacyConnections(level, () -> fail("目标读失败时不得用附件覆盖结构状态"));
+            assertTrue(Files.isDirectory(file));
+            try (var entries = Files.list(file)) {
+                assertEquals(0, entries.count());
+            }
+            Files.delete(file);
+        });
+        inTemporaryWorld(targetRoot, level -> {
+            StructureFileStorage.migrateLegacyConnections(level, () -> List.of(edge));
+            assertEquals(List.of(edge), StructureFileStorage.getStructureConnections(level));
+        });
+    }
+
+    @Test void explicitEmptyConnectionWriteCannotImportLegacyEdgesLater(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.setStructureConnections(level, List.of());
+            StructureFileStorage.migrateLegacyConnections(level, () -> fail("主动写入的空表已是本存档权威结果"));
+            assertTrue(StructureFileStorage.getStructureConnections(level).isEmpty());
+        });
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.migrateLegacyConnections(level, () -> fail("空表的权威标记必须持久化"));
+            assertTrue(StructureFileStorage.getStructureConnections(level).isEmpty());
+        });
+    }
+
+    @Test void failedMigrationWriteRetriesAndExistingFileConnectionsRemainAuthoritative(@TempDir Path root) throws Exception {
+        var edge = new StructureConnection(new BlockPos(0, 80, 0), new BlockPos(64, 80, 0));
+        inTemporaryWorld(root, level -> {
+            var file = FileStoragePathResolver.categoryRoot(level, "structures").resolve("state.json");
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, "{\"connections\":[]}");
+            assertTrue(StructureFileStorage.getStructureConnections(level).isEmpty());
+            var backup = file.resolveSibling("state.before-migration");
+            Files.move(file, backup);
+            Files.createDirectory(file);
+            var blocker = file.resolve("keep-original");
+            Files.writeString(blocker, "阻止替换目标目录");
+            assertThrows(IllegalStateException.class, () -> StructureFileStorage.migrateLegacyConnections(level, () -> List.of(edge)));
+            assertEquals("{\"connections\":[]}", Files.readString(backup));
+            assertEquals("阻止替换目标目录", Files.readString(blocker));
+            Files.delete(blocker);
+            Files.delete(file);
+            Files.move(backup, file);
+            StructureFileStorage.migrateLegacyConnections(level, () -> List.of(edge));
+            assertEquals(List.of(edge), StructureFileStorage.getStructureConnections(level));
+        });
+        var file = root.resolve("round114/data/roadweaver/persistence/structures/minecraft_overworld/state.json");
+        var state = com.google.gson.JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+        state.getAsJsonObject("meta").remove("legacy_connections_migrated");
+        Files.writeString(file, state.toString());
+        inTemporaryWorld(root, level -> {
+            StructureFileStorage.migrateLegacyConnections(level, () -> fail("已有非空连接表不能被旧附件覆盖"));
+            assertEquals(List.of(edge), StructureFileStorage.getStructureConnections(level));
+        });
+    }
+
     @Test void clientJoinRestoresSubmittedTasksEvenWithoutEditorRoutes() throws Exception {
         var repo = Path.of("").toAbsolutePath();
         if (!Files.isDirectory(repo.resolve("fabric"))) repo = repo.getParent();
         var source = repo.resolve("fabric/src/main/java/net/shiroha233/roadweaver/client/fabric/ClientInit.java");
         var compiler = javax.tools.ToolProvider.getSystemJavaCompiler();
         try (var files = compiler.getStandardFileManager(null, null, java.nio.charset.StandardCharsets.UTF_8)) {
+            var provider = repo.resolve("fabric/src/main/java/net/shiroha233/roadweaver/persistence/fabric/FabricWorldDataProvider.java");
             var parse = (com.sun.source.util.JavacTask) compiler.getTask(null, files, null, List.of("-proc:none"),
-                    null, files.getJavaFileObjects(source));
+                    null, files.getJavaFileObjects(source, provider));
             var bodies = new ArrayList<String>();
+            var providerBodies = new ArrayList<String>();
             new com.sun.source.util.TreeScanner<Void, Void>() {
                 @Override
                 public Void visitMethod(com.sun.source.tree.MethodTree method, Void unused) {
                     if (method.getName().contentEquals("rebuildRouteRegistry")) bodies.add(method.getBody().toString());
+                    if (method.getName().contentEquals("getStructureConnections")) providerBodies.add(method.getBody().toString());
                     return super.visitMethod(method, unused);
                 }
             }.scan(parse.parse(), null);
             assertEquals(1, bodies.size());
             assertFalse(bodies.getFirst().contains("routes.isEmpty()"), "空编辑表仍须调度已接纳任务恢复");
             assertTrue(bodies.getFirst().contains("rebuildRegistryFromStorage(level, routes)"));
+            int migration = bodies.getFirst().indexOf("WorldDataProvider.getInstance().getStructureConnections(level)");
+            assertTrue(migration >= 0 && migration < bodies.getFirst().indexOf("rebuildRegistryFromStorage(level, routes)"),
+                    "开局已完成的旧档也必须先做平台迁移再恢复手绘意图");
+            assertEquals(1, providerBodies.size());
+            assertTrue(providerBodies.getFirst().contains("migrateLegacyConnections(level"));
+            assertTrue(providerBodies.getFirst().contains("WorldDataAttachment.CONNECTED_STRUCTURES"));
+            assertFalse(providerBodies.getFirst().contains("setStructureConnections(level"), "平台不能按空表反复导入旧附件");
         }
     }
 

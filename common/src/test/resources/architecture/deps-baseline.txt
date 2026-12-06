@@ -144,11 +144,12 @@ pathlogic -> structures                         8
 pathlogic -> util                               11
 pathlogic -> worldgen                           5
 persistence -> config                             2
-persistence -> core                               18
+# 2026-12-06：连接有效性、去重及状态优先级迁至小组件，共用原模型与规划键，不增依赖方向。
+persistence -> core                               20
 persistence -> pathfinding                        6
 # 道路分片索引使用同一份曲桥落列，格式与键保持不变。
 persistence -> pathlogic                          7
-persistence -> planning                           1
+persistence -> planning                           2
 persistence -> runtime                            5
 persistence -> structures                         3
 persistence -> worldgen                           4

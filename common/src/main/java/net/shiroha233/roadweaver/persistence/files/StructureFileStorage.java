@@ -1,6 +1,10 @@
 /* 文件职责：持久化结构位置、来源和道路连接状态。 */
 package net.shiroha233.roadweaver.persistence.files;
 
+import static net.shiroha233.roadweaver.persistence.files.StoredStructureConnections.mergeConnections;
+import static net.shiroha233.roadweaver.persistence.files.StoredStructureConnections.normalizeConnections;
+import static net.shiroha233.roadweaver.persistence.files.StoredStructureConnections.validConnection;
+
 // 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
 
 import com.google.gson.Gson;
@@ -25,7 +29,6 @@ import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -34,7 +37,6 @@ import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -152,9 +154,30 @@ public final class StructureFileStorage {
         StateData state = state(level);
         state.connections = normalizeConnections(connections);
         state.connections.removeIf(connection -> isSuppressed(state, connection.from(), connection.to()));
-        if (!state.readFailed) PlayerRouteSubmissions.retainCurrentEdges(state.meta,
-                state.connections.stream().map(StructureFileStorage::playerEdge).collect(java.util.stream.Collectors.toSet()));
+        if (!state.readFailed) {
+            state.meta.put("legacy_connections_migrated", "1");
+            PlayerRouteSubmissions.retainCurrentEdges(state.meta,
+                    state.connections.stream().map(StructureFileStorage::playerEdge).collect(java.util.stream.Collectors.toSet()));
+        }
         save(level, state);
+    }
+
+    /** 空表可能来自主动取消；只有首次成功读到旧源时才迁移，并与连接同次落盘。 */
+    public static synchronized void migrateLegacyConnections(ServerLevel level,
+            java.util.function.Supplier<List<StructureConnection>> legacySource) {
+        if (!RoadLifecycle.allowsWrites()) return;
+        var state = state(level);
+        if (state.readFailed || state.meta.containsKey("legacy_connections_migrated")) return;
+        if (state.connections.isEmpty() && PlayerRouteSubmissions.ids(state.meta).isEmpty()) {
+            var legacy = legacySource.get();
+            if (legacy != null) {
+                state.connections = normalizeConnections(legacy);
+                state.connections.removeIf(connection -> isSuppressed(state, connection.from(), connection.to()));
+            }
+        }
+        state.meta.put("legacy_connections_migrated", "1");
+        save(level, state);
+        LOGGER.info("旧版连接附件已迁移或由当前存档接管，后续空表保留取消语义 connections={}", state.connections.size());
     }
 
     /** 与连接一起原子写入接纳清单，避免重开后按草稿推断所有权，抢走已有连线。 */
@@ -193,6 +216,7 @@ public final class StructureFileStorage {
         // 老版本取消可能只删连接；新边接纳前先裁旧所有权，再与本次接纳结果一起落盘。
         if (!state.readFailed) PlayerRouteSubmissions.retainCurrentEdges(state.meta,
                 state.connections.stream().map(StructureFileStorage::playerEdge).collect(java.util.stream.Collectors.toSet()));
+        if (!state.readFailed) state.meta.put("legacy_connections_migrated", "1");
         var acceptedEdges = new java.util.LinkedHashSet<String>();
         for (var connection : accepted) acceptedEdges.add(playerEdge(connection));
         // 同一 UUID 可多次提交，每一批只拥有本次实际接纳的边。
@@ -858,44 +882,6 @@ public final class StructureFileStorage {
         }
     }
 
-    private static void mergeConnections(List<StructureConnection> target, List<StructureConnection> incoming) {
-        if (incoming == null || incoming.isEmpty()) return;
-        LinkedHashMap<PlannedPathKey, StructureConnection> merged = new LinkedHashMap<>();
-        for (StructureConnection connection : target) {
-            if (validConnection(connection)) merged.put(PlannedPathKey.of(connection), connection);
-        }
-        for (StructureConnection connection : incoming) {
-            if (!validConnection(connection)) continue;
-            PlannedPathKey key = PlannedPathKey.of(connection);
-            StructureConnection previous = merged.get(key);
-            if (previous == null || statusPriority(connection.status()) >= statusPriority(previous.status())) {
-                merged.put(key, connection);
-            }
-        }
-        target.clear();
-        target.addAll(merged.values());
-    }
-
-    private static List<StructureConnection> normalizeConnections(List<StructureConnection> connections) {
-        if (connections == null || connections.isEmpty()) return new ArrayList<>();
-        LinkedHashMap<PlannedPathKey, StructureConnection> normalized = new LinkedHashMap<>();
-        for (StructureConnection connection : connections) {
-            if (!validConnection(connection)) continue;
-            ConnectionStatus status = connection.status() == null ? ConnectionStatus.PLANNED : connection.status();
-            StructureConnection safe = new StructureConnection(connection.from(), connection.to(), status);
-            PlannedPathKey key = PlannedPathKey.of(safe);
-            StructureConnection previous = normalized.get(key);
-            if (previous == null || statusPriority(status) >= statusPriority(previous.status())) {
-                normalized.put(key, safe);
-            }
-        }
-        return new ArrayList<>(normalized.values());
-    }
-
-    private static boolean validConnection(StructureConnection connection) {
-        return connection != null && connection.from() != null && connection.to() != null;
-    }
-
     private static boolean isSuppressed(StateData state, BlockPos from, BlockPos to) {
         return state != null && state.suppressedConnections != null
                 && state.suppressedConnections.contains(connectionKey(from, to));
@@ -918,19 +904,6 @@ public final class StructureFileStorage {
     private static String fallbackAttemptKey(StructureConnection original, StructureConnection candidate) {
         return connectionKey(original.from(), original.to()) + "=>"
                 + connectionKey(candidate.from(), candidate.to());
-    }
-
-    private static int statusPriority(ConnectionStatus status) {
-        if (status == null) return 0;
-        return switch (status) {
-            case COMPLETED -> 4;
-            case PROTECTED_GAP -> 3;
-            case GENERATING -> 3;
-            case PLANNED -> 2;
-            case FAILED -> 1;
-            // 规划前过滤的连接不再有任何待办工作，优先级等同失败（最低）。
-            case FILTERED -> 0;
-        };
     }
 
     private static void save(ServerLevel level, StateData state) {

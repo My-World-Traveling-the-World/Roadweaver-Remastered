@@ -222,6 +222,8 @@ public class ClientInit implements ClientModInitializer {
             // 提交元数据可能已落盘而编辑文件尚未保存，空编辑表也要让服务端恢复已接纳任务。
             server.execute(() -> {
                 try {
+                    // 已完成开局的旧档可能未走初始规划，恢复意图前先完成平台连接附件迁移。
+                    net.shiroha233.roadweaver.persistence.WorldDataProvider.getInstance().getStructureConnections(level);
                     net.shiroha233.roadweaver.route.RouteBuildService
                             .rebuildRegistryFromStorage(level, routes);
                 } catch (Throwable t) {
