@@ -248,6 +248,12 @@ final class RoadProfileRecovery {
 
     static Profile solveRetainingPlatform(Profile before, int first, int last, int platformY,
             int repairFirst, int repairLast, Function<List<RoadSegmentPlacement>, Profile> solve) {
+        return solveRetainingPlatform(before, first, last, platformY, repairFirst, repairLast, solve, Function.identity());
+    }
+
+    static Profile solveRetainingPlatform(Profile before, int first, int last, int platformY,
+            int repairFirst, int repairLast, Function<List<RoadSegmentPlacement>, Profile> solve,
+            Function<Profile, Profile> continuation) {
         int n = before.segments().size();
         int[] previous = java.util.stream.IntStream.range(0, n).toArray();
         int[] heights = before.heights().stream().mapToInt(Integer::intValue).toArray();
@@ -266,12 +272,19 @@ final class RoadProfileRecovery {
         }
         // 新容器让正式重算入口看到同走廊候选，同时原站对象保留路幅、保护及已获准的整格标记。
         return solveWithRetainedHeights(before, new ArrayList<>(before.segments()), solve, previous,
-                heights, fixed, wholePairs, true, trial);
+                heights, fixed, wholePairs, true, trial, continuation);
     }
 
     private static Profile solveWithRetainedHeights(Profile before, List<RoadSegmentPlacement> candidate,
             Function<List<RoadSegmentPlacement>, Profile> solve, int[] previous, int[] heights, boolean[] fixed,
             boolean[] wholeStepPairs, boolean mayExtend, boolean[] trial) {
+        return solveWithRetainedHeights(before, candidate, solve, previous, heights, fixed, wholeStepPairs,
+                mayExtend, trial, Function.identity());
+    }
+
+    private static Profile solveWithRetainedHeights(Profile before, List<RoadSegmentPlacement> candidate,
+            Function<List<RoadSegmentPlacement>, Profile> solve, int[] previous, int[] heights, boolean[] fixed,
+            boolean[] wholeStepPairs, boolean mayExtend, boolean[] trial, Function<Profile, Profile> continuation) {
         var enclosing = RETAINED_HEIGHTS.get();
         var centers = candidate.stream().map(RoadSegmentPlacement::middlePos).toList();
         if (enclosing != null && enclosing.centers().equals(centers)) {
@@ -303,9 +316,11 @@ final class RoadProfileRecovery {
         Road.LOGGER.info("【局部重算优先保留窗口外草稿高程】 [ROAD-PROFILE-PINS] stations={} retained={} retainedWholePairs={}",
                 candidate.size(), count, wholePairCount);
         try {
+            Profile result;
             for (int attempt = 0; ; attempt++) {
                 try {
-                    return solve.apply(candidate);
+                    result = solve.apply(candidate);
+                    break;
                 } catch (ProfileConflict.Rejected failure) {
                     if (!mayExtend || attempt >= MAX_FOOTPRINT_REPAIRS
                             || !RetainedProfileConstraints.releaseConflictingDraftHeights(fixed, previous, anchors, trial, failure.conflict(), attempt + 1)) {
@@ -313,6 +328,8 @@ final class RoadProfileRecovery {
                     }
                 }
             }
+            // 后续平台仍要继承本核心的来源；下游拒绝不能误入本次求解的草稿释放与重算循环。
+            return continuation.apply(result);
         } finally {
             if (enclosing == null) RETAINED_HEIGHTS.remove();
             else RETAINED_HEIGHTS.set(enclosing);
