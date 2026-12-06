@@ -44,12 +44,22 @@ public final class RoadHeightInterpolator {
         if (size == 1) return targetY[0];
         if (size != centers.size() || size != targetY.length) return targetY[0];
 
-        int searchRadius = Math.max(1, radius);
-        int anchor = Math.max(0, Math.min(size - 2, segmentIndex));
-        int start = Math.max(0, anchor - searchRadius);
-        int end = Math.min(size - 2, anchor + searchRadius);
-        ProjectionResult projection = findNearestProjection(x, z, centers, start, end);
+        ProjectionResult projection = findNearestProjectionNear(x, z, centers, segmentIndex, radius);
         return interpolateY(projection.segmentIndex, projection.t, targetY);
+    }
+
+    /** 洞壳争用要约束本列实际取高的两端，不能只固定报错站自身。 */
+    public static int nearestProjectionEdgeNear(int x, int z, List<BlockPos> centers, int station, int radius) {
+        if (centers == null || centers.size() < 2) return -1;
+        return findNearestProjectionNear(x, z, centers, station, radius).segmentIndex();
+    }
+
+    private static ProjectionResult findNearestProjectionNear(int x, int z, List<BlockPos> centers,
+            int station, int radius) {
+        int searchRadius = Math.max(1, radius);
+        int anchor = Math.max(0, Math.min(centers.size() - 2, station));
+        return findNearestProjection(x, z, centers, Math.max(0, anchor - searchRadius),
+                Math.min(centers.size() - 2, anchor + searchRadius));
     }
 
     private record ProjectionResult(int segmentIndex, double t, double distSq) {}

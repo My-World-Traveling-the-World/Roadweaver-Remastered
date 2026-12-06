@@ -603,6 +603,7 @@ public final class RoadJUnitRegressionSuite {
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.worldgen.road.CompilePreparationTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.pathcalc.HeightProfileWindowTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.pathcalc.StableHeightWindowTest"))
+                .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.pathcalc.ProjectionSupportTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationCursorTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkTransactionTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.worldgen.road.ConstructionStationWorkTest"))
