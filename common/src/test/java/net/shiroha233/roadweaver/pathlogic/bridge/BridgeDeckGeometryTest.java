@@ -41,6 +41,53 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </ol>
  */
 final class BridgeDeckGeometryTest {
+    @Test
+    void exactProceduralDeckUsesWholeCrossSectionPhaseAndTopEdgeSlabs() {
+        var middle = new BlockPos(20, 64, 8);
+        var positions = java.util.stream.IntStream.rangeClosed(-3, 3).mapToObj(middle::south).toList();
+        var station = new RoadSegmentPlacement(middle, positions);
+        var palette = BridgeMaterialPalette.fromTemplatePath("bridge_bridge_1");
+        var previous = middle.west(2);
+        var next = middle.east(2);
+        for (int index : new int[]{0, 3, 7, 17}) {
+            var cells = BridgeBuilder.plannedDeckCells(station, previous, next, 64, index, palette, null);
+            assertEquals(7, cells.size());
+            for (int column = 0; column < 7; column++) {
+                var cell = cells.get(column);
+                assertEquals(positions.get(column).below(), cell.position());
+                assertEquals(BridgeBuilder.deckState(BridgeSegmentPlanner.phaseForSegment(index), 6 - column, palette), cell.state());
+                assertFalse(cell.join());
+            }
+            assertEquals(net.minecraft.world.level.block.state.properties.SlabType.TOP,
+                    cells.getFirst().state().getValue(net.minecraft.world.level.block.SlabBlock.TYPE));
+        }
+        assertEquals(middle.below(), BridgeBuilder.plannedCenterLightPosition(station, middle, previous, next, 64, 0, null));
+        assertNull(BridgeBuilder.plannedCenterLightPosition(station, middle, previous, next, 64, 1, null));
+    }
+
+    @Test
+    void exactProceduralCurveIncludesOnlyOnceMappedDeckAndJoinCells() {
+        var centers = List.of(new BlockPos(-2282, 65, 735), new BlockPos(-2277, 65, 780),
+                new BlockPos(-2277, 65, 781), new BlockPos(-1652, 65, 1091));
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p.atY(0)))).toList();
+        var heights = new int[centers.size()];
+        java.util.Arrays.fill(heights, 65);
+        var line = new BridgeSegment(new boolean[]{true, true, true, true}, stations, heights).getLine(1);
+        var palette = BridgeMaterialPalette.fromTemplatePath("bridge_bridge_1");
+        int joins = 0;
+        for (int index = 1; index < stations.size() - 1; index++) {
+            var station = stations.get(index);
+            var cells = BridgeBuilder.plannedDeckCells(station, centers.get(index - 1), centers.get(index + 1), 65, index, palette, line);
+            assertEquals(line.mapRoadPositions(station.positions()).stream().map(p -> p.atY(64)).toList(),
+                    cells.stream().map(BridgeBuilder.PlannedDeckCell::position).toList());
+            for (var cell : cells) {
+                if (!cell.join()) continue;
+                assertEquals(palette.deck(), cell.state());
+                joins++;
+            }
+        }
+        assertTrue(joins > 0, "夹具须确实触发取整补板");
+    }
     @Test void bridgeApproachCacheKeepsSeparateLayersAndRechecksProfilesConfigurationAndColumns() {
         var centers = List.of(new BlockPos(0,64,0), new BlockPos(8,73,0), new BlockPos(0,90,0));
         var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p.atY(0)))).toList();

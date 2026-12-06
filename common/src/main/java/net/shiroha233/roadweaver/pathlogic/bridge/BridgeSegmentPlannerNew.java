@@ -358,17 +358,7 @@ public final class BridgeSegmentPlannerNew {
             Line line,
             int deckY,
             List<TemplatePlacement> placements) {
-        // 读取桥梁专用间隔，0只关闭额外桥灯，不删除模板本身保存的装饰。
-        int interval = ConfigService.get().bridge().lightIntervalBlocks();
-        if (interval <= 0 || placements == null || placements.isEmpty()) return;
-        double length = line.getTotalLength();
-        if (!(length > 0.0D)) return;
-        // 灯的中心点可以位于邻区块，斜邻列仍在允许替换的距离内。
-        var distances = samplesNearChunk(line, currentChunk, 1, length, 0.0D, interval);
-        for (double spanDistance = distances.first();
-                spanDistance <= distances.last() && spanDistance <= length; spanDistance += interval) {
-            BlockPos lightPos = deckCenterColumn(line, spanDistance / length, deckY, placements);
-            if (lightPos == null) continue;
+        for (var lightPos : templateLightPositions(line, currentChunk, deckY, placements)) {
             if (access.isProtected(lightPos, road)) continue;
             if (isWallOwned(lightPos)) continue;
             BlockState existing = access.getBlockState(lightPos);
@@ -387,6 +377,30 @@ public final class BridgeSegmentPlannerNew {
             if (hasNearbySeaLantern(access, lightPos)) continue;
             access.setBlock(lightPos, Blocks.SEA_LANTERN.defaultBlockState());
         }
+    }
+
+    /** 只暴露正式允许替换为灯的准确格，现场保护、已有邻灯和完整承托继续由施工检查。 */
+    public static List<BlockPos> plannedCenterLightPositions(Line line, ChunkPos chunk, int deckY,
+                                                            List<PlannedBlock> cells) {
+        var placements = cells.stream().filter(cell -> ChunkPos.asLong(cell.position()) == chunk.toLong())
+                .map(cell -> new TemplatePlacement(cell.position(), cell.state())).toList();
+        return templateLightPositions(line, chunk, deckY, placements);
+    }
+
+    private static List<BlockPos> templateLightPositions(Line line, ChunkPos chunk, int deckY,
+                                                         List<TemplatePlacement> placements) {
+        int interval = ConfigService.get().bridge().lightIntervalBlocks();
+        if (interval <= 0 || placements == null || placements.isEmpty()) return List.of();
+        double length = line.getTotalLength();
+        if (!(length > 0.0D)) return List.of();
+        var result = new ArrayList<BlockPos>();
+        var distances = samplesNearChunk(line, chunk, 1, length, 0.0D, interval);
+        for (double spanDistance = distances.first();
+                spanDistance <= distances.last() && spanDistance <= length; spanDistance += interval) {
+            var position = deckCenterColumn(line, spanDistance / length, deckY, placements);
+            if (position != null) result.add(position);
+        }
+        return List.copyOf(result);
     }
 
     record SpanSamples(double first, double last) {}
@@ -524,38 +538,40 @@ public final class BridgeSegmentPlannerNew {
             long chunk = ChunkPos.asLong(column.x() >> 4, column.z() >> 4);
             columnsByChunk.computeIfAbsent(chunk, ignored -> new ArrayList<>()).add(column);
         }
-        var blocks = new ArrayList<BlockPos>();
+        var cells = new ArrayList<PlannedBlock>();
         TemplateBlockConsumer collectAll = (pos, state) -> {
             if (line.isApproachVolume(pos)) return false;
             if (state.getBlock() instanceof FenceBlock && line.isRoadWalkway(pos)) return false;
-            blocks.add(pos);
+            cells.add(new PlannedBlock(pos, state));
             return true;
         };
         boolean centerChunkHandles = false;
+        var handledChunks = new HashSet<Long>();
         for (var entry : columnsByChunk.entrySet()) {
             if (joins.contains(entry.getKey())) continue;
-            int before = blocks.size();
+            int before = cells.size();
             boolean ownsDeck = footprint.chunks().contains(entry.getKey());
             boolean hasAbutment = touchesAbutment(bridge, entry.getValue());
             boolean clampToBody = hasAbutment && wetAbutment;
             var visit = visitTemplateBlocks(bridge, entry.getValue(), deckY, landingStation, clampToBody, collectAll);
             if (!visit.handles(ownsDeck, landingStation) && hasAbutment && !clampToBody) {
-                blocks.subList(before, blocks.size()).clear();
+                cells.subList(before, cells.size()).clear();
                 visit = visitTemplateBlocks(bridge, entry.getValue(), deckY, landingStation, true, collectAll);
             }
             if (!visit.handles(ownsDeck, landingStation)) {
                 // 有路幅却无可走甲板时，预检要走程序桥的体积，舍弃模板候选体素。
-                blocks.subList(before, blocks.size()).clear();
+                cells.subList(before, cells.size()).clear();
                 continue;
             }
             if (entry.getKey() == centerChunk.toLong()) centerChunkHandles = true;
+            handledChunks.add(entry.getKey());
         }
         if (columnsByChunk.size() > 1) {
             // 复原逐列体素顺序，多个冲突同时存在时仍从同一个方位开始验收。
-            blocks.sort(Comparator.comparingInt((BlockPos pos) -> pos.getX()).thenComparingInt(BlockPos::getZ)
-                    .thenComparingInt(pos -> -pos.getY()));
+            cells.sort(Comparator.comparingInt((PlannedBlock cell) -> cell.position().getX())
+                    .thenComparingInt(cell -> cell.position().getZ()).thenComparingInt(cell -> -cell.position().getY()));
         }
-        return new PlannedBridge(blocks, centerChunkHandles);
+        return new PlannedBridge(cells.stream().map(PlannedBlock::position).toList(), centerChunkHandles, cells, handledChunks);
     }
 
     private static TemplateVisit visitTemplateBlocks(BridgeTemplate bridge, List<ProjectedColumn> projection,
@@ -665,10 +681,22 @@ public final class BridgeSegmentPlannerNew {
     private record TemplatePlacement(BlockPos pos, BlockState state) {
     }
 
-    public record PlannedBridge(List<BlockPos> blocks, boolean centerChunkHandles) {
+    /** 模板投影保留准确状态，验收可以核对木种、半砖和属性，后续灯及接坡覆盖由其独立计划表达。 */
+    public record PlannedBlock(BlockPos position, BlockState state) {}
+
+    public record PlannedBridge(List<BlockPos> blocks, boolean centerChunkHandles, List<PlannedBlock> cells,
+                                Set<Long> handledChunks) {
+        public PlannedBridge(List<BlockPos> blocks, boolean centerChunkHandles) {
+            this(blocks, centerChunkHandles, List.of(), Set.of());
+        }
+
         public PlannedBridge {
             blocks = blocks == null || blocks.isEmpty() ? List.of() : List.copyOf(blocks);
+            cells = cells == null || cells.isEmpty() ? List.of() : List.copyOf(cells);
+            handledChunks = handledChunks == null || handledChunks.isEmpty() ? Set.of() : Set.copyOf(handledChunks);
         }
+
+        public boolean handles(ChunkPos chunk) { return handledChunks.contains(chunk.toLong()); }
 
         public static PlannedBridge none() {
             return new PlannedBridge(List.of(), false);

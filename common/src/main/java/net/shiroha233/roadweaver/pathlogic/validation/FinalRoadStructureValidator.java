@@ -70,7 +70,7 @@ public final class FinalRoadStructureValidator {
         AccurateHeightSampler sampler = cache.getAccurateSampler(level);
         Map<Long, AccurateHeightSample> prefetched = prefetchMissingValidationColumns(road, sampler);
         RoadConstructionVolumePlanner.Context context =
-                RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams, prefetched);
+                RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams, prefetched, snapshot);
         if (!AUDIT_FINAL_FOOTPRINT) return validate(snapshot, road, context);
         // 巨树预留只有 X/Z，而且可能随新区块加载变化。先观察结果，不能把空中桥面或深洞当成已证实的撞树。
         var audit = new FootprintAudit((x, z) -> HugeTreeReservation.isReserved(level, x, z));
@@ -94,7 +94,7 @@ public final class FinalRoadStructureValidator {
         var snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         var sampler = cache.getAccurateSampler(level);
         var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams,
-                prefetchMissingValidationColumns(road, sampler));
+                prefetchMissingValidationColumns(road, sampler), snapshot);
         return retainLocalizedSurfaceGaps(snapshot, road, context);
     }
 
@@ -353,7 +353,7 @@ public final class FinalRoadStructureValidator {
         var snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         var sampler = cache.getAccurateSampler(level);
         var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams,
-                prefetchMissingValidationColumns(road, sampler));
+                prefetchMissingValidationColumns(road, sampler), snapshot);
         return retainVerifiedBuildingGaps(snapshot, road, context,
                 collision -> StructureAvoidanceService.isVerifiedBuildingCollision(
                         level, connection, collision.owner(), collision.position(), collision.minY(), collision.maxY()));

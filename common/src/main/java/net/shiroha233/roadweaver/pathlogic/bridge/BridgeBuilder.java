@@ -39,6 +39,33 @@ public final class BridgeBuilder {
     private BridgeBuilder() {
     }
 
+    public record PlannedDeckCell(BlockPos position, BlockState state, boolean join) {}
+
+    /** 复用实际横断面和全局相位，返回程序桥基础铺面，供精确实块验收读取。 */
+    public static List<PlannedDeckCell> plannedDeckCells(RoadSegmentPlacement segment, BlockPos previous,
+            BlockPos next, int surfaceY, int roadStation, BridgeMaterialPalette palette, Line line) {
+        var joins = line == null ? List.<BlockPos>of() : line.roadDeckJoins(segment.positions());
+        if (line != null && line.isCurved()) {
+            segment = new RoadSegmentPlacement(line.mapRoadPosition(segment.middlePos()), line.mapRoadPositions(segment.positions()));
+            previous = line.mapRoadPosition(previous);
+            next = line.mapRoadPosition(next);
+        }
+        return plannedMappedDeckCells(segment, previous, next, surfaceY - 1,
+                BridgeSegmentPlanner.phaseForSegment(roadStation), palette, joins);
+    }
+
+    private static List<PlannedDeckCell> plannedMappedDeckCells(RoadSegmentPlacement segment, BlockPos previous,
+            BlockPos next, int deckY, int phase, BridgeMaterialPalette palette, List<BlockPos> joins) {
+        int[] range = edgeProjectionRange(segment, previous, next);
+        var result = new java.util.ArrayList<PlannedDeckCell>(segment.positions().size());
+        for (var position : segment.positions()) {
+            boolean join = joins.contains(position);
+            int slot = widthSlot(edgeProjection(position, previous, next), range);
+            result.add(new PlannedDeckCell(position.atY(deckY), join ? palette.deck() : deckState(phase, slot, palette), join));
+        }
+        return List.copyOf(result);
+    }
+
     /** 桥口与桥身的定稿接坡在本块模板全部写完后统一铺，避免后落模板盖住半砖。 */
     public static boolean finishLandingPavement(WorldGenLevel world, ChunkPos chunk, RoadData road, ModConfig config,
             BridgeSegment geometry, java.util.BitSet built) {
@@ -174,15 +201,12 @@ public final class BridgeBuilder {
             return false;
         }
 
-        for (BlockPos widthPos : seg.positions()) {
-            int projection = edgeProjection(widthPos, prev, next);
-            int widthSlot = widthSlot(projection, edgeRange);
-            BlockPos deckPos = new BlockPos(widthPos.getX(), deckBlockY, widthPos.getZ());
+        for (var cell : plannedMappedDeckCells(seg, prev, next, deckBlockY, bridgePhase, palette, joins)) {
+            BlockPos deckPos = cell.position();
             // 材质仍用完整横断面计算。先裁列再计算会在中间造出额外的边栏。
             if (!context.writes(deckPos) || isWallOwned(deckPos)) continue;
-            boolean join = joins.contains(widthPos);
-            world.setBlock(deckPos, join ? palette.deck() : deckState(bridgePhase, widthSlot, palette), 3);
-            if (join && !world.getBlockState(deckPos).isFaceSturdy(world, deckPos, Direction.UP)) {
+            world.setBlock(deckPos, cell.state(), 3);
+            if (cell.join() && !world.getBlockState(deckPos).isFaceSturdy(world, deckPos, Direction.UP)) {
                 LOGGER.warn("【弯桥接缝桥板未落块】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} pos={} result=missing_deck",
                         road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(deckPos), deckPos);
                 return false;
@@ -390,11 +414,32 @@ public final class BridgeBuilder {
             Line geometryLine,
             BridgeSegmentPlanner.Context context
     ) {
+        BlockPos lightPos = mappedCenterLightPosition(seg, middle, prev, next, deckBlockY, segmentIndex, geometryLine);
+        if (lightPos == null || !context.writes(lightPos)
+                || RoadConstructionSafety.isProtectedExactConstructionBlock(world, lightPos, road)) return;
+        if (isWallOwned(lightPos)) return;
+        if (!world.getBlockState(lightPos).getFluidState().isEmpty()) return;
+        world.setBlock(lightPos, Blocks.SEA_LANTERN.defaultBlockState(), 3);
+    }
+
+    public static BlockPos plannedCenterLightPosition(RoadSegmentPlacement segment, BlockPos middle,
+            BlockPos previous, BlockPos next, int surfaceY, int segmentIndex, Line line) {
+        if (line != null && line.isCurved()) {
+            segment = new RoadSegmentPlacement(line.mapRoadPosition(segment.middlePos()), line.mapRoadPositions(segment.positions()));
+            middle = line.mapRoadPosition(middle);
+            previous = line.mapRoadPosition(previous);
+            next = line.mapRoadPosition(next);
+        }
+        return mappedCenterLightPosition(segment, middle, previous, next, surfaceY - 1, segmentIndex, line);
+    }
+
+    private static BlockPos mappedCenterLightPosition(RoadSegmentPlacement seg, BlockPos middle, BlockPos prev,
+            BlockPos next, int deckBlockY, int segmentIndex, Line geometryLine) {
         int interval = RoadConstants.DEFAULT_BRIDGE_LIGHT_INTERVAL_BLOCKS;
-        if (interval <= 0) return;
+        if (interval <= 0) return null;
         if (geometryLine != null) {
             double length = geometryLine.getTotalLength();
-            if (!(length > 0.0D)) return;
+            if (!(length > 0.0D)) return null;
             Line.Frame frame = geometryLine.getFrame(new Vec3(middle.getX() + 0.5D, deckBlockY,
                     middle.getZ() + 0.5D));
             double distance = Math.max(0.0D, Math.min(length, frame.globalT * length));
@@ -407,12 +452,12 @@ public final class BridgeBuilder {
             double half = stationSpacingBlocks(middle, prev, next) * 0.5D;
             long lowest = (long) Math.ceil((distance - half) / interval);
             long highest = (long) Math.floor((distance + half) / interval);
-            if (lowest > highest) return;
+            if (lowest > highest) return null;
         } else if (Math.floorMod(segmentIndex, interval) != 0) {
             // Legacy callers do not provide the complete bridge line. Keep a
             // deterministic block-scale fallback instead of the old every-2
             // segment rule.
-            return;
+            return null;
         }
         int[] range = edgeProjectionRange(seg, prev, next);
         BlockPos center = null;
@@ -427,12 +472,7 @@ public final class BridgeBuilder {
                 center = pos;
             }
         }
-        if (center == null) return;
-        BlockPos lightPos = new BlockPos(center.getX(), deckBlockY, center.getZ());
-        if (!context.writes(lightPos) || RoadConstructionSafety.isProtectedExactConstructionBlock(world, lightPos, road)) return;
-        if (isWallOwned(lightPos)) return;
-        if (!world.getBlockState(lightPos).getFluidState().isEmpty()) return;
-        world.setBlock(lightPos, Blocks.SEA_LANTERN.defaultBlockState(), 3);
+        return center == null ? null : new BlockPos(center.getX(), deckBlockY, center.getZ());
     }
 
     /** 站点拥有邻站中点之间的里程窗口，避免相邻站同时认领同一灯位。

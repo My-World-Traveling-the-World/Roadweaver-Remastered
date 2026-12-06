@@ -46,6 +46,7 @@ class BridgeTemplatePlacementTest {
                 var site = new Site(null);
                 site.water = true;
                 site.fullBlocks = true;
+                var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(site, line, segment, middle, previous, DECK, false);
                 assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, CHUNK, ROAD, line,
                         segment, middle, previous, DECK, false));
                 assertFalse(site.written.isEmpty(), "关灯也必须实际放出模板");
@@ -56,10 +57,46 @@ class BridgeTemplatePlacementTest {
                         new BlockPos(8, DECK - 1, 8), new BlockPos(12, DECK - 1, 8), new BlockPos(15, DECK - 1, 8))
                         : interval == 16 ? Set.of(new BlockPos(0, DECK - 1, 8), new BlockPos(15, DECK - 1, 8)) : Set.<BlockPos>of();
                 assertEquals(expected, lights, "必须按跨度格距而不是陆路站号放灯");
+                assertEquals(expected, new HashSet<>(BridgeSegmentPlannerNew.plannedCenterLightPositions(
+                        line, CHUNK, DECK, plan.cells())), "严格助手只接收正式允许替换的灯位");
             }
         } finally {
             bridge.setLightIntervalBlocks(saved);
         }
+    }
+
+    @Test
+    void exactTemplateCellsPreserveMaterialShapeAndHandledChunks() {
+        var line = Line.withHorizontalBend(new Vec3(6, DECK, 15), new Vec3(136, DECK, 15), 5);
+        var middle = new BlockPos(55, DECK, 15);
+        var segment = new RoadSegmentPlacement(middle, List.of(middle.north(), middle, middle.south()));
+        var site = new Site(null);
+        site.asymmetric = true;
+        var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(site, line, segment, middle, middle.west(), DECK, false);
+        assertFalse(plan.cells().isEmpty());
+        assertEquals(plan.blocks(), plan.cells().stream().map(BridgeSegmentPlannerNew.PlannedBlock::position).toList());
+        var expected = new HashMap<BlockPos, BlockState>();
+        plan.cells().forEach(cell -> expected.put(cell.position(), cell.state()));
+        var chunks = expected.keySet().stream().map(ChunkPos::new).collect(java.util.stream.Collectors.toSet());
+        for (var chunk : chunks) {
+            assertTrue(plan.handles(chunk));
+            assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(site, chunk, ROAD,
+                    line, segment, middle, middle.west(), DECK, false));
+        }
+        assertEquals(expected, site.written, "模板状态须逐格等于正式施工，保留木种和半砖属性");
+        assertFalse(plan.handles(new ChunkPos(500, 500)));
+        assertThrows(UnsupportedOperationException.class, () -> plan.cells().clear());
+        assertThrows(UnsupportedOperationException.class, () -> plan.handledChunks().clear());
+    }
+
+    @Test
+    void legacyPlannedBridgeConstructorStillProvidesPositionsWithoutInventingStates() {
+        var plan = new BridgeSegmentPlannerNew.PlannedBridge(List.of(FLOOR), true);
+        assertEquals(List.of(FLOOR), plan.blocks());
+        assertTrue(plan.centerChunkHandles());
+        assertTrue(plan.cells().isEmpty());
+        assertTrue(plan.handledChunks().isEmpty());
+        assertEquals(BridgeSegmentPlannerNew.PlannedBridge.none(), new BridgeSegmentPlannerNew.PlannedBridge(null, false));
     }
 
     @Test

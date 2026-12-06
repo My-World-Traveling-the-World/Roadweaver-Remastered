@@ -1,0 +1,148 @@
+package net.shiroha233.roadweaver.pathlogic.construction;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerChunkCache;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.NoiseColumn;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
+import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** 真实forWorld接线与局部原始列缓存共同受测，任何隐式申请区块都会立即失败。 */
+final class PlanningBlockReadsTest {
+    private static final BlockPos POSITION = new BlockPos(-1, 65, 16);
+    private static final long KEY = AccurateHeightSample.key(-1, 16);
+
+    @Test
+    void missingCandidateSampleDoesNotReadLoadedOrNativeWorld() {
+        var reads = new AtomicInteger();
+        var blocks = new PlanningBlockReads(Set.of(), position -> { reads.incrementAndGet(); return null; },
+                (x, z) -> { reads.incrementAndGet(); return null; }, (x, z) -> { reads.incrementAndGet(); return null; });
+        assertThrows(PlanningSnapshotUnavailableException.class, () -> blocks.get(POSITION));
+        assertEquals(0, reads.get());
+    }
+
+    @Test
+    void loadedBlocksWinAndNativeColumnsAreCachedOnlyForThisValidation() {
+        var nativeReads = new AtomicInteger();
+        var source = (net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater.OriginalColumns) (x, z) -> {
+            nativeReads.incrementAndGet();
+            return new NoiseColumn(64, new BlockState[]{Blocks.STONE.defaultBlockState(), Blocks.WATER.defaultBlockState(), Blocks.AIR.defaultBlockState()});
+        };
+        var loaded = new PlanningBlockReads(Set.of(KEY), position -> Blocks.BLUE_STAINED_GLASS.defaultBlockState(), source, (x, z) -> null);
+        assertTrue(loaded.get(POSITION).is(Blocks.BLUE_STAINED_GLASS));
+        assertEquals(0, nativeReads.get());
+        var blocks = new PlanningBlockReads(Set.of(KEY), position -> null, source, (x, z) -> null);
+        assertTrue(blocks.get(POSITION).is(Blocks.WATER));
+        assertTrue(blocks.get(POSITION.above()).isAir());
+        assertEquals(1, nativeReads.get());
+        new PlanningBlockReads(Set.of(KEY), position -> null, source, (x, z) -> null).get(POSITION);
+        assertEquals(2, nativeReads.get(), "不同候选验收不共享可变原始列缓存");
+    }
+
+    @Test
+    void confirmedRiverWaterUsesTheBedAndSurfaceBounds() {
+        var blocks = new PlanningBlockReads(Set.of(KEY), position -> Blocks.STONE.defaultBlockState(),
+                (x, z) -> { throw new AssertionError("已加载数据不补采噪声列"); },
+                (x, z) -> new StreamsReflowingCompat.SurfaceWater(66, 64, false));
+        assertTrue(blocks.get(POSITION.atY(64)).is(Blocks.STONE));
+        assertTrue(blocks.get(POSITION).is(Blocks.WATER));
+        assertTrue(blocks.get(POSITION.atY(66)).is(Blocks.WATER));
+        assertTrue(blocks.get(POSITION.atY(67)).is(Blocks.STONE));
+        var unknown = new PlanningBlockReads(Set.of(KEY), position -> Blocks.STONE.defaultBlockState(),
+                (x, z) -> null, (x, z) -> new StreamsReflowingCompat.SurfaceWater(Integer.MIN_VALUE, Integer.MIN_VALUE, false));
+        assertThrows(PlanningSnapshotUnavailableException.class, () -> unknown.get(POSITION));
+    }
+
+    @Test
+    void actualForWorldContextUsesItsLoadedBlockPortAndRejectsAnUnprefetchedColumn() throws Exception {
+        var level = level();
+        var sampler = allocate(AccurateHeightSampler.class);
+        var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, StreamsReflowingCompat.openSession(null),
+                Map.of(KEY, new AccurateHeightSample(128, 128, 128)));
+        assertTrue(context.blockAt().get(POSITION).is(Blocks.WATER));
+        assertEquals(1, level.chunks.reads);
+        assertEquals(128, context.terrain().sample(-1, 16));
+        assertThrows(PlanningSnapshotUnavailableException.class, () -> context.blockAt().get(POSITION.east()));
+        assertFalse(context.originalTunnelGround().open(POSITION.getX(), POSITION.getZ(), 70));
+    }
+
+    @Test
+    void actualForWorldUsesAnAlreadyPreparedSnapshotForAnUnownedRoad() throws Exception {
+        var level = level();
+        var snapshot = FootprintStructureFixture.snapshot(POSITION);
+        var context = RoadConstructionVolumePlanner.Context.forWorld(level, allocate(AccurateHeightSampler.class),
+                StreamsReflowingCompat.openSession(null), Map.of(KEY, new AccurateHeightSample(128, 128, 128)), snapshot);
+        var road = new RoadData(1, 0, List.of(), List.of(), List.of(), List.of(), List.of(), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        assertTrue(context.blockAt().optionalBlocked(road, POSITION));
+        var legacy = RoadConstructionVolumePlanner.Context.forWorld(level, allocate(AccurateHeightSampler.class),
+                StreamsReflowingCompat.openSession(null), Map.of(KEY, new AccurateHeightSample(128, 128, 128)));
+        assertThrows(PlanningSnapshotUnavailableException.class, () -> legacy.blockAt().optionalBlocked(road, POSITION),
+                "缺保护快照不能以默认无保护继续铺玻璃");
+    }
+
+    @Test
+    void actualForWorldDoesNotTreatFailedRiverEvidenceAsDryGround() throws Exception {
+        var method = StreamsReflowingCompat.SamplingSession.class.getDeclaredMethod("failed");
+        method.setAccessible(true);
+        var failed = (StreamsReflowingCompat.SamplingSession) method.invoke(null);
+        var context = RoadConstructionVolumePlanner.Context.forWorld(level(), allocate(AccurateHeightSampler.class), failed,
+                Map.of(KEY, new AccurateHeightSample(128, 128, 128)));
+        assertThrows(PlanningSnapshotUnavailableException.class, () -> context.blockAt().get(POSITION));
+    }
+
+    private static FakeLevel level() throws Exception {
+        var level = allocate(FakeLevel.class);
+        level.chunks = allocate(FakeChunks.class);
+        level.chunks.chunk = allocate(FakeChunk.class);
+        level.chunks.state = allocate(ChunkGeneratorStructureState.class);
+        return level;
+    }
+
+    private static <T> T allocate(Class<T> type) throws Exception {
+        var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        return type.cast(((sun.misc.Unsafe) field.get(null)).allocateInstance(type));
+    }
+
+    private static final class FakeLevel extends ServerLevel {
+        FakeChunks chunks;
+        private FakeLevel() { super(null, null, null, null, null, null, null, false, 0, List.of(), false, null); }
+        @Override public ServerChunkCache getChunkSource() { return chunks; }
+    }
+
+    private static final class FakeChunks extends ServerChunkCache {
+        FakeChunk chunk;
+        ChunkGeneratorStructureState state;
+        int reads;
+        private FakeChunks() { super(null, null, null, null, null, null, 0, 0, false, null, null, null); }
+        @Override public LevelChunk getChunkNow(int x, int z) { reads++; return chunk; }
+        @Override public ChunkGenerator getGenerator() { return null; }
+        @Override public ChunkGeneratorStructureState getGeneratorState() { return state; }
+        @Override public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean create) {
+            throw new AssertionError("终验不得申请区块");
+        }
+    }
+
+    private static final class FakeChunk extends LevelChunk {
+        private FakeChunk() { super(null, new ChunkPos(-1, 1)); }
+        @Override public BlockState getBlockState(BlockPos position) { return Blocks.WATER.defaultBlockState(); }
+    }
+}

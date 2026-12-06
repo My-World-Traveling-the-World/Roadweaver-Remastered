@@ -8,8 +8,11 @@ package net.shiroha233.roadweaver.pathlogic.construction;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSection;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionFootprint;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionVolumes;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -130,22 +133,29 @@ public final class RoadConstructionVolumePlanner {
                           WatercourseLookup watercourse,
                           TemplateBridgeProvider templateBridgeProvider,
                           ServerLevel level,
-                          TunnelStationRoles.Ground originalTunnelGround) {
+                          TunnelStationRoles.Ground originalTunnelGround,
+                          TunnelConstructionVolumes.BlockLookup blockAt) {
         public Context(ModConfig config,
                        TerrainHeight terrain,
                        WatercourseLookup watercourse,
                        TemplateBridgeProvider templateBridgeProvider) {
-            this(config, terrain, terrain, watercourse, templateBridgeProvider, null, null);
+            this(config, terrain, terrain, watercourse, templateBridgeProvider, null, null, null);
         }
 
         public Context(ModConfig config, TerrainHeight terrain, TerrainHeight foundation,
                        WatercourseLookup watercourse, TemplateBridgeProvider templateBridgeProvider) {
-            this(config, terrain, foundation, watercourse, templateBridgeProvider, null, null);
+            this(config, terrain, foundation, watercourse, templateBridgeProvider, null, null, null);
         }
 
         public Context(ModConfig config, TerrainHeight terrain, TerrainHeight foundation,
                        WatercourseLookup watercourse, TemplateBridgeProvider templateBridgeProvider, ServerLevel level) {
-            this(config, terrain, foundation, watercourse, templateBridgeProvider, level, null);
+            this(config, terrain, foundation, watercourse, templateBridgeProvider, level, null, null);
+        }
+
+        public Context(ModConfig config, TerrainHeight terrain, TerrainHeight foundation,
+                       WatercourseLookup watercourse, TemplateBridgeProvider templateBridgeProvider, ServerLevel level,
+                       TunnelStationRoles.Ground originalTunnelGround) {
+            this(config, terrain, foundation, watercourse, templateBridgeProvider, level, originalTunnelGround, null);
         }
 
         public Context {
@@ -159,12 +169,20 @@ public final class RoadConstructionVolumePlanner {
             watercourse = watercourse == null ? (x, z) -> false : watercourse;
             templateBridgeProvider = templateBridgeProvider == null
                     ? station -> TemplateBridgePlan.none() : templateBridgeProvider;
+            // 旧的纯高度夹具保持干燥几何语义，真实世界入口始终提供受候选精采范围约束的方块读取。
+            blockAt = blockAt == null ? position -> Blocks.STONE.defaultBlockState() : blockAt;
         }
 
         public static Context forWorld(ServerLevel level,
                                        AccurateHeightSampler sampler,
                                        StreamsReflowingCompat.SamplingSession streams,
                                        Map<Long, AccurateHeightSample> prefetched) {
+            return forWorld(level, sampler, streams, prefetched, null);
+        }
+
+        public static Context forWorld(ServerLevel level, AccurateHeightSampler sampler,
+                                       StreamsReflowingCompat.SamplingSession streams,
+                                       Map<Long, AccurateHeightSample> prefetched, PlanningSnapshot snapshot) {
             var samples = new ExactColumnReads(prefetched, sampler::cachedSample);
             StreamsReflowingCompat.SamplingSession session = streams == null
                     ? StreamsReflowingCompat.openSession(level) : streams;
@@ -213,7 +231,9 @@ public final class RoadConstructionVolumePlanner {
                          // 洞口角色必须用生成前的地表，防止已挖过的洞重进后变为明挖路堑。
                          var sample = samples.get(x, z);
                          return sample == null ? null : sample.worldSurfaceWg();
-                     }, TunnelStationRoles.originalGround(level)));
+                     }, (x, z, roofY) -> {
+                         throw new PlanningSnapshotUnavailableException("最终洞口角色缺少候选精采列 x=" + x + " z=" + z);
+                     }), PlanningBlockReads.forWorld(level, prefetched.keySet(), session, snapshot));
         }
 
         private static int cachedSurfaceHeight(ServerLevel level, AccurateHeightSampler sampler,
@@ -333,6 +353,7 @@ public final class RoadConstructionVolumePlanner {
             RoadSegmentPlacement segment = segments.get(index);
             if (segment == null) continue;
             if (segment.positions() != null) segment.positions().forEach(add);
+            if (masks.networkReuse[index] || masks.protectedGap[index]) continue;
             if (bridgeRanges.isBridge()[index] && !bridgeRanges.skipSegments()[index]) {
                 Line line = bridgeSegment.getLine(index);
                 List<BlockPos> mapped = line == null || segment.positions() == null
@@ -354,10 +375,8 @@ public final class RoadConstructionVolumePlanner {
                 PlannedSection section = PlannedSectionBuilder.plannedSection(
                         segment, index, centers, profile, spanStart);
                 if (section != null) {
-                    section.road().forEach(add);
-                    section.interior().forEach(add);
-                    section.shell().forEach(add);
-                    section.walls().forEach(add);
+                    // 只补本候选可能施工的列，覆盖条件观景壳及纵向封水，缺样随后沿同一走廊补齐。
+                    TunnelConstructionFootprint.constructionColumns(section).forEach(add);
                 }
                 continue;
             }
@@ -481,11 +500,14 @@ public final class RoadConstructionVolumePlanner {
                 segment, index, centers, profile, spanStart);
         if (section == null) return true;
         boolean junction = masks.tunnelJunction[index];
+        boolean halfOpen = !junction && segment.openTunnelSide() != 0;
         boolean portal = !junction && (context.level() == null
                 ? index == spanStart || index == masks.tunnelEnd[index]
-                    || TunnelStationRoles.isPortal(section, (x, z, roofY) -> context.terrain().sample(x, z) <= roofY)
+                    || !halfOpen && TunnelStationRoles.isPortal(section, (x, z, roofY) -> context.terrain().sample(x, z) <= roofY)
                 : TunnelStationRoles.isPortal(context.level(), road, centers, profile, index,
                     spanStart, masks.tunnelEnd[index], context.originalTunnelGround()));
+        boolean scenic = TunnelConstructionVolumes.scenic(section, context.blockAt(), !halfOpen);
+        if (halfOpen && scenic) return false;
         Kind kind = junction ? Kind.TUNNEL_JUNCTION : portal ? Kind.TUNNEL_PORTAL : Kind.TUNNEL;
         Set<Long> paved = new HashSet<>();
         for (BlockPos roadColumn : section.road()) paved.add(roadColumn.asLong());
@@ -510,7 +532,9 @@ public final class RoadConstructionVolumePlanner {
                         wall.getY(), wall.getY() + RoadTunnelBuilder.roofOffset()))) return false;
             }
         }
-        return true;
+        return TunnelConstructionVolumes.visit(road, section, portal, junction, halfOpen, scenic,
+                context.config().tunnelDrySeal(), context.blockAt(), position -> visitor.visit(new ColumnVolume(
+                        index, kind, position.getX(), position.getZ(), position.getY(), position.getY())));
     }
 
     private static boolean visitBridge(RoadData road,
