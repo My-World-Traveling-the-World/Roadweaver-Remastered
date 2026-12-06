@@ -232,6 +232,14 @@ final class SearchBudgetPolicy {
         return landDetourCap(chord, originalLength, LENGTH_CAP_DETOUR_FACTOR);
     }
 
+    static double profileLengthBudget(double existingCap, double originalLength, double rise, int step, int perTwo) {
+        if (perTwo < 1) return existingCap;
+        // 搜索网格较粗时，正式站仍至多相隔两格，按实际高差补足平台所需路程。
+        double grade = Math.min(1.0D, perTwo / (2.0D * Math.min(2, Math.max(1, step))));
+        double deficit = Math.max(0.0D, rise - originalLength * grade);
+        return Math.max(existingCap, CoarseHeightAwarePlanner.surfaceLengthBudget(originalLength, 1.0D, deficit, grade));
+    }
+
     /**
      * 0.9.062（①）：策略感知的长度上界。
      * {@code steep=false} 时与两参版本逐位相同（硬约束：判据不成立就必须回到 1.6）。

@@ -466,12 +466,18 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
             startY = start.getY();
             goalY = goal.getY();
         }
+        if (profilePerTwo >= 0) {
+            double previousCap = lengthBound;
+            lengthBound = profileLengthBudget(lengthBound, originalLength, Math.abs((double) goalY - startY), step, profilePerTwo);
+            LOGGER.info("【局部候选按实际爬升预留路程】 [ROAD-LOCAL-GRADE] perTwo={} verticalStep=1 rise={} lengthCap={} previousCap={}",
+                    profilePerTwo, Math.abs((double) goalY - startY), lengthBound, previousCap);
+        }
 
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
         Map<StateKey, Double> best = new HashMap<>();
         Node first = new Node(startX, startY, startZ, -1, 0.0D, 0.0D, 0,
                 allowTunnel && roadWidth > 0 ? pinnedTunnelHeuristic(
-                        heuristic(startX, startZ, goalX, goalZ), startY, goalY, step)
+                        heuristic(startX, startZ, goalX, goalZ), startY, goalY, step, profilePerTwo)
                         : heuristic(startX, startZ, goalX, goalZ), null);
         open.add(first);
         best.put(first.key(), 0.0D);
@@ -634,7 +640,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 if (old != null && old <= nextCost) continue;
                 Node next = new Node(nextX, nextY, nextZ, direction, nextCost, nextLength,
                         nextWetRun, nextCost + (allowTunnel && roadWidth > 0
-                        ? pinnedTunnelHeuristic(remaining, nextY, goalY, step) : remaining), current, incomingRise);
+                        ? pinnedTunnelHeuristic(remaining, nextY, goalY, step, profilePerTwo) : remaining), current, incomingRise);
                 best.put(state, nextCost);
                 open.add(next);
                 }
@@ -672,7 +678,15 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
     }
 
     static double pinnedTunnelHeuristic(double horizontal, int y, int goalY, int step) {
+        return pinnedTunnelHeuristic(horizontal, y, goalY, step, -1);
+    }
+
+    static double pinnedTunnelHeuristic(double horizontal, int y, int goalY, int step, int perTwo) {
         double rise = Math.abs((long) goalY - y);
+        if (perTwo > 0) {
+            // 至少要付出隔站坡限要求的行程，首末各留一个网格的短接余量，仍是代价下界。
+            horizontal = Math.max(horizontal, (2.0D * rise / perTwo - 1.0D) * Math.min(step, 2) - 2.0D * step);
+        }
         // 每步整格高差，dy²至少为|dy|，单步水平距²至多2*step²。
         // 把必付爬升及坡度代价的下界交给A*，避免深洞窗口只按XZ距离向无助于接坡的层扩散。
         double gradeFloor = GRADE_COST / (2.0D * step * step);

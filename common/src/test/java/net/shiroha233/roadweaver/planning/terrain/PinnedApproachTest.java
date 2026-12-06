@@ -14,6 +14,36 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PinnedApproachTest {
     @Test
+    void aCircleRepairKeepsTheWholeContiguousFoldInsteadOfAnArcLengthSlice() {
+        var line = new java.util.ArrayList<BlockPos>();
+        line.add(new BlockPos(-14, 64, 0));
+        line.add(new BlockPos(-10, 64, 0));
+        for (int i = 0; i < 16; i++) line.add(new BlockPos((i & 1) == 0 ? -8 : 8, 64 + i, 8));
+        line.add(new BlockPos(10, 80, 0));
+        line.add(new BlockPos(14, 80, 0));
+        line.add(new BlockPos(0, 80, 0));
+        var center = new BlockPos(0, 64, 0);
+        assertEquals(1, ProfileSurfaceRepair.circleContextBoundary(line, 9, center, 12, -1),
+                "盘山在圆内绕出的路程不应提前截断仍需一起重排的前段");
+        assertEquals(line.size() - 3, ProfileSurfaceRepair.circleContextBoundary(line, 9, center, 12, 1),
+                "遇到首个出圆点才停止，不能跳到后来再次入圆的独立路腿");
+    }
+
+    @Test
+    void pinnedClimbLengthIsReservedInsideTheExistingRepairBudget() {
+        double baseline = 221.08326112068522;
+        double oldCap = baseline * 1.05;
+        for (int step : new int[]{2, 4}) {
+            double budget = SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 62, step, 1);
+            assertTrue(budget >= 248, "1056真实高差62格，正式两格站距的普通坡长至少需要约248格");
+            assertTrue(budget <= baseline * 2, "仍沿用现有有界追加路程，不能无限放大搜索");
+        }
+        assertEquals(oldCap, SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 62, 1, 1));
+        assertEquals(oldCap, SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 0, 2, 1));
+        assertEquals(oldCap, SearchBudgetPolicy.profileLengthBudget(oldCap, baseline, 62, 2, -1));
+    }
+
+    @Test
     void contextContainsBothEndsOfTheActualThirdMountainWitness() {
         // 旧的低点圆窗抓不到另一端；两端取中后，同一个 96 格限窗能覆盖整个见证区间。
         var join = new BlockPos(1948, 85, -1524);

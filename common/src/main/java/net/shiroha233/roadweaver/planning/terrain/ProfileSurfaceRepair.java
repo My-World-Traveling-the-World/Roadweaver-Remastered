@@ -41,9 +41,9 @@ public final class ProfileSurfaceRepair {
             int radius = window.radius();
             int inside = radius - 3 * step;
             if (inside <= 0) continue;
-            // 两端沿原线缩到网格内，给路宽和采样吸附留余量。
-            int from = ConflictDetector.walkContextStart(path, window.center(), inside);
-            int to = ConflictDetector.walkContextEnd(path, window.center(), inside);
+            // 圆内的连续折返一并处理，给路宽和采样接边保留原余量。
+            int from = circleContextBoundary(path, window.center(), center, inside, -1);
+            int to = circleContextBoundary(path, window.center(), center, inside, 1);
             if (to <= from + 1) continue;
             var original = path.subList(from, to + 1);
             AccurateGradeRepairPlanner.awaitLocalStructureCircle(level, connection, center, radius + (width + 1) / 2);
@@ -95,6 +95,17 @@ public final class ProfileSurfaceRepair {
     }
 
     record PinnedApproach(int from, int to, BlockPos center, int radius) {}
+
+    static int circleContextBoundary(List<BlockPos> path, int station, BlockPos center, int radius, int direction) {
+        int index = station;
+        long radiusSquared = (long) radius * radius;
+        for (int next = index + direction; next >= 0 && next < path.size(); next += direction) {
+            var point = path.get(next);
+            if (Bounds.horizontalDistanceSquared(point.getX(), point.getZ(), center.getX(), center.getZ()) > radiusSquared) break;
+            index = next;
+        }
+        return index;
+    }
 
     static PinnedApproach pinnedApproach(List<BlockPos> path, ProfileConflict conflict, int limit) {
         int endpoint = conflict.station(), join = conflict.limitingStation();

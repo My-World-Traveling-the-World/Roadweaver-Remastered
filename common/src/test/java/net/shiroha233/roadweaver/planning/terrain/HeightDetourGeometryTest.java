@@ -178,6 +178,14 @@ final class HeightDetourGeometryTest {
                         LocalRouteSearch.pinnedTunnelHeuristic(horizontal, 64 + rise, 64, step));
             }
         }
+        for (int step : new int[]{1, 2, 4}) for (int rise = 1; rise <= 64; rise++) {
+            int edges = rise * 2 - 1;
+            double actual = edges * (double) step + rise * (8.0D + 90.0D / (step * step));
+            assertTrue(LocalRouteSearch.pinnedTunnelHeuristic(0, 64, 64 + rise, step, 1) <= actual,
+                    "按半格爬升估算仍不能高于满足坡限的实际行程代价");
+        }
+        assertTrue(LocalRouteSearch.pinnedTunnelHeuristic(32, 68, 132, 2, 1)
+                > LocalRouteSearch.pinnedTunnelHeuristic(32, 68, 132, 2));
     }
 
     @Test void pinnedTunnelExitUsesItsDeckHeightBeforeFilteringTerrainLayers() throws ReflectiveOperationException {

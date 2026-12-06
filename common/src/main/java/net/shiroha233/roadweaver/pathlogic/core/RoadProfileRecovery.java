@@ -169,7 +169,7 @@ final class RoadProfileRecovery {
         int[] heights = new int[candidate.size()];
         boolean[] fixed = new boolean[candidate.size()];
         boolean[] wholeStepPairs = new boolean[Math.max(0, candidate.size() - 2)];
-        int count = 0;
+        int count = 0, wholePairCount = 0;
         for (int i = 0; i < candidate.size(); i++) {
             int old = previous[i];
             if (old < 0) continue;
@@ -181,13 +181,15 @@ final class RoadProfileRecovery {
                     && previous[i - 1] == old - 1 && previous[i - 2] == old - 2
                     && original.get(old).steepGrade() && original.get(old - 1).steepGrade() && original.get(old - 2).steepGrade()) {
                 wholeStepPairs[i - 2] = true;
+                wholePairCount++;
             }
         }
         var enclosing = RETAINED_HEIGHTS.get();
         // 同一候选的预览、正式DP和施工回落同步执行，按本线程作用域共享锁高，结束立即恢复。
         RETAINED_HEIGHTS.set(new RetainedHeights(candidate.stream().map(RoadSegmentPlacement::middlePos).toList(),
                 heights, fixed, wholeStepPairs));
-        Road.LOGGER.info("【局部重算锁定窗口外定稿高程】 [ROAD-PROFILE-PINS] stations={} retained={}", candidate.size(), count);
+        Road.LOGGER.info("【局部重算锁定窗口外定稿高程】 [ROAD-PROFILE-PINS] stations={} retained={} retainedWholePairs={}",
+                candidate.size(), count, wholePairCount);
         try {
             return solve.apply(candidate);
         } finally {
