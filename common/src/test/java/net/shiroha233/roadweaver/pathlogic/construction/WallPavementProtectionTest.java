@@ -140,25 +140,28 @@ class WallPavementProtectionTest {
 
     @Test void wallVetoStopsSurfaceOnlyWritesButNeighborStillPaves() {
         Site site = new Site(true);
+        site.initial.put(OPEN.below(), Blocks.STONE.defaultBlockState());
         var refusals = new HashMap<Integer, String>();
         assertFalse(pave(site, List.of(WALL, OPEN), true, refusals));
         assertEquals(Map.of(0, "protected-column:great-wall"), refusals);
-        assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(OPEN),
-                "夹具必须真正执行只补路面的直接写入分支，不能全段空转");
+        assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(OPEN.below()),
+                "安全邻列仍须按定稿高度完成铺装");
         assertFalse(site.writes.keySet().stream().anyMatch(p -> sameColumn(p, WALL)),
                 "墙列不能写路面、支撑、半砖或净空");
         assertTrue(site.queries.containsAll(List.of(WALL, OPEN)));
-        assertEquals(Blocks.CHEST.defaultBlockState(), site.state(OPEN.below()));
+        assertTrue(site.state(WALL.below()).is(Blocks.CHEST));
     }
 
-    @Test void withoutWallProtectedRoadbedStillGetsSurfaceAndKeepsContainer() {
+    @Test void protectedRoadbedKeepsContainerAndReportsGapWithoutRaisingTheSurface() {
         Site site = new Site(true);
-        assertTrue(pave(site, List.of(WALL), false));
-        assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(WALL));
-        assertFalse(site.writes.containsKey(WALL.below()), "墙保护不能把原先补洞能力改成覆盖容器");
+        var refusals = new HashMap<Integer, String>();
+        assertFalse(pave(site, List.of(WALL), false, refusals));
+        assertEquals(Map.of(0, "protected-column:roadbed"), refusals);
+        assertTrue(site.writes.isEmpty());
+        assertTrue(site.state(WALL.below()).is(Blocks.CHEST));
     }
 
-    @Test void ordinaryPreflightAllowsSurfaceOnlyPavingOverAProtectedFoundation() {
+    @Test void ordinaryPreflightReportsProtectedFoundationWithoutChangingFinalHeight() {
         var site = new Site(true);
         var center = new BlockPos(4, 64, 0);
         var segment = new RoadSegmentPlacement(center, List.of(center));
@@ -169,11 +172,11 @@ class WallPavementProtectionTest {
         var refusals = new HashMap<Integer, String>();
         var profile = new int[]{64, 64, 64, 64, 64};
         var grade = SegmentPaver.planGrade(site.world(), segment, 2, centers, profile, false);
-        assertTrue(SegmentPaver.paveSegment(site.world(), road, segment, 2, centers, profile,
+        assertFalse(SegmentPaver.paveSegment(site.world(), road, segment, 2, centers, profile,
                 grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), RandomSource.create(8),
                 new ModConfig(), refusals, false, ignored -> false), refusals::toString);
-        assertTrue(refusals.isEmpty());
-        assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(center));
+        assertEquals(Map.of(2, "protected-column:roadbed"), refusals);
+        assertFalse(site.writes.containsKey(center));
         assertFalse(site.writes.containsKey(center.below()));
         assertTrue(site.state(center.below()).is(Blocks.CHEST));
     }
@@ -219,13 +222,65 @@ class WallPavementProtectionTest {
         assertTrue(site.state(OPEN.below()).is(Blocks.STONE_BRICKS));
     }
 
-    @Test void aProtectedRoadbedWithItsSurfaceActuallyPavedHasNoGap() {
-        var site = new Site(true);
+    @Test void rejectedProtectedRoadbedKeepsSafeNeighborPavingInEitherOrder() {
+        for (var columns : List.of(List.of(WALL, OPEN), List.of(OPEN, WALL))) {
+            var site = new Site(true);
+            site.initial.put(OPEN.below(), Blocks.STONE.defaultBlockState());
+            var refusals = new HashMap<Integer, String>();
+            assertFalse(pave(site, columns, false, refusals));
+            assertEquals(Map.of(0, "protected-column:roadbed"), refusals);
+            assertTrue(site.state(OPEN.below()).is(Blocks.STONE_BRICKS));
+            assertTrue(site.state(OPEN).isAir());
+            assertTrue(site.state(WALL.below()).is(Blocks.CHEST));
+            assertFalse(site.writes.keySet().stream().anyMatch(p -> sameColumn(p, WALL)));
+        }
+    }
+
+    @Test void existingProtectedPavementMustMatchThePlannedMaterialAndHalfBlockShape() {
+        var full = Blocks.STONE_BRICKS.defaultBlockState();
+        var slab = Blocks.STONE_BRICK_SLAB.defaultBlockState();
+        var materials = List.of(full);
+        var slabs = List.of(slab);
+        assertTrue(SegmentPaver.protectedRoadbedFits(full, materials, slabs, false));
+        assertFalse(SegmentPaver.protectedRoadbedFits(Blocks.CHEST.defaultBlockState(), materials, slabs, false));
+        assertFalse(SegmentPaver.protectedRoadbedFits(Blocks.CHEST.defaultBlockState(),
+                List.of(Blocks.CHEST.defaultBlockState()), slabs, false));
+        assertFalse(SegmentPaver.protectedRoadbedFits(full, materials, slabs, true));
+        assertTrue(SegmentPaver.protectedRoadbedFits(slab, materials, slabs, true));
+        assertFalse(SegmentPaver.protectedRoadbedFits(slab.setValue(
+                net.minecraft.world.level.block.SlabBlock.TYPE,
+                net.minecraft.world.level.block.state.properties.SlabType.TOP), materials, slabs, true));
+        assertFalse(SegmentPaver.protectedRoadbedFits(slab.setValue(
+                net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, true), materials, slabs, true));
+    }
+
+    @Test void matchingExistingFullPavementKeepsItsHeightAndReceivesThePlannedHalfStep() {
+        var site = new Site(false);
+        site.initial.put(OPEN.below(), Blocks.BEDROCK.defaultBlockState());
         var refusals = new HashMap<Integer, String>();
-        assertTrue(pave(site, List.of(OPEN), false, refusals));
+        assertTrue(SegmentPaver.paveSegment(site.world(), null, new RoadSegmentPlacement(OPEN, List.of(OPEN)),
+                0, List.of(OPEN), new int[]{64},
+                new SegmentPaver.SegmentGrade(new int[]{64}, new int[]{64}, false, true, true),
+                0, List.of(Blocks.BEDROCK.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
+                RandomSource.create(8), new ModConfig(), refusals, false, ignored -> false));
         assertTrue(refusals.isEmpty());
-        assertTrue(site.state(OPEN).is(Blocks.STONE_BRICKS));
-        assertTrue(site.state(OPEN.below()).is(Blocks.CHEST));
+        assertFalse(site.writes.containsKey(OPEN.below()));
+        assertTrue(site.state(OPEN.below()).is(Blocks.BEDROCK));
+        assertEquals(Blocks.STONE_BRICK_SLAB.defaultBlockState(), site.state(OPEN));
+    }
+
+    @Test void legacyProfileAlsoRefusesAnUnexpectedProtectedRoadbed() {
+        var site = new Site(true);
+        var centers = java.util.stream.IntStream.range(0, 5).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var road = new RoadData(1, 0, List.of(), List.of(), segments, List.of(), List.of(), 1, 2);
+        var refusals = new HashMap<Integer, String>();
+        assertFalse(SegmentPaver.paveSegment(site.world(), road, segments.get(2), 2, centers, null,
+                new SegmentPaver.SegmentGrade(new int[]{64}, new int[]{64}, false, true, false), 0,
+                List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), RandomSource.create(8),
+                new ModConfig(), refusals, false, ignored -> false));
+        assertEquals(Map.of(2, "protected-column:roadbed"), refusals);
+        assertTrue(site.writes.isEmpty());
     }
 
     @Test void preservedDryApproachBuildsItsRoadbedAndHalfStep() {

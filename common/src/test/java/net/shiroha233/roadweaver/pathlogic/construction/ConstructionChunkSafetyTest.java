@@ -152,6 +152,21 @@ class ConstructionChunkSafetyTest {
         assertTrue(site.state(SIDE.below()).is(Blocks.STONE));
     }
 
+    @Test void protectedRoadbedGapStaysInItsAssignedChunkAndPreservesNeighborWork() {
+        var site = new Site(64);
+        var road = crossing();
+        site.blocks.put(CENTER.below(), Blocks.CHEST.defaultBlockState());
+        site.current = new ChunkPos(1, 0);
+        assertTrue(pave(site, road));
+        assertTrue(site.state(SIDE.below()).is(Blocks.STONE_BRICKS));
+        site.current = new ChunkPos(0, 0);
+        assertFalse(pave(site, road));
+        assertTrue(site.state(CENTER.below()).is(Blocks.CHEST));
+        assertTrue(site.state(CENTER).isAir());
+        assertTrue(site.state(SIDE.below()).is(Blocks.STONE_BRICKS));
+        assertFalse(pave(site, road), "重复施工仍须如实返回缺口");
+    }
+
     private static RoadConstructionSafety.GradePreparation prepare(Site site, IntBinaryOperator original) {
         int[] terrain = COLUMNS.stream().mapToInt(site::height).toArray();
         return RoadConstructionSafety.prepareRoadGrade(site.world(), null, CENTER, COLUMNS,

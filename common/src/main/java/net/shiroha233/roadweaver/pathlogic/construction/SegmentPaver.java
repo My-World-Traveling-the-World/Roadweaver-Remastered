@@ -43,7 +43,7 @@ public final class SegmentPaver {
     /** 路肩支撑数量仅作诊断，路肩当前有意关闭，不能因计数为零自动启用。 */
     private static final AtomicLong SHOULDER_SUPPORTS = new AtomicLong();
     /**
-     * 0.9.033：受保护路基上照常铺了路面的列数（O-14「单列保护漏单格洞」的取证计数）。
+     * 0.9.033：保留与定稿铺面完全匹配的受保护路基列数（O-14「单列保护漏单格洞」的取证计数）。
      *
      * <p>2026-11-13：读它的 getter {@code pavedOverProtectedRoadbed()} 全仓无人调用，已删。
      * 计数器本身保留 —— 它还在给日志做节流（{@code paved <= 8 || paved % 64 == 0}）。</p>
@@ -55,19 +55,18 @@ public final class SegmentPaver {
     public enum ColumnAction {
         /** 路面格本身受保护：必须跳过，跳过的是受保护方块自己那一格。 */
         SKIP,
-        /** 只有路基（路面下一格）受保护：照常铺路面，但**绝不能**重写 pos.below()。 */
+        /** 只有路基受保护：先核对既有铺面材质与形状，匹配才保留并处理原定净空。 */
         PAVE_SURFACE_ONLY,
         /** 都不受保护：走原来的 placeOnSurface 全流程。 */
         PAVE_NORMAL
     }
 
     /**
-     * 0.9.033（O-14「单列保护漏单格洞」）：原来 {@code protectedColumn = 路面格受保护 || 路基受保护}
-     * 两种都 {@code continue}，于是路面下只要有一个箱子/告示牌等方块实体，这一列路面就被整格跳过、
-     * 左右邻列照常铺 —— 驾驶面上出现 1×1 的坑。
+     * 路面格和底层分开判定。底层受保护时，后续必须核对其材质与真实形状，
+     * 符合定稿才保留，否则记录缺口并继续施工其它安全列。
      *
      * <p>优先级必须是「路面格 > 路基」：两者都受保护时跳过（不能动受保护方块本身）；
-     * 只有路基受保护时铺路面，但那条路径不许走 {@code placeOnSurface}，因为
+     * 只有路基受保护时进入既有铺面核验，该路径不许走 {@code placeOnSurface}，因为
      * {@code RoadBlockPlacer.placeRoadBlock} 会**无条件** {@code setBlock(pos.below(), chosen)}，
      * 正好会把受保护的那一格覆盖掉。</p>
      */
@@ -393,25 +392,28 @@ public final class SegmentPaver {
             if (!baseMats.isEmpty()) {
                 int clearHeight = grade.preserveTunnelGrade() ? cfg.tunnelClearHeight() : cfg.roadClearHeight();
                 if (columnAction == ColumnAction.PAVE_SURFACE_ONLY) {
-                    // 0.9.033：受保护的是 pos.below()，所以这一列**绝不能**走 placeOnSurface ——
-                    // RoadBlockPlacer.placeRoadBlock 会无条件 setBlock(pos.below(), chosen)，
-                    // 正好把受保护方块的状态改掉（那正是台账警告的「覆盖受保护方块」）。
-                    // 这里只做「清净空 + 铺路面那一格」，pos.below() 一个字节都不碰。
+                    // 既有路基必须已经是定稿铺面。向上另铺整砖会把这一列抬高一格，
+                    // 还会让规划体积和竣工台账漏掉真实凸台，因此不匹配时只留缺口。
+                    if (!protectedRoadbedFits(world.getBlockState(pos.below()), baseMats, slabs, pavement.baseSlab())) {
+                        protectedColumnsSkipped = true;
+                        if (refusalOut != null) refusalOut.putIfAbsent(segmentIndex, "protected-column:roadbed");
+                        LOGGER.info("【受保护路基与定稿铺面不符，保留缺口】 [ROAD-PROTECTED-COLUMN] road={} segment={} pos={}",
+                                road != null && road.hasOwnerPair()
+                                        ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown", segmentIndex, pos.below());
+                        continue;
+                    }
                     if (tunnelBody) {
-                        // 0.9.065：洞身段只清洞身净空 —— 上方岩体就是顶板，不能往上削。
                         AboveColumnClearer.clearTunnelBoreHeadroom(world, pos, cfg, road, clearHeight);
                     } else {
                         AboveColumnClearer.clearAboveColumn(world, pos, cfg, road, clearHeight);
                     }
                     noteClear(tunnelScope, tunnelBody);
-                    world.setBlock(pos, baseMats.get(random.nextInt(baseMats.size())), 3);
                     long paved = PAVED_OVER_PROTECTED_ROADBED.incrementAndGet();
                     if (paved <= 8 || paved % 64 == 0) {
-                        LOGGER.info("【受保护路基上已补铺道路表面】 " + "RoadWeaver filled road surface over a protected roadbed road={} "
-                                        + "segment={} pos={} count={}",
+                        LOGGER.info("【受保护既有铺面符合定稿，已保留】 road={} segment={} pos={} count={}",
                                 road != null && road.hasOwnerPair()
                                         ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown",
-                                segmentIndex, pos, paved);
+                                segmentIndex, pos.below(), paved);
                     }
                 } else {
                     // 半格列直接换铺面格材质，继续走正常保护和净空检查。洞口不可迁移原铺面格。
@@ -447,8 +449,8 @@ public final class SegmentPaver {
                 }
             }
 
-            // 普通整砖写在 pos.below()；只补路面分支已在 pos 写了整砖，不能按同一零点再加半格。
-            if (columnAction == ColumnAction.PAVE_NORMAL && !baseMats.isEmpty() && slabs != null && !slabs.isEmpty()) {
+            // 匹配的既有路基保留原位，半砖仍按定稿的同一零点放置。
+            if (!baseMats.isEmpty() && slabs != null && !slabs.isEmpty()) {
                 // 隧道保留逐列整数断面。只在低站自己的高度加半砖，避免已插值到高侧的列再抬半格。
                 if (pavement.upperSlab()
                         && !wallProtection.test(pos) && (!tunnelPavement || world.isEmptyBlock(pos))) {
@@ -477,6 +479,22 @@ public final class SegmentPaver {
         return !protectedColumnsSkipped;
     }
 
+    /** 只保留真实材质及半砖形状相符的既有底层，禁止用受保护实体方块冒充定稿铺面。 */
+    static boolean protectedRoadbedFits(BlockState existing, List<BlockState> materials,
+            List<BlockState> slabs, boolean baseSlab) {
+        if (!existing.getFluidState().isEmpty()) return false;
+        boolean fullBlock = net.minecraft.world.level.block.Block.isShapeFullBlock(existing.getCollisionShape(
+                net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO));
+        if (!baseSlab || slabs == null || slabs.isEmpty()) return fullBlock && materials.contains(existing);
+        for (var slab : slabs) {
+            if (slab.getBlock() instanceof SlabBlock) {
+                if (slab.setValue(SlabBlock.TYPE, SlabType.BOTTOM).equals(existing)) return true;
+            } else if (fullBlock && materials.contains(existing)) {
+                return true;
+            }
+        }
+        return false;
+    }
     /** 仅列出铺装实际占用的方块格，不能把洞身净空或整个共列都当作路面保护。 */
     public enum PavementMaterial { BASE, BASE_FALLBACK, BOTTOM_SLAB, SLAB_CHOICE }
 
