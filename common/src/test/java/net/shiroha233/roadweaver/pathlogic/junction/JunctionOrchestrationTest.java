@@ -94,6 +94,64 @@ class JunctionOrchestrationTest {
                 "需要可施工复用的共同走廊，而非某个字段发生变化");
     }
 
+    @Test
+    void failedRefinementRestoresTheOriginalWithoutRescanningIt() {
+        var primary = line(0, 1, 2);
+        var secondary = line(8, 3, 4);
+        var site = new Site(List.of(primary), false);
+        site.refinementResults.add(CompletableFuture.failedFuture(new IllegalStateException("refine sampling failed")));
+        var result = ExistingRoadJunctionService.connectPlannedBatchWithAccess(site, List.of(secondary));
+        assertEquals(List.of(primary), site.donors, "必须真实选中合并并提交精修任务");
+        assertSame(secondary, result.roads().getFirst());
+        assertTrue(site.validated.isEmpty(), "精修失败后原稿无需再次读取世界验证结构");
+        assertTrue(result.refinedRoadFingerprints().isEmpty());
+        assertTrue(site.closed);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"cancelled", "wrapped", "interrupted", "fatal"})
+    void stoppedRefinementCancelsSiblingsAndNeverCommits(String failureType) {
+        var primary = line(0, 1, 2);
+        var site = new Site(List.of(primary), true);
+        CompletableFuture<ExistingRoadJunctionService.MergeResult> stopped;
+        if (failureType.equals("interrupted")) {
+            stopped = new CompletableFuture<>() {
+                @Override public ExistingRoadJunctionService.MergeResult get(long timeout, java.util.concurrent.TimeUnit unit)
+                        throws InterruptedException {
+                    throw new InterruptedException("merge wait interrupted");
+                }
+            };
+        } else if (failureType.equals("fatal")) {
+            stopped = CompletableFuture.failedFuture(new AssertionError("fatal refinement error"));
+        } else if (failureType.equals("wrapped")) {
+            stopped = CompletableFuture.failedFuture(new java.util.concurrent.CompletionException(
+                    new java.util.concurrent.CancellationException("world stopped")));
+        } else {
+            stopped = new CompletableFuture<>();
+            stopped.cancel(true);
+        }
+        var pending = new CompletableFuture<ExistingRoadJunctionService.MergeResult>();
+        site.refinementResults.add(stopped);
+        site.refinementResults.add(pending);
+        try {
+            if (failureType.equals("fatal")) {
+                assertThrows(AssertionError.class, () -> ExistingRoadJunctionService.connectPlannedBatchWithAccess(
+                        site, List.of(line(8, 3, 4), line(16, 5, 6))));
+            } else {
+                assertThrows(java.util.concurrent.CancellationException.class,
+                        () -> ExistingRoadJunctionService.connectPlannedBatchWithAccess(
+                                site, List.of(line(8, 3, 4), line(16, 5, 6))));
+            }
+            assertEquals(2, site.donors.size(), "两条路必须都进入精修提交");
+            assertTrue(pending.isCancelled());
+            assertTrue(site.validated.isEmpty(), "整批取消后不能继续验收并提交合并");
+            assertTrue(site.closed);
+            assertEquals(failureType.equals("interrupted"), Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
     private static RoadData line(int z, long ownerA, long ownerB) {
         // 合法的两格站距；80 站近邻平行走廊远超过并入所需长度。
         List<RoadSegmentPlacement> stations = new ArrayList<>();
@@ -114,6 +172,7 @@ class JunctionOrchestrationTest {
         private final FinalRoadStructureValidator.ValidationResult validation;
         private final List<RoadData> donors = new ArrayList<>();
         private final List<RoadData> validated = new ArrayList<>();
+        private final List<CompletableFuture<ExistingRoadJunctionService.MergeResult>> refinementResults = new ArrayList<>();
         private final AtomicInteger runtimeRefines = new AtomicInteger();
         private final AtomicInteger donorWrites = new AtomicInteger();
         private List<Integer> queryBounds;
@@ -140,6 +199,7 @@ class JunctionOrchestrationTest {
                 ExistingRoadJunctionService.MergeWork item) {
             // 模拟地下采样不改变本例的平地候选；不模拟选主和提交。
             donors.add(item.selection().donor());
+            if (!refinementResults.isEmpty()) return refinementResults.removeFirst();
             return CompletableFuture.completedFuture(new ExistingRoadJunctionService.MergeResult(
                     item.index(), item.secondary(), item.selection().road(), item.selection().donor()));
         }

@@ -207,6 +207,48 @@ class InitialMergedRoadValidationTest {
         assertEquals(List.of("repair", "spans", "merged-water"), visited);
     }
 
+    @Test
+    void finalRoadFailurePreservesSuccessfulRoadsBeforeAndAfterIt() {
+        var first = road(0);
+        var failed = road(1);
+        var last = road(2);
+        var firstWork = new InitialGenManager.FinalRoadWork(InitialPlanLifecycleOps.ownerKey(first), first);
+        var lastWork = new InitialGenManager.FinalRoadWork(InitialPlanLifecycleOps.ownerKey(last), last);
+        var lastFuture = new CompletableFuture<InitialGenManager.FinalRoadWork>();
+        var wait = new InitialRoadWait(ready -> lastFuture.complete(lastWork));
+        var results = InitialRoutePersistOps.collectFinalRoads(List.of(first, failed, last), List.of(
+                CompletableFuture.completedFuture(firstWork),
+                CompletableFuture.failedFuture(new IllegalStateException("route sampling failed")), lastFuture), wait);
+        assertSame(firstWork, results.get(0));
+        assertNull(results.get(1).road());
+        assertEquals(InitialPlanLifecycleOps.ownerKey(failed), results.get(1).owner());
+        assertSame(lastWork, results.get(2));
+        assertFalse(lastFuture.isCancelled(), "单路异常不能取消其它路，仍要泵送回投任务并收集结果");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void finalRoadCancellationStopsTheBatchAndCancelsPendingWork(boolean wrapped) {
+        var stopped = new CompletableFuture<InitialGenManager.FinalRoadWork>();
+        var pending = new CompletableFuture<InitialGenManager.FinalRoadWork>();
+        if (wrapped) stopped.completeExceptionally(new java.util.concurrent.CompletionException(
+                new CancellationException("world stopped")));
+        else stopped.cancel(true);
+        assertThrows(CancellationException.class, () -> InitialRoutePersistOps.collectFinalRoads(
+                List.of(road(0), road(1)), List.of(stopped, pending), new InitialRoadWait(null)));
+        assertTrue(pending.isCancelled());
+    }
+
+    @Test
+    void fatalFinalRoadFailureStopsTheBatchAndCancelsPendingWork() {
+        var fatal = new AssertionError("fatal finalization failure");
+        var pending = new CompletableFuture<InitialGenManager.FinalRoadWork>();
+        assertSame(fatal, assertThrows(AssertionError.class, () -> InitialRoutePersistOps.collectFinalRoads(
+                List.of(road(0), road(1)), List.of(CompletableFuture.failedFuture(fatal), pending),
+                new InitialRoadWait(null))));
+        assertTrue(pending.isCancelled());
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({
             "repair,true", "spans,true", "data,true",

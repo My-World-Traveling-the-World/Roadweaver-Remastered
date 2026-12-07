@@ -1,5 +1,30 @@
 # RoadWeaver 开发指南与交接
 
+## 2026-12-07 · 0.9.319逐阶段审查主调用链
+
+用户要求从开始到结束逐阶段审查。此次沿正式调用入口检查产物如何交接、在哪些分支返回或丢弃，以及施工后如何记账，隔离服继续暂停。
+
+| 阶段 | 核对入口与结论 |
+| --- | --- |
+| 开局与恢复 | InitialGenManager.begin、shouldRunInitialGeneration、downgradeStaleGenerating及InitialPlanWaiter。检查点决定是否续接，遗留GENERATING降回PLANNED，已完成连接沿用存档状态。 |
+| 拓扑与端点 | RoadPlanningService.initialPlanAsync、AsyncPlanningOps.planRectRound、ConnectionTopologyReconciler及村盒未知端点过滤。核对收集节点、已完成网络去重、待生成连接和过滤状态交接。 |
+| 粗寻路与精修交接 | RoadTerrainPlanningPipeline、CoarseCorridorPlanningAdapter、CoarsePathTasks、RawPathSearch及RouteRefinementOps.refineInitialBatchAsync。默认旧式模式找到平面路径后交精采，开局超时草稿、复核缓存、共桥无解回退及成功路线缓存继续沿已有入口交接。 |
+| 精采与连续调坡 | PathFinalizeOps、Road.generateRoadCandidate、TargetYComputation及LegacyTargetProfile。核对走廊快照更新、单位站补齐、端点锁高、旧式连续调坡和后续修复看到同一组站序与高度。 |
+| 桥隧与末次定稿 | EarlyTunnelProfileRecovery、RoadPlanConsistencyService及Road末尾。默认携带物理桥段调坡，桥隧重分类后更新实体数据，选做候选失败可返回原稿。 |
+| 路网合并 | ExistingRoadJunctionService及JunctionBatchCoordinator。发现精修退回原稿后仍重复读取世界验结构，以及catch(Throwable)吞掉取消、中断与致命错误，两处已修正。 |
+| 最终处理与落盘 | InitialRoutePersistOps、RoadShardStorage、RoadChunkStore及InitialPlanLifecycleOps。发现单路最终处理异常导致整批成功道路无法落盘，已改为单路失败继续收集其余道路。核对存储发布、计划失效、待施工键唤醒以及最终连接状态依赖实际交付集合。 |
+| 计划编译、施工与恢复 | RoadWorldgenPlanCache、PathFeature、ConstructionChunkTransaction/Cursor、LoadedChunkRoadBackfill及DeferredInitialRoadConstructionService。核对不可用计划等待、拒建缺口写盘后刷新、施工版本一致后记台账、已加载区块轮转及重进恢复。 |
+
+本次修复的具体行为如下。
+
+- 最终处理原先汇总firstFinalRoadFailure，只要一个Future抛错就在RoadShardStorage.addRoads之前中止整个批次。现collectFinalRoads沿原InitialRoadWait泵送回投工作，普通单路异常生成该连接的失败结果，前后成功产物继续交付。实际取消、中断型取消及Error结束批次，未完成任务随之取消。失败道路不会因为其它道路成功而被标成已持久化，拒绝计数包含异常失败。
+- 合并精修返回secondary原稿时直接恢复该实例，跳过新候选的重复修坡和结构扫描，也不会继续尝试因本次合并而降低donor高度。实际改写候选仍走合并校验。
+- 合并等待改为明确处理超时、InterruptedException与ExecutionException。普通精修异常或超时继续沿用原稿，取消与Error上抛，线程中断标记保留。结束批次时取消未完成的其它精修任务并关闭本批采样上下文。
+
+新增9项行为回归覆盖失败路前后的成功结果保留与回投泵送、直接/包装取消、致命错误，以及合并普通失败免重验、取消、中断、致命错误结束批次。2553项离线回归零跳过、中止、失败，89项GameTest的XML零failure/error/skipped。完整Fabric构建、独立API验包及3个错误前置包拒绝通过。Python契约5项、证据工具21项、旧25个API文件及82项资源契约通过。日志build/verification-09319.log，完整任务2分15秒。
+
+0.9.319成品7848966字节，SHA256为2025392bcbeedc1920c963a59f1eb507d2962ba31fdc1e26ce813b1c5b654a8e，同SHA冻结件位于既有审计目录，受测源码摘要见build/validation319/release.json。本轮完成主调用链的逐阶段静态审查与上述分支的本地验证，真实高山整路的平缓贯通仍待用户恢复隔离服后确认。
+
 ## 2026-12-07 · 0.9.318移除合并回退的重复检查
 
 用户继续要求清理无用防御代码。沿生成成功结果进入originalsByEdge、合并改写、最终落盘的正式调用链核对，原稿已经通过水域和结构检查，直接使用原稿时原实现也跳过这两项扫描。本批统一了失败回退的处理。

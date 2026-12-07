@@ -9,6 +9,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeShareService;
@@ -43,6 +46,7 @@ final class JunctionBatchCoordinator {
         Set<Long> refinedRoadFingerprints = new HashSet<>();
         long mergeStartedAt = System.nanoTime();
         int mergedCount = 0;
+        List<CompletableFuture<MergeResult>> futures = new ArrayList<>();
         try {
             // 0.9.020（R-09）：改道的顺序改成「**先让它合并，合并不成的才改道**」。
             //
@@ -87,7 +91,6 @@ final class JunctionBatchCoordinator {
 
             // 选主快照固定后，精修任务才相互独立；每条路的采样生命周期由端口独立管理。
             long refineStartedAt = System.nanoTime();
-            List<CompletableFuture<MergeResult>> futures = new ArrayList<>(work.size());
             for (MergeWork item : work) {
                 futures.add(refinement.refine(item));
             }
@@ -113,9 +116,16 @@ final class JunctionBatchCoordinator {
                             item.secondary().ownerA2dKey(), item.secondary().ownerB2dKey());
                     futures.get(i).cancel(true);
                     results.add(new MergeResult(item.index(), item.secondary(), item.secondary(), item.selection().donor()));
-                } catch (Throwable failure) {
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new CancellationException("道路合并等待被中断");
+                } catch (ExecutionException failure) {
+                    Throwable cause = failure.getCause();
+                    while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
+                    if (cause instanceof CancellationException cancelled) throw cancelled;
+                    if (cause instanceof Error fatal) throw fatal;
                     LOGGER.warn("【并行道路合并接口校验失败，保留原路】 " + "RoadWeaver parallel merged interface check failed index={} owners={} -> {}; retaining original",
-                            item.index(), item.secondary().ownerA2dKey(), item.secondary().ownerB2dKey(), failure);
+                            item.index(), item.secondary().ownerA2dKey(), item.secondary().ownerB2dKey(), cause);
                     results.add(new MergeResult(item.index(), item.secondary(), item.secondary(), item.selection().donor()));
                 }
             }
@@ -125,6 +135,11 @@ final class JunctionBatchCoordinator {
             for (MergeResult result : results) {
                 RoadData best = result.candidate();
                 RoadData secondary = result.secondary();
+                // 精修没有新产物时直接恢复已生成原稿，不能因重验原稿失败再拖垮批次。
+                if (best == secondary) {
+                    current.set(result.index(), secondary);
+                    continue;
+                }
                 best = RoadDataValidator.repairFinalHeightSteps(best);
                 RoadDataValidator.ValidationResult dataValidation = RoadDataValidator.validateFinalRoad(best);
                 FinalRoadStructureValidator.ValidationResult structureValidation = dataValidation.valid()
@@ -181,6 +196,9 @@ final class JunctionBatchCoordinator {
                     bridgeShare.spanEndpointsRecovered(),
                     bridgeShare.candidates());
         } finally {
+            for (var future : futures) {
+                if (!future.isDone()) future.cancel(true);
+            }
             if (refinement != null) refinement.close();
         }
         return new MergeBatchResult(List.copyOf(current), refinedRoadFingerprints);

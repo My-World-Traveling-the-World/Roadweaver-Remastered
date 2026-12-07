@@ -64,11 +64,11 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 // 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.generation.InitialGenManager.*;
@@ -202,13 +202,10 @@ public final class InitialRoutePersistOps {
         StreamsReflowingCompat.SamplingSession streams = StreamsReflowingCompat.openSession(level);
         Set<PlannedPathKey> persistedEdges = new HashSet<>();
         Set<PlannedPathKey> protectedEdges = new HashSet<>();
-        int processedFinalRoads = 0;
         List<RoadData> roadsToPersist = new ArrayList<>();
-        AtomicReference<Throwable> firstFinalRoadFailure = new AtomicReference<>();
         AtomicLong finalRoadTotalNanos = new AtomicLong();
         AtomicLong finalRoadSlowestNanos = new AtomicLong();
         AtomicInteger finalRoadChanged = new AtomicInteger();
-        AtomicInteger finalRoadRejected = new AtomicInteger();
         long finalRoadsStartedAt = System.nanoTime();
         List<CompletableFuture<FinalRoadWork>> finalRoadFutures = new ArrayList<>();
         for (RoadData connectedRoad : connected) {
@@ -219,9 +216,7 @@ public final class InitialRoutePersistOps {
                 try {
                     FinalRoadWork work = processFinalRoad(level, finalConnectedRoad, originalsByEdge, streams,
                             refinedRoadFingerprints, !playerOwners.contains(ownerKey(finalConnectedRoad)));
-                    if (work.road() == null) {
-                        finalRoadRejected.incrementAndGet();
-                    } else if (work.road() != finalConnectedRoad) {
+                    if (work.road() != null && work.road() != finalConnectedRoad) {
                         finalRoadChanged.incrementAndGet();
                     }
                     return work;
@@ -233,30 +228,19 @@ public final class InitialRoutePersistOps {
             }));
         }
         // 最终验证也可能等待服务端取证，沿用首轮寻路的等待边界。
-        var wait = InitialRoadWait.forLevel(level);
-        for (CompletableFuture<FinalRoadWork> future : finalRoadFutures) {
-            try {
-                FinalRoadWork work = wait.join(future);
-                processedFinalRoads++;
-                InitialGenerationProgressTracker.recordFinalRoadDone(processedFinalRoads);
-                if (work.road() != null) {
-                    roadsToPersist.add(work.road());
-                    persistedEdges.add(work.owner());
-                    // 只有通过最终验收的道路才会参与本批交付。
-                    if (work.road().hasProtectedGap()) protectedEdges.add(work.owner());
-                }
-            } catch (Throwable failure) {
-                firstFinalRoadFailure.compareAndSet(null, failure);
+        for (FinalRoadWork work : collectFinalRoads(connected, finalRoadFutures, InitialRoadWait.forLevel(level))) {
+            if (work.road() != null) {
+                roadsToPersist.add(work.road());
+                persistedEdges.add(work.owner());
+                // 只有通过最终验收的道路才会参与本批交付。
+                if (work.road().hasProtectedGap()) protectedEdges.add(work.owner());
             }
-        }
-        if (firstFinalRoadFailure.get() != null) {
-            throw new IllegalStateException("initial final-road processing failed", firstFinalRoadFailure.get());
         }
         long finalRoadsMs = elapsedMs(finalRoadsStartedAt);
         int roadCount = Math.max(1, connected.size());
         LOGGER.info("【最终道路处理数量与耗时】 " + "RoadWeaver final road processing timing: roads={} changed={} rejected={} wallMs={} "
                         + "avgMs={} slowestMs={} threads={}",
-                connected.size(), finalRoadChanged.get(), finalRoadRejected.get(), finalRoadsMs,
+                connected.size(), finalRoadChanged.get(), connected.size() - roadsToPersist.size(), finalRoadsMs,
                 (finalRoadTotalNanos.get() / roadCount) / 1_000_000L,
                 finalRoadSlowestNanos.get() / 1_000_000L,
                 ThreadPoolManager.currentSharedRuntimeThreads());
@@ -285,6 +269,34 @@ public final class InitialRoutePersistOps {
 
     public static long elapsedMs(long startedAtNanos) {
         return (System.nanoTime() - startedAtNanos) / 1_000_000L;
+    }
+
+    /** 单路处理失败只结案该路，整局取消或致命错误才结束批次并取消剩余任务。 */
+    static List<FinalRoadWork> collectFinalRoads(List<RoadData> connected,
+            List<CompletableFuture<FinalRoadWork>> futures, InitialRoadWait wait) {
+        List<FinalRoadWork> results = new ArrayList<>(futures.size());
+        try {
+            for (int index = 0; index < futures.size(); index++) {
+                try {
+                    results.add(wait.join(futures.get(index)));
+                } catch (CompletionException failure) {
+                    Throwable cause = failure;
+                    while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
+                    if (cause instanceof CancellationException cancelled) throw cancelled;
+                    if (cause instanceof Error fatal) throw fatal;
+                    RoadData road = connected.get(index);
+                    LOGGER.error("【单路最终处理失败，其余成功道路继续落盘】 [ROAD-FINAL-FAILED] owners={}->{}",
+                            road.ownerA2dKey(), road.ownerB2dKey(), cause);
+                    results.add(new FinalRoadWork(ownerKey(road), null));
+                }
+                InitialGenerationProgressTracker.recordFinalRoadDone(index + 1);
+            }
+            return List.copyOf(results);
+        } finally {
+            for (var future : futures) {
+                if (!future.isDone()) future.cancel(true);
+            }
+        }
     }
 
     record MergeInputs(List<RoadData> network, List<RoadData> alternatives) {}
