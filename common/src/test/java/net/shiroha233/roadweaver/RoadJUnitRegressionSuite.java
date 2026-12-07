@@ -583,6 +583,11 @@ public final class RoadJUnitRegressionSuite {
                 // 保留模式必须直接跑编排；另用窄语法树守住世界端口接线。
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.LegacyTargetProfileTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.LegacyTargetProfileWiringTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.ProfileRecoveryGeometryScopeTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.ProfileLateralDetourTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.EarlyTunnelProfileRecoveryTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.tunnel.EarlyDryRoadSectionTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.validation.DryRoadCutStampSafetyTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotActivationTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.structures.EndpointVillageLazyVerificationTest"),
                 // 村庄端点过滤必须保留外来道路、阈值边界及整轮撤销原因。

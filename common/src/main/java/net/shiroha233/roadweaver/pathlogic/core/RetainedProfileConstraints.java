@@ -12,6 +12,35 @@ import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 final class RetainedProfileConstraints {
     private RetainedProfileConstraints() {}
 
+    static int[] trialMapping(List<BlockPos> enclosing, boolean[] trial,
+            List<RoadSegmentPlacement> before, List<RoadSegmentPlacement> candidate, int[] previous) {
+        int[] inherited = new int[candidate.size()];
+        Arrays.fill(inherited, -1);
+        var nextCenters = candidate.stream().map(RoadSegmentPlacement::middlePos).toList();
+        if (ProfileCandidateScope.sameColumns(enclosing, nextCenters)) {
+            for (int i = 0; i < inherited.length; i++) inherited[i] = i;
+            return inherited;
+        }
+        var oldCenters = before.stream().map(RoadSegmentPlacement::middlePos).toList();
+        if (!ProfileCandidateScope.sameColumns(enclosing, oldCenters)) {
+            // 当前候选已脱离外层站序，不能凭最近XZ猜测既有平台的归属。
+            if (trial != null) for (boolean fixed : trial) if (fixed) throw rejected(-1, -1);
+            return inherited;
+        }
+        boolean[] preserved = new boolean[enclosing.size()];
+        for (int i = 0; i < previous.length; i++) {
+            int old = previous[i];
+            if (old < 0) continue;
+            inherited[i] = old;
+            preserved[old] = true;
+        }
+        if (trial != null) for (int i = 0; i < trial.length; i++) {
+            // XY改线可插入和重排草稿，已经联立验收的平台站必须仍能按旧站序映射。
+            if (trial[i] && !preserved[i]) throw rejected(i, i);
+        }
+        return inherited;
+    }
+
     static int[] retainedStationMapping(List<RoadSegmentPlacement> original,
             List<RoadSegmentPlacement> candidate, int prefix, int suffix) {
         int[] previous = new int[candidate.size()];

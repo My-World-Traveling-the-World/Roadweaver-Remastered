@@ -381,12 +381,13 @@ final class RoadProfileRecoveryTest {
         var raw = original.stream().map(p -> p.above(80)).toList();
         var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(raw, 5);
         var calls = new AtomicInteger();
-        var selected = RoadProfileRecovery.solve(stations, 5,
+        var profiles = new CandidateProfiles(stations,
                 line -> new RoadProfileRecovery.Profile(line, List.of(), line.stream()
-                        .map(s -> s.middlePos().getY() > 100 ? s.middlePos().getY() - 80 : s.middlePos().getY()).toList()),
+                        .map(s -> s.middlePos().getY() > 100 ? s.middlePos().getY() - 80 : s.middlePos().getY()).toList()));
+        var selected = RoadProfileRecovery.solve(stations, 5, profiles,
                 (line, station, conflict, accept) -> {
                     int round = calls.getAndIncrement();
-                    assertTrue(accept.test(round == 0 ? firstFixed : bothFixed),
+                    assertTrue(profiles.accept(accept, round == 0 ? firstFixed : bothFixed),
                             "原地形Y与定稿Y不同，远处同一旧冲突仍应留给下一轮处理");
                 });
         assertEquals(2, calls.get(), "两处旧冲突应逐处修复，不能在第一处改线后就否决整条路");
@@ -401,12 +402,13 @@ final class RoadProfileRecoveryTest {
         var original = new RoadData(5, 0, List.of(), List.of(), stations, List.of(),
                 stations.stream().map(s -> s.middlePos().getY()).toList(), 12, 34);
         var searches = new AtomicInteger();
-        var recovered = RoadProfileRecovery.repairFinalFootprint(original,
+        var profiles = new CandidateProfiles(stations,
                 candidate -> new RoadProfileRecovery.Profile(candidate, List.of(), candidate.stream()
-                        .map(s -> s.middlePos().getY()).toList()),
+                        .map(s -> s.middlePos().getY()).toList()));
+        var recovered = RoadProfileRecovery.repairFinalFootprint(original, profiles,
                 (path, station, conflict, accept) -> {
                     searches.incrementAndGet();
-                    assertTrue(accept.test(fixed), "后处理改坏的路幅应仍可交出同端点的合法旁路");
+                    assertTrue(profiles.accept(accept, fixed), "后处理改坏的路幅应仍可交出同端点的合法旁路");
                 }, (profile, conflict) -> fail("已修复的后处理路线不应留下终态失败快照"));
         assertEquals(1, searches.get());
         assertEquals(original.ownerA2dKey(), recovered.ownerA2dKey());
@@ -505,14 +507,15 @@ final class RoadProfileRecoveryTest {
         var raw = original.stream().map(p -> p.above(80)).toList();
         var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(raw, 5);
         var searches = new AtomicInteger();
-        var result = RoadProfileRecovery.solve(stations, 5,
+        var profiles = new CandidateProfiles(stations,
                 line -> new RoadProfileRecovery.Profile(line, List.of(), line.stream()
-                        .map(s -> s.middlePos().getY() > 100 ? s.middlePos().getY() - 80 : s.middlePos().getY()).toList()),
+                        .map(s -> s.middlePos().getY() > 100 ? s.middlePos().getY() - 80 : s.middlePos().getY()).toList()));
+        var result = RoadProfileRecovery.solve(stations, 5, profiles,
                 (line, station, conflict, accept) -> {
                     searches.incrementAndGet();
                     assertTrue(line.stream().allMatch(p -> p.getY() < 100),
                             "完整路幅冲突的修复高程必须来自定稿，不能重新把洞身端点锁到山顶");
-                    assertTrue(accept.test(fixed));
+                    assertTrue(profiles.accept(accept, fixed));
                 });
         assertEquals(1, searches.get());
         assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), result, 5));
@@ -524,7 +527,7 @@ final class RoadProfileRecoveryTest {
         var searches = new AtomicInteger();
         var solvedGeometries = new java.util.HashSet<List<BlockPos>>();
         var recomputedAccepted = new AtomicInteger();
-        var result = RoadProfileRecovery.solve(stations, 5, candidate -> {
+        var profiles = new CandidateProfiles(stations, candidate -> {
             var geometry = candidate.stream().map(s -> s.middlePos().atY(0)).toList();
             solvedGeometries.add(geometry);
             var previous = accepted.get();
@@ -535,11 +538,12 @@ final class RoadProfileRecoveryTest {
                     .map(s -> s.middlePos().getY() + offset).toList());
             if (!geometry.equals(stations.stream().map(s -> s.middlePos().atY(0)).toList()) && previous == null) accepted.set(profile);
             return profile;
-        }, (line, station, conflict, accept) -> {
+        });
+        var result = RoadProfileRecovery.solve(stations, 5, profiles, (line, station, conflict, accept) -> {
             int pass = searches.incrementAndGet();
             if (pass == 2) assertEquals(accepted.get().heights().getFirst(), line.getFirst().getY(),
                     "继续下一处时须带上刚通过的逐站高度，不能在无锁高作用域中整路重算");
-            assertTrue(accept.test(twoReturns(true, pass == 2)));
+            assertTrue(profiles.accept(accept, twoReturns(true, pass == 2)));
         });
         assertEquals(2, searches.get());
         assertEquals(3, solvedGeometries.size(), "同走廊高程试案之外，仍只有首稿与两条实际改线");
@@ -553,13 +557,14 @@ final class RoadProfileRecoveryTest {
         var bothFixed = twoReturns(true, true);
         var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(original, 5);
         var searches = new AtomicInteger();
-        var result = RoadProfileRecovery.solve(stations, 5,
+        var profiles = new CandidateProfiles(stations,
                 line -> new RoadProfileRecovery.Profile(line, List.of(),
-                        line.stream().map(s -> s.middlePos().getY()).toList()),
+                        line.stream().map(s -> s.middlePos().getY()).toList()));
+        var result = RoadProfileRecovery.solve(stations, 5, profiles,
                 (line, station, conflict, accept) -> {
                     int pass = searches.incrementAndGet();
                     assertTrue(pass <= 2, "修复应持续推进到下一处冲突");
-                    assertTrue(accept.test(pass == 1 ? firstFixed : bothFixed),
+                    assertTrue(profiles.accept(accept, pass == 1 ? firstFixed : bothFixed),
                             "当前折返已修好时，要保留候选继续处理远处旧冲突");
                 });
         assertEquals(2, searches.get());
@@ -575,16 +580,47 @@ final class RoadProfileRecoveryTest {
                 new BlockPos(44,68,secondZ), new BlockPos(32,72,secondZ), new BlockPos(32,72,36));
     }
 
+    private static final class CandidateProfiles implements java.util.function.Function<List<RoadSegmentPlacement>, RoadProfileRecovery.Profile> {
+        private final java.util.Set<List<BlockPos>> known = new java.util.HashSet<>();
+        private final java.util.function.Function<List<RoadSegmentPlacement>, RoadProfileRecovery.Profile> profiles;
+        private boolean offered;
+
+        CandidateProfiles(List<RoadSegmentPlacement> initial,
+                java.util.function.Function<List<RoadSegmentPlacement>, RoadProfileRecovery.Profile> profiles) {
+            known.add(initial.stream().map(station -> station.middlePos().atY(0)).toList());
+            this.profiles = profiles;
+        }
+
+        boolean accept(java.util.function.Predicate<List<BlockPos>> accept, List<BlockPos> candidate) {
+            offered = true;
+            try { return accept.test(candidate); }
+            finally { offered = false; }
+        }
+
+        @Override public RoadProfileRecovery.Profile apply(List<RoadSegmentPlacement> line) {
+            var geometry = line.stream().map(station -> station.middlePos().atY(0)).toList();
+            if (!known.contains(geometry)) {
+                // 这些用例只提供首稿和回调候选的地形，自动侧移必须按未知地形拒绝。
+                if (!offered) throw new ProfileConflict.Rejected(
+                        new ProfileConflict(ProfileConflict.Reason.COVER, 0, 0, 88, 80));
+                offered = false;
+                known.add(geometry);
+            }
+            return profiles.apply(line);
+        }
+    }
+
     @Test void aPartialFootprintRepairStillCannotPublishTheRemainingConflict() {
         var original = twoReturns(false, false);
         var firstFixed = twoReturns(true, false);
         var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(original, 5);
         var searches = new AtomicInteger();
-        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(stations, 5,
+        var profiles = new CandidateProfiles(stations,
                 line -> new RoadProfileRecovery.Profile(line, List.of(),
-                        line.stream().map(s -> s.middlePos().getY()).toList()),
+                        line.stream().map(s -> s.middlePos().getY()).toList()));
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(stations, 5, profiles,
                 (line, station, conflict, accept) -> {
-                    if (searches.incrementAndGet() == 1) assertTrue(accept.test(firstFixed));
+                    if (searches.incrementAndGet() == 1) assertTrue(profiles.accept(accept, firstFixed));
                 }), "第二处冲突没有候选时，已经修好第一处的中间结果仍不可返回发布");
         assertEquals(2, searches.get());
     }

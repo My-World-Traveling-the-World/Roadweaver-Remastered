@@ -16,13 +16,34 @@ final class ProfileFootprintHeightRepair {
 
     static final class Budget {
         private int remaining;
+        private int reservedGeometry;
+        private final java.util.Set<List<net.minecraft.core.BlockPos>> geometry = new HashSet<>();
 
         Budget(int limit) { remaining = limit; }
 
         boolean take() {
-            if (remaining <= 0) return false;
+            if (remaining <= reservedGeometry) return false;
             remaining--;
             return true;
+        }
+
+        <T> T preservingGeometryTrials(List<List<net.minecraft.core.BlockPos>> candidates,
+                java.util.function.Supplier<T> action) {
+            int untried = 0;
+            for (var candidate : candidates) if (!geometry.contains(candidate)) untried++;
+            int reserved = Math.min(untried, Math.max(0, remaining - reservedGeometry));
+            reservedGeometry += reserved;
+            try {
+                // 只给已经生成的实际走法留份额，嵌套平台也共用48次，退出即释放未用份额。
+                return action.get();
+            } finally {
+                reservedGeometry -= reserved;
+            }
+        }
+
+        boolean takeGeometry(List<net.minecraft.core.BlockPos> candidate) {
+            // 全路恢复沿用同一额度和候选集合，递归遇到同一个弯道时不能重复评估相同走线。
+            return !geometry.contains(candidate) && take() && geometry.add(List.copyOf(candidate));
         }
     }
 

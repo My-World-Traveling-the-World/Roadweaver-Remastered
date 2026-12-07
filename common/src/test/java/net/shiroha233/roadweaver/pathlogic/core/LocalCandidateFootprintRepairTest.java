@@ -128,7 +128,9 @@ final class LocalCandidateFootprintRepairTest {
                     }
                 }));
         assertEquals(3, profiles.initialTrials.size());
-        assertEquals(45, profiles.localTrials.size(), "原线已花3次，后续所有新几何合计只剩45次平台正式试案");
+        assertTrue(profiles.lateralTrials > 0, "自动侧移也须经过正式入口并使用共享额度");
+        assertEquals(48, profiles.initialTrials.size() + profiles.lateralTrials + profiles.localTrials.size(),
+                "原线、自动侧移与后续全部平台正式试案合计仍只能消耗48次");
         assertEquals(18, profiles.rawCandidates);
     }
 
@@ -166,7 +168,9 @@ final class LocalCandidateFootprintRepairTest {
         List<RoadSegmentPlacement> raw;
         RoadProfileRecovery.Profile rawProfile;
         int rawCandidates;
+        int lateralTrials;
         int additionalChangedClashes;
+        boolean candidateOffered;
         boolean blockLocal;
         boolean cancelLocal;
         boolean nativeAnchors;
@@ -181,6 +185,7 @@ final class LocalCandidateFootprintRepairTest {
         void beginCandidate() {
             raw = null;
             rawProfile = null;
+            candidateOffered = true;
         }
 
         @Override
@@ -193,7 +198,13 @@ final class LocalCandidateFootprintRepairTest {
                 throw coverFailure();
             }
             if (raw == null) {
+                // 本夹具只定义搜索回调交入的几何；自动侧移的地形尚未提供，不能默认放行。
+                if (!candidateOffered) {
+                    lateralTrials++;
+                    throw coverFailure();
+                }
                 raw = line;
+                candidateOffered = false;
                 rawCandidates++;
             }
             if (line == raw) {

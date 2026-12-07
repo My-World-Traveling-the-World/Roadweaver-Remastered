@@ -75,12 +75,13 @@ final class RoadProfileRecovery {
     static Profile solve(List<RoadSegmentPlacement> segments, int width,
             Function<List<RoadSegmentPlacement>, Profile> profiles, LandingSearch landing, Search search,
             Function<List<RoadSegmentPlacement>, Profile> steepApproach, BiConsumer<Profile, ProfileConflict> failureOutput) {
-        return ProfileCandidateScope.inRoute(() -> {
+        var heightBudget = new ProfileFootprintHeightRepair.Budget(MAX_PLATFORM_TRIALS);
+        return ProfileCandidateScope.inRoute(heightBudget::take, () -> {
             if (ProfileCandidateScope.supportsLegacy(profiles)) {
                 ProfileCandidateScope.registerLegacy(segments.stream().map(RoadSegmentPlacement::middlePos).toList());
             }
             return solve(segments, width, profiles, landing, search, steepApproach,
-                    MAX_FOOTPRINT_REPAIRS, failureOutput, null, new ProfileFootprintHeightRepair.Budget(MAX_PLATFORM_TRIALS));
+                    MAX_FOOTPRINT_REPAIRS, failureOutput, null, heightBudget);
         });
     }
 
@@ -106,27 +107,31 @@ final class RoadProfileRecovery {
             }
             var landingResult = tryLandings(segments, checkedProfiles, landing, conflict, profile -> true);
             if (landingResult != null) return landingResult;
-            if (before != null && ProfileCandidateScope.takeLegacy(
-                    segments.stream().map(RoadSegmentPlacement::middlePos).toList()) && heightBudget.take()) {
-                try {
-                    var complete = solveCorridorCandidate(before, new ArrayList<>(segments), profiles, null);
-                    if (!complete.heights().equals(before.heights())) {
-                        Road.LOGGER.info("【完整旧式走廊剖面已定高，继续整路施工验收】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_legacy result=profile_ready stations={} budget=shared",
-                                complete.segments().size());
-                        return continueFootprintRepairs(complete, width, profiles, landing, search, steepApproach,
-                                repairsRemaining, failureOutput, heightBudget);
+            var footprintClash = before == null ? null : clashAtNewFootprint(List.of(), before, width);
+            var lateralCandidates = ProfileLateralDetour.candidates(before, width, footprintClash);
+            var heightRepair = heightBudget.preservingGeometryTrials(lateralCandidates, () -> {
+                if (before != null && ProfileCandidateScope.takeLegacy(
+                        segments.stream().map(RoadSegmentPlacement::middlePos).toList()) && heightBudget.take()) {
+                    try {
+                        var complete = solveCorridorCandidate(before, new ArrayList<>(segments), profiles, null);
+                        if (!complete.heights().equals(before.heights())) {
+                            Road.LOGGER.info("【完整旧式走廊剖面已定高，继续整路施工验收】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_legacy result=profile_ready stations={} budget=shared",
+                                    complete.segments().size());
+                            return continueFootprintRepairs(complete, width, profiles, landing, search, steepApproach,
+                                    repairsRemaining, failureOutput, heightBudget);
+                        }
+                        Road.LOGGER.info("【完整旧式走廊未交出不同剖面】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_legacy result=unchanged_profile");
+                    } catch (java.util.concurrent.CancellationException cancelled) {
+                        throw cancelled;
+                    } catch (RuntimeException rejected) {
+                        Road.LOGGER.info("【完整旧式走廊未通过整路验收，继续其它方案】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_legacy result=rejected cause={}",
+                                rejected.toString());
                     }
-                    Road.LOGGER.info("【完整旧式走廊未交出不同剖面】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_legacy result=unchanged_profile");
-                } catch (java.util.concurrent.CancellationException cancelled) {
-                    throw cancelled;
-                } catch (RuntimeException rejected) {
-                    Road.LOGGER.info("【完整旧式走廊未通过整路验收，继续其它方案】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_legacy result=rejected cause={}",
-                            rejected.toString());
                 }
-            }
-            var heightRepair = before == null ? null : ProfileFootprintHeightRepair.tryCandidates(before, width,
+                return before == null ? null : ProfileFootprintHeightRepair.tryCandidates(before, width,
                     conflict, profiles, next -> continueFootprintRepairs(next, width, profiles, landing, search,
                             steepApproach, repairsRemaining, failureOutput, heightBudget), heightBudget, true);
+            });
             if (heightRepair != null) return heightRepair;
             var line = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
             int station = repairStation(conflict, line.size());
@@ -139,18 +144,23 @@ final class RoadProfileRecovery {
                     line.get(conflict.station()), line.get(conflict.limitingStation()), line.get(station),
                     conflict.requiredMinY(), conflict.reachableMaxY(), conflict.reason());
             var accepted = new AtomicReference<Profile>();
+            var candidateVerdict = new AtomicReference<>("not_evaluated");
             var savedCandidateFailure = new boolean[1];
             var searchLine = before == null ? line : java.util.stream.IntStream.range(0, line.size())
                     .mapToObj(i -> line.get(i).atY(before.heights().get(i))).toList();
-            search.tryAround(searchLine, station, conflict, candidate -> {
+            Predicate<List<BlockPos>> acceptCandidate = candidate -> {
+                candidateVerdict.set("endpoint_changed");
                 // 两端接入位置固定；沿用正式栅格化规则，让坡度 DP 按实际施工站距重新求解。
                 if (!sameColumn(line.getFirst(), candidate.getFirst()) || !sameColumn(line.getLast(), candidate.getLast())) return false;
                 var rebuilt = rebuildLocalCandidate(searchLine, segments, candidate, width);
+                candidateVerdict.set("empty_geometry");
                 if (rebuilt.isEmpty()) return false;
                 // 同列同高也可能取得新的局部整格资格，这份候选仍须进入正式求解。
                 boolean vertical = sameGeometry(segments, rebuilt) && !rebuilt.equals(segments)
                         && ProfileCandidateScope.sameColumns(candidate, searchLine);
+                candidateVerdict.set("unchanged_geometry");
                 if (sameGeometry(segments, rebuilt) && !vertical) return false;
+                candidateVerdict.set("vertical_duplicate_or_budget");
                 if (vertical && (!ProfileCandidateScope.takeVertical(candidate) || !heightBudget.take())) return false;
                 try {
                     Profile result;
@@ -186,6 +196,7 @@ final class RoadProfileRecovery {
                                 }, heightBudget);
                         if (repaired != null) {
                             accepted.set(repaired);
+                            candidateVerdict.set("accepted_after_footprint_repair");
                             return true;
                         }
                         Road.LOGGER.info("【局部改线仍有路幅冲突或引入新的冲突】 [ROAD-PROFILE-FOOTPRINT] result=local_rejected pos={} stations={}/{} profileY={}/{}",
@@ -195,15 +206,49 @@ final class RoadProfileRecovery {
                             savedCandidateFailure[0] = true;
                             recordFootprintFailure(failureOutput, result, localConflict);
                         }
+                        candidateVerdict.set("full_width_rejected");
                         return false;
                     }
                     accepted.set(result);
+                    candidateVerdict.set("accepted");
                     return true;
                 } catch (ProfileConflict.Rejected nextConflict) {
                     Road.LOGGER.info("【地表绕行仍未通过纵断面】 原因={}", nextConflict.conflict());
+                    candidateVerdict.set("profile_rejected_" + nextConflict.conflict().reason());
                     return false;
                 }
-            });
+            };
+            if (footprintClash != null) {
+                for (int candidateIndex = 0; candidateIndex < lateralCandidates.size(); candidateIndex++) {
+                    var candidate = lateralCandidates.get(candidateIndex);
+                    if (!heightBudget.takeGeometry(candidate)) {
+                        Road.LOGGER.info("【横向分离候选跳过】 [ROAD-PROFILE-LATERAL] stations={}/{} candidate={} result=duplicate_or_budget budget=shared",
+                                footprintClash.earlier(), footprintClash.later(), candidateIndex + 1);
+                        continue;
+                    }
+                    long started = System.nanoTime();
+                    int changedFirst = -1, changedLast = -1;
+                    double maxShift = 0;
+                    for (int i = 0; i < candidate.size(); i++) {
+                        double shift = PathMetricsOps.horizontalDistance(searchLine.get(i), candidate.get(i));
+                        if (shift == 0) continue;
+                        if (changedFirst < 0) changedFirst = i;
+                        changedLast = i;
+                        maxShift = Math.max(maxShift, shift);
+                    }
+                    // 当前候选内部也会尝试断面和平台，必须给后面的实际走法留下首次求解额度。
+                    var remainingCandidates = lateralCandidates.subList(candidateIndex + 1, lateralCandidates.size());
+                    boolean ready = heightBudget.preservingGeometryTrials(remainingCandidates,
+                            () -> acceptCandidate.test(candidate));
+                    Road.LOGGER.info("【完整路幅横向分离候选复核结果】 [ROAD-PROFILE-LATERAL] stations={}/{} window={}..{} shift={} from={} to={} candidateStations={} result={} elapsedMs={} budget=shared",
+                            footprintClash.earlier(), footprintClash.later(), changedFirst, changedLast, maxShift,
+                            changedFirst < 0 ? null : searchLine.get(changedFirst),
+                            changedFirst < 0 ? null : candidate.get(changedFirst), candidate.size(),
+                            candidateVerdict.get(), (System.nanoTime() - started) / 1_000_000L);
+                    if (ready) break;
+                }
+            }
+            if (accepted.get() == null) search.tryAround(searchLine, station, conflict, acceptCandidate);
             if (accepted.get() != null) {
                 var next = accepted.get();
                 return continueFootprintRepairs(next, width, profiles, landing, search, steepApproach,
@@ -353,20 +398,30 @@ final class RoadProfileRecovery {
             boolean[] wholeStepPairs, boolean mayExtend, boolean[] trial, Function<Profile, Profile> continuation) {
         var enclosing = RETAINED_HEIGHTS.get();
         var centers = candidate.stream().map(RoadSegmentPlacement::middlePos).toList();
-        if (enclosing != null && ProfileCandidateScope.sameColumns(enclosing.centers(), centers)) {
+        if (enclosing != null) {
+            int[] inherited = RetainedProfileConstraints.trialMapping(enclosing.centers(), enclosing.trial(),
+                    before.segments(), candidate, previous);
             // 内层可重新安排临时草稿，但不能覆盖外层仍在验收的平台或丢掉旧路腿的明确整格许可。
             if (enclosing.trial() != null) {
                 if (trial == null) trial = new boolean[fixed.length];
-                for (int i = 0; i < fixed.length; i++) if (enclosing.trial()[i]) {
-                    if (fixed[i] && heights[i] != enclosing.heights()[i]) {
+                for (int i = 0; i < fixed.length; i++) {
+                    int old = inherited[i];
+                    if (old < 0 || !enclosing.trial()[old]) continue;
+                    if (fixed[i] && heights[i] != enclosing.heights()[old]) {
                         throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT,
-                                i, i, enclosing.heights()[i], heights[i]));
+                                i, i, enclosing.heights()[old], heights[i]));
                     }
-                    heights[i] = enclosing.heights()[i];
+                    heights[i] = enclosing.heights()[old];
                     fixed[i] = trial[i] = true;
                 }
             }
-            for (int i = 0; i < wholeStepPairs.length; i++) wholeStepPairs[i] |= enclosing.wholeStepPairs()[i];
+            for (int i = 0; i < wholeStepPairs.length; i++) {
+                int old = inherited[i];
+                if (old >= 0 && old < enclosing.wholeStepPairs().length
+                        && inherited[i + 1] == old + 1 && inherited[i + 2] == old + 2) {
+                    wholeStepPairs[i] |= enclosing.wholeStepPairs()[old];
+                }
+            }
         }
         // 同一候选的预览、正式DP和施工回落同步执行，按本线程作用域共享锁高，结束立即恢复。
         boolean[] anchors = RetainedProfileConstraints.retainedAnchors(before);
@@ -407,6 +462,14 @@ final class RoadProfileRecovery {
         if (retained == null || !retained.centers().equals(centers)) return null;
         for (boolean permitted : retained.wholeStepPairs()) if (permitted) return retained.wholeStepPairs().clone();
         return null;
+    }
+
+    static boolean[] retainedTrialStations(List<RoadSegmentPlacement> segments) {
+        var retained = RETAINED_HEIGHTS.get();
+        var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
+        if (retained == null || retained.trial() == null
+                || !ProfileCandidateScope.sameColumns(retained.centers(), centers)) return new boolean[segments.size()];
+        return retained.trial().clone();
     }
 
     static ProfileDpSource.Constraints retainHeightConstraints(List<BlockPos> centers, ProfileDpSource.Constraints constraints) {
