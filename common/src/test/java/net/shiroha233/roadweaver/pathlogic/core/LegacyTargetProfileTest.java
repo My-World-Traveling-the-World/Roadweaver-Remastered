@@ -44,6 +44,29 @@ class LegacyTargetProfileTest {
     }
 
     @Test
+    void seaConversionUsesFinalTunnelSpansForSpikeRemoval() {
+        for (SpanType finalType : List.of(SpanType.TUNNEL, SpanType.TUNNEL_JUNCTION, SpanType.BRIDGE)) {
+            boolean convertedToTunnel = finalType != SpanType.BRIDGE;
+            Fixture f = fixture(convertedToTunnel ? 2 : 1);
+            Arrays.fill(f.stations().isCrossing(), true);
+            int[] result = run(f, new LegacyTargetProfile.WorldPasses() {
+                public void crossing(int[] profile) {}
+                public int[] undersea(int[] profile) {
+                    f.spans().clear();
+                    f.spans().add(new RoadSpan(f.stations().centers().getFirst(),
+                            f.stations().centers().getLast(), finalType));
+                    int[] seaProfile = new int[profile.length];
+                    Arrays.fill(seaProfile, 70);
+                    seaProfile[6] = 71;
+                    return seaProfile;
+                }
+            });
+            assertEquals(convertedToTunnel ? 70 : 71, result[6],
+                    "海底重分类后的真实跨度决定去尖峰范围，不能使用求解前掩码");
+        }
+    }
+
+    @Test
     void lateWorldPassCannotEraseVillageOrSharedApproachLocks() {
         Fixture f = fixture(5);
         var passes = new Passes(f, true);

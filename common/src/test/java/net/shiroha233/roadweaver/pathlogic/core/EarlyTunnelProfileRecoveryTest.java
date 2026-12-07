@@ -15,6 +15,9 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
+import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -165,6 +168,58 @@ class EarlyTunnelProfileRecoveryTest {
     }
 
     @Test
+    void solvedEarlyVariantHandsItsFootprintConflictToOuterRecoveryAndKeepsPublicationGate() {
+        var road = foldedRoad();
+        var geometry = RoadDataValidator.validateForPublication(road);
+        assertEquals("full-width-clearance-conflict", geometry.reason());
+        var profile = RoadProfileRecovery.Profile.fromRoad(road);
+        var safetyCalls = new AtomicInteger();
+        var result = EarlyTunnelProfileRecovery.recover(() -> { throw rejected(); },
+                () -> List.of(new EarlyTunnelProfileRecovery.Variant("folded", road, road, null)),
+                v -> profile, p -> p, () -> true, (variant, solved) -> {
+                    var failure = EarlyTunnelProfileRecovery.checkGeometryAndSafety(road, true, () -> {
+                        safetyCalls.incrementAndGet();
+                        return null;
+                    });
+                    assertNull(failure);
+                });
+        assertSame(profile, result);
+        assertEquals(1, safetyCalls.get());
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.checkedProfile(result, road.width()),
+                "交回外层只允许继续修复，未经修复仍然不能通过最终全幅验收");
+        var strict = EarlyTunnelProfileRecovery.checkGeometryAndSafety(road, false,
+                () -> { fail("固定高度断面不能绕过全幅验收"); return null; });
+        assertEquals("full-width-clearance-conflict", strict.reason());
+    }
+
+    @Test
+    void footprintHandoffStillRejectsOtherGeometryAndAllSafetyFailures() {
+        var shortRoad = road(64, 64, 64);
+        var malformed = EarlyTunnelProfileRecovery.checkGeometryAndSafety(shortRoad, true,
+                () -> { fail("非法几何不能交给后续安全验收"); return null; });
+        assertEquals("road-too-short", malformed.reason());
+        for (String reason : List.of("undersea-insufficient-rock", "protected-structure", "construction-height")) {
+            var failure = new DryRoadCutFinalizer.Rejection(reason, new BlockPos(2, 80, 0));
+            assertSame(failure, EarlyTunnelProfileRecovery.checkGeometryAndSafety(foldedRoad(), true, () -> failure));
+        }
+    }
+
+    @Test
+    void buildableLaterVariantPrecedesAnEarlierPendingFootprintRepair() {
+        var folded = foldedRoad();
+        var pending = RoadProfileRecovery.Profile.fromRoad(folded);
+        var ready = profile();
+        var first = new EarlyTunnelProfileRecovery.Variant("folded", folded, folded, null);
+        var second = variant();
+        var calls = new AtomicInteger();
+        var result = EarlyTunnelProfileRecovery.recover(() -> { throw rejected(); }, () -> List.of(first, second),
+                candidate -> { calls.incrementAndGet(); return candidate == first ? pending : ready; },
+                p -> p, () -> true, (candidate, solved) -> {});
+        assertSame(ready, result);
+        assertEquals(2, calls.get());
+    }
+
+    @Test
     void fullRouteSectionAcceptanceAlsoConsumesTheSharedBudget() throws Exception {
         Path root = Path.of("").toAbsolutePath();
         while (!Files.isDirectory(root.resolve("common/src/main/java"))) root = root.getParent();
@@ -179,6 +234,8 @@ class EarlyTunnelProfileRecoveryTest {
         assertTrue(source.contains("PathSpanExtractor.refineTunnelSpans(mutable, segments, heights"),
                 "保留模式回写的已选桥隧必须进入后续细分");
         assertTrue(source.contains("PathSpanExtractor.refineTunnelSpans(settled, planned, profile"));
+        assertTrue(source.contains("checkGeometryAndSafety(selected, true, () -> checkSafety(context, variant.before(), selected))"),
+                "早期已定高候选须先核验水与保护，再将全幅冲突交回外层");
     }
 
     @Test
@@ -249,6 +306,19 @@ class EarlyTunnelProfileRecoveryTest {
         var spans = List.of(new RoadSpan(stations.get(3).middlePos(), stations.get(6).middlePos(), SpanType.BRIDGE),
                 new RoadSpan(stations.get(9).middlePos(), stations.get(10).middlePos(), SpanType.PROTECTED_GAP));
         return copy(base, stations, spans);
+    }
+
+    private static RoadData foldedRoad() {
+        int[][] turn = {{0,0,0},{1,1,0},{2,1,0},{3,2,0},{4,2,0},{5,3,0},{6,3,0},
+                {7,4,1},{8,4,1},{7,5,0},{6,5,-1},{5,6,-2},{4,6,-3},{4,7,-4}};
+        var points = new ArrayList<BlockPos>();
+        for (int i = 28; i > 0; i--) points.add(new BlockPos(-i, 80, 0));
+        for (int[] point : turn) points.add(new BlockPos(point[0], 80 + point[1], point[2]));
+        var last = points.getLast();
+        for (int i = 1; i <= 28; i++) points.add(last.north(i));
+        var stations = PathPostProcessor.rasterizeStations(points, 5);
+        return new RoadData(5, 0, List.of(), List.of(), stations, List.of(),
+                stations.stream().map(station -> station.middlePos().getY()).toList(), 1L, 2L);
     }
 
     private static RoadData copy(RoadData road, List<RoadSegmentPlacement> stations, List<RoadSpan> spans) {

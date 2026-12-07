@@ -131,7 +131,7 @@ final class LegacyTargetProfile {
         List<BlockPos> centers = stations.centers();
         int n = centers.size();
         int[] terrainY = stations.terrainY();
-        boolean[] isCrossing = stations.isCrossing(), tunnelMask = stations.tunnelMask(), pinnedMask = stations.pinnedMask();
+        boolean[] isCrossing = stations.isCrossing(), pinnedMask = stations.pinnedMask();
         int[] pinnedHeights = preserveCandidatePins ? initial.clone() : initial;
         if (preserveCandidatePins) {
             applyBoundaryGrades(pinnedHeights, locks,
@@ -182,7 +182,8 @@ final class LegacyTargetProfile {
 
         smoothed = closeTunnelWaterBoundary(smoothed, centers, spans);
 
-        smoothed = RoadGradePlanner.removeSingleStationSpikes(smoothed, tunnelMask);
+        // 海底方案可能刚把桥改成洞，按最终跨度识别洞段，避免沿用转换前的桥掩码漏掉孤峰。
+        smoothed = RoadGradePlanner.removeSingleStationSpikes(smoothed, excavationMask(centers, spans));
 
         // 后道闭合与去尖峰都可能改入口，末次重座必须晚于它们，避免锁高处留下断崖。
         if (structureGradesLocked) applyBoundaryGrades(smoothed, locks, pinnedMask[0], pinnedMask[n - 1]);

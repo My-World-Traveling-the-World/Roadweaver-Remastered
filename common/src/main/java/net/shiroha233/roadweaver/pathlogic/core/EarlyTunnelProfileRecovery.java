@@ -71,7 +71,7 @@ final class EarlyTunnelProfileRecovery {
                     variant.reference(), solve);
         }, profile -> adapt(context, profile), ProfileCandidateScope::takeRecoveryTrial, (variant, profile) -> {
             var selected = data(template, profile.segments(), profile.spans(), profile.heights());
-            var failure = check(context, variant.before(), selected);
+            var failure = checkGeometryAndSafety(selected, true, () -> checkSafety(context, variant.before(), selected));
             if (failure != null) throw new ProfileConflict.Rejected(new ProfileConflict(
                     ProfileConflict.Reason.NO_FEASIBLE_PROFILE, -1, -1, 0, 0, failure.position()));
         });
@@ -101,6 +101,7 @@ final class EarlyTunnelProfileRecovery {
                 throw original;
             }
             int tried = 0;
+            RoadProfileRecovery.Profile pendingFootprint = null;
             for (var variant : choices) {
                 if (tried == 3 || !budget.getAsBoolean()) break;
                 tried++;
@@ -109,6 +110,11 @@ final class EarlyTunnelProfileRecovery {
                     var result = adapt.apply(solve.apply(variant));
                     // 与正常首稿相同，先比较断面以消除壳体争用，再验最终选中方案的完整安全约束。
                     check.accept(variant, result);
+                    if (RoadProfileRecovery.clashAtNewFootprint(List.of(), result, variant.selected().width()) != null) {
+                        // 后续断面可能直接消除争用，先保留已定高结果，全部比较后再交外层修复。
+                        if (pendingFootprint == null) pendingFootprint = result;
+                        continue;
+                    }
                     Road.LOGGER.info("【早期断面候选已完成正式求坡】 [ROAD-EARLY-SECTION] source={} variant={} elapsedMs={} result=profile_ready",
                             variant.source(), tried, (System.nanoTime() - started) / 1_000_000L);
                     return result;
@@ -119,6 +125,7 @@ final class EarlyTunnelProfileRecovery {
                             variant.source(), tried, (System.nanoTime() - started) / 1_000_000L, rejected.toString());
                 }
             }
+            if (pendingFootprint != null) return pendingFootprint;
             throw original;
         }
     }
@@ -241,8 +248,23 @@ final class EarlyTunnelProfileRecovery {
     }
 
     private static DryRoadCutFinalizer.Rejection check(Context context, RoadData before, RoadData candidate) {
+        return checkGeometryAndSafety(candidate, false, () -> checkSafety(context, before, candidate));
+    }
+
+    /** 已定高的早期候选仍可交回外层修路幅；水、保护和断面安全须先逐项核验。 */
+    static DryRoadCutFinalizer.Rejection checkGeometryAndSafety(RoadData candidate, boolean allowFootprintRecovery,
+            Supplier<DryRoadCutFinalizer.Rejection> safety) {
         var geometry = RoadDataValidator.validateForPublication(candidate);
-        if (!geometry.valid()) return new DryRoadCutFinalizer.Rejection(geometry.reason(), geometry.position());
+        if (!geometry.valid()) {
+            if (!allowFootprintRecovery || !"full-width-clearance-conflict".equals(geometry.reason()))
+                return new DryRoadCutFinalizer.Rejection(geometry.reason(), geometry.position());
+            Road.LOGGER.info("【早期已定高断面仍需全幅恢复，交回外层规划】 [ROAD-EARLY-SECTION] result=footprint_recovery pos={} reason={}",
+                    geometry.position(), geometry.reason());
+        }
+        return safety.get();
+    }
+
+    private static DryRoadCutFinalizer.Rejection checkSafety(Context context, RoadData before, RoadData candidate) {
         if (!gradeFits(candidate, context.owner().genConfig.slopeLimitEnabled(),
                 context.owner().genConfig.maxSlopeStepPerTwoSegments()))
             return new DryRoadCutFinalizer.Rejection("section-grade-limit", null);
