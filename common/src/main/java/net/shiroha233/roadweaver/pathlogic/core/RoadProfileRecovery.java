@@ -163,55 +163,62 @@ final class RoadProfileRecovery {
                 candidateVerdict.set("vertical_duplicate_or_budget");
                 if (vertical && (!ProfileCandidateScope.takeVertical(candidate) || !heightBudget.take())) return false;
                 try {
+                    Function<Profile, Profile> finishCandidate = result -> {
+                        var clash = before == null ? clashAtNewFootprint(List.of(), result, width)
+                                : localFootprintClash(before, result, width, conflict.repairCenter());
+                        if (clash != null) {
+                            var localConflict = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
+                                    clash.later(), clash.earlier(), result.heights().get(clash.later()),
+                                    result.heights().get(clash.earlier()), clash.column());
+                            // 新几何已通过正式定高，仍可能只差局部平台，不能直接丢弃其可修的宽路幅。
+                            // 无旧稿时整路验收；有旧稿时对照所有新增、改高列，不能只看平台附近。
+                            Road.LOGGER.info("【局部改线已定高，复用平台额度修复完整路幅】 [ROAD-PROFILE-FOOTPRINT] result=local_profile_ready action=fixed_corridor pos={} stations={}/{} budget=shared",
+                                    clash.column(), clash.earlier(), clash.later());
+                            var repaired = ProfileFootprintHeightRepair.tryCandidates(result, width, localConflict,
+                                    profiles, next -> {
+                                        var remaining = before == null ? clashAtNewFootprint(List.of(), next, width)
+                                                : localFootprintClash(before, next, width, conflict.repairCenter());
+                                        if (remaining != null) {
+                                            throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
+                                                    remaining.later(), remaining.earlier(), next.heights().get(remaining.later()),
+                                                    next.heights().get(remaining.earlier()), remaining.column()));
+                                        }
+                                        return continueFootprintRepairs(next, width, profiles, landing, search,
+                                                steepApproach, repairsRemaining, failureOutput, heightBudget);
+                                    }, heightBudget);
+                            if (repaired != null) {
+                                candidateVerdict.set("accepted_after_footprint_repair");
+                                return repaired;
+                            }
+                            Road.LOGGER.info("【局部改线仍有路幅冲突或引入新的冲突】 [ROAD-PROFILE-FOOTPRINT] result=local_rejected pos={} stations={}/{} profileY={}/{}",
+                                    clash.column(), clash.earlier(), clash.later(), result.heights().get(clash.earlier()),
+                                    result.heights().get(clash.later()));
+                            if (!savedCandidateFailure[0]) {
+                                savedCandidateFailure[0] = true;
+                                recordFootprintFailure(failureOutput, result, localConflict);
+                            }
+                            candidateVerdict.set("full_width_rejected");
+                            return null;
+                        }
+                        var complete = continueFootprintRepairs(result, width, profiles, landing, search,
+                                steepApproach, repairsRemaining, failureOutput, heightBudget);
+                        candidateVerdict.set("accepted");
+                        return complete;
+                    };
+                    // 侧移后的平台与后续整路恢复必须继承新站序的锁高，不能先退回旧几何作用域。
                     Profile result;
                     if (vertical && before == null) {
                         var centers = rebuilt.stream().map(RoadSegmentPlacement::middlePos).toList();
                         result = ProfileCandidateScope.vertical(centers,
-                                candidate.stream().mapToInt(BlockPos::getY).toArray(), () -> profiles.apply(rebuilt));
+                                candidate.stream().mapToInt(BlockPos::getY).toArray(),
+                                () -> finishCandidate.apply(profiles.apply(rebuilt)));
                     } else {
                         result = vertical ? solveCorridorCandidate(before, rebuilt, profiles,
-                                candidate.stream().mapToInt(BlockPos::getY).toArray())
-                                : solveRetainingExterior(segments, before, rebuilt, profiles);
-                    }
-                    var clash = before == null ? clashAtNewFootprint(List.of(), result, width)
-                            : localFootprintClash(before, result, width, conflict.repairCenter());
-                    if (clash != null) {
-                        var localConflict = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
-                                clash.later(), clash.earlier(), result.heights().get(clash.later()),
-                                result.heights().get(clash.earlier()), clash.column());
-                        // 新几何已通过正式定高，仍可能只差局部平台，不能直接丢弃其可修的宽路幅。
-                        // 无旧稿时整路验收；有旧稿时对照所有新增、改高列，不能只看平台附近。
-                        Road.LOGGER.info("【局部改线已定高，复用平台额度修复完整路幅】 [ROAD-PROFILE-FOOTPRINT] result=local_profile_ready action=fixed_corridor pos={} stations={}/{} budget=shared",
-                                clash.column(), clash.earlier(), clash.later());
-                        var repaired = ProfileFootprintHeightRepair.tryCandidates(result, width, localConflict,
-                                profiles, next -> {
-                                    var remaining = before == null ? clashAtNewFootprint(List.of(), next, width)
-                                            : localFootprintClash(before, next, width, conflict.repairCenter());
-                                    if (remaining != null) {
-                                        throw new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW,
-                                                remaining.later(), remaining.earlier(), next.heights().get(remaining.later()),
-                                                next.heights().get(remaining.earlier()), remaining.column()));
-                                    }
-                                    return next;
-                                }, heightBudget);
-                        if (repaired != null) {
-                            accepted.set(repaired);
-                            candidateVerdict.set("accepted_after_footprint_repair");
-                            return true;
-                        }
-                        Road.LOGGER.info("【局部改线仍有路幅冲突或引入新的冲突】 [ROAD-PROFILE-FOOTPRINT] result=local_rejected pos={} stations={}/{} profileY={}/{}",
-                                clash.column(), clash.earlier(), clash.later(), result.heights().get(clash.earlier()),
-                                result.heights().get(clash.later()));
-                        if (!savedCandidateFailure[0]) {
-                            savedCandidateFailure[0] = true;
-                            recordFootprintFailure(failureOutput, result, localConflict);
-                        }
-                        candidateVerdict.set("full_width_rejected");
-                        return false;
+                                candidate.stream().mapToInt(BlockPos::getY).toArray(), finishCandidate)
+                                : solveRetainingExterior(segments, before, rebuilt, profiles, finishCandidate);
                     }
                     accepted.set(result);
-                    candidateVerdict.set("accepted");
-                    return true;
+                    return result != null;
                 } catch (ProfileConflict.Rejected nextConflict) {
                     Road.LOGGER.info("【地表绕行仍未通过纵断面】 原因={}", nextConflict.conflict());
                     candidateVerdict.set("profile_rejected_" + nextConflict.conflict().reason());
@@ -250,9 +257,7 @@ final class RoadProfileRecovery {
             }
             if (accepted.get() == null) search.tryAround(searchLine, station, conflict, acceptCandidate);
             if (accepted.get() != null) {
-                var next = accepted.get();
-                return continueFootprintRepairs(next, width, profiles, landing, search, steepApproach,
-                        repairsRemaining, failureOutput, heightBudget);
+                return accepted.get();
             }
             if (steepApproach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
                     && (conflict.station() == 0 || conflict.station() == line.size() - 1)) {
@@ -291,7 +296,13 @@ final class RoadProfileRecovery {
 
     static Profile solveRetainingExterior(List<RoadSegmentPlacement> original, Profile before,
             List<RoadSegmentPlacement> candidate, Function<List<RoadSegmentPlacement>, Profile> solve) {
-        if (before == null) return solve.apply(candidate);
+        return solveRetainingExterior(original, before, candidate, solve, Function.identity());
+    }
+
+    static Profile solveRetainingExterior(List<RoadSegmentPlacement> original, Profile before,
+            List<RoadSegmentPlacement> candidate, Function<List<RoadSegmentPlacement>, Profile> solve,
+            Function<Profile, Profile> continuation) {
+        if (before == null) return continuation.apply(solve.apply(candidate));
         int prefix = 0, suffix = 0;
         while (prefix < Math.min(original.size(), candidate.size())
                 && sameColumn(original.get(prefix).middlePos(), candidate.get(prefix).middlePos())) prefix++;
@@ -316,11 +327,17 @@ final class RoadProfileRecovery {
         }
         RetainedProfileConstraints.apply(original, before, candidate, previous, heights, fixed, wholeStepPairs);
         return solveWithRetainedHeights(before, candidate, solve, previous, heights, fixed, wholeStepPairs,
-                !sameGeometry(original, candidate), null);
+                !sameGeometry(original, candidate), null, continuation);
     }
 
     private static Profile solveCorridorCandidate(Profile before, List<RoadSegmentPlacement> candidate,
             Function<List<RoadSegmentPlacement>, Profile> solve, int[] reference) {
+        return solveCorridorCandidate(before, candidate, solve, reference, Function.identity());
+    }
+
+    private static Profile solveCorridorCandidate(Profile before, List<RoadSegmentPlacement> candidate,
+            Function<List<RoadSegmentPlacement>, Profile> solve, int[] reference,
+            Function<Profile, Profile> continuation) {
         boolean legacy = reference == null;
         int n = candidate.size();
         int[] previous = java.util.stream.IntStream.range(0, n).toArray();
@@ -342,7 +359,8 @@ final class RoadProfileRecovery {
             return legacy ? ProfileCandidateScope.legacy(centers, () -> solve.apply(line))
                     : ProfileCandidateScope.vertical(centers, reference, () -> solve.apply(line));
         };
-        return solveWithRetainedHeights(before, candidate, proposed, previous, heights, fixed, pairs, true, null);
+        return solveWithRetainedHeights(before, candidate, proposed, previous, heights, fixed, pairs,
+                true, null, continuation);
     }
 
     static Profile solveRetainingPlatform(Profile before, int first, int last, int platformY,

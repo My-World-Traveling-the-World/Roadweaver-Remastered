@@ -620,9 +620,39 @@ final class RoadProfileRecoveryTest {
                         line.stream().map(s -> s.middlePos().getY()).toList()));
         assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solve(stations, 5, profiles,
                 (line, station, conflict, accept) -> {
-                    if (searches.incrementAndGet() == 1) assertTrue(profiles.accept(accept, firstFixed));
+                    if (searches.incrementAndGet() == 1) assertFalse(profiles.accept(accept, firstFixed),
+                            "当前候选须在锁高作用域内完成其余冲突，未完成整路不能报告接受");
                 }), "第二处冲突没有候选时，已经修好第一处的中间结果仍不可返回发布");
         assertEquals(2, searches.get());
+    }
+
+    @Test void successiveGeometryRepairsRetainAnEarlierVerifiedPlatform() {
+        var original = twoReturns(false, false);
+        var stations = net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(original, 5);
+        var before = new RoadProfileRecovery.Profile(stations, List.of(),
+                stations.stream().map(station -> station.middlePos().getY()).toList());
+        var searches = new AtomicInteger();
+        var verifiedSolves = new AtomicInteger();
+        var profiles = new CandidateProfiles(stations, line -> {
+            assertTrue(RoadProfileRecovery.retainedTrialStations(line)[1],
+                    "每次正式求解仍须继承侧移之前已经验收的平台");
+            verifiedSolves.incrementAndGet();
+            return new RoadProfileRecovery.Profile(line, List.of(),
+                    line.stream().map(station -> station.middlePos().getY()).toList());
+        });
+        var result = RoadProfileRecovery.solveRetainingPlatform(before, 1, 2, 64, 0, 3,
+                outer -> RoadProfileRecovery.solve(outer, 5, profiles, (line, station, conflict, accept) -> {
+                    assertTrue(RoadProfileRecovery.retainedTrialStations(
+                            net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.rasterizeLocalRepair(line, 5))[1],
+                            "后续几何搜索期间也必须保留先前平台");
+                    int pass = searches.incrementAndGet();
+                    assertTrue(pass <= 2);
+                    assertTrue(profiles.accept(accept, twoReturns(true, pass == 2)));
+                }));
+        assertEquals(2, searches.get());
+        assertTrue(verifiedSolves.get() >= 3);
+        assertNull(RoadProfileRecovery.clashAtNewFootprint(List.of(), result, 5));
+        assertFalse(RoadProfileRecovery.retainedTrialStations(result.segments())[1]);
     }
 
     @Test void initialOrdinaryProfileRejectsTightFullWidthReturnBeforePublishing() {

@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.pathlogic.core;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
@@ -48,6 +49,67 @@ class ProfileRecoveryGeometryScopeTest {
                     outer, profile, moved, candidate -> fail("已验平台移位应在进入求解前拒绝")));
             return profile;
         });
+    }
+
+    @Test void reroutedContinuationCanRepairAnotherPlatformWithoutLosingTheFirst() {
+        var before = straight();
+        var continuations = new AtomicInteger();
+        var result = RoadProfileRecovery.solveRetainingPlatform(before, 4, 7, 81, 2, outer -> {
+            var profile = profileWithRetainedHeights(outer);
+            var moved = movedStation(outer, 24);
+            return RoadProfileRecovery.solveRetainingExterior(outer, profile, moved,
+                    ProfileRecoveryGeometryScopeTest::profileWithRetainedHeights, rerouted -> {
+                        continuations.incrementAndGet();
+                        assertTrue(RoadProfileRecovery.retainedTrialStations(rerouted.segments())[5]);
+                        return RoadProfileRecovery.solveRetainingPlatform(rerouted, 19, 21, 79, 17, 23,
+                                ProfileRecoveryGeometryScopeTest::profileWithRetainedHeights, repaired -> {
+                                    assertEquals(81, constraints(repaired.segments()).pin()[5]);
+                                    assertEquals(79, constraints(repaired.segments()).pin()[20]);
+                                    var nextGeometry = movedStation(repaired.segments(), 27);
+                                    return RoadProfileRecovery.solveRetainingExterior(repaired.segments(), repaired,
+                                            nextGeometry, ProfileRecoveryGeometryScopeTest::profileWithRetainedHeights,
+                                            complete -> {
+                                                assertTrue(RoadProfileRecovery.retainedTrialStations(complete.segments())[5]);
+                                                assertTrue(RoadProfileRecovery.retainedTrialStations(complete.segments())[20]);
+                                                return complete;
+                                            });
+                                });
+                    });
+        });
+        assertEquals(1, continuations.get());
+        assertEquals(81, result.heights().get(5));
+        assertEquals(79, result.heights().get(20));
+        assertFalse(RoadProfileRecovery.retainedTrialStations(result.segments())[5]);
+    }
+
+    @Test void reroutedContinuationFailureRestoresTheEnclosingGeometryScope() {
+        var before = straight();
+        var cancelled = new CancellationException("cancel-rerouted-continuation");
+        RoadProfileRecovery.solveRetainingPlatform(before, 4, 7, 81, 2, outer -> {
+            var profile = profileWithRetainedHeights(outer);
+            var moved = movedStation(outer, 24);
+            assertSame(cancelled, assertThrows(CancellationException.class,
+                    () -> RoadProfileRecovery.solveRetainingExterior(outer, profile, moved,
+                            ProfileRecoveryGeometryScopeTest::profileWithRetainedHeights, rerouted -> {
+                                assertTrue(RoadProfileRecovery.retainedTrialStations(rerouted.segments())[5]);
+                                throw cancelled;
+                            })));
+            assertEquals(81, constraints(outer).pin()[5]);
+            assertTrue(RoadProfileRecovery.retainedTrialStations(outer)[5]);
+            assertFalse(RoadProfileRecovery.retainedTrialStations(moved)[5]);
+            return profile;
+        });
+        assertFalse(RoadProfileRecovery.retainedTrialStations(before.segments())[5]);
+    }
+
+    @Test void reroutedContinuationCanRejectWithoutLeavingItsScope() {
+        var before = straight();
+        var moved = movedStation(before.segments(), 24);
+        assertNull(RoadProfileRecovery.solveRetainingExterior(before.segments(), before, moved,
+                ProfileRecoveryGeometryScopeTest::profileWithRetainedHeights, rerouted -> null));
+        assertSame(before, RoadProfileRecovery.solveRetainingExterior(before.segments(), null,
+                moved, ignored -> before, complete -> complete));
+        assertFalse(RoadProfileRecovery.retainedTrialStations(moved)[5]);
     }
 
     @Test void geometryDeduplicationConsumesOnlyTheSharedRemainingBudget() {
@@ -166,6 +228,13 @@ class ProfileRecoveryGeometryScopeTest {
             return new RoadSegmentPlacement(center, List.of(center.atY(0)));
         }).toList();
         return new RoadProfileRecovery.Profile(stations, List.of(), java.util.Collections.nCopies(31, 80));
+    }
+
+    private static List<RoadSegmentPlacement> movedStation(List<RoadSegmentPlacement> source, int index) {
+        var moved = new ArrayList<>(source);
+        var center = source.get(index).middlePos().north();
+        moved.set(index, new RoadSegmentPlacement(center, List.of(center.atY(0))));
+        return moved;
     }
 
     private static RoadProfileRecovery.Profile solved(RoadProfileRecovery.Profile source,
