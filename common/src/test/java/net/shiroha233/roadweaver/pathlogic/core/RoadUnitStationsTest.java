@@ -313,14 +313,15 @@ class RoadUnitStationsTest {
         assertNotNull(compiler);
         try (var files = compiler.getStandardFileManager(null, null, java.nio.charset.StandardCharsets.UTF_8)) {
             var task = (JavacTask) compiler.getTask(null, files, null, List.of("-proc:none"), null,
-                    files.getJavaFileObjects(sourceRoot.resolve("net/shiroha233/roadweaver/pathlogic/core/Road.java")));
+                    files.getJavaFileObjects(sourceRoot.resolve("net/shiroha233/roadweaver/pathlogic/core/Road.java"),
+                            sourceRoot.resolve("net/shiroha233/roadweaver/pathlogic/core/EarlyTunnelProfileRecovery.java")));
             var methods = new ArrayList<MethodTree>();
             new TreeScanner<Void, Void>() {
                 @Override public Void visitMethod(MethodTree method, Void unused) {
                     methods.add(method);
                     return super.visitMethod(method, unused);
                 }
-            }.scan(task.parse().iterator().next(), null);
+            }.scan(task.parse(), null);
             var initial = calls(methods.stream().filter(m -> m.getName().contentEquals("generateRoadCandidate")).findFirst().orElseThrow());
             int trim = callIndex(initial, "StructureRoadOffsetService.trimPathNearStructure");
             int normalize = callIndex(initial, "RoadUnitStations.normalize");
@@ -329,7 +330,7 @@ class RoadUnitStationsTest {
             assertTrue(callIndex(initial, "SegmentPaver.pavementMode") < recovery,
                     "真实选材后的铺面模式必须先于初稿求解进入恢复入口");
             initial.stream().filter(call -> call.getMethodSelect().toString().equals("solveInitialProfile"))
-                    .forEach(call -> assertEquals("pavementMode", call.getArguments().getLast().toString(),
+                    .forEach(call -> assertEquals("pavementMode", call.getArguments().get(6).toString(),
                             "普通与整格候选都要交接同一条路的真实铺面模式"));
             assertEquals(List.of("segments", "width"), initial.get(normalize).getArguments().stream().map(Object::toString).toList());
 
@@ -344,16 +345,18 @@ class RoadUnitStationsTest {
             var solved = assertInstanceOf(VariableTree.class, statements.getFirst());
             var direct = assertInstanceOf(MethodInvocationTree.class, solved.getInitializer());
             assertEquals("solveInitialProfile", direct.getMethodSelect().toString());
-            var profile = calls(methods.stream().filter(m -> m.getName().contentEquals("solveInitialProfile")).findFirst().orElseThrow());
+            var profile = calls(methods.stream().filter(m -> m.getName().contentEquals("finish")).findFirst().orElseThrow());
             assertTrue(callIndex(profile, "RoadProfileRecovery.finish") < callIndex(profile, "RoadUnitStations.canonicalize"),
                     "首轮求解完成后必须将临时同提示路层改成可存档的真实三维端点");
             callIndex(profile, "RoadProfileRecovery.retainPermittedSteepStations");
             var settled = calls(methods.stream().filter(m -> m.getName().contentEquals("settleProfile")).findFirst().orElseThrow());
             callIndex(settled, "RoadProfileRecovery.retainPermittedSteepStations");
-            assertEquals(List.of("candidate", "level", "cache", "terrain", "streams", "steep", "pavementMode"),
+            assertEquals(List.of("candidate", "level", "cache", "terrain", "streams", "steep", "pavementMode", "baseline"),
                     direct.getArguments().stream().map(Object::toString).toList());
             var solveCalls = calls(methods.stream().filter(m -> m.getName().contentEquals("solveInitialProfile")).findFirst().orElseThrow());
-            assertTrue(callIndex(solveCalls, "computeTargetY") >= 0);
+            assertTrue(callIndex(solveCalls, "EarlyTunnelProfileRecovery.solve") >= 0);
+            var computation = calls(methods.stream().filter(m -> m.getName().contentEquals("compute")).findFirst().orElseThrow());
+            callIndex(computation, "context.owner().computeTargetY");
             assertTrue(methods.stream().filter(m -> m.getName().contentEquals("computeTargetY"))
                     .flatMap(m -> calls(m).stream()).anyMatch(c -> c.getMethodSelect().toString().equals("TargetYComputation.computeTargetY")));
         }

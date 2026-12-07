@@ -3,9 +3,11 @@
 # 格式：符号<TAB>上限    # 说明
 # 演进：第一版数源码字面量次数 —— 声明/重载委托/收敛入口全被算进去，数字几乎不降，已废弃
 # 生成：2026-11-13（守卫 G4；补入施工侧热点，为 S2 判定/施工解耦立基线）
-extractSpans(	2    # 区间提取
-computeTargetY(	1    # 剖面计算
-refineTunnelSpans(	2    # 隧道区间细化
+# 2026-12-07：早期断面恢复从 Road 独立为协调类，原入口单向委托；分候选复验使用各自跨度与高度。
+# 文件计数随拆分增加，正式调用顺序另由 RoadUnitStationsTest、FinalBridgeClassificationTest 核验。
+extractSpans(	3    # 区间提取
+computeTargetY(	2    # 剖面计算
+refineTunnelSpans(	3    # 隧道区间细化
 repairFinalHeightConflict(	1    # 高度冲突修复
 BridgeRangeCalculator.compute(	2    # 桥范围计算
 promoteRuntimeBridges(	1    # 运行期桥提升

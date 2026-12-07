@@ -1,4 +1,5 @@
 # 显式全限定名跨包引用；与 import 基线独立，只允许收紧。
+# 2026-12-07：明挖与海底已选断面复验新增一处原有跨度规范化调用。
 # 2026-12-07：水体探测保留临时Deferred传播，局部候选携带具体整格资格进入现有恢复作用域。
 # 2026-11-25：真实完成事件及只读跨度掩码供远景使用，无反向依赖。
 pathlogic -> api                            1
@@ -25,7 +26,7 @@ pathlogic -> config                          2
 pathlogic -> core                            35
 pathlogic -> decoration                      2
 pathlogic -> generation                      2
-pathlogic -> pathfinding                     1
+pathlogic -> pathfinding                     2
 pathlogic -> persistence                     2
 pathlogic -> planning                        13
 pathlogic -> postprocess                     1

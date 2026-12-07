@@ -23,7 +23,7 @@ final class FinalBridgeClassificationTest {
         while (root != null && !java.nio.file.Files.isRegularFile(root.resolve("common/src/main/java/net/shiroha233/roadweaver/pathlogic/core/Road.java")))
             root = root.getParent();
         assertNotNull(root);
-        var source = root.resolve("common/src/main/java/net/shiroha233/roadweaver/pathlogic/core/Road.java");
+        var source = root.resolve("common/src/main/java/net/shiroha233/roadweaver/pathlogic/core/EarlyTunnelProfileRecovery.java");
         var compiler = javax.tools.ToolProvider.getSystemJavaCompiler();
         try (var files = compiler.getStandardFileManager(null, null, null)) {
             var task = (com.sun.source.util.JavacTask) compiler.getTask(null, files, null,
@@ -38,8 +38,8 @@ final class FinalBridgeClassificationTest {
                     return super.visitMethodInvocation(call, method);
                 }
             }.scan(task.parse(), null);
-            assertEquals(1, calls.stream().filter("solveInitialProfile:RoadProfileRecovery.finish"::equals).count());
-            assertEquals(List.of("solveInitialProfile:FillBridgeExtender.refineFinalFillBridgeSpans"),
+            assertEquals(1, calls.stream().filter("finish:RoadProfileRecovery.finish"::equals).count());
+            assertEquals(List.of("finish:FillBridgeExtender.refineFinalFillBridgeSpans"),
                     calls.stream().filter(call -> call.endsWith(":FillBridgeExtender.refineFinalFillBridgeSpans")).toList());
         }
     }

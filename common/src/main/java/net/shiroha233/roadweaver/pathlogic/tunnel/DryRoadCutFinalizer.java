@@ -1,4 +1,4 @@
-/* 文件职责：把全段露天且可按普通路施工的自动隧道候选定稿为路堑。 */
+/* 文件职责：按已采断面比较部分明挖、连续挂壁和完整洞身，交回整路施工验收。 */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
 import net.minecraft.core.BlockPos;
@@ -6,6 +6,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
@@ -17,9 +18,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.function.Function;
 import java.util.function.ToIntFunction;
 import java.util.function.Predicate;
@@ -29,6 +32,218 @@ public final class DryRoadCutFinalizer {
     private static final int UNKNOWN_OR_WET = Integer.MIN_VALUE;
 
     private DryRoadCutFinalizer() {}
+
+    /** 只补原隧道的实际断面列，方案生成不读取或申请世界区块。 */
+    public static List<RoadData> sectionCandidates(ServerLevel level, RoadData road, TerrainSamplingCache cache) {
+        if (!PlannedSectionBuilder.hasTunnel(road) || road.targetY().size() != road.roadSegmentList().size()) return List.of();
+        return sectionCandidates(road, sampleSections(level, road, tunnelStations(road), cache));
+    }
+
+    /** 每份方案都保留原高度。连续覆土段与元数据仍由原跨度承担。 */
+    static List<RoadData> sectionCandidates(RoadData road, ToIntFunction<BlockPos> ground) {
+        if (road.targetY().size() != road.roadSegmentList().size()) return List.of();
+        var stations = road.roadSegmentList();
+        var centers = stations.stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] heights = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var locked = immutableStations(road);
+        var cuts = new BitSet(stations.size());
+        var open = new ArrayList<>(stations);
+        var index = RoadSpanStationIndex.firstMatch(centers);
+        for (var item : road.spans()) {
+            if (item.type() != SpanType.TUNNEL) continue;
+            Integer a = index.findExact(item.start()), b = index.findExact(item.end());
+            if (a == null || b == null) continue;
+            int first = Math.min(a, b), last = Math.max(a, b);
+            int[] sides = new int[last - first + 1];
+            for (int i = first; i <= last; i++) {
+                if (locked.get(i) || stations.get(i).openTunnelSide() != 0) continue;
+                var section = PlannedSectionBuilder.plannedSection(stations.get(i), i, centers, heights, first);
+                if (section == null) continue;
+                if (drySection(section, ground) && TunnelStationRoles.isPortal(section,
+                        (x, z, roof) -> ground.applyAsInt(new BlockPos(x, 0, z)) <= roof)
+                        && fitsDryRoad(stations, centers, heights, new Span(i, i), ground)) cuts.set(i);
+                if (i > first && i < last) sides[i - first] = openSide(section,
+                        centers.get(i - 1), centers.get(i), centers.get(i + 1), ground);
+            }
+            retainTunnelRemnants(cuts, first, last);
+            for (int start = 1; start + 1 < sides.length;) {
+                int side = sides[start], end = start + 1;
+                while (end < sides.length && sides[end] == side) end++;
+                if (side != 0 && end - start >= 3) for (int j = start; j < end; j++) {
+                    int station = first + j;
+                    var previous = stations.get(station);
+                    open.set(station, new RoadSegmentPlacement(previous.middlePos(), previous.positions(), previous.steepGrade(), side));
+                }
+                start = end;
+            }
+        }
+        var openRoad = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(), open,
+                road.spans(), road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+        var cutRoad = withCuts(road, cuts);
+        var combined = withCuts(openRoad, cuts);
+        var choices = new LinkedHashSet<RoadData>();
+        if (!combined.equals(road)) choices.add(combined);
+        if (!cutRoad.equals(road)) choices.add(cutRoad);
+        if (!openRoad.equals(road)) choices.add(openRoad);
+        return List.copyOf(choices);
+    }
+
+    /** 重算后的高程仍需满足已选明挖与挂壁条件，不能复用旧高度下的施工授权。 */
+    public static boolean selectionFits(ServerLevel level, RoadData before, RoadData selected, TerrainSamplingCache cache) {
+        var changed = tunnelStations(before);
+        changed.andNot(tunnelStations(selected));
+        for (int i = 0; i < selected.roadSegmentList().size(); i++) {
+            if (selected.roadSegmentList().get(i).openTunnelSide() != 0) changed.set(i);
+        }
+        return selectionFits(before, selected, sampleSections(level, selected, changed, cache));
+    }
+
+    private static ToIntFunction<BlockPos> sampleSections(ServerLevel level, RoadData road, BitSet selected,
+                                                         TerrainSamplingCache cache) {
+        var columns = new ArrayList<BlockPos>();
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] heights = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        for (int i = selected.nextSetBit(0); i >= 0; i = selected.nextSetBit(i + 1)) {
+            var station = road.roadSegmentList().get(i);
+            var closed = new RoadSegmentPlacement(station.middlePos(), station.positions(), station.steepGrade(), 0);
+            var section = PlannedSectionBuilder.plannedSection(closed, i, centers, heights, i);
+            if (section != null) columns.addAll(section.shell());
+        }
+        var sampler = cache.getAccurateSampler(level);
+        // 开壁会省去一侧墙。复验仍补齐原闭合壳的列，才能证实敞开侧确有干地与承托。
+        var samples = sampler.samplePositions(columns);
+        return column -> {
+            var sample = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
+            return sample == null || sample.worldSurfaceWg() > sample.oceanFloorWg()
+                    ? UNKNOWN_OR_WET : sampler.surfaceHeight(sample);
+        };
+    }
+
+    static boolean selectionFits(RoadData before, RoadData selected, ToIntFunction<BlockPos> ground) {
+        var stations = selected.roadSegmentList();
+        if (stations.size() != before.roadSegmentList().size() || selected.targetY().size() != stations.size()) return false;
+        var centers = stations.stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] heights = selected.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var removed = tunnelStations(before);
+        removed.andNot(tunnelStations(selected));
+        for (int i = 0; i < stations.size(); i++) {
+            var station = stations.get(i);
+            var previous = before.roadSegmentList().get(i).middlePos();
+            if (station.middlePos().getX() != previous.getX() || station.middlePos().getZ() != previous.getZ()) return false;
+            if (!removed.get(i) && station.openTunnelSide() == 0) continue;
+            var closed = new RoadSegmentPlacement(station.middlePos(), station.positions(), station.steepGrade(), 0);
+            var section = PlannedSectionBuilder.plannedSection(closed, i, centers, heights, i);
+            if (section == null || !drySection(section, ground)) return false;
+            if (removed.get(i) && (!TunnelStationRoles.isPortal(section,
+                    (x, z, roof) -> ground.applyAsInt(new BlockPos(x, 0, z)) <= roof)
+                    || !fitsDryRoad(stations, centers, heights, new Span(i, i), ground))) return false;
+            if (station.openTunnelSide() != 0 && (i == 0 || i + 1 == stations.size()
+                    || openSide(section, centers.get(i - 1), centers.get(i), centers.get(i + 1), ground)
+                    != station.openTunnelSide())) return false;
+        }
+        return true;
+    }
+
+    private static boolean drySection(PlannedSection section, ToIntFunction<BlockPos> ground) {
+        for (var column : section.shell()) if (ground.applyAsInt(column) == UNKNOWN_OR_WET) return false;
+        return true;
+    }
+
+    private static BitSet immutableStations(RoadData road) {
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var index = RoadSpanStationIndex.firstMatch(centers);
+        var locked = new BitSet(centers.size());
+        for (var span : road.spans()) {
+            if (span.type() == SpanType.TUNNEL) continue;
+            Integer first = index.findExact(span.start()), last = index.findExact(span.end());
+            if (first == null || last == null) { locked.set(0, centers.size()); break; }
+            locked.set(Math.min(first, last), Math.max(first, last) + 1);
+        }
+        return locked;
+    }
+
+    private static BitSet tunnelStations(RoadData road) {
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var index = RoadSpanStationIndex.firstMatch(centers);
+        var mask = new BitSet(centers.size());
+        for (var span : road.spans()) {
+            if (span.type() != SpanType.TUNNEL) continue;
+            Integer first = index.findExact(span.start()), last = index.findExact(span.end());
+            if (first != null && last != null) mask.set(Math.min(first, last), Math.max(first, last) + 1);
+        }
+        return mask;
+    }
+
+    private static void retainTunnelRemnants(BitSet cuts, int first, int last) {
+        for (int i = first; i <= last;) {
+            if (cuts.get(i)) { i++; continue; }
+            int end = i + 1;
+            while (end <= last && !cuts.get(end)) end++;
+            // schema 不接受单站隧道，保留相邻一站作洞口，不把孤立岩柱静默当成明挖。
+            if (end - i == 1) cuts.clear(i > first ? i - 1 : Math.min(last, i + 1));
+            i = end;
+        }
+    }
+
+    private static RoadData withCuts(RoadData road, BitSet cuts) {
+        if (cuts.isEmpty()) return road;
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var spans = subtractCuts(road.spans(), centers, cuts);
+        var stations = new ArrayList<>(road.roadSegmentList());
+        for (int i = cuts.nextSetBit(0); i >= 0; i = cuts.nextSetBit(i + 1)) {
+            var before = stations.get(i);
+            if (before.openTunnelSide() != 0) stations.set(i, new RoadSegmentPlacement(before.middlePos(),
+                    before.positions(), before.steepGrade(), 0));
+        }
+        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(), stations,
+                spans, road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+    }
+
+    /** 正式求坡和后续细分都消费同一份已选明挖区间，不能在回调里复活旧洞身。 */
+    public static List<RoadSpan> retainSelectedSections(RoadData before, RoadData selected, List<RoadSpan> refined) {
+        if (before == selected) return refined;
+        var original = tunnelStations(before);
+        var cuts = (BitSet) original.clone();
+        cuts.andNot(tunnelStations(selected));
+        var spans = new ArrayList<>(refined);
+        var centers = selected.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var index = RoadSpanStationIndex.firstMatch(centers);
+        for (var span : selected.spans()) {
+            if (span.type() != SpanType.TUNNEL) continue;
+            Integer a = index.findExact(span.start()), b = index.findExact(span.end());
+            if (a == null || b == null) continue;
+            boolean explicit = false;
+            for (int i = Math.min(a, b); i <= Math.max(a, b); i++) {
+                explicit |= !original.get(i) || selected.roadSegmentList().get(i).openTunnelSide() != 0;
+            }
+            // 海底转换已显式换掉桥面，陆上包络重分类不能把它删成水下普通路。
+            if (explicit && !spans.contains(span)) spans.add(span);
+        }
+        // 多个半开放子段与重新识别的洞身可能相叠，先规整，再按显式明挖区间裁开。
+        var normalized = net.shiroha233.roadweaver.pathfinding.SpanConflictResolver.normalizeTunnelSpans(spans, centers);
+        return subtractCuts(normalized, centers, cuts);
+    }
+
+    private static List<RoadSpan> subtractCuts(List<RoadSpan> spans, List<BlockPos> centers, BitSet cuts) {
+        var result = new LinkedHashSet<RoadSpan>();
+        var index = RoadSpanStationIndex.firstMatch(centers);
+        for (var span : spans) {
+            if (span.type() != SpanType.TUNNEL) { result.add(span); continue; }
+            Integer a = index.findExact(span.start()), b = index.findExact(span.end());
+            if (a == null || b == null || cuts.nextSetBit(Math.min(a, b)) < 0
+                    || cuts.nextSetBit(Math.min(a, b)) > Math.max(a, b)) { result.add(span); continue; }
+            int last = Math.max(a, b);
+            for (int first = Math.min(a, b); first <= last;) {
+                if (cuts.get(first)) { first++; continue; }
+                int end = first + 1;
+                while (end <= last && !cuts.get(end)) end++;
+                if (end - first < 2) throw new IllegalArgumentException("选定明挖区间留下孤立隧道站");
+                result.add(new RoadSpan(centers.get(first), centers.get(end - 1), SpanType.TUNNEL));
+                first = end;
+            }
+        }
+        return List.copyOf(result);
+    }
 
     /** 普通路临崖侧填不下时，先比较向山内短移的全宽断面，再交回原有整路终验。 */
     public static RoadData repairSideFill(ServerLevel level, RoadData road, TerrainSamplingCache cache,

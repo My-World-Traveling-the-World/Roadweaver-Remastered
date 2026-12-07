@@ -218,14 +218,15 @@ public final class Road {
             long targetHeightStartedAt = System.nanoTime();
             // 这时已有正式宽度的站序。先复用它定位问题，不能等到存出 RoadData 才允许绕行。
             var routeTerrain = terrain;
+            var profileTemplate = new RoadData(width, type, materials, slabMaterials, List.of(), List.of(), List.of(), ownerA2d, ownerB2d);
             var preparation = RoadProfileRecovery.solve(segments, width,
-                    ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, false, pavementMode)),
+                    ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, false, pavementMode, profileTemplate)),
                     (candidate, conflict, accept) -> tryVillageApproaches(this, automatic, candidate, width,
                             FinalRoadWaterValidator.probe(level, cache, streams), cache.getAccurateSampler(level), conflict, accept),
                     (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, width, level,
                             connection, cache, genConfig.pathfinding(), accept),
                     allowsSteepApproach(level)
-                            ? ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, true, pavementMode)) : null,
+                            ? ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, true, pavementMode, profileTemplate)) : null,
                     ProfileFailureFiles.footprintSink(this, width, type, materials, slabMaterials));
             if (preparation.segments() != segments) {
                 boolean geometryChanged = !preparation.segments().stream().map(RoadSegmentPlacement::middlePos).toList()
@@ -821,7 +822,7 @@ public final class Road {
             var profile = RoadProfileRecovery.solveRetainingExterior(baseline.roadSegmentList(), before,
                     normalized.roadSegmentList(), candidate -> {
                         // 新列必须进入原精采和求解，旧站高度及主路锚由恢复作用域按身份保留。
-                        var solved = solveInitialProfile(candidate, level, cache, terrain, streams, steep, pavementMode);
+                        var solved = solveInitialProfile(candidate, level, cache, terrain, streams, steep, pavementMode, baseline);
                         return new RoadProfileRecovery.Profile(solved.segments(),
                                 RoadProfileRecovery.retainConstructionMetadata(solved.spans(), baseline.spans()),
                                 solved.heights(), solved.pavementMode());
@@ -830,7 +831,7 @@ public final class Road {
         }
         final RoadData prepared = normalized;
         var repaired = RoadProfileRecovery.repairFinalFootprint(prepared,
-                ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, steep, pavementMode)),
+                ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, steep, pavementMode, prepared)),
                 (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, prepared.width(),
                         level, connection, cache, genConfig.pathfinding(), accept),
                 ProfileFailureFiles.footprintSink(this, prepared));
@@ -886,52 +887,12 @@ public final class Road {
     /** 初稿和局部改线重新提取水域与隧道许可，不能把旧线的跨度直接贴到新线。 */
     private RoadProfileRecovery.Profile solveInitialProfile(List<RoadSegmentPlacement> segments, ServerLevel level,
             TerrainSamplingCache cache, PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams,
-            boolean allowSteepApproach, PavementMode pavementMode) {
+            boolean allowSteepApproach, PavementMode pavementMode, RoadData template) {
         // 局部高山搜索交出的整格段也属于规划候选，许可随具体站点进入后续求解和终验。
         allowSteepApproach = allowsSteepApproach(level)
                 && (allowSteepApproach || segments.stream().anyMatch(RoadSegmentPlacement::steepGrade));
-        long started = System.nanoTime();
-        List<RoadSpan> spans = extractPhysicalSpans(segments, level, cache, terrain, streams);
-        long elapsed = System.nanoTime() - started;
-        DetailedRoadGenerationStats.recordSpanExtraction(elapsed);
-        var timing = DetailedRoadGenerationStats.routeTiming();
-        if (timing != null) timing.addSpanExtraction(elapsed);
-        LOGGER.info("【路线跨度提取阶段结果】 RoadWeaver route stage=span_extraction connection={}->{} spans={} {}",
-                connection.from(), connection.to(), spans.size(), summarizeSpans(spans));
-        if (spans.stream().anyMatch(span -> span.type() == SpanType.BRIDGE)) {
-            // 只为可走水底的长桥预览地下候选；不能用未建甲板的预览无解否决已选跨越。
-            try {
-                var shortSpans = spans.stream().filter(span -> span.type() != SpanType.BRIDGE).toList();
-                var preview = computeTargetY(level, segments, new ArrayList<>(shortSpans), cache, terrain, genConfig, streams);
-                var tunnels = PathSpanExtractor.refineTunnelSpans(shortSpans, segments, preview, level, cache);
-                var longBridges = spans.stream().filter(span -> span.type() == SpanType.BRIDGE).toList();
-                var retained = new ArrayList<>(shortSpans);
-                retained.addAll(SpanConflictResolver.retainVerticallyRelevantCrossings(longBridges, tunnels, segments, preview,
-                        level, cache, terrain, streams, genConfig.tunnelClearHeight(), routeBridgeMinWaterDepth()));
-                spans = retained;
-            } catch (ProfileConflict.Rejected unusableTunnel) {
-                LOGGER.debug("【水底方案不可行，继续求解已选跨越】 {}", unusableTunnel.conflict());
-            }
-        }
-        spans = new ArrayList<>(spans);
-        var heights = computeTargetY(level, segments, spans, cache, terrain, genConfig, streams, allowSteepApproach);
-        spans = PathSpanExtractor.refineTunnelSpans(spans, segments, heights, level, cache);
-        var planned = allowSteepApproach ? RoadProfileRecovery.markSteepStations(segments, heights)
-                : RoadProfileRecovery.retainPermittedSteepStations(segments, heights);
-        // 桥头延伸与最终干谷分类都在恢复边界内，后期冲突也有机会寻找同端点旁路。
-        var finished = RoadProfileRecovery.finish(new RoadProfileRecovery.Profile(planned, spans, heights, pavementMode),
-                current -> FillBridgeExtender.extendExistingStreamsBridgeApproaches(current, segments, streams),
-                current -> {
-                    var settled = settleProfile(planned, current, level, cache, terrain, genConfig, streams);
-                    return new RoadProfileRecovery.Profile(settled.segments(), settled.spans(), settled.targetY(), pavementMode);
-                },
-                current -> FillBridgeExtender.refineFinalFillBridgeSpans(
-                        current.spans(), segments, current.heights(), level, cache));
-        // 首轮还没有定稿高度时只能临时消解同提示坐标；发布前必须变成可往返存档的真实路层。
-        var canonical = RoadUnitStations.canonicalize(finished);
-        if (canonical != finished) LOGGER.info("【定稿高程消除同列路层端点歧义】 [ROAD-PROFILE-UNIT] stage=profile stations={}",
-                canonical.segments().size());
-        return canonical;
+        return EarlyTunnelProfileRecovery.solve(this, segments, level, cache, terrain, streams,
+                allowSteepApproach, pavementMode, template, automatic);
     }
 
     /** 初稿与桥头共用结算口径；两阶段输入跨度不同，仍须各自求坡并细化洞段。 */
@@ -966,13 +927,21 @@ public final class Road {
                                  List<RoadSpan> spans, TerrainSamplingCache cache, PathTerrainField terrain,
                                  RoadGenerationConfig cfg, StreamsReflowingCompat.SamplingSession streams,
                                  boolean allowSteepApproach) {
+        return computeTargetY(level, segments, spans, cache, terrain, cfg, streams, allowSteepApproach,
+                java.util.function.UnaryOperator.identity());
+    }
+
+    List<Integer> computeTargetY(ServerLevel level, List<RoadSegmentPlacement> segments,
+                                 List<RoadSpan> spans, TerrainSamplingCache cache, PathTerrainField terrain,
+                                 RoadGenerationConfig cfg, StreamsReflowingCompat.SamplingSession streams,
+                                 boolean allowSteepApproach, java.util.function.UnaryOperator<List<RoadSpan>> sections) {
         return TargetYComputation.computeTargetY(level, segments, spans, cache, terrain, cfg, streams,
                 connection, routeBridgeMinWaterDepth(),
                 DetailedRoadGenerationStats::recordProfileWindow, DetailedRoadGenerationStats::recordProfileDp, allowSteepApproach,
                 // 物理选址仍经原入口，剖面内核只消费逐站隧道权限，避免反向依赖采样与几何实现。
                 preview -> RoadSpanProfileOps.excavationMask(
                         segments.stream().map(RoadSegmentPlacement::middlePos).toList(),
-                        PathSpanExtractor.refineTunnelSpans(spans, segments, preview, level, cache)));
+                        sections.apply(PathSpanExtractor.refineTunnelSpans(spans, segments, preview, level, cache))));
     }
 
 
