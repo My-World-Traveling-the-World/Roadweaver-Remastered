@@ -1,5 +1,15 @@
 # RoadWeaver 开发指南与交接
 
+## 2026-12-07 · 0.9.312 模板桥保护缺口落盘
+
+从主仓 `69561dbc` 接手，按交接用本机代理同步后与 `origin/main` 一致。核对旧仓冻结提交 `2c6547a`、0.9.311 构建日志、成品及冻结件散列。
+
+模板桥确认必要桥面受保护时，`ConstructionStationWork` 现在以 `protected-bridge-template` 报告拒建站，由既有区块事务追加 `PROTECTED_GAP` 并刷新施工和地图视图。原桥跨度继续用于安全段。新增 GameTest 经正式区块回填在第 24 站触发拒建，验证原桥跨度、存档缺口、地图断开、受阻区块结案、重复回填保留保护方块及两侧实块通行。
+
+本机 Gradle 8.8 与 JDK 21 统一验证完成，2527 项离线回归零跳过、中止和失败，88 项 GameTest 的 XML 零 failure、error 和 skipped。完整构建 2 分 17 秒成功，Fabric/API 验包及 3 个错误前置包拒绝通过。Python 契约 5 项、证据工具 21 项、旧版 25 个 API 文件和 82 项资源契约均通过。日志为 `build/verification-09312.log`，二进制与测试摘要为 `build/validation312/release.json`。
+
+成品 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.312.jar` 为 7847455 字节，SHA256 为 `f253097686edf975b992f0ff0460b84baea09e034f9a0da77ffb6eaecc5e34c9`，同散列冻结件存入既有隔离审计目录。正式客户端按交接记录为 0.9.160。真实高山、1056、岩浆线及客户端整包验收继续等待用户明确恢复隔离服。
+
 ## 2026-12-07 · 0.9.311 新旧完整流程复核与四处修复
 
 对照旧仓roadweaver的2c6547a与新版16fe039f，核查规划定高、桥隧重分类、完整路幅恢复、发布和区块铺装调用链，确认并修复四处问题。2527项离线回归零跳过、中止和失败，87项GameTest、完整构建、Fabric/API验包及3个错误前置包拒绝通过。Python契约5项、证据21项和旧版25个API文件、82项资源契约通过。正式客户端仍为0.9.160，下一次隔离验收等待用户明确恢复。
