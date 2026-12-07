@@ -175,6 +175,7 @@ class ConstructionStationSequenceTest {
         actual = actual.replace("releaseClaim.accept(i);", "");
         // 模板桥必要桥面拒建与隧道拒建都交回缺口结算，其他世界操作继续对拍。
         actual = replaceOnce(actual, "refusals.putIfAbsent(i, \"protected-bridge-template\"); state.refuse(i);", "");
+        actual = replaceOnce(actual, "refusals.putIfAbsent(i, \"bridge-construction-refused\"); state.refuse(i);", "");
         String protectedRefusal = compact("refusals.putIfAbsent(i, \"protected-tunnel-volume\"); state.refuse(i); state.fail();");
         assertTrue(actual.contains(protectedRefusal));
         actual = actual.replace(protectedRefusal, "");

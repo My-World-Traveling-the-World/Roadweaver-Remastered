@@ -173,6 +173,18 @@ class ConstructionStationWorkTest {
         assertFalse(fixture.state.completed());
     }
 
+    @Test void rejectedProceduralBridgeReportsItsGapAndKeepsLaterStationsBuilding() {
+        var fixture = new Fixture(0);
+        fixture.allowSuccess = true;
+        fixture.rejectProcedural = true;
+        fixture.state.cursor().runAll(fixture.work());
+        assertEquals(Map.of(2, "bridge-construction-refused"), fixture.refusals);
+        assertTrue(fixture.state.refused(2));
+        assertFalse(fixture.claimed.contains(2));
+        assertFalse(fixture.state.completed());
+        assertTrue(fixture.events.contains("apply:9"));
+    }
+
     private static final class Fixture {
         final List<String> events=new ArrayList<>();
         final Map<Integer,String> refusals=new TreeMap<>();
@@ -224,7 +236,7 @@ class ConstructionStationWorkTest {
                         if (i == 1 && blockTemplate) return PlacementResult.BLOCKED;
                         return i == 2 ? PlacementResult.NO_DECK : PlacementResult.PLACED;
                     }
-                    case "proceduralBridge":events.add("procedural:"+args[13]);return allowSuccess && !rejectProcedural;
+                    case "proceduralBridge":events.add("procedural:"+args[13]);return !rejectProcedural;
                     case "tunnel": {
                         int i=(int)args[2];events.add("tunnel:"+i+":"+args[5]);
                         TunnelPlan plan=i==7 && scenicSealConflict ? TunnelPlan.blockedPlan("scenic-seal-conflicts-planned-road")

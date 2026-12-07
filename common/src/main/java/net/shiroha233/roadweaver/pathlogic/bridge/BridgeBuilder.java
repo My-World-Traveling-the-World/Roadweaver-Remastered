@@ -136,7 +136,8 @@ public final class BridgeBuilder {
             BridgeSegmentPlanner.Context context,
             boolean plannedSubmerged
     ) {
-        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.BRIDGE, middle.getX(), middle.getY(), middle.getZ())) return false;
+        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.BRIDGE, middle.getX(), middle.getY(), middle.getZ()))
+            return refuseStation(road, segmentIndex, middle, "great-wall");
         // 宽墩仍由原中心块布置一次。把它和甲板一起裁列会丢失伸出路幅的支撑。
         boolean ownsPier = placePier && context.writes(middle);
         var joins = geometryLine == null ? List.<BlockPos>of() : geometryLine.roadDeckJoins(seg.positions());
@@ -156,7 +157,7 @@ public final class BridgeBuilder {
                     || RoadConstructionSafety.isProtectedExactConstructionBlock(world, deck, road)) {
                 LOGGER.warn("【弯桥接缝补列被保护阻挡】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} pos={} result=protected",
                         road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(deck), deck);
-                return false;
+                return refuseStation(road, segmentIndex, deck, "join-protected-or-height");
             }
         }
         int[] edgeRange = edgeProjectionRange(seg, prev, next);
@@ -172,14 +173,15 @@ public final class BridgeBuilder {
                 ? scenicGlassBlocks(seg, prev, next, deckBlockY, headroom, context) : List.of();
         for (BlockPos at : glassBlocks) {
             if (world.isOutsideBuildHeight(at) || isWallOwned(at)
-                    || RoadConstructionSafety.isProtectedExactConstructionBlock(world, at, road)) return false;
+                    || RoadConstructionSafety.isProtectedExactConstructionBlock(world, at, road))
+                return refuseStation(road, segmentIndex, at, "seal-protected-or-height");
         }
         var surfaceColumns = new java.util.ArrayList<BlockPos>(seg.positions().size());
         for (BlockPos widthPos : seg.positions()) {
             BlockPos deckPos = new BlockPos(widthPos.getX(), deckBlockY, widthPos.getZ());
             if (!context.writes(deckPos)) continue;
             if (RoadConstructionSafety.isProtectedExactConstructionBlock(world, deckPos, road)) {
-                return false;
+                return refuseStation(road, segmentIndex, deckPos, "deck-protected");
             }
             surfaceColumns.add(deckPos.above());
         }
@@ -198,7 +200,7 @@ public final class BridgeBuilder {
                 LOGGER.warn("【弯桥接缝净空拒建】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} first={} columns={} result=headroom_blocked",
                         road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(first), first, localJoins.size());
             }
-            return false;
+            return refuseStation(road, segmentIndex, surfaceColumns.getFirst(), "headroom-blocked");
         }
 
         for (var cell : plannedMappedDeckCells(seg, prev, next, deckBlockY, bridgePhase, palette, joins)) {
@@ -209,7 +211,7 @@ public final class BridgeBuilder {
             if (cell.join() && !world.getBlockState(deckPos).isFaceSturdy(world, deckPos, Direction.UP)) {
                 LOGGER.warn("【弯桥接缝桥板未落块】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} pos={} result=missing_deck",
                         road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(deckPos), deckPos);
-                return false;
+                return refuseStation(road, segmentIndex, deckPos, "join-deck-missing");
             }
         }
         if (!localJoins.isEmpty()) {
@@ -240,6 +242,12 @@ public final class BridgeBuilder {
 
         if (ownsPier) placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette);
         return true;
+    }
+
+    private static boolean refuseStation(RoadData road, int station, BlockPos position, String reason) {
+        LOGGER.warn("【程序桥必要体积拒建】 [ROAD-BRIDGE-REFUSAL] owners={}->{} station={} chunk={} pos={} reason={}",
+                road.ownerA2dKey(), road.ownerB2dKey(), station, new ChunkPos(position), position, reason);
+        return false;
     }
 
     private static void placeStationPier(WorldGenLevel world, RoadData road, BlockPos middle, int deckBlockY,

@@ -198,6 +198,9 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                     boolean placedFallback = access.proceduralBridge( data, seg, middle, prev, next, roadWidth, actualDeckY,
                             deckY, segmentIndex, random, cfg, bridgeRanges, baseYArr, i, bridgeCtx, line);
                     if (!placedFallback) {
+                        // 程序桥的真实断口也要进入持久化缺口，地图与后续借道才能看到断开。
+                        refusals.putIfAbsent(i, "bridge-construction-refused");
+                        state.refuse(i);
                         state.fail();
                         releaseClaim.accept(i);
                         LOGGER.warn("【桥梁站点施工失败】 " + "RoadWeaver bridge segment construction failed road={} segment={} pos={}",

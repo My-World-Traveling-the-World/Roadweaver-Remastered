@@ -25,6 +25,77 @@ import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 public final class BridgeGradeGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void protectedProceduralBridgePersistsItsGapAcrossChunksAndRestart(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(36800, 0, -36800);
+        var chunk = new ChunkPos(origin);
+        var start = new BlockPos(chunk.getMinBlockX() + 3, level.getSeaLevel() + 90, chunk.getMinBlockZ() + 8);
+        var centers = IntStream.rangeClosed(0, 112)
+                .mapToObj(i -> start.offset(i, 0, Math.round(i * 0.4F))).toList();
+        var stations = PathPostProcessor.rasterizeStations(centers, 5);
+        int[] heights = java.util.Collections.nCopies(centers.size(), start.getY()).stream().mapToInt(Integer::intValue).toArray();
+        boolean[] covered = new boolean[centers.size()];
+        java.util.Arrays.fill(covered, true);
+        var bridge = new BridgeSegment(covered, stations, heights);
+        // 弯桥取整接缝需要完整程序桥板，实际入口会在此站跳过模板。
+        int blockedStation = IntStream.range(24, 88).filter(i -> {
+            var line = bridge.getLine(i);
+            var owner = new ChunkPos(line.mapRoadPosition(centers.get(i)));
+            return line.roadDeckJoins(stations.get(i).positions()).stream()
+                    .anyMatch(column -> new ChunkPos(column).equals(owner));
+        }).findFirst().orElseThrow(() -> new AssertionError("夹具须包含程序桥负责的弯桥接缝"));
+        var span = new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.BRIDGE);
+        var road = new RoadData(5, 0, List.of(), List.of(), stations, List.of(span),
+                java.util.Arrays.stream(heights).boxed().toList(), 2391, 2392);
+        var line = bridge.getLine(blockedStation);
+        var middle = centers.get(blockedStation);
+        var obstacle = line.mapRoadPosition(middle).below();
+        var blockedChunk = new ChunkPos(obstacle);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        try {
+            var chunks = RoadShardStorage.addRoads(level, List.of(road));
+            for (long key : chunks) {
+                var part = new ChunkPos(key);
+                level.getChunk(part.x, part.z);
+            }
+            level.setBlock(obstacle, Blocks.BEDROCK.defaultBlockState(), 2);
+            PathFeature.replayLoadedChunk(level, blockedChunk, 41);
+            var saved = RoadShardStorage.loadByFingerprint(level, fingerprint);
+            helper.assertTrue(saved != null && ConstructionSpanMasks.of(saved, 0).protectedGapAt(blockedStation),
+                    "程序桥受阻须把真实断口写入本道路");
+            helper.assertTrue(saved.spans().contains(span), "缺口保留原桥梁工段");
+            helper.assertTrue(RoadMapGeometry.visiblePolylines(saved).size() == 2, "地图须在程序桥缺口断开");
+            for (long key : chunks.stream().sorted().toList().reversed()) {
+                PathFeature.replayLoadedChunk(level, new ChunkPos(key), 41);
+                helper.assertTrue(RoadConstructionLedger.isSettled(level, new ChunkPos(key), fingerprint),
+                        "跨块施工须完成或以真实断口结案");
+            }
+            RoadShardStorage.flushAll(level);
+            RoadConstructionLedger.flush(level);
+            RoadShardStorage.closeConnection(level);
+            RoadConstructionLedger.clearAll();
+            var reopened = RoadShardStorage.loadByFingerprint(level, fingerprint);
+            helper.assertTrue(saved.equals(reopened), "程序桥缺口须经磁盘重读保持");
+            PathFeature.replayLoadedChunk(level, blockedChunk, 41);
+            helper.assertTrue(level.getBlockState(obstacle).is(Blocks.BEDROCK), "重进补建保留实际保护方块");
+            helper.assertTrue(RoadConstructionLedger.isSettled(level, blockedChunk, fingerprint), "重进后须保留拒建结案");
+            var mapped = IntStream.range(0, stations.size()).mapToObj(i -> new RoadSegmentPlacement(
+                    bridge.getLine(i).mapRoadPosition(centers.get(i)),
+                    bridge.getLine(i).mapRoadPositions(stations.get(i).positions()))).toList();
+            var physical = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
+                    mapped, List.of(), road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+            helper.assertTrue(RoadWalkability.walk(level, List.of(physical),
+                            mapped.get(5).middlePos(), mapped.get(12).middlePos()).reached()
+                            && RoadWalkability.walk(level, List.of(physical),
+                            mapped.get(100).middlePos(), mapped.get(107).middlePos()).reached(),
+                    "跨块回填及重进之后，程序桥缺口两侧仍须按实际弯桥列通行");
+        } finally {
+            RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
     public void protectedTemplateDeckPersistsTheBlockedStation(GameTestHelper helper) {
         var level = helper.getLevel();
         var origin = helper.absolutePos(BlockPos.ZERO).offset(34400, 0, -34400);
