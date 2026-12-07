@@ -206,6 +206,38 @@ class InitialMergedRoadValidationTest {
         assertEquals(List.of("repair", "spans", "merged-water", "original-water"), visited);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "repair,true", "spans,true", "data,true",
+            "repair,false", "spans,false", "data,false"
+    })
+    void failedMergeKeepsAValidatedOriginalWhenAvailable(String failureStage, boolean hasOriginal) {
+        System.clearProperty("roadweaver.profileSolver");
+        var original = road(0);
+        var merged = road(1);
+        var malformed = new RoadData(merged.width(), merged.roadType(), merged.materials(),
+                merged.slabMaterials(), merged.roadSegmentList(), merged.spans(), List.of(64),
+                merged.ownerA2dKey(), merged.ownerB2dKey());
+        var visited = new ArrayList<String>();
+        var result = InitialRoutePersistOps.processFinalRoad(null, merged,
+                hasOriginal ? Map.of(InitialPlanLifecycleOps.ownerKey(original), original) : Map.of(),
+                null, Set.of(), new TerrainSamplingCache(), new InitialRoutePersistOps.FinalChecks(
+                        candidate -> {
+                            visited.add("repair");
+                            if (failureStage.equals("repair")) return null;
+                            return failureStage.equals("data") ? malformed : candidate;
+                        },
+                        candidate -> {
+                            visited.add("spans");
+                            return failureStage.equals("spans") ? null : candidate;
+                        },
+                        candidate -> fail("失败合并应回到已终验原路，或者结束本条连接"),
+                        candidate -> fail("失败合并不应继续读取施工体积")), true);
+        if (hasOriginal) assertSame(original, result.road(), "合并失败不能丢掉已可用的道路");
+        else assertNull(result.road(), "没有可用原路时仍须交回规划");
+        assertEquals(failureStage.equals("repair") ? List.of("repair") : List.of("repair", "spans"), visited);
+    }
+
     @Test
     void refinedMergedRoadSkipsOnlyTheRepeatedContinuityRepair() {
         RoadData original = road(0);

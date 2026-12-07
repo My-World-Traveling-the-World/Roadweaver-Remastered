@@ -230,16 +230,9 @@ public final class ParallelOverlapResolver {
                 List.of(connection.from(), connection.to()),
                 Math.max(24, (int) Math.ceil(radius * 1.33D)));
         if (ban.isEmpty()) return null;
-        RoadData candidate;
-        try {
-            candidate = CorridorBan.withScoped(ban,
-                    () -> RoadGenerationService.regenerateRoadWithoutPersist(level, connection));
-        } catch (RuntimeException failure) {
-            LOGGER.warn("【并行道路改线执行失败】 " + "RoadWeaver braid reroute failed primary={} secondary={}",
-                    RoadShardStorage.computeFingerprint(primary),
-                    RoadShardStorage.computeFingerprint(secondary), failure);
-            return null;
-        }
+        // 生成入口已处理普通失败；取消须穿过本层，不能再被重复捕获成无候选。
+        RoadData candidate = CorridorBan.withScoped(ban,
+                () -> RoadGenerationService.regenerateRoadWithoutPersist(level, connection));
         if (candidate == null || candidate.roadSegmentList() == null) {
             // 0.9.028：这一支原来是**静默**返回 null，调用方只会打一句
             // `braid reroute rejected … kept original`，看不出是「A* 无解」还是别的门拦的。

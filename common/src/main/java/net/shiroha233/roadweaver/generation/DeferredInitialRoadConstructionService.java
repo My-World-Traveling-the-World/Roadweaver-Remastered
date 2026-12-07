@@ -31,12 +31,6 @@ public final class DeferredInitialRoadConstructionService {
      * 进度；另用区块边界耗时预算限制连续施工，单块本身仍可能超时。
      */
     private static final int DRAIN_INTERVAL_TICKS = 10;
-    /**
-     * 同一个区块连续采样多少次仍无法结案(既没铺成、也没进台账/终态标记)就
-     * 放弃。没有这条兜底，一组「永远铺不动」的区块会每 10 tick 被重采一次，
-     * 队列再也不前进。
-     */
-    private static final int MAX_DRAIN_ATTEMPTS = 3;
     private static final Map<ServerLevel, State> STATES = new ConcurrentHashMap<>();
     /**
      * 终态:已确认编译计划为空(道路 disc 仅擦边或路线已迁移)、无需任何施工的
@@ -128,7 +122,6 @@ public final class DeferredInitialRoadConstructionService {
             }
             if (isMarkedNoConstructionRequired(level, key) || isComplete(level, key)) {
                 if (state.pending.remove(key)) {
-                    state.attempts.remove(key);
                     return DeferredChunkQueue.Probe.SETTLED;
                 }
                 return DeferredChunkQueue.Probe.WAITING;
@@ -151,38 +144,12 @@ public final class DeferredInitialRoadConstructionService {
         }
         var attempted = new java.util.HashSet<Long>();
         int placed = LoadedChunkRoadBackfill.placeSelectedLoadedChunks(level, loadedForThisDrain, attempted);
-        int settledNow = 0;
-        int abandoned = 0;
-        for (long key : sample) {
-            // 预算等待仍保留队列，不继承尚未发生的施工失败。
-            if (!attempted.contains(key)) { state.pending.hint(key); continue; }
-            if (isMarkedNoConstructionRequired(level, key)
-                    || isComplete(level, key)) {
-                if (state.pending.remove(key)) {
-                    settledNow++;
-                    state.attempts.remove(key);
-                }
-                continue;
-            }
-            int attempts = state.attempts.merge(key, 1, Integer::sum);
-            if (attempts >= MAX_DRAIN_ATTEMPTS) {
-                state.pending.remove(key);
-                state.attempts.remove(key);
-                abandoned++;
-            } else {
-                // 未结案的已加载区块继续尽早重试，但仍与新提示共享额度。
-                state.pending.hint(key);
-            }
-        }
+        int settledNow = state.pending.settle(sample, attempted,
+                key -> isMarkedNoConstructionRequired(level, key) || isComplete(level, key));
         state.completed += settledNow;
         state.cooldownTicks = DRAIN_INTERVAL_TICKS;
-        LOGGER.info("【本轮延迟施工处理结果】 " + "RoadWeaver deferred initial construction drain: pending={} sample={} placed={} settled={} abandoned={}",
-                state.pending.size(), sample.size(), placed, settled + settledNow, abandoned);
-        if (abandoned > 0) {
-            LOGGER.warn("【延迟施工重试耗尽，区块未结案且没有完工台账】 " + "RoadWeaver gave up on {} deferred chunk(s) after {} attempts each; "
-                            + "their plan never settled (nothing placed, no ledger entry, no terminal mark).",
-                    abandoned, MAX_DRAIN_ATTEMPTS);
-        }
+        LOGGER.info("【本轮延迟施工处理结果】 RoadWeaver deferred initial construction drain: pending={} sample={} placed={} settled={}",
+                state.pending.size(), sample.size(), placed, settled + settledNow);
         logDrainedIfIdle(level, state, placed, settledNow);
         return placed;
     }
@@ -192,7 +159,6 @@ public final class DeferredInitialRoadConstructionService {
         LOGGER.info("【延迟施工队列已排空】 " + "RoadWeaver deferred initial construction queue is empty: settled={} lastPlaced={} lastSettled={}",
                 state.completed, placed, settled);
         state.total = 0;
-        state.attempts.clear();
     }
 
     public static void clear(ServerLevel level) {        if (level != null) {
@@ -221,8 +187,6 @@ public final class DeferredInitialRoadConstructionService {
             if (marked.add(key)) newlyMarked++;
             if (state != null) {
                 state.pending.remove(key);
-                // 后续道路可能解标并重入队，不继承旧计划已用掉的重试次数。
-                state.attempts.remove(key);
             }
         }
         if (newlyMarked > 0) {
@@ -311,8 +275,6 @@ public final class DeferredInitialRoadConstructionService {
         private final DeferredChunkQueue pending = new DeferredChunkQueue();
         /** 采样节流（见 {@link #DRAIN_INTERVAL_TICKS}）。 */
         private int cooldownTicks;
-        /** 已采样但还没结案的区块 → 次数（见 {@link #MAX_DRAIN_ATTEMPTS}）。 */
-        private final Map<Long, Integer> attempts = new ConcurrentHashMap<>();
         private int completed;
         private int total;
         private boolean needsRecovery;

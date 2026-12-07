@@ -20,6 +20,61 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DeferredChunkQueueTest {
     @Test
+    void unfinishedConstructionSurvivesRepeatedAttemptsAndSettlesOnlyWhenCompleted() {
+        var queue = pending(1);
+        var complete = new HashSet<Long>();
+        for (int retry = 0; retry < 5; retry++) {
+            var selected = queue.select(key -> BUILDABLE).build();
+            var attempted = new HashSet<Long>();
+            LoadedChunkRoadBackfill.runBackfill(selected, 8, Map.of(0L, "loaded"),
+                    key -> null, complete::contains, (key, chunk) -> LoadedPlacement.NO_PLACEMENT,
+                    null, attempted, null);
+            assertEquals(0, queue.settle(selected, attempted, complete::contains));
+            assertEquals(1, queue.size(), "未结案区块不能在第三次尝试后消失");
+        }
+        var selected = queue.select(key -> BUILDABLE).build();
+        var attempted = new HashSet<Long>();
+        LoadedChunkRoadBackfill.runBackfill(selected, 8, Map.of(0L, "loaded"),
+                key -> null, complete::contains, (key, chunk) -> {
+                    complete.add(key);
+                    return LoadedPlacement.PLACED;
+                }, null, attempted, null);
+        assertEquals(1, queue.settle(selected, attempted, complete::contains));
+        assertTrue(queue.isEmpty());
+    }
+
+    @Test
+    void unresolvedConstructionKeepsItsPlaceWithoutStarvingTheOtherChunks() {
+        var queue = pending(25);
+        var completed = new HashSet<Long>();
+        for (int round = 0; round < 5; round++) {
+            var selected = queue.select(key -> BUILDABLE).build();
+            assertTrue(selected.size() <= DeferredChunkQueue.BUILD_LIMIT);
+            var attempted = new HashSet<>(selected);
+            selected.stream().filter(key -> key != 0L).forEach(completed::add);
+            queue.settle(selected, attempted, completed::contains);
+        }
+        assertEquals(24, completed.size());
+        assertEquals(1, queue.size());
+        assertEquals(List.of(0L), queue.select(key -> BUILDABLE).build());
+    }
+
+    @Test
+    void constructionLeftByTheTimeBudgetIsHintedWithoutPrematureSettlement() {
+        var queue = pending(12);
+        var selected = queue.select(key -> BUILDABLE).build();
+        var settledProbes = new ArrayList<Long>();
+        assertEquals(1, queue.settle(selected, Set.of(0L), key -> {
+            settledProbes.add(key);
+            return true;
+        }));
+        assertEquals(List.of(0L), settledProbes);
+        assertEquals(11, queue.size());
+        assertEquals(List.of(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L),
+                queue.select(key -> BUILDABLE).build());
+    }
+
+    @Test
     void unlockedRoadReturnsOnlyMissingChunksToTheRealQueue(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
         var roads = new ArrayList<net.shiroha233.roadweaver.core.model.RoadData>();
         // 两条路均跨两个区块；每条的首块已经完工，解锁后只应补两个尾块。

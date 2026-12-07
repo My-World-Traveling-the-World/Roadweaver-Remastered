@@ -19,8 +19,13 @@ class ConstructionBudgetWiringTest {
             "手绘生产端口不能丢弃预算等待状态");
         var deferred = methods("generation/DeferredInitialRoadConstructionService.java");
         assertTrue(deferred.get("tick").stream().anyMatch(body -> body.contains(
-            "placeSelectedLoadedChunks(level, loadedForThisDrain, attempted)") && body.contains("!attempted.contains(key)")),
-            "后台调度不能让未尝试区块消费失败次数");
+            "placeSelectedLoadedChunks(level, loadedForThisDrain, attempted)")
+                && body.contains("state.pending.settle(sample, attempted,")),
+            "后台调度必须把真实尝试集合交给队列结案");
+        var settlement = methods("generation/DeferredChunkQueue.java").get("settle").getFirst();
+        assertTrue(settlement.contains("!attempted.contains(key)") && settlement.contains("hint(key)")
+                && settlement.contains("settled.test(key) && remove(key)"),
+            "预算未触达的区块应继续待办，实际结案后才能移除");
     }
     @Test void sharedBridgeProductionUsesSparseIndexWithoutSuppressingDebugPairs() throws Exception {
         var bodies = methods("pathlogic/bridge/BridgeShareService.java").get("inspect");

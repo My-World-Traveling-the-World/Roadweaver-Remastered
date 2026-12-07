@@ -5,8 +5,11 @@ import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import java.util.function.LongFunction;
+import java.util.function.LongPredicate;
 
 final class DeferredChunkQueue {
     static final int BUILD_LIMIT = 8;
@@ -40,6 +43,19 @@ final class DeferredChunkQueue {
 
     synchronized boolean isEmpty() {
         return pending.isEmpty();
+    }
+
+    /** 施工次数不能代替结案结果；未完成的键继续轮转，预算未触达的键优先补回。 */
+    int settle(Collection<Long> selected, Set<Long> attempted, LongPredicate settled) {
+        int completed = 0;
+        for (long key : selected) {
+            if (!attempted.contains(key)) {
+                hint(key);
+            } else if (settled.test(key) && remove(key)) {
+                completed++;
+            }
+        }
+        return completed;
     }
 
     /**

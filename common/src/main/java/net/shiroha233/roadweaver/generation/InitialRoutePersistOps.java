@@ -403,11 +403,8 @@ public final class InitialRoutePersistOps {
                 if (road != null && road.hasOwnerPair() && road != original && !alreadyRefined) {
                     RoadData postJunctionRepair = checks.repair().apply(road);
                     if (postJunctionRepair == null) {
-                        LOGGER.error("【合并后施工连续性无法修复，拒绝该路线】 " + "RoadWeaver rejected initial merged road because construction continuity repair failed owners={} -> {}",
+                        LOGGER.warn("【合并后施工修复没有可用结果，转入原路回退】 RoadWeaver merged construction repair failed owners={} -> {}",
                                 road.ownerA2dKey(), road.ownerB2dKey());
-                        LOGGER.warn("【路线被过滤：合并后施工连续性修复失败】 " + "RoadWeaver route filtered: reason=merged_construction_continuity_repair_failed owners={} -> {}",
-                                road.ownerA2dKey(), road.ownerB2dKey());
-                        return new FinalRoadWork(ownerKey(connectedRoad), null);
                     }
                     road = postJunctionRepair;
                 }
@@ -417,11 +414,8 @@ public final class InitialRoutePersistOps {
                 if (road != null && road != original) {
                     RoadData reconciled = checks.reconcile().apply(road);
                     if (reconciled == null) {
-                        LOGGER.error("【最终跨度协调失败，拒绝初始路线】 " + "RoadWeaver rejected initial merged road during final span reconciliation owners={} -> {}",
+                        LOGGER.warn("【合并后跨度协调没有可用结果，转入原路回退】 RoadWeaver merged span reconciliation failed owners={} -> {}",
                                 road.ownerA2dKey(), road.ownerB2dKey());
-                        LOGGER.warn("【路线被过滤：最终跨度协调失败】 " + "RoadWeaver route filtered: reason=final_span_reconcile_failed owners={} -> {}",
-                                road.ownerA2dKey(), road.ownerB2dKey());
-                        return new FinalRoadWork(ownerKey(connectedRoad), null);
                     }
                     road = reconciled;
                 }
@@ -436,10 +430,11 @@ public final class InitialRoutePersistOps {
                                 road.ownerA2dKey(), road.ownerB2dKey(), repairedIndex);
                     }
                 }
-                if (!validation.valid() && "full-width-clearance-conflict".equals(validation.reason())
-                        && original != null && original != road && RoadDataValidator.validateForPublication(original).valid()) {
-                    LOGGER.warn("【路口改写争用完整路幅，保留已终验原路】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{} station={} pos={} detail={}",
-                            road.ownerA2dKey(), road.ownerB2dKey(), validation.index(), validation.position(), validation.detail());
+                if (!validation.valid() && original != null && original != road
+                        && RoadDataValidator.validateForPublication(original).valid()) {
+                    LOGGER.warn("【合并结果未通过发布检查，沿用已终验原路】 [ROAD-PUBLISH-FALLBACK] owners={}->{} reason={} station={} pos={} detail={}",
+                            original.ownerA2dKey(), original.ownerB2dKey(), validation.reason(),
+                            validation.index(), validation.position(), validation.detail());
                     road = original;
                     validation = RoadDataValidator.validateForPublication(original);
                 }

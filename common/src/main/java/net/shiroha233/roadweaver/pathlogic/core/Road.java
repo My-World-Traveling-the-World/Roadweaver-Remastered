@@ -705,10 +705,18 @@ public final class Road {
                         candidate -> {
                             if (!RoadDataValidator.validateForPublication(candidate).valid()
                                     || !RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)) return false;
-                            PathFinalizeOps.refreshPlanningSnapshot(level, connection,
-                                    candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
-                            return FinalRoadWaterValidator.validate(level, candidate, cache, streams).safe()
-                                    && FinalRoadStructureValidator.validate(level, connection, candidate, cache, streams).safe();
+                            boolean accepted = false;
+                            try {
+                                PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                                        candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+                                accepted = FinalRoadWaterValidator.validate(level, candidate, cache, streams).safe()
+                                        && FinalRoadStructureValidator.validate(level, connection, candidate, cache, streams).safe();
+                                return accepted;
+                            } finally {
+                                // 候选的结构快照已切换；失败回退几何时同步恢复原路走廊。
+                                if (!accepted) PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                                        qualityInput.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+                            }
                         });
             }
             // 流体、结构和洞口修复可能改动首稿，最终返回与发布前再验完整路幅的三维争用。

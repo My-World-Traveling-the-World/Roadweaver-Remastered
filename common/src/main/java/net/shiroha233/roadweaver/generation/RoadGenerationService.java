@@ -111,8 +111,7 @@ public final class RoadGenerationService {
      * {@code ConfigService} 取配置，{@code PathfindingCostConfig.snapshot()}
      * 会把线程作用域里的那条禁令取进本次请求。</p>
      *
-     * <p>任何失败都返回 {@code null}，调用方据此保留原路（退化为 0.9.017 行为），
-     * 绝不因为「改道不成功」把一条路丢掉。</p>
+     * <p>改线失败返回 {@code null} 供调用方保留原路；任务取消继续向上传递。</p>
      */
     public static RoadData regenerateRoadWithoutPersist(ServerLevel level, StructureConnection conn) {
         if (level == null || conn == null) return null;
@@ -126,6 +125,8 @@ public final class RoadGenerationService {
             return new Road(level, conn, featureConfig, genConfig,
                     net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.forConnection(level, conn))
                     .generateRoad(false);
+        } catch (CancellationException cancelled) {
+            throw cancelled;
         } catch (RuntimeException failure) {
             LOGGER.warn("【并行道路改线无法重建，保留原路线】 " + "RoadWeaver braid reroute could not regenerate {}->{}; keeping the original route",
                     conn.from(), conn.to(), failure);
