@@ -33,6 +33,7 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathlogic.validation.DryRoadCutStampSafety;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
@@ -58,7 +59,9 @@ final class EarlyTunnelProfileRecovery {
         if (timing != null) timing.addSpanExtraction(elapsed);
         Road.LOGGER.info("【路线跨度提取阶段结果】 RoadWeaver route stage=span_extraction connection={}->{} spans={} {}",
                 owner.connection.from(), owner.connection.to(), spans.size(), RoadSpanProfileOps.summarizeSpans(spans));
-        Supplier<RoadProfileRecovery.Profile> initial = () -> finish(context, segments, spans, UnaryOperator.identity(), true);
+        // 旧流程直接携带物理桥段调坡；去桥试算只服务于显式 DP 的断面候选比较。
+        boolean previewBridges = ProfileSolverMode.fromProperty() == ProfileSolverMode.DP;
+        Supplier<RoadProfileRecovery.Profile> initial = () -> finish(context, segments, spans, UnaryOperator.identity(), previewBridges);
         if (!automatic) return initial.get();
         var raw = data(template, segments, spans, segments.stream().map(station -> station.middlePos().getY()).toList());
         return recover(initial, () -> variants(context, raw), variant -> {

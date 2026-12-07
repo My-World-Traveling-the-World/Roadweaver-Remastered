@@ -47,13 +47,14 @@ class ModeDpBridgeTest {
     // ── 开关 ─────────────────────────────────────────────────────────────
 
     @Test
-    void 默认开关是观测模式() {
-        assertEquals(ModeDpBridge.Mode.AB, ModeDpBridge.mode(),
-                "默认必须是 AB（观测），绝不能默认 ON —— 没真机证据就替换等于开无验收的门");
+    void 默认关闭额外桥隧观测() {
+        System.clearProperty("roadweaver.modeDp");
+        ModeDpBridge.resetForTest();
+        assertEquals(ModeDpBridge.Mode.OFF, ModeDpBridge.mode());
     }
 
     @Test
-    void 开关能识别off与on() {
+    void 开关能识别off与on及ab() {
         System.setProperty("roadweaver.modeDp", "off");
         ModeDpBridge.resetForTest();
         assertEquals(ModeDpBridge.Mode.OFF, ModeDpBridge.mode());
@@ -61,14 +62,17 @@ class ModeDpBridgeTest {
         System.setProperty("roadweaver.modeDp", "on");
         ModeDpBridge.resetForTest();
         assertEquals(ModeDpBridge.Mode.ON, ModeDpBridge.mode());
+
+        System.setProperty("roadweaver.modeDp", "ab");
+        ModeDpBridge.resetForTest();
+        assertEquals(ModeDpBridge.Mode.AB, ModeDpBridge.mode());
     }
 
     @Test
-    void 非法开关值回落观测而不是关闭() {
+    void 非法开关值关闭额外观测() {
         System.setProperty("roadweaver.modeDp", "乱写的值");
         ModeDpBridge.resetForTest();
-        assertEquals(ModeDpBridge.Mode.AB, ModeDpBridge.mode(),
-                "非法值回落到 AB 而不是 OFF —— 观测是批 2 唯一的证据来源，不该被一个拼写错误关掉");
+        assertEquals(ModeDpBridge.Mode.OFF, ModeDpBridge.mode());
     }
 
     // ── 逐站模式 → 跨度 ───────────────────────────────────────────────────
@@ -173,6 +177,8 @@ class ModeDpBridgeTest {
 
     @Test
     void 观测遇到空输入不抛异常() {
+        System.setProperty("roadweaver.modeDp", "ab");
+        ModeDpBridge.resetForTest();
         // 生产里 terrainY 理论上不会空，但观测层绝不能成为新的崩溃点
         ModeDpBridge.observe(null, null, null, null, null, null, null, "t");
         ModeDpBridge.observe(new int[0], null, null, null, null, null, null, "t");

@@ -422,6 +422,10 @@ public final class TargetYComputation {
                     connection == null ? "?" : connection.from(),
                     connection == null ? "?" : connection.to());
         }
+        // 未开启对照或回写时，直接交付已完成的道路，不为诊断扫描既有道路和保护掩码。
+        if (!ProfileAbObserver.enabled() && ModeDpBridge.mode() == ModeDpBridge.Mode.OFF
+                && !ModeDpBridge.writebackEnabled()) return out;
+
         // S4：在同样的物理约束下让联合 DP 自己重新决定桥/隧道/地面。
         // groundBanned 喂的是「这里不能铺地面」这条物理事实（水面 / 已有公路 / 保护区），
         // **不喂**旧版判出来的桥/隧道选择 —— 否则 DP 只是在复现旧决策。
@@ -458,7 +462,7 @@ public final class TargetYComputation {
         //
         // 为什么先观测：S7 第 2 级的通过标准是「旧判定判出的每座必须的桥，
         // 新解也判了（召回率 100%）」，而这个数字只能在真实存档上量。
-        // 开关：-Droadweaver.modeDp=ab（默认）/ off。
+        // 开关：-Droadweaver.modeDp=ab / off（默认）。
         // 禁地面来源已改为「水面 + 保护区」两条独立物理事实（见 GroundBanSources），
         // isCrossing 只作对照 —— 这样 DP 判出的桥才不是「复述旧判定」。
         // ── 跨度回写求解（批 2 收尾 / 用户在 2026-11-15 拍板方案 A）──────

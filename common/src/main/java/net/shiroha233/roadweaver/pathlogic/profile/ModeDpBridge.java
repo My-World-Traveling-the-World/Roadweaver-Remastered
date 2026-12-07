@@ -56,8 +56,8 @@ import org.slf4j.LoggerFactory;
  *
  * <h2>开关</h2>
  * <pre>
- * -Droadweaver.modeDp=ab   只观测（默认）
- * -Droadweaver.modeDp=off  完全不跑（省 CPU）
+ * -Droadweaver.modeDp=ab   只观测
+ * -Droadweaver.modeDp=off  完全不跑（默认）
  * -Droadweaver.modeDp=on   已解析但<b>仍未接决策</b>：当前与 ab 一样只观测，
  *                          不回写 spans，也不会主动抛错
  * </pre>
@@ -88,7 +88,7 @@ public final class ModeDpBridge {
     public enum Mode {
         /** 完全不跑。 */
         OFF,
-        /** 只观测、只记日志（默认）。 */
+        /** 只观测、只记日志。 */
         AB,
         /** 用 DP 结果替换旧判定（未实现）。 */
         ON
@@ -97,20 +97,18 @@ public final class ModeDpBridge {
     private ModeDpBridge() {
     }
 
-    /** 读开关。默认 {@link Mode#AB}。 */
+    /** 读开关。默认关闭额外对照求解，显式 ab/on 才启用。 */
     public static Mode mode() {
         Mode cached = CURRENT;
         if (cached != null) return cached;
         String raw = System.getProperty(PROPERTY, "");
         Mode parsed;
-        if ("off".equalsIgnoreCase(raw)) {
-            parsed = Mode.OFF;
-        } else if ("on".equalsIgnoreCase(raw)) {
+        if ("on".equalsIgnoreCase(raw)) {
             parsed = Mode.ON;
-        } else {
-            // 未设 / 非法值 ⇒ AB。选 AB 而不是 OFF：观测只多花一次 O(n·W) 的 DP，
-            // 但它是批 2 唯一的证据来源。
+        } else if ("ab".equalsIgnoreCase(raw)) {
             parsed = Mode.AB;
+        } else {
+            parsed = Mode.OFF;
         }
         CURRENT = parsed;
         return parsed;

@@ -697,7 +697,8 @@ public final class Road {
                 spans = rd.spans();
                 targetY = rd.targetY();
             }
-            if (automatic && !legacyProfile) {
+            // 去抖只比较局部备选，失败会交回原路，旧版调坡同样可以使用。
+            if (automatic) {
                 RoadData qualityInput = rd;
                 rd = RoadRouteQualityImprover.improve(qualityInput,
                         candidate -> RoadPathCalculator.rebuildRoadDataFromProfile(qualityInput, candidate, level, cache, connection),
