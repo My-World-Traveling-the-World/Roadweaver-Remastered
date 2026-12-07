@@ -1,8 +1,6 @@
 /* 文件职责：装饰规划器。 */
 package net.shiroha233.roadweaver.decoration.system;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
@@ -10,13 +8,11 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.decoration.types.DistanceSignDecoration;
-import net.shiroha233.roadweaver.decoration.types.FallbackLanternDecoration;
 import net.shiroha233.roadweaver.decoration.types.LamppostDecoration;
 import net.shiroha233.roadweaver.decoration.types.LanternPostDecoration;
 import org.slf4j.Logger;
@@ -105,9 +101,8 @@ public final class DecorationPlanner {
         if (distanceIntervalStation) {
             boolean left = random.nextBoolean();
             BlockPos shifted = findRoadsideLampBase(world, placePos, ortho, sideOffset, left, middlePositions);
-            // A roadside lamp must be supported beside the road at the road
-            // height. Never fall back to WORLD_SURFACE_WG: on a cliff or
-            // raised road that creates floating or under-road lamps.
+            // 路灯基座按道路高度在路侧寻找支撑，避免按地表重算后悬空或落到高架路下。
+
             if (shifted == null) return;
             // 跨回填去重:同一底座坐标只放一次路灯,避免 backfill 反复铺装
             // 导致的密集堆叠。O(1) 内存查询,无 CPU 负担。
@@ -130,13 +125,7 @@ public final class DecorationPlanner {
         }
     }
 
-    /** 在当前区块内寻找接近计划高度且有支撑的路灯座，避免灯落入峡谷或占据路面。
- *
-     * Finds the nearest supported lamp base in the current chunk, beside the
-     * road and close to its planned Y level. This handles road edges where
-     * the terrain drops away without placing a lamp in the ravine or on the
-     * road surface itself.
-     */
+    /** 在当前区块内寻找接近计划高度且有支撑的路灯座，避免灯落入峡谷或占据路面。 */
     private static BlockPos findRoadsideLampBase(WorldGenLevel world,
                                                   BlockPos roadPos,
                                                   Vec3i ortho,

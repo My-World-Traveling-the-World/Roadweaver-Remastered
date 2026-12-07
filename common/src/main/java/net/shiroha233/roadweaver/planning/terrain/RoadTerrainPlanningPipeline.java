@@ -42,11 +42,8 @@ public final class RoadTerrainPlanningPipeline {
             try {
                 return fullRegion.plan(request);
             } catch (FullRegionUnavailableException unavailable) {
-                // A local repair is strictly conflict-centered. Falling back
-                // to the corridor adapter here would discard the circular
-                // mask and rescan the entire endpoint-to-endpoint rectangle.
-                // Refuse that broad fallback; the caller can move the route
-                // to its bounded candidate phase instead.
+                // 局部修复保持以冲突为中心的圆域；广域走廊候选交由调用方的后续阶段处理。
+
                 InitialGenerationProgressTracker.setBackend(
                         sampler.backendName(), sampler.deviceName(), fallbackReason(unavailable));
                 throw unavailable;

@@ -83,7 +83,15 @@ class RouteEvidenceWiringTest {
     @Test
     void realValidationCallsUseFinalResultsBehindTheExactDiagnosticGate() throws Exception {
         var unit = parse("pathlogic/core/Road.java");
-        var calls = calls(unit, "RoadBuildEvidence.validation");
+        var calls = new ArrayList<>(calls(unit, "RoadBuildEvidence.validation"));
+        assertEquals(2, calls.size());
+        only(calls(unit, "RoadStructureFinalizer.finish"));
+        var structure = parse("pathlogic/core/RoadStructureFinalizer.java");
+        var structureCall = only(calls(structure, "RoadBuildEvidence.validation"));
+        var structureArguments = ((MethodInvocationTree) structureCall.getLeaf()).getArguments();
+        assertEquals("structureValidation.safe()", structureArguments.get(4).toString());
+        assertEquals("structureValidation.reason()", structureArguments.get(5).toString());
+        calls.add(1, structureCall);
         assertEquals(3, calls.size());
         assertEquals(List.of("\"final-water\"", "\"final-structure\"", "\"validated\""),
                 calls.stream().map(p -> ((MethodInvocationTree)p.getLeaf()).getArguments().get(3).toString()).toList());

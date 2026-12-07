@@ -32,7 +32,6 @@ final class LifecycleWorkerPool extends ThreadPoolExecutor {
         @Override protected void done() { created.remove(this); }
     }
 
-
     LifecycleWorkerPool(int core, int maximum, long keepAlive, TimeUnit unit,
                         BlockingQueue<Runnable> queue, ThreadFactory factory) {
         super(core, maximum, keepAlive, unit, queue, factory);

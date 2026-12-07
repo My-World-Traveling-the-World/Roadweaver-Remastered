@@ -1,49 +1,25 @@
 /* 文件职责：路口修剪 —— 副线接到主线后，把多余的头尾裁掉、把跨度标记搬对。 */
 package net.shiroha233.roadweaver.postprocess;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.map.MapPatchService;
-import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
-import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.runtime.RoadLifecycle;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
 import static net.shiroha233.roadweaver.postprocess.EndpointApproachConnector.*;
-import static net.shiroha233.roadweaver.postprocess.JunctionConnector.*;
 
 // 仍留在其它同包类里的常量、类型与工具。
 import static net.shiroha233.roadweaver.postprocess.RoadSnapService.*;
-import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
-import static net.shiroha233.roadweaver.postprocess.EndpointApproachConnector.*;
-import static net.shiroha233.roadweaver.postprocess.JunctionConnector.*;
 import static net.shiroha233.roadweaver.postprocess.EndpointConnectOps.*;
 
 /**
@@ -58,8 +34,6 @@ import static net.shiroha233.roadweaver.postprocess.EndpointConnectOps.*;
  * 跨度区间会跟着错位 —— 所以每次裁剪都要同步重映射 span，
  * 否则会出现「路面是桥、标记说普通路」这种施工错配。</p>
  *
- * <p>本类是从 1832 行的 {@code RoadSnapService} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class JunctionTrimOps {
     public static RoadData tryConnect(RoadData primary,
@@ -107,10 +81,8 @@ public final class JunctionTrimOps {
             }
         }
 
-        // A later road may join any earlier completed road when one of its
-        // endpoints follows that road closely. Requiring a shared structure
-        // owner left parallel duplicate roads even though their geometry was
-        // already a safe T-junction candidate.
+        // 次路端点实际贴合任何已完成主路时均可形成T形接驳，不要求两路共有结构所有者。
+
         RoadData atStart = tryConnectEndpoint(primary, primarySpecial, secondary, secondarySpecial,
                 snapTarget, runs, true, RoadData.NO_OWNER_2D, null);
         RoadData atEnd = tryConnectEndpoint(primary, primarySpecial, secondary, secondarySpecial,
@@ -246,17 +218,7 @@ public final class JunctionTrimOps {
                 || "shared-endpoint".equals(mode) || "endpoint-corridor".equals(mode);
     }
 
-    /** 裁掉路口之后完全叠在主路上的尾站时同步裁高度和跨度；带复用/锚点元数据或校验失败则保留原候选。
- *
-     * After a secondary road is attached to a primary, its rebuilt segment list
-     * can still end with stations that lie on top of the primary corridor past
-     * the junction. Find the trailing run of stations whose x/z sits on the
-     * primary, keep everything up to its first station (the junction) and drop
-     * the rest — segments, target heights and spans are cut together. Never
-     * trims a tail that carries NETWORK_REUSE / JUNCTION_ANCHOR spans, never
-     * drops below the minimum route length, and keeps the original candidate
-     * (WARN) whenever the trimmed result would not validate.
-     */
+    /** 按实际交汇站点裁去次路重复尾段并保留连接元数据。 */
     public static RoadData trimSecondaryTailAtJunction(RoadData primary, RoadData candidate, String mode) {
         if (primary == null || candidate == null || !isEndpointAttachmentMode(mode)) return null;
         List<RoadSegmentPlacement> priSegs = primary.roadSegmentList();
@@ -278,8 +240,8 @@ public final class JunctionTrimOps {
             }
             junction--;
         }
-        // No terminal overlap on the primary (or a single junction station):
-        // nothing pressing on the primary, nothing to trim.
+        // 末端没有主路重叠或只剩一个接点时，无须裁切。
+
         if (junction >= n - 1 || n - junction < 2) return null;
         if (junction + 1 < 5) {
             LOGGER.warn("【裁切后站数不足，保留次路尾段】 " + "RoadWeaver kept secondary tail: trimming would leave too few segments "
@@ -304,8 +266,8 @@ public final class JunctionTrimOps {
             if (maxIndex > junction) {
                 if (span.type() == SpanType.NETWORK_REUSE
                         || span.type() == SpanType.JUNCTION_ANCHOR) {
-                    // Junction metadata in the tail: trimming would cut the
-                    // anchor the rest of the route depends on. Keep as-is.
+                    // 尾段包含其它路段依赖的路口锚，保留该锚。
+
                     LOGGER.debug("【路口跨度越过裁切点，保留次路尾段】 " + "RoadWeaver kept secondary tail: junction span {} extends past "
                             + "junction {}", span.type(), junction);
                     return null;
@@ -364,14 +326,7 @@ public final class JunctionTrimOps {
                 constructionLength, networkReuseStationCount(normalized)));
     }
 
-    /** 记录合流坐标及双方目标高程，便于定位路口错台；不以日志替代实际坡差校验。
- *
-     * Logs the exact X/Z where a secondary road is attached to a primary road
-     * and both roads' target heights at that junction. This makes a staircase
-     * or height-mismatch at a road crossing directly traceable: a large
-     * |roadY delta| plus a short anchor window is what produces the visible
-     * step at the intersection.
-     */
+    /** 记录合流坐标及双方目标高程，便于定位路口错台；不以日志替代实际坡差校验。 */
     public static void logJunctionConnection(RoadData primary, RoadData secondary,
                                               JunctionCandidate junction,
                                               boolean sharedAtStart) {

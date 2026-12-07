@@ -1,6 +1,4 @@
-/* 文件职责：只读当前生成区域的水面、水深和覆顶，保留当前生成区域的访问边界。
- * 批1台账「待删（批1）」所覆盖的保留输入，与 RoadConstructionSafety 一起提供施工水体判据。
- */
+/* 文件职责：读取施工水体证据，供路段水域判定复用。 */
 package net.shiroha233.roadweaver.pathlogic.grade;
 
 import net.minecraft.core.BlockPos;

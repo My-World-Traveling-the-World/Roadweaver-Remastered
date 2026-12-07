@@ -1,7 +1,6 @@
 /* 文件职责：按世界路径路由道路 ChunkPos 存储，并保留旧文件存储门面的对外语义。 */
 package net.shiroha233.roadweaver.persistence.files;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
@@ -138,6 +137,11 @@ public final class RoadFileStorage {
 
     public static RoadChunkChanges replaceRoads(ServerLevel level, Collection<RoadReplacement> replacements) {
         return isOverworld(level) ? store(level).replaceRoads(replacements) : RoadChunkChanges.EMPTY;
+    }
+
+    public static RoadChunkChanges commitJunction(ServerLevel level, RoadData expectedDonor,
+                                                   RoadData donor, RoadData secondary) {
+        return isOverworld(level) ? store(level).commitJunction(expectedDonor, donor, secondary) : RoadChunkChanges.EMPTY;
     }
 
     public static boolean hasAnyRoad(ServerLevel level) {

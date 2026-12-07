@@ -1,23 +1,18 @@
 /* 文件职责：对道路路径执行精确高度修正、平滑与桥梁后处理。 */
 package net.shiroha233.roadweaver.postprocess;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.postprocess.SplineHelper.CurveMode;
 import net.shiroha233.roadweaver.postprocess.SplineHelper.Vec2d;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 
 import java.util.*;
 import java.util.function.BiConsumer;
 
-import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWaterLike;
 import static net.shiroha233.roadweaver.postprocess.SplineHelper.*;
 import static net.shiroha233.roadweaver.postprocess.BridgeMaskTool.*;
 
@@ -139,21 +134,7 @@ public final class PathPostProcessor {
     }
 
     /**
-     * 形状取证日志（0.9.021，O-09 / R-01 / R-10 的最小实现）。
-     *
-     * <p>把「原始 A* 折线」与「后处理产物」各测一次 {@link SawtoothMetric}，写成一行。
-     * 这是<b>抖动第一次变成可离线判定</b>的地方 —— 在此之前全仓没有任何生产日志字段在量
-     * 横向摆动（{@code route QUALITY} 的 {@code holes/widthVar/gradeP95/spacing} 都看不到），
-     * 所以「抖动有没有好转」只能靠人眼。</p>
-     *
-     * <p>一行里同时给出两个关键判据：</p>
-     * <ul>
-     *   <li>{@code flipsPer100} 前后对比 ⇒ 平滑改动到底削掉了多少振荡；</li>
-     *   <li>{@code legP50} ⇒ <b>顺便把 R-01 的形态定案做掉</b>：接近步距(8) 是「楼梯型」，
-     *       明显大于 2×步距(16) 是「缓弯型」。这正是 01 与 02 两路分析争执的那个前提。</li>
-     * </ul>
-     *
-     * <p>开关：{@code -Droadweaver.shapeDiag=false} 关掉（默认开，一条路一行）。</p>
+     * 比较原始与后处理路径的局部横向翻转率和腿长，每路输出一行形状诊断，可用roadweaver.shapeDiag关闭。
      */
     static void logShape(String stage, List<BlockPos> rawPath,
                          List<RoadSegmentPlacement> produced, int gridStep) {

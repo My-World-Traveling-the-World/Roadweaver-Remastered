@@ -1,10 +1,8 @@
 /* 文件职责：手绘路线「提交施工」的服务端流程：校验 → 落数据 → 入队强制加载与铺装。 */
 package net.shiroha233.roadweaver.route;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import java.util.ArrayList;
 import java.util.List;
-import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -225,8 +223,6 @@ public final class RouteBuildService {
             LOGGER.warn("预置手绘路径失败，将退回 A* 搜索", t);
         }
     }
-
-
 
     /**
      * 提供「(x,z) → 地面高度」的回调，供 {@link RouteSmoother} 让路段贴地。

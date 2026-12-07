@@ -1,8 +1,6 @@
 /* 文件职责：批量构建规划区域的精确量化地形场，不依赖粗地形瓦片。 */
 package net.shiroha233.roadweaver.pathfinding.terrain.region;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.core.Holder;
@@ -24,7 +22,6 @@ import java.util.Objects;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -101,10 +98,8 @@ public final class AccurateTerrainRegionSampler {
             if (sample == null) {
                 heights[index] = (short) seaLevel;
                 oceanFloors[index] = (short) seaLevel;
-                // The rectangular array is only an internal storage envelope.
-                // Do not query biome/terrain metadata outside the circular
-                // request mask; those cells remain inert defaults and are
-                // rejected by AccurateTerrainRegion.contains().
+                // 矩形数组仅承载数据，圆域外保留默认值，由contains排除，避免额外地形与生物群系查询。
+
                 biomes[index] = null;
                 continue;
             }

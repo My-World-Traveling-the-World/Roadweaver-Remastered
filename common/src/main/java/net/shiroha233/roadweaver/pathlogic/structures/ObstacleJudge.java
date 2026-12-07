@@ -1,74 +1,19 @@
 /* 文件职责：路径障碍判定：三种严格度的「这一格能不能过」（已验证建筑 / 规划障碍 / 村庄群），以及诊断用的碰撞盒与描述。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import it.unimi.dsi.fastutil.longs.LongSet;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.longs.LongSets;
-import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
-import net.minecraft.world.level.levelgen.structure.Structure;
-import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.TicketType;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.minecraft.world.level.levelgen.structure.StructurePiece;
-import net.minecraft.world.level.levelgen.structure.StructureStart;
-import net.minecraft.util.Unit;
-import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.core.Holder;
-import net.minecraft.world.level.levelgen.structure.StructureSet;
-import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
-import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
-import net.minecraft.core.registries.Registries;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.generation.InitialGenManager;
-import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.search.StructurePredictor;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PathCorridorBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
 
 // 仍留在其它同包类里的常量与工具（包内可见），静态导入后方法体不用改 —— 纯搬迁。
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
@@ -92,8 +37,6 @@ import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceS
  * 新仓已补进三个寻路器（见各 pathfinder 的调用点），但这段历史要留着，
  * 免得有人以为「配置了就一定生效」。</p>
  *
- * <p>本类是从 1485 行的 {@code StructureAvoidanceService} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class ObstacleJudge {
     /** 读取本次求解实际激活的快照，避免用另一个线程刚发布的版本做复用凭据。 */
@@ -242,11 +185,7 @@ public final class ObstacleJudge {
         return owned == null ? null : owned.collisionBox();
     }
 
-    /** 端点道路可进入村庄空地，实际路面将触及已确认建筑体素前停止。
- *
-     * Lets endpoint roads enter village open space, then stops immediately
-     * before their exact footprint would touch a real building block.
-     */
+    /** 端点道路可进入村庄空地，实际路面将触及已确认建筑体素前停止。 */
     public static List<RoadSegmentPlacement> stopAtVillageBuilding(ServerLevel level,
                                                                    StructureConnection connection,
                                                                    List<RoadSegmentPlacement> segments) {
@@ -285,12 +224,7 @@ public final class ObstacleJudge {
                 level, minX, minZ, maxX, maxZ, radius);
     }
 
-    /** 结构端点允许接近所属结构；最终体积触楼时裁在安全站，而非直接丢弃整条连接。
- *
-     * Structure-to-structure roads are allowed to enter their endpoint
-     * structures. If the final construction volume reaches the real building,
-     * stop at the last safe station instead of rejecting the whole connection.
-     */
+    /** 结构端点允许接近所属结构；最终体积触楼时裁在安全站，而非直接丢弃整条连接。 */
     public static List<RoadSegmentPlacement> stopAtEndpointBuilding(ServerLevel level,
                                                                     StructureConnection connection,
                                                                     List<RoadSegmentPlacement> segments) {

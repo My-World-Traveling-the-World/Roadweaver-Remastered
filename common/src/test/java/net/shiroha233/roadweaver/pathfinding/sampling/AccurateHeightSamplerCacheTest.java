@@ -16,20 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * C/D 阶段回归：精确高度采样器的缓存必须留得住"一条路 + 相邻若干条路"的足迹。
- *
- * <p>真机症状：{@code final validation filling missing terrain columns:
- * totalColumns=29333 missingColumns=6439}。根因不是算法，而是按 shard 计算的容量
- * （旧值 1024/16=64 chunk、32768/16=2048 列）小于一条路的足迹，预取完立刻被挤出，
- * 同一批列被反复重采。本测试用一个计数后端把"重采"变成可断言的事实：</p>
- *
- * <ul>
- *   <li>同一批列请求两次，后端只能被真正调用一次；</li>
- *   <li>先取一个目标 chunk，再访问数百个其它 chunk 制造 shard 竞争，目标 chunk
- *       仍然命中缓存（旧容量下会被挤出）；</li>
- *   <li>{@link AccurateHeightSampler#sampleByChunk} 对同一 chunk 的多列只取整块一次，
- *       且每个请求列都能拿到值。</li>
- * </ul>
+ * 以计数后端验证精确地形缓存复用，包括重复请求、分片容量竞争，以及同块多列只读整块一次。
  */
 final class AccurateHeightSamplerCacheTest {
 

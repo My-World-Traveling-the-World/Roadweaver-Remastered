@@ -1,8 +1,6 @@
 /* 文件职责：把度量、拓扑、几何三层串成一条端到端流水线。 */
 package net.shiroha233.roadweaver.pipeline;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;

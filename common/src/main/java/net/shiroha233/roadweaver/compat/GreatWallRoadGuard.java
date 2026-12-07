@@ -1,8 +1,6 @@
 /* 文件职责：道路侧访问长城只读守卫的唯一入口。 */
 package net.shiroha233.roadweaver.compat;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -109,8 +107,8 @@ public final class GreatWallRoadGuard {
                 LOGGER.warn("【长城保护调用失败，本次拒绝施工以保护墙体】 " + "Great Wall road guard call failed ({}); failing closed to protect the wall",
                         failure.toString());
             }
-            // The wall mod is present but its guard is broken. Treat the target as protected;
-            // silently returning false here is how a road could demolish a wall after a bad API call.
+            // 长城模组已安装但保护查询故障时，将目标视为受保护，避免查询失败后拆掉长城。
+
             return true;
         }
     }
@@ -123,7 +121,7 @@ public final class GreatWallRoadGuard {
             if (stopped) firstHit();
             return stopped;
         } catch (Throwable failure) {
-            // Preserve the caller's requested radius instead of silently shrinking it.
+            // 保留调用方要求的查询半径。
             return true;
         }
     }

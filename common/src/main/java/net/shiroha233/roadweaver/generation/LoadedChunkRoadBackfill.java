@@ -1,8 +1,6 @@
 /* 文件职责：已加载区块的道路被动回填 —— 每次限量，刻意不主动加载区块。 */
 package net.shiroha233.roadweaver.generation;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
@@ -10,7 +8,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.generation.DeferredInitialRoadConstructionService;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.pathlogic.PathFeature;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
@@ -92,13 +89,7 @@ public final class LoadedChunkRoadBackfill {
         return verified;
     }
 
-    /** 新路回填只处理调用方给定的已加载区块，不扩大范围或请求加载。
- *
-     * Replays a newly completed route into chunks that are already FULL.
-     * This is deliberately exact: it never expands the set and never asks the
-     * chunk source to load anything, so manual routes do not defeat the
-     * no-force-load policy.
-     */
+    /** 对已加载的道路影响块执行有预算的即时补建，剩余块由延迟队列继续。 */
     public static int placeLoadedRoad(ServerLevel level, RoadData road) {
         if (level == null || road == null || road.roadSegmentList().isEmpty()) return 0;
         Set<Long> routeChunks = new LinkedHashSet<>();
@@ -200,6 +191,8 @@ public final class LoadedChunkRoadBackfill {
                         || DeferredInitialRoadConstructionService.isConstructionComplete(level, new ChunkPos(key)),
                 (key, chunk) -> replayTimed(level, key, chunk), verified, attempted,
                 new ConstructionTimeBudget(System::nanoTime));
+        // 延迟队列按轮到次数轮转；手绘持票任务仍把依赖等待与真正施工区分开。
+        if (attempted != null && verified == null) attempted.addAll(pass.deferred());
         long replayDoneAt = CHUNK_TIMINGS ? System.nanoTime() : 0;
         if (!pass.noConstruction().isEmpty()) {
             DeferredInitialRoadConstructionService.markNoConstructionRequired(level, pass.noConstruction());
@@ -242,7 +235,8 @@ public final class LoadedChunkRoadBackfill {
         }
     }
 
-    record BackfillPass(int loaded, int processed, int placed, List<Long> noConstruction, int fullLookups) {}
+    record BackfillPass(int loaded, int processed, int placed, List<Long> noConstruction,
+                        int fullLookups, Set<Long> deferred) {}
 
     @FunctionalInterface
     interface Replay<T> {
@@ -269,6 +263,7 @@ public final class LoadedChunkRoadBackfill {
         int loaded = 0, processed = 0, placed = 0, fullLookups = 0;
         int limit = Math.max(1, budget);
         List<Long> noConstruction = new ArrayList<>();
+        Set<Long> deferred = new HashSet<>();
         for (long key : keys) {
             if (processed >= limit || (processed > 0 && timeBudget != null && timeBudget.exhausted())) break;
             if (knownLoaded == null) fullLookups++;
@@ -289,7 +284,7 @@ public final class LoadedChunkRoadBackfill {
                 case PLACED -> placed++;
                 case EMPTY_PLAN -> noConstruction.add(key);
                 case NO_PLACEMENT -> { /* 保留重试资格，不能把失败记成空计划。 */ }
-                case DEFERRED -> { /* 禁用/读盘/编译故障不是施工尝试，不消费队列放弃次数。 */ }
+                case DEFERRED -> deferred.add(key);
             }
             processed++;
         }
@@ -299,7 +294,8 @@ public final class LoadedChunkRoadBackfill {
                 if (settled.test(key)) verified.add(key);
             }
         }
-        return new BackfillPass(loaded, processed, placed, List.copyOf(noConstruction), fullLookups);
+        return new BackfillPass(loaded, processed, placed, List.copyOf(noConstruction), fullLookups,
+                Set.copyOf(deferred));
     }
 
     public static int placeLoadedSpawnChunks(ServerLevel level, int radiusChunks) {
@@ -354,13 +350,7 @@ public final class LoadedChunkRoadBackfill {
         return expanded;
     }
 
-    /** 保留短期回填重试窗口，覆盖道路晚发布及区块稍后达到FULL的情况。
- *
-     * A road can be persisted after a player already entered its chunk, or a
-     * previously partial chunk can become FULL without a player movement.
-     * Keep a small retry window rather than treating one unchanged position as
-     * permanently constructed.
-     */
+    /** 保留短期回填重试窗口，覆盖道路晚发布及区块稍后达到FULL的情况。 */
     private record PlayerBackfillState(long chunkKey, long retryAfterNanos) {
     }
 }

@@ -1,7 +1,5 @@
-/* 文件职责：将 Minecraft density function DAG 编译为 OpenCL 可执行的紧凑多根图。 */
+/* 文件职责为将Minecraft密度函数图编译为OpenCL可执行的紧凑多根图。 */
 package net.shiroha233.roadweaver.pathfinding.sampling.opencl;
-
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,7 +24,7 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.core.registries.BuiltInRegistries;
 
 /**
- * Minecraft density graph 到 OpenCL 节点表的编译器。
+ * 将Minecraft密度函数图编译为OpenCL节点表。
  */
 public final class DensityGraphCompiler {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
@@ -137,9 +135,8 @@ public final class DensityGraphCompiler {
     }
 
     private int compileUncached(DensityFunction function) {
-        // Tectonic keeps its invert node outside Minecraft's density-function
-        // registry. Handle it by implementation name so RoadWeaver remains
-        // optional when Tectonic is not installed.
+        // Tectonic反转节点位于原版注册表之外，按实现名适配以保留可选依赖。
+
         Integer extensionNode = compileExtension(function);
         if (extensionNode != null) {
             return extensionNode;

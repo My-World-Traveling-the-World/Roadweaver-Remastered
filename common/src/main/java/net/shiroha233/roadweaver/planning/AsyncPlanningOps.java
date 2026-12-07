@@ -1,83 +1,35 @@
 /* 文件职责：异步规划编排 —— 分批、逐轮推进、收尾与日志。 */
 package net.shiroha233.roadweaver.planning;
-
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps;
-import net.shiroha233.roadweaver.pathlogic.structures.PrepareTiming;
-import net.minecraft.world.level.Level;
-import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.MinecraftServer;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.ModConfig;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.core.model.ConnectionStatus;
-import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadSpan;
-import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.core.model.StructureInfo;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.generation.IdleRoadGenerationService;
-import net.shiroha233.roadweaver.map.MapPatchService;
-import net.shiroha233.roadweaver.persistence.WorldDataProvider;
-import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.planning.ComponentConnector;
-import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
-import net.shiroha233.roadweaver.planning.path.SharedEndpointPathReuse;
-import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
-import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingActivities;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingBounds;
-import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
-import net.shiroha233.roadweaver.network.ServerMapPlanningActivityBridge;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.search.StructureIndexService;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
-import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.util.ComputeService;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 
-// 仍留在同包其它类里的常量与工具。
-import static net.shiroha233.roadweaver.planning.RoadPlanningService.*;
-import static net.shiroha233.roadweaver.planning.ConflictWindowOps.*;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.pathlogic.structures.PrepareTiming;
+import net.shiroha233.roadweaver.persistence.WorldDataProvider;
+import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
+import net.shiroha233.roadweaver.planning.RoadPlanningService.AdaptivePlanState;
+import net.shiroha233.roadweaver.planning.RoadPlanningService.AdaptiveRound;
+import net.shiroha233.roadweaver.planning.RoadPlanningService.AsyncPlanningTiming;
+import net.shiroha233.roadweaver.planning.RoadPlanningService.PlannedRegionResult;
+import net.shiroha233.roadweaver.planning.RoadPlanningService.TerrainPlannedRegionResult;
+import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
+import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
+import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import net.shiroha233.roadweaver.util.ComputeService;
+
+import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
 import static net.shiroha233.roadweaver.planning.PlanningBoundsOps.*;
 
-/**
- * 异步规划编排。
- *
- * <h2>它在编排什么</h2>
- * <p>规划不是「一次算完全部」，而是<b>分轮</b>推进：先发一批候选、算完看结果、
- * 再决定下一轮要不要做（{@code planRectRound} / {@code planRectRounds} /
- * {@code finishAdaptivePlan}）。这样玩家能看到进度，也不会一口气卡死主线程。</p>
- *
- * <h2>★ 轮次是自适应的</h2>
- * <p>每轮之后看「还有没有值得继续的候选」：全都被拒了就提前收尾，
- * 而不是死板跑满 {@code maxRounds}。判断依据是候选的接受率与剩余预算。</p>
- *
- * <h2>★ 日志以轮为单位</h2>
- * <p>{@code logAsyncPlanning} 每轮打一行（轮次 / 候选数 / 接受数 / 耗时）。
- * 排障时看的是这张逐轮表，而不是最后的总数 —— **总数看不出是哪一轮掉下来的**。</p>
- *
- * <p>本类是从 2204 行的 {@code RoadPlanningService} 里<b>纯搬迁</b>出来的，
- * 轮次判据与预算一字未改（含缩进）。</p>
- */
+/** 编排异步矩形规划与已过滤连接的交付。 */
 public final class AsyncPlanningOps {
     public static CompletableFuture<Void> planRectAsync(ServerLevel level, int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ) {
         return planRectAsync(
@@ -139,7 +91,7 @@ public final class AsyncPlanningOps {
         // 红线：coreBounds 永远完整枚举 —— 收窄只作用在外扩的 margin 上，候选矩形恒包含 core。
         final AdaptiveCandidateBounds.CandidateGuard guard = AdaptiveCandidateBounds.guard(coreBounds);
         if (guard.tripped()) {
-            LOGGER.warn("【异步规划前置条件未满足】 {} ({})", guard.describe(), guard.coreAloneExceedsCap()
+            RoadPlanningService.LOGGER.warn("【异步规划前置条件未满足】 {} ({})", guard.describe(), guard.coreAloneExceedsCap()
                     ? "core 自身面积已超 cap，几何上无法压进；余量落到 MARGIN_FLOOR，core 仍完整枚举（红线）"
                     : "余量已收窄到能落进 cap；core 仍完整枚举（红线）");
         }
@@ -173,9 +125,8 @@ public final class AsyncPlanningOps {
         if (startupProgress) {
             // 每次扩域显式发布轮次，界面不把重新规划误认成阶段乱跳。
             InitialGenerationProgressTracker.beginPlanningRound(state.rounds());
-            // Structure discovery is one bounded startup work item. The
-            // connection count is published once the topology pass has a
-            // stable snapshot, before terrain sampling takes over the HUD.
+            // 结构发现作为一项有界开局工作，拓扑快照稳定后发布连接数，再交地形采样阶段。
+
             InitialGenerationProgressTracker.setPlanningTilePlan(
                     1, "discovering_structures");
         }
@@ -191,19 +142,19 @@ public final class AsyncPlanningOps {
                 if (!ThreadPoolManager.isEpoch(epoch)) return new PlannedRegionResult(List.of());
                 ArrayList<BlockPos> points = new ArrayList<>();
                 HashSet<Long> seenPos = new HashSet<>();
-                collectStructurePointsInto(
+                RoadPlanningService.collectStructurePointsInto(
                         level,
                         candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3],
                         points, seenPos);
                 for (StructureConnection c : existingSnapshot) {
                     BlockPos f = new BlockPos(c.from().getX(), 0, c.from().getZ());
                     BlockPos t = new BlockPos(c.to().getX(), 0, c.to().getZ());
-                    if (isPlanningEndpointAllowed(level, f)
+                    if (RoadPlanningService.isPlanningEndpointAllowed(level, f)
                             && inRect2d(f, candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
                         long kf = PlanningUtils.pos2dKey(f);
                         if (seenPos.add(kf)) points.add(f);
                     }
-                    if (isPlanningEndpointAllowed(level, t)
+                    if (RoadPlanningService.isPlanningEndpointAllowed(level, t)
                             && inRect2d(t, candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
                         long kt = PlanningUtils.pos2dKey(t);
                         if (seenPos.add(kt)) points.add(t);
@@ -230,6 +181,7 @@ public final class AsyncPlanningOps {
                         existingInRect.add(c);
                         if (edgeTouchesRect(c, coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3])
                                 && c.status() != ConnectionStatus.COMPLETED
+                                && c.status() != ConnectionStatus.FILTERED
                                 && c.status() != ConnectionStatus.PROTECTED_GAP
                                 && c.status() != ConnectionStatus.FAILED
                                 && PlannedPathCache.find(
@@ -242,7 +194,7 @@ public final class AsyncPlanningOps {
                     }
                 }
 
-                List<StructureConnection> primaryEdges = planPrimaryEdges(level, points, cfg0);
+                List<StructureConnection> primaryEdges = RoadPlanningService.planPrimaryEdges(level, points, cfg0);
                 if (primaryEdges.isEmpty() && existingInRect.isEmpty()) return new PlannedRegionResult(List.of());
 
                 primaryEdges = primaryEdges.stream()
@@ -394,7 +346,7 @@ public final class AsyncPlanningOps {
         state.roadsExpanded += Math.max(1, roadsOutside);
         int fromMargin = round.margin();
         state.expand();
-        LOGGER.info("【规划边界按路线越界情况扩大】 " + "[PLAN-ADAPTIVE] expand round={} margin={} fromMargin={} toMargin={} roadsOutside={} "
+        RoadPlanningService.LOGGER.info("【规划边界按路线越界情况扩大】 " + "[PLAN-ADAPTIVE] expand round={} margin={} fromMargin={} toMargin={} roadsOutside={} "
                         + "maxOvershoot={} fromBounds=[{},{} -> {},{}] toBounds=[{},{} -> {},{}]",
                 state.rounds(), state.margin(), fromMargin, state.margin(), roadsOutside,
                 AdaptiveCandidateBounds.maxOvershoot(bounds, roadBounds),
@@ -433,25 +385,25 @@ public final class AsyncPlanningOps {
         AdaptiveCandidateBounds.Rect initial = AdaptiveCandidateBounds.initial(coreBounds);
         AdaptiveCandidateBounds.Rect expanded =
                 AdaptiveCandidateBounds.boundsWithMargin(coreBounds, state.margin());
-        LOGGER.info(
+        RoadPlanningService.LOGGER.info(
                 "【异步规划各阶段与发布耗时】 " + "RoadWeaver async planning timing: dimension={} coreBounds=[{},{} -> {},{}] candidateBounds=[{},{} -> {},{}] structures={} connections={} topologyMs={} structureSnapshotsMs={} terrainPlanningMs={} terrainQueueMs={} terrainSnapshotPrepMs={} terrainCoreMs={} terrainTailMs={} publishMs={} totalMs={} success={}",
                 level.dimension().location(), coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3],
                 expanded.minX(), expanded.minZ(), expanded.maxX(), expanded.maxZ(),
                 state.structures(), timing.connectionCount,
-                nanosToMillis(timing.topologyNanos), nanosToMillis(timing.snapshotNanos),
-                nanosToMillis(timing.terrainNanos),
-                nanosToMillis(timing.terrainQueueNanos), nanosToMillis(timing.terrainSnapshotPrepNanos),
-                nanosToMillis(timing.terrainCoreNanos),
-                nanosToMillis(timing.terrainTailNanos),
-                nanosToMillis(timing.publishNanos),
-                elapsedMillis(timing.startedAt), failure == null);
+                RoadPlanningService.nanosToMillis(timing.topologyNanos), RoadPlanningService.nanosToMillis(timing.snapshotNanos),
+                RoadPlanningService.nanosToMillis(timing.terrainNanos),
+                RoadPlanningService.nanosToMillis(timing.terrainQueueNanos), RoadPlanningService.nanosToMillis(timing.terrainSnapshotPrepNanos),
+                RoadPlanningService.nanosToMillis(timing.terrainCoreNanos),
+                RoadPlanningService.nanosToMillis(timing.terrainTailNanos),
+                RoadPlanningService.nanosToMillis(timing.publishNanos),
+                RoadPlanningService.elapsedMillis(timing.startedAt), failure == null);
         if (prepTiming != null && prepTiming.ran()) {
-            LOGGER.info("【规划快照阶段耗时明细】 " + "[PLAN-SNAPSHOT-BREAKDOWN] {}", prepTiming.describe());
+            RoadPlanningService.LOGGER.info("【规划快照阶段耗时明细】 " + "[PLAN-SNAPSHOT-BREAKDOWN] {}", prepTiming.describe());
         }
         // 0.9.060（②/④）：coreDiag= 核心区对角线、marginRatio= 相对余量比例、
         // margin= 未守卫的请求余量、guardTripped= 面积守卫是否触发、finalMargin= 守卫后余量；
         // appliedMargin= 多轮扩张后真正生效的余量（旧 margin= 字段的口径，改名以免和上面撞名）。
-        LOGGER.info("【自适应规划边界和扩展轮次汇总】 " + "[PLAN-ADAPTIVE] initialBounds=[{},{} -> {},{}] expanded=[{},{} -> {},{}] "
+        RoadPlanningService.LOGGER.info("【自适应规划边界和扩展轮次汇总】 " + "[PLAN-ADAPTIVE] initialBounds=[{},{} -> {},{}] expanded=[{},{} -> {},{}] "
                         + "roadsExpanded={} expandedRounds={} structures={} connections={} "
                         + "{} appliedMargin={} capMargin={}",
                 initial.minX(), initial.minZ(), initial.maxX(), initial.maxZ(),

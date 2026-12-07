@@ -1,48 +1,12 @@
 /* 文件职责：手绘路线的施工优先级。 */
 package net.shiroha233.roadweaver.route;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.server.level.ServerLevel;
 
 /**
- * **手绘路线施工的"最高优先级"状态**（★ 2026-09-26 任务 C）。
- *
- * <h2>要解决什么</h2>
- * 用户真机日志实证：提交手绘路线后，施工被**暂停了 98 秒**才真正开始。
- * <pre>
- *   11:29:36  手绘路线已提交施工（4 段）
- *   11:29:48  runtime work paused for foreground recovery cooldown
- *   11:29:53  runtime work paused for player interaction priority   ← 暂停
- *   ⋯⋯ 60 秒没有任何 resume ⋯⋯
- *   11:30:43  coarse planning timing: samples=252525 samplingMs=164155  ← 后台粗规划
- *   11:31:14  route PLANNED_OK（手绘的 8 条连接）← 才开始
- * </pre>
- *
- * <p>根因：{@code RoadGenerationService.tick} 开头就是
- * <pre>
- *   if (RuntimeLoadPolicy.pauseScheduling()) return;
- * </pre>
- * 于是「为性能让路」的暂停**把玩家主动点的施工也一起停了**。
- * 这是设计缺陷：后台自动规划可以等（用户口径 10~20 分钟都能接受），
- * 但玩家点了施工正盯着屏幕。</p>
- *
- * <h2>用户要求</h2>
- * <blockquote>
- *   「手动道路优先级最高」<br>
- *   「建完为止　超长路线分段提交防止彻底卡死」
- * </blockquote>
- *
- * <h2>本类做什么</h2>
- * 只记录「当前有多少条手绘连接待施工/在施工」这一个事实，
- * 供 {@code RoadGenerationService} 判断是否豁免暂停、是否给足 worker。
- * <b>不持有队列、不做调度</b> —— 调度逻辑仍在那一个地方。
- *
- * <h2>线程</h2>
- * 写入在服务端线程（tick / submit），读取也在服务端线程；
- * 但仍用并发结构，避免任何边界下的可见性问题。
+ * 记录待施工与施工中的手绘连接数，供调度器优先推进玩家提交的工作。状态由并发集合维护。
  */
 public final class PlayerRoutePriority {
 

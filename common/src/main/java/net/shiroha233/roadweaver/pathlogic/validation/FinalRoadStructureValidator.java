@@ -1,8 +1,6 @@
 /* 文件职责：落盘前对每条路做结构层面的最终校验（借用体积规划遍历全部列）。 */
 package net.shiroha233.roadweaver.pathlogic.validation;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
@@ -25,7 +23,6 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.BitSet;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
@@ -34,9 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 
@@ -113,16 +108,7 @@ public final class FinalRoadStructureValidator {
                 && validate(snapshot, candidate, context).safe() ? candidate : null;
     }
 
-    /** 先预取体积遍历会触及的全部列；密集覆盖按块、稀疏部分按列，避免校验中反复世界采样。
- *
-     * Final structure validation must not discover a cache miss after entering
-     * the volume walk. Prefetch the road's actual footprint columns. The CPU
-     * backend samples whole chunks into the shared chunk cache, so a column
-     * requested here becomes reusable by every later road in the same region
-     * (and by the volume walk itself via the chunk-derived sample). Columns
-     * are therefore fetched per chunk when a chunk is sufficiently covered,
-     * and the sparse remainder is filled column-by-column.
-     */
+    /** 从共享地形缓存补齐最终体积校验所缺的列。 */
     private static Map<Long, AccurateHeightSample> prefetchMissingValidationColumns(
             RoadData road, AccurateHeightSampler sampler) {
         if (road.roadSegmentList() == null || road.roadSegmentList().isEmpty()) return Map.of();
@@ -150,13 +136,8 @@ public final class FinalRoadStructureValidator {
         if (DetailedRoadGenerationStats.routeTiming() != null) {
             DetailedRoadGenerationStats.routeTiming().addMissingColumns(positions.size(), missing.size());
         }
-        // Group the missing columns by chunk. A chunk that needs several
-        // columns is fetched whole: the CPU backend caches the full chunk, so
-        // the volume walk and every later road in that chunk hit the shared
-        // cache instead of resampling thousands of isolated columns. Sparse
-        // chunks (a handful of columns) keep the cheap column path. Both paths
-        // derive heights from the same NoiseChunk sampler, so the values are
-        // identical — this changes caching only, never geometry.
+        // 按区块聚合缺样列，密集请求复用整块CPU缓存，稀疏请求沿用逐列采样；两者均使用同一噪声采样定义。
+
         java.util.Map<Long, List<BlockPos>> byChunk = new java.util.LinkedHashMap<>();
         java.util.Map<Long, Integer> footprintByChunk = new java.util.LinkedHashMap<>();
         List<BlockPos> sparse = new ArrayList<>();
@@ -304,28 +285,7 @@ public final class FinalRoadStructureValidator {
     }
 
     /**
-     * 0.8.365 (S3): which swept volumes count as the road body for structure
-     * avoidance.
-     *
-     * <p>Falling caps are now validated. They always had a dedicated, more
-     * permissive test in the visitor below ({@code findFallingCapCollision}:
-     * it only reports a collision for a {@code REMOVABLE} structure voxel and
-     * returns {@code null} as soon as it meets a {@code SOLID} one, matching the
-     * runtime scan which simply stops at solid rock). That branch was dead
-     * because this guard excluded the caps first, so a falling cap that would
-     * delete part of a building passed planning and only failed during
-     * construction as {@code protected-falling-cap}. Planning and construction
-     * now use the same bands: both derive them from
-     * {@code AboveColumnClearer.fallingCapStartY/EndY} with the same surface Y
-     * and clear height.</p>
-     *
-     * <p><b>2026-11-15</b>：{@code SHOULDER} 这个种类已从
-     * {@code RoadConstructionVolumePlanner.Kind} 里删除 ——
-     * 路肩本来就不建（{@code SegmentPaver} 原文「Road shoulders are intentionally
-     * disabled」，{@code RoadConstructionSafety.gradeShoulders} 全仓无调用方），
-     * 而本校验器是体积规划的唯一消费方、又把这个种类直接排除，
-     * 等于让 Planner 每站白算两侧各 5 列的水系查询与地形采样。
-     * 现在源头不再产出，这里的排除分支也随之消失。</p>
+     * 定义结构检查覆盖的路体体积，包含与施工相同高度带的落块清理。落块扫描遇实岩即停止，仅报告会被移除的建筑体素。
      */
     static boolean isRoadBodyVolume(RoadConstructionVolumePlanner.Kind kind) {
         return switch (kind) {
@@ -336,13 +296,7 @@ public final class FinalRoadStructureValidator {
         };
     }
 
-    /** 所有内部已确认建筑碰撞均标记明确不铺站，不能仅处理首个碰撞而漏掉侧列。
- *
-     * Retains an otherwise usable route while marking every internal verified
-     * building collision as an explicit unpaved station. Final construction
-     * checks the complete swept volume, so handling only the first collision
-     * can leave an adjacent shoulder or falling-cap collision unprotected.
-     */
+    /** 仅对已确认实物建筑保留保护缺口。 */
     public static RoadData retainVerifiedBuildingGaps(ServerLevel level,
                                                       StructureConnection connection,
                                                       RoadData road,
@@ -415,8 +369,8 @@ public final class FinalRoadStructureValidator {
         for (int[] range : ranges) {
             for (int i = range[0]; i <= range[1]; i++) gapMask[i] = true;
         }
-        // Bridge decks / crossings / tunnels inside a ramp window keep their
-        // engineered heights: they anchor the ramp instead of being lowered.
+        // 接坡窗口内的桥、跨水和隧道保留工程高度，作为接坡锚点。
+
         boolean[] frozen = gapMask.clone();
         for (RoadSpan span : road.spans()) {
             if (span == null || span.type() == null) continue;
@@ -447,9 +401,8 @@ public final class FinalRoadStructureValidator {
             if (Math.max(leftY, rightY) - seat <= 1) continue;
             int descent = Math.max(leftY, rightY) - seat;
             int window = Math.max(8, Math.min(48, descent + 2));
-            // Seat the whole unpaved gap plus both edges; the ramps then pull
-            // the surrounding ordinary stations down onto the seat at most one
-            // block per station (prefer-cut: nothing is ever raised).
+            // 缺口及两侧铺面坐落到共同高度，邻接普通站按每站最多一格向下接坡。
+
             for (int i = gapStart; i <= gapEnd; i++) profile[i] = seat;
             profile[left] = seat;
             profile[right] = seat;
@@ -460,13 +413,8 @@ public final class FinalRoadStructureValidator {
             changed = true;
         }
         if (!changed) return road;
-        // Acceptance: every processed gap must have its two pavement edges
-        // seated onto one height, and the affected region (ramp windows plus
-        // one boundary pair) must be free of >1-block ordinary steps. A
-        // descent that could not fit its ramp window pushes its remaining
-        // cliff just past the window — this check catches exactly that and
-        // keeps the original profile, so the caller's failure path hands the
-        // route to the topology fallback instead of persisting a cliff.
+        // 缺口两缘须同高，接坡窗口及相邻边界须满足普通站坡限；无法容纳的落差保留原剖面交由调用方回退。
+
         int stepsAfter = ordinaryHeightSteps(profile, gapMask, affectedStart - 1, affectedEnd + 1);
         boolean allSeated = true;
         for (int[] range : ranges) {
@@ -493,15 +441,7 @@ public final class FinalRoadStructureValidator {
                 road.ownerA2dKey(), road.ownerB2dKey());
     }
 
-    /** 两遍限幅只降低非冻结站并接到缺口边高程，不修改桥、隧道、跨越及缺口锚点。
- *
-     * Forces [from..to] into a ≤1-block-per-station ramp that meets
-     * {@code seat} at the window edge adjoining the gap. Two clamping passes
-     * (outward from the seat, then back) leave every adjacent difference ≤ 1
-     * while only ever lowering a station: the high side descends onto the
-     * seat, the low side keeps its profile. Frozen stations (gap, bridge
-     * decks, crossings, tunnels) are anchors and are never modified.
-     */
+    /** 将普通站按坡限接到缺口统一座面，保留工程跨度锚点。 */
     private static int[] rampOntoSeat(int[] profile, int from, int to, int seat,
                                       boolean[] frozen) {
         int start = Math.max(0, from);
@@ -518,9 +458,9 @@ public final class FinalRoadStructureValidator {
         return profile;
     }
 
-    /** 局部坡差使用与结构校验相同的普通相邻规则，缺口邻接豁免不能扩大到整个窗口。
- * Same adjacent-pair rule as RoadDataValidator (gap-adjacent pairs exempt),
-     * evaluated over [from..to] clamped to the profile. */
+    /**
+     * 普通邻站坡差沿用RoadDataValidator规则，仅豁免缺口相邻边，检查范围裁到有效剖面。
+     */
     private static int ordinaryHeightSteps(int[] profile, boolean[] gapMask, int from, int to) {
         int steps = 0;
         int start = Math.max(1, from);

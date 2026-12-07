@@ -17,16 +17,7 @@ import java.util.Locale;
 import java.util.Optional;
 
 /**
- * Lightweight startup checkpoint; expensive terrain data is stored separately.
- *
- * <p>0.8.355：由「两态标记」升级为「阶段 + 进度断点」。旧版只有
- * {@code state=ACTIVE|COMPLETED}，崩溃后重启只能判定「未完成」，于是
- * {@code InitialGenManager.begin()} 会从头重跑整个开局流程（真机：1024 区块下
- * 道路 10 小时起步，玩家崩溃即全部白做）。现在额外记录 {@code phase / done / total}，
- * 重启时可跳过已完成的阶段、只补未完成的连接。</p>
- *
- * <p><b>向后兼容</b>：{@code schema=1} 的旧文件仍可读，此时 {@link ResumePoint#phase()}
- * 为空，调用方按「从头开始」处理，行为与本版之前完全一致。</p>
+ * 保存轻量开局阶段与连接进度，昂贵地形缓存独立落盘。兼容schema=1文件，其空阶段由调用方按旧格式恢复。
  */
 public final class InitialGenerationCheckpointStore {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
@@ -141,14 +132,10 @@ public final class InitialGenerationCheckpointStore {
     // 三次采样服务端线程**全部**卡在同一处：
     //
     //   at Files.newBufferedReader / WindowsNativeDispatcher.CreateFile0   ← 磁盘 IO
-    //     at InitialGenerationCheckpointStore.hasCompleted(:89) / isActive(:60)
-    //     at InitialGenManager.shouldRunInitialGeneration(:210-211)
-    //     at RoadPlanningReadinessIndex.adoptCompletedInitialCoverage(:374)
-    //     at RoadPlanningReadinessIndex.requestRegion(:76)
-    //     at ChunkyRoadAwareCoordinator.startWholeSelectionWhenReadyLocked(:219)
+
     //
     // 调用规模：Chunky 每 tick 遍历 3190 个 region，每个 region 走
-    // requestRegion → adoptCompletedInitialCoverage → shouldRunInitialGeneration，
+
     // 而后者**连续读两次盘**（hasCompleted + isActive）。且
     // adoptCompletedInitialCoverage 的 `isActive() || shouldRunInitialGeneration()`
     // 短路顺序把读盘排在前面，于是**每个 region 都必然读盘**后才 return false。
@@ -315,7 +302,7 @@ public final class InitialGenerationCheckpointStore {
         try {
             FileStorageIO.writeStringAtomic(path(level), String.join("\n", lines) + "\n");
         } catch (IOException failure) {
-            // Checkpoint failure must not abort startup; the warning exposes the gap.
+            // 检查点故障记录告警，保留开局继续启动的机会。
             LOGGER.warn("写入开局道路预热检查点失败: {}", path(level), failure);
         } finally {
             // ★ 0.8.401：所有写入口（begin / recordProgress / markCompleted）都经此处，

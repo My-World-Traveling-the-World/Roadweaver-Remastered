@@ -1,8 +1,6 @@
 /* 文件职责：编译并执行单个世界生成设置对应的 OpenCL 精确高度程序。 */
 package net.shiroha233.roadweaver.pathfinding.sampling.opencl;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
@@ -42,15 +40,13 @@ import org.slf4j.LoggerFactory;
 final class OpenCLAccurateProgram implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final int HEIGHT_PARALLEL_LANES = 64;
-    /** 设备分配失败只做有限次拆分，避免驱动持续拒绝时无限重试。
- * Allow only a bounded number of adaptive splits per GPU request. Once the
-     *  driver keeps rejecting device allocation, splitting further only burns
-     *  time; the remaining work must fall back to the CPU sampler. */
+    /**
+     * 单次GPU请求仅允许有限次拆批，驱动持续拒绝时交由CPU完成剩余采样。
+     */
     private static final int MAX_ADAPTIVE_SPLITS = 10;
-    /** 小批仍分配失败时停止继续二分，避免拆到单列反复刷错。
- * Below this many columns a recoverable allocation failure is treated as a
-     *  dead device rather than a too-large request, so we stop halving instead
-     *  of recursing down to 1+1 and spamming the log. */
+    /**
+     * 小批量仍分配失败时停止二分，避免递归到单列反复报错。
+     */
     private static final int MIN_RECOVERABLE_BATCH = 4;
 
     private final DensityGraphProgram graph;
@@ -208,13 +204,7 @@ final class OpenCLAccurateProgram implements AutoCloseable {
         return result;
     }
 
-    /** 历史精确GPU入口只重试失败子批；保留实现不等于开启当前生产精确GPU。
- *
-     * Samples one column batch and retries only the failing sub-batch when the
-     * driver rejects a device allocation. The old code invalidated the whole
-     * OpenCL runtime on -61, causing every remaining precise sample to fall
-     * back to CPU even though smaller GPU allocations would work.
-     */
+    /** 历史精确GPU入口只重试失败子批；保留实现不等于开启当前生产精确GPU。 */
     private void samplePositionBatchAdaptive(OpenCLRuntime runtime,
                                               List<ColumnRequest> columns,
                                               int latticePoints,
@@ -248,11 +238,8 @@ final class OpenCLAccurateProgram implements AutoCloseable {
                     System.nanoTime() - startedAt, System.nanoTime() - batchStartedAt,
                     heights.kernelNanos()));
         } catch (Throwable failure) {
-            // The OpenCL buffers scale with the number of CHUNKS (per-chunk
-            // lattice/scratch), not with the number of columns. Splitting by
-            // column left the same chunk set intact, so a single oversized
-            // buffer still exceeded maxAllocation. Split by CHUNK so the
-            // per-chunk buffer actually shrinks and the request fits the GPU.
+            // 临时缓冲按区块数量增长，按区块拆批才能真正减小单次分配。
+
             if (!isRecoverableAllocationFailure(failure)
                     || batchChunks.size() <= 1
                     || remainingSplits <= 0) {
@@ -661,10 +648,8 @@ final class OpenCLAccurateProgram implements AutoCloseable {
                                                    int interpolatorCount,
                                                    int latticePointsPerChunk,
                                                    int chunkCount) {
-        // The scratch buffer uses the largest work-item count across every
-        // kernel stage, not just the parallel height lanes. Ignoring the
-        // lattice/preliminary/aquifer stages under-estimated the buffer, let a
-        // batch through the "fits device" check, and then clCreateBuffer -61'd.
+        // 临时缓冲按所有内核阶段的最大工作项数分配，覆盖格点、初步密度、含水层和高度阶段。
+
         int maxParallelItems = Math.max(parallelWorkItems,
                 Math.max(latticeWorkItems, Math.max(preliminaryWorkItems, aquiferWorkItems)));
         long parallelScratchBytes = Math.multiplyExact(
@@ -687,9 +672,8 @@ final class OpenCLAccurateProgram implements AutoCloseable {
                 ? (long) (device.globalMemoryBytes() * 0.80D) / 3L
                 : 512L * 1024L * 1024L;
         long usefulParallelismLimit = Math.max(262_144L, Math.multiplyExact((long) latticeWorkItems, 2L));
-        // Parallel height is worth it only when its real scratch fits the
-        // device. Otherwise fall back to the serial 1-lane height kernel, whose
-        // scratch is far smaller and can still keep precise sampling on GPU.
+        // 仅在真实临时缓冲可容纳时并行求高度，否则改用单通道高度内核以降低显存需求。
+
         return parallelWorkItems <= usefulParallelismLimit
                 && parallelScratchBytes <= perBufferCap
                 && parallelScratchBytes + latticeBytes <= globalBudget;

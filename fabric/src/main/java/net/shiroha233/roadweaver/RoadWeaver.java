@@ -1,8 +1,6 @@
 /* 文件职责：RoadWeaver 模组主类（Fabric）：注册入口，把平台实现挂到 common 的契约上。 */
 package net.shiroha233.roadweaver;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
@@ -44,27 +42,27 @@ public class RoadWeaver implements ModInitializer {
         // 这里能看到的是**运行时真实读取路径** —— 走 API 还是退回反射。
         ServerLifecycleEvents.SERVER_STARTED.register(server ->
                 LOGGER.info("【服务端跨模组负载信号接入状态】 " + "RoadWeaver {}", LoadSignalBridge.describeResolution()));
-        
+
         WorldDataAttachment.registerWorldDataAttachment();
-        
+
         ConfigService.load();
         LOGGER.info("【道路配置加载完成】 " + "Configuration loaded");
-        
+
         StructureRegistryFabric.register();
         LOGGER.info("【道路结构类型注册完成】 " + "Structure types registered");
-        
+
         RoadFeatureRegistry.register();
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
                 MapAccessCommand.register(dispatcher));
-        
+
         MapNetworkFabric.registerServerReceivers();
 
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             MapNetworkFabric.syncMapAccess(handler.player);
             MapNetworkFabric.syncMapWorld(handler.player);
         });
-        
+
         ServerPlanningHooks.register();
     }
 }

@@ -14,37 +14,24 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import org.junit.jupiter.api.Test;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 
-/**
- * Geometry contracts of the road deck and the tunnel bore.
- *
- * <p>Every existing surface test feeds an axis-aligned route, which is why the diagonal cases below were
- * never caught: a tunnel's lateral offsets step by whole cells, and a diagonal tangent's normal is not a
- * unit axis vector.
- */
+/** 核对桥面与隧道的实际几何尺寸。 */
 class RoadDeckAndTunnelGeometryTest {
 
     @Test
     void aDiagonalTunnelBoreKeepsItsLateralOffsetsAtOneProjectionUnitPerStep() {
-        // 45-degree centre line: the projection onto the normal is p = -x + z.
+        // 45度中心线的法向投影为负X加Z。
         List<BlockPos> centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 1), new BlockPos(2, 64, 2));
         assertLateralSteps(centers, 1);
     }
 
     @Test
     void anAxisAlignedTunnelBoreKeepsItsLateralOffsetsAtOneProjectionUnitPerStep() {
-        // Along +x: the normal is +z, so p = z.
+        // 沿正X方向时法向为正Z，投影即Z。
         List<BlockPos> centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0));
         assertLateralSteps(centers, 0);
     }
 
-    /**
-     * Asserts the bore, its clearance columns and its wall columns sit at the intended lateral distances.
-     *
-     * <p>The bug this pins: the wall offset used to be applied along `(nx, nz)` without normalising, so on a
-     * diagonal one cell of offset moved two projection units. The wall landed at |p| = 2 * (WALL_OFFSET), the
-     * clearance column at |p| = 2 * SIDE_CLEARANCE, and every column in between stayed natural rock - a bore
-     * that looks three wide instead of five, with the lining buried behind a ridge.
-     */
+    /** 验证洞体、净空列和衬墙的横向距离。斜向法线须归一，避免偏移翻倍并在衬墙内侧留下天然石脊。 */
     private static void assertLateralSteps(List<BlockPos> centers, int axis) {
         BlockPos middle = centers.get(centers.size() / 2);
         RoadSegmentPlacement segment = new RoadSegmentPlacement(middle, List.of(middle));
@@ -83,15 +70,14 @@ class RoadDeckAndTunnelGeometryTest {
 
     @Test
     void aFlatCrossSectionTakesTheCentreColumnNotTheMedian() {
-        // Width columns project onto slightly different points of the centre line, so on a slope the two
-        // sides differ by a block; the median used to alternate between them and the plate came out as a
-        // 0,1,0,1 staircase.
+        // 坡道两侧列投影到中心线的位置有差别，旧中位数可能交替选中两侧，形成0、1、0、1的铺面抖动。
+
         int[] profile = {64, 65, 64};
         int[] terrain = {64, 65, 64};
         RoadConstructionSafety.resolveRoadCrossSection(profile, terrain, 1);
         assertEquals(65, profile[0]);
         assertEquals(65, profile[2]);
-        // Without a centre index the old median behaviour keeps working.
+        // 缺少中心站索引时保留原中位数处理。
         int[] median = {64, 65, 64};
         RoadConstructionSafety.resolveRoadCrossSection(median, terrain);
         assertEquals(64, median[0]);

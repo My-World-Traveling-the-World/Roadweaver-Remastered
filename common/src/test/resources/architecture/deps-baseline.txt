@@ -1,237 +1,159 @@
-# 2026-12-07：早期断面协调与横向分离新增模型4、兼容1、阶段统计1、跨度/采样6处既有方向引用。
-# 早期协调复用原正式求坡、海底转换及精采端口，保持原层依赖方向。
-# 2026-12-07：完整走廊、严格施工体积和短距去抖新增9处模型、2处兼容、1处装饰、2处采样、1处质量度量引用。
-# 分块施工共用Deferred新增2处已有worldgen方向引用，存储和编译器各复用一次隧道潜在施工占地。
-# 编译器此前已通过RoadPreviewProvider全限定名读取pathlogic，本次显式导入继续使用该既有方向。
-# 2026-11-21：新版配置接线增加一个bridge适配器，共用度量/平滑构造；规划入口显式依赖该适配器与配置快照。依赖方向不变。
-# 2026-12-04：流体绕行沿用定稿层的路幅栅格、地形缓存、河流会话与桥头配置，无新增依赖方向。
-# 2026-12-03：粗稿模式随不可变站序交接。bridge、planning、pathfinding 共享 core 的数据模型，反向依赖不变。
-# 2026-12-02：自动明挖路堑终验读取已采样地形、河道、路幅和配置。只增加模型及读取端口引用，塑形边界复用编译器口径。
-# 2026-12-02：开局高度预取等待复用运行时代次取消检查，批次故障和换世界走不同分支。
-# 2026-11-17：只读施工跨度复用现有弱身份缓存，新增一处到util的单向引用。
-# 2026-11-17：施工纯掩码迁出独立协作类，新增一处模型引用；同层到core不新增反向边。
-# 2026-11-17：只读诊断摘要复用基础弱身份缓存，新增一条pathlogic到util单向引用，不增反向依赖。
-# 跨包依赖基线（ratchet：**边与次数**都只许缩小）
-# 格式：源包 -> 目标包    次数
-#
-# ★ 2026-11-13 修正：此前的守卫用 replaceAll("\\s+\\d+$", "") 把次数抹掉，
-#   只比对「边是否存在」—— 于是同一条边上的 import 翻倍膨胀完全不被发现
-#   （独立审计实测：core->postprocess 从 2 涨到 3，回归仍 689 全绿）。
-#   现在改为真计数 ratchet：current.get(edge) <= baseline.get(edge)。
-#
-# 2026-11-16：精确采样新增唯一 BackgroundCpuWork 执行端口；启动、代次和许可仍封装在 runtime。
-# 2026-11-16：两轮粗路径通过 BackgroundCpuWork 复用预算；普通父用 INITIAL 子池，同池父用已有公共池。
-# 要消除某条边：改代码，然后把该行从本文件删掉。
-# 要合法地加一条 import：必须同时把这里的次数 +1 并说明理由。
-# 2026-11-17：三通道瓦片适配器增加 bridge->metric 3 次、bridge->pathfinding 2 次；
-# 规划采样端口与瓦片观测增加 planning->bridge 1 次；端口只暴露采样请求，不暴露布局选择。
-# 仍保持原有层依赖方向，不增加反向白名单。
-
-apiimpl -> api                                13
-apiimpl -> core                               4
-apiimpl -> generation                         3
-apiimpl -> map                                1
-apiimpl -> pathlogic                          1
-apiimpl -> persistence                        2
-apiimpl -> planning                           3
-apiimpl -> postprocess                        1
-bridge -> band                               2
-bridge -> config                             3
-bridge -> core                               2
-bridge -> metric                             18
-# 2026-11-22：开局 BAND 解复用必须比较真实瓦片/保护快照/巨树掩码；继续沿现有桥接方向。
-bridge -> pathfinding                        15
-bridge -> pathlogic                          9
-bridge -> pipeline                           5
-bridge -> topology                           1
-client -> config                             21
-client -> core                               22
-client -> generation                         6
-client -> map                                23
-client -> network                            2
-client -> pathlogic                          3
-client -> persistence                        3
-client -> planning                           14
-client -> route                              2
-client -> util                               1
-client -> worldgen                           1
-command -> map                                3
-compat -> api                                1
-compat -> worldgen                           1
-config -> core                               19
-config -> pathlogic                          2
-config -> persistence                        3
-decoration -> config                             4
-decoration -> core                               10
-decoration -> pathlogic                          3
-decoration -> persistence                        2
-generation -> compat                             10
-generation -> config                             28
-# 2026-11-22：跨阶段传递中立的剖面拒绝见证，同时清理拆分遗留的核心模型导入。
-generation -> core                               51
-generation -> map                                10
-generation -> pathfinding                        17
-# 回填使用施工共用的曲桥落列，才能安排只被弯后甲板触及的区块。
-generation -> pathlogic                          76
-generation -> persistence                        49
-generation -> planning                           89
-generation -> postprocess                        3
-generation -> runtime                            18
-generation -> structures                         15
-map -> client                             1
-map -> config                             4
-map -> core                               12
-map -> network                            1
-map -> pathlogic                          2
-map -> persistence                        7
-map -> planning                           1
-map -> runtime                            2
-map -> worldgen                           1
-# 2026-11-25：倾斜地图通过独立契约观察已加载快照，复用施工掩码和弱身份缓存，无反向客户端依赖。
-map -> api                                2
-map -> util                               1
-network -> client                             9
-network -> core                               3
-network -> map                                3
-network -> planning                           1
-pathfinding -> bridge                             2
-pathfinding -> compat                             5
-pathfinding -> config                             20
-# 规划定稿与保护体积共用三维跨度索引，各自保留近站匹配规则。
-# 2026-12-06：首次求坡前共用三维跨度索引，临时同提示路层按原引用消歧，定稿按真实高度存档。
-# 2026-12-06：桥头接岸与海底隧道逐操作复用现有跨度索引，各增加一处模型导入。
-pathfinding -> core                               39
-pathfinding -> generation                         13
-pathfinding -> map                                4
-pathfinding -> pathlogic                          20
-pathfinding -> persistence                        3
-pathfinding -> pipeline                           1
-pathfinding -> runtime                            8
-pathlogic -> compat                             22
-# ★ 2026-11-14：87 -> 89。原因是 S7「第 3 级前置 A」把 SurfaceGradeLimits
-#   从 RoadGradePlanner 抽成顶层类型 pathlogic/grade/SurfaceGradeLimits.java，
-#   新文件自带 ConfigService + PlanningConfig 两个 import（凭空多 2 次）。
-#   这是「同一份代码换位置」的直接后果，不是依赖恶化。
-#    同一提交再 +1：ModeDpBridge 需要 config.sub.RoadGenerationConfig 取坡度口径
-#    （与 DP 剖面求解同参，否则 AB 比的是两套坡度）。
-# 第50轮：施工站动作拆成执行器/接口/适配器，原有方向不变；重复类型声明增加引用次数。
-# config 78→81、core 196→202、decoration 21→26、util 9→10、worldgen 3→4。
-# 2026-12-06：洞身铺面索引冻结桥头接坡配置，缓存按该配置失效，沿用现有配置读取方向。
-# 2026-12-06：共列铺面终验读取当前普通路与洞身的真实清空高度，各沿已有配置方向。
-pathlogic -> config                             86
-# ★ 2026-11-14：217 -> 219。新增 pathlogic/profile/ModeDpBridge（桥隧 AB 观测桥）
-#   需要 core.model.RoadSpan 与 core.model.SpanType 来表达「一段桥/隧道」，
-#   这是把 ModeDpSolver 的逐站模式翻译回跨度所必需的 2 个 import。
-# 2026-11-14 批3：BuildFrame 的跨度键需要 SpanType，保证桥改隧道不复用旧掩码。
-# 2026-11-15 行数治理：220 -> 221。TunnelPlan 从 RoadTunnelBuilder 抽出成独立文件，
-#   新文件需自己 import core.model.RoadData（依赖方向未变，只是 import 语句多一条）。
-# 2026-11-15 批2/批4：core 221->222、persistence 27->29。
-#   新增 pathlogic/profile/ExistingRoadProbe 补「已有公路」这条禁地面来源，
-#   需要 RoadData / RoadFootprint / RoadShardStorage（+1 core、+2 persistence）。
-#   方向正确：业务层(pathlogic) 依赖基础设施(persistence)，不是反过来。
-# 流体和保护体积终验与施工共用跨度端点索引，避免重复按平面坐标找站。
-# 2026-12-06：单位站、原路约束及同走廊平台助手新增8处既有模型引用，两个求坡掩码各新增1处共用跨度索引。
-# 2026-12-06：原有 VillageDryApproach 同包独立成文件，接入与调坡各保留实际施工站模型导入。
-pathlogic -> core                               245
-# 2026-12-06：共列终验复用正式清障范围 clearExtent，避免另造净空上界。
-pathlogic -> decoration                         28
-pathlogic -> generation                         59
-# 2026-11-15 批2：89 -> 91。GroundBanSources 与 ModeDpBridge 各引入一次
-#   pathfinding.terrain.PathTerrainField —— 禁地面掩码需要「水面」这一独立证据源，
-#   不再复用旧判定的 isCrossing（解除循环论证）。
-pathlogic -> pathfinding                        86
-# 2026-11-14 批3：RoadConstructionVolumePlanner 用 RoadShardStorage.computeFingerprint 接 BuildFrame。
-# 2026-12-06：观景净空冷构建复用正式道路指纹与施工帧，增加一次现有持久层指纹导入。
-# 2026-12-06：共列终验复用施工帧识别真实桥体，增加一次正式指纹导入。
-pathlogic -> persistence                        24
-pathlogic -> planning                           54
-# 单位施工站补齐及稳定断面预筛共用既有路幅栅格，不新增依赖方向。
-pathlogic -> postprocess                        22
-pathlogic -> runtime                            18
-pathlogic -> search                             10
-pathlogic -> spec                               1
-pathlogic -> structures                         8
-pathlogic -> util                               11
-pathlogic -> worldgen                           7
-persistence -> config                             2
-# 2026-12-06：连接有效性、去重及状态优先级迁至小组件，共用原模型与规划键，不增依赖方向。
-persistence -> core                               20
-persistence -> pathfinding                        6
-# 道路分片索引使用同一份曲桥落列，格式与键保持不变。
-persistence -> pathlogic                          8
-persistence -> planning                           2
-persistence -> runtime                            5
-persistence -> structures                         3
-persistence -> worldgen                           4
-pipeline -> band                               5
-pipeline -> metric                             6
-pipeline -> topology                           10
-# 开局采样会话持有桥接层的短期复用对象；只跨开局两次粗规划，不进入游玩期。
-planning -> bridge                             5
-planning -> compat                             13
-planning -> config                             76
-planning -> core                               98
-planning -> generation                         30
-planning -> map                                5
-planning -> metric                             3
-planning -> network                            5
-planning -> pathfinding                        60
-# 窗口外路腿按现有隧道施工净空比较软代价，正式终验继续决定可施工性。
-planning -> pathlogic                          86
-planning -> persistence                        29
-planning -> pipeline                           2
-planning -> runtime                            19
-planning -> search                             5
-planning -> topology                           2
-planning -> util                               5
-postprocess -> config                             12
-postprocess -> core                               38
-postprocess -> map                                5
-postprocess -> pathfinding                        22
-postprocess -> pathlogic                          11
-postprocess -> persistence                        11
-postprocess -> runtime                            10
-route -> client                             2
-route -> core                               13
-route -> generation                         1
-route -> pathfinding                        2
-route -> pathlogic                          6
-route -> persistence                        4
-route -> planning                           3
-runtime -> compat                             1
-runtime -> config                             3
-runtime -> core                               1
-runtime -> decoration                         2
-runtime -> generation                         1
-runtime -> pathfinding                        10
-runtime -> pathlogic                          3
-runtime -> persistence                        5
-runtime -> planning                           5
-runtime -> structures                         4
-runtime -> worldgen                           1
-search -> config                             4
-search -> core                               3
-search -> map                                1
-search -> persistence                        1
+# 2026-12-08：清除未用导入并按实际语法收紧。任务取消共用util端口，主次路提交沿用既有方向。
+apiimpl -> api                             12
+apiimpl -> core                            4
+apiimpl -> generation                      3
+apiimpl -> map                             1
+apiimpl -> pathlogic                       1
+apiimpl -> persistence                     2
+apiimpl -> planning                        2
+apiimpl -> postprocess                     1
+bridge -> band                             2
+bridge -> config                           3
+bridge -> core                             2
+bridge -> metric                           18
+bridge -> pathfinding                      15
+bridge -> pathlogic                        9
+bridge -> pipeline                         5
+bridge -> topology                         1
+client -> config                           21
+client -> core                             22
+client -> generation                       6
+client -> map                              23
+client -> network                          2
+client -> pathlogic                        1
+client -> persistence                      3
+client -> planning                         13
+client -> route                            2
+client -> util                             1
+client -> worldgen                         1
+command -> map                             3
+compat -> api                              1
+compat -> worldgen                         1
+config -> core                             17
+config -> persistence                      3
+decoration -> config                       4
+decoration -> core                         10
+decoration -> pathlogic                    2
+decoration -> persistence                  2
+generation -> compat                       3
+generation -> config                       21
+generation -> core                         50
+generation -> map                          6
+generation -> pathfinding                  7
+generation -> pathlogic                    24
+generation -> persistence                  27
+generation -> planning                     49
+generation -> postprocess                  1
+generation -> runtime                      14
+generation -> structures                   3
+generation -> util                         6
+map -> api                                 2
+map -> client                              1
+map -> config                              4
+map -> core                                11
+map -> network                             1
+map -> pathlogic                           1
+map -> persistence                         7
+map -> planning                            1
+map -> runtime                             2
+map -> util                                1
+map -> worldgen                            1
+network -> client                          9
+network -> core                            3
+network -> map                             3
+network -> planning                        1
+pathfinding -> bridge                      2
+pathfinding -> compat                      3
+pathfinding -> config                      16
+pathfinding -> core                        37
+pathfinding -> generation                  12
+pathfinding -> map                         4
+pathfinding -> pathlogic                   9
+pathfinding -> persistence                 2
+pathfinding -> pipeline                    1
+pathfinding -> runtime                     8
+pathlogic -> compat                        21
+pathlogic -> config                        67
+pathlogic -> core                          234
+pathlogic -> decoration                    24
+pathlogic -> generation                    27
+pathlogic -> pathfinding                   70
+pathlogic -> persistence                   19
+pathlogic -> planning                      27
+pathlogic -> postprocess                   13
+pathlogic -> runtime                       8
+pathlogic -> search                        6
+pathlogic -> spec                          1
+pathlogic -> structures                    4
+pathlogic -> util                          14
+pathlogic -> worldgen                      7
+persistence -> config                      2
+persistence -> core                        19
+persistence -> pathfinding                 6
+persistence -> pathlogic                   4
+persistence -> planning                    2
+persistence -> runtime                     5
+persistence -> structures                  3
+persistence -> worldgen                    4
+pipeline -> band                           5
+pipeline -> metric                         6
+pipeline -> topology                       10
+planning -> bridge                         5
+planning -> compat                         7
+planning -> config                         64
+planning -> core                           64
+planning -> generation                     12
+planning -> map                            1
+planning -> metric                         3
+planning -> network                        1
+planning -> pathfinding                    49
+planning -> pathlogic                      36
+planning -> persistence                    21
+planning -> pipeline                       2
+planning -> runtime                        11
+planning -> search                         1
+planning -> topology                       2
+planning -> util                           7
+postprocess -> config                      3
+postprocess -> core                        34
+postprocess -> map                         1
+postprocess -> pathfinding                 11
+postprocess -> pathlogic                   3
+postprocess -> persistence                 6
+postprocess -> runtime                     2
+postprocess -> util                        1
+route -> client                            2
+route -> core                              13
+route -> generation                        1
+route -> pathfinding                       2
+route -> pathlogic                         2
+route -> persistence                       4
+route -> planning                          3
+runtime -> compat                          1
+runtime -> config                          3
+runtime -> core                            1
+runtime -> decoration                      2
+runtime -> generation                      1
+runtime -> pathfinding                     9
+runtime -> pathlogic                       3
+runtime -> persistence                     5
+runtime -> planning                        4
+runtime -> structures                      4
+runtime -> worldgen                        1
+search -> config                           4
+search -> core                             3
+search -> map                              1
+search -> persistence                      1
 spec -> core                               4
-structures -> compat                             1
-structures -> config                             5
-structures -> core                               9
-structures -> pathfinding                        6
-structures -> pathlogic                          2
-structures -> persistence                        4
-topology -> metric                             3
+structures -> compat                       1
+structures -> config                       5
+structures -> core                         8
+structures -> pathfinding                  6
+structures -> persistence                  4
+topology -> metric                         3
 util -> runtime                            1
-# 2026-11-25：远景适配器依赖独立前置和现有配置；不反向依赖客户端或新增规划入口。
-worldgen -> api                                1
-worldgen -> config                             2
-# 2026-11-20：首末站索引迁出，唯一新增引用为RoadSegmentPlacement；无新增层方向。
-worldgen -> core                               14
-worldgen -> persistence                        4
-worldgen -> pathlogic                          1
-
-# 2026-11-15：删掉 18 个 [A] 死代码类后，map -> pathfinding / map -> search /
-# map -> util 这三条边自然消失（撑起它们的是 map/tile 下的几个死类），已移除。
-# 2026-11-17：冻结模型后共享弱身份缓存与区块时间预算，均无反向依赖；避免复制缓存实现。
-postprocess -> util 1
-generation -> util 1
+worldgen -> api                            1
+worldgen -> config                         2
+worldgen -> core                           14
+worldgen -> pathlogic                      1
+worldgen -> persistence                    4

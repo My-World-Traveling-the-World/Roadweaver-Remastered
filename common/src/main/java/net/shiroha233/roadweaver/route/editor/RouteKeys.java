@@ -282,21 +282,7 @@ public final class RouteKeys {
     }
 
     /**
-     * 按键是否**已初始化**（即平台实现有没有真的注册）。
-     *
-     * <h2>为什么需要这个检查</h2>
-     * 审计 P2-12 指出：{@code neoforge/} 目录下 0 个 java 文件，
-     * 两个 {@code @ExpectPlatform} 桥都没有实现 → {@code create()} 从不执行
-     * → 12 个 {@code KeyMapping} 全为 null → 世界内编辑整体失效（不崩，但半残）。
-     *
-     * <p>需要说明的是：本项目**只发布 Fabric**
-     * （{@code settings.gradle} 的 {@code include 'common', 'fabric'}，
-     * 注释明确写了 "PlainCraft ships Fabric only"），
-     * neoforge 是保留的上游参考目录、不参与构建。所以我们发布的 jar 里
-     * 不会出现这个场景。</p>
-     *
-     * <p>但保留这个检查作为**防御**：万一将来有人加了别的平台实现却忘了注册，
-     * 界面能给出「当前平台不支持」的明确提示，而不是静默失效。</p>
+     * 检查平台是否已注册按键，使界面可明确提示不可用状态。当前构建发布Fabric。
      */
     public static boolean isInitialized() {
         return MOVE_FORWARD != null;

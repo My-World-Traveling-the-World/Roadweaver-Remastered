@@ -184,12 +184,6 @@ public final class LoadingOverlayText {
                 safe.retained(), safe.handedOff(), safe.pending(), status, step);
     }
 
-    /**
-     * 详情区会占几行。
-     *
-     * <p>渲染器要先知道这个数才能算出面板高度，所以它是<b>布局</b>的一部分，
-     * 但它只依赖阶段与回退原因两件事，和绘制无关，所以放这里。</p>
-     */
     /** 只把真实经过的分支列入步进器，未来公共阶段保留空心节点。 */
     public static java.util.List<InitialGenerationStage> displayStages(java.util.List<InitialGenerationStage> visited) {
         var result = new java.util.ArrayList<InitialGenerationStage>(visited);
@@ -200,11 +194,12 @@ public final class LoadingOverlayText {
         return java.util.List.copyOf(result);
     }
 
+    /** 按阶段与回退原因计算详情行数，供渲染器确定面板高度。 */
     public static int detailLineCount(InitialGenerationStage stage, String fallbackReason) {
         boolean showDebug = stage == InitialGenerationStage.ROAD_GENERATION
                 || stage == InitialGenerationStage.POST_PROCESSING;
         boolean showFallback = fallbackReason != null && !fallbackReason.isBlank();
-        // summary + 2 route phases + mode + step + device + tiles + throughput
+        // 摘要、两段路线进度、模式、精度、设备、瓦片和吞吐率。
         return 8 + (showDebug ? 2 : 0) + (showFallback ? 1 : 0);
     }
 }

@@ -1,14 +1,11 @@
 /* 文件职责：基于道路与共享精确地形预计算路边结构位置。 */
 package net.shiroha233.roadweaver.structures.precompute;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
 import net.minecraft.world.level.block.Rotation;
-import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
@@ -162,24 +159,24 @@ public final class RoadsideStructurePrecomputer {
             int placeX = middle.getX() + (int) Math.round(perpX * centerOffset);
             int placeZ = middle.getZ() + (int) Math.round(perpZ * centerOffset);
 
-            // Get structure-defined start height offset mapped on heightmap
+            // 读取结构定义的起始高度偏移。
             WorldGenerationContext worldGenContext = new WorldGenerationContext(level.getChunkSource().getGenerator(), level);
             int startHeight = structure.startHeight().sample(random, worldGenContext);
 
             Heightmap.Types heightmap = structure.projectStartToHeightmap();
             boolean useBaseHeight = structure.useAccurateHeight();
 
-            // Calculate baseHeight based on structure definition
+            // 根据结构定义计算基准高度。
             int baseHeight = (targetY != null && i < targetY.size()) ?
                 targetY.get(i) :
                 getHeight(placeX, placeZ, level, cache, terrain, heightmap, useBaseHeight);
 
             int placeY = baseHeight + startHeight;
 
-            // The center of the structure. Used by terrain check.
+            // 结构中心用于地形检查。
             BlockPos center = new BlockPos(placeX, placeY, placeZ);
 
-            // Calculate the structure anchor after rotation
+            // 旋转后计算结构锚点。
             switch (rotation) {
                 case NONE -> {
                     placeX -= sizeX / 2;
@@ -199,8 +196,8 @@ public final class RoadsideStructurePrecomputer {
                 }
             }
 
-            // The anchor of the structure placement. The placeX and placeZ value has been transformed by the
-            // switch-case above.
+            // 放置锚点使用上方旋转后的横向坐标。
+
             BlockPos anchor = new BlockPos(placeX, placeY, placeZ);
             ChunkPos chunkPos = new ChunkPos(anchor);
 
@@ -212,7 +209,7 @@ public final class RoadsideStructurePrecomputer {
                 continue;
             }
 
-            // Push the precalculated data to pending queue
+            // 将预计算结果加入待放置队列。
             PendingStructureStorage.addPendingStructure(
                 level,
                 entry.id(),
@@ -285,7 +282,7 @@ public final class RoadsideStructurePrecomputer {
 
         int y = getHeight(x, z, level, cache, terrain, heightmap, useBaseHeight);
 
-        // Check if the center's column has water body on the surface
+        // 检查结构中心列的地表水体。
         if (hasAlignedTerrainSample(terrain, x, z)
                 ? terrain.isColumnWater(x, z)
                 : cache.isColumnWater(level, x, z)) {
@@ -295,14 +292,12 @@ public final class RoadsideStructurePrecomputer {
         int halfX = size.getX() / 2;
         int halfZ = size.getZ() / 2;
 
-        // Calculate the slope from the center to 4 directions (-X, +X, -Z, +Z)
+        // 计算中心向四个水平轴向的坡度。
         int maxSlope = RoadConstants.MAX_STRUCTURE_SLOPE;
         int y1 = getHeight(x - halfX, z, level, cache, terrain, heightmap, useBaseHeight);
         int y2 = getHeight(x + halfX, z, level, cache, terrain, heightmap, useBaseHeight);
         int y3 = getHeight(x, z - halfZ, level, cache, terrain, heightmap, useBaseHeight);
         int y4 = getHeight(x, z + halfZ, level, cache, terrain, heightmap, useBaseHeight);
-
-        //LOGGER.debug("y={} y1={} y2={} y3={} y4={}", y, y1, y2, y3, y4);
 
         return Math.abs(y1 - y) <= maxSlope &&
                Math.abs(y2 - y) <= maxSlope &&

@@ -1,41 +1,23 @@
 /* 文件职责：隧道洞口与覆盖层采样 —— 判断这一段挖得出来、覆土够不够。 */
 package net.shiroha233.roadweaver.pathfinding;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
-import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.tags.BiomeTags;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.SplittableRandom;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWaterLike;
 
 // 仍留在其它同包类里的常量与工具（包内可见）。
 import static net.shiroha233.roadweaver.pathfinding.PathSpanExtractor.*;
-import static net.shiroha233.roadweaver.pathfinding.UnderseaTunnelPlanner.*;
-import static net.shiroha233.roadweaver.pathfinding.FillBridgeExtender.*;
-import static net.shiroha233.roadweaver.pathfinding.SpanConflictResolver.*;
 
 /**
  * 隧道洞口与覆盖层采样。
@@ -50,8 +32,6 @@ import static net.shiroha233.roadweaver.pathfinding.SpanConflictResolver.*;
  * 路边缘可能已经削穿了山顶。所以按 {@code tunnelFootprintRadius} 逐列采样，
  * 取<b>最小</b>覆土（{@code maximumFootprintOverburden} 取的是需要的最严值）。</p>
  *
- * <p>本类是从 1817 行的 {@code PathSpanExtractor} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class TunnelFootprintSampler {
     public static void appendTunnelWithSurfaceMouths(List<RoadSpan> result,
@@ -63,10 +43,8 @@ public final class TunnelFootprintSampler {
             SurfaceGradeLimits limits) {
         if (buriedEnd - buriedStart + 1 < TUNNEL_RUN_MIN_LENGTH) return;
 
-        // Include the complete approach up to the last surface-height segment.
-        // The builder treats those mouth sections as open portals instead of
-        // demanding a full stone roof. Keeping only the >=7 block core left a
-        // buried gap between the visible road and the tunnel interior.
+        // 隧道包含完整引道直到最后的地表高度站，开放洞口由施工器处理，避免只保留深覆土核心而在路面与洞身间埋下断口。
+
         int leftMouth = buriedStart - 1;
         while (leftMouth >= 0 && !bridge[leftMouth]
                 && !fullWidthSurfaceConnected(segments, centers, targetY, samples, accurate,
@@ -79,12 +57,8 @@ public final class TunnelFootprintSampler {
         if (leftMouth < 0 || rightMouth >= centers.size()
                 || bridge[Math.max(0, Math.min(bridge.length - 1, leftMouth))]
                 || bridge[Math.max(0, Math.min(bridge.length - 1, rightMouth))]) {
-            // The route is already a sustained deep cut. Do not discard the
-            // tunnel classification merely because a clean surface mouth
-            // could not be found (for example at a connected mountain edge).
-            // Otherwise the same stations fall back to ordinary-road paving
-            // and are rejected later as cut-too-deep, leaving a gap instead
-            // of excavating the planned tunnel.
+            // 持续深路堑即使未找到平整地表洞口也保留隧道分类，避免退回普通施工后被深挖限制逐站跳过。
+
             // 搜索已经确认中间全是无法按地表施工的引道；只留洞身±1会把这些深挖站丢回普通铺路。
             // 扫描遇桥即停，边界向内一站，不能借修复吞掉相邻桥或越过路端。
             int fallbackStart = Math.max(0, leftMouth);
@@ -191,9 +165,8 @@ public final class TunnelFootprintSampler {
                                                      AccurateHeightSampler accurate,
                                                      int index,
                                                      SurfaceGradeLimits limits) {
-        // Same cut/fill source as RoadGradePlanner (TerrainProfileConfig +
-        // terrain profile mode) so tunnel portal selection cannot disagree
-        // with the profile clamps that produced the road height.
+        // 洞口选址读取与求坡相同的地形模式和挖填预算。
+
         int cutLimit = limits.cut(false);
         int fillLimit = limits.fill(false);
         if (accurate == null || samples == null || samples.isEmpty()) {
@@ -207,10 +180,8 @@ public final class TunnelFootprintSampler {
         for (BlockPos position : segment.positions()) {
             AccurateHeightSample sample = samples.get(AccurateHeightSample.key(position.getX(), position.getZ()));
             int terrainY = sample != null ? accurate.surfaceHeight(sample) : centers.get(index).getY();
-            // A tunnel may begin immediately after a legal open cut.  Requiring
-            // a near-flat (two-block) station here left a 5 -> 6 block hillside
-            // transition without a valid portal, so construction later skipped
-            // the six-block core instead of building the tunnel.
+            // 隧道可以紧接合法明挖路堑，无须先有近乎平坦的两格高差站。
+
             if (terrainY - roadY > cutLimit
                     || roadY - terrainY > fillLimit) return false;
         }

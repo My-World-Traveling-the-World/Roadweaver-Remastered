@@ -210,9 +210,9 @@ public final class RouteBuildProgress {
     // ─────────────────── 缓存（审计 P2-3）───────────────────
     //
     // HUD 由 HudRenderCallback 每帧调用，而 snapshot() 会走
-    // WorldDataProvider.getStructureConnections →
-    // StructureFileStorage.getStructureConnections
-    // （public static synchronized，且每次 new ArrayList<>(...) 全量拷贝）。
+    // 通过世界数据提供者读取持久结构连接。
+
+    // 该查询同步执行并复制完整结果，调用方应复用本轮快照。
     //
     // 也就是：客户端渲染线程每帧抢这把锁，而服务端线程在
     // setStructureConnections 里还持有同一把锁做磁盘 save ——

@@ -1,8 +1,6 @@
 /* 文件职责：灯笼柱装饰。 */
 package net.shiroha233.roadweaver.decoration.types;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -38,8 +36,8 @@ public class LanternPostDecoration extends OrientedDecoration implements BiomeWo
         BlockPos fallbackPos = fallbackPos(world);
         try {
             if (wood == null) wood = DEFAULT_WOOD;
-            // The planner already selected a supported roadside base at the
-            // road height. Do not recompute it from WORLD_SURFACE_WG.
+            // 使用规划器已确认的道路同高支撑基座，避免placeAllowed重新按地表移动灯位。
+            // 沿用道路高度，避免按WORLD_SURFACE_WG重算。
             if (!isPlaceAllowedAt(this.getPos())) {
                 return;
             }

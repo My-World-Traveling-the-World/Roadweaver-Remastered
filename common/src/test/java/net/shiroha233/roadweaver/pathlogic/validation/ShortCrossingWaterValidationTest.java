@@ -15,6 +15,18 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ShortCrossingWaterValidationTest {
+    @Test
+    void recomputedPhysicalSpansPreserveTheRepairedConstructionHeights() {
+        var stations = IntStream.range(0, 12).mapToObj(x -> {
+            var center = new BlockPos(x, 80, 0);
+            return new RoadSegmentPlacement(center, List.of(center));
+        }).toList();
+        var repaired = new RoadData(3, 0, List.of(), List.of(), stations, List.of(),
+                Collections.nCopies(12, 70), 31, 32);
+        var result = RoadPlanConsistencyService.mergeRecomputedSpans(repaired, List.of());
+        assertEquals(repaired.targetY(), result.targetY());
+        assertEquals(repaired.roadSegmentList(), result.roadSegmentList());
+    }
     @Test void recomputingTerrainSpansKeepsThePublishedOpenGallery() {
         var centers = IntStream.range(0, 12).mapToObj(x -> new BlockPos(x, 70, 0)).toList();
         var placements = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p), false,

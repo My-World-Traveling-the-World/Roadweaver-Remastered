@@ -1,63 +1,38 @@
 /* 文件职责：路径收尾与冲突修复 —— 最终化、按走廊刷新做结构/湖/河的局部修复、构建站序列。 */
 package net.shiroha233.roadweaver.pathlogic.pathcalc;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
-import net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps;
 import net.shiroha233.roadweaver.planning.terrain.StructureRepair.ExactStructureRepairOutcome;
 import net.shiroha233.roadweaver.planning.terrain.LakeRiverRepair;
 import net.shiroha233.roadweaver.planning.terrain.StructureRepair;
 import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
-import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccuratePathHeightResolver;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
-import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.generation.RoutePrecisionRetryPolicy;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.LinkedHashMap;
-import java.util.Arrays;
 import java.util.BitSet;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ConcurrentHashMap;
-import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.snapToGrid;
-import net.shiroha233.roadweaver.postprocess.SplineHelper;
 
-// 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.*;
 import static net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.*;
 
@@ -76,8 +51,6 @@ import static net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.*;
  * <p>先结构、再湖、再河：结构是硬的（撞了必须让），湖次之，河最软（可以沿河走）。
  * 反过来的话，河修复挪出来的位置可能又撞上结构。</p>
  *
- * <p>本类是从 1717 行的 {@code RoadPathCalculator} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class PathFinalizeOps {
     private static final int DETOUR_APPROACH_STATIONS = 32;
@@ -156,11 +129,8 @@ public final class PathFinalizeOps {
                     : repairLakeIntersectionsWithCorridorRefresh(
                     afterRiver, width, level, accurate, pathCfg, connection);
             finalPath = afterLake;
-            // The closing structure pass only matters when a water repair
-            // actually moved the path: both water repairs return their input
-            // instance when they were no-ops (leaving the snapshot untouched
-            // too), and the structure repair is deterministic for an unchanged
-            // path + snapshot, so re-running it would return the same result.
+            // 水域修复原样返回时几何和快照均未改变，省去确定性结构检查的重复执行。
+
             if (finalPath != null && (afterRiver != beforeWater || afterLake != afterRiver)) {
                 finalPath = repairStructureIntersectionsWithCorridorRefresh(
                         finalPath, level, accurate, pathCfg, connection);
@@ -207,8 +177,8 @@ public final class PathFinalizeOps {
                     : repairLakeIntersectionsWithCorridorRefresh(
                     constructionAfterRiver, width, level, accurate, pathCfg, connection);
             repairedConstruction = constructionAfterLake;
-            // Same no-op short-circuit as the path-level chain above: only
-            // re-run the closing structure pass when water actually moved it.
+            // 仅在水域修复实际改线后追加结构收尾。
+
             if (repairedConstruction != null
                     && (constructionAfterRiver != beforeConstructionWater
                     || constructionAfterLake != constructionAfterRiver)) {
@@ -301,13 +271,8 @@ public final class PathFinalizeOps {
             return null;
         }
 
-        // Local repair uses the same player-selected precision as the route.
-        // RoutePrecisionRetryPolicy.allowsLocalDetour(step) is true for every
-        // sanitized precision, so the old "defer at coarse step" gate here was
-        // unreachable and has been removed; local detours always run. The
-        // first radius iteration refreshes the snapshot for this path below,
-        // so no separate pre-loop refresh is needed (working starts as a copy
-        // of path and the corridor cache deduplicates identical content).
+        // 局部绕行使用用户所选精度；首轮半径搜索会准备当前路径快照。
+
         List<BlockPos> working = List.copyOf(path);
         // 0.8.340：长度闸门的基准 —— 进入修复那一刻的原长。后续每一轮都用它比对，
         // 避免「以上一轮绕行结果为基准」导致闸门本身也被逐级放大而失效。
@@ -354,16 +319,11 @@ public final class PathFinalizeOps {
                             localRepairRadius, connection.from(), connection.to());
                     return working;
                 }
-                // Early gap retention: the same conflict centre failed again, so a
-                // larger circle will not converge either. Stop escalating instead of
-                // hard-trying every radius.
+                // 冲突中心连续不变时停止扩大搜索圆，保留保护缺口。
+
                 //
-                // Endpoint-approach conflicts (within 24 stations of either route end,
-                // e.g. the road spiralling into a village) legitimately need the larger
-                // circles to switchback along the structure boundary — but only while
-                // the conflict centre keeps MOVING along that boundary. A centre that
-                // stays put is a geometric dead end (the endpoint itself sits on the
-                // structure); escalating it just burns the whole radius ladder.
+                // 端点附近可能需要更大圆域沿结构边界折返，仅当冲突中心持续移动时继续扩大。
+
                 BlockPos rejectedCenter = outcome.lastRejectedCenter();
                 int rejectedIndex = outcome.lastRejectedIndex();
                 boolean endpointApproach = rejectedIndex >= 0
@@ -388,10 +348,8 @@ public final class PathFinalizeOps {
                 }
                 previousRejectedCenter = rejectedCenter;
                 previousRejectedRadius = localRepairRadius;
-                // Gameplay-pressure yield: escalating to a larger detour circle
-                // is low priority while the player is moving; retain the gap
-                // instead of competing with chunk loading. Initial generation
-                // (loading screen) is unaffected.
+                // 玩家移动造成游戏负载时让出扩大绕行的预算；加载屏幕中的开局规划继续执行。
+
                 if (!InitialGenManager.isActive()
                         && RuntimeLoadPolicy.isGameplayForegroundProtected()) {
                     LOGGER.info("【游玩负载较高，延后扩大建筑局部绕行范围】 " + "RoadWeaver deferred building local detour escalation under gameplay pressure "
@@ -400,8 +358,8 @@ public final class PathFinalizeOps {
                     break;
                 }
             }
-            // Every detour radius was exhausted. Keep the original path and
-            // leave a building protection gap instead of killing the route.
+            // 绕行半径耗尽后恢复原路径，由真实建筑碰撞生成保护缺口。
+
             LOGGER.warn("【建筑局部绕行耗尽，保留保护缺口】 " + "RoadWeaver building local detours exhausted; retaining route with building protection gap connection={}->{}",
                     connection.from(), connection.to());
             return working;
@@ -453,9 +411,8 @@ public final class PathFinalizeOps {
             if (!AccurateGradeRepairPlanner.intersectsLakeConstraints(
                     working, width, accurate, streams)) return working;
         }
-        // Lake detours are exhausted. Bridge first; when no bridge is
-        // buildable keep the original corridor and let the final water
-        // validator mark the exact wet stations as a protected gap.
+        // 湖泊绕行耗尽后先尝试架桥，无法架桥时由最终水域检查标出实际湿站缺口。
+
         LOGGER.warn("【湖泊局部绕行耗尽，保留路线供桥梁或水域缺口处理】 " + "RoadWeaver exhausted local lake detours; retaining route for bridge/water gap fallback connection={}->{}",
                 connection.from(), connection.to());
         return working;
@@ -485,20 +442,14 @@ public final class PathFinalizeOps {
                     connection.from(), connection.to());
             return repaired;
         }
-        // Keep the original path. FinalRoadWaterValidator will mark the exact
-        // failing station as PROTECTED_GAP instead of rejecting unrelated road
-        // sections or forcing an endpoint candidate solely for a short river.
+        // 保留原走廊，由最终水域检查只标记实际失败站点的保护缺口。
+
         LOGGER.warn("【河流局部修复不可用，保留路线供水域保护缺口处理】 " + "RoadWeaver river local repair unavailable; retaining route for water protection gap "
                         + "connection={}->{}", connection.from(), connection.to());
         return path;
     }
 
-    /** 仅在跨度提取后的水冲突失败时局部改线，不能主动把可行桥梁全部绕走。
- *
-     * Late water fallback used after span extraction.  This is intentionally
-     * separate from normal path finalization so valid short crossings and long
-     * bridges are not proactively rerouted around their rivers.
-     */
+    /** 仅在跨度提取后的水冲突失败时局部改线，不能主动把可行桥梁全部绕走。 */
     public static List<RoadSegmentPlacement> repairRiverRouteSegments(
             List<RoadSegmentPlacement> existing,
             int width,
@@ -543,9 +494,8 @@ public final class PathFinalizeOps {
             SnapshotWaitEntry cached = SNAPSHOT_WAIT_CACHE.get(key);
             if (cached != null && cached.pathFingerprint() == fingerprint
                     && cached.future().isDone() && !cached.future().isCompletedExceptionally()) {
-                // Same connection, byte-identical path, snapshot already
-                // prepared: skip the redundant prediction/sampling round that
-                // every detour radius and lake cycle used to repeat.
+                // 同连接、相同路径且快照已准备时复用采样结果。
+
                 return;
             }
             InitialGenerationProgressTracker.reportRoadTaskWaiting("STRUCTURE_SNAPSHOT_FUTURE");

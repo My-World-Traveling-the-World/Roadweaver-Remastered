@@ -57,6 +57,12 @@ public record RoadData(
         return hasOwnerPair() && (ownerA2dKey == owner2dKey || ownerB2dKey == owner2dKey);
     }
 
+    /** 比较持久连接的二维所有者，站点裁切和实际施工高度不改变连接身份。 */
+    public boolean hasSameOwnerPair(RoadData other) {
+        return other != null && hasOwnerPair() && other.hasOwnerPair()
+                && containsOwner(other.ownerA2dKey) && containsOwner(other.ownerB2dKey);
+    }
+
     public long sharedOwnerWith(RoadData other) {
         if (other == null || !hasOwnerPair() || !other.hasOwnerPair()) return NO_OWNER_2D;
         if (other.containsOwner(ownerA2dKey)) return ownerA2dKey;

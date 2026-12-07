@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class CorridorGeometryTest {
 
-    // ───────────────────── A. addChunkLine（Bresenham） ─────────────────────
+    // 跨区块连线的布雷森汉姆遍历。
 
     @Test
     void 起终点相同时只点亮一个区块() {
@@ -112,7 +112,7 @@ class CorridorGeometryTest {
         assertTrue(negative.contains(net.minecraft.world.level.ChunkPos.asLong(2, 2)));
     }
 
-    // ──────────────── B. distanceSquaredToSegment ────────────────
+    // 点到线段的距离平方。
 
     @Test
     void 退化线段的距离等于点到点的距离() {
@@ -160,7 +160,7 @@ class CorridorGeometryTest {
         assertEquals(2L, StructureAvoidanceService.distanceSquaredToSegment(6, 4, c, d));
     }
 
-    // ──────────────── C. withinCorridorPath ────────────────
+    // 走廊路径范围。
 
     @Test
     void 空路径与null一律为false() {

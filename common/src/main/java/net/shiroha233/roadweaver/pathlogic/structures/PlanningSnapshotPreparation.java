@@ -1,8 +1,6 @@
 /* 文件职责：按原代次、服务器线程和进度顺序准备并发布规划快照。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
@@ -15,10 +13,8 @@ import static net.shiroha233.roadweaver.pathlogic.structures.PathCorridorBuilder
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 
 // 大块编排整体迁移，保留代次检查和发布次序，避免拆散后让旧世界结果进入新缓存。
 final class PlanningSnapshotPreparation {

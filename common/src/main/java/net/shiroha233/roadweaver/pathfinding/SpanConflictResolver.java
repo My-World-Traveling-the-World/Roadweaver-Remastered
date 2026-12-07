@@ -1,41 +1,24 @@
 /* 文件职责：跨度冲突消解 —— 同段路上桥与隧道重叠、水跨重叠时如何取舍。 */
 package net.shiroha233.roadweaver.pathfinding;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
-import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.tags.BiomeTags;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile;
-import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.SplittableRandom;
 import java.util.function.Function;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWaterLike;
 
 // 仍留在其它同包类里的常量与工具（包内可见）。
 import static net.shiroha233.roadweaver.pathfinding.PathSpanExtractor.*;
-import static net.shiroha233.roadweaver.pathfinding.UnderseaTunnelPlanner.*;
-import static net.shiroha233.roadweaver.pathfinding.FillBridgeExtender.*;
-import static net.shiroha233.roadweaver.pathfinding.TunnelFootprintSampler.*;
 
 /**
  * 跨度冲突消解。
@@ -54,8 +37,6 @@ import static net.shiroha233.roadweaver.pathfinding.TunnelFootprintSampler.*;
  * </ol>
  * <p>顺序不能换：先规整再判重叠，否则会用未规整的边界去算交集。</p>
  *
- * <p>本类是从 1817 行的 {@code PathSpanExtractor} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class SpanConflictResolver {
     public static List<RoadSpan> resolvePhysicalSpanOverlaps(
@@ -71,12 +52,10 @@ public final class SpanConflictResolver {
         var centerIndex = RoadSpanStationIndex.firstMatch(centers);
         List<RoadSpan> result = new ArrayList<>();
         List<int[]> ranges = new ArrayList<>();
-        // T-26: bridge ranges are collected on the same pass so they can be
-        // merged below. Before this, TUNNEL was the only physical type that got
-        // a merge, so the final-fill / canyon / water producers could each
-        // append a BRIDGE over the same water and every one of them survived.
+        // 同一遍收集桥段并在后续合并，避免填方、峡谷和过水判定在同一处叠出多座桥。
+
         List<int[]> bridgeRanges = new ArrayList<>();
-        // Spans of every other type keep their original relative order.
+        // 其它跨度类型保留原相对顺序。
         List<RoadSpan> passthrough = new ArrayList<>();
         for (RoadSpan span : spans) {
             if (span == null || (span.type() != SpanType.TUNNEL && span.type() != SpanType.BRIDGE)) {
@@ -86,15 +65,13 @@ public final class SpanConflictResolver {
             Integer start = centerIndex.find(span.start());
             Integer end = centerIndex.find(span.end());
             if (start == null || end == null) {
-                // Unresolvable endpoint: keep the span untouched. TUNNEL used to
-                // be dropped here and still is; a BRIDGE was kept, so it stays
-                // kept (it simply cannot join the merge below).
+                // 无法定位端点时保留桥跨度，隧道沿用丢弃规则；未定位的桥不参与后续合并。
+
                 if (span.type() == SpanType.BRIDGE) passthrough.add(span);
                 continue;
             }
-            // Keep the pre-existing drop of single-station TUNNELs; a
-            // one-station BRIDGE was always retained, so it still is here and
-            // simply participates in the merge below.
+            // 单站隧道沿用删除规则，单站桥仍进入后续合并。
+
             if (start.equals(end) && span.type() == SpanType.TUNNEL) continue;
             int from = Math.min(start, end);
             int to = Math.max(start, end);
@@ -107,24 +84,7 @@ public final class SpanConflictResolver {
         return resolveOverlappingWaterSpans(result, centers, centerIndex::find);
     }
 
-    /** 同物理类型的重叠或相邻跨度合并后统一插值，避免共享站被两次剖面覆盖产生错层。
- *
-     * T-26: merges every overlapping-or-adjacent range of one physical type into
-     * a single span.
-     *
-     * <p>Real case (2026-09-16): one water crossing produced two BRIDGE spans
-     * whose endpoints differed by 1..30 stations. Both were persisted, and
-     * {@code RoadSpanProfileOps.applyCrossingProfiles} then ran {@code applyFixedRange} once
-     * per range — each doing its own linear bank-to-bank interpolation over the
-     * shared stations. The later range overwrote the earlier deck height, so a
-     * single bridge came out as two parallel decks a few blocks apart, with a
-     * visible step at the overlap.</p>
-     *
-     * <p>Adjacency ({@code range[0] <= end + 1}) merges too, matching the
-     * TUNNEL behaviour: two bridges separated by a single dry station are one
-     * structure, and leaving a one-station gap there produces the same deck
-     * discontinuity.</p>
-     */
+    /** 按站索引合并跨度区间并写入结果列表。 */
     public static void mergeRangesInto(List<RoadSpan> result,
                                         List<BlockPos> centers,
                                         List<int[]> ranges,
@@ -148,18 +108,7 @@ public final class SpanConflictResolver {
         if (start >= 0) result.add(new RoadSpan(centers.get(start), centers.get(end), type));
     }
 
-    /** 桥、短跨越与隧道按站序互斥；隧道优先后保留水跨度的非重叠部分。
- *
-     * Physical-span mutual exclusion (T5): a station may carry only one of
-     * bridge / crossing / tunnel. Tunnel selection is based on the real
-     * overburden profile and the undersea conversion is a deliberate
-     * water-column decision, so where a tunnel range overlaps a bridge or
-     * crossing the tunnel wins and the water span is dropped or shrunk to its
-     * non-overlapping remainder. Without this, a converted undersea tunnel's
-     * ±128-station approach swallows a neighbouring bridge and the validator
-     * rejects the road with overlapping-physical-spans. Runs after every
-     * tunnel-normalizing producer, so the self-check covers all of them.
-     */
+    /** 桥、短跨越与隧道按站序互斥；隧道优先后保留水跨度的非重叠部分。 */
     public static List<RoadSpan> resolveOverlappingWaterSpans(List<RoadSpan> spans,
                                                                List<BlockPos> centers) {
         return resolveOverlappingWaterSpans(spans, centers, RoadSpanStationIndex.firstMatch(centers)::find);
@@ -228,9 +177,8 @@ public final class SpanConflictResolver {
                             + "kept as {} remainder run(s)",
                     span.type(), from, to, freeRuns.size());
             for (int[] run : freeRuns) {
-                // A bridge needs two distinct endpoints; a one-station bridge
-                // remainder is invalid, so it is dropped (the tunnel already
-                // implements those stations). A one-station crossing is valid.
+                // 裁切后只剩一站的桥由重叠隧道覆盖，单站过路跨度仍可保留。
+
                 if (span.type() == SpanType.BRIDGE && run[0] == run[1]) {
                     LOGGER.info("【隧道内部的单站桥余段已移除】 " + "RoadWeaver dropped one-station bridge remainder inside tunnel range={}..{}",
                             from, to);
@@ -242,12 +190,7 @@ public final class SpanConflictResolver {
         return result;
     }
 
-    /** 只有完整隧道净空低于河床时才移除水跨越，仍接触水列的路保留原水跨度判定。
- *
-     * Removes a surface-water crossing when the complete tunnel clearance is
-     * below the river bed. Crossing width and bridge selection stay unchanged
-     * for roads whose construction volume actually reaches the water column.
-     */
+    /** 只有完整隧道净空低于河床时才移除水跨越，仍接触水列的路保留原水跨度判定。 */
     public static List<RoadSpan> retainVerticallyRelevantCrossings(
             List<RoadSpan> existing,
             List<RoadSpan> provisionalTunnels,

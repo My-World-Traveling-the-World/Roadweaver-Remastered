@@ -1,102 +1,47 @@
 /* 文件职责：道路生成队列的刷新与轮询 —— 谁先做、做哪些、什么时候暂停。 */
 package net.shiroha233.roadweaver.generation;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import net.minecraft.world.level.Level;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Registry;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.ModConfig;
-import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
-import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.config.PathFeatureConfig;
-import net.shiroha233.roadweaver.generation.LoadedChunkRoadBackfill;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.map.MapPatchService;
-import net.shiroha233.roadweaver.postprocess.RoadSnapService;
-import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileCache;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
-import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.planning.ExistingRoadAttachment;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
-import net.shiroha233.roadweaver.planning.ConnectionFallbackService;
 import net.shiroha233.roadweaver.planning.ConnectionTopologyReconciler;
-import net.shiroha233.roadweaver.planning.ExistingRoadEndpointReuse;
-import net.shiroha233.roadweaver.planning.RoadPlanningService;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
-import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
-import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
-import net.shiroha233.roadweaver.runtime.RoadLifecycle;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import static net.shiroha233.roadweaver.generation.RoadTaskExecutor.*;
 
-// 仍留在同包其它类里的常量与工具。
-import static net.shiroha233.roadweaver.generation.RoadGenerationService.*;
-
-/**
- * 队列刷新与轮询。
- *
- * <h2>它在决定什么</h2>
- * <p>同一时刻可能有几十条待生成的路。{@code refreshQueue} 决定这一轮**做哪些**，
- * {@code pollNearest} 决定**先做哪条**（离玩家近的优先，玩家能看到进度）。</p>
- *
- * <h2>★ 暂停要能豁免玩家自己的路</h2>
- * <p>全局暂停（切维度、预热未完成、内存压力）时，如果一条都不做，玩家点了「修路」
- * 会以为坏了。{@code isPauseExemptForPlayerRoute} 就是那条豁免口子 ——
- * **只放行玩家主动要的那条**，不影响后台批量。</p>
- *
- * <p>本类是从 {@code RoadGenerationService} 里<b>纯搬迁</b>出来的，
- * 排队规则与优先级判据一字未改（含缩进）。</p>
- */
+/** 按玩家距离和负载选择运行期任务，协调已处理占位及规划就绪范围。 */
 public final class RoadQueueOps {
     public static void refreshQueue(ServerLevel level) {
         WorldDataProvider provider = WorldDataProvider.getInstance();
         List<StructureConnection> list = provider.getStructureConnections(level);
         if (list == null) return;
 
-        ConnectionTopologyReconciler.Result topology = reconcileConnections(level, list);
+        ConnectionTopologyReconciler.Result topology = RoadGenerationService.reconcileConnections(level, list);
         if (!topology.removed().isEmpty()) {
             provider.setStructureConnections(level, topology.connections());
             Set<PlannedPathKey> removedKeys = new HashSet<>();
             for (StructureConnection removed : topology.removed()) {
                 PlannedPathKey key = PlannedPathKey.of(removed);
                 removedKeys.add(key);
-                PROCESSED.remove(key);
+                RoadGenerationService.PROCESSED.remove(key);
                 MapPatchService.publishConnectionRemoval(level, removed);
-                LOGGER.info("【已完工网络已覆盖该连接，移除冗余待处理项】 " + "RoadWeaver removed redundant pending connection already covered by completed network: {} -> {} status={}",
+                RoadGenerationService.LOGGER.info("【已完工网络已覆盖该连接，移除冗余待处理项】 " + "RoadWeaver removed redundant pending connection already covered by completed network: {} -> {} status={}",
                         removed.from(), removed.to(), removed.status());
             }
-            QUEUE.removeIf(connection -> removedKeys.contains(PlannedPathKey.of(connection)));
+            RoadGenerationService.QUEUE.removeIf(connection -> removedKeys.contains(PlannedPathKey.of(connection)));
             list = topology.connections();
         }
 
-        ConcurrentLinkedQueue<StructureConnection> q = QUEUE;
-        ConcurrentHashMap<PlannedPathKey, Boolean> proc = PROCESSED;
+        ConcurrentLinkedQueue<StructureConnection> q = RoadGenerationService.QUEUE;
+        ConcurrentHashMap<PlannedPathKey, Boolean> proc = RoadGenerationService.PROCESSED;
 
         for (StructureConnection c : list) {
             if (c.status() != ConnectionStatus.PLANNED && c.status() != ConnectionStatus.GENERATING) continue;
@@ -135,7 +80,7 @@ public final class RoadQueueOps {
         //   绝不让优先级判定影响主流程。
         if (level != null) {
             for (StructureConnection e : q) {
-                if (e != null && isPlayerRouteSafe(level, e)) {
+                if (e != null && RoadGenerationService.isPlayerRouteSafe(level, e)) {
                     if (q.remove(e)) return e;
                 }
             }
@@ -146,7 +91,7 @@ public final class RoadQueueOps {
         StructureConnection best = null;
         long bestDist = Long.MAX_VALUE;
         for (StructureConnection e : q) {
-            long d = playerDistance2(e, players);
+            long d = RoadGenerationService.playerDistance2(e, players);
             if (d < bestDist) {
                 bestDist = d;
                 best = e;

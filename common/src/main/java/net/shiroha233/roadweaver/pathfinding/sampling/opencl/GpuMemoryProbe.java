@@ -1,8 +1,6 @@
 /* 文件职责：探测显卡显存的真实空闲量，供粗采样 GPU 预算自适应使用。 */
 package net.shiroha233.roadweaver.pathfinding.sampling.opencl;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -14,64 +12,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 0.8.340：GPU 显存空闲量探测（**三层降级**）。
- *
- * <p>背景：原实现只用 {@code CL_DEVICE_GLOBAL_MEM_SIZE}（显卡总显存）推算预算
- * （{@code 总显存 x 80% / 3}）。它**不知道游戏本体和其他 mod 已经占用了多少**，
- * 于是在小显存卡上「游戏 3.5GB + RoadWeaver 2.1GB」容易撞车，表现为主线程
- * 突然卡顿（用户真机反馈：「采样无论限制多少都会突然吃满显存导致卡顿一小会」）。</p>
- *
- * <p>三层降级，按顺序尝试，任一层失败即落到下一层：</p>
- * <ol>
- *   <li><b>PDH 实时读取</b>（Windows 性能计数器，即任务管理器那套指标）
- *       —— 经 JNA 反射读 {@code \GPU Adapter Memory(*)\Dedicated Usage}，
- *       得到「全卡已用专用显存」，空闲 = 总显存 - 已用。</li>
- *   <li><b>保守比例</b>：读不到实时值时，用「总显存 x 70%」当作可用额度。</li>
- *   <li><b>保底</b>：连总显存都读不到，返回 {@code 0} 表示"不干预"，
- *       由调用方沿用原有逻辑。</li>
- * </ol>
- *
- * <h2>第 1 层为什么必须"按实例名逐个读"，而不是通配符</h2>
- * <p>实测（20260911，本机 RTX 4060 / 8GB）：</p>
- * <ul>
- *   <li>{@code \GPU Adapter Memory(*)\Dedicated Usage} 用通配符 + {@code PdhAddEnglishCounter}
- *       能 {@code rc=0} 添加成功，但 {@code PdhGetRawCounterValue} 恒返回 0
- *       —— 通配符计数器的取值必须配合 {@code PdhGetFormattedCounterArray}，
- *       而 <b>JNA 5.14 并未封装该函数</b>（已用 {@code javap} 核实其 17 个方法里
- *       只有单值版 {@code PdhGetRawCounterValue}）。</li>
- *   <li>改用 {@code PdhEnumObjectItems} 枚举出真实实例名（如
- *       {@code luid_0x00000000_0x0000AC6E_phys_0}），再对**每个具名实例**单独
- *       {@code PdhAddEnglishCounter}，{@code PdhGetRawCounterValue.FirstValue}
- *       就能读到真实字节数（独立复现：Java 879 MiB，同刻 PowerShell
- *       {@code Get-Counter} 883 MiB，一致）。</li>
- * </ul>
- * <p>因此本类走「枚举实例 → 逐个具名读取 → 求和」的路线，绕开 JNA 缺失的数组 API。</p>
- *
- * <h2>0.8.342 修正的两个实测缺陷（独立审计发现，已真机复现）</h2>
- * <ol>
- *   <li><b>缓冲区尺寸单位错误</b>：{@code PdhEnumObjectItems} 的 size 参数是
- *       <b>TCHAR 个数</b>，而 JNA {@code Memory} 构造参数是<b>字节数</b>。
- *       原实现分配 65536 字节却声明 65536 TCHAR，把可用容量虚报了一倍 ——
- *       PDH 完全信任声明值，会写出超过实际缓冲区的数据。
- *       受控实验证实：给 64 字节缓冲、声明 69 TCHAR，{@code rc=0x0} 且 PDH 写出 138 字节
- *       （越界 74 字节）。本机真实需求仅 69 TCHAR，故此前未崩，属真实潜伏越界。
- *       现在改为「分配 chars*2 字节 + 声明 chars 个 TCHAR」。</li>
- *   <li><b>MULTI_SZ 只读出第 1 项</b>：实例表是 MULTI_SZ（项间单 NUL、整体双 NUL 结束），
- *       而 {@code Memory.getWideString(0)} <b>遇首个 NUL 即停</b>，
- *       于是"逐个具名实例求和"退化为"只读第 1 个适配器"。
- *       本机实测真实有 2 个实例（独显 + 核显），原实现只覆盖第 1 个 →
- *       多适配器机器会<b>低估</b>已用显存。现在改为按字节读取后手工走 MULTI_SZ
- *       （实测已能正确返回 2 个实例）。</li>
- * </ol>
- *
- * <p><b>已知局限</b>：{@code PDH_UNAVAILABLE} 是一次性永久熔断 —— 一旦某次探测失败就
- * 永久关闭该层（仅日志说明"PDH unavailable"）。为降低误熔断风险，
- * 只在 {@code ClassNotFoundException}（JNA 确实不在）时熔断，
- * 其余运行时异常允许按 {@link #FAILURE_RETRY_NANOS} 重试。</p>
- *
- * <p>为什么用反射而不是直接依赖 JNA：RoadWeaver 目前没有 JNA 依赖，直接引入会带来
- * 跨平台与版本冲突风险。反射调用使得「JNA 在就精确、不在就降级」，绝不因为缺少
- * native 库而崩溃。所有异常都被吞掉并永久关闭该层，只记录一次日志。</p>
+ * 探测GPU可用显存，优先汇总Windows各适配器实例的专用占用，再回退到总显存保守比例。
+ * <p>PDH按实例逐项查询以避免通配符原生查询崩溃，确定缺少JNA时停止探测，瞬时失败保留重试机会。总量未知时返回零，由调用方沿用原预算。</p>
  */
 public final class GpuMemoryProbe {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
@@ -182,9 +124,7 @@ public final class GpuMemoryProbe {
     }
 
     /**
-     * 经 JNA 反射，按实例名逐个读取 PDH 的
-     * {@code \GPU Adapter Memory(<luid>)\Dedicated Usage} 并求和。
-     *
+     * 按适配器实例通过JNA读取PDH专用显存占用并汇总。仅缺少JNA时永久停用，其余失败按FAILURE_RETRY_NANOS重试。
      * @return 全卡已用专用显存字节数；失败返回 -1。
      *         0.8.342 起：仅 {@code ClassNotFoundException}（JNA/非 Windows）永久熔断，
      *         其余失败按 {@link #FAILURE_RETRY_NANOS} 重试。
@@ -214,9 +154,9 @@ public final class GpuMemoryProbe {
                     jnaMissing.getClass().getSimpleName());
             return -1L;
         } catch (Throwable transientFailure) {
-            // 0.8.342：其余瞬时失败（含 JNA 原生层偶发 Invalid memory access）**不再永久熔断**。
+            // 瞬时原生探测失败保留重试机会。
             // 独立审计观察到 PdhEnumObjectItems 在本环境存在非确定性崩溃（3 次运行 2 次抛
-            // java.lang.Error: Invalid memory access，崩点漂移）；若一次性熔断，
+            // 探测故障位置可能变化，应按实际失败契约处理。
             // 一次偶发失败就会让整个 PDH 层永久降级。现改为按 FAILURE_RETRY_NANOS 重试。
             LOGGER.info("【GPU显存探测暂时失败，稍后重试】 " + "RoadWeaver GPU memory probe transient failure ({}); will retry after {}s",
                     transientFailure.getClass().getSimpleName(), FAILURE_RETRY_NANOS / 1_000_000_000L);
@@ -315,11 +255,11 @@ public final class GpuMemoryProbe {
         }
 
         /** 平台可用时创建PDH句柄；缺JNA是确定性不可用，避免每次探测反复反射和报错。
- *
-         * @return 可用句柄集合；JNA 不在 classpath（或非 Windows）时返回 {@code null}
-         * @throws ClassNotFoundException JNA 确实不可用 —— 调用方据此**永久熔断**
-         *         （确定性事实，重试无意义）
-         */
+        *
+        * @return 可用句柄集合；JNA 不在 classpath（或非 Windows）时返回 {@code null}
+        * @throws ClassNotFoundException JNA 确实不可用 —— 调用方据此**永久熔断**
+        *         （确定性事实，重试无意义）
+        */
         static PdhReflection create() throws ClassNotFoundException {
             try {
                 Class<?> pdhClass = Class.forName("com.sun.jna.platform.win32.Pdh");

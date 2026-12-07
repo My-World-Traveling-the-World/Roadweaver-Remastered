@@ -18,14 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * Protected-gap height continuity (audit follow-up: invalid-height-step after
- * gap retention). Drives {@code FinalRoadStructureValidator.smoothProtectedGapApproaches}
- * on synthetic profiles: a 40-block delta across a gap must be pulled into one
- * continuous prefer-cut ramp, an already-continuous gap must be untouched, and
- * a descent that cannot fit its ramp window must keep the original profile
- * (handing the route to the topology fallback instead of a cliff).
- */
+/** 核对保护缺口两缘及接近坡面的连续性。 */
 final class ProtectedGapHeightContinuityTest {
 
     @BeforeAll
@@ -50,7 +43,7 @@ final class ProtectedGapHeightContinuityTest {
                 RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
     }
 
-    /** Same adjacent-pair rule as RoadDataValidator: gap-adjacent pairs exempt. */
+    /** 沿用道路校验的相邻站规则，缺口相邻对不参与普通坡差检查。 */
     private static int ordinarySteps(List<Integer> targetY, int gapStart, int gapEnd) {
         int steps = 0;
         for (int i = 1; i < targetY.size(); i++) {
@@ -66,15 +59,15 @@ final class ProtectedGapHeightContinuityTest {
         RoadData smoothed = FinalRoadStructureValidator.smoothProtectedGapApproaches(road);
         assertNotSame(road, smoothed, "the 40-block delta must be smoothed");
         List<Integer> targetY = smoothed.targetY();
-        // Both pavement edges sit on the low side; the high side descends onto
-        // it instead of towering over the gap.
+        // 缺口两侧铺面接向低位，高侧下降形成接近坡。
+
         assertEquals(targetY.get(24), targetY.get(28), "gap edges must be level");
         assertEquals(64, targetY.get(24), "edges seat onto the lower side");
         assertEquals(0, ordinarySteps(targetY, 25, 27),
                 "no adjacent ordinary pair may exceed one block");
         assertTrue(RoadDataValidator.validateFinalRoad(smoothed).valid(),
                 "smoothed road must still validate");
-        // Prefer-cut: the far end of the high side was lowered into the ramp.
+        // 优先挖方会把高侧远端一并压入坡道。
         assertTrue(targetY.get(59) < 104, "high side must come down, not keep its cliff");
     }
 
@@ -87,9 +80,8 @@ final class ProtectedGapHeightContinuityTest {
 
     @Test
     void descentTooLargeForItsWindowKeepsTheOriginalProfile() {
-        // 60-block delta but only a 48-station window: the ramp cannot absorb
-        // it, so the original profile is kept and the caller's failure path
-        // (topology fallback) decides the route.
+        // 高差60格而窗口仅48站时，保留原剖面，由上层处理候补路线。
+
         RoadData road = gapRoad(120, 64, 124, 25, 27);
         RoadData smoothed = FinalRoadStructureValidator.smoothProtectedGapApproaches(road);
         assertSame(road, smoothed, "unflattenable descent must not be half-smoothed");

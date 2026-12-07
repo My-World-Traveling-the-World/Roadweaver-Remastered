@@ -56,7 +56,6 @@ class TunnelProminencePureFunctionTest {
         return TunnelEnvelopeCriterion.evaluate(terrain, prominence, run[0], run[1]);
     }
 
-
     /** 宽 30 站、高 12 的对称山：突起度必须 > 0（旧中值基准会把它大部分抹平）。 */
     @Test
     void wideThirtyStationMountainCarriesPositiveProminence() {
@@ -79,7 +78,7 @@ class TunnelProminencePureFunctionTest {
         assertTrue(candidate.elected(), "宽 30 站、高 12 的山必须被选中（why=" + candidate.why().logValue() + "）");
     }
 
-    /** 缓丘（宽 60 站、高 3）：不得判成隧道候选。 */
+    /** 包络是「下」包络：谷地突起度恒 0，且突起度只由地形决定（与规划路面无关）。 */
     @Test
     void gentleHillIsNeverATunnelCandidate() {
         int[] terrain = tent(81, 64, 10, 60, 3);

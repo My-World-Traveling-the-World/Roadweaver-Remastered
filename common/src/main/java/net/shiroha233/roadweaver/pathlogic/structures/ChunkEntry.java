@@ -3,13 +3,6 @@ package net.shiroha233.roadweaver.pathlogic.structures;
 
 import java.util.Collections;
 import java.util.Set;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PathCorridorBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 
 class ChunkEntry {
     final Set<OwnedStructureBox> boxes;

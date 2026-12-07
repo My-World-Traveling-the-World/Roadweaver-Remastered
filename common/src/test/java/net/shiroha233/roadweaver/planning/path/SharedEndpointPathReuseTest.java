@@ -20,50 +20,7 @@ class SharedEndpointPathReuseTest {
         SharedEndpointPathReuseTest test = new SharedEndpointPathReuseTest();
         test.sameEndpointUsesOneTrunkAndPreservesBothFarEndpoints();
         test.providedCoordinateAndSpawnScenariosKeepSingleTrunks();
-        test.endpointApproachReachableYBoundsByWindow();
-        test.lowerEndpointApproachLowersOnlyTowardTheUnifiedHeight();
         System.out.println("SharedEndpointPathReuseTest: PASS");
-    }
-
-    @Test
-    void endpointApproachReachableYBoundsByWindow() {
-        // Endpoint at (0,64,0); approach climbs to 100 over the next 20 stations.
-        List<BlockPos> path = new ArrayList<>();
-        for (int i = 0; i <= 20; i++) {
-            path.add(new BlockPos(i * 4, 64 + i * 2, 0));
-        }
-        BlockPos endpoint = path.get(0);
-        // The minimum over the endpoint + 16 stations window is at the
-        // endpoint itself (64), so the reachable height is the endpoint's own.
-        int minY = SharedEndpointPathReuse.endpointApproachReachableYForTest(path, endpoint);
-        assertEquals(64, minY);
-
-        // Endpoint at the top of a climb (index 0 is high, approach descends):
-        // the reachable height is the low end of the window, not the endpoint.
-        List<BlockPos> descending = new ArrayList<>();
-        for (int i = 0; i <= 20; i++) {
-            descending.add(new BlockPos(i * 4, 100 - i * 2, 0));
-        }
-        assertEquals(100 - 8, SharedEndpointPathReuse.endpointApproachReachableYForTest(descending, descending.get(0)));
-    }
-
-    @Test
-    void lowerEndpointApproachLowersOnlyTowardTheUnifiedHeight() {
-        // Endpoint (0,100,0) with a flat plateau at 100 behind it; unified 80.
-        List<BlockPos> path = new ArrayList<>();
-        for (int i = 0; i <= 10; i++) {
-            path.add(new BlockPos(i * 4, 100, 0));
-        }
-        List<BlockPos> lowered = SharedEndpointPathReuse.lowerEndpointApproachForTest(path, path.get(0), 80);
-        assertEquals(80, lowered.get(0).getY(), "the endpoint station is seated on the unified height");
-        // Ramp: each successive station is at most one block above the previous
-        // toward the endpoint (station k may sit at 80 + k at most).
-        for (int i = 1; i < lowered.size(); i++) {
-            assertTrue(lowered.get(i).getY() <= lowered.get(i - 1).getY() + 1,
-                    "no station may be more than one block above its neighbor toward the endpoint");
-        }
-        assertTrue(lowered.get(lowered.size() - 1).getY() <= 100,
-                "stations never rise above the original plateau");
     }
 
     @Test

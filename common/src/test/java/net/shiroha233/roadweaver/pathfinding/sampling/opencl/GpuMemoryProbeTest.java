@@ -84,7 +84,7 @@ final class GpuMemoryProbeTest {
     void pdhReflectionSurvivesRepeatedProbesWithoutPermanentBreaker() {
         // 0.8.342：PDH 层不再"一次失败就永久熔断"。
         // 独立审计观察到 PdhEnumObjectItems 在本环境存在非确定性崩溃
-        // （3 次运行 2 次抛 java.lang.Error: Invalid memory access）。
+        // 原生探测偶发内存访问错误，测试按失败契约验证回退。
         // 若一次性熔断，一次偶发失败就会让整个 PDH 层永久降级。
         // 本用例连续探测多次，确保任何单次失败都不会让后续调用永久返回 -1。
         GpuMemoryProbe.resetForTest();

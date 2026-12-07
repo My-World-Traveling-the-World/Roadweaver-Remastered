@@ -3,8 +3,6 @@ package net.shiroha233.roadweaver.config.meta;
 
 import java.util.List;
 
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
-
 /**
  * {@code ClientConfig} 的键元数据表。
  *

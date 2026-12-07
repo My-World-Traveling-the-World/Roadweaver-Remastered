@@ -19,33 +19,8 @@ import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.postprocess.SawtoothMetric;
 
 /**
- * 离线道路中心线审计台（2026-11-08，0.9.027 起）。
- *
- * <p>读存档里 RoadWeaver 持久化的路面 NBT，把「一条路实际长成什么样」压成一组可比较的数字。
- * 在此之前所有后处理/选线改动都没有客观尺子：{@code route SHAPE} 只覆盖当次规划且只有 raw/final
- * 两行，{@code route QUALITY} 没有弯曲系数与横向抖动，唯一的角度判据 {@code SHARP_TURN_DEG=90}
- * 又是严格大于 90 而实际转向角恰好是 45/90 ⇒ 结构性抓不到。
- *
- * <p>这不是单测，不参与 {@code test} 聚合。跑法：
- * <pre>
- *   gradlew :common:roadCenterlineAudit -PrqArgs="--save &lt;存档目录&gt; --all"
- *   gradlew :common:roadCenterlineAudit -PrqArgs="--save &lt;存档目录&gt; --window -700,-560,180,340 --ascii"
- * </pre>
- *
- * <p>指标口径（与 {@code SawtoothMetric} 保持同一套语汇，但这里量的是**落盘后的最终中心线**）：
- * <ul>
- *   <li><b>弯曲系数</b> {@code length / chord}：路径长比首末直距。1.0 = 直线，2.3 = 走了两倍多的路。</li>
- *   <li><b>横向抖动</b> {@code |lat|}：相对前后各 {@value #LATERAL_HALF} 站的**局部弦**的横向偏移，
- *       与首末大弦无关（否则弯曲山路天然几十上百格，判据永不成立 —— 0.9.022 的教训）。</li>
- *   <li><b>符号翻转</b>：横向偏移符号变化次数，死区 {@value #FLIP_DEADBAND} 格。这是「来回摆动」的
- *       唯一可靠代理量；转向角不行，因为 1 格栅格上任何 45° 直线都会给出交替 0°/90°。</li>
- *   <li><b>DP 剥离</b>：对中心线做 Douglas-Peucker 到容差 1/2/4/8/12 后再量长度，
- *       用来把「宏观折返」与「微锯齿」分开算账。</li>
- *   <li><b>宏观反转</b>：按 8/16/24 站重采样后航向变化 &gt;60° / &gt;120° 的次数。</li>
- * </ul>
- *
- * <p>NBT 读取是自带的最小实现（不依赖 Minecraft 的 NbtIo），因此这个工具既能挂进 gradle 主回归，
- * 也能在只有 JDK 的机器上直接 {@code java} 跑，不需要启动游戏。
+ * 读取存档道路NBT并量化最终中心线。度量长度与弦长比、局部横向抖动、符号翻转、简化后长度和重采样航向反转。
+ * <p>运行示例为gradlew :common:roadCenterlineAudit -PrqArgs="--save &lt;存档目录&gt; --all"。读取器仅依赖JDK。</p>
  */
 public final class RoadCenterlineAudit {
 

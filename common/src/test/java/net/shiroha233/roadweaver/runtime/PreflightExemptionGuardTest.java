@@ -225,7 +225,7 @@ public final class PreflightExemptionGuardTest {
         Path path = locate(relativePath);
         if (path == null) {
             // 2026-11-15：原来这里 return null，而 6 个调用点都不判空 ⇒ 等到
-            // body.indexOf(...) 才抛 NPE，报错是「Cannot invoke String.indexOf because body is null」，
+            // 先确认方法体存在，避免后续字符串查询掩盖真正的缺失入口。
             // 完全看不出是「源码文件找不到」还是「方法被改名」。这里直接给出可读原因。
             throw new IllegalStateException("守卫需要读取的源码不存在：" + relativePath
                     + " —— 若文件被移动请更新本守卫；当前工作目录 "

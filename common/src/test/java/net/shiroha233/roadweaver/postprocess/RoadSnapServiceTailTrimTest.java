@@ -20,13 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * Secondary-tail trimming after a junction snap: a rebuilt secondary whose
- * trailing stations still lie on the primary corridor is cut back to the
- * junction (segments, target heights and spans together); everything else —
- * no overlap, junction metadata in the tail, too-short results, non-endpoint
- * modes — keeps the candidate unchanged.
- */
+/** 覆盖路口裁尾与跨度元数据保留。 */
 final class RoadSnapServiceTailTrimTest {
 
     @BeforeAll
@@ -56,7 +50,7 @@ final class RoadSnapServiceTailTrimTest {
         return road(stations, null);
     }
 
-    /** 16 approach stations at y=64 (uniform 2-block steps), then a 3-station tail on the primary. */
+    /** 先构造16个Y=64、站距2格的引道站，再追加主路上的3站尾段。 */
     private static RoadData secondaryWithTail(int tailX, int tailZ) {
         List<int[]> stations = new ArrayList<>();
         for (int i = 0; i < 16; i++) {
@@ -86,13 +80,13 @@ final class RoadSnapServiceTailTrimTest {
 
         RoadData trimmed = JunctionTrimOps.trimSecondaryTailAtJunction(primary, withSpans, "spatial-end");
         assertNotNull(trimmed, "the pressing tail must be trimmed");
-        // Junction = first tail station on the primary (index 16): keep 0..16.
+        // 路口位于尾段首站，即索引16，只保留0至16站。
         assertEquals(17, trimmed.roadSegmentList().size(), "keep up to the junction station");
         assertEquals(17, trimmed.targetY().size(), "target heights are cut together");
         assertEquals(8, trimmed.roadSegmentList().get(16).middlePos().getX(),
                 "the junction station is the first tail station on the primary");
-        // No retained station beyond the junction lies on the primary corridor:
-        // the junction (last retained, on the primary) is the only overlap.
+        // 裁切后只有最后的接点与主路重叠。
+
         Set<Long> primaryKeys = new HashSet<>();
         for (RoadSegmentPlacement segment : primary.roadSegmentList()) {
             BlockPos p = segment.middlePos();
@@ -108,7 +102,7 @@ final class RoadSnapServiceTailTrimTest {
         BlockPos last = trimmed.roadSegmentList().get(trimmed.roadSegmentList().size() - 1).middlePos();
         long lastKey = ((long) last.getX() << 32) ^ (last.getZ() & 0xffffffffL);
         assertTrue(primaryKeys.contains(lastKey), "the junction is the final retained station");
-        // The span inside the retained route survives; the tail span is gone.
+        // 保留区间内的跨度留下，尾段跨度同步移除。
         assertEquals(1, trimmed.spans().size());
         assertEquals(SpanType.BRIDGE, trimmed.spans().get(0).type());
         assertEquals(candidate.roadSegmentList().get(5).middlePos(),
@@ -147,7 +141,7 @@ final class RoadSnapServiceTailTrimTest {
     void trimThatWouldLeaveTooFewSegmentsIsRefused() {
         List<int[]> stations = new ArrayList<>();
         stations.add(new int[]{200, 64, 200});
-        // Five trailing stations on the primary: junction would be index 1.
+        // 主路上的尾段有5站，裁切后路口会落在索引1。
         stations.add(new int[]{9, 64, 0});
         stations.add(new int[]{7, 64, 0});
         stations.add(new int[]{5, 64, 0});

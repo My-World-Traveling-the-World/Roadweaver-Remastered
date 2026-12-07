@@ -22,23 +22,12 @@ public record BridgeMaterialPalette(
             int rangeStart,
             int rangeEnd
     ) {
-        // Worldgen features must not query a bridge anchor in another chunk:
-        // C2ME may still be generating that chunk, which makes the lookup fail
-        // and poisons the whole FEATURES future. The bundled bodies need no world IO at all, so the
-        // choice is made from the road's own surface material - which is what the bridge stands in for.
-        // It used to be a constant, so every bridge in every biome was the same birch-and-cherry body:
-        // a sandstone desert road arrived at a stream and turned into a birch bridge.
+        // 桥材由道路自身表面材质选择，避免生成阶段跨块读取锚点时与C2ME并发生成冲突。
+
         return fromTemplatePath(pathFor(road));
     }
 
-    /** 根据所属路面选择内置桥体；没有石桥模板时取深色木体，不伪造不存在的模板。
- *
-     * {@return the bundled body that matches the road surface this bridge belongs to}
-     *
-     * <p>There is no stone body among the bundled templates, so stone and gravel roads take the darkest
-     * wood instead - the point is that a bridge reads as belonging to its road, not that the species is
-     * exact.
-     */
+    /** 根据所属路面选择内置桥体；没有石桥模板时取深色木体，不伪造不存在的模板。 */
     static String pathFor(RoadData road) {
         if (road == null || road.materials().isEmpty()) return "bridge_bridge_1";
         var first = road.materials().get(0).getBlock();

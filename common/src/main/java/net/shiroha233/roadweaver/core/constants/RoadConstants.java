@@ -332,7 +332,6 @@ public final class RoadConstants {
     public static final double DEFAULT_BIOME_COST_WATER = 36.0;
     public static final double DEFAULT_BIOME_COST_OTHER = 0.0;
 
-
     public static final int SPATIAL_INDEX_GRID_SIZE = 8;
     public static final int SPATIAL_INDEX_GRID_SHIFT = 3;
     public static final int SPATIAL_INDEX_MAX_CACHED_CHUNKS = 512;

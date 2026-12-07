@@ -20,60 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code ExistingRoadJunctionService} 里<b>不依赖 {@code ServerLevel}</b> 的核心判据。
- *
- * <h2>为什么补这些</h2>
- * <p>该类 842 行 / 36 个方法，2026-11-15 实测在整个 {@code common/src/test} 里
- * 只被调用过 1 个方法（{@code alignJunctionProfile}）—— 而它是**路口合并的心脏**。
- * 其中 {@code selectSingleNetworkJunction} / {@code plausibleDonor} /
- * {@code isAcceptableCandidate} / {@code constructionLength} 全部是纯函数
- * （只读 {@code RoadData}），可以离线钉住。</p>
- *
- * <h2>★ 这个类最要紧的一条设计承诺</h2>
- * <p>{@code selectSingleNetworkJunction} 的 javadoc 写着：</p>
- * <blockquote>
- * A road may physically join <b>one</b> existing corridor, not a chain of corridors.
- * Evaluating later donors against a route that was already shortened by an earlier donor
- * creates several overlapping anchor and reuse spans at a multi-way junction.
- * Evaluate every donor against the <b>unmodified</b> route and commit only the
- * <b>best single</b> junction instead.
- * </blockquote>
- * <p>—— 也就是说：<b>每条路最多接一个既有走廊，而且所有候选都对着「未被修改的原始路」评估</b>。
- * 这条承诺没有测试守着。</p>
- *
- * <h2>★★ 本类明确<b>没有</b>覆盖到什么（2026-11-15 自查，删掉了 3 条假测试）</h2>
- * <p>我第一版还写了三条用例，逐个做负控后发现<b>全部恒真、删掉被测代码照样绿</b>，
- * 已全部删除。原因同一个：<b>合成的 {@code RoadData} 永远通不过
- * {@code RoadDataValidator.isValidFinalRoad} 的完整校验</b>，于是
- * {@code isAcceptableCandidate} 在代价判据之前就返回 false ⇒ 永远选不出 donor。</p>
- *
- * <table>
- *   <caption>被删掉的假测试与它们为什么恒真</caption>
- *   <tr><th>用例</th><th>负控结果</th></tr>
- *   <tr><td>「owners 里只有自己时不会把自己当 donor」</td>
- *       <td>去掉自排除后<b>仍然全绿</b> —— 因为自合并产不出可接受结果，donor 两边都是 null</td></tr>
- *   <tr><td>「选择必须是确定性的」</td>
- *       <td>去掉 fingerprint 排序后<b>仍然全绿</b>。★ 换到合法夹具后**仍然恒真**：
- *           本夹具下两种入参顺序给出的合并结果内容完全相同 ⇒
- *           排序只影响遍历顺序，不影响最终选中的那个。
- *           要真正验证排序必要性，需要一个「先遍历到的候选更差」的夹具
- *           （例如两条候选 reuse 相同但构造成本不同且判据会因顺序改变胜者），
- *           <b>本轮没做，已删除这条而不是留着骗自己</b>。</td></tr>
- *   <tr><td>「isAcceptableCandidate 拒绝超出开销上限的候选」</td>
- *       <td>把上限判断改成 <code>if (false)</code> 后<b>仍然全绿</b> —— 合成路先被
- *           {@code isValidFinalRoad} 判死，压根走不到代价比较</td></tr>
- * </table>
- *
- * <p><b>2026-11-15 后续进展</b>：已把夹具改成 2 格站距（{@code MAX_CENTER_STEP=2}），
- * 并用「夹具本身必须能通过合法性校验」这条用例把夹具的合法性显式钉住。
- * 之后恢复了两条曾经被删的用例并**逐个负控确认现在会真红**：</p>
- * <ul>
- *   <li>「自排除」—— 去掉 {@code primary == secondary} 后**变红**（连带
- *       「null 元素被忽略」也红，两者在这一行为上重叠）</li>
- *   <li>「拒绝超出开销上限的候选」—— 把上限判断改成 <code>if (false)</code> 后**变红**</li>
- * </ul>
- * <p>但「确定性」那条<b>换了合法夹具之后仍然恒真</b>（负控依旧全绿）⇒ 已再次删除，
- * 理由记在上表里。要真验它需要一个「遍历顺序会改变胜者」的夹具。</p>
+ * 离线覆盖路口候选选择、主路资格与施工长度。每条次路只吸附一条主走廊，选择时始终对照原候选。
  */
 class JunctionSelectionCoreTest {
 
@@ -136,7 +83,6 @@ class JunctionSelectionCoreTest {
         assertNull(s.donor(), "secondary 为 null 时不可能选出 donor");
     }
 
-
     @Test
     void owners_里的_null_元素被忽略() {
         RoadData secondary = road(0, 0, 12);
@@ -150,7 +96,6 @@ class JunctionSelectionCoreTest {
         assertNull(s.donor(), "剔除 null 与自身后无候选");
     }
 
-
     // ══════════ 一之二、夹具已合法 ⇒ 三条曾被删除的用例现在是真断言 ══════════
 
     @Test
@@ -161,7 +106,6 @@ class JunctionSelectionCoreTest {
         assertSame(secondary, s.road(), "自己不许被当成 donor（否则会生成零长度 reuse span）");
         assertNull(s.donor(), "自排除后没有候选 ⇒ donor 必须是 null");
     }
-
 
     @Test
     void isAcceptableCandidate_拒绝超出构造开销上限的候选() {

@@ -9,30 +9,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 
 import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.unique;
 
-/**
- * 隧道单段的建造计划（2026-11-15 从 {@link RoadTunnelBuilder} 抽出）。
- *
- * <p><b>为什么搬到独立文件：</b>{@code RoadTunnelBuilder} 已到 1002 行，
- * 超出「单文件不超过 1000 行」的工程约束。本 record 及本文件末尾的三个包内类型
- * 都是<b>纯数据定义</b>，与建造流程的职责不同，是最自然的分割点。</p>
- *
- * <p><b>为什么外部引用不需要改：</b>它们与 {@code RoadTunnelBuilder} 同属
- * {@code pathlogic.tunnel} 包，Java 同包引用免 {@code import}。
- * {@code PlannedSection} 的 3 处跨包引用需要各自补 {@code import}，
- * 由本次改动的另一半处理。</p>
- *
- * <h2>字段语义</h2>
- * <ul>
- *   <li>{@code interior} —— 洞身内可通行格（不含墙体）；</li>
- *   <li>{@code walls} —— 洞壁装饰/支撑格；</li>
- *   <li>{@code lantern} + {@code placeLantern} —— 照明位置与是否放置；</li>
- *   <li>{@code road} —— 所属道路数据（用于取宽度、路面材料等）；</li>
- *   <li>{@code portal} / {@code junction} / {@code scenic} —— 洞口、路网接驳、观景三种形态标记；</li>
- *   <li>{@code blocked} / {@code protectedGap} —— 两种「本段不挖」的情形：
- *       前者地形/结构不允许，后者是留给受保护区域或既有建筑的缺口。
- *       它们与「空洞身」的区别在于<b>原因不同</b>，日志与台账要能分开统计。</li>
- * </ul>
- */
+/** 冻结本次隧道挖空、衬墙和灯具计划，拒建结果保留实际原因。 */
 public record TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos lantern, boolean placeLantern,
                          RoadData road, boolean portal, boolean junction, boolean scenic, boolean blocked,
                          boolean protectedGap, boolean halfOpen, String refusalReason) {
@@ -126,7 +103,7 @@ record SafetyCheck(boolean safe, String reason, BlockPos position) {
 }
 
 /**
- * 分段区间（按站索引的半开区间 {@code [start, end)}）。
+ * 隧道区间的首末站号，两端均包含在施工范围内。
  *
  * <p>刻意存索引而不是坐标：跨度判定、长度统计都要回到中心线列表上取数，
  * 存索引可以避免「坐标反查站号」这类容易错一位的操作。</p>
@@ -149,10 +126,6 @@ record Span(int start, int end) {
     }
 }
 
-/**
- * 跨段状态键：有向首尾坐标、站号及道路归属共同确定洞口划分的适用范围。
- *
- * <p>固定坐标的重接仍可能改变站号，旧范围不能照搬到重接后的路。</p>
- */
-record SpanKey(long start, long end, int startStation, int endStation, long ownerFirst, long ownerSecond) {
+/** 当前道路版本内的有向跨度与净空键。 */
+record SpanKey(int startStation, int endStation, int clearHeight) {
 }

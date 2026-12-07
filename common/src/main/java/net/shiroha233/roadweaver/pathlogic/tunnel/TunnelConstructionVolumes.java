@@ -97,7 +97,7 @@ public final class TunnelConstructionVolumes {
             if (dx == 0 && dz == 0) dx = 1;
             for (int outward = 0; outward <= RoadTunnelBuilder.DOME_RADIUS; outward++) {
                 var column = wall.offset(dx * outward, 0, dz * outward);
-                int top = RoadTunnelBuilder.DOME_SPRING + ScenicGlassShell.archRise(outward);
+                int top = RoadTunnelBuilder.domeSpring() + ScenicGlassShell.archRise(outward);
                 for (int dy = 0; dy <= top; dy++) {
                     var volume = column.above(dy);
                     if (bore.contains(volume) || outward > 0 && (bore.ordinaryStationAt(volume) >= 0

@@ -1,8 +1,6 @@
 /* 文件职责：结构注入器。 */
 package net.shiroha233.roadweaver.structures.precompute;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.core.Registry;
@@ -57,9 +55,9 @@ public final class StructureInjector {
     }
 
     private StructureInjector() {}
-    
+
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/StructureInjector");
-    
+
     public static void injectPendingStructures(ServerLevel level, ChunkAccess chunk) {
         if (level == null || chunk == null || !Level.OVERWORLD.equals(level.dimension())) return;
         injectSimplePendingStructures(level, chunk);
@@ -72,11 +70,11 @@ public final class StructureInjector {
         if (pending.isEmpty()) {
             return;
         }
-        
+
         Registry<Structure> structureRegistry = level.registryAccess().registryOrThrow(Registries.STRUCTURE);
         StructureManager structureManager = level.structureManager();
         StructureTemplateManager templateManager = level.getStructureManager();
-        
+
         injectBatch(pending, item -> structureRegistry.get(item.structureId()),
             (pendingStructure, structure) -> {
                 SimpleTemplatePiece piece;
@@ -102,14 +100,14 @@ public final class StructureInjector {
                     LOGGER.warn("【结构类型不支持，跳过注入】 " + "Structure {} is not a supported type, skipping", pendingStructure.structureId());
                     return false;
                 }
-                
+
                 StructureStart start = new StructureStart(
                     structure,
                     chunkPos,
                     0,
                     new PiecesContainer(List.of(piece))
                 );
-                
+
                 SectionPos sectionPos = SectionPos.of(chunkPos, 0);
                 structureManager.setStartForStructure(sectionPos, structure, start, chunk);
                 return true;

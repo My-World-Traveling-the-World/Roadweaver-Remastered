@@ -1,63 +1,25 @@
 /* 文件职责：计划小节装配 —— 把隧道切成 chunk 能独立处理的小节并算横向偏移。 */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.tags.FluidTags;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
-import net.shiroha233.roadweaver.decoration.ScenicGlassShell;
-import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.Set;
-import java.util.WeakHashMap;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
-import java.util.concurrent.atomic.AtomicLong;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
-import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
+import net.shiroha233.roadweaver.util.WeakIdentityCache;
 
-// 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.tunnel.PortalSafetyRules.*;
-import static net.shiroha233.roadweaver.pathlogic.tunnel.ScenicDomeBuilder.*;
 
-/**
- * 计划小节装配。
- *
- * <h2>为什么要分「小节」</h2>
- * <p>施工按 chunk 分发，一个隧道可能横跨几十个 chunk。装配时要把连续站点切成
- * <b>能被单个 chunk 完整处理</b>的小节，否则会出现「这个 chunk 只铺一半就返回 false」
- * ⇒ 邻接 chunk 也不管 ⇒ <b>断洞</b>。</p>
- *
- * <h2>★ columnAvailableWithoutLoading 的意义</h2>
- * <p><b>必须能在不加载区块的前提下判断这一列能不能用</b> —— 施工期在 chunk 生成
- * 线程上，主动 getChunk 会死锁。拿不到就当「不可用」，交给下一个 chunk 处理，
- * 绝不阻塞。</p>
- *
- * <p>本类是从 1521 行的 {@code RoadTunnelBuilder} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
- */
+/** 将隧道站点剖面转成挖空、衬墙、洞口和灯位计划。 */
 public final class PlannedSectionBuilder {
     public static boolean columnAvailableWithoutLoading(WorldGenLevel world, BlockPos position) {
         if (!(world instanceof ServerLevel level) || position == null) return true;
@@ -78,12 +40,8 @@ public final class PlannedSectionBuilder {
         int nx = -Integer.signum(dz);
         int nz = Integer.signum(dx);
         if (nx == 0 && nz == 0) return null;
-        // The lateral offsets below step by whole cells, so the projection normal must move exactly one
-        // projection unit per cell. On a diagonal route the true normal is (-1,1)/sqrt2, and stepping a
-        // single cell along it moves *two* projection units: the wall column landed at p=+-5 while the
-        // roadway spans p in [-1,+1], leaving an unexcavated ridge at p=+-2/+-4 with the stone lining
-        // buried inside the rock - a bore that looks three wide instead of five and changes width at every
-        // turn. Stepping along both axes on a diagonal keeps every step at one projection unit.
+        // 横向整格步进须与投影槽一致；斜路沿两轴同步步进，使每步对应一个投影单位，避免衬墙埋进岩脊而缩窄洞宽。
+
         boolean diagonal = dx != 0 && dz != 0;
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
         for (BlockPos pos : road) {
@@ -103,14 +61,7 @@ public final class PlannedSectionBuilder {
                 List.copyOf(shell.values()), road.get(road.size() / 2));
     }
 
-    /** 斜向截面法线须映射到两轴相邻列，避免单格步进跨掉侧壁。
- *
-     * Adds the clearance and wall cells one lateral step out from a roadway column.
-     *
-     * <p>Axis-aligned routes step once along the normal. Diagonal routes step along both axes for the same
-     * lateral step, because a diagonal normal cannot be expressed as a single cell and stepping one cell
-     * along it would move two projection units (see the comment in {@link #plannedSection}).
-     */
+    /** 斜向截面法线须映射到两轴相邻列，避免单格步进跨掉侧壁。 */
     public static void lateral(Map<Long, BlockPos> interior, Map<Long, BlockPos> walls,
                                 BlockPos pos, int sign, int nx, int nz, boolean diagonal) {
         if (diagonal) {
@@ -234,16 +185,19 @@ public final class PlannedSectionBuilder {
 
     public static SpanState spanState(net.minecraft.server.level.ServerLevel level, RoadData road,
             Span span, List<BlockPos> centers) {
-        ConcurrentHashMap<SpanKey, SpanState> states;
+        WeakIdentityCache<RoadData, ConcurrentHashMap<SpanKey, SpanState>> roads;
         synchronized (SPAN_STATES) {
-            states = SPAN_STATES.computeIfAbsent(level, ignored -> new ConcurrentHashMap<>());
+            roads = SPAN_STATES.computeIfAbsent(level, ignored -> new WeakIdentityCache<>(128));
         }
-        long start = centers.get(span.start()).asLong();
-        long end = centers.get(span.end()).asLong();
-        long ownerFirst = road != null && road.hasOwnerPair() ? Math.min(road.ownerA2dKey(), road.ownerB2dKey()) : 0L;
-        long ownerSecond = road != null && road.hasOwnerPair() ? Math.max(road.ownerA2dKey(), road.ownerB2dKey()) : 0L;
-        // 洞口的两端长度可以不同，并使用绝对站号，反向或重接后的跨度需重新计算。
-        return states.computeIfAbsent(new SpanKey(start, end, span.start(), span.end(), ownerFirst, ownerSecond),
-                ignored -> new SpanState());
+        ConcurrentHashMap<SpanKey, SpanState> states;
+        synchronized (roads) {
+            states = roads.get(road);
+            if (states == null) {
+                states = new ConcurrentHashMap<>();
+                roads.put(road, states);
+            }
+        }
+        // 高程或占地变化会产生新的不可变道路；净空变化也须重新准备洞内灯位。
+        return states.computeIfAbsent(new SpanKey(span.start(), span.end(), clearHeight()), ignored -> new SpanState());
     }
 }

@@ -1,95 +1,52 @@
 /* 文件职责：初始路线的落盘与失败记账 —— 持久化批次、记录失败、处理最终路段。 */
 package net.shiroha233.roadweaver.generation;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import net.shiroha233.roadweaver.pathlogic.structures.EndpointFilterOutcome;
-import net.shiroha233.roadweaver.planning.RouteRefinementOps;
-import net.shiroha233.roadweaver.planning.ConflictWindowOps;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
-import net.minecraft.world.level.Level;
-import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
-import net.minecraft.server.MinecraftServer;
-import net.shiroha233.roadweaver.compat.GreatWallPrewarmCompat;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationResult;
+import net.shiroha233.roadweaver.generation.InitialGenManager.FinalRoadWork;
+import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
+import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
+import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
+import net.shiroha233.roadweaver.pathlogic.junction.NetworkJunctionDependencies;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
-import net.shiroha233.roadweaver.generation.LoadedChunkRoadBackfill;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressSnapshot;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.map.MapPatchService;
-import net.shiroha233.roadweaver.persistence.RoadPositionQuery;
-import net.shiroha233.roadweaver.persistence.WorldDataProvider;
-import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.persistence.files.InitialGenerationCheckpointStore;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
+import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.structures.precompute.RoadsideStructurePrecomputer;
 import net.shiroha233.roadweaver.structures.precompute.RoadsideVillagePrecomputer;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
-import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
-import net.shiroha233.roadweaver.planning.RoadPlanningService;
-import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
-import net.shiroha233.roadweaver.planning.ConnectionFallbackService;
-import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.structures.placement.SpawnCabinPlacer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
-import java.util.Set;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
-// 仍留在同包其它类里的常量与工具。
-import static net.shiroha233.roadweaver.generation.InitialGenManager.*;
-import static net.shiroha233.roadweaver.generation.InitialRouteSubmitOps.*;
 import static net.shiroha233.roadweaver.generation.InitialPlanLifecycleOps.*;
+import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 
-/**
- * 初始路线的落盘与失败记账。
- *
- * <h2>为什么失败要单独记账</h2>
- * <p>某条路生成失败不该让整批回滚 —— 其余路照常落盘，失败的那条记下来
- * （{@code recordInitialRouteFailure}）供后续重试或上报。
- * **批量作业里「一条失败拖垮全批」是最常见的事故形态。**</p>
- *
- * <h2>★ 最终路段的处理是单独一步</h2>
- * <p>{@code processFinalRoad} 处理的是「所有批次都落完之后」的收尾：
- * 水体验证、缺口修补、状态归一。它必须在全部落盘之后跑，否则会改到还没落盘的路。</p>
- *
- * <p>本类是从 2174 行的 {@code InitialGenManager} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
- */
+/** 组织开局道路的最终发布、状态回写与施工通知。 */
 public final class InitialRoutePersistOps {
     public static void recordInitialRouteFailure(
             Map<PlannedPathKey, GenResult> results, StructureConnection task,
@@ -101,17 +58,17 @@ public final class InitialRoutePersistOps {
         if (step != -1) {
             if (InitialGenerationProgressTracker.currentRoutePhase()
                     == InitialGenerationProgressTracker.RoutePhase.ORIGINAL) {
-                failed.incrementAndGet();
+                InitialGenManager.failed.incrementAndGet();
             }
             InitialGenerationProgressTracker.routePhaseAttemptCompleted(false);
             InitialGenerationProgressTracker.updateConnections(
-                    Math.max(0, total.get()), generating.get(), done.get(), failed.get());
+                    Math.max(0, InitialGenManager.total.get()), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
         }
         if (failure == null) {
-            LOGGER.warn("【初始路线标记为可重试失败】 " + "RoadWeaver initial route marked retryable failure: step={} route={}->{} reason={}",
+            InitialGenManager.LOGGER.warn("【初始路线标记为可重试失败】 " + "RoadWeaver initial route marked retryable failure: step={} route={}->{} reason={}",
                     step, task.from(), task.to(), reason);
         } else {
-            LOGGER.error("【初始路线标记为可重试失败】 " + "RoadWeaver initial route marked retryable failure: step={} route={}->{} reason={}",
+            InitialGenManager.LOGGER.error("【初始路线标记为可重试失败】 " + "RoadWeaver initial route marked retryable failure: step={} route={}->{} reason={}",
                     step, task.from(), task.to(), reason, failure);
         }
     }
@@ -127,13 +84,8 @@ public final class InitialRoutePersistOps {
                 playerOwners.add(ownerKey(result.road()));
             }
         }
-        // P0-post C: the merge refine and the per-road finalization both run on the
-        // shared runtime pool, which the precision waves have already restored to
-        // the configured size (3 by default). Post-processing is the last startup
-        // phase and nothing else competes for CPU, so lend it the startup lane
-        // budget. Real-machine log (16 routes, 6 merged) showed refineMs=77410 on
-        // 3 threads versus donorSelectMs=1069 after the caching fix: the pool size,
-        // not the algorithm, was the remaining bottleneck.
+        // 开局最后的合并精修与定稿临时借用开局线程预算，结束后恢复运行期配置。
+
         ThreadPoolManager.setSharedRuntimeThreads(Math.max(
                 ThreadPoolManager.configuredSharedWorkerThreads(),
                 ThreadPoolManager.initialGenerationThreadCapacity()));
@@ -157,9 +109,8 @@ public final class InitialRoutePersistOps {
                 originalsByEdge.put(ownerKey(road), road);
             }
         }
-        // Candidate retries are already resolved by the caller. Merge the final
-        // successful routes as one immutable topology before writing any road
-        // data or starting construction.
+        // 候补已由调用方决定，成功道路先在内存形成最终路网，再统一保存。
+
         var mergeInputs = partitionMergeInputs(roads, attachments);
         ExistingRoadJunctionService.MergeBatchResult mergeBatch =
                 ExistingRoadJunctionService.connectPlannedBatchDetailed(level, mergeInputs.network());
@@ -167,9 +118,9 @@ public final class InitialRoutePersistOps {
         connected.addAll(mergeInputs.alternatives());
         Set<Long> refinedRoadFingerprints = mergeBatch.refinedRoadFingerprints();
         long mergeMs = elapsedMs(postProcessStartedAt);
-        // msPerRoad is the number E3 needs: nine roads and 22 seconds is either a fixed geometry cost
-        // per road or something quadratic, and the ratio separates them without a profiler.
-        LOGGER.info("【初始网络合并完成，准备持久化】 " + "RoadWeaver initial final network ready before persistence: inputRoads={} finalRoads={} "
+        // 记录每路平均耗时，便于区分固定几何成本与随路数增长的成本。
+
+        InitialGenManager.LOGGER.info("【初始网络合并完成，准备持久化】 " + "RoadWeaver initial final network ready before persistence: inputRoads={} finalRoads={} "
                         + "refined={} mergeMs={} msPerRoad={}",
                 roads.size(), connected.size(), refinedRoadFingerprints.size(), mergeMs,
                 roads.isEmpty() ? mergeMs : mergeMs / roads.size());
@@ -183,7 +134,7 @@ public final class InitialRoutePersistOps {
         // 这里把它们**一次性打在同一行**，放在已经有 inputRoads/finalRoads 的那条汇总日志之后，
         // 好处是排查时一个 grep 就能拿到「这一局规划阶段避让到底发生了什么」。
         // 只加日志、不改任何判据或返回值。
-        LOGGER.info("RoadWeaver structure-avoidance counters: blindQuery={} fallbackBoxOnly={} "
+        InitialGenManager.LOGGER.info("RoadWeaver structure-avoidance counters: blindQuery={} fallbackBoxOnly={} "
                         + "droppedPending={} fullPassBatch={} unresolvedEndpointOwner={}"
                         + " (blindQuery>0 说明有避让查询发生在没有可用规划快照的线程上；"
                         + "snapshot=absent 时结构来源整段未生效)",
@@ -194,12 +145,10 @@ public final class InitialRoutePersistOps {
                 net.shiroha233.roadweaver.search.StructureIndexService.fullPassBatchCount(),
                 net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver
                         .unresolvedEndpointOwnerCount());
-        // Re-baseline the progress plan after network merge: merging can
-        // produce more final roads than the input batch, otherwise the
-        // percentage overshoots 100 and jumps back down.
+        // 合并可能改变最终道路数量，重设进度总量，避免百分比先超出再回落。
+
         InitialGenerationProgressTracker.setConstructionChunkPlan(
                 Math.max(1, connected.size()), "processing_final_roads");
-        StreamsReflowingCompat.SamplingSession streams = StreamsReflowingCompat.openSession(level);
         Set<PlannedPathKey> persistedEdges = new HashSet<>();
         Set<PlannedPathKey> protectedEdges = new HashSet<>();
         List<RoadData> roadsToPersist = new ArrayList<>();
@@ -214,7 +163,7 @@ public final class InitialRoutePersistOps {
             finalRoadFutures.add(ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.POSTPROCESS, () -> {
                 long roadStartedAt = System.nanoTime();
                 try {
-                    FinalRoadWork work = processFinalRoad(level, finalConnectedRoad, originalsByEdge, streams,
+                    FinalRoadWork work = processFinalRoad(level, finalConnectedRoad, originalsByEdge, StreamsReflowingCompat.openSession(level),
                             refinedRoadFingerprints, !playerOwners.contains(ownerKey(finalConnectedRoad)));
                     if (work.road() != null && work.road() != finalConnectedRoad) {
                         finalRoadChanged.incrementAndGet();
@@ -236,9 +185,19 @@ public final class InitialRoutePersistOps {
                 if (work.road().hasProtectedGap()) protectedEdges.add(work.owner());
             }
         }
+        NetworkJunctionDependencies.restoreIndependentRoads(roadsToPersist, mergeBatch.dependencies(), original -> {
+            try {
+                return processFinalRoad(level, original, originalsByEdge, StreamsReflowingCompat.openSession(level),
+                        Set.of(), !playerOwners.contains(ownerKey(original))).road();
+            } catch (RuntimeException failure) {
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
+                InitialGenManager.LOGGER.error("【主路变化后独立原路定稿失败】 owners={}->{}", original.ownerA2dKey(), original.ownerB2dKey(), failure);
+                return null;
+            }
+        }, donor -> RoadShardStorage.loadByFingerprint(level, RoadShardStorage.computeFingerprint(donor)));
         long finalRoadsMs = elapsedMs(finalRoadsStartedAt);
         int roadCount = Math.max(1, connected.size());
-        LOGGER.info("【最终道路处理数量与耗时】 " + "RoadWeaver final road processing timing: roads={} changed={} rejected={} wallMs={} "
+        InitialGenManager.LOGGER.info("【最终道路处理数量与耗时】 " + "RoadWeaver final road processing timing: roads={} changed={} rejected={} wallMs={} "
                         + "avgMs={} slowestMs={} threads={}",
                 connected.size(), finalRoadChanged.get(), connected.size() - roadsToPersist.size(), finalRoadsMs,
                 (finalRoadTotalNanos.get() / roadCount) / 1_000_000L,
@@ -254,12 +213,20 @@ public final class InitialRoutePersistOps {
             protectedEdges.removeAll(rejectedAttachments);
         }
         long persistStartedAt = System.nanoTime();
-        var constructionChunks = RoadShardStorage.addRoads(level, roadsToPersist);
+        var committed = RoadShardStorage.addRoadsDetailed(level, roadsToPersist);
+        var constructionChunks = committed.delivered();
+        roadsToPersist.removeIf(road -> !committed.acceptedRoads().contains(RoadShardStorage.computeFingerprint(road)));
+        persistedEdges.clear();
+        protectedEdges.clear();
+        for (RoadData road : roadsToPersist) {
+            persistedEdges.add(ownerKey(road));
+            if (road.hasProtectedGap()) protectedEdges.add(ownerKey(road));
+        }
         // 停服时存储会拒绝交付，不能把只通过几何验收的边报告成已落盘。
         if (!roadsToPersist.isEmpty() && constructionChunks.isEmpty())
             throw new java.util.concurrent.CancellationException("道路批次未交付施工，取消发布开局结果");
         long persistMs = elapsedMs(persistStartedAt);
-        LOGGER.info("【初始道路后处理和持久化耗时】 " + "RoadWeaver initial post-processing timing: mergeMs={} finalRoadsMs={} persistMs={} "
+        InitialGenManager.LOGGER.info("【初始道路后处理和持久化耗时】 " + "RoadWeaver initial post-processing timing: mergeMs={} finalRoadsMs={} persistMs={} "
                         + "totalMs={} persistedRoads={} constructionChunks={}",
                 mergeMs, finalRoadsMs, persistMs, elapsedMs(postProcessStartedAt),
                 roadsToPersist.size(), constructionChunks.size());
@@ -285,7 +252,7 @@ public final class InitialRoutePersistOps {
                     if (cause instanceof CancellationException cancelled) throw cancelled;
                     if (cause instanceof Error fatal) throw fatal;
                     RoadData road = connected.get(index);
-                    LOGGER.error("【单路最终处理失败，其余成功道路继续落盘】 [ROAD-FINAL-FAILED] owners={}->{}",
+                    InitialGenManager.LOGGER.error("【单路最终处理失败，其余成功道路继续落盘】 [ROAD-FINAL-FAILED] owners={}->{}",
                             road.ownerA2dKey(), road.ownerB2dKey(), cause);
                     results.add(new FinalRoadWork(ownerKey(road), null));
                 }
@@ -323,7 +290,7 @@ public final class InitialRoutePersistOps {
                 } catch (CancellationException cancelled) {
                     throw cancelled;
                 } catch (RuntimeException failure) {
-                    LOGGER.warn("【开局借道接缝复验异常，继续比较其余接点】 anchor={}", option.anchor(), failure);
+                    InitialGenManager.LOGGER.warn("【开局借道接缝复验异常，继续比较其余接点】 anchor={}", option.anchor(), failure);
                     return null;
                 }
             });
@@ -415,18 +382,17 @@ public final class InitialRoutePersistOps {
                 if (road != null && road.hasOwnerPair() && road != original && !alreadyRefined) {
                     RoadData postJunctionRepair = checks.repair().apply(road);
                     if (postJunctionRepair == null) {
-                        LOGGER.warn("【合并后施工修复没有可用结果，转入原路回退】 RoadWeaver merged construction repair failed owners={} -> {}",
+                        InitialGenManager.LOGGER.warn("【合并后施工修复没有可用结果，转入原路回退】 RoadWeaver merged construction repair failed owners={} -> {}",
                                 road.ownerA2dKey(), road.ownerB2dKey());
                     }
                     road = postJunctionRepair;
                 }
-                // Junction merging and height repair can change the physical
-                // water/tunnel/bridge spans. Reconcile spans once more before
-                // the final validators inspect or persist the merged road.
+                // 合并和改高程后按实际剖面重整桥隧跨度，再交最终校验与持久化。
+
                 if (road != null && road != original) {
                     RoadData reconciled = checks.reconcile().apply(road);
                     if (reconciled == null) {
-                        LOGGER.warn("【合并后跨度协调没有可用结果，转入原路回退】 RoadWeaver merged span reconciliation failed owners={} -> {}",
+                        InitialGenManager.LOGGER.warn("【合并后跨度协调没有可用结果，转入原路回退】 RoadWeaver merged span reconciliation failed owners={} -> {}",
                                 road.ownerA2dKey(), road.ownerB2dKey());
                     }
                     road = reconciled;
@@ -438,26 +404,26 @@ public final class InitialRoutePersistOps {
                     if (smoothed != road) {
                         road = smoothed;
                         validation = RoadDataValidator.validateForPublication(road);
-                        LOGGER.info("【已修复最终道路的局部纵断面】 " + "RoadWeaver repaired finalized local height profile owners={} -> {} index={}",
+                        InitialGenManager.LOGGER.info("【已修复最终道路的局部纵断面】 " + "RoadWeaver repaired finalized local height profile owners={} -> {} index={}",
                                 road.ownerA2dKey(), road.ownerB2dKey(), repairedIndex);
                     }
                 }
                 var originalValidation = original == road ? validation : RoadDataValidator.validateForPublication(original);
                 if (!validation.valid() && original != road && originalValidation.valid()) {
-                    LOGGER.warn("【合并结果未通过发布检查，沿用已终验原路】 [ROAD-PUBLISH-FALLBACK] owners={}->{} reason={} station={} pos={} detail={}",
+                    InitialGenManager.LOGGER.warn("【合并结果未通过发布检查，沿用已终验原路】 [ROAD-PUBLISH-FALLBACK] owners={}->{} reason={} station={} pos={} detail={}",
                             original.ownerA2dKey(), original.ownerB2dKey(), validation.reason(),
                             validation.index(), validation.position(), validation.detail());
                     road = original;
                     validation = originalValidation;
                 }
                 if (!validation.valid()) {
-                    LOGGER.error("【最终道路数据无效，拒绝写入】 " + "RoadWeaver rejected invalid finalized initial road owners={} -> {} "
+                    InitialGenManager.LOGGER.error("【最终道路数据无效，拒绝写入】 " + "RoadWeaver rejected invalid finalized initial road owners={} -> {} "
                                     + "reason={} index={} pos={} detail={}",
                             road == null ? "null" : road.ownerA2dKey(),
                             road == null ? "null" : road.ownerB2dKey(),
                             validation.reason(), validation.index(),
                             validation.position(), validation.detail());
-                    LOGGER.warn("【路线被过滤：最终道路数据无效】 " + "RoadWeaver route filtered: reason=invalid_finalized_initial_road:{} owners={} -> {}",
+                    InitialGenManager.LOGGER.warn("【路线被过滤：最终道路数据无效】 " + "RoadWeaver route filtered: reason=invalid_finalized_initial_road:{} owners={} -> {}",
                             validation.reason(), road == null ? "null" : road.ownerA2dKey(),
                             road == null ? "null" : road.ownerB2dKey());
                     return new FinalRoadWork(ownerKey(connectedRoad), null);
@@ -468,7 +434,7 @@ public final class InitialRoutePersistOps {
                 if (!waterValidation.safe()) {
                     // 原稿来自本批成功生成结果，水域和结构已经验过；回退沿用同一实例。
                     if (original != road && originalValidation.valid()) {
-                        LOGGER.warn("【路口改写导致入水，保留已通过校验的原路】 " + "RoadWeaver discarded underwater initial junction rewrite and retained the "
+                        InitialGenManager.LOGGER.warn("【路口改写导致入水，保留已通过校验的原路】 " + "RoadWeaver discarded underwater initial junction rewrite and retained the "
                                         + "validated original road owners={} -> {} collision={}",
                                 road.ownerA2dKey(), road.ownerB2dKey(), waterValidation.collision());
                         road = original;
@@ -483,14 +449,14 @@ public final class InitialRoutePersistOps {
                                 : null;
                         if (gapped != null) {
                             road = gapped;
-                            LOGGER.warn("【初始路线保留河流保护缺口】 " + "RoadWeaver retained initial river protection gaps owners={} -> {} "
+                            InitialGenManager.LOGGER.warn("【初始路线保留河流保护缺口】 " + "RoadWeaver retained initial river protection gaps owners={} -> {} "
                                             + "firstSegment={} pos={} source={}",
                                     road.ownerA2dKey(), road.ownerB2dKey(),
                                     collision == null ? -1 : collision.segmentIndex(),
                                     collision == null ? null : collision.position(),
                                     collision == null ? null : collision.source());
                         } else {
-                            LOGGER.error("【最终初始道路入水，拒绝该路线】 " + "RoadWeaver rejected finalized initial road in water owners={} -> {} reason={} "
+                            InitialGenManager.LOGGER.error("【最终初始道路入水，拒绝该路线】 " + "RoadWeaver rejected finalized initial road in water owners={} -> {} reason={} "
                                             + "segment={} pos={} targetY={} waterSurfaceY={} bedY={} span={} source={}",
                                     road.ownerA2dKey(), road.ownerB2dKey(), waterValidation.reason(),
                                     collision == null ? -1 : collision.segmentIndex(),
@@ -500,7 +466,7 @@ public final class InitialRoutePersistOps {
                                     collision == null ? null : collision.bedY(),
                                     collision == null ? null : collision.activeSpan(),
                                     collision == null ? null : collision.source());
-                            LOGGER.warn("【路线被过滤：最终道路入水】 " + "RoadWeaver route filtered: reason=finalized_initial_road_in_water:{} owners={} -> {}",
+                            InitialGenManager.LOGGER.warn("【路线被过滤：最终道路入水】 " + "RoadWeaver route filtered: reason=finalized_initial_road_in_water:{} owners={} -> {}",
                                     waterValidation.reason(), road.ownerA2dKey(), road.ownerB2dKey());
                             return new FinalRoadWork(ownerKey(connectedRoad), null);
                         }
@@ -510,7 +476,7 @@ public final class InitialRoutePersistOps {
                         road == original ? FinalRoadStructureValidator.ValidationResult.success()
                                 : checks.structure().apply(road);
                 if (!structureValidation.safe() && original != road && originalValidation.valid()) {
-                    LOGGER.warn("【路口改写不安全，保留已通过校验的原路】 " + "RoadWeaver discarded unsafe initial junction rewrite and retained the "
+                    InitialGenManager.LOGGER.warn("【路口改写不安全，保留已通过校验的原路】 " + "RoadWeaver discarded unsafe initial junction rewrite and retained the "
                                     + "validated original road owners={} -> {} collision={}",
                             road.ownerA2dKey(), road.ownerB2dKey(), structureValidation.collision());
                     road = original;
@@ -527,7 +493,7 @@ public final class InitialRoutePersistOps {
                         FinalRoadStructureValidator.ValidationResult gapValidation = checks.structure().apply(gapped);
                         // 留缺口会降低接坡；结构安全不能代替水域安全。
                         if (gapValidation.safe() && checks.water().apply(gapped).safe()) {
-                            LOGGER.warn("【初始路网校验后保留已确认建筑的保护缺口】 " + "RoadWeaver retained verified-building protection gaps after initial network junction validation owners={} -> {}",
+                            InitialGenManager.LOGGER.warn("【初始路网校验后保留已确认建筑的保护缺口】 " + "RoadWeaver retained verified-building protection gaps after initial network junction validation owners={} -> {}",
                                     road.ownerA2dKey(), road.ownerB2dKey());
                             road = gapped;
                             structureValidation = gapValidation;
@@ -535,10 +501,10 @@ public final class InitialRoutePersistOps {
                     }
                 }
                 if (!structureValidation.safe()) {
-                    LOGGER.error("【初始路线最终施工体积校验失败，拒绝该路线】 " + "RoadWeaver rejected initial road after final construction-volume validation "
+                    InitialGenManager.LOGGER.error("【初始路线最终施工体积校验失败，拒绝该路线】 " + "RoadWeaver rejected initial road after final construction-volume validation "
                                     + "owners={} -> {} collision={}",
                             road.ownerA2dKey(), road.ownerB2dKey(), structureValidation.collision());
-                    LOGGER.warn("【路线被过滤：施工体积与保护区域相交】 " + "RoadWeaver route filtered: reason=initial_construction_volume_intersection:{} owners={} -> {}",
+                    InitialGenManager.LOGGER.warn("【路线被过滤：施工体积与保护区域相交】 " + "RoadWeaver route filtered: reason=initial_construction_volume_intersection:{} owners={} -> {}",
                             structureValidation.reason(), road.ownerA2dKey(), road.ownerB2dKey());
                     return new FinalRoadWork(ownerKey(connectedRoad), null);
                 }
@@ -551,13 +517,13 @@ public final class InitialRoutePersistOps {
                         appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : -1);
                 var finalValidation = RoadDataValidator.validateForPublication(road);
                 if (!finalValidation.valid()) {
-                    LOGGER.warn("【桥隧断面调整未通过最终发布检查，沿用已终验方案】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{} reason={} station={} pos={} detail={}",
+                    InitialGenManager.LOGGER.warn("【桥隧断面调整未通过最终发布检查，沿用已终验方案】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{} reason={} station={} pos={} detail={}",
                             road.ownerA2dKey(), road.ownerB2dKey(), finalValidation.reason(), finalValidation.index(),
                             finalValidation.position(), finalValidation.detail());
                     road = beforeRoles;
                     if (!RoadDataValidator.validateForPublication(road).valid()) {
                         if (!originalValidation.valid()) {
-                            LOGGER.warn("【最终发布没有可用候选，交回规划】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{}",
+                            InitialGenManager.LOGGER.warn("【最终发布没有可用候选，交回规划】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{}",
                                     connectedRoad.ownerA2dKey(), connectedRoad.ownerB2dKey());
                             return new FinalRoadWork(ownerKey(connectedRoad), null);
                         }
@@ -577,7 +543,7 @@ public final class InitialRoutePersistOps {
                             road.width(), roadsideCache, null, random, road.targetY());
                     DetailedRoadGenerationStats.recordRoadsideVillage(System.nanoTime() - roadsideVillagesStartedAt);
                 } catch (RuntimeException roadsideFailure) {
-                    LOGGER.error("【道路已处理，失败的沿路内容已跳过】 " + "RoadWeaver finalized initial road but skipped failed roadside content owners={} -> {}",
+                    InitialGenManager.LOGGER.error("【道路已处理，失败的沿路内容已跳过】 " + "RoadWeaver finalized initial road but skipped failed roadside content owners={} -> {}",
                             road.ownerA2dKey(), road.ownerB2dKey(), roadsideFailure);
                 }
             return new FinalRoadWork(ownerKey(road), road);

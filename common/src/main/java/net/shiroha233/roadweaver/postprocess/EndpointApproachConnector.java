@@ -1,43 +1,20 @@
 /* 文件职责：找端点附近的「可接入段」并把副线接上去 —— 只做几何连接。 */
 package net.shiroha233.roadweaver.postprocess;
 
-import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.MinecraftServer;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.map.MapPatchService;
-import net.shiroha233.roadweaver.persistence.RoadReplacement;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
-import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.runtime.RoadLifecycle;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
 
 // 仍留在 RoadSnapService 与 NetworkReuseMerger 里的常量、类型与工具。
 import static net.shiroha233.roadweaver.postprocess.RoadSnapService.*;
-import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
 
 /**
  * 端点接入：找可接入段 + 生成连接器。
@@ -57,8 +34,6 @@ import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
  * 所以先算一份 AnchorPlan（每站的目标高度），再由
  * {@code validateJunctionGeometry} 校验这条路口的几何是否可用。</p>
  *
- * <p>本类是从 2886 行的 {@code RoadSnapService} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 final class EndpointApproachConnector {
     static JunctionCandidate findSharedEndpointApproach(RoadData primary,
@@ -106,14 +81,7 @@ final class EndpointApproachConnector {
         return best;
     }
 
-    /** 一条隧道来路与地表来路可在共享端点用有界洞口过渡连接，特殊跨度和端点保护仍保留。
- *
-     * Fallback for a shared endpoint where one route reaches the node through
-     * a tunnel and the other reaches it on the surface. The normal junction
-     * search intentionally requires matching grades; this variant keeps the
-     * same endpoint/special-span guards but permits a bounded tunnel portal
-     * transition.
-     */
+    /** 在地面与隧道之间选择安全的接近段候选。 */
     static JunctionCandidate findSurfaceTunnelEndpointApproach(
             RoadData primary,
             boolean[] primarySpecial,
@@ -158,12 +126,7 @@ final class EndpointApproachConnector {
         return best;
     }
 
-    /** 普通路大高差最后接入仅限端点接近段，桥、水跨越及保护站不能套用此放宽。
- *
-     * Last-resort endpoint join for two ordinary routes whose shared crossing
-     * has a large Y mismatch. It is deliberately limited to the endpoint
-     * approach and never admits bridge/crossing/protected stations.
-     */
+    /** 普通路大高差最后接入仅限端点接近段，桥、水跨越及保护站不能套用此放宽。 */
     static JunctionCandidate findHeightTransitionEndpointApproach(
             RoadData primary,
             boolean[] primarySpecial,
@@ -215,10 +178,8 @@ final class EndpointApproachConnector {
         int distance = Math.max(Math.abs(a.middlePos().getX() - b.middlePos().getX()),
                 Math.abs(a.middlePos().getZ() - b.middlePos().getZ()));
         if (distance == 0) return true;
-        // The height-transition path inserts a real connector. For a one or
-        // two block centre offset, requiring pre-existing footprint overlap
-        // would reject the exact cross-intersection this fallback is meant to
-        // repair.
+        // 高程过渡会插入真实连接站，一两格中心偏移不要求事先已有铺面重叠。
+
         return distance <= MAX_APPROACH_CONNECTOR_DISTANCE;
     }
 
@@ -248,13 +209,7 @@ final class EndpointApproachConnector {
         }
     }
 
-    /** 隧道丁字路口以较低转弯隧道为锚，局部降低高主干并逐站接坡，避免上下叠两层地板。
- *
-     * A lower turning tunnel is the preferred grade at a tunnel T/plus
-     * junction. Lower the higher trunk locally instead of leaving two floors
-     * stacked above one another. The transition is limited to the junction
-     * window and changes by at most one block per station.
-     */
+    /** 将路口高程向较低隧道剖面对齐。 */
     static void alignJunctionToLowerTunnelGrade(List<Integer> targetY,
                                                          int anchorFrom,
                                                          int anchorTo,
@@ -287,7 +242,6 @@ final class EndpointApproachConnector {
             previous = index;
         }
     }
-
 
     static Boolean targetIndicesIncrease(int[] targets, int[] run) {
         if (targets == null || run == null || run.length < 2) return null;
@@ -381,19 +335,12 @@ final class EndpointApproachConnector {
         if (centerStep == 0) {
             return isTunnelJunctionPair(primary, primaryIndex, secondary, secondaryIndex);
         }
-        // Direct joins must share a physical road edge.  A nearby parallel
-        // approach receives interpolated stations below, so it remains a real
-        // road rather than an invalid jump between two distant centers.
+        // 直接接头须共用实际路边，附近平行路通过插值站连接，避免跨站跳接。
+
         return centerStep > RoadConstants.MAX_CENTER_STEP || footprintsConnect(primarySegment, secondarySegment);
     }
 
-    /** 仅在已确认安全且同高的近距普通路边界插入连续短接，不能穿过已排除的水桥。
- *
-     * Inserts a narrow, continuous approach from the current output endpoint
-     * to the first segment that remains on the secondary route.  It is used
-     * only after {@link #safeBoundary} has proven a close, grade-compatible
-     * ordinary-road join; bridge and water spans were excluded before that.
-     */
+    /** 仅在已确认安全且同高的近距普通路边界插入连续短接，不能穿过已排除的水桥。 */
     static boolean appendApproachConnector(List<RoadSegmentPlacement> output,
                                                     List<Integer> targetY,
                                                     int width,

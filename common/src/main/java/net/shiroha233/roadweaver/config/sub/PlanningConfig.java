@@ -160,13 +160,7 @@ public final class PlanningConfig implements SubConfig {
     private double wideWaterBase = 600.0D;
     /** 0.9.011：宽水每湿步代价。默认 80 ⇒ 40 格 = 600+3200 = 3800。仅 landDetourFactor &gt; 0 时生效。 */
     private double wideWaterPerStation = 80.0D;
-    /** 粗路径和过渡校验共用最大坡度比例，避免搜索接受后又被同口径校验拒绝。
- *
-     * Maximum vertical rise per horizontal block accepted anywhere in the
-     * coarse path search and the post-hoc transition check. One shared value
-     * keeps the two stages from disagreeing: at the default 0.5 a cliff must
-     * be crossed with a ramp (or a tunnel/bridge), never a near-vertical shaft.
-     */
+    /** 粗路径和过渡校验共用最大坡度比例，避免搜索接受后又被同口径校验拒绝。 */
     private double maxGradeFraction = 0.5D;
     /** 局部修坡并行度的零值表示自动；此池有独立预算，不能据此承诺全项目不超额占核。 */
     private int gradeRepairParallelism = 0;
@@ -197,15 +191,7 @@ public final class PlanningConfig implements SubConfig {
      */
     private int coarsePathWaitTimeoutMs = 180_000;
 
-    /** 控制保护缺口是否继续尝试局部绕行；关闭时保留明确缺口，不凭空认定道路完整。
- *
-     * Only routes whose building conflict cannot be avoided go through the
-     * local-repair wave (default true, the historical behavior). When false a
-     * protected-gap route is retained as-is right after the initial batch and
-     * the whole local-repair wave is skipped, which saves wall-clock time on
-     * gap-heavy batches at the cost of not attempting the local detours.
-     * Reverting the config restores the exact prior behavior.
-     */
+    /** 控制局部修复是否仅处理已确认不可施工的冲突。 */
     private boolean localRepairOnlyOnUnavoidable = false;
     /**
      * B 阶段：规划前过滤"村庄 V ↔ V 结构盒内的未知端点"。默认启用。
@@ -244,22 +230,11 @@ public final class PlanningConfig implements SubConfig {
      */
     private int localRepairWindowClusterRadiusBlocks = 50;
     /**
-     * 平滑路径出现保护缺口时，先算一遍未平滑直线版本并择优。默认启用。
-     *
-     * <p>Catmull-Rom 平滑会把已经绕开建筑的折线推进建筑里（真机
-     * "retained route with internal building protection gap" 全部出现在平滑路径上）。
-     * 旧行为是直接保留带缺口的平滑路径；启用后补算未平滑版本，缺口更少就用它。
-     * 缺口 = 路面被建筑打断，比路稍显生硬严重得多。设 false 恢复旧行为。</p>
+     * 平滑路径出现保护缺口时补算未平滑候选，缺口更少则采用该候选。
      */
     private boolean preferUnsmoothedOnProtectionGap = true;
     /**
-     * 施工高度冲突局部绕行的最大窗口（站数，默认 96）。
-     *
-     * <p>{@code rerouteConstructionHeightConflict} 原本只按
-     * {@code HEIGHT_ANOMALY_DETOUR_BLOCKS=50} 站做一次局部 A*；真机 3 次
-     * {@code construction-height reroute no bypass}（rise=294/331）都发生在爬山段，
-     * ±50 站的窗口里没有旁路。启用后按 50 → 本值 逐级放大重试，仍无解才放弃。
-     * 设 <=50 则关闭放大（等价旧行为）。</p>
+     * 施工高度冲突改线的最大窗口，从五十站逐级扩大至配置值；不大于五十时使用单窗口。
      */
     private int heightAnomalyDetourMaxBlocks = 96;
 

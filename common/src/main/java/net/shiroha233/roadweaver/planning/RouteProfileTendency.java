@@ -1,7 +1,6 @@
 /* 文件职责：保存 AUTO 档按地形占比解析出的"路线级倾向"，仅影响该条路线。 */
 package net.shiroha233.roadweaver.planning;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -10,26 +9,7 @@ import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
-/** AUTO按本连接地形占比记录偏桥或偏隧道倾向；不回写全局配置，显式模式忽略该表。
- *
- * Per-route terrain tendency resolved by the coarse AUTO profile
- * ({@code RawPathSearch} classifies the route and, when the global mode is
- * AUTO, stores TUNNEL_FIRST / BRIDGE_FIRST / BALANCED here). Consumers in the
- * exact generation phase (grade clamps via {@code RoadGradePlanner}, bridge
- * depth via {@code RoadSpanExtractor} call sites in {@code Road}) read the
- * tendency for their own connection only.
- *
- * <p>The tendency is deliberately NOT written back to {@link ConfigService}:
- * other routes keep the global mode and the persisted planning fingerprint
- * never sees the route-level override. Explicit TUNNEL_FIRST / BRIDGE_FIRST /
- * LIGHT_CUT selections ignore this registry entirely — {@link #effectiveMode}
- * returns the global mode for any non-AUTO selection.
- *
- * <p>Entries are overwritten on every planning pass of the same connection and
- * bounded by the number of live connections (one small enum each); a stale
- * entry after a route's terminal state is harmless because it is refreshed
- * before every retry wave and only consulted while the global mode is AUTO.
- */
+/** 保存单连接地形倾向，显式配置优先，AUTO读取本连接解析结果。 */
 public final class RouteProfileTendency {
     public enum Tendency { BALANCED, TUNNEL_FIRST, BRIDGE_FIRST }
 
@@ -87,13 +67,7 @@ public final class RouteProfileTendency {
         ACTIVE.clear();
     }
 
-    /** 显式模式优先，AUTO才读取本连接倾向，平衡倾向映回AUTO基准。
- *
-     * The profile mode the exact generation phase should apply to this route:
-     * the global mode when it is an explicit selection, otherwise the route's
-     * AUTO tendency (BALANCED reads back as AUTO, which is the balanced
-     * baseline).
-     */
+    /** 返回连接实际使用的地形模式。 */
     public static PlanningConfig.TerrainProfileMode effectiveMode(StructureConnection connection) {
         PlanningConfig.TerrainProfileMode global =
                 ConfigService.get().planning().terrainProfileMode();

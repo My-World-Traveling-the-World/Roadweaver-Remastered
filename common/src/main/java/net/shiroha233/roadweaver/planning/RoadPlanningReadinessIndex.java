@@ -6,15 +6,11 @@
  */
 package net.shiroha233.roadweaver.planning;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import com.google.common.hash.Hasher;
 import com.google.common.hash.Hashing;
 import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
@@ -46,12 +42,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
-/** READY表示32乘32区块区域的规划数据已持久；实体道路可能稍后施工，不能作为完工标记。
- *
- * Persists 32x32-chunk planning coverage for external pregenerators. READY
- * means topology, terrain paths and exact structure snapshots are durable;
- * physical road blocks may still be constructed later.
- */
+/** 管理道路区域的准备、推进和就绪查询。 */
 public final class RoadPlanningReadinessIndex {
     public static final int REGION_CHUNKS = 32;
 
@@ -373,12 +364,7 @@ public final class RoadPlanningReadinessIndex {
         });
     }
 
-    /** 预生成前只预热区域相关河流路径；完成回调后仍由原条件判断READY，不能提前放行冷河流数据。
- *
-     * Chunky must not start against cold river data. Prewarm only the paths
-     * touching this readiness region, then let the existing callback publish
-     * READY. The plate work runs on the dedicated Streams prewarm executor.
-     */
+    /** 准备当前区域所需的Streams河流数据。 */
     private static CompletableFuture<Void> prewarmRegionStreamsAsync(
             ServerLevel level, RegionKey region) {
         List<BlockPos> positions = new ArrayList<>();
@@ -453,9 +439,8 @@ public final class RoadPlanningReadinessIndex {
         int regionMinChunkZ = regionZ * REGION_CHUNKS;
         int regionMaxChunkX = regionMinChunkX + REGION_CHUNKS - 1;
         int regionMaxChunkZ = regionMinChunkZ + REGION_CHUNKS - 1;
-        // Initial planning has already completed its own terrain and structure
-        // margins. Readiness only promises that the region Chunky will generate
-        // is fully inside the durable planned footprint.
+        // 开局已经处理地形和结构边界，就绪判断只确认Chunky生成范围包含在持久规划占地内。
+
         return regionMinChunkX >= plannedMinChunkX
                 && regionMinChunkZ >= plannedMinChunkZ
                 && regionMaxChunkX <= plannedMaxChunkX
@@ -477,13 +462,7 @@ public final class RoadPlanningReadinessIndex {
         return true;
     }
 
-    /** 一次就绪扫描复用同一路持久路径；缺失短期重试而非永久当空，避免旧缓存误报完成。
- *
-     * A readiness sweep touches many 32x32 cells that share the same road.
-     * Resolve its persisted path once, rather than reopening it for every
-     * cell. A missing path is retried shortly so an active planner remains
-     * observable without making stale data look ready.
-     */
+    /** 一次就绪扫描复用同一路持久路径；缺失短期重试而非永久当空，避免旧缓存误报完成。 */
     private static List<BlockPos> plannedPath(ServerLevel level, StructureConnection connection) {
         WorldKey world = worldKey(level);
         ConnectionKey key = ConnectionKey.of(connection);

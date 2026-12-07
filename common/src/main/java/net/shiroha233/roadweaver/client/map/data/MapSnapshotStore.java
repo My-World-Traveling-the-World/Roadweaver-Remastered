@@ -13,7 +13,6 @@ import net.shiroha233.roadweaver.map.search.MapStructureSource;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,9 +45,8 @@ public final class MapSnapshotStore {
     public synchronized void merge(MapLoadPhase phase,
                                    MapViewportController.RequestRect loadedRect,
                                    MapSnapshot snapshot) {
-        // A phase response is authoritative for its requested rectangle. Patches
-        // can be missed while no player has the map open, so discard cached
-        // phase data in the rectangle before applying the server snapshot.
+        // 阶段响应覆盖请求矩形；应用服务端快照前清除此区域旧缓存，补回地图关闭时遗漏的补丁。
+
         clearPhaseData(phase, loadedRect);
         mergeData(snapshot);
         markLoaded(phase, loadedRect);

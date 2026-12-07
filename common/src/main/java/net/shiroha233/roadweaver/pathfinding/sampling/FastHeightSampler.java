@@ -2,8 +2,6 @@
 package net.shiroha233.roadweaver.pathfinding.sampling;
 
 import java.util.concurrent.ConcurrentHashMap;
-import net.minecraft.world.level.chunk.ChunkGenerator;
-import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.NoiseSettings;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -56,12 +54,8 @@ public final class FastHeightSampler {
     }
 
     private int computeHeight(int x, int z) {
-        // Binary-search the surface instead of walking every cell from the world top.
-        // initialDensityWithoutJaggedness is monotonic non-decreasing as y decreases
-        // (air above -> solid below), so the first cell whose density crosses the
-        // threshold is the surface. Bit-identical to the old top-down walk, but cuts
-        // density evaluations from ~cellCountY to ~log2(cellCountY) — a large win on
-        // the 2048-tall real world.
+        // 按初始密度随高度的单调性二分定位表面，减少高世界逐层扫描的密度计算。
+
         int steps = (maxY - minY) / cellHeight;
         int lo = 0;
         int hi = steps;

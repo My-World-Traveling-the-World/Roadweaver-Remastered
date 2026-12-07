@@ -45,7 +45,6 @@ class ExistingRoadProbeTest {
         Bootstrap.bootStrap();
     }
 
-
     /** 造一个只带 owner 键的 RoadData —— 其余字段本测试用不到。 */
     private static net.shiroha233.roadweaver.core.model.RoadData roadWithOwners(long a, long b) {
         return new net.shiroha233.roadweaver.core.model.RoadData(

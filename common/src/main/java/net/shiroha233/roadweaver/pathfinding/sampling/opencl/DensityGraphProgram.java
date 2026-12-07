@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * OpenCL density graph 编译产物。
+ * OpenCL密度图编译结果。
  */
 public record DensityGraphProgram(
         int rootNode,

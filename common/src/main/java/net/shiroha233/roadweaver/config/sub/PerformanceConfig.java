@@ -114,20 +114,7 @@ public final class PerformanceConfig implements SubConfig {
      */
     private boolean pauseCoarseGpuWhileMapOpen = true;
     /**
-     * 0.8.348：**任意客户端界面**（背包 / ESC / 熔炉 / 工作台 / 设置 …）打开时是否暂停 GPU 粗采样。
-     * 默认 **true** = 让路。
-     *
-     * <p>真机取证（20260912 夜）：玩家开背包/ESC/改设置时卡顿 —— {@code 23:34:05} 首次
-     * {@code Saving and pausing} 后，&gt;3 秒日志静默由 <b>4 次</b> 暴增到 <b>15+ 次</b>。</p>
-     *
-     * <p>根因：开 GUI 是纯客户端行为、不发服务端交互包，{@code INTERACTION_ACTIVE} 与
-     * {@code RuntimePlayerActivity} 都不亮，而 {@link #pauseCoarseGpuWhileMapOpen} 的闸
-     * 只由 {@code RoadMapScreen} 设置，覆盖不到背包/ESC/熔炉/工作台。</p>
-     *
-     * <p><b>0.8.351：聊天栏也纳入让路范围。</b>0.8.348 曾刻意排除聊天栏
-     * （理由是"打字时后台继续跑"），真机证伪 —— 玩家开聊天后仍卡。</p>
-     *
-     * <p>设为 false 可只保留地图闸（旧行为）。</p>
+     * 任意客户端界面打开时暂停GPU粗采样，包含聊天栏。关闭此项时仍由独立地图选项控制地图让路。
      */
     private boolean pauseCoarseGpuWhileGuiOpen = true;
     /**
@@ -145,36 +132,7 @@ public final class PerformanceConfig implements SubConfig {
      */
     private int gameplayThreadCap = 2;
     /**
-     * 0.8.350：粗采样高度批次**分带数**（S1-A）。默认 8；1 = 不分带（旧行为）。
-     *
-     * <p>真机取证（20260913 手动规划道路时开背包卡顿）：
-     * {@code coarse terrain load timing} 实测单次采样的
-     * {@code heightBatchWorkerMs} 高达 **278006ms**（占 {@code sampleWorkerMs} 的 96.2%），
-     * 而 {@code sampled=31 / tiles=35} 说明约 89% 瓦片在**现场重算**。
-     * 换算单瓦片高度采样约 **8.97 秒**，而让路闸（{@code beforeBackgroundUnit}）
-     * 只在**瓦片之间**检查 —— 玩家开界面若正落在这 9 秒内，闸门根本没有机会反应。</p>
-     *
-     * <p>本键把一次高度采样按 Z 轴切成 N 条横带，**每条带之间**检查一次让路闸，
-     * 从而把"闸门响应间隔"从约 9 秒压到约 9/N 秒。</p>
-     *
-     * <p><b>正确性</b>：内核 {@code roadweaver_coarse_height_sample} 逐样本完全独立
-     * （{@code index} 唯一决定 x/z，{@code scratch_base = index * node_count}），
-     * 且 {@code align_to_cpu_grid} 在 step 对齐网格上精确无漂移，
-     * 因此切横带后**逐样本结果与不分带完全一致**（等价于把一次大请求拆成 N 次小请求）。</p>
-     *
-     * <p><b>代价</b>：每条带各提交一次 kernel 并各占一份 scratch 缓冲，
-     * 总耗时上升（带数越多越明显）。默认 4 = 响应间隔约 2.2 秒；
-     * 想更灵敏可调到 8（响应约 1.1 秒，但开销更大），想恢复旧行为设 1。</p>
-     *
-     * <p><b>0.8.352：开局预热与 Chunky 预热不分带。</b>分带的唯一目的是"让路给玩家操作"，
-     * 而让路闸对这两阶段本就是直接 return（它们不受游玩限制），故分带在那里
-     * **只付 kernel 提交开销、零收益**。真机实测游玩期分带后单瓦片采样由约 9.6 秒
-     * 升到约 30 秒（每条带重走一遍 prepare/kernel 启动/readInts 同步回读），
-     * 这个代价换"玩家操作不卡"值得，但开局不需要。</p>
-     *
-     * <p><b>0.8.353：默认值 8 → 4（用户决定）。</b>用户原话「8改成4呢，是不是会好很多。
-     * 同时也不是那么卡顿严重」—— 用略长的响应间隔换显著更小的总开销。
-     * 用户已明确「游玩的后台规划无所谓的」，故该交换成立。</p>
+     * 沿Z轴将高度采样拆为独立横带，在带间检查让路信号，缩短玩家交互等待。每个样本的坐标与临时缓冲独立，拆分保持采样结果。
      */
     private int coarseHeightBandCount = 4;
     /** 四态策略 · 一条道路完成后,下一次低优先级道路/区域规划的最小间隔;0 = 不限。 */

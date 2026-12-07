@@ -96,11 +96,11 @@ public class RouteBuildConfirmScreen extends RoadWeaverScreen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (keyCode == 257 || keyCode == 335) {     // Enter
+        if (keyCode == 257 || keyCode == 335) {     // 回车确认
             finish(true);
             return true;
         }
-        if (keyCode == 256) {                        // Esc
+        if (keyCode == 256) {                        // 取消
             finish(false);
             return true;
         }

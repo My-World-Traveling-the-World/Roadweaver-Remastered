@@ -1,8 +1,6 @@
 /* 文件职责：使用粗地形高度场规划道路，避免在线阶段重复构造原版 NoiseChunk。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
@@ -238,7 +236,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         if (targeted != null) {
             var result = retryOnTerrain(request, cache, edge, first, checkpoint, targeted,
                     missing.size(), "searched_frontier", started);
-            if (result.path() != null) return result;
+            if (result != first) return result;
             RouteProfileTendency.set(edge, tendency);
         }
         // 高山草稿优先补坡长。有边界见证时上面已补瓦片，普通接缝保留已实测有效的局部扩廊。

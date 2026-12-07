@@ -27,13 +27,7 @@ final class DensityGraphReflection {
         return null;
     }
 
-    /** 反射解包C2ME编译噪声图的原始fallback，保持未安装C2ME时仍可加载。
- *
-     * C2ME replaces router roots with a compiled wrapper after the world has
-     * been initialized. Its protected fallback is the original vanilla graph,
-     * which is what the OpenCL compiler needs to inspect. Keep this fully
-     * reflective so RoadWeaver remains loadable without C2ME.
-     */
+    /** 反射解包C2ME编译噪声图的原始fallback，保持未安装C2ME时仍可加载。 */
     static DensityFunction unwrapC2meCompiledDensity(DensityFunction function) {
         if (function == null) {
             return null;

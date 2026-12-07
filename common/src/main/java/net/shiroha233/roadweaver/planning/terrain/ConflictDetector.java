@@ -1,48 +1,20 @@
 /* 文件职责：路与结构/湖/河的冲突检测 —— 只回答「哪里冲突、冲突多重」。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.PriorityQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
 
 // 仍留在 AccurateGradeRepairPlanner 里的常量、代价函数与工具（包内可见）。
 import static net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.*;
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
-import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningCollisionBox;
 import static net.shiroha233.roadweaver.planning.terrain.StructureRepair.*;
-import static net.shiroha233.roadweaver.planning.terrain.LakeRiverRepair.*;
-import static net.shiroha233.roadweaver.planning.terrain.SearchBudgetPolicy.*;
-import static net.shiroha233.roadweaver.planning.terrain.RepairAcceptance.*;
-import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
 
 /**
  * 冲突检测：结构 / 湖 / 河。
@@ -64,8 +36,6 @@ import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
  * <p>{@code expandedLakeLookup} 把湖的范围向外扩一格再判。原因：路面有宽度，
  * 中心线没碰到湖、但路面边缘会切进岸线。**只判中心线会漏掉贴岸的切边**。</p>
  *
- * <p>本类是从 2720 行的 {@code AccurateGradeRepairPlanner} 里<b>纯搬迁</b>出来的，
- * 判据、阈值与例外条件一字未改（含缩进）。</p>
  */
 final class ConflictDetector {
     static Violation findFirstLakeConstraintConflict(List<BlockPos> path,
@@ -110,12 +80,7 @@ final class ConflictDetector {
         return null;
     }
 
-    /** 附近真实建筑碰撞作为局部簇处理，避免绕开一栋后立刻回撞邻楼。
- *
-     * Nearby real-building collisions are repaired as one local cluster. This
-     * prevents a successful detour around one building from being immediately
-     * pulled back into another building a few blocks later.
-     */
+    /** 仅合并触及当前路体的邻近结构碰撞，保持搜索范围有界。 */
     static Violation expandNearbyStructureCluster(List<BlockPos> path,
                                                            Violation first,
                                                            int structureClearance,
@@ -130,8 +95,8 @@ final class ConflictDetector {
             if (box != null) cluster = cluster == null ? box : cluster.encapsulate(box);
         }
         if (cluster == null) return first;
-        // Keep structure clustering tied to the physical road footprint, not
-        // to the independent terrain sampling radius.
+        // 结构聚类按实际道路占地决定，不叠加独立地形采样半径。
+
         int bodyRadius = roadBodyRadius();
         cluster = cluster.inflatedBy(Math.max(1, bodyRadius));
         boolean changed;
@@ -141,16 +106,13 @@ final class ConflictDetector {
                 BlockPos point = path.get(index);
                 BoundingBox box = point == null ? null
                         : planningCollisionBox(point, Math.max(0, structureClearance));
-                // A path point being inside the current search rectangle is
-                // not evidence of another building. Extend only for a real
-                // collision box whose expanded footprint touches this cluster.
+                // 只有真实碰撞盒的扩展占地触及当前结构簇时才扩窗，路径点位于矩形内不足以推断另一建筑。
+
                 boolean joinsCluster = box != null && cluster.intersects(
                         box.inflatedBy(Math.max(1, bodyRadius)));
                 if (joinsCluster && index > end) {
-                    // Buildings can form a long daisy chain when each 50-block
-                    // search margin overlaps the next. Do not merge that into
-                    // one giant A* request. The next repair loop will handle
-                    // the remaining collision with its own local endpoints.
+                    // 相邻建筑的查询边界可能链式相接，限制单次结构簇范围，后续修复轮处理其余冲突。
+
                     if (!structureClusterWindowAllows(path, start, index)) {
                         continue;
                     }
@@ -174,14 +136,7 @@ final class ConflictDetector {
         return distance;
     }
 
-    /** 按顺序生成有限端点保持窗口，既照顾近端点失败又不越过局部搜索半径。
- *
-     * Produces a small ordered set of endpoint-preserving windows for one
-     * structure conflict. The first window is the normal local context; the
-     * others are tighter alternatives for conflicts close to an endpoint or
-     * where grid snapping leaves the first entry/exit unusable. None of these
-     * windows can grow beyond the caller's local repair radius.
-     */
+    /** 按顺序生成有限端点保持窗口，既照顾近端点失败又不越过局部搜索半径。 */
     static List<RepairSlice> structureRepairSlices(List<BlockPos> path,
                                                              Violation conflict,
                                                              BlockPos center,
@@ -193,10 +148,8 @@ final class ConflictDetector {
         addRepairSlice(unique, path, conflict.start(), conflict.end(), Math.max(8, context / 2), center);
         addRepairSlice(unique, path, conflict.start(), conflict.end(), 8, center);
 
-        // If the conflict is near one end of the route, retain the route's
-        // endpoint as an anchor but move the opposite anchor inward. This is
-        // the useful "line enters the circle, detour, line exits the circle"
-        // case and avoids rejecting a valid bypass as no-interior-entry/exit.
+        // 冲突靠近路端时保留该端锚点，将另一端内移，给进入和离开绕行区留出有效连接。
+
         if (center != null) {
             int entry = nearestIndexBefore(path, conflict.start(), center, context);
             int exit = nearestIndexAfter(path, conflict.end(), center, context);
@@ -233,9 +186,8 @@ final class ConflictDetector {
             double distance = horizontalDistance(path.get(i), center);
             if (distance > maxDistance) {
                 if (best >= 0) break;
-                // The path normally moves monotonically away from a local
-                // conflict. Do not jump across an unrelated far-away route
-                // section looking for another point in the circle.
+                // 仅沿本地路段寻找圆内锚点，避免跨过无关远段重新进入搜索圈。
+
                 break;
             }
             if (distance < bestDistance) {
@@ -555,13 +507,7 @@ final class ConflictDetector {
         return result;
     }
 
-    /** 河流窗口可跨邻近湿段与短干岸，但新增站数有界，避免绕流无限扩张。
- *
-     * Extends a river repair window across nearby wet runs (bridging short dry
-     * banks between them) so one route crossing the same channel several times
-     * is rerouted as a single bounded detour. The window never grows beyond
-     * {@code maxStations} past the starting index.
-     */
+    /** 河流窗口可跨邻近湿段与短干岸，但新增站数有界，避免绕流无限扩张。 */
     static int extendWindowAcrossNearbyWetRuns(List<BlockPos> path,
                                                        int from,
                                                        int direction,
@@ -582,8 +528,8 @@ final class ConflictDetector {
                 continue;
             }
             dryRun++;
-            // A longer dry stretch means the next wet run belongs to a
-            // different crossing group; stop absorbing.
+            // 较长陆地间隔表示后续湿段属于另一组跨水冲突。
+
             if (dryRun > RIVER_RUN_MERGE_MAX_DRY_STATIONS) break;
         }
         return result;

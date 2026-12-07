@@ -7,15 +7,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * Pins the optimal accurate-grade profile solver used at the planning stage.
- *
- * <p>The solver replaces "follow the exact terrain and repair cliffs later" with
- * a layered-DAG shortest path over the per-station offset, so the profile is
- * globally optimal under the configured slope limit and the cut/fill budgets.
- * These tests assert the invariants the pipeline depends on rather than exact
- * heights.</p>
- */
+/** 验证精确高程求解在坡限和挖填预算内选择全局最优剖面，断言生产流程依赖的不变量。 */
 final class AccurateGradeProfileSolverTest {
 
     private static final int STEP2 = 1;

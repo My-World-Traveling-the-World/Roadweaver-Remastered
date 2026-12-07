@@ -275,9 +275,8 @@ public final class InitialGenerationProgressTracker {
             PHASE_RETAINED[index].set(0);
             PHASE_HANDED_OFF[index].set(0);
         } else {
-            // A phase can be entered repeatedly for finer retry waves. Keep
-            // the cumulative route total/results instead of making the HUD
-            // appear to disappear when the next phase starts.
+            // 同阶段多轮细化重试保留累计道路总数和结果，使进度连续。
+
             PHASE_TOTAL[index].updateAndGet(previous -> Math.max(previous, requestedTotal));
         }
         PHASE_GENERATING[index].set(0);
@@ -337,12 +336,7 @@ public final class InitialGenerationProgressTracker {
         return STAGE.get() == InitialGenerationStage.FINISHED;
     }
 
-    /** 待重试与最终失败分开计数，避免在途工作被误报失败。
- *
-     * Publishes routes that are no longer on their first attempt but have not
-     * reached a terminal state. These counters are deliberately separate from
-     * {@code connectionsFailed}: a retry is pending work, not a final failure.
-     */
+    /** 分别更新局部采样与回退候选的当前进度。 */
     public static void updateRetryStates(int localSampling, int fallbackCandidates) {
         CONNECTIONS_LOCAL_SAMPLING.set(Math.max(0, localSampling));
         CONNECTIONS_FALLBACK_CANDIDATES.set(Math.max(0, fallbackCandidates));
@@ -454,8 +448,8 @@ public final class InitialGenerationProgressTracker {
     }
 
     public static void setTilePlan(int totalTiles, long totalSamples, String operation) {
-        // A retry/refinement is a new batch. Keeping the previous batch's done
-        // count made the next bar start at 100% or remain frozen at its old total.
+        // 重试精修开始新批次时清空本批完成数，避免进度沿用上一批显示完成。
+
         TILES_TOTAL.set(Math.max(0, totalTiles));
         markPlanned(InitialGenerationStage.COARSE_SAMPLING);
         TILES_LOADED.set(0);
@@ -772,8 +766,8 @@ public final class InitialGenerationProgressTracker {
 
     private static int roadGenerationPercent() {
         int total = CONNECTIONS_TOTAL.get();
-        // Same split as percent(): a connection total of 0 means either "no roads to build"
-        // (complete) or "the total has not been published yet" (unknown). Only the first is 100.
+        // 总连接数为零时区分确实无路可建与总数尚未发布，仅前者视为完成。
+
         if (total <= 0) {
             return STAGE_PLANNED[InitialGenerationStage.ROAD_GENERATION.ordinal()].get() ? 100 : 0;
         }
@@ -787,8 +781,8 @@ public final class InitialGenerationProgressTracker {
                 (long) terminal * 1000L + activePermille);
         int result = floorPercent(numerator, (long) total * 1000L);
         if (terminal < total || CONNECTIONS_GENERATING.get() > 0 || !ROAD_TASK_PROGRESS.isEmpty()) {
-            // A worker can be visible before its first sub-step is published.
-            // Keep the bar visibly active instead of rendering a misleading 0%.
+            // 工作线程首次发布子步骤前仍显示活动进度。
+
             return Math.max(1, Math.min(99, result));
         }
         return 100;
@@ -800,8 +794,8 @@ public final class InitialGenerationProgressTracker {
     }
 
     private static int percent(long value, long total) {
-        // A stage with no planned work is already complete. Returning 0 here
-        // made empty post-processing and skipped sampling stages look frozen.
+        // 没有计划任务的阶段直接视为完成。
+
         if (total <= 0L) return 100;
         return (int) Math.max(0, Math.min(100, Math.round(value * 100.0 / total)));
     }

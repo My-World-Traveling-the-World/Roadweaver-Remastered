@@ -1,51 +1,12 @@
 /* 文件职责：修复结果的接受判据 —— 结构 / 湖 / 河三种，口径各不同。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.PriorityQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
 import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
-import static net.shiroha233.roadweaver.planning.terrain.StructureRepair.*;
-import static net.shiroha233.roadweaver.planning.terrain.LakeRiverRepair.*;
 
 // 仍留在其它同包类里的常量、代价函数与工具（包内可见）。
 import static net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.*;
-import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
-import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
-import static net.shiroha233.roadweaver.planning.terrain.StructureRepair.*;
-import static net.shiroha233.roadweaver.planning.terrain.LakeRiverRepair.*;
-import static net.shiroha233.roadweaver.planning.terrain.SearchBudgetPolicy.*;
-import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius;
 
 /**
@@ -63,8 +24,6 @@ import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.plann
  *   <li>{@code isAccepted} —— 通用入口，按上面的组合判。</li>
  * </ul>
  *
- * <p>本类是从 1631 行的 {@code AccurateGradeRepairPlanner} 里<b>纯搬迁</b>出来的，
- * 判据一字未改（含缩进）。</p>
  */
 final class RepairAcceptance {
     static boolean isAccepted(List<BlockPos> original, List<BlockPos> candidate) {
@@ -89,9 +48,8 @@ final class RepairAcceptance {
         if (candidate == null || candidate.size() < 2
                 || findFirstViolation(candidate) != null
                 || findFirstStructureConflict(candidate, structureClearance) != null) return false;
-        // A building repair must actually change the corridor. Accepting an
-        // identical path only records another failed attempt and makes the
-        // caller retain a known collision as if it had been repaired.
+        // 建筑修复必须改变走廊，接受原样路径会把已知碰撞误记为修复成功。
+
         if (sameFullPath(original, candidate)) return false;
         double originalLength = routeLength(original);
         return routeLength(candidate) <= Math.max(originalLength + 64.0D,
@@ -104,8 +62,8 @@ final class RepairAcceptance {
                                                  LakeLookup lakes,
                                                  HeightLookup terrain,
                                                  LakeLookup lakeClearance) {
-        // Logging-only diagnostics: each rejection reason is reported at debug
-        // level in the same short-circuit order the combined condition used.
+        // 按原短路判断顺序记录首个拒绝原因，便于定位失败阶段。
+
         if (candidate == null || candidate.size() < 2) {
             LOGGER.debug("【湖泊修复候选为空或过短，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason={} originalNodes={} candidateNodes={}",
                     candidate == null ? "null_candidate" : "path_too_short",
@@ -120,9 +78,8 @@ final class RepairAcceptance {
             return false;
         }
         Violation structure = findFirstStructureConflict(candidate,
-                // Task 1: physical road-body radius, voxel-accurate — the
-                // legacy 10-block ahead-clearance rejected valid edge-grazing
-                // corridors that never touch the structure.
+                // 碰撞范围取实际路体宽度；额外十格前置净空曾误拒擦边可通走廊。
+
                 planningRoadRadius());
         if (structure != null) {
             BlockPos from = candidate.get(Math.max(0, structure.start()));

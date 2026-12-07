@@ -1,6 +1,6 @@
 package net.shiroha233.roadweaver.pathlogic.grade;
 
-/** Covers the 6-8 block short hillside fill allowance used at real road joins. */
+/** 验证实际路口使用的短山坡6至8格填方许可。 */
 public final class RoadConstructionSafetyPolicyTest {
     private RoadConstructionSafetyPolicyTest() {}
 

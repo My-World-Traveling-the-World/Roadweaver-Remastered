@@ -14,7 +14,7 @@ import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompiler;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Pure profile simulation for a high tunnel joining a lower tunnel. */
+/** 模拟高位隧道接入低位隧道的纯高程处理。 */
 public final class TunnelJunctionGradeSimulationTest {
     private TunnelJunctionGradeSimulationTest() {
     }

@@ -178,10 +178,8 @@ public final class BridgeSegmentPlanner {
             int i,
             Context ctx,
             Line geometryLine) {
-        // Road.generateRoad has already encoded bridge deck and approach
-        // elevations into RoadData.targetY.  Recomputing them per generated
-        // chunk used to make decks, ramps, shoulders, and normal pavement
-        // disagree at chunk borders.
+        // 桥面与接坡高度已写入targetY，按区块重算会使桥面、路肩和普通铺面在边界错层。
+
         //
         // 纵断面是脚底高度；桥梁与普通整砖路都把实体块铺在它的下一层。
         int segDeckY = baseYForThis;
@@ -203,9 +201,8 @@ public final class BridgeSegmentPlanner {
         }
 
         BridgeMaterialPalette palette = BridgeMaterialPalette.forRange(road, rangeStart, rangeEnd);
-        // Runtime water detection may extend a bridge range as neighboring
-        // chunks become available. Anchor the repeating body to the persisted
-        // route index, never to that mutable range boundary.
+        // 水域探测可随邻块可用而扩展桥段；重复桥体始终锚定存档站点索引，保持跨块一致。
+
         int bridgePhase = phaseForSegment(i);
 
         return BridgeBuilder.placeSegment(world, road, seg, middle, prev, next, roadWidth, segDeckY, bridgePhase,

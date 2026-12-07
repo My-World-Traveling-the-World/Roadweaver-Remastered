@@ -49,7 +49,6 @@ import java.util.function.Predicate;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 
 /** 统一枚举最终道路可能修改的列，供保护与施工体积校验共用。 */
 public final class RoadConstructionVolumePlanner {
@@ -211,10 +210,8 @@ public final class RoadConstructionVolumePlanner {
                             AccurateHeightSample sample = samples.get(waterX, waterZ);
                             if (sample == null
                                     && level.getChunkSource().getChunkNow(waterX >> 4, waterZ >> 4) == null) {
-                                // This is an optional shoulder-water probe,
-                                // not the road-body validation. Unknown means
-                                // skip the shoulder rather than reject the
-                                // entire route or request a chunk here.
+                                // 路肩探测缺样时跳过该路肩，路体另有独立校验。
+
                                 return true;
                             }
                             return RoadConstructionSafety.heightmapsContainSurfaceWater(
@@ -310,13 +307,7 @@ public final class RoadConstructionVolumePlanner {
         }
     }
 
-    /** 预取校验实际会访问的路面、洞口、壳层及侧探列，纯几何枚举不触发区块Future。
- *
-     * Enumerates every X/Z column whose terrain height may be consulted while
-     * validating a road. This is geometry-only and deliberately does not read
-     * the world or invoke a chunk future. It covers tunnel portals/shells and
-     * shoulder probes that are not present in the persisted road center list.
-     */
+    /** 预取校验实际会访问的路面、洞口、壳层及侧探列，纯几何枚举不触发区块Future。 */
     public static List<BlockPos> terrainSamplePositions(RoadData road) {
         if (road == null || road.roadSegmentList() == null || road.roadSegmentList().isEmpty()) {
             return List.of();
@@ -421,8 +412,8 @@ public final class RoadConstructionVolumePlanner {
         var pierSweeps = templatePierAudit == null ? null : new TemplatePierSweeps(context, templatePierAudit);
 
         for (int index = 0; index < segments.size(); index++) {
-            // A later road may follow an existing tunnel, but it must never
-            // claim its excavation or construction volume.
+            // 后续道路可借用已有隧道，挖掘和施工体积仍归原隧道所有。
+
             if (masks.networkReuse[index] || masks.protectedGap[index]) continue;
             RoadSegmentPlacement segment = segments.get(index);
             if (bridgeRanges.isBridge()[index] && !bridgeRanges.skipSegments()[index]) {
@@ -464,7 +455,7 @@ public final class RoadConstructionVolumePlanner {
                     column.getX(), column.getZ(), target, clearHeight)) return false;
         }
         // 2026-11-15：路肩（SHOULDER）产出已删除。
-        // 施工端 `SegmentPaver` 明确写着「Road shoulders are intentionally disabled」，
+        // 施工端已关闭路肩扩展，规划侧保持相同路幅。
         // `RoadConstructionSafety.gradeShoulders` 全仓无调用方，
         // 而本类唯一消费方 `FinalRoadStructureValidator` 也把它排除
         // （`isRoadBodyVolume` 里 `case SHOULDER -> false`）。

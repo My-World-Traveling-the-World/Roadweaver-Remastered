@@ -20,7 +20,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Replays the saved (528,-304) endpoint roads from the user's test save. */
+/** 重放用户测试存档中(528,-304)端点的道路。 */
 public final class SavedEndpoint528SimulationTest {
     private SavedEndpoint528SimulationTest() {}
 
@@ -66,9 +66,8 @@ public final class SavedEndpoint528SimulationTest {
         require(reuse >= 300, "saved shared endpoint still only reused a short tail: " + reuse);
         require(parallel <= 24, "saved endpoint replay still leaves a long parallel corridor: " + parallel);
 
-        // The third route reaches the same village from the opposite side. It
-        // is a valid independent branch when it has no shared approach, so it
-        // is intentionally not required to reuse the first corridor.
+        // 第三条路从村庄另一侧到达，没有共用引道时应保留独立支路。
+
         RoadData chained = JunctionConnector.connectSecondaryToPrimary(mountainToVillage, merged);
         System.out.println("SavedEndpoint528SimulationTest: thirdRouteReuse="
                 + (chained == null ? 0 : JunctionTrimOps.networkReuseStationCount(chained)));
@@ -88,7 +87,7 @@ public final class SavedEndpoint528SimulationTest {
         List<RoadSegmentPlacement> b = secondary.roadSegmentList();
         boolean[] reused = new boolean[b.size()];
         if (mergedReuseMask(secondary, reused)) {
-            // no-op; mask is filled below
+            // 本回调留空，掩码在后续填充。
         }
         int best = 0;
         int run = 0;

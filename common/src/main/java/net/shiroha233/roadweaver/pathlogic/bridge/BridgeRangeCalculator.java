@@ -76,7 +76,7 @@ public final class BridgeRangeCalculator {
         }
 
         int maxLenBlocks = settings.maxLengthBlocks();
-        
+
         if (spans != null) {
             Map<Long, Integer> indexMap = new HashMap<>();
             for (int i = 0; i < n; i++) indexMap.put(middlePositions.get(i).asLong(), i);
@@ -90,18 +90,17 @@ public final class BridgeRangeCalculator {
                 bridgeRanges.add(new int[]{a, b});
             }
         }
-        
+
         if (!bridgeRanges.isEmpty()) {
             bridgeRanges.sort(Comparator.comparingInt(o -> o[0]));
-            
+
             List<int[]> merged = new ArrayList<>();
             int[] cur = bridgeRanges.get(0);
             int mergeGap = settings.mergeGap();
             for (int idx = 1; idx < bridgeRanges.size(); idx++) {
                 int[] nxt = bridgeRanges.get(idx);
-                // A positive gap is land. Approach ramps handle that land;
-                // merge only the configured short beach gap so two nearby
-                // bridge spans do not form parallel/disconnected decks.
+                // 正间隔由陆地接坡负责，仅合并配置允许的短滩间隔，防止邻桥出现断开的桥面。
+
                 if (nxt[0] <= cur[1] + 1
                         || (nxt[0] - cur[1] - 1 <= mergeGap
                         && endpointDistance(middlePositions, cur[1], nxt[0]) <= mergeGap)) {
@@ -112,7 +111,7 @@ public final class BridgeRangeCalculator {
                 }
             }
             merged.add(cur);
-            
+
             List<int[]> filteredByMaxLen = new ArrayList<>();
             for (int[] r : merged) {
                 if (maxLenBlocks <= 0) {
@@ -132,13 +131,13 @@ public final class BridgeRangeCalculator {
             }
             bridgeRanges = filteredByMaxLen;
         }
-        
+
         for (int[] r : bridgeRanges) {
             for (int k = r[0]; k <= r[1]; k++) {
                 isBridge[k] = true;
             }
         }
-        
+
         return new RangeResult(isBridge, bridgeRanges, skipSegments);
     }
 

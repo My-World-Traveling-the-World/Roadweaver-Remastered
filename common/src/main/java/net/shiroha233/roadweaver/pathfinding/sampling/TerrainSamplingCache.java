@@ -2,12 +2,9 @@
 package net.shiroha233.roadweaver.pathfinding.sampling;
 
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeSource;
-import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.core.Holder;
 import net.minecraft.tags.BiomeTags;
-import net.minecraft.world.level.levelgen.RandomState;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 
 import java.util.concurrent.ConcurrentHashMap;
@@ -16,14 +13,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 地形采样缓存
  */
 public final class TerrainSamplingCache {
-    /** 粗采样按四格量化单元复用，键与后端真实取样对齐后才可共享。
- *
-     * P0-8: every sampler behind these maps quantises to a 4-block cell
-     * ({@link FastHeightSampler#sampleHeight} aligns to {@code (x >> 2) << 2} and
-     * {@code getNoiseBiome} is evaluated at {@code x >> 2}), so keying by the
-     * aligned cell returns exactly the same value for all four blocks while
-     * shrinking the key count by 75%.
-     */
+    /** 限制单会话地形采样缓存容量。 */
     private static final int MAX_CACHE_ENTRIES = 1 << 18;
 
     private ConcurrentHashMap<Long, Boolean> waterCache = new ConcurrentHashMap<>();

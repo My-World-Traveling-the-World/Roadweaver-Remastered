@@ -11,7 +11,7 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Deterministic model checks for junction anchors and water fallbacks. */
+/** 以确定性模型验证路口锚点和水域回退。 */
 public final class RoadTopologyWaterSimulationTest {
     private RoadTopologyWaterSimulationTest() {
     }

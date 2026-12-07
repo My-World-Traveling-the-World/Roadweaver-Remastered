@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Small deterministic simulation for endpoint ownership and protected gaps. */
+/** 以确定性小模型验证端点所有者和保护缺口。 */
 public final class StructureAvoidanceServiceTest {
     private StructureAvoidanceServiceTest() {
     }

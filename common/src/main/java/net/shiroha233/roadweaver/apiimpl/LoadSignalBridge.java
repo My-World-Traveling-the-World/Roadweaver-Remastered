@@ -1,8 +1,6 @@
 /* 文件职责：跨模组加载信号桥的实现（ownerId 是其对外契约，改名会断掉外部集成）。 */
 package net.shiroha233.roadweaver.apiimpl;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.api.outgoing.LoadKind;
 import net.shiroha233.roadweaver.api.outgoing.RoadLoadSignals;
 import net.shiroha233.roadweaver.api.outgoing.RoadLoadSignalsRegistry;
@@ -12,7 +10,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
-import net.shiroha233.roadweaver.api.incoming.ChunkyRuntimeApi;
 import net.shiroha233.roadweaver.api.incoming.RiverReadinessApi;
 import net.shiroha233.roadweaver.api.outgoing.ChunkyRuntimeRegistry;
 import net.shiroha233.roadweaver.api.outgoing.CruiseSignalsRegistry;

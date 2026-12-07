@@ -5,8 +5,6 @@
  */
 package net.shiroha233.roadweaver.decoration.system;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.BushBlock;

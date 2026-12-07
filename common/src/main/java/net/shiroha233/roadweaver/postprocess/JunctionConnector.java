@@ -1,47 +1,24 @@
 /* 文件职责：把副线接到主线上（含复用走廊接入）—— 只做连接，不做纵断面平滑。 */
 package net.shiroha233.roadweaver.postprocess;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.MinecraftServer;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.map.MapPatchService;
-import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
-import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.runtime.RoadLifecycle;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
 import static net.shiroha233.roadweaver.postprocess.EndpointApproachConnector.*;
 
 // 仍留在其它同包类里的常量、类型与工具。
 import static net.shiroha233.roadweaver.postprocess.RoadSnapService.*;
-import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
-import static net.shiroha233.roadweaver.postprocess.EndpointApproachConnector.*;
 import static net.shiroha233.roadweaver.postprocess.JunctionTrimOps.*;
 
 /**
@@ -66,8 +43,6 @@ import static net.shiroha233.roadweaver.postprocess.JunctionTrimOps.*;
  * 玩家看到的就是一条断头路。所以每个分支都先在副本上试、失败就不提交。
  * 这条纪律比判据本身更重要 —— 判据错了顶多不合并，回退漏了就是坏路。</p>
  *
- * <p>本类是从 2317 行的 {@code RoadSnapService} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class JunctionConnector {
     public static RoadData connectSecondaryToPrimary(RoadData primary, RoadData secondary) {
@@ -81,8 +56,8 @@ public final class JunctionConnector {
             RoadData next = connectSecondaryToPrimaryOnce(primary, best);
             if (next == null) break;
             int nextReused = networkReuseStationCount(next);
-            // Do not let a second endpoint-only snap rewrite an already
-            // merged corridor. Each continuation must add real shared road.
+            // 已合并走廊的后续改写必须增加实际共用段，单端点再次吸附不重写整段结果。
+
             if (nextReused <= reused) break;
             // T-17:每个续窗都是一次完整重算(重建 grid + 全部候选择优)。
             // 只有"复用站点增加且总施工长度确实缩短"才值得继续;construction
@@ -156,14 +131,8 @@ public final class JunctionConnector {
             if (span.end() != null) spanEndpoints.add(xzKey(span.end()));
         }
 
-        // 0.8.366 (M2): collect every qualifying corridor run instead of only
-        // the first one. The previous forward scan `break`ed on the first
-        // station that left the primary corridor, so a route that re-enters it
-        // later (the braided "weave in and out" geometry seen on the map) kept
-        // its later duplicates. Stations are never removed — each run only adds
-        // one NETWORK_REUSE span, so continuity is unchanged; the whole result
-        // still has to pass validateFinalRoad below or the candidate is
-        // returned untouched.
+        // 收集所有合格共用段，路线中途离开再回到主路时也能去重。逐段添加共用跨度，不删除站点，最终结果仍通过道路数据检查。
+
         List<int[]> runs = new ArrayList<>();
         int runStart = -1;
         int runEnd = -1;
@@ -336,15 +305,13 @@ public final class JunctionConnector {
         return created;
     }
 
-    /** 单次只提交一个安全共用替换，外层可继续吸收后续独立窗口而不一次越过保护缺口。
- * Performs one safe reuse replacement. The public wrapper may invoke it
-     * again to absorb a later corridor window after a protected building gap
-     * or a locally smoothed height transition. */
+    /**
+     * 单次提交一个安全共用窗口，外层可继续吸收建筑缺口或局部接坡后的独立窗口。
+     */
     public static RoadData connectSecondaryToPrimaryOnce(RoadData primary, RoadData secondary) {
         boolean[] primarySpecial = junctionBlockedSpanMask(primary);
-        // Special spans may be part of the shared approach from the common
-        // owner. They are valid continuity evidence even though the actual
-        // junction must still be placed on an ordinary road segment.
+        // 共用端点附近的特殊跨度也可提供连续性证据，实际路口锚仍设在普通路段。
+
         SegmentGrid primaryGrid = buildGrid(primary, null);
         RoadData connected = tryConnect(primary, primaryGrid, primarySpecial, secondary);
         if (connected == null) return null;
@@ -361,10 +328,9 @@ public final class JunctionConnector {
         return connected;
     }
 
-    /** 替换次路走廊时保留建筑缺口语义；桥与跨越几何必须由终态重新提取。
- * Keeps building-gap metadata when a detoured secondary route is replaced
-     * by the donor corridor. Physical bridge and crossing spans are excluded;
-     * they must be regenerated only from the final geometry. */
+    /**
+     * 替换次路走廊时保留建筑缺口元数据，桥和跨水跨度从最终几何重新提取。
+     */
     public static RoadData carryCompatibleNonPhysicalSpans(RoadData source, RoadData target) {
         if (source == null || target == null || source.spans() == null || source.spans().isEmpty()) return target;
         List<RoadSegmentPlacement> retained = target.roadSegmentList();
@@ -400,14 +366,7 @@ public final class JunctionConnector {
         return best;
     }
 
-    /** 复制锚点后若隧道降高须同步写回真正所有者，避免地图连上而实体主隧道仍在旧高度。
- *
-     * The direct-junction result owns the copied anchor stations, while the
-     * earlier road still owns the physical tunnel.  When the copied anchor
-     * was lowered to the branch's grade, write the same lower profile back to
-     * the tunnel owner.  Otherwise NETWORK_REUSE would only make the map look
-     * joined and the persisted primary tunnel would remain at the old height.
-     */
+    /** 复制锚点后若隧道降高须同步写回真正所有者，避免地图连上而实体主隧道仍在旧高度。 */
     public static RoadData lowerPrimaryTunnelGradeAtJunction(RoadData primary, RoadData connected) {
         if (!isUsable(primary) || !isUsable(connected)
                 || primary.targetY() == null || primary.targetY().size() != primary.roadSegmentList().size()
@@ -456,9 +415,8 @@ public final class JunctionConnector {
         }
         if (changed.isEmpty()) return primary;
 
-        // Extend the lower grade only from the two ends of the reused anchor.
-        // The transition stops as soon as the original profile is reachable;
-        // it must not flatten an unrelated stretch of the tunnel.
+        // 只从共用锚两端向外延伸降高过渡，接回原剖面即停止，避免压平无关洞段。
+
         int changedFrom = changed.stream().min(Integer::compareTo).orElse(-1);
         int changedTo = changed.stream().max(Integer::compareTo).orElse(-1);
         int transitionSegments = requiredTunnelAnchorSegments(
@@ -478,8 +436,8 @@ public final class JunctionConnector {
             smoothJunctionBoundary(result, changedTo, 1, transitionSegments);
         }
 
-        // The anchor itself came from the connected route, but repair a
-        // one-block join defensively before validating the owner replacement.
+        // 共用锚来自次路定稿，主路替换前补齐局部相邻高度连续性。
+
         int junctionIndex = changed.get(changed.size() / 2);
         int lower = result.get(junctionIndex);
         for (RoadSpan span : connected.spans()) {

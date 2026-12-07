@@ -1,8 +1,6 @@
 /* 文件职责：结构生物生成规则。 */
 package net.shiroha233.roadweaver.structures.data;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import org.slf4j.Logger;
@@ -37,7 +35,7 @@ public record MobSpawnRule(
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/MobSpawnRule");
 
     private static final Set<ResourceLocation> MISSING_ENTITY_LOGGED = ConcurrentHashMap.newKeySet();
-    
+
     public static final Codec<MobSpawnRule> CODEC = RecordCodecBuilder.create(instance ->
         instance.group(
             ResourceLocation.CODEC
@@ -53,7 +51,7 @@ public record MobSpawnRule(
                 .forGetter(MobSpawnRule::chance)
         ).apply(instance, MobSpawnRule::new)
     );
-    
+
     public static final Codec<List<MobSpawnRule>> LIST_CODEC = CODEC.listOf();
 
     public Optional<EntityType<?>> resolveEntityType() {
@@ -65,7 +63,7 @@ public record MobSpawnRule(
         }
         return opt;
     }
-    
+
     public int spawn(ServerLevelAccessor level, BlockPos anchorPos, RandomSource random) {
         if (chance < 1.0f && random.nextFloat() > chance) {
             return 0;
@@ -75,53 +73,53 @@ public record MobSpawnRule(
         if (resolvedType == null) {
             return 0;
         }
-        
+
         int count = countMin;
         if (countMax > countMin) {
             count = countMin + random.nextInt(countMax - countMin + 1);
         }
-        
+
         BlockPos spawnPos = anchorPos.offset(offset.getX(), offset.getY(), offset.getZ());
-        
+
         int spawned = 0;
         for (int i = 0; i < count; i++) {
             double x = spawnPos.getX() + 0.5 + (random.nextDouble() - 0.5) * 2;
             double y = spawnPos.getY();
             double z = spawnPos.getZ() + 0.5 + (random.nextDouble() - 0.5) * 2;
-            
+
             Entity entity = resolvedType.create(level.getLevel());
             if (entity == null) {
                 continue;
             }
-            
+
             entity.moveTo(x, y, z, random.nextFloat() * 360.0f, 0.0f);
-            
+
             if (entity instanceof Mob mob) {
                 mob.finalizeSpawn(level, level.getCurrentDifficultyAt(spawnPos), 
                     MobSpawnType.STRUCTURE, null);
                 mob.setPersistenceRequired();
             }
-            
+
             if (level.addFreshEntity(entity)) {
                 spawned++;
             }
         }
-        
+
         return spawned;
     }
-    
+
     public static final MobSpawnRule SINGLE_VILLAGER = new MobSpawnRule(
         ResourceLocation.fromNamespaceAndPath("minecraft", "villager"), 1, 1, new Vec3i(0, 1, 0), 1.0f
     );
-    
+
     public static final MobSpawnRule VILLAGERS = new MobSpawnRule(
         ResourceLocation.fromNamespaceAndPath("minecraft", "villager"), 1, 2, new Vec3i(0, 1, 0), 1.0f
     );
-    
+
     public static final MobSpawnRule CAT = new MobSpawnRule(
         ResourceLocation.fromNamespaceAndPath("minecraft", "cat"), 1, 1, new Vec3i(0, 1, 0), 0.5f
     );
-    
+
     public static final MobSpawnRule IRON_GOLEM = new MobSpawnRule(
         ResourceLocation.fromNamespaceAndPath("minecraft", "iron_golem"), 1, 1, new Vec3i(0, 1, 0), 0.3f
     );

@@ -140,7 +140,6 @@ final class BridgeDeckGeometryTest {
         }
     }
 
-
     @Test
     void connectsOriginalAdjacentDeckColumnsAcrossTheHistoricCurveRoundingSeam() {
         var start = new BlockPos(-2282, 65, 735);
@@ -186,7 +185,7 @@ final class BridgeDeckGeometryTest {
         }
     }
 
-    // ---------------- BridgeDeckProfile ----------------
+    // 桥面纵断面。
 
     @Test
     void deckIsPerfectlyFlatAndOutsideIsUntouched() {
@@ -247,7 +246,7 @@ final class BridgeDeckGeometryTest {
 
         // 实测语义（写测试时用真实行为校正过一遍）：引道占 left..start-1 **含 left 自己**，
         // 左基准 original[left]=80 只在算 progress 时用，heights[left] 本身会被改。
-        // left = 15-5 = 10 → heights[10] = round(80 + (60-80)×1/6) = 77。
+        // 左侧坡段索引为10，插值得到高度77。
         assertEquals(80, heights[9], "station before the ramp window must stay untouched");
         assertEquals(77, heights[10], "the outermost ramp station is itself interpolated");
         for (int i = 11; i <= 15; i++) {
@@ -322,7 +321,7 @@ final class BridgeDeckGeometryTest {
         assertTrue(stable[1] >= 40, "stable right bank must not cut into the water range");
     }
 
-    // ---------------- BridgeSegment ----------------
+    // 桥段几何。
 
     private static List<RoadSegmentPlacement> straightLine(int count, int stepX, int y) {
         List<RoadSegmentPlacement> out = new ArrayList<>(count);

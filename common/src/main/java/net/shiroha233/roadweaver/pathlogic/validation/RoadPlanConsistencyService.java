@@ -1,7 +1,5 @@
-/* 文件职责：规划一致性校验：区间与剖面是否自洽 —— 它也会重新提取物理区间，是「反复重算」的来源之一。 */
+/* 文件职责：按定稿高程重整物理跨度，统一桥隧方案与施工角色。 */
 package net.shiroha233.roadweaver.pathlogic.validation;
-
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
 
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.pathfinding.SpanConflictResolver;
@@ -23,11 +21,7 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer.Rejection;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 
-/** 每次路口或修复改线后从最终几何和剖面重分类物理跨度，避免沿用旧桥隧坐标。
- *
- * Final consistency gate for a road plan. It reclassifies physical spans from
- * the final geometry and height profile after every junction/repair rewrite.
- */
+/** 在既定高程上重整物理跨度、接坡和施工角色，供开局与运行期共同使用。 */
 public final class RoadPlanConsistencyService {
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("roadweaver");
     private RoadPlanConsistencyService() {
@@ -150,17 +144,11 @@ public final class RoadPlanConsistencyService {
         ArrayList<RoadSpan> merged = new ArrayList<>(physical);
         // 路口合并后重算的桥只替代同层跨度，另一层的已定稿桥仍需交付。
         for (RoadSpan span : metadata) {
-            // T-26: BRIDGE / ROAD_CROSSING in road.spans() are the *inputs* this
-            // service just recomputed into `physical`. Re-adding one whose
-            // endpoints merely differ from the merged result resurrects the very
-            // duplicate the merge removed — two decks over one crossing, each
-            // interpolated separately by RoadSpanProfileOps.applyCrossingProfiles, which shows
-            // up in game as two parallel bridge decks with a step between them.
+            // 旧桥和跨水标记已参与physical重算，重复加入会恢复刚合并掉的桥面并产生错层。
+
             //
-            // Endpoints no longer have to match exactly: a recomputed span that
-            // still overlaps a kept span of the same type carries no new
-            // information, so it is dropped. Only a span lying wholly outside
-            // every kept same-type span is a genuine addition.
+            // 同类跨度只要与已保留跨度重叠就视为重复，完全分离时才作为新增跨度。
+
             boolean physicalType = span.type() == SpanType.BRIDGE
                     || span.type() == SpanType.ROAD_CROSSING;
             if (physicalType) {
@@ -241,12 +229,7 @@ public final class RoadPlanConsistencyService {
         return false;
     }
 
-    /** 端点与弯道少列本身有效；空列或畸形占地才拒绝，避免强制每站满宽。
- *
-     * Endpoint and curved stations may contain fewer columns than the full
-     * road width. The paver already handles those narrow footprints; only an
-     * empty or malformed footprint is invalid here.
-     */
+    /** 检查各站点是否具备实际施工足迹。 */
     static boolean hasUsableSegmentFootprints(RoadData road) {
         if (road == null || road.roadSegmentList() == null) return false;
         int index = 0;
@@ -282,17 +265,7 @@ public final class RoadPlanConsistencyService {
         return station != null && station.equals(index.find(b));
     }
 
-    /** 同类跨度重叠按站序而非空间盒判断，避免折返路两个相近桥被误当同桥。
- *
-     * T-26: true when two spans of the same physical type share at least one
-     * station.
-     *
-     * <p>Compared in <em>station</em> space, not block space: a curved or
-     * switchback route can bring two distant route positions close together in
-     * x/z, and bounding-box testing would then drop a genuine second bridge.
-     * {@code stationIndex} maps each center's full position to its position in the route,
-     * the same lookup {@code PathSpanExtractor} uses for its own merges.</p>
-     */
+    /** 同类跨度重叠按站序而非空间盒判断，避免折返路两个相近桥被误当同桥。 */
     private static boolean overlaps(RoadSpan a, RoadSpan b, RoadSpanStationIndex stationIndex) {
         Integer a0 = stationIndex.find(a.start());
         Integer a1 = stationIndex.find(a.end());

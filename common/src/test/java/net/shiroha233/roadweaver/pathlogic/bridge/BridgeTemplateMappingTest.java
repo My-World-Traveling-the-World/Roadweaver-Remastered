@@ -7,27 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link BridgeSegmentPlannerNew#mapTemplateX} 的契约测试。
- *
- * <h2>为什么补这个</h2>
- * <p>{@code BridgeSegmentPlannerNew} 是**生产主路径**（`PathFeature:515` 先调它，
- * 模板失败才走程序化兜底）上的 545 行新实现，2026-11-15 实测**整类零测试**。
- * 它吃 {@code WorldGenLevel} + {@code ServerLevel}，主体无法离线跑；
- * 但其中的坐标映射 {@code mapTemplateX} 是**纯数学、不碰世界**，
- * 而且是「模板沿桥长怎么铺」的唯一决定者 —— 桥面接不上岸、桥在岸边提前结束，
- * 都由这一步的边界行为决定。</p>
- *
- * <h2>★ 它守的是一个「已修但没守卫」的缺陷</h2>
- * <p>源码里这段注释记着一次修复：</p>
- * <pre>
- * // The endpoint at t=1 previously mapped to sizeX exactly, which is one
- * // column outside the template and made the bridge stop before the bank.
- * double maximum = Math.max(0.0D, totalLength - 1.0E-4D);
- * </pre>
- * <p>即：{@code t=1} 曾经恰好映射到 {@code totalLength}（模板最后一列之外一格），
- * 表现为「桥在岸边提前结束」。修法是把上界压到 {@code totalLength - 1e-4}。
- * <b>此前没有任何测试钉住这个上界</b> —— 谁把它改回 {@code totalLength}，
- * 这个缺陷就会静默复活。</p>
+ * 测试模板纵向坐标的边界映射，确保末端仍落在模板最后一列，避免桥面在岸前提前结束。
  */
 class BridgeTemplateMappingTest {
 

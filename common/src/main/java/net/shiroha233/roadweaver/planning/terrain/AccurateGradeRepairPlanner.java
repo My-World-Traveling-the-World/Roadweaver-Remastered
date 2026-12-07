@@ -8,19 +8,13 @@
  */
 package net.shiroha233.roadweaver.planning.terrain;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 
 // 2026-11-15：key / horizontalDistanceSquared 已随 Bounds 搬到 Bounds.java，
 // 这里用静态导入保持原有调用点不变（同包跨文件不能直接用简单名）。
-import static net.shiroha233.roadweaver.planning.terrain.Bounds.horizontalDistanceSquared;
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -29,40 +23,26 @@ import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collection;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.PriorityQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
 import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
 import static net.shiroha233.roadweaver.planning.terrain.StructureRepair.*;
-import static net.shiroha233.roadweaver.planning.terrain.LakeRiverRepair.*;
 import static net.shiroha233.roadweaver.planning.terrain.SearchBudgetPolicy.*;
 import static net.shiroha233.roadweaver.planning.terrain.RepairAcceptance.*;
-import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
 
-/** 精确地形修复仅针对不可行坡差和突崖；正常粗走廊仍作为权威输入。
- *
- * Final bounded route repair using accurate terrain heights. The coarse
- * planner remains authoritative unless the resolved path contains a physically
- * impossible one-block grade or a cliff-sized 12-block rise/drop.
- */
+/** 按实际不可施工冲突执行有界精确地形修复。 */
 public final class AccurateGradeRepairPlanner {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
 
@@ -73,16 +53,6 @@ public final class AccurateGradeRepairPlanner {
      */
     static final ThreadLocal<Boolean> LAST_SEARCH_BUDGET_EXHAUSTED = new ThreadLocal<>();
     static final int LOCAL_WINDOW_BLOCKS = 12;
-    /**
-     * Height anomalies are repaired in one explicit local 50-block window.
-     *
-     * <p>⚠️ 2026-11-15 核对：**全仓零引用**，这是**被取代的重复常量**。
-     * 实际生效的是 HEIGHT_ANOMALY_DETOUR_BLOCKS（同为 50），
-     * 见 :431 的注释与 :433 的「50 → heightAnomalyDetourMaxBlocks 逐级重试」。
-     * 两个 50 并存会让人以为它们是两个不同的窗口。</p>
-     */
-    @SuppressWarnings("unused")
-    static final int HEIGHT_REPAIR_CONTEXT_BLOCKS = 50;
     static final int SEARCH_MARGIN_BLOCKS = 80;
     static final int STRUCTURE_CONTEXT_BLOCKS = 96;
     static final int STRUCTURE_SEARCH_MARGIN_BLOCKS = 192;
@@ -100,12 +70,7 @@ public final class AccurateGradeRepairPlanner {
     static final int HEIGHT_ANOMALY_DETOUR_BLOCKS = 50;
     /** 每个层级对每个局部冲突修一次，已成功窗口不反复返工。 */
     static final int MAX_STRUCTURE_REPAIRS = 8;
-    /** 相邻建筑逐步局部修复，不能把一串建筑合成完整端点间搜索。
- *
-     * A chain of nearby buildings must not turn a local 10/20/50-block detour
-     * into an endpoint-to-endpoint search. Later buildings are repaired by the
-     * next pass after the preceding local repair has been committed.
-     */
+    /** 单组结构碰撞聚类的最大平面范围。 */
     static final int MAX_STRUCTURE_CLUSTER_SPAN_BLOCKS = 192;
     static final int MAX_LAKE_REPAIRS = 8;
     static final int MAX_RIVER_REPAIRS = 8;
@@ -151,8 +116,8 @@ public final class AccurateGradeRepairPlanner {
         if (configured > 0) {
             return Math.max(1, Math.min(processors, configured));
         }
-        // Auto: never below 4 (the old floor), scaled to the current
-        // road-worker budget, capped by the CPU count to avoid oversubscription.
+        // 自动局修并发至少为4，随道路工作预算扩展，并受CPU数量上界约束。
+
         int recommended;
         try {
             recommended = Math.max(4, RuntimeLoadPolicy.recommendedRoadWorkerThreads());
@@ -173,10 +138,8 @@ public final class AccurateGradeRepairPlanner {
         if (accuratePath == null || accuratePath.size() < 3 || level == null
                 || sampler == null || config == null) return accuratePath;
 
-        // Fast path: the violation scan is a pure Y comparison (no terrain
-        // sampling), so an already-stable profile is detected in O(n) and
-        // skips the whole repair-batch machinery — pool submissions, context
-        // walks, splices and the defensive copy.
+        // 先用纯高度比较检查剖面，已经连续的路线跳过整批修复任务和路径复制。
+
         if (findFirstViolation(accuratePath) == null) {
             return accuratePath;
         }
@@ -184,9 +147,8 @@ public final class AccurateGradeRepairPlanner {
         List<BlockPos> working = new ArrayList<>(accuratePath);
         int repaired = 0;
         while (repaired < MAX_LOCAL_REPAIRS) {
-            // Collect up to MAX_LOCAL_REPAIRS NON-OVERLAPPING grade windows.
-            // They are independent, so their local step=1 repairs can run in
-            // parallel to use idle CPU cores instead of one violation at a time.
+            // 收集互不重叠的有界高差窗口，各窗可独立按步长1并行修复。
+
             List<Violation> batch = new ArrayList<>();
             int cursor = 0;
             Violation unrepaired = null;
@@ -252,8 +214,8 @@ public final class AccurateGradeRepairPlanner {
                 }
             }
 
-            // Apply accepted plans in descending start index so earlier
-            // windows keep their original path indices after later splices.
+            // 按起始站号倒序拼接已接受方案，保留早期窗口的原索引。
+
             boolean anyApplied = false;
             for (int i = plans.size() - 1; i >= 0; i--) {
                 GradePlan plan = plans.get(i);
@@ -386,16 +348,7 @@ public final class AccurateGradeRepairPlanner {
     }
 
     /**
-     * 0.9.062（④）：局部搜索返回 {@code null} 时<b>保留调用前的候选</b>，并留一行证据。
-     *
-     * <p>病灶：{@code candidate = findLocalRoute(...)} 把 {@code null} 直接盖上去，原来那条候选
-     * 被静默吞掉；随后只剩 {@code forceSmoothHeightWindow} 兜底，兜不住就整窗 {@code return null}
-     * —— 坡度/结构冲突原样留在路上，日志里一个字都没有。玩家看到的是"这条路就是没修好"，
-     * 排查时却找不到任何记录，也无从判断到底试过哪几档。</p>
-     *
-     * <p>这里只做两件事：返回调用前的引用（{@code previous}，<b>同一个对象、逐位不变</b>）、
-     * 计数并节流打一行 {@code [REPAIR-NULL]}。前 40 次 + 之后每 200 次打 INFO。</p>
-     *
+     * 局部搜索失败时原样返回previous，并按节流规则记录原因；成功时返回searched。
      * @param previous 调用前的候选（可以为 null —— 那表示本来就没有可保留的东西）
      * @param searched 局部搜索的返回（{@code null} 或长度 &lt; 2 都算"没找到路"）
      * @param window   窗口标签，例如 {@code grade:12-40}
@@ -417,14 +370,7 @@ public final class AccurateGradeRepairPlanner {
         return previous;
     }
 
-    /** 真实施工高度冲突只在有限窗口改XZ，避免中心坡度合法却接受深挖或高填方。
- *
-     * Reroutes a construction-time height conflict before the road is
-     * persisted. The ordinary grade repair above can only change Y values;
-     * this pass changes X/Z inside one bounded conflict-centered window so a
-     * road does not accept a deep cut or fill simply because its centerline
-     * slope looked acceptable.
-     */
+    /** 优先围绕高度冲突改线，按配置逐级扩大局部窗口。 */
     public static List<BlockPos> rerouteConstructionHeightConflict(
             List<BlockPos> path,
             int conflictSegment,
@@ -437,7 +383,7 @@ public final class AccurateGradeRepairPlanner {
                 || sampler == null || config == null || connection == null) return path;
 
         // 0.8.316：窗口逐级放大。原实现只按 HEIGHT_ANOMALY_DETOUR_BLOCKS(50) 站试一次，
-        // 真机 3 次 "construction-height reroute no bypass"（rise=294/331）都在爬山段，
+        // 较高爬山段可能需要扩大局部改线窗口。
         // ±50 站窗口里确实没有旁路。这里按 50 → heightAnomalyDetourMaxBlocks 逐级重试，
         // 每级先试可打隧道的 3D 旁路、再试纯地表旁路；任何一级通过就返回。
         int startMargin = HEIGHT_ANOMALY_DETOUR_BLOCKS;
@@ -457,11 +403,8 @@ public final class AccurateGradeRepairPlanner {
             PathfindingCostConfig fine = config.withPathGridStep(2);
             List<BlockPos> candidate;
 
-            // A deep fill conflict must try a 3D tunnel-capable detour first. The
-            // old surface-first order accepted any slope-valid path, even when its
-            // rebuilt footprint still required a 20+ block fill, and only then
-            // attempted the tunnel branch too late. That produced a hard failure
-            // instead of a tunnel or a wider local bypass.
+            // 深填方先尝试具备隧道能力的三维绕行，避免先接受纵坡合格但仍需超深填方的地表候选。
+
             try (StructureAvoidanceService.PlanningScope ignored =
                          StructureAvoidanceService.activatePlanningSnapshot(level, connection, margin)) {
                 candidate = findLocalRoute(original, sampler, fine,
@@ -512,13 +455,7 @@ public final class AccurateGradeRepairPlanner {
         }
     }
 
-
-    /** 湖泊局部绕行仅由河流引擎的lakeAt判据触发；河道仍优先桥梁跨越。
- *
-     * Reroutes only the local window occupied by a Streams lake. River
-     * channels remain governed by the existing bridge logic; this predicate
-     * is based exclusively on RiverEngine.lakeAt().
-     */
+    /** 从冲突站段确定局部搜索中心。 */
     static BlockPos conflictCenter(List<BlockPos> path, Violation conflict) {
         if (path == null || conflict == null || path.isEmpty()) return null;
         int start = Math.max(0, Math.min(path.size() - 1, conflict.start()));
@@ -533,14 +470,7 @@ public final class AccurateGradeRepairPlanner {
                 Math.floorDiv(first.getZ() + last.getZ(), 2));
     }
 
-    /** 同连接的已准备冲突圆窗可复用已完成快照Future，避免每次外扩半径都重复发现结构。
- *
-     * Same connection + same conflict circle + already-prepared snapshot →
-     * reuse the completed future. Local repair calls this once per detour
-     * radius and lake cycle; without the cache every repeat re-ran the
-     * circle's structure discovery. Mirrors the path-based dedup in
-     * PathFinalizeOps.refreshPlanningSnapshot.
-     */
+    /** 同连接的已准备冲突圆窗可复用已完成快照Future，避免每次外扩半径都重复发现结构。 */
     record CircleSnapshotEntry(long centerKey, int radius,
                                        java.util.concurrent.CompletableFuture<Void> future) {}
 
@@ -557,10 +487,8 @@ public final class AccurateGradeRepairPlanner {
                                                    BlockPos center,
                                                    int radius) {
         if (connection == null || center == null) return;
-        // Cache check happens BEFORE any probe construction so an already
-        // prepared circle (exact, or a strictly larger circle covering this
-        // one) never re-runs structure discovery — the probe budget must not
-        // grow with every detour radius escalation.
+        // 创建探针前先查已准备圆窗，更大的已采样圆窗覆盖本窗时复用，避免每次扩半径重扫结构。
+
         var key = net.shiroha233.roadweaver.planning.path.PlannedPathKey.of(connection);
         int effectiveRadius = clampCircleProbeRadius(Math.max(1, radius));
         CircleSnapshotEntry cached = CIRCLE_SNAPSHOT_CACHE.get(key);
@@ -581,10 +509,8 @@ public final class AccurateGradeRepairPlanner {
                                 new CircleSnapshotEntry(centerKey, effectiveRadius, future));
                     }
                 });
-                // Bounded wait: predictions run on the dedicated RW-Snapshot
-                // pool and always complete, so this only fires if that lane is
-                // wedged. Failing the route (topology fallback) beats hanging
-                // the road worker forever.
+                // 结构预测使用独立线程池，有界等待避免道路工作永久阻塞。
+
                 future.get(snapshotWaitTimeoutMs(), java.util.concurrent.TimeUnit.MILLISECONDS);
             }
         } catch (java.util.concurrent.TimeoutException timedOut) {
@@ -608,8 +534,8 @@ public final class AccurateGradeRepairPlanner {
         long dx = BlockPos.getX(cached.centerKey()) - center.getX();
         long dz = BlockPos.getZ(cached.centerKey()) - center.getZ();
         double distance = Math.sqrt((double) dx * dx + (double) dz * dz);
-        // 8 blocks of grid tolerance absorb conflict-centre drift between
-        // successive repair iterations on the same corridor.
+        // 8格网格容差吸收同一走廊多轮修复的冲突中心漂移。
+
         return distance + radius <= cached.radius() + 8;
     }
 
@@ -763,9 +689,8 @@ public final class AccurateGradeRepairPlanner {
             BlockPos current = path.get(i);
             double length = horizontalDistance(previous, current);
             int rise = Math.abs(current.getY() - previous.getY());
-            // A vertical change below the cut threshold is a normal terrain
-            // cut, not a grade violation. Only a >10-block step requires a
-            // tunnel instead of a surface cut.
+            // 挖方阈值内的高差属于普通路堑，超过10格的突跳才优先要求隧道。
+
             if (length > 0.001D && rise > windowRise) {
                 return new Violation(i - 1, i, rise, length);
             }
@@ -796,7 +721,6 @@ public final class AccurateGradeRepairPlanner {
         }
         return null;
     }
-
 
     /**
      * 0.9.059（③）：{@code [PLAN-LENGTH-CAP]} 诊断行。
@@ -909,9 +833,9 @@ public final class AccurateGradeRepairPlanner {
     }
 
     /*
-     * R7（0.9.003）：{@code length} = 从起点到本节点的**累计水平长度**（与
-     * {@code routeLength} 同口径：只累计水平分量，不含垂直），供长度上界剪枝使用。
-     */
+    * R7（0.9.003）：{@code length} = 从起点到本节点的**累计水平长度**（与
+    * {@code routeLength} 同口径：只累计水平分量，不含垂直），供长度上界剪枝使用。
+    */
     /**
      * 0.9.009：{@code wetRun} = 到本节点为止**连续**踩在水里的步数（离开水立刻归零），
      * 用于「过河代价按连续水站数递增」。只加 4 字节/节点，且【不进 StateKey】——

@@ -6,12 +6,10 @@
 package net.shiroha233.roadweaver.client.config;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import dev.architectury.platform.Mod;
 import dev.architectury.platform.Platform;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.client.Minecraft;
-import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.components.ContainerObjectSelectionList;

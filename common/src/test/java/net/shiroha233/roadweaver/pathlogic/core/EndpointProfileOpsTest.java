@@ -1,4 +1,4 @@
-/* 文件职责：钉住端点边界锁定的三条操作 —— 它们是「结构/村庄端点必须落在实测地表」这条硬契约的执行体。 */
+/* 文件职责：验证端点锁高、共享接近剖面和最终坡度闭合。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.Arrays;
@@ -9,29 +9,27 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * 端点剖面操作测试（2026-11-14）。
- *
- * <h2>为什么现在才补</h2>
- * <p>这三个方法（{@code applySharedApproachProfile} / {@code applySingleBoundaryGrade} /
- * {@code applyPreferCutBoundaryGrade}）是 {@code TargetYComputation} 里端点锁定逻辑的
- * 实际执行体：村庄 / 出生点 / 命名结构 / 未知结构端点都必须落在<b>实测地表</b>，
- * 差一格玩家就能一眼看出来（旧版实测过 {@code targetY[0]=407} 却铺成 389）。</p>
- *
- * <p>它们原本只被一条端到端仿真（{@code EndpointLockSimulationTest}）间接覆盖，
- * 而偏差一旦只发生在「某个方向 / 某个越界情形」上，仿真抓不住。所以这里按
- * <b>每个分支</b>钉：方向、越界截断、只降不升、坡度上限。</p>
- *
- * <h2>三个方法的分工</h2>
- * <ul>
- *   <li><b>shared</b>：端点与别的路共享同一高度序列 → 把共享剖面逐站铺到端点上，
- *       <b>不做坡度修正</b>（共享剖面本身已经是协调过的）。</li>
- *   <li><b>single</b>：已知实测地表 → 钉住端点，再向内侧铺一段 ±1 的引道。</li>
- *   <li><b>prefer-cut</b>：未知结构端点（协商高度）→ 钉住端点，然后<b>只把高的一侧压下来</b>，
- *       低于坡线的站<b>一格都不抬</b>。这是「宁可挖、不肯造天桥」的语义。</li>
- * </ul>
- */
+/** 验证实测入口与未知端点协商高度的锁定、共享剖面和末次接坡。 */
 class EndpointProfileOpsTest {
+    @Test
+    void finalBoundarySeatingRespectsBothPinnedEndsAndTwoStationGrade() {
+        int[] profile = {70, 71, 72, 72, 72, 71, 70};
+        boolean[] pins = {true, false, false, false, false, false, true};
+        EndpointProfileOps.closePinnedGrades(profile, pins, 1, null);
+        assertEquals(70, profile[0]);
+        assertEquals(70, profile[6]);
+        for (int i = 2; i < profile.length; i++) assertTrue(Math.abs(profile[i] - profile[i - 2]) <= 1);
+        for (int i = 1; i < profile.length; i++) assertTrue(Math.abs(profile[i] - profile[i - 1]) <= 1);
+    }
+
+    @Test
+    void finalBoundarySeatingKeepsInteriorPinsAndUsesActualSpacing() {
+        int[] profile = {64, 66, 68, 70, 72};
+        int[] expected = profile.clone();
+        EndpointProfileOps.closePinnedGrades(profile, new boolean[]{true, false, true, false, true},
+                2, new double[]{1, 2, 2, 2, 2});
+        assertArrayEquals(expected, profile);
+    }
 
     private static int[] filled(int n, int y) {
         int[] a = new int[n];
@@ -39,7 +37,7 @@ class EndpointProfileOpsTest {
         return a;
     }
 
-    // ── applySharedApproachProfile ────────────────────────────────────────
+    // 共享接近剖面。
 
     @Test
     void 共享剖面从起点向外逐站复制() {
@@ -88,7 +86,7 @@ class EndpointProfileOpsTest {
         assertArrayEquals(snapshot, profile, "null / 空共享剖面 / 端点越界都必须是空操作");
     }
 
-    // ── applySingleBoundaryGrade ─────────────────────────────────────────
+    // 单侧入口接坡。
 
     @Test
     void 已知地表端点被精确钉住() {

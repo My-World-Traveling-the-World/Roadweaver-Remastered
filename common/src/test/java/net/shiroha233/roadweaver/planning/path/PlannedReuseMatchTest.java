@@ -8,33 +8,11 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 0.8.369 (T1b) offline verification of the planned-corridor match.
- *
- * <p>A real save recorded 11 reuse ranges across 9 connections and kept
- * <b>none</b> of them ({@code ranges=9 kept=0}). 0.8.368 replaced the impossible
- * exact-coordinate lookup with a geometric match, and that run split the
- * failures into {@code noPrimaryPath=4} and {@code noOverlap=5}: the primary's
- * cache entry had usually been discarded by the time the secondary asked, and
- * where it survived the 12-block reach found nothing because the planned path is
- * recorded before four geometry passes and a boundary trim reshape the corridor.</p>
- *
- * <p>This test exercises {@code PlannedPathCache.sharedStations}, the matcher
- * behind both fixes, and pins the two properties that decide whether a shared
- * corridor is recognised:</p>
- * <ol>
- *   <li>a corridor displaced further than the snap reach is still recognised —
- *       this is the {@code noOverlap} case the wide-tolerance fallback exists
- *       for, and it fails without that fallback;</li>
- *   <li>the fallback cannot invent a match: a road running well away from the
- *       planned corridor, or crossing it at a different height, still yields no
- *       run, so no pavement is skipped that the planner never shared.</li>
- * </ol>
- */
+/** 核对既有道路共用匹配的平面和高程边界。 */
 public final class PlannedReuseMatchTest {
-    /** Snap reach used by the strict pass. */
+    /** 严格匹配使用的吸附距离。 */
     private static final int SNAP_REACH = 12;
-    /** Length of the synthetic planned corridor. */
+    /** 测试规划走廊的站数。 */
     private static final int LENGTH = 120;
 
     private PlannedReuseMatchTest() {}
@@ -45,7 +23,7 @@ public final class PlannedReuseMatchTest {
 
         List<BlockPos> planned = corridor(LENGTH, 0, 64);
 
-        // --- A corridor inside the snap reach ------------------------------
+        // 吸附距离内的共用走廊。
         List<RoadSegmentPlacement> near = segments(corridor(LENGTH, 8, 64));
         boolean[] nearShared = PlannedPathCache.sharedStations(planned, near);
         if (runLength(nearShared) < LENGTH - 1) {
@@ -60,11 +38,9 @@ public final class PlannedReuseMatchTest {
                 "a corridor 8 blocks away must match the whole planned path, matched run="
                         + runLength(nearShared));
 
-        // --- The noOverlap case: displaced beyond the snap reach -----------
-        // The planned path is recorded before the geometry passes and the
-        // boundary trim reshape the final corridor, so the two can end up
-        // further apart than SNAP_REACH. Without the wide fallback this returns
-        // no run at all, which is exactly what the save showed 5 times.
+        // 后处理偏移超出严格距离时的匹配。
+        // 规划发生在几何后处理与村界裁切之前，最终走廊可能偏出严格吸附范围，需要验证较宽容差的恢复能力。
+
         List<RoadSegmentPlacement> displaced =
                 segments(corridor(LENGTH, SNAP_REACH * 2, 64));
         boolean[] displacedShared = PlannedPathCache.sharedStations(planned, displaced);
@@ -74,8 +50,8 @@ public final class PlannedReuseMatchTest {
                         + "-block snap reach) must still match through the wide fallback, matched run="
                         + displacedRun);
 
-        // --- The fallback must not invent matches --------------------------
-        // Far outside even the wide reach: no shared pavement.
+        // 无真实共用几何时不产生匹配。
+        // 超出宽容差的远路没有共用铺面。
         List<RoadSegmentPlacement> far =
                 segments(corridor(LENGTH, SNAP_REACH * 8, 64));
         boolean[] farShared = PlannedPathCache.sharedStations(planned, far);
@@ -83,8 +59,8 @@ public final class PlannedReuseMatchTest {
                 "a corridor " + (SNAP_REACH * 8) + " blocks away must not match, matched run="
                         + runLength(farShared));
 
-        // Grade-separated: same XZ, 20 blocks lower. A flyover is not a shared
-        // surface corridor and must not have its pavement skipped.
+        // 同XZ但低20格的道路属于另一层，不能跳过其独立铺面施工。
+
         List<RoadSegmentPlacement> underpass =
                 segments(corridor(LENGTH, 0, 64 - 20));
         boolean[] underpassShared = PlannedPathCache.sharedStations(planned, underpass);
@@ -98,7 +74,7 @@ public final class PlannedReuseMatchTest {
         System.out.println("planned reuse match test OK");
     }
 
-    /** A straight corridor of {@code count} stations 2 blocks apart. */
+    /** 生成站距2格、指定站数的直走廊。 */
     private static List<BlockPos> corridor(int count, int zOffset, int y) {
         List<BlockPos> path = new ArrayList<>(count);
         for (int i = 0; i < count; i++) path.add(new BlockPos(i * 2, y, zOffset));

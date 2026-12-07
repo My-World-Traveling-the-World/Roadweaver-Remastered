@@ -3,13 +3,6 @@ package net.shiroha233.roadweaver.pathlogic.structures;
 
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import java.util.List;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PathCorridorBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 
 /**
  * 端点筛选结果。

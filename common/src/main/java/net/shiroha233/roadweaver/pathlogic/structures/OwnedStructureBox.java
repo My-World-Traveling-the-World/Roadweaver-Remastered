@@ -25,8 +25,8 @@ public record OwnedStructureBox(StructureOwnerKey owner, BoundingBox box, PieceO
         if (box == null || x < box.minX() - horizontalRadius || x > box.maxX() + horizontalRadius
                 || z < box.minZ() - horizontalRadius || z > box.maxZ() + horizontalRadius
                 || maxY < box.minY() || minY > box.maxY()) return false;
-        // A fallback box is metadata only. Planning deliberately ignores
-        // it, so final validation must not turn it into a hard collision.
+        // 回退包围盒仅用于元数据，规划与最终校验对它采用一致的非实物语义。
+
         if (occupancy == null) {
             // 2026-11-15：返回值语义不变（仍 false），只是让「因为没有精确占用数据
             // 而放弃判定」这件事可计数 —— 它与「这里真的没撞上」同形，
@@ -43,7 +43,7 @@ public record OwnedStructureBox(StructureOwnerKey owner, BoundingBox box, PieceO
         if (box == null || x < box.minX() || x > box.maxX()
                 || z < box.minZ() || z > box.maxZ()
                 || maxY < box.minY() || minY > box.maxY()) return false;
-        // Unknown occupancy is not proof of a real building block.
+        // 未知占用不能证明存在建筑实块。
         if (occupancy == null) {
             StructureAvoidanceDiagnostics.FALLBACK_BOX_ONLY_QUERIES.incrementAndGet();
             return false;

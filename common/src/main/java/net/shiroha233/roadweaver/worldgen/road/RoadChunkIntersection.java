@@ -83,8 +83,6 @@ final class RoadChunkIntersection {
         boxes[i + 3] = Math.max(boxes[i + 3], p.getZ());
     }
 
-
-
     static boolean segmentIntersectsChunk(BlockPos from, BlockPos to,
                                                   int minX, int minZ, int maxX, int maxZ) {
         if (from == null || to == null) return false;

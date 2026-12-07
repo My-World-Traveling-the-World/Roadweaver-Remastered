@@ -13,14 +13,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/**
- * Pins the real AUTO terrain switching (audit item: AUTO used to be a plain
- * alias of the balanced behavior). The route-level tendency is resolved from
- * the classified terrain shares inside RawPathSearch.find and stored per
- * connection — the global config and the persisted fingerprint never see it,
- * and explicit TUNNEL_FIRST / BRIDGE_FIRST / LIGHT_CUT selections ignore the
- * thresholds entirely.
- */
+/** 验证AUTO按单路地形比例选择倾向，结果按连接保存，不写入全局配置或持久指纹。显式模式继续使用其自身规则。 */
 final class TerrainProfileModeAUTOBehaviorTest {
     private static final double DEFAULT_MOUNTAIN = 0.30D;
     private static final double DEFAULT_WATER = 0.25D;
@@ -153,15 +146,15 @@ final class TerrainProfileModeAUTOBehaviorTest {
     void routeTendencyLifecycleSetOverwriteClear() {
         PlanningConfig planning = ConfigService.get().planning();
         planning.setTerrainProfileMode(PlanningConfig.TerrainProfileMode.AUTO);
-        // Planned: resolve and store.
+        // 首次规划时计算并保存倾向。
         RouteProfileTendency.set(connection, RouteProfileTendency.Tendency.TUNNEL_FIRST);
         assertEquals(PlanningConfig.TerrainProfileMode.TUNNEL_FIRST,
                 RouteProfileTendency.effectiveMode(connection));
-        // Re-planned: overwritten.
+        // 重新规划时覆盖旧倾向。
         RouteProfileTendency.set(connection, RouteProfileTendency.Tendency.BRIDGE_FIRST);
         assertEquals(PlanningConfig.TerrainProfileMode.BRIDGE_FIRST,
                 RouteProfileTendency.effectiveMode(connection));
-        // Discarded/generated: falls back to the AUTO baseline.
+        // 丢弃或生成路径后恢复AUTO基础行为。
         RouteProfileTendency.clear(connection);
         assertEquals(PlanningConfig.TerrainProfileMode.AUTO,
                 RouteProfileTendency.effectiveMode(connection));

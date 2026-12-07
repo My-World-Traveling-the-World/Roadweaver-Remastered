@@ -44,7 +44,7 @@ import org.lwjgl.glfw.GLFW;
  * 道路地图界面
  */
 public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
-    
+
     // 翻译键
     private static final Component MENU_TELEPORT = Component.translatable("gui.roadweaver.map.menu.teleport");
     private static final Component MENU_SET_ALIAS = Component.translatable("gui.roadweaver.map.menu.set_alias");
@@ -56,7 +56,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     private ResourceLocation currentDimensionId;
     private MapSnapshotStore snapshotStore = new MapSnapshotStore();
     private MapLoadSession loadSession;
-    
+
     // 组件
     private final MapState state = new MapState();
     private final MapView view = new MapView();
@@ -109,7 +109,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     }
 
     // ========== 生命周期 ==========
-    
+
     @Override
     protected void init() {
         super.init();
@@ -139,11 +139,11 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         // 0.8.344：地图打开 → 让 GPU 粗采样让路（否则两者抢 GPU，地图明显卡顿）。
         // 由 performance.pauseCoarseGpuWhileMapOpen 控制（默认开启）。
         net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy.setMapScreenOpen(true);
-        
+
         int contentW = mapW;
         int contentH = mapH;
         view.resetFromSnapshot(snapshot);
-        
+
         if (mc != null && mc.player != null) {
             view.calibrateInitialToPlayer(mc, contentW, contentH, MapTheme.GRID_TARGET_PX);
         }
@@ -168,7 +168,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     }
 
     // ========== 渲染 ==========
-    
+
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         int contentW = mapW;
@@ -217,9 +217,8 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
                 left, top, right, bottom);
         List<StructureConnection> connForLines = new ArrayList<>(visibleSnapshot.connections());
         boolean hasDetailedRoadPolylines = !visibleSnapshot.roadPolylines().isEmpty();
-        // Detailed blue polylines are the authoritative road display. Protected gaps
-        // remain in the snapshot for construction/state handling, but their endpoint
-        // status line is misleading because it renders as a straight dashed overlay.
+        // 地图以蓝色实际折线展示道路，保护缺口保留在快照中供状态处理，其端点直线状态层会误导展示。
+
         connForLines.removeIf(c -> c.status() == ConnectionStatus.PROTECTED_GAP
                 || (hasDetailedRoadPolylines && c.status() == ConnectionStatus.COMPLETED));
 
@@ -331,7 +330,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     }
 
     // ========== 输入处理 ==========
-    
+
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         // ── 手绘路线编辑：滚轮调高度（选中点时）──
@@ -884,10 +883,10 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     public void onCenterToSpawn() {
         Minecraft mc = this.minecraft;
         if (mc == null) return;
-        
+
         BlockPos spawn = MapScreenQueries.resolveSpawn(mc);
         if (spawn == null) return;
-        
+
         int contentW = mapW;
         int contentH = mapH;
         view.centerOn(spawn.getX(), spawn.getZ(), contentW, contentH);
@@ -960,7 +959,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     }
 
     // ========== 辅助方法 ==========
-    
+
     private void computeMapRect() {
         mapX = 0;
         mapY = 0;

@@ -5,8 +5,6 @@
  */
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Block;
@@ -36,13 +34,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 
-/** 模板桥仅投影已保存体素，并且每次只写当前区块拥有的方块，避免跨区块重复放置。
- *
- * Places the bundled RoadWeaver bridge template along a long water span.
- * Template coordinates outside the saved voxel volume are never projected
- * downward, and each invocation writes only blocks owned by the chunk that is
- * currently being generated.
- */
+/** 沿道路站序铺设模板桥体，模板不可用时由调用方使用程序化桥。 */
 public final class BridgeSegmentPlannerNew {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final Set<String> LOGGED_BRIDGES = ConcurrentHashMap.newKeySet();
@@ -187,7 +179,7 @@ public final class BridgeSegmentPlannerNew {
                 LOGGER.debug("【模板桥护栏避让通行列】 [ROAD-BRIDGE-RAIL] pos={} result=walkway_reserved", pos);
                 return false;
             }
-            // Per-voxel wall veto: the bridge stops at the wall instead of overwriting it.
+            // 逐体素保护长城，使桥体在墙边止步。
             if (isWallOwned(pos)) return false;
             placements.add(new TemplatePlacement(pos, state));
             return true;
@@ -256,9 +248,8 @@ public final class BridgeSegmentPlannerNew {
             }
         }
 
-        // A bridge block elsewhere in this chunk does not prove that the
-        // current station reaches the bridge. Let the normal bridge fallback
-        // pave an uncovered bank transition instead of leaving a one-block gap.
+        // 本块已有其它桥体不代表当前站点已接上桥；未覆盖岸边仍由普通铺桥补齐。
+
         return PlacementResult.PLACED;
     }
 
@@ -280,17 +271,7 @@ public final class BridgeSegmentPlannerNew {
     /** 未显式限制时仍限制支撑向下探测范围，避免无限扫描。 */
     private static final int DEFAULT_PIER_DESCENT_CAP = 48;
 
-    /** 按桥墩间隔向首个实地补支撑，遵守高度、当前区块及保护限制，避免模板自带短墩停在水面。
- *
-     * Carries a template bridge down to solid ground under every pier interval.
-     *
-     * <p>The bundled templates are eight blocks tall: their piers are three logs that end on the template's
-     * bottom row, which maps to roughly the water surface. Nothing below that row is ever placed, so a
-     * template bridge over anything deeper than a ford has no support at all - the logs hang in the water
-     * and stop exactly at the surface, which is what the measured renderings showed. This walks the span and
-     * fills a support column from just under the deck down to the first solid block, honouring the configured
-     * pier interval, the pier height cap, chunk ownership and protected blocks.
-     */
+    /** 在本区块内为模板桥放置支撑墩。 */
     private static void placeTemplatePiers(PlacementAccess access, ChunkPos currentChunk, RoadData road,
                                            Line line, int deckY) {
         var bridge = ConfigService.get().bridge();
@@ -340,17 +321,7 @@ public final class BridgeSegmentPlannerNew {
         }
     }
 
-    /** 海晶灯按桥自身跨度里程布置，使用本区块实际放出的模板列，不跨区块补灯。
- *
-     * Replaces the template deck's center block with a sea lantern every
-     * {@code DEFAULT_BRIDGE_LIGHT_INTERVAL_BLOCKS} blocks of bridge span:
-     * one at 0, one at 16, one at 32, and so on up to the deck length. The
-     * offset is measured along the bridge's own geometry line (0..span
-     * length), not along the whole route, so short bridges get lanterns
-     * across their entire length instead of only at the two landings.
-     * Columns owned by another chunk are not present in {@code placements},
-     * so every chunk place only its own share of the lanterns.
-     */
+    /** 海晶灯按桥自身跨度里程布置，使用本区块实际放出的模板列，不跨区块补灯。 */
     private static void placeTemplateCenterLight(
             PlacementAccess access,
             ChunkPos currentChunk,
@@ -432,13 +403,7 @@ public final class BridgeSegmentPlannerNew {
         return false;
     }
 
-    /** 读取本次实际写入的中心甲板体素，避免忽略模板高度偏移而猜错灯Y。
- *
-     * The template voxel at the deck center for one span offset, or null when
-     * this invocation did not write that column. Uses the actual template
-     * voxel written for the current chunk, which avoids guessing the deck Y
-     * when a template has a height offset.
-     */
+    /** 根据桥线里程取得桥面中心列。 */
     private static BlockPos deckCenterColumn(Line line,
                                              double t,
                                              int deckY,
@@ -578,11 +543,8 @@ public final class BridgeSegmentPlannerNew {
             int deckY, boolean landingStation, boolean clampColumnToBody, TemplateBlockConsumer consumer) {
         int placedBlocks = 0;
         int coveredRoadColumns = 0;
-        // The bundled templates put their deck body in the middle and their abutments at the ends; the
-        // abutment layers are empty exactly where a deck would be, so the first and last few columns of every
-        // template bridge have no surface at all. On land the abutment sits in the bank and nobody notices.
-        // Over open water it is a hole straight into the river, so there the body is used all the way to the
-        // mouth - the piers added by placeTemplatePiers are what carries it down.
+        // 模板桥台的桥面层可能为空；水上段延用桥身到桥口，由独立桥墩承担下方支撑。
+
         //
         // 0.9.033：同一件事在**陆侧**桥口也是缺口，只是被「邻接 chunk 不拥有该站就 continue」
         // 藏住了（见 processSegment 里的说明）。所以 clampColumnToBody 现在有两个来源：
@@ -718,8 +680,8 @@ public final class BridgeSegmentPlannerNew {
         } else if (mapped >= repeatEnd) {
             mapped = totalLength - (bridgeLength - mapped);
         }
-        // The endpoint at t=1 previously mapped to sizeX exactly, which is one
-        // column outside the template and made the bridge stop before the bank.
+        // 末端参数为1时也须落在模板最后一列，避免越界导致桥头缺列。
+
         double maximum = Math.max(0.0D, totalLength - 1.0E-4D);
         return Math.max(0.0D, Math.min(maximum, mapped));
     }
@@ -751,15 +713,7 @@ public final class BridgeSegmentPlannerNew {
                 && pos.getZ() >= chunk.getMinBlockZ() && pos.getZ() <= chunk.getMaxBlockZ();
     }
 
-    /** 由桥端点生成稳定模板种子，避免各区块观察到的局部长度不同而选出不同桥体。
- *
-     * Derives a stable template seed from the bridge's endpoints, independent of the bridge length
-     * that a chunk happens to observe at generation time. The old seed was {@code (int) bridgeLength},
-     * and because the runtime bridge range could grow differently per chunk, the same bridge could
-     * pick different templates in different chunks ("two templates" across a chunk border). Endpoints
-     * are fixed for a given bridge, so the seed is deterministic regardless of which chunk generates
-     * first.
-     */
+    /** 由桥端点生成稳定模板种子，避免各区块观察到的局部长度不同而选出不同桥体。 */
     private static int stableBridgeSeed(Line line) {
         if (line == null) return 0;
         Vec3 start = line.pointAt(0.0D);

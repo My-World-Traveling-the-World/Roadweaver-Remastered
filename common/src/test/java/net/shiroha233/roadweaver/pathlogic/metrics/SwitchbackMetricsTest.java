@@ -28,8 +28,6 @@ final class SwitchbackMetricsTest {
     /**
      * 三角波「之字盘山路」：横向位移在 {@code legStations} 站内线性涨到 {@code amplitude}，
      * 再线性回到 0，重复 {@code ramps} 次；Z 一直前进，Y 缓坡（坡度不是本组测试的判据）。
-     *
-     * @return {@code {xs, zs, ys}}
      */
     private static double[][] snake(int legStations, double amplitude, int ramps) {
         List<double[]> points = new ArrayList<>();

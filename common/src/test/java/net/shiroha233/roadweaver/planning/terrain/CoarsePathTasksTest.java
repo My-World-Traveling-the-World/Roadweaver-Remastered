@@ -345,12 +345,15 @@ class CoarsePathTasksTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})
-    void ordinaryFailureCancelsAllSiblingTasks(boolean parallel) throws Exception {
-        var reason = new java.io.IOException("search failed");
-        var broken = new CompletableFuture<List<BlockPos>>(); broken.completeExceptionally(reason);
-        var sibling = new CompletableFuture<List<BlockPos>>();
-        var failure = assertThrows(IllegalStateException.class, () -> collect(parallel, broken, sibling));
-        assertSame(reason, failure.getCause()); assertTrue(sibling.isCancelled());
+    void ordinaryFailureKeepsCompletedSiblingTasks(boolean parallel) {
+        var reason = new java.io.IOException("搜索失败");
+        var broken = CompletableFuture.<List<BlockPos>>failedFuture(reason);
+        var sibling = CompletableFuture.completedFuture(PATH);
+        var batch = CoarsePathTasks.collect(twoPaths(broken, sibling), 180_000L, true, parallel,
+                ignored -> fail("本例没有超时"));
+        assertEquals(Map.of("sibling", PATH), batch.finished());
+        assertTrue(batch.timedOut().isEmpty());
+        assertFalse(sibling.isCancelled());
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})

@@ -4,43 +4,7 @@ import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 
 /**
- * **预加载兜底链路的静态守卫**（★ 0.8.400）。
- *
- * <h2>要防什么</h2>
- * 「手绘路线提交后强制加载区块」在**同一处连出过三次 P1**：
- * <ol>
- *   <li><b>0.8.391</b> 过早预加载 ⇒ 拿到空计划 ⇒ 区块被永久标成"无需施工"。</li>
- *   <li><b>0.8.392</b> 等待上限永不可达（失败连接不触发）⇒ 永不预加载。</li>
- *   <li><b>0.8.399 及之前</b> 唯一触发点埋在一条 <b>4 跳异步链</b>里
- *       （worker → 主线程取 routeFor → snap future → whenComplete），
- *       最后一跳 {@code executeOnMainThread(level, epoch, ...)} 会在
- *       {@code ThreadPoolManager.isEpoch(epoch)} 失效时<b>静默丢弃</b>整个动作。</li>
- * </ol>
- *
- * <p>第三次的真机取证（2026-09-26）：路确实建好了
- * （{@code applied player-route overrides} ×4），但<b>全日志 0 条
- * 「手绘路线预加载开始」</b> —— 强制加载一次都没跑，玩家走过去仍是空地。</p>
- *
- * <h2>0.8.400 的修法</h2>
- * 不再依赖那条链：<b>提交时登记待办意图，由服务端 tick 驱动的
- * {@code RouteChunkPreloader.drainPending} 观察到"连接全部结算"后强制执行</b>。
- * 不碰 future、不碰 epoch —— 那条链无论哪里断掉，兜底都照样生效。
- *
- * <h2>本测试钉住什么</h2>
- * 修法由两条**容易在重构中被悄悄破坏**的架构事实支撑，且它们都无法靠
- * 纯运行时数据区分（错了照样"看起来能跑"）：
- * <ol>
- *   <li><b>提交必须登记待办</b>：{@code RouteBuildService.submit} 里必须有
- *       {@code enqueuePending} 调用。若被删掉，兜底永远不会被唤醒，
- *       且没有任何既有测试会红（这正是第三次翻车的形态）。</li>
- *   <li><b>兜底检测必须在暂停 return 之前</b>：{@code RoadGenerationService.tick}
- *       里 {@code drainPending} 必须出现在 {@code pauseScheduling()} 的
- *       {@code return} <b>之前</b>。否则玩家开着地图盯进度时兜底永不执行 ——
- *       与 WorkBuddy W-1「用暂停状态挡住本该推进的玩家操作」是同一个死锁形状。</li>
- *   <li><b>节流必须是 0.5 秒</b>：用户明确要求「改成 0.5 秒，不要给太多性能压力」。
- *       钉住 {@code DRAIN_INTERVAL_TICKS == 10}（1 tick = 50ms ⇒ 10 tick = 0.5s），
- *       防止有人图省事改回每 tick。</li>
- * </ol>
+ * 守住手绘预加载入口，提交时登记待办，服务端tick在暂停判断前检查连接结算，每十tick推进一次。
  */
 public final class RoutePreloadFallbackGuardTest {
 

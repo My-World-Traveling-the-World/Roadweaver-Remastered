@@ -5,20 +5,12 @@
  */
 package net.shiroha233.roadweaver.pathlogic.junction;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.postprocess.JunctionConnector;
-import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
-import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
-import net.shiroha233.roadweaver.generation.RoadGenerationService;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -26,8 +18,6 @@ import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.RoadSnapService;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 
 import java.util.ArrayList;
@@ -41,10 +31,8 @@ import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
 import net.shiroha233.roadweaver.postprocess.JunctionTrimOps;
 import static net.shiroha233.roadweaver.pathlogic.junction.ParallelOverlapResolver.*;
 
@@ -77,7 +65,6 @@ public final class ExistingRoadJunctionService {
 
     interface RuntimeAccess extends RoadQuery {
         RoadData refineTunnels(RoadData road);
-        void replaceDonor(long fingerprint, RoadData donor);
     }
 
     interface BatchAccess extends RoadQuery {
@@ -100,7 +87,6 @@ public final class ExistingRoadJunctionService {
         public BatchRefinement openRefinement() {
             // 缓存和水系会话仍只在批量入口创建；精修子任务继续使用自己的缓存。
             TerrainSamplingCache cache = new TerrainSamplingCache();
-            StreamsReflowingCompat.SamplingSession streams = StreamsReflowingCompat.openSession(level);
             return new BatchRefinement() {
                 public CompletableFuture<MergeResult> refine(MergeWork item) {
                     // 让精修结果在排队/闸门取消时也结束，避免批量 join 永久等待。
@@ -109,7 +95,7 @@ public final class ExistingRoadJunctionService {
                 }
 
                 public FinalRoadStructureValidator.ValidationResult validate(RoadData road) {
-                    return FinalRoadStructureValidator.validate(level, road, cache, streams);
+                    return FinalRoadStructureValidator.validate(level, road, cache, StreamsReflowingCompat.openSession(level));
                 }
 
                 public void close() {
@@ -132,9 +118,6 @@ public final class ExistingRoadJunctionService {
             return PathSpanExtractor.refineRoadTunnels(road, level, cache);
         }
 
-        public void replaceDonor(long fingerprint, RoadData donor) {
-            RoadShardStorage.replaceRoad(level, fingerprint, donor);
-        }
     }
 
     private ExistingRoadJunctionService() {
@@ -149,17 +132,15 @@ public final class ExistingRoadJunctionService {
     record MergeResult(int index, RoadData secondary, RoadData candidate, RoadData donor) {
     }
 
-    /** 返回最终合流批次及已精修路标识，避免后续再次对同一路做连续性修复。 */
-    public record MergeBatchResult(List<RoadData> roads, Set<Long> refinedRoadFingerprints) {
+    /** 批次候选、已精修指纹及其主次路依赖，供后续按最终几何检查。 */
+    public record MergeBatchResult(List<RoadData> roads, Set<Long> refinedRoadFingerprints,
+                                   List<NetworkJunctionDependencies.Dependency> dependencies) {
+        public MergeBatchResult(List<RoadData> roads, Set<Long> refinedRoadFingerprints) {
+            this(roads, refinedRoadFingerprints, List.of());
+        }
     }
 
-    /** 初始成功路线落盘前与附近旧路及前序批次道路合流；桥隧主体不能作为新路口锚点。
- *
-     * Connects the final successful routes before the initial batch is
-     * persisted. Nearby persisted roads and earlier routes in this batch may
-     * supply the shared corridor; bridge/tunnel segments are never selected as
-     * the junction point.
-     */
+    /** 初始成功路线落盘前与附近旧路及前序批次道路合流；桥隧主体不能作为新路口锚点。 */
     public static List<RoadData> connectPlannedBatch(List<RoadData> roads) {
         return connectPlannedBatch(null, roads);
     }
@@ -212,7 +193,6 @@ public final class ExistingRoadJunctionService {
         }
     }
 
-
     /** 游玩期新路保存前接入已完成网络，避免落盘后才发现重复走廊。 */
     public static RoadData connectToExistingNetwork(ServerLevel level, RoadData road) {
         TerrainSamplingCache cache = new TerrainSamplingCache();
@@ -230,35 +210,38 @@ public final class ExistingRoadJunctionService {
     }
 
     static RoadData connectToExistingNetworkWithAccess(RuntimeAccess access, RoadData road) {
-        if (access == null || road == null || road.roadSegmentList() == null
-                || road.roadSegmentList().size() < 5) return road;
-        JunctionSelection selection = selectSingleNetworkJunction(loadNearbyPersisted(access, List.of(road)), road);
-        RoadData best = selection.road();
-        if (best == road) return road;
-        best = RoadSnapService.enforceNetworkReuseConstructionOwnership(
-                RoadSnapService.deduplicateExactSpans(
-                        access.refineTunnels(best)), selection.donor());
-        if (selection.donor() != null) {
-            RoadData loweredDonor = JunctionConnector.lowerPrimaryTunnelGradeAtJunction(selection.donor(), best);
-            if (loweredDonor != selection.donor()) {
-                access.replaceDonor(RoadShardStorage.computeFingerprint(selection.donor()), loweredDonor);
-            }
-        }
-        return best;
+        return prepareRuntimeMerge(access, road).road();
     }
 
-    /** 所有捐赠路均对原始候选评价，只提交最佳单一合流，避免逐捐赠路改写产生多重锚点。
- *
-     * A road may physically join one existing corridor, not a chain of
-     * corridors.  Evaluating later donors against a route that was already
-     * shortened by an earlier donor creates several overlapping anchor and
-     * reuse spans at a multi-way junction.  Evaluate every donor against the
-     * unmodified route and commit only the best single junction instead.
-     */
+    /** 运行期合并候选与原主路快照，计算阶段保持无存储副作用。 */
+    public record RuntimeMerge(RoadData road, RoadData donor) {}
+
+    public static RuntimeMerge prepareRuntimeMerge(ServerLevel level, RoadData road, TerrainSamplingCache cache) {
+        return prepareRuntimeMerge(level == null ? null : new WorldRuntimeAccess(level, cache), road);
+    }
+
+    static RuntimeMerge prepareRuntimeMerge(RuntimeAccess access, RoadData road) {
+        if (access == null || road == null || road.roadSegmentList() == null
+                || road.roadSegmentList().size() < 5) return new RuntimeMerge(road, null);
+        JunctionSelection selection = selectSingleNetworkJunction(loadNearbyPersisted(access, List.of(road)), road);
+        RoadData best = selection.road();
+        if (best == road) return new RuntimeMerge(road, null);
+        try {
+            best = RoadSnapService.enforceNetworkReuseConstructionOwnership(
+                    RoadSnapService.deduplicateExactSpans(access.refineTunnels(best)), selection.donor());
+        } catch (RuntimeException failure) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
+            LOGGER.warn("【运行期合并精修失败，保留独立原路】 owners={}->{}", road.ownerA2dKey(), road.ownerB2dKey(), failure);
+            return new RuntimeMerge(road, null);
+        }
+        return new RuntimeMerge(best, selection.donor());
+    }
+
+    /** 所有捐赠路均对原始候选评价，只提交最佳单一合流，避免逐捐赠路改写产生多重锚点。 */
     static JunctionSelection selectSingleNetworkJunction(List<RoadData> owners, RoadData secondary) {
         if (secondary == null || owners == null || owners.isEmpty()) return new JunctionSelection(secondary, null);
         List<RoadData> candidates = new ArrayList<>(owners);
-        candidates.removeIf(primary -> primary == null || primary == secondary);
+        candidates.removeIf(primary -> primary == null || primary == secondary || primary.hasSameOwnerPair(secondary));
         candidates.sort(Comparator.comparingLong(RoadShardStorage::computeFingerprint));
 
         RoadData best = secondary;
@@ -328,11 +311,9 @@ public final class ExistingRoadJunctionService {
         return true;
     }
 
-    /** 只排除包围盒明显超出吸附距离的捐赠路，不改变余下候选次序。
- * Per-donor prefilter: keep only donors whose bounding box lies within
-     * snap reach.  A donor outside that reach can never satisfy any junction
-     * mode in {@link RoadSnapService#connectSecondaryToPrimary}; this is a
-     * pure geometric early-out and does not change candidate ordering. */
+    /**
+     * 按主路包围盒与吸附距离预筛，保留剩余候选原有顺序。
+     */
 
     static RoadData trimRoadDataToRoad(RoadData primary, RoadData secondary) {
         if (primary == null || secondary == null || primary.sharedOwnerWith(secondary) == RoadData.NO_OWNER_2D) {
@@ -390,14 +371,7 @@ public final class ExistingRoadJunctionService {
         return trimmed;
     }
 
-    /** 保守占地截断仍继承捐赠路最终高度，附近逐站接坡后回归原剖面，避免隐藏错台。
- *
-     * The legacy footprint stop is retained as a conservative fallback, but
-     * its endpoint must still inherit the completed road's final construction
-     * height. The widening envelope enforces one vertical block per two road
-     * stations near the junction and then naturally rejoins the original
-     * profile instead of leaving a hidden two-road step.
-     */
+    /** 将路口邻域接到指定高程并保留连续接坡。 */
     static List<Integer> alignJunctionProfile(List<Integer> source, int junctionIndex, int junctionY) {
         if (source == null || source.isEmpty() || junctionIndex < 0 || junctionIndex >= source.size()) {
             return source == null ? List.of() : List.copyOf(source);
@@ -630,8 +604,8 @@ public final class ExistingRoadJunctionService {
 
     static double constructionLength(RoadData road) {
         if (road == null || road.roadSegmentList() == null) return Double.POSITIVE_INFINITY;
-        // P0-post B2: reuse the cached span mask instead of rebuilding the
-        // xz->index map for every candidate query.
+        // 复用跨度掩码，避免每个候选重建坐标索引。
+
         boolean[] reused = RoadSnapService.spanMaskView(road, SpanType.NETWORK_REUSE);
         double length = 0.0D;
         for (int i = 1; i < road.roadSegmentList().size(); i++) {

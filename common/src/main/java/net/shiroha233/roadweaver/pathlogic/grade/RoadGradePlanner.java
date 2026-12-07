@@ -1,23 +1,7 @@
-/* 文件职责：把持久化剖面约束到真实地形，并且只把「完整、持续的山体开挖」保留为隧道候选。
- *
- * ⚠ 这里是旧版 15 道剖面 pass 的家（夹坡度、平滑、隧道剖面、去尖峰……）。
- * S5 台账标记 REPLACE_BY_DP：这 15 道 pass 会被「一次全局 DP」取代，
- * 因为它们没有共同的目标函数，只能靠互相打补丁收敛。
-  *
- * ⚠ 待删（批1）：重制台账「纵断面与坡度」域。已被 pathlogic/profile/ProfileDpSolver + ModeDpSolver 取代。
- *   删除条件（三条全满足才许删，见 HANDOFF.md 的删除判定）：
- *     ① pathlogic/profile 的 DP 内核有独立测试且全绿；
- *     ② 本类零外部引用（全模块扫描，含 fabric/api 与 JSON）；
- *     ③ 删完回归仍全绿。
- *   现状（2026-11-14）：DP 已是默认，本类只剩「显式
- *   -Droadweaver.profileSolver=legacy」与「玩家关掉坡度限制」两条入口。
- */
+/* 文件职责：按地形、物理跨度和地形模式生成旧式连续高程剖面。 */
 
 package net.shiroha233.roadweaver.pathlogic.grade;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
@@ -25,17 +9,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Arrays;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 import static net.shiroha233.roadweaver.pathlogic.grade.GradeOptimizer.*;
 import static net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer.*;
 
-/** 持久纵断面先满足地形与坡度，再把连续山体深挖段交给隧道分类。
- *
- * Constrains the persisted road profile to real terrain while preserving only
- * complete, sustained mountain cuts as tunnel candidates.
- */
+/** 旧式连续求坡及显式DP模式共用的高程计算入口。 */
 public final class RoadGradePlanner {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     // 2026-11-14（S7 第 3 级前置 A）：配置上限快照已抽成顶层类型
@@ -48,29 +25,17 @@ public final class RoadGradePlanner {
     static final int TUNNEL_CORE_OVERBURDEN = SurfaceGradeLimits.TUNNEL_CORE_OVERBURDEN;
     static final int TUNNEL_MOUTH_OVERBURDEN = 2;   // 旧算法专用（隧道口覆土），不随快照搬走
     static final int TUNNEL_MIN_RUN = SurfaceGradeLimits.TUNNEL_MIN_RUN;
-    /** 普通短地表挖方能承担的山段不改隧道，避免分类与施工挖深口径相冲突。
- *
-     * A surface cut this deep or deeper still builds as a short hillside grade
-     * (RoadConstructionSafety.MAX_LOCAL_CENTER_GRADE_DEPTH), so a mountain run
-     * whose surface-following profile stays within it is NOT converted into a
-     * tunnel chord.
-     */
+    /** 普通短地表挖方能承担的山段不改隧道，避免分类与施工挖深口径相冲突。 */
     static final int TUNNEL_SURFACE_CUT_BUDGET = 8;
     /** 山体搜索上下文有界，避免为确认一段山坡扫描全路。 */
     static final int TUNNEL_ANCHOR_SEARCH_STATIONS = 128;
     /** 允许山内端点成为隧道口，避免要求端点必须在露天地表。 */
     static final int ENDPOINT_TUNNEL_ANCHOR_WINDOW = 16;
-    /** 过长山段分为地形锚定的多个区间，避免单根水平弦让覆土持续增长。
- *
-     * A run longer than this stops using one flat two-anchor chord and splits
-     * into terrain-anchored segments instead, so the bore climbs with the
-     * massif instead of pinning roadY while overburden grows past 17.
-     */
+    /** 长隧道分段锚点的站距。 */
     static final int TUNNEL_CHORD_SEGMENT_STATIONS = 48;
 
     private RoadGradePlanner() {
     }
-
 
     public static int[] constrainProfile(int[] planned, int[] terrain, boolean[] bridge) {
         if (planned == null || terrain == null || planned.length != terrain.length) {
@@ -96,11 +61,7 @@ public final class RoadGradePlanner {
         return result;
     }
 
-    /** 用局部稳健地面高程抑制单列深沟，避免整段平路被孤立洞拖低。
- *
-     * Returns a robust local terrain height. A narrow ravine or isolated
-     * column cannot drag an otherwise level 20-30 block road section down.
-     */
+    /** 用局部稳健地面高程抑制单列深沟，避免整段平路被孤立洞拖低。 */
     public static int robustWindowHeight(int[] terrain, int index, int radius) {
         if (terrain == null || terrain.length == 0) return 0;
         int safeIndex = Math.max(0, Math.min(terrain.length - 1, index));
@@ -115,11 +76,7 @@ public final class RoadGradePlanner {
                 : window[middle];
     }
 
-    /** 完整路面站允许忽略至多一个孤立低孔，避免单孔决定整站支撑高度。
- *
-     * Returns the low support level of one complete road station while
-     * ignoring at most one isolated hole below the pavement footprint.
-     */
+    /** 按完整路幅样本求稳健支撑高度。 */
     public static int robustFootprintSupport(int[] terrain) {
         if (terrain == null || terrain.length == 0) return 0;
         // 只需最小或次小值，线性扫描保留重复值语义，不为每站复制并排序整个宽度。
@@ -135,13 +92,7 @@ public final class RoadGradePlanner {
         return width >= 4 ? 1 : 0;
     }
 
-    /** 完整宽度支撑不足时只降普通站；跨越与已定隧道保留，邻站只降不升接坡。
- *
-     * Lowers ordinary road stations that the complete pavement width cannot
-     * support. Crossings and already selected tunnel corridors are preserved.
-     * The slope pass only lowers neighboring stations, so it cannot recreate
-     * an unsupported sky road after the footprint clamp.
-     */
+    /** 完整宽度支撑不足时只降普通站；跨越与已定隧道保留，邻站只降不升接坡。 */
     public static int[] constrainProfileToFootprintSupport(int[] planned,
                                                             int[] footprintSupport,
                                                             boolean[] protectedMask,
@@ -170,12 +121,7 @@ public final class RoadGradePlanner {
                 : result;
     }
 
-    /** 地形限幅后重判隧道直至剖面稳定，避免后期宽度下压留下未分类深挖。
- *
-     * Re-evaluates tunnels after footprint and slope constraints until the
-     * persisted height profile stops changing. This prevents a late
-     * full-width clamp from leaving a new, unclassified deep cut.
-     */
+    /** 按施工预算稳定贴地剖面，保留后续局部修复所需偏差。 */
     public static int[] stabilizeSurfaceProfile(int[] planned,
                                                 int[] centerTerrain,
                                                 int[] footprintSupport,
@@ -186,12 +132,7 @@ public final class RoadGradePlanner {
                 slopeEnabled, maxStepPerTwoSegments, SurfaceGradeLimits.capture());
     }
 
-    /** 显式有效模式由调用方传入，允许单连接AUTO倾向而不改全局配置。
- *
-     * Route-level AUTO tendency support: the caller passes the effective mode
-     * (global mode, or the route tendency resolved by
-     * {@code RouteProfileTendency.effectiveMode}).
-     */
+    /** 显式有效模式由调用方传入，允许单连接AUTO倾向而不改全局配置。 */
     public static int[] stabilizeSurfaceProfile(int[] planned,
                                                 int[] centerTerrain,
                                                 int[] footprintSupport,
@@ -423,14 +364,7 @@ public final class RoadGradePlanner {
         return result;
     }
 
-    /** 连续山脊在两侧锚点之间选择下挖剖面；水跨越不在这里改成山体隧道。
- *
-     * Selects tunnel elevations during planning for a sustained mountain hump.
-     * This is deliberately based on the sampled terrain profile, not on a
-     * construction failure. A run is eligible only when both sides provide a
-     * lower anchor and the terrain remains substantially above the anchor
-     * chord for at least three stations. Bridges/crossings are excluded.
-     */
+    /** 对持续山体超预算段生成隧道剖面。 */
     public static int[] applyProactiveTunnelProfile(int[] profile,
                                                     int[] terrain,
                                                     boolean[] crossing,
@@ -440,14 +374,7 @@ public final class RoadGradePlanner {
                 slopeEnabled, maxStepPerTwoSegments, null);
     }
 
-    /** 固定结构入口保留地表锁高，邻站承担进入隧道的坡度，避免入口被覆土上界压低。
- *
-     * 0.8.369 (T2): {@code pinnedMask} names hard structure boundary locks.
-     * A locked station keeps its surface height instead of being pressed down
-     * onto the tunnel chord or the {@code terrain - overburden} cap. Because the
-     * neighbouring stations still carry the constraint, the result is a legal
-     * one-block ramp from the locked entrance into the bore rather than a cliff.
-     */
+    /** 固定结构入口保留地表锁高，邻站承担进入隧道的坡度，避免入口被覆土上界压低。 */
     public static int[] applyProactiveTunnelProfile(int[] profile,
                                                     int[] terrain,
                                                     boolean[] crossing,
@@ -481,12 +408,8 @@ public final class RoadGradePlanner {
             }
             int leftAnchor = findLowerAnchorLeft(terrain, crossing, index, overburden);
             int rightAnchor = findLowerAnchorRight(terrain, crossing, index, overburden);
-            // The old classifier required a lower anchor on both sides. That
-            // fails when the connection itself starts or ends inside a
-            // mountain: the endpoint is already the open-side mouth and must
-            // be allowed to anchor the tunnel chord. Restrict this fallback
-            // to the first/last stations so interior terrain is not silently
-            // reclassified as a tunnel.
+            // 首尾站本身可作为山体开口锚点；仅向路端开放此回退，内部地形仍按正常隧道条件分类。
+
             if (leftAnchor < 0 && index <= ENDPOINT_TUNNEL_ANCHOR_WINDOW
                     && !isBridge(crossing, 0)) {
                 leftAnchor = 0;
@@ -509,12 +432,8 @@ public final class RoadGradePlanner {
                 index++;
                 continue;
             }
-            // Ordinary surface-cut feasibility first: when the slope-limited
-            // terrain-following profile stays inside the short-grade cut
-            // budget, the run keeps its surface profile (or a shallow cut)
-            // and is NOT pressed into a tunnel. Only a sustained hump whose
-            // surface cut would exceed the budget becomes a tunnel chord
-            // (tasks 5/14: cuttable slopes must not become deep tunnels).
+            // 限坡贴地剖面的挖方在短坡预算内时保留明挖；持续山包超出预算才转为隧道弦线。
+
             if (surfaceCutFeasible(terrain, crossing, leftAnchor, rightAnchor,
                     maxStepPerTwoSegments, limits.tunnelCoreOverburden(), coarseRise)) {
                 index = runEnd + 1;
@@ -524,13 +443,8 @@ public final class RoadGradePlanner {
             int anchorRightY = terrain[rightAnchor];
             int runLength = runEnd - runStart + 1;
             if (runLength > TUNNEL_CHORD_SEGMENT_STATIONS) {
-                // Task 15: a very long run under one flat two-anchor chord
-                // kept roadY pinned (terrain climbed 78->90 while roadY stayed
-                // 72, overburden 17+). Anchor the chord at fixed station
-                // intervals: each anchor climbs by at most one block per
-                // station and is capped at (local terrain - overburden), and
-                // the last anchor rejoins the right anchor. The bore follows
-                // the massif in gentle steps; min() keeps valleys unpinned.
+                // 长隧道按固定站距设锚点，在一格站间坡限和局部覆土约束内随山势缓升，末锚重新接入右端。
+
                 int segmentCount = (runLength + TUNNEL_CHORD_SEGMENT_STATIONS - 1)
                         / TUNNEL_CHORD_SEGMENT_STATIONS;
                 int[] anchorY = new int[segmentCount + 1];
@@ -583,26 +497,27 @@ public final class RoadGradePlanner {
     }
 
     /*
-     * 精采样阶段的纵向坡度规划（"陡壁在规划期就规划好"）。
+    * 精采样阶段的纵向坡度规划（"陡壁在规划期就规划好"）。
+    *
+    * <p>准确高度解析原先把整条路的 Y 直接换成逐列精确地表高度，于是粗采样
+    * 阶段算好的坡度约束被丢掉：陡壁变成"路贴着 40° 坡爬"，只能靠
+    * {@code AccurateGradeRepairPlanner} 局部修复兜底，修不动就反复触发。
+    * 这里对精确高度重跑一次 prefer-cut 纵向坡度约束，把陡壁在规划期直接变成
+    * 路堑或隧道：</p>
+    * <ul>
+    *   <li>坡度约束内可切方的段落 → 路堑（剖面低于地表，但不超过切方预算）；</li>
+    *   <li>连续 ≥{@link #TUNNEL_MIN_RUN} 站需要下挖超过隧道判据的段落 → 直接采用
+    *       坡度弦，后续按 overburden 认成 TUNNEL，不再走"先切方再修复"的弯路。</li>
+    * </ul>
+    *
+    * @param exactHeights          逐站精确地表高度
+    * @param protectedMask         桥/水面/已判定隧道的站点（不参与坡度约束），可为 null
+    * @param maxStepPerTwoSegments 每两段允许的高差（0 表示不启用）
+    * @param slopeLimitEnabled     是否启用坡度限制
+    */
+    /**
+     * 以精采目标高度求坡，保留桥水边界及洞身期望高程。
      *
-     * <p>准确高度解析原先把整条路的 Y 直接换成逐列精确地表高度，于是粗采样
-     * 阶段算好的坡度约束被丢掉：陡壁变成"路贴着 40° 坡爬"，只能靠
-     * {@code AccurateGradeRepairPlanner} 局部修复兜底，修不动就反复触发。
-     * 这里对精确高度重跑一次 prefer-cut 纵向坡度约束，把陡壁在规划期直接变成
-     * 路堑或隧道：</p>
-     * <ul>
-     *   <li>坡度约束内可切方的段落 → 路堑（剖面低于地表，但不超过切方预算）；</li>
-     *   <li>连续 ≥{@link #TUNNEL_MIN_RUN} 站需要下挖超过隧道判据的段落 → 直接采用
-     *       坡度弦，后续按 overburden 认成 TUNNEL，不再走"先切方再修复"的弯路。</li>
-     * </ul>
-     *
-     * @param exactHeights          逐站精确地表高度
-     * @param protectedMask         桥/水面/已判定隧道的站点（不参与坡度约束），可为 null
-     * @param maxStepPerTwoSegments 每两段允许的高差（0 表示不启用）
-     * @param slopeLimitEnabled     是否启用坡度限制
-     */
-    /** 目标高程与分段锚点一起约束纵坡，物理跨越固定并切断普通求解区间。
- *
      * @param targetY     每站的期望高度：地表站是精确地表高度，已判定隧道的站是洞身弦高度。
      *                    求解器会贴着期望高度走，并在两者之间用合法坡度过渡（洞口坡道）。
      * @param splitMask   分段边界（水面/桥面），这些站被钉在 {@code targetY} 上且各自断开求解。
@@ -623,8 +538,9 @@ public final class RoadGradePlanner {
                 flatCostMask, null);
     }
 
-    /** 实际水平站距只在弧长模型开启时传入，避免未开启配置也改变坡度结果。
- *
+    /**
+     * 按真实水平距离执行配置坡限。
+     *
      * @param stationSpacing 相邻站的真实水平距离（{@code null} = 按站号计，即旧行为）。
      *                       只有 {@code slopeByArcLength} 打开时调用方才会传非 null。
      */
@@ -709,11 +625,7 @@ public final class RoadGradePlanner {
     }
 
     /**
-     * 精采样坡度剖面的最大下挖/上填。下挖必须不超过施工上限
-     * （{@code RoadConstructionSafety.MAX_LOCAL_CENTER_GRADE_DEPTH} = 8），
-     * 否则规划出 9~16 格的切方会被施工拒绝成缺口（真机 0.8.303/304 出现过
-     * {@code rejected terrain construction gap depth=9..13} 并导致 1 条路失败）。
-     * 坡度在 8 格切方内满足不了时，剩余偏差交回局部修复/隧道判定，而不是硬挖。
+     * 精采样优化的局部搜索窗口，允许向下八格、向上六格；超窗坡差交由局修与隧道处理，施工深度另行判断。
      */
     static final int ACCURATE_MAX_CUT = 8;
     static final int ACCURATE_MAX_FILL = 6;
@@ -722,18 +634,7 @@ public final class RoadGradePlanner {
     /** 端点偏离地表的软惩罚（每格）。可行时端点锚定地表，不可行时取最接近的剖面。 */
     static final int ENDPOINT_DEVIATION_WEIGHT = 200;
 
-
-
-    /** 只消除同一隧道内两侧近齐平的孤立一格尖峰，不抹平正常持续坡度。
- *
-     * Removes isolated one-block spikes inside tunnel runs: a station that
-     * stands exactly one block above both of its neighbours (which are nearly
-     * level with each other) is seated on them. Sustained slopes and ordinary
-     * one-block grade steps are untouched - only the "suddenly one block
-     * higher" anomaly inside a continuous tunnel run is flattened, and the
-     * fix applies only when the station and both neighbours belong to the
-     * same tunnel run.
-     */
+    /** 只消除同一隧道内两侧近齐平的孤立一格尖峰，不抹平正常持续坡度。 */
     public static int[] removeSingleStationSpikes(int[] profile, boolean[] tunnelMask) {
         if (profile == null || profile.length < 3 || tunnelMask == null
                 || tunnelMask.length != profile.length) {

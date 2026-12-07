@@ -38,7 +38,6 @@ final class AccurateGradeRepairPlannerFindViolationTest {
         }
     }
 
-
     private static final int LOCAL_WINDOW_BLOCKS = 12;
     private static final int LOCAL_WINDOW_RISE = 10;
 

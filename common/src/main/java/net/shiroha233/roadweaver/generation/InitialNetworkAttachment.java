@@ -1,6 +1,5 @@
 /* 文件职责：在开局规划中比较接入已定稿道路的候选。 */
 package net.shiroha233.roadweaver.generation;
-
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -12,23 +11,27 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BiFunction;
 import java.util.function.LongFunction;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationResult;
+import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
+import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
+import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.junction.AttachmentSeamProfile;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RouteRefinementOps;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.path.PlannedJunctionPins;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import static net.shiroha233.roadweaver.generation.InitialGenManager.*;
+
 import static net.shiroha233.roadweaver.generation.InitialPlanLifecycleOps.ownerKey;
 
 final class InitialNetworkAttachment {
@@ -66,7 +69,7 @@ final class InitialNetworkAttachment {
             if (compareDirect && direct.roadSegmentList().size() < MIN_NEW_BLOCKS_SAVED + 8) continue;
             var saved = new HashSet<Long>();
             for (var target : List.of(edge.from(), edge.to())) {
-                var roads = awaitInitialFuture(level, RoadShardStorage.queryRectAsync(level,
+                var roads = InitialGenManager.awaitInitialFuture(level, RoadShardStorage.queryRectAsync(level,
                         target.getX() - radius, target.getZ() - radius,
                         target.getX() + radius, target.getZ() + radius));
                 for (var road : roads) if (donors.add(road)) saved.add(RoadShardStorage.computeFingerprint(road));
@@ -93,13 +96,13 @@ final class InitialNetworkAttachment {
         for (var candidate : proposed) pins.put(PlannedPathKey.of(candidate.branch()), candidate.anchor());
         BatchGenerationResult drafts;
         try (var ignored = new PlannedJunctionPins(level, pins)) {
-            awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, branches));
+            InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, branches));
             var bounds = branchBounds(branches);
-            awaitInitialFuture(level, RouteRefinementOps.refineInitialAttachmentBatchAsync(level, bounds, branches, step));
+            InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialAttachmentBatchAsync(level, bounds, branches, step));
             InitialGenerationProgressTracker.setRoutePhaseOperation(phase, "generating");
             drafts = InitialRouteSubmitOps.submitAndCollectAtStep(level, branches, step);
         }
-        var checked = awaitInitialFuture(level, InitialRoutePersistOps.checkAttachmentApproaches(level, proposed, drafts.results()));
+        var checked = InitialGenManager.awaitInitialFuture(level, InitialRoutePersistOps.checkAttachmentApproaches(level, proposed, drafts.results()));
         var accepted = selectCandidates(proposed, checked, resolved);
         for (var entry : accepted.entrySet()) {
             var originalKey = entry.getKey();

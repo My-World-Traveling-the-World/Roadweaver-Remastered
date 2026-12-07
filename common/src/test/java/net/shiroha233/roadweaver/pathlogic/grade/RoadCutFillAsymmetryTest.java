@@ -7,28 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 挖方与填方的上限必须**不对称**（0.9.087）。
- *
- * <h2>真机依据（存档 2026-11-11，半径 128）</h2>
- * <p>5 条 initial connection 因 {@code construction_continuity_repair_failed} 失败。
- * 日志 {@code rejected route after incomplete construction continuity repair}
- * 只打了 {@code maxFillDepth}（全是 2~3，远低于任何上限），真正越界的是
- * <b>maxCutDepth</b>（19 / 25），而那个字段当时没被打出来 —— 于是看起来像"fill 超标"
- * 的假象。</p>
- *
- * <p>两条是真的「路要穿过比它高 19 / 25 格的山脊」：</p>
- * <pre>
- *   seg=816   cut=19  targetY=388  terrainY=407
- *   seg=2200  cut=25  targetY=71   terrainY=96
- * </pre>
- *
- * <h2>为什么挖方可以放宽而填方不行</h2>
- * <ul>
- *   <li><b>挖 = 路堑</b>：山体上开一道槽，路面本身仍平顺连续，两侧是岩壁 ——
- *       现实中山区公路的标准做法（垭口 / 明堑）。</li>
- *   <li><b>填 = 高堤</b>：路面悬在填土堆上，两侧陡坡，视觉突兀，
- *       而且一列没填实就是一个洞。所以必须守在 8 格。</li>
- * </ul>
+ * 验证明挖与填方采用不同上限，允许预算内连续路堑，同时限制高填堤。
  */
 class RoadCutFillAsymmetryTest {
 

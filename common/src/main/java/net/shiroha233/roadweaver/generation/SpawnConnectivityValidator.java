@@ -58,13 +58,7 @@ public final class SpawnConnectivityValidator {
         return componentContainingSpawn(level, roads).contains(route);
     }
 
-    /** 比较有向路线，反向延续不能当作同向重复边删掉，否则会断开出生点一侧。
- *
-     * Compare the directed route vectors. A reversed vector is deliberately
-     * different: an endpoint-changing candidate can be the continuation of an
-     * original route, and treating that U-turn as "same direction" would
-     * replace the spawn-side edge and disconnect the network.
-     */
+    /** 比较有向路线，反向延续不能当作同向重复边删掉，否则会断开出生点一侧。 */
     public static boolean sameOverallDirection(RoadData first, RoadData second) {
         double[] a = direction(first);
         double[] b = direction(second);

@@ -1,13 +1,10 @@
 /* 文件职责：找一条已完工的自动路作为后续自动连接的端点（刻意做成生成器：每次只产出一个候选）。 */
 package net.shiroha233.roadweaver.planning;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
@@ -21,13 +18,7 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.Optional;
 
-/** 已有自动路仅作为生成时短接候选；短支路成功后才持久化端点替换，不能先改拓扑再盲建。
- *
- * Finds a completed automatic road that can be used as the endpoint of a
- * later automatic connection. This is intentionally a generation-time
- * candidate: the replacement is persisted only after its short branch is
- * generated successfully.
- */
+/** 复用共享端点的既有道路，缩短本批新增接入段。 */
 public final class ExistingRoadEndpointReuse {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     /**
@@ -93,15 +84,7 @@ public final class ExistingRoadEndpointReuse {
     }
 
     /**
-     * 哪条既有连接可以被复用。
-     *
-     * <p><b>0.9.082：从「只认 COMPLETED」放宽到「同批次也行」。</b>
-     * 原判据 {@code status() != COMPLETED} 的后果是：24 条路并行生成，
-     * 处理第 2 条时第 1 条还是 PLANNED —— 这个机制在**同一批初始规划里从未触发过**
-     * （真机日志 {@code existing-road endpoint candidate} 恰好 0 次）。</p>
-     *
-     * <p>{@code PROTECTED_GAP} 也算可复用：它是有路但穿村处留了保护缺口的连接，
-     * 路的本体已经存在，接上去是合法的。</p>
+     * 判断既有连接能否被复用，包括已完成、同批可用及已有真实路体的保护缺口连接。
      */
     static boolean isReusableStatus(ConnectionStatus status) {
         if (status == null) return false;

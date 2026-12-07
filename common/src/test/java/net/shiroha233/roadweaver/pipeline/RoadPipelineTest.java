@@ -138,7 +138,6 @@ class RoadPipelineTest {
         assertTrue(lenient.metrics().contains("components=2"));
     }
 
-
     @Test
     void 只算准入终点且保留旧表的边权与森林() {
         // 两组点距离长，最后一点没有准入边；起伏使双向测地成本有实际区分。

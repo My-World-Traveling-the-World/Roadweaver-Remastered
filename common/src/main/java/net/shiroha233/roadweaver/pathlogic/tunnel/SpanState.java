@@ -1,59 +1,40 @@
-/* 文件职责：隧道 span 的状态与决策类型 —— SpanState（每段的状态容器）与 Decision（未决/批准/拒绝）。 */
+/* 文件职责：缓存一段隧道中属于本道路版本的计划灯位。 */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import java.util.List;
-import java.util.HashSet;
-import java.util.Set;
-import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.tunnel.PortalSafetyRules.*;
-import static net.shiroha233.roadweaver.pathlogic.tunnel.ScenicDomeBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder.*;
 
-/**
- * span 决策缓存。
- *
- * <h2>它记住什么</h2>
- * <p>每一段（span）在本次施工里是否已经判过、结论是什么（{@code Decision}：
- * 未决 / 已批准 / 已拒绝），以及这一段规划了哪些灯笼位置。</p>
- *
- * <h2>★ 为什么必须缓存决策</h2>
- * <p>同一段隧道会被多个 chunk 分别处理。如果每个 chunk 都重新判一次，
- * 除了浪费，更严重的是<b>两次判定可能给出不同结论</b>（地形采样有缓存差异），
- * 于是同一段路在一个 chunk 建、在另一个 chunk 不建 ⇒ 断洞。
- * 缓存把「结论」钉死成一次。</p>
- *
- * <h2>★ 为什么文件名是 SpanState 而不是 SpanStateStore</h2>
- * <p>本文件装的是<b>两个包私有类型</b>：{@link SpanState}（每段的状态容器）与
- * {@code Decision}（未决/批准/拒绝）。二者都从 1524 行的 {@code RoadTunnelBuilder}
- * 里原样切出，外部代码引用的是内层名 {@code SpanState}，不是文件名。
- * 文件名曾误写成 {@code SpanStateStore}（那次误命名导致「零引用扫描」永远扫不到本文件，
- * 差点被当成死代码删掉），2026-11-13 已改正。</p>
- *
- * <p>字段与判据一字未改（含缩进）。</p>
- */
-enum Decision { UNKNOWN, APPROVED, REJECTED }
+import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.isInSpan;
+import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.plannedSection;
+import static net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder.LANTERN_INTERVAL;
+import static net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder.clearHeight;
 
+/** 当前道路版本内的洞内灯位缓存，由跨度锁协调跨区块准备。 */
 final class SpanState {
-        final Object lock = new Object();
-        Decision decision = Decision.UNKNOWN;
-        final Set<Long> plannedLanterns = new HashSet<>();
-        boolean lanternsPrepared;
-        void prepareLanterns(RoadData road, List<BlockPos> centers, int[] profile, Span span) {
-            if (lanternsPrepared) return;
-            lanternsPrepared = true;
-            if (road == null || centers == null || profile == null || span == null
-                    || road.roadSegmentList().size() != centers.size()) return;
-            for (int index = span.start(); index <= span.end(); index++) {
-                if ((index - span.start()) % LANTERN_INTERVAL != 0
-                        || isInSpan(road.spans(), centers, index, SpanType.TUNNEL_JUNCTION)) continue;
-                PlannedSection planned = plannedSection(
-                        road.roadSegmentList().get(index), index, centers, profile, span.start());
-                if (planned != null && planned.lantern() != null) {
-                    plannedLanterns.add(planned.lantern().above(clearHeight()).asLong());
-                }
+    final Object lock = new Object();
+    Set<Long> plannedLanterns = Set.of();
+    private boolean lanternsPrepared;
+
+    void prepareLanterns(RoadData road, List<BlockPos> centers, int[] profile, Span span) {
+        if (lanternsPrepared) return;
+        if (road == null || centers == null || profile == null || span == null
+                || road.roadSegmentList().size() != centers.size()) return;
+        var planned = new HashSet<Long>();
+        for (int index = span.start(); index <= span.end(); index++) {
+            if ((index - span.start()) % LANTERN_INTERVAL != 0
+                    || isInSpan(road.spans(), centers, index, SpanType.TUNNEL_JUNCTION)) continue;
+            PlannedSection section = plannedSection(road.roadSegmentList().get(index), index, centers, profile, span.start());
+            if (section != null && section.lantern() != null) {
+                planned.add(section.lantern().above(clearHeight()).asLong());
             }
         }
+        // 整段计算成功后发布，采样或几何失败不留下半份已准备状态。
+        plannedLanterns = Set.copyOf(planned);
+        lanternsPrepared = true;
     }
+}

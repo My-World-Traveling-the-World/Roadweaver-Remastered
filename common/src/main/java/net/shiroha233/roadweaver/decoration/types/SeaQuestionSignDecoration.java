@@ -1,8 +1,6 @@
 /* 文件职责：海域问号路牌。 */
 package net.shiroha233.roadweaver.decoration.types;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.decoration.base.OrientedDecoration;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;

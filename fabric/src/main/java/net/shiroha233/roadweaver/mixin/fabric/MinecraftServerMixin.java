@@ -1,8 +1,6 @@
 /* 文件职责：接线 Fabric 服务端道路初始化，并按需观测完整 Tick 调用耗时。 */
 package net.shiroha233.roadweaver.mixin.fabric;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.progress.ChunkProgressListener;
 import net.minecraft.server.MinecraftServer;
@@ -24,10 +22,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** 服务端生命周期Mixin负责道路启动和关闭接线，不能与纯世界算法职责混淆。
- *
- * MinecraftServer Mixin
- */
+/** 服务端生命周期Mixin负责道路启动和关闭接线，不能与纯世界算法职责混淆。 */
 @Mixin(MinecraftServer.class)
 public abstract class MinecraftServerMixin {
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver");

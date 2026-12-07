@@ -19,7 +19,7 @@ import java.util.List;
  */
 public class NoteEditScreen extends RoadWeaverScreen {
     private static final ResourceLocation BOOK_TEXTURE = ResourceLocation.fromNamespaceAndPath("minecraft", "textures/gui/book.png");
-    
+
     // 书本尺寸（原版书本纹理参数）
     private static final int BOOK_WIDTH = 192;
     private static final int BOOK_HEIGHT = 192;
@@ -28,11 +28,11 @@ public class NoteEditScreen extends RoadWeaverScreen {
     private static final int TEXT_Y_OFFSET = 32;
     private static final int MAX_LINES = 14;
     private static final int LINE_HEIGHT = 9;
-    
+
     private final BlockPos targetPos;
     private final Screen parent;
     private final List<String> lines = new ArrayList<>();
-    
+
     private int cursorLine = 0;
     private int cursorPos = 0;
     private int bookX, bookY;
@@ -43,7 +43,7 @@ public class NoteEditScreen extends RoadWeaverScreen {
         super(Component.translatable("gui.roadweaver.map.note.title"));
         this.targetPos = targetPos;
         this.parent = parent;
-        
+
         // 加载已有笔记
         List<String> existing = ClientMapNotes.getNotes(targetPos);
         if (!existing.isEmpty()) {
@@ -57,7 +57,7 @@ public class NoteEditScreen extends RoadWeaverScreen {
     protected void init() {
         bookX = (this.width - BOOK_WIDTH) / 2;
         bookY = (this.height - BOOK_HEIGHT) / 2;
-        
+
         // 完成按钮
         this.addRenderableWidget(Button.builder(
                 Component.translatable("gui.roadweaver.common.save"),
@@ -68,26 +68,26 @@ public class NoteEditScreen extends RoadWeaverScreen {
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         ScreenBackgrounds.render(g, this.width, this.height);
-        
+
         // 绘制书本背景
         g.blit(BOOK_TEXTURE, bookX, bookY, 0, 0, BOOK_WIDTH, BOOK_HEIGHT);
-        
+
         // 标题优先显示别名，否则显示坐标。
         String alias = ClientMapNotes.getAlias(targetPos);
         String titleStr = (alias != null && !alias.isEmpty()) 
                 ? alias 
                 : String.format("(%d, %d)", targetPos.getX(), targetPos.getZ());
         g.drawString(this.font, titleStr, bookX + TEXT_X_OFFSET, bookY + 18, 0x000000, false);
-        
+
         // 绘制文本内容
         int textX = bookX + TEXT_X_OFFSET;
         int textY = bookY + TEXT_Y_OFFSET;
-        
+
         for (int i = 0; i < Math.min(lines.size(), MAX_LINES); i++) {
             String line = lines.get(i);
             g.drawString(this.font, line, textX, textY + i * LINE_HEIGHT, 0x000000, false);
         }
-        
+
         // 绘制光标
         updateCursorBlink();
         if (cursorVisible && cursorLine < lines.size()) {
@@ -96,10 +96,10 @@ public class NoteEditScreen extends RoadWeaverScreen {
             int cursorY = textY + cursorLine * LINE_HEIGHT;
             g.fill(cursorX, cursorY, cursorX + 1, cursorY + LINE_HEIGHT, 0xFF000000);
         }
-        
+
         super.render(g, mouseX, mouseY, partialTick);
     }
-    
+
     private void updateCursorBlink() {
         long now = System.currentTimeMillis();
         if (now - lastBlink > 500) {
@@ -115,7 +115,7 @@ public class NoteEditScreen extends RoadWeaverScreen {
             this.minecraft.setScreen(parent);
             return true;
         }
-        
+
         // Enter 换行
         if (keyCode == 257 || keyCode == 335) {
             if (lines.size() < MAX_LINES) {
@@ -129,7 +129,7 @@ public class NoteEditScreen extends RoadWeaverScreen {
             }
             return true;
         }
-        
+
         // Backspace 删除
         if (keyCode == 259) {
             if (cursorPos > 0) {
@@ -147,7 +147,7 @@ public class NoteEditScreen extends RoadWeaverScreen {
             }
             return true;
         }
-        
+
         // Delete 删除光标后的字符。
         if (keyCode == 261) {
             String current = lines.get(cursorLine);
@@ -161,9 +161,9 @@ public class NoteEditScreen extends RoadWeaverScreen {
             }
             return true;
         }
-        
+
         // 方向键。
-        if (keyCode == 263) { // Left
+        if (keyCode == 263) { // 左移
             if (cursorPos > 0) cursorPos--;
             else if (cursorLine > 0) {
                 cursorLine--;
@@ -171,7 +171,7 @@ public class NoteEditScreen extends RoadWeaverScreen {
             }
             return true;
         }
-        if (keyCode == 262) { // Right
+        if (keyCode == 262) { // 右移
             String current = lines.get(cursorLine);
             if (cursorPos < current.length()) cursorPos++;
             else if (cursorLine < lines.size() - 1) {
@@ -180,38 +180,38 @@ public class NoteEditScreen extends RoadWeaverScreen {
             }
             return true;
         }
-        if (keyCode == 265) { // Up
+        if (keyCode == 265) { // 上移
             if (cursorLine > 0) {
                 cursorLine--;
                 cursorPos = Math.min(cursorPos, lines.get(cursorLine).length());
             }
             return true;
         }
-        if (keyCode == 264) { // Down
+        if (keyCode == 264) { // 下移
             if (cursorLine < lines.size() - 1) {
                 cursorLine++;
                 cursorPos = Math.min(cursorPos, lines.get(cursorLine).length());
             }
             return true;
         }
-        
-        // Home / End
-        if (keyCode == 268) { // Home
+
+        // 行首与行尾
+        if (keyCode == 268) { // 行首
             cursorPos = 0;
             return true;
         }
-        if (keyCode == 269) { // End
+        if (keyCode == 269) { // 行尾
             cursorPos = lines.get(cursorLine).length();
             return true;
         }
-        
+
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
     @Override
     public boolean charTyped(char c, int modifiers) {
         if (Character.isISOControl(c)) return false;
-        
+
         String current = lines.get(cursorLine);
         // 检查行宽度限制
         String newLine = current.substring(0, cursorPos) + c + current.substring(cursorPos);
@@ -227,10 +227,10 @@ public class NoteEditScreen extends RoadWeaverScreen {
         // 点击文本区域定位光标
         int textX = bookX + TEXT_X_OFFSET;
         int textY = bookY + TEXT_Y_OFFSET;
-        
+
         if (mouseX >= textX && mouseX < textX + TEXT_WIDTH 
             && mouseY >= textY && mouseY < textY + MAX_LINES * LINE_HEIGHT) {
-            
+
             int clickedLine = (int) ((mouseY - textY) / LINE_HEIGHT);
             if (clickedLine < lines.size()) {
                 cursorLine = clickedLine;
@@ -248,7 +248,7 @@ public class NoteEditScreen extends RoadWeaverScreen {
             }
             return true;
         }
-        
+
         return super.mouseClicked(mouseX, mouseY, button);
     }
 

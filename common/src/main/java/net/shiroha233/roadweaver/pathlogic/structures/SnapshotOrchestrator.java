@@ -1,70 +1,33 @@
 /* 文件职责：规划快照的编排 —— 决定「为哪条路线、在什么时机、取哪批结构」。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import it.unimi.dsi.fastutil.longs.LongSet;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.longs.LongSets;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
-import net.minecraft.world.level.levelgen.structure.Structure;
-import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.TicketType;
-import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.minecraft.world.level.levelgen.structure.StructurePiece;
-import net.minecraft.world.level.levelgen.structure.StructureStart;
-import net.minecraft.util.Unit;
-import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.core.Holder;
-import net.minecraft.world.level.levelgen.structure.StructureSet;
-import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
-import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
-import net.minecraft.core.registries.Registries;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.search.StructurePredictor;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashSet;
-import java.util.HashMap;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
 import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.PathCorridorBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 
 // 仍留在其它同包类里的常量与工具（包内可见），静态导入后方法体不用改 —— 纯搬迁。
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
@@ -92,8 +55,6 @@ import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceS
  * <p>取快照要读区块。规划线程不能等，所以先返回 future，规划侧拿不到就用空快照
  * 继续 —— 宁可少避让一次，也不许把服务端线程卡住。</p>
  *
- * <p>本类是从 1830 行的 {@code StructureAvoidanceService} 里<b>纯搬迁</b>出来的，
- * 逻辑未改（含缩进）。</p>
  */
 public final class SnapshotOrchestrator {
     public static CompletableFuture<Void> preparePlanningSnapshotsAsync(
@@ -101,7 +62,7 @@ public final class SnapshotOrchestrator {
         return preparePlanningSnapshotsAsync(level, connections, null);
     }
 
-    /** 0.9.059（①）：带子段计时的同名入口；{@code timing} 为 null 时行为与旧入口逐位相同。 */
+    /** 补边仍占用开局工作预算，但不能复写已经完成的全网结构扫描进度。 */
     public static CompletableFuture<Void> preparePlanningSnapshotsAsync(
             ServerLevel level, Collection<StructureConnection> connections, PrepareTiming timing) {
         return preparePlanningSnapshotsAsync(level, connections, timing, true);
@@ -137,12 +98,7 @@ public final class SnapshotOrchestrator {
         return result;
     }
 
-    /** 仅解析可达既有粗路线走廊的结构起点，不重新扫描端点到端点地形。
- *
-     * Resolves exact structure starts only for chunks that can reach the
-     * already-computed road paths. Terrain pathfinding therefore remains
-     * unchanged and no endpoint-to-endpoint scan is performed.
-     */
+    /** 异步准备多条实际路径所需的结构走廊快照。 */
     public static CompletableFuture<Void> preparePlanningSnapshotsForPathsAsync(
             ServerLevel level, Map<StructureConnection, List<BlockPos>> paths) {
         return preparePlanningSnapshotsForPathsAsync(level, paths, true, null);
@@ -166,21 +122,10 @@ public final class SnapshotOrchestrator {
                 ThreadPoolManager.TaskRole.SNAPSHOT);
     }
 
-
-    /** 冲突圆窗的区块探测数有上限，避免扩大绕行半径独占快照通道。
- *
-     * Upper bound on probe chunks for one conflict-circle snapshot prediction.
-     * A radius-200 circle probes ~490 chunks and monopolized the snapshot lane
-     * when local detours escalated through every radius step.
-     */
+    /** 单个圆域结构探测允许准备的区块数量。 */
     public static final int MAX_CIRCLE_PROBE_CHUNKS = 256;
 
-    /** 按区块中心枚举方式限制圆窗半径，使探测量不超过既定上限。
- *
-     * Largest radius whose circle probe set stays within
-     * {@link #MAX_CIRCLE_PROBE_CHUNKS} (probes ≈ π·r²/256, matching the chunk
-     * centre enumeration below).
-     */
+    /** 按区块中心枚举方式限制圆窗半径，使探测量不超过既定上限。 */
     public static int clampCircleProbeRadius(int requestedRadius) {
         int radius = Math.max(1, requestedRadius);
         while (radius > 16

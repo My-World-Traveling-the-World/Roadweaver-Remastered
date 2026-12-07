@@ -142,13 +142,8 @@ public final class RoadSnapshot {
         for (Map.Entry<Long, Entry> orderedEntry : entries.entrySet()) {
             if (!candidateFingerprints.contains(orderedEntry.getKey())) continue;
             Entry entry = orderedEntry.getValue();
-            // The per-chunk shard references are authoritative: if one of the
-            // chunks in this rect lists a road, that road is present here even
-            // when the persisted broad footprint (used for spatial indexing)
-            // lags behind after a merge/rewrite. Bypassing the footprint check
-            // keeps queryRect consistent with queryChunk, so planned roads that
-            // are recorded per-chunk are never dropped from the worldgen plan
-            // (which previously produced an empty plan and no construction).
+            // 区块分片中的道路引用是查询依据；合并后旧宽包围盒可能尚未同步，仍须与逐块查询保持一致。
+
             roads.add(entry.road());
         }
         return roads.isEmpty() ? List.of() : Collections.unmodifiableList(roads);

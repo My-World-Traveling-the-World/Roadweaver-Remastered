@@ -5,8 +5,6 @@
  */
 package net.shiroha233.roadweaver.pathlogic.validation;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -256,10 +254,8 @@ public final class RoadDataValidator {
                             + (targetY == null ? "null" : targetY.size()));
         }
 
-        // A final-height smoothing pass inserts ordinary stations between two
-        // centers that drifted to three blocks apart. Keep those synthetic
-        // stations in the footprint list so they still render as road rather
-        // than an unclassified three-block center jump.
+        // 末次平滑补入的普通站仍加入路幅分类，避免三格跳距被显示为未分类断路。
+
         for (int i = 1; i < segments.size(); i++) {
             BlockPos previous = segments.get(i - 1).middlePos();
             BlockPos current = segments.get(i).middlePos();
@@ -299,9 +295,8 @@ public final class RoadDataValidator {
             List<Integer> existingHeights = centerHeights.computeIfAbsent(key, ignored -> new java.util.ArrayList<>());
             for (int existingY : existingHeights) {
                 if (Math.abs(existingY - targetY.get(i)) <= 1) {
-                    // Network reuse can intentionally place two approaches at
-                    // one X/Z station. normalizeDuplicateJunctions() records
-                    // the explicit junction metadata before persistence.
+                    // 借道可使两条接近段共享同一平面位置，存档前通过显式交汇元数据记录。
+
                     break;
                 }
             }
@@ -352,9 +347,8 @@ public final class RoadDataValidator {
             int to = Math.max(start, end);
             String spanKey = span.type() + ":" + from + ":" + to;
             if (!spanKeys.add(spanKey)) {
-                // Refinement and network reuse can contribute the same
-                // physical span more than once. It is idempotent; do not
-                // discard an otherwise usable road for duplicate metadata.
+                // 精修与借道可能重复贡献同一跨度，对等价元数据去重以保留可用路线。
+
                 continue;
             }
             boolean[] physical = switch (span.type()) {
@@ -374,13 +368,12 @@ public final class RoadDataValidator {
             }
         }
         for (int i = 0; i < segments.size(); i++) {
-            // A bridge is the concrete crossing implementation. A narrow
-            // water marker covering the same stations is only descriptive and
-            // must not make the bridge look like two physical spans.
+            // 桥是实际跨水结构，同站区间的窄水域标记仅作描述。
+
             //
             // 0.9.001：tunnel 覆盖的站同样吃掉 bridge / crossing。
             // PathSpanExtractor 在解析重叠物理 span 时早已按「tunnel wins」裁剪
-            // （其日志 "resolved physical span overlap: tunnel wins"），校验器必须
+            // 校验器沿用跨度重叠解析的隧道优先级。
             // 认同同一语义；否则每条被裁剪过的路都会在这里被判成
             // overlapping-physical-spans 而整条丢弃。tunnel[i] 为真说明隧道确实
             // 覆盖该站，不是凭空放行；只影响重叠站，非重叠站的判定逐位不变。
@@ -504,12 +497,7 @@ public final class RoadDataValidator {
                         + " targetY=" + targetY.get(index) + " heightStep=" + heightStep);
     }
 
-    /** 只修路口连接带来的局部坡差，不重新搜索整条路线。
- *
-     * Junction and reuse post-processing can join otherwise valid profiles at
-     * heights one block too far apart. Repair only that final local profile;
-     * this is deliberately not a new route search.
-     */
+    /** 只修路口连接带来的局部坡差，不重新搜索整条路线。 */
     public static RoadData repairFinalHeightSteps(RoadData road) {
         // 0.9.013：planningRepair 段的另一个子项计时（见 DetailedRoadGenerationStats）。
         long startedAt = System.nanoTime();
@@ -546,9 +534,8 @@ public final class RoadDataValidator {
             int to = Math.min(last, validation.index() + lookAhead);
             List<Integer> heights = new ArrayList<>(road.targetY());
 
-            // Pull the profile forward from the last safe point, then back
-            // from the next safe point. The two passes keep the repair local
-            // while allowing a long, gradual ramp instead of a hard cut.
+            // 从前后安全点双向收敛剖面，让修复局部形成连续缓坡。
+
             for (int index = Math.max(1, from + 1); index <= to; index++) {
                 int previous = heights.get(index - 1);
                 int current = heights.get(index);
@@ -569,23 +556,15 @@ public final class RoadDataValidator {
             if (validateFinalRoad(repaired).valid()) return repaired;
         }
 
-        // A route may contain several separated two-block transitions. The
-        // old bounded window only repaired the first reported transition, so
-        // the fourth one could still trip RoadConstants.MAX_HEIGHT_STEP_EXCEPTIONS. Smooth
-        // every ordinary edge in repeated forward/backward passes, leaving
-        // explicit protected-gap and physical crossing edges untouched.
+        // 多轮双向处理所有普通坡边，避免仅修首个异常后其它落差继续使整路失败；物理跨度和保护缺口保留显式语义。
+
         RoadData globallySmoothed = smoothAllOrdinaryHeightSteps(road);
         if (globallySmoothed != road && validateFinalRoad(globallySmoothed).valid()) {
             return globallySmoothed;
         }
 
-        // If bounded smoothing cannot produce a valid profile, preserve the
-        // route and leave only small offending transitions unpaved. The old
-        // implementation marked just the first reported transition; a later
-        // fourth (or subsequent) two-block step then invalidated the whole
-        // route again. Collect every local <=3-block step in this profile so
-        // each one is an explicit construction gap and the valid sections
-        // remain usable.
+        // 有界平滑仍无法满足时，将所有局部不超过三格的异常接缝保留为施工缺口，其余道路继续可用。
+
         List<RoadSpan> spans = new ArrayList<>(road.spans() == null ? List.of() : road.spans());
         List<RoadSegmentPlacement> segments = road.roadSegmentList();
         for (int gapIndex = 1; gapIndex < segments.size(); gapIndex++) {
@@ -726,12 +705,7 @@ public final class RoadDataValidator {
         }
     }
 
-    /** 旧数据缺目标高度时允许补齐；新路或替换路仍必须通过完整终态校验。
- *
-     * Accepts structurally usable roads written by older releases and fills
-     * the construction profile that predates target_y. New and replacement
-     * roads must still pass {@link #isValidFinalRoad(RoadData)}.
-     */
+    /** 旧数据缺目标高度时允许补齐；新路或替换路仍必须通过完整终态校验。 */
     public static RoadData normalizeLegacyRoad(RoadData road) {
         if (road == null || road.roadSegmentList() == null || road.roadSegmentList().size() < 5) return null;
         List<RoadSegmentPlacement> segments = road.roadSegmentList();

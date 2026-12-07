@@ -14,8 +14,24 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LegacyTargetProfileTest {
+    @Test
+    void convertedSeaTunnelParticipatesInContinuousGradeClosure() {
+        var fixture = fixture(2);
+        Arrays.fill(fixture.stations().isCrossing(), true);
+        int[] result = run(fixture, new LegacyTargetProfile.WorldPasses() {
+            public void crossing(int[] profile) {}
+            public int[] undersea(int[] profile) {
+                fixture.spans().clear();
+                fixture.spans().add(new RoadSpan(fixture.stations().centers().getFirst(),
+                        fixture.stations().centers().getLast(), SpanType.TUNNEL));
+                return new int[]{70, 70, 75, 80, 80, 80, 80, 80, 80, 80, 75, 70, 70};
+            }
+        });
+        for (int i = 1; i < result.length; i++) assertTrue(Math.abs(result[i] - result[i - 1]) <= 2);
+        for (int i = 2; i < result.length; i++) assertTrue(Math.abs(result[i] - result[i - 2]) <= 4);
+    }
     @ParameterizedTest
-    @ValueSource(ints = {0, 1, 2, 3, 4, 5, 6, 7})
+    @ValueSource(ints = {0, 1, 3, 6, 7})
     void representativeModesMatchFrozenOrderedProductAndPortInputs(int scenario) {
         Fixture old = fixture(scenario), now = fixture(scenario);
         var before = new Passes(old, false);
@@ -28,6 +44,17 @@ class LegacyTargetProfileTest {
         assertEquals(before.trace, after.trace, "只比终态会漏掉后道工序掩盖的前序差异");
         assertEquals(List.of("crossing", "undersea"), after.order);
         assertEquals(old.spans(), now.spans(), "海底重分类对跨度列表的副作用也必须等价");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {4, 5})
+    void finalUnknownBoundaryApproachKeepsLocksWithoutTheFormerCliff(int scenario) {
+        var fixture = fixture(scenario);
+        int[] result = run(fixture, new Passes(fixture, false));
+        assertEquals(fixture.locks().startBoundary(), result[0]);
+        assertEquals(fixture.locks().endBoundary(), result[result.length - 1]);
+        for (int i = 1; i < result.length; i++) assertTrue(Math.abs(result[i] - result[i - 1]) <= 2);
+        for (int i = 2; i < result.length; i++) assertTrue(Math.abs(result[i] - result[i - 2]) <= 4);
     }
 
     @Test
@@ -338,7 +365,6 @@ class LegacyTargetProfileTest {
         });
         assertFalse(ProfileCandidateScope.takeRecoveryTrial());
     }
-
 
     @Test
     void callerHeightMutationCannotChangeTheCapturedReference() {

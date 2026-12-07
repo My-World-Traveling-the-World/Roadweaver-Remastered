@@ -1,9 +1,6 @@
 /* 文件职责：过水交叉与中心索引 —— 交叉类型判定、随机宽度、中心站反查。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -15,9 +12,6 @@ import net.shiroha233.roadweaver.planning.PlanningUtils;
 import java.util.*;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 
-// 仍留在同包其它类里的常量与工具。
-import static net.shiroha233.roadweaver.pathlogic.core.Road.*;
-import static net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps.*;
 import static net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.*;
 
 /**
@@ -32,8 +26,6 @@ import static net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.*;
  * 做<b>确定性</b>抖色（同一坐标永远同一宽度）—— 既避免观感重复，
  * 又不破坏「同一存档重跑结果一致」。</p>
  *
- * <p>本类是从 1639 行的 {@code Road} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class RoadCrossingOps {
     public static int getRandomWidth(RandomSource rnd, PathFeatureConfig cfg) {

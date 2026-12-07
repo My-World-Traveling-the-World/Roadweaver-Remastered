@@ -100,8 +100,8 @@ final class RoadQualityMetricsTest {
         List<RoadSegmentPlacement> segments = new ArrayList<>();
         List<Integer> targetY = new ArrayList<>();
         for (int i = 0; i < 30; i++) {
-            // First half rises diagonally, second half rises along x: same rise per station, longer run
-            // on the diagonal, so the diagonal grade is smaller and the bias must be positive.
+            // 前半段斜向爬升，后半段沿X爬升，逐站升高相同时斜向里程更长、实际坡度更小。
+
             int x = i < 15 ? i : 15 + (i - 15);
             int z = i < 15 ? i : 15;
             int y = 64 + i / 2;
@@ -147,7 +147,7 @@ final class RoadQualityMetricsTest {
         List<RoadSegmentPlacement> segments = new ArrayList<>();
         List<Integer> targetY = new ArrayList<>();
         for (int i = 0; i < 12; i++) {
-            // Every fourth station is wider and twice as far from its predecessor.
+            // 每四站设置一站更宽的铺面，同时将前一站间距翻倍。
             int x = i * 2;
             int width = i % 4 == 0 ? 5 : 3;
             List<BlockPos> positions = new ArrayList<>();
@@ -174,8 +174,8 @@ final class RoadQualityMetricsTest {
 
     @Test
     void spansThatCannotBeBoundAGapOrACollidedStationAreCountedInsteadOfDropped() {
-        // Ten stations on a line; the last one shares station 8's XZ, which is what a junction looks
-        // like to a table keyed by XZ alone.
+        // 最后一站与索引8共用XZ，用于检查仅按二维坐标索引时的路口重复站。
+
         List<RoadSegmentPlacement> segments = new ArrayList<>();
         List<Integer> targetY = new ArrayList<>();
         for (int i = 0; i < 10; i++) {
@@ -185,9 +185,9 @@ final class RoadQualityMetricsTest {
         }
         List<RoadSpan> spans = List.of(
                 new RoadSpan(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), SpanType.BRIDGE),
-                // One station of ordinary road between the two bridge decks: a bridge cut in two.
+                // 两座桥之间插入一站普通路，构成断开的桥面。
                 new RoadSpan(new BlockPos(3, 64, 0), new BlockPos(4, 64, 0), SpanType.BRIDGE),
-                // An endpoint no station carries: silently dropped before, counted now.
+                // 跨度端点没有对应站时也要计入缺失统计。
                 new RoadSpan(new BlockPos(50, 64, 0), new BlockPos(51, 64, 0), SpanType.TUNNEL));
         RoadData road = new RoadData(3, 0, List.of(), List.of(), segments, spans, targetY,
                 RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);

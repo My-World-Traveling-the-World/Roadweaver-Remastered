@@ -74,7 +74,6 @@ class TunnelPortalAdvanceTest {
         return column.getZ() <= -3 ? 66 : column.getZ() < 0 ? 64 : 55;
     }
 
-
     /** 与 0.9.063 管线用例（{@code TunnelPipelineIntegrationTest}）同一套数据。 */
     /** 名义站距，与 {@code RoadConstants.DEFAULT_PATH_GRID_STEP} 一致；管线用例的站也是每站 8 格。 */
     private static final double STEP = 8.0D;

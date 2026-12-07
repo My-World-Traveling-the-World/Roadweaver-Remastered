@@ -1,23 +1,18 @@
 /* 文件职责：把结构起点解析成「已准备」的方块盒 —— 只解析与缓存，不做避让判定。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
 import net.minecraft.world.level.levelgen.structure.Structure;
-import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.util.Unit;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.levelgen.structure.StructureSet;
-import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
@@ -47,15 +42,7 @@ import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceS
 import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
 
 /**
- * 结构起点解析器：把「某个区块可能有哪个结构」翻译成「这个结构占哪些方块」。
- *
- * <p>结构解析要读区块、展开模板，单次成本毫秒到秒级，所以这里全是
- * {@code CompletableFuture} —— 规划侧拿不到就先用空快照继续，解析完再补。
- * 「native direct lane」是给少数必须同步拿到的路径留的窄通道。</p>
- *
- * <p>本类是从 3542 行的 {@code StructureAvoidanceService} 里<b>纯搬迁</b>出来的，
- * 逻辑未改。为让两侧调用点零改动，用了双向静态导入（本类导入服务、服务反向导入本类），
- * 代价是相关成员从 private 放宽到包内可见。</p>
+ * 异步解析结构起点与模板占用，生成可用于道路避让的实物盒。需要同步结果的入口使用有界查询并由调用方处理缺样。
  */
 public final class PreparedStartResolver {
     private static final boolean TRACE_OVERLAP = Boolean.getBoolean("plaincraft.structureScanOverlap");
@@ -278,10 +265,8 @@ public final class PreparedStartResolver {
         ChunkPos pos = new ChunkPos(start.chunkKey());
         boolean startupServerThreadBlocked = InitialGenManager.isRoadGenerationWorkersActive();
         if (start.source() == StructureFileStorage.SOURCE_MANUAL) {
-            // Manual endpoints (including the spawn cabin) use the same
-            // bounded structure-reference lookup during startup.  The batch
-            // collector pumps the server executor, so rejecting an uncached
-            // endpoint here would incorrectly fail the spawn route.
+            // 手动端点与出生点小屋共用有界结构引用查询，开局收集阶段会推进服务端执行器以完成未缓存查询。
+
             return resolveManualPointBoxesAsync(level, pos.x, pos.z);
         }
         StructureAvoidanceDiagnostics.PREDICTED_DIRECT_LOOKUPS.incrementAndGet();
@@ -326,20 +311,12 @@ public final class PreparedStartResolver {
                 return resolvePredictedChunkBoxesAsync(level, pos);
             });
         }
-        // A persisted predicted structure does not retain its StructureSet
-        // holder, so it must be resolved from the real STRUCTURE_STARTS
-        // chunk. Initial road batches use managedBlock while collecting
-        // worker futures, allowing this bounded server task to run instead
-        // of turning an uncached endpoint into a route failure.
+        // 存档中的预测结构未保留StructureSet句柄，需在真实结构起始块解析；批次收集通过managedBlock推进有界服务端查询。
+
         return resolvePredictedChunkBoxesAsync(level, pos);
     }
 
-    /** 用原生Structure.generate解析精确起点，不创建/调度实际区块，保留模组结构实现。
- *
-     * Runs the same Structure.generate path used by ChunkGenerator.createStructures,
-     * but without allocating or scheduling a real chunk. This preserves modded
-     * Structure implementations while removing the startup chunk-executor cycle.
-     */
+    /** 用原生Structure.generate解析精确起点，不创建/调度实际区块，保留模组结构实现。 */
     public static List<OwnedStructureBox> resolvePredictedStructureSetBoxes(
             ServerLevel level, ChunkPos pos, Holder<StructureSet> structureSetHolder) {
         StructureSet structureSet = structureSetHolder.value();
@@ -440,8 +417,8 @@ public final class PreparedStartResolver {
     }
 
     public static int nativeDirectWorkerMaximum() {
-        // The enlarged lane is for startup prewarm only. Runtime structure
-        // prediction keeps the normal player-safe structure budget.
+        // 扩大的查询通道仅供开局预热，运行期预测沿用正常结构预算。
+
         return InitialGenManager.isActive()
                 ? ThreadPoolManager.startupNativeStructureThreadCapacity()
                 : ThreadPoolManager.maxRuntimeStructureThreads();
@@ -488,18 +465,7 @@ public final class PreparedStartResolver {
     }
 
     /**
-     * 0.9.034（R-07 计数模式）：**只读**探针 —— 记录「如果开了群系预筛，这个起点会不会被挡掉」，
-     * 以及「被挡掉的起点里有多少真的产出了方块」。
-     *
-     * <p>真机实测（0.9.028 那局）：`exact structure start plan total=4374`、71 批共 57,831 ms、
-     * `structure snapshot timing resolutionMs=74,408`（占 async planning 140,502 ms 的 53%），
-     * 而 `emptyResults=3997 / 4374 = 91.4%` 解析完是空的。候选由
-     * {@code predictAvoidanceStructuresInRect} 枚举，那条路**没有任何群系预筛**；现有的
-     * `isPotentialStructureChunk` 是数学 placement 判定，对预测器枚举出来的候选恒真
-     * （所以日志里 `prefilterSkipped` 一直是 0）。</p>
-     *
-     * <p>本方法**不改变任何结果**，只是把判据先量出来。判定为可安全开启的条件是
-     * {@code wouldRejectNonEmpty == 0}。</p>
+     * 只读统计群系预筛的潜在拒绝及实际非空结果，用于核对筛选是否遗漏真实建筑。
      */
     public static void probeBiomePrefilter(ServerLevel level, PreparedStartKey start,
                                             List<OwnedStructureBox> accepted) {
@@ -554,7 +520,6 @@ public final class PreparedStartResolver {
         }
         return main;
     }
-
 
     /**
      * 0.9.010：prepared-start 命中诊断。**默认关闭**，用 {@code -Droadweaver.preparedStartDiag=true} 打开。
@@ -655,12 +620,7 @@ public final class PreparedStartResolver {
                 PREPARED_CACHE_EVICTIONS.get());
     }
 
-    /** 开局全部精修工作结束后再压缩精确起点缓存，避免边修边淘汰重解析。
- *
-     * Initial generation reuses exact starts while grade repair and structure
-     * rerouting refine the same roads. Compact only after all startup workers
-     * have joined so an early start is never evicted and regenerated mid-run.
-     */
+    /** 开局全部精修工作结束后再压缩精确起点缓存，避免边修边淘汰重解析。 */
     public static void compactPreparedStartCacheAfterInitialGeneration() {
         int before = StructureAvoidanceCache.PREPARED_START_BOXES.size();
         int pinned = StructureAvoidanceCache.STARTUP_PINNED_START_BOXES.size();
@@ -754,9 +714,8 @@ public final class PreparedStartResolver {
         }
         if (InitialGenManager.isActive()) {
             try {
-                // During prepareLevels there is no normal server tick yet.
-                // ServerChunkCache#getChunk performs its own managed wait on
-                // the chunk main-thread executor, unlike MinecraftServer#managedBlock.
+                // prepareLevels期间尚无普通服务端tick，getChunk通过区块主线程执行器执行自己的受控等待。
+
                 ChunkAccess chunk = level.getChunkSource().getChunk(cx, cz, status, true);
                 return CompletableFuture.completedFuture(
                         net.minecraft.server.level.ChunkResult.of(chunk));

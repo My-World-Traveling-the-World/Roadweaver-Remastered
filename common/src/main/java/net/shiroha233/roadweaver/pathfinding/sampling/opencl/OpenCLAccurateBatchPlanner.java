@@ -27,15 +27,8 @@ public final class OpenCLAccurateBatchPlanner {
                                 int interpolatorCount,
                                 int latticePointsPerChunk,
                                 int aquiferPointsPerChunk) {
-        // The accurate kernel runs the height step with HEIGHT_PARALLEL_LANES
-        // work-items per sampled column. The old estimate used the raw lattice
-        // point count, which is much smaller than columns*lanes, and therefore
-        // let too many chunks into one batch. A single scratch buffer then
-        // exceeded CL_DEVICE_MAX_MEM_ALLOC_SIZE and every batch failed with
-        // clCreateBuffer -61, forcing precise sampling onto CPU even though
-        // the GPU was healthy. Size the per-chunk scratch by the real parallel
-        // work-items so the batch keeps its largest single buffer under the
-        // device's max allocation.
+        // 按每列真实并行工作项估算单块临时缓冲，确保最大单缓冲小于设备分配上限。
+
         long parallelWorkPerChunk = Math.multiplyExact(
                 (long) PARALLEL_HEIGHT_LANES, (long) MAX_COLUMNS_PER_CHUNK);
         long scratchPerChunk = Math.multiplyExact(
@@ -51,12 +44,8 @@ public final class OpenCLAccurateBatchPlanner {
                 Math.addExact(aquiferPerChunk, outputPerChunk));
 
         long maxAllocation = positiveOr(device.maxAllocationBytes(), 128L * 1024L * 1024L);
-        // A batch allocates many buffers at once (params, chunks, lattice,
-        // scratch, outputs). Aiming the largest single buffer exactly at
-        // maxAllocation always left no room for the rest, so clCreateBuffer
-        // returned -61 and precise sampling fell back to CPU. Keep the largest
-        // buffer under a safe fraction and cap the whole batch under the global
-        // budget so the request actually fits the device.
+        // 单缓冲保留安全比例，整批同时受全局显存预算约束，为参数、输出和其它临时缓冲留出空间。
+
         long perBufferCap = Math.max(MIN_DEVICE_BUDGET, (long) (maxAllocation * 0.80D));
         // 0.8.340：全局预算改为"真实可用显存 x 配置占比"。原实现用
         // 总显存 x 80% / 4，完全不知道游戏本体已经占了多少；小显存卡上会

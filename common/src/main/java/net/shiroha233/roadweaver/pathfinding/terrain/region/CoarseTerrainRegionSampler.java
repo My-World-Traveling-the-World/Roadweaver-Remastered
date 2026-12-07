@@ -1,8 +1,6 @@
 /* 文件职责：按固定地形瓦片并行构建规划区域的粗采样视图。 */
 package net.shiroha233.roadweaver.pathfinding.terrain.region;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PerformanceConfig;
@@ -27,7 +25,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-
 
 /**
  * 构建规划区域级粗采样视图。
@@ -271,34 +268,7 @@ public final class CoarseTerrainRegionSampler {
     }
 
     /**
-     * 0.8.339：瓦片尺寸**不再按阶段切换**，恒定 32 区块（step=12 例外，仍取 48）。
-     *
-     * <p>原实现在开局用 32 区块、游玩期用 16 区块。由于
-     * {@link CoarseTerrainTileKey} 把 {@code tileSizeChunks} 编进缓存键，
-     * 两个阶段算出来的瓦片是**两套互不通用的键**：</p>
-     * <ul>
-     *   <li>开局写盘的是 {@code terrain/2/32/4/...}（真机实测 40 个瓦片）；</li>
-     *   <li>游玩期请求的是 {@code tileSize=16} —— 磁盘上**一个都查不到**，
-     *       于是每次游玩期规划都全量重算。</li>
-     * </ul>
-     *
-     * <p>真机取证（单次 coarse terrain load timing）：</p>
-     * <pre>
-     *   phase=initial tiles=36 memoryHits=36 sampled=0 wallMs=2        ← 全命中
-     *   phase=runtime tiles=49 memoryHits=49 sampled=0 wallMs=2        ← 全命中
-     *   phase=runtime tiles=56 memoryHits=0  sampled=56 wallMs=3373523 ← 全量重算（56 分钟）
-     * </pre>
-     *
-     * <p><b>为什么改尺寸不影响地形结果</b>：采样值由
-     * {@code CoarseTerrainTile.indexOfNearest} 的「最近网格点」映射决定：
-     * {@code ix = floorDiv(x - minBlockX + step/2, step)}。只要
-     * {@code minBlockX} 是 {@code step} 的整数倍，同一方块在两种尺寸下都映射到
-     * **同一个网格点**（32*16=512 与 16*16=256 均能被 step=4 整除）。
-     * 离线用磁盘上真实的 40 个 32 瓦片逐点验证：20000 次随机方块 + 192 个边界用例
-     * + 5488 个负坐标用例，**一致率 100.0000%**，零不一致、零越界。</p>
-     *
-     * <p>内存代价（缓存满 256 条）：16 区块 9.3 MB → 32 区块 36.6 MB。
-     * 在 4 GB 堆（8 GB 物理内存档）上占 0.89%，可接受。</p>
+     * 开局与运行期共用瓦片尺寸，保持缓存键一致。采样精度十二格时按网格对齐使用四十八区块，其余使用三十二区块。
      */
     static int resolveTileSizeChunks(int step, boolean initialGeneration) {
         if (step == 12) {

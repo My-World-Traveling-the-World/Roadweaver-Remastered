@@ -1,8 +1,6 @@
 /* 文件职责：道路生成的细分统计（各阶段耗时），供日志与诊断读取。 */
 package net.shiroha233.roadweaver.generation;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,7 +53,7 @@ public final class DetailedRoadGenerationStats {
     private static final LongAdder CORRIDOR_NEW_CHUNKS = new LongAdder();
     private static final LongAdder CORRIDOR_NEW_STARTS = new LongAdder();
 
-    // Periodic runtime summary state (guarded by synchronized methods).
+    // 运行期汇总状态由同步方法保护。
     private static long lastLoggedTotalNanos = 0L;
     private static long lastSummaryAtNanos = 0L;
     /** 上次打印 D 阶段放大诊断时的请求数，避免周期性汇总重复打印同一份数据。 */
@@ -101,10 +99,8 @@ public final class DetailedRoadGenerationStats {
     }
 
     public static void recordRoad(long nanos, boolean completed) {
-        // Counters were startup-only (isActive-gated), which made runtime road
-        // timing invisible to logSummary/logSummaryIfDue. reset() at startup
-        // keeps the startup summary clean; runtime roads now accumulate for
-        // the periodic runtime summary.
+        // 开局重置统计窗口，运行期道路也持续累加并进入定期汇总。
+
         ROADS.increment();
         ROAD_NANOS.add(nanos);
         if (completed) COMPLETED_ROADS.increment();
@@ -173,12 +169,7 @@ public final class DetailedRoadGenerationStats {
     }
 
     /**
-     * D 阶段放大诊断：{@code sampleByChunk} 的请求列数 vs 实际计算列数。
-     *
-     * <p>用于回答"整块预取是不是白算"：把 {@code computed} 与同一段窗口内
-     * {@code final validation totalColumns} 的量级对比。若两者接近，说明整块预取算的
-     * 列就是校验要用的列，只是提前到并行度更高的阶段；若 {@code computed} 远大于校验需求，
-     * 才值得动阈值。</p>
+     * 记录按区块预取的请求列数与实际计算列数，结合最终校验需求衡量放大开销。
      */
     private static void logChunkBatch() {
         long requests = AccurateSamplingStats.getChunkBatchRequests();
@@ -201,19 +192,12 @@ public final class DetailedRoadGenerationStats {
     }
 
     private static void add(LongAdder counter, long nanos) {
-        // No isActive gate: runtime/idle roads must feed the periodic
-        // logSummaryIfDue; reset() at startup keeps windows clean.
+        // 运行期和空闲生成也上报计时，开局重置保证各窗口独立。
+
         counter.add(nanos);
     }
 
-    /** 游玩期最多每十分钟汇总有变化的阶段计时；wallMs不在这里推断整条道路墙钟耗时。
- *
-     * Runtime observability: logs the same per-stage summary as
-     * {@link #logSummary(long)} at most every 10 minutes, and only when at
-     * least one stage timer moved since the previous summary (wallMs is 0 —
-     * the wall window belongs to the caller). Call after each finished road;
-     * the early-exit keeps the per-road cost at a few adds.
-     */
+    /** 每累计一组道路输出会话阶段汇总。 */
     public static synchronized void logSummaryIfDue() {
         long total = totalStageNanos();
         if (total == lastLoggedTotalNanos) return;

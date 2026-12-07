@@ -1,7 +1,6 @@
 /* 文件职责：手绘路线施工状态的注册表（进行中 / 完成 / 失败）。 */
 package net.shiroha233.roadweaver.route;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -158,20 +157,13 @@ public final class RouteBuildRegistry {
     }
 
     /**
-     * ★ 审计 R3-P1-4：施工完工后清理登记项。
-     *
-     * <p>原先只有 {@code ConnectionDeletionService} 会清（删除连接时），
-     * 正常完工的项**永远留在表里** —— 长会话下累积，且让
-     * {@code RouteBuildProgress} 的「registered vs removed」统计失真。</p>
-     *
-     * <p>注意：清理**不影响历史计数**（{@code TOTAL_BY_LEVEL} / {@code ROUTE_TOTALS_BY_LEVEL}
-     * 独立维护），所以 HUD 的「已提交 N 段」在完工后依然正确。</p>
+     * 正常完工后清理活动登记，历史总数由独立计数保留。
      */
     public static void clearCompleted(ServerLevel level, StructureConnection connection) {
         clear(level, connection);
     }
 
-    /** 查询该连接是否来自手绘路线。 */
+    /** 使用登记该连接的旧控制点版本，避免因共享 UUID 误取后续提交的路线。 */
     @Nullable
     public static Entry lookup(ServerLevel level, StructureConnection connection) {
         if (level == null || connection == null) {
@@ -268,7 +260,7 @@ public final class RouteBuildRegistry {
         RouteBuildProgress.invalidateCache();
     }
 
-    /** 最新一批用于预加载起点和状态。各分段的施工意图仍从分段登记读取。 */
+    /** 使用登记该连接的旧控制点版本，避免因共享 UUID 误取后续提交的路线。 */
     @Nullable
     public static PlayerRoute getRoute(ServerLevel level, UUID id) {
         if (level == null || id == null) {

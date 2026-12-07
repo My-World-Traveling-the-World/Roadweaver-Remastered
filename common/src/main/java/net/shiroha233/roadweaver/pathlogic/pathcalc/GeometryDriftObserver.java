@@ -1,8 +1,6 @@
 /* 文件职责：几何漂移观测 —— 量化「弹性带平滑」与「后处理平滑」各改动了多少路形。 */
 package net.shiroha233.roadweaver.pathlogic.pathcalc;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;

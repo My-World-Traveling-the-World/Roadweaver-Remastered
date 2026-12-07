@@ -23,14 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * Deterministic concurrency regression for the coarse tile in-flight
- * coordination (audit P2-7 / P2-13). Drives
- * {@link CoarseTerrainTileCache#coordinateInFlight} with injected loaders so
- * no Minecraft level is required: contended keys load once, stalled owners
- * are taken over after the configured timeout, and a clearAll() generation
- * bump cancels the old-generation load instead of publishing it.
- */
+/** 通过可控加载器验证粗地形瓦片的在途协调，同键只加载一次，停滞任务可被接管，代次清理后旧结果不再发布。 */
 final class CoarseTerrainTileCacheConcurrencyTest {
 
     private static final int TEST_TIMEOUT_MS = 200;
@@ -110,13 +103,13 @@ final class CoarseTerrainTileCacheConcurrencyTest {
 
             Future<CoarseTerrainTile> waiter = pool.submit(() ->
                     CoarseTerrainTileCache.coordinateInFlight(shared, () -> tile(shared, (short) 80)));
-            // Waiter hits the 200 ms bound, removes the stalled entry, becomes
-            // the owner, and succeeds with its own loader.
+            // 等待者达到200毫秒上限后撤下停滞条目，以自己的加载器接管。
+
             CoarseTerrainTile takenOver = waiter.get(5, TimeUnit.SECONDS);
             assertNotNull(takenOver);
             assertEquals((short) 80, takenOver.heights()[0]);
 
-            // The original owner still completes with its own tile once released.
+            // 释放原任务后，它仍可完成自己的瓦片计算。
             releaseOwner.countDown();
             CoarseTerrainTile original = owner.get(5, TimeUnit.SECONDS);
             assertNotNull(original);
@@ -145,8 +138,8 @@ final class CoarseTerrainTileCacheConcurrencyTest {
                         return tile(shared, (short) 64);
                     }));
             assertTrue(ownerStarted.await(5, TimeUnit.SECONDS));
-            // Generation bump while the load is in flight: the result must be
-            // discarded (cancelled) rather than published or waited on.
+            // 加载途中切换代次，旧结果应取消，不再发布或等待。
+
             CoarseTerrainTileCache.clearAll();
             releaseOwner.countDown();
             assertNull(owner.get(5, TimeUnit.SECONDS));

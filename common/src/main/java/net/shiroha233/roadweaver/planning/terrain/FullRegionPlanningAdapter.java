@@ -37,11 +37,8 @@ final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
         AccurateTerrainRegion region = null;
         try {
             AccurateHeightSampler sampler = cache.getAccurateSampler(request.level());
-            // Local conflict repairs always keep their circular mask even when
-            // OpenCL is temporarily unavailable; samplePositions() then uses
-            // the CPU backend for the same circle instead of falling back to
-            // an unmasked rectangular corridor. Full startup-region planning
-            // still requires accelerated sampling as before.
+            // 局部修复始终保留圆形掩码；OpenCL不可用时由CPU采样同一圆域。开局整区规划仍要求加速采样。
+
             if (!request.hasCircularSamplingMask() && !sampler.supportsAcceleratedSampling()) {
                 throw new FullRegionUnavailableException("FP64 OpenCL GPU is unavailable");
             }

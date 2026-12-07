@@ -1,9 +1,6 @@
 /* 文件职责：管理可复用的 OpenCL 设备会话、kernel 资源与串行提交边界。 */
 package net.shiroha233.roadweaver.pathfinding.sampling.opencl;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.bridge.OpenCLBridge;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -103,12 +100,7 @@ public final class OpenCLRuntime implements AutoCloseable {
         }
     }
 
-    /** 独立粗采样会话隔离命令队列，缓存会话仍要求单所有者使用。
- *
-     * Creates an independent device session for a coarse sampling lane. A
-     * normal cached runtime must remain single-owner because accurate sampling
-     * and coarse sampling may otherwise serialize behind the same queue.
-     */
+    /** 独立粗采样会话隔离命令队列，缓存会话仍要求单所有者使用。 */
     static OpenCLRuntime tryCreateIndependent(OpenCLDevicePreference preference) {
         if (!OpenCLAvailability.isAvailable()) return null;
         OpenCLDevicePreference safePreference = preference == null
@@ -123,7 +115,7 @@ public final class OpenCLRuntime implements AutoCloseable {
             // 真机事故（Linux 共创者机器，2026-09-18）：该发行版只装了
             // libOpenCL.so.1（运行时库），没有 libOpenCL.so（开发符号链接），
             // 于是 LWJGL 加载 org.lwjgl.opencl 时抛
-            // "Failed to locate library: libOpenCL.so"，并且**它自己会打 9 行堆栈**。
+            // 原生加载器自身会输出堆栈，此处避免重复诊断。
             //
             // 本方法此前只 catch 住异常、打印一行 info 就返回 null，**没有调用
             // OpenCLAvailability.disable(...)**，导致 isAvailable() 始终为 true，

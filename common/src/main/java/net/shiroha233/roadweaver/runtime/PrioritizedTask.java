@@ -1,8 +1,6 @@
 /* 文件职责：保留角色优先级及 FIFO，并将闸门拒绝、换世界和停服传递到真实任务终态。 */
 package net.shiroha233.roadweaver.runtime;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.Objects;

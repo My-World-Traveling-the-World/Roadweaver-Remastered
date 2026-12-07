@@ -23,36 +23,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 守卫：{@code config/meta} 里标成 UNWIRED / DEPRECATED 的键，代码里必须真的没有读取点。
- *
- * <p><b>为什么需要这条（2026-11-13 实测）</b></p>
- *
- * <p>{@code config/meta} 那套元数据（16 文件 / 2053 行）会给每个配置键标一个
- * {@code ConfigStatus}，其中 {@code UNWIRED} 表示「有字段但代码不读，改了无效」，
- * {@code DEPRECATED} 表示「代码里不再读取」。这两个标注的价值全在于准确 ——
- * 玩家或维护者看到「未接线」就不该去调它。而它们没有任何机制保证和代码同步，
- * 实测已经漂了：</p>
- *
- * <ul>
- *   <li>{@code minWaterDepth} —— 元数据标 UNWIRED，注释写「真实水深在 7 处硬编码为 1」；
- *       实际有 <b>4 处真的读配置</b>（参考 {@code CrossingNegotiation}、
- *       {@code RawPathSearch} 两处、{@code PathPostProcessor}）。
- *       那条注释来自 O-11 的早期分析，代码后来改了、注释没跟上。</li>
- *   <li>{@code landTunnelEnabled} —— 元数据标 UNWIRED，注释写「假开关，赋值是 oldBuried」；
- *       实际<b>真的参与判定</b>（{@code boolean buried = landTunnelSwitch && newBuried;}）。
- *       旧注释描述的是 0.9.005-B 时期的状态。</li>
- * </ul>
- *
- * <p>这类漂移最危险的方向是「把能用的功能说成不能用」—— 玩家因此永远不去调一个
- * 其实有效的键。反过来（把不能用的说成能用）由 {@code ConfigKnobHonestyTest}
- * 在 lang tooltip 层面盯着。</p>
- *
- * <p><b>它怎么判定「有读取点」</b>：在 common / fabric 的 {@code src/main/java} 里搜
- * {@code .字段名(}。这个口径刻意粗 —— 只要有人调用这个存取器就算「接线了」。
- * 好处是简单可靠、不会漏；代价是把「读了但没用」也算接线（例如只进日志的那个键）。
- * 所以本守卫只把「有读取点」当作<b>要求复核</b>的信号，失败信息里会让人自己确认
- * 该改标注还是该删读取点。那份手写的精确死键名单在 {@code ConfigKnobHonestyTest}，
- * 两者互补。</p>
+ * 核对配置元数据中的UNWIRED与DEPRECATED标记。发现生产读取点时要求复核标记，具体有效性由配置行为测试补足。
  */
 public final class ConfigStatusHonestyTest {
 

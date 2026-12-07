@@ -41,22 +41,7 @@ class ApiLifecycleAndLoadBridgeTest {
     // ── 生命周期总线 ─────────────────────────────────────────────────────
 
     /**
-     * 回归测试：**后端还没注入时注册的监听器不能丢**。
-     *
-     * <h2>这条测试对应一个真机 bug（2026-11-12）</h2>
-     * <p>Fabric 的 {@code depends} 只保证契约 mod（{@code roadweaver_api}）先加载，
-     * <b>不保证 RoadWeaver 自己的 onInitialize 早于别人的</b>。实测日志：</p>
-     * <pre>
-     * 10:47:47  [GreatWall] Common entrypoint loaded      ← 长城先跑
-     * 10:47:50  Initializing RoadWeaver (Fabric)          ← 道路 3 秒后才注入后端
-     * 10:47:51  lifecycle listener registered (total=1)   ← 只有 streams 注册上
-     * </pre>
-     * <p>长城早 3 秒 → {@code backend == null} → 旧实现返回 false → 调用方吞掉返回值
-     * → <b>回调静默丢失，河流预热再也不触发</b>。</p>
-     *
-     * <p>现在的契约：后端未就绪时先排队，{@code installBackend} 时补注册并<b>真的能触发</b>。
-     * 这里断言的不只是队列长度，还要 fire 一次证明回调确实被送达 ——
-     * 否则「队列清了但没注册」也能骗过前两条断言。</p>
+     * 后端尚未注入时注册的生命周期监听器须排队，安装后端后补注册并实际触发回调。
      */
     @Test
     void listenerRegisteredBeforeBackendInjectionIsNotLost() {

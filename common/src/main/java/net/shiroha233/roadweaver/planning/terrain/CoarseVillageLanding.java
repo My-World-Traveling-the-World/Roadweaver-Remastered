@@ -25,13 +25,12 @@ final class CoarseVillageLanding {
 
     static Column sampleBoundary(BlockPos point, AccurateHeightSampler accurate,
             StreamsReflowingCompat.SamplingSession streams) {
-        if (streams.isFailed()) return null;
         boolean wet = false;
         if (streams.isAvailable()) {
             var river = streams.sample(point.getX(), point.getZ());
             var lake = streams.sampleLake(point.getX(), point.getZ());
-            if (river.isUnknown() || lake.isUnknown()) return null;
-            wet = river.inChannel() || lake.present();
+            // 扩展数据缺失时使用下面的原版精采确认干湿，已确认的水域仍参与判定。
+            wet = !river.isUnknown() && river.inChannel() || !lake.isUnknown() && lake.present();
         }
         long key = AccurateHeightSample.key(point.getX(), point.getZ());
         // 村口只请求当前列，即使日后把多个候选合批也不能提升为整块精采。

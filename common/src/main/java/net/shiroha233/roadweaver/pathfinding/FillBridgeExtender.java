@@ -1,42 +1,25 @@
 /* 文件职责：填方桥跨度的补齐与延长 —— 让桥跨覆盖真正的岸到岸。 */
 package net.shiroha233.roadweaver.pathfinding;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
-import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.tags.BiomeTags;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
-import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.SplittableRandom;
 import java.util.function.IntFunction;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWaterLike;
 
 // 仍留在其它同包类里的常量与工具（包内可见）。
 import static net.shiroha233.roadweaver.pathfinding.PathSpanExtractor.*;
-import static net.shiroha233.roadweaver.pathfinding.UnderseaTunnelPlanner.*;
-import static net.shiroha233.roadweaver.pathfinding.SpanConflictResolver.*;
-import static net.shiroha233.roadweaver.pathfinding.TunnelFootprintSampler.*;
 
 /**
  * 填方桥跨度的补齐与延长。
@@ -49,8 +32,6 @@ import static net.shiroha233.roadweaver.pathfinding.TunnelFootprintSampler.*;
  * <h2>★ 补的时候要看「走廊是否恢复」</h2>
  * <p>允许穿过少量已确认的干列继续接岸。遇到查不到的列时停止延伸，因为无法证明前方还有河岸。</p>
  *
- * <p>本类是从 1817 行的 {@code PathSpanExtractor} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class FillBridgeExtender {
     public static List<RoadSpan> refineFinalFillBridgeSpans(List<RoadSpan> existing,
@@ -91,13 +72,7 @@ public final class FillBridgeExtender {
         return refineFinalFillBridgeSpans(existing, centers, targetY, lowest);
     }
 
-    /** 只延伸已选中的河流桥到实际雕刻河岸；干走廊本身不能创建新桥。
- *
-     * Extends an already selected Streams bridge through the remainder of its
-     * own carved corridor.  This is deliberately not a new crossing detector:
-     * a dry Streams corridor cannot create a bridge by itself.  It only keeps
-     * a bridge chosen from a real channel from stopping before the bank.
-     */
+    /** 只延伸已选中的河流桥到实际雕刻河岸；干走廊本身不能创建新桥。 */
     public static List<RoadSpan> extendExistingStreamsBridgeApproaches(List<RoadSpan> existing,
                                                                          List<RoadSegmentPlacement> segments,
                                                                          StreamsReflowingCompat.SamplingSession streams) {
@@ -181,8 +156,8 @@ public final class FillBridgeExtender {
                 index = candidate;
                 continue;
             }
-            // Include one stable bank station so the template and the ordinary
-            // road own the same landing column, then stop on dry land.
+            // 包含一站稳定岸地，使桥模板与普通路共用接岸列，然后在陆地停止延伸。
+
             if (index != bridgeEdge) index = candidate;
             break;
         }
@@ -211,8 +186,8 @@ public final class FillBridgeExtender {
         }
         List<RoadSpan> result = new ArrayList<>(existing == null ? List.of() : existing);
         boolean[] special = specialSpanMask(result, centers);
-        // Dry-depression bridging has its own threshold; the ordinary fill
-        // limit stays owned by RoadGradePlanner's shared grade snapshot.
+        // 干洼地成桥有独立阈值，普通填方上限继续读取统一坡度预算。
+
         int dryBridgeDepth = dryDepressionBridgeDepth();
         boolean[] unsafeFill = new boolean[targetY.size()];
         for (int index = 0; index < targetY.size(); index++) {
@@ -264,11 +239,8 @@ public final class FillBridgeExtender {
                     unsafeStart, -1, unsafeFill, special);
             int bridgeEnd = findDryDepressionBank(
                     unsafeEnd, 1, unsafeFill, special);
-            // A deep fill can start or end at the route boundary. There is no
-            // ordinary bank on the missing side, but the endpoint itself is a
-            // valid landing station. Without this fallback the unsafe run was
-            // silently left unclassified and ordinary paving later skipped it
-            // one station at a time, producing a disconnected canyon.
+            // 深填方延伸到路线边界时以端点本身接岸，避免缺少一侧普通岸地而漏掉整段分类。
+
             if (bridgeStart < 0 && unsafeStart == 0 && !special[0]) bridgeStart = 0;
             if (bridgeEnd < 0 && unsafeEnd == unsafeFill.length - 1
                     && !special[unsafeFill.length - 1]) bridgeEnd = unsafeFill.length - 1;
@@ -281,10 +253,8 @@ public final class FillBridgeExtender {
             int widthBlocks = crossingWidthBlocks(centers, bridgeStart, bridgeEnd);
             int bankHeightDelta = Math.abs(targetY.get(bridgeStart) - targetY.get(bridgeEnd));
             SpanType type = crossingTypeForWidth(widthBlocks);
-            // A deep depression or a large bank mismatch cannot be represented
-            // by ordinary fill. Promote it to a bridge even when its horizontal
-            // width is short; this prevents a 20+ block vertical fill from
-            // being retried as a normal road and then rejected downstream.
+            // 深洼地或两岸高差过大时，即使水平跨度短也按桥处理，避免作为普通高填方反复被下游拒绝。
+
             if (maximumDepth >= DRY_DEPRESSION_FORCE_BRIDGE_DEPTH
                     || bankHeightDelta > MAX_DRY_CROSSING_ENDPOINT_DELTA) {
                 type = SpanType.BRIDGE;

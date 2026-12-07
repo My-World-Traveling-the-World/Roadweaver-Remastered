@@ -20,12 +20,7 @@ import java.util.PriorityQueue;
 import java.util.function.Predicate;
 import net.shiroha233.roadweaver.core.constants.PathfindingConstants;
 
-/** 三维粗候选展开实际Y层，允许地表绕坡或下挖隧道弦，入口仍受坡限约束。
- *
- * Coarse planning fallback that expands real Y levels. It can choose either a
- * surface contour or a lowered tunnel chord through a mountain, so a village
- * at the foot of a cliff is not approached by a single impossible drop.
- */
+/** 在粗地形走廊内比较可施工高程候选。 */
 final class CoarseHeightAwarePlanner {
     static final double MIN_CLIMB_RESERVE_DEFICIT = 12.0D;
     private static final int COARSE_TUNNEL_VERTICAL_STEP = 2;

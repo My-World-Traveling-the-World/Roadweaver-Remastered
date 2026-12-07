@@ -9,7 +9,6 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.search.StructurePredictor;
@@ -93,9 +92,8 @@ public final class StructureRoadOffsetService {
         int trimEnd = n;
 
         if (startVillageBox != null) {
-            // A village endpoint trims the leading stations that stay inside
-            // the village structure box; the road terminates at the first
-            // station outside it (the road↔village boundary crossing).
+            // 裁去村庄整体包围盒内的首尾站点，在首个外侧站点接入村界。
+
             for (int i = 0; i < n; i++) {
                 BlockPos pos = segments.get(i).middlePos();
                 if (pos != null && !PlanningSnapshot.insideXZ(startVillageBox, pos.getX(), pos.getZ())) {
@@ -140,10 +138,8 @@ public final class StructureRoadOffsetService {
         }
 
         if (trimStart >= trimEnd || trimEnd - trimStart < 3) {
-            // The boundary trim would consume the whole route (e.g. a short
-            // village-to-village hop under two 60-block offsets). Shrink the
-            // trim instead of keeping a detached middle slice: the route must
-            // stay connected to its endpoints.
+            // 两端裁切将耗尽短路时缩减裁切量，保留与端点相接的道路。
+
             int keep = Math.min(5, n);
             int trimmable = Math.max(0, n - keep);
             int startTrim = Math.min(trimStart, trimmable / 2);
@@ -159,13 +155,7 @@ public final class StructureRoadOffsetService {
         return new ArrayList<>(segments.subList(trimStart, trimEnd));
     }
 
-    /** 村庄端点返回实际结构包围盒；未加载时不阻塞取块，返回无盒而非主动生成。
- *
-     * The village structure's actual {@link BoundingBox} for an endpoint, or
-     * null when the endpoint is not a village or its chunk is not loaded.
-     * Uses the chunk's resolved structure starts and pieces; {@code getChunkNow}
-     * is non-blocking so this stays safe from worker threads.
-     */
+    /** 村庄端点返回实际结构包围盒；未加载时不阻塞取块，返回无盒而非主动生成。 */
     private static BoundingBox villageBounds(ServerLevel level, BlockPos endpoint) {
         if (level == null || endpoint == null || !Level.OVERWORLD.equals(level.dimension())) return null;
         ChunkAccess chunk = level.getChunkSource().getChunkNow(endpoint.getX() >> 4, endpoint.getZ() >> 4);
@@ -185,11 +175,8 @@ public final class StructureRoadOffsetService {
         StructureCategory cat = detectCategory(level, endpoint);
         var cfg = ConfigService.get();
         return switch (cat) {
-            // A road terminates at the village boundary crossing point, not
-            // inside the built-up area. The village offset trims the route
-            // outside the houses; the boundary grade then locks to that
-            // crossing's real terrain height. StructureAvoidanceService still
-            // clips against the rasterized footprint as a second guard.
+            // 道路在村界交点落地并锁定该处实测高度，之后仍按建筑栅格检查路幅。
+
             case VILLAGE -> cfg.villageRoadOffset();
             case OTHER -> cfg.otherStructureRoadOffset();
             default -> 0;

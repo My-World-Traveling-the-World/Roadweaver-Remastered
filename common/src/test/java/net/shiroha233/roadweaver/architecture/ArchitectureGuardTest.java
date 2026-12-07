@@ -212,7 +212,6 @@ class ArchitectureGuardTest {
                         + String.join("\n  ", violations));
     }
 
-
     // ── 约束 2b：28 个包的跨包依赖 ratchet（2026-11-13 补强）──────────
 
     /**
@@ -481,7 +480,6 @@ class ArchitectureGuardTest {
 
     // ── 约束 5：中文「文件职责」头注 ratchet ─────────────────────
 
-
     // ── 约束 6：文档与代码同源 ───────────────────────────────────
 
     @Test
@@ -520,19 +518,7 @@ class ArchitectureGuardTest {
         return pkg.startsWith(prefix) ? pkg.substring(prefix.length()) + "." + cls : pkg + "." + cls;
     }
     /**
-     * 统计一个 Java 文件的<b>有效代码行</b>：剥掉注释、空行之后再数。
-     *
-     * <h2>为什么不用物理行数</h2>
-     * <p>用户 2026-11-13 明确要求「注释不算代码行数」。注释写多少都不该顶着千行上限 ——
-     * 否则「把代码讲清楚」和「守住文件体积」会互相打架，最后一定是注释先被牺牲。</p>
-     *
-     * <h2>★ 必须真正解析注释，不能只看行首</h2>
-     * <p>一行里既有代码又有行注释（{@code int a = 1; // 说明}）非常常见，
-     * 按「行首是不是 //」来判会把它整行算成注释，等于漏算代码。
-     * 同理 {@code String url = "http://x";} 里的 {@code //} 是字符串内容不是注释。</p>
-     *
-     * <p>所以这里做一次逐字符扫描：跟踪块注释/行注释/字符串/字符字面量四种状态，
-     * 只有落在注释里的字符不算，最后按「该行是否出现过真实代码字符」计数。</p>
+     * 统计Java有效代码行，逐字符区分注释、字符串与字符字面量，保留同行真实代码并排除空行。
      */
     private static int effectiveCodeLines(java.nio.file.Path file) throws java.io.IOException {
         String text = java.nio.file.Files.readString(file, java.nio.charset.StandardCharsets.UTF_8);

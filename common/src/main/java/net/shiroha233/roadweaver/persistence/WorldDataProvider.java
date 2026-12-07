@@ -33,7 +33,6 @@ public abstract class WorldDataProvider {
     public abstract Map<Long, Long> getPlannedTileCenters(ServerLevel level);
     public abstract void setPlannedTileCenters(ServerLevel level, Map<Long, Long> centers);
 
-
     /**
      * 添加单个结构位置（幂等）
      */

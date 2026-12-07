@@ -1,28 +1,9 @@
-/* 文件职责：最优坡度剖面求解 —— 在「土方量」与「偏离原高」之间找最优折中。  *
- * ⚠ 待删（批1）：重制台账「纵断面与坡度」域。已被 pathlogic/profile/ProfileDpSolver 取代。
- *   删除条件（三条全满足才许删，见 HANDOFF.md 的删除判定）：
- *     ① pathlogic/profile 的 DP 内核有独立测试且全绿；
- *     ② 本类零外部引用（全模块扫描，含 fabric/api 与 JSON）；
- *     ③ 删完回归仍全绿。
- *   现状（2026-11-14）：DP 已是默认，本类只剩「显式
- *   -Droadweaver.profileSolver=legacy」与「玩家关掉坡度限制」两条入口。
- */
+/* 文件职责：按挖填预算优化地表纵坡，供连续调坡与候选求解复用。 */
 
 package net.shiroha233.roadweaver.pathlogic.grade;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import net.minecraft.core.BlockPos;
-import static net.shiroha233.roadweaver.pathlogic.grade.GradeOptimizer.*;
-import net.shiroha233.roadweaver.config.ConfigService;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.Arrays;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
-// 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner.*;
 import static net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer.*;
 
@@ -43,8 +24,6 @@ import static net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer.
  * （已有路口、水面、桥头）。DP 只在锚点之间求解 —— 越过锚点就等于
  * 把相邻路段的高程改掉，那是另一条路的事。</p>
  *
- * <p>本类是从 1298 行的 {@code RoadGradePlanner} 里<b>纯搬迁</b>出来的，
- * 代价函数与约束一字未改（含缩进）。</p>
  */
 public final class GradeOptimizer {
     public static int[] solveOptimalGradeProfile(int[] targetY,
@@ -53,8 +32,9 @@ public final class GradeOptimizer {
         return solveOptimalGradeProfile(targetY, splitMask, maxStepPerTwoSegments, null);
     }
 
-    /** 洞身偏离期望高度按对称代价求解，避免填方惩罚反向鼓励洞口台阶。
- *
+    /**
+     * 在固定分段边界间求最小挖填代价的坡面。
+     *
      * @param flatCostMask 洞身站点：偏离期望高度按对称单价计费（上/下同价），
      *                     否则"洞顶高于洞身"会被当成昂贵填方，洞口坡道反而比台阶更贵。
      */
@@ -65,8 +45,9 @@ public final class GradeOptimizer {
         return solveOptimalGradeProfile(targetY, splitMask, maxStepPerTwoSegments, flatCostMask, null);
     }
 
-    /** 允许以真实水平站距限制坡度；未提供时保留按站号计的兼容行为。
- *
+    /**
+     * 按真实站距和分段边界求最优连续坡面。
+     *
      * @param stationSpacing 相邻站真实距离（索引 i 是 i-1→i 的距离；{@code null} = 按站号计）
      */
     public static int[] solveOptimalGradeProfile(int[] targetY,
@@ -206,15 +187,7 @@ public final class GradeOptimizer {
         return fill <= 2 ? fill * 3 : 6 + (fill - 2) * 10;
     }
 
-    /** 双向坡限内能以普通挖方穿越的山段不升级隧道，候选判据须与最终坡限一致。
- *
-     * True when the mountain run between the two anchors can be crossed by an
-     * ordinary surface cut: the slope-limited terrain-following profile stays
-     * within the short-grade cut budget ({@link #TUNNEL_SURFACE_CUT_BUDGET}).
-     * The bidirectional slope-clamped propagation mirrors
-     * {@code enforceContinuousSlope} so the feasibility check cannot accept a
-     * surface profile that the final grade pass would reject.
-     */
+    /** 判断贴地坡面能否在明挖预算内完成。 */
     public static boolean surfaceCutFeasible(int[] terrain, boolean[] crossing,
                                               int leftAnchor, int rightAnchor,
                                               int maxStepPerTwoSegments,

@@ -608,7 +608,6 @@ public final class RouteMapRenderer {
         g.drawString(font, state.heightInputText() + "_", x + 50, y + 6, 0xFFFFEE88, false);
     }
 
-
     /**
      * 世界内编辑模式的 HUD（★ 2026-09-25 改为**左侧竖排**，可用按键/按钮开关）。
      *

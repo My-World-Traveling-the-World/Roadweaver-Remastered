@@ -12,16 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 0.9.062（④）：局部搜索返回 {@code null} 时保留原候选。
- *
- * <p><b>病灶。</b>{@code AccurateGradeRepairPlanner} 里 {@code candidate = findLocalRoute(...)} 把
- * {@code null} 直接盖上去 —— 调用前那条候选被静默吞掉。随后只剩 {@code forceSmoothHeightWindow}
- * 兜底，兜不住就整窗 {@code return null}：坡度/结构冲突原样留在路上，日志里一个字都没有。
- * 表现是"这条路就是没修好"，而排查时连"试过哪几档、哪一档没找到路"都查不到。</p>
- *
- * <p><b>本用例钉三件事：</b>①{@code null} 时返回的是<b>同一个对象</b>（不是复制、不是空列表），
- * 逐元素 {@code assertSame}；②计数（日志）+1；③真的找到路时照旧替换、且不计数
- * —— 不许把这条保护做成"永远不会被覆盖"。</p>
+ * 局部搜索失败时保留同一原候选并增加诊断计数，成功时交付新候选且保持失败计数。
  */
 final class RepairNullKeepsCandidateTest {
 

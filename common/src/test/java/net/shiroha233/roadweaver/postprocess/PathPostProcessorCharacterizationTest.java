@@ -58,7 +58,7 @@ class PathPostProcessorCharacterizationTest {
         return Math.hypot(b.getX() - a.getX(), b.getZ() - a.getZ());
     }
 
-    // ── deriveGridStep ─────────────────────────────────────────
+    // 网格步长推导。
 
     @Test
     void deriveGridStepReadsTheSmallestSegment() {
@@ -78,7 +78,7 @@ class PathPostProcessorCharacterizationTest {
         assertEquals(8, PathPostProcessor.deriveGridStep(same));
     }
 
-    // ── simplifyPath ───────────────────────────────────────────
+    // 路径简化。
 
     @Test
     void simplifyPathCollapsesACollinearRunToItsEndpoints() {
@@ -119,7 +119,7 @@ class PathPostProcessorCharacterizationTest {
         assertEquals(2, PathPostProcessor.simplifyPath(two, 8).size());
     }
 
-    // ── relax ──────────────────────────────────────────────────
+    // 路径松弛。
 
     @Test
     void relaxLeavesAStraightLineByteIdentical() {
@@ -192,7 +192,7 @@ class PathPostProcessorCharacterizationTest {
         }
     }
 
-    // ── straightenBridgeRuns ───────────────────────────────────
+    // 桥段拉直。
 
     @Test
     void straightenBridgeRunsInterpolatesTheBridgeRunBetweenItsNeighbours() {
@@ -234,7 +234,7 @@ class PathPostProcessorCharacterizationTest {
         assertEquals(input, BridgeMaskTool.straightenBridgeRuns(input, null));
     }
 
-    // ── densifyControlPoints ───────────────────────────────────
+    // 控制点加密。
 
     @Test
     void densifyControlPointsSplitsALongSegment() {
@@ -285,7 +285,7 @@ class PathPostProcessorCharacterizationTest {
         assertEquals(new BlockPos(80, 70, 0), densified.points().get(1));
     }
 
-    // ── generateSplinePoints ───────────────────────────────────
+    // 样条点生成。
 
     @Test
     void generateSplinePointsKeepsACollinearPolylineCollinear() {

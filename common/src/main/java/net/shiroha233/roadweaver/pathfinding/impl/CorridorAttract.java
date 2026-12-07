@@ -90,8 +90,6 @@ public final class CorridorAttract {
         }
     }
 
-
-
     /** 升序排列的量化格 key（{@code cx} 在高 32 位、{@code cz} 在低 32 位）。 */
     private final long[] cells;
     /** 优惠带半径（格），构造时固定。 */
@@ -142,10 +140,7 @@ public final class CorridorAttract {
     }
 
     /**
-     * True when this cell is discounted: 命中返回折扣系数，未命中<b>严格</b>返回 {@code 1.0D}。
-     *
-     * <p>未命中必须逐位返回 1.0：调用方用 {@code factor != 1.0D} 决定是否做乘法，
-     * 只要漏掉这一条，「关掉机制」就不再等于「回到今天的行为」。</p>
+     * 命中走廊时返回折扣系数，未命中精确返回1.0，使关闭吸引后保持原代价。
      */
     public double factorAt(int x, int z) {
         if (cells.length == 0) return 1.0D;

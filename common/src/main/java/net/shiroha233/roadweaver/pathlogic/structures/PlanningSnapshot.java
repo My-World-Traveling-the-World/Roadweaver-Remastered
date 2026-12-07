@@ -1,8 +1,6 @@
 /* 文件职责：结构避让的规划快照 —— 哪些结构盒会挡路、哪些端点归属者要豁免。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import it.unimi.dsi.fastutil.longs.LongSet;
@@ -235,13 +233,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         return blocks(pos, 0);
     }
 
-    /** 普通避让排除所属端点结构；端点裁切反向只查所属结构内已解码真实建筑。
- *
-     * Endpoint structures are excluded from ordinary avoidance so a road
-     * can reach them. Endpoint trimming needs the opposite query: only a
-     * decoded real building inside an endpoint structure should stop the
-     * final approach.
-     */
+    /** 仅确认端点实物建筑的平面占用。 */
     boolean blocksEndpointBuildingFootprint(BlockPos pos) {
         if (pos == null) return false;
         int minY = pos.getY() - CONSTRUCTION_BELOW;
@@ -353,9 +345,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                 if (owned == null) continue;
                 FallingCapOccupancy occupancy = owned.fallingCapOccupancyAt(x, y, z);
                 if (ownsEndpoint(owned.owner())) {
-                    // Endpoint structures are allowed to be modified, but
-                    // an untouched solid voxel still physically stops the
-                    // runtime falling-column scan.
+                    // 端点结构虽允许修改，未挖除实块仍会阻挡运行期落柱扫描。
+
                     solidStop |= occupancy == FallingCapOccupancy.SOLID;
                     continue;
                 }
@@ -375,12 +366,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         for (OwnedStructureBox owned : candidates) {
             if (owned == null || ownsEndpoint(owned.owner())) continue;
             if (forcedVerticalOwners.contains(owned.owner())) {
-                // A forced-vertical obstacle blocks every band that can
-                // reach its box. A band entirely below the box floor (an
-                // underground tunnel passing under a surface structure)
-                // only has to clear the foundation, which the ordinary
-                // band-overlap test already guarantees; it must not be
-                // hard-rerouted by the footprint (task 6).
+                // 强制竖向障碍阻挡与建筑盒相交的高度带；完全从基础下方通过的隧道仍按普通高度重叠判定。
+
                 BoundingBox box = owned.box();
                 if (box != null && maxY >= box.minY()
                         && owned.intersects(x, z, box.minY(), box.maxY(), horizontalRadius)) {
@@ -401,9 +388,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         for (OwnedStructureBox owned : candidates) {
             if (ownsEndpoint(owned.owner())) continue;
             if (forcedVerticalOwners.contains(owned.owner())) {
-                // Same underground-pass rule as findCollision: a band lying
-                // entirely below the structure floor is judged by the
-                // ordinary band overlap, not by the full footprint.
+                // 与碰撞查询一致，建筑下方的隧道按高度带重叠判定。
+
                 BoundingBox box = owned.box();
                 if (box != null && maxY >= box.minY()
                         && owned.intersects(x, z, box.minY(), box.maxY(), horizontalRadius)
@@ -521,17 +507,14 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         List<OwnedStructureBox> lastVillage = endpointVillageBoxes(
                 closestEndpoint(connection, lastCenter, false));
 
-        // Land each end at the structure-boundary interaction point: the
-        // first station that exits the village's aggregate bounding box.
-        // This stops the road at the village edge instead of running to its
-        // centre (which drove tunnels into the mountain and flattened the
-        // terrain inside the village).
+        // 两端落在离开结构整体包围盒的首站，避免道路深入村庄中心形成穿山洞或大面积整地。
+
         int first = firstOutsideVillageBox(segments, firstVillage, true);
         int last = firstOutsideVillageBox(segments, lastVillage, false);
         VillageBuildingCollision firstCollision = null;
         VillageBuildingCollision lastCollision = null;
-        // Prefer landing at the structure boundary. Only fall back to the
-        // first real building when the road never leaves the boundary box.
+        // 优先在结构边界接路，仅在路径始终未离开包围盒时回退到首个实物建筑。
+
         if (first < 0) {
             firstCollision = firstVillageBuildingCollision(
                     segments, 0, 1, firstVillage);

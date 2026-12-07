@@ -24,13 +24,7 @@ final class RoadTerrainClassifier {
         return classifyRoute(path, terrain, null);
     }
 
-    /** 河流实际改道后仍识别活水道，不能只依赖原生river群系。
- *
-     * Route classification with an optional Streams session. A rerouted
-     * Streams channel often leaves the vanilla river biome, so routes that
-     * cross the live channel must still count as RIVER and resolve the route
-     * tendency to BRIDGE_FIRST ("bridge first, then tunnel").
-     */
+    /** 河流实际改道后仍识别活水道，不能只依赖原生river群系。 */
     static Map<RoadTerrainType, Integer> classifyRoute(List<BlockPos> path,
                                                         PathTerrainField terrain,
                                                         StreamsReflowingCompat.SamplingSession streams) {

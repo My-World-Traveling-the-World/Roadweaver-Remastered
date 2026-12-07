@@ -20,7 +20,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.*;
 
-
 import java.util.function.IntPredicate;
 
 final class FrozenConstructionStationWork {
@@ -57,9 +56,8 @@ final class FrozenConstructionStationWork {
         boolean[] constructionRefused=new boolean[segments.size()];
         for (int localIndex = 0; localIndex < slice.segmentCount(); localIndex++) {
             int i = slice.segmentIndexAt(localIndex);
-            // Shared stations are navigation data for this later road only.
-            // The owner road is solely responsible for pavement, clearing,
-            // bridge decks/piers, tunnels, and decorations at these stations.
+            // 共用站在后路中只保留导航信息，铺面、清理、桥墩、隧道及装饰均由所有者道路施工。
+
             if (spanMasks.networkReuseAt(i) || spanMasks.protectedGapAt(i)) continue;
             BlockPos middle = middlePositions.get(i);
             int segmentIndex = Math.max(0, Math.min(segments.size() - 2, i));
@@ -131,25 +129,16 @@ final class FrozenConstructionStationWork {
                         slice.isTunnelJunction(i), tunnel -> {
                     if (tunnel.blocked()) {
                         if (tunnel.protectedGap()) {
-                            // One genuinely hard-protected volume (confirmed
-                            // structure block, bedrock, block entity, reserved
-                            // trunk, sanctuary) stops excavation at exactly
-                            // this station. Skip it as an explicit protected
-                            // gap: the span keeps building as a tunnel around
-                            // it, the chunk completes, and the backfill loop
-                            // never retries it.
+                            // 确证的结构方块、基岩、方块实体、保留主干或保护区只阻止当前站开挖，记录保护缺口后继续其它洞段，避免对同一缺口反复补建。
+
                             LOGGER.warn("【隧道站点按保护缺口跳过，跨度仍保持隧道类型】 " + "RoadWeaver tunnel station skipped as PROTECTED_GAP road={} segment={} pos={} action=skip_station span_stays_tunnel",
                                     data != null && data.hasOwnerPair()
                                             ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown",
                                     i, middle);
                             return;
                         }
-                        // Task 4: a rejected tunnel must not leave the station
-                        // half-cleaned or unpaved. Seat the station back on the
-                        // terrain line and build it as an ordinary surface road
-                        // (surface-cut fallback); if even that fails the chunk
-                        // stays incomplete so the backfill pass retries, and
-                        // the ledger never records a half-built tunnel.
+                        // 洞段拒建后回落到地表普通路施工。地表方案也失败时保留区块未完成状态，后续补建继续重试，台账不能记录半截隧道完工。
+
                         BlockPos blockedCenter = seg.middlePos();
                         if (blockedCenter != null) {
                             int surfaceY = access.terrain( blockedCenter.getX(), blockedCenter.getZ());
@@ -183,9 +172,8 @@ final class FrozenConstructionStationWork {
                     if (!paved) {
                         if (refusals.containsKey(i)) constructionRefused[i] = true;
                         completed[0] = false;
-                        // Do not apply a tunnel shell after its road deck or
-                        // clearance preflight failed. That created orphaned
-                        // tunnel mouths/platforms and disconnected routes.
+                        // 铺面或净空预检失败时跳过洞壳，避免孤立洞口、平台和断路。
+
                         return;
                     }
                     access.apply(tunnel);
@@ -203,10 +191,8 @@ final class FrozenConstructionStationWork {
                 }
             }
 
-            // Bridge segments use the dedicated guardrail-lantern system.  Do
-            // not also run the normal road decoration planner here: doing so
-            // places tall roadside lamps on the deck (or below a water span)
-            // and duplicates the bridge lighting.
+            // 桥段使用专属护栏灯笼，避免普通路灯重复生成或落到水下。
+
             // T-24: 施工拒绝站不放路灯 —— 失败站没有任何路面,路灯会插进
             // 村庄/地形里(用户观察点 -523,144,-263 的密集路灯即来源于此)。
             if (centerOwned && !spanMasks.directCrossingAt(i) && !isBridge[i]

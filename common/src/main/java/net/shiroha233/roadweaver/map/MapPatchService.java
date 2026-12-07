@@ -1,16 +1,12 @@
 /* 文件职责：地图增量补丁的生成与应用。 */
 package net.shiroha233.roadweaver.map;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.client.map.data.MapSnapshotPatch;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.network.ServerMapPatchBridge;
@@ -164,8 +160,8 @@ public final class MapPatchService {
                 }
             }
         }
-        // A route can become entirely reused. Still send the removals so the
-        // client does not retain its earlier, pre-merge polyline.
+        // 整条路线都被共用时仍发送删除补丁，清除客户端保存的合并前折线。
+
         return new MapSnapshotPatch(List.of(), Map.of(), List.of(), roadPatches,
                 List.of(), List.of(), removedKeys);
     }

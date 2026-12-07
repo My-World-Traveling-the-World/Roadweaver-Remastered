@@ -1,8 +1,6 @@
 /* 文件职责：单个结构碎片的方块占位判定 —— 逐块分类成实心 / 杂物 / 会掉的块。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Mirror;
@@ -213,9 +211,8 @@ final class PieceOccupancy {
         Map<Long, Byte> blocks = occupied;
         if (!available || blocks == null) return null;
         List<AABB> shapes = collisionBoxes;
-        // A resolved template with no collision boxes is valid (for
-        // example foliage or decorative blocks) and must not fall back
-        // to whole-block occupancy.
+        // 已解析且碰撞盒为空的装饰模板有效，避免回退为整块占用。
+
         if (shapes != null) {
             AABB roadBox = new AABB(
                     x - horizontalRadius, minY, z - horizontalRadius,

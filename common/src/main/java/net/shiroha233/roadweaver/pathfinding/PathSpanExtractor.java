@@ -1,8 +1,6 @@
 /* 文件职责：从道路段中心线中提取桥梁与隧道跨度。 */
 package net.shiroha233.roadweaver.pathfinding;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -12,7 +10,6 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.tags.BiomeTags;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
@@ -21,17 +18,14 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.SplittableRandom;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWaterLike;
-import static net.shiroha233.roadweaver.pathfinding.UnderseaTunnelPlanner.*;
 import static net.shiroha233.roadweaver.pathfinding.FillBridgeExtender.*;
 import static net.shiroha233.roadweaver.pathfinding.SpanConflictResolver.*;
 import static net.shiroha233.roadweaver.pathfinding.TunnelFootprintSampler.*;
@@ -74,22 +68,12 @@ public final class PathSpanExtractor {
     static final int DRY_DEPRESSION_BANK_SEARCH_STATIONS = 32;
     /** 深干凹地禁止落回普通填方，避免在谷底堆出高填土墙。 */
     static final int DRY_DEPRESSION_FORCE_BRIDGE_DEPTH = 16;
-    /** 桥梁延至河流雕刻走廊的稳定岸边，避免桥端低岸被后续普通填方拒绝。
- *
-     * Streams distinguishes its wet channel from the wider terrain-carved
-     * corridor.  A persisted bridge must reach the latter's bank; otherwise a
-     * low bank station is later rejected as an unsafe ordinary-road fill.
-     */
+    /** 河道桥段允许合并的短陆地站间隔。 */
     static final int STREAMS_BRIDGE_CORRIDOR_GAP_SEGMENTS = 2;
 
     private PathSpanExtractor() {}
 
-    /** 偏桥模式放宽水跨越深度，其他模式保留原配置阈值。
- *
-     * Bridge-first lets every water crossing ignore the bridge depth
-     * threshold; other modes keep the configured depth. Public pure helper,
-     * exercised directly by the profile-mode regression.
-     */
+    /** 偏桥模式放宽水跨越深度，其他模式保留原配置阈值。 */
     public static int effectiveBridgeMinDepth(net.shiroha233.roadweaver.config.sub.PlanningConfig.TerrainProfileMode mode,
                                               int configuredMinDepth) {
         return mode == net.shiroha233.roadweaver.config.sub.PlanningConfig.TerrainProfileMode.BRIDGE_FIRST
@@ -229,12 +213,7 @@ public final class PathSpanExtractor {
         return segmentWaterSample(level, cache, terrain, accurate, samples, streams, station, 1, null).waterSurfaceY();
     }
 
-    /** 从最终目标剖面识别隧道，不能只用原始节点的Y跳变代替覆土。
- *
-     * Select tunnels from the final persisted road profile, rather than from
-     * raw path Y jumps.  A smoothed hillside route has no sharp jump, yet may
-     * still be buried deep enough to require a tunnel.
-     */
+    /** 从最终目标剖面识别隧道，不能只用原始节点的Y跳变代替覆土。 */
     public static List<RoadSpan> refineTunnelSpans(List<RoadSpan> existing,
                                                     List<RoadSegmentPlacement> segments,
                                                     List<Integer> targetY) {
@@ -605,7 +584,6 @@ public final class PathSpanExtractor {
         return sample != null && sample.worldSurfaceWg() > sample.oceanFloorWg();
     }
 
-
     /** 裁切或合流后从最终路线重建隧道跨度，避免旧端点失配。 */
     public static RoadData refineRoadTunnels(RoadData road,
                                              ServerLevel level,
@@ -613,9 +591,8 @@ public final class PathSpanExtractor {
         if (road == null || level == null || cache == null) return road;
         List<RoadSpan> refined = refineTunnelSpans(
                 road.spans(), road.roadSegmentList(), road.targetY(), level, cache);
-        // A junction rewrite can create a new dry depression after the first
-        // tunnel pass. Re-run the bounded final-grade classifier so the
-        // rewritten route cannot fall back to ordinary paving and leave a gap.
+        // 路口改写可能产生新的干洼地，重跑有界最终高程分类，避免普通施工逐站跳过后留下缺口。
+
         refined = refineFinalFillBridgeSpans(
                 refined, road.roadSegmentList(), road.targetY(), level, cache);
         if (refined.equals(road.spans())) return road;
@@ -623,7 +600,6 @@ public final class PathSpanExtractor {
                 road.roadSegmentList(), refined, road.targetY(),
                 road.ownerA2dKey(), road.ownerB2dKey());
     }
-
 
     /** 已分类物理跨度最后互斥归一，避免同站既桥又隧道。 */
     static void collectBridgeSpans(List<RoadSpan> spans,
@@ -856,13 +832,7 @@ public final class PathSpanExtractor {
         return Math.sqrt((double) dx * dx + (double) dz * dz);
     }
 
-    /** 稳定岸侧接近段可以重叠；桥拥有重叠站，短跨越须裁掉重叠而不能双重持久化。
- *
-     * Water ranges include stable bank approaches. Adjacent narrow and wide
-     * water ranges can therefore overlap by one or more stations even though
-     * the water itself does not. A bridge owns that overlap; trim the smaller
-     * crossing instead of persisting two physical span types for one station.
-     */
+    /** 稳定岸侧接近段可以重叠；桥拥有重叠站，短跨越须裁掉重叠而不能双重持久化。 */
     static void appendNormalizedWaterSpan(List<RoadSpan> spans,
                                                   List<BlockPos> centers,
                                                   int waterStart,
@@ -908,8 +878,8 @@ public final class PathSpanExtractor {
             return;
         }
 
-        // A narrow crossing arriving after a bridge is clipped to the bridge
-        // boundary. If it is fully covered, no ROAD_CROSSING span is emitted.
+        // 后到的短跨按桥边界裁切，完全被桥覆盖时不再输出重复过路跨度。
+
         List<int[]> remaining = new ArrayList<>();
         remaining.add(new int[]{start, end});
         for (RoadSpan existing : spans) {
@@ -974,12 +944,7 @@ public final class PathSpanExtractor {
         return pos == null ? Long.MIN_VALUE : ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
     }
 
-    /** 干凹地桥判据按完整路面最低支撑列的填方深度计算，与普通填方上限分离。
- *
-     * A dry depression only becomes a bridge/crossing once the required fill
-     * above its lowest footprint column reaches this depth. Independent of the
-     * ordinary fill limit: shallow depressions are graded, deep ones bridged.
-     */
+    /** 干凹地桥判据按完整路面最低支撑列的填方深度计算，与普通填方上限分离。 */
     static int dryDepressionBridgeDepth() {
         try {
             return Math.max(2, Math.min(16,

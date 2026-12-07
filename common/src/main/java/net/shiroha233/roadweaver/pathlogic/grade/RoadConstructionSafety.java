@@ -13,8 +13,6 @@ package net.shiroha233.roadweaver.pathlogic.grade;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionGround;
 
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import net.shiroha233.roadweaver.config.ModConfig;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
@@ -46,12 +44,7 @@ public final class RoadConstructionSafety {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     public static final int MAX_CUT_DEPTH = 5;
     /**
-     * 路堤（向上填）的单站上限。
-     *
-     * <p>A continuous open road may absorb a short 6-8 block hillside pass.</p>
-     *
-     * <p>0.9.087 起这个值<b>只管填方</b>。挖方另有一条更宽的线
-     * {@link #MAX_LOCAL_CENTER_CUT_DEPTH} —— 理由见那里的注释。</p>
+     * 普通路堤单站填方上限，允许短程山坡填筑；挖方另用MAX_LOCAL_CENTER_CUT_DEPTH。
      */
     public static final int MAX_LOCAL_CENTER_GRADE_DEPTH = 8;
     /**
@@ -165,7 +158,6 @@ public final class RoadConstructionSafety {
         return result;
     }
 
-
     /** 普通路面按可施工地形限幅；完整预检通过的隧道使用独立剖面。 */
     public static int clampTargetHeight(WorldGenLevel world, int x, int z, int plannedY) {
         int terrainY = terrainHeight(world, x, z);
@@ -209,7 +201,7 @@ public final class RoadConstructionSafety {
                 : sorted[middle];
     }
 
-    /** 铺材前限制挖填量，避免局部列绕过路基预算。 */
+    /** 原始中心列决定既有5/8格侧填许可，实地逐列预检和当前块写入仍按现状执行。 */
     public static GradePreparation prepareRoadGrade(WorldGenLevel world, RoadData road,
             BlockPos center, List<BlockPos> positions, int[] profile, int[] terrain) {
         return prepareRoadGrade(world, road, center, positions, profile, terrain, null);
@@ -234,9 +226,8 @@ public final class RoadConstructionSafety {
         if (centerIndex < 0) {
             return GradePreparation.failure("missing-center-column", center, 0);
         }
-        // Wall columns are a construction veto for their own cut/fill only. They must not change the
-        // shared centre depth: doing that used to turn an allowed 6..8 block side fill into
-        // fill-too-deep and reject the whole station (0.8.461 regression).
+        // 长城列仅阻止自身挖填，其深度不参与其它路列的填方上限判定。
+
         boolean[] wallColumn = new boolean[positions.size()];
         if (GreatWallRoadGuard.isAvailable()) {
             for (int i = 0; i < positions.size(); i++) {
@@ -260,14 +251,11 @@ public final class RoadConstructionSafety {
             allowanceCutDepth = originalExtended ? originalCut : 0;
             allowanceFillDepth = originalExtended ? originalFill : 0;
         }
-        // The route planner has already selected the longitudinal grade. A
-        // short six-to-eight-block cut/fill on an otherwise ordinary surface
-        // road is a construction pass, not a route failure. The old neighbor
-        // target check rejected valid continuous slopes whenever the sampled
-        // station spacing or a repaired profile differed by one extra block.
+        // 规划已确定纵坡，预算内的短程挖填由施工完成，避免用邻站高度再次拒绝可通的连续坡面。
+
         boolean extendedCenterGrade = isExtendedCenterGrade(allowanceCutDepth, allowanceFillDepth);
-        // A wall centre is a construction boundary, not a route failure. Its own depth must not
-        // make an ordinary side column fail the whole station.
+        // 长城中心列作为施工边界，避免其深度拖累普通侧列。
+
         int stationCenterCutDepth = wallColumn[centerIndex] ? 0 : allowanceCutDepth;
         int stationCenterFillDepth = wallColumn[centerIndex] ? 0 : allowanceFillDepth;
         if (!wallColumn[centerIndex]
@@ -284,17 +272,16 @@ public final class RoadConstructionSafety {
         for (int i = 0; i < positions.size(); i++) {
             BlockPos column = positions.get(i);
             if (column == null) return GradePreparation.failure("missing-column", null, 0);
-            // The wall owns this column. Leave it completely alone: no cut, no fill, no rejection.
+            // 该列归长城所有，保留原状并继续处理其它列。
             if (wallColumn[i]) continue;
-            // Water and culvert columns keep their existing crossing behavior.
+            // 水域与涵洞列沿用各自的跨水施工规则。
             if (hasWatercourseNearby(world, column)) continue;
             int target = profile[i];
             int original = terrain[i];
             BlockPos construction = new BlockPos(column.getX(), target, column.getZ());
             BlockPos roadBlock = construction.below();
-            // A decoded structure block is a construction gap, not a route
-            // failure.  Leave the whole column untouched and let neighboring
-            // columns continue paving.
+            // 已解析的建筑实块保留为施工缺口，邻列继续铺筑。
+
             if (isVerifiedPreparedStructureBlock(world, roadBlock, road)
                     || isVerifiedPreparedStructureBlock(world, construction, road)) {
                 continue;
@@ -354,9 +341,8 @@ public final class RoadConstructionSafety {
             int original = terrain[i];
             BlockPos construction = new BlockPos(column.getX(), target, column.getZ());
             if (isProtectedPreparedBlock(world, construction.below(), road)) continue;
-            // Structure avoidance is resolved during planning.  Repeating the
-            // asynchronous lookup here used to turn an approved route into
-            // single-column holes while the cache was still warming up.
+            // 结构避让在规划阶段完成，施工阶段重复异步查询会因缓存尚未就绪制造单列空洞。
+
             if (original > target) {
                 clearColumn(world, road, column, target, original - 1, MAX_OPEN_CROSS_SECTION_CUT_DEPTH);
             } else if (original < target) {
@@ -445,10 +431,8 @@ public final class RoadConstructionSafety {
                 || centers == null || centers.isEmpty() || original == null) {
             return original;
         }
-        // Streams exposes its complete river plan before chunk decoration.
-        // PathSpanExtractor has already persisted those crossings, so growing
-        // ranges again from whichever chunk happens to generate first would
-        // make bridge endpoints and template coordinates nondeterministic.
+        // Streams完整河流计划已在装饰前参与跨度落盘，避免按首个生成区块重新扩桥造成端点和模板坐标漂移。
+
         if (StreamsReflowingCompat.isAvailable()) return original;
         boolean[] bridge = copyMask(original.isBridge(), centers.size());
         boolean[] skip = copyMask(original.skipSegments(), centers.size());
@@ -457,10 +441,8 @@ public final class RoadConstructionSafety {
         RuntimeBridgeKey key = runtimeBridgeKey(world, road, centers);
         List<RuntimeRange> detectedNow = new ArrayList<>();
         for (int i = 0; i < centers.size(); ) {
-            // A bridge already established at planning time must not be re-probed and re-grown by
-            // whichever chunk generates first: that made its range (and the template seed derived
-            // from its length) depend on chunk generation order, so the same bridge could pick
-            // different templates in different chunks. Keep the planned bridge as-is.
+            // 规划桥段保持固定，防止模板选择与桥长随区块生成顺序变化。
+
             if (original.isBridge()[i] || planned.directCrossingAt(i)) {
                 i++;
                 continue;
@@ -475,8 +457,8 @@ public final class RoadConstructionSafety {
                     && hasWatercourseAcrossRoad(world, centers, i + 1)) i++;
             int end = i;
             if (isShallowCulvertCrossing(world, centers, start, end)) {
-                // A narrow, shallow stream stays open beneath a short raised
-                // road deck.  Do not turn it into a bridge or fill its bed.
+                // 窄浅溪流从短抬高路面下通过，保留原河床。
+
                 i++;
                 continue;
             }
@@ -619,7 +601,6 @@ public final class RoadConstructionSafety {
         return isProtectedState(world.getBlockState(pos));
     }
 
-
     /** 外部路口只放宽对方端点结构归属，不放宽巨树、圣地、实体方块或硬保护。 */
     public static boolean isClearableExternalJunctionStructureBlock(
             WorldGenLevel world, BlockPos pos, RoadData road) {
@@ -707,9 +688,8 @@ public final class RoadConstructionSafety {
                 if (terrain > target) {
                     clearColumn(world, road, shoulder, target, terrain - 1, MAX_SHOULDER_DEPTH);
                 } else if (road == null || road.roadType() != 0) {
-                    // Artificial roads already have a filled pavement footprint.
-                    // Extending dirt beyond that footprint produced isolated
-                    // columns on steep slopes instead of a coherent shoulder.
+                    // 人工路按既定铺面范围施工，外扩泥土会在陡坡形成孤立立柱。
+
                     fillColumn(world, road, shoulder, terrain, target, MAX_SHOULDER_DEPTH, Blocks.DIRT.defaultBlockState());
                 }
             }
@@ -851,8 +831,6 @@ public final class RoadConstructionSafety {
         return new CrossSection(deepest, largestOverhead);
     }
 
-
-
     private static boolean hasWatercourseNearby(WorldGenLevel world, BlockPos pos) {
         return pos != null && hasSurfaceWaterNearby(pos.getX(), pos.getZ(),
                 (x, z) -> hasWaterSurface(world, new BlockPos(x, pos.getY(), z)));
@@ -889,7 +867,6 @@ public final class RoadConstructionSafety {
     private static int waterDepth(WorldGenLevel world, BlockPos pos) {
         return ConstructionWaterObservation.observe(world, pos).depth();
     }
-
 
     static boolean isProtectedState(BlockState state) {
         if (state.isAir()) return false;

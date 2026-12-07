@@ -60,13 +60,13 @@ public final class RouteChunkPreloader {
     //
     // 【要解决什么】
     // 0.8.391 起，预加载的**唯一自动触发点**是 RoadGenerationService 里
-    // `if (attempt.outcome().road() != null) { ... preloadRouteChunks(...) }`
+    // 实际生成得到道路后，再提交该手绘路线的区块预加载。
     // 那段。而它埋在一条 **4 跳异步**链路里：
     //
     //   ① worker 生成完成
     //   ② 主线程 executeOnMainThread 里取 RouteBuildRegistry.routeFor(conn)
     //   ③ RoadSnapService.snapAroundConnectionAsync 的 future
-    //   ④ future.whenComplete → executeOnMainThread(level, epoch, ...)
+    // 完成回调切到对应代次的服务端线程。
     //
     // ④ 的 wrapper 会在 `ThreadPoolManager.isEpoch(epoch)` 为假时**静默丢弃**
     // 整个动作 —— 不打任何日志。真机取证（2026-09-26）：
@@ -74,7 +74,7 @@ public final class RouteChunkPreloader {
     //   21:06:18 手绘路线已提交施工 route=9a711f3c 分段=4 新增连接=4
     //   21:06:23~27 applied player-route overrides ×4（路确实建好了）
     //   但**全日志 0 条「手绘路线预加载开始」**
-    //   顶上来的只有 loaded-chunk construction backfill: processed=8
+    // 仅普通加载块补建仍不足以完成手绘预加载请求。
     //
     // 也就是说：路建好了，但**区块强制加载一次都没跑**，玩家走过去仍是空地，
     // 只能靠被动回填每次 8 块地慢慢补。

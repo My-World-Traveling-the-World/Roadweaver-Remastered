@@ -6,10 +6,7 @@ import java.util.List;
 
 import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
 
-/**
- * Regression coverage for the hard upper bound used when nearby building
- * boxes form a daisy-chain.
- */
+/** 验证相邻建筑盒链式扩展时仍遵守局部窗口上界。 */
 public final class StructureClusterWindowTest {
     public static void main(String[] args) {
         List<BlockPos> path = List.of(new BlockPos(0, 64, 0), new BlockPos(50, 64, 0),

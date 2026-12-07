@@ -1,49 +1,24 @@
 /* 文件职责：端点走廊吸收与端点连接 —— 覆盖「副线整条落在主线走廊里」这类情形。 */
 package net.shiroha233.roadweaver.postprocess;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.MinecraftServer;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.map.MapPatchService;
-import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
-import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.runtime.RoadLifecycle;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
 import static net.shiroha233.roadweaver.postprocess.EndpointApproachConnector.*;
-import static net.shiroha233.roadweaver.postprocess.JunctionConnector.*;
 
 // 仍留在其它同包类里的常量、类型与工具。
 import static net.shiroha233.roadweaver.postprocess.RoadSnapService.*;
-import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
-import static net.shiroha233.roadweaver.postprocess.EndpointApproachConnector.*;
-import static net.shiroha233.roadweaver.postprocess.JunctionConnector.*;
 import static net.shiroha233.roadweaver.postprocess.JunctionTrimOps.*;
 
 /**
@@ -63,8 +38,6 @@ import static net.shiroha233.roadweaver.postprocess.JunctionTrimOps.*;
  * <p>三道全过才吸收。任何一道不过就走普通连接 —— <b>宁可多铺一条，也不吸收错</b>，
  * 因为吸收错的后果是两条路被合成一条，玩家看到路「消失」了一段。</p>
  *
- * <p>本类是从 1832 行的 {@code RoadSnapService} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class EndpointConnectOps {
     public static RoadData tryAbsorbEndpointCorridor(RoadData primary,
@@ -175,10 +148,8 @@ public final class EndpointConnectOps {
             return isTunnelJunctionPair(primary, primaryIndex, secondary, secondaryIndex)
                     && height <= MAX_TUNNEL_JUNCTION_GRADE_DELTA;
         }
-        // The connector between two road ends may rise at most one block per two blocks of run, which is the
-        // road's own grade limit. It used to allow one block per block - a 45-degree connector - and with a
-        // snap radius of twelve that accepted junctions twelve blocks apart in height, so two roads could
-        // meet in a cliff and neither side looked wrong on its own.
+        // 端点连接按水平里程限制坡度，每两格最多升高一格，避免大吸附半径接出陡崖。
+
         return ((height <= Math.max(1, distance / 2))
                 || isTunnelJunctionPair(primary, primaryIndex, secondary, secondaryIndex))
                 && !isSpecial(primaryBlocked, primaryIndex)
@@ -299,10 +270,8 @@ public final class EndpointConnectOps {
                     primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
         }
         if (junction != null && increasingTargets == null) {
-            // A spatial endpoint join has no snap-target monotonicity array.
-            // Anchor construction tries both directions, so a neutral default
-            // is sufficient and prevents a valid height-normalized junction
-            // from being rejected only because it was discovered spatially.
+            // 空间发现的接点没有吸附目标单调数组，接坡会尝试两个方向，使用中性默认即可。
+
             increasingTargets = Boolean.TRUE;
         }
         if (junction == null || increasingTargets == null) {
@@ -370,33 +339,31 @@ public final class EndpointConnectOps {
         }
 
         if (tunnelGradeJoin) {
-            // Pick the lower tunnel before the generic anchor alignment. The
-            // generic routine is allowed to raise a normal road, but it must
-            // never raise the low side of a tunnel junction.
+            // 洞内接驳先选低位剖面，再做通用锚点对齐，防止通用抬高操作抬起低侧隧道。
+
             alignJunctionToLowerTunnelGrade(connectedY, anchorFrom, anchorTo, sharedAtStart,
                     anchor.segments().size());
         } else if (oneSidedTunnelJoin) {
             boolean primaryTunnel = isTunnelAt(primary, junction.primaryIndex());
             boolean secondaryTunnel = isTunnelAt(secondary, junction.secondaryIndex());
             if (!primaryTunnel && secondaryTunnel) {
-                // Keep the ordinary donor corridor at its surface height and
-                // raise the tunnel branch into a portal transition.
+                // 普通主路以其地表高度为准，将支洞抬到开放洞口过渡。
+
                 alignSecondaryGradeToAnchor(connectedY, anchorFrom, anchorTo, sharedAtStart);
             } else {
-                // A tunnel donor remains authoritative; the existing owner
-                // lowering pass will propagate this lower junction grade.
+                // 隧道主路作为高程所有者，由主路降高步骤传播本次较低接点。
+
                 alignJunctionToLowerTunnelGrade(connectedY, anchorFrom, anchorTo, sharedAtStart,
                         anchor.segments().size());
             }
         } else if (heightTransitionJoin) {
-            // Ordinary roads with a large elevation mismatch use the same
-            // bounded lower-grade transition, but remain a normal junction.
+            // 普通路有较大高差时也用有界低位过渡，类型仍为普通路口。
+
             alignJunctionToLowerTunnelGrade(connectedY, anchorFrom, anchorTo, sharedAtStart,
                     anchor.segments().size());
         }
-        // Tunnel junction grading is handled by the lower-grade routine below.
-        // The generic secondary alignment may raise the low branch while it
-        // tries to meet the old high anchor, which defeats the junction rule.
+        // 隧道路口由低位接坡处理，通用次路对齐会抬起低支洞，不能重复应用。
+
         if (!gradeJoin) {
             alignSecondaryGradeToAnchor(connectedY, anchorFrom, anchorTo, sharedAtStart);
         }

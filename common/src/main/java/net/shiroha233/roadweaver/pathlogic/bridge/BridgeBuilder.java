@@ -281,16 +281,7 @@ public final class BridgeBuilder {
         });
     }
 
-    /** 在桥面及其上方检查水体，识别淹没或排水空腔中的桥站，避免水下走廊两端开口。
- *
-     * Whether this deck station sits under water rather than in open air.
-     *
-     * <p>Sampled at the deck itself and just above it. A station whose own block is already
-     * wet is clearly submerged; a station in a drained pocket under a flooded column is
-     * treated as submerged too, because the vault is what keeps the sea out. Checking only
-     * the deck block would leave the first and last stations of a crossing open, and checking
-     * too high would glaze a deck that merely passes under an arch.</p>
-     */
+    /** 在桥面及其上方检查水体，识别淹没或排水空腔中的桥站，避免水下走廊两端开口。 */
     private static boolean isSubmerged(WorldGenLevel world, RoadSegmentPlacement seg, int deckBlockY,
                                       BridgeSegmentPlanner.Context context) {
         for (BlockPos pos : seg.positions()) {
@@ -333,13 +324,7 @@ public final class BridgeBuilder {
         return Math.max(0.0D, Math.min(1.0D, frame.globalT));
     }
 
-    /** 灯从圆拱中心悬挂，复用桥灯间隔，保持水上与水下节奏一致。
- *
-     * Hanging lights along the corridor centre, on the same interval the bridge uses.
-     *
-     * <p>Reuses the bridge light spacing so a crossing does not change rhythm when it becomes
-     * submerged, and hangs each lantern from the crown so it lights the tube from above.</p>
-     */
+    /** 沿持久道路里程布置周期桥灯，保持跨块间距一致。 */
     private static void placeCorridorLights(WorldGenLevel world,
                                             RoadData road,
                                             int deckBlockY,
@@ -360,7 +345,7 @@ public final class BridgeBuilder {
         } else {
             distance = Math.abs(middle.getX()) + Math.abs(middle.getZ());
         }
-        // Half-open interval, so exactly one station claims each spacing window.
+        // 采用半开间隔，使每个周期位置仅归属一个站点。
         if (Math.floor(distance / interval) == Math.floor((distance - 1.0D) / interval)) return;
         BlockPos lamp = new BlockPos(middle.getX(), deckBlockY + roofRise - 1, middle.getZ());
         // 受保护的顶板可能没能落块。没有实际玻璃支撑时不要生成会掉下来的悬灯。
@@ -451,20 +436,15 @@ public final class BridgeBuilder {
             Line.Frame frame = geometryLine.getFrame(new Vec3(middle.getX() + 0.5D, deckBlockY,
                     middle.getZ() + 0.5D));
             double distance = Math.max(0.0D, Math.min(length, frame.globalT * length));
-            // Claim the span interval this station owns instead of matching
-            // one multiple of the interval: stations are about one block
-            // apart, so each station covers [distance - half,
-            // distance + half] and every 16-block span point across the whole
-            // bridge is claimed by exactly one station. Matching a single
-            // multiple lit short bridges only at their two landings.
+            // 站点认领以自身为中心的距离区间，使桥身周期位置各被认领一次，短桥也能覆盖中部。
+
             double half = stationSpacingBlocks(middle, prev, next) * 0.5D;
             long lowest = (long) Math.ceil((distance - half) / interval);
             long highest = (long) Math.floor((distance + half) / interval);
             if (lowest > highest) return null;
         } else if (Math.floorMod(segmentIndex, interval) != 0) {
-            // Legacy callers do not provide the complete bridge line. Keep a
-            // deterministic block-scale fallback instead of the old every-2
-            // segment rule.
+            // 旧调用缺少完整桥线时，按方块距离确定稳定周期。
+
             return null;
         }
         int[] range = edgeProjectionRange(seg, prev, next);
@@ -483,12 +463,7 @@ public final class BridgeBuilder {
         return center == null ? null : new BlockPos(center.getX(), deckBlockY, center.getZ());
     }
 
-    /** 站点拥有邻站中点之间的里程窗口，避免相邻站同时认领同一灯位。
- *
-     * Local station spacing in blocks. A station owns the interval between the
-     * midpoints to its neighbours, so the claim window is half of the distance
-     * to the nearest neighbour. prev/next are two stations away.
-     */
+    /** 站点拥有邻站中点之间的里程窗口，避免相邻站同时认领同一灯位。 */
     private static double stationSpacingBlocks(BlockPos middle, BlockPos prev, BlockPos next) {
         double forward = horizontalDistance(middle, next);
         double backward = horizontalDistance(middle, prev);
@@ -496,8 +471,8 @@ public final class BridgeBuilder {
         if (forward > 0.0D) spacing = Math.min(spacing, forward);
         if (backward > 0.0D) spacing = Math.min(spacing, backward);
         if (spacing == Double.MAX_VALUE) return 1.0D;
-        // prev/next are +-2 stations, and a station is never closer than one
-        // block to the next one in the persisted route.
+        // 前后样本间隔两个站点，存档相邻站点距离至少一格。
+
         return Math.max(1.0D, spacing * 0.5D);
     }
 
@@ -653,10 +628,8 @@ public final class BridgeBuilder {
     }
 
     private static int edgeProjection(BlockPos pos, BlockPos prev, BlockPos next) {
-        // Project pos onto the axis perpendicular to the road direction. The old code reduced
-        // dx/dz to their sign (-1/0/1), which pinned the normal to a fixed 45 degree direction
-        // for any diagonal road, misclassifying width slots and misplacing deck, piers and rails.
-        // Use the true unit normal and scale by 256 so widthSlot keeps fixed-point precision.
+        // 使用道路真实单位法向并放大256倍保留定点精度，避免斜路统一按四十五度错分宽度槽位。
+
         double dx = next.getX() - prev.getX();
         double dz = next.getZ() - prev.getZ();
         double len = Math.sqrt(dx * dx + dz * dz);

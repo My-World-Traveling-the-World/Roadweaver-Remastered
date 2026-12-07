@@ -1,9 +1,6 @@
 /* 文件职责：隔离两轮粗路径子任务的提交边界，保留独立工作池和原 Future 等待契约。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.runtime.BackgroundCpuWork;
-
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -17,6 +14,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+
+import net.shiroha233.roadweaver.runtime.BackgroundCpuWork;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 final class CoarsePathTasks {
     // INITIAL 父任务等待独立粗搜池，避免超时打断精采并行流所用的公共线程。
@@ -85,17 +86,18 @@ final class CoarsePathTasks {
                     // 保留旧并行等待入口的中断标记。停服和换世界始终结束全批。
                     if (parallelWait) Thread.currentThread().interrupt();
                     throw cancelled;
+                } catch (ExecutionException failure) {
+                    TaskFailures.rethrowIfCancelledOrFatal(failure);
+                    org.slf4j.LoggerFactory.getLogger("roadweaver").warn(
+                            "【单条粗路径搜索失败，继续收集其它路线】 connection={}",
+                            entry.getKey(), TaskFailures.unwrap(failure));
                 }
             }
         } catch (InterruptedException interrupted) {
             cancelAll(futures);
             Thread.currentThread().interrupt();
             throw new CancellationException("coarse planning interrupted");
-        } catch (ExecutionException execution) {
-            cancelAll(futures);
-            if (execution.getCause() instanceof CancellationException cancelled) throw cancelled;
-            throw new IllegalStateException("coarse path planning failed", execution.getCause());
-        } catch (CancellationException cancelled) {
+        } catch (CancellationException | Error cancelled) {
             cancelAll(futures);
             throw cancelled;
         }

@@ -13,13 +13,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PathCorridorBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 
 record PredictedCandidateKey(long chunkKey, Holder<StructureSet> structureSet) {
 }

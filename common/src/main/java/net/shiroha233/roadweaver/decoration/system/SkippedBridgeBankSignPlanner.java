@@ -7,7 +7,6 @@ import net.minecraft.core.Vec3i;
 import net.minecraft.world.level.WorldGenLevel;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.decoration.types.SeaQuestionSignDecoration;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 
 import java.util.Set;
 

@@ -5,12 +5,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * Pins the height-aware coarse search trigger: it runs only when enabled and
- * either the route has an unbuildable transition or the profile is
- * TUNNEL_FIRST on a mountain-heavy route. Coarse planning passes
- * {@code tunnelFirst = (mode == TUNNEL_FIRST)}.
- */
+/** 验证高程感知粗搜索的开关，以及不可施工高差和山地主动隧道模式的触发条件。 */
 final class TerrainProfileModeSearchBehaviorTest {
 
     @Test

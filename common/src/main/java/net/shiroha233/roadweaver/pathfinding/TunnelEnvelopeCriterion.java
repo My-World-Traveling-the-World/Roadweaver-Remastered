@@ -318,7 +318,6 @@ public final class TunnelEnvelopeCriterion {
         return prominence;
     }
 
-
     /**
      * 输出一段 run，必要时按 {@link #MAX_TUNNEL_RUN_STATIONS} 切分并留
      * {@link #TUNNEL_WINDOW_STATIONS} 站天窗。

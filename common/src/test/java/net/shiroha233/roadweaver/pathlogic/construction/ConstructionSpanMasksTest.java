@@ -147,7 +147,6 @@ class ConstructionSpanMasksTest {
         } finally {pool.shutdownNow();assertTrue(pool.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS));}
     }
 
-
     @Test void unmatchedSpanCounterCountsEveryChunkEvenOnCacheHits() throws Exception {
         ConstructionSpanMasks.clear();var c=centers(16);var road=road(c,List.of(
                 new RoadSpan(new BlockPos(900,64,0),new BlockPos(950,64,0),SpanType.TUNNEL)));

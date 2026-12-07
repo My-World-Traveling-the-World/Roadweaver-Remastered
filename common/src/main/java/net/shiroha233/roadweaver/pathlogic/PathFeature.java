@@ -1,8 +1,6 @@
 /* 文件职责：实现普通道路的世界生成入口。 */
 package net.shiroha233.roadweaver.pathlogic;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import com.mojang.serialization.Codec;
 import net.minecraft.world.level.ChunkPos;
@@ -29,7 +27,6 @@ import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
 import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
 import net.shiroha233.roadweaver.pathlogic.construction.BridgeApproachVolumes;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.HeightProfileService;
@@ -138,20 +135,11 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 return plan.slices().isEmpty();
             }
             @Override public void emptyPlan() {
-                // A chunk that still lists road shards but compiles to an empty
-                // plan means the worldgen plan cache is stale or the compiler
-                // pruned the road here. This is the missing-construction case.
+                // 分片仍有道路而计划为空时记录指纹和跨度供核对。占地圆盘擦边或改线后也可能合法为空，实际缺站还须对照编译器的本地索引和掩码命中记录。
+
                 var shards = RoadShardStorage.queryChunk(server, currentChunk);
                 if (shards != null && !shards.isEmpty()) {
-                    // Task 4: shard archives cover the width-radius disc around
-                    // every station (RoadFootprint.addDisk), so a chunk touched
-                    // only by that disc — or by a corridor replanned elsewhere
-                    // since — compiles to an empty plan without being a gap.
-                    // A real gap shows up in the compiler's 'produced 0
-                    // localIndices' diagnostic with nonzero maskHits or
-                    // chunkIntersects=true. Those compiler-internal counters
-                    // are unavailable at this call site; the shard fingerprints
-                    // and span counts below identify the roads to cross-check.
+
                     // T-20C: 明细降级为 debug(仅在 debug 开启时承担指纹计算
                     // 成本),WARN 洪峰改为周期性一条聚合 INFO。
                     if (LOGGER.isDebugEnabled()) {
@@ -554,7 +542,6 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 segments, road.spans(), heights, road.ownerA2dKey(), road.ownerB2dKey());
     }
 
-
     /** T-20C: 每 60 秒至多一条聚合 INFO,替代原先每 chunk 一条的 WARN 洪峰。 */
     private static void logEmptyWorldgenPlanSummary() {
         long now = System.currentTimeMillis();
@@ -582,7 +569,6 @@ public class PathFeature extends Feature<PathFeatureConfig> {
     // 当前事务自己的缺口刷新仍复用已落块的站，外部替换后的站则要重新施工。
     private record ProcessedSegment(Object constructionVersion, int segmentIndex) {
     }
-
 
     private static int countMask(boolean[] mask) {
         if (mask == null) return 0;

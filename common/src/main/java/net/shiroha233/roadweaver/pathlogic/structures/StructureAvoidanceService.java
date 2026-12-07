@@ -1,8 +1,6 @@
 /* 文件职责：缓存已加载区块的结构边界，让路面铺设 worker 线程无需同步触发主线程 chunk 加载。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -37,24 +35,13 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
 import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PathCorridorBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 
 public final class StructureAvoidanceService {
     private StructureAvoidanceService() {}
 
-    /** 端点村庄的独立建筑部件保持有界归属组，避免其被误作沿路普通障碍。
- *
-     * Buildings belonging to the selected village endpoint can be emitted as
-     * separate verified pieces. Keep the endpoint protection group bounded so
-     * those pieces do not become ordinary mid-route obstacles.
-     */
+    /** 用于聚合村庄端点的邻近结构半径。 */
     static final int ENDPOINT_VILLAGE_GROUP_RADIUS_BLOCKS = 96;
     static final int ENDPOINT_PROTECTED_GAP_RADIUS_BLOCKS = 32;
 
@@ -72,10 +59,9 @@ public final class StructureAvoidanceService {
      */
     static final int VILLAGE_GAP_BELOW_TOLERANCE = 16;
     static final int PLANNING_CORRIDOR_RADIUS = 192;
-    /** 路径走廊结构 start 采集半径（chunk）。与 PLANNING_CORRIDOR_RADIUS
-     *  (192 格 = 12 chunk) 对齐：旧值 8（+margin=9 chunk=144 格）小于规划走廊，
-     *  U 型弯路绕开的沿途村庄 structure start chunk 距路径 >9 chunk 时被漏采，
-     *  导致 T-23 过路村庄避让失效、道路切村。 */
+    /**
+     * 结构起点采集半径与规划走廊对齐，覆盖弯路附近起始区块较远的村庄。
+     */
     static final int STRUCTURE_START_REACH_CHUNKS = 11;
     static final int PATH_CORRIDOR_MARGIN_CHUNKS = 1;
     static final int AVOIDANCE_PREDICTION_TILE_CHUNKS = 16;
@@ -91,20 +77,10 @@ public final class StructureAvoidanceService {
     static final int OBSTACLE_TILE_CACHE_CAPACITY = 8192;
     /** 限制所选结构原点与实际替换起点的位移，避免远处结构误认领端点。 */
     static final int ENDPOINT_REPLACEMENT_MATCH_BLOCKS = 24;
-    /** 模板部件归属修正只做近距离且唯一所有者匹配，不能滥用大范围候选半径。
- *
-     * A generated template piece can sit several blocks inside the selected
-     * structure origin. Keep this local and require a unique verified owner;
-     * this is not the broad candidate/replacement radius.
-     */
+    /** 模板部件归属修正只做近距离且唯一所有者匹配，不能滥用大范围候选半径。 */
     static final int ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS = 16;
     /** 关掉探针的口子（默认开）：探针每起点多一次群系取样，量完可以关。 */
     static final String BIOME_PROBE_PROPERTY = "roadweaver.biomePrefilterProbe";
-
-
-
-
-
 
     /** 一轮过滤超过这个条数就整体放弃（只告警），避免一次砍掉太多路。 */
     static final int UNKNOWN_ENDPOINT_FILTER_MAX_PER_ROUND = 4;
@@ -150,14 +126,7 @@ public final class StructureAvoidanceService {
     }
 
     /**
-     * E 阶段护栏：预筛前后 exactPieceBoxes 必须一致。
-     *
-     * <p>做法：对同一批候选起点分别按"预筛后"和"不预筛"精确解析一遍，比较盒子数量与
-     * owner 集合。不一致就<b>自动关闭预筛</b>并打警告
-     * {@code structure prefilter disabled: box count mismatch}，宁可慢，不可丢村庄。</p>
-     *
-     * <p>只在进程内第一次解析时跑一遍（{@link #PREFILTER_GUARD_RUN}），失败后永久关闭，
-     * 不进入常规路径。</p>
+     * 进程首次解析时比较预筛与完整解析的实物盒及所有者，出现差异则关闭预筛。
      */
     static void verifyPrefilterExactness(ServerLevel level, List<PreparedStartKey> starts) {
         if (!STRUCTURE_PREFILTER_ENABLED.get() || starts == null || starts.isEmpty()) return;
@@ -227,17 +196,11 @@ public final class StructureAvoidanceService {
         return PlanningSnapshotPreparation.preparePlanningSnapshotsOnServerThread(level, connections, timing, true);
     }
 
-    /** 为当前工作线程激活路线快照，离开作用域须恢复上一层，避免并发路线串扰。 */
+    /** 在当前线程激活连接快照，关闭作用域后恢复原上下文。 */
     public static PlanningScope activatePlanningSnapshot(ServerLevel level, StructureConnection connection) {
         return activatePlanningSnapshot(level, connection, 0);
     }
 
-    /** 终态宽度证明额外触列时临时扩张占地半径；作用域退出后恢复，不能永久放大后续路线。
- *
-     * Activates the immutable route snapshot with a temporary extra footprint
-     * radius. This is used only after exact post-processing proves that the
-     * rasterized road is one column wider than the center-path approximation.
-     */
     public static PlanningScope activatePlanningSnapshot(ServerLevel level,
                                                          StructureConnection connection,
                                                          int additionalRoadRadius) {
@@ -247,8 +210,9 @@ public final class StructureAvoidanceService {
         return PlanningSnapshotActivation.activate(selected, additionalRoadRadius);
     }
 
-    /** Returns true only for a verified structure piece intersecting the road construction band.
-     * <p>2026-11-15：实现搬到 {@link StructureAvoidanceCache}（本类贴线）；快照缺失会记警告。 */
+    /**
+     * 仅在已确认实物结构与道路施工高度带相交时返回真，缺快照由缓存层记录诊断。
+     */
     public static boolean shouldAvoidPlanning(BlockPos pos) {
         return StructureAvoidanceCache.shouldAvoidPlanning(pos);
     }
@@ -259,15 +223,15 @@ public final class StructureAvoidanceService {
     }
 
     /*
-     * 规划期建筑障碍强度。
-     *
-     * <p>{@link #PENALTY} 是历史行为：已验证建筑在 A* 里只是高代价，可以穿过，
-     * 剩下的冲突交给局部绕行/保护缺口兜底。{@link #HARD_BUILDINGS} 下 A* 不允许
-     * 穿过已验证建筑；{@link #HARD_BUILDINGS_AND_CLUSTERS} 还会把"村庄群"
-     * （同一结构的多栋建筑聚合成一个包围盒）整片挡掉。</p>
-     *
-     * <p>硬障碍必须配合"搜索失败自动降级"使用，否则可能整条路无解。</p>
-     */
+    * 规划期建筑障碍强度。
+    *
+    * <p>{@link #PENALTY} 是历史行为：已验证建筑在 A* 里只是高代价，可以穿过，
+    * 剩下的冲突交给局部绕行/保护缺口兜底。{@link #HARD_BUILDINGS} 下 A* 不允许
+    * 穿过已验证建筑；{@link #HARD_BUILDINGS_AND_CLUSTERS} 还会把"村庄群"
+    * （同一结构的多栋建筑聚合成一个包围盒）整片挡掉。</p>
+    *
+    * <p>硬障碍必须配合"搜索失败自动降级"使用，否则可能整条路无解。</p>
+    */
     /** 已打过「端点 owner 重映射/推断」日志的端点（0.9.023 / N-01 同族去重）。 */
     static final java.util.Set<String> ENDPOINT_OWNER_LOGGED =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -319,14 +283,7 @@ public final class StructureAvoidanceService {
         StructureAvoidanceCache.PLANNING_SNAPSHOTS.computeIfPresent(key, (ignored, snapshot) -> snapshot.forceVerticalOwner(owner));
     }
 
-    /** 最终施工体积含侧列与壳层；只有已确认非端点建筑冲突才可转换内部保护缺口。
- *
-     * Final construction validation uses the full road shoulder volume, so it
-     * can find a building block that the centre-line pass did not sample. The
-     * caller may convert that internal station into a protected gap, but only
-     * for a verified template building and never for a fallback box or an
-     * endpoint target.
-     */
+    /** 最终施工体积含侧列与壳层；只有已确认非端点建筑冲突才可转换内部保护缺口。 */
     public static boolean isVerifiedBuildingCollision(ServerLevel level,
                                                       StructureConnection connection,
                                                       StructureOwnerKey owner,
@@ -342,7 +299,6 @@ public final class StructureAvoidanceService {
                 && isVerifiedBuilding(owned)
                 && !snapshot.ownsEndpoint(owner);
     }
-
 
     static Throwable unwrapCompletionFailure(Throwable failure) {
         Throwable current = failure;
@@ -460,7 +416,6 @@ public final class StructureAvoidanceService {
                 : new RouteKey(level.dimension().location().toString(), level.getSeed(), second, first);
     }
 
-
     static BoundingBox encapsulate(BoundingBox left, BoundingBox right) {
         return new BoundingBox(
                 Math.min(left.minX(), right.minX()),
@@ -512,8 +467,6 @@ public final class StructureAvoidanceService {
         @Override
         void close();
     }
-
-
 
     static void requestMainThreadPreload(ServerLevel level, int cx, int cz, long key) {
         StructureAvoidanceCache.CHUNK_BBOX_CACHE.putIfAbsent(key, ChunkEntry.UNREADY);
@@ -613,12 +566,7 @@ public final class StructureAvoidanceService {
      */
     static final AtomicLong PREPARED_CACHE_EVICTIONS = new AtomicLong(0);
 
-    /** 保护按实际三维施工走廊相交判定，避免地下房间或空中结构仅因XZ相同拦路。
- *
-     * A road only avoids a structure when its actual construction corridor
-     * overlaps the piece.  Underground rooms and sky structures at the same
-     * X/Z no longer create a false road gap.
-     */
+    /** 保护按实际三维施工走廊相交判定，避免地下房间或空中结构仅因XZ相同拦路。 */
     static boolean intersectsConstructionBand(OwnedStructureBox owned,
                                                       int x, int z, int minY, int maxY) {
         return owned != null && owned.intersects(x, z, minY, maxY, 0);

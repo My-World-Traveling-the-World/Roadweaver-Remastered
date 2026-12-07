@@ -1,8 +1,6 @@
 /* 文件职责：客户端初始化：在 CLIENT_STARTED 时自证各契约的运行时占用（谁提供、谁消费），供主菜单即可验证接线。 */
 package net.shiroha233.roadweaver.client.fabric;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
@@ -184,7 +182,6 @@ public class ClientInit implements ClientModInitializer {
         });
     }
 
-
     /**
      * 取「离开世界清理」用的 {@code ServerLevel}（★ Codex 审查 D-1 配套）。
      *
@@ -238,23 +235,7 @@ public class ClientInit implements ClientModInitializer {
     }
 
     /**
-     * 0.8.348 引入、0.8.351 修正：把「是否有界面打开」同步给 {@code RuntimeLoadPolicy}，
-     * 供 GPU 粗采样与 CPU worker 让路。
-     *
-     * <p>背景（真机取证 20260912 夜）：玩家开背包 / ESC / 熔炉 / 设置时卡顿。根因是开 GUI 属于
-     * **纯客户端行为** —— 不发服务端交互包（{@code PlayerChunkPriorityGuard.markInteraction()}
-     * 的唯一入口是 5 个服务端包处理器：挖掘/放置/使用/攻击/交互方块），且玩家位置不变，
-     * 于是 {@code INTERACTION_ACTIVE} 与 {@code RuntimePlayerActivity} 两个信号都不亮；
-     * 而 0.8.344 的地图闸只由 {@code RoadMapScreen} 设置，覆盖不到这些界面。</p>
-     *
-     * <p><b>0.8.351 修正：不再排除聊天栏。</b>0.8.348 曾刻意排除 {@code ChatScreen}，
-     * 理由是「打字时后台继续跑是期望行为」。真机证伪（20260913 02:20 会话）：
-     * 玩家开聊天后 6 秒 RoadWeaver 即恢复提交（日志 {@code 02:20:06 Loading text cursor}
-     * → {@code 02:20:12 active=1}），玩家当场报告「打开聊天界面卡」。
-     * 结论：聊天同样是玩家正在操作的界面，暂停几秒对生成毫无影响，但卡顿玩家立刻能感知 ——
-     * 因此聊天一并让路，与其他界面同待遇（由同一个 {@code pauseCoarseGpuWhileGuiOpen} 控制）。</p>
-     *
-     * <p>{@code RoadMapScreen} 由它自己通过 {@code setMapScreenOpen} 上报，此处跳过以免重复。</p>
+     * 将客户端界面打开状态上报运行负载策略，供CPU与GPU后台任务让路。包含聊天栏，地图由自身信号单独上报。
      */
     private static void syncScreenPauseState(Minecraft client) {
         Screen screen = client.screen;

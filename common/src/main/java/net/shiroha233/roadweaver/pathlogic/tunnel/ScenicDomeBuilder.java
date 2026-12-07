@@ -4,36 +4,17 @@ package net.shiroha233.roadweaver.pathlogic.tunnel;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.tags.FluidTags;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.decoration.ScenicGlassShell;
-import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.Set;
-import java.util.WeakHashMap;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
-import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
-import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
 
-// 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder.*;
 import static net.shiroha233.roadweaver.pathlogic.tunnel.PortalSafetyRules.*;
-import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.*;
 
 /**
  * 观景穹顶。
@@ -47,8 +28,6 @@ import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.*
  * 而且玻璃下方会渗水。所以 {@code containsWater} 为真时**不长穹顶**。
  * 这条判据是纯观感的，但它决定了整段要不要走穹顶分支。</p>
  *
- * <p>本类是从 1521 行的 {@code RoadTunnelBuilder} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 final class ScenicDomeBuilder {
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/ScenicDomeBuilder");
@@ -70,7 +49,7 @@ final class ScenicDomeBuilder {
             int station = bore.ordinaryStationAt(roof);
             if (station >= 0 && !bore.contains(roof)) return new SealConflict(roof, station);
         }
-        int top = DOME_SPRING + DOME_RADIUS;
+        int top = domeSpring() + DOME_RADIUS;
         for (var wall : plan.walls()) {
             for (int dy = 0; dy <= top; dy++) {
                 var volume = wall.above(dy);
@@ -143,15 +122,7 @@ final class ScenicDomeBuilder {
         return along / spanLength;
     }
 
-    /** 观景壳复用共享渐变，输入进度限于0到1，避免桥隧色调跳变。
- *
-     * Glass colour for one point along a glazed tunnel, as a round-trip gradient.
-     *
-     * <p>Delegates to the shared shell so a submerged bridge deck and a bored tunnel use the
-     * same palette and the same fade.</p>
-     *
-     * @param progress 0 at the span start, 1 at its end; clamped
-     */
+    /** 观景壳复用共享渐变，输入进度限于0到1，避免桥隧色调跳变。 */
     static BlockState scenicGlassState(double progress) {
         return ScenicGlassShell.glass(progress);
     }
@@ -191,22 +162,18 @@ final class ScenicDomeBuilder {
             if (dx == 0 && dz == 0) {
                 dx = 1;
             }
-            // Colour follows the same longitudinal gradient as the roof, sampled at this
-            // wall's own position so the vault fades along with the tube.
+            // 洞壳颜色按本墙位置采样纵向渐变，使拱顶与管道协调。
+
             BlockState glass = scenicGlassState(scenicProgress(wall, spanStart, spanLength));
-            // A semicircular arch in the cross-section plane, shared with the submerged
-            // deck builder so a glazed tunnel and a glazed crossing match.
+            // 横截面采用半圆拱，与水下路面共用尺寸，使观景洞与观景跨水段衔接。
+
             //
-            // `outward` is the lateral distance from the wall, so the rise comes from the
-            // circle `sqrt(r^2 - outward^2)` above the springing line. At outward 0 this
-            // gives the crown (`DOME_SPRING + DOME_RADIUS`, matching the old flat peak) and
-            // at outward `DOME_RADIUS` the springing line itself. Filling from the road level
-            // up to that height keeps the full-height glazed side walls and only reshapes the
-            // arch.
+            // 横向距离从墙线向外计，拱高按圆方程sqrt(r²-outward²)计算，墙线处为拱顶，半径处回到起拱高度。
+
             for (int outward = 0; outward <= DOME_RADIUS; outward++) {
                 BlockPos column = wall.offset(dx * outward, 0, dz * outward);
                 if (!net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, column)) continue;
-                int top = DOME_SPRING + ScenicGlassShell.archRise(outward);
+                int top = domeSpring() + ScenicGlassShell.archRise(outward);
                 for (int dy = 0; dy <= top; dy++) {
                     BlockPos glassPos = column.above(dy);
                     int roadStation = bore.ordinaryStationAt(glassPos);

@@ -43,12 +43,7 @@ public final class PathfindingHelper {
         return Math.floorDiv(v, gridSize) * gridSize;
     }
 
-    /** 边跨多格时检查扫掠线，避免只看节点漏掉中间建筑。
- *
-     * A coarse A* edge can skip several sampled columns. This checks the swept
-     * line at a finer interval so a building cannot hide between two lattice
-     * nodes and only appear as a local repair later.
-     */
+    /** 边采样共用相同几何，不同候选在调用端决定所需的保护判据。 */
     public static boolean edgeIntersectsPlanningObstacle(BlockPos from, BlockPos to,
                                                          int horizontalClearance,
                                                          int step) {

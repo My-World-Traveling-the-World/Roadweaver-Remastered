@@ -41,6 +41,52 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RoadCommitReplayTest {
+    @Test
+    void newRoadQueuesEveryAffectedChunkBeyondTheFirstEight(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var stations = java.util.stream.IntStream.range(0, 320).mapToObj(x -> {
+                var point = new BlockPos(x, 64, 40);
+                return new RoadSegmentPlacement(point, List.of(point));
+            }).toList();
+            var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(),
+                    Collections.nCopies(stations.size(), 64), 31, 32);
+            var committed = RoadShardStorage.addRoadsDetailed(level, List.of(road));
+            assertTrue(committed.delivered().size() >= 20);
+            var states = DeferredInitialRoadConstructionService.class.getDeclaredField("STATES");
+            states.setAccessible(true);
+            Object state = ((Map<?, ?>) states.get(null)).get(level);
+            var pending = state.getClass().getDeclaredField("pending");
+            pending.setAccessible(true);
+            var queue = (DeferredChunkQueue) pending.get(state);
+            var visited = new HashSet<Long>();
+            while (!queue.isEmpty()) {
+                var selected = queue.select(key -> DeferredChunkQueue.Probe.BUILDABLE).build();
+                assertTrue(selected.size() <= 8);
+                visited.addAll(selected);
+                queue.settle(selected, Set.copyOf(selected), key -> true);
+            }
+            assertEquals(committed.delivered(), visited);
+        });
+    }
+    @Test
+    void junctionCommitPublishesBothRoadsAndRejectsAStaleDonor(@TempDir Path root) {
+        var donor = road(false);
+        var lowered = new RoadData(donor.width(), donor.roadType(), donor.materials(), donor.slabMaterials(),
+                donor.roadSegmentList(), donor.spans(), Collections.nCopies(donor.targetY().size(), 63), 11, 20);
+        var source = road(false, 40);
+        var branch = new RoadData(source.width(), source.roadType(), source.materials(), source.slabMaterials(),
+                source.roadSegmentList(), source.spans(), source.targetY(), 31, 32);
+        try (var store = new RoadChunkStore(root)) {
+            store.addRoad(donor);
+            var committed = store.commitJunction(donor, lowered, branch);
+            assertEquals(Set.of(RoadShardStorage.computeFingerprint(branch)), committed.acceptedRoads());
+            assertTrue(store.storedEntries().stream().anyMatch(entry -> entry.road().equals(lowered)));
+            assertTrue(store.storedEntries().stream().anyMatch(entry -> entry.road().equals(branch)));
+            var stale = store.commitJunction(donor, donor, branch);
+            assertTrue(stale.acceptedRoads().isEmpty());
+            assertTrue(store.storedEntries().stream().anyMatch(entry -> entry.road().equals(lowered)));
+        }
+    }
     // 两条路中心线完全相同且贴区块边；独有的侧列分居两端，能检出遗漏旧占地。
     private static RoadData road(boolean east) {
         return road(east, -8);
@@ -91,7 +137,7 @@ class RoadCommitReplayTest {
             assertNotNull(state);
             var pending = state.getClass().getDeclaredField("pending");
             pending.setAccessible(true);
-            assertEquals(List.of(right),((DeferredChunkQueue)pending.get(state)).select(key -> DeferredChunkQueue.Probe.BUILDABLE).build());
+            assertTrue(((DeferredChunkQueue)pending.get(state)).select(key -> DeferredChunkQueue.Probe.BUILDABLE).build().contains(right));
         });
     }
 

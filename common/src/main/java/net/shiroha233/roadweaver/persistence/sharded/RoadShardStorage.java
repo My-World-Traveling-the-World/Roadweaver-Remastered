@@ -1,23 +1,23 @@
 /* 文件职责：提供道路 ChunkPos 分片存储的稳定门面，隔离调用方与具体文件实现。 */
 package net.shiroha233.roadweaver.persistence.sharded;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
-import net.minecraft.server.level.ServerLevel;
-import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.persistence.RoadReplacement;
-import net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore;
-import net.shiroha233.roadweaver.persistence.files.RoadFileStorage;
-import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
-import net.shiroha233.roadweaver.runtime.RoadLifecycle;
-
 import java.util.Collection;
 import java.util.List;
-import net.shiroha233.roadweaver.persistence.chunk.RoadSnapshot;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.LongPredicate;
+
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.persistence.RoadReplacement;
+import net.shiroha233.roadweaver.persistence.chunk.RoadChunkChanges;
+import net.shiroha233.roadweaver.persistence.chunk.RoadChunkStore;
+import net.shiroha233.roadweaver.persistence.chunk.RoadSnapshot;
+import net.shiroha233.roadweaver.persistence.files.RoadFileStorage;
+import net.shiroha233.roadweaver.runtime.RoadLifecycle;
+import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
 
 /** 道路数据存储门面。 */
 public final class RoadShardStorage {
@@ -28,10 +28,25 @@ public final class RoadShardStorage {
     }
 
     public static Set<Long> addRoads(ServerLevel level, Collection<RoadData> roads) {
-        if (!RoadLifecycle.allowsWrites() || !isOverworld(level)) return Set.of();
+        return addRoadsDetailed(level, roads).delivered();
+    }
+
+    public static boolean commitJunction(ServerLevel level, RoadData expectedDonor,
+                                          RoadData donor, RoadData secondary) {
+        if (!RoadLifecycle.allowsWrites() || !isOverworld(level)) return false;
+        var committed = RoadFileStorage.commitJunction(level, expectedDonor, donor, secondary);
+        refreshConstruction(level, committed.changed(), committed.reopened());
+        return committed.acceptedRoads().contains(computeFingerprint(secondary));
+    }
+
+    /** 返回本次真正接受的道路指纹及区块变化，调用方据此发布连接状态。 */
+    public static RoadChunkChanges addRoadsDetailed(
+            ServerLevel level, Collection<RoadData> roads) {
+        if (!RoadLifecycle.allowsWrites() || !isOverworld(level))
+            return RoadChunkChanges.EMPTY;
         var committed = RoadFileStorage.addRoads(level, roads);
         refreshConstruction(level, committed.changed(), committed.reopened());
-        return committed.delivered();
+        return committed;
     }
 
     /** 索引提交成功后一起作废两处旧结论；否则回填会继续相信“这个区块没有路”。 */

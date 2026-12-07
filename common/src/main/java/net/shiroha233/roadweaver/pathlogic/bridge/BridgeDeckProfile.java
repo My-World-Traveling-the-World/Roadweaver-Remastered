@@ -23,12 +23,7 @@ public final class BridgeDeckProfile {
     private BridgeDeckProfile() {
     }
 
-    /** 持久跨度已选定岸端，施工直接消费同一范围，不再次搜索河岸。
- *
-     * Applies one persisted crossing range without searching for its banks a
-     * second time. The caller already resolved stable land endpoints during
-     * planning, so every generated chunk receives the same deck and ramps.
-     */
+    /** 对固定桥段应用桥面与岸侧接坡高度。 */
     public static void applyFixedRange(int[] profile,
                                        int start,
                                        int end,
@@ -146,12 +141,7 @@ public final class BridgeDeckProfile {
         }
     }
 
-    /** 由稳定岸端连线控制桥面，最低处仍满足甲板下界，不能沿河床起伏。
- *
-     * Spans a river or canyon between stable inland road heights. The bridge
-     * never follows the riverbed; unequal banks are joined by a smooth linear
-     * grade whose lowest point remains above the requested minimum deck.
-     */
+    /** 按持久桥段范围标记岸侧，保持区块生成顺序独立。 */
     public static void applyStableBankMask(int[] profile,
                                            int[] terrain,
                                            boolean[] bridge,

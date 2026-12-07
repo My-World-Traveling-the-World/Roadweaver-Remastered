@@ -1,13 +1,10 @@
 /* 文件职责：在玩家空闲预算内调度并追踪延迟道路生成任务。 */
 package net.shiroha233.roadweaver.generation;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
@@ -157,7 +154,7 @@ public final class IdleRoadGenerationService {
         //
         // 真机取证（20260919 08:38~08:53）：玩家跑图时 RoadWeaver 仍在推进
         // radial 规划窗口（dynamicPlanRadiusChunks=256），日志显示
-        //   RoadWeaver radial runtime planning queued nearest region [...]; remaining=287
+        // 运行期径向规划日志示例，仍有287个区域待处理。
         // 并伴随 lanes=12 / streams=12 的线程爆发，把 c2me 生成 worker 抢空
         // （14 个 worker 全部 park，游戏总 CPU 仅 27%）。
         //
@@ -705,9 +702,8 @@ public final class IdleRoadGenerationService {
         if (cfg == null) return 1;
         int initial = Math.max(1, cfg.planning().initialPlanRadiusChunks());
         if (!cfg.planning().dynamicPlanEnabled()) return initial;
-        // The runtime window is independently configurable from the startup
-        // window. Clamping it to the startup radius silently ignored a larger
-        // dynamic radius such as 256 chunks.
+        // 运行期窗口独立配置，不能按开局半径截断较大的动态半径。
+
         return Math.min(MAX_IDLE_RADIUS_CHUNKS,
                 Math.max(1, cfg.planning().dynamicPlanRadiusChunks()));
     }

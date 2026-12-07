@@ -28,8 +28,8 @@ public record StartupHardwareProfile(
         int reserved = processors >= 12 ? 2 : processors >= 6 ? 1 : 0;
         int cpuBudget = Math.max(1, processors - reserved);
 
-        // Road tasks retain terrain and structure snapshots. Below 12 GiB,
-        // memory becomes the useful concurrency limit before CPU count does.
+        // 道路工作持有地形和结构快照，小于12GiB堆内存时按内存预算限制并发。
+
         long heapGiB = Math.max(1L, heapMiB / 1024L);
         int memoryBudget = heapGiB <= 4L
                 ? Math.max(2, processors / 3)
@@ -41,13 +41,8 @@ public record StartupHardwareProfile(
         int structureWorkers = Math.max(2,
                 Math.min(12, Math.min(roadWorkers, Math.max(4, (processors + 2) / 3))));
 
-        // Exact structure-start resolution is read-only and runs in its own
-        // executor. The old processors/3 limit left a 16-thread machine at
-        // five workers even when the CPU was below half utilization. Give the
-        // native lane an independent, hardware-scaled budget while keeping a
-        // memory floor for small heaps. Startup prewarm is intentionally more
-        // aggressive than ordinary runtime work, but remains bounded so a
-        // large world cannot create an unbounded native queue.
+        // 只读精确结构解析使用独立线程预算，开局预热按硬件扩展并受小堆内存下界约束。
+
         int nativeCpuBudget = processors >= 12
                 ? Math.max(2, processors - 2)
                 : Math.max(2, processors / 3);

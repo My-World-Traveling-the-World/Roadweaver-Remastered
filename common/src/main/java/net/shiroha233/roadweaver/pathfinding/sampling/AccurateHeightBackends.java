@@ -10,12 +10,8 @@ public final class AccurateHeightBackends {
     private AccurateHeightBackends() {}
 
     public static AccurateHeightBackend create(ServerLevel level, CpuAccurateHeightBackend cpu) {
-        // Precise height sampling is intentionally CPU-only. Dense mod-pack
-        // worldgen produces a huge accurate density graph whose per-chunk
-        // OpenCL buffer exceeds the 4060's single-buffer limit (2046 MiB), so
-        // every GPU request fails with clCreateBuffer -61 and falls back to CPU
-        // anyway. Going straight to CPU avoids the wasted GPU attempts and the
-        // validation-mismatch fallback that stalled route generation.
+        // 精确采样固定使用CPU；大型整合包密度图的单块OpenCL缓冲可能超过设备上限，避免重复失败与回退开销。
+
         return cpu;
     }
 }

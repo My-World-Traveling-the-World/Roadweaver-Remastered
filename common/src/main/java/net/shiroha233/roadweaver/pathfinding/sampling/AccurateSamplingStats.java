@@ -29,11 +29,7 @@ public final class AccurateSamplingStats {
     private static final AtomicLong validationPasses = new AtomicLong(0);
     private static final AtomicLong validationFailures = new AtomicLong(0);
     /**
-     * D 阶段按 chunk 批量的放大诊断：请求列数 / 整块数 / 实际计算列数。
-     *
-     * <p>真机要回答的问题是"stage D 的整块预取到底算了多少列，这些列是不是后面
-     * 最终校验也要用的"。请求列数来自路径自身的缺列，计算列数 = 整块数 × 256 + 稀疏列数，
-     * 和 {@code final validation totalColumns} 对比即可判断有没有白算。</p>
+     * 记录请求列、整块数及实际计算列数，整块按256列计算，供核对预取放大。
      */
     private static final AtomicLong chunkBatchRequests = new AtomicLong(0);
     private static final AtomicLong chunkBatchRequestedColumns = new AtomicLong(0);

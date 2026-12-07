@@ -1,8 +1,6 @@
 /* 文件职责：路边村庄拼图规划器。 */
 package net.shiroha233.roadweaver.structures.precompute;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

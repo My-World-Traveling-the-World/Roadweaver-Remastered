@@ -322,7 +322,7 @@ class RoadUnitStationsTest {
                     return super.visitMethod(method, unused);
                 }
             }.scan(task.parse(), null);
-            var initial = calls(methods.stream().filter(m -> m.getName().contentEquals("generateRoadCandidate")).findFirst().orElseThrow());
+            var initial = calls(methods.stream().filter(m -> m.getName().contentEquals("tryGenerateRoadCandidate")).findFirst().orElseThrow());
             int trim = callIndex(initial, "StructureRoadOffsetService.trimPathNearStructure");
             int normalize = callIndex(initial, "RoadUnitStations.normalize");
             int recovery = callIndex(initial, "RoadProfileRecovery.solve");

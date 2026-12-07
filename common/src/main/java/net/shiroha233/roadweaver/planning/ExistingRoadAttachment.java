@@ -1,8 +1,6 @@
 /* 文件职责：把「通向村庄的失败连接」改接到「附近已有的道路上」。 */
 package net.shiroha233.roadweaver.planning;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -17,21 +15,7 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 
 /**
- * 把「通向村庄的失败连接」改接到「附近已有的道路上」。
- *
- * <p><b>为什么需要它</b>：0.9.078 真机取证 —— 23 条连接里 3 条彻底失败
- * （{@code all precision tiers, local repair and fallbacks were exhausted}）。
- * 但这 3 条的两端距最近已有道路只有 <b>0 / 16.6 / 49.2 / 55.0 / 64.3 格</b>
- * （只有一条的终点在 872 格外）。也就是说路其实已经修到旁边了，A* 还在坚持生成
- * 一条完整的长路，结果卡在保护缺口 / 坡度校验上。</p>
- *
- * <p><b>做法</b>：A* 失败后，查两端半径 {@code attachToExistingRoadRadiusBlocks}
- * 内的已生成道路，把「远离路的一端」就近改到那条路的站点上，然后重试。改出来的是一条
- * 几十格的接入短段，几乎必然成功。</p>
- *
- * <p><b>与 {@link ExistingRoadEndpointReuse} 的区别</b>：那个只在两条连接
- * <b>共享同一个村庄端点</b>时生效；这里不要求共享端点，任何已完成道路都能接。
- * 两者互补，不冲突。</p>
+ * 完整连接失败后，尝试把远离既有道路的一端接到半径内的有效站点，生成较短接入段。与共享端点复用互补。
  */
 public final class ExistingRoadAttachment {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
@@ -43,8 +27,9 @@ public final class ExistingRoadAttachment {
     private ExistingRoadAttachment() {
     }
 
-    /** 只有找到可用既有道路接入点才返回改接连接，无候选保留原失败状态。
- *
+    /**
+     * 在给定半径内寻找可接入的已有道路站点。
+     *
      * @return 改接后的连接；{@code null} 表示没有可用的接入点（保持原失败状态）
      */
     public static StructureConnection find(ServerLevel level, StructureConnection original, int maxRadius) {

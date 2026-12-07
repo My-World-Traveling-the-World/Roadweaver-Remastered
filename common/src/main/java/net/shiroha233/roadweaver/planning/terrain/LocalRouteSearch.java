@@ -2,45 +2,28 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.horizontalDistanceSquared;
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 
 // 仍留在 AccurateGradeRepairPlanner 里的常量、代价函数与工具（包内可见）。
 import static net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.*;
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
-import static net.shiroha233.roadweaver.planning.terrain.Bounds.horizontalDistanceSquared;
 import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
-import static net.shiroha233.roadweaver.planning.terrain.StructureRepair.*;
-import static net.shiroha233.roadweaver.planning.terrain.LakeRiverRepair.*;
 import static net.shiroha233.roadweaver.planning.terrain.SearchBudgetPolicy.*;
-import static net.shiroha233.roadweaver.planning.terrain.RepairAcceptance.*;
 import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
 
 /**
@@ -62,8 +45,6 @@ import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
  * 本类只负责「找一条几何上可行的路」，接受与否由调用方判。
  * 这条分工是刻意的：判据散落在外面才能各自加单测。</p>
  *
- * <p>本类是从 3192 行的 {@code AccurateGradeRepairPlanner} 里<b>纯搬迁</b>出来的，
- * 代价函数、方向约束与预算一字未改（含缩进）。</p>
  */
 final class LocalRouteSearch {
     private static final double VERTICAL_COST = 8.0D;
@@ -156,7 +137,6 @@ final class LocalRouteSearch {
         return findLocalRoute(original, sampler, config, searchMarginBlocks, obstacle, step,
                 allowTunnel, structureClearance, conflictBox, tunnelFloorY, conflictCenter, false);
     }
-
 
     /**
      * 0.9.050（D-10）：走廊附近有没有"湿列"。
@@ -322,10 +302,8 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
                 ? bounds.positions(step)
                 : bounds.positionsWithinRadius(step, conflictCenter, radius);
         if (conflictCenter != null || pinnedEndpoints) {
-            // The local detour must always have usable entry and exit samples.
-            // They may lie just outside the circle after grid snapping, but
-            // remain part of the original local corridor and must not make a
-            // valid red-style bypass fail before A* starts.
+            // 网格吸附后的入口和出口仍须提供有效样本，即使它们略超出圆域，也属于原局部走廊。
+
             Map<Long, BlockPos> requestMap = new LinkedHashMap<>();
             for (BlockPos request : requests) {
                 requestMap.put(key(request.getX(), request.getZ()), request);

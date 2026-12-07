@@ -1,73 +1,68 @@
 /* 文件职责：生成单条道路并协调精确地形路径、跨度与附属结构。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
+import java.util.*;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
-import net.shiroha233.roadweaver.pathfinding.SpanConflictResolver;
-import net.shiroha233.roadweaver.pathfinding.FillBridgeExtender;
-import net.shiroha233.roadweaver.planning.terrain.ProfileSurfaceRepair;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.block.state.BlockState;
+import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.PathFeatureConfig;
 import net.shiroha233.roadweaver.config.PresetService;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
-import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.config.PathFeatureConfig;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.PathCalculationResult;
+import net.shiroha233.roadweaver.generation.ConnectionDeletionService;
+import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
+import net.shiroha233.roadweaver.generation.InitialGenManager;
+import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-
+import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PavementMode;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
+import net.shiroha233.roadweaver.pathlogic.junction.RuntimeRoadJunction;
+import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
+import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.PathCalculationResult;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.profile.ModeDpBridge;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
-import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.util.RandomSource;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
-import net.shiroha233.roadweaver.planning.RouteProfileTendency;
-import net.shiroha233.roadweaver.planning.RoadPlanningService;
-import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
-import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
-import net.shiroha233.roadweaver.structures.precompute.RoadsideStructurePrecomputer;
-import net.shiroha233.roadweaver.structures.precompute.RoadsideVillagePrecomputer;
-import net.shiroha233.roadweaver.runtime.RoadLifecycle;
-import net.shiroha233.roadweaver.generation.InitialGenManager;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.ConnectionDeletionService;
-import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import java.util.*;
-import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
-import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
-import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PavementMode;
-import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
-import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
-import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureRoadOffsetService;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService;
-import static net.shiroha233.roadweaver.pathlogic.core.RoadCrossingOps.*;
+import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
+import net.shiroha233.roadweaver.planning.RoadPlanningService;
+import net.shiroha233.roadweaver.planning.RouteProfileTendency;
+import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
+import net.shiroha233.roadweaver.planning.terrain.ProfileSurfaceRepair;
+import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
+import net.shiroha233.roadweaver.runtime.RoadLifecycle;
+import net.shiroha233.roadweaver.structures.precompute.RoadsideStructurePrecomputer;
+import net.shiroha233.roadweaver.structures.precompute.RoadsideVillagePrecomputer;
+import net.shiroha233.roadweaver.util.TaskFailures;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import static net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps.*;
+import static net.shiroha233.roadweaver.pathlogic.core.RoadCrossingOps.*;
 import static net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.*;
+import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
+import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 
 /**
  * 道路生成器
@@ -106,10 +101,6 @@ public final class Road {
     }
 
     public RoadData generateRoad(boolean persistImmediately) {
-        return generateRoad(persistImmediately, 0);
-    }
-
-    RoadData generateRoad(boolean persistImmediately, int finalStructureAttempt) {
         if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
         // 运行期禁令必须重搜，缓存草图无法兑现本轮新增的结构避让。
         long lookupStarted = System.nanoTime();
@@ -119,10 +110,10 @@ public final class Road {
                         genConfig.pathfinding()).orElse(null);
         var choices = PlannedPathCache.planningAlternatives(primary);
         long lookupNanos = System.nanoTime() - lookupStarted;
-        if (choices.isEmpty()) return generateRoadCandidate(persistImmediately, finalStructureAttempt, primary, lookupNanos);
+        if (choices.isEmpty()) return generateRoadCandidate(persistImmediately, primary, lookupNanos);
         ProfileConflict.Rejected lastConflict = null;
         try {
-            RoadData result = generateRoadCandidate(persistImmediately, finalStructureAttempt, primary, lookupNanos);
+            RoadData result = generateRoadCandidate(persistImmediately, primary, lookupNanos);
             if (result != null) return result;
         } catch (ProfileConflict.Rejected failure) {
             lastConflict = failure;
@@ -134,7 +125,7 @@ public final class Road {
             LOGGER.info("【精修预先保留的粗规划备选】 connection={}->{} 草稿站数={}",
                     connection.from(), connection.to(), choice.size());
             try {
-                RoadData result = generateRoadCandidate(persistImmediately, finalStructureAttempt, choice, 0);
+                RoadData result = generateRoadCandidate(persistImmediately, choice, 0);
                 if (result != null) return result;
             } catch (ProfileConflict.Rejected failure) {
                 lastConflict = failure;
@@ -144,8 +135,24 @@ public final class Road {
         return null;
     }
 
-    private RoadData generateRoadCandidate(boolean persistImmediately, int finalStructureAttempt,
+    private RoadData generateRoadCandidate(boolean persistImmediately,
                                            List<BlockPos> planned, long lookupNanos) {
+        var junction = new RuntimeRoadJunction();
+        try {
+            RoadData result = tryGenerateRoadCandidate(persistImmediately, planned, lookupNanos, junction);
+            if (result != null || !junction.changed()) return result;
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
+            if (!junction.changed()) throw failure;
+            LOGGER.warn("【运行期合并定稿失败，恢复独立原路】 connection={}->{}", connection.from(), connection.to(), failure);
+        }
+        if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
+        if (planned != null) PathFinalizeOps.refreshPlanningSnapshot(level, connection, planned);
+        return tryGenerateRoadCandidate(persistImmediately, planned, 0, null);
+    }
+
+    private RoadData tryGenerateRoadCandidate(boolean persistImmediately,
+            List<BlockPos> planned, long lookupNanos, RuntimeRoadJunction junction) {
         boolean legacyProfile = ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY;
         long roadStartedAt = System.nanoTime();
         // 跨度回写（批 2 方案 A）：开场清掉上一条路可能残留的解。
@@ -265,9 +272,8 @@ public final class Road {
                         connection.from(), connection.to(), plannedReuse.size());
             }
             DetailedRoadGenerationStats.recordTargetHeight(System.nanoTime() - targetHeightStartedAt);
-            // Everything from here to the final validation used to be untimed: it is where the conflict
-            // repair, the continuity recompute and the volume checks live, and in the measured session the
-            // stage timers summed to 135 s of a 142 s wall with no line explaining the remaining stretch.
+            // 收尾计时覆盖冲突修复、连续性整理及施工体积检查。
+
             // ── 跨度回写（批 2 收尾，用户 2026-11-15 拍板方案 A）──────────────
             // 把 computeTargetY 内部那次联合 DP 判出的桥隧**合并**进 spans。
             //
@@ -293,24 +299,21 @@ public final class Road {
             }
             if (constructionRepaired != rd) {
                 // 校验与落盘必须看到同一组站序、跨度和高度，否则重算结果只停留在局部变量。
-                rd = resettleAfterConstructionRepair(constructionRepaired, cache, terrain, streams);
+                rd = ConstructionRepairFinalizer.resettle(this, automatic, constructionRepaired, cache, terrain, streams);
                 segments = rd.roadSegmentList();
                 spans = rd.spans();
                 targetY = rd.targetY();
                 LOGGER.info("【已接受有界施工高度修复】 " + "RoadWeaver accepted bounded construction-feasibility height repair connection={}->{}",
                         rawStart, rawEnd);
             }
-            if (persistImmediately) {
-                rd = ExistingRoadJunctionService.connectToExistingNetwork(level, rd, cache);
+            if (persistImmediately && junction != null) {
+                rd = junction.connect(level, rd, cache);
                 if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
                 segments = rd.roadSegmentList();
                 spans = rd.spans();
                 targetY = rd.targetY();
-                // Network junction/reuse can rewrite the target profile after
-                // the first height pass. Re-run the complete construction
-                // feasibility repair on the merged route before validation or
-                // persistence; otherwise a valid individual route can become
-                // an impossible fill/cut at the junction.
+                // 借道合并可能改写高程，提交前重新修复合并路的施工可行性，避免接缝产生过深挖填。
+
                 RoadData mergedConstructionRepaired = RoadPathCalculator.repairFinalHeightConflict(
                         rd, level, cache, connection);
                 if (mergedConstructionRepaired == null) {
@@ -341,11 +344,8 @@ public final class Road {
                         level, connection, consistencyInput, localRetryStep());
                 return null;
             }
-            // The consistency gate rebuilds physical spans from the final
-            // profile. A late tunnel chord, crossing deck or endpoint lock can
-            // leave one-block discontinuities that only become visible here.
-            // Close them one final time so validation observes the same
-            // walkable grade the paver will build.
+            // 跨度整理可能暴露洞口、桥面或锁高接缝，再次收敛连续坡度后执行最终校验。
+
             rd = RoadDataValidator.repairFinalHeightSteps(rd);
             // 水域、结构、路边建筑和存档都必须看到同一条最终道路，包括玩家指定的桥高与隧道。
             rd = buildIntent.apply(rd);
@@ -529,163 +529,11 @@ public final class Road {
             }
             // 只在撞到真实保护体积后尝试局部绕行，继续使用已采的地形。
             DetailedRoadGenerationStats.recordPlanningRepair(System.nanoTime() - planningRepairStartedAt);
-            long finalValidationStartedAt = System.nanoTime();
-            FinalRoadStructureValidator.ValidationResult structureValidation = null;
-            // 绕行无解时原候选仍可能只需保留一个小缺口，不能让失败的绕行吃掉它。
-            RoadData beforeStructureDetour = rd;
-            for (int structureAttempt = finalStructureAttempt; structureAttempt <= 3; structureAttempt++) {
-                structureValidation = FinalRoadStructureValidator.validate(level, connection, rd, cache, streams);
-                InitialGenerationProgressTracker.advanceCurrentRoadTask(940, "road_structure_validation");
-                if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-                if (structureValidation.safe()) break;
-                FinalRoadStructureValidator.Collision collision = structureValidation.collision();
-                LOGGER.error("【最终施工体积与保护区域相交，拒绝当前产物】 " + "RoadWeaver rejected finalized construction volume {} -> {} reason={} "
-                                + "attempt={} segment={} kind={} pos={} y={}..{} owner={} box={}",
-                        rawStart, rawEnd, structureValidation.reason(), structureAttempt + 1,
-                        collision == null ? -1 : collision.segmentIndex(),
-                        collision == null ? null : collision.kind(),
-                        collision == null ? null : collision.position(),
-                        collision == null ? null : collision.minY(),
-                        collision == null ? null : collision.maxY(),
-                        collision == null ? null : collision.owner(),
-                        collision == null ? null : collision.componentBox());
-                if (collision == null || collision.owner() == null || structureAttempt >= 3) {
-                    LOGGER.warn("【不再具备局部修复条件，结束结构修复循环】 " + "RoadWeaver structure repair loop exiting: no further local attempt possible "
-                                    + "reason={} attempt={} hasCollision={} hasOwner={} connection={}->{}",
-                            structureValidation.reason(), structureAttempt + 1,
-                            collision != null, collision != null && collision.owner() != null,
-                            rawStart, rawEnd);
-                    break;
-                }
-                StructureAvoidanceService.forceVerticalObstacle(level, connection, collision.owner());
-                // 后续精修需要当前站序，否则会丢失已定位的改线窗口。
-                RoadPlanningService.rebindGeneratedRouteForRetry(
-                        level, connection, rd, localRetryStep());
-                if (collision.position() != null) {
-                    RoadPathCalculator.recordConstructionConflictHint(connection, collision.position());
-                    LOGGER.info("【已写入局部结构冲突提示】 " + "RoadWeaver structure conflict hint written attempt={} owner={} pos={} connection={}->{}",
-                            structureAttempt + 1, collision.owner(), collision.position(), rawStart, rawEnd);
-                }
-                // Local detour around the collided building only.
-                List<BlockPos> centreProfile = new ArrayList<>(segments.size());
-                for (int station = 0; station < segments.size(); station++) {
-                    BlockPos centre = segments.get(station).middlePos();
-                    Integer stationY = station < targetY.size() ? targetY.get(station) : null;
-                    if (centre == null || stationY == null) {
-                        centreProfile = null;
-                        break;
-                    }
-                    centreProfile.add(new BlockPos(centre.getX(), stationY, centre.getZ()));
-                }
-                if (centreProfile == null) {
-                    LOGGER.warn("【缺少道路中心或目标高度，结束结构修复】 " + "RoadWeaver structure repair loop exiting: centre profile unavailable "
-                                    + "reason=missing_station_center_or_target attempt={} stations={} connection={}->{}",
-                            structureAttempt + 1, segments.size(), rawStart, rawEnd);
-                    break;
-                }
-                PathfindingCostConfig detourCfg = genConfig.pathfinding().snapshot();
-                detourCfg.sanitize();
-                List<BlockPos> repaired = RoadPathCalculator.repairStructureAtExactClearance(
-                        centreProfile, level, cache, detourCfg, connection, 50);
-                if (repaired == null || repaired.size() < 2 || repaired.equals(centreProfile)) {
-                    LOGGER.warn("【局部绕行不可用，结束结构修复】 " + "RoadWeaver structure repair loop exiting: local detour unavailable "
-                                    + "reason={} attempt={} nodes={}->{} connection={}->{}",
-                            repaired == null ? "null_repair" : repaired.size() < 2 ? "path_too_short" : "unchanged_path",
-                            structureAttempt + 1, centreProfile.size(),
-                            repaired == null ? -1 : repaired.size(), rawStart, rawEnd);
-                    break;
-                }
-                RoadData rebuilt = RoadPathCalculator.rebuildRoadDataFromProfile(rd, repaired, level, cache, connection);
-                if (rebuilt == null) {
-                    LOGGER.warn("【绕行纵断面重建失败，结束结构修复】 " + "RoadWeaver structure repair loop exiting: rebuild from detour profile failed "
-                                    + "attempt={} nodes={}->{} connection={}->{}",
-                            structureAttempt + 1, centreProfile.size(), repaired.size(), rawStart, rawEnd);
-                    break;
-                }
-                rebuilt = RoadPathCalculator.repairFinalHeightConflict(rebuilt, level, cache, connection);
-                if (rebuilt == null) {
-                    LOGGER.warn("【绕行后的高度修复失败，结束结构修复】 " + "RoadWeaver structure repair loop exiting: post-detour height repair failed "
-                                    + "attempt={} connection={}->{}", structureAttempt + 1, rawStart, rawEnd);
-                    break;
-                }
-                // 结构绕行也重建了全线剖面，水域和保护判定必须使用将被写盘的那一份。
-                rebuilt = buildIntent.apply(rebuilt);
-                FinalRoadWaterValidator.ValidationResult rebuiltWater =
-                        FinalRoadWaterValidator.validate(level, rebuilt, cache, streams);
-                if (!rebuiltWater.safe()) {
-                    FinalRoadWaterValidator.Collision rebuiltWaterCollision = rebuiltWater.collision();
-                    if (rebuiltWaterCollision == null || rebuiltWaterCollision.segmentIndex() < 0) {
-                        LOGGER.warn("【绕行后水域校验失败且无碰撞详情，结束结构修复】 " + "RoadWeaver structure repair loop exiting: post-detour water check failed without collision "
-                                        + "reason={} attempt={} connection={}->{}",
-                                rebuiltWater.reason(), structureAttempt + 1, rawStart, rawEnd);
-                        break;
-                    }
-                    // 绕开建筑不能把危险流体或缺采样伪报为普通水域缺口。
-                    RoadData gappedWater = "ordinary_construction_in_water".equals(rebuiltWater.reason())
-                            ? FinalRoadWaterValidator.retainProtectedGapAt(rebuilt, rebuiltWaterCollision.segmentIndex())
-                            : null;
-                    if (gappedWater == null
-                            || !FinalRoadWaterValidator.validate(level, gappedWater, cache, streams).safe()) {
-                        LOGGER.warn("【绕行后无法保留水域保护缺口，结束结构修复】 " + "RoadWeaver structure repair loop exiting: post-detour water gap retention failed "
-                                        + "reason={} attempt={} segment={} pos={} connection={}->{}",
-                                rebuiltWater.reason(), structureAttempt + 1,
-                                rebuiltWaterCollision.segmentIndex(), rebuiltWaterCollision.position(),
-                                rawStart, rawEnd);
-                        break;
-                    }
-                    rebuilt = gappedWater;
-                }
-                rd = rebuilt;
-                segments = rd.roadSegmentList();
-                spans = rd.spans();
-                targetY = rd.targetY();
-                LOGGER.info("【最终体积碰撞后的局部结构绕行已接受】 " + "RoadWeaver accepted local structure detour after final volume collision "
-                                + "attempt={} connection={}->{}",
-                        structureAttempt + 1, rawStart, rawEnd);
-            }
-            if (structureValidation != null && structureValidation.collision() != null) {
-                RoadData gapped = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(
-                        level, connection, beforeStructureDetour, cache, streams);
-                if (gapped == null) {
-                    // 保留原本已支持的实物建筑缺口；新分支只处理中间普通路面。
-                    gapped = FinalRoadStructureValidator.retainVerifiedBuildingGaps(
-                            level, connection, beforeStructureDetour, cache, streams);
-                }
-                if (gapped != null && FinalRoadWaterValidator.validate(level, gapped, cache, streams).safe()) {
-                    rd = gapped;
-                    segments = rd.roadSegmentList();
-                    spans = rd.spans();
-                    targetY = rd.targetY();
-                    structureValidation = FinalRoadStructureValidator.ValidationResult.success();
-                    LOGGER.warn("【结构绕行未通过，仅保留实际碰撞的施工缺口】 connection={}->{}", rawStart, rawEnd);
-                }
-            }
-            long finalValidationNanos = System.nanoTime() - finalValidationStartedAt;
-            DetailedRoadGenerationStats.recordFinalValidation(finalValidationNanos);
-            DetailedRoadGenerationStats.RouteTiming validationTiming = DetailedRoadGenerationStats.routeTiming();
-            if (validationTiming != null) validationTiming.addValidation(finalValidationNanos);
-            if (RoadBuildEvidence.enabled()) LOGGER.info("【路线最终结构校验证据】 " + "{}", RoadBuildEvidence.validation(
-                    level.dimension().location().toString(), level.getSeed(), rd, "final-structure",
-                    structureValidation != null && structureValidation.safe(),
-                    structureValidation == null ? "validation_not_run" : structureValidation.reason()));
-            if (structureValidation == null || !structureValidation.safe()) {
-                FinalRoadStructureValidator.Collision finalCollision = structureValidation == null
-                        ? null : structureValidation.collision();
-                LOGGER.error("【结构修复结束仍未通过，最终拒绝路线】 " + "RoadWeaver route finally rejected after structure repair loop "
-                                + "reason={} attemptExhausted=true segment={} pos={} owner={} box={} connection={}->{}",
-                        structureValidation == null ? "validation_not_run" : structureValidation.reason(),
-                        finalCollision == null ? -1 : finalCollision.segmentIndex(),
-                        finalCollision == null ? null : finalCollision.position(),
-                        finalCollision == null ? null : finalCollision.owner(),
-                        finalCollision == null ? null : finalCollision.componentBox(),
-                        rawStart, rawEnd);
-                LOGGER.warn("【路线被过滤：施工体积与保护区域相交】 " + "RoadWeaver route filtered: reason=construction_volume_intersection:{} connection={}->{}",
-                        structureValidation == null ? "validation_not_run" : structureValidation.reason(),
-                        rawStart, rawEnd);
-                RoadPlanningService.rebindGeneratedRouteForRetry(
-                        level, connection, rd, localRetryStep());
-                return null;
-            }
+            rd = RoadStructureFinalizer.finish(this, rd, cache, terrain, streams, buildIntent);
+            if (rd == null) return null;
+            segments = rd.roadSegmentList();
+            spans = rd.spans();
+            targetY = rd.targetY();
             long persistedFingerprint = 0L;
             // 自动路线在定稿时才比较海底方案，避免之后的桥隧重分类擦掉选中的洞身。
             if (persistImmediately) {
@@ -742,7 +590,13 @@ public final class Road {
             if (!RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (persistImmediately) {
                 persistedFingerprint = RoadShardStorage.computeFingerprint(rd);
-                RoadShardStorage.addRoad(level, rd);
+                boolean published = junction != null ? junction.publish(level, rd, donor ->
+                        RoadDataValidator.validateForPublication(donor).valid()
+                                && RoadPathCalculator.hasBuildableConstructionHeight(donor, level, cache)
+                                && FinalRoadWaterValidator.validate(level, donor, cache, streams).safe()
+                                && FinalRoadStructureValidator.validate(level, donor, cache, streams).safe())
+                        : RoadShardStorage.addRoadsDetailed(level, List.of(rd)).acceptedRoads().contains(persistedFingerprint);
+                if (!published) return null;
                 if (ConnectionDeletionService.shouldAbort(level, connection)) {
                     RoadShardStorage.deleteRoad(level, persistedFingerprint);
                     return null;
@@ -781,8 +635,8 @@ public final class Road {
                     level.dimension().location().toString(), level.getSeed(), rd, "validated", true, "accepted"));
             LOGGER.info("【道路计划已通过校验】 " + "RoadWeaver route PLANNED_OK connection={}->{} stations={} spans={} {}",
                     rawStart, rawEnd, rd.roadSegmentList().size(), rd.spans().size(), summarizeSpans(rd.spans()));
-            // D1: the quality numbers, once per finished road, plus a session rollup every ten roads,
-            // so a real session yields the eleven measurements instead of only "it built".
+            // 每条定稿道路记录质量指标，每十条输出一次会话汇总。
+
             RoadQualityMetrics.record(rd, rawStart, rawEnd);
             RoadBuildEvidence.logSpecIntegrity(rd, rawStart, rawEnd);
             return rd;
@@ -792,40 +646,6 @@ public final class Road {
             DetailedRoadGenerationStats.recordRoad(System.nanoTime() - roadStartedAt, completed);
             DetailedRoadGenerationStats.logRouteTiming();
         }
-    }
-
-    private RoadData resettleAfterConstructionRepair(RoadData repaired, TerrainSamplingCache cache,
-            PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams) {
-        var pavementMode = SegmentPaver.pavementMode(repaired);
-        if (ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY) {
-            var spans = RoadProfileRecovery.retainConstructionMetadata(
-                    extractPhysicalSpans(repaired.roadSegmentList(), level, cache, terrain, streams), repaired.spans());
-            var settled = settleProfile(repaired.roadSegmentList(), spans, level, cache, terrain, genConfig, streams);
-            return RoadProfileRecovery.withProfile(repaired, new RoadProfileRecovery.Profile(
-                    settled.segments(), settled.spans(), settled.targetY(), pavementMode));
-        }
-        var result = RoadProfileRecovery.resettleConstructionRepair(repaired, segments -> {
-            var spans = RoadProfileRecovery.retainConstructionMetadata(
-                    extractPhysicalSpans(segments, level, cache, terrain, streams), repaired.spans());
-            var settled = settleProfile(segments, spans, level, cache, terrain, genConfig, streams);
-            var physical = applySpanWriteback(settled.spans(),
-                    repaired.ownerA2dKey(), repaired.ownerB2dKey(), "post-repair");
-            return new RoadProfileRecovery.Profile(settled.segments(), physical, settled.targetY(), pavementMode);
-        }, (segments, conflict, accept) -> tryVillageApproaches(this, automatic, segments, repaired.width(),
-                FinalRoadWaterValidator.probe(level, cache, streams), cache.getAccurateSampler(level), conflict, accept),
-                candidate -> RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache));
-        var segments = result.roadSegmentList();
-        if (segments.equals(repaired.roadSegmentList())) return result;
-        // 换口后补齐新引道的结构证据，保留原路段上的缺口与共用关系。
-        PathFinalizeOps.refreshPlanningSnapshot(level, connection, segments.stream().map(RoadSegmentPlacement::middlePos).toList());
-        var gaps = protectedGapSpans(level, connection, segments);
-        LOGGER.info("【施工改线后村口重新接平】 connection={}->{} 入口={} 出口={}",
-                connection.from(), connection.to(), segments.getFirst().middlePos(), segments.getLast().middlePos());
-        if (gaps.isEmpty()) return result;
-        var spans = new LinkedHashSet<>(result.spans());
-        spans.addAll(gaps);
-        return RoadProfileRecovery.withProfile(result, new RoadProfileRecovery.Profile(
-                segments, List.copyOf(spans), result.targetY(), SegmentPaver.pavementMode(result)));
     }
 
     private RoadData repairPostprocessedFootprint(RoadData road, TerrainSamplingCache cache,
@@ -893,13 +713,12 @@ public final class Road {
         return RoadDataValidator.validateFinalRoad(candidate).valid() ? candidate : road;
     }
 
-    /** 「按当前 spans 结算剖面 + 隧道区间」的结果。 */
-    private record SettledProfile(List<RoadSegmentPlacement> segments, List<RoadSpan> spans, List<Integer> targetY) {
+    /** 同一轮定稿的站点、物理跨度和目标高程。 */
+    record SettledProfile(List<RoadSegmentPlacement> segments, List<RoadSpan> spans, List<Integer> targetY) {
     }
 
-
     /** 统一从最终站点和目标剖面提取物理跨度，避免两处不同输入口径。 */
-    private List<RoadSpan> extractPhysicalSpans(List<RoadSegmentPlacement> segments, ServerLevel level,
+    List<RoadSpan> extractPhysicalSpans(List<RoadSegmentPlacement> segments, ServerLevel level,
                                                 TerrainSamplingCache cache, PathTerrainField terrain,
                                                 StreamsReflowingCompat.SamplingSession streams) {
         return PathSpanExtractor.extractSpans(segments, level, cache, terrain, streams,
@@ -919,7 +738,7 @@ public final class Road {
     }
 
     /** 初稿与桥头共用结算口径；两阶段输入跨度不同，仍须各自求坡并细化洞段。 */
-    private SettledProfile settleProfile(List<RoadSegmentPlacement> segments, List<RoadSpan> spans,
+    SettledProfile settleProfile(List<RoadSegmentPlacement> segments, List<RoadSpan> spans,
                                          ServerLevel level, TerrainSamplingCache cache,
                                          PathTerrainField terrain, RoadGenerationConfig genConfig,
                                          StreamsReflowingCompat.SamplingSession streams) {
@@ -967,7 +786,6 @@ public final class Road {
                         sections.apply(PathSpanExtractor.refineTunnelSpans(spans, segments, preview, level, cache))));
     }
 
-
     /** AUTO偏桥仅放宽本连接水深阈值，跨度提取继续使用全局桥模式。 */
     int routeBridgeMinWaterDepth() {
         return RouteProfileTendency.effectiveMode(connection)
@@ -980,11 +798,9 @@ public final class Road {
     record SpanRange(int start, int end, SpanType type) {
     }
 
-
     /** 重绑时用局部修复精度保存走廊，后续窗口才能按同一键复用。 */
     int localRetryStep() {
         return genConfig.pathfinding().localRepairGridStep();
     }
-
 
 }

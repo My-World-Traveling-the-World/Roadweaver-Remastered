@@ -3,18 +3,9 @@ package net.shiroha233.roadweaver.pathlogic.core;
 
 // 诊断保留桥面判据字段，中文说明避免将最低桥面误读成实际落块高度。
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import net.shiroha233.roadweaver.pathfinding.SpanConflictResolver;
 import net.shiroha233.roadweaver.pathlogic.profile.ModeDpBridge;
-import net.shiroha233.roadweaver.pathfinding.FillBridgeExtender;
-import net.shiroha233.roadweaver.pathfinding.UnderseaTunnelPlanner;
-import net.shiroha233.roadweaver.planning.terrain.StructureRepair;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.PresetService;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -22,54 +13,19 @@ import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
-import net.shiroha233.roadweaver.config.PathFeatureConfig;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.PathCalculationResult;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
-import net.shiroha233.roadweaver.planning.RouteProfileTendency;
-import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner;
-import net.shiroha233.roadweaver.planning.RoadPlanningService;
-import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
-import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.structures.precompute.RoadsideStructurePrecomputer;
-import net.shiroha233.roadweaver.structures.precompute.RoadsideVillagePrecomputer;
-import net.shiroha233.roadweaver.runtime.RoadLifecycle;
-import net.shiroha233.roadweaver.generation.InitialGenManager;
-import net.shiroha233.roadweaver.generation.RoutePrecisionRetryPolicy;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.ConnectionDeletionService;
-import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
-import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.*;
 import java.util.concurrent.CancellationException;
-import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
-import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
-import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureRoadOffsetService;
-import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
-import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService;
 
-// 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.pathlogic.core.Road.*;
-import static net.shiroha233.roadweaver.pathlogic.core.RoadCrossingOps.*;
-import static net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps.*;
 
 /**
  * 路段跨度与纵断面观感。
@@ -87,8 +43,6 @@ import static net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps.*;
  * <p>结构类型未知时（模组结构、认不出的 piece），无法判断该不该让坡 ——
  * {@code isUnknownStructureEndpoint} 一律按「可能冲突」处理，宁可坡缓一点。</p>
  *
- * <p>本类是从 1639 行的 {@code Road} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class RoadSpanProfileOps {
     /**
@@ -137,7 +91,6 @@ public final class RoadSpanProfileOps {
         return merged;
     }
 
-
     /** 使用当前站序列的精确端点；拒绝靠最近坐标扩大隧道权限。 */
     public static boolean[] excavationMask(List<BlockPos> centers, List<RoadSpan> spans) {
         var positions = RoadSpanStationIndex.firstMatch(centers);
@@ -168,8 +121,8 @@ public final class RoadSpanProfileOps {
         if (snapshot == null || snapshot.locations() == null) return false;
         for (StructureInfo info : snapshot.locations().structureInfos()) {
             if (info == null || info.pos() == null) continue;
-            // Unknown endpoints negotiate their height through
-            // UnknownEndpointHeightRegistry instead of the surface lock.
+            // 未知端点通过共享高度注册表协商接坡。
+
             if (!StructureInfo.isKnownId(info.structureId())) continue;
             if (info.pos().getX() == endpoint.getX()
                     && info.pos().getZ() == endpoint.getZ()) {
@@ -179,14 +132,7 @@ public final class RoadSpanProfileOps {
         return false;
     }
 
-    /** 仅未知且非村庄/出生点的端点参与共享高度协商，避免改写既有固定入口。
- *
-     * True only for unknown (unnamed) structure nodes: the snapshot lists an
-     * endpoint with no known structure id, it is not a village and not the
-     * shared spawn. Only these endpoints choose their shared height by
-     * construction cost via {@link UnknownEndpointHeightRegistry}; villages
-     * and the spawn keep their existing surface-height lock untouched.
-     */
+    /** 仅未知且非村庄/出生点的端点参与共享高度协商，避免改写既有固定入口。 */
     public static boolean isUnknownStructureEndpoint(ServerLevel level,
                                                      StructureConnection connection,
                                                      boolean from) {
@@ -211,10 +157,8 @@ public final class RoadSpanProfileOps {
                 }
             }
         }
-        // Only a node that is definitively not a known structure, not a village,
-        // and not the spawn may use negotiated unknown height. A named/village
-        // structure must keep its real surface height even when its planning
-        // snapshot has not been prepared yet.
+        // 仅确认无结构、非村庄且非出生点的节点使用未知高度协商；结构快照尚未准备好时保留真实地面约束。
+
         return !isKnownStructureEndpoint(level, connection, from);
     }
 
@@ -239,12 +183,9 @@ public final class RoadSpanProfileOps {
         return result;
     }
 
-    /** 水跨度相邻的隧道侧只降不升接坡，不改跨越甲板本身，避免桥隧交界断阶。
- * Closes the short boundary where a tunnel ends immediately before or after a water crossing.
-     * The two profiles are normally independent: prefer-cut skips crossing stations, so the
-     * tunnel-side bank can remain several blocks above the ford/bridge deck. This pass lowers the
-     * higher tunnel-side stations toward the crossing endpoint one block per station without ever
-     * raising a station or touching the crossing deck itself. */
+    /**
+     * 水跨度邻接隧道时只降低隧道侧接坡，保持跨水甲板高度，消除桥隧边界断阶。
+     */
     public static int[] closeTunnelWaterBoundary(int[] profile, List<BlockPos> centers,
                                                   List<RoadSpan> spans) {
         if (profile == null || profile.length < 2 || centers == null || spans == null) return profile;
@@ -276,12 +217,9 @@ public final class RoadSpanProfileOps {
         return result;
     }
 
-    /** 从水端点向外压低邻近高跨度；普通缓冲站仅在满足一格坡差时降低。
- * Lowers elevated tunnel/bridge stations away from a water-span endpoint. `boundary` is the
-     * crossing endpoint index; the adjacent side is boundary + direction. A short run of ordinary
-     * buffer stations is allowed between the water span and the elevated physical span, but the
-     * ordinary buffer itself is only lowered if doing so follows the one-block-per-station grade.
-     * Stations are never raised and the crossing deck itself is never changed. */
+    /**
+     * 从水端点向外降低相邻高跨度，普通缓冲站仅在满足一格坡差时跟随降低。
+     */
     public static void closeSpanSide(int[] profile, boolean[] elevated, int boundary,
                                       int direction, int maxDistance, int maxBuffer) {
         int anchor = profile[boundary];
@@ -375,21 +313,7 @@ public final class RoadSpanProfileOps {
         return ConfigService.get().planning().shortCrossingMaxWidthBlocks();
     }
 
-    /** 涉水甲板按水位与净空确定，邻岸只降不升接入，避免误用高桥甲板把浅滩两岸抬成台阶。
- *
-     * Task 5 / T-21: clears only the ford stations that would dip below the
-     * water surface, then seats both banks onto the deck. The ford deck target
-     * is {@code highestWater + FORD_DECK_CLEARANCE} (a wadable 1..2 blocks
-     * above the water) instead of the bridge fixed deck (water + 16): the old
-     * +16 deck raised both banks by up to 6 blocks and left the boundary step
-     * ((47,-64)y226 -> (48,-65)y232) that prefer-cut could not close because
-     * the deck stations themselves are protected from the slope pass. The bank
-     * stations directly adjacent to the span are cut down onto the deck
-     * (prefer-cut: only ever lowered); the following {@code
-     * enforceContinuousSlopePreferCut} pass then closes the remaining bank
-     * profile at one block per station, so the span boundary participates in
-     * the continuous grade instead of terminating it.
-     */
+    /** 为短涉水段整理连续净空与岸边接坡。 */
     public static void applyShortFordClearance(int[] profile,
                                                 SpanRange range,
                                                 int highestWater,

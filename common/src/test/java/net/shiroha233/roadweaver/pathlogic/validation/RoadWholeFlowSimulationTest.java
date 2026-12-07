@@ -17,7 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 
-/** Broad model-level coverage for the persisted road contract. */
+/** 验证持久化道路的整套模型契约。 */
 public final class RoadWholeFlowSimulationTest {
     private RoadWholeFlowSimulationTest() {
     }
@@ -40,7 +40,7 @@ public final class RoadWholeFlowSimulationTest {
         System.out.println("RoadWholeFlowSimulationTest: PASS");
     }
 
-    /** Replays the 24 routes rejected by the 2026-08-30 consistency gate. */
+    /** 重放2026年8月30日一致性检查拒绝的24条路线。 */
     private static void testFailedRouteEndpointFootprints() {
         int[][] routes = {
                 {0, 0, 288, -256}, {112, 800, 160, 464}, {0, 0, -464, -368},
@@ -108,7 +108,6 @@ public final class RoadWholeFlowSimulationTest {
         require(unified != null, "cross junction height unification returned null");
     }
 
-
     private static void testNetworkReuseMetadata() {
         RoadData reused = road(line(6), List.of(new RoadSpan(p(1, 0), p(4, 0), SpanType.NETWORK_REUSE)), 1L, 2L);
         require(RoadDataValidator.validateFinalRoad(reused).valid(), "network reuse span rejected");
@@ -131,7 +130,7 @@ public final class RoadWholeFlowSimulationTest {
         // 0.9.001（3e123b2）：校验器改为认同「tunnel wins」——被隧道覆盖的站会把
         // bridge / crossing 一并清掉（RoadDataValidator "if (tunnel[i])" 分支），
         // 与 PathSpanExtractor.java:806 的既有语义一致：提取器早就会把重叠的物理
-        // span 按隧道范围切开（原文 "RoadWeaver resolved physical span overlap:
+        // 跨度按隧道范围切分，保留与物理重叠解析一致的优先级。
         // tunnel wins, {} range={}..{}"，并把桥的余段裁短、丢掉单站桥余段）。
         // 因此「桥被隧道盖住」现在是**合法**组合：站 2/3 上只剩 tunnel 一个物理
         // span，physicalCount = 1。旧断言编码的是 tunnel-wins 之前的口径。
@@ -306,7 +305,6 @@ public final class RoadWholeFlowSimulationTest {
         for (int z = startZ; z <= endZ; z++) result.add(new BlockPos(0, y, z));
         return result;
     }
-
 
     private static BlockPos p(int x, int z) {
         return new BlockPos(x, 64, z);

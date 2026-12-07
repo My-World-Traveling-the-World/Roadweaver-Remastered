@@ -1,7 +1,6 @@
 /* 文件职责：预计算结构存储服务。 */
 package net.shiroha233.roadweaver.structures.precompute;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
@@ -18,14 +17,14 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class PendingStructureStorage {
     private PendingStructureStorage() {}
-    
+
     private static final ConcurrentHashMap<Long, List<PendingRoadsideStructure>> PENDING = new ConcurrentHashMap<>();
     private static final Set<Long> LOADED_CHUNKS = ConcurrentHashMap.newKeySet();
     private static final Object STORAGE_LOCK = new Object();
-    
+
     private static final int MAX_INJECTED = 4096;
     private static final Set<Long> INJECTED = createLimitedSet();
-    
+
     private static Set<Long> createLimitedSet() {
         return java.util.Collections.newSetFromMap(
             java.util.Collections.synchronizedMap(
@@ -38,7 +37,7 @@ public final class PendingStructureStorage {
             )
         );
     }
-    
+
     public static void addPendingStructure(ServerLevel level, 
                                            ResourceLocation structureId,
                                            BlockPos anchor, 
@@ -58,7 +57,7 @@ public final class PendingStructureStorage {
             PendingRoadsideContentFileStorage.saveStructures(level, chunkKey, List.copyOf(structures));
         }
     }
-    
+
     public static List<PendingRoadsideStructure> getPendingStructures(ServerLevel level, ChunkPos chunkPos) {
         if (!isOverworld(level) || chunkPos == null) return Collections.emptyList();
         long chunkKey = ((long) chunkPos.x << 32) | (chunkPos.z & 0xFFFFFFFFL);
@@ -69,11 +68,11 @@ public final class PendingStructureStorage {
             return structures != null ? new ArrayList<>(structures) : Collections.emptyList();
         }
     }
-    
+
     public static void markAsInjected(ServerLevel level, ChunkPos chunkPos) {
         if (!isOverworld(level) || chunkPos == null) return;
         long chunkKey = ((long) chunkPos.x << 32) | (chunkPos.z & 0xFFFFFFFFL);
-        
+
         synchronized (STORAGE_LOCK) {
             INJECTED.add(chunkKey);
             PENDING.remove(chunkKey);
@@ -81,11 +80,11 @@ public final class PendingStructureStorage {
             PendingRoadsideContentFileStorage.saveStructures(level, chunkKey, List.of());
         }
     }
-    
+
     public static boolean hasPendingStructures(ServerLevel level, ChunkPos chunkPos) {
         if (!isOverworld(level) || chunkPos == null) return false;
         long chunkKey = ((long) chunkPos.x << 32) | (chunkPos.z & 0xFFFFFFFFL);
-        
+
         synchronized (STORAGE_LOCK) {
             if (INJECTED.contains(chunkKey)) return false;
             ensureLoaded(level, chunkKey);
@@ -93,7 +92,7 @@ public final class PendingStructureStorage {
             return structures != null && !structures.isEmpty();
         }
     }
-    
+
     public static void clearAll() {
         synchronized (STORAGE_LOCK) {
             PENDING.clear();
@@ -101,7 +100,7 @@ public final class PendingStructureStorage {
             LOADED_CHUNKS.clear();
         }
     }
-    
+
     public static int getPendingCount(ServerLevel level) {
         if (!isOverworld(level)) return 0;
         synchronized (STORAGE_LOCK) {

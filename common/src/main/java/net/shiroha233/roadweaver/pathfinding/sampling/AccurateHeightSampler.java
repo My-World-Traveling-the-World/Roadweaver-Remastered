@@ -1,17 +1,14 @@
 /* 文件职责：统一编排精确高度采样的内存缓存、持久化命中与后端补采。 */
 package net.shiroha233.roadweaver.pathfinding.sampling;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.persistence.files.FileBackedAccurateSampleStore;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -28,8 +25,8 @@ import static net.shiroha233.roadweaver.pathfinding.sampling.SamplerStatics.*;
 public final class AccurateHeightSampler {
     // T-18:缓存容量必须能容纳"一条最长道路的最终校验足迹"(实测 1804 站 ×
     // 宽 5 道路 ≈ 2 万列、~200 chunk),否则同一条路在 continuity 修复、水/结构
-    // 校验的多次 validate() 之间自我驱逐,反复触发 "final validation filling
-    // missing terrain columns" 整路重采样(日志实证同一路线重复出现)。缓存只
+    // 缓存须容纳同路多次最终校验的列，避免预取结果过早被逐出。
+    // 容量同时考虑相邻道路复用需求。
     // 影响重用,不影响采样值本身,道路结果不变。
     //
     // C 阶段（0.8.308）：按 shard 看容量才是真实上限。旧值 1024/16=64 chunk、
@@ -39,13 +36,7 @@ public final class AccurateHeightSampler {
     // 条相邻路复用"放大，逐列缓存与整块缓存都留得住，跨路也能命中。
     static final int CHUNK_CACHE_CAPACITY = 8192;
     static final int COLUMN_CACHE_CAPACITY = 262_144;
-    /** 精确缓存拆为独立锁LRU桶，复用影响命中与重复计算，不改地形采样值。
- *
-     * P1-6: the two caches used to sit behind a single {@code cacheLock}, so
-     * every worker serialised on every column lookup. They are now split into
-     * independently locked LRU buckets. Cache contents only decide reuse, never
-     * the sampled values, so sharding cannot change any road result.
-     */
+    /** 区块与列缓存分片数量，分摊并发访问锁。 */
     static final int CACHE_SHARDS = 16;
     static final int SHARD_MASK = CACHE_SHARDS - 1;
     static final int CHUNK_SHARD_CAPACITY = Math.max(1, CHUNK_CACHE_CAPACITY / CACHE_SHARDS);
@@ -262,18 +253,7 @@ public final class AccurateHeightSampler {
     }
 
     /**
-     * D 阶段：按 chunk 批量取样。
-     *
-     * <p>逐点请求会被后端按 chunk 分组成批；这里先按 chunk 归一，让
-     * {@link #sampleChunks} 一次取整块（CPU 后端缓存整块，后续同区块的任何列都命中），
-     * 稀疏 chunk 才退回逐列路径。两条路径都来自同一个 NoiseChunk 采样器，取值完全一致，
-     * 只影响缓存与批次形状，不改变任何高度。</p>
-     *
-     * <p>阈值是 {@code >= 2} 而不是"覆盖率"判据，这是经过真机 A/B 验证的选择：
-     * 整块预取算出来的列正好覆盖后续 {@code final validation} 的整块需求
-     * （真机 {@code column source: cached=26424/26425}），而把阈值抬高只会让这些列
-     * 退回最终校验再算一遍（{@code sampleByChunk} 的稀疏列 + 校验自己的整块判据），
-     * 总计算量反而增加。因此这里只记录放大倍数供观测，不再调阈值。</p>
+     * 按区块组织采样，至少两列时预取整块，其余按列查询。两种路径共用NoiseChunk定义，差别在缓存与批次组织。
      */
     public Map<Long, AccurateHeightSample> sampleByChunk(Collection<BlockPos> positions) {
         if (positions == null || positions.isEmpty()) return Map.of();
@@ -295,7 +275,7 @@ public final class AccurateHeightSampler {
         if (!sparse.isEmpty()) samplePositionsInternal(sparse, AccurateSamplingProgress.NONE, true, false);
         if (!wholeChunks.isEmpty() || !sparse.isEmpty()) {
             // 放大诊断：请求列 → 实际计算列（整块 256 列/块 + 稀疏列）。
-            // 与真机 final validation totalColumns 对比即可判断整块预取有没有白算。
+            // 与最终校验需求比较，衡量整块预取的有效复用。
             AccurateSamplingStats.recordChunkBatch(unique.size(), wholeChunks.size(),
                     wholeChunks.size() * AccurateHeightChunk.COLUMN_COUNT + sparse.size());
         }
@@ -490,10 +470,8 @@ public final class AccurateHeightSampler {
         if (sample != null) {
             return sample;
         }
-        // P1-6: no nested locks. The chunk shard is consulted after the column
-        // shard lock has been released, and the derived sample is a pure
-        // function of the immutable chunk, so a concurrent duplicate insert is
-        // harmless.
+        // 先释放列分片锁再查区块分片，避免锁嵌套；由不可变区块派生的重复列样本可以安全覆盖。
+
         AccurateHeightChunk chunk = getCached(ChunkPos.asLong(blockX >> 4, blockZ >> 4));
         if (chunk == null) {
             return null;
@@ -538,6 +516,5 @@ public final class AccurateHeightSampler {
             throw new IllegalStateException("Accurate height sampler is closed");
         }
     }
-
 
 }

@@ -22,19 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * Route-level AUTO regression (audit follow-up): drives the real decision
- * chain — {@link RoadTerrainClassifier#classifyRoute} over a controllable
- * {@link PathTerrainField}, the fraction thresholds, the route-level tendency
- * registry and the exact-phase consumers ({@code RoadGradePlanner}
- * cut/fill snapshot, {@code PathSpanExtractor} bridge depth, height-aware
- * trigger) — without needing a ServerLevel. The A* internals of
- * {@code RawPathSearch.find} stay covered by the model regressions.
- *
- * <p>The water route uses null-biome water columns, which the classifier
- * labels LAKE — a real water type that counts toward the water share, so no
- * live biome registry is required.
- */
+/** 核对AUTO倾向归属单连接且显式模式优先。 */
 final class RouteLevelAutoTendencyTest {
 
     private final StructureConnection connection = new StructureConnection(
@@ -61,7 +49,7 @@ final class RouteLevelAutoTendencyTest {
         RouteProfileTendency.clear(connection);
     }
 
-    /** Uniform terrain field: one surface height, optional water column, optional biome. */
+    /** 提供固定地面高度、可选水列和生物群系的测试地形。 */
     private static PathTerrainField field(int surfaceY, boolean water, Holder<Biome> biome) {
         return new PathTerrainField() {
             @Override public int seaLevel() { return 63; }
@@ -88,7 +76,7 @@ final class RouteLevelAutoTendencyTest {
         return route;
     }
 
-    /** The exact composition RawPathSearch.find performs after classification. */
+    /** 按正式寻路入口的分类顺序组装测试调用。 */
     private RouteProfileTendency.Tendency classifyAndStore(List<BlockPos> route,
                                                            PathTerrainField terrain) {
         Map<RoadTerrainType, Integer> counts = RoadTerrainClassifier.classifyRoute(route, terrain);
@@ -104,39 +92,39 @@ final class RouteLevelAutoTendencyTest {
 
     @Test
     void mountainRouteSwitchesToTunnelFirstBehavior() {
-        // Surface 40 blocks above the road line: every station is MOUNTAIN.
+        // 地面比道路高40格，各站应归为山地。
         List<BlockPos> route = route(60);
         RouteProfileTendency.Tendency tendency =
                 classifyAndStore(route, field(100, false, null));
         assertEquals(RouteProfileTendency.Tendency.TUNNEL_FIRST, tendency);
         assertEquals(PlanningConfig.TerrainProfileMode.TUNNEL_FIRST,
                 RouteProfileTendency.effectiveMode(connection));
-        // Cut tightened to 3 and the height-aware search triggers.
+        // 挖方上限收紧到3，并触发高程感知搜索。
         SurfaceGradeLimits limits = SurfaceGradeLimits.capture(
                 RouteProfileTendency.effectiveMode(connection));
         assertEquals(3, limits.cut(false));
         assertTrue(RawPathSearch.wantsHeightAware(true, false, true, true));
-        // Tunnel-first keeps the configured bridge depth.
+        // 优先隧道模式保留配置中的桥梁水深阈值。
         assertEquals(4, PathSpanExtractor.effectiveBridgeMinDepth(
                 PlanningConfig.TerrainProfileMode.TUNNEL_FIRST, 4));
     }
 
     @Test
     void waterRouteSwitchesToBridgeFirstBehavior() {
-        // Null-biome water columns classify as LAKE — a real water type.
+        // 没有生物群系信息的水列仍归为真实湖泊。
         List<BlockPos> route = route(63);
         RouteProfileTendency.Tendency tendency =
                 classifyAndStore(route, field(62, true, null));
         assertEquals(RouteProfileTendency.Tendency.BRIDGE_FIRST, tendency);
         assertEquals(PlanningConfig.TerrainProfileMode.BRIDGE_FIRST,
                 RouteProfileTendency.effectiveMode(connection));
-        // Fill tightened to 1 and the bridge depth threshold relaxes to 1.
+        // 填方上限和成桥水深阈值都收紧为1。
         SurfaceGradeLimits limits = SurfaceGradeLimits.capture(
                 RouteProfileTendency.effectiveMode(connection));
         assertEquals(1, limits.fill(false));
         assertEquals(1, PathSpanExtractor.effectiveBridgeMinDepth(
                 PlanningConfig.TerrainProfileMode.BRIDGE_FIRST, 4));
-        // No height-aware trigger from a flat water route alone.
+        // 平坦水域本身不触发高程感知搜索。
         assertTrue(!RawPathSearch.wantsHeightAware(true, false, false, false));
     }
 
@@ -162,7 +150,7 @@ final class RouteLevelAutoTendencyTest {
         planning.setTerrainProfileMode(PlanningConfig.TerrainProfileMode.TUNNEL_FIRST);
         RouteProfileTendency.Tendency tendency =
                 classifyAndStore(route(63), field(62, true, null));
-        // Water route under an explicit mode: no route-level override, global wins.
+        // 显式地形模式优先于单路自动倾向。
         assertEquals(RouteProfileTendency.Tendency.BALANCED, tendency);
         assertEquals(PlanningConfig.TerrainProfileMode.TUNNEL_FIRST,
                 RouteProfileTendency.effectiveMode(connection));

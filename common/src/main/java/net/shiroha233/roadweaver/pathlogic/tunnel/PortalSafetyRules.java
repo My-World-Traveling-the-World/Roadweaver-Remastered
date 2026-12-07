@@ -1,45 +1,20 @@
 /* 文件职责：洞口安全规则 —— 什么时候必须开口、什么时候可以封洞。 */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.tags.FluidTags;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadSpan;
-import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
-import net.shiroha233.roadweaver.decoration.ScenicGlassShell;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.Set;
-import java.util.WeakHashMap;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicLong;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids;
-import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
-import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
 
-// 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.tunnel.ScenicDomeBuilder.*;
 import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.*;
 
 /**
@@ -60,8 +35,6 @@ import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.*
  * <p>{@code isWaterAboveRoof} —— 洞顶上方有水，即使洞身本身是干的,
  * 挖穿洞顶也会灌进来。只判洞身高度会漏掉这一类。</p>
  *
- * <p>本类是从 1521 行的 {@code RoadTunnelBuilder} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 final class PortalSafetyRules {
     static boolean requiresOpenPortal(WorldGenLevel world, PlannedSection section) {
@@ -84,19 +57,7 @@ final class PortalSafetyRules {
     /** 统计壳层水格被衬砌实际替换的数量，便于区分排水与封水。 */
     static final AtomicLong SEALED_SHELL_CELLS = new AtomicLong();
 
-    /** 仅挖成空气不能防回灌；密封段替换壳层水并清洞内水，开放洞口只排水而不封入口。
- *
-     * Keeps the bore of a sealed tunnel dry.
-     *
-     * <p>Carving the bore to air is not enough. The carve writes air where rock used to be, so any water
-     * cell just outside that new air - an aquifer pocket, a lake bed, or the sea under a seabed bore -
-     * flows into the bore the moment the chunk ticks. The tunnel then reads as a tube with water hanging
-     * in it that neither falls nor drains. So every water cell that touches the walkable volume through
-     * the lining is replaced by the lining itself, and water already inside the bore is removed.
-     *
-     * <p>Portal sections get the drying half only: their mouth is meant to be open, and lining it would
-     * wall off the entrance the player walks through.
-     */
+    /** 清除洞内液体并封住有泄漏风险的边界，返回实际清理统计。 */
     static int[] sealBore(WorldGenLevel world, TunnelPlan plan) {
         return sealBore(world, plan, null);
     }
@@ -149,18 +110,10 @@ final class PortalSafetyRules {
                 pos.getX(), pos.getY(), pos.getZ());
     }
 
-    /** 从顶板上方逐格检查开放水，避免从水面上方开始扫描而永远找不到水。
- *
-     * Whether open water sits directly above this column's roof line.
-     *
-     * <p>Scanned from one block above the roof upwards. The previous version started at the column's
-     * terrain height, and for a water column that height is the water surface plus one - already above the
-     * water - so the scan found nothing and the "water is not an opening" rule never applied to the one case
-     * it was written for.
-     */
+    /** 按当前可读取列判断洞顶上方是否有敞水。 */
     static boolean isWaterAboveRoof(WorldGenLevel world, BlockPos column) {
         int from = column.getY() + roofOffset() + 1;
-        // Far enough to reach the sea surface from a deep bore, and never past the build height.
+        // 向上扫描足以抵达深洞上方海面，并以世界建造高度为界。
         int to = Math.min(world.getMaxBuildHeight() - 1,
                 Math.max(world.getSeaLevel() + 2, from + 128));
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos(column.getX(), from, column.getZ());
@@ -183,9 +136,9 @@ final class PortalSafetyRules {
                 reason, centers, profile, span.start(), span.end(), segmentIndex);
     }
 
-    /** 只允许硬结构保护阻断洞体；几何或加载失败不得伪装保护缺口。
- * Geometry/load failures must not split a mountain tunnel; only hard
-     *  structural protection (protected-*) is allowed to stop the bore. */
+    /**
+     * 仅真实硬结构保护可阻断洞体，几何与加载失败交由重试或失败链处理。
+     */
     static boolean isContinuityOnlyFailure(String reason) {
         if (reason == null) return false;
         return reason.equals("insufficient-overburden")

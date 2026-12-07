@@ -1,10 +1,7 @@
 /* 文件职责：长海桥改海底隧道 —— 桥太长就沉到海底走隧道。 */
 package net.shiroha233.roadweaver.pathfinding;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -12,30 +9,18 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BiomeTags;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.SplittableRandom;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWaterLike;
 
 // 仍留在其它同包类里的常量与工具（包内可见）。
 import static net.shiroha233.roadweaver.pathfinding.PathSpanExtractor.*;
-import static net.shiroha233.roadweaver.pathfinding.FillBridgeExtender.*;
 import static net.shiroha233.roadweaver.pathfinding.SpanConflictResolver.*;
-import static net.shiroha233.roadweaver.pathfinding.TunnelFootprintSampler.*;
 
 /**
  * 超长海桥 -> 海底隧道。
@@ -50,8 +35,6 @@ import static net.shiroha233.roadweaver.pathfinding.TunnelFootprintSampler.*;
  * {@code smoothUnderseaApproach} 把接近段逐站插值 —— 这是观感问题，
  * 但没有它整条路就没法走。</p>
  *
- * <p>本类是从 1817 行的 {@code PathSpanExtractor} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class UnderseaTunnelPlanner {
     public static List<RoadSpan> convertLongOceanBridgesToUnderseaTunnels(
@@ -217,26 +200,15 @@ public final class UnderseaTunnelPlanner {
                 result.set(index, Math.min(result.get(index), target.getValue()));
             }
 
-            // Build short ramps at both sea-floor tunnel mouths instead of a
-            // vertical drop from the surface bridge deck.
+            // 海底隧道两端用短坡接向海床，避免从海面桥面垂直下落。
+
             smoothUnderseaApproach(result, targetY, firstWater, -1, safeClear);
             smoothUnderseaApproach(result, targetY, lastWater, 1, safeClear);
         }
         return List.copyOf(result);
     }
 
-    /** 海床高度图给出首个水格；扣除顶板偏移和岩层覆土后求路面上界，避免顶板浮在海床水中。
- *
-     * The deck level for an undersea tunnel station, from the ocean floor's first water block.
-     *
-     * <p>{@code oceanFloorWg} is "topmost solid block + 1", so the topmost solid block is
-     * {@code oceanFloorWg - 1}. The deck must sit deep enough that the roof - {@code roofOffset()} above the
-     * deck - leaves {@link RoadTunnelBuilder#ROCKS_ABOVE_ROOF} solid blocks below the water. The old formula
-     * ({@code oceanFloorWg - safeClear - 1}) put the roof one block <em>above</em> the seabed, i.e. in the
-     * first water block: the "tunnel" was a single stone-brick layer lying on the sea floor with the ocean
-     * resting on it, and nothing in the pipeline noticed because the overburden test measured to the water
-     * surface.
-     */
+    /** 海床高度图给出首个水格；扣除顶板偏移和岩层覆土后求路面上界，避免顶板浮在海床水中。 */
     public static int underseaRoadY(int oceanFloorWg) {
         return oceanFloorWg - 1 - RoadTunnelBuilder.roofOffset() - RoadTunnelBuilder.ROCKS_ABOVE_ROOF;
     }

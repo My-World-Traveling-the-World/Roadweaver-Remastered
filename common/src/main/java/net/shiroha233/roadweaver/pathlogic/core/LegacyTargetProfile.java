@@ -1,8 +1,6 @@
 /* 文件职责：保留旧模式编排，并为新版严格求解提供无世界副作用的整段调坡候选。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -176,6 +174,10 @@ final class LegacyTargetProfile {
         smoothed = passes.undersea(smoothed);
         if (preserveCandidatePins) restorePins(smoothed, pinnedHeights, pinnedMask);
 
+        // 海桥转洞后按洞身参与连续调坡，不能继续享有桥面跳过调坡的权限。
+        boolean[] excavation = excavationMask(centers, spans);
+        isCrossing = isCrossing.clone();
+        for (int i = 0; i < n; i++) if (excavation[i]) isCrossing[i] = false;
         smoothed = SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(
                 smoothed, isCrossing, cfg.maxSlopeStepPerTwoSegments(), pinnedMask,
                 SlopeContinuityEnforcer.configuredStationSpacing(centers));
@@ -183,11 +185,19 @@ final class LegacyTargetProfile {
         smoothed = closeTunnelWaterBoundary(smoothed, centers, spans);
 
         // 海底方案可能刚把桥改成洞，按最终跨度识别洞段，避免沿用转换前的桥掩码漏掉孤峰。
-        smoothed = RoadGradePlanner.removeSingleStationSpikes(smoothed, excavationMask(centers, spans));
+        smoothed = RoadGradePlanner.removeSingleStationSpikes(smoothed, excavation);
 
         // 后道闭合与去尖峰都可能改入口，末次重座必须晚于它们，避免锁高处留下断崖。
         if (structureGradesLocked) applyBoundaryGrades(smoothed, locks, pinnedMask[0], pinnedMask[n - 1]);
         if (preserveCandidatePins) restorePins(smoothed, pinnedHeights, pinnedMask);
+        boolean[] finalPins = pinnedMask.clone();
+        for (int i = 0; i < n; i++) finalPins[i] |= isCrossing[i];
+        if (locks.startSharedProfile() != null) Arrays.fill(finalPins, 0,
+                Math.min(n, locks.startSharedProfile().length), true);
+        if (locks.endSharedProfile() != null) Arrays.fill(finalPins,
+                Math.max(0, n - locks.endSharedProfile().length), n, true);
+        closePinnedGrades(smoothed, finalPins, cfg.maxSlopeStepPerTwoSegments(),
+                SlopeContinuityEnforcer.configuredStationSpacing(centers));
 
         return smoothed;
     }
@@ -216,6 +226,11 @@ final class LegacyTargetProfile {
         if (!locks.structureGradesLocked()) return;
         if (start) applyBoundaryGrade(profile, 0, locks.startSharedProfile(), locks.startUnknown(), locks.startBoundary());
         if (end) applyBoundaryGrade(profile, profile.length - 1, locks.endSharedProfile(), locks.endUnknown(), locks.endBoundary());
+        // 后处理另一端的长接坡可能穿过本端，最后同时恢复两个真实边界。
+        if (start) profile[0] = locks.startSharedProfile() != null && locks.startSharedProfile().length > 0
+                ? locks.startSharedProfile()[0] : locks.startBoundary();
+        if (end) profile[profile.length - 1] = locks.endSharedProfile() != null && locks.endSharedProfile().length > 0
+                ? locks.endSharedProfile()[0] : locks.endBoundary();
     }
 
     private static void applyBoundaryGrade(int[] profile, int endpoint, int[] shared, boolean unknown, int boundary) {

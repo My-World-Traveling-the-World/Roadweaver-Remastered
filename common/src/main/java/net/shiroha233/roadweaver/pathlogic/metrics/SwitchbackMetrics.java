@@ -9,36 +9,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import net.shiroha233.roadweaver.postprocess.SawtoothMetric;
 
 /**
- * 盘山路（switchback）专用度量 —— 0.9.061 新增，<b>纯几何、只读</b>。
- *
- * <p><b>为什么需要它。</b>0.9.060 之前「有没有盘山路」只能靠人眼看日志里的
- * {@code route QUALITY}，而那行里的 {@code hairpins}（在 {@code tuning.RouteQualityMetrics} 里，
- * 判据是「方向反转 &gt;150°」）对盘山路根本没有分辨力：一条真正的盘山路，每个回头弯在
- * 逐个中心站的折线上看都是「一格一格转 90°」，方向反转判据抓不到；
- * 反过来 ±1 格的锯齿因为 {@code max|ℓ| <= 1.2d} 之类的条件被排除在外，也说明
- * 「横向幅度」才是这个族的关键坐标。没有尺子就是盲改 —— 所以这里先把尺子做出来。</p>
- *
- * <p><b>判据（发卡弯 hairpin）。</b>以「首站 → 末站」的弦为参照，把每一站投影成
- * <b>带符号的横向位移 ℓ</b>（左正右负，见 {@link #evaluate}）：</p>
- * <ol>
- *   <li>ℓ 在某一站由升转降（或由降转升）⇒ 这是一个<b>横向翻转点</b>（回头弯的弯心）；</li>
- *   <li>该点的横向幅度 {@code |ℓ| > 3 × 路宽} —— 这是把「发卡弯」和「锯齿」分开的那条线，
- *       锯齿的 ℓ 只有 ±1 格；</li>
- *   <li>翻转点两侧的腿各 ≥ {@value #MIN_HAIRPIN_LEG_STATIONS} 站 —— 真实回头线够长，
- *       排除「原地抖一下」。</li>
- * </ol>
- *
- * <p><b>刻意不复用</b> {@code SawtoothMetric} 的 {@code max|ℓ| <= 1.2d} 条件：那条条件把
- * 「横向位移大」定义成病态，而盘山路的横向位移<b>本来就该大</b>（一条回头线要横着铺开
- * 几十格），套上去会把真正的盘山路全部判掉。</p>
- *
- * <p><b>口径来源说明（不粉饰）。</b>{@code 3 × 路宽} 与 {@code 8 站} 这两个阈值
- * <b>是拍的</b>，不是实测标定：3 倍路宽对应「至少横挪三个路幅才算真的折返」，
- * 8 站对应「1 格/站的站距下约 8 格长的腿」。它们的作用是让这一次的三档对比
- * <b>有可比的数字</b>，不是物理定律；后续应拿真机盘的实测分布回来重标。</p>
+ * 盘山路只读几何度量，按首末弦投影的横向位移识别反转点。
+ * <p>发卡弯要求横向幅度超过三倍路宽且两腿达到最少站数，区别于细小锯齿。阈值是比较用经验参数，尚待实机分布标定。</p>
  */
 public final class SwitchbackMetrics {
 
@@ -53,14 +27,14 @@ public final class SwitchbackMetrics {
     }
 
     /** 折返报告区分曲率、腿长与坡度，避免一个发卡弯计数替代完整质量评价。
- *
-     * @param hairpins        发卡弯数量
-     * @param hairpinRadiusP50 弯心曲率半径的中位数（格，三站外接圆半径；退化成直线的样本不计）
-     * @param hairpinLegP50   回头线腿长的中位数（站；一个弯的两条腿取平均）
-     * @param gradeP50        逐站坡度的中位数（百分比）
-     * @param gradeP95        逐站坡度的 95 分位（百分比）
-     * @param straightClimbMax 最长「同向共线且持续爬升」的连续步数（步；k 步 = k+1 站）
-     */
+    *
+    * @param hairpins        发卡弯数量
+    * @param hairpinRadiusP50 弯心曲率半径的中位数（格，三站外接圆半径；退化成直线的样本不计）
+    * @param hairpinLegP50   回头线腿长的中位数（站；一个弯的两条腿取平均）
+    * @param gradeP50        逐站坡度的中位数（百分比）
+    * @param gradeP95        逐站坡度的 95 分位（百分比）
+    * @param straightClimbMax 最长「同向共线且持续爬升」的连续步数（步；k 步 = k+1 站）
+    */
     public record Report(int hairpins,
                          double hairpinRadiusP50,
                          double hairpinLegP50,

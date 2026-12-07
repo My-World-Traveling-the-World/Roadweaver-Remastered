@@ -1,3 +1,4 @@
+# 2026-12-08：twoStepAt为末次固定端点接坡提供与连续调坡相同的物理站距预算，按共享输入保留。
 <!-- S5M:BEGIN -->
 <!-- ★ 2026-11-13 修正：SurfaceGradeLimits 原先被标成 DELETE_WITH_LEGACY / 外部引用 0，
      实测被 4 个生产文件引用（其中 TunnelFootprintSampler 与
@@ -44,7 +45,7 @@ S5M|SlopeContinuityEnforcer|enforceContinuousSlope|0||DELETE_WITH_LEGACY
 S5M|SlopeContinuityEnforcer|enforceContinuousSlopePreferCut|2|RoadGradePlanner(2),TargetYComputation(1)|LEGACY_ONLY
 S5M|SlopeContinuityEnforcer|lowerRunToSlope|0||DELETE_WITH_LEGACY
 S5M|SlopeContinuityEnforcer|adjacentStepAt|1|GradeOptimizer(1)|LEGACY_ONLY
-S5M|SlopeContinuityEnforcer|twoStepAt|0||DELETE_WITH_LEGACY
+S5M|SlopeContinuityEnforcer|twoStepAt|1|EndpointProfileOps(1)|KEEP_INPUT
 S5M|SlopeContinuityEnforcer|configuredStationSpacing|2|AccuratePathHeightResolver(1),TargetYComputation(1)|LEGACY_ONLY
 S5M|SlopeContinuityEnforcer|stationSpacing|1|GradeCap(3)|AMBIGUOUS
 S5M|SlopeContinuityEnforcer|constrainRun|0||DELETE_WITH_LEGACY

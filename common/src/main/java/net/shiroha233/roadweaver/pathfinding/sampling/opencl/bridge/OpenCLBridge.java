@@ -1,4 +1,4 @@
-/* 文件职责：集中封装所有 LWJGL OpenCL native 调用与资源生命周期。 */
+/* 文件职责为集中封装LWJGL的OpenCL原生调用与资源生命周期。 */
 package net.shiroha233.roadweaver.pathfinding.sampling.opencl.bridge;
 
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLDevicePreference;
@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 
 /**
- * OpenCL native bridge。桥外代码不得持有或操作原生 handle。
+ * OpenCL原生桥，集中持有与操作原生句柄。
  */
 public final class OpenCLBridge {
     private static final int CL_DEVICE_DOUBLE_FP_CONFIG = 0x1032;

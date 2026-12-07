@@ -32,15 +32,15 @@ tasks.register('cleanLegacyIdeOutputs', Delete) {
 allprojects {
 	apply plugin: 'java'
 	apply plugin: 'architectury-plugin'
-	
+
 	group = 'net.shiroha233.roadweaver'
 	// 直达和借道终验在新档中需要用独立版本区分快照和日志。
-version = '2.3.1-1.21.1-plaincraft-direct-core.0.9.319'
+version = '2.3.1-1.21.1-plaincraft-direct-core.0.9.320'
 	repositories {
 		maven { url = 'https://maven.architectury.dev/' }
 		maven { url = 'https://maven.fabricmc.net/' }
-		// Architectury Loom resolves mapping/patch tools from Forge Maven even
-		// when the only configured runtime platform is Fabric.
+		// Loom解析映射与补丁工具时仍需Forge Maven仓库，即使运行平台仅配置Fabric。
+
 		maven { url = 'https://maven.minecraftforge.net/' }
 		maven { url = 'https://maven.shedaniel.me/' }
 		maven { url = 'https://maven.terraformersmc.com/' }
@@ -69,19 +69,19 @@ version = '2.3.1-1.21.1-plaincraft-direct-core.0.9.319'
         }
 		mavenCentral()
 	}
-	
+
 	tasks.withType(JavaCompile).configureEach {
 		options.encoding = 'UTF-8'
 		options.release = 21
 	}
-	
+
 	java {
 		toolchain {
 			languageVersion = JavaLanguageVersion.of(21)
 		}
 		withSourcesJar()
 	}
-	
+
 	// Gradle toolchain 默认只影响编译任务；runClient/Transformer 属于 JavaExec�?
 	// 这里强制所�?JavaExec 使用 Java 21 launcher，保证开发运行环境一致�?
 	tasks.withType(JavaExec).configureEach {
@@ -103,20 +103,20 @@ subprojects {
 	tasks.withType(JavaExec).configureEach {
 		dependsOn rootProject.tasks.named('cleanLegacyIdeOutputs')
 	}
-	
+
 	base {
 		archivesName = "${rootProject.name}-${project.name}"
 	}
-	
+
 	loom {
 		silentMojangMappingsLicense()
 	}
-	
+
 	dependencies {
 		minecraft "com.mojang:minecraft:1.21.1"
 		mappings loom.officialMojangMappings()
 	}
-	
+
 	// 配置runClient任务，设置固定的玩家名称（仅 Fabric�?
 	if (project.name == 'fabric') {
 		tasks.named('runClient', JavaExec).configure {
@@ -125,5 +125,4 @@ subprojects {
 		}
 	}
 }
-
 

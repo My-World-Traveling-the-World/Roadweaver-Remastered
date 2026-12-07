@@ -5,8 +5,6 @@ import static net.shiroha233.roadweaver.persistence.files.StoredStructureConnect
 import static net.shiroha233.roadweaver.persistence.files.StoredStructureConnections.normalizeConnections;
 import static net.shiroha233.roadweaver.persistence.files.StoredStructureConnections.validConnection;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonDeserializationContext;
@@ -20,7 +18,6 @@ import net.minecraft.core.BlockPos;
 
 import net.minecraft.server.level.ServerLevel;
 
-import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
@@ -52,12 +49,7 @@ public final class StructureFileStorage {
     public static final int SCAN_TILE_SIZE_CHUNKS = 128;
 
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    /*
-     * Never let Gson reflect Minecraft's BlockPos implementation.  On Java
-     * 25 its object graph can reach inaccessible JDK internals while saving
-     * initial structure state.  The JSON remains the historical x/y/z shape,
-     * so worlds written by older RoadWeaver builds continue to load.
-     */
+    /* 显式按x、y、z序列化BlockPos，避免Gson反射进入JDK内部，并兼容旧存档坐标格式。 */
     private static final Gson GSON = new GsonBuilder()
             .registerTypeHierarchyAdapter(BlockPos.class, new BlockPosAdapter())
             .setPrettyPrinting()
@@ -271,17 +263,7 @@ public final class StructureFileStorage {
         return isSuppressed(state(level), from, to);
     }
 
-    /** 清理手绘遗留未知拓扑占位点及其连接，真实已知结构和共享出生点保留。
- *
-     * Removes stale/unknown topology endpoints left by manual connection
-     * records.  Unknown entries are not real discovered structures and must
-     * not become automatic road nodes; the only exception is the shared spawn
-     * position, which is intentionally retained as the network root.
-     *
-     * <p>Known structure ids are untouched.  Connections touching a removed
-     * unknown endpoint are removed as well, so the node cannot re-enter through
-     * the topology snapshot during startup planning.</p>
-     */
+    /** 清理未能解析且不属于出生点的旧端点记录。 */
     public static synchronized int pruneUnknownNonSpawnEndpoints(ServerLevel level) {
         if (!RoadLifecycle.allowsWrites() || level == null) return 0;
         StateData state = state(level);
@@ -327,12 +309,7 @@ public final class StructureFileStorage {
         return removed.size();
     }
 
-    /** 已耗尽完整管线的拓扑候选按世界记忆，避免重启后在A与B间无限替换。
- *
-     * Records a topology candidate that has already exhausted the complete
-     * road pipeline. The record is world-local and intentionally unbounded:
-     * it prevents A -> B -> A fallback loops after a world restart.
-     */
+    /** 已耗尽完整管线的拓扑候选按世界记忆，避免重启后在A与B间无限替换。 */
     public static synchronized void recordFailedFallbackAttempt(ServerLevel level,
                                                                  StructureConnection original,
                                                                  StructureConnection candidate) {
@@ -413,12 +390,7 @@ public final class StructureFileStorage {
         save(level, state);
     }
 
-    /** 结构加入与扫描窗口完成合并一次写透，避免同窗口连续重写相同状态文件。
- *
-     * P0-3: {@code addStructures} followed by {@code markScanWindowDone} wrote
-     * the whole state file twice per scan window. Folding both mutations into a
-     * single write-through halves that I/O without changing what is persisted.
-     */
+    /** 在同一同步操作中保存结构结果与扫描窗口完成状态。 */
     public static synchronized void addStructuresAndMarkScanWindowDone(ServerLevel level, List<StructureInfo> infos,
                                                                         int source,
                                                                         int minChunkX, int minChunkZ,
@@ -794,8 +766,8 @@ public final class StructureFileStorage {
 
     private static StructureLocationData normalizeStructureLocations(StructureLocationData data) {
         StructureLocationData normalized = new StructureLocationData(data.structureLocations(), data.structureInfos());
-        // P0-3: one HashSet of posKeys replaces the previous nested scan, which
-        // was O(N^2) in the number of stored structures.
+        // 以位置键集合一次去重，避免逐项嵌套扫描已存结构。
+
         Set<Long> infoKeys = new HashSet<>();
         for (StructureInfo info : normalized.structureInfos()) {
             if (info != null && info.pos() != null) infoKeys.add(posKey(info.pos()));

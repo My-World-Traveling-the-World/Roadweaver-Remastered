@@ -1,5 +1,6 @@
+# 2026-12-08：默认旧式连续调坡仍是生产入口，DP为显式选择，批1按实际并存状态记录。
 <!-- LEDGER:BEGIN -->
-LEDGER|1|纵断面与坡度|pathlogic/grade|pathlogic/profile|DONE|3543
+LEDGER|1|纵断面与坡度|pathlogic/grade|pathlogic/profile|IN_PROGRESS|3543
 LEDGER|2|桥隧判定|pathlogic/tunnel|pathlogic/profile|IN_PROGRESS|2918
 LEDGER|3|桥体与施工|pathlogic/bridge|pathlogic/construction|IN_PROGRESS|4085
 LEDGER|4|路口与合并|pathlogic/junction|roadnet|TODO|1877

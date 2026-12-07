@@ -1,6 +1,6 @@
 package net.shiroha233.roadweaver.runtime;
 
-/** Verifies the native exact-structure lane scales independently of the shared lane. */
+/** 验证原生精确结构通道可以独立于共享通道扩展。 */
 public final class StartupHardwareProfileSmokeTest {
     private StartupHardwareProfileSmokeTest() {}
 

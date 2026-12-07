@@ -11,22 +11,7 @@ import net.shiroha233.roadweaver.api.outgoing.GreatWallReadinessRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-/**
- * The road's gate on the Great Wall now reads a typed contract instead of reflecting into the wall.
- *
- * <h2>Why these tests exist</h2>
- *
- * <p>The old test here pinned how the gate <em>assembled</em> a progress signature out of nine
- * reflected record accessors, including the property that a wall-clock duration must never enter the
- * signature (a signature that moves on its own makes the stall detector dead code, and the gate then
- * only has its absolute cap). That assembly moved to the wall itself
- * ({@code GreatWallReadinessProvider}), so this class pins what is left on this side: the contract's
- * <b>fail-closed</b> semantics.</p>
- *
- * <p><b>Direction matters.</b> Answering "ready" when the probe is broken is the one failure mode
- * that is worse than not gating at all, because it looks gated - the road lays itself over a wall that
- * has not sampled a column. Every test below therefore fails toward {@code false} / {@code null}.</p>
- */
+/** 覆盖长城就绪API的成功、故障和等待状态。 */
 class GreatWallReadinessApiTest {
 
     @AfterEach
@@ -36,7 +21,7 @@ class GreatWallReadinessApiTest {
         }
     }
 
-    /** Minimal provider; subclasses/instances override what the test needs. */
+    /** 最小测试提供者，各用例只覆盖所需行为。 */
     private record Fake(String ownerId, boolean ready, boolean throwOnReady,
                         boolean awaitReturn, String signature, boolean throwOnSignature)
             implements GreatWallReadiness {
@@ -93,7 +78,7 @@ class GreatWallReadinessApiTest {
     @Test
     void throwingProbeFailsClosedNeverOpen() {
         GreatWallReadinessRegistry.register(new Fake("broken", true, true, true, "x", true));
-        // Even though the provider's fields say "ready", a throwing probe must not answer ready.
+        // 提供者字段声称就绪时，探测抛错仍应返回未就绪。
         assertFalse(GreatWallReadinessApi.isReady());
         assertFalse(GreatWallReadinessApi.awaitReady(10L));
         assertNull(GreatWallReadinessApi.progressSignature(),
@@ -124,8 +109,8 @@ class GreatWallReadinessApiTest {
 
     @Test
     void nonPositiveTimeoutDoesNotBlock() {
-        // awaitReady(<=0) must be a plain query; a provider that only implements awaitReady
-        // (returning a different value) must not be consulted for its blocking form.
+        // 非正等待时限只执行即时查询。
+
         GreatWallReadinessRegistry.register(new Fake("fake", true, false, false, null, false));
         assertTrue(GreatWallReadinessApi.awaitReady(0L), "0 means query, not wait");
         assertFalse(GreatWallReadinessApi.awaitReady(10L), "positive timeout uses the blocking form");

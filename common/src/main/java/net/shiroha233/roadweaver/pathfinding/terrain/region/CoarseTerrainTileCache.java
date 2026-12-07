@@ -1,7 +1,6 @@
 /* 文件职责：粗地形瓦片的缓存与淘汰。 */
 package net.shiroha233.roadweaver.pathfinding.terrain.region;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -22,11 +21,6 @@ import java.util.function.Supplier;
 
 /**
  * 粗采样地形瓦片内存缓存和持久化加载入口。
- *
- * <p>The memory cache is sharded (one LRU per shard) so worker threads do not
- * serialize on a single lock, and in-flight waits are bounded by
- * {@code PlanningConfig.samplingInFlightTimeoutMs()}: a stalled owner is taken
- * over or the request degrades to a miss instead of blocking forever.
  */
 public final class CoarseTerrainTileCache {
     private CoarseTerrainTileCache() {}
@@ -89,22 +83,15 @@ public final class CoarseTerrainTileCache {
         return coordinateInFlight(key, () -> loadOrSample(level, key));
     }
 
-    /** 按键协调在途粗瓦片：等待有界并可接管或返回未命中，避免挂起的所有者永远占住工作线程。
- *
-     * In-flight coordination, kept package-visible so the concurrency
-     * regression can drive it without a Minecraft level. Exactly one thread
-     * owns a key at a time; every other thread waits at most the configured
-     * in-flight timeout, then either takes the stalled entry over or degrades
-     * to a miss — a hung sampler can never block workers forever.
-     */
+    /** 同键请求复用在途瓦片加载，加载停滞时按有界等待契约接管。 */
     static CoarseTerrainTile coordinateInFlight(CoarseTerrainTileKey key,
                                                 Supplier<CoarseTerrainTile> loader) {
         CompletableFuture<CoarseTerrainTile> future = new CompletableFuture<>();
         CompletableFuture<CoarseTerrainTile> existing = IN_FLIGHT.putIfAbsent(key, future);
         if (existing != null) {
             if (OWNED_KEYS.get().contains(key)) {
-                // Same-thread recursion would wait on its own future; fail fast
-                // instead of spinning or deadlocking.
+                // 同线程递归会等待自己的future，应立即失败。
+
                 throw new IllegalStateException("recursive coarse tile request on the same thread: " + key);
             }
             AwaitResult awaited = awaitExisting(key, existing);
@@ -114,9 +101,8 @@ public final class CoarseTerrainTileCache {
                 case FAILED:
                     return null;
                 case TAKE_OVER:
-                    // This thread removed the stalled entry and now runs the
-                    // load itself below. If another thread won the takeover
-                    // race, wait on that winner once with the same bound.
+                    // 成功移除停滞项后由当前线程接管加载；另一线程先接管时对其结果再做一次有界等待。
+
                     CompletableFuture<CoarseTerrainTile> raced = IN_FLIGHT.putIfAbsent(key, future);
                     if (raced != null) {
                         AwaitResult second = awaitExisting(key, raced);
@@ -154,9 +140,8 @@ public final class CoarseTerrainTileCache {
             return new AwaitResult(AwaitOutcome.COMPLETED,
                     existing.get(timeoutMs, TimeUnit.MILLISECONDS));
         } catch (TimeoutException timedOut) {
-            // Owner is stalled (native call, worldgen). Take the entry over
-            // instead of blocking forever; if the owner finished meanwhile the
-            // remove fails and this request degrades to a miss.
+            // 加载者长期停滞时尝试移除并接管；原加载者已完成导致移除失败时返回缓存未命中。
+
             if (IN_FLIGHT.remove(key, existing)) {
                 return new AwaitResult(AwaitOutcome.TAKE_OVER, null);
             }
@@ -165,8 +150,8 @@ public final class CoarseTerrainTileCache {
             Thread.currentThread().interrupt();
             return new AwaitResult(AwaitOutcome.FAILED, null);
         } catch (Throwable failed) {
-            // Owner completed exceptionally: same contract as before, the
-            // caller sees a miss and may retry later.
+            // 加载异常沿用未命中契约，允许调用方后续重试。
+
             return new AwaitResult(AwaitOutcome.FAILED, null);
         }
     }

@@ -1,8 +1,6 @@
 /* 文件职责：按世界目录持久化道路聚合根和 ChunkPos 分片，并原子发布内存快照。 */
 package net.shiroha233.roadweaver.persistence.chunk;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.mojang.serialization.Dynamic;
@@ -31,8 +29,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,7 +38,6 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongPredicate;
-import java.util.stream.Stream;
 
 /**
  * 单个世界目录的道路存储。
@@ -227,7 +222,7 @@ public final class RoadChunkStore implements AutoCloseable {
                 return RoadChunkChanges.EMPTY;
             var delivered = new LinkedHashSet<Long>();
             for (long fingerprint : accepted) delivered.addAll(entries.get(fingerprint).footprint().chunkKeys());
-            return RoadChunkChanges.committed(delivered, affected, reopened);
+            return RoadChunkChanges.committed(delivered, affected, reopened, accepted);
         } finally {
             mutationLock.unlock();
         }
@@ -241,6 +236,29 @@ public final class RoadChunkStore implements AutoCloseable {
 
     public void replaceRoad(long oldFingerprint, RoadData newRoad) {
         replaceRoads(List.of(new RoadReplacement(oldFingerprint, newRoad)));
+    }
+
+    /** 核对主路快照后一次发布主次路，重试不能覆盖其它任务刚提交的主路。 */
+    public RoadChunkChanges commitJunction(RoadData expectedDonor, RoadData donor, RoadData secondary) {
+        mutationLock.lock();
+        try {
+            ensureLoadedLocked();
+            long donorKey = RoadFingerprint.compute(expectedDonor);
+            var current = snapshot.get().entries().get(donorKey);
+            if (current == null || !current.road().equals(expectedDonor)
+                    || !isValidRoad(donor) || !isValidRoad(secondary)) return RoadChunkChanges.EMPTY;
+            long secondaryKey = RoadFingerprint.compute(secondary);
+            var changes = replaceRoads(List.of(new RoadReplacement(donorKey, donor),
+                    new RoadReplacement(secondaryKey, secondary)));
+            var published = snapshot.get().entries().get(secondaryKey);
+            var publishedDonor = snapshot.get().entries().get(RoadFingerprint.compute(donor));
+            if (published == null || !published.road().equals(secondary)
+                    || publishedDonor == null || !publishedDonor.road().equals(donor)) return RoadChunkChanges.EMPTY;
+            return new RoadChunkChanges(published.footprint().worldChunkKeys(), changes.changed(), changes.reopened(),
+                    Set.of(secondaryKey));
+        } finally {
+            mutationLock.unlock();
+        }
     }
 
     public RoadChunkChanges replaceRoads(Collection<RoadReplacement> replacements) {
@@ -430,8 +448,9 @@ public final class RoadChunkStore implements AutoCloseable {
         loaded = true;
     }
 
-    /** 发布新旧快照时只刷新已知变化区块，未知范围必须遍历完整差集。
- *
+    /**
+     * 校验写入生命周期后持久化并发布新快照，失败保留旧快照。
+     *
      * @param affectedChunks A3：已知引用发生变化的区块集合；{@code null} 表示未知，
      *                       退化为 previous ∪ next 全量遍历（保持旧行为）。
      */
@@ -659,8 +678,9 @@ public final class RoadChunkStore implements AutoCloseable {
         persistSnapshot(previous, next, targetGeneration, forceMetadata, null);
     }
 
-    /** 持久化的变化区块集合必须完整，不能为减少扫描漏掉旧分片引用。
- *
+    /**
+     * 将聚合根及变化分片写入目标代次，元数据修复时重写完整分片。
+     *
      * @param affectedChunks A3 优化：调用方已知引用发生变化的区块集合。
      *                       <p>为 {@code null} 时退化为 {@code previous ∪ next} 全量遍历（旧行为）。
      *                       非 null 时只遍历该集合——其完备性由调用方保证：只有 entry 增删
@@ -879,6 +899,5 @@ public final class RoadChunkStore implements AutoCloseable {
         int maxZ;
         String file;
     }
-
 
 }

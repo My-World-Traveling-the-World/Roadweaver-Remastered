@@ -4,7 +4,6 @@ package net.shiroha233.roadweaver.client.tips;
 import dev.architectury.platform.Platform;
 import net.minecraft.network.chat.Component;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.shiroha233.roadweaver.client.loading.OpenMapKeyTextBridge;
 import net.shiroha233.roadweaver.config.ConfigService;

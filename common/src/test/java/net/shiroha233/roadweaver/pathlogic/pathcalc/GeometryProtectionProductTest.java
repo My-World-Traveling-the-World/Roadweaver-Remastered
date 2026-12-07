@@ -34,7 +34,7 @@ class GeometryProtectionProductTest {
                 "src/main/java/net/shiroha233/roadweaver/pathlogic/core/Road.java"));
         int roles = road.indexOf("rd = RoadPlanConsistencyService.finalizeTunnelRoles");
         int repair = road.indexOf("rd = repairPostprocessedFootprint(rd, cache, terrain, streams);", roles);
-        int publication = road.indexOf("RoadShardStorage.addRoad(level, rd)", roles);
+        int publication = road.indexOf("junction.publish(level, rd", roles);
         assertTrue(roles >= 0 && repair > roles && publication > repair,
                 "最后洞口角色和流体修复之后仍需规划旁路，不能仅在第一次后处理时检查");
         String finalGates = road.substring(repair, publication);

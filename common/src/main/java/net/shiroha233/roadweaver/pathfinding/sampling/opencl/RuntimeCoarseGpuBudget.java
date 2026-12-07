@@ -1,8 +1,6 @@
 /* 文件职责：运行期粗粒度 GPU 预算：决定一批能并行多少，避免把显卡打满。 */
 package net.shiroha233.roadweaver.pathfinding.sampling.opencl;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.bridge.OpenCLBridge;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
@@ -41,18 +39,7 @@ public final class RuntimeCoarseGpuBudget {
     private RuntimeCoarseGpuBudget() {
     }
 
-    /** 可中断等待粗GPU额度；分带采样的间隔按逻辑瓦片只计一次，不乘以带数。
- *
-     * Waits for a GPU concurrency slot instead of diverting queued work to the
-     * slower CPU. The wait is interruptible so shutdown/cancellation cannot
-     * strand a road worker indefinitely.
-     *
-     * <p>The coarse submit interval gate (idle/active minimum spacing between
-     * GPU submissions) is <b>not</b> charged here any more. It is charged once
-     * per logical tile by {@link #awaitTileSubmitInterval()}, so banded tile
-     * sampling (one tile split into {@code coarseHeightBandCount} bands) is no
-     * longer multiplied by the band count.</p>
-     */
+    /** 可中断等待粗GPU额度；分带采样的间隔按逻辑瓦片只计一次，不乘以带数。 */
     static Permit acquire(OpenCLRuntime runtime) {
         if (runtime == null || !runtime.isUsable()) {
             return null;
@@ -92,22 +79,7 @@ public final class RuntimeCoarseGpuBudget {
         throw new CancellationException("Interrupted while waiting for runtime OpenCL coarse GPU budget");
     }
 
-    /** 每个逻辑瓦片只收取一次提交间隔，避免分带数放大等待；开局/Chunky按各自策略处理。
- *
-     * Charges the coarse GPU submit interval gate once per logical tile.
-     *
-     * <p>The interval gate decides "when the next tile may submit", not "how
-     * many bands a tile is split into". A tile sampled as {@code N} bands calls
-     * {@link #acquire} once per band, so if {@code LAST_GPU_SUBMIT} were still
-     * refreshed inside {@code acquire} the gate would be multiplied by
-     * {@code N}. This method is therefore invoked exactly once per tile by
-     * {@code CoarseTerrainTileSampler.sampleHeightsBanded} before the first
-     * band, and records the tile's submit time after the wait.</p>
-     *
-     * <p>Startup / Chunky are exempt: those phases do not enter the idle or
-     * foreground-protected branches, so this method only records the timestamp
-     * without waiting (matching the previous acquire behavior).</p>
-     */
+    /** 在粗瓦片提交之间按运行负载等待，让出前台资源。 */
     public static void awaitTileSubmitInterval() {
         while (!Thread.currentThread().isInterrupted()) {
             long minimum;
@@ -314,7 +286,7 @@ public final class RuntimeCoarseGpuBudget {
             return Math.min(HARD_MAX_BUDGET, Math.max(MIN_BUDGET,
                     Runtime.getRuntime().availableProcessors() / 2));
         }
-        // A coarse request owns temporary buffers; reserve half of device RAM.
+        // 每次粗采样临时缓冲最多预留设备显存的一半。
         long slots = Math.max(1L, (memory / 2L) / (256L * 1024L * 1024L));
         return (int) Math.max(MIN_BUDGET, Math.min(HARD_MAX_BUDGET, slots));
     }

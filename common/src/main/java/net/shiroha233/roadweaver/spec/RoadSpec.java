@@ -13,38 +13,7 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 
 /**
- * 一条路的唯一权威表示。
- *
- * <h2>为什么需要它</h2>
- * <p>{@link RoadData} 里其实已经装着三套事实 ——
- * {@code roadSegmentList}（中心线站）、{@code spans}（区间）、{@code targetY}（剖面）。
- * 问题不在于缺容器，而在于<b>没有任何东西把它们当一个整体对待</b>：</p>
- *
- * <ul>
- *   <li>剖面被算了 <b>6 次</b>（{@code computeTargetY} 6 处调用，每次内部 15 道 pass）；</li>
- *   <li>区间被提取/重分类 <b>14 次</b>；</li>
- *   <li>三套事实各自可以独立改写，谁的版本是真的没人定义 —— 于是收敛方式是
- *       「跑完再校验再修」，而不是不变量。</li>
- * </ul>
- *
- * <h2>★ 它顺手修掉的一整类 bug</h2>
- * <p>{@link RoadSpan} 只存 {@code BlockPos}、<b>没有站索引</b>。任何需要「这段桥覆盖第几站到第几站」
- * 的代码，都得拿 {@code BlockPos.equals} 去站序列里反查 —— 而路网合并会重建站序列，
- * <b>Y 漂一格就整座桥被静默丢掉</b>（0.9.036 的 {@code bridgeShareCandidates=0} 就是这个）。
- * 当时的修法是加一个「同 XZ 唯一 + |ΔY|≤4」的兜底，属于绕过而不是解决。</p>
- *
- * <p>本类在<b>构造时一次性</b>把每个区间解析成站索引，此后所有人读索引，
- * 不再有「反查失败」这条路径。</p>
- *
- * <h2>只读约定</h2>
- * <p>{@link RoadData} 的紧凑构造器已经 {@code List.copyOf} 过全部列表，所以这里拿到的
- * 一定是<b>不可变</b>集合；本类不再复制一次（多一份副本就多一份「谁是真的」）。</p>
- *
- * <p>因此约定：<b>谁要改路，就连 {@code RoadData} 一起换掉并重新 {@code from()}</b>，
- * 不要指望原地改列表。{@code RoadData} 自己的 javadoc 也写着 targetY 是
- * 「calculated once … every later stage must consume the same immutable profile」——
- * 那句话就是本类存在的理由，只不过现在才有东西真的去检查它。</p>
- *
+ * 道路规格视图将不可变RoadData的站点、剖面和跨度统一为站索引。修改道路后须重新创建视图，使索引对应新几何。
  * @see #from(RoadData)
  */
 public record RoadSpec(

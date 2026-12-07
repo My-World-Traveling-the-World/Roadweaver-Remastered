@@ -1,8 +1,6 @@
 /* 文件职责：统一使用量化地形场执行道路原始路径搜索。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -31,7 +29,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -370,21 +367,16 @@ final class RawPathSearch {
             var routeProfile = applyCoarseTerrainModes(route, terrain, config, streams);
             List<BlockPos> modeRoute = routeProfile.stations();
             var routeChoices = new CoarseRouteChoices(routeProfile);
-            // The live Streams channel is part of the route classification:
-            // a rerouted river leaves the vanilla river biome, and without
-            // this probe the route resolves as river=0 -> TUNNEL_FIRST and
-            // zig-zags across the channel instead of bridging it once.
+            // 实时Streams河道参与道路分类，防止改道后的河流因原版生物群系未同步而被误判为隧道优先。
+
             var terrainCounts = RoadTerrainClassifier.classifyRoute(modeRoute, terrain, streams);
             boolean mountain = terrainCounts.getOrDefault(RoadTerrainType.MOUNTAIN, 0) >= 3;
             PlanningConfig planning = ConfigService.get().planning();
             PlanningConfig.TerrainProfileMode profileMode = planning.terrainProfileMode();
             double mountainFraction = mountainFraction(terrainCounts);
             double waterFraction = waterFraction(terrainCounts);
-            // AUTO resolves a route-level tendency from the terrain shares and
-            // stores it for this connection only (the exact generation phase
-            // reads it for grade clamps and bridge depth). Explicit
-            // TUNNEL_FIRST / BRIDGE_FIRST / LIGHT_CUT selections ignore the
-            // thresholds entirely; nothing is written back to ConfigService.
+            // AUTO按本连接地形占比确定倾向，供精细求坡和桥深使用；显式倾向直接生效，结果仅属于该连接。
+
             RouteProfileTendency.Tendency tendency = resolveAutoTendency(
                     profileMode, mountainFraction, waterFraction,
                     planning.autoMountainThresholdFraction(),
@@ -525,11 +517,8 @@ final class RawPathSearch {
                         && allowedByCorridor(config, heightAware)) {
                     var candidateProfile = applyHeightAwareModes(heightAware, terrain, config, streams);
                     heightAware = candidateProfile.stations();
-                    // A straight corridor whose cut/fill (or single span rise)
-                    // exceeds the build thresholds must be replaced by a longer
-                    // but buildable height-aware reroute. Score preference only
-                    // applies when both candidates are buildable, so a cliff is
-                    // crossed by ramp/tunnel/bridge instead of a hard profile.
+                    // 直廊超过挖填或单跨爬升预算时优先采用可施工改线；仅在两候选均可施工时比较偏好得分。
+
                     // 比较当前保留的地表候选；保护检查已在候选换线时更新。
                     double candidateDeficit = candidateProfile.sketch().gradeDeficit();
                     boolean currentBuildable = currentDeficit == 0.0D;
@@ -537,10 +526,8 @@ final class RawPathSearch {
                     boolean currentClear = !structureProblem;
                     boolean candidateClear = !hasCoarseStructureConflict(heightAware, terrain, step);
                     if (candidateClear) routeChoices.offer(candidateProfile);
-                    // Structure avoidance is front-loaded: if the straight
-                    // corridor is blocked by a building but the height-aware
-                    // reroute clears it, take the reroute instead of leaving a
-                    // protected gap behind an unavoidable building.
+                    // 直廊撞建筑而高程改线能避开时，采用改线以保持道路连续。
+
                     boolean preferSafer = (!currentBuildable && candidateBuildable)
                             || (!currentClear && candidateClear);
                     boolean preferSurface = preferSurfaceCorridor(profileMode, routeProfile.needsTunnel(),
@@ -643,16 +630,8 @@ final class RawPathSearch {
         return ban == null || ban.isEmpty() || !ban.intersectsPath(candidate);
     }
 
-    /** 全局模式先给基础桥深，再按该路AUTO倾向调整。 */
 
-
-    /** 只有AUTO按山水占比选倾向；两项都高时取较大者，显式模式不被自动覆盖。
- *
-     * Route-level AUTO tendency from the classified terrain shares. Only AUTO
-     * switches; when both shares exceed their thresholds the larger share
-     * wins, otherwise the balanced baseline applies. Explicit profile modes
-     * never produce a route-level override.
-     */
+    /** 只有AUTO按山水占比选倾向；两项都高时取较大者，显式模式不被自动覆盖。 */
     static RouteProfileTendency.Tendency resolveAutoTendency(
             PlanningConfig.TerrainProfileMode mode,
             double mountainFraction,
@@ -779,13 +758,7 @@ final class RawPathSearch {
         return pathfinder.findRawPath(start, end, level, cache, terrain, config);
     }
 
-    /** 粗边过渡与搜索共用保护半径，避免走廊留下本可绕开的建筑缺口。
- *
-     * True when any coarse transition crosses a protected structure footprint.
-     * Reuses the same planning-road radius as the search cost, so a chosen
-     * corridor is not silently left with a protected gap behind a building it
-     * could have routed around.
-     */
+    /** 检查粗路径是否进入已确认结构的禁行范围。 */
     private static boolean hasCoarseStructureConflict(List<BlockPos> path,
                                                        PathTerrainField terrain,
                                                        int step) {
@@ -817,14 +790,7 @@ final class RawPathSearch {
                         terrain, config, stateLimit, slice, detour, profile.sketch().gradeDeficit()));
     }
 
-    /** 粗地形的持续山脊可投影隧道弦；水列受跨越保护，不在这里变山体隧道。
- *
-     * Carries an inexpensive mountain decision into the persisted coarse
-     * corridor. The coarse field already contains sampled heights; use them
-     * to lower sustained mountain humps onto a tunnel chord before exact
-     * height resolution. Water columns remain crossing-protected and are not
-     * converted into mountain tunnels here.
-     */
+    /** 粗地形的持续山脊可投影隧道弦；水列受跨越保护，不在这里变山体隧道。 */
     static CoarseProfile applyCoarseTerrainModes(List<BlockPos> path,
                                                            PathTerrainField terrain,
                                                            PathfindingCostConfig config,

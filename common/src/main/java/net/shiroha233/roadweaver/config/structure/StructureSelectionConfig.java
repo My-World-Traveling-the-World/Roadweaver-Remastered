@@ -1,7 +1,6 @@
 /* 文件职责：结构选择配置。 */
 package net.shiroha233.roadweaver.config.structure;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import dev.architectury.platform.Platform;

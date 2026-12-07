@@ -5,15 +5,11 @@
  */
 package net.shiroha233.roadweaver.planning.path;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,11 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** 共端点路线在精细高度、桥隧和施工前先共享主干，减少重复规划。
- *
- * Makes paths sharing a structure endpoint reuse a common tail before any
- * detailed height, bridge, tunnel, or construction work begins.
- */
+/** 共享未知端点的几何路尾，高度由预协商统一处理。 */
 public final class SharedEndpointPathReuse {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final int MIN_REUSABLE_STATIONS = 4;
@@ -54,66 +46,19 @@ public final class SharedEndpointPathReuse {
             byEndpoint.computeIfAbsent(key(connection.to()), ignored -> new ArrayList<>()).add(connection);
         }
 
-        // The production coarse planner normally uses a four-block step. Tying
-        // the reuse radius to two steps silently reduced the configured
-        // twelve-block road snap reach to eight blocks, leaving long parallel
-        // approaches that the later junction pass could only partially trim.
+        // 共用距离采用实际道路吸附配置，不随粗网格步长缩小。
+
         int reuseDistance = RoadConstants.ROAD_SNAP_THRESHOLD;
         int reused = 0;
         List<Long> endpointKeys = new ArrayList<>(byEndpoint.keySet());
         endpointKeys.sort(Long::compare);
-        // Unknown shared endpoints (multiple incoming roads, no named/village
-        // structure at the junction) agree on ONE height before any trunk
-        // reuse: the minimum reachable height across all incoming routes.
-        // Without this the primary trunk keeps its own (possibly high) height
-        // and a low-side approach must "bridge up from flat ground" to join
-        // it. Villages, the spawn and named structures keep their surface
-        // locks and never enter this pass.
-        Map<Long, Integer> unknownEndpointHeights = new HashMap<>();
-        if (level != null) {
-            for (long endpointKey : endpointKeys) {
-                List<StructureConnection> connections = byEndpoint.get(endpointKey);
-                if (connections == null || connections.size() < 2) continue;
-                StructureConnection probe = connections.get(0);
-                boolean from = probe.from() != null && key(probe.from()) == endpointKey;
-                if (!RoadSpanProfileOps.isUnknownStructureEndpoint(level, probe, from)) continue;
-                int unified = Integer.MAX_VALUE;
-                for (StructureConnection connection : connections) {
-                    List<BlockPos> path = rewritten.get(connection);
-                    BlockPos endpoint = endpointForKey(connection, endpointKey);
-                    if (path == null || path.isEmpty() || endpoint == null) continue;
-                    int reachable = endpointApproachReachableY(path, endpoint);
-                    if (reachable != Integer.MAX_VALUE) {
-                        unified = unified == Integer.MAX_VALUE ? reachable : Math.max(unified, reachable);
-                    }
-                }
-                if (unified != Integer.MAX_VALUE) {
-                    unknownEndpointHeights.put(endpointKey, unified);
-                }
-            }
-        }
+        // 此阶段只复用平面路尾，未知端点高度统一由精采预协商决定。
         for (long endpointKey : endpointKeys) {
             List<StructureConnection> connections = byEndpoint.get(endpointKey);
             if (connections == null || connections.size() < 2) continue;
             connections.sort(Comparator.comparing(SharedEndpointPathReuse::connectionKey));
             BlockPos endpoint = endpointForKey(connections.get(0), endpointKey);
             if (endpoint == null) continue;
-            // Apply the agreed height to every incoming route (primary and
-            // secondaries alike) so the trunk merge starts from one height.
-            Integer unifiedY = unknownEndpointHeights.get(endpointKey);
-            if (unifiedY != null && unifiedY < endpoint.getY()) {
-                for (StructureConnection connection : connections) {
-                    List<BlockPos> path = rewritten.get(connection);
-                    if (path == null || path.isEmpty()) continue;
-                    List<BlockPos> lowered = lowerEndpointApproach(path, endpoint, unifiedY);
-                    if (lowered != null) rewritten.put(connection, lowered);
-                }
-                endpoint = new BlockPos(endpoint.getX(), unifiedY, endpoint.getZ());
-                LOGGER.info("【共用未知端点的预规划高度已统一】 " + "RoadWeaver shared-endpoint unknown height unified endpoint=({},{}) "
-                                + "height={} routes={}",
-                        endpoint.getX(), endpoint.getZ(), unifiedY, connections.size());
-            }
-
             PrimaryChoice choice = choosePrimary(connections, rewritten, endpoint, reuseDistance);
             if (choice == null) continue;
             StructureConnection primaryConnection = choice.connection();
@@ -127,14 +72,8 @@ public final class SharedEndpointPathReuse {
                 rewritten.put(secondaryConnection, orientLikeConnection(merged, secondaryConnection));
                 SpatialJoin join = choice.joins().get(secondaryConnection);
                 if (level != null && join != null && !primary.isEmpty()) {
-                    // 0.8.368 (T1): record the primary route's identity. Filing
-                    // two primary-path coordinates under the secondary key could
-                    // never match — the two routes only share their first few
-                    // stations — and every recorded range was therefore dropped
-                    // before construction. 0.8.369 additionally snapshots the
-                    // primary's coordinates here, because reading them back from
-                    // the cache later failed for 4 of 9 ranges on a real save
-                    // (the primary generated and discarded its entry first).
+                    // 共用关系记录主路身份和坐标快照，不能把主路坐标作为次路键，也不依赖主路缓存仍存在。
+
                     PlannedPathCache.recordReuse(level, secondaryConnection,
                             PlannedPathKey.of(primaryConnection), primary);
                 }
@@ -160,10 +99,8 @@ public final class SharedEndpointPathReuse {
                 if (merged == null || merged.equals(secondary)) continue;
                 rewritten.put(secondaryConnection, merged);
                 if (level != null) {
-                    // 0.8.368 (T1): same fix as the shared-endpoint branch — the
-                    // record names the primary route, not its coordinates.
-                    // 0.8.369 (T1b): snapshot those coordinates too, so the match
-                    // cannot fail when the primary's cache entry is gone.
+                    // 另一类共用接点也保存主路身份和坐标快照。
+
                     PlannedPathCache.recordReuse(level, secondaryConnection,
                             PlannedPathKey.of(primaryConnection), primary);
                 }
@@ -211,13 +148,13 @@ public final class SharedEndpointPathReuse {
     }
 
     /** 正向限制只用于空间复用，主干评分允许反向同廊，避免U形接入与合法反向道路混为一谈。
- *
-     * @param requireForward 0.9.046（D-1）：是否只接受**正向**跑动。
-     *       空间复用段传 {@code true}（掐死 U 型回头）；共享端点主干打分传 {@code false}
-     *       —— 0.9.040 把这条约束写死在函数内部，连带改掉了 choosePrimary 的主干选择，
-     *       还杀掉了「两条路反向经过同一走廊」这种合法去重（后处理侧 :3147/:2150 至今
-     *       支持反向）。这里把两者分开，各自保持原语义。
-     */
+*
+* @param requireForward 0.9.046（D-1）：是否只接受**正向**跑动。
+*       空间复用段传 {@code true}（掐死 U 型回头）；共享端点主干打分传 {@code false}
+*       —— 0.9.040 把这条约束写死在函数内部，连带改掉了 choosePrimary 的主干选择，
+*       还杀掉了「两条路反向经过同一走廊」这种合法去重（后处理侧 :3147/:2150 至今
+*       支持反向）。这里把两者分开，各自保持原语义。
+*/
     private static SpatialJoin findSpatialJoin(List<BlockPos> primary,
                                                List<BlockPos> secondary,
                                                int reuseDistance,
@@ -331,12 +268,8 @@ public final class SharedEndpointPathReuse {
                 ? findSharedTrunkJoin(primary, secondary, reuseDistance) : precomputedJoin;
         if (join == null) return null;
 
-        // The retained secondary tail can begin by still hugging the primary
-        // trunk corridor (the join run ended because of spacing, not because
-        // the secondary left the trunk). Those stations duplicate the shared
-        // trunk and are exactly the "extra segment pressing on the main road"
-        // seen at shared endpoints. Walk past them and connect the trunk to the
-        // first station that genuinely leaves the corridor.
+        // 次路保留尾段可能仍贴着主干，越过这些重复站，再接到真正离开主干的首站。
+
         int tailStart = join.secondaryEnd() + 1;
         while (tailStart < secondary.size()
                 && withinTrunkCorridor(secondary.get(tailStart), primary,
@@ -351,10 +284,8 @@ public final class SharedEndpointPathReuse {
         List<BlockPos> merged = new ArrayList<>(secondary.size() + primary.size());
         appendRange(merged, primary, 0, join.primaryEnd() + 1);
         if (tailStart >= secondary.size()) {
-            // The whole secondary tail stays inside the primary trunk corridor.
-            // Merging would swallow the secondary's own far endpoint, breaking
-            // connectivity. Keep the historical behavior (preserve the tail);
-            // the later post-process trim may still shorten it.
+            // 整条次路尾段都留在主干走廊时保留它的远端，后续端点裁切再处理长度。
+
             LOGGER.warn("【次路始终未离开主干走廊，保留端点尾段】 " + "RoadWeaver shared-endpoint merge kept overlapping tail: secondary never "
                             + "leaves the trunk corridor; preserving its endpoint tail");
             appendConnector(merged, primary.get(join.primaryEnd()),
@@ -423,9 +354,8 @@ public final class SharedEndpointPathReuse {
     private static SpatialJoin findSharedTrunkJoin(List<BlockPos> primary,
                                                    List<BlockPos> secondary,
                                                    int reuseDistance) {
-        // Require a stable nearby run. One accidental close point is not
-        // enough to rewrite a route; the run becomes the one shared trunk and
-        // its end is the only split point.
+        // 至少一段稳定近邻站才能改写为共用主干，孤立接近点不足以确定分叉。
+
         return findSpatialJoin(primary, secondary, reuseDistance, false);
     }
 
@@ -433,88 +363,14 @@ public final class SharedEndpointPathReuse {
         if (path == null || path.size() < MIN_REUSABLE_STATIONS || endpoint == null) return null;
         BlockPos first = path.get(0);
         BlockPos last = path.get(path.size() - 1);
-        // The shared endpoint must be the first station. The previous '<'
-        // condition reversed paths whose first station was already farther
-        // from the endpoint, leaving the common endpoint at the end.
+        // 共用端点应位于定向路径首站，避免因距离比较方向反了而把整路倒置。
+
         if (horizontalChebyshevDistance(first, endpoint) > horizontalChebyshevDistance(last, endpoint)) {
             ArrayList<BlockPos> reversed = new ArrayList<>(path);
             java.util.Collections.reverse(reversed);
             return reversed;
         }
         return path;
-    }
-
-    /** 入口可达高度仅看端点附近固定窗口，避免全路最低值拖低入口。 */
-    private static final int UNKNOWN_ENDPOINT_WINDOW_STATIONS = 16;
-    /** 未知共用端点向地表下探有界，避免协商出无穷深入口。 */
-    private static final int MAX_UNKNOWN_ENDPOINT_DROP = 8;
-
-    /** 沿入口有限站数取最低可达高度，再汇总来路选择共享高度，避免高侧先生成锁死低侧。
- *
-     * Lowest Y over the endpoint station plus up to {@value
-     * UNKNOWN_ENDPOINT_WINDOW_STATIONS} stations toward the far side. This is
-     * the height one incoming route can genuinely reach without an impossible
-     * climb; the shared unknown endpoint takes the minimum across routes.
-     */
-    private static int endpointApproachReachableY(List<BlockPos> path, BlockPos endpoint) {
-        if (path == null || path.isEmpty() || endpoint == null) return Integer.MAX_VALUE;
-        int endIndex = -1;
-        long endpointKey = key(endpoint);
-        for (int i = 0; i < path.size(); i++) {
-            if (path.get(i) != null && key(path.get(i)) == endpointKey) {
-                endIndex = i;
-                break;
-            }
-        }
-        if (endIndex < 0) return Integer.MAX_VALUE;
-        int minimum = endpoint.getY();
-        for (int offset = 1; offset <= UNKNOWN_ENDPOINT_WINDOW_STATIONS; offset++) {
-            int forward = endIndex + offset < path.size() ? path.get(endIndex + offset).getY() : Integer.MAX_VALUE;
-            int backward = endIndex - offset >= 0 ? path.get(endIndex - offset).getY() : Integer.MAX_VALUE;
-            int station = Math.min(forward, backward);
-            if (station == Integer.MAX_VALUE) break;
-            minimum = Math.min(minimum, station);
-        }
-        // Cap how deep the shared endpoint may tunnel to reach one low approach.
-        return Math.max(endpoint.getY() - MAX_UNKNOWN_ENDPOINT_DROP, minimum);
-    }
-    /** 入口接近段只降不升到统一高度，没有需要降低时返回无改动。
- *
-     * Lowers the endpoint station of one incoming route onto the agreed
-     * {@code unifiedY} (prefer-cut) and ramps the approach so no station is
-     * more than one block above the previous one toward the endpoint. Stations
-     * already at or below the ramp line keep their profile; nothing is ever
-     * raised. Returns null when there is nothing to lower.
-     */
-    private static List<BlockPos> lowerEndpointApproach(List<BlockPos> path,
-                                                        BlockPos endpoint,
-                                                        int unifiedY) {
-        if (path == null || path.size() < 2 || endpoint == null) return null;
-        int endIndex = -1;
-        long endpointKey = key(endpoint);
-        for (int i = 0; i < path.size(); i++) {
-            if (path.get(i) != null && key(path.get(i)) == endpointKey) {
-                endIndex = i;
-                break;
-            }
-        }
-        if (endIndex < 0 || path.get(endIndex).getY() <= unifiedY) return null;
-        List<BlockPos> lowered = new ArrayList<>(path);
-        BlockPos old = lowered.get(endIndex);
-        lowered.set(endIndex, new BlockPos(old.getX(), unifiedY, old.getZ()));
-        // Ramp both directions away from the endpoint, one block per station.
-        for (int direction = -1; direction <= 1; direction += 2) {
-            for (int distance = 1; ; distance++) {
-                int index = endIndex + direction * distance;
-                if (index < 0 || index >= lowered.size()) break;
-                BlockPos position = lowered.get(index);
-                if (position == null) break;
-                int cap = unifiedY + distance;
-                if (position.getY() <= cap) continue;
-                lowered.set(index, new BlockPos(position.getX(), cap, position.getZ()));
-            }
-        }
-        return lowered;
     }
 
     private static List<BlockPos> orientLikeConnection(List<BlockPos> path, StructureConnection connection) {
@@ -577,16 +433,6 @@ public final class SharedEndpointPathReuse {
 
     private static long key(BlockPos position) {
         return position == null ? Long.MIN_VALUE : (((long) position.getX()) << 32) ^ (position.getZ() & 0xffffffffL);
-    }
-
-    /** 暴露有限入口窗口的纯判据供离线测试，不修改生产调用顺序。 */
-    static int endpointApproachReachableYForTest(List<BlockPos> path, BlockPos endpoint) {
-        return endpointApproachReachableY(path, endpoint);
-    }
-
-    /** 暴露入口降坡纯运算以钉住只降不升和逐站限坡契约。 */
-    static List<BlockPos> lowerEndpointApproachForTest(List<BlockPos> path, BlockPos endpoint, int unifiedY) {
-        return lowerEndpointApproach(path, endpoint, unifiedY);
     }
 
     private static int horizontalChebyshevDistance(BlockPos first, BlockPos second) {

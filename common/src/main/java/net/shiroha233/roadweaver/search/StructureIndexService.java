@@ -1,8 +1,6 @@
 /* 文件职责：结构索引服务。 */
 package net.shiroha233.roadweaver.search;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -56,7 +54,6 @@ public final class StructureIndexService {
         FULL_PASS_BATCHES.set(0);
         FULL_PASS_WARNED.set(false);
     }
-
 
     private StructureIndexService() {
     }
@@ -125,8 +122,8 @@ public final class StructureIndexService {
                 predictedTotal += predicted != null ? predicted.size() : 0;
                 verifiedTotal += verified != null ? verified.size() : 0;
                 if (verified != null && !verified.isEmpty()) {
-                    // P0-3: fold the structure write and the window-done marker
-                    // into one write-through instead of two full state saves.
+                    // 结构写入与窗口完成标记在一次持久化中提交。
+
                     StructureFileStorage.addStructuresAndMarkScanWindowDone(level, verified,
                             StructureFileStorage.SOURCE_PREDICTED, cminx, cminz, cmaxx, cmaxz);
                     MapPatchService.publishStructures(level, verified);
@@ -176,8 +173,8 @@ public final class StructureIndexService {
         String raw = "biomePrefilter=" + cfg.biomePrefilter()
                 + "|whitelist=" + String.join(",", wl)
                 + "|blacklist=" + String.join(",", bl);
-        // Re-scan existing worlds after the multi-height biome prefilter fix;
-        // predicted entries are rebuilt while manual entries remain intact.
+        // 生物群系多高度预筛修改后重扫预测条目，手动条目继续保留其身份。
+
         raw += "|scanWindowVersion=3";
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");

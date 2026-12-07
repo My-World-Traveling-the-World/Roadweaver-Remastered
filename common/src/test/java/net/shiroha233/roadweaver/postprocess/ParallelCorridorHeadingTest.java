@@ -11,30 +11,7 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 0.8.369 (T2b) offline verification of the parallel-corridor merge on a
- * <b>bending</b> corridor, driven through the real
- * {@link RoadSnapService#connectSecondaryToPrimary} entry point.
- *
- * <p>Diagnostic logs from a real save recorded 45 rejections of an already
- * produced merge candidate, 23 of them {@code not-parallel}, including runs
- * that were plainly one corridor ({@code secondaryRange=[13..228]} over 216
- * stations). Two defects let that happen:</p>
- *
- * <ol>
- *   <li>the heading came from a single midpoint sample, and
- *       {@code segmentDirection} measures over ±2 stations — a genuinely
- *       bending mountain corridor could disagree there even while the two roads
- *       shared the whole stretch;</li>
- *   <li>one station outside {@code OVERLAP_MERGE_MAX_DISTANCE} vetoed the whole
- *       run, the same "one bad station drops everything" mistake already fixed
- *       for engineered spans.</li>
- * </ol>
- *
- * <p>The existing {@code parallelCorridorReuseAudit} covers straight corridors
- * only, so it never exercised either path. This test adds the bending case and
- * asserts the relaxation still refuses genuinely separate roads.</p>
- */
+/** 覆盖弯曲走廊多点航向判断。 */
 public final class ParallelCorridorHeadingTest {
     private ParallelCorridorHeadingTest() {}
 
@@ -42,17 +19,15 @@ public final class ParallelCorridorHeadingTest {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
 
-        // A long corridor that turns as it goes: 216 stations, 6 blocks per
-        // station, bending from due +X to about 60 degrees off it. The tracking
-        // road follows the same bend 6 blocks to one side — inside the merge
-        // distance the whole way, which is the shape the straight-corridor audit
-        // never covered.
+        // 构造216站、站距6格的弯道，朝向从正X逐步转至60度。
+
+        // 伴随道路沿局部法线偏移6格，全段保持在合并距离内。
+
         RoadData primary = bendingCorridor(216, 0.0D, 11L, 12L);
         RoadData tracking = bendingCorridor(216, 6.0D, 13L, 14L);
 
-        // Control: reproduce the straight-corridor case the existing audit
-        // already covers, so a null result here means the synthetic geometry —
-        // not the bending — is what the service refuses.
+        // 直走廊作为对照，确认测试几何本身能够通过合并入口。
+
         RoadData straightPrimary = straightLine(216, 0.0D, 41L, 42L);
         RoadData straightTracking = straightLine(216, 6.0D, 43L, 44L);
         RoadData straightMerged =
@@ -70,9 +45,9 @@ public final class ParallelCorridorHeadingTest {
                         + JunctionTrimOps.networkReuseStationCount(merged)
                         + " stations instead of the shared stretch");
 
-        // --- The relaxation must not glue separate roads together -----------
-        // A road running perpendicular through the corridor crosses it at one
-        // point; every sample disagrees on heading, so it must stay separate.
+        // 不同走向或距离过远的道路保持独立。
+        // 垂直穿过走廊的道路只有孤立交点，方向不满足共用条件。
+
         RoadData crossing = crossingRoad(216, 60, 21L, 22L);
         RoadData crossed = JunctionConnector.connectSecondaryToPrimary(primary, crossing);
         require(crossed == null || JunctionTrimOps.networkReuseStationCount(crossed) < 100,
@@ -80,9 +55,8 @@ public final class ParallelCorridorHeadingTest {
                         + (crossed == null ? 0 : JunctionTrimOps.networkReuseStationCount(crossed))
                         + " stations)");
 
-        // A parallel road far enough away is still independent, as the straight
-        // audit already asserts; repeated here on the bending corridor so the
-        // widened outlier budget cannot adopt it.
+        // 在弯曲走廊上再次验证远距离平行道路，防止放宽离群站预算后误合并。
+
         RoadData distant = bendingCorridor(216, 24.0D, 31L, 32L);
         RoadData distantMerged = JunctionConnector.connectSecondaryToPrimary(primary, distant);
         require(distantMerged == null || JunctionTrimOps.networkReuseStationCount(distantMerged) < 100,
@@ -98,7 +72,7 @@ public final class ParallelCorridorHeadingTest {
         System.out.println("parallel corridor heading test OK");
     }
 
-    /** A straight road of {@code count} stations at {@code zOffset}. */
+    /** 在指定Z偏移处生成固定站数的直路。 */
     private static RoadData straightLine(int count, double zOffset, long ownerA, long ownerB) {
         List<RoadSegmentPlacement> segments = new ArrayList<>();
         List<Integer> heights = new ArrayList<>();
@@ -111,10 +85,7 @@ public final class ParallelCorridorHeadingTest {
                 heights, ownerA, ownerB);
     }
 
-    /**
-     * A corridor of {@code count} stations that starts along +X and turns by
-     * {@code turnDegrees} per station, offset {@code zOffset} blocks in Z.
-     */
+    /** 构造具有稳定弯曲方向的并排候选。 */
     private static RoadData bendingCorridor(int count, double zOffset, long ownerA, long ownerB) {
         List<RoadSegmentPlacement> segments = new ArrayList<>();
         List<Integer> heights = new ArrayList<>();
@@ -122,8 +93,8 @@ public final class ParallelCorridorHeadingTest {
         double z = 0.0D;
         double turn = Math.toRadians(0.3D);
         for (int i = 0; i < count; i++) {
-            // The offset is applied perpendicular to the local heading, so the
-            // two corridors stay the requested distance apart while both bend.
+            // 沿局部法线偏移，使两条弯道始终保持指定距离。
+
             double heading = turn * i;
             double offsetX = -Math.sin(heading) * zOffset;
             double offsetZ = Math.cos(heading) * zOffset;
@@ -138,11 +109,11 @@ public final class ParallelCorridorHeadingTest {
                 heights, ownerA, ownerB);
     }
 
-    /** A road crossing the bending corridor at station {@code at}. */
+    /** 在指定站点垂直穿过弯曲走廊的道路。 */
     private static RoadData crossingRoad(int count, int at, long ownerA, long ownerB) {
         List<RoadSegmentPlacement> segments = new ArrayList<>();
         List<Integer> heights = new ArrayList<>();
-        // Walk the corridor to find the crossing point, then run perpendicular.
+        // 先找到弯道交点，再沿局部垂线构造道路。
         double x = 0.0D;
         double z = 0.0D;
         double turn = Math.toRadians(0.3D);

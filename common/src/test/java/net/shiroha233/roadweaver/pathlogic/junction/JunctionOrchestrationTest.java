@@ -22,6 +22,37 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class JunctionOrchestrationTest {
     @Test
+    void failedRuntimeRefinementKeepsTheIndependentRoadAndNeverWritesTheDonor() {
+        var primary = line(0, 1, 2);
+        var secondary = line(8, 3, 4);
+        var site = new Site(List.of(primary), true);
+        site.runtimeFailure = new IllegalStateException("精采失败");
+        assertSame(secondary, ExistingRoadJunctionService.connectToExistingNetworkWithAccess(site, secondary));
+        assertEquals(1, site.runtimeRefines.get());
+    }
+    @Test
+    void overlapRerouteRunsAfterMergeCommitAndItsProductSurvives() {
+        var primary = line(0, 1, 2);
+        var secondary = line(8, 3, 4);
+        var site = new Site(List.of(primary), true);
+        site.overlapReplacement = line(40, 3, 4);
+        var result = ExistingRoadJunctionService.connectPlannedBatchWithAccess(site, List.of(secondary));
+        assertEquals(1, site.validated.size());
+        assertSame(site.validated.getFirst(), site.overlapInputs.getFirst());
+        assertSame(site.overlapReplacement, result.roads().getFirst());
+    }
+
+    @Test
+    void rejectedMergeHandsTheIndependentOriginalToOverlapResolution() {
+        var primary = line(0, 1, 2);
+        var secondary = line(8, 3, 4);
+        var site = new Site(List.of(primary), false);
+        var result = ExistingRoadJunctionService.connectPlannedBatchWithAccess(site, List.of(secondary));
+        assertSame(secondary, site.overlapInputs.getFirst());
+        assertSame(secondary, result.roads().getFirst());
+        assertTrue(result.refinedRoadFingerprints().isEmpty());
+    }
+    @Test
     void 批量后路选中前路并提交精修产物() {
         RoadData primary = line(0, 1, 2);
         RoadData secondary = line(8, 3, 4);
@@ -83,7 +114,6 @@ class JunctionOrchestrationTest {
         assertReused(secondary, merged);
         assertEquals(List.of(-32, -24, 190, 40), site.queryBounds);
         assertEquals(1, site.runtimeRefines.get());
-        assertEquals(0, site.donorWrites.get(), "平地路没有理由覆盖已持久化捐赠路");
     }
 
     private static void assertReused(RoadData secondary, RoadData merged) {
@@ -174,9 +204,11 @@ class JunctionOrchestrationTest {
         private final List<RoadData> validated = new ArrayList<>();
         private final List<CompletableFuture<ExistingRoadJunctionService.MergeResult>> refinementResults = new ArrayList<>();
         private final AtomicInteger runtimeRefines = new AtomicInteger();
-        private final AtomicInteger donorWrites = new AtomicInteger();
         private List<Integer> queryBounds;
         private boolean closed;
+        private RoadData overlapReplacement;
+        private List<RoadData> overlapInputs;
+        private RuntimeException runtimeFailure;
 
         private Site(List<RoadData> persisted, boolean safe) {
             this.persisted = persisted;
@@ -192,6 +224,8 @@ class JunctionOrchestrationTest {
         public ExistingRoadJunctionService.BatchRefinement openRefinement() { return this; }
         public ExistingRoadJunctionService.BraidPrecheck resolveOverlaps(
                 List<RoadData> current, List<RoadData> persisted, boolean[] skip) {
+            overlapInputs = List.copyOf(current);
+            if (overlapReplacement != null) current.set(current.size() - 1, overlapReplacement);
             return ExistingRoadJunctionService.BraidPrecheck.none();
         }
 
@@ -212,8 +246,8 @@ class JunctionOrchestrationTest {
         public void close() { closed = true; }
         public RoadData refineTunnels(RoadData road) {
             runtimeRefines.incrementAndGet();
+            if (runtimeFailure != null) throw runtimeFailure;
             return road;
         }
-        public void replaceDonor(long fingerprint, RoadData road) { donorWrites.incrementAndGet(); }
     }
 }

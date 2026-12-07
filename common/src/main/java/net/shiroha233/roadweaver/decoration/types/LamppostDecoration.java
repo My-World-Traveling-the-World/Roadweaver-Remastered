@@ -1,8 +1,6 @@
 /* 文件职责：路灯装饰。 */
 package net.shiroha233.roadweaver.decoration.types;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.core.BlockPos;
@@ -42,10 +40,8 @@ public class LamppostDecoration extends OrientedDecoration implements BiomeWoodA
         BlockPos fallbackPos = fallbackPos(world);
         try {
             if (wood == null) wood = DEFAULT_WOOD;
-            // The planner already selected a supported roadside base at the
-            // road's height. Do not call placeAllowed(), which recomputes the
-            // position from WORLD_SURFACE_WG and can move the lamp into a
-            // ravine or onto terrain below a raised road.
+            // 使用规划器已确认的道路同高支撑基座，避免placeAllowed重新按地表移动灯位。
+
             if (!isPlaceAllowedAt(this.getPos())) {
                 return;
             }

@@ -1,17 +1,12 @@
 /* 文件职责：使用 OpenCL 执行粗高度批量采样并提供逐程序校验与 CPU 回退。 */
 package net.shiroha233.roadweaver.pathfinding.sampling.opencl;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseSettings;
-import net.minecraft.world.level.levelgen.NoiseRouter;
-import net.minecraft.world.level.levelgen.RandomState;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.pathfinding.sampling.CoarseHeightBatchRequest;
 import net.shiroha233.roadweaver.pathfinding.sampling.CoarseHeightBatchSampler;
@@ -26,7 +21,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map.Entry;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -196,9 +190,8 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         boolean initialGeneration = InitialGenManager.isActive()
                 || RuntimeLoadPolicy.isChunkyPreflightActive();
         if (initialGeneration) {
-            // Startup samplers are distributed across independent OpenCL
-            // sessions. Do not funnel them through the old global one-permit
-            // semaphore or divert them to a single CPU fallback lane.
+            // 开局采样分布于独立OpenCL会话，保持各通道独立并发。
+
             INITIAL_GPU_REQUESTS.incrementAndGet();
             INITIAL_GPU_SAMPLES.addAndGet(request.sampleCount());
         }
@@ -250,7 +243,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
             //
             // 真机事故（20260913 07:28:22）：玩家关闭存档时，
             // RuntimeLoadPolicy.beforeBackgroundUnit → cancelIfStopping 抛出
-            // CancellationException("RoadWeaver server is stopping")。
+            // 停服取消向上传播。
             // 该异常从 CoarseTerrainTileSampler.sampleHeightsBanded（带间让步点）
             // 一路冒泡到这里，被下面的 catch (Throwable) 吞掉，
             // 于是 OpenCLAvailability.disable("OpenCL kernel 执行失败") 把 OpenCL
@@ -272,9 +265,8 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
     private static OpenCLRuntime acquireCoarseLane(OpenCLDevicePreference preference) {
         synchronized (COARSE_LANE_LOCK) {
             if (COARSE_LANE_RUNTIMES.isEmpty()) {
-                // Never reuse the accurate-sampling runtime here. Its command
-                // queue is intentionally serialized for the precise pipeline;
-                // coarse startup lanes must have independent sessions.
+                // 粗采样独立持有会话，避免共用精采样串行命令队列。
+
                 OpenCLRuntime first = OpenCLRuntime.tryCreateIndependent(preference);
                 if (first == null) return null;
                 COARSE_LANE_RUNTIMES.add(first);
@@ -356,8 +348,8 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
                 ? RuntimeCoarseGpuBudget.acquire(runtime)
                 : null;
         if (runtimePhase && permit == null) {
-            // A null permit means the OpenCL session was already unavailable;
-            // normal quota pressure waits above instead of using CPU sampling.
+            // 空许可表示会话已不可用；正常配额压力在上方等待可用资源。
+
             return fallback().sampleHeights(request);
         }
         try {
@@ -497,12 +489,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         return ValidationResult.failed(firstMismatch(expected, actual), expected.length);
     }
 
-    /** 粗GPU首会话做有界分布抽查，不重复完整CPU瓦片；抽查仍负责拒绝错误程序。
- *
-     * Full CPU validation duplicated an entire tile before the accelerated
-     * path could be used. A fixed, evenly distributed spot check keeps the
-     * first session bounded while still rejecting an invalid GPU program.
-     */
+    /** 粗GPU首会话做有界分布抽查，不重复完整CPU瓦片；抽查仍负责拒绝错误程序。 */
     private ValidationResult validateSessionSpotCheck(CoarseHeightBatchRequest request, int[] actual) {
         if (actual == null || actual.length != request.sampleCount()) {
             return ValidationResult.failed("gpu result length=" + (actual == null ? -1 : actual.length), 0);

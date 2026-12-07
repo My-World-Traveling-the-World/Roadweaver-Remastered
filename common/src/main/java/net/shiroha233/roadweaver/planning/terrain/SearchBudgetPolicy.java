@@ -1,52 +1,18 @@
 /* 文件职责：搜索预算与长度闸门 —— 只回答「还能不能继续搜」「这条路绕得太远没有」。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.PriorityQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
-import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
-import static net.shiroha233.roadweaver.planning.terrain.StructureRepair.*;
-import static net.shiroha233.roadweaver.planning.terrain.LakeRiverRepair.*;
 
 // 仍留在其它同包类里的常量、代价函数与工具（包内可见）。
 import static net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.*;
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
-import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
-import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
-import static net.shiroha233.roadweaver.planning.terrain.StructureRepair.*;
-import static net.shiroha233.roadweaver.planning.terrain.LakeRiverRepair.*;
 import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
-import static net.shiroha233.roadweaver.planning.terrain.RepairAcceptance.*;
 
 /**
  * 搜索预算与长度闸门。
@@ -70,8 +36,6 @@ import static net.shiroha233.roadweaver.planning.terrain.RepairAcceptance.*;
  * 长短路段的采样密度完全不同 —— 长路漏掉陡坡。按弧长采样保证每 {@code chordSampleSpacing}
  * 格一个采样点，**与路长无关**。</p>
  *
- * <p>本类是从 1631 行的 {@code AccurateGradeRepairPlanner} 里<b>纯搬迁</b>出来的，
- * 阈值与算法一字未改（含缩进）。</p>
  */
 final class SearchBudgetPolicy {
     static void recordLengthCapDiag(double cap, double factor, boolean steep,
@@ -438,9 +402,8 @@ final class SearchBudgetPolicy {
 
     static int expandedStateLimit(int sampledColumns, boolean allowTunnel, int horizontalStep,
                                           boolean localStructureDetour) {
-        // Base ceiling is configurable (PlanningConfig.gradeRepairWindowStateLimit,
-        // default 90_000 = the historical hard-coded value) so slower machines
-        // can trade repair ambition for latency without touching code.
+        // 窗口状态上限可配置，默认90000，允许按机器性能调整局部修复预算。
+
         int base = repairWindowStateLimit();
         if (!allowTunnel) return base;
         if (localStructureDetour) {

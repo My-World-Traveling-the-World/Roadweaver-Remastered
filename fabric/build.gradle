@@ -64,7 +64,7 @@ dependencies {
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 	dioramaReleaseTest 'maven.modrinth:kwpTgbCk:CSxsaqxz'
 
-	// Dedicated servers omit LWJGL. Bundle its Java API and core JNI; the system GPU driver still provides the OpenCL ICD.
+	// 独立服务端缺少LWJGL，随包提供Java接口与核心JNI；OpenCL的ICD仍由系统显卡驱动提供。
 	compileOnly("org.lwjgl:lwjgl-opencl:3.3.3") { transitive = false }
 	include("org.lwjgl:lwjgl-opencl:3.3.3") { transitive = false }
 	include("org.lwjgl:lwjgl:3.3.3") { transitive = false }
@@ -110,12 +110,11 @@ processResources {
 	}
 }
 
-// D1: a real GameTest harness. The eleven quality numbers live in common and are already unit-tested;
-// what was missing is a place where they run against a live server with Minecraft's own classes, so a
-// regression that only shows up under the real generator has somewhere to fail.
+// GameTest在真实服务端类与生成器下覆盖离线测试无法执行的施工路径。
+
 //
-// Architectury Loom 1.7 predates `fabricApi.configureTests`, so the source set, the mod entry and the
-// run are wired by hand — the same three pieces that helper would have created.
+// Loom 1.7通过源集、模组入口和运行配置接入GameTest。
+
 sourceSets {
 	gametest {
 		compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath

@@ -11,7 +11,6 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.core.RegistryAccess;
 import net.minecraft.world.level.chunk.storage.ChunkScanAccess;
 import net.minecraft.world.level.levelgen.structure.StructureCheck;
 import net.minecraft.world.level.levelgen.structure.StructureCheckResult;
@@ -19,7 +18,6 @@ import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.config.ConfigService;
 
 import java.util.ArrayList;
@@ -27,7 +25,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -86,9 +83,8 @@ public final class StructureVerificationService {
         Registry<Structure> structureRegistry = registryAccess.registryOrThrow(Registries.STRUCTURE);
 
         ArrayList<StructureInfo> result = new ArrayList<>();
-        // P1-7: the registry lookup and the placement list only depend on the
-        // structure id, so resolve each distinct id once per batch instead of
-        // re-resolving it for every predicted point.
+        // 同批按结构ID复用注册项和放置列表，避免每个预测点重复解析。
+
         Map<ResourceLocation, Structure> structuresById = new HashMap<>();
         Map<ResourceLocation, List<StructurePlacement>> placementsById = new HashMap<>();
         Set<ResourceLocation> unverifiableIds = new HashSet<>();

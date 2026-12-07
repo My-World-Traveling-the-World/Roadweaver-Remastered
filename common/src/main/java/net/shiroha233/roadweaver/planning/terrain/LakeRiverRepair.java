@@ -1,49 +1,25 @@
 /* 文件职责：湖与河的相交修复 —— 与结构修复同一套回退纪律，但判据不同。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.PriorityQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
 import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
 
 // 仍留在其它同包类里的常量、代价函数与工具（包内可见）。
 import static net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.*;
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
-import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
-import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
 import static net.shiroha233.roadweaver.planning.terrain.SearchBudgetPolicy.*;
 import static net.shiroha233.roadweaver.planning.terrain.RepairAcceptance.*;
-import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
 
 /**
  * 湖 / 河相交修复。
@@ -57,8 +33,6 @@ import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
  * <p>修不动就原样退回，不返回半成品。理由同结构修复：
  * 改坏的几何没人看得出来，留着已知的冲突反而安全。</p>
  *
- * <p>本类是从 2193 行的 {@code AccurateGradeRepairPlanner} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class LakeRiverRepair {
     public static List<BlockPos> repairLakeIntersections(List<BlockPos> accuratePath,
@@ -127,14 +101,7 @@ public final class LakeRiverRepair {
         return List.copyOf(working);
     }
 
-    /** 仅在物理跨越无法保留时局部绕河；使用道路宽度与有界窗口，不重搜全端点。
- *
-     * Repairs only river-channel conflicts.  A bridge/crossing span is still
-     * preferred by the normal span extractor; this pass is the bounded
-     * fallback when that physical crossing cannot be retained.  It deliberately
-     * uses the road footprint width and a 50-block local window, never a new
-     * endpoint-to-endpoint search.
-     */
+    /** 仅在物理跨越无法保留时局部绕河；使用道路宽度与有界窗口，不重搜全端点。 */
     public static List<BlockPos> repairRiverIntersections(List<BlockPos> accuratePath,
                                                            ServerLevel level,
                                                            AccurateHeightSampler sampler,
@@ -163,9 +130,8 @@ public final class LakeRiverRepair {
 
             int startIndex = walkContextStart(working, conflict.start(), margin);
             int endIndex = walkContextEnd(working, conflict.end(), margin);
-            // Merge nearby river wet runs into one repair window: a route that
-            // crosses the same channel several times must be rerouted as one
-            // bounded detour, not given up segment by segment.
+            // 将同一河道的邻近湿段合为一个有界绕行窗口，避免逐段放弃可连通路线。
+
             endIndex = extendWindowAcrossNearbyWetRuns(working, endIndex, 1, channels, margin);
             startIndex = extendWindowAcrossNearbyWetRuns(working, startIndex, -1, channels, margin);
             if (endIndex - startIndex < 2) break;

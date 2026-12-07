@@ -4,17 +4,7 @@ package net.shiroha233.roadweaver.band;
 import java.util.List;
 
 /**
- * 弹性带求解结果。
- *
- * <h2>为什么把诊断也返回</h2>
- * <p>「求解器说它收敛了」和「曲线真的变好了」是两件事。旧实现里
- * {@code RoadQualityMetrics} 的 javadoc 写着 every number is a regression guard，
- * 但那些数字只打日志、从不参与决策，于是 {@code fine regenerate} 把 8/17 条路
- * 变长、9 条 {@code dupXz} 增加，全部被无条件接受。</p>
- *
- * <p>所以这里把<b>输入与输出的曲率能量都带回来</b>，让调用方（pipeline 的质量门）
- * 能直接判断「这一步到底有没有变好」，而不是相信求解器。</p>
- *
+ * 弹性带求解结果携带输入和输出曲率能量，由调用方比较候选变化。
  * @param points        平滑后的点列（含两端，端点与输入相同）
  * @param iterations    CG 迭代次数
  * @param residual      最终相对残差

@@ -3,8 +3,6 @@ package net.shiroha233.roadweaver.config.meta;
 
 import java.util.List;
 
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
-
 /** 当前生产读取项的元数据；删除未接线控件，避免把显示或日志读取误判为生效。 */
 public final class TerrainProfileKeys {
 

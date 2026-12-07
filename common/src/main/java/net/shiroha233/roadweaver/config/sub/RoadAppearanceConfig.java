@@ -33,16 +33,9 @@ public final class RoadAppearanceConfig implements SubConfig {
     /** 按水平里程而非站号计坡；开关变化会影响重新规划的纵断面，不主动重建所有既有道路。 */
     private boolean slopeByArcLength = false;
     /**
-     * 0.9.005：净空清理遇到「受保护方块」时是否**强行清掉**（默认 true = 保底）。
-     *
-     * <p>旧行为：桥面列上方只要有受保护方块（基岩、方块实体、FEATURES_CANNOT_REPLACE、
-     * 巨大树预留区、结构盒），整段桥就 `return false` 拒建，结果是山体原样留下、
-     * 路被地形截断（真机日志 `bridge segment construction failed` 180 次）。
-     * 打开后改为：路面正上方那 N 格仍然强清（打 WARN 带方块 id），**不清侧向**，
-     * 换「桥一定建得起来」。设 false 即完全回到旧的「拒建」行为。</p>
+     * 控制桥面净空清理是否在既有规则内强制清除受保护方块，范围仅限路面上方；关闭时保持拒建行为。
      */
     private boolean forcedClearProtected = true;
-
 
     /** 陆地覆土充分时允许隧道候选，不被水跨越的桥判据一并否决。 */
     private boolean landTunnelEnabled = true;
@@ -57,9 +50,8 @@ public final class RoadAppearanceConfig implements SubConfig {
         if (roadsEnabled == null) roadsEnabled = true;
         averagingRadius = Math.max(RoadConstants.AVERAGING_RADIUS_MIN,
                 Math.min(RoadConstants.AVERAGING_RADIUS_MAX, averagingRadius));
-        // Odd only. The footprint is a capsule around the centre line - every cell within half the width -
-        // so an even width cannot be represented: 4 gives halfWidth 2.0 and the band then covers cells at
-        // -2..+2, five of them. Rounding up to odd makes the configured width the width the player gets.
+        // 路幅采用中心线等距胶囊栅格，偶数宽度会覆盖多一列；向上取奇数使配置与实际宽度一致。
+
         roadWidth = Math.max(0, Math.min(RoadConstants.ROAD_WIDTH_MAX, roadWidth));
         if (roadWidth > 0 && (roadWidth & 1) == 0) {
             roadWidth = roadWidth + 1 <= RoadConstants.ROAD_WIDTH_MAX ? roadWidth + 1 : roadWidth - 1;

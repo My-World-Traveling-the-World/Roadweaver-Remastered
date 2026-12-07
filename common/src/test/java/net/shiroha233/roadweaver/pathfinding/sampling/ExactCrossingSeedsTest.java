@@ -93,7 +93,7 @@ final class ExactCrossingSeedsTest {
         AccuratePathHeightResolver.applyCrossings(path, ground, floor, wet, new boolean[4],
                 target, wet.clone(), 6, 12);
         assertArrayEquals(new int[]{78, 81, 84, 84}, target);
-        // Water above both banks still supplies a hard minimum for the crossing.
+        // 水位高于两岸时，过水跨度仍有水面下界。
         floor[2] = 86;
         AccuratePathHeightResolver.applyCrossings(path, ground, floor, wet, new boolean[4],
                 target, wet.clone(), 6, 12);

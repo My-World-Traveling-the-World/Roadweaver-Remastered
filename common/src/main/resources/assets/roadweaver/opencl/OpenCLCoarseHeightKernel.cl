@@ -881,11 +881,8 @@ __kernel void roadweaver_coarse_height_sample(
     int scratch_base = index * node_count;
 
     int result = min_y;
-    // Binary-search the surface cell instead of walking every cell from the top.
-    // The terrain density is monotonic non-decreasing as y decreases (air above,
-    // solid below), so the first cell crossing the threshold is the surface. This is
-    // bit-identical to the old top-down walk while cutting full-graph evaluations from
-    // ~cellCountY to ~log2(cellCountY) — the dominant cost on 2048-tall worlds.
+    // 按地形初始密度的单调性二分表面单元，保持逐层扫描结果并减少密度图求值。
+
     int steps = (max_y - min_y) / cell_height;
     int lo = 0;
     int hi = steps;

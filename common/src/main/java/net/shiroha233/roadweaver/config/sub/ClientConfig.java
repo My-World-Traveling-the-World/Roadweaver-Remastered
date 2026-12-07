@@ -11,16 +11,7 @@ public final class ClientConfig implements SubConfig {
     private boolean loadingProgressEnabled = true;
 
     /**
-     * 手绘路线编辑面板（HUD）是否显示（★ 2026-09-25 修 Codex R-9）。
-     *
-     * <h2>为什么放进配置</h2>
-     * 原先它是 {@code RouteMapRenderer} 里的 {@code static volatile boolean} ——
-     * **退出游戏就重置回 true**。玩家每次启动都要重按一次 K 收起面板。
-     * 放进客户端配置后能持久化。
-     *
-     * <p>⚠️ 安全性已核实：{@code WorldgenFingerprintService} 的指纹只包含
-     * **种子 + 噪声设置**，**不含** {@code client()} 这一段配置 ——
-     * 所以在这里加字段**不会作废任何已生成的道路**（那会是很严重的副作用）。</p>
+     * 持久化手绘编辑面板显示状态，重启游戏后恢复用户选择；该客户端配置独立于世界生成指纹。
      */
     private boolean routeEditorHudEnabled = true;
 

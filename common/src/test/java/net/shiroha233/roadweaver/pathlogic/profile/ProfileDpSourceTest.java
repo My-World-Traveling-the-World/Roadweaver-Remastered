@@ -75,7 +75,7 @@ final class ProfileDpSourceTest {
         System.clearProperty("roadweaver.profileAb");
     }
 
-    // ── ProfileDpSource ─────────────────────────────────────
+    // 纵断面输入约束。
 
     @Test
     void 平地上解就是地面本身() {
@@ -127,7 +127,7 @@ final class ProfileDpSourceTest {
         assertFalse(p.isPresent(), "case=infeasible-must-be-empty");
     }
 
-    // ── ProfileMetrics ──────────────────────────────────────
+    // 纵断面指标。
 
     @Test
     void 度量口径正确() {
@@ -161,7 +161,7 @@ final class ProfileDpSourceTest {
         assertEquals("win=0 lose=4", bad.versus(good), "case=all-worse");
     }
 
-    // ── ProfileAbObserver ───────────────────────────────────
+    // 纵断面对照观测器。
 
     @Test
     void 观察器默认关闭时不做事() {

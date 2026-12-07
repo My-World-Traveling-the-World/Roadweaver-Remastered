@@ -1,8 +1,6 @@
 /* 文件职责：冻结3e2af6a完整编译产物，对拍调用内共用精确索引。 */
 package net.shiroha233.roadweaver.worldgen.road;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
@@ -37,8 +35,6 @@ final class FrozenRoadChunkPlanCompiler {
     private static final float MAX_FILL = 0.5F;
     private static final float MAX_CARVE = 0.6F;
 
-
-    /** 平行近路需要更长证据段，真正交叉使用独立判据。 */
 
     private FrozenRoadChunkPlanCompiler() {
     }
@@ -99,9 +95,8 @@ final class FrozenRoadChunkPlanCompiler {
             for (int i = 0; i < placements.size(); i++) {
                 RoadSegmentPlacement placement = placements.get(i);
                 if (placement == null || placement.middlePos() == null) continue;
-                // A NETWORK_REUSE span belongs to the earlier road which supplied
-                // its exact stations.  The later road must not contribute any
-                // density stamp, clearing, bridge margin, or occupancy here.
+                // 共用跨度的实体施工由提供这些站点的前路负责，后路不再写密度、清理、桥侧边界或占地。
+
                 boolean skipStamping = (networkReuseMask != null && networkReuseMask[i]
                         && !allTunnelJunctionMask[i])
                         || (protectedGapMask != null && protectedGapMask[i]);
@@ -111,16 +106,10 @@ final class FrozenRoadChunkPlanCompiler {
                 int featureMargin = bridgeMask != null && bridgeMask[i]
                         ? BRIDGE_TEMPLATE_MARGIN_BLOCKS
                         : 0;
-                // Task 11: masked stations still count towards localIndices.
-                // Skipping them entirely left chunks whose every station was a
-                // reuse/gap station with zero localIndices -> empty worldgen
-                // plan -> a visible gap even though a road shard exists. The
-                // slice is produced (PathFeature itself skips the masked
-                // stations while paving), only the raster stamp is skipped.
-                // Task 3: a station also belongs to this chunk when the line
-                // to either neighbour crosses it - two placements can sit in
-                // adjacent chunks while their connecting edge passes through
-                // this one, and the raster pass stamps by edge.
+                // 共用与缺口站仍计入本地切片索引，只跳过栅格写入。否则全为这类站的区块会被误判成空计划。
+
+                // 相邻站连线穿过本区块时也归入切片，栅格按边写入，两个端点可能位于相邻区块。
+
                 boolean touches = RoadChunkIntersection.intersectsChunk(placement, chunkMinX, chunkMinZ, chunkMaxX, chunkMaxZ, featureMargin);
                 if (!touches && i > 0 && placements.get(i - 1) != null) {
                     touches = RoadChunkIntersection.segmentIntersectsChunk(placements.get(i - 1).middlePos(),
@@ -141,10 +130,8 @@ final class FrozenRoadChunkPlanCompiler {
                 localIndices.sort(Comparator.naturalOrder());
                 slices.add(new RoadChunkSlice(road, chunkPos, toIntArray(localIndices), allTunnelJunctions));
             } else {
-                // A road that is in validRoads but contributes no placement to
-                // this chunk is the "planned but not constructed" case: either
-                // a span mask skipped its stations or its footprint missed the
-                // chunk bounds. Log the fingerprint + span breakdown (task 16).
+                // 已存道路没有向本区块贡献施工站时，记录指纹和跨度分布，区分掩码跳过与占地未命中。
+
                 // T-20C: 经预筛后这里只会命中"确实触及 chunk 但全部站位被掩码"
                 // 的少数道路,降级为 debug 且仅在 debug 开启时才计算 maskHits
                 // 统计,避免为被抑制的日志支付 O(站数×7) 的格式化成本。
@@ -172,24 +159,17 @@ final class FrozenRoadChunkPlanCompiler {
                 boolean secondReused = networkReuseMask != null && networkReuseMask[i + 1];
                 boolean firstProtectedGap = protectedGapMask != null && protectedGapMask[i];
                 boolean secondProtectedGap = protectedGapMask != null && protectedGapMask[i + 1];
-                // Do not stamp the transition edge either.  A bridge template
-                // may extend well beyond a single station, so retaining this
-                // edge lets a secondary road write bridge abutments or piers
-                // into the primary road's shared corridor.
-                // A protected gap is an intentional unpaved interval. Do not
-                // let the raster fill/carve pass bridge across either edge of
-                // the skipped station.
+                // 共用段的过渡边也跳过栅格写入，桥模板可能跨越多站，保留这条边会让次路桥台或桥墩侵入主路。
+
+                // 保护缺口两侧不参与填挖栅格，保持该区间实际断开。
+
                 if ((firstReused || secondReused)
                         && !(allTunnelJunctionMask[i] || allTunnelJunctionMask[i + 1])) continue;
                 if (firstProtectedGap || secondProtectedGap) continue;
                 boolean isBridge = bridgeMask != null && (bridgeMask[i] || bridgeMask[i + 1]);
                 if (isBridge && !includeBridgeSegments) continue;
-                // Tunnel spans are excavated by RoadTunnelBuilder.  They must
-                // never enter the ordinary density fill/carve pass: if the
-                // tunnel preflight later rejects a protected section, a
-                // normal terrain stamp here would already have cut a deep
-                // open trench and leave a ravine without a roof.  Portal and
-                // junction sections are also handled by the tunnel builder.
+                // 洞身、洞口与洞内路口均由隧道施工器开挖。普通密度填挖会在隧道预检拒绝前先挖出无顶深沟。
+
                 boolean isTunnel = (tunnelMask != null && (tunnelMask[i] || tunnelMask[i + 1]))
                         || (allTunnelJunctionMask[i] || allTunnelJunctionMask[i + 1]);
                 if (isTunnel) continue;
@@ -357,20 +337,12 @@ final class FrozenRoadChunkPlanCompiler {
         return List.copyOf(valid);
     }
 
-    /** 地图复用施工物理归属归一，重开丢失规划内存后也不重复显示已让给主路的走廊。
- *
-     * Applies the same deterministic physical ownership pass used by chunk
-     * construction to read-only map consumers. This keeps map geometry from
-     * displaying a secondary route over a corridor that is already owned by
-     * an earlier route, including after a world reload when planning-side
-     * NETWORK_REUSE metadata is no longer in memory.
-     */
+    /** 地图复用施工物理归属归一，重开丢失规划内存后也不重复显示已让给主路的走廊。 */
     public static List<RoadData> normalizeForPhysicalOwnership(Collection<RoadData> roads) {
         List<RoadData> valid = validRoads(roads);
         return RoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(valid);
     }
 
-    /** 施工占地重叠按统一所有权规则消解，避免两个道路分片重复铺设。 */
 
     private static List<JunctionMarker> collectTunnelJunctions(List<RoadData> roads) {
         List<JunctionMarker> markers = new ArrayList<>();
@@ -400,9 +372,8 @@ final class FrozenRoadChunkPlanCompiler {
             RoadSegmentPlacement placement = placements.get(i);
             if (placement == null || placement.middlePos() == null) continue;
             for (JunctionMarker marker : markers) {
-                // A branch may meet the trunk one or more blocks above or
-                // below it. The junction section must still be opened so the
-                // two tunnel volumes connect instead of leaving a sealed wall.
+                // 支洞与主洞有高差时仍须打开路口断面，使两个洞体连通。
+
                 if (marker.owner() == road) continue;
                 if (!RoadPhysicalReuseNormalizer.footprintsIntersect(placement, marker.placement())
                         && horizontalDistance(placement.middlePos(), marker.placement().middlePos()) > 8) continue;

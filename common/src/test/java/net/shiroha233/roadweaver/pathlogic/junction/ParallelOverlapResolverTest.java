@@ -131,12 +131,12 @@ class ParallelOverlapResolverTest {
     // ══════════ 三、connectionOf：用首末站点还原连接 ══════════
 
     @Test
-    void 连接还原取首末站点且状态为_PLANNED() {
+    void 裁切后的道路使用原始所有者还原连接() {
         RoadData road = straightRoad(100, 200, 5, 4);    // 首 (100,64,200)、末 (116,64,200)
         StructureConnection c = ParallelOverlapResolver.connectionOf(road);
         assertNotNull(c, "5 站的路必须能还原出连接");
-        assertEquals(new BlockPos(100, 64, 200), c.from(), "from 必须取首站的中心点");
-        assertEquals(new BlockPos(116, 64, 200), c.to(), "to 必须取末站的中心点");
+        assertEquals(net.shiroha233.roadweaver.planning.PlanningUtils.posFrom2dKey(road.ownerA2dKey()), c.from());
+        assertEquals(net.shiroha233.roadweaver.planning.PlanningUtils.posFrom2dKey(road.ownerB2dKey()), c.to());
         assertEquals(ConnectionStatus.PLANNED, c.status(),
                 "还原出来的连接必须是 PLANNED（供重算使用，不是既有路）");
     }

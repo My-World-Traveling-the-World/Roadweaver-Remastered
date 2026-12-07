@@ -23,11 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 
-/** 自动连接可用有界拓扑候选；手绘端点不允许偷偷换点，默认是否调用仍受上层开关控制。
- *
- * Bounded topology fallback for automatically planned edges. Manual map
- * endpoints are intentionally never replaced.
- */
+/** 为失败连接寻找有界替代端点与路线。 */
 public final class ConnectionFallbackService {
     /** 每条失败路只选确定的替代候选，避免多轮换点与并发拓扑竞争。 */
     public static final int MAX_CANDIDATES = 1;
@@ -86,12 +82,7 @@ public final class ConnectionFallbackService {
                         && !StructureFileStorage.isConnectionSuppressed(level, c.from(), c.to()));
     }
 
-    /** 先移除失败边再计算分量，避免替代边被原失败边制造的虚假连通性排除。
- *
-     * Pure topology selection used by production and regression tests. The
-     * failed edge is removed before component analysis, so an alternate path
-     * cannot be turned into a redundant cycle.
-     */
+    /** 先移除失败边再计算分量，避免替代边被原失败边制造的虚假连通性排除。 */
     static List<StructureConnection> rankCandidates(
             StructureConnection failed,
             Collection<BlockPos> snapshotPositions,
@@ -120,9 +111,8 @@ public final class ConnectionFallbackService {
         BlockPos looseEndpoint = selectLooseEndpoint(failed, current, requireAnchorComponent);
         long looseKey = PlanningUtils.pos2dKey(looseEndpoint);
 
-        // Map-created connections register both endpoints as manual. A manual
-        // network anchor such as the spawn cabin may still keep an automatic
-        // road, but a manual loose endpoint must never be silently replaced.
+        // 地图手绘登记的游离端点保留玩家意图，出生小屋等手动网络锚仍可供自动道路连接。
+
         if ((manual.contains(fromKey) && manual.contains(toKey)) || manual.contains(looseKey)) {
             return List.of();
         }
@@ -137,9 +127,8 @@ public final class ConnectionFallbackService {
         Set<Long> looseComponent = graph.component(looseKey);
         Set<Long> anchorComponent = graph.component(anchorKey);
         if (requireAnchorComponent && anchorComponent.contains(looseKey)) return List.of();
-        // Endpoints of in-flight/planned edges are reserved. A candidate must
-        // never wait on another route's endpoint, otherwise two fallback tasks
-        // can form a dependency cycle.
+        // 规划中和生成中的端点保留占位，候补不等待其它路线端点，避免任务互相依赖。
+
         Set<Long> reservedEndpoints = new HashSet<>();
         for (StructureConnection connection : current) {
             if (connection == null || PlanningUtils.sameEdge(connection, failed)) continue;
@@ -167,8 +156,8 @@ public final class ConnectionFallbackService {
 
             int priority = candidatePriority(candidateKey, anchorComponent, graph);
             int sidePriority = directionSidePriority(failed, looseEndpoint, candidate);
-            // Never cross to the opposite side of the failed edge. That is
-            // where another active route most often creates a dependency cycle.
+            // 候补保持在原失败边的目标侧，减少与反向活跃路线形成循环依赖的机会。
+
             if (sidePriority >= 2) continue;
             var replacement = new StructureConnection(looseEndpoint, candidate);
             long distance = horizontalDistanceSquared(looseEndpoint, candidate);
@@ -193,8 +182,8 @@ public final class ConnectionFallbackService {
         for (StructureConnection connection : connections) {
             if (connection == null || connection.from() == null || connection.to() == null) continue;
             occupied.add(PlannedPathKey.of(connection));
-            // A protected gap is deliberately not a traversable network edge.
-            // Keep its key occupied, but do not let it alter topology ranking.
+            // 保护缺口继续占用连接键，但不作为可通行边参与拓扑排名。
+
             if (PlanningUtils.sameEdge(connection, failed)
                     || connection.status() == ConnectionStatus.FAILED
                     || connection.status() == ConnectionStatus.PROTECTED_GAP) continue;
@@ -225,9 +214,8 @@ public final class ConnectionFallbackService {
                                              BlockPos candidate) {
         if (failed == null || looseEndpoint == null || candidate == null) return 2;
         BlockPos anchor = same2d(looseEndpoint, failed.from()) ? failed.to() : failed.from();
-        // Stay on the side the failed route was trying to reach: from the
-        // replaceable endpoint back toward the failed anchor. This makes a
-        // 3 -> 1 failure prefer a nearby 2, while rejecting an upper 4.
+        // 候补朝向原目标一侧选择，例如3接1失败时可转接附近2，排除背向的4。
+
         long routeDx = (long) anchor.getX() - looseEndpoint.getX();
         long routeDz = (long) anchor.getZ() - looseEndpoint.getZ();
         long candidateDx = (long) candidate.getX() - looseEndpoint.getX();
@@ -244,7 +232,7 @@ public final class ConnectionFallbackService {
                                                  boolean confirmedOnly) {
         int fromDegree = viableDegree(failed.from(), failed, existing, confirmedOnly);
         int toDegree = viableDegree(failed.to(), failed, existing, confirmedOnly);
-        // Ties use the connection's destination as the replaceable endpoint.
+        // 距离相同时以连接终点作为可替换端点。
         return toDegree <= fromDegree ? flat(failed.to()) : flat(failed.from());
     }
 

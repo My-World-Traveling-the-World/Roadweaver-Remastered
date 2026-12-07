@@ -1,9 +1,6 @@
 /* 文件职责：持久化「哪些路指纹已在哪些整区块施工完成」，避免重复铺装。 */
 package net.shiroha233.roadweaver.persistence;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;

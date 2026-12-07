@@ -51,7 +51,6 @@ final class CoarseTerrainTileSubmitIntervalBillingTest {
         assertTrue(wider.size() > one.size() && wider.containsAll(one));
     }
 
-
     @Test
     void diameterDiskAddsSideTerrainWithoutLosingTheApproaches() {
         var id = net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld");

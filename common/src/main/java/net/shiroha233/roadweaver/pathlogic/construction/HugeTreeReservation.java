@@ -15,13 +15,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 
-/** 巨树写入前预留精确列，避免异步道路规划与树放置竞态；装饰模板不按普通巨树预留。
- *
- * Exact-column reservation for normal Tan's Huge Trees.  The optional tiny
- * compatibility hook calls this before TreePlacer writes blocks, eliminating
- * the race with asynchronous road planning without treating decoration
- * templates as protected trees.
- */
+/** 维护巨树预留区域的投影与施工保护查询。 */
 public final class HugeTreeReservation {
     private static final String SHAPE_CLASS = "tannyjung.tanshugetrees_handcode.systems.Caches$TreeShape";
     private static final int MAX_RESERVED_CHUNKS_PER_LEVEL = 4096;

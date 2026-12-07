@@ -484,25 +484,8 @@ public final class RouteEditorBridge {
     // ─────────────────── 键盘 ───────────────────
 
     /**
-     * 地图界面里的键盘处理（由 {@code RoadMapScreen.keyPressed} 转发）。
-     *
-     * <h2>★ 哪些走 KeyMapping、哪些仍看原始 keyCode</h2>
-     * 这个方法收到的是**原始 GLFW keyCode**，因为 {@code Screen.keyPressed} 只给这个。
-     * 两类按键处理方式不同：
-     * <ul>
-     *   <li><b>高度输入框的文本输入</b>（数字、负号、退格、回车确认、Esc 取消）
-     *       —— 这些是**文本框语义**，必须看原始 keyCode，
-     *       否则玩家把「确认施工」改成别的键后，输入框的回车确认就失效了。</li>
-     *   <li><b>编辑动作键</b>（撤销 / 删点 / 换类型）
-     *       —— 这些走 {@link RouteKeys} 的绑定，玩家改键后地图里也生效。
-     *       用 {@code KeyMapping.matches(keyCode, scanCode)} 判断。</li>
-     * </ul>
-     *
-     * <h2>为什么不用 isDown()</h2>
-     * 这里是 Screen 的按键回调（事件驱动，一次按下触发一次），
-     * 不是逐 tick 轮询，所以用 {@code matches(...)} 判断「这次按的是不是这个绑定」，
-     * 而不是查「现在有没有按住」。
-     *
+     * 地图按键分两类处理，文本输入框使用原始键码保持数字、退格和回车语义，编辑动作使用RouteKeys绑定。
+     * <p>按键回调以matches匹配本次事件。</p>
      * @param keyCode   GLFW 键码
      * @param scanCode  GLFW 扫描码（{@code matches} 需要）
      * @param modifiers 修饰键位掩码

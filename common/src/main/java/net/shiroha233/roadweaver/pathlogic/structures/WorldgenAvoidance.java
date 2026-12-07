@@ -2,73 +2,28 @@
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import it.unimi.dsi.fastutil.longs.LongSet;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.longs.LongSets;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.structure.Structure;
-import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.TicketType;
-import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
-import net.minecraft.util.Unit;
 import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.core.Holder;
-import net.minecraft.world.level.levelgen.structure.StructureSet;
-import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
-import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
-import net.minecraft.core.registries.Registries;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadSpan;
-import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.generation.InitialGenManager;
-import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.search.StructurePredictor;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.HashMap;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PathCorridorBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
 
 // 仍留在其它同包类里的常量与工具（包内可见），静态导入后方法体不用改 —— 纯搬迁。
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
@@ -89,8 +44,6 @@ import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceS
  * <p>{@code shouldAvoid} 三档：已验证建筑（必避）/ 施工带（看配置）/ 已准备（精确）。
  * 分档是为了让最热的路径只付最便宜的那档代价。</p>
  *
- * <p>本类是从 1485 行的 {@code StructureAvoidanceService} 里<b>纯搬迁</b>出来的，
- * 逻辑未改（含缩进）。</p>
  */
 public final class WorldgenAvoidance {
     public static boolean shouldAvoid(WorldGenLevel world, BlockPos pos) {
@@ -121,10 +74,8 @@ public final class WorldgenAvoidance {
         }
         if (entry == null || !entry.ready) {
             requestMainThreadPreload(level, cx, cz, key);
-            // Do not modify a column whose structure references cannot be
-            // resolved from the current worldgen region.  Returning false here
-            // used to let the first feature pass cut a structure before the
-            // asynchronous cache fill completed.
+            // 生成区域无法解析结构引用时暂留该列，避免首次装饰在异步缓存就绪前切入建筑。
+
             return true;
         }
         if (entry.boxes.isEmpty()) return false;
@@ -192,13 +143,7 @@ public final class WorldgenAvoidance {
         return false;
     }
 
-    /** 只有已解码模板体素才算确认建筑；回落盒需进一步解析，不能直接制造施工缺口。
- *
-     * Returns true only when the planning snapshot has decoded actual template
-     * blocks at this position.  A fallback bounding box is deliberately not
-     * treated as a confirmed building: it must not create a construction gap
-     * without a second, exact structure resolution.
-     */
+    /** 只有已解码模板体素才算确认建筑；回落盒需进一步解析，不能直接制造施工缺口。 */
     public static boolean isVerifiedPreparedStructureBlock(WorldGenLevel world,
                                                             BlockPos pos,
                                                             RoadData road) {
@@ -273,12 +218,7 @@ public final class WorldgenAvoidance {
         }
     }
 
-    /** 将已解析道路走廊标为可判定区域，避免普通空块被反复视作未解析。
- *
-     * Planning has already indexed every known structure box for this route.
-     * Mark the exact construction corridor as resolved so feature workers do
-     * not treat an ordinary empty chunk as an unresolved structure query.
-     */
+    /** 登记已准备的道路走廊，供施工阶段复用保护证据。 */
     public static void markRoadCorridorPrepared(List<RoadSegmentPlacement> segments) {
         if (segments == null) return;
         synchronized (StructureAvoidanceCache.CHUNK_BBOX_CACHE) {
@@ -303,9 +243,8 @@ public final class WorldgenAvoidance {
     static ChunkEntry resolveWorldgenEntry(WorldGenLevel world, int cx, int cz) {
         try {
             if (!(world.getLevel() instanceof ServerLevel level)) return null;
-            // This method is reachable from C2ME/worldgen workers. Never call
-            // ServerChunkCache#getChunk here: even with generate=false it may
-            // join an off-thread chunk future and deadlock against worldgen.
+            // 此入口可在C2ME生成线程执行，跨线程getChunk即使禁止生成也可能等待自身依赖而死锁。
+
             ChunkAccess chunk = level.getChunkSource().getChunkNow(cx, cz);
             if (chunk == null) return null;
             Set<OwnedStructureBox> boxes = new HashSet<>();

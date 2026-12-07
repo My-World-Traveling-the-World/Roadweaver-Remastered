@@ -25,7 +25,6 @@ import net.minecraft.core.*;
 import net.shiroha233.roadweaver.structures.types.BridgeTemplateStructure;
 
 import java.util.*;
-import java.util.Map.Entry;
 
 /**
  * 桥模板结构注册中心。

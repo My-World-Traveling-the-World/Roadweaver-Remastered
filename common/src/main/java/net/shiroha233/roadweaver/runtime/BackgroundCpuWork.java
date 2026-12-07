@@ -1,7 +1,6 @@
 /* 文件职责：让游玩期 CPU 精确采样复用现有预算，并在区块/列之间检查取消。 */
 package net.shiroha233.roadweaver.runtime;
 
-
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;

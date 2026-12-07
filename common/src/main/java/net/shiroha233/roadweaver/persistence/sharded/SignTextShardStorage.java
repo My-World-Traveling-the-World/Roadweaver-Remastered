@@ -145,5 +145,4 @@ public final class SignTextShardStorage {
         return level != null && Level.OVERWORLD.equals(level.dimension());
     }
 
-
 }

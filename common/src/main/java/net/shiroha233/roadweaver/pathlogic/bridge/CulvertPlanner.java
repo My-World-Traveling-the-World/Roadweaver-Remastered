@@ -90,9 +90,8 @@ public final class CulvertPlanner {
             if (blocked[index]) { index++; continue; }
             RoadSegmentPlacement segment = road.roadSegmentList().get(index);
             if (!isWetStation(segment, probe)) { index++; continue; }
-            // First measure the complete contiguous water run, including a deep middle station.
-            // Breaking the run at the first non-qualifying station was carving the two shallow
-            // banks into two unrelated culverts and leaving the deep middle to a gap.
+            // 先测完整连续水段，再判断涵洞条件，避免把深水中段两侧误拆成互不相连的浅水涵洞。
+
             int end = index;
             while (end + 1 < size && !blocked[end + 1]
                     && isWetStation(road.roadSegmentList().get(end + 1), probe)) {
@@ -117,9 +116,8 @@ public final class CulvertPlanner {
             index = end + 1;
             if (!allQualify || length > maxRunStations || deepest > maxWaterDepth
                     || deck == Integer.MIN_VALUE) continue;
-            // The span names two stations, and RoadDataValidator refuses a span that starts and ends on
-            // the same station. Widen it over the approaches, which rise with the deck anyway - and skip
-            // the run entirely on a one-station road, where no such span exists.
+            // 跨度至少包含两个不同站点，必要时覆盖随桥面抬升的接坡；单站道路无法构成跨度。
+
             int spanStart = start > 0 && !blocked[start - 1] ? start - 1 : start;
             int spanEnd = end + 1 < size && !blocked[end + 1] ? end + 1 : end;
             if (spanStart == spanEnd) continue;

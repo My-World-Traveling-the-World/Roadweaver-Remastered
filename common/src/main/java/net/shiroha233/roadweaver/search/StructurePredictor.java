@@ -41,12 +41,7 @@ import java.util.Locale;
  * 结构位置预测服务
  */
 public final class StructurePredictor {
-    /** 结构群系判据按三维采样，固定Y64会漏掉高海拔合法村庄。
- *
-     * Structure biome predicates are evaluated in 3D.  Sampling only Y=64
-     * rejects valid high-altitude structures such as CTOV mountain villages,
-     * whose terrain surface can be far above that level.
-     */
+    /** 群系预筛使用的采样高度集合。 */
     private static final int[] BIOME_PREFILTER_SAMPLE_HEIGHTS = {
             0, 32, 64, 96, 128, 160, 192, 224, 256, 320, 384, 512, 768, 1024
     };
@@ -154,12 +149,7 @@ public final class StructurePredictor {
                 biomePrefilter, whitelist, blacklist, false);
     }
 
-    /** 保留结构集合来源以使用原生结构选择；预测不等同生成真实区块。
- *
-     * Predicts same-dimension structure-set candidates for route avoidance.
-     * Keeping the originating set lets the exact resolver run Minecraft's
-     * native structure selection without generating a real chunk.
-     */
+    /** 保留结构集合来源以使用原生结构选择；预测不等同生成真实区块。 */
     public static List<AvoidanceStructureCandidate> predictAvoidanceStructuresInRect(ServerLevel level,
             int minChunkX,
             int minChunkZ,
@@ -170,9 +160,8 @@ public final class StructurePredictor {
         List<AvoidanceStructureCandidate> result = new ArrayList<>();
 
         for (Holder<StructureSet> holder : state.possibleStructureSets()) {
-            // These sets are either dimension-incompatible or intentionally
-            // underground. Resolving tens of thousands of them adds no
-            // protection for a surface road and can dominate startup time.
+            // 与维度不兼容或仅在地下的结构集不参与地表道路保护预测，避免大量无效解析。
+
             if (!isSurfaceRoadRelevant(holder)) continue;
             StructurePlacement placement = holder.value().placement();
             if (placement instanceof ConcentricRingsStructurePlacement rings) {
@@ -202,8 +191,8 @@ public final class StructurePredictor {
                 continue;
             }
 
-            // Custom placement types do not expose a region formula. Their
-            // native predicate is still authoritative, so scan only this tile.
+            // 自定义放置类型缺少区域公式，按其原生谓词仅扫描当前瓦片。
+
             for (int x = minChunkX; x <= maxChunkX; x++) {
                 for (int z = minChunkZ; z <= maxChunkZ; z++) {
                     addAvoidanceCandidate(state, holder, placement, new ChunkPos(x, z),
@@ -237,20 +226,7 @@ public final class StructurePredictor {
     }
 
     /**
-     * 0.9.034（R-07 计数模式）：<b>只读</b>判定 —— 这个起点如果开了群系预筛会不会被挡掉。
-     *
-     * <p>{@link #predictAvoidanceStructuresInRect} 目前**完全没有**群系预筛：它对
-     * candidateBounds 矩形里每一个 potential structure chunk 都发一个候选，然后逐个跑
-     * Minecraft 原生 STRUCTURE_STARTS 精确解析。真机实测 4374 个起点里
-     * {@code emptyResults=3997}（91.4%）解析完是空的，却仍要付 71 批 / 57.8 s 的 native 解析。</p>
-     *
-     * <p>本方法按 {@code predictStructuresInRectUnchecked} 里 RandomSpread 分支**同一套**取样
-     * 约定（{@code placement.getLocatePos(chunk)} → quart(64) → {@code getNoiseBiome}）判断该
-     * 起点所在地的群系是否落在该 structure set **任一**结构的 allowed biomes 并集里。并集口径是
-     * 保守的：只要 set 里有一个结构允许这个群系就放行，绝不因为「集合里有别的结构不允许」而误挡。</p>
-     *
-     * <p><b>本方法不参与任何决策</b>，调用方只把它拿去计数。返回 {@code null} 表示无法判定
-     * （非 RandomSpread 放置 / 结构 set 无 biomes 声明 / 取样抛异常），调用方必须当作「不挡」。</p>
+     * 只读估算群系预筛会否拒绝预测起点。按同一放置采样约定取结构集允许群系的并集，无法判断时返回null。结果仅供计数。
      */
     public static Boolean biomeWouldReject(ServerLevel level, Holder<StructureSet> structureSet, ChunkPos chunk) {
         if (level == null || structureSet == null || chunk == null) return null;

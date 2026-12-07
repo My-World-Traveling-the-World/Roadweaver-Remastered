@@ -5,21 +5,14 @@
  */
 package net.shiroha233.roadweaver.postprocess;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
-import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.MinecraftServer;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
@@ -31,12 +24,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import net.shiroha233.roadweaver.util.WeakIdentityCache;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -45,7 +35,6 @@ import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
 import static net.shiroha233.roadweaver.postprocess.EndpointApproachConnector.*;
 import static net.shiroha233.roadweaver.postprocess.JunctionConnector.*;
 import static net.shiroha233.roadweaver.postprocess.JunctionTrimOps.*;
-import static net.shiroha233.roadweaver.postprocess.EndpointConnectOps.*;
 
 /** 后建道路接入先建道路时保持主路归属；需捐赠路降高的特殊场景由显式写回链处理。 */
 public final class RoadSnapService {
@@ -73,38 +62,22 @@ public final class RoadSnapService {
     static final int MAX_APPROACH_CONNECTOR_DISTANCE = SNAP_THRESHOLD;
     /** 足够长且同向的走廊才判复用，避免偶然交叉被当作重复路。 */
     static final int OVERLAP_MERGE_MIN_RUN = 6;
-    /** A building gap or grade transition can split one physical corridor into
-     * several valid reuse windows. Keep the pass bounded while allowing the
-     * later road to absorb each independent window.
-     * T-17 预算:这是每对道路共享走廊扩展的窗口上限;配合
-     * {@link #CONSTRUCTION_LENGTH_MIN_IMPROVEMENT} 的"施工长度必须严格缩短"
-     * 门控,正常长路合并通常 1-2 个窗口即收敛,8 只是病态重复的硬上限。 */
+    /**
+     * 建筑缺口与接坡可能将一条共用走廊分成多个窗口，每轮严格缩短施工长度并限制扩展次数。
+     */
     static final int MAX_REUSE_WINDOWS_PER_PAIR = 8;
-    /** T-17:续窗必须带来的最小施工长度缩短(块)。低于该值的改进视为
+    /**
      * 去重/取整噪声,立即停止扩展——这是"constructionLength 几乎不缩短仍
      * 完整重算"的直接止血点。取 1.0 块:一个真实复用窗口吸收 ≥
      * PHYSICAL_REUSE_MIN_RUN(4)个站点,正常合并的缩短量远大于该阈值。 */
     static final double CONSTRUCTION_LENGTH_MIN_IMPROVEMENT = 1.0D;
-    // A merged middle corridor may start with a short real connector.  Keep
-    // its lateral reach equal to the existing safe snap reach rather than
-    // rejecting visibly parallel roads merely because their centres differ by
-    // more than one road width.
+    // 合并中段可以带短的真实横向连接，其距离采用现有安全吸附范围。
+
     static final int OVERLAP_MERGE_MAX_DISTANCE = SNAP_THRESHOLD;
     static final double OVERLAP_MERGE_MIN_DIRECTION_DOT = 0.75D;
-    /** 弯长共享段按多站多数方向判定，避免单中点采样误拒整段。
- *
-     * 0.8.369 (T2b): a long shared corridor bends, so its heading is sampled at
-     * several stations and accepted on a majority vote. One midpoint sample made
-     * a 216-station overlap fail the parallel test and kept the braid.
-     */
+    /** 并排走廊航向使用的多点样本数。 */
     static final int PARALLEL_CORRIDOR_HEADING_SAMPLES = 5;
-    /** 共享段允许有限离群站，避免单站偏移否定长段；真正交叉仍有大部分站超距。
- *
-     * 0.8.369 (T2b): fraction of stations allowed to fall outside the merge
-     * distance before the whole run is rejected. A single outlier used to drop
-     * an entire overlap; a genuine crossing still fails, because there almost
-     * every station is out of range.
-     */
+    /** 共享段允许有限离群站，避免单站偏移否定长段；真正交叉仍有大部分站超距。 */
     static final double PARALLEL_CORRIDOR_OUTLIER_FRACTION = 0.1D;
     /** 历史长度比例门已由真实最近站映射替代；保留常量不能误写成现行准入条件。 */
     static final double PARALLEL_CORRIDOR_MIN_LENGTH_RATIO = 0.6D;
@@ -160,12 +133,8 @@ public final class RoadSnapService {
                 .thenCompose(ignored -> ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.POSTPROCESS, () -> {
                     // 跟踪真正的落地任务，前置读取完成后停服也能结束整条完成链。
                     if (!ThreadPoolManager.isEpoch(epoch) || RoadLifecycle.isStopping()) return;
-                    // P0-6a: the whole pass now runs on the postprocess lane. The
-                    // reconciliation lock already serialises passes and makes the
-                    // result deterministic; RoadShardStorage.replaceRoads is
-                    // worker-safe (PathFeature writes from worldgen threads) and
-                    // MapPatchService.publishRoads schedules its own broadcast on
-                    // the server thread.
+                    // 后处理线程执行路网协调，协调锁串行化各轮，道路存储支持工作线程替换，地图补丁自行切到服务端线程广播。
+
                     synchronized (RECONCILIATION_LOCK) {
                         snapAroundConnection(level, from, to);
                     }
@@ -203,8 +172,8 @@ public final class RoadSnapService {
         boolean[] modified = new boolean[roads.size()];
         RoadData[] current = roads.toArray(new RoadData[0]);
 
-        // Road storage order is the ownership order: an earlier road is read-only,
-        // and only a later road may be shortened to join it.
+        // 按存储顺序确定所有权，后路缩短接向前路。
+
         for (int primaryIdx = 0; primaryIdx < current.length; primaryIdx++) {
             RoadData primary = current[primaryIdx];
             if (!isUsable(primary)) continue;
@@ -212,10 +181,8 @@ public final class RoadSnapService {
             for (int secondaryIdx = primaryIdx + 1; secondaryIdx < current.length; secondaryIdx++) {
                 RoadData originalSecondary = current[secondaryIdx];
                 if (!isUsable(originalSecondary)) continue;
-                // Two roads that are clearly far apart can never share a
-                // junction/crossing. Skip the pair entirely instead of running
-                // the whole grid-aware matching + validateFinalRoad for it.
-                // This changes no result, only avoids impossible pairs.
+                // 包围盒距离已排除共用可能时，跳过昂贵的格点匹配与道路终验。
+
                 if (bounds[primaryIdx] != null && bounds[secondaryIdx] != null
                         && bounds[primaryIdx].gap(bounds[secondaryIdx]) > SPATIAL_REJECT_MARGIN) {
                     continue;
@@ -225,9 +192,8 @@ public final class RoadSnapService {
                 if (connected == null) continue;
 
                 RoadData existingBest = current[secondaryIdx];
-                // Existing persisted routes may already contain a long reuse
-                // corridor. Never replace that with a shorter endpoint-only
-                // candidate just because this is the first pass over it.
+                // 已存道路具有长共用段时，不因第一次扫描就替换成更短的单端接点方案。
+
                 if (!preferReuseCandidate(connected, existingBest)) continue;
 
                 RoadData loweredPrimary = lowerPrimaryTunnelGradeAtJunction(primary, connected);
@@ -334,11 +300,7 @@ public final class RoadSnapService {
                 roads, replaced, elapsedMs);
     }
 
-    /** 只有能证明安全直连时返回次路替换；不安全返回无候选，不先修改主路。
- *
-     * Returns a replacement for {@code secondary}, or {@code null} when a safe
-     * direct junction cannot be proven. {@code primary} is never modified.
-     */
+    /** 只有能证明安全直连时返回次路替换；不安全返回无候选，不先修改主路。 */
     static void smoothTunnelBoundary(List<Integer> targetY, RoadData road,
                                              int boundary, int direction,
                                              int transitionSegments) {
@@ -379,14 +341,7 @@ public final class RoadSnapService {
         return List.copyOf(repaired);
     }
 
-    /** 仅去掉类型及站区间完全相同的重复跨度，真正物理重叠仍交给校验拒绝。
- *
-     * Junction assembly can inherit a span from the secondary route and then
-     * add the same semantic span while marking the new anchor.  The duplicate
-     * carries no extra construction information, but the final validator must
-     * reject duplicate span records.  Normalize only exact type/index matches;
-     * overlapping physical spans remain visible to validation.
-     */
+    /** 移除完全等价的跨度，保留其它元数据。 */
     public static RoadData deduplicateExactSpans(RoadData road) {
         if (road == null || road.spans() == null || road.spans().size() < 2
                 || road.roadSegmentList() == null || road.roadSegmentList().isEmpty()) return road;
@@ -423,14 +378,7 @@ public final class RoadSnapService {
                 road.roadSegmentList(), unique, road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
     }
 
-    /** NETWORK_REUSE已归属主路；删除次路对应物理跨度，避免复制桥面、桥墩或洞体。
- *
-     * A NETWORK_REUSE span copies exact stations from an earlier, already
-     * owned road.  It is not a second construction corridor.  Drop secondary
-     * bridge/tunnel/crossing spans that intersect it before the road is saved,
-     * so later refinement cannot create a second deck, pier, excavation, or
-     * material layer over the owner road.
-     */
+    /** NETWORK_REUSE已归属主路；删除次路对应物理跨度，避免复制桥面、桥墩或洞体。 */
     public static RoadData enforceNetworkReuseConstructionOwnership(RoadData road) {
         return enforceNetworkReuseConstructionOwnership(road, null);
     }
@@ -501,14 +449,7 @@ public final class RoadSnapService {
         return false;
     }
 
-    /** 次路起点已在主路且一路同行时保留实际主路片段，避免锚点后残留平行双材质路。
- *
-     * A later edge may already start on an earlier road and remain in the same
-     * corridor until their shared destination. In that case the whole owner
-     * slice is the physical road; retaining a short anchor plus a parallel
-     * secondary corridor creates the wide two-material road this service is
-     * intended to prevent.
-     */
+    /** 安全读取物理跨度标记。 */
     static boolean isSpecial(boolean[] mask, int index) {
         return mask != null && index >= 0 && index < mask.length && mask[index];
     }
@@ -522,12 +463,7 @@ public final class RoadSnapService {
         return dot > 0.3D;
     }
 
-    /** 长短差异大时使用首尾单位方向，不能把逐站对应强套不同长度区间。
- *
-     * 0.8.369 (T2b): unit direction from the run's first to its last station.
-     * Used when the two ranges differ too much in length to pair stations
-     * individually — the overall travel direction is still meaningful there.
-     */
+    /** 长短差异大时使用首尾单位方向，不能把逐站对应强套不同长度区间。 */
     static double[] chordDirection(List<RoadSegmentPlacement> segments, int from, int to) {
         if (segments == null || from < 0 || to >= segments.size() || from >= to) return null;
         RoadSegmentPlacement a = segments.get(from);
@@ -648,11 +584,9 @@ public final class RoadSnapService {
         return special;
     }
 
-    /** 物理水跨度不能作新路口；缺口与已有复用可参与共用中段，锚点本身仍须安全校验。
- * Physical water spans cannot host a new junction; building gaps and
-     * existing reuse runs remain continuous evidence for a middle corridor.
-     * The actual junction index is still checked separately by
-     * {@link #isSafeJunctionIndex(RoadData, int)}. */
+    /**
+     * 新路口锚点排除物理水跨度；缺口和已有复用可作为共用中段证据，锚点另行检查安全性。
+     */
     static boolean[] junctionBlockedSpanMask(RoadData road) {
         if (road == null) return new boolean[0];
         // 涵洞也有必须保留的水道与两岸接坡，不能在共线区间被普通路合并掉。
@@ -695,7 +629,6 @@ public final class RoadSnapService {
         }
         return view;
     }
-
 
     static boolean isIndexInSpan(RoadData road, int index, SpanType type) {
         if (road == null || type == null) return false;
@@ -742,25 +675,14 @@ public final class RoadSnapService {
         return false;
     }
 
-
-    /** 坡差所需过渡窗按实际高度扩展且封顶，避免畸形输入造成无限隧道重写。
- *
-     * Expands the transition window only as far as the vertical difference
-     * requires.  The cap keeps malformed data from turning one junction into
-     * an unbounded rewrite of the tunnel.
-     */
+    /** 坡差所需过渡窗按实际高度扩展且封顶，避免畸形输入造成无限隧道重写。 */
     static int requiredTunnelAnchorSegments(int primaryY, int secondaryY) {
         int delta = Math.abs(primaryY - secondaryY);
         return Math.min(MAX_TUNNEL_JUNCTION_ANCHOR_SEGMENTS,
                 Math.max(JUNCTION_ANCHOR_SEGMENTS, delta + 2));
     }
 
-    /** 隧道接头采用受限坡度预算；普通路保持水平距离规则，不能复用放宽入口。
- *
-     * A tunnel connector may use the same dynamically expanded grade budget
-     * as its anchor.  Ordinary roads continue to use the horizontal-distance
-     * rule and never call this method.
-     */
+    /** 依据两侧道路的隧道角色取得接坡限制。 */
     static int tunnelGradeLimit(RoadData first, int firstIndex,
                                          RoadData second, int secondIndex) {
         int delta = Math.abs(targetAt(first, firstIndex) - targetAt(second, secondIndex));
@@ -899,7 +821,6 @@ public final class RoadSnapService {
     record AnchorPlan(List<RoadSegmentPlacement> segments, List<Integer> targetY) {
     }
 
-
     static boolean segmentsOverlap2D(int ax1, int az1, int ax2, int az2, int bx1, int bz1, int bx2, int bz2) {
         return Math.min(ax1, ax2) <= Math.max(bx1, bx2) && Math.max(ax1, ax2) >= Math.min(bx1, bx2)
                 && Math.min(az1, az2) <= Math.max(bz1, bz2) && Math.max(az1, az2) >= Math.min(bz1, bz2);
@@ -941,12 +862,7 @@ public final class RoadSnapService {
         return computed;
     }
 
-    /** 跨度掩码向合流只读共享，调用方不能原地修改数组。
- *
-     * P0-post B2: read-only view of a road's span mask, shared with the junction
-     * service so it no longer rebuilds the xz-&gt;index map per construction-length
-     * query. Callers must not mutate the returned array.
-     */
+    /** 跨度掩码向合流只读共享，调用方不能原地修改数组。 */
     public static boolean[] spanMaskView(RoadData road, SpanType type) {
         if (road == null || type == null) return new boolean[0];
         return roadIndex(road).spanMask(type);

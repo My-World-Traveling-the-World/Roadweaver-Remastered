@@ -1,33 +1,23 @@
 /* 文件职责：路径度量与小工具 —— 指纹、快照等待超时、坡度记录、最近站、直连 A*。 */
 package net.shiroha233.roadweaver.pathlogic.pathcalc;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
-import net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps;
-import net.shiroha233.roadweaver.planning.terrain.StructureRepair.ExactStructureRepairOutcome;
-import net.shiroha233.roadweaver.planning.terrain.LakeRiverRepair;
-import net.shiroha233.roadweaver.planning.terrain.StructureRepair;
 import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccuratePathHeightResolver;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
@@ -36,33 +26,22 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.MinecraftServer;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
-import net.shiroha233.roadweaver.generation.InitialGenManager;
-import net.shiroha233.roadweaver.generation.RoutePrecisionRetryPolicy;
-import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.LinkedHashMap;
-import java.util.Arrays;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import net.shiroha233.roadweaver.postprocess.PathWidthRasterizer;
 
-// 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.*;
 import static net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps.*;
 
@@ -82,8 +61,6 @@ import static net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps.*;
  * 「这两点之间到底通不通」。**它不做避让、不做坡度优化**，所以不能拿它的结果
  * 当最终路线 —— 只在「连通性」这个判断上用。</p>
  *
- * <p>本类是从 1717 行的 {@code RoadPathCalculator} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class PathMetricsOps {
     private static final boolean LAND_RELAX_SHADOW =
@@ -113,10 +90,8 @@ public final class PathMetricsOps {
         boolean serverThread = server != null && server.isSameThread();
         String result = "ready";
         try {
-            // Bounded wait: predictions run on the dedicated RW-Snapshot pool
-            // and always complete, so this only fires if that lane is wedged.
-            // Failing the route (topology fallback) beats hanging the road
-            // worker forever on an unsafe "proceed without snapshot".
+            // 快照等待有时间上限，专用线程停滞时交回拓扑回退，防止永久占住道路工作线程。
+
             if (serverThread && !future.isDone()) {
                 long deadline = startedAt + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(budgetMs);
                 server.managedBlock(() -> future.isDone() || Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline);
@@ -157,10 +132,8 @@ public final class PathMetricsOps {
                                                        StructureConnection connection) {
         long startedAt = System.nanoTime();
         try {
-            // During local repair the initial pass already recorded the
-            // construction-height conflict. Reroute ONLY that bounded 50-block
-            // circle instead of re-running the whole-path grade repair. The
-            // reroute merges on success and keeps the original route on failure.
+            // 局修阶段复用已记录的高度冲突，仅重搜周围五十格；成功拼回，失败保留原路。
+
             BlockPos hinted = consumeConstructionConflictHint(connection);
             if (hinted != null && path != null && path.size() >= 3) {
                 int segment = nearestSegmentIndex(path, hinted);
@@ -343,7 +316,7 @@ public final class PathMetricsOps {
         if (curved != null && connection != null
                 && protection.gapCount().applyAsInt(curved) > 0) {
             // 0.8.316：平滑（Catmull-Rom）会把已经绕开建筑的折线推进建筑里——真机
-            // "retained route with internal building protection gap" 全部出现在平滑路径上。
+            // 平滑可能将已避开的折线推回建筑，须比较未平滑候选。
             // 旧代码在这里直接保留带缺口的平滑路径，连"不做平滑的直线版本"都没算过。
             // 这里补算一次未平滑版本：只要它的保护缺口更少就换用它（缺口 = 路面被建筑
             // 打断，比路稍显生硬严重得多），从源头减少交给局部修复的缺口数。
@@ -577,10 +550,8 @@ public final class PathMetricsOps {
         if (rawPath == null || rawPath.isEmpty()) {
             return PathCalculationResult.failure();
         }
-        // Bulk planning prepares this exact corridor before it publishes a
-        // connection. A bounded topology fallback reaches this direct A* path
-        // without that bulk stage, so prepare the replacement corridor here
-        // before village-boundary clipping or structure repair reads it.
+        // 拓扑回退可能绕过批量走廊准备，直接寻路前补齐快照，供村界裁切和结构修复使用。
+
         try {
             awaitPlanningSnapshot(
                     ensurePlanningSnapshotForPathAsync(level, ownerConnection, rawPath), level.getServer());

@@ -31,24 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 体积规划的行为测试（2026-11-15 新增）。
- *
- * <h2>为什么现在才补</h2>
- * <p>{@code RoadConstructionVolumePlanner.visit} 在此之前**没有任何行为测试** ——
- * 它唯一的消费方是落盘前校验器，而校验器本身的测试也没覆盖它。
- * 2026-11-15 删掉 {@code SHOULDER} 产出时才发现：这是「改错了也没人拦」的地带。</p>
- *
- * <h2>这组测试守什么</h2>
- * <ol>
- *   <li><b>覆盖完整性</b>：平坦地形上，每一站的每个 {@code positions()} 列都要有体积，
- *       不能漏列（漏列 = 校验看不见那些方块）。</li>
- *   <li><b>不再产出路肩</b>：施工端明确「Road shoulders are intentionally disabled」，
- *       规划侧也不该再算。这条钉住 2026-11-15 的删除。</li>
- *   <li><b>visit 的返回值契约</b>：访问器返回 {@code false} 时 visit 立即停止。</li>
- *   <li><b>输入校验</b>：{@code targetY} 长度与站数不符时整体返回 false（不半途而废）。</li>
- * </ol>
- *
- * <p>模板桥的离线水线复用生产预取入口。用已知地表、海底高度和已规划河道替代存档水面。</p>
+ * 覆盖体积规划的完整路幅、路肩关闭、访问器短路和输入长度契约。模板桥复用生产预取入口，以固定地形和河道样本替代世界查询。
  */
 class VolumePlannerVisitTest {
     @Test
@@ -143,8 +126,8 @@ class VolumePlannerVisitTest {
     private static Context flatContext(int groundY) {
         return new Context(
                 ConfigService.get() == null ? null : ConfigService.get().snapshot(),
-                (x, z) -> groundY,              // terrain
-                (x, z) -> groundY,              // foundation
+                (x, z) -> groundY,              // 地形。
+                (x, z) -> groundY,              // 基础。
                 (x, z) -> false,                // watercourse：全程无河
                 station -> new TemplateBridgePlan(List.of(), false));
     }

@@ -1,8 +1,6 @@
 /* 文件职责：落盘前的涉水校验：路面不得泡在水里、桥下必须真的有水。 */
 package net.shiroha233.roadweaver.pathlogic.validation;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -28,10 +26,8 @@ import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
-import net.shiroha233.roadweaver.postprocess.JunctionTrimOps;
 
 /** 最终水校验阻止普通路面落在表面水中，跨越仍由独立物理跨度处理。 */
 public final class FinalRoadWaterValidator {
@@ -91,10 +87,8 @@ public final class FinalRoadWaterValidator {
             return ValidationResult.failure(RoadFluidClearance.REFUSAL, portalCollision(road, portalFluid));
         }
 
-        // Task 2: reuse the sampler's shared chunk/column cache first and only
-        // fetch the genuinely missing columns. Every later validate() call for
-        // the same road (rerouted, gapped, fallback variants) then hits the
-        // shared cache instead of resampling the whole footprint.
+        // 优先复用共享区块与列缓存，仅采样真正缺失的列，供绕行及缺口候选的重复校验复用。
+
         Set<Long> known = accurate.cachedSamples(positions.values()).keySet();
         List<BlockPos> missing = new ArrayList<>();
         for (BlockPos position : positions.values()) {
@@ -102,7 +96,7 @@ public final class FinalRoadWaterValidator {
                 missing.add(position);
             }
         }
-        // Logging-only diagnostics: sampling-count summary per validate call.
+        // 逐次记录缺样与复用数量。
         if (LOGGER.isDebugEnabled()) {
             LOGGER.debug("【水域校验采样缓存和缺失列统计】 " + "RoadWeaver water validation sampling connection={}->{} totalColumns={} cachedColumns={} missingColumns={} backend={} refilled={}",
                     road.ownerA2dKey(), road.ownerB2dKey(),
@@ -284,14 +278,13 @@ public final class FinalRoadWaterValidator {
         boolean[] bridge = spanMask(road, SpanType.BRIDGE, indices);
         boolean[] crossing = spanMask(road, SpanType.ROAD_CROSSING, indices);
         boolean[] tunnel = spanMask(road, SpanType.TUNNEL, indices);
-        // A culvert is a dry deck over open water: the bed is left alone, so the station is legal even
-        // though its surface is above the water rather than inside it.
+        // 涵洞保持开放河床，干燥路面位于水上仍是合法跨越。
+
         boolean[] culvert = spanMask(road, SpanType.CULVERT, indices);
         boolean[] reused = spanMask(road, SpanType.NETWORK_REUSE, indices);
         boolean[] protectedGap = spanMask(road, SpanType.PROTECTED_GAP, indices);
-        // Counted while scanning: when this validation fails, "how much water did this road actually
-        // touch" is the first thing the next investigation needs, and a single collision point cannot
-        // say whether the route clips one puddle or runs down a river.
+        // 扫描时累计涉水规模，区分孤立水洼碰撞与长距离沿河行走。
+
         int checkedColumns = 0;
         int wetColumns = 0;
         for (int index = 0; index < size; index++) {
@@ -322,10 +315,8 @@ public final class FinalRoadWaterValidator {
                         ? column.waterSurfaceY() + CulvertPlanner.DECK_ABOVE_WATER : column.waterSurfaceY();
                 if (targetY >= requiredY) continue;
                 wetColumns++;
-                // A tunnel whose roof exactly meets the sampled riverbed is
-                // still below the water column.  Treat equality as safe so
-                // a one-block quantization difference cannot reject an
-                // otherwise valid underwater crossing.
+                // 洞顶恰好贴合采样河床时仍位于水下，允许等高以容纳整格量化边界。
+
                 if (tunnel[index] && targetY + Math.max(1, tunnelClearHeight) <= column.bedY()) continue;
                 SpanType active = bridge[index] ? SpanType.BRIDGE : tunnel[index] ? SpanType.TUNNEL
                         : culvert[index] ? SpanType.CULVERT : crossing[index] ? SpanType.ROAD_CROSSING : null;
@@ -353,12 +344,7 @@ public final class FinalRoadWaterValidator {
         return ValidationResult.success();
     }
 
-    /** 无法桥接的孤立水冲突保留明确不施工站，其他可用站不因一列失败被整路丢弃。
- *
-     * Keep a route when one water column cannot be represented by a bridge or
-     * direct crossing. The marked station is intentionally left unbuilt; all
-     * other stations remain ordinary road construction.
-     */
+    /** 无法桥接的孤立水冲突保留明确不施工站，其他可用站不因一列失败被整路丢弃。 */
     public static RoadData retainProtectedGapAt(RoadData road, int index) {
         if (road == null || road.roadSegmentList() == null
                 || index < 0 || index >= road.roadSegmentList().size()) return null;

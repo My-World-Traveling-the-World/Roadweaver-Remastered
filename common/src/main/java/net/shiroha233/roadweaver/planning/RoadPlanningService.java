@@ -1,20 +1,15 @@
 /* 文件职责：协调结构发现、连接拓扑规划与道路地形规划用例。 */
 package net.shiroha233.roadweaver.planning;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
 import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps;
-import net.shiroha233.roadweaver.pathlogic.structures.PrepareTiming;
 import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -24,16 +19,13 @@ import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.generation.IdleRoadGenerationService;
-import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.planning.ComponentConnector;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
-import net.shiroha233.roadweaver.planning.path.SharedEndpointPathReuse;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingActivities;
@@ -43,52 +35,23 @@ import net.shiroha233.roadweaver.network.ServerMapPlanningActivityBridge;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.search.StructureIndexService;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
 import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.util.ComputeService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import static net.shiroha233.roadweaver.planning.AsyncPlanningOps.*;
 import static net.shiroha233.roadweaver.planning.ConflictWindowOps.*;
 import static net.shiroha233.roadweaver.planning.PlanningBoundsOps.*;
-import static net.shiroha233.roadweaver.planning.RouteRefinementOps.*;
 
-/**
- * 道路规划服务
- */
+/** 协调区域拓扑、选线、端点预协商与动态规划。 */
 public final class RoadPlanningService {
     private RoadPlanningService() {}
 
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    /** 共端点共享接近剖面只覆盖附近有限站数，避免改动全路。 */
-    static final int APPROACH_WINDOW_STATIONS = 16;
-    static final Set<Long> ROAD_BACKFILL_PLAN_TILES = ConcurrentHashMap.newKeySet();
-    static final Set<Long> PLANNING_TILES = ConcurrentHashMap.newKeySet();
-    /** 把施工期精确保护冲突点移交局部重试，避免下一波仅看粗路径漏掉真实侧列冲突。
- *
-     * Carries construction-time protected-gap locations into the local retry
-     * phase. The retry receives only a connection, so without this handoff it
-     * has to rediscover a conflict from the coarse path and can miss it.
-     */
-    static final Map<PlannedPathKey, List<BlockPos>> PROTECTED_GAP_HINTS = new ConcurrentHashMap<>();
-
-    /** 生成前汇总未知节点全部来路的接近高度并定共同入口；出生点与村庄继续使用原锁高。
- *
-     * Pre-plans one agreed height for every unknown structure endpoint before
-     * any road is generated. All incoming routes are gathered from the task
-     * list; for each route the coarse planned path's endpoint-side window (the
-     * 16 stations nearest the endpoint) is read, and the endpoint is pinned to
-     * the lowest such natural approach height. This makes every road into the
-     * same unknown node build to one height regardless of generation order, so
-     * a high-side first road cannot lock a tall surface and force a low-side
-     * road to build a sudden bridge. Spawn and village endpoints are excluded.
-     */
+    /** 生成前汇总未知节点全部来路的接近高度并定共同入口；出生点与村庄继续使用原锁高。 */
         public static void preplanUnknownEndpointHeights(ServerLevel level,
                                                       List<StructureConnection> tasks) {
         if (level == null || tasks == null || tasks.isEmpty()) return;
@@ -115,9 +78,7 @@ public final class RoadPlanningService {
             BlockPos ep = endpointPos.get(entry.getKey());
             if (ep == null) continue;
             String classification = classifyUnknownEndpoint(level, ep);
-            int[] envelope = null;
-            int agreed = Integer.MAX_VALUE;
-            int windowLowest = Integer.MAX_VALUE;
+            var approaches = new UnknownEndpointApproaches();
             for (StructureConnection conn : entry.getValue()) {
                 Optional<List<BlockPos>> planned = PlannedPathCache.find(level, conn, mode, cfg);
                 if (planned.isEmpty()) continue;
@@ -125,49 +86,17 @@ public final class RoadPlanningService {
                 if (path.size() < 2) continue;
                 boolean tail = conn.to() != null
                         && conn.to().getX() == ep.getX() && conn.to().getZ() == ep.getZ();
-                int stations = Math.min(APPROACH_WINDOW_STATIONS, path.size());
-                int[] terrain = new int[stations];
-                int maxReach = Integer.MAX_VALUE;
-                for (int j = 0; j < stations; j++) {
-                    int idx = tail ? path.size() - 1 - j : j;
-                    BlockPos point = path.get(idx);
-                    int surface = sampleSurface(sampler, point);
-                    terrain[j] = surface;
-                    windowLowest = Math.min(windowLowest, surface);
-                    maxReach = Math.min(maxReach, surface + j);
-                }
-                agreed = Math.min(agreed, maxReach);
-                if (envelope == null) {
-                    envelope = terrain;
-                } else {
-                    for (int j = 0; j < Math.min(envelope.length, terrain.length); j++) {
-                        envelope[j] = Math.min(envelope[j], terrain[j]);
-                    }
-                }
+                approaches.add(path, tail, point -> sampler.surfaceHeight(point.getX(), point.getZ()));
             }
-            if (envelope != null && envelope.length > 0) {
-                int[] shared = new int[envelope.length];
-                shared[0] = agreed;
-                for (int j = 1; j < shared.length; j++) {
-                    shared[j] = Math.max(shared[j - 1] - 1,
-                            Math.min(shared[j - 1] + 1, envelope[j]));
-                }
+            int[] shared = approaches.sharedProfile();
+            if (shared != null) {
+                int agreed = shared[0];
                 UnknownEndpointHeightRegistry.preplan(entry.getKey(), agreed, shared);
                 LOGGER.info("【未知端点预规划共享高度已确定】 " + "RoadWeaver unknown endpoint preplanned agreed height={} endpoint=({},{}) "
                                 + "incoming={} class={} windowLowest={} sharedStations={}",
                         agreed, ep.getX(), ep.getZ(), entry.getValue().size(),
-                        classification, windowLowest, shared.length);
+                        classification, approaches.lowest(), shared.length);
             }
-        }
-    }
-
-    /** 精确地表查询对临时失败保留既定处理，不能把缺样当作已验证地面。 */
-    static int sampleSurface(AccurateHeightSampler sampler, BlockPos point) {
-        if (point == null) return 0;
-        try {
-            return sampler.surfaceHeight(point.getX(), point.getZ());
-        } catch (RuntimeException ignored) {
-            return 0;
         }
     }
 
@@ -189,7 +118,7 @@ public final class RoadPlanningService {
         }
         return "topology-only";
     }
-public static void rememberProtectedGapHints(StructureConnection connection, RoadData road) {
+    public static void rememberProtectedGapHints(ServerLevel level, StructureConnection connection, RoadData road) {
         if (connection == null || road == null || road.spans() == null || road.spans().isEmpty()) return;
         List<BlockPos> centers = new ArrayList<>();
         for (RoadSpan span : road.spans()) {
@@ -211,25 +140,20 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
             if (center != null) unique.putIfAbsent(center.asLong(), center);
         }
         if (!unique.isEmpty()) {
-            PROTECTED_GAP_HINTS.put(PlannedPathKey.of(connection), List.copyOf(unique.values()));
+            PlanningWorkState.forLevel(level).protectedGapHints.put(PlannedPathKey.of(connection), List.copyOf(unique.values()));
             LOGGER.info("【保护缺口局部提示已持久化】 " + "RoadWeaver persisted protected-gap local hints centers={} radius={} connection={}->{}",
                     unique.size(), ConfigService.get().planning().localConflictRadiusBlocks(),
                     connection.from(), connection.to());
         }
     }
 
-    static List<BlockPos> consumeProtectedGapHints(StructureConnection connection) {
+    static List<BlockPos> consumeProtectedGapHints(ServerLevel level, StructureConnection connection) {
         if (connection == null) return List.of();
-        List<BlockPos> hints = PROTECTED_GAP_HINTS.remove(PlannedPathKey.of(connection));
+        List<BlockPos> hints = PlanningWorkState.forLevel(level).protectedGapHints.remove(PlannedPathKey.of(connection));
         return hints == null ? List.of() : hints;
     }
 
-    /** 保护交叉查询须使用注册或重绑路径时相同精度键，避免查错粗走廊。
- *
-     * Returns whether the persisted route currently intersects a real building.
-     * The path fingerprint binds the query to one A* precision, so callers
-     * must pass the same step the route was registered (or rebound) under.
-     */
+    /** 保护交叉查询须使用注册或重绑路径时相同精度键，避免查错粗走廊。 */
     public static boolean hasBuildingConflict(ServerLevel level, StructureConnection connection, int step) {
         if (level == null || connection == null) return false;
         ModConfig config = ConfigService.get();
@@ -249,12 +173,7 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
         return false;
     }
 
-    /** 重试先将已有走廊重绑到目标精度，避免缓存键失配触发全端点区域重搜。
- *
-     * Rebinds an already generated coarse route to a retry precision. Retry
-     * generation must refine the saved corridor; it must not lose the path
-     * cache and rescan the entire endpoint-to-endpoint region again.
-     */
+    /** 将实际定稿站序登记为后续局部重试输入。 */
     public static void rebindGeneratedRouteForRetry(ServerLevel level,
                                                     StructureConnection connection,
                                                     RoadData road,
@@ -278,9 +197,8 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
     static final RoadTerrainPlanningPipeline TERRAIN_PLANNING = new RoadTerrainPlanningPipeline();
 
     static void prunePlannedIfTooLarge(Level level) {
-        // Planned tile markers are persistent progress, not a bounded cache.
-        // Never drop arbitrary entries after a large-radius scan: doing so
-        // schedules already planned regions again and can create duplicate work.
+        // 规划区块标记是持久进度，大范围扫描后不任意淘汰，避免已经规划的区域重复排队。
+
         if (level != null) {
             LOGGER.debug("【保留该维度全部持久规划标记】 " + "RoadWeaver retained all persistent planning markers dimension={}",
                     level.dimension().location());
@@ -327,12 +245,8 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
         WorldDataProvider provider0 = WorldDataProvider.getInstance();
         boolean alreadyPlanned = provider0.getPlannedTileKeys(level).contains(key);
         boolean hasExistingRoads = RoadShardStorage.hasRoadInRect(level, minX, minZ, maxX, maxZ);
-        boolean backfillPlan = hasExistingRoads && markRoadBackfillPlanTile(level, key);
-        boolean shouldPlan = !alreadyPlanned || backfillPlan;
-        if (!shouldPlan) {
-            return;
-        }
-        if (!markPlanningTile(level, key)) return;
+        var attempt = PlanningWorkState.forLevel(level).begin(key, alreadyPlanned, hasExistingRoads);
+        if (attempt == null) return;
         AutomaticPlanningSamplingActivities.Activity samplingActivity = beginDynamicPlanningSampling(
                 level,
                 minX,
@@ -343,9 +257,8 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
         try {
             planRectAsync(level, minX, minZ, maxX, maxZ).whenComplete((ignored, error) -> {
                 try {
-                    unmarkPlanningTile(level, key);
+                    attempt.finish(error == null);
                     if (error != null) {
-                        if (backfillPlan) unmarkRoadBackfillPlanTile(level, key);
                         LOGGER.warn("动态规划 tile 失败，保留重试机会 dimension={} tile=[{},{}]", level.dimension().location(), kx, kz, error);
                         return;
                     }
@@ -356,29 +269,10 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
                 }
             });
         } catch (RuntimeException submissionFailure) {
-            unmarkPlanningTile(level, key);
-            if (backfillPlan) {
-                unmarkRoadBackfillPlanTile(level, key);
-            }
+            attempt.finish(false);
             finishDynamicPlanningSampling(level, samplingActivity);
             throw submissionFailure;
         }
-    }
-
-    static boolean markRoadBackfillPlanTile(ServerLevel level, long tileKey) {
-        return ROAD_BACKFILL_PLAN_TILES.add(tileKey);
-    }
-
-    static void unmarkRoadBackfillPlanTile(ServerLevel level, long tileKey) {
-        ROAD_BACKFILL_PLAN_TILES.remove(tileKey);
-    }
-
-    static boolean markPlanningTile(ServerLevel level, long tileKey) {
-        return PLANNING_TILES.add(tileKey);
-    }
-
-    static void unmarkPlanningTile(ServerLevel level, long tileKey) {
-        PLANNING_TILES.remove(tileKey);
     }
 
     static AutomaticPlanningSamplingActivities.Activity beginDynamicPlanningSampling(
@@ -582,13 +476,7 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
         return spawn != null && spawn.getX() == pos.getX() && spawn.getZ() == pos.getZ();
     }
 
-    /** 真实收集的未知结构可作节点；从未收集的纯拓扑占位点仍排除。
- *
-     * Keeps connections whose two endpoints are the shared spawn or any
-     * collected structure location, including unknown structure entries.
-     * Only topology-only placeholder nodes that were never collected as a
-     * real structure remain excluded.
-     */
+    /** 筛选包含村庄或出生点的有效连接。 */
     public static List<StructureConnection> filterVillageAndSpawnConnections(
             ServerLevel level, List<StructureConnection> connections) {
         Set<Long> keep = collectedEndpointKeys(level);
@@ -668,20 +556,14 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
         int maxX = (cx + radiusChunks) * 16;
         int minZ = (cz - radiusChunks) * 16;
         int maxZ = (cz + radiusChunks) * 16;
-        // Initial planning runs behind the loading screen.  It must use the
-        // dedicated initial pool rather than the one-lane runtime pool; the
-        // latter is reserved for in-game player-first background work.
+        // 开局在加载界面后使用专属线程池，运行期线程池继续服务玩家优先的后台工作。
+
         return planRectAsync(
                 level, minX, minZ, maxX, maxZ,
                 ThreadPoolManager.TaskRole.INITIAL, false);
     }
 
-    /** 只重规划未解决连接并共用一批地形，成功路线保持原路径。
- *
-     * Samples one startup-wide terrain batch while planning only the supplied
-     * unresolved connections. Successful routes therefore keep their original
-     * path, while all failed routes share the same precision-specific tiles.
-     */
+    /** 只重规划未解决连接并共用一批地形，成功路线保持原路径。 */
     static CompletableFuture<Void> prepareLocalSnapshotsAndPaths(
             ServerLevel level,
             RoadTerrainPlanningPort.Result result,
@@ -698,16 +580,6 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
                         level, result.paths(), ThreadPoolManager.TaskRole.INITIAL));
     }
 
-
-
-    /** 只替换冲突附近片段并拼回原走廊，临时端点须在局部圆窗内。
- *
-     * Plans only the local slice around one conflict and splices that slice
-     * back into the already-persisted route. The temporary connection keeps
-     * the local A* endpoints inside the radius-100 circle; using the original
-     * endpoints here would make a circular region incapable of finding a
-     * complete route and would tempt a broad fallback scan.
-     */
     /** 与当前世界采样会话使用同一模式，避免缓存与后续读取的指纹不一致。 */
     static TerrainSamplingMode resultMode(ServerLevel level) {
         return TerrainSamplingSessions.forLevel(level).effectiveMode();
@@ -718,13 +590,7 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
         return slices.isEmpty() ? null : slices.getFirst();
     }
 
-    /** 局部圆窗生成有限组入出锚点，防止单个最近枢轴失效就否定整片可行绕路。
- *
-     * Builds several bounded entry/exit pairs for one conflict circle.  The
-     * old implementation selected one nearest pivot and could reject a valid
-     * detour when that pivot did not leave two usable anchors.  Candidates are
-     * kept on the original polyline and never expand beyond the local circle.
-     */
+    /** 围绕冲突中心选择保留端点的局部路径切片。 */
     static List<LocalRouteSlice> localRouteSlices(List<BlockPos> path, BlockPos center, int radius) {
         if (path == null || path.size() < 3 || center == null) return List.of();
         int usableRadius = Math.max(8, radius - 8);
@@ -748,9 +614,8 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
         }
         runs.add(new int[]{runStart, previous});
 
-        // Try boundary-near pairs first within each contiguous circle run.
-        // A route that leaves and re-enters the circle must never produce one
-        // slice spanning the outside section.
+        // 每段连续局部圆窗优先尝试靠近边界的站对，路径离开后再进入圆窗时分别切片。
+
         List<LocalRouteSlice> result = new ArrayList<>();
         for (int[] run : runs) {
             int first = run[0];
@@ -798,13 +663,7 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
         BlockPos end() { return path.getLast(); }
     }
 
-    /** 按连续结构碰撞段提取窗口，避免长失败路把小修复变成百万格扫描。
- *
-     * Finds only local conflict corridors on the persisted coarse path.
-     * Windows are built around contiguous structure-collision runs instead of
-     * the complete endpoint-to-endpoint corridor. This keeps a long failed
-     * route from turning a 50-block repair into a multi-million-cell scan.
-     */
+    /** 按连续结构碰撞段提取窗口，避免长失败路把小修复变成百万格扫描。 */
     record LocalSamplingWindow(int[] bounds, BlockPos center, int radius) {
     }
 
@@ -907,10 +766,10 @@ public static void rememberProtectedGapHints(StructureConnection connection, Roa
         int structures;
 
         /** 自适应余量受配置及面积守卫共同约束，不改变用户要求的核心规划范围。
- *
-         * @param configuredCapMargin 用户配置的单边外扩上限（{@code planMaxEdgeLenBlocks}）
-         * @param initialMargin       0.9.060：经 {@link AdaptiveCandidateBounds#guard} 收窄后的相对余量
-         */
+    *
+    * @param configuredCapMargin 用户配置的单边外扩上限（{@code planMaxEdgeLenBlocks}）
+    * @param initialMargin       0.9.060：经 {@link AdaptiveCandidateBounds#guard} 收窄后的相对余量
+    */
         AdaptivePlanState(int configuredCapMargin, int initialMargin) {
             this.capMargin = Math.max(AdaptiveCandidateBounds.MARGIN_FLOOR, configuredCapMargin);
             // 初始余量本身也不越过 cap（否则 canExpand 永远为假、诊断里 margin > capMargin 自相矛盾）。

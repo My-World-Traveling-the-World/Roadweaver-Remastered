@@ -150,7 +150,7 @@ final class RoadChunkPlanCompilerReuseOwnershipTest {
     @Test
     void aDistantRoadDoesNotCountAsTheOwner() {
         RoadData marker = surrendered(line(0, 64, 0, 11L, 12L, null), 4, 12);
-        // 30 blocks away: outside PHYSICAL_REUSE_MAX_CENTER_DISTANCE (5).
+        // 相距30格，超出实体共用的中心距离5格。
         RoadData stranger = line(60, 64, 0, 13L, 14L, null);
 
         List<RoadData> out = RoadChunkPlanCompiler.normalizeForPhysicalOwnership(List.of(marker, stranger));
@@ -194,7 +194,7 @@ final class RoadChunkPlanCompilerReuseOwnershipTest {
     void anOwnerThatStopsShortDoesNotSaveTheSurrender() {
         RoadData marker = surrendered(line(0, 64, 0, 11L, 12L, null), 4, 27);
         RoadData shortOwner = line(0, 64, 0, 13L, 14L, null);
-        // Truncate the owner to its first 16 stations, the way a trimmed primary ends up.
+        // 将主路裁至前16站，模拟主路尾段裁切后的状态。
         RoadData trimmed = new RoadData(shortOwner.width(), shortOwner.roadType(),
                 shortOwner.materials(), shortOwner.slabMaterials(),
                 shortOwner.roadSegmentList().subList(0, 16), shortOwner.spans(),

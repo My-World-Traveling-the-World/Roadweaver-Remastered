@@ -1,42 +1,13 @@
-/* 文件职责：纵断面的「配置上限快照」—— 从 RoadGradePlanner 抽出的顶层类型（S7 第 3 级前置 A）。  *
- * ── 批 1（纵断面与坡度）范围声明 ─────────────────────────────
- * 本文件**不属于** 待删（批1）范围：配置上限快照（S7 第 3 级前置 A 抽出）。批 1 的保留输入，**不删**。
- * 它给新内核提供输入（S5 台账分类 KEEP_INPUT），旧算法删完之后它继续存在。
- */
+/* 文件职责：捕获求坡与施工共用的挖填及隧道覆土上限。 */
 
 package net.shiroha233.roadweaver.pathlogic.grade;
-
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
 
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Per-pass snapshot of every config-derived surface grade limit. Captured
- * once per planning pass so the per-station clamps below never touch
- * {@link ConfigService} (which is synchronized) in their inner loops.
- * Shared with PathSpanExtractor so cut/fill decisions use one source.
- *
- * <h2>为什么它是顶层类型（2026-11-14）</h2>
- * <p>它原本是 {@code RoadGradePlanner} 的嵌套 record。按
- * {@code docs/archive/S7-SWITCH-CHECKLIST.md}「第 3 级前置 A」抽出，理由是：
- * 这个快照被 <b>4 个文件</b>引用，其中 {@code TunnelFootprintSampler} 与
- * {@code UnknownEndpointHeightRegistry} <b>不在旧链路里</b> ——
- * 直接删 {@code RoadGradePlanner}（重制台账批 1）会砸掉两个与旧算法无关的调用方。</p>
- *
- * <p>判据：<b>算法（15 道 pass）可以删，配置上限快照必须留。</b></p>
- *
- * <h2>抽出时踩过的两个坑（别再重复）</h2>
- * <ol>
- *   <li><b>新文件头不许再写一遍 {@code public record ...}</b> —— 否则搬来的
- *       record 变成内层类型，把外层实现全遮住，报「在记录中定义了变量」。</li>
- *   <li><b>删常量块必须覆盖整个 javadoc</b> —— 按「看起来像常量块」的行号删，
- *       会把上方的注释结束符一起删掉，注释一路吞到下一个 注释结束符，
- *       把后面的常量吃进注释里（报「找不到符号 TUNNEL_MOUTH_OVERBURDEN」）。</li>
- * </ol>
- */
+/** 普通路面、隧道与接坡的挖填及坡度约束。 */
 public record SurfaceGradeLimits(int plainCut,
                                  int plainFill,
                                  int mountainCut,
@@ -77,12 +48,7 @@ public record SurfaceGradeLimits(int plainCut,
         }
     }
 
-    /** 以本连接有效模式取得挖填限制，不回写全局或其他连接。
- *
-     * Captures limits for an explicit effective mode — the global mode, or
-     * the route-level AUTO tendency resolved by {@code RouteProfileTendency}
-     * for this connection. Never writes anything back to config.
-     */
+    /** 以本连接有效模式取得挖填限制，不回写全局或其他连接。 */
     public static SurfaceGradeLimits capture(PlanningConfig.TerrainProfileMode mode) {
         try {
             var planning = ConfigService.get().planning();

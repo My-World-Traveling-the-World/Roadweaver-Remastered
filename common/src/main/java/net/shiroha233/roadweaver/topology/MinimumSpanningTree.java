@@ -6,26 +6,7 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * 最小生成树。
- *
- * <h2>为什么先定拓扑再画几何</h2>
- * <p>旧实现让每条连接<b>各自独立</b>规划，然后靠三套检测器事后修补并行与交叉。
- * 真机实测那三套基本没工作（{@code parallel corridor} 26 次全拒、
- * {@code braidPairs=0}、{@code braidScanMs=0}），并行段与环留在世界里。</p>
- *
- * <p>根因不是检测器写得差，而是<b>顺序错了</b>：边一旦先画好就只能事后修。
- * 树的边<b>天然不相交</b>，所以那些检测器要防的问题在拓扑层根本不存在。</p>
- *
- * <h2>不连通怎么处理</h2>
- * <p>返回的是<b>最小生成森林</b>：每个连通分量各得一棵树。
- * 被完全围死的节点不会凭空多出一条边，但也不会被静默丢掉 ——
- * {@link TopologyPlan#isolatedNodes()} 会把它们列出来。</p>
- *
- * <h2>为什么用 Kruskal 而不是 Prim</h2>
- * <p>距离矩阵是<b>稠密</b>的（N×N 全部有值），两者都是 O(N²)；
- * 但 Kruskal 的并查集写法更容易验证「不加环」这条不变量，
- * 而且天然按距离升序，恰好是我们希望的「短的先建」。</p>
- *
+ * 按测地边权运行Kruskal算法，输出最小生成森林及孤立节点。拓扑树约束环路，实际嵌入几何仍须处理交叉与障碍。
  * @see GeodesicMatrix
  * @see TopologyPlan
  */
@@ -126,7 +107,7 @@ public final class MinimumSpanningTree {
         }
 
         /** 仅合并不同分量，保证Kruskal接受的边不会制造环。
- * @return 是否真的合并了两个不同分量（＝这条边不构成环） */
+    * @return 是否真的合并了两个不同分量（＝这条边不构成环） */
         boolean union(int a, int b) {
             int ra = find(a);
             int rb = find(b);

@@ -11,7 +11,7 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Regression coverage for single-station building protection gaps. */
+/** 验证单站建筑保护缺口。 */
 public final class RoadDataValidatorTest {
     private RoadDataValidatorTest() {
     }

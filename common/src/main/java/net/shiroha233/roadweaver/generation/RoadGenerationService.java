@@ -1,69 +1,53 @@
 /* 文件职责：调度道路生成任务并维护规划路径缓存生命周期。 */
 package net.shiroha233.roadweaver.generation;
 
-import net.shiroha233.roadweaver.core.model.ProfileConflict;
-
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import net.shiroha233.roadweaver.planning.PlanningBoundsOps;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import net.minecraft.world.level.Level;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Registry;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.MinecraftServer;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.ModConfig;
-import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
-import net.shiroha233.roadweaver.core.model.ConnectionStatus;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.config.PathFeatureConfig;
-import net.shiroha233.roadweaver.generation.LoadedChunkRoadBackfill;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.map.MapPatchService;
-import net.shiroha233.roadweaver.postprocess.RoadSnapService;
-import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileCache;
-import net.shiroha233.roadweaver.persistence.WorldDataProvider;
-import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.planning.ExistingRoadAttachment;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
-import net.shiroha233.roadweaver.planning.ConnectionFallbackService;
-import net.shiroha233.roadweaver.planning.ConnectionTopologyReconciler;
-import net.shiroha233.roadweaver.planning.ExistingRoadEndpointReuse;
-import net.shiroha233.roadweaver.planning.RoadPlanningService;
-import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
-import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
-import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
-import net.shiroha233.roadweaver.runtime.RoadLifecycle;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import static net.shiroha233.roadweaver.generation.RoadTaskExecutor.*;
-import static net.shiroha233.roadweaver.generation.RoadQueueOps.*;
 
-/**
- * 道路生成调度器，管理 Path 队列的 tick 驱动异步生成
- */
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.config.PathFeatureConfig;
+import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.map.MapPatchService;
+import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileCache;
+import net.shiroha233.roadweaver.pathlogic.core.Road;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
+import net.shiroha233.roadweaver.persistence.WorldDataProvider;
+import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.planning.ConnectionTopologyReconciler;
+import net.shiroha233.roadweaver.planning.PlanningBoundsOps;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
+import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
+import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
+import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
+import net.shiroha233.roadweaver.postprocess.RoadSnapService;
+import net.shiroha233.roadweaver.runtime.RoadLifecycle;
+import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import net.shiroha233.roadweaver.util.TaskFailures;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import static net.shiroha233.roadweaver.generation.RoadTaskExecutor.*;
+import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
+
+/** 调度运行期道路生成并维护在途任务与规划路径生命周期。 */
 public final class RoadGenerationService {
     /** 原始连接失败保持可诊断，拓扑候选开关不在这里隐式放宽。 */
     static final boolean TOPOLOGY_CANDIDATES_ENABLED = false;
@@ -164,10 +148,8 @@ public final class RoadGenerationService {
             LOGGER.info("【恢复主世界游玩期道路任务】 " + "RoadWeaver Overworld runtime road work resumed.");
             return;
         }
-        // Invalidate all epoch-bound continuations before cancelling futures.
-        // Future.cancel(true) is cooperative; a worker already inside terrain
-        // or structure code may otherwise continue and publish stale results
-        // after the player returns to the Overworld.
+        // 先使旧代次续接失效，再取消Future，避免仍在协作取消过程中的工作线程发布过期结果。
+
         ThreadPoolManager.invalidateRuntimeEpoch();
         ALL_RUNNING.forEach(f -> { try { if (f != null) f.cancel(true); } catch (Throwable ignored) {} });
         ALL_RUNNING.clear();
@@ -261,7 +243,7 @@ public final class RoadGenerationService {
         }
         // 0.9.079：A* 彻底失败后，尝试把端点就近改接到「已有道路」上再生成一次。
         //
-        // 真机取证：23 条连接里 3 条报 all precision tiers / local repair / fallbacks exhausted，
+        // 穷尽各精度、局部修复与回退后，继续尝试连接附近可用道路。
         // 但它们两端距最近已有道路只有 0 / 16.6 / 49.2 / 55.0 / 64.3 格（只有一条终点在 872 格外）。
         // 也就是说路早就修到旁边了 —— 缺的不是「可行路线」，而是「允许它接进现有路网」。
         // 改接只缩短候选，仍须完整生成与校验；失败保留原始失败结果。
@@ -272,27 +254,6 @@ public final class RoadGenerationService {
         return new GenerationResult(false, attempt.connection(), attempt.outcome().road());
     }
 
-
-    /**
-     * 若该连接来自玩家手绘路线，则用玩家意图覆盖管线产出。
-     *
-     * <p>覆盖内容：桥/隧道的高度与类型（见 {@code RouteRoadDataPatcher}）。
-     * 不是手绘路线时原样返回，对既有自动规划零影响。</p>
-     *
-     * <h2>★ 覆盖后必须补校验（审计 P1-3）</h2>
-     * {@code generateRoad()} 内部的 {@code RoadDataValidator} /
-     * {@code FinalRoadStructureValidator} / {@code repairFinalHeightConflict}
-     * 全部跑在 patch <b>之前</b>。patch 之后直接返回的话，
-     * 覆盖后的数据一次都没被校验过 —— 一旦不合法
-     * （桥抬太高 → {@code invalid-height-step}、span 重叠 →
-     * {@code overlapping-physical-spans}、span 端点不在 segment 列表 →
-     * {@code invalid-span-endpoint}），失败会推迟到 chunkgen
-     * （{@code PathFeature}）才发生，玩家只看到「路凭空不建了」。
-     *
-     * <p>所以这里补一次校验：<b>不通过就回退为管线原结果</b>
-     * （而不是留下必然失败的数据）。回退意味着高度/类型以算法为准，
-     * 但至少路能建出来 —— 比静默消失好。</p>
-     */
     /** 一次生成结果区分失败、无需新路的成功和产生道路的成功，避免空道路被统一解释为失败。 */
     // 高程拒绝见证只在本次开局传递，不改变存档连接状态或公共接口。
     record GenerationOutcome(boolean success, RoadData road,
@@ -392,23 +353,18 @@ public final class RoadGenerationService {
             return new InitialGenerationResult(
                     outcome.success() ? InitialTaskResult.COMPLETED : InitialTaskResult.FAILED,
                     outcome.road(), attempt.connection());
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             LOGGER.error("【初始道路连接生成失败】 " + "Initial road generation failed for connection {} -> {}", conn.from(), conn.to(), failure);
             return new InitialGenerationResult(InitialTaskResult.FAILED, null);
         }
     }
 
-    /** 仅运行指定精度的一次开局尝试，不在此处偷偷切换精度或拓扑候选。
- *
-     * Runs exactly one initial-generation attempt at the supplied precision.
-     * Startup coordination owns the retry tiers; this method must never fall
-     * through to another precision or topology candidate.
-     */
+    /** 以指定采样步长生成开局单路候选，由批次调用方负责最终发布。 */
     public static InitialGenerationResult generateInitialRoadAtStep(
             ServerLevel level, StructureConnection conn, int step) {
         return generateInitialRoadAtStep(level, conn, step, false);
     }
-
 
     /**
      * 0.8.325：局部修复重生成是否有可用的 rebound 路径（= 局部 splice 是否真的产出过结果）。
@@ -451,7 +407,7 @@ public final class RoadGenerationService {
         if (!outcome.success() && localOnly) {
             // 0.9.085：这才是**真正会被执行**的失败兜底路径。
             //
-            // 真机 4 条 initial connection FAILED（存档 20261111 1704）走的是
+            // 开局失败连接也需要进入已有道路接入流程。
             // 精度档位 → 局部修复波次；而 0.9.082 把接入逻辑加在了
             // generateInitialRoad() 里 —— 那个方法与 submitAndCollect() 一起
             // **零调用点**（全仓检索只有定义），于是接入一次都没执行过。
@@ -467,7 +423,8 @@ public final class RoadGenerationService {
             return new InitialGenerationResult(
                     outcome.success() ? InitialTaskResult.COMPLETED : InitialTaskResult.FAILED,
                     outcome.road(), conn, outcome.profileConflict());
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             LOGGER.error("【初始道路单步生成失败】 " + "Initial road single-step generation failed for connection {} -> {} step={} localOnly={}",
                     conn.from(), conn.to(), safeStep, localOnly, failure);
             return new InitialGenerationResult(InitialTaskResult.FAILED, null, conn);
@@ -544,13 +501,7 @@ public final class RoadGenerationService {
         }
     }
 
-    /** 回填前协调同批已保存路网；范围限于路线附近，不能为合流主动加载区块。
- *
-     * Reconcile this completed route with roads saved by sibling workers before
-     * replaying construction. The reconciliation is local to the route bounds,
-     * never loads chunks, and is retried for a supplemental candidate when the
-     * original and candidate routes are both retained.
-     */
+    /** 围绕已提交道路协调邻近存量路并加入补建队列。 */
     static void reconcileSavedRoadsAndBackfill(ServerLevel level,
                                                        GenerationAttempt attempt,
                                                        long epoch) {
@@ -673,14 +624,7 @@ public final class RoadGenerationService {
 
     // ==================== 队列刷新 ====================
 
-    /** 重开后的粗路径预热走IO通道并使用相同模式指纹，避免首批tick逐文件冷读。
- *
-     * P1-4: after a world reload the in-memory planned-path map is empty, so the
-     * first ticks would read one file per pending connection on the server
-     * thread. Warm exactly the entries {@code refreshQueue} is about to ask for,
-     * on the IO lane, using the same mode/config as the runtime reader so the
-     * fingerprints match.
-     */
+    /** 重开后的粗路径预热走IO通道并使用相同模式指纹，避免首批tick逐文件冷读。 */
     static void prewarmPlannedPaths(ServerLevel level) {
         if (level == null || RoadLifecycle.isStopping()) return;
         long epoch = ThreadPoolManager.currentEpoch();
@@ -725,7 +669,6 @@ public final class RoadGenerationService {
             return false;
         }
     }
-
 
     /**
      * 优先模式的并发上限（★ 2026-09-26 修 W-5）。

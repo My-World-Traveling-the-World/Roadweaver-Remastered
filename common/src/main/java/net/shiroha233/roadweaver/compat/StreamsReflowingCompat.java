@@ -3,8 +3,6 @@ package net.shiroha233.roadweaver.compat;
 
 import java.util.Map;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -111,8 +109,8 @@ public final class StreamsReflowingCompat {
 
     public static void prewarmInitialRoutes(ServerLevel level, List<BlockPos> positions) {
         if (prewarmPausedForDimension || level == null || !Level.OVERWORLD.equals(level.dimension())) return;
-        // Initial readiness is a hard gate for Chunky. Do not merely enqueue
-        // the plates: wait until every required river network has been built.
+        // 开局向Chunky报告就绪前，等待全部必需河网真正完成。
+
         openSession(level).prewarmStrict(positions, "initial-global");
     }
 

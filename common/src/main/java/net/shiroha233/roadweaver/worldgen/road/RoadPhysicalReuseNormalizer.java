@@ -1,8 +1,6 @@
 /* 文件职责：把互相覆盖的道路归一化成「物理归属唯一」——重复段只留一条路的方块。 */
 package net.shiroha233.roadweaver.worldgen.road;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
@@ -74,9 +72,8 @@ final class RoadPhysicalReuseNormalizer {
         // 路让出的那一段，编译集合里根本没有主人」这种最坏情况被跳过（孤儿让出
         // 恰恰常出现在主人已被删除、只剩它自己触到该区块的时候）。
         if (roads == null || roads.isEmpty()) return List.of();
-        // Query order changes after a road replacement and is not a durable
-        // ownership contract. Use the canonical road fingerprint so every
-        // chunk compile selects the same physical owner.
+        // 道路替换会改变查询顺序，实体施工所有者使用规范指纹，确保各区块选择一致。
+
         List<RoadData> ordered = new ArrayList<>(roads);
         ordered.sort(Comparator.comparingLong(RoadFingerprint::compute));
         List<RoadData> normalized = new ArrayList<>(roads.size());
@@ -240,10 +237,10 @@ final class RoadPhysicalReuseNormalizer {
         if (primary == null || secondary == null || reused == null
                 || primary.roadSegmentList() == null || primary.roadSegmentList().size() < 2
                 || primary.roadType() != secondary.roadType()) return;
-        // A primary NETWORK_REUSE span still describes the physical corridor
-        // owned by an earlier road and may be used as the canonical owner.
-        // A secondary NETWORK_REUSE span is already non-owning and must not be
-        // claimed again by another later route.
+        // 主路的共用跨度仍可提供前路实际拥有的走廊，作为稳定所有者。
+
+        // 次路已让出的共用跨度不再重复认领给后路。
+
         var owners = preparation.owner(primary);
         if (owners.buckets.isEmpty()) return;
         SecondaryPrepared prepared = preparation.secondary(secondary, !matchReuseStations);
@@ -418,8 +415,8 @@ final class RoadPhysicalReuseNormalizer {
                 // 涵洞不是普通路面，不能交给另一条道路的切填或铺装。
                 case BRIDGE, ROAD_CROSSING, CULVERT, PROTECTED_GAP -> true;
                 case NETWORK_REUSE -> blockNetworkReuse;
-                // Tunnel spans can be physical owners. They are filtered by
-                // physicalSpanKindCompatible before a secondary is claimed.
+                // 隧道可以提供实体共用，认领前须核对跨度类型兼容。
+
                 default -> false;
             };
             if (!blocksReuse) continue;
@@ -443,13 +440,13 @@ final class RoadPhysicalReuseNormalizer {
     }
 
     /** 按调用用途解释共用段的物理类别，匹配复用时可看真实表面，所有权分配时不能二次认领。
- *
-     * @param networkReuseIsOther 为 true（原有语义）时 NETWORK_REUSE 站点算
-     *        {@link SpanKind#OTHER}，于是既不能当主人、也不能被认领；
-     *        为 false 时它们保留物理类别（通常是 ORDINARY）—— 只用于
-     *        {@code matchReuseStations == true} 那一问：「这段让出去的路，
-     *        真的有人铺吗」。让出这个标记本身不该成为「没人能铺」的理由。
-     */
+    *
+    * @param networkReuseIsOther 为 true（原有语义）时 NETWORK_REUSE 站点算
+    *        {@link SpanKind#OTHER}，于是既不能当主人、也不能被认领；
+    *        为 false 时它们保留物理类别（通常是 ORDINARY）—— 只用于
+    *        {@code matchReuseStations == true} 那一问：「这段让出去的路，
+    *        真的有人铺吗」。让出这个标记本身不该成为「没人能铺」的理由。
+    */
     static SpanKind[] spanKinds(RoadData road, boolean networkReuseIsOther) {
         return spanKinds(road, networkReuseIsOther, new RoadReuseStationIndex(
                 road == null ? List.of() : road.roadSegmentList()));

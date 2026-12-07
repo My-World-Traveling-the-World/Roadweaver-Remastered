@@ -14,7 +14,6 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.shiroha233.roadweaver.config.structure.StructureDiscoveryService;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.decoration.text.SignTextService;
 import net.shiroha233.roadweaver.generation.LoadedChunkRoadBackfill;
 import net.shiroha233.roadweaver.generation.IdleRoadGenerationService;
@@ -25,8 +24,6 @@ import net.shiroha233.roadweaver.generation.DeferredInitialRoadConstructionServi
 import net.shiroha233.roadweaver.generation.RoadGenerationService;
 import net.shiroha233.roadweaver.map.search.MapStructureSearchService;
 import net.shiroha233.roadweaver.network.fabric.MapNetworkFabric;
-import net.shiroha233.roadweaver.persistence.WorldDataProvider;
-import net.shiroha233.roadweaver.planning.RoadPlanningService;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.route.RouteChunkPreloader;
 import net.shiroha233.roadweaver.runtime.CacheManager;
@@ -35,8 +32,6 @@ import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import net.shiroha233.roadweaver.runtime.NonBlockingChunkFutureAccess;
 import net.shiroha233.roadweaver.runtime.RuntimePlayerActivity;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
-
-import java.util.List;
 
 /**
  * Fabric 服务端规划钩子
@@ -94,15 +89,15 @@ public final class ServerPlanningHooks {
             RuntimePlayerActivity.reset();
             SignTextService.clearPending();
             IdleRoadGenerationService.onServerStarted();
-            
+
             ServerLevel level = server.getLevel(net.minecraft.world.level.Level.OVERWORLD);
             if (level == null) return;
 
             StructureDiscoveryService.discoverFromLevel(level);
             // 与存档里的未完工区块取并集，保留本轮预热已进入队列的区块。
             DeferredInitialRoadConstructionService.recover(level);
-            // Initial generation is owned by the prepareLevels mixin. Resetting
-            // here would erase deferred paths and exact structure snapshots.
+            // 开局状态由prepareLevels混入入口管理，此处重置会抹除待交付路径和精确结构快照。
+
         });
 
         ServerTickEvents.END_SERVER_TICK.register(server -> {
@@ -176,13 +171,10 @@ public final class ServerPlanningHooks {
                 } else if (!chunkyNow) {
                     chunkyCacheReleased = false;
                 }
-                // New and manually added roads already receive bounded local
-                // reconciliation around their own connection. A whole-save
-                // reconciliation here used to enqueue its heavy geometry pass
-                // onto the integrated-server thread shortly after login,
-                // blocking player interaction on large road networks.
-                // Keep historical routes untouched until an explicit offline
-                // maintenance run is provided.
+                // 新增及手动道路围绕自身连接做有界协调；整档几何重整曾在登录后占住集成服线程，影响大路网交互。
+
+                // 历史路网维护由显式离线维护入口处理。
+
             }
         });
 

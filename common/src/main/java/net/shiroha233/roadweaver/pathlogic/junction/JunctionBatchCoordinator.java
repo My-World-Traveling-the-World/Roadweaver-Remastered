@@ -1,8 +1,6 @@
 /* 文件职责：按固定顺序选主、发起批量精修并提交通过校验的路网结果。 */
 package net.shiroha233.roadweaver.pathlogic.junction;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -44,6 +42,7 @@ final class JunctionBatchCoordinator {
         InitialGenerationProgressTracker.setConstructionChunkPlan(
                 Math.max(1, current.size()), "merging_final_network");
         Set<Long> refinedRoadFingerprints = new HashSet<>();
+        var dependencies = new ArrayList<NetworkJunctionDependencies.Dependency>();
         long mergeStartedAt = System.nanoTime();
         int mergedCount = 0;
         List<CompletableFuture<MergeResult>> futures = new ArrayList<>();
@@ -70,24 +69,6 @@ final class JunctionBatchCoordinator {
             }
             long donorSelectMs = elapsedMs(mergeStartedAt);
             mergedCount = work.size();
-
-            // R-09 收窄（0.9.027）：只有「整条被 donor 完全吸收」的路才可以跳过并排重叠预检。
-            // 0.9.020 的写法是「凡是进了 work 的都跳过」（只要 donor 变了就记 true），但合并是
-            // 单向贪心，被合并的路常常还留着独立路段；把它整个排除在预检之外，一旦出现
-            // 「一条已合并 + 一条未合并」在河上并排，D2 的平行双桥就会漏检
-            // （真机 V-8，(205,66,-162) 两条并排木桥，而 braidPairs=0）。
-            // 判据用「合并结果就是 donor 本身」—— 那才叫整条被吃掉。
-            boolean[] mergedIndices = new boolean[current.size()];
-            int braidSkipAbsorbed = 0;
-            for (MergeWork item : work) {
-                if (item.index() < 0 || item.index() >= mergedIndices.length) continue;
-                JunctionSelection selection = item.selection();
-                if (selection != null && selection.donor() != null && selection.road() == selection.donor()) {
-                    mergedIndices[item.index()] = true;
-                    braidSkipAbsorbed++;
-                }
-            }
-            BraidPrecheck braid = access == null ? BraidPrecheck.none() : access.resolveOverlaps(current, persisted, mergedIndices);
 
             // 选主快照固定后，精修任务才相互独立；每条路的采样生命周期由端口独立管理。
             long refineStartedAt = System.nanoTime();
@@ -146,35 +127,52 @@ final class JunctionBatchCoordinator {
                         ? refinement.validate(best)
                         : null;
                 if (!dataValidation.valid() || structureValidation == null || !structureValidation.safe()) {
-                    // 修 B-2（0.9.019）：这里原本一律退到 secondary，而 secondary 是
-                    // **改道之后**的路（work 是在预检之后才建的）。校验不过时最安全的
-                    // 兜底是改道**之前**那条已经成功生成过的路，不是改道产物本身。
-                    RoadData preReroute = braid.originalAt(result.index());
-                    RoadData fallback = preReroute != null ? preReroute : secondary;
+                    RoadData fallback = secondary;
                     // 有些结构拒绝只有原因、没有碰撞坐标；记录两者才能分辨是哪一道守卫拒绝。
                     LOGGER.warn("【内存路口不安全，撤销本次改写】 " + "RoadWeaver discarded unsafe in-memory junction owners={} -> {} dataReason={} "
                                     + "structureReason={} collision={} fallback={}",
                             fallback.ownerA2dKey(), fallback.ownerB2dKey(), dataValidation.reason(),
                             structureValidation == null ? null : structureValidation.reason(),
                             structureValidation == null ? null : structureValidation.collision(),
-                            preReroute != null ? "pre-reroute" : "rerouted");
+                            "original");
                     best = fallback;
                 } else if (result.donor() != null) {
-                    RoadData loweredDonor = JunctionConnector.lowerPrimaryTunnelGradeAtJunction(result.donor(), best);
-                    if (loweredDonor != result.donor()) {
-                        for (int j = 0; j < result.index(); j++) {
-                            if (current.get(j) == result.donor() || current.get(j).equals(result.donor())) {
-                                current.set(j, loweredDonor);
-                                break;
-                            }
+                    for (int j = 0; j < result.index(); j++) {
+                        RoadData donor = current.get(j);
+                        if (!donor.hasSameOwnerPair(result.donor())) continue;
+                        RoadData lowered = JunctionConnector.lowerPrimaryTunnelGradeAtJunction(donor, best);
+                        if (lowered != donor) {
+                            if (RoadDataValidator.validateFinalRoad(lowered).valid() && refinement.validate(lowered).safe())
+                                current.set(j, lowered);
+                            else best = secondary;
                         }
+                        break;
                     }
                 }
                 if (best != secondary) {
                     refinedRoadFingerprints.add(RoadShardStorage.computeFingerprint(best));
+                    if (result.donor() != null) dependencies.add(
+                            new NetworkJunctionDependencies.Dependency(secondary, result.donor()));
                 }
                 current.set(result.index(), best);
             }
+            // 先提交已精修的合并结果，再改道，避免旧任务覆盖新走廊。
+            boolean[] mergedIndices = new boolean[current.size()];
+            int braidSkipAbsorbed = 0;
+            for (MergeWork item : work) {
+                if (item.index() < 0 || item.index() >= mergedIndices.length) continue;
+                JunctionSelection selection = item.selection();
+                if (selection != null && selection.donor() != null && selection.road() == selection.donor()) {
+                    mergedIndices[item.index()] = true;
+                    braidSkipAbsorbed++;
+                }
+            }
+            BraidPrecheck braid = access == null ? BraidPrecheck.none() : access.resolveOverlaps(current, persisted, mergedIndices);
+            NetworkJunctionDependencies.restoreIndependentRoads(current, dependencies, original -> {
+                refinedRoadFingerprints.clear();
+                return original;
+            }, donor -> persisted.stream().filter(saved -> saved.equals(donor)).findFirst().orElse(null));
+
             for (int secondaryIndex = 0; secondaryIndex < current.size(); secondaryIndex++) {
                 InitialGenerationProgressTracker.recordConstructionChunksDone(secondaryIndex + 1);
             }
@@ -201,7 +199,7 @@ final class JunctionBatchCoordinator {
             }
             if (refinement != null) refinement.close();
         }
-        return new MergeBatchResult(List.copyOf(current), refinedRoadFingerprints);
+        return new MergeBatchResult(List.copyOf(current), refinedRoadFingerprints, List.copyOf(dependencies));
     }
 
 }

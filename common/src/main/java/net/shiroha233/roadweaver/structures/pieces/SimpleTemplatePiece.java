@@ -1,8 +1,6 @@
 /* 文件职责：简单模板结构片段的实现。 */
 package net.shiroha233.roadweaver.structures.pieces;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import com.mojang.serialization.DataResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -48,17 +46,17 @@ import java.util.List;
  * 简单模板结构片段
  */
 public class SimpleTemplatePiece extends TemplateStructurePiece {
-    
+
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/SimpleTemplatePiece");
-    
+
     private final ResourceLocation templateId;
     private final List<MobSpawnRule> mobSpawns;
     private final List<LootConfig> lootConfigs;
-    
+
     private boolean[] lootApplied;
     private int[] lootApplyAttempts;
     private boolean mobsSpawned = false;
-    
+
     public SimpleTemplatePiece(StructureTemplateManager manager,
                                ResourceLocation templateId,
                                BlockPos pos,
@@ -66,7 +64,7 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
                                Mirror mirror) {
         this(manager, templateId, pos, rotation, mirror, List.of(), List.of());
     }
-    
+
     public SimpleTemplatePiece(StructureTemplateManager manager,
                                ResourceLocation templateId,
                                BlockPos pos,
@@ -85,7 +83,7 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
         this.mobSpawns = mobSpawns != null ? mobSpawns : List.of();
         this.lootConfigs = lootConfigs != null ? lootConfigs : List.of();
     }
-    
+
     public SimpleTemplatePiece(StructureTemplateManager manager, CompoundTag tag) {
         super(ModStructurePieceTypes.SIMPLE_TEMPLATE, 
               tag, 
@@ -98,7 +96,7 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
         this.mobSpawns = deserializeMobSpawns(tag);
         this.lootConfigs = deserializeLootConfigs(tag);
     }
-    
+
     private static StructurePlaceSettings createPlaceSettings(Rotation rotation, Mirror mirror) {
         return new StructurePlaceSettings()
                 .setRotation(rotation)
@@ -106,23 +104,23 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
                 .setIgnoreEntities(false)
                 .addProcessor(BlockIgnoreProcessor.STRUCTURE_BLOCK);
     }
-    
+
     @Override
     protected void addAdditionalSaveData(StructurePieceSerializationContext context, CompoundTag tag) {
         super.addAdditionalSaveData(context, tag);
         tag.putString("Template", templateId.toString());
         tag.putString("Rot", placeSettings.getRotation().name());
         tag.putString("Mir", placeSettings.getMirror().name());
-        
+
         serializeMobSpawns(tag);
         serializeLootConfigs(tag);
     }
-    
+
     @Override
     protected void handleDataMarker(String marker, BlockPos pos, ServerLevelAccessor level, 
                                     RandomSource random, BoundingBox box) {
     }
-    
+
     @Override
     public void postProcess(WorldGenLevel level, 
                            StructureManager structureManager,
@@ -137,24 +135,24 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
             return;
         }
         super.postProcess(level, structureManager, generator, random, box, chunkPos, pivot);
-        
+
         BlockPos anchorPos = this.templatePosition;
         Rotation rotation = this.placeSettings.getRotation();
- 
+
         initPostProcessState();
- 
+
         boolean allLootApplied = true;
-         
+
         for (int i = 0; i < lootConfigs.size(); i++) {
             if (lootApplied[i]) {
                 continue;
             }
- 
+
             LootConfig lootConfig = lootConfigs.get(i);
             try {
                 BlockPos rotatedOffset = transformOffset(lootConfig.offset(), rotation);
                 BlockPos containerPos = anchorPos.offset(rotatedOffset);
- 
+
                 lootApplyAttempts[i]++;
                 boolean applied = applyLootTable(level, containerPos, lootConfig, random);
                 if (applied) {
@@ -167,11 +165,11 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
                 LOGGER.warn("设置战利品表失败 at {}: {}", anchorPos, e.getMessage());
             }
         }
- 
+
         if (lootConfigs.isEmpty()) {
             allLootApplied = true;
         }
-         
+
         if (!mobsSpawned && allLootApplied) {
             for (MobSpawnRule spawnRule : mobSpawns) {
                 try {
@@ -185,13 +183,13 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
             mobsSpawned = true;
         }
     }
- 
+
     private boolean overlapsWallGuard(WorldGenLevel level) {
         if (!GreatWallRoadGuard.isAvailable() || this.boundingBox == null) return false;
         for (int x = this.boundingBox.minX(); x <= this.boundingBox.maxX(); x++) {
             for (int z = this.boundingBox.minZ(); z <= this.boundingBox.maxZ(); z++) {
-                // Coarse wall mask first: one chunk-presence lookup per template column is much
-                // cheaper than the exact 5x5 margin probe for every block of a structure.
+                // 先查粗长城占位，再查精确边界，减少模板每列重复执行昂贵的精查。
+
                 if (GreatWallRoadGuard.coarseBlocks(x, z)) {
                     return true;
                 }
@@ -206,7 +204,7 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
             lootApplyAttempts = new int[lootConfigs.size()];
         }
     }
-     
+
     private BlockPos transformOffset(Vec3i offset, Rotation rotation) {
         return switch (rotation) {
             case NONE -> new BlockPos(offset.getX(), offset.getY(), offset.getZ());
@@ -215,12 +213,12 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
             case COUNTERCLOCKWISE_90 -> new BlockPos(offset.getZ(), offset.getY(), -offset.getX());
         };
     }
-    
+
      private boolean applyLootTable(WorldGenLevel level, BlockPos containerPos, LootConfig config, RandomSource random) {
          if (config.chance() < 1.0f && random.nextFloat() > config.chance()) {
              return true;
          }
-         
+
          BlockEntity blockEntity = level.getBlockEntity(containerPos);
          if (blockEntity instanceof RandomizableContainerBlockEntity container) {
              ResourceKey<LootTable> lootTableKey = ResourceKey.create(Registries.LOOT_TABLE, config.lootTable());
@@ -232,7 +230,7 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
              return false;
          }
      }
-    
+
      private void spawnMob(WorldGenLevel level, BlockPos spawnPos, MobSpawnRule rule, RandomSource random) {
         if (rule.chance() < 1.0f && random.nextFloat() > rule.chance()) {
             return;
@@ -242,50 +240,49 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
         if (resolvedType == null) {
             return;
         }
-        
+
         int count = rule.countMin();
         if (rule.countMax() > rule.countMin()) {
             count = rule.countMin() + random.nextInt(rule.countMax() - rule.countMin() + 1);
         }
-        
+
          for (int i = 0; i < count; i++) {
              double spread = 0.3;
              double x = spawnPos.getX() + 0.5 + (random.nextDouble() - 0.5) * spread * 2;
              double y = spawnPos.getY();
              double z = spawnPos.getZ() + 0.5 + (random.nextDouble() - 0.5) * spread * 2;
-             
-            
+
              Entity entity = resolvedType.create(level.getLevel());
              if (entity == null) {
                  continue;
              }
-            
+
             entity.moveTo(x, y, z, random.nextFloat() * 360.0f, 0.0f);
-            
+
             if (entity instanceof Mob mob) {
                 mob.finalizeSpawn(level, level.getCurrentDifficultyAt(spawnPos),
                     MobSpawnType.STRUCTURE, null);
                 mob.setPersistenceRequired();
             }
-            
+
              if (level.addFreshEntity(entity)) {
                  LOGGER.debug("生成生物 {} at ({}, {}, {})", rule.entityId(), x, y, z);
              }
          }
      }
-    
+
     public ResourceLocation getTemplateId() {
         return templateId;
     }
-    
+
     @Override
     public StructurePieceType getType() {
         return ModStructurePieceTypes.SIMPLE_TEMPLATE;
     }
-    
+
     private void serializeMobSpawns(CompoundTag tag) {
         if (mobSpawns.isEmpty()) return;
-        
+
         ListTag listTag = new ListTag();
         for (MobSpawnRule rule : mobSpawns) {
             DataResult<Tag> result = MobSpawnRule.CODEC.encodeStart(NbtOps.INSTANCE, rule);
@@ -295,10 +292,10 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
             tag.put("MobSpawns", listTag);
         }
     }
-    
+
     private void serializeLootConfigs(CompoundTag tag) {
         if (lootConfigs.isEmpty()) return;
-        
+
         ListTag listTag = new ListTag();
         for (LootConfig config : lootConfigs) {
             DataResult<Tag> result = LootConfig.CODEC.encodeStart(NbtOps.INSTANCE, config);
@@ -308,10 +305,10 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
             tag.put("LootConfigs", listTag);
         }
     }
-    
+
     private static List<MobSpawnRule> deserializeMobSpawns(CompoundTag tag) {
         if (!tag.contains("MobSpawns")) return List.of();
-        
+
         List<MobSpawnRule> result = new ArrayList<>();
         ListTag listTag = tag.getList("MobSpawns", Tag.TAG_COMPOUND);
         for (int i = 0; i < listTag.size(); i++) {
@@ -321,10 +318,10 @@ public class SimpleTemplatePiece extends TemplateStructurePiece {
         }
         return result;
     }
-    
+
     private static List<LootConfig> deserializeLootConfigs(CompoundTag tag) {
         if (!tag.contains("LootConfigs")) return List.of();
-        
+
         List<LootConfig> result = new ArrayList<>();
         ListTag listTag = tag.getList("LootConfigs", Tag.TAG_COMPOUND);
         for (int i = 0; i < listTag.size(); i++) {

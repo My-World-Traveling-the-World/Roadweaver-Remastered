@@ -1,8 +1,6 @@
 /* 文件职责：组装高程硬约束并编排 DP 与约束回落，世界采样经最小端口注入。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;

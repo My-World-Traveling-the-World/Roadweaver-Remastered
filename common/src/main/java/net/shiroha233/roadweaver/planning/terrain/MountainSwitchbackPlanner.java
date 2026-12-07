@@ -1,8 +1,6 @@
 /* 文件职责：山体盘山（之字形回头弯）路线的规划。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -21,13 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
 
-/** 只有持续坡度实质改善且满足原走廊/长度预算时才采用盘山候选，普通主规划仍权威。
- *
- * Bounded contour retry for a genuinely steep primary road route.
- * The normal RoadWeaver planner remains authoritative; this retry only
- * replaces a route when it materially lowers sustained grade and still fits
- * the original corridor and length budget.
- */
+/** 为持续高山爬升生成连续折返候选。 */
 final class MountainSwitchbackPlanner {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final int MAX_EXPANDED_STATES = 180_000;
@@ -59,13 +51,7 @@ final class MountainSwitchbackPlanner {
         return replaceIfSafer(primaryPath, start, goal, terrain, config, false);
     }
 
-    /** 粗规划阶段优先避免陡坡，减少后续隧道被迫修补不可达入口。
- *
-     * Initial coarse planning uses a stricter grade gate than runtime repair.
-     * A coarse route is still cheap to replace, so it should prefer a contour
-     * or switchback before a later tunnel pass has to recover an impossible
-     * entrance/exit profile.
-     */
+    /** 粗规划阶段优先避免陡坡，减少后续隧道被迫修补不可达入口。 */
     static List<BlockPos> replaceIfSafer(List<BlockPos> primaryPath,
                                          BlockPos start,
                                          BlockPos goal,
@@ -113,13 +99,7 @@ final class MountainSwitchbackPlanner {
         return result.path();
     }
 
-    /** 先局部修复短陡崖，再考虑更贵的结构间重试；窗口保留两侧接坡上下文。
- *
-     * Repairs short cliff climbs locally before attempting an expensive
-     * structure-to-structure retry. A rise greater than ten blocks over a
-     * twelve-block route window receives a wider contour search with enough
-     * context on both sides to form a natural switchback.
-     */
+    /** 对局部爬升超过预算的窗口尝试折返改线。 */
     private static List<BlockPos> repairExcessiveRiseWindows(List<BlockPos> primaryPath,
                                                               PathTerrainField terrain,
                                                               PathfindingCostConfig config) {
@@ -401,18 +381,7 @@ final class MountainSwitchbackPlanner {
         }
     }
 
-    /** 墙钟预算随状态上限增长且有封顶，避免增加状态预算却始终被固定时限截断；不代表实际耗时保证。
- *
-     * Scales the wall-clock budget with the expand budget: ≈1.56 s at the default 260k states, and
-     * up to 6 s when {@code heightAwareStateLimit} is raised to its 1M ceiling.
-     *
-     * <p>The per-state factor is 6000 nanoseconds, not 6. At 6 the product was 1.56 <em>milli</em>seconds
-     * at the default and 6 ms even at the 1M ceiling, so {@code max(1.5s, …)} always picked the
-     * constant: raising {@code heightAwareStateLimit} bought more expand states but never more
-     * wall-clock to spend them in, and the knob did nothing. A bigger budget here is slower and
-     * better - the planner gets to finish the switchback it was in the middle of instead of
-     * settling for the first path it happened to have expanded when the clock ran out.
-     */
+    /** 墙钟预算随状态上限增长且有封顶，避免增加状态预算却始终被固定时限截断；不代表实际耗时保证。 */
     private static long coarseTimeBudgetNanos() {
         return Math.max(1_500_000_000L, coarseStateLimit() * 6_000L);
     }

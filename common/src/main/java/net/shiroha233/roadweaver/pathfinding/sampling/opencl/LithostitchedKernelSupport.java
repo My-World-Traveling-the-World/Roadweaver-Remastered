@@ -1,8 +1,6 @@
 /* 文件职责：向 RoadWeaver 自有 OpenCL kernel 注入 Lithostitched FastNoise 随机向量表。 */
 package net.shiroha233.roadweaver.pathfinding.sampling.opencl;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import java.lang.reflect.Field;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

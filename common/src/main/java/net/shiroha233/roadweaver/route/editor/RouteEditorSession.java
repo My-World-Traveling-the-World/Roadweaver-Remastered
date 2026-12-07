@@ -79,7 +79,7 @@ public final class RouteEditorSession {
         return mapUndo;
     }
 
-    /** 当前正在编辑的那条（null 表示还没开始）。 */
+    /** 取当前服务端 level（拿不到返回 null）——供施工进度统计等使用。 */
     @Nullable
     private volatile UUID editingId;
 
@@ -703,7 +703,7 @@ public final class RouteEditorSession {
                         //
                         // ⚠️ 为什么不是真删掉这条路线：
                         //   重进世界时 ClientInit 会调
-                        //   RouteBuildService.rebuildRegistryFromStorage(level, routes)
+                        // 从持久路线重建施工登记。
                         //   从存档重建「连接→路线」登记表与 PlannedPathCache。
                         //   真删掉的话，重进世界后桥隧语义/覆盖高度就找不回来了。
                         //   所以已提交的路线必须**留在 routes 表里**（status=READY），

@@ -1,8 +1,6 @@
 /* 文件职责：文件型存储的原子写和目录清理辅助。 */
 package net.shiroha233.roadweaver.persistence.files;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import org.slf4j.Logger;
 
 import java.io.IOException;
@@ -11,7 +9,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
-import java.util.stream.Stream;
 
 /**
  * 文件型存储的原子写和目录清理辅助。

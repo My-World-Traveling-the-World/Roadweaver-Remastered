@@ -1,22 +1,16 @@
 /* 文件职责：桥面掩码与拉直 —— 判断哪一段要走桥、并把桥面拉直。 */
 package net.shiroha233.roadweaver.postprocess;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.postprocess.SplineHelper.CurveMode;
-import net.shiroha233.roadweaver.postprocess.SplineHelper.Vec2d;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 import java.util.*;
 import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWaterLike;
-import static net.shiroha233.roadweaver.postprocess.SplineHelper.*;
 
-// 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.postprocess.PathPostProcessor.*;
 
 /**
@@ -37,8 +31,6 @@ import static net.shiroha233.roadweaver.postprocess.PathPostProcessor.*;
  * 所以这里的「拉直」只处理短桥与桥头接缝，**不能把长桥的弯也拉掉**。
  * 改动这段前必须先确认它在不在长桥分支上。</p>
  *
- * <p>本类是从 1028 行的 {@code PathPostProcessor} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class BridgeMaskTool {
     static boolean[] detectBridgeMask(List<BlockPos> nodes, ServerLevel level,
@@ -57,14 +49,10 @@ public final class BridgeMaskTool {
         int dryViaduct = 0;
         for (int i = 0; i < n; i++) {
             BlockPos p = nodes.get(i);
-            // A dry gorge needs a viaduct too. This mask used to ask only "is this water", so a span with
-            // no water in it was never straightened and never grouped: the deck followed the terrain, the
-            // railings wobbled with it, and a deep dry valley carried a road that hugged a wall of rock -
-            // while the bridge right next to it, over water, was dead straight. The planned Y rising far
-            // above the sampled ground is the same signal the span extractor uses for a dry depression.
-            // A column the height backend refused must not take the whole route with it: two of sixteen
-            // connections died here in a measured session, both with "Accurate height backend returned
-            // no chunk" thrown from this line. Treat the ground as level and keep the road.
+            // 干峡谷高架也参与桥段掩码，计划高度明显高于地面时沿用干洼地判据，供拉直与分组使用。
+
+            // 辅助桥掩码缺少地表样本时沿用道路提示高度，正式施工地面仍由后续精采确认。
+
             int ground;
             try {
                 ground = sampler.worldSurfaceWg(p.getX(), p.getZ());
@@ -91,8 +79,9 @@ public final class BridgeMaskTool {
                 try {
                     surfaceY = sampler.worldSurfaceWg(p.getX(), p.getZ());
                 } catch (RuntimeException missingHeight) {
-                    // Same rule as above: no height means "assume the road's own level", which classifies
-                    // the column as dry and leaves the mask unchanged for it.
+                    net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(missingHeight);
+                    // 缺样不额外增加本列桥掩码，沿用当前道路高度继续处理。
+
                     surfaceY = p.getY();
                 }
             }

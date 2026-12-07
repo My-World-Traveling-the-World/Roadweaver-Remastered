@@ -1,45 +1,38 @@
 /* 文件职责：协调地形采样、端点高度和跨度处理，产出逐站目标高程。 */
 package net.shiroha233.roadweaver.pathlogic.core;
+import java.util.*;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import net.shiroha233.roadweaver.pathfinding.UnderseaTunnelPlanner;
-import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
+import net.shiroha233.roadweaver.pathfinding.UnderseaTunnelPlanner;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
-import net.shiroha233.roadweaver.planning.RouteProfileTendency;
-import java.util.*;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
+import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
-import static net.shiroha233.roadweaver.pathlogic.core.RoadCrossingOps.*;
-import static net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps.*;
-import static net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.*;
-
-// 仍留在同包其它类里的常量与工具。
-import static net.shiroha233.roadweaver.pathlogic.core.Road.*;
-
-import net.shiroha233.roadweaver.pathlogic.profile.ProfileAbObserver;
 import net.shiroha233.roadweaver.pathlogic.profile.ExistingRoadProbe;
 import net.shiroha233.roadweaver.pathlogic.profile.GroundBanSources;
 import net.shiroha233.roadweaver.pathlogic.profile.ModeDpBridge;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileAbObserver;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileTerrainRecorder;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
+import net.shiroha233.roadweaver.planning.RouteProfileTendency;
+
+import static net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps.*;
+import static net.shiroha233.roadweaver.pathlogic.core.Road.*;
+import static net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.*;
 
 /**
  * 目标高度编排：读取本次地形与结构输入，协调跨度和剖面处理。
@@ -135,11 +128,8 @@ public final class TargetYComputation {
                 base, terrainY, footprintSupport, isCrossing,
                 cfg.slopeLimitEnabled(), cfg.maxSlopeStepPerTwoSegments(),
                 RouteProfileTendency.effectiveMode(connection));
-        // Lock the real structure boundary grades before tunnel selection.
-        // Otherwise tunnel anchors are computed against the placeholder/raw
-        // endpoint terrain and the later structure-grade rewrite can split the
-        // mouth from the tunnel, producing an open ravine or a disconnected
-        // entrance.
+        // 先锁定真实结构边界高度，再选择隧道锚点，防止后续端点改高切断洞口。
+
         boolean structureGradesLocked = false;
         boolean startVillage = false;
         boolean endVillage = false;
@@ -150,17 +140,8 @@ public final class TargetYComputation {
         int startBoundary = terrainY.length == 0 ? 0 : terrainY[0];
         int endBoundary = terrainY.length == 0 ? 0 : terrainY[terrainY.length - 1];
         if (connection != null && smoothed.length >= 2) {
-            // A village, the shared spawn, or a named structure node must meet
-            // every incoming road at one surface height. Unknown structure
-            // nodes agree on one height by construction cost instead (the
-            // registry decides between the structure surface and the height
-            // the approaching road can actually reach). Ordinary road-only
-            // junctions keep the smooth slope. The lock height is sampled at
-            // the route's own crossing station — the boundary point where the
-            // (possibly trimmed) road actually meets the structure — because
-            // sampling the structure center column reads the building's
-            // motion-blocking top (a rooftop) instead of the ground the road
-            // joins.
+            // 村庄、出生点和已命名结构按实际交界站点的地面锁高，避免结构中心屋顶被当成接路高度；未知端点另行协商，普通路口保持连续坡度。
+
             BlockPos startCross = boundaryCrossingAnchor(centers, connection.from(), true);
             BlockPos endCross = boundaryCrossingAnchor(centers, connection.to(), false);
             startUnknown = isUnknownStructureEndpoint(level, connection, true);
@@ -212,16 +193,8 @@ public final class TargetYComputation {
             }
             structureGradesLocked = startVillage || endVillage || startUnknown || endUnknown;
         }
-        // 0.8.369 (T2): the structure boundary lock is a hard contract — a
-        // village/spawn/named-structure entrance must sit on its real sampled
-        // surface. Every later pass only ever lowers a station, so the lock was
-        // being flattened back down to meet the tunnel chord: a real route
-        // locked targetY[0]=407 and shipped 389, while its other endpoint (whose
-        // span did not cover it) matched exactly. Of 23 connections, 8 ended up
-        // 2..25 blocks below their locked surface. Mark the locked stations so
-        // every slope/tunnel pass treats them as immovable; those passes still
-        // read the pinned value as the fixed end of their constraint, so the
-        // approach keeps its legal one-block ramp and no sky road appears.
+        // 锁定的结构边界高度在后续求坡与隧道处理中保持固定，并作为接坡约束端。
+
         boolean[] pinnedMask = new boolean[n];
         if (structureGradesLocked) {
             if (startVillage || startUnknown || startSharedProfile != null) pinnedMask[0] = true;
@@ -232,10 +205,8 @@ public final class TargetYComputation {
         //    从而「DP 成功即跳过旧 pass」（去双跑）。纯移动，无行为变化。
         //
         // 隧道站掩码：只依赖 spans 与 centers，不读 smoothed。
-        // Task: remove isolated one-block spikes inside tunnel spans only - a
-        // station standing one block above both neighbours of the same tunnel
-        // run is seated on them. Normal tunnel grades and ordinary one-block
-        // steps are untouched; bridges/crossings keep their own deck profile.
+        // 仅压平同一隧道内孤立的一格凸点；普通台阶、桥面和跨水剖面按各自规则处理。
+
         SurfaceGradeLimits gradeLimits = SurfaceGradeLimits.capture();
         // 洞口是开放施工区，不能把整条 TUNNEL（含两端）一律套上覆土上界。
         // 用精采后走廊的较低高程识别已有跨度的覆土核心，平滑地表仍可用于没有低位提示的站。
@@ -258,55 +229,57 @@ public final class TargetYComputation {
         // 求解拒绝也必须留下地形；原来在成功出口录制，现场失败路线恰好全部漏录。
         ProfileTerrainRecorder.record(
                 connection == null ? "?" : connection.from() + "->" + connection.to(), terrainY, isBridge);
-        java.util.Optional<int[]> dpProfile;
-        int[] proposalInitial = smoothed.clone();
-        var proposalStations = new LegacyTargetProfile.Stations(centers, terrainY, isCrossing,
-                tunnelMask, pinnedMask, crossingRanges);
-        var proposalLocks = new LegacyTargetProfile.BoundaryLocks(structureGradesLocked,
-                startVillage, endVillage, startUnknown, endUnknown,
-                startSharedProfile, endSharedProfile, startBoundary, endBoundary);
-        var proposalSegments = List.copyOf(segments);
-        var proposalSamples = Map.copyOf(footprintSamples);
-        var proposalConfig = cfg.snapshot();
-        var proposalPasses = new LegacyTargetProfile.CandidatePasses() {
-                    @Override
-                    public void crossing(int[] profile, LegacyTargetProfile.Stations inputs) {
-                        applyCrossingProfiles(level, cache, terrain, proposalSegments, inputs.centers(), profile,
-                                inputs.crossingRanges(), proposalConfig, streams, bridgeMinWaterDepth);
-                    }
+        java.util.Optional<int[]> dpProfile = java.util.Optional.empty();
+        if (ProfileSolverMode.fromProperty() != ProfileSolverMode.LEGACY && cfg.slopeLimitEnabled()) {
+            int[] proposalInitial = smoothed.clone();
+            var proposalStations = new LegacyTargetProfile.Stations(centers, terrainY, isCrossing,
+                    tunnelMask, pinnedMask, crossingRanges);
+            var proposalLocks = new LegacyTargetProfile.BoundaryLocks(structureGradesLocked,
+                    startVillage, endVillage, startUnknown, endUnknown,
+                    startSharedProfile, endSharedProfile, startBoundary, endBoundary);
+            var proposalSegments = List.copyOf(segments);
+            var proposalSamples = Map.copyOf(footprintSamples);
+            var proposalConfig = cfg.snapshot();
+            var proposalPasses = new LegacyTargetProfile.CandidatePasses() {
+                        @Override
+                        public void crossing(int[] profile, LegacyTargetProfile.Stations inputs) {
+                            applyCrossingProfiles(level, cache, terrain, proposalSegments, inputs.centers(), profile,
+                                    inputs.crossingRanges(), proposalConfig, streams, bridgeMinWaterDepth);
+                        }
 
-                    @Override
-                    public int[] undersea(int[] profile, List<RoadSpan> selectedSpans) {
-                        // 当前掩码和甲板约束只描述已选跨度，改桥为洞须在外层建立另一份完整候选。
-                        return UnderseaTunnelPlanner.applyUnderseaTunnelProfile(toIntegerList(profile),
-                                selectedSpans, proposalSegments, level, cache, proposalSamples,
-                                proposalConfig.tunnelClearHeight()).stream().mapToInt(Integer::intValue).toArray();
-                    }
-                };
-        // 普通DP成功时仍登记可用旧链；真正恢复时才冻结本次已合入平台及复用约束的锚点。
-        ProfileCandidateScope.registerLegacy(centers);
-        try {
-            dpProfile = TargetProfileSolver.applyProfileSolver(level, centers, smoothed,
-                terrainY, isBridge, tunnelMask, pinnedMask, startBoundary, endBoundary,
-                cfg, gradeLimits, connection,
-                // 留下实机重放需要的失败站与限制站，外层生成负责按连接汇总。
-                (heights, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
-                         heights, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming, allowSteepApproach,
-                         plannedWholeStepPairs, isCrossing,
-                         LegacyTargetProfile.candidate(proposalInitial, proposalStations, spans, cfg,
-                                 proposalLocks, proposalPasses, constraints),
-                         tunnelSelector, centers),
-                        (station, clearance) -> TargetProfileSolver.deckFloorFromWater(
-                                footprintWater.applyAsInt(station), clearance),
-                        shortDeckFloors);
-        } catch (IllegalArgumentException failure) {
-            // 高程数组来自本次精采；不能拿中心点携带的旧规划Y代替地形来判断锁高是否正确。
-            LOGGER.warn("【纵断面拒绝输入】 connection={}->{} cause={} startXZ={} startTerrain={} startLocked={} "
-                            + "startPinned={} endXZ={} endTerrain={} endLocked={} endPinned={}",
-                    connection == null ? "?" : connection.from(), connection == null ? "?" : connection.to(),
-                    failure.toString(), centers.getFirst(), terrainY[0], startBoundary, pinnedMask[0],
-                    centers.getLast(), terrainY[n - 1], endBoundary, pinnedMask[n - 1]);
-            throw failure;
+                        @Override
+                        public int[] undersea(int[] profile, List<RoadSpan> selectedSpans) {
+                            // 当前掩码和甲板约束只描述已选跨度，改桥为洞须在外层建立另一份完整候选。
+                            return UnderseaTunnelPlanner.applyUnderseaTunnelProfile(toIntegerList(profile),
+                                    selectedSpans, proposalSegments, level, cache, proposalSamples,
+                                    proposalConfig.tunnelClearHeight()).stream().mapToInt(Integer::intValue).toArray();
+                        }
+                    };
+            // 普通DP成功时仍登记可用旧链；真正恢复时才冻结本次已合入平台及复用约束的锚点。
+            ProfileCandidateScope.registerLegacy(centers);
+            try {
+                dpProfile = TargetProfileSolver.applyProfileSolver(level, centers, smoothed,
+                    terrainY, isBridge, tunnelMask, pinnedMask, startBoundary, endBoundary,
+                    cfg, gradeLimits, connection,
+                    // 留下实机重放需要的失败站与限制站，外层生成负责按连接汇总。
+                    (heights, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
+                             heights, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming, allowSteepApproach,
+                             plannedWholeStepPairs, isCrossing,
+                             LegacyTargetProfile.candidate(proposalInitial, proposalStations, spans, cfg,
+                                     proposalLocks, proposalPasses, constraints),
+                             tunnelSelector, centers),
+                            (station, clearance) -> TargetProfileSolver.deckFloorFromWater(
+                                    footprintWater.applyAsInt(station), clearance),
+                            shortDeckFloors);
+            } catch (IllegalArgumentException failure) {
+                // 高程数组来自本次精采；不能拿中心点携带的旧规划Y代替地形来判断锁高是否正确。
+                LOGGER.warn("【纵断面拒绝输入】 connection={}->{} cause={} startXZ={} startTerrain={} startLocked={} "
+                                + "startPinned={} endXZ={} endTerrain={} endLocked={} endPinned={}",
+                        connection == null ? "?" : connection.from(), connection == null ? "?" : connection.to(),
+                        failure.toString(), centers.getFirst(), terrainY[0], startBoundary, pinnedMask[0],
+                        centers.getLast(), terrainY[n - 1], endBoundary, pinnedMask[n - 1]);
+                throw failure;
+            }
         }
         final int[] legacySnapshot;
         if (dpProfile.isPresent()) {
@@ -351,10 +324,8 @@ public final class TargetYComputation {
         //
         List<Integer> out = new ArrayList<>(n);
         for (int v : smoothed) out.add(v);
-        // Task 16 diagnostic: flag remaining >1 station height steps and
-        // height discontinuities across water-span boundaries. These are the
-        // exact signatures behind the "bank suddenly one block higher" and
-        // braided-crossing reports; a clean profile stays silent.
+        // 记录残留的大站间高差和跨水边界断层，供定位桥头与交叉桥接缝。
+
         int stepCount = 0;
         for (int i = 1; i < n; i++) {
             int delta = Math.abs(smoothed[i] - smoothed[i - 1]);

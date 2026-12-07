@@ -58,7 +58,6 @@ class TunnelCandidateWhyBranchTest {
         return TunnelEnvelopeCriterion.evaluate(terrain, prominence, run[0], run[1]);
     }
 
-
     @Test
     void whyNoProminenceOnAGentleHill() {
         TunnelEnvelopeCriterion.Candidate candidate = candidateOf(tent(81, 64, 10, 60, 3));
@@ -127,7 +126,7 @@ class TunnelCandidateWhyBranchTest {
         assertTrue(candidate.tunnelCost() < candidate.climbCost());
     }
 
-    /** 两条日志行的字段必须齐、单位必须能对上（报告里要逐字贴）。 */
+    /** 三个候选选项都能出现：chosen=climb 在缓丘上（直接翻过去最便宜）。 */
     @Test
     void logLinesCarryTheAgreedFields() {
         TunnelEnvelopeCriterion.Candidate candidate = candidateOf(tent(61, 64, 26, 8, 12));

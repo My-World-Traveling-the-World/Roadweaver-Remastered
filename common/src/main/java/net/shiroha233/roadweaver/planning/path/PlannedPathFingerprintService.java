@@ -61,9 +61,8 @@ public final class PlannedPathFingerprintService {
             putDouble(digest, config.biomeCostOther());
             putDouble(digest, config.deviationWeight());
             putInt(digest, config.effectivePathGridStep());
-            // A path is also affected by road width, slope policy, bridge and
-            // structure settings. Include the complete stable planning payload
-            // so changing those settings cannot reuse an incompatible path.
+            // 路径指纹包含宽度、坡度、桥梁和结构配置，配置变化后不能命中旧规划。
+
             putString(digest, ConfigService.planningFingerprintPayload());
             return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException impossible) {

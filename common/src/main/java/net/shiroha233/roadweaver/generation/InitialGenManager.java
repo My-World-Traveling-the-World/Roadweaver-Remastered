@@ -3,18 +3,9 @@ package net.shiroha233.roadweaver.generation;
 
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import net.shiroha233.roadweaver.pathlogic.structures.EndpointFilterOutcome;
-import net.shiroha233.roadweaver.planning.RouteRefinementOps;
-import net.shiroha233.roadweaver.planning.ConflictWindowOps;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
 import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.util.RandomSource;
 import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.compat.GreatWallPrewarmCompat;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -23,34 +14,17 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
-import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
-import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
-import net.shiroha233.roadweaver.generation.LoadedChunkRoadBackfill;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressSnapshot;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.map.MapPatchService;
-import net.shiroha233.roadweaver.persistence.RoadPositionQuery;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.files.InitialGenerationCheckpointStore;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
-import net.shiroha233.roadweaver.persistence.chunk.RoadFootprint;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.structures.precompute.RoadsideStructurePrecomputer;
-import net.shiroha233.roadweaver.structures.precompute.RoadsideVillagePrecomputer;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.RoadPlanningService;
-import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
-import net.shiroha233.roadweaver.planning.ConnectionFallbackService;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.structures.placement.SpawnCabinPlacer;
@@ -58,67 +32,18 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.Set;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
-import static net.shiroha233.roadweaver.generation.InitialRouteSubmitOps.*;
 import static net.shiroha233.roadweaver.generation.InitialRoutePersistOps.*;
 import static net.shiroha233.roadweaver.generation.InitialPlanLifecycleOps.*;
 import static net.shiroha233.roadweaver.generation.InitialPlanWaiter.*;
 
-/**
- * 初始道路生成管理器：服务器启动时阻塞生成初始规划范围内的道路，并提供进度统计。
- *
- * <h2>整体流水线（权威顺序，2026-11-12 按真机日志逐条核对）</h2>
- *
- * <p>下面每一行的 {@code 括号里}是真机 {@code latest.log} 里能看到的阶段标记，
- * 按<b>首次出现顺序</b>排列 —— 也就是说这就是实际执行顺序，不是设想顺序。
- * 改动任何一段之前先对照这张表，别让阶段顺序漂移。</p>
- *
- * <ol>
- *   <li><b>结构扫描·确定连线</b>（{@code exact structure batch timing} →
- *       {@code CoarseHeightAwarePlanner}/{@code StructureAvoidanceService}）：
- *       枚举候选结构起点，决定哪些结构之间连线。</li>
- *   <li><b>扫描全部结构·建快照</b>（{@code structure snapshot timing} →
- *       {@code StructureAvoidanceService}）：把候选结构解析成占用盒，供后续避让。</li>
- *   <li><b>粗采样</b>（{@code coarse terrain load timing} →
- *       {@code pathfinding.sampling}）：按 A* 步距采地形高度，供搜索用。</li>
- *   <li><b>规划</b>（{@code coarse planning} + {@code async planning timing} →
- *       {@code RoadPlanningService}）：A* 选线 → {@code PathPostProcessor} 把折线
- *       变成站序列 → {@code PathSpanExtractor} 判桥/隧道跨度 → 纵断面
- *       （{@code RoadGradePlanner}）。</li>
- *   <li><b>精细生成</b>（{@code detailed generation timing} → {@code RoadGenerationService}）：
- *       按站铺方块。</li>
- *   <li><b>精细重算</b>（{@code fine regenerate timing}，见
- *       {@code submitAndCollectAtStep(..., localOnly=true)}）：
- *       <b>这一阶段是「逐条路、按细步距重跑」</b>——某条路在粗步距下留下未解决的
- *       冲突窗口，就在 step=2 上重跑<b>那一条</b>，不是「全部生成完之后统一修」。
- *       所以它在日志里与「精细生成」交替出现，而不是排在后面。
- *       <p><b>命名注意</b>：这一阶段历史上叫 {@code local repair}，极易与
- *       {@code RoadPathCalculator} 里真正的「局部修复」——对单个冲突窗口按半径梯子
- *       （{@code structureDetourRadius*}，50/100/…）采样重试——混淆。后者才是兜底，
- *       本阶段是主路径。0.9.092 起日志改名为 {@code fine regenerate}。</p></li>
- *   <li><b>路网合并</b>（{@code merge repair} / {@code merge refine} /
- *       {@code network merge timing}）：桥共享、路口合并、跨路精修。
- *       这一段容易在阅读时被漏掉 —— 它不在生成之内，也不在后处理之内，是独立阶段。</li>
- *   <li><b>后处理</b>（{@code final road processing timing} →
- *       {@code postprocess.RoadSnapService}）：把后生成的路吸附到已有路网。</li>
- *   <li><b>收尾</b>（{@code initial post-processing} / {@code initial finalizing timing}）。</li>
- * </ol>
- *
- * <p><b>两条容易搞错的点</b>：①局部修复在精细生成<b>前后交替</b>（逐路精度重试），
- * 不是生成完再修；②路网合并是生成与后处理之间的<b>独立阶段</b>，不在后处理里。</p>
- */
+/** 管理开局道路批次及其进度、预热和重入生命周期。 */
 public final class InitialGenManager {
     static final int INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS = 4096;
     /** 禁用拓扑替代候选以保留原边失败原因，不默默改换连接。 */
@@ -192,9 +117,8 @@ public final class InitialGenManager {
         InitialGenerationProgressTracker.updateConnections(0, 0, 0, 0);
         ThreadPoolManager.prepareInitialGeneration();
 
-        // One line that says which switches this session actually runs with. Every "why did it do
-        // that" question in a log starts here: the same code produces visibly different roads
-        // depending on these values, and a report without them cannot be compared with another run.
+        // 记录本次实际生效的开关，便于比较不同运行中的道路行为。
+
         try {
             ModConfig config = ConfigService.get();
             var appearance = config.roadAppearance();
@@ -240,9 +164,8 @@ public final class InitialGenManager {
             if (cfg.roadAppearance().spawnCabinEnabled()) {
                 SpawnCabinPlacer.ensurePlaced(level);
             }
-            // Remove stale unknown placeholder endpoints before the first
-            // topology pass. Known discovered structures remain intact; the
-            // shared spawn is the only unknown endpoint we intentionally keep.
+            // 拓扑规划前清除陈旧未知占位端点，保留已发现结构和共用出生点。
+
             StructureFileStorage.pruneUnknownNonSpawnEndpoints(level);
 
             // 中断后重进也必须从干净的开局交接开始。
@@ -252,23 +175,16 @@ public final class InitialGenManager {
             if (server == null) {
                 throw new IllegalStateException("Server stopped during initial road planning");
             }
-            // This is the deliberate world-entry gate. managedBlock keeps the
-            // server executor pumping while the client remains on the loading
-            // screen; runtime and dynamic planning never use this wait.
+            // 开局等待期间继续泵送服务端任务，运行期动态规划不使用这个阻塞入口。
+
             if (server.isSameThread()) server.managedBlock(planning::isDone);
             planning.join();
 
             WorldDataProvider provider = WorldDataProvider.getInstance();
             List<StructureConnection> conns = provider.getStructureConnections(level);
             total.set(conns == null ? 0 : conns.size());
-            // Deliberately NOT publishing the ORIGINAL route phase here: this
-            // total is the raw topology connection count, while the actual
-            // road task list is only known after filterVillageAndSpawn-
-            // Connections + filterPlanned in blockUntilDone. Publishing both
-            // made the HUD show "candidates 16" for a 9-road task list
-            // (beginRoutePhase keeps the max on re-entry). begin() and
-            // blockUntilDone() run back-to-back on the same thread, so there
-            // is no loading-screen window that needs a placeholder total.
+            // 路线阶段总数在村庄、出生点及状态过滤后再发布，避免把原始拓扑边数误当施工任务数。
+
             InitialGenerationProgressTracker.updateConnections(
                     total.get(), generating.get(), done.get(), failed.get());
             update(level);
@@ -483,7 +399,6 @@ public final class InitialGenManager {
         if (changed) provider.setStructureConnections(level, updated);
     }
 
-
     /** 该兼容等待仅显示长城等待阶段；入口严格前置门负责确认就绪，兼容层放行或异常不能作为长城完成证据。 */
     static void awaitGreatWallPrewarm(ServerLevel level) {
         // ⑤ 2026-10-15：把等待说清楚。长城预热期间道路什么都不做，卡面若还写着
@@ -549,7 +464,6 @@ public final class InitialGenManager {
     /** 取最终准备落盘的跨度，合并前的原路不能决定状态是否有缺口。 */
     record PersistedBatch(Set<PlannedPathKey> edges, Set<PlannedPathKey> protectedEdges, Set<Long> chunkKeys) {}
 
-
     /** 服务端主线程等待时继续处理受管理任务，避免区块请求与等待形成死锁。 */
     static <T> T awaitInitialFuture(ServerLevel level, Future<T> future)
             throws InterruptedException, ExecutionException {
@@ -561,8 +475,6 @@ public final class InitialGenManager {
         return future.get();
     }
 
-
-
     /**
      * 第一波缺口少于这个"断口数"的路不再移交局部修复，直接保留。
      *
@@ -573,16 +485,10 @@ public final class InitialGenManager {
      */
     static final int MIN_LOCAL_REPAIR_GAP_RUNS = 2;
 
-
-
-
-
-    /** 逐路计时：最终结构/施工体积校验耗时计入 route timing（不改变任何判定）。 */
     /** 携带最终待验证道路及原连接键，避免改线后丢失任务归属。 */
     record FinalRoadWork(PlannedPathKey owner, RoadData road) {}
 
     record ConnectionChange(StructureConnection original, StructureConnection updated) {
     }
-
 
 }

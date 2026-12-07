@@ -5,68 +5,43 @@
  */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.block.LanternBlock;
-import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.tags.FluidTags;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.decoration.ScenicGlassShell;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
-
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.Set;
-import java.util.WeakHashMap;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
-import java.util.concurrent.atomic.AtomicLong;
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
+import net.shiroha233.roadweaver.util.WeakIdentityCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
-import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
+
 import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.*;
 import static net.shiroha233.roadweaver.pathlogic.tunnel.PortalSafetyRules.*;
 import static net.shiroha233.roadweaver.pathlogic.tunnel.ScenicDomeBuilder.*;
 
-/** 持久隧道跨度逐截面预检，不安全截面不能默默按普通地表道路埋入岩层。
- *
- * Conservative tunnel construction for persisted TUNNEL spans. Each section
- * is checked before excavation; an unsafe section is left untouched instead
- * of being paved as an ordinary road inside solid terrain.
- */
+/** 按区块生成隧道截面、覆土、洞口、观景壳与灯具。 */
 public final class RoadTunnelBuilder {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    /** 历史净空常量保留为默认值，实际建造仍读取冻结配置。 */
-    static final int DEFAULT_CLEAR_HEIGHT = 5;
-    /** 隧道净空与铺路清空使用同一冻结配置，避免设高后顶板与清空范围分离。
- *
-     * Clear height of the bore, read from the frozen config instead of a constant.
-     *
-     * <p>It used to be hard-coded five, so raising "tunnel clear height" in the settings changed a number
-     * that nothing read: the bore stayed five high while the road paver cleared to the configured height,
-     * which left an air gap above the roof of any tunnel configured taller. Reading the same value the paver
-     * reads is what makes the setting do something.
-     */
+    /** 隧道净空与铺路清空读取当前同一项配置。 */
     public static int clearHeight() {
         return Math.max(1, net.shiroha233.roadweaver.config.ConfigService.get()
                 .roadAppearance().tunnelClearHeight());
@@ -82,48 +57,26 @@ public final class RoadTunnelBuilder {
 
     /** 覆土决定密封或开放口部，不能把地表薄层一律封成洞体。 */
     public static int minOverburden() { return roofOffset() + 1; }
-    /** 顶板与开放水之间保留实岩层；海床高度须先扣顶板偏移再扣覆土，不能把水当岩石。
- *
-     * Solid rock the profile must leave between the roof and the first block of open water.
-     *
-     * <p>Planning used to place an undersea tunnel's deck {@code safeClear + 1} below the ocean floor's
-     * first water block, which put the roof exactly <em>in</em> that first water block: zero rock cover, a
-     * stone-brick tube lying on the seabed with the sea on top of it. Two blocks is the smallest cover that
-     * still reads as a tunnel from below and cannot be breached by a single block of erosion.
-     */
+    /** 顶板与开放水之间保留实岩层；海床高度须先扣顶板偏移再扣覆土，不能把水当岩石。 */
     public static final int ROCKS_ABOVE_ROOF = 2;
     static final int SIDE_CLEARANCE = 1;
     static final int WALL_OFFSET = 2;
     /** 隧道灯按站序间隔设置；该间隔并非严格世界格距离。 */
     static final int LANTERN_INTERVAL = 10;
-    /** 无采样或无地形时才用口部站数默认值；正常洞口长度按实际地形求解，避免短隧道全成露天沟。
- *
-     * Fallback mouth length (stations) for the case where no terrain can be read.
-     *
-     * <p>0.9.064: this is <b>no longer the mouth length</b>. It used to be, and a fixed answer meant a
-     * span of up to 27 stations was <em>entirely</em> mouth: no roof, no walls, no lanterns - a
-     * five-wide, six-deep trench instead of a tunnel. The mouth is now derived from the grade an
-     * approach road needs (see {@link #portalAdvance}); this number survives only as the answer for
-     * {@code reason=no-sampler} / {@code reason=no-terrain}, i.e. when there is no terrain to measure.
-     */
+    /** 无采样或无地形时才用口部站数默认值；正常洞口长度按实际地形求解，避免短隧道全成露天沟。 */
     static final int PORTAL_TRANSITION_SEGMENTS = 14;
     /**
-     * Hard cap on one mouth section, in stations.
-     *
-     * <p><b>拍</b> (0.9.064): 32 stations x 8 blocks = 256 blocks. Past that the "mouth" is no longer a
-     * mouth but the whole hillside, so the section is left to the cover test instead of being cut open
-     * indefinitely. The cap also bounds {@link #portalAdvance} whatever the sampled depth says.
+     * 单个洞口段的站数上限，同时限制portalAdvance；更深山坡交由覆土判定，避免整片山体被当成洞口明挖。
      */
     static final int PORTAL_MAX_SEGMENTS = 32;
     /** 保留最短喉口，避免隧道入口被直接封死。 */
     static final int PORTAL_MIN_SEGMENTS = 1;
-    /** 观景隧道与水下跨越共用壳层尺寸，保持截面衔接。
- *
-     * Viewing-dome dimensions for a glazed (scenic) tunnel. The width comes from the shared
-     * shell so this vault and a submerged crossing's vault are the same shape.
-     */
+    /** 观景隧道与水下跨越共用壳层尺寸，保持截面衔接。 */
     static final int DOME_RADIUS = ScenicGlassShell.RADIUS;
-    static final int DOME_SPRING = roofOffset() + 2 - DOME_RADIUS;
+    /** 实时读取净空以确定起拱高度，保证体积计划和落块一致。 */
+    static int domeSpring() {
+        return roofOffset() + 2 - DOME_RADIUS;
+    }
     /** 洞口只处理局部入口，不能以口部标记剥掉整座山。 */
     public static final int MAX_PORTAL_CLEAR_HEIGHT = 16;
     static final AtomicLong PORTAL_SECTIONS = new AtomicLong();
@@ -133,7 +86,7 @@ public final class RoadTunnelBuilder {
     static final int STATION_XZ_FALLBACK_TOLERANCE = 4;
     static final AtomicLong STATION_FALLBACK_HITS = new AtomicLong();
     static final AtomicLong STATION_FALLBACK_MISSES = new AtomicLong();
-    static final Map<net.minecraft.server.level.ServerLevel, ConcurrentHashMap<SpanKey, SpanState>> SPAN_STATES =
+    static final Map<net.minecraft.server.level.ServerLevel, WeakIdentityCache<RoadData, ConcurrentHashMap<SpanKey, SpanState>>> SPAN_STATES =
             Collections.synchronizedMap(new WeakHashMap<>());
     private RoadTunnelBuilder() {
     }
@@ -183,11 +136,6 @@ public final class RoadTunnelBuilder {
     static void prepareSpanState(WorldGenLevel world, SpanState state, RoadData road,
             List<BlockPos> centers, int[] profile, Span span) {
         synchronized (state.lock) {
-            if (state.decision == Decision.UNKNOWN) {
-                // Tunnel spans are allowed to be arbitrarily long. Chunk
-                // ownership already divides the excavation into safe sections.
-                state.decision = span == null ? Decision.REJECTED : Decision.APPROVED;
-            }
             state.prepareLanterns(road, centers, profile, span);
         }
     }
@@ -201,11 +149,8 @@ public final class RoadTunnelBuilder {
     private static TunnelPlan preflight(WorldGenLevel world, RoadData road, RoadSegmentPlacement segment,
             int segmentIndex, List<BlockPos> centers, int[] profile, Span span, SpanState state,
             boolean junction, boolean externalJunction, net.minecraft.world.level.ChunkPos currentChunk) {
-        if (world == null || road == null || segment == null || centers == null || profile == null) {
-            return TunnelPlan.blockedPlan();
-        }
-        if (state.decision != Decision.APPROVED) {
-            return reject(world, road, centers, span, segmentIndex, "invalid-span", null);
+        if (world == null || road == null || segment == null || centers == null || profile == null || span == null) {
+            return TunnelPlan.blockedPlan("missing-tunnel-input");
         }
         PlannedSection section = plannedSection(segment, segmentIndex, centers, profile, span.start());
         if (section == null) {
@@ -304,8 +249,8 @@ public final class RoadTunnelBuilder {
                     return SafetyCheck.failure("unavailable-loaded-column", column);
                 }
                 int terrain = TunnelReadTiming.terrain(world, column.getX(), column.getZ());
-                // Overburden is rock, never water. The walkable surface answers "sea level + 1" for a water
-                // column, so an undersea tunnel used to pass this gate with zero real cover.
+                // 覆土按实岩计算，水面的可行走高度会把无岩盖的海底洞误判为有覆土。
+
                 int rock = TunnelReadTiming.rock(world, column.getX(), column.getZ());
                 if (column.getY() < world.getMinBuildHeight()
                         || column.getY() + roofOffset() >= world.getMaxBuildHeight()) {
@@ -353,10 +298,8 @@ public final class RoadTunnelBuilder {
                             && !block.getFluidState().is(FluidTags.WATER)) {
                         return SafetyCheck.failure("fluid-in-wall-volume", volume);
                     }
-                    // Walls sit outside the bore; a genuinely hard-protected
-                    // block in the shell only means apply() cannot place the
-                    // stone cover on that cell. It must not gap the station —
-                    // apply() skips protected wall volumes per block.
+                    // 洞壳处的硬保护逐体素跳过，保留洞内站点的可施工部分。
+
                 }
             }
             return SafetyCheck.success();
@@ -407,11 +350,11 @@ public final class RoadTunnelBuilder {
         int maxOverburden = Integer.MIN_VALUE;
         for (BlockPos interior : plan.interior()) {
             if (!net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, interior)) continue;
-            // Per column, so a long tunnel fades instead of changing tint per section.
+            // 逐列计算颜色，使长隧道沿纵向连续渐变。
             BlockState glass = scenicGlassState(scenicProgress(interior, spanStart, spanLength));
             int terrain = TunnelReadTiming.terrain(world, interior.getX(), interior.getZ());
-            // Rock, not the walkable surface: for a seabed column the latter is sea level + 1, which made
-            // every undersea section read as "14..20 blocks of cover" while it had none.
+            // 使用岩面高度计算覆土，海面行走高度会虚增海底覆土。
+
             int rock = TunnelReadTiming.rock(world, interior.getX(), interior.getZ());
             int overburden = rock - interior.getY();
             minOverburden = Math.min(minOverburden, overburden);
@@ -424,11 +367,8 @@ public final class RoadTunnelBuilder {
                         ? floor.setValue(BlockStateProperties.WATERLOGGED, false) : Blocks.AIR.defaultBlockState(), 3);
                 driedFloorCells++;
             }
-            // The bore must clear every station up to the roof line. A roof
-            // block is placed exactly at roofOffset(), so leaving one original
-            // terrain block just below it produced an internal wall inside the
-            // tunnel and a dirty mouth at the endpoint. Portal and sealed
-            // sections now share this continuous headroom.
+            // 挖空范围连续覆盖到顶板下方，洞口与封闭段使用相同净空，避免残留内部岩墙。
+
             int clearTo = roofOffset();
             if (plan.portal() || plan.junction()) {
                 AboveColumnClearer.stabilizeFallingCap(world, interior, plan.road(), clearTo + 1);
@@ -476,10 +416,8 @@ public final class RoadTunnelBuilder {
                 clearTop = dy;
             }
             if (clearTop < clearTo) missedColumns++;
-            // Place the roof when the mountain is tall enough to cover it, for
-            // sealed and portal sections alike. A portal with no cover stays
-            // open as the natural mouth, so the tunnel connects without a
-            // canyon and without a floating roof.
+            // 山体足以覆盖顶板时才封顶，裸露洞口保持自然开口以接通外路。
+
             if (enclosed && clearTop == roofOffset()) {
                 BlockPos roof = interior.above(roofOffset());
                 if (!bore.contains(roof)
@@ -488,13 +426,10 @@ public final class RoadTunnelBuilder {
                     roofedColumns++;
                 }
             } else if (enclosed && overburden >= 1 && clearTop >= roofOffset() - 1) {
-                // Task 13: shallow-cover tolerance. A column with 1..N
-                // overburden below the roof line used to be left without
-                // any cover (roofed=0/N), which let loose surface blocks
-                // hang over the bore. Seat the roof into the surface block
-                // instead: level with the terrain, never floating.
-                // The surface block is the topmost SOLID one - using the walkable height here put the roof
-                // on the water surface for a seabed column.
+                // 浅覆土不足标准顶板高度时将顶板嵌入表层实块，支撑松散方块并贴合地表。
+
+                // 取最上层实块高度，避免海底顶板误铺到水面。
+
                 //
                 // ★ 0.9.027（N-11 真凶）：这里的封顶位置原来是裸的 `rock - 1`。
                 //   当覆土比洞身净空还浅（1 <= overburden < roofOffset()）时，
@@ -514,8 +449,8 @@ public final class RoadTunnelBuilder {
             builtColumns++;
         }
         if (plan.scenic()) {
-            // Keep the pavement as the floor, but seal the sides and roof with
-            // glass so an underwater tunnel becomes a transparent viewing tube.
+            // 保留路面地板，以玻璃封闭两侧与顶部，形成水下观景管道。
+
             placeScenicDome(world, plan, bore, spanStart, spanLength, currentChunk);
             if (ConfigService.get().tunnelDrySeal()) sealBore(world, plan, currentChunk);
         } else if (plan.portal()) {
@@ -524,18 +459,15 @@ public final class RoadTunnelBuilder {
             for (BlockPos wall : plan.walls()) {
                 if (!net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, wall)) continue;
                 int terrain = TunnelReadTiming.terrain(world, wall.getX(), wall.getZ());
-                // Skip a wall column only when the rock itself runs out *and* no open water sits above it.
-                // The old test used the walkable surface, which for a seabed column is always far above the
-                // roof, so the skip never fired there; and on a hillside it fired on the whole column,
-                // leaving a one-column gap in the lining for the sea to pour through.
+                // 仅当岩体终止且上方无敞水时跳过侧墙，避免山坡与海水交界漏封。
+
                 // 半开放段已定稿人工侧墙，天然岩体只需承托墙基，余下墙高按图铺设。
                 if (!plan.halfOpen() && TunnelReadTiming.rock(world, wall.getX(), wall.getZ())
                         < wall.getY() + roofOffset() && !isWaterAboveRoof(world, wall)) continue;
                 for (int dy = 0; dy <= roofOffset(); dy++) {
                     BlockPos volume = wall.above(dy);
-                    // A wall sits outside the bore. When one shell cell hits a
-                    // genuinely hard-protected block, leave that cell natural
-                    // instead of overwriting it or rejecting the whole section.
+                    // 洞外壳遇硬保护时逐格保留原物，避免拒绝整个截面。
+
                     if (bore.contains(volume) || RoadConstructionSafety.isProtectedTunnelVolume(world, volume, plan.road(),
                             TunnelReadTiming.block(world, volume), terrain) || isWallOwned(volume)) {
                         continue;
@@ -543,15 +475,12 @@ public final class RoadTunnelBuilder {
                     world.setBlock(volume, stone, 3);
                 }
             }
-            // A sealed bore has to stay dry, not merely be carved out of the rock: see sealBore.
+            // 封闭洞须同步止水，具体规则见sealBore。
             if (!plan.halfOpen() && ConfigService.get().tunnelDrySeal()) sealBore(world, plan, currentChunk);
         }
-        // A glazed tunnel keeps its lanterns even when the section is a portal.
+        // 观景段由玻璃拱壳封闭，按海床被归为洞口时仍需布灯。
         //
-        // `!plan.portal()` here suppressed the lights for exactly the sections a scenic
-        // tunnel is made of: an underwater run is a near-surface portal by the seabed test,
-        // so the viewing tube would have had no lamps at all. Scenic sections are enclosed by
-        // the glass dome either way, so they are lit like any sealed section.
+
         boolean litSection = plan.scenic() || (!plan.portal() && !plan.junction());
         if (litSection && plan.lantern() != null && plan.placeLantern()
                 && net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, plan.lantern())) {
@@ -579,12 +508,7 @@ public final class RoadTunnelBuilder {
         }
     }
 
-    /** 兼容入口保留签名；洞口分类仍依赖真实地形或显式端点，不用已归一的中心Y自证。
- *
-     * Kept for binary/source compatibility with the nearby transition code.
-     * Portal classification must use actual terrain (see requiresOpenPortal)
-     * or an explicit span endpoint, never the already-normalized centre Y.
-     */
+    /** 判断当前站点是否处于隧道开口段。 */
     static boolean isPortalSection(List<BlockPos> centers, int[] profile, int segmentIndex) {
         return false;
     }
@@ -837,19 +761,12 @@ public final class RoadTunnelBuilder {
         return split;
     }
 
-
     /** 洞内排水统计转交专用安全规则，避免门面重复维护计数。 */
     static final AtomicLong DRIED_BORE_CELLS = new AtomicLong();
     /** 壳层封水统计转交专用安全规则，避免两个实现口径分离。 */
     static final AtomicLong SEALED_SHELL_CELLS = new AtomicLong();
     static final int[][] BORE_SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 
-
-
-
-    /** 只有硬保护可停止洞体；其他失败不能作为已确认建筑缺口。
- * Geometry/load failures must not split a mountain tunnel; only hard
-     *  structural protection (protected-*) is allowed to stop the bore. */
     /** 仅读取当前区域地形；无世界或位置返回未知哨兵，不触发加载。 */
     static int terrainHeightAt(WorldGenLevel world, BlockPos pos) {
         return pos == null || world == null
@@ -858,16 +775,7 @@ public final class RoadTunnelBuilder {
     }
 
     /**
-     * Genuine hard protection confirmed by {@code sectionSafe}/{@code portalSafe}:
-     * a real bedrock, block-entity or FEATURES_CANNOT_REPLACE block, a confirmed
-     * structure template block, a reserved trunk at surface level, or a
-     * sanctuary. It stops the bore at exactly this station; the span keeps
-     * building as a tunnel around it and the station is skipped as an explicit
-     * protected gap instead of degrading the whole span to the surface-cut
-     * fallback, which under a mountain is neither continuous nor repeatable.
-     * T-22: {@code protected-headroom}(portal/junction 的 clearance 检查)同样
-     * 属于真硬保护,改为逐站缺口 —— 旧行为把它计入整段降级,是穿山隧道
-     * "洞→未挖墙→洞"残墙的第二来源。
+     * 将基岩、方块实体、禁替换标签、已确认建筑实块、地表预留树干和保护区视为硬保护。命中站点保留显式缺口，相邻站继续按隧道施工，包含洞口及交汇净空保护。
      */
     static boolean isHardProtectionFailure(String reason) {
         return "protected-block".equals(reason)
@@ -911,18 +819,9 @@ public final class RoadTunnelBuilder {
                     segmentIndex, span == null ? -1 : span.start(), span == null ? -1 : span.end(),
                     reason, center, position, count);
         }
-        return TunnelPlan.blockedPlan();
+        return TunnelPlan.blockedPlan(reason);
     }
 
-    /** 玻璃颜色委托共用往返渐变，保持隧道与淹没桥面衔接。
- *
-     * Glass colour for one point along a glazed tunnel, as a round-trip gradient.
-     *
-     * <p>Delegates to the shared shell so a submerged bridge deck and a bored tunnel use the
-     * same palette and the same fade.</p>
-     *
-     * @param progress 0 at the span start, 1 at its end; clamped
-     */
     /** 从已有洞内坐标选最近点，避免以玻璃渐变进度误当最近距离。 */
     static BlockPos nearestInterior(BlockPos target, List<BlockPos> interior) {
         if (target == null || interior == null || interior.isEmpty()) return null;

@@ -9,24 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
- * 体积规划与校验器的种类契约（2026-11-15）。
- *
- * <h2>它防的两件事</h2>
- * <ol>
- *   <li><b>死种类复活</b>：{@code SHOULDER} 在 2026-11-15 被删除 ——
- *       路肩本来就不建（{@code SegmentPaver} 原文「Road shoulders are intentionally
- *       disabled」），校验端也把它排除，等于让 Planner 每站白算两侧各 5 列。
- *       若有人把它加回 {@code Kind}，本测试立刻变红。</li>
- *   <li><b>新增种类却不被认可</b>：往 {@code Kind} 里加一个新值但忘了在
- *       {@link FinalRoadStructureValidator#isRoadBodyVolume} 里表态，
- *       会让这类方块「算进体积却不参与校验」—— 属于静默漏检，比多算更危险。
- *       开关表达式是 exhaustive 的，漏写会编译失败；本测试再加一道运行期锚。</li>
- * </ol>
- *
- * <h2>为什么这条不变式重要</h2>
- * <p>{@code RoadConstructionVolumePlanner} 的唯一生产消费方就是本校验器。
- * 只要「产出的种类 ⊆ 校验认可的种类」，就没有「白算」；
- * 反之若产出方多算，就是纯浪费采样预算（路肩那个种类每站浪费 10 列）。</p>
+ * 核对规划器体积种类与最终校验器认可种类，保持完整路体检查并禁止恢复已停用的路肩体积。
  */
 class VolumeKindContractTest {
 

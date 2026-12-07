@@ -5,8 +5,6 @@
  */
 package net.shiroha233.roadweaver.runtime;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -15,9 +13,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.concurrent.AbstractExecutorService;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -39,9 +35,8 @@ public final class ThreadPoolManager {
         MAP_READ(2),
         STRUCTURE(4),
         COORDINATOR(5),
-        // Dedicated lane for the structure-snapshot predictions that road
-        // tasks synchronously wait on: a road worker occupying the shared
-        // pool's only worker must never also be owed a subtask from it.
+        // 结构快照预测使用独立通道，防止道路工作占满共享线程后等待排在同池的子任务。
+
         SNAPSHOT(6),
         PLANNING(10),
         COARSE(10),
@@ -188,12 +183,7 @@ public final class ThreadPoolManager {
         } finally { PoolRetirements.drain(); }
     }
 
-    /** 调整已有共享池但不取消已排队/运行工作；预检临时供给结束恢复配置预算。
- *
-     * Adjusts the existing shared worker pool without cancelling queued or
-     * running planning work. Chunky readiness uses this for a small temporary
-     * supply boost; ordinary runtime work returns it to the configured size.
-     */
+    /** 调整已有共享池但不取消已排队/运行工作；预检临时供给结束恢复配置预算。 */
     public static void setSharedRuntimeThreads(int requestedThreads) {
         try {
             synchronized (ThreadPoolManager.class) {
@@ -230,9 +220,8 @@ public final class ThreadPoolManager {
         int adaptive = Math.max(1, Math.min(boundedMaximum, adaptiveThreads));
         if (supplyThreads <= 0) return adaptive;
         int supply = Math.max(1, Math.min(boundedMaximum, supplyThreads));
-        // Chunky readiness is a guaranteed supply floor. Treating it as a cap
-        // can shrink the shared pool to one worker while that worker waits for
-        // a nested planning task, permanently stalling the final region.
+        // Chunky就绪需求是道路供给下限，不能当作线程上限把共享池压到单线程。
+
         return Math.max(adaptive, supply);
     }
 
@@ -251,27 +240,7 @@ public final class ThreadPoolManager {
     // ==================== 0.8.345：池子容量去抖 ====================
 
     /**
-     * 容量变更的稳定窗口。目标值需在这个时间内**保持不变**才真正应用到池子。
-     *
-     * <p>真机取证（20260911，玩家 12 核 / 9.6G 堆，4 小时单局）：
-     * RoadWeaver 自己的容量变更共 **14 次**（shared 7 + structure 7），
-     * 分布为 {@code 2->6}/{@code 2->10}/{@code 1->2} 各 2 次等，属<b>平稳</b>变化。</p>
-     *
-     * <p>⚠️ 更正：分析初期曾据一次错误的正则统计得出"3369 次抖动、3&harr;1 交替 1398 次"，
-     * 后经复核证伪 —— 那 3369 条里绝大多数是 **Streams mod 自己的**
-     * {@code Streams Reflowing runtime adaptive capacity changed} 日志，与 RoadWeaver 无关。
-     * 因此本去抖<b>不是</b>卡顿的主因修复，而是<b>防御性改进</b>：
-     * 每次变更都会 {@code prestartAllCoreThreads()}（重建全部核心线程）并写一条 INFO 日志，
-     * 而同秒内 shared 与 structure 会一起变（真机 22:04:46 可见），
-     * 短期内反复变仍会带来不必要的线程重建。</p>
-     *
-     * <p>真正的游玩期卡顿主因是<b>并发过高 + 堆打满</b>（9~12 路同时解析 5994 个 starts、
-     * 堆 9632MiB 打满导致 GC 频繁 → 单批从 1.2 秒退化到 35 秒），
-     * 由 {@code gameplayThreadCap}（0.8.344）与后续并发治理应对。</p>
-     *
-     * <p>去抖语义：<b>先记录意图，稳定满 {@link #CAPACITY_SETTLE_NANOS} 才生效</b>。
-     * 抖动期间保持当前容量不变，把短期反复变更收敛为一次。
-     * 窗口取 3 秒：远小于正常相位切换（数分钟），又能吃掉秒级抖动。</p>
+     * 目标容量连续稳定满窗口后调整线程池，收敛短期重复变更产生的线程启动与日志开销。
      */
     private static final long CAPACITY_SETTLE_NANOS = TimeUnit.SECONDS.toNanos(3);
 
@@ -289,9 +258,9 @@ public final class ThreadPoolManager {
     }
 
     /** 目标容量稳定足够久才应用变更，避免每次压力抖动都调整线程池。
- *
-     * @return true 表示这次变更应当真正应用（目标已稳定足够久）
-     */
+    *
+    * @return true 表示这次变更应当真正应用（目标已稳定足够久）
+    */
     private static boolean capacitySettled(AtomicLong pending, AtomicLong stableSince, int target) {
         long now = System.nanoTime();
         long previous = pending.get();
@@ -478,7 +447,7 @@ public final class ThreadPoolManager {
         return LifecycleCompletableTask.submit(roleExecutor(role), supplier);
     }
 
-    // ==================== Epoch ====================
+    // 任务代次。
 
     public static long currentEpoch() {
         return EPOCH.get();
@@ -864,13 +833,13 @@ public final class ThreadPoolManager {
 
         @Override
         public void shutdown() {
-            // A single role executor must never stop the whole pool system.
-            // Only the lifecycle hook onServerStopping() owns full shutdown.
+            // 单个角色执行器的关闭操作不能停止全部线程池，完整停机由生命周期入口负责。
+
         }
 
         @Override
         public List<Runnable> shutdownNow() {
-            // No-op for the same reason as shutdown().
+            // 角色视图的关闭操作同样不关闭底层池。
             return List.of();
         }
 

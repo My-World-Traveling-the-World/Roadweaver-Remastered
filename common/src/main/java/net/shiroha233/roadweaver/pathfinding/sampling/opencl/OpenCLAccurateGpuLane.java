@@ -23,12 +23,7 @@ final class OpenCLAccurateGpuLane {
         }
     }
 
-    /** 历史GPU路径只允许有限排队，避免设备空档与CPU回落相互放大；生产精确采样未启用此路径。
- *
-     * During startup/Chunky, keep one request queued for the GPU before
-     * diverting later work to CPU. This prevents CPU fallback from creating a
-     * visible GPU gap while still allowing one CPU request to run in parallel.
-     */
+    /** 历史GPU路径只允许有限排队，避免设备空档与CPU回落相互放大；生产精确采样未启用此路径。 */
     boolean tryAcquirePreferGpu() {
         if (permit.tryAcquire()) return true;
         if (!preferredWaiter.compareAndSet(false, true)) return false;

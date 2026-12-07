@@ -7,7 +7,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import java.util.List;
 import java.util.Set;
 
-/** Regression coverage for bounded, direction-aware fallback selection. */
+/** 验证有界且保持目标方向的候补连接选择。 */
 public final class ConnectionFallbackPolicyTest {
     private ConnectionFallbackPolicyTest() {
     }
@@ -34,8 +34,8 @@ public final class ConnectionFallbackPolicyTest {
         StructureConnection failed = connection(0, 0, 100, 0, ConnectionStatus.FAILED);
         List<StructureConnection> ranked = ConnectionFallbackService.rankCandidates(
                 failed,
-                // Candidate at (80,20) remains on the failed target side;
-                // candidate at (200,100) points away and must be rejected.
+                // 候选(80,20)仍朝向原失败目标。
+                // 候选(200,100)背离目标，应被排除。
                 List.of(pos(80, 0), pos(200, 100)),
                 Set.of(PlanningUtils.pos2dKey(pos(-100, 0))),
                 List.of(support(0, 0, -100, 0)),

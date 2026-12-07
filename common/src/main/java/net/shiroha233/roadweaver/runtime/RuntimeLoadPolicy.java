@@ -5,8 +5,6 @@
  */
 package net.shiroha233.roadweaver.runtime;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -86,23 +84,7 @@ public final class RuntimeLoadPolicy {
     private static volatile boolean mapScreenOpen = false;
 
     /**
-     * 0.8.348：**任意客户端界面**是否打开（背包 / ESC / 熔炉 / 工作台 / 设置 …）。
-     *
-     * <p>真机取证（20260912 夜 23:26 会话）：玩家开背包 / ESC / 改设置时卡顿被日志证实 ——
-     * {@code 23:34:05} 首次 {@code Saving and pausing} 后，&gt;3 秒日志静默由暂停前的 <b>4 次</b>
-     * 暴增到 <b>15+ 次</b>；且 {@code RW-CoarseTile} 仍每 5~6 秒输出
-     * {@code phase=GAMEPLAY_ACTIVE} 直到 {@code 23:38:07}。</p>
-     *
-     * <p><b>根因</b>：开 GUI 是**纯客户端行为**，不发任何服务端交互包，因此
-     * {@code PlayerChunkPriorityGuard.markInteraction()} 不被调用（其唯一入口是
-     * {@code ServerPlayInteractionPriorityMixin} 注入的 5 个服务端包：挖掘/放置/使用/攻击/交互方块），
-     * 加上开 GUI 时玩家位置不变，{@code INTERACTION_ACTIVE} 与 {@code RuntimePlayerActivity}
-     * 两个信号都不亮 → 相位被误判；而 0.8.344 的地图闸只由 {@code RoadMapScreen} 设置，
-     * 覆盖不到背包/ESC/熔炉/工作台。</p>
-     *
-     * <p><b>注意</b>：真机日志显示卡顿时预算**已经是** {@code budget=1/1 pressure=HIGH}
-     * （即"压到最小并发 + 拉长间隔"这套节流已完全生效却仍然卡），因此本闸采用与地图一致的
-     * **彻底暂停**，而不是再调小预算。</p>
+     * 客户端界面状态由独立信号上报，供运行期粗采样让路；打开界面未必产生服务端交互包。
      */
     private static volatile boolean guiScreenOpen = false;
 
@@ -198,9 +180,9 @@ public final class RuntimeLoadPolicy {
         RECOVERY
     }
 
-    /** Chunky owns the machine during its exclusive generation phase.
-     * 非独占的 Chunky 运行(CHUNKY_ACTIVE,无 exclusive)不再全停 GPU 粗采样,
-     * 改由 RuntimeCoarseGpuBudget 的"压到 1"预算限流(四态策略 · 状态 3)。 */
+    /**
+     * Chunky独占生成期间暂停粗采样，非独占阶段由运行期GPU预算限制并发。
+     */
     public static boolean shouldPauseOpenClCoarseSampling() {
         return chunkyExclusiveActive;
     }
@@ -292,12 +274,7 @@ public final class RuntimeLoadPolicy {
         return ThreadPoolManager.maxRuntimeRoadThreads();
     }
 
-    /** Chunky预检在实际任务启动前允许有限规划供给，不可当作无界普通后台工作。
- *
-     * A manual Chunky request may need a narrow planning safety band before
-     * generation can begin. This is not normal background work: it has no
-     * active Chunky task yet and must finish before that task can start.
-     */
+    /** Chunky预检在实际任务启动前允许有限规划供给，不可当作无界普通后台工作。 */
     public static void setChunkyPreflightActive(boolean active) {
         chunkyPreflightActive = active;
         if (!active) {
@@ -319,7 +296,7 @@ public final class RuntimeLoadPolicy {
     // ─────────────────── chunkyExclusiveActive 看门狗（审计 P1-3）───────────────────
     //
     // 问题：chunkyExclusiveActive 由外部反射设置
-    // （RoadPlanningReadinessIndex.setChunkyExclusiveActive ← plaincraft-chunky-autogen），
+    // 就绪索引向Chunky自动生成模块传递独占预生成状态。
     // 但**清除路径只有停服/重载世界**（RoadGenerationService:106/153）。
     // Chunky 异常退出而未回调 → 标志永久残留 true。
     //
@@ -402,11 +379,7 @@ public final class RuntimeLoadPolicy {
         return InitialGenManager.isActive() || chunkyPreflightActive;
     }
 
-    /** Chunky预检保持开局质量，但只在真实生成尚未开始时使用该工作档。
- *
-     * Chunky preflight must use the same planning-quality path as initial
-     * generation, but only before a real Chunky task has started.
-     */
+    /** 查询Chunky前置独占阶段的活动状态。 */
     public static boolean isChunkyPreflightActive() {
         return chunkyPreflightActive;
     }
@@ -471,7 +444,7 @@ public final class RuntimeLoadPolicy {
         return acquireCoarseUnit(initialGeneration, () -> false);
     }
 
-    /** 共用已有粗采样计数，精确采样不能再另开一份预算绕过并发上限。 */
+    /** 子任务按提交方角色让路，不能因落在 INITIAL 池就丢失地图读取的界面豁免。 */
     public static boolean acquireCoarseUnit(boolean initialGeneration,
                                              java.util.function.BooleanSupplier cancelled) {
         return acquireCoarseUnit(initialGeneration, cancelled, ThreadPoolManager.currentTaskRole());
@@ -582,11 +555,8 @@ public final class RuntimeLoadPolicy {
         if (isScreenPauseActive()) {
             return clampGameplayThreadCap(2);
         }
-        // Ordinary gameplay protection takes precedence over external
-        // recommendations. Movement/interactions hold exactly two workers:
-        // one for the road task and one for its nested planning/snapshot
-        // subtask — a single worker would block forever waiting for a
-        // subtask it can never schedule while the player is moving.
+        // 玩家移动或交互期间保证道路工作与其嵌套规划各有一个执行位，避免单线程等待自身排队的子任务。
+
         // 四态 · GAMEPLAY_ACTIVE:道路 worker 默认 2(死锁下限);更高压力
         // (HyperSpeed CPU 保护)已在上方降为 1。
         if (INTERACTION_ACTIVE.invoke() || RuntimePlayerActivity.isActive()) {
@@ -788,9 +758,8 @@ public final class RuntimeLoadPolicy {
     }
 
     private static void beforeMapUnit(java.util.function.BooleanSupplier cancelled) {
-        // Chunky pregeneration still needs road planning to produce ready-ahead
-        // regions. Never park forever here: yield briefly instead of starving
-        // the road coordinator that Chunky is waiting on.
+        // Chunky仍依赖道路向前补充就绪区域，此处短暂让出执行，避免双方互相等待。
+
         if (chunkyPreflightActive) return;
         if (chunkyExclusiveActive || CHUNKY_ACTIVE.invoke()) {
             cancelIfStopping();
@@ -849,10 +818,9 @@ public final class RuntimeLoadPolicy {
             // 【为什么删掉 ROAD_COORDINATOR_LANES 咨询】
             // 它的 recommendedRoadPlanningLanes 无条件把 critical/pressured 映射为 1，
             // 且**完全不引用 roadReadinessPreflightActive**：
-            //     if (pressure.critical)  return 1;
-            //     if (pressure.pressured) return 1;
+
             // 而预热期「有压力」是必然的（全体满负荷干活），于是
-            //     min(heapCap, min(8, 1)) = 1
+
             // ⇒ 派发循环每 tick 只推 1 个 region ⇒ 3190 个 region 永远做不完。
             // 真机日志印证：ready 每次都只涨 1~5 个，queued 长期钉在 511。
             //

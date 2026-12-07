@@ -34,7 +34,7 @@ public final class AccuratePathHeightResolver {
         return resolve(path, terrain, sampler, false);
     }
 
-    /** 走廊中心还未加密时必须按真实距离限坡；不能把采样精度误当最终站距。 */
+    /** 由生成入口收集耗时，采样层不反向依赖调度或日志。 */
     public static List<BlockPos> resolve(List<BlockPos> path, PathTerrainField terrain,
             AccurateHeightSampler sampler, boolean sparsePath) {
         return resolve(path, terrain, sampler, sparsePath, null, null);
@@ -59,11 +59,8 @@ public final class AccuratePathHeightResolver {
                 ? Map.of()
                 : sampler.sampleByChunk(missing);
 
-        // Preserve a sustained lower profile emitted by the coarse terrain
-        // mode precheck. A single lowered point is never trusted; at least
-        // three consecutive tunnel-hint stations are required. This prevents
-        // an exact terrain refresh from lifting a planned mountain tunnel back
-        // onto the surface while still discarding accidental one-point drops.
+        // 保留粗规划连续至少三站的隧道下沉提示，避免精采把既定穿山洞重新抬回山面；孤立低点仍丢弃。
+
         int[] exactHeights = new int[path.size()];
         boolean[] tunnelHints = new boolean[path.size()];
         boolean[] wet = new boolean[path.size()];

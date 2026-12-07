@@ -1,79 +1,28 @@
 /* 文件职责：规划范围计算 —— 候选边界扩展、边长上限、矩形相交判定。 */
 package net.shiroha233.roadweaver.planning;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps;
-import net.shiroha233.roadweaver.pathlogic.structures.PrepareTiming;
-import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.core.model.ConnectionStatus;
-import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadSpan;
-import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.core.model.StructureInfo;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.generation.IdleRoadGenerationService;
 import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
-import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.path.SharedEndpointPathReuse;
-import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingActivities;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingBounds;
-import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
-import net.shiroha233.roadweaver.network.ServerMapPlanningActivityBridge;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.search.StructureIndexService;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
-import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.util.ComputeService;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 
-// 仍留在同包其它类里的常量与工具。
-import static net.shiroha233.roadweaver.planning.RoadPlanningService.*;
-import static net.shiroha233.roadweaver.planning.AsyncPlanningOps.*;
-import static net.shiroha233.roadweaver.planning.ConflictWindowOps.*;
-
-/**
- * 规划范围计算。
- *
- * <h2>为什么范围要「扩展」而不是直接用连接矩形</h2>
- * <p>路在两点之间往往要绕行（地形、避让、既有路网），所以规划范围必须比
- * 两点的包围盒<b>大一圈</b>（{@code expandedRuntimeCandidateBounds}）。
- * 扩得太小 ⇒ A* 在边界上被迫回头，走出 U 形；扩得太大 ⇒ 白算。
- * {@code configuredPlanMaxEdgeLenBlocks} 是那条上限。</p>
- *
- * <h2>★ 相交判定要按「边」而不是按「包含」</h2>
- * <p>{@code edgeTouchesRect} 处理的是「路径擦过矩形边界」的情形。
- * 只判点是否在矩形内，会漏掉正好压在边界上的路径。</p>
- *
- * <p>本类是从 2204 行的 {@code RoadPlanningService} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
- */
+/** 管理规划边界、范围标记与生命周期重置。 */
 public final class PlanningBoundsOps {
     public static boolean containsAllPaths(
             List<StructureConnection> connections,
@@ -208,7 +157,7 @@ public final class PlanningBoundsOps {
         if (level == null || result == null) return;
         for (StructureConnection removed : result.removed()) {
             MapPatchService.publishConnectionRemoval(level, removed);
-            LOGGER.info("【已移除冗余待处理拓扑边】 " + "RoadWeaver pruned redundant pending topology edge: {} -> {} status={}",
+            RoadPlanningService.LOGGER.info("【已移除冗余待处理拓扑边】 " + "RoadWeaver pruned redundant pending topology edge: {} -> {} status={}",
                     removed.from(), removed.to(), removed.status());
         }
         for (StructureConnection added : result.added()) {
@@ -238,7 +187,7 @@ public final class PlanningBoundsOps {
                                 level, result.paths()))
                 .exceptionally(failure -> {
                     if (ThreadPoolManager.isEpoch(epoch)) {
-                        LOGGER.error("【地形或路径走廊结构准备失败】 " + "RoadWeaver terrain or path-corridor structure preparation failed", failure);
+                        RoadPlanningService.LOGGER.error("【地形或路径走廊结构准备失败】 " + "RoadWeaver terrain or path-corridor structure preparation failed", failure);
                     }
                     return null;
                 });
@@ -256,8 +205,9 @@ public final class PlanningBoundsOps {
                 connections, epoch, null, false);
     }
 
-    /** 准备快照后的地形规划保留核心与尾段分别计时，不改变规划调用与结果。
- *
+    /**
+     * 复用已准备的快照规划地形，并完成过滤、端点共享和缓存交付。
+     *
      * @param partsOut 可选，长度 ≥2 的 long[]：{@code [0]=coreNanos}（{@code TERRAIN_PLANNING.plan} 本体）、
      *                 {@code [1]=tailNanos}（过滤 + 共享端点复用 + 缓存登记）。0.9.038 只读观测。
      */
@@ -284,7 +234,7 @@ public final class PlanningBoundsOps {
                 captureInitialSolve ? RoadTerrainPlanningPort.InitialSolvePass.CAPTURE
                         : RoadTerrainPlanningPort.InitialSolvePass.NONE);
         long phaseStartedAt = System.nanoTime();
-        RoadTerrainPlanningPort.Result result = TERRAIN_PLANNING.plan(request);
+        RoadTerrainPlanningPort.Result result = RoadPlanningService.TERRAIN_PLANNING.plan(request);
         if (partsOut != null && partsOut.length > 0) {
             partsOut[0] = System.nanoTime() - phaseStartedAt;
         }
@@ -389,9 +339,7 @@ public final class PlanningBoundsOps {
     }
 
     public static void resetAll() {
-        ROAD_BACKFILL_PLAN_TILES.clear();
-        PLANNING_TILES.clear();
-        PROTECTED_GAP_HINTS.clear();
+        PlanningWorkState.clearAll();
         AutomaticPlanningSamplingActivities.clearAll();
     }
 }

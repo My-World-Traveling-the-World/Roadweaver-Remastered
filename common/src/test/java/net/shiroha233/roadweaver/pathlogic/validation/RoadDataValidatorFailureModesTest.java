@@ -186,7 +186,7 @@ class RoadDataValidatorFailureModesTest {
         RoadData built = withSegments(base, base.roadSegmentList(), base.targetY(), null);
 
         // ★ 2026-11-15 实测结论：`RoadData` 的构造器第一行就是
-        //     spans = List.copyOf(spans == null ? List.of() : spans);
+        // 跨度列表会冻结，空引用归一为空列表。
         //   ⇒ 通过公开构造函数**造不出** spans() == null 的 RoadData。
         //   所以校验器里的 `if (road.spans() == null) return failure("null-spans", ...)`
         //   是一条**不可达的防御分支**（防的是序列化/反射等旁路），不是可触发规则。

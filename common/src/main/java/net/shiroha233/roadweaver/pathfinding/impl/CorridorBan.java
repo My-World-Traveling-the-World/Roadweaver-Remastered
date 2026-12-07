@@ -84,9 +84,6 @@ public final class CorridorBan {
         }
     }
 
-
-
-
     /** 升序排列的量化格 key（{@code cx} 在高 32 位、{@code cz} 在低 32 位）。 */
     private final long[] cells;
     private final List<BoundingBox> boxes;

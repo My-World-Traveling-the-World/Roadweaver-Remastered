@@ -63,13 +63,13 @@ public final class RouteCodecTest {
         System.out.println("\n全部通过（" + checks + " 项）");
     }
 
-    /** Codec → JSON。 */
+    /** 编解码结果写入JSON。 */
     private static JsonElement encode(PlayerRoute r) {
         return PlayerRoute.CODEC.encodeStart(JsonOps.INSTANCE, r)
                 .getOrThrow(err -> new AssertionError("encode failed: " + err));
     }
 
-    /** JSON → Codec。 */
+    /** 从JSON读取编解码结果。 */
     private static PlayerRoute decode(JsonElement e) {
         return PlayerRoute.CODEC.parse(JsonOps.INSTANCE, e)
                 .getOrThrow(err -> new AssertionError("decode failed: " + err));

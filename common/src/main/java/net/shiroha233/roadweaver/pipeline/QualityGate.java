@@ -8,26 +8,7 @@ import net.shiroha233.roadweaver.topology.RoadNode;
 import net.shiroha233.roadweaver.topology.TopologyPlan;
 
 /**
- * 质量门。
- *
- * <h2>为什么必须有它</h2>
- * <p>旧实现 {@code RoadQualityMetrics} 的 javadoc 已经写着
- * 「every number on it is a regression guard」，但那些数字<b>只打日志、从不参与决策</b>。
- * 后果是真机实测出来的：{@code fine regenerate}（step=2 整条重跑）把 17 条路里的
- * <b>8 条变长</b>（最多 +42.7%）、<b>9 条 {@code dupXz} 增加</b>（最多 2 → 18），
- * 而它<b>无条件接受</b>了全部结果。</p>
- *
- * <p>质量门的作用就是把「已经算好的指标」接到「接受 / 回退」上：
- * 任何一步产物如果比输入更差，就拒绝它、保留上一版，并打出拒绝原因。</p>
- *
- * <h2>判据</h2>
- * <ul>
- *   <li><b>连通性</b>：不许有孤立节点（除非显式允许）</li>
- *   <li><b>绕行比</b>：加权 {@code Σ测地 / Σ直线} 不得超过阈值</li>
- *   <li><b>曲率</b>：每条边平滑后曲率不得高于平滑前（弹性带不该把路弄更弯）</li>
- *   <li><b>端点</b>：每条曲线的两端必须等于节点坐标（否则接不上）</li>
- * </ul>
- *
+ * 比较候选的连通性、加权绕行比、曲率变化和端点一致性，返回接受或拒绝原因。
  * @see RoadNetworkPlan
  */
 public final class QualityGate {

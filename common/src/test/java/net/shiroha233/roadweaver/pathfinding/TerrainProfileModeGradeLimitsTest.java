@@ -9,20 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/**
- * Pins the grading semantics of every TerrainProfileMode. Defaults asserted
- * here match TerrainProfileConfig (plain cut/fill 5/2, mountain 3/1) and
- * PlanningConfig (overburden 8, tunnelMinRun 3) so any drift in the
- * mode-to-decision wiring fails loudly.
- *
- * <p>Expected matrix (audit item: AUTO/BALANCED were merged into AUTO):
- * <ul>
- *   <li>AUTO = balanced baseline (5/2 plain, 3/1 mountain)</li>
- *   <li>TUNNEL_FIRST: cut min(3, x), fill unchanged</li>
- *   <li>BRIDGE_FIRST: fill min(1, x), cut unchanged, bridge depth ignored</li>
- *   <li>LIGHT_CUT: cut min(3, x) AND fill min(1, x), no search change</li>
- * </ul>
- */
+/** 覆盖各地形倾向的高程预算与实际接线。 */
 final class TerrainProfileModeGradeLimitsTest {
 
     private static PlanningConfig planning() {

@@ -1,48 +1,25 @@
 /* 文件职责：结构相交修复 —— 判断路切进建筑后怎么改线，改不动就保持原样。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.PriorityQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
 import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
 
 // 仍留在其它同包类里的常量、代价函数与工具（包内可见）。
 import static net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.*;
-import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
-import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningCollisionBox;
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.describePlanningCollision;
 import static net.shiroha233.roadweaver.planning.terrain.SearchBudgetPolicy.*;
 import static net.shiroha233.roadweaver.planning.terrain.RepairAcceptance.*;
-import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
 
 /**
  * 结构相交修复。
@@ -64,10 +41,9 @@ import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
  * （没有候选 / 候选绕太远 / 候选自己又撞上别的）。这条日志是唯一能事后
  * 判断「是这个策略太保守，还是这个地形真的没解」的证据。</p>
  *
- * <p>本类是从 2193 行的 {@code AccurateGradeRepairPlanner} 里<b>纯搬迁</b>出来的，
- * 判据、净空阈值与回退语义一字未改（含缩进）。</p>
  */
 public final class StructureRepair {
+    /** 对实物建筑碰撞逐个执行局部绕行。 */
     public static List<BlockPos> repairStructureIntersections(List<BlockPos> accuratePath,
                                                                 ServerLevel level,
                                                                 AccurateHeightSampler sampler,
@@ -77,12 +53,6 @@ public final class StructureRepair {
                 accuratePath, level, sampler, config, connection, STRUCTURE_SEARCH_MARGIN_BLOCKS);
     }
 
-    /** 精确结构修复只处理首个冲突附近窗口，由调用方控制横向预算，不全路重搜。
- *
-     * Repairs only the window around the first exact structure conflict. The
-     * caller controls the lateral detour allowance; this never re-plans the
-     * full endpoint-to-endpoint connection.
-     */
     public static List<BlockPos> repairStructureIntersections(List<BlockPos> accuratePath,
                                                                 ServerLevel level,
                                                                 AccurateHeightSampler sampler,
@@ -93,12 +63,7 @@ public final class StructureRepair {
                 localDetourBlocks, STRUCTURE_AHEAD_CLEARANCE_BLOCKS);
     }
 
-    /** 最终建筑精修允许贴近真实轮廓，路面本体仍不得进入解码建筑列。
- *
-     * Final building-only precision pass.  The search stays local to the
-     * conflicting building but permits grazing its real footprint; only the
-     * actual road corridor may not overlap decoded template blocks.
-     */
+    /** 最终建筑精修允许贴近真实轮廓，路面本体仍不得进入解码建筑列。 */
     public static List<BlockPos> repairStructureIntersectionsAtExactClearance(
             List<BlockPos> accuratePath,
             ServerLevel level,
@@ -117,13 +82,7 @@ public final class StructureRepair {
                                               String lastRejectionReason) {
     }
 
-    /** 返回无法绕行的冲突中心，避免同冲突在每个半径重复无效尝试。
- *
-     * Same as {@link #repairStructureIntersectionsAtExactClearance} but also
-     * reports the conflict centre that could not be rerouted, so callers can
-     * stop escalating the detour radius when the same conflict already failed
-     * at a smaller radius.
-     */
+    /** 返回无法绕行的冲突中心，避免同冲突在每个半径重复无效尝试。 */
     public static ExactStructureRepairOutcome repairStructureIntersectionsAtExactClearanceDetailed(
             List<BlockPos> accuratePath,
             ServerLevel level,
@@ -165,21 +124,17 @@ public final class StructureRepair {
         if (accuratePath == null || accuratePath.size() < 3 || level == null
                 || sampler == null || config == null || connection == null) return accuratePath;
 
-        // Exact building repair still has to reserve the complete road body.
-        // A centre-line-only A* result can look clear while its five-block
-        // road edge clips the building on a bend.
+        // 结构绕行预留完整路幅，弯道中心线通过仍可能使外侧路面碰到建筑。
+
         int roadBodyRadius = roadBodyRadius();
         int collisionClearance = structureClearance > 0
                 ? structureClearance : roadBodyRadius;
         List<BlockPos> working = new ArrayList<>(accuratePath);
         int repaired = 0;
-        // The exact-clearance entry point passes zero to avoid adding an
-        // artificial collision margin, but the snapshot still has to index
-        // structures throughout the complete local detour window.  Without
-        // this, a valid bend that crosses into the neighbouring chunk cannot
-        // see the same building and is incorrectly accepted or rejected.
-        // Snapshot expansion is a physical road-width margin. The local
-        // terrain search radius is independent and must not enlarge buildings.
+        // 精确碰撞入口以零额外边距查询，但结构快照仍须覆盖完整绕行窗口，以识别邻块中的同一建筑。
+
+        // 快照仅按物理路幅扩展；地形搜索半径独立于建筑碰撞范围。
+
         int snapshotRadius = Math.max(0, roadBodyRadius());
         while (repaired < MAX_STRUCTURE_REPAIRS) {
             Violation conflict;
@@ -190,9 +145,8 @@ public final class StructureRepair {
             }
             if (conflict == null) break;
 
-            // The route snapshot may cover the original corridor but not every
-            // chunk in this conflict-centered repair circle. Resolve the circle
-            // before A* so unknown neighboring chunks do not all look blocked.
+            // 原走廊快照可能未覆盖整个修复圆，先解析邻块结构再寻路，避免把缺样区一律视为受阻。
+
             BlockPos localCenter = conflictCenter(working, conflict);
             if (localCenter != null && localDetourBlocks > 0) {
                 awaitLocalStructureCircle(level, connection, localCenter, localDetourBlocks);
@@ -232,18 +186,14 @@ public final class StructureRepair {
                         (conflictPos.getY() + conflictEnd.getY()) / 2,
                         (conflictPos.getZ() + conflictEnd.getZ()) / 2);
                 conflictDetail = describePlanningCollision(conflictPos, conflictEnd);
-                // The 100-block value is only the terrain sampling/search
-                // radius. Building collision remains limited to the actual
-                // road body width so nearby but non-touching structures do
-                // not incorrectly block a valid edge-grazing detour.
+                // 一百格仅决定地形搜索范围；建筑碰撞仍按实际路体宽度判定。
+
                 BoundingBox conflictBox = planningCollisionBox(
                         conflictPos, collisionClearance);
 
                 accepted = false;
-                // Try several endpoint-preserving slices. A single slice can
-                // fail when the conflict is close to a route endpoint or when
-                // its snapped grid point falls inside the protected box.
-                // Every slice remains bounded by the same local detour radius.
+                // 尝试多组保留端点的有界切片，覆盖冲突靠近路端及吸附点落入保护框的情况。
+
                 for (RepairSlice slice : repairSlices) {
                     List<BlockPos> slicePath = slice.path();
                     candidate = findLocalRoute(slicePath, sampler, config,
@@ -403,12 +353,7 @@ public final class StructureRepair {
         return "rejected_by_acceptance_policy";
     }
 
-    /** 无XZ替代路时只在有界窗口调整Y且保留端点，不能以全路降高掩盖失败。
- *
-     * Force a local, endpoint-preserving height profile when no alternate X/Z
-     * route can be found.  The caller has already bounded the input to the
-     * height-repair window; only Y values are changed here.
-     */
+    /** 对局部高度窗口做连续平滑，保留可用端点。 */
     public static List<BlockPos> forceSmoothHeightWindow(List<BlockPos> original) {
         if (original == null || original.size() < 3) return null;
         int size = original.size();
@@ -432,9 +377,8 @@ public final class StructureRepair {
             heights[i] = (int) Math.round(startY + (endY - startY) * ratio);
         }
 
-        // Project the interpolated profile onto the one-block grade limit.
-        // Repeating both directions keeps the correction local while
-        // preserving the two endpoint heights whenever they are feasible.
+        // 双向投影插值剖面到一格坡限，在可行时保持两端高度并让修正局部收敛。
+
         for (int pass = 0; pass < 4; pass++) {
             for (int i = 1; i < size - 1; i++) {
                 int limit = Math.max(0, (int) Math.floor(
@@ -479,10 +423,8 @@ public final class StructureRepair {
 
     public static int roadBodyRadius() {
         int width = Math.max(1, ConfigService.get().roadAppearance().roadWidth());
-        // PathPostProcessor rasterizes the complete width around the centerline.
-        // Use the ceiling of the half-width so the far edge of even-width roads
-        // is protected as well; this is a collision radius, not extra building
-        // padding and remains independent from the 100-block terrain window.
+        // 碰撞半径取半路宽向上整，覆盖偶数宽度的远侧路缘，并与地形窗口独立。
+
         return Math.max(0, (int) Math.ceil(width / 2.0D));
     }
 }

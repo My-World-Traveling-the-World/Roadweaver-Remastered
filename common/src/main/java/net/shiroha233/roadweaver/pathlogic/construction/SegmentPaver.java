@@ -1,8 +1,6 @@
 /* 文件职责：铺设道路段的基础路面。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.minecraft.core.BlockPos;
@@ -31,8 +29,6 @@ import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelClearLedger;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
 
 /**
  * 路面铺设器
@@ -307,11 +303,8 @@ public final class SegmentPaver {
                 logSkippedStation(road, segmentIndex, preparation.reason(),
                         preparation.position(), preparation.depth());
                 if (refusalOut != null) refusalOut.put(segmentIndex, preparation.reason());
-                // Planning normally lowers or smooths these before the road
-                // reaches worldgen. If terrain changed after planning and the
-                // remaining fill is still too deep, report a real construction
-                // failure so the route cannot enter the completion ledger
-                // while this station is still unbuilt.
+                // 规划后地形变化若仍造成过深填方，应返回真实施工失败，保证完工账与实际铺面一致。
+
                 if ("fill-too-deep".equals(preparation.reason())
                         || "fill-too-deep-center".equals(preparation.reason())) {
                     LOGGER.warn("【地形施工深度不安全，拒绝该缺口】 " + "RoadWeaver rejected terrain construction gap road={} segment={} pos={} depth={}",
@@ -342,9 +335,8 @@ public final class SegmentPaver {
                 continue;
             }
 
-            // A route-level collision is handled by planning.  This is only a
-            // last-resort block guard: do not delete a block entity, a huge
-            // tree, or sanctuary material while a route is being rebuilt.
+            // 规划处理整路碰撞，此处逐块保护方块实体、巨树和保护材料，供重铺时兜底。
+
             //
             // 0.9.033（O-14）：原来把「路面格受保护」与「路面**下一格**受保护」并成一个
             // 条件、两种都 continue —— 路面下只要有一个方块实体（isProtectedState 覆盖
@@ -428,11 +420,8 @@ public final class SegmentPaver {
                             !grade.preserveTunnelGrade(), tunnelBody);
                     noteClear(tunnelScope, tunnelBody);
                 }
-                // A road block with exactly one cell of air under it is a lip over nothing: the edge of the
-                // road hangs, and from the side it reads as a floating slab. Support it with the road's own
-                // material. Only a one-cell pocket over solid ground qualifies, so this cannot cut a slope,
-                // cannot fill a river and cannot build the parallel strips that made the old shoulder
-                // grading a dead end.
+                // 仅用道路材质支撑下方有实地的一格空腔，消除悬空薄边，避免向河道或长坡扩展填方。
+
                 BlockPos under = pos.below(2);
                 if (columnAction == ColumnAction.PAVE_NORMAL && !directCrossing && !grade.preserveTunnelGrade()
                         && world.getBlockState(pos.below()).blocksMotion()
@@ -468,9 +457,8 @@ public final class SegmentPaver {
                     segmentIndex, tunnelTransitions, positions.get(firstTunnelTransition).atY(heights[firstTunnelTransition]),
                     diagonal[firstTunnelTransition]);
         }
-        // Road shoulders are intentionally disabled. Keep the planned road
-        // grade and footprint only; extending side columns caused unwanted
-        // parallel fill/cut strips on steep terrain.
+        // 路肩扩展保持关闭，按规划路幅铺筑，避免陡地两侧出现平行挖填条带。
+
         // 0.9.065：一段隧道一行 —— 在它的最后一站铺完之后打 [TUNNEL-CLEAR]。
         if (tunnelScope != null && segmentIndex >= tunnelScope.spanLast()) {
             TunnelClearLedger.report(tunnelScope);

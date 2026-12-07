@@ -1,8 +1,6 @@
 /* 文件职责：在网格上解 Eikonal 方程 |∇T| = 1/c，得到从源点出发的到达时间场。 */
 package net.shiroha233.roadweaver.metric;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import java.util.Arrays;
 
 import org.slf4j.Logger;

@@ -49,13 +49,12 @@ public final class LoadingGenerationOverlayRenderer {
     private static final int TEXT_MUTED = 0xFF8D97A6;
     private static final int TEXT_ACCENT = 0xFF8CE0FF;
     private static final int TEXT_FALLBACK = 0xFFFFB86B;
-    private static final int THEME = 0xFFD8C9A0;          // sand-white
-    private static final int THEME_DIM = 0xFF6E6450;      // unlit line-art
+    private static final int THEME = 0xFFD8C9A0;          // 沙白色
+    private static final int THEME_DIM = 0xFF6E6450;      // 未点亮的线稿
     private static final int STEP_DONE = 0xFF7FD07F;
     private static final int STEP_PENDING = 0xFF5A6472;
-    // Opaque on purpose (same as the wall card): the vanilla loading screen draws its own centred
-    // percentage, and a translucent band let that box bleed through the road artwork - it read as
-    // a second, contradictory progress number.
+    // 加载卡片采用不透明底色，遮住原版中央百分比，避免出现两个矛盾进度。
+
     private static final int BAND_BG = 0xFF101622;
     private static final int ROAD_LIT = 0xFFF0E6CC;
     private static final int DOT_LIT = 0xFFFFF3C0;

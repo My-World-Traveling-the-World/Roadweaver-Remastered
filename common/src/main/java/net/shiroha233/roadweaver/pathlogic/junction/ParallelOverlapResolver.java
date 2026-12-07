@@ -1,11 +1,8 @@
 /* 文件职责：并行走廊重叠的消解与改道 —— 只判「并排了没」并给出改道方案。 */
 package net.shiroha233.roadweaver.pathlogic.junction;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.shiroha233.roadweaver.postprocess.JunctionConnector;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
-import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
@@ -16,57 +13,19 @@ import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.generation.RoadGenerationService;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.RoadSnapService;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
 
-// 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.*;
 
-/**
- * 并行走廊重叠消解与改道。
- *
- * <h2>它在解决什么</h2>
- * <p>两条路各走各的都合法，但**并排走 20 格以上**就是观感灾难 —— 玩家会看到
- * 两条几乎平行的路。所以要把其中一条改道让开。</p>
- *
- * <h2>★ 判定分三步，缺一不可</h2>
- * <ol>
- *   <li>{@code boxMayOverlap} —— 包围盒预筛（便宜，先排掉大部分）；</li>
- *   <li>{@code resolveParallelOverlaps} —— 真判「并排长度是否超阈值」；</li>
- *   <li>{@code rerouteAvoiding} —— 给被选中的那条算出改道方案。</li>
- * </ol>
- * <p>顺序不能颠倒：先改道再判定等于每题都跑最贵的 A*。</p>
- *
- * <h2>★ 0.9.018 已修的四个问题（别再引入）</h2>
- * <ol>
- *   <li>改道 attempt2 曾拿**自己旧引用**当 owner ⇒ 必然误判并排 + braidPairs 虚高；</li>
- *   <li>提交阶段「不合格退回原路」曾退回**改道后**的路（兜底对象错）；</li>
- *   <li>禁令曾靠 CorridorBan ThreadLocal 传递，链路脆弱；</li>
- *   <li>corridorBan 在 GradientDescentPathfinder 里曾有 0 处引用 ⇒ 算法落到 GD 时
- *       改道**静默失效**（表现为 braidRejected 偏高）。</li>
- * </ol>
- * <p>本类是从 1148 行的 {@code ExistingRoadJunctionService} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
- */
+/** 识别并排走廊并尝试局部改线，保留原始连接所有者身份。 */
 public final class ParallelOverlapResolver {
     static BraidPrecheck resolveParallelOverlaps(ServerLevel level,
                                                          List<RoadData> batch,
@@ -235,7 +194,7 @@ public final class ParallelOverlapResolver {
                 () -> RoadGenerationService.regenerateRoadWithoutPersist(level, connection));
         if (candidate == null || candidate.roadSegmentList() == null) {
             // 0.9.028：这一支原来是**静默**返回 null，调用方只会打一句
-            // `braid reroute rejected … kept original`，看不出是「A* 无解」还是别的门拦的。
+            // 区分寻路无解与其它候选拒绝原因。
             LOGGER.info("【并行道路改线未产生候选】 " + "RoadWeaver braid reroute null-candidate primary={} secondary={} "
                             + "banCells={} radius={} primaryRange={}..{}",
                     RoadShardStorage.computeFingerprint(primary),
@@ -300,6 +259,10 @@ public final class ParallelOverlapResolver {
         BlockPos from = first == null ? null : first.middlePos();
         BlockPos to = last == null ? null : last.middlePos();
         if (from == null || to == null || from.equals(to)) return null;
+        if (road.hasOwnerPair()) {
+            from = PlanningUtils.posFrom2dKey(road.ownerA2dKey());
+            to = PlanningUtils.posFrom2dKey(road.ownerB2dKey());
+        }
         return new StructureConnection(from, to, ConnectionStatus.PLANNED);
     }
 
@@ -354,9 +317,7 @@ public final class ParallelOverlapResolver {
                 // 被 secondary 自带的同名 span 整个压住，施工照旧按隧道挖，复用失效。
                 //
                 // 真机取证（存档 20260911 00_08，端点 (97,281)）：
-                //   merge refine timing: index=9 owners=-2061584301600 -> 416611827993
-                //                        repairMs=9149 nodes=1138 -> -1   (refinedHeight == null)
-                //   discarded parallel junction rewrite ...
+
                 //   兜底确实补上了复用：NETWORK_REUSE (69,109,253)->(95,95,280) idx 1132..1182
                 //   但同一区间还压着 TUNNEL (69,110,252)->(96,94,280) idx 1131..1183，
                 //   两者几乎逐格重叠 —— 该 TUNNEL 在最终存档里仍在，复用被它盖住。

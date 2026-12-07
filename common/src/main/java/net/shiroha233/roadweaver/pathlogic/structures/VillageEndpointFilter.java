@@ -1,8 +1,6 @@
 /* 文件职责：过滤村庄包围盒内的未知端点连接，并保留整轮撤销安全阀。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -52,7 +50,7 @@ final class VillageEndpointFilter {
             //
             // 0.8.317：另一端必须**确实就是那个村庄**。旧代码用 ownsEndpoint(village)，
             // 而 endpointOwners 是两个端点 owner 的并集——未知端点自己也会被
-            // "从附近已核验建筑推断 owner"（真机日志 inferred endpoint owner ... (-813,716)
+            // 仅从附近唯一已确认建筑推断端点所有者。
             // owner=village_iberian）而进入该集合。于是**别的村庄**通往这个未知点的正常路
             // （真机 (-1104,304)->(-813,716)、(-480,480)->(-813,716)，两条都是 COMPLETED）
             // 也会被判为"村庄 V ↔ V 盒内未知点"而被过滤。现在改为按已核验结构位点核对

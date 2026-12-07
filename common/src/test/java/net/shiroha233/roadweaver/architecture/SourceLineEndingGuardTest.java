@@ -16,39 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 行尾守卫（2026-11-15 新增）。
- *
- * <h2>为什么需要它</h2>
- * <p>2026-11-15 的独立复核发现三个 Java 文件在 git 索引里被标成了 {@code -text}
- * （git 判定为非文本），于是 {@code text=auto} 的规范化被<b>跳过</b>，
- * CRLF 连同「孤立 CR」被原样提交：</p>
- * <table border="1">
- *   <caption>实测数据</caption>
- *   <tr><th>文件</th><th>孤立 CR</th><th>后果</th></tr>
- *   <tr><td>{@code Road.java}</td><td>1</td><td>提交 {@code 5024a1d} 只改 31 行，
- *       却 diff 出 <b>1655 行</b>，blame 被整文件冲掉</td></tr>
- *   <tr><td>{@code EndpointOwnerResolver.java}</td><td>12</td><td>评审困难</td></tr>
- *   <tr><td>{@code RouteRefinementOps.java}</td><td><b>323</b></td>
- *       <td><b>行数被少算一半</b>：编辑器 701 行、按 {@code \n} 切行只有 379 行
- *       ⇒ 千行守卫（{@link SourceFileSizeGuardTest}）可能被绕过</td></tr>
- * </table>
- *
- * <p>第三条才是真正危险的那条：<b>孤立 CR 不是换行</b>，任何按 {@code '\n'} 切行的
- * 工具都会把它当成同一行的一部分。一个 1200 行的文件只要含有足够多孤立 CR，
- * 就能在守卫眼里"看起来"只有 900 行。</p>
- *
- * <h2>这个测试守什么</h2>
- * <ol>
- *   <li><b>不许有孤立 CR</b>（{@code \r} 后面不是 {@code \n}）—— 直接破坏行数统计；</li>
- *   <li><b>不许有 CRLF</b> —— 仓库统一 LF，{@code .gitattributes} 已声明
- *       {@code *.java text eol=lf}；</li>
- *   <li><b>{@code .gitattributes} 里那条声明必须还在</b> —— 否则检出时又会写回 CRLF。</li>
- * </ol>
- *
- * <h2>这个测试<b>不</b>守什么</h2>
- * <p>它只看工作区文件，<b>看不到 git 索引</b>。索引里残留 {@code -text} 标记这件事
- * 只能靠 {@code git ls-files --eol} 人工复查（2026-11-15 已全部清零）。
- * 好在加了 {@code eol=lf} 之后，工作区与索引会自然一致，不会再分叉。</p>
+ * 检查工作区Java统一使用LF并保留.gitattributes声明，避免孤立回车破坏行数统计。
  */
 class SourceLineEndingGuardTest {
 

@@ -1,35 +1,23 @@
 /* 文件职责：采样器的纯静态辅助 —— 列分桶与网格键、顺序整理、整批清理。 */
 package net.shiroha233.roadweaver.pathfinding.sampling;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
-import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.persistence.files.FileBackedAccurateSampleStore;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.IdentityHashMap;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 
-// 仍留在同包其它类里的常量与工具。
 import static net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler.*;
 
 /**
@@ -49,8 +37,6 @@ import static net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampl
  * 任何一处写反，分桶会把相邻两列分到不相邻的桶里，缓存命中率悄悄变差、
  * 结果仍「看起来对」—— 这类错误最难查。</p>
  *
- * <p>本类是从 1091 行的 {@code AccurateHeightSampler} 里<b>纯搬迁</b>出来的，
- * 算法与打包口径一字未改（含缩进）。</p>
  */
 public final class SamplerStatics {
     public static void clearForLevel(ServerLevel level) {

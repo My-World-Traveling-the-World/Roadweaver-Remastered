@@ -1,23 +1,13 @@
 /* 文件职责：组织普通道路的精确量化寻路与最终路径段生成。 */
 package net.shiroha233.roadweaver.pathlogic.pathcalc;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
-import net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps;
-import net.shiroha233.roadweaver.planning.terrain.StructureRepair.ExactStructureRepairOutcome;
-import net.shiroha233.roadweaver.planning.terrain.LakeRiverRepair;
 import net.shiroha233.roadweaver.planning.terrain.StructureRepair;
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccuratePathHeightResolver;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
@@ -27,25 +17,17 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
-import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.OrdinaryFillPreflight;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.MinecraftServer;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
-import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.generation.RoutePrecisionRetryPolicy;
-import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -58,13 +40,9 @@ import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.Arrays;
 import java.util.function.Function;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ConcurrentHashMap;
 
-import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.snapToGrid;
-import net.shiroha233.roadweaver.postprocess.SplineHelper;
 import static net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps.*;
 import static net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps.*;
 
@@ -155,14 +133,7 @@ public final class RoadPathCalculator {
 
     private RoadPathCalculator() {}
 
-    /** 长桥隧合流只归一局部路口坡度并终验，短普通路仍保留完整修坡能力。
- *
-     * Long tunnel/bridge networks were already height-checked before they
-     * entered the merge pass. Re-running the 100-block 3D repair after every
-     * junction rewrite can monopolize the server thread for minutes. Such
-     * routes only need junction-grade normalization and final validation; a
-     * short ordinary route still receives the full height repair.
-     */
+    /** 先检查施工连续性，再判断长路能否省去昂贵的整路高度修复。 */
     public static boolean shouldSkipExpensiveNetworkMergeHeightRepair(RoadData road) {
         if (road == null || road.roadSegmentList() == null) return false;
         if (road.roadSegmentList().size() >= NETWORK_MERGE_LONG_ROUTE_SEGMENTS) return true;
@@ -196,14 +167,8 @@ public final class RoadPathCalculator {
         boolean shortcut = shouldSkipExpensiveNetworkMergeHeightRepair(road);
         long shortcutMs = (System.nanoTime() - startedAt) / 1_000_000L;
         if (shortcut) {
-            // Long routes may skip the full A* pass only when their complete
-            // footprint is still construction-safe.  A junction rewrite can
-            // change targetY outside the interface window; blindly skipping
-            // this check allowed 20-30 block fills to reach worldgen as an
-            // ordinary road, which then became a canyon when the paver refused
-            // the unsafe stations.  The continuity scan is linear and cheap
-            // compared with a second route search, and escalates only when a
-            // real deep cut/fill is present.
+            // 长路跳过整路寻路前仍需线性扫描施工深度，只有真实超预算挖填才进入局部修复。
+
             long continuityStartedAt = System.nanoTime();
             ConstructionContinuity continuity = inspectConstructionContinuity(road, level, cache);
             long continuityMs = (System.nanoTime() - continuityStartedAt) / 1_000_000L;
@@ -257,12 +222,7 @@ public final class RoadPathCalculator {
                 path, nodesBefore, nodesAfter, changed, shortcutMs, continuityMs, repairMs, totalMs);
     }
 
-    /** 只检查合流及共享端点窗口，已保存长隧道主体不再做第二次全路高度搜索。
- *
-     * Checks only the small windows where a merged route touches another road
-     * or a shared endpoint. The long tunnel body is already persisted and must
-     * not be sent through a second full-route height A* on the server thread.
-     */
+    /** 仅修复路网合并影响的接口窗口。 */
     static RoadData repairNetworkMergeInterfaces(RoadData road,
                                                           ServerLevel level,
                                                           TerrainSamplingCache cache,
@@ -339,7 +299,6 @@ public final class RoadPathCalculator {
         return rebuilt == null ? road : rebuilt;
     }
 
-
     /** 记录修复后实际端高以跟踪历史锁高问题；不把旧故障描述为当前必现。 */
     static void logRepairEndpoint(String stage, RoadData road, StructureConnection connection) {
         if (road == null || road.targetY() == null || road.targetY().isEmpty()
@@ -367,11 +326,13 @@ public final class RoadPathCalculator {
                                                        TerrainSamplingCache cache,
                                                        StructureConnection connection) {
         RoadData result = repairFinalHeightConflictInternal(road, level, cache, connection);
-        // 0.8.368 (T2 diagnosis): a route whose endpoint sits inside a TUNNEL
-        // span logged {@code startY=407} but carried targetY[0]=389, while the
-        // other endpoint matched its lock exactly. This wrapper reports the real
-        // profile ends before and after the repair so one run shows whether the
-        // boundary lock is lost inside this method or elsewhere. Diagnosis only.
+        if (result != null && result != road && level != null && connection != null
+                && !result.roadSegmentList().equals(road.roadSegmentList())) {
+            refreshPlanningSnapshot(level, connection,
+                    result.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+        }
+        // 记录修复前后真实端点高程，定位边界锁高丢失的阶段。
+
         logRepairEndpoint("exit", result == null ? road : result, connection);
         return result;
     }
@@ -407,9 +368,8 @@ public final class RoadPathCalculator {
         }
         List<BlockPos> originalProfile = List.copyOf(profile);
 
-        // Construction continuity is the first hard height gate.  If the
-        // footprint sample finds a deep cut/fill, reroute the local X/Z
-        // corridor before falling back to a Y-only profile adjustment.
+        // 检测到深挖填时先尝试局部平面改线，随后才回退到仅调整高程。
+
         boolean[] physicalBypass = physicalBypassMask(road);
         boolean conflictIsPhysicalSpan = continuity.conflictSegment() >= 0
                 && continuity.conflictSegment() < physicalBypass.length
@@ -456,8 +416,8 @@ public final class RoadPathCalculator {
                             reroutedContinuity.maxFillDepth(), reroutedContinuity.maxCutDepth(),
                             reroutedContinuity.conflictSegment());
                 } else {
-                    // Logging-only diagnostic: the detour profile could not be
-                    // rebuilt into road segments.
+                    // 记录绕行剖面无法重建路段的原因。
+
                     LOGGER.warn("【高度绕行后的道路重建失败】 " + "RoadWeaver height reroute rebuild failed conflictSegment={} "
                                     + "nodes={} reason={} owners={} -> {}",
                             continuity.conflictSegment(), rerouted.size(),
@@ -465,8 +425,8 @@ public final class RoadPathCalculator {
                             road.ownerA2dKey(), road.ownerB2dKey());
                 }
             } else {
-                // Logging-only diagnostic: reroute returned null or kept the
-                // original corridor unchanged.
+                // 记录绕行失败或几何未变的原因。
+
                 LOGGER.warn("【高度绕行未产生可用替代走廊】 " + "RoadWeaver height reroute unavailable conflictSegment={} "
                                 + "reason={} owners={} -> {}",
                         continuity.conflictSegment(),
@@ -474,8 +434,8 @@ public final class RoadPathCalculator {
                         road.ownerA2dKey(), road.ownerB2dKey());
             }
         } else if (continuity.requiresRepair() && conflictIsPhysicalSpan) {
-            // Logging-only diagnostic: the conflict sits on a physical span
-            // (bridge/tunnel/reuse/gap), so the height reroute is skipped.
+            // 物理跨度保留自身规则，记录跳过普通高度绕行的原因。
+
             LOGGER.info("【冲突位于物理跨度上，跳过高度绕行】 " + "RoadWeaver height reroute skipped: conflict lies on a physical span "
                             + "conflictSegment={} maxFillDepth={} maxCutDepth={} owners={} -> {}",
                     continuity.conflictSegment(), continuity.maxFillDepth(), continuity.maxCutDepth(),
@@ -537,8 +497,8 @@ public final class RoadPathCalculator {
 
         RoadData candidate = rebuildRoadDataFromProfile(road, repaired, level, cache, connection);
         if (candidate == null) {
-            // Logging-only diagnostic: the repaired profile could not be
-            // rebuilt into road segments; the original road is returned.
+            // 修复剖面无法重建时保留原路，并记录原因。
+
             LOGGER.warn("【连续性修复后的道路重建失败】 " + "RoadWeaver continuity repair rebuild failed owners={} -> {} conflictSegment={} "
                             + "nodes={} reason={}",
                     road.ownerA2dKey(), road.ownerB2dKey(), continuity.conflictSegment(), repaired.size(),
@@ -552,8 +512,8 @@ public final class RoadPathCalculator {
         RoadDataValidator.ValidationResult candidateValidation =
                 RoadDataValidator.validateFinalRoad(candidate);
         if (!candidateValidation.valid()) {
-            // Logging-only diagnostic: the repaired candidate failed final
-            // structural validation.
+            // 记录修复候选未通过最终结构校验的原因。
+
             LOGGER.warn("【连续性修复候选数据无效】 " + "RoadWeaver continuity repair candidate invalid reason={} index={} owners={} -> {} detail={}",
                     candidateValidation.reason(), candidateValidation.index(),
                     road.ownerA2dKey(), road.ownerB2dKey(), candidateValidation.detail());
@@ -637,10 +597,7 @@ public final class RoadPathCalculator {
     }
 
     /**
-     * 0.8.318：重建失败原因（纯观测）。真机每局出现 11+11 次
-     * {@code height reroute rebuild failed} / {@code continuity repair rebuild failed}，
-     * 但日志只有 owners，看不出是"成段被拒"还是"段数对不上"。这里在失败点记录原因，
-     * 调用方紧跟着打出来并清空。线程本地，不跨线程、不参与任何判定。
+     * 线程本地记录剖面重建失败原因，调用方读取后清空，仅供诊断。
      */
     static final ThreadLocal<String> LAST_REBUILD_FAILURE = new ThreadLocal<>();
 
@@ -687,12 +644,7 @@ public final class RoadPathCalculator {
         return road.withRebuiltProfile(rebuilt, stations.stream().map(BlockPos::getY).toList());
     }
 
-    /** 读取并消费最后冲突点，避免粗路平坦时无法定位真实宽路面深沟。
- *
-     * Returns and consumes the last precise construction-conflict location for
-     * a route. Local repair uses this when the coarse path itself looked flat
-     * but the final accurate fill preflight found a deep depression.
-     */
+    /** 读取并消费最后冲突点，避免粗路平坦时无法定位真实宽路面深沟。 */
     public static BlockPos consumeConstructionConflictHint(StructureConnection connection) {
         if (connection == null) return null;
         return CONSTRUCTION_CONFLICT_HINTS.remove(
@@ -703,12 +655,7 @@ public final class RoadPathCalculator {
         CONSTRUCTION_CONFLICT_HINTS.clear();
     }
 
-    /** 完整占地一次连续性扫描同时返回地形最低值，避免修剖面重复采相同列。
- *
-     * One bounded continuity scan for the complete road footprint. The result
-     * carries per-segment terrain minima so profile repair never samples the
-     * same road columns a second time.
-     */
+    /** 按实际路幅与目标高程统计挖填连续性。 */
     static ConstructionContinuity inspectConstructionContinuity(RoadData road,
                                                                          ServerLevel level,
                                                                          TerrainSamplingCache cache) {
@@ -911,12 +858,7 @@ public final class RoadPathCalculator {
         return placement == null ? null : placement.middlePos();
     }
 
-    /** 剩余小挖填由施工短坡承担；超预算深谷仍必须桥接或改线。
- *
-     * True when the residual cut/fill is small enough that the construction
-     * paver can still build it as a local centre grade (6..8 blocks) instead of
-     * dropping the whole route. Deeper conflicts remain true canyons.
-     */
+    /** 根据施工预算判断连续性扫描结果是否可建。 */
     static boolean isBuildableContinuity(ConstructionContinuity continuity) {
         return continuity != null
                 && !continuity.unsafeSideFill()
@@ -975,14 +917,9 @@ public final class RoadPathCalculator {
         private static final FillConflictWidth EMPTY = new FillConflictWidth(-1, -1, 0.0D);
     }
 
-    /** 深凹地站只降到实地再限坡，不用高填土强行补连通。
- *
-     * Lowers only deep-depression stations to the local ground surface (no
-     * fill) and projects the bounded profile to a continuous grade.
-     */
+    /** 深凹地站只降到实地再限坡，不用高填土强行补连通。 */
     record DirectRouteConnections(StructureConnection planningConnection,
                                   StructureConnection ownerConnection) {}
-
 
     /** 相同连接且路径未变时复用已完成快照Future，避免每次等待重新预测结构。 */
     record SnapshotWaitEntry(int pathFingerprint, CompletableFuture<Void> future) {}

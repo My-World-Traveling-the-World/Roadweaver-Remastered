@@ -238,7 +238,7 @@ public final class RouteWorldEditor {
             //
             //   KeyMapping.click(key)      → clickCount += 1        （只累加）
             //   KeyMapping.consumeClick()  → clickCount -= 1        （读一次减一）
-            //   KeyMapping.releaseAll()    → clickCount = 0 / isDown = false
+            // 释放全部按键时同时清空按下次数和按住状态。
             //                                ↑ 只在 Minecraft.setScreen 里调用
             //
             // 且 KeyboardHandler.keyPress 只在 screen == null 时才 click
@@ -370,7 +370,7 @@ public final class RouteWorldEditor {
      */
     public static void drainActionKeys() {
         // 与 tick() 里 consume 的是同一组键，保持一致：
-        //   CYCLE_KIND / DELETE_POINT / INSERT_POINT / UNDO / CONFIRM_BUILD / TOGGLE_PREVIEW
+        // 编辑动作包括切换类型、删点、插点、撤销、确认施工和切换预览。
         // 只调 consumeClick() 丢弃，不执行任何动作。
         // ★ 3D 世界不再执行 CONFIRM_BUILD，但**仍要 drain** —— 见 tick() 里的说明。
         consume(RouteKeys.CYCLE_KIND);

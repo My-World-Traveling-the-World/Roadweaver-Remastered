@@ -1,75 +1,17 @@
 /* 文件职责：保护缺口与过村判定 —— 判断「这里的碰撞是不是端点豁免造成的」。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
-import it.unimi.dsi.fastutil.longs.LongSet;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.longs.LongSets;
-import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
-import net.minecraft.world.level.levelgen.structure.Structure;
-import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.TicketType;
-import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.minecraft.world.level.levelgen.structure.StructurePiece;
-import net.minecraft.world.level.levelgen.structure.StructureStart;
-import net.minecraft.util.Unit;
-import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.core.Holder;
-import net.minecraft.world.level.levelgen.structure.StructureSet;
-import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
-import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
-import net.minecraft.core.registries.Registries;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.generation.InitialGenManager;
-import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.search.StructurePredictor;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.HashMap;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PathCorridorBuilder.*;
 
 // 仍留在避让服务里的常量与工具（包内可见），静态导入后方法体不用改 —— 纯搬迁。
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
@@ -93,8 +35,6 @@ import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceS
  * 也就是说判据本身出错时不会自动退到「拒绝」这一侧。搬迁不改它 ——
  * 但这里明确记下来，免得下一个人以为它已经是安全的设计。</p>
  *
- * <p>本类是从 2144 行的 {@code StructureAvoidanceService} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
  */
 public final class ProtectedGapEvaluator {
     public static String describePreparedProtection(ServerLevel level, StructureConnection connection,
@@ -127,17 +67,12 @@ public final class ProtectedGapEvaluator {
             ServerLevel level,
             StructureConnection connection,
             List<RoadSegmentPlacement> segments) {
-        // A bounding-box-only prediction is metadata, not a building. It must
-        // never reject an otherwise valid route or trigger topology fallback.
+        // 仅有预测包围盒时按元数据处理，避免把未确认建筑当成改线或拓扑回退依据。
+
         return false;
     }
 
-    /** 已确认建筑冲突只有在缺口两侧仍有可用道路时保留为显式保护缺口，不能吞掉整个连接。
- *
-     * A verified-building collision may be retained as a bounded, explicit
-     * construction gap. The route remains valid only when both sides have
-     * enough usable road and the gap is a small fraction of the route.
-     */
+    /** 已确认建筑冲突只有在缺口两侧仍有可用道路时保留为显式保护缺口，不能吞掉整个连接。 */
     public static boolean isProtectedGapAcceptable(ServerLevel level,
                                                     StructureConnection connection,
                                                     List<BlockPos> path) {
@@ -178,10 +113,8 @@ public final class ProtectedGapEvaluator {
             while (i + 1 < collisions.length && collisions[i + 1]) i++;
             int end = i;
             double gap = Math.max(1.0D, distance[end] - distance[start]);
-            // Endpoint structures are valid targets too. Leave the occupied
-            // endpoint stations unpaved so the road stops at the building
-            // edge instead of cutting through the target structure. A route
-            // fully consumed by one building is still unusable.
+            // 端点建筑允许接路，实物占用站点留空以停在建筑边缘；整条路均被建筑占用时仍不可用。
+
             if (start == 0 && end == collisions.length - 1
                     || distance[start] < 0.0D
                     || total - distance[end] < 0.0D) return List.of();
@@ -216,13 +149,7 @@ public final class ProtectedGapEvaluator {
         return crossings;
     }
 
-    /** 端点建筑边缘的有意截断不触发全网换点；内部缺口仍由既定重试策略处理。
- *
-     * A gap at the approach to a selected endpoint is an intentional road
-     * termination at the building edge. It must not make the whole connection
-     * eligible for topology replacement. Internal gaps retain the existing
-     * candidate fallback behavior.
-     */
+    /** 判断保护缺口是否全部位于端点接入范围。 */
     public static boolean hasOnlyEndpointProtectedGaps(ServerLevel level,
                                                         StructureConnection connection,
                                                         RoadData road) {
@@ -257,7 +184,7 @@ public final class ProtectedGapEvaluator {
                     Math.min(horizontalDistanceSquared(start, first), horizontalDistanceSquared(start, last)),
                     Math.min(horizontalDistanceSquared(end, first), horizontalDistanceSquared(end, last)));
             if (nearest > (long) ENDPOINT_PROTECTED_GAP_RADIUS_BLOCKS
-                    * ENDPOINT_PROTECTED_GAP_RADIUS_BLOCKS) {
+    * ENDPOINT_PROTECTED_GAP_RADIUS_BLOCKS) {
                 return false;
             }
         }
@@ -271,12 +198,7 @@ public final class ProtectedGapEvaluator {
         return intersectsPreparedPath(level, connection, path, null);
     }
 
-    /** 建筑绕行检查道路本体，与可选路肩分开，避免路肩开关改变基本绕行可行性。
- *
-     * Checks only the configured road body.  Building avoidance is deliberately
-     * independent from the optional terrain shoulders: a detour is valid when
-     * the five-block road itself can pass without touching a real building.
-     */
+    /** 候选路径按配置道路本体宽度验保护，不能只验中心线。 */
     public static boolean intersectsPreparedPath(ServerLevel level,
                                                  StructureConnection connection,
                                                  List<BlockPos> path,
@@ -311,18 +233,12 @@ public final class ProtectedGapEvaluator {
             ServerLevel level,
             StructureConnection connection,
             List<BlockPos> path) {
-        // Unknown structure boxes are retained for diagnostics only. They do
-        // not trigger local detours or replacement candidates.
+        // 未知结构盒保留用于诊断，后续绕行依据真实碰撞。
+
         return false;
     }
 
-    /** 已确认建筑允许内部留缺口，但两侧必须有可用道路；快照已包含配置占地半径。
- *
-     * A verified building may leave an unpaved protection gap. The gap can be
-     * long, but it must be an internal span with usable road on both sides.
-     * The path points are the swept center samples; the snapshot already
-     * applies the configured road footprint radius.
-     */
+    /** 按真实建筑碰撞判断局部缺口是否可保留。 */
     public static boolean hasAcceptableBuildingGaps(ServerLevel level,
                                                      StructureConnection connection,
                                                      List<BlockPos> path) {
@@ -332,13 +248,7 @@ public final class ProtectedGapEvaluator {
         return evaluateProtectedGapPattern(path, collisions, connection);
     }
 
-    /** 保护缺口检查整段扫掠路面，避免粗站间建筑漏采后误判整路不可用。
- *
-     * A protected gap is a construction decision, so inspect the same swept
-     * horizontal road footprint used by the planning collision query. Testing
-     * only path nodes misses a building that lies between two coarse stations
-     * and incorrectly rejects an otherwise usable route.
-     */
+    /** 保护缺口检查整段扫掠路面，避免粗站间建筑漏采后误判整路不可用。 */
     static boolean[] sweptBuildingCollisionMask(PlanningSnapshot snapshot,
                                                          List<BlockPos> path) {
         boolean[] collisions = new boolean[path.size()];
@@ -398,12 +308,8 @@ public final class ProtectedGapEvaluator {
                 return false;
             }
 
-            // Evaluate each contiguous building collision independently. A
-            // second building farther along the route must not turn the road
-            // between the two buildings into one artificial gap. There is no
-            // arbitrary maximum gap length: every collided building column is
-            // simply left unpaved, while the safe road before and after it is
-            // retained.
+            // 逐个连续碰撞段保留建筑缺口，使不同建筑之间的可通路面继续铺筑。
+
             double before = routeHorizontalLength(path, 0, start);
             double after = routeHorizontalLength(path, end, path.size() - 1);
             boolean endpointGap = start == 0 || end >= path.size() - 1;

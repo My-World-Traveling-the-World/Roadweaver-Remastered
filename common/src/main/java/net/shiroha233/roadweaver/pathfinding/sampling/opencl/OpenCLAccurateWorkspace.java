@@ -71,13 +71,7 @@ final class OpenCLAccurateWorkspace implements AutoCloseable {
         motionBlocking.close();
     }
 
-    /** 自适应重试前释放本批设备缓冲，避免旧大缓冲占用导致小批仍分配失败。
- *
-     * Releases all per-batch allocations before an adaptive retry.  A failed
-     * large allocation can leave several other large reusable buffers alive;
-     * keeping them would make the smaller retry fail for the same global
-     * memory pressure even though the retry itself fits the device.
-     */
+    /** 自适应重试前释放本批设备缓冲，避免旧大缓冲占用导致小批仍分配失败。 */
     void resetForAdaptiveRetry() {
         params.close();
         chunks.close();
@@ -137,9 +131,8 @@ final class OpenCLAccurateWorkspace implements AutoCloseable {
             if (buffer == null || capacity < required) {
                 if (buffer != null) {
                     buffer.close();
-                    // Do not retain a closed native handle when the following
-                    // allocation fails. Adaptive batch splitting relies on
-                    // retrying the same workspace with smaller buffers.
+                    // 释放原生句柄后立即清空引用，分配失败再以小批量重试时避免复用已关闭句柄。
+
                     buffer = null;
                     capacity = 0L;
                 }

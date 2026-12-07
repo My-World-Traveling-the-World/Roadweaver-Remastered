@@ -126,7 +126,7 @@ final class AccurateChunkBatch {
                 // C 阶段修根因：completeOwned 只写 result/缓存，不会动 unresolved，
                 // 旧代码因此永远满足 while 条件 —— 整块预取路径（FinalRoadStructureValidator
                 // 的 sampleChunks）会无限重采同一批 chunk。这正是真机
-                // "final validation filling missing terrain columns: missingColumns=6439"
+
                 // 之后卡住 ~93 秒的直接原因。这里显式移除已完成项。
                 unresolved.removeAll(owned.keySet());
             }

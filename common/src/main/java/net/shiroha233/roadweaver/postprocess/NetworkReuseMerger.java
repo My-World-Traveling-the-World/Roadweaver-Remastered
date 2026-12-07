@@ -1,8 +1,6 @@
 /* 文件职责：两条路「复用同一段走廊」时的合并判定 —— 判定 + 合并，不改既有路。 */
 package net.shiroha233.roadweaver.postprocess;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
@@ -20,7 +18,6 @@ import java.util.Map;
 // 仍留在 RoadSnapService 里的常量、类型与工具（包内可见）。
 import static net.shiroha233.roadweaver.postprocess.RoadSnapService.*;
 import static net.shiroha233.roadweaver.postprocess.EndpointApproachConnector.*;
-import static net.shiroha233.roadweaver.postprocess.EndpointConnectOps.*;
 
 /**
  * 路网复用（NETWORK_REUSE）的合并判定。
@@ -42,8 +39,6 @@ import static net.shiroha233.roadweaver.postprocess.EndpointConnectOps.*;
  * <p>复用这条链路有<b>校验兜底</b>（{@code verifySurrenderedReuse}）——交出施工权后会回头
  * 验证接收方真的接管了；保护缺口那条判据没有 fail-safe。任何改动都必须同时改那个校验。</p>
  *
- * <p>本类是从 3639 行的 {@code RoadSnapService} 里<b>纯搬迁</b>出来的，
- * 判据与所有阈值一字未改（含缩进）。</p>
  */
 final class NetworkReuseMerger {
     static RoadData tryReuseBetweenTwoApproaches(RoadData primary,
@@ -147,12 +142,7 @@ final class NetworkReuseMerger {
         spans.add(new RoadSpan(first, second, type));
     }
 
-    /** 在两段分离的接近段之间复用主路精确站点，再从第二接点离开，避免复制整条主路。
- *
-     * Reuses an existing road between two separated approach runs. This is the
-     * planning-stage form of the blue-point case: the later route enters the
-     * owner road, follows its exact segments, then leaves at the second point.
-     */
+    /** 在两个安全路口之间用主路走廊替换次路。 */
     static RoadData tryReuseBetweenTwoJunctions(RoadData primary,
                                                         RoadData secondary,
                                                         int[] targets,
@@ -231,22 +221,7 @@ final class NetworkReuseMerger {
         return true;
     }
 
-    /** 长且同向的平行段才合并；先取最长无物理跨度阻断子窗，避免一个坏站否决全部可用共用段。
- *
-     * Endpoint snapping cannot remove the duplicate corridor shown by two
-     * roads travelling beside one another through the same mountain pass.
-     * Replace only a long, direction-compatible middle run with the primary
-     * road's exact segments.  Short near misses remain independent roads.
-     *
-     * <p>0.8.366 (M1): a single blocked station no longer discards the whole
-     * run. Real saves show one <b>678-station</b> parallel corridor being
-     * rejected because one station lay inside a bridge; the two roads then
-     * weave through each other with only fragments deduplicated — exactly the
-     * braided duplicate seen on the map. The run is now reduced to its longest
-     * unblocked sub-range first, and the original whole-range veto is kept as a
-     * final guard, so this change can only accept merges the old code rejected
-     * and never rejects one it accepted.</p>
-     */
+    /** 长且同向的平行段才合并；先取最长无物理跨度阻断子窗，避免一个坏站否决全部可用共用段。 */
     static RoadData tryMergeOverlappingRun(RoadData primary,
                                                    RoadData secondary,
                                                    int[] targets,
@@ -273,14 +248,8 @@ final class NetworkReuseMerger {
                 continue;
             }
 
-            // 0.8.367 (B): the endpoint guard used to discard the WHOLE run when
-            // its head or tail merely touched the protected 12-station margin.
-            // Roads that leave one shared structure overlap precisely at that
-            // head, so real saves showed runs like [0..967] over a 1142-station
-            // road — 85% of the route — thrown away over its first 13 stations.
-            // Shrink the run into the safe zone instead, and let the normal
-            // checks below decide. This is strictly permissive: a run that
-            // already sat inside the margin follows the identical path.
+            // 共用段触及端点保护边缘时先裁入安全区，再执行后续判定，避免整段重叠因少数边缘站被丢弃。
+
             int safeFrom = Math.max(from, ENDPOINT_RUN_MAX_OFFSET + 1);
             int safeTo = Math.min(to, sec.size() - 2 - ENDPOINT_RUN_MAX_OFFSET);
             if (safeTo - safeFrom + 1 < OVERLAP_MERGE_MIN_RUN) {
@@ -294,10 +263,8 @@ final class NetworkReuseMerger {
                 continue;
             }
 
-            // 0.8.366 (M1): shrink onto the longest clean sub-range instead of
-            // discarding the entire run over one blocked station. The endpoint
-            // margin is already applied above, so no second guard is needed
-            // here (clean is a sub-range of [safeFrom..safeTo] by construction).
+            // 将共用段缩到最长的无冲突子区间，局部受阻不淘汰其它安全站。
+
             int[] clean = longestUnblockedSubRun(safeFrom, safeTo, targets, priBlocked, secBlocked);
             if (clean == null) {
                 logOverlapReject("no-clean-subrun", primary, secondary, safeFrom, safeTo, -1, -1);
@@ -314,15 +281,14 @@ final class NetworkReuseMerger {
             }
             int pFrom = Math.min(primaryFrom, primaryTo);
             int pTo = Math.max(primaryFrom, primaryTo);
-            // Final guard: the mapped primary range must be clean too, because
-            // the secondary run may not touch every blocked primary station.
+            // 映射后的主路区间也须可用，次路采样站可能没有覆盖主路的每个受阻站。
+
             if (pTo - pFrom + 1 < OVERLAP_MERGE_MIN_RUN) {
                 logOverlapReject("primary-range-short", primary, secondary, cleanFrom, cleanTo, pFrom, pTo);
                 continue;
             }
             if (rangeHasSpecial(priBlocked, pFrom, pTo)) {
-                // Fall back to the original whole-range behaviour rather than
-                // persisting a merge that still overlaps an engineered span.
+
                 logOverlapReject("primary-range-engineered", primary, secondary, cleanFrom, cleanTo, pFrom, pTo);
                 continue;
             }
@@ -341,14 +307,8 @@ final class NetworkReuseMerger {
             int mergedSharedStart = from + 1;
             int mergedSharedEnd = mergedSharedStart + (pTo - pFrom);
             if (!validMergedSequence(merged, mergedY)) {
-                // 0.8.366 (M3): the two corridors can overlap in XZ yet meet at
-                // different heights. The middle of the merged road is the
-                // primary's exact (already-built) geometry, so only the
-                // secondary side may move: ramp its approach down onto the
-                // primary's join height, exactly one block per station and
-                // never raising a station (same prefer-cut rule as
-                // alignSecondaryGradeToAnchor). Re-validate afterwards, so a
-                // merge that still cannot be graded is discarded as before.
+                // 共用中段采用主路已定稿几何，次路按优先挖方接到主路高程，随后重新检查连接数据。
+
                 boolean lowered = false;
                 if (mergedSharedStart > 0 && mergedSharedStart < mergedY.size()) {
                     lowered |= lowerToward(mergedY, mergedSharedStart, -1, mergedY.get(mergedSharedStart));
@@ -410,41 +370,7 @@ final class NetworkReuseMerger {
                 && gradeCompatibleAtJunction(primary, primaryIndex, secondary, secondaryIndex, distance);
     }
 
-    /** 方向以多点多数票判定并使用实际最近站映射，避免长弯道单点方向误判。
- *
-     * True when the two runs really are one corridor rather than a crossing.
-     *
-     * <p>0.8.369 (T2b): two defects made this reject the exact case it exists
-     * for. Real runs such as {@code secondary=[13..228] / primary=[1477..1685]}
-     * — 216 stations of shared corridor — were thrown away 23 times per save,
-     * which is why the braid survived even though the merge candidate was
-     * produced.</p>
-     *
-     * <ol>
-     *   <li>The heading was sampled at the single midpoint. A long mountain
-     *       corridor bends, so one sample does not describe its direction and
-     *       the dot product fell below {@code OVERLAP_MERGE_MIN_DIRECTION_DOT}.
-     *       The heading is now sampled at several points and the run is accepted
-     *       when a majority of them agree; a genuine crossing still fails,
-     *       because its headings are opposed all the way along.</li>
-     *   <li>A single out-of-range station vetoed the whole run. That is the same
-     *       "one bad station drops everything" mistake already fixed in
-     *       {@code longestUnblockedSubRun}; the corridor is allowed a small
-     *       fraction of outliers, but only when most stations still sit inside
-     *       the merge distance.</li>
-     *   <li>The two ranges were compared by <b>index fraction</b>: station
-     *       {@code i} of the secondary was paired with the same fraction of the
-     *       primary, however different the two spans were. 0.8.370 replaced that
-     *       with the real nearest-neighbour mapping ({@code targets}) that the run
-     *       was extracted from, because the two are not the same thing: the run
-     *       boundaries come from {@code corridorBoundaryNear}, which maps each
-     *       secondary station to its spatially closest primary station, while the
-     *       fraction formula assumes the stations are evenly spread along both
-     *       runs. Measured on a real save, the fraction pairing put 91.9% of a
-     *       235-station overlap 12..22 blocks apart while the headings still
-     *       agreed — a spatial correspondence error, not a geometry mismatch.</li>
-     * </ol>
-     */
+    /** 方向以多点多数票判定并使用实际最近站映射，避免长弯道单点方向误判。 */
     static boolean parallelCorridor(RoadData secondaryRoad, int from, int to,
                                             RoadData primaryRoad, int pFrom, int pTo,
                                             int[] targets) {
@@ -585,23 +511,7 @@ final class NetworkReuseMerger {
         return false;
     }
 
-    /** 在双路无工程跨度且对应站单调的子窗中取最长可用段，避免拼接后往返折线。
- *
-     * 0.8.366 (M1): the longest sub-range of {@code [from..to]} that is free of
-     * engineered spans on <b>both</b> roads and whose primary mapping stays
-     * monotonic.
-     *
-     * <p>{@code appendRange(secondary, 0, from + 1)} / {@code appendRange(primary,
-     * pFrom, pTo + 1)} concatenate the two corridors in index order, so the
-     * chosen sub-range must keep {@code targets} monotonic; a run that folds
-     * back on itself would produce a zig-zag road. {@code increasing} is decided
-     * once for the whole run and reused here.</p>
-     *
-     * <p>Returns {@code null} when nothing usable remains, which preserves the
-     * caller's original "skip this run" behaviour. Scanned as a sliding window
-     * so the result is the <em>longest</em> clean stretch, not merely the
-     * first one.</p>
-     */
+    /** 在给定区间选出最长的未受阻连续子段。 */
     static int[] longestUnblockedSubRun(int from, int to, int[] targets,
                                                 boolean[] priBlocked, boolean[] secBlocked) {
         int bestStart = -1;
@@ -620,7 +530,7 @@ final class NetworkReuseMerger {
                 if (direction == 0) {
                     direction = step;
                 } else if (step != direction) {
-                    // A fold-back would make the concatenated corridor zig-zag.
+                    // 折返会让拼接走廊形成之字抖动。
                     blocked = true;
                 }
             }
@@ -706,13 +616,7 @@ final class NetworkReuseMerger {
                 && gradeCompatibleAtJunction(primary, primaryIndex, secondary, secondaryIndex, distance);
     }
 
-    /** 合流的一格采样误差仅局部限坡，大地形跳变仍交给专用修坡，避免无限放宽。
- *
-     * A junction can inherit a one-sample two-block discontinuity after the
-     * anchor and secondary profile are concatenated. Clamp only that local
-     * join before rejecting the whole candidate; larger terrain jumps remain
-     * the responsibility of the grade-repair planner.
-     */
+    /** 对替换接缝执行局部高程修复。 */
     static void repairLocalHeightJoins(List<Integer> targetY) {
         if (targetY == null || targetY.size() < 2) return;
         for (int i = 1; i < targetY.size(); i++) {
@@ -726,19 +630,7 @@ final class NetworkReuseMerger {
         }
     }
 
-    /** 从锚点向外只降高站形成逐站合法坡道；修后仍须校验，不能用局部变更保证整路有效。
- *
-     * 0.8.366 (M3): lowers stations away from {@code anchorIndex} in
-     * {@code step} direction onto a ramp that meets {@code seatY} at the anchor.
-     * Station {@code anchorIndex ± d} may sit at most {@code seatY + d}, so the
-     * resulting profile descends at one block per station and every step stays
-     * within {@link #RoadConstants.MAX_HEIGHT_STEP}.
-     *
-     * <p>It only ever <b>lowers</b> a station (prefer-cut), so a road is never
-     * raised into terrain, and it stops at the first absent height. Returns
-     * whether anything changed; the caller re-validates and discards the merge
-     * when the result still fails.</p>
-     */
+    /** 从锚点向外只降高站形成逐站合法坡道；修后仍须校验，不能用局部变更保证整路有效。 */
     static boolean lowerToward(List<Integer> targetY, int anchorIndex, int step, int seatY) {
         if (targetY == null || step == 0) return false;
         boolean changed = false;
@@ -770,15 +662,7 @@ final class NetworkReuseMerger {
         if (first != null && second != null) spans.add(new RoadSpan(first, second, SpanType.NETWORK_REUSE));
     }
 
-    /** 桥、跨越与隧道不能被普通走廊替换；保护缺口和已有复用保留语义并由终验决定。
- *
-     * Marks spans whose physical construction cannot be replaced by an
-     * ordinary donor corridor.  A protected building gap is deliberately not
-     * blocked here: both routes may have been detoured around the same
-     * building, and retaining that gap is safe as long as the final structure
-     * validator accepts the merged road.  NETWORK_REUSE is also not a hard
-     * barrier; it is evidence that this corridor already has a reusable owner.
-     */
+    /** 桥、跨越与隧道不能被普通走廊替换；保护缺口和已有复用保留语义并由终验决定。 */
     static boolean[] mergeBlockedSpanMask(RoadData road) {
         List<RoadSegmentPlacement> segments = road.roadSegmentList();
         boolean[] blocked = new boolean[segments.size()];

@@ -12,7 +12,7 @@ import org.junit.platform.launcher.TestExecutionListener;
 import org.junit.platform.launcher.TestIdentifier;
 import org.junit.platform.launcher.listeners.SummaryGeneratingListener;
 
-/** Runs JUnit checks in the same Minecraft-aware runtime used by model regressions. */
+/** 在与模型回归相同的Minecraft运行环境中执行JUnit检查。 */
 public final class RoadJUnitRegressionSuite {
     private RoadJUnitRegressionSuite() {}
 
@@ -574,6 +574,10 @@ public final class RoadJUnitRegressionSuite {
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.RouteEvidenceWiringTest"),
                 // 局部精度可调后，仍不能把重寻路扩大到冲突圆窗外。
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.LocalRouteSpliceTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.UnknownEndpointApproachesTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.junction.NetworkJunctionDependenciesTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.tunnel.TunnelSpanStateTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.PlanningWorkStateTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RoadRetryGridTest"),
                 // 终态连通性必须实际进入手工注册的全套回归。
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.InitialNetworkConnectivityTest"),

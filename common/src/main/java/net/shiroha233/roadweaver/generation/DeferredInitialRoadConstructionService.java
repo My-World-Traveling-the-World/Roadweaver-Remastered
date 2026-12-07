@@ -1,8 +1,6 @@
 /* 文件职责：开局道路的延迟施工：等条件满足再铺，避免和预热抢线程。 */
 package net.shiroha233.roadweaver.generation;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
@@ -249,7 +247,7 @@ public final class DeferredInitialRoadConstructionService {
     /** 唤醒旧空块、撤销结案和换指纹的新占地，沿用已有预算及区块加载筛选。 */
     public static void onRoadStorageChanged(ServerLevel level, Collection<Long> changed, Collection<Long> reopened) {
         unmarkNoConstructionRequired(level, changed);
-        enqueue(level, reopened);
+        enqueue(level, changed);
     }
 
     /** 覆盖该区块的所有道路分片都须台账完成，不能只检查第一条路。 */

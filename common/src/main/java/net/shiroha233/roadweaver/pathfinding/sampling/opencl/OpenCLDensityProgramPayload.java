@@ -6,7 +6,7 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * OpenCL density evaluator 的静态输入。
+ * OpenCL密度求值器的静态输入。
  */
 record OpenCLDensityProgramPayload(
         int[] nodeInts,

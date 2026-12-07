@@ -2,11 +2,6 @@
 package net.shiroha233.roadweaver.postprocess;
 
 import net.shiroha233.roadweaver.core.model.RoadData;
-import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
-import static net.shiroha233.roadweaver.postprocess.EndpointApproachConnector.*;
-import static net.shiroha233.roadweaver.postprocess.JunctionConnector.*;
-import static net.shiroha233.roadweaver.postprocess.JunctionTrimOps.*;
-import static net.shiroha233.roadweaver.postprocess.EndpointConnectOps.*;
 
 /**
  * 吸附判定用的小载体。

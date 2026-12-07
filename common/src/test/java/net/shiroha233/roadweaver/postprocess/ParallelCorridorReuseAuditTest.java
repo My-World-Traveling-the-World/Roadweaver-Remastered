@@ -10,7 +10,7 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Model-level audit for long parallel corridors at the snap threshold. */
+/** 验证吸附距离边界上的长平行走廊。 */
 public final class ParallelCorridorReuseAuditTest {
     private ParallelCorridorReuseAuditTest() {}
 

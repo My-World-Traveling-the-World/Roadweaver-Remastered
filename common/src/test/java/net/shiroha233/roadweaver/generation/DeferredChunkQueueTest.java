@@ -20,6 +20,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DeferredChunkQueueTest {
     @Test
+    void deferredDependenciesRotateAndReadyChunksContinueWithinTheBudget() {
+        var queue = pending(48);
+        var completed = new HashSet<Long>();
+        for (int round = 0; round < 6; round++) {
+            var selection = queue.select(key -> BUILDABLE);
+            var attempted = new HashSet<Long>();
+            var chunks = new java.util.HashMap<Long, String>();
+            selection.build().forEach(key -> chunks.put(key, "已加载"));
+            var pass = LoadedChunkRoadBackfill.runBackfill(selection.build(), 8, chunks, key -> null,
+                    completed::contains, (key, chunk) -> {
+                        if (key < 8) return LoadedPlacement.DEFERRED;
+                        completed.add(key);
+                        return LoadedPlacement.PLACED;
+                    }, null, attempted, null);
+            attempted.addAll(pass.deferred());
+            queue.settle(selection.build(), attempted, completed::contains);
+        }
+        assertEquals(40, completed.size());
+        assertEquals(8, queue.size(), "等待依赖的区块继续保留补建资格");
+    }
+    @Test
     void unfinishedConstructionSurvivesRepeatedAttemptsAndSettlesOnlyWhenCompleted() {
         var queue = pending(1);
         var complete = new HashSet<Long>();
@@ -222,7 +243,7 @@ class DeferredChunkQueueTest {
                 });
         assertEquals(List.of(10L, 20L, 30L, 40L), eligibility);
         assertEquals(List.of("full-10"), writes);
-        assertEquals(new LoadedChunkRoadBackfill.BackfillPass(4, 3, 1, List.of(30L), 0), pass);
+        assertEquals(new LoadedChunkRoadBackfill.BackfillPass(4, 3, 1, List.of(30L), 0, Set.of()), pass);
     }
 
     @Test
@@ -282,7 +303,7 @@ class DeferredChunkQueueTest {
         assertEquals(List.of(1L),placed);
         assertEquals(Set.of(1L),attempted);
         assertTrue(verified.isEmpty());
-        assertEquals(new LoadedChunkRoadBackfill.BackfillPass(1,1,0,List.of(1L),0),pass);
+        assertEquals(new LoadedChunkRoadBackfill.BackfillPass(1,1,0,List.of(1L),0,Set.of()),pass);
         // 新回合重新确认句柄并继续，不因前一块超预算永久饥饿。
         var next = LoadedChunkRoadBackfill.runBackfill(List.of(2L,3L),8,
                 Map.of(2L,"new-two",3L,"new-three"), key -> null, key -> false,

@@ -1,8 +1,6 @@
 /* 文件职责：截断与既有路重叠的规划段，避免沿同一条走廊重复开路。 */
 package net.shiroha233.roadweaver.planning;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -83,9 +81,9 @@ public final class RoadOverlapTruncator {
     }
 
     /** 输出旧连接到新连接的替换映射，空结果明确表示没有合并。
- *
-     * @return 旧连接 → 新连接 的替换映射（没有可合并的时候返回空 Map）
-     */
+    *
+    * @return 旧连接 → 新连接 的替换映射（没有可合并的时候返回空 Map）
+    */
     public static Map<StructureConnection, StructureConnection> findReplacements(
             ServerLevel level, List<StructureConnection> connections) {
         Map<StructureConnection, StructureConnection> empty = Map.of();

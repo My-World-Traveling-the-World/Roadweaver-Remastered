@@ -29,7 +29,6 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Stream;
 import java.util.zip.CRC32C;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
@@ -299,17 +298,7 @@ public final class FileBackedAccurateSampleStore implements AccurateSampleStore 
     /** 只管理符合采样指纹格式的目录，不能清理同目录下其他组件的数据。 */
     private static final java.util.regex.Pattern NAMESPACE_NAME = java.util.regex.Pattern.compile("[0-9a-f]{64}");
 
-    /** 仅清理超过保留数的旧指纹目录并记录结果，避免构造时无差别递归删除全部非当前目录。
- *
-     * Drops the oldest superseded sample namespaces, keeping {@link #RETAINED_NAMESPACES}.
-     *
-     * <p>Three deliberate narrowings over the previous version, which recursively deleted every directory
-     * in {@code dimensionRoot} that was not the current namespace, silently and synchronously from the
-     * constructor. It now (a) only touches directories named like a fingerprint, so a future component
-     * keeping its own data here cannot be wiped by us, (b) keeps the newest few, so switching a worldgen
-     * config away and back no longer re-samples from zero, and (c) logs what it deleted - a run that
-     * suddenly re-samples for minutes should be explainable from the log alone.
-     */
+    /** 仅清理超过保留数的旧指纹目录并记录结果，避免构造时无差别递归删除全部非当前目录。 */
     private void clearStaleFingerprints() {
         final java.util.List<Path> stale = new java.util.ArrayList<>();
         try (var stream = Files.list(dimensionRoot)) {

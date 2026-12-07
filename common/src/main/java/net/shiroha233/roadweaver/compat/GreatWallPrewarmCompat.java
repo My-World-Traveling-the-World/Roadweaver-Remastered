@@ -1,8 +1,6 @@
 /* 文件职责：把长城 API 就绪状态接入道路开局预热门。 */
 package net.shiroha233.roadweaver.compat;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;

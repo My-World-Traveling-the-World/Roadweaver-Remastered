@@ -1,95 +1,34 @@
 /* 文件职责：初始规划的收尾与生命周期 —— 连接状态归一、收尾、日志汇总、中止。 */
 package net.shiroha233.roadweaver.generation;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import net.shiroha233.roadweaver.pathlogic.structures.EndpointFilterOutcome;
-import net.shiroha233.roadweaver.planning.RouteRefinementOps;
-import net.shiroha233.roadweaver.planning.ConflictWindowOps;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
-import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.util.RandomSource;
 import net.minecraft.server.MinecraftServer;
-import net.shiroha233.roadweaver.compat.GreatWallPrewarmCompat;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.ModConfig;
+import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
-import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
-import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
-import net.shiroha233.roadweaver.generation.LoadedChunkRoadBackfill;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressSnapshot;
+import net.shiroha233.roadweaver.generation.InitialGenManager.ConnectionChange;
+import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
+import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.RoadPositionQuery;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
-import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.files.InitialGenerationCheckpointStore;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
-import net.shiroha233.roadweaver.persistence.chunk.RoadFootprint;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.structures.precompute.RoadsideStructurePrecomputer;
-import net.shiroha233.roadweaver.structures.precompute.RoadsideVillagePrecomputer;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
-import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
-import net.shiroha233.roadweaver.planning.RoadPlanningService;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
-import net.shiroha233.roadweaver.planning.ConnectionFallbackService;
-import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.structures.placement.SpawnCabinPlacer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
-import java.util.Set;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
+import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 
-// 仍留在同包其它类里的常量与工具。
-import static net.shiroha233.roadweaver.generation.InitialGenManager.*;
-import static net.shiroha233.roadweaver.generation.InitialRouteSubmitOps.*;
 import static net.shiroha233.roadweaver.generation.InitialRoutePersistOps.*;
+import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
 
-/**
- * 初始规划的收尾与生命周期。
- *
- * <h2>它管「结束」</h2>
- * <p>批次跑完之后还有一堆收尾：把连接状态批量归一
- * （{@code batchUpdateConnectionStatus}）、确保每条连接都有终态
- * （{@code ensureInitialConnectionsTerminal}）、flush、打汇总、以及中止路径。</p>
- *
- * <h2>★ 「终态」是硬要求</h2>
- * <p>每条连接最终必须处于 COMPLETED / FAILED / SKIPPED 之一。
- * 卡在中间态的连接会让 UI 一直显示「规划中」，玩家以为卡死。
- * {@code ensureInitialConnectionsTerminal} 就是那条兜底。</p>
- *
- * <p>本类是从 2174 行的 {@code InitialGenManager} 里<b>纯搬迁</b>出来的，
- * 判据与阈值一字未改（含缩进）。</p>
- */
+/** 收尾开局结果、连接状态与就绪检查点。 */
 public final class InitialPlanLifecycleOps {
     public static void batchUpdateConnectionStatus(WorldDataProvider provider,
                                                     ServerLevel level,
@@ -118,7 +57,7 @@ public final class InitialPlanLifecycleOps {
                     updated.add(completed);
                     changedConnections.add(new ConnectionChange(null, completed));
                     changed = true;
-                    LOGGER.info("【已加入保留的候补路网边】 " + "RoadWeaver added retained candidate network edge {} -> {}",
+                    InitialGenManager.LOGGER.info("【已加入保留的候补路网边】 " + "RoadWeaver added retained candidate network edge {} -> {}",
                             completed.from(), completed.to());
                 }
             }
@@ -129,13 +68,18 @@ public final class InitialPlanLifecycleOps {
             GenResult result = results == null ? null : results.get(k);
             if (result == null) continue;
             StructureConnection effective = result.effectiveConnection() != null ? result.effectiveConnection() : original;
-            PlannedPathKey effectiveKey = PlannedPathKey.of(effective);
+            PlannedPathKey effectiveKey = InitialNetworkAttachment.flatKey(effective);
+            var attachment = attachments.get(k);
+            if (attachment != null && persisted.edges().contains(InitialNetworkAttachment.flatKey(attachment.branch()))) {
+                effective = attachment.branch();
+                effectiveKey = InitialNetworkAttachment.flatKey(effective);
+            }
             if (attachments.containsKey(k) && !persisted.edges().contains(effectiveKey)
                     && persisted.edges().contains(InitialNetworkAttachment.flatKey(original))) {
                 // 借道终验失败时，已通过终验并落盘的直达线应继续作为实际连接。
                 effective = original;
                 effectiveKey = InitialNetworkAttachment.flatKey(original);
-                LOGGER.info("【借道未通过终验，已交付直达路线】 [ROAD-ATTACH-DIRECT] from={} to={}",
+                InitialGenManager.LOGGER.info("【借道未通过终验，已交付直达路线】 [ROAD-ATTACH-DIRECT] from={} to={}",
                         original.from(), original.to());
             }
             ConnectionStatus newStatus = terminalStatus(
@@ -151,19 +95,19 @@ public final class InitialPlanLifecycleOps {
             // 0.8.355：每条连接的最终状态单独一行，便于玩家/我们按端点定位到具体哪条路失败。
             if (newStatus == ConnectionStatus.FAILED) {
                 if (result.road() == null) {
-                    LOGGER.warn("【初始连接失败，精度层级和局部修复均未得到可用路线】 " + "RoadWeaver initial connection FAILED (no usable route): {} -> {} "
+                    InitialGenManager.LOGGER.warn("【初始连接失败，精度层级和局部修复均未得到可用路线】 " + "RoadWeaver initial connection FAILED (no usable route): {} -> {} "
                                     + "[all precision tiers, local repair and fallbacks were exhausted] profileConflict={}",
                             original.from(), original.to(),
                             result.profileConflict() == null ? "-" : result.profileConflict());
                 } else {
-                    LOGGER.warn("【已算出路线但未持久化，连接标记失败】 " + "RoadWeaver initial connection FAILED (route computed but not persisted, "
+                    InitialGenManager.LOGGER.warn("【已算出路线但未持久化，连接标记失败】 " + "RoadWeaver initial connection FAILED (route computed but not persisted, "
                                     + "likely failed a final validator): {} -> {}",
                             original.from(), original.to());
                 }
             } else {
-                LOGGER.info("【初始道路连接处理结果】 " + "RoadWeaver initial connection {} : {} -> {} (stations={})",
+                InitialGenManager.LOGGER.info("【初始道路连接处理结果】 " + "RoadWeaver initial connection {} : {} -> {} (stations={})",
                         newStatus, changedConnection.from(), changedConnection.to(),
-                        result.road() == null ? -1 : roadStationCount(result.road()));
+                        result.road() == null ? -1 : InitialGenManager.roadStationCount(result.road()));
             }
         }
         if (changed) {
@@ -202,18 +146,14 @@ public final class InitialPlanLifecycleOps {
             }
         }
         if (pending.isEmpty()) return;
-        // Task 2: never abort world entry over non-terminal connections. The
-        // generation waves above have already run local repair and candidate
-        // fallbacks, so anything still PLANNED/GENERATING here has no pending
-        // work — push it to a reliable terminal state (FAILED) instead of
-        // throwing, which used to skip flushAndFinish and the completion
-        // checkpoint and forced a full restart re-run.
+        // 生成波次结束后，将没有待办的中间状态结案为失败，使正常收尾和检查点仍可完成。
+
         String endpoints = pending.stream()
                 .limit(8)
                 .map(connection -> connection.from() + "->" + connection.to())
                 .reduce((a, b) -> a + ", " + b)
                 .orElse("unknown");
-        LOGGER.error("【进世界前仍未结案的连接被明确标记失败】 " + "RoadWeaver forcing initial connections to terminal FAILED state before world entry: "
+        InitialGenManager.LOGGER.error("【进世界前仍未结案的连接被明确标记失败】 " + "RoadWeaver forcing initial connections to terminal FAILED state before world entry: "
                 + pending.size() + " endpoints=" + endpoints);
         List<StructureConnection> updated = new ArrayList<>(current);
         for (int i = 0; i < updated.size(); i++) {
@@ -245,33 +185,33 @@ public final class InitialPlanLifecycleOps {
         RoadPlanningReadinessIndex.markInitialCoverageReady(level);
         compactPreparedStartCacheAfterInitialGeneration();
         InitialGenerationCheckpointStore.markCompleted(level);
-        LOGGER.info("【初始生成收尾持久化耗时】 " + "RoadWeaver initial finalizing timing: flushAllMs={} totalMs={}",
+        InitialGenManager.LOGGER.info("【初始生成收尾持久化耗时】 " + "RoadWeaver initial finalizing timing: flushAllMs={} totalMs={}",
                 flushMs, elapsedMs(startedAt));
         // 0.8.355：收尾汇总 —— 明确写出「本轮一共做了什么、哪些是复用的」，
         // 这是玩家判断「这次有没有白跑」的唯一依据。
         logCompletionSummary(level, publishedJunctions);
-        active = false;
-        InitialGenerationProgressTracker.updateConnections(total.get(), generating.get(), done.get(), failed.get());
+        InitialGenManager.active = false;
+        InitialGenerationProgressTracker.updateConnections(InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
         InitialGenerationProgressTracker.finish();
     }
 
     private static void logCompletionSummary(ServerLevel level, List<StructureConnection> publishedJunctions) {
         try {
             List<StructureConnection> all = WorldDataProvider.getInstance().getStructureConnections(level);
-            int completed = countByStatus(all, ConnectionStatus.COMPLETED);
-            int protectedGap = countByStatus(all, ConnectionStatus.PROTECTED_GAP);
-            int failed = countByStatus(all, ConnectionStatus.FAILED);
-            int filtered = countByStatus(all, ConnectionStatus.FILTERED);
-            int stillPending = countByStatus(all, ConnectionStatus.PLANNED)
-                    + countByStatus(all, ConnectionStatus.GENERATING);
-            LOGGER.info("【初始规划流程结束，连接状态已保存；不等同于全部方块竣工】 " + "RoadWeaver initial generation COMPLETED. Network status: total={} completed={} "
+            int completed = InitialGenManager.countByStatus(all, ConnectionStatus.COMPLETED);
+            int protectedGap = InitialGenManager.countByStatus(all, ConnectionStatus.PROTECTED_GAP);
+            int failed = InitialGenManager.countByStatus(all, ConnectionStatus.FAILED);
+            int filtered = InitialGenManager.countByStatus(all, ConnectionStatus.FILTERED);
+            int stillPending = InitialGenManager.countByStatus(all, ConnectionStatus.PLANNED)
+                    + InitialGenManager.countByStatus(all, ConnectionStatus.GENERATING);
+            InitialGenManager.LOGGER.info("【初始规划流程结束，连接状态已保存；不等同于全部方块竣工】 " + "RoadWeaver initial generation COMPLETED. Network status: total={} completed={} "
                             + "protectedGap={} failed={} filtered={} pending={}. "
                             + "checkpoint.txt is now state=COMPLETED, so the next world load skips initial "
                             + "generation entirely; only failed routes stay eligible for later repair waves.",
                     completed + protectedGap + failed + filtered + stillPending,
                     completed, protectedGap, failed, filtered, stillPending);
             var connectivity = InitialNetworkConnectivity.summarize(all, publishedJunctions, level.getSharedSpawnPos());
-            LOGGER.info("【已发布可连接路网，含已终验的借道路口】 [INITIAL-REALIZED-TOPOLOGY] "
+            InitialGenManager.LOGGER.info("【已发布可连接路网，含已终验的借道路口】 [INITIAL-REALIZED-TOPOLOGY] "
                             + "endpoints={} components={} largest={} spawnComponent={} junctions={}",
                     connectivity.endpoints(), connectivity.components(), connectivity.largest(),
                     connectivity.spawnComponent(), publishedJunctions.size());
@@ -281,33 +221,33 @@ public final class InitialPlanLifecycleOps {
     }
 
     public static void abort(String phase, Throwable failure) {
-        LOGGER.error("【初始道路生成阶段异常中止】 " + "Initial RoadWeaver generation aborted during {}", phase, failure);
+        InitialGenManager.LOGGER.error("【初始道路生成阶段异常中止】 " + "Initial RoadWeaver generation aborted during {}", phase, failure);
         // 0.8.355：中止时保留 checkpoint（不 markCompleted），下一次世界加载会按
         // phase/done/total 续接，而不是从头重跑。
-        LOGGER.warn("【保留最近检查点，下次加载继续未完成阶段】 " + "RoadWeaver initial generation aborted; checkpoint kept at the last recorded progress "
+        InitialGenManager.LOGGER.warn("【保留最近检查点，下次加载继续未完成阶段】 " + "RoadWeaver initial generation aborted; checkpoint kept at the last recorded progress "
                 + "so the next world load can resume instead of restarting. phase={} done={}/{}",
-                phase, done.get(), total.get());
-        roadGenerationWorkersActive = false;
+                phase, InitialGenManager.done.get(), InitialGenManager.total.get());
+        InitialGenManager.roadGenerationWorkersActive = false;
         compactPreparedStartCacheAfterInitialGeneration();
-        active = false;
-        generating.set(0);
-        failed.incrementAndGet();
+        InitialGenManager.active = false;
+        InitialGenManager.generating.set(0);
+        InitialGenManager.failed.incrementAndGet();
         InitialGenerationProgressTracker.updateRetryStates(0, 0);
-        InitialGenerationProgressTracker.updateConnections(total.get(), 0, done.get(), failed.get());
+        InitialGenerationProgressTracker.updateConnections(InitialGenManager.total.get(), 0, InitialGenManager.done.get(), InitialGenManager.failed.get());
         InitialGenerationProgressTracker.finish();
     }
 
     public static void update(ServerLevel level) {
-        if (active) return;
+        if (InitialGenManager.active) return;
 
         WorldDataProvider provider = WorldDataProvider.getInstance();
         List<StructureConnection> conns = provider.getStructureConnections(level);
 
         if (conns == null || conns.isEmpty()) {
-            total.set(0);
-            generating.set(0);
-            done.set(0);
-            failed.set(0);
+            InitialGenManager.total.set(0);
+            InitialGenManager.generating.set(0);
+            InitialGenManager.done.set(0);
+            InitialGenManager.failed.set(0);
             return;
         }
 
@@ -318,10 +258,10 @@ public final class InitialPlanLifecycleOps {
             else if (s == ConnectionStatus.COMPLETED || s == ConnectionStatus.PROTECTED_GAP) c++;
             else if (s == ConnectionStatus.FAILED) f++;
         }
-        total.set(conns.size());
-        generating.set(g);
-        done.set(c);
-        failed.set(f);
+        InitialGenManager.total.set(conns.size());
+        InitialGenManager.generating.set(g);
+        InitialGenManager.done.set(c);
+        InitialGenManager.failed.set(f);
     }
 
     public static void removeGeneratedRoad(List<RoadData> roads, RoadData target) {

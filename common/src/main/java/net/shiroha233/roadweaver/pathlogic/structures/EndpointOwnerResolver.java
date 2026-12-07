@@ -1,70 +1,26 @@
 /* 文件职责：结构端点的归属推断 —— 判断哪个结构「属于」这条路的两端。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-import it.unimi.dsi.fastutil.longs.LongSet;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.longs.LongSets;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.structure.Structure;
-import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.TicketType;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.minecraft.world.level.levelgen.structure.StructurePiece;
-import net.minecraft.world.level.levelgen.structure.StructureStart;
-import net.minecraft.util.Unit;
-import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.core.Holder;
-import net.minecraft.world.level.levelgen.structure.StructureSet;
-import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
-import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
 import net.minecraft.core.registries.Registries;
-import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.generation.InitialGenManager;
-import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.search.StructurePredictor;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.HashMap;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
 
 // 仍留在避让服务里的常量与工具（包内可见），静态导入后方法体不用改 —— 纯搬迁。
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
@@ -85,8 +41,6 @@ import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceS
  *       宁可判不出也不误判（误判会让本该避让的结构被放进路里）。</li>
  * </ol>
  *
- * <p>本类是从 2790 行的 {@code StructureAvoidanceService} 里<b>纯搬迁</b>出来的，
- * 逻辑未改（含缩进）。为让两侧调用点零改动用了双向静态导入。</p>
  */
 public final class EndpointOwnerResolver {
 
@@ -111,7 +65,6 @@ public final class EndpointOwnerResolver {
     private static final java.util.concurrent.atomic.AtomicBoolean UNRESOLVED_WARNED =
 
             new java.util.concurrent.atomic.AtomicBoolean(false);
-
 
     static Set<StructureOwnerKey> endpointOwnersForRoad(ServerLevel level, RoadData road) {
         if (level == null || road == null || !road.hasOwnerPair()) return Set.of();
@@ -148,7 +101,6 @@ public final class EndpointOwnerResolver {
         return resolveEndpointOwnersFromInfos(connection, infos, boxes);
     }
 
-
     /** 已知命名结构/村庄端点由身份判定，不因当前快照尚未就绪而变成未知端点。 */
     public static boolean isKnownStructureEndpoint(ServerLevel level, StructureConnection connection, boolean from) {
         if (level == null || connection == null) return false;
@@ -175,7 +127,7 @@ public final class EndpointOwnerResolver {
         if (snapshot == null || snapshot == PlanningSnapshot.EMPTY
                 || snapshot.boxes() == null || snapshot.boxes().isEmpty()) return false;
         long maxDistanceSquared = (long) ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS
-                * ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS;
+    * ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS;
         // 原来是遍历 snapshot.boxes() 全表 —— 每次端点推断都要扫一遍所有结构盒。
         // 快照自带「区块 → 盒」桶表，这里零拷贝复用成空间索引：只取端点周围
         // ±ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS 覆盖的桶。
@@ -243,9 +195,8 @@ public final class EndpointOwnerResolver {
         StructureOwnerKey expected = new StructureOwnerKey(
                 ChunkPos.asLong(identity.pos().getX() >> 4, identity.pos().getZ() >> 4),
                 identity.structureId());
-        // A selected endpoint is allowed to receive its own road.  The owner
-        // key is still exact (structure start chunk plus registry id), so a
-        // nearby instance of the same type remains protected.
+        // 选中端点允许接入自己的道路；所有者仍按起始区块与注册标识精确区分，邻近同类建筑继续受保护。
+
         result.add(expected);
         if (boxes == null || boxes.isEmpty()) {
             return;
@@ -274,19 +225,15 @@ public final class EndpointOwnerResolver {
             return;
         }
 
-        // Some worldgen packs replace a vanilla predicted village with a
-        // namespaced variant (for example minecraft:village_taiga becomes
-        // ctov:small/village_taiga).  The selected coordinate is still the
-        // same logical endpoint, but the registry id and start chunk identity
-        // differ. Match only a unique, nearby start with the same terminal
-        // family name; unrelated structures remain protected.
+        // 地形包可能以命名空间变体替换原版预测村庄，仅在附近同末级族名候选唯一时匹配端点。
+
         String family = endpointStructureFamily(identity.structureId());
         if (family.isEmpty()) return;
         StructureOwnerKey replacement = null;
         long replacementDistance = Long.MAX_VALUE;
         boolean ambiguous = false;
         long maximumDistanceSquared = (long) ENDPOINT_REPLACEMENT_MATCH_BLOCKS
-                * ENDPOINT_REPLACEMENT_MATCH_BLOCKS;
+    * ENDPOINT_REPLACEMENT_MATCH_BLOCKS;
         for (Map.Entry<StructureOwnerKey, BoundingBox> entry : matching.entrySet()) {
             StructureOwnerKey owner = entry.getKey();
             if (owner == null || !family.equals(endpointStructureFamily(owner.structureId()))) continue;
@@ -309,11 +256,8 @@ public final class EndpointOwnerResolver {
             return;
         }
 
-        // A number of worldgen packs replace a predicted village start with a
-        // differently named template structure. The generated building is
-        // still the selected endpoint when it is the only verified building
-        // immediately beside that endpoint. Treat it as the road exit only;
-        // buildings farther away and ambiguous neighbours remain protected.
+        // 结构模板被改名时，仅将紧邻端点且唯一已确认的建筑视为出口，保留远处和歧义候选的保护。
+
         InferredEndpointOwner inferred = inferNearbyEndpointOwner(endpoint, boxes);
         if (inferred != null) {
             result.add(inferred.owner());

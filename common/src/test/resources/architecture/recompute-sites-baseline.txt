@@ -1,3 +1,4 @@
+# 2026-12-08：结构碰撞收尾迁出Road，原修复调用次数与顺序不变，计入独立收尾文件。
 # 重算热点基线（ratchet：只许减少，不许新增）
 # 口径：触发该热点的【文件数】，排除定义它的文件（定义文件总在调自己）
 # 格式：符号<TAB>上限    # 说明
@@ -8,7 +9,7 @@
 extractSpans(	3    # 区间提取
 computeTargetY(	2    # 剖面计算
 refineTunnelSpans(	3    # 隧道区间细化
-repairFinalHeightConflict(	1    # 高度冲突修复
+repairFinalHeightConflict(	2    # 高度冲突修复
 BridgeRangeCalculator.compute(	2    # 桥范围计算
 promoteRuntimeBridges(	1    # 运行期桥提升
 SegmentPaver.planGrade(	1    # 施工期坡度重插值

@@ -1,8 +1,6 @@
 /* 文件职责：道路质量度量：坡度分布、空洞、断点、接缝台阶 —— 诊断与 AB 对比共用同一套口径。 */
 package net.shiroha233.roadweaver.pathlogic.metrics;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -55,16 +53,7 @@ public final class RoadQualityMetrics {
     }
 
     /**
-     * 0.9.027：把每个跨度的世界坐标打出来。
-     *
-     * <p>起因是真机上「某处有座并排双桥」根本没法从日志反查 —— 实测
-     * {@code (lines where center= && bridge).count = 0}：所有桥相关行只有连接端点加
-     * {@code spans=N tunnel=N bridge=N} 计数，而隧道那边是有 {@code center=x,z} 的。
-     * 于是「给个坐标 → 这是哪条路的哪一段」这条路在桥上完全断掉。
-     *
-     * <p>这里一次把「这条路的每个跨度」摊开：类型、站号区间、起止世界坐标、路宽、桥面高度。
-     * 桥用 {@code [ROAD-BRIDGE-SPAN]}，其余跨度用 {@code [ROAD-SPAN-LOC]}，方便直接 grep。
-     * 纯日志、只读 {@link RoadData}，不碰世界。
+     * 只读输出跨度种类、站号、世界坐标、宽度和桥面高程，便于按现场位置定位所属道路。
      */
     private static void logSpanLocations(RoadData road, Object from, Object to) {
         List<RoadSpan> spans = road.spans();
@@ -97,11 +86,7 @@ public final class RoadQualityMetrics {
     }
 
     /**
-     * 0.9.061：盘山路度量（{@link SwitchbackMetrics}，纯几何只读）。
-     *
-     * <p>单独一行 {@code route SWITCHBACK}，紧跟在 {@code route QUALITY} 之后：
-     * 两行对照就能回答「这条路的坡度是多少 / 它到底是盘上去的还是斜着硬爬上去的」。
-     * 度量任何异常都吞掉 —— 取证日志绝不能影响生成。</p>
+     * 在质量指标后追加纯几何盘山路诊断，观测异常保持与生成结果隔离。
      */
     private static void logSwitchback(RoadData road, Object from, Object to) {
         try {
@@ -126,13 +111,7 @@ public final class RoadQualityMetrics {
         return pos == null ? "(none)" : "(" + pos.getX() + "," + pos.getY() + "," + pos.getZ() + ")";
     }
 
-    /** 逐路记录质量并定期汇总，观测本身不修改道路结果。
- *
-     * Measures one finished road, logs its numbers, and every tenth road logs the session rollup.
-     *
-     * <p>The per-road line answers "is this road right"; the rollup answers "is the generator drifting
-     * across a session", which a single road cannot show. Both are read-only.
-     */
+    /** 逐路记录质量并定期汇总，观测本身不修改道路结果。 */
     public static Report record(RoadData road, Object from, Object to) {
         Report report = evaluate(road);
         LOGGER.info("【单条道路质量指标】 " + "RoadWeaver route QUALITY connection={}->{} {}", from, to, report.format());
@@ -160,8 +139,9 @@ public final class RoadQualityMetrics {
         return report;
     }
 
-    /** 质量报告是只读观测，宽度、高差和桥隧指标不代表已通过实体可通行验收。
- *
+    /**
+     * 道路质量只读报告，实际通行仍由施工结果确认。
+     *
      * @param widthVariation     每站足迹宽度（沿 x/z 的最大跨度 + 1）的标准差，0 = 宽窄完全一致
      * @param holes              没有任何放置位置的站数
      * @param continuityBreaks   相邻普通站之间高差 &gt; 1 的次数（桥/隧道/路口跨度不计）
@@ -351,8 +331,8 @@ public final class RoadQualityMetrics {
         if (road.spans() == null || road.spans().isEmpty() || size == 0) {
             return new Bound(masks, 0, 0, List.of(), 0, Map.of(), Map.of());
         }
-        // Exact (x,y,z) first, XZ as the fallback: a junction puts two stations on one XZ at
-        // different heights, and an XZ-only table silently rebinds the span to the wrong deck.
+        // 优先匹配完整三维站点，二维键仅作回退，避免同列不同高桥面误绑定。
+
         Map<StationKey, Integer> exact = new java.util.HashMap<>();
         Map<Long, Integer> xz = new java.util.HashMap<>();
         int duplicates = 0;
@@ -370,8 +350,8 @@ public final class RoadQualityMetrics {
             Integer start = station(exact, xz, span.start());
             Integer end = station(exact, xz, span.end());
             if (start == null || end == null) {
-                // A span the station table cannot bind used to be dropped in silence: the mask stayed
-                // false and nothing said a bridge existed. Counting it is what makes the gap visible.
+                // 无法绑定的跨度仍计入诊断，暴露站点表与桥段脱节。
+
                 unbound++;
                 continue;
             }
@@ -382,8 +362,8 @@ public final class RoadQualityMetrics {
             lengths.add(hi - lo + 1);
             byType.computeIfAbsent(span.type(), ignored -> new ArrayList<>()).add(new int[]{lo, hi});
         }
-        // A gap of exactly one station between two spans of the same kind is the signature of a bridge
-        // that was cut in two: the road reads as connected but the deck has a hole in it.
+        // 同类跨度之间恰隔一站时计为疑似断口。
+
         int gaps = 0;
         Map<SpanType, Integer> gapsByType = new java.util.EnumMap<>(SpanType.class);
         Map<SpanType, List<Integer>> lengthsByType = new java.util.EnumMap<>(SpanType.class);

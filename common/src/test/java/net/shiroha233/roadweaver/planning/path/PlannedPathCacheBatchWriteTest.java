@@ -23,13 +23,53 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * Regression for the batch persistence rewrite of
- * {@link PlannedPathCache#register}: memory entries are authoritative and
- * synchronous, disk writes fan out to a small bounded writer pool, and a
- * failed save never removes the in-memory path.
- */
+/** 通过可控写盘顺序验证规划缓存批写、更新与删除竞态。 */
 final class PlannedPathCacheBatchWriteTest {
+    @Test
+    void queuedOldWritesCannotRestoreDiscardedPathsOrOverwriteNewerPaths() throws Exception {
+        int workers = PlannedPathCache.writeExecutorCapacity();
+        var entered = new CountDownLatch(workers);
+        var release = new CountDownLatch(1);
+        var disk = new ConcurrentHashMap<PlannedPathKey, List<BlockPos>>();
+        var memory = new ConcurrentHashMap<PlannedPathKey, PlannedPathCache.Entry>();
+        PlannedPathStore store = new PlannedPathStore() {
+            public Optional<List<BlockPos>> load(PlannedPathKey key, String fingerprint) {
+                return Optional.ofNullable(disk.get(key));
+            }
+            public void save(PlannedPathKey key, String fingerprint, List<BlockPos> path) throws IOException {
+                if (path.getFirst().getX() < 0) {
+                    entered.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new IOException("测试未释放写线程");
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(interrupted);
+                    }
+                }
+                disk.put(key, path);
+            }
+            public void delete(PlannedPathKey key) { disk.remove(key); }
+        };
+        try {
+            for (int i = 1; i <= workers; i++) {
+                PlannedPathCache.registerInternal(memory, store, "fp", Map.of(connection(-100 * i), path(-100 * i)), null);
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            var updated = connection(100);
+            var discarded = connection(200);
+            PlannedPathCache.registerInternal(memory, store, "fp",
+                    Map.of(updated, path(100), discarded, path(200)), null);
+            var newer = path(101);
+            PlannedPathCache.registerInternal(memory, store, "fp", Map.of(updated, newer), null);
+            PlannedPathCache.discardInternal(memory, store, PlannedPathKey.of(discarded));
+            release.countDown();
+            PlannedPathCache.clearAll();
+            assertEquals(newer, disk.get(PlannedPathKey.of(updated)));
+            assertEquals(null, disk.get(PlannedPathKey.of(discarded)));
+        } finally {
+            release.countDown();
+        }
+    }
 
     @Test
     void batchPublicationKeepsChosenModesWithTheirStations() {
@@ -54,7 +94,7 @@ final class PlannedPathCacheBatchWriteTest {
                 new BlockPos(x + 100, 64, 400));
     }
 
-    /** Fake store: records writer threads, optionally fails one key, counts saves. */
+    /** 测试存储记录写线程和写入次数，并可使指定键写入失败。 */
     private static final class RecordingStore implements PlannedPathStore {
         private final CountDownLatch latch;
         private final boolean failKey;
@@ -103,8 +143,8 @@ final class PlannedPathCacheBatchWriteTest {
 
         PlannedPathCache.registerInternal(memory, store, "fingerprint", paths, null);
 
-        // Memory is authoritative and synchronous: every route is readable the
-        // moment register returns, even though disk writes are still in flight.
+        // 登记返回时所有路径已在内存可读，写盘可以仍在进行。
+
         assertEquals(routes, memory.size());
         for (StructureConnection connection : paths.keySet()) {
             PlannedPathCache.Entry entry = memory.get(PlannedPathKey.of(connection));
@@ -134,8 +174,8 @@ final class PlannedPathCacheBatchWriteTest {
 
         PlannedPathCache.registerInternal(memory, store, "fingerprint", paths, null);
 
-        // The failing route's memory entry exists immediately and survives the
-        // failed save.
+        // 写盘失败前后的内存路径都应保留。
+
         assertEquals(path(2000), memory.get(PlannedPathKey.of(failing)).path());
         assertTrue(store.latch.await(10, TimeUnit.SECONDS));
         assertEquals(path(2000), memory.get(PlannedPathKey.of(failing)).path());

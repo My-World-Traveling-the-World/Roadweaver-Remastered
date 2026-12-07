@@ -1,6 +1,5 @@
 /* 文件职责：原边确有高程失败且隔断可用分量时，只跑一轮有上限的开局补边。 */
 package net.shiroha233.roadweaver.generation;
-
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -9,18 +8,19 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
+
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.planning.ConnectionFallbackService;
 import net.shiroha233.roadweaver.planning.RouteRefinementOps;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
-import static net.shiroha233.roadweaver.generation.InitialGenManager.*;
 
 final class InitialConnectivityRepair {
     private static final int MAX_FAILURES_INSPECTED = 8;
@@ -67,9 +67,9 @@ final class InitialConnectivityRepair {
         int rejected = 0;
         try {
             // 新候补没有旧走廊，粗搜前也要有两端的结构证据，不能等到成路后才查建筑。
-            awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, candidates));
+            InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, candidates));
             // 重试已有草稿时继续允许只修冲突窗口。
-            awaitInitialFuture(level, RouteRefinementOps.refineInitialRoutesAsync(level, candidates, step));
+            InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialRoutesAsync(level, candidates, step));
             InitialGenerationProgressTracker.setRoutePhaseOperation(phase, "generating");
             var batch = InitialRouteSubmitOps.submitAndCollectAtStep(level, candidates, step);
             for (StructureConnection candidate : candidates) {
@@ -90,12 +90,12 @@ final class InitialConnectivityRepair {
                 generated.add(result.road());
                 retained.add(candidate);
             }
-            LOGGER.info("【开局补边提交终态验收】 [INITIAL-CONNECTIVITY-REPAIR] inspected={} attempted={} retained={} rejected={} step={}",
+            InitialGenManager.LOGGER.info("【开局补边提交终态验收】 [INITIAL-CONNECTIVITY-REPAIR] inspected={} attempted={} retained={} rejected={} step={}",
                     Math.min(inspected, MAX_FAILURES_INSPECTED), candidates.size(), retained.size(), rejected, step);
         } catch (ExecutionException failure) {
             if (failure.getCause() instanceof CancellationException cancelled) throw cancelled;
             rejected = candidates.size();
-            LOGGER.warn("【开局补边未完成，保留既有道路计划】 [INITIAL-CONNECTIVITY-REPAIR-FAILED]", failure.getCause());
+            InitialGenManager.LOGGER.warn("【开局补边未完成，保留既有道路计划】 [INITIAL-CONNECTIVITY-REPAIR-FAILED]", failure.getCause());
         } finally {
             InitialGenerationProgressTracker.settleRoutePhase(phase, retained.size(), rejected, 0, 0, "finished");
         }

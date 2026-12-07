@@ -1,84 +1,28 @@
 /* 文件职责：冲突采样窗口 —— 找出需要局部重规划的路段并合并相邻窗口。 */
 package net.shiroha233.roadweaver.planning;
+import java.util.*;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.MinecraftServer;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
-import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.core.model.RoadSpan;
-import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.core.model.StructureInfo;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.generation.IdleRoadGenerationService;
-import net.shiroha233.roadweaver.map.MapPatchService;
-import net.shiroha233.roadweaver.persistence.WorldDataProvider;
-import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
-import net.shiroha233.roadweaver.planning.path.SharedEndpointPathReuse;
-import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
-import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingActivities;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingBounds;
-import net.shiroha233.roadweaver.network.ServerMapPlanningActivityBridge;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.search.StructureIndexService;
-import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
-import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
-import net.shiroha233.roadweaver.util.ComputeService;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import java.util.*;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
+import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
+import net.shiroha233.roadweaver.planning.RoadPlanningService.LocalSamplingWindow;
 
-// 仍留在同包其它类里的常量与工具。
-import static net.shiroha233.roadweaver.planning.RoadPlanningService.*;
-import static net.shiroha233.roadweaver.planning.AsyncPlanningOps.*;
 import static net.shiroha233.roadweaver.planning.PlanningBoundsOps.*;
 
-/**
- * 冲突采样窗口。
- *
- * <h2>它是「局部修复」的上游</h2>
- * <p>整条路重算是最后手段。先找出**冲突集中的小段**（{@code conflictSamplingWindows} /
- * {@code windowForConflictCenter} / {@code pathEdgeConflicts}），
- * 把这些小段作为「采样窗口」交给局部重规划。</p>
- *
- * <h2>★ 相邻窗口必须合并</h2>
- * <p>两个窗口如果只隔几站，分别修会让接缝处出现台阶或断头。
- * {@code mergeNearbyWindows} 把间距小于阈值的窗口并成一个 ——
- * **先合并再修**，这条顺序不能反。</p>
- *
- * <h2>★ 采样边界与窗口边界不是一回事</h2>
- * <p>{@code samplingBoundsForConnection} 给出的是<b>采样范围</b>
- * （要比路径宽一圈才采样得到周边地形），而窗口是<b>要重规划的范围</b>。
- * 混用会导致要么采样不够、要么白算大片。</p>
- *
- * <p>本类是从 2204 行的 {@code RoadPlanningService} 里<b>纯搬迁</b>出来的，
- * 阈值一字未改（含缩进）。</p>
- */
+/** 管理冲突窗口的局部候选、缺口提示与修复范围。 */
 public final class ConflictWindowOps {
     static List<LocalSamplingWindow> conflictSamplingWindows(ServerLevel level, StructureConnection connection,
             int padding, List<BlockPos> path, BlockPos profileCenter) {
         List<LocalSamplingWindow> windows = new ArrayList<>();
-        for (BlockPos hintedCenter : consumeProtectedGapHints(connection)) {
+        for (BlockPos hintedCenter : RoadPlanningService.consumeProtectedGapHints(level, connection)) {
             windows.add(windowForConflictCenter(hintedCenter, padding));
         }
         if (!windows.isEmpty()) {
-            LOGGER.info("【局部精修使用已保存的保护缺口提示】 " + "RoadWeaver local refinement using persisted protected-gap hints "
+            RoadPlanningService.LOGGER.info("【局部精修使用已保存的保护缺口提示】 " + "RoadWeaver local refinement using persisted protected-gap hints "
                             + "windows={} radius={} connection={}->{}",
                     windows.size(), padding, connection.from(), connection.to());
         }
@@ -93,8 +37,8 @@ public final class ConflictWindowOps {
         }
         int runStart = -1;
         int runEnd = -1;
-        // Do not pass the terrain radius as an additional building radius.
-        // The snapshot already carries the physical road-width footprint.
+        // 结构快照已包含道路实际宽度，地形查询半径不再叠加为建筑避让半径。
+
         try (StructureAvoidanceService.PlanningScope ignored =
                      StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
             for (int i = 0; i < path.size(); i++) {
@@ -108,9 +52,8 @@ public final class ConflictWindowOps {
                     double horizontal = Math.hypot(point.getX() - previous.getX(),
                             point.getZ() - previous.getZ());
                     int vertical = Math.abs(point.getY() - previous.getY());
-                    // Coarse paths can legitimately climb a few blocks. A
-                    // sharp jump is the useful signal for a local height
-                    // conflict; it keeps ordinary slopes out of the repair.
+                    // 普通粗路径允许少量升高，只有明显突跳才形成局部高度修复窗口。
+
                     gradeConflict = vertical >= 4 || (horizontal > 0.0D && vertical > horizontal * 1.5D);
                 }
                 boolean conflict = structureConflict || gradeConflict;
@@ -127,21 +70,18 @@ public final class ConflictWindowOps {
         if (runStart >= 0) windows.add(windowForPathRange(path, runStart, runEnd, padding));
         List<LocalSamplingWindow> merged = mergeNearbyWindows(windows, padding);
         if (merged.isEmpty()) {
-            // A final accurate construction preflight can discover a deep
-            // depression even when the coarse path has no sharp Y jump. The
-            // road generator records that exact station; use only that
-            // conflict-centered circle instead of silently skipping local
-            // repair or rescanning the entire route.
+            // 精确施工预检发现粗稿未显示的深洼地时，使用生成器记录的真实冲突站建立局部窗口。
+
             BlockPos hintedConflict = RoadPathCalculator.consumeConstructionConflictHint(connection);
             if (hintedConflict != null) {
                 merged = List.of(windowForConflictCenter(hintedConflict, padding));
-                LOGGER.info("【局部精修已恢复最终施工冲突提示】 " + "RoadWeaver local refinement recovered final construction conflict hint: "
+                RoadPlanningService.LOGGER.info("【局部精修已恢复最终施工冲突提示】 " + "RoadWeaver local refinement recovered final construction conflict hint: "
                                 + "center={} radius={} connection={}->{}",
                         hintedConflict, padding, connection.from(), connection.to());
             }
         }
         if (merged.isEmpty()) {
-            LOGGER.info("【没有识别出局部冲突走廊，跳过额外采样】 " + "RoadWeaver local refinement found no conflict corridor: route={}->{} pathNodes={} "
+            RoadPlanningService.LOGGER.info("【没有识别出局部冲突走廊，跳过额外采样】 " + "RoadWeaver local refinement found no conflict corridor: route={}->{} pathNodes={} "
                             + "action=skip_sampling",
                     connection.from(), connection.to(), path.size());
         }
@@ -203,9 +143,8 @@ public final class ConflictWindowOps {
 
     public static List<LocalSamplingWindow> mergeNearbyWindows(List<LocalSamplingWindow> windows, int padding) {
         if (windows == null || windows.isEmpty()) return List.of();
-        // Hints from one physical structure commonly contain its start, end,
-        // midpoint and adjacent protected columns. Collapse very-near centers;
-        // distinct buildings remain separate circles.
+        // 同一建筑的起止、中点及相邻保护列靠得很近，合并这些窗口中心，独立建筑仍分开处理。
+
         //
         // 0.8.316：合并半径从 padding/4（=25）放大到 localRepairWindowClusterRadiusBlocks
         // （默认 50）。同一条路的相邻冲突中心常相距 30~60 格，圆几乎完全重叠，却各自

@@ -1,8 +1,6 @@
 /* 文件职责：桥隧联合 DP 与旧判定之间的观测桥 —— 只记录差异，不改任何决策。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
-// 日志保留原诊断标记与字段以兼容分析工具；中文主说明使用编译期常量，避免热路径翻译开销。
-
 import java.util.ArrayList;
 import java.util.List;
 
@@ -431,31 +429,8 @@ public final class ModeDpBridge {
     }
 
     /**
-     * 把 DP 判出的桥/隧道段合并进旧跨度列表（2026-11-15 新增，批 2 回写的第一步）。
-     *
-     * <h2>为什么是「合并」而不是「替换」</h2>
-     * <p>{@link ModeDpSolver.Mode} 只有 {@code GROUND / BRIDGE / TUNNEL} 三种，
-     * 而 {@link SpanType} 有 <b>七种</b>：</p>
-     * <pre>
-     *   DP 能判 ──► BRIDGE / TUNNEL
-     *   DP 判不了 ──► ROAD_CROSSING（路跨路）/ JUNCTION_ANCHOR / TUNNEL_JUNCTION
-     *                NETWORK_REUSE（路网复用）/ PROTECTED_GAP（保护缺口）
-     * </pre>
-     * <p>后五种来自完全不同的判定逻辑（路网复用、保护缺口、路口锚点），
-     * DP 既没有它们的输入也不知道它们的存在。所以回写必须<b>只动桥隧段</b>，
-     * 其余原样保留 —— 否则就是拿「桥隧判断更准」去换「丢功能」，
-     * 违反「旧版能力一个都不能丢」。</p>
-     *
-     * <h2>ROAD_CROSSING 为什么也算「保留」</h2>
-     * <p>它字面上是桥的一种（路跨路要架桥），但携带的语义是「这里跨的是另一条路」，
-     * 施工侧据此走路口接驳逻辑而不是普通过水桥。DP 的 modes 里没有这个区分
-     * （它的 BRIDGE 只表示「地面不可用」），所以不能拿 DP 的 BRIDGE 覆盖它。</p>
-     *
-     * <h2>排序</h2>
-     * <p>按 span 起点在 {@code centers} 里的索引升序输出，保证同输入同输出
-     * （下游多处按顺序读取跨度，顺序不稳会引入难查的偶发差异）。
-     * 起点找不到的排到最后，宁可顺序靠后也不丢跨度。</p>
-     *
+     * 将DP桥隧模式并入旧跨度，保留路网借道、交汇锚点、路跨路及保护缺口。
+     * <p>按起站索引稳定排序，缺失索引排在最后。</p>
      * @param legacySpans 旧判定产出的跨度（可为 null）
      * @param modes       DP 判出的每站模式（可为 null ⇒ 退化为原样返回旧跨度）
      * @param centers     每站中心坐标
@@ -482,7 +457,7 @@ public final class ModeDpBridge {
         }
         List<RoadSpan> out = new ArrayList<>();
         // ① 旧判定里**非桥隧**的跨度原样保留（ROAD_CROSSING / JUNCTION_ANCHOR /
-        //    TUNNEL_JUNCTION / NETWORK_REUSE / PROTECTED_GAP）
+        // 保留隧道交汇、路网借道及保护缺口的显式角色。
         if (legacySpans != null) {
             for (RoadSpan sp : legacySpans) {
                 if (sp == null || sp.type() == null || sp.start() == null || sp.end() == null) continue;

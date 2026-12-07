@@ -92,7 +92,7 @@ class AvoidanceObstacleFieldStepTest {
 
     @Test
     void 步长默认跟随地形场() {
-        TerrainField terrain = flat17();               // step = 8
+        TerrainField terrain = flat17();               // 网格步长为8。
         int[] calls = {0};
         // 不传 step 的重载应当自动用地形场的 8
         AvoidanceObstacleField.sample(terrain, 0, 0, 17, 17, 0, 3.0,
