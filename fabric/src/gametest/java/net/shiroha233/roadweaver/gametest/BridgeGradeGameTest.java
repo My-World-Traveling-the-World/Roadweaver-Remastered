@@ -9,17 +9,70 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.map.RoadMapGeometry;
 import net.shiroha233.roadweaver.pathlogic.PathFeature;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 public final class BridgeGradeGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void protectedTemplateDeckPersistsTheBlockedStation(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(34400, 0, -34400);
+        var firstChunk = new ChunkPos(origin);
+        var start = new BlockPos(firstChunk.getMinBlockX() + 3, level.getSeaLevel() + 90, firstChunk.getMinBlockZ() + 8);
+        var centers = IntStream.rangeClosed(0, 48).mapToObj(start::east).toList();
+        var stations = PathPostProcessor.rasterizeStations(centers, 5);
+        var span = new RoadSpan(start, centers.getLast(), SpanType.BRIDGE);
+        var road = new RoadData(5, 0, List.of(), List.of(), stations, List.of(span),
+                java.util.Collections.nCopies(centers.size(), start.getY()), 2381, 2382);
+        long fingerprint = RoadShardStorage.computeFingerprint(road);
+        boolean[] bridgeStations = new boolean[centers.size()];
+        java.util.Arrays.fill(bridgeStations, true);
+        var bridge = new BridgeSegment(bridgeStations, stations, centers.stream().mapToInt(BlockPos::getY).toArray());
+        int blockedStation = 24;
+        var middle = centers.get(blockedStation);
+        var blockedChunk = new ChunkPos(middle);
+        var template = BridgeSegmentPlannerNew.plannedBridge(level, bridge.getLine(blockedStation),
+                stations.get(blockedStation), middle, centers.get(blockedStation - 2), middle.getY(),
+                bridge.isLanding(blockedStation), ignored -> false);
+        var obstacle = middle.below();
+        helper.assertTrue(template.handles(blockedChunk) && template.blocks().contains(obstacle),
+                "夹具必须阻挡模板实际使用的必要桥面");
+        level.setBlock(obstacle, Blocks.BEDROCK.defaultBlockState(), 2);
+        try {
+            var chunks = RoadShardStorage.addRoads(level, List.of(road));
+            PathFeature.replayLoadedChunk(level, blockedChunk, 41);
+            var saved = RoadShardStorage.loadByFingerprint(level, fingerprint);
+            helper.assertTrue(saved != null && saved.spans().contains(span)
+                            && ConstructionSpanMasks.of(saved, 0).protectedGapAt(blockedStation),
+                    "受保护的模板桥面必须按站附加施工缺口，原桥跨度继续保留");
+            helper.assertTrue(RoadMapGeometry.visiblePolylines(saved).size() == 2, "地图必须在受阻桥面处断开");
+            helper.assertTrue(RoadConstructionLedger.isSettled(level, blockedChunk, fingerprint), "受阻区块应结案");
+            for (long key : chunks) {
+                var chunk = new ChunkPos(key);
+                level.getChunk(chunk.x, chunk.z);
+                PathFeature.replayLoadedChunk(level, chunk, 41);
+            }
+            helper.assertTrue(level.getBlockState(obstacle).is(Blocks.BEDROCK), "重复回填须保留受保护的桥面方块");
+            helper.assertTrue(RoadWalkability.walk(level, List.of(saved), centers.get(5), centers.get(12)).reached()
+                            && RoadWalkability.walk(level, List.of(saved), centers.get(36), centers.get(43)).reached(),
+                    "缺口两侧的安全桥段须按实块可走");
+        } finally {
+            RoadShardStorage.deleteRoad(level, fingerprint);
+        }
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
     public void shortBridgeTemplatePreservesTheOrdinaryApproach(GameTestHelper helper) {
         verifyTemplateApproach(helper, false);

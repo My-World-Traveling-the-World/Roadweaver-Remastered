@@ -173,7 +173,8 @@ class ConstructionStationSequenceTest {
         assertEquals(5, actual.split("releaseClaim\\.accept\\(i\\);", -1).length - 1,
                 "剔除临时依赖异常后，仍只有五个显式拒建分支撤回认领");
         actual = actual.replace("releaseClaim.accept(i);", "");
-        // 新增保护拒建必须交回缺口结算；只允许这一处显式改变，其他世界操作继续对拍。
+        // 模板桥必要桥面拒建与隧道拒建都交回缺口结算，其他世界操作继续对拍。
+        actual = replaceOnce(actual, "refusals.putIfAbsent(i, \"protected-bridge-template\"); state.refuse(i);", "");
         String protectedRefusal = compact("refusals.putIfAbsent(i, \"protected-tunnel-volume\"); state.refuse(i); state.fail();");
         assertTrue(actual.contains(protectedRefusal));
         actual = actual.replace(protectedRefusal, "");

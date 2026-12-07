@@ -168,6 +168,8 @@ class ConstructionStationWorkTest {
         assertTrue(fixture.events.stream().anyMatch(e -> e.startsWith("template:1:")));
         assertFalse(fixture.events.contains("procedural:1"));
         assertTrue(fixture.events.contains("procedural:2"));
+        assertEquals(Map.of(1, "protected-bridge-template"), fixture.refusals);
+        assertTrue(fixture.state.refused(1));
         assertFalse(fixture.state.completed());
     }
 

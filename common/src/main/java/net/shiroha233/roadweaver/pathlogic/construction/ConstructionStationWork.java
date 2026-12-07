@@ -180,6 +180,9 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                 // 模板已因保护拒建，不再用另一套几何绕过这次拒绝。
                 if (template == PlacementResult.BLOCKED) {
                     if (ownsDeck) {
+                        // 模板明确拒绝了必要桥面，交区块事务把受阻站写进定稿缺口。
+                        refusals.putIfAbsent(i, "protected-bridge-template");
+                        state.refuse(i);
                         state.fail();
                         releaseClaim.accept(i);
                         LOGGER.warn("【模板桥遇到保护方块或净空受阻，站点暂未完工】 road={} segment={} pos={}",
