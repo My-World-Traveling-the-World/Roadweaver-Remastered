@@ -14,6 +14,20 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GeometryProtectionProductTest {
+    private String previousProfileMode;
+
+    @org.junit.jupiter.api.BeforeEach
+    void selectDpForDpRegression() {
+        previousProfileMode = System.getProperty("roadweaver.profileSolver");
+        System.setProperty("roadweaver.profileSolver", "dp");
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void restoreProfileMode() {
+        if (previousProfileMode == null) System.clearProperty("roadweaver.profileSolver");
+        else System.setProperty("roadweaver.profileSolver", previousProfileMode);
+    }
+
     @Test
     void footprintRepairAlsoRunsAfterTheLastFluidStructureAndTunnelRoleChanges() throws java.io.IOException {
         String road = java.nio.file.Files.readString(java.nio.file.Path.of(

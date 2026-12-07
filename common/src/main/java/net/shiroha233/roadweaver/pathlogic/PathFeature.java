@@ -210,7 +210,13 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 // 缺口提交改变版本，不能继续消费回填预检或第一轮计划。
                 return RoadWorldgenPlanCache.get(server, currentChunk, cfg);
             }
-            @Override public void resetRefusals() { refusals = new LinkedHashMap<>(); }
+            @Override public void resetRefusals() {
+                // 缺口已经落盘仍须保留危险拒建原因，重放跳站不能把本块改记成实际完工。
+                for (RefusalAccumulator refusal : refusals.values()) {
+                    refusal.stations().values().removeIf(reason -> !mustRemainUnbuilt(reason));
+                }
+                refusals.values().removeIf(refusal -> refusal.stations().isEmpty());
+            }
             @Override public void decorate() { DecorationExecutor.tryPlaceDecorations(decorations); }
             @Override public void commitCompleted() {
                 for (long roadFingerprint : completedRoads) {
@@ -264,9 +270,8 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             }
             if (!abandoned.isEmpty()) {
                 ROAD_CHUNKS_ABANDONED.incrementAndGet();
-                LOGGER.warn("RoadWeaver chunk={},{} 施工拒绝且局部修复(PROTECTED_GAP)不可用,"
-                                + "已记台账为终态(留缺口,不再重试)。roads={}",
-                        currentChunk.x, currentChunk.z, abandoned.size());
+                LOGGER.warn("【道路真实断口已结案为未施工】 RoadWeaver chunk={},{} roads={} gapRepairApplied={} action=unbuilt_settled",
+                        currentChunk.x, currentChunk.z, abandoned.size(), gapRepairApplied);
                 logAbandonedSummary();
             } else if (!incompleteRoads.isEmpty() && completedRoads.isEmpty() && !gapRepairApplied) {
                 LOGGER.warn("【区块道路片段均未结案，需检查隧道或体积拒绝原因】 " + "RoadWeaver chunk={},{} has road slice(s) but none completed; "
@@ -345,11 +350,8 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         var reports = new LinkedHashMap<Long, java.util.function.UnaryOperator<RoadData>>(refusals.size());
         for (var accumulator : refusals.values()) {
             if (accumulator.stations().isEmpty()) continue;
-            // 超预算填方或岩浆阻断要留在未完工证据里。跳过这些站会让重放把断路记成已完工。
-            var gapStations = accumulator.stations().entrySet().stream()
-                    .filter(entry -> !mustRemainUnbuilt(entry.getValue()))
-                    .map(Map.Entry::getKey)
-                    .toList();
+            // 所有真实断口均写入道路，供地图与借道读取；未施工原因另由事务保留到结案。
+            var gapStations = List.copyOf(accumulator.stations().keySet());
             if (!gapStations.isEmpty()) {
                 var report = new ConstructionGapReport(accumulator.road(), gapStations);
                 reports.put(accumulator.fingerprint(), report::mergeInto);
@@ -516,13 +518,15 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 processedSegments.remove(new ProcessedSegment(slice.source().version(), index));
             }
         }
-        if (stableBridge && state.completed()) sharedBridges.recordCompleted(data, bridgeRanges, spanMasks, built);
+        boolean completed = state.completed()
+                && refusalSink.stations().values().stream().noneMatch(PathFeature::mustRemainUnbuilt);
+        if (stableBridge && completed) sharedBridges.recordCompleted(data, bridgeRanges, spanMasks, built);
         LOGGER.info("【道路区块片段施工结果】 " + "RoadWeaver road slice result road={} chunk={} segments={} bridge={} tunnel={} "
                         + "reuse={} gap={} completed={}",
                 roadFingerprint, currentChunk, slice.segmentCount(),
                 countMask(isBridge), spanMasks.tunnelCount(),
-                spanMasks.networkReuseCount(), spanMasks.protectedGapCount(), state.completed());
-        if (!state.completed()) {
+                spanMasks.networkReuseCount(), spanMasks.protectedGapCount(), completed);
+        if (!completed) {
             int tunnelStations = 0;
             int tunnelJunctionStations = 0;
             for (int index = 0; index < isBridge.length; index++) {
@@ -533,7 +537,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                             + "tunnelJunctionStations={} segments={}",
                     roadFingerprint, currentChunk, tunnelStations, tunnelJunctionStations, segments.size());
         }
-        return state.completed();
+        return completed;
     }
 
     static RoadData constructionProfile(RoadData road, ModConfig cfg, int averagingRadius,

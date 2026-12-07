@@ -44,7 +44,10 @@ class ConstructionBudgetWiringTest {
         String slice=methods("pathlogic/PathFeature.java").get("processRoadSlice").getFirst();
         assertTrue(slice.contains("new net.shiroha233.roadweaver.pathlogic.construction.ConstructionSliceState"));
         assertTrue(slice.contains("state.cursor().runAll(work)"));
-        assertTrue(slice.contains("new net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess(world, server)"));assertTrue(slice.contains("return state.completed()"));
+        assertTrue(slice.contains("new net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess(world, server)"));
+        assertTrue(compact(slice).contains(compact("boolean completed=state.completed()"
+                +"&&refusalSink.stations().values().stream().noneMatch(PathFeature::mustRemainUnbuilt);")));
+        assertTrue(slice.contains("return completed"));
         assertFalse(slice.contains("markComplete("));assertFalse(slice.contains("releaseChunk("));
         var all=methods("pathlogic/PathFeature.java").get("placeChunk");
         assertTrue(all.stream().anyMatch(body->body.contains("DecorationExecutor.tryPlaceDecorations(decorations)")
@@ -136,9 +139,10 @@ class ConstructionBudgetWiringTest {
         var repairBody=((BlockTree)repair.getThenStatement()).getStatements();
         var refreshed=(VariableTree)repairBody.get(1);
         same.accept("loadRefreshed","{return "+refreshed.getInitializer()+";}");
-        var nonEmpty=(IfTree)repairBody.get(2);
-        var reset=((BlockTree)nonEmpty.getThenStatement()).getStatements().get(1);
-        same.accept("resetRefusals","{"+reset+"}");
+        // 已落盘的普通保护原因可清掉，危险拒建须跨重放继续控制未施工结案。
+        same.accept("resetRefusals","{for(RefusalAccumulator refusal:refusals.values()){"
+                +"refusal.stations().values().removeIf((reason)->!mustRemainUnbuilt(reason));}"
+                +"refusals.values().removeIf((refusal)->refusal.stations().isEmpty());}");
         same.accept("decorate","{"+statements.get(14)+"}");
         same.accept("commitCompleted","{for(long roadFingerprint : completedRoads){"
                 +"markCurrentConstruction(roadFingerprint,()->RoadConstructionLedger.markComplete(server,currentChunk,roadFingerprint));}}");

@@ -16,6 +16,20 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class EarlyDryRoadSectionTest {
+    private String previousProfileMode;
+
+    @org.junit.jupiter.api.BeforeEach
+    void selectDpForDpRegression() {
+        previousProfileMode = System.getProperty("roadweaver.profileSolver");
+        System.setProperty("roadweaver.profileSolver", "dp");
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void restoreProfileMode() {
+        if (previousProfileMode == null) System.clearProperty("roadweaver.profileSolver");
+        else System.setProperty("roadweaver.profileSolver", previousProfileMode);
+    }
+
     @BeforeAll
     static void bootstrap() {
         SharedConstants.tryDetectVersion();

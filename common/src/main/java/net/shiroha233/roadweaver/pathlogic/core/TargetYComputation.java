@@ -347,9 +347,7 @@ public final class TargetYComputation {
         }
 
         // ── 剖面求解器模式分派（S7 第 1 级）──────────────────────────────
-        // ★ 默认 DP（2026-11-13 起，见 ProfileSolverMode.parse）；
-        //   {@code -Droadweaver.profileSolver=legacy} 才是显式回退。
-        //   本行在 2026-11-15 复核时更正：原来写的是「默认 LEGACY」，与实现相反。
+        // 默认沿用旧版连续调坡，显式 -Droadweaver.profileSolver=dp 才启用 DP。
         //
         List<Integer> out = new ArrayList<>(n);
         for (int v : smoothed) out.add(v);

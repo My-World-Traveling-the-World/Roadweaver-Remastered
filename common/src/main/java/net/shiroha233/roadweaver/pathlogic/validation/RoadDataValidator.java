@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -58,10 +59,10 @@ public final class RoadDataValidator {
         return validateFinalRoad(road).valid();
     }
 
-    /** 新路与改线发布要验完整施工占地，旧档读取仍保留原有数据兼容口径。 */
+    /** 默认按旧版道路数据规则发布，显式 DP 模式继续检查完整路幅。 */
     public static ValidationResult validateForPublication(RoadData road) {
         var data = validateFinalRoad(road);
-        if (!data.valid()) return data;
+        if (!data.valid() || ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY) return data;
         var clash = findFootprintClash(road, List.of(), i -> false);
         return clash == null ? data : ValidationResult.failure("full-width-clearance-conflict", clash.later(),
                 clash.column(), "stations=" + clash.earlier() + "/" + clash.later()

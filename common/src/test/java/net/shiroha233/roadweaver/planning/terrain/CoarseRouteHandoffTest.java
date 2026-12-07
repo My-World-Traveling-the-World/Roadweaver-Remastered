@@ -20,6 +20,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 从实际粗搜入口验证村口与路面类型，避免用最终精修掩盖粗稿计算错误。 */
 final class CoarseRouteHandoffTest {
+    private String previousProfileMode;
+
+    @org.junit.jupiter.api.BeforeEach
+    void selectDpForDpRegression() {
+        previousProfileMode = System.getProperty("roadweaver.profileSolver");
+        System.setProperty("roadweaver.profileSolver", "dp");
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void restoreProfileMode() {
+        if (previousProfileMode == null) System.clearProperty("roadweaver.profileSolver");
+        else System.setProperty("roadweaver.profileSolver", previousProfileMode);
+    }
+
     @Test void mountainClimbUsesDynamicDepthAndTwoBlockVerticalQuantization() {
         assertEquals(new CoarseHeightAwarePlanner.TunnelLayers(68, 3, 2),
                 CoarseHeightAwarePlanner.coarseClimbLayers(12, 3, 56.0D, 4));

@@ -30,6 +30,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 
 import net.shiroha233.roadweaver.pathlogic.profile.ModeDpBridge;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
@@ -145,6 +146,7 @@ public final class Road {
 
     private RoadData generateRoadCandidate(boolean persistImmediately, int finalStructureAttempt,
                                            List<BlockPos> planned, long lookupNanos) {
+        boolean legacyProfile = ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY;
         long roadStartedAt = System.nanoTime();
         // 跨度回写（批 2 方案 A）：开场清掉上一条路可能残留的解。
         // 关闭时这是空操作；开启时保证「一条路最多消费一次、绝不跨路串味」。
@@ -219,7 +221,9 @@ public final class Road {
             // 这时已有正式宽度的站序。先复用它定位问题，不能等到存出 RoadData 才允许绕行。
             var routeTerrain = terrain;
             var profileTemplate = new RoadData(width, type, materials, slabMaterials, List.of(), List.of(), List.of(), ownerA2d, ownerB2d);
-            var preparation = RoadProfileRecovery.solve(segments, width,
+            var preparation = legacyProfile
+                    ? solveInitialProfile(segments, level, cache, routeTerrain, streams, false, pavementMode, profileTemplate)
+                    : RoadProfileRecovery.solve(segments, width,
                     ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, false, pavementMode, profileTemplate)),
                     (candidate, conflict, accept) -> tryVillageApproaches(this, automatic, candidate, width,
                             FinalRoadWaterValidator.probe(level, cache, streams), cache.getAccurateSampler(level), conflict, accept),
@@ -693,7 +697,7 @@ public final class Road {
                 spans = rd.spans();
                 targetY = rd.targetY();
             }
-            if (automatic) {
+            if (automatic && !legacyProfile) {
                 RoadData qualityInput = rd;
                 rd = RoadRouteQualityImprover.improve(qualityInput,
                         candidate -> RoadPathCalculator.rebuildRoadDataFromProfile(qualityInput, candidate, level, cache, connection),
@@ -707,20 +711,22 @@ public final class Road {
                         });
             }
             // 流体、结构和洞口修复可能改动首稿，最终返回与发布前再验完整路幅的三维争用。
-            RoadData beforeFinalFootprint = rd;
-            rd = repairPostprocessedFootprint(rd, cache, terrain, streams);
-            if (rd != beforeFinalFootprint && (!RoadDataValidator.validateForPublication(rd).valid()
-                    || !FinalRoadWaterValidator.validate(level, rd, cache, streams).safe()
-                    || !FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe())) {
-                LOGGER.warn("【末尾路幅旁路未通过发布前复验】 [ROAD-PROFILE-FOOTPRINT] phase=final-recheck result=rejected connection={}->{}",
-                        rawStart, rawEnd);
-                RoadPlanningService.rebindGeneratedRouteForRetry(level, connection, rd, localRetryStep());
-                return null;
+            if (!legacyProfile) {
+                RoadData beforeFinalFootprint = rd;
+                rd = repairPostprocessedFootprint(rd, cache, terrain, streams);
+                if (rd != beforeFinalFootprint && (!RoadDataValidator.validateForPublication(rd).valid()
+                        || !FinalRoadWaterValidator.validate(level, rd, cache, streams).safe()
+                        || !FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe())) {
+                    LOGGER.warn("【末尾路幅旁路未通过发布前复验】 [ROAD-PROFILE-FOOTPRINT] phase=final-recheck result=rejected connection={}->{}",
+                            rawStart, rawEnd);
+                    RoadPlanningService.rebindGeneratedRouteForRetry(level, connection, rd, localRetryStep());
+                    return null;
+                }
+                RoadProfileRecovery.requireFinalFootprint(rd, ProfileFailureFiles.footprintSink(this, rd));
             }
             segments = rd.roadSegmentList();
             spans = rd.spans();
             targetY = rd.targetY();
-            RoadProfileRecovery.requireFinalFootprint(rd, ProfileFailureFiles.footprintSink(this, rd));
             if (persistImmediately) {
                 markRoadCorridorPrepared(segments);
             }
@@ -782,6 +788,13 @@ public final class Road {
     private RoadData resettleAfterConstructionRepair(RoadData repaired, TerrainSamplingCache cache,
             PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams) {
         var pavementMode = SegmentPaver.pavementMode(repaired);
+        if (ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY) {
+            var spans = RoadProfileRecovery.retainConstructionMetadata(
+                    extractPhysicalSpans(repaired.roadSegmentList(), level, cache, terrain, streams), repaired.spans());
+            var settled = settleProfile(repaired.roadSegmentList(), spans, level, cache, terrain, genConfig, streams);
+            return RoadProfileRecovery.withProfile(repaired, new RoadProfileRecovery.Profile(
+                    settled.segments(), settled.spans(), settled.targetY(), pavementMode));
+        }
         var result = RoadProfileRecovery.resettleConstructionRepair(repaired, segments -> {
             var spans = RoadProfileRecovery.retainConstructionMetadata(
                     extractPhysicalSpans(segments, level, cache, terrain, streams), repaired.spans());
@@ -808,7 +821,7 @@ public final class Road {
 
     private RoadData repairPostprocessedFootprint(RoadData road, TerrainSamplingCache cache,
             PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams) {
-        if (!automatic) return road;
+        if (!automatic || ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY) return road;
         boolean steep = road.roadSegmentList().stream().anyMatch(RoadSegmentPlacement::steepGrade);
         var pavementMode = SegmentPaver.pavementMode(road);
         var unitPreparation = RoadUnitStations.prepare(road);
@@ -892,7 +905,8 @@ public final class Road {
         allowSteepApproach = allowsSteepApproach(level)
                 && (allowSteepApproach || segments.stream().anyMatch(RoadSegmentPlacement::steepGrade));
         return EarlyTunnelProfileRecovery.solve(this, segments, level, cache, terrain, streams,
-                allowSteepApproach, pavementMode, template, automatic);
+                allowSteepApproach, pavementMode, template,
+                automatic && ProfileSolverMode.fromProperty() == ProfileSolverMode.DP);
     }
 
     /** 初稿与桥头共用结算口径；两阶段输入跨度不同，仍须各自求坡并细化洞段。 */

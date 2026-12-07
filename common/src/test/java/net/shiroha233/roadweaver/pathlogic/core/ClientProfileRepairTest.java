@@ -24,6 +24,20 @@ import org.junit.jupiter.params.provider.MethodSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ClientProfileRepairTest {
+    private String previousProfileMode;
+
+    @org.junit.jupiter.api.BeforeEach
+    void selectDpForDpRegression() {
+        previousProfileMode = System.getProperty("roadweaver.profileSolver");
+        System.setProperty("roadweaver.profileSolver", "dp");
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void restoreProfileMode() {
+        if (previousProfileMode == null) System.clearProperty("roadweaver.profileSolver");
+        else System.setProperty("roadweaver.profileSolver", previousProfileMode);
+    }
+
     @Test void finalSolverKeepsTheSearchedGradeOfAnAlreadySelectedClimbingTunnel() {
         // 地面在洞身上方还有余量。只按地表土方算会提前抬高洞内台阶。
         int[] planned = {64, 64, 64, 64, 65, 65, 66, 66, 67, 67, 68, 68, 68};

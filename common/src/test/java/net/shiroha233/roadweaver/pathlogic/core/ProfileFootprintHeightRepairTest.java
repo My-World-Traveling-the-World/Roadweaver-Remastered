@@ -21,6 +21,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 同走廊调坡仍经实际纵断面DP和整幅洞身验收，覆盖实测折返形状与真实硬约束。 */
 final class ProfileFootprintHeightRepairTest {
+    private String previousProfileMode;
+
+    @org.junit.jupiter.api.BeforeEach
+    void selectDpForDpRegression() {
+        previousProfileMode = System.getProperty("roadweaver.profileSolver");
+        System.setProperty("roadweaver.profileSolver", "dp");
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void restoreProfileMode() {
+        if (previousProfileMode == null) System.clearProperty("roadweaver.profileSolver");
+        else System.setProperty("roadweaver.profileSolver", previousProfileMode);
+    }
+
     @Test
     void aSteepFallbackStillRunsTheFormalPlatformAndFullWidthRecovery() {
         var source = steepFallbackCorridor();

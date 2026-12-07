@@ -18,9 +18,34 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class FinalConstructionFootprintTest {
+    private String previousProfileMode;
+
+    @org.junit.jupiter.api.BeforeEach
+    void selectDpForDpRegression() {
+        previousProfileMode = System.getProperty("roadweaver.profileSolver");
+        System.setProperty("roadweaver.profileSolver", "dp");
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void restoreProfileMode() {
+        if (previousProfileMode == null) System.clearProperty("roadweaver.profileSolver");
+        else System.setProperty("roadweaver.profileSolver", previousProfileMode);
+    }
+
     private static final BlockPos OUTER_COLUMN = new BlockPos(-2, 64, -4);
     private static final RoadConstructionVolumePlanner.Context FLAT =
             new RoadConstructionVolumePlanner.Context(null, (x, z) -> 64, (x, z) -> false, null);
+
+    @Test
+    void defaultLegacyPublishesTheOldContinuousCenterProfile() {
+        System.clearProperty("roadweaver.profileSolver");
+        var road = sharedWholeStepApproach(List.of());
+        assertTrue(RoadDataValidator.validateFinalRoad(road).valid());
+        assertTrue(RoadDataValidator.validateForPublication(road).valid(),
+                "默认旧流程须能交付原连续坡道，发布和存储入口不能再次用新增路幅规则整路退回");
+        System.setProperty("roadweaver.profileSolver", "dp");
+        assertEquals("full-width-clearance-conflict", RoadDataValidator.validateForPublication(road).reason());
+    }
 
     @Test
     void continuousCentersDoNotAuthorizeClearingAnotherStationsPavement() {

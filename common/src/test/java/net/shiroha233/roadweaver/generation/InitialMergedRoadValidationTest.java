@@ -28,6 +28,33 @@ import java.util.concurrent.Future;
 import static org.junit.jupiter.api.Assertions.*;
 
 class InitialMergedRoadValidationTest {
+    private String previousProfileMode;
+
+    @org.junit.jupiter.api.BeforeEach
+    void selectDpForDpRegression() {
+        previousProfileMode = System.getProperty("roadweaver.profileSolver");
+        System.setProperty("roadweaver.profileSolver", "dp");
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void restoreProfileMode() {
+        if (previousProfileMode == null) System.clearProperty("roadweaver.profileSolver");
+        else System.setProperty("roadweaver.profileSolver", previousProfileMode);
+    }
+
+    @Test
+    void defaultLegacyCanPersistAndReopenTheContinuousRoute(@TempDir Path root) throws Exception {
+        System.clearProperty("roadweaver.profileSolver");
+        var road = tightReturn(false);
+        try (var store = new RoadChunkStore(root)) {
+            store.addRoad(road);
+            assertEquals(List.of(road), store.loadAll());
+        }
+        try (var reopened = new RoadChunkStore(root)) {
+            assertEquals(List.of(road), reopened.loadAll(), "默认成路结果须能落盘并重新读取");
+        }
+    }
+
     @Test
     void fullWidthClashCannotBeAddedOrReplaceAUsableRoad(@TempDir Path root) throws Exception {
         var invalid = tightReturn(false);

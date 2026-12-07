@@ -23,6 +23,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import org.slf4j.Logger;
@@ -364,6 +365,8 @@ final class RawPathSearch {
             List<BlockPos> route = keepAllowedReplacement(config, result.rawPath(),
                     MountainSwitchbackPlanner.replaceIfSafer(
                             result.rawPath(), start, end, terrain, config, true));
+            // 旧版先交付平面走廊，再由精采后的连续调坡、桥面和隧道处理真实高差。
+            if (ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY) return route;
             var routeProfile = applyCoarseTerrainModes(route, terrain, config, streams);
             List<BlockPos> modeRoute = routeProfile.stations();
             var routeChoices = new CoarseRouteChoices(routeProfile);

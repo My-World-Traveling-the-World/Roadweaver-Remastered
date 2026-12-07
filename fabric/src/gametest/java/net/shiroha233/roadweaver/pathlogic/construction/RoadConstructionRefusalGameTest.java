@@ -90,7 +90,8 @@ public final class RoadConstructionRefusalGameTest implements FabricGameTest {
             helper.assertTrue(saved != null && saved.spans().contains(physical), "缺口不能删除原桥隧工段");
             var masks = ConstructionSpanMasks.of(saved, 0);
             for (int i = 0; i < centers.size(); i++) {
-                helper.assertTrue(masks.protectedGapAt(i) == (i == 6), "只持久化真正受阻的施工站 station=" + i);
+                helper.assertTrue(masks.protectedGapAt(i) == (i == 6 || lava && i == 4),
+                        "保护和岩浆断口都须按真实施工站持久化 station=" + i);
                 if (i == 6 || lava && i == 4) continue;
                 for (var column : stations.get(i).positions()) {
                     helper.assertTrue(level.getBlockState(column.below()).is(Blocks.STONE_BRICKS),
@@ -98,6 +99,8 @@ public final class RoadConstructionRefusalGameTest implements FabricGameTest {
                 }
             }
             helper.assertTrue(level.getBlockState(blocked).is(Blocks.BEDROCK), "受保护方块必须原位保留");
+            if (lava) helper.assertTrue(net.shiroha233.roadweaver.map.RoadMapGeometry.visiblePolylines(saved).size() == 2,
+                    "地图须同时断开岩浆站和保护站，借道读取相同缺口掩码");
             if (!tunnel) {
                 helper.assertTrue(level.getBlockState(centers.get(6).below()).is(Blocks.STONE_BRICKS)
                                 && level.getBlockState(centers.get(6).north().below()).is(Blocks.STONE_BRICKS),
@@ -225,7 +228,7 @@ public final class RoadConstructionRefusalGameTest implements FabricGameTest {
                     && !RoadConstructionLedger.isComplete(level, chunk, fingerprint)
                     && RoadConstructionLedger.isSettled(level, chunk, fingerprint),
                     "现场新增水拒建必须保留未施工台账");
-            helper.assertTrue(saved != null && !saved.hasProtectedGap(), "新增水不能改写定稿再以跳站冒充完工");
+            helper.assertTrue(saved != null && saved.hasProtectedGap(), "现场新增水须以真实断口写入地图和借道视图");
             helper.assertTrue(level.getBlockState(start.below()).is(Blocks.WATER), "拒建应保留现场水列");
         } finally { RoadShardStorage.deleteRoad(level, fingerprint); }
         helper.succeed();
@@ -261,7 +264,7 @@ public final class RoadConstructionRefusalGameTest implements FabricGameTest {
             if (RoadShardStorage.loadByFingerprint(level, fingerprint) == null) helper.fail("夹具道路必须已写入存档");
             var placement = PathFeature.replayLoadedChunk(level, chunk, 41);
             var saved = RoadShardStorage.loadByFingerprint(level, fingerprint);
-            if (saved == null || !saved.spans().isEmpty()) helper.fail("填方拒建不能写成保护缺口");
+            if (saved == null || !saved.hasProtectedGap()) helper.fail("超限填方须以真实断口写入道路");
             if (placement != PathFeature.LoadedPlacement.NO_PLACEMENT
                     || RoadConstructionLedger.isComplete(level, chunk, fingerprint)
                     || !RoadConstructionLedger.isSettled(level, chunk, fingerprint)) {

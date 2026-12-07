@@ -26,6 +26,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @Timeout(15)
 class CoarsePathTasksTest {
+    private String previousProfileMode;
+
+    @org.junit.jupiter.api.BeforeEach
+    void selectDpForDpRegression() {
+        previousProfileMode = System.getProperty("roadweaver.profileSolver");
+        System.setProperty("roadweaver.profileSolver", "dp");
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void restoreProfileMode() {
+        if (previousProfileMode == null) System.clearProperty("roadweaver.profileSolver");
+        else System.setProperty("roadweaver.profileSolver", previousProfileMode);
+    }
+
     private static final List<BlockPos> PATH = List.of(new BlockPos(-16, 63, -8), new BlockPos(-8, 64, 0), new BlockPos(0, 65, 8));
     private final List<Thread> threads = new CopyOnWriteArrayList<>();
     private ExecutorService workers;

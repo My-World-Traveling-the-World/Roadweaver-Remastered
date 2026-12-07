@@ -89,7 +89,7 @@ public final class ScenicApproachClearanceGameTest implements FabricGameTest {
                 PathFeature.replayLoadedChunk(level, part, 41);
             }
             var saved = RoadShardStorage.loadByFingerprint(level, fingerprint);
-            helper.assertTrue(saved != null && !saved.hasProtectedGap(), "必需封水冲突不能改成跳站完工");
+            helper.assertTrue(saved != null && saved.hasProtectedGap(), "必需封水冲突须写入真实缺口，结案仍保持未施工");
             var owner = new ChunkPos(road.roadSegmentList().get(10).middlePos());
             helper.assertTrue(!RoadConstructionLedger.isComplete(level, owner, fingerprint)
                             && RoadConstructionLedger.isSettled(level, owner, fingerprint),

@@ -32,6 +32,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 封存 B304 道路的八处共列反例，不能用中心线连续代替实际铺面与净空相容。 */
 class SharedPavementClearanceTest {
+    private String previousProfileMode;
+
+    @org.junit.jupiter.api.BeforeEach
+    void selectDpForDpRegression() {
+        previousProfileMode = System.getProperty("roadweaver.profileSolver");
+        System.setProperty("roadweaver.profileSolver", "dp");
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void restoreProfileMode() {
+        if (previousProfileMode == null) System.clearProperty("roadweaver.profileSolver");
+        else System.setProperty("roadweaver.profileSolver", previousProfileMode);
+    }
+
     private record Fixture(String name, int sourceFirst, int first, int last, BlockPos column, RoadData road) {
         @Override
         public String toString() {

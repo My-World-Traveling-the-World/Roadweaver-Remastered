@@ -33,6 +33,38 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CoarseSurfacePreferenceTest {
+    private String previousProfileMode;
+
+    @org.junit.jupiter.api.BeforeEach
+    void selectDpForDpRegression() {
+        previousProfileMode = System.getProperty("roadweaver.profileSolver");
+        System.setProperty("roadweaver.profileSolver", "dp");
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void restoreProfileMode() {
+        if (previousProfileMode == null) System.clearProperty("roadweaver.profileSolver");
+        else System.setProperty("roadweaver.profileSolver", previousProfileMode);
+    }
+
+    @Test void defaultLegacyHandsTheFoundCorridorToExactGrading() {
+        System.clearProperty("roadweaver.profileSolver");
+        var grid = config();
+        grid.setPathGridStep(4);
+        var terrain = new Field((x, z) -> x == 0 ? 64 : 100, false);
+        var corridor = IntStream.rangeClosed(0, 4)
+                .mapToObj(i -> new BlockPos(i * 4, terrain.height(i * 4, 0), 0)).toList();
+        var edge = new StructureConnection(corridor.getFirst(), corridor.getLast());
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var draft = RawPathSearch.solve(null, edge, grid, null, terrain,
+                edge.from(), edge.to(), 4, (a, b, w, l, c, t, g) -> {
+                    calls.incrementAndGet();
+                    return PathResult.raw(corridor);
+                }, StreamsReflowingCompat.openSession(null));
+        assertEquals(corridor, draft, "粗稿交给旧版精采调坡处理，不能在附加比选中丢掉已有走廊");
+        assertEquals(1, calls.get());
+    }
+
     @Test void cliffShelfMovesToSupportedSideAndKeepsBothApproaches() {
         var path = IntStream.rangeClosed(0, 16).mapToObj(i -> new BlockPos(i * 4, 80, 0)).toList();
         var terrain = new Field((x, z) -> z < -1 && x >= 20 && x <= 44 ? 70 : 80, (x, z) -> 0);

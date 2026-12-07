@@ -374,11 +374,11 @@ final class ProfileDpSourceTest {
      * 山区 cut/fill 分档、共享引道。补一项验证一项。</p>
      */
     @Test
-    void 求解器模式默认是DP且可显式回退到LEGACY() {
-        assertEquals(ProfileSolverMode.DP, ProfileSolverMode.parse(null), "case=null");
-        assertEquals(ProfileSolverMode.DP, ProfileSolverMode.parse(""), "case=blank");
-        assertEquals(ProfileSolverMode.DP, ProfileSolverMode.parse("dp2"), "case=typo-回落默认");
-        assertEquals(ProfileSolverMode.DP, ProfileSolverMode.parse("true"), "case=wrong-flag-回落默认");
+    void 求解器模式默认沿用旧版且可显式选择DP() {
+        assertEquals(ProfileSolverMode.LEGACY, ProfileSolverMode.parse(null), "case=null");
+        assertEquals(ProfileSolverMode.LEGACY, ProfileSolverMode.parse(""), "case=blank");
+        assertEquals(ProfileSolverMode.LEGACY, ProfileSolverMode.parse("dp2"), "case=typo-回落默认");
+        assertEquals(ProfileSolverMode.LEGACY, ProfileSolverMode.parse("true"), "case=wrong-flag-回落默认");
         assertEquals(ProfileSolverMode.DP, ProfileSolverMode.parse("DP"), "case=dp-upper");
         assertEquals(ProfileSolverMode.DP, ProfileSolverMode.parse(" dp "), "case=dp-spaces");
         assertEquals(ProfileSolverMode.LEGACY, ProfileSolverMode.parse("legacy"), "case=legacy-显式回退");
@@ -386,12 +386,12 @@ final class ProfileDpSourceTest {
     }
 
     @Test
-    void 未设属性时读出来是DP且legacy可回退() {
+    void 未设属性时沿用旧版且DP须显式选择() {
         System.clearProperty(ProfileSolverMode.PROPERTY);
-        assertEquals(ProfileSolverMode.DP, ProfileSolverMode.fromProperty(), "case=unset-默认DP");
-        System.setProperty(ProfileSolverMode.PROPERTY, "legacy");
+        assertEquals(ProfileSolverMode.LEGACY, ProfileSolverMode.fromProperty(), "case=unset-默认旧版");
+        System.setProperty(ProfileSolverMode.PROPERTY, "dp");
         try {
-            assertEquals(ProfileSolverMode.LEGACY, ProfileSolverMode.fromProperty(), "case=explicit-legacy");
+            assertEquals(ProfileSolverMode.DP, ProfileSolverMode.fromProperty(), "case=explicit-dp");
         } finally {
             System.clearProperty(ProfileSolverMode.PROPERTY);
         }

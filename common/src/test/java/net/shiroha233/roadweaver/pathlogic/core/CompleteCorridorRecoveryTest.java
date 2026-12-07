@@ -37,6 +37,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 完整旧走廊与同XY新剖面必须真正进入生产恢复入口，最后仍按真实约束和整幅拒绝。 */
 class CompleteCorridorRecoveryTest {
+    private String previousProfileMode;
+
+    @org.junit.jupiter.api.BeforeEach
+    void selectDpForDpRegression() {
+        previousProfileMode = System.getProperty("roadweaver.profileSolver");
+        System.setProperty("roadweaver.profileSolver", "dp");
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void restoreProfileMode() {
+        if (previousProfileMode == null) System.clearProperty("roadweaver.profileSolver");
+        else System.setProperty("roadweaver.profileSolver", previousProfileMode);
+    }
+
     private record Fixture(String name, RoadData road, ProfileFailureSnapshot input, int[] verticalReference) {}
 
     @BeforeAll
