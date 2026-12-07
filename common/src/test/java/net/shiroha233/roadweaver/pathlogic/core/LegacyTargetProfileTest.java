@@ -5,6 +5,8 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.*;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -143,6 +145,278 @@ class LegacyTargetProfileTest {
             assertTrue(Math.abs(proposed[i] - proposed[i - 2]) <= 1);
         }
         assertArrayEquals(terrain, f.initial());
+    }
+
+    @Test
+    void completeCandidateRunsOrderedPassesAndFreezesAllInputs() {
+        Fixture f = fixture(5);
+        int[] original = f.initial().clone();
+        int[] terrain = f.stations().terrainY().clone();
+        var order = new ArrayList<String>();
+        var proposal = LegacyTargetProfile.candidate(f.initial(), f.stations(), f.spans(), f.config(), f.locks(),
+                new LegacyTargetProfile.CandidatePasses() {
+                    public void crossing(int[] heights, LegacyTargetProfile.Stations inputs) {
+                        order.add("crossing");
+                        assertArrayEquals(terrain, inputs.terrainY());
+                        assertEquals(76, heights[0]);
+                        assertEquals(75, heights[heights.length - 1]);
+                        Arrays.fill(heights, 69);
+                    }
+                    public int[] undersea(int[] heights, List<RoadSpan> spans) {
+                        order.add("undersea");
+                        assertTrue(spans.isEmpty());
+                        assertEquals(76, heights[0]);
+                        assertEquals(75, heights[heights.length - 1]);
+                        for (int i = 1; i + 1 < heights.length; i++) assertEquals(69, heights[i]);
+                        return heights.clone();
+                    }
+                });
+        assertTrue(order.isEmpty(), "普通求解成功时完整旧链仍须保持懒执行");
+        Arrays.fill(f.initial(), -100);
+        Arrays.fill(f.stations().terrainY(), -200);
+        Arrays.fill(f.stations().pinnedMask(), false);
+        f.stations().centers().clear();
+        f.spans().add(new RoadSpan(BlockPos.ZERO, BlockPos.ZERO, SpanType.BRIDGE));
+        f.locks().startSharedProfile()[0] = -300;
+        f.locks().endSharedProfile()[0] = -300;
+        int[] first = proposal.get();
+        int[] second = proposal.get();
+        assertArrayEquals(first, second);
+        assertArrayEquals(new int[]{76, 75, 74}, Arrays.copyOfRange(first, 0, 3));
+        assertArrayEquals(new int[]{73, 74, 75}, Arrays.copyOfRange(first, 10, 13));
+        assertEquals(List.of("crossing", "undersea", "crossing", "undersea"), order);
+        assertFalse(Arrays.equals(original, first));
+    }
+
+    @Test
+    void completeCandidateUsesFullTunnelForSpikeRemovalAndRestoresInteriorPins() {
+        Fixture f = fixture(1);
+        Arrays.fill(f.stations().isCrossing(), true);
+        Arrays.fill(f.stations().tunnelMask(), false);
+        f.stations().pinnedMask()[3] = true;
+        int pin = f.initial()[3];
+        var proposal = LegacyTargetProfile.candidate(f.initial(), f.stations(), f.spans(), f.config(), f.locks(),
+                new LegacyTargetProfile.CandidatePasses() {
+                    public void crossing(int[] heights, LegacyTargetProfile.Stations inputs) {
+                        assertEquals(pin, heights[3]);
+                    }
+                    public int[] undersea(int[] heights, List<RoadSpan> spans) {
+                        int[] changed = new int[heights.length];
+                        Arrays.fill(changed, 70);
+                        changed[6] = 71;
+                        return changed;
+                    }
+                });
+        int[] result = proposal.get();
+        assertEquals(70, result[6], "去尖峰覆盖实际隧道跨度，不能误用仅供覆土的核心掩码");
+        assertEquals(pin, result[3]);
+    }
+
+    @Test
+    void completeCandidateRunsWaterBoundaryAfterCrossingBeforeFinalEndpointSeating() {
+        Fixture f = fixture(0);
+        f.spans().add(new RoadSpan(f.stations().centers().get(1), f.stations().centers().get(5), SpanType.TUNNEL));
+        f.spans().add(new RoadSpan(f.stations().centers().get(6), f.stations().centers().get(8), SpanType.BRIDGE));
+        Arrays.fill(f.stations().isCrossing(), true);
+        var proposal = LegacyTargetProfile.candidate(f.initial(), f.stations(), f.spans(), f.config(), f.locks(),
+                new LegacyTargetProfile.CandidatePasses() {
+                    public void crossing(int[] heights, LegacyTargetProfile.Stations inputs) {}
+                    public int[] undersea(int[] heights, List<RoadSpan> spans) {
+                        int[] changed = new int[heights.length];
+                        Arrays.fill(changed, 85);
+                        Arrays.fill(changed, 6, 9, 70);
+                        return changed;
+                    }
+                });
+        int[] result = proposal.get();
+        assertEquals(71, result[5]);
+        assertEquals(72, result[4]);
+        assertEquals(70, result[6]);
+    }
+
+    @Test
+    void completeCandidateUsesCurrentFormalPinsBeforeEveryWorldPass() {
+        Fixture f = fixture(5);
+        int[] pins = new int[f.initial().length];
+        boolean[] fixed = new boolean[pins.length];
+        pins[0] = 76;
+        pins[3] = 79;
+        pins[pins.length - 1] = 75;
+        fixed[0] = fixed[3] = fixed[pins.length - 1] = true;
+        var constraints = new net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource.Constraints(
+                pins, new boolean[pins.length], 8, null, fixed);
+        var order = new ArrayList<String>();
+        var proposal = LegacyTargetProfile.candidate(f.initial(), f.stations(), f.spans(), f.config(), f.locks(),
+                new LegacyTargetProfile.CandidatePasses() {
+                    public void crossing(int[] heights, LegacyTargetProfile.Stations inputs) {
+                        order.add("crossing");
+                        assertEquals(79, heights[3]);
+                        heights[3] = 40;
+                    }
+                    public int[] undersea(int[] heights, List<RoadSpan> spans) {
+                        order.add("undersea");
+                        assertEquals(79, heights[3], "桥头调整后恢复正式锚点，再安排海底引道");
+                        int[] result = heights.clone();
+                        result[3] = 20;
+                        return result;
+                    }
+                }, constraints);
+        pins[3] = 5;
+        fixed[3] = false;
+        int[] result = proposal.get();
+        assertEquals(79, result[3]);
+        assertEquals(List.of("crossing", "undersea"), order);
+        assertEquals(76, result[0]);
+        assertEquals(75, result[pins.length - 1]);
+    }
+
+    @Test
+    void completeCandidateFailureAndCancellationKeepCallerState() {
+        Fixture f = fixture(1);
+        int[] original = f.initial().clone();
+        var spans = List.copyOf(f.spans());
+        var calls = new ArrayList<String>();
+        var fault = new IllegalStateException("controlled complete candidate failure");
+        var proposal = LegacyTargetProfile.candidate(f.initial(), f.stations(), f.spans(), f.config(), f.locks(),
+                new LegacyTargetProfile.CandidatePasses() {
+                    public void crossing(int[] heights, LegacyTargetProfile.Stations inputs) {
+                        calls.add("crossing");
+                        Arrays.fill(heights, 0);
+                        throw fault;
+                    }
+                    public int[] undersea(int[] heights, List<RoadSpan> selected) {
+                        fail("失败后不得继续海底剖面");
+                        return heights;
+                    }
+                });
+        assertSame(fault, assertThrows(IllegalStateException.class, proposal::get));
+        assertEquals(List.of("crossing"), calls);
+        Thread.currentThread().interrupt();
+        try { assertThrows(java.util.concurrent.CancellationException.class, proposal::get); }
+        finally { Thread.interrupted(); }
+        assertEquals(List.of("crossing"), calls);
+        assertArrayEquals(original, f.initial());
+        assertEquals(spans, f.spans());
+    }
+
+    @Test
+    void earlySectionTrialsConsumeAndRestoreTheSameRouteBudget() {
+        var remaining = new java.util.concurrent.atomic.AtomicInteger(2);
+        assertFalse(ProfileCandidateScope.takeRecoveryTrial());
+        ProfileCandidateScope.inRoute(() -> remaining.getAndDecrement() > 0, () -> {
+            assertTrue(ProfileCandidateScope.takeRecoveryTrial());
+            ProfileCandidateScope.inRoute(() -> {
+                assertFalse(ProfileCandidateScope.takeRecoveryTrial());
+                return null;
+            });
+            assertTrue(ProfileCandidateScope.takeRecoveryTrial());
+            assertFalse(ProfileCandidateScope.takeRecoveryTrial());
+            return null;
+        });
+        assertFalse(ProfileCandidateScope.takeRecoveryTrial());
+    }
+
+
+    @Test
+    void callerHeightMutationCannotChangeTheCapturedReference() {
+        int[] initial = {70, 70, 70, 70, 70};
+        var centers = List.of(new BlockPos(0, 70, 0), new BlockPos(1, 70, 0), new BlockPos(2, 70, 0),
+                new BlockPos(3, 70, 0), new BlockPos(4, 70, 0));
+        var stations = new LegacyTargetProfile.Stations(centers, initial.clone(), new boolean[5],
+                new boolean[5], new boolean[5], List.of());
+        var locks = new LegacyTargetProfile.BoundaryLocks(false, false, false, false, false, null, null, 70, 70);
+        var proposal = LegacyTargetProfile.candidate(initial, stations, List.of(),
+                RoadGenerationConfig.from(new ModConfig()), locks, new LegacyTargetProfile.CandidatePasses() {
+                    public void crossing(int[] profile, LegacyTargetProfile.Stations inputs) {
+                        assertArrayEquals(new int[]{70, 70, 70, 70, 70}, profile);
+                    }
+                    public int[] undersea(int[] profile, List<RoadSpan> spans) { return profile; }
+                });
+        Arrays.fill(initial, 10);
+        assertArrayEquals(new int[]{70, 70, 70, 70, 70}, proposal.get());
+    }
+
+    @Test
+    void sharedBoundaryKeepsInteriorPinAtBothWorldPasses() {
+        int size = 13;
+        int[] initial = new int[size];
+        Arrays.fill(initial, 70);
+        initial[1] = 100;
+        var centers = new ArrayList<BlockPos>();
+        for (int i = 0; i < size; i++) centers.add(new BlockPos(i, 70, 0));
+        boolean[] pins = new boolean[size];
+        pins[0] = pins[1] = true;
+        var stations = new LegacyTargetProfile.Stations(centers, initial.clone(), new boolean[size],
+                new boolean[size], pins, List.of());
+        var locks = new LegacyTargetProfile.BoundaryLocks(true, true, false, false, false,
+                new int[]{70, 71, 72}, null, 70, 70);
+        var config = RoadGenerationConfig.from(new ModConfig());
+        var calls = new ArrayList<String>();
+        var proposal = LegacyTargetProfile.candidate(initial, stations, List.of(), config, locks,
+                new LegacyTargetProfile.CandidatePasses() {
+                    public void crossing(int[] profile, LegacyTargetProfile.Stations inputs) {
+                        calls.add("crossing");
+                        assertEquals(100, profile[1], "共享入口重座后保留内部硬锚");
+                        profile[1] = 5;
+                    }
+                    public int[] undersea(int[] profile, List<RoadSpan> spans) {
+                        calls.add("undersea");
+                        assertEquals(100, profile[1], "桥头调整后先恢复硬锚再计算海底引道");
+                        profile[1] = 6;
+                        return profile;
+                    }
+                });
+        assertEquals(100, proposal.get()[1]);
+        assertEquals(List.of("crossing", "undersea"), calls);
+        assertEquals(100, initial[1]);
+    }
+
+    @Test
+    void releasingOneFormalPinBetweenAttemptsBuildsAFreshCandidate() {
+        int[] initial = {70, 70, 70, 70, 70};
+        var centers = List.of(new BlockPos(0, 70, 0), new BlockPos(1, 70, 0), new BlockPos(2, 70, 0),
+                new BlockPos(3, 70, 0), new BlockPos(4, 70, 0));
+        var stations = new LegacyTargetProfile.Stations(centers, initial.clone(), new boolean[5],
+                new boolean[5], new boolean[5], List.of());
+        var locks = new LegacyTargetProfile.BoundaryLocks(false, false, false, false, false, null, null, 70, 70);
+        var config = RoadGenerationConfig.from(new ModConfig());
+        int[] pinValues = {0, 0, 100, 0, 0};
+        boolean[] pinned = {false, false, true, false, false};
+        var formal = new ProfileDpSource.Constraints(pinValues, new boolean[5], 8, null, pinned);
+        var passes = new LegacyTargetProfile.CandidatePasses() {
+            public void crossing(int[] profile, LegacyTargetProfile.Stations inputs) {}
+            public int[] undersea(int[] profile, List<RoadSpan> spans) { return profile; }
+        };
+        var first = LegacyTargetProfile.candidate(initial, stations, List.of(), config, locks, passes, formal);
+        pinned[2] = false;
+        pinValues[2] = 20;
+        var second = LegacyTargetProfile.candidate(initial, stations, List.of(), config, locks, passes, formal);
+        assertEquals(100, first.get()[2], "原候选冻结本次正式约束");
+        assertEquals(70, second.get()[2], "释放后的下一候选采用新的正式约束");
+    }
+
+    @Test
+    void exceptionRestoresParentBudgetAndClosesOuterScope() {
+        var parentCalls = new AtomicInteger();
+        var childCalls = new AtomicInteger();
+        var failure = new IllegalStateException("controlled nested failure");
+        assertFalse(ProfileCandidateScope.takeRecoveryTrial());
+        assertThrows(IllegalStateException.class, () -> ProfileCandidateScope.inRoute(
+                () -> parentCalls.incrementAndGet() <= 2, () -> {
+                    assertTrue(ProfileCandidateScope.takeRecoveryTrial());
+                    assertSame(failure, assertThrows(IllegalStateException.class, () ->
+                            ProfileCandidateScope.inRoute(() -> childCalls.incrementAndGet() <= 1, () -> {
+                                assertTrue(ProfileCandidateScope.takeRecoveryTrial());
+                                assertFalse(ProfileCandidateScope.takeRecoveryTrial());
+                                throw failure;
+                            })));
+                    assertTrue(ProfileCandidateScope.takeRecoveryTrial());
+                    assertFalse(ProfileCandidateScope.takeRecoveryTrial());
+                    throw failure;
+                }));
+        assertFalse(ProfileCandidateScope.takeRecoveryTrial());
+        assertEquals(3, parentCalls.get());
+        assertEquals(2, childCalls.get());
     }
 
     private static int[] run(Fixture f, LegacyTargetProfile.WorldPasses passes) {

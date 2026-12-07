@@ -265,7 +265,26 @@ public final class TargetYComputation {
         var proposalLocks = new LegacyTargetProfile.BoundaryLocks(structureGradesLocked,
                 startVillage, endVillage, startUnknown, endUnknown,
                 startSharedProfile, endSharedProfile, startBoundary, endBoundary);
-        var fixedCorridor = LegacyTargetProfile.candidate(proposalInitial, proposalStations, cfg, proposalLocks);
+        var proposalSegments = List.copyOf(segments);
+        var proposalSamples = Map.copyOf(footprintSamples);
+        var proposalConfig = cfg.snapshot();
+        var proposalPasses = new LegacyTargetProfile.CandidatePasses() {
+                    @Override
+                    public void crossing(int[] profile, LegacyTargetProfile.Stations inputs) {
+                        applyCrossingProfiles(level, cache, terrain, proposalSegments, inputs.centers(), profile,
+                                inputs.crossingRanges(), proposalConfig, streams, bridgeMinWaterDepth);
+                    }
+
+                    @Override
+                    public int[] undersea(int[] profile, List<RoadSpan> selectedSpans) {
+                        // 当前掩码和甲板约束只描述已选跨度，改桥为洞须在外层建立另一份完整候选。
+                        return UnderseaTunnelPlanner.applyUnderseaTunnelProfile(toIntegerList(profile),
+                                selectedSpans, proposalSegments, level, cache, proposalSamples,
+                                proposalConfig.tunnelClearHeight()).stream().mapToInt(Integer::intValue).toArray();
+                    }
+                };
+        // 普通DP成功时仍登记可用旧链；真正恢复时才冻结本次已合入平台及复用约束的锚点。
+        ProfileCandidateScope.registerLegacy(centers);
         try {
             dpProfile = TargetProfileSolver.applyProfileSolver(level, centers, smoothed,
                 terrainY, isBridge, tunnelMask, pinnedMask, startBoundary, endBoundary,
@@ -274,7 +293,8 @@ public final class TargetYComputation {
                 (heights, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
                          heights, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming, allowSteepApproach,
                          plannedWholeStepPairs, isCrossing,
-                         fixedCorridor,
+                         LegacyTargetProfile.candidate(proposalInitial, proposalStations, spans, cfg,
+                                 proposalLocks, proposalPasses, constraints),
                          tunnelSelector, centers),
                         (station, clearance) -> TargetProfileSolver.deckFloorFromWater(
                                 footprintWater.applyAsInt(station), clearance),

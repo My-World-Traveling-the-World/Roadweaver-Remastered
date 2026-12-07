@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.pathlogic.core;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
@@ -22,6 +23,9 @@ public final class ProfileCandidateScope {
         private final Set<List<BlockPos>> available = new HashSet<>();
         private final Set<List<BlockPos>> attempted = new HashSet<>();
         private final Set<Vertical> vertical = new HashSet<>();
+        private final BooleanSupplier recoveryTrial;
+
+        private Route(BooleanSupplier recoveryTrial) { this.recoveryTrial = recoveryTrial; }
     }
     private static final ThreadLocal<Route> ROUTE = new ThreadLocal<>();
     private static final ThreadLocal<Request> REQUEST = new ThreadLocal<>();
@@ -30,13 +34,23 @@ public final class ProfileCandidateScope {
     private ProfileCandidateScope() {}
 
     static <T> T inRoute(Supplier<T> action) {
+        return inRoute(() -> false, action);
+    }
+
+    static <T> T inRoute(BooleanSupplier recoveryTrial, Supplier<T> action) {
         var enclosing = ROUTE.get();
-        ROUTE.set(new Route());
+        ROUTE.set(new Route(recoveryTrial));
         try { return action.get(); }
         finally {
             if (enclosing == null) ROUTE.remove();
             else ROUTE.set(enclosing);
         }
+    }
+
+    /** 断面变体与平台、几何恢复共用本条路的试案额度，嵌套求坡不能重置预算。 */
+    static boolean takeRecoveryTrial() {
+        var route = ROUTE.get();
+        return route != null && route.recoveryTrial.getAsBoolean();
     }
 
     static void registerLegacy(List<BlockPos> centers) {

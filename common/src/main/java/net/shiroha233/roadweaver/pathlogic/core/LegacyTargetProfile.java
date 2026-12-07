@@ -9,6 +9,7 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import java.util.*;
 import static net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps.*;
 import static net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.*;
@@ -32,6 +33,53 @@ final class LegacyTargetProfile {
         ProfileCandidateScope.registerLegacy(stations.centers());
         return proposal;
     }
+
+    /** 已选跨度的完整旧剖面链只操作副本，桥隧改类须在外层重建约束后另行求解。 */
+    static java.util.function.Supplier<int[]> candidate(int[] initial, Stations stations, List<RoadSpan> spans,
+            RoadGenerationConfig cfg, BoundaryLocks locks, CandidatePasses passes) {
+        return candidate(initial, stations, spans, cfg, locks, passes, null);
+    }
+
+    static java.util.function.Supplier<int[]> candidate(int[] initial, Stations stations, List<RoadSpan> spans,
+            RoadGenerationConfig cfg, BoundaryLocks locks, CandidatePasses passes, ProfileDpSource.Constraints constraints) {
+        int[] frozen = initial.clone();
+        boolean[] pins = stations.pinnedMask().clone();
+        if (constraints != null) {
+            for (int i = 0; i < frozen.length; i++) if (constraints.pinned(i)) {
+                frozen[i] = constraints.pin()[i];
+                pins[i] = true;
+            }
+        }
+        List<RoadSpan> frozenSpans = spans == null ? List.of() : List.copyOf(spans);
+        var inputs = new Stations(List.copyOf(stations.centers()), stations.terrainY().clone(),
+                stations.isCrossing().clone(), excavationMask(stations.centers(), frozenSpans),
+                pins, List.copyOf(stations.crossingRanges()));
+        var boundaries = new BoundaryLocks(locks.structureGradesLocked(), locks.startVillage(), locks.endVillage(),
+                locks.startUnknown(), locks.endUnknown(),
+                locks.startSharedProfile() == null ? null : locks.startSharedProfile().clone(),
+                locks.endSharedProfile() == null ? null : locks.endSharedProfile().clone(),
+                locks.startBoundary(), locks.endBoundary());
+        RoadGenerationConfig frozenConfig = cfg.snapshot();
+        ProfileCandidateScope.registerLegacy(inputs.centers());
+        return () -> {
+            throwIfInterrupted();
+            if (frozen.length == 0) return frozen.clone();
+            long started = System.nanoTime();
+            int[] proposal = apply(frozen.clone(), inputs, frozenSpans, frozenConfig, boundaries, null,
+                    new WorldPasses() {
+                        @Override public void crossing(int[] profile) { passes.crossing(profile, inputs); }
+                        @Override public int[] undersea(int[] profile) {
+                            return passes.undersea(profile, frozenSpans);
+                        }
+                    }, true);
+            int changed = 0;
+            for (int i = 0; i < proposal.length; i++) if (proposal[i] != frozen[i]) changed++;
+            LOGGER.info("【完整旧剖面候选已交给正式约束复核】 [ROAD-LEGACY-PROFILE] stages=mountain,boundary,crossing,undersea,slope,water_boundary,spike,boundary "
+                            + "stations={} spans={} changedStations={} elapsedMs={}",
+                    proposal.length, frozenSpans.size(), changed, (System.nanoTime() - started) / 1_000_000L);
+            return proposal;
+        };
+    }
     /** 同一组站位及掩码整体传递，避免搬迁时把桥掩码与钉高掩码互换。 */
     record Stations(List<BlockPos> centers, int[] terrainY, boolean[] isCrossing,
                     boolean[] tunnelMask, boolean[] pinnedMask, List<SpanRange> crossingRanges) {}
@@ -43,6 +91,11 @@ final class LegacyTargetProfile {
     interface WorldPasses {
         void crossing(int[] profile);
         int[] undersea(int[] profile);
+    }
+
+    interface CandidatePasses {
+        void crossing(int[] profile, Stations stations);
+        int[] undersea(int[] profile, List<RoadSpan> spans);
     }
 
     /** 候选只改变本次副本；旧接坡能力须经过新版覆土、锁高和全幅验收后才能发布。 */
@@ -68,16 +121,30 @@ final class LegacyTargetProfile {
     static int[] apply(int[] initial, Stations stations, List<RoadSpan> spans,
                        RoadGenerationConfig cfg, BoundaryLocks locks,
                        StructureConnection connection, WorldPasses passes) {
+        return apply(initial, stations, spans, cfg, locks, connection, passes, false);
+    }
+
+    private static int[] apply(int[] initial, Stations stations, List<RoadSpan> spans,
+                       RoadGenerationConfig cfg, BoundaryLocks locks,
+                       StructureConnection connection, WorldPasses passes, boolean preserveCandidatePins) {
         int[] smoothed = initial;
         List<BlockPos> centers = stations.centers();
         int n = centers.size();
         int[] terrainY = stations.terrainY();
         boolean[] isCrossing = stations.isCrossing(), tunnelMask = stations.tunnelMask(), pinnedMask = stations.pinnedMask();
+        int[] pinnedHeights = preserveCandidatePins ? initial.clone() : initial;
+        if (preserveCandidatePins) {
+            applyBoundaryGrades(pinnedHeights, locks,
+                    locks.startVillage() || locks.startUnknown(), locks.endVillage() || locks.endUnknown());
+            // 重座引道可改草稿邻站，内部真实锚点的许可仍来自调用方，不能被端点窗口覆盖。
+            for (int i = 1; i + 1 < n; i++) if (pinnedMask[i]) pinnedHeights[i] = initial[i];
+        }
         boolean structureGradesLocked = locks.structureGradesLocked();
         boolean startVillage = locks.startVillage(), endVillage = locks.endVillage();
         boolean startUnknown = locks.startUnknown(), endUnknown = locks.endUnknown();
         int startBoundary = locks.startBoundary(), endBoundary = locks.endBoundary();
         int[] tunnelProfile = proactiveTunnelProfile(smoothed, stations, cfg);
+        if (preserveCandidatePins) restorePins(tunnelProfile, pinnedHeights, pinnedMask);
         if (!Arrays.equals(smoothed, tunnelProfile)) {
             int changed = 0;
             for (int i = 0; i < smoothed.length; i++) {
@@ -88,7 +155,8 @@ final class LegacyTargetProfile {
             smoothed = tunnelProfile;
         }
         applyBoundaryGrades(smoothed, locks, startVillage || startUnknown, endVillage || endUnknown);
-        if (structureGradesLocked) {
+        if (preserveCandidatePins) restorePins(smoothed, pinnedHeights, pinnedMask);
+        if (structureGradesLocked && connection != null) {
             BlockPos startCross = connection.from();
             BlockPos endCross = connection.to();
             LOGGER.info("【建筑边界纵坡与端点高度已锁定】 " + "RoadWeaver structure boundary grades locked connection={}->{} startY={} endY={} "
@@ -104,7 +172,9 @@ final class LegacyTargetProfile {
         logEndpointProfile("after-structure-lock", connection, smoothed, terrainY, n, startBoundary, endBoundary);
         // 世界操作保持交叉剖面在前、海底重分类在后，不能借拆分交换副作用顺序。
         passes.crossing(smoothed);
+        if (preserveCandidatePins) restorePins(smoothed, pinnedHeights, pinnedMask);
         smoothed = passes.undersea(smoothed);
+        if (preserveCandidatePins) restorePins(smoothed, pinnedHeights, pinnedMask);
 
         smoothed = SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(
                 smoothed, isCrossing, cfg.maxSlopeStepPerTwoSegments(), pinnedMask,
@@ -116,8 +186,13 @@ final class LegacyTargetProfile {
 
         // 后道闭合与去尖峰都可能改入口，末次重座必须晚于它们，避免锁高处留下断崖。
         if (structureGradesLocked) applyBoundaryGrades(smoothed, locks, pinnedMask[0], pinnedMask[n - 1]);
+        if (preserveCandidatePins) restorePins(smoothed, pinnedHeights, pinnedMask);
 
         return smoothed;
+    }
+
+    private static void restorePins(int[] profile, int[] initial, boolean[] pins) {
+        for (int i = 0; i < profile.length; i++) if (pins[i]) profile[i] = initial[i];
     }
 
     private static int[] proactiveTunnelProfile(int[] initial, Stations stations, RoadGenerationConfig cfg) {

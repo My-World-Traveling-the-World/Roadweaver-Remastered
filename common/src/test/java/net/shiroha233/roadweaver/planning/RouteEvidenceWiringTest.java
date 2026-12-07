@@ -17,7 +17,10 @@ class RouteEvidenceWiringTest {
         var selector = assertInstanceOf(LambdaExpressionTree.class, dispatch.getArguments().getLast());
         var mask = assertInstanceOf(MethodInvocationTree.class, selector.getBody());
         assertEquals("RoadSpanProfileOps.excavationMask", mask.getMethodSelect().toString());
-        var extraction = assertInstanceOf(MethodInvocationTree.class, mask.getArguments().get(1));
+        var selected = assertInstanceOf(MethodInvocationTree.class, mask.getArguments().get(1));
+        assertEquals("sections.apply", selected.getMethodSelect().toString(),
+                "正式隧道掩码须保留已选的明挖区间和开放断面");
+        var extraction = assertInstanceOf(MethodInvocationTree.class, selected.getArguments().getFirst());
         assertEquals("PathSpanExtractor.refineTunnelSpans", extraction.getMethodSelect().toString());
         assertEquals(List.of("spans", "segments", "preview", "level", "cache"),
                 extraction.getArguments().stream().map(Object::toString).toList());
@@ -35,18 +38,28 @@ class RouteEvidenceWiringTest {
                 "新候选的具体整格许可必须进入真实纵断面回调");
         assertEquals("isCrossing", arguments.get(arguments.size() - 4).toString(),
                 "整格许可必须排除完整桥涵和干跨，不能只传桥掩码");
-        assertEquals("fixedCorridor", arguments.get(arguments.size() - 3).toString());
         var registered = only(calls(target, "LegacyTargetProfile.candidate"));
         var proposalCall = assertInstanceOf(MethodInvocationTree.class, registered.getLeaf());
-        var declaration = assertInstanceOf(VariableTree.class, registered.getParentPath().getLeaf());
-        assertEquals("fixedCorridor", declaration.getName().toString());
-        assertEquals(List.of("proposalInitial", "proposalStations", "cfg", "proposalLocks"),
-                proposalCall.getArguments().stream().map(Object::toString).toList());
+        assertSame(proposalCall, arguments.get(arguments.size() - 3),
+                "完整候选须在取得正式约束后创建，包含本轮内部平台及复用锚点");
+        assertEquals(List.of("proposalInitial", "proposalStations", "spans", "cfg", "proposalLocks"),
+                proposalCall.getArguments().subList(0, 5).stream().map(Object::toString).toList());
+        assertEquals(List.of("proposalPasses", "constraints"),
+                proposalCall.getArguments().subList(5, 7).stream().map(Object::toString).toList());
+        only(calls(target, "ProfileCandidateScope.registerLegacy"));
         var legacy = parse("pathlogic/core/LegacyTargetProfile.java");
-        var proposal = only(calls(legacy, "proposeMountainProfile"));
-        assertInstanceOf(LambdaExpressionTree.class, proposal.getParentPath().getLeaf(),
-                "旧式提案须保持按需计算，完整路幅恢复可以取到同走廊注册结果");
-        only(calls(legacy, "ProfileCandidateScope.registerLegacy"));
+        var complete = calls(legacy, "apply").stream()
+                .filter(path -> ((MethodInvocationTree) path.getLeaf()).getArguments().size() == 8
+                        && ((MethodInvocationTree) path.getLeaf()).getArguments().getLast().toString().equals("true"))
+                .toList();
+        var proposal = only(complete);
+        boolean lazy = false;
+        for (var parent = proposal.getParentPath(); parent != null; parent = parent.getParentPath()) {
+            if (parent.getLeaf() instanceof LambdaExpressionTree) lazy = true;
+        }
+        assertTrue(lazy, "完整旧链保持按需计算，普通成功时不重复跑整段规划");
+        assertEquals(2, calls(legacy, "ProfileCandidateScope.registerLegacy").size(),
+                "新旧候选入口均登记同一条走廊，恢复器才可发现可用候选");
         assertEquals("tunnelSelector", arguments.get(arguments.size() - 2).toString());
         assertEquals("centers", arguments.getLast().toString());
     }

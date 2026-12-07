@@ -10,6 +10,64 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LegacyTargetProfileWiringTest {
+    @Test
+    void defaultRecoveryCandidateRunsRealPassesOnItsSelectedFrozenSpans() throws Exception {
+        Path root = Files.isDirectory(Path.of("src/main/java")) ? Path.of("src/main/java") : Path.of("common/src/main/java");
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        try (var files = compiler.getStandardFileManager(null, null, java.nio.charset.StandardCharsets.UTF_8)) {
+            var task = (JavacTask) compiler.getTask(null, files, null, List.of("-proc:none"), null,
+                    files.getJavaFileObjects(root.resolve("net/shiroha233/roadweaver/pathlogic/core/TargetYComputation.java")));
+            var unit = task.parse().iterator().next();
+            var candidates = new ArrayList<MethodInvocationTree>();
+            new TreeScanner<Void, Void>() {
+                @Override public Void visitMethodInvocation(MethodInvocationTree call, Void unused) {
+                    if (call.getMethodSelect().toString().equals("LegacyTargetProfile.candidate")) candidates.add(call);
+                    return super.visitMethodInvocation(call, unused);
+                }
+            }.scan(unit, null);
+            assertEquals(1, candidates.size());
+            var candidate = candidates.getFirst();
+            assertEquals(List.of("proposalInitial", "proposalStations", "spans", "cfg", "proposalLocks"),
+                    candidate.getArguments().subList(0, 5).stream().map(Object::toString).toList());
+            assertEquals("constraints", candidate.getArguments().getLast().toString(),
+                    "内部平台和复用锚点必须来自当前正式约束");
+            assertEquals("proposalPasses", candidate.getArguments().get(5).toString());
+            var portDeclarations = new ArrayList<NewClassTree>();
+            new TreeScanner<Void, Void>() {
+                @Override public Void visitVariable(VariableTree variable, Void unused) {
+                    if (variable.getName().contentEquals("proposalPasses")) {
+                        portDeclarations.add(assertInstanceOf(NewClassTree.class, variable.getInitializer()));
+                    }
+                    return super.visitVariable(variable, unused);
+                }
+            }.scan(unit, null);
+            assertEquals(1, portDeclarations.size());
+            var ports = portDeclarations.getFirst();
+            assertEquals("LegacyTargetProfile.CandidatePasses", ports.getIdentifier().toString());
+            var crossing = new ArrayList<MethodInvocationTree>();
+            var undersea = new ArrayList<MethodInvocationTree>();
+            new TreeScanner<Void, Void>() {
+                @Override public Void visitMethodInvocation(MethodInvocationTree call, Void unused) {
+                    if (call.getMethodSelect().toString().equals("applyCrossingProfiles")) crossing.add(call);
+                    if (call.getMethodSelect().toString().equals("UnderseaTunnelPlanner.applyUnderseaTunnelProfile")
+                            || call.getMethodSelect().toString().equals("UnderseaTunnelPlanner.convertLongOceanBridgesToUnderseaTunnels")) {
+                        undersea.add(call);
+                    }
+                    return super.visitMethodInvocation(call, unused);
+                }
+            }.scan(ports.getClassBody(), null);
+            assertEquals(1, crossing.size());
+            assertEquals(List.of("level", "cache", "terrain", "proposalSegments", "inputs.centers()", "profile",
+                            "inputs.crossingRanges()", "proposalConfig", "streams", "bridgeMinWaterDepth"),
+                    crossing.getFirst().getArguments().stream().map(Object::toString).toList());
+            assertEquals(1, undersea.size(), "候选内部不得转换桥隧类型而沿用旧掩码");
+            assertEquals("UnderseaTunnelPlanner.applyUnderseaTunnelProfile", undersea.getFirst().getMethodSelect().toString());
+            assertEquals(List.of("toIntegerList(profile)", "selectedSpans", "proposalSegments", "level", "cache",
+                            "proposalSamples", "proposalConfig.tunnelClearHeight()"),
+                    undersea.getFirst().getArguments().stream().map(Object::toString).toList());
+        }
+    }
+
     @Test void crossingMasksResolveTemporaryEndpointsBeforeTheFirstProfileWithoutColumnFallback() throws Exception {
         Path root=Files.isDirectory(Path.of("src/main/java"))?Path.of("src/main/java"):Path.of("common/src/main/java");
         var compiler=ToolProvider.getSystemJavaCompiler();
