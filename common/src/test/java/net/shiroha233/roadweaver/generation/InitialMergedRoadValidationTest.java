@@ -185,7 +185,7 @@ class InitialMergedRoadValidationTest {
     }
 
     @Test
-    void mergedRoadWithoutDuplicateJunctionsStillRunsTheWorldChecks() {
+    void mergedWaterConflictRestoresTheValidatedOriginalWithoutRescanningIt() {
         RoadData original = road(0);
         RoadData merged = road(1);
         // 夹具通过基本校验，且没有重复路口能触发旧版引用比较。
@@ -198,12 +198,13 @@ class InitialMergedRoadValidationTest {
                         road -> { assertSame(merged, road); visited.add("repair"); return road; },
                         road -> { assertSame(merged, road); visited.add("spans"); return road; },
                         road -> {
-                            visited.add(road == merged ? "merged-water" : "original-water");
+                            assertSame(merged, road, "原路已经通过水域检查，回退时无需补采重验");
+                            visited.add("merged-water");
                             return new FinalRoadWaterValidator.ValidationResult(false, "fixture-underwater", null);
                         },
-                        road -> fail("入水路线不应到达结构验收或写盘")), true);
-        assertNull(result.road());
-        assertEquals(List.of("repair", "spans", "merged-water", "original-water"), visited);
+                        road -> fail("回退已终验原路后无需重复扫描结构")), true);
+        assertSame(original, result.road());
+        assertEquals(List.of("repair", "spans", "merged-water"), visited);
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -250,9 +251,44 @@ class InitialMergedRoadValidationTest {
                         road -> fail("已经精修的同一结果不需要再跑连续性修复"),
                         road -> { visited.add("spans"); return road; },
                         road -> { visited.add("water"); return new FinalRoadWaterValidator.ValidationResult(true, "", null); },
-                        road -> { visited.add("structure"); return new FinalRoadStructureValidator.ValidationResult(false, "fixture-building", null); }), true);
-        assertNull(result.road());
-        assertEquals(List.of("spans", "water", "structure", "structure"), visited);
+                        road -> {
+                            assertSame(merged, road, "原路已经通过结构检查，回退时无需补采重验");
+                            visited.add("structure");
+                            return new FinalRoadStructureValidator.ValidationResult(false, "fixture-building", null);
+                        }), true);
+        assertSame(original, result.road());
+        assertFalse(result.road().hasProtectedGap(), "有可用原路时直接恢复，先于为失败合并制造缺口");
+        assertEquals(List.of("spans", "water", "structure"), visited);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "water,false", "structure,false", "water,true", "structure,true"
+    })
+    void rejectedRewriteWithoutAUsableOriginalStillFails(String rejectedStage, boolean malformedOriginal) {
+        var merged = road(1);
+        var source = road(0);
+        var invalidOriginal = new RoadData(source.width(), source.roadType(), source.materials(),
+                source.slabMaterials(), source.roadSegmentList(), source.spans(), List.of(64),
+                source.ownerA2dKey(), source.ownerB2dKey());
+        var visited = new ArrayList<String>();
+        var result = InitialRoutePersistOps.processFinalRoad(null, merged,
+                malformedOriginal ? Map.of(InitialPlanLifecycleOps.ownerKey(source), invalidOriginal) : Map.of(),
+                null, Set.of(), new TerrainSamplingCache(), new InitialRoutePersistOps.FinalChecks(
+                        candidate -> candidate,
+                        candidate -> candidate,
+                        candidate -> {
+                            assertSame(merged, candidate);
+                            visited.add("water");
+                            return new FinalRoadWaterValidator.ValidationResult(!rejectedStage.equals("water"), "fixture-water", null);
+                        },
+                        candidate -> {
+                            assertSame(merged, candidate);
+                            visited.add("structure");
+                            return new FinalRoadStructureValidator.ValidationResult(false, "fixture-building", null);
+                        }), true);
+        assertNull(result.road(), "没有可用原稿时，水域或结构碰撞仍应终止该改写");
+        assertEquals(rejectedStage.equals("water") ? List.of("water") : List.of("water", "structure"), visited);
     }
 
     private static RoadData road(int z) {

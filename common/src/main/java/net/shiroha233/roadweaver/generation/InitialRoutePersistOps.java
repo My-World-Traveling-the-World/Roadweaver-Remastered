@@ -430,13 +430,13 @@ public final class InitialRoutePersistOps {
                                 road.ownerA2dKey(), road.ownerB2dKey(), repairedIndex);
                     }
                 }
-                if (!validation.valid() && original != null && original != road
-                        && RoadDataValidator.validateForPublication(original).valid()) {
+                var originalValidation = original == road ? validation : RoadDataValidator.validateForPublication(original);
+                if (!validation.valid() && original != road && originalValidation.valid()) {
                     LOGGER.warn("【合并结果未通过发布检查，沿用已终验原路】 [ROAD-PUBLISH-FALLBACK] owners={}->{} reason={} station={} pos={} detail={}",
                             original.ownerA2dKey(), original.ownerB2dKey(), validation.reason(),
                             validation.index(), validation.position(), validation.detail());
                     road = original;
-                    validation = RoadDataValidator.validateForPublication(original);
+                    validation = originalValidation;
                 }
                 if (!validation.valid()) {
                     LOGGER.error("【最终道路数据无效，拒绝写入】 " + "RoadWeaver rejected invalid finalized initial road owners={} -> {} "
@@ -454,10 +454,8 @@ public final class InitialRoutePersistOps {
                         road == original ? FinalRoadWaterValidator.ValidationResult.success()
                                 : checks.water().apply(road);
                 if (!waterValidation.safe()) {
-                    FinalRoadWaterValidator.ValidationResult originalWater = original != null && original != road
-                            ? checks.water().apply(original)
-                            : null;
-                    if (originalWater != null && originalWater.safe()) {
+                    // 原稿来自本批成功生成结果，水域和结构已经验过；回退沿用同一实例。
+                    if (original != road && originalValidation.valid()) {
                         LOGGER.warn("【路口改写导致入水，保留已通过校验的原路】 " + "RoadWeaver discarded underwater initial junction rewrite and retained the "
                                         + "validated original road owners={} -> {} collision={}",
                                 road.ownerA2dKey(), road.ownerB2dKey(), waterValidation.collision());
@@ -499,6 +497,13 @@ public final class InitialRoutePersistOps {
                 FinalRoadStructureValidator.ValidationResult structureValidation =
                         road == original ? FinalRoadStructureValidator.ValidationResult.success()
                                 : checks.structure().apply(road);
+                if (!structureValidation.safe() && original != road && originalValidation.valid()) {
+                    LOGGER.warn("【路口改写不安全，保留已通过校验的原路】 " + "RoadWeaver discarded unsafe initial junction rewrite and retained the "
+                                    + "validated original road owners={} -> {} collision={}",
+                            road.ownerA2dKey(), road.ownerB2dKey(), structureValidation.collision());
+                    road = original;
+                    structureValidation = FinalRoadStructureValidator.ValidationResult.success();
+                }
                 if (!structureValidation.safe()) {
                     RoadData gapped = FinalRoadStructureValidator.retainVerifiedBuildingGaps(
                             level, new StructureConnection(
@@ -518,29 +523,12 @@ public final class InitialRoutePersistOps {
                     }
                 }
                 if (!structureValidation.safe()) {
-                    if (original != null && original != road) {
-                        FinalRoadStructureValidator.ValidationResult originalValidation = checks.structure().apply(original);
-                        if (originalValidation.safe()) {
-                            LOGGER.warn("【路口改写不安全，保留已通过校验的原路】 " + "RoadWeaver discarded unsafe initial junction rewrite and retained the "
-                                            + "validated original road owners={} -> {} collision={}",
-                                    road.ownerA2dKey(), road.ownerB2dKey(), structureValidation.collision());
-                            road = original;
-                        } else {
-                            LOGGER.error("【初始路线最终施工体积校验失败，拒绝该路线】 " + "RoadWeaver rejected initial road after final construction-volume validation "
-                                            + "owners={} -> {} collision={}",
-                                    road.ownerA2dKey(), road.ownerB2dKey(), structureValidation.collision());
-                            LOGGER.warn("【路线被过滤：施工体积与保护区域相交】 " + "RoadWeaver route filtered: reason=initial_construction_volume_intersection:{} owners={} -> {}",
-                                    structureValidation.reason(), road.ownerA2dKey(), road.ownerB2dKey());
-                            return new FinalRoadWork(ownerKey(connectedRoad), null);
-                        }
-                    } else {
-                        LOGGER.error("【初始路线最终施工体积校验失败，拒绝该路线】 " + "RoadWeaver rejected initial road after final construction-volume validation "
-                                        + "owners={} -> {} collision={}",
-                                road.ownerA2dKey(), road.ownerB2dKey(), structureValidation.collision());
-                        LOGGER.warn("【路线被过滤：施工体积与保护区域相交】 " + "RoadWeaver route filtered: reason=initial_construction_volume_intersection:{} owners={} -> {}",
-                                structureValidation.reason(), road.ownerA2dKey(), road.ownerB2dKey());
-                        return new FinalRoadWork(ownerKey(connectedRoad), null);
-                    }
+                    LOGGER.error("【初始路线最终施工体积校验失败，拒绝该路线】 " + "RoadWeaver rejected initial road after final construction-volume validation "
+                                    + "owners={} -> {} collision={}",
+                            road.ownerA2dKey(), road.ownerB2dKey(), structureValidation.collision());
+                    LOGGER.warn("【路线被过滤：施工体积与保护区域相交】 " + "RoadWeaver route filtered: reason=initial_construction_volume_intersection:{} owners={} -> {}",
+                            structureValidation.reason(), road.ownerA2dKey(), road.ownerB2dKey());
+                    return new FinalRoadWork(ownerKey(connectedRoad), null);
                 }
                 // 开局合并可能重写跨度，自动改写等终态路口通过验收后进行。
                 var appearance = ConfigService.get().roadAppearance();
@@ -555,11 +543,13 @@ public final class InitialRoutePersistOps {
                             road.ownerA2dKey(), road.ownerB2dKey(), finalValidation.reason(), finalValidation.index(),
                             finalValidation.position(), finalValidation.detail());
                     road = beforeRoles;
-                    if (!RoadDataValidator.validateForPublication(road).valid()) road = original;
                     if (!RoadDataValidator.validateForPublication(road).valid()) {
-                        LOGGER.warn("【最终发布没有可用候选，交回规划】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{}",
-                                connectedRoad.ownerA2dKey(), connectedRoad.ownerB2dKey());
-                        return new FinalRoadWork(ownerKey(connectedRoad), null);
+                        if (!originalValidation.valid()) {
+                            LOGGER.warn("【最终发布没有可用候选，交回规划】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{}",
+                                    connectedRoad.ownerA2dKey(), connectedRoad.ownerB2dKey());
+                            return new FinalRoadWork(ownerKey(connectedRoad), null);
+                        }
+                        road = original;
                     }
                 }
                 markRoadCorridorPrepared(road.roadSegmentList());
