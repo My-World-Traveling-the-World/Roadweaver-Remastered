@@ -62,10 +62,11 @@ public final class RoadTaskExecutor {
         if (q.isEmpty()) return;
 
         // 手绘豁免生效时使用优先预算，其余任务服从运行期资源建议。
-        int limit = exemptPause
+        int sharedLimit = exemptPause
                 ? RoadGenerationService.playerRoutePriorityLimit()
-                : Math.min(RoadGenerationService.runtimeGenerationLimit(),
-                        Math.max(1, RuntimeLoadPolicy.recommendedRoadWorkerThreads()));
+                : RoadGenerationService.runtimeGenerationLimit();
+        int limit = exemptPause ? sharedLimit
+                : Math.min(sharedLimit, Math.max(1, RuntimeLoadPolicy.recommendedRoadWorkerThreads()));
         AtomicInteger cnt = RoadGenerationService.RUNNING_COUNT;
 
         List<ServerPlayer> players = RoadGenerationService.getCachedPlayers(level);
@@ -73,20 +74,25 @@ public final class RoadTaskExecutor {
 
         while (cnt.get() < limit) {
             if (q.isEmpty()) break;
-            if (!RoadGenerationService.tryAcquireRuntimeSlot()) break;
+            var permit = RoadGenerationService.tryAcquireRuntimeSlot(sharedLimit);
+            if (permit == null) break;
 
-            StructureConnection conn = RoadQueueOps.pollNearest(q, players, level);
-            if (conn == null) {
-                RoadGenerationService.releaseRuntimeSlot();
-                continue;
-            }
-            if (RoadPlanningReadinessIndex.shouldReserveForCoordinator(level, conn)) {
-                RoadGenerationService.PROCESSED.remove(PlannedPathKey.of(conn));
-                RoadGenerationService.releaseRuntimeSlot();
-                continue;
-            }
+            boolean submitted = false;
+            try {
+                StructureConnection conn = RoadQueueOps.pollNearest(q, players, level);
+                if (conn == null) {
+                    continue;
+                }
+                if (RoadPlanningReadinessIndex.shouldReserveForCoordinator(level, conn)) {
+                    RoadGenerationService.PROCESSED.remove(PlannedPathKey.of(conn));
+                    continue;
+                }
 
-            submitGeneration(level, conn);
+                submitted = true;
+                submitGeneration(level, conn, permit);
+            } finally {
+                if (!submitted) permit.close();
+            }
         }
     }
 
@@ -116,34 +122,21 @@ public final class RoadTaskExecutor {
     }
 
     /** 已取得共享许可后登记生成任务，提交失败恢复待建状态，完成或取消统一释放登记。 */
-    private static void submitGeneration(ServerLevel level, StructureConnection task) {
-        RoadGenerationService.updateConnectionStatus(level, task, ConnectionStatus.GENERATING);
-
+    private static void submitGeneration(ServerLevel level, StructureConnection task, RuntimeGenerationBudget.Permit permit) {
         final PlannedPathKey taskKey = PlannedPathKey.of(task);
-        final RunningTask runningTask = new RunningTask();
-        AtomicInteger cnt = RoadGenerationService.RUNNING_COUNT;
-        cnt.incrementAndGet();
+        final RunningTask runningTask = new RunningTask(permit);
         long epoch = ThreadPoolManager.currentEpoch();
 
         try {
-            Future<?> fut = ThreadPoolManager.submit(ThreadPoolManager.TaskRole.GENERATION, () -> {
-                try {
-                    safeGenerate(level, task, epoch);
-                } finally {
-                    RoadGenerationService.finishRunningTask(taskKey, runningTask);
-                }
-            });
-            runningTask.future = fut;
-            RoadGenerationService.RUNNING_TASKS.put(taskKey, runningTask);
-            if (runningTask.released.get()) RoadGenerationService.RUNNING_TASKS.remove(taskKey, runningTask);
+            RoadGenerationService.updateConnectionStatus(level, task, ConnectionStatus.GENERATING);
+            var future = ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.GENERATION,
+                    () -> safeGenerate(level, task, epoch));
+            RoadGenerationService.registerRunningTask(taskKey, runningTask, future);
             if (ConnectionDeletionService.shouldAbort(level, task)) {
-                fut.cancel(true);
-                RoadGenerationService.finishRunningTask(taskKey, runningTask);
+                future.cancel(true);
             }
-            RoadGenerationService.ALL_RUNNING.add(fut);
         } catch (Throwable submitFailure) {
-            cnt.decrementAndGet();
-            RoadGenerationService.releaseRuntimeSlot();
+            RoadGenerationService.finishRunningTask(taskKey, runningTask);
             RoadGenerationService.PROCESSED.remove(PlannedPathKey.of(task));
             RoadGenerationService.updateConnectionStatus(level, task, ConnectionStatus.PLANNED);
             throw submitFailure;

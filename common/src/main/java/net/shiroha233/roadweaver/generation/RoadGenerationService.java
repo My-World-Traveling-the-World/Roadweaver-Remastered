@@ -52,10 +52,9 @@ public final class RoadGenerationService {
 
     static final ConcurrentLinkedQueue<StructureConnection> QUEUE = new ConcurrentLinkedQueue<>();
     static final ConcurrentHashMap<PlannedPathKey, Boolean> PROCESSED = new ConcurrentHashMap<>();
-    static final AtomicInteger RUNNING_COUNT = new AtomicInteger();
+    static volatile AtomicInteger RUNNING_COUNT = new AtomicInteger();
     /** 普通与空闲通道共用总在途额度，避免两个入口分别突破上限。 */
-    static final int DEFAULT_RUNTIME_GENERATIONS = 3;
-    static final AtomicInteger RUNTIME_SLOTS = new AtomicInteger(DEFAULT_RUNTIME_GENERATIONS);
+    private static volatile RuntimeGenerationBudget runtimeBudget = new RuntimeGenerationBudget();
     static final Set<Future<?>> ALL_RUNNING = ConcurrentHashMap.newKeySet();
     static final ConcurrentHashMap<PlannedPathKey, RunningTask> RUNNING_TASKS = new ConcurrentHashMap<>();
     static final CachedPlayerList PLAYER_LIST_CACHE = new CachedPlayerList();
@@ -105,8 +104,8 @@ public final class RoadGenerationService {
         RUNNING_TASKS.clear();
         QUEUE.clear();
         PROCESSED.clear();
-        RUNNING_COUNT.set(0);
-        RUNTIME_SLOTS.set(runtimeGenerationLimit());
+        RUNNING_COUNT = new AtomicInteger();
+        runtimeBudget = new RuntimeGenerationBudget();
         PLAYER_LIST_CACHE.clear();
         runtimePausedForDimension = false;
         PlannedPathCache.clearAll();
@@ -139,8 +138,8 @@ public final class RoadGenerationService {
         RUNNING_TASKS.clear();
         QUEUE.clear();
         PROCESSED.clear();
-        RUNNING_COUNT.set(0);
-        RUNTIME_SLOTS.set(runtimeGenerationLimit());
+        RUNNING_COUNT = new AtomicInteger();
+        runtimeBudget = new RuntimeGenerationBudget();
         LOGGER.info("【离开主世界，暂停游玩期道路任务并保留计划】 " + "RoadWeaver runtime roads paused outside minecraft:overworld; world plans retained.");
     }
 
@@ -150,8 +149,8 @@ public final class RoadGenerationService {
         RUNNING_TASKS.clear();
         QUEUE.clear();
         PROCESSED.clear();
-        RUNNING_COUNT.set(0);
-        RUNTIME_SLOTS.set(runtimeGenerationLimit());
+        RUNNING_COUNT = new AtomicInteger();
+        runtimeBudget = new RuntimeGenerationBudget();
         PLAYER_LIST_CACHE.clear();
         PlanningBoundsOps.resetAll();
         PlannedPathCache.clearAll();
@@ -169,17 +168,8 @@ public final class RoadGenerationService {
 
     // ==================== tick 调度 ====================
 
-    static boolean tryAcquireRuntimeSlot() {
-        while (true) {
-            int available = RUNTIME_SLOTS.get();
-            if (available <= 0) return false;
-            if (RUNTIME_SLOTS.compareAndSet(available, available - 1)) return true;
-        }
-    }
-
-    static void releaseRuntimeSlot() {
-        int limit = runtimeGenerationLimit();
-        RUNTIME_SLOTS.updateAndGet(value -> Math.min(limit, value + 1));
+    static RuntimeGenerationBudget.Permit tryAcquireRuntimeSlot(int limit) {
+        return runtimeBudget.tryAcquire(limit);
     }
 
     static int runtimeGenerationLimit() {
@@ -200,10 +190,25 @@ public final class RoadGenerationService {
     }
 
     static void finishRunningTask(PlannedPathKey key, RunningTask task) {
-        if (task == null || !task.released.compareAndSet(false, true)) return;
+        if (!task.released.compareAndSet(false, true)) return;
         RUNNING_TASKS.remove(key, task);
-        RUNNING_COUNT.updateAndGet(value -> Math.max(0, value - 1));
-        releaseRuntimeSlot();
+        task.counter.decrementAndGet();
+        task.permit.close();
+    }
+
+    /** 先绑定结果终态再登记，覆盖排队取消和任务先于登记完成的两种交接。 */
+    static void registerRunningTask(PlannedPathKey key, RunningTask task, CompletableFuture<Void> future) {
+        task.future = future;
+        future.whenComplete((ignored, failure) -> {
+            if (future.isCancelled() && task.counter == RUNNING_COUNT) {
+                var current = RUNNING_TASKS.get(key);
+                if (current == null || current == task) PROCESSED.remove(key);
+            }
+            finishRunningTask(key, task);
+        });
+        RUNNING_TASKS.put(key, task);
+        if (task.released.get()) RUNNING_TASKS.remove(key, task);
+        ALL_RUNNING.add(future);
     }
 
     // ==================== 生成与持久化编排：失败和副作用由各入口契约区分 ====================
@@ -501,14 +506,10 @@ public final class RoadGenerationService {
 
     // ==================== 优先级轮询 ====================
 
-    /** 显式配置提高共享许可水位。自动值返回至少二的调度上限，实际派发仍受共享许可约束。 */
+    /** 显式值为手绘调度上限，自动值至少为二，刷新不会改动已经占用的共享额度。 */
     static int playerRoutePriorityLimit() {
         int configured = ConfigService.get().performance().playerRoutePriorityMaxThreads();
-        if (configured > 0) {
-            RUNTIME_SLOTS.set(Math.max(RUNTIME_SLOTS.get(), configured));
-            return configured;
-        }
-        return Math.max(2, runtimeGenerationLimit());
+        return configured > 0 ? configured : Math.max(2, runtimeGenerationLimit());
     }
 
     /** 从连接表统计排队及生成中的手绘连接，暂停调度时仍可确定优先模式。 */
@@ -565,6 +566,13 @@ public final class RoadGenerationService {
 
     static final class RunningTask {
         final AtomicBoolean released = new AtomicBoolean(false);
+        final AtomicInteger counter = RUNNING_COUNT;
+        final RuntimeGenerationBudget.Permit permit;
         volatile Future<?> future;
+
+        RunningTask(RuntimeGenerationBudget.Permit permit) {
+            this.permit = permit;
+            counter.incrementAndGet();
+        }
     }
 }

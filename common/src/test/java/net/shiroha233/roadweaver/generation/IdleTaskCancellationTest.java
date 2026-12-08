@@ -18,20 +18,23 @@ class IdleTaskCancellationTest {
         var inFlightField = IdleRoadGenerationService.class.getDeclaredField("IN_FLIGHT");
         pause.setAccessible(true);
         inFlightField.setAccessible(true);
-        @SuppressWarnings("unchecked") var inFlight = (Map<PlannedPathKey, Boolean>) inFlightField.get(null);
+        @SuppressWarnings("unchecked") var inFlight = (Map<PlannedPathKey, Object>) inFlightField.get(null);
         var connection = new StructureConnection(BlockPos.ZERO, new BlockPos(32, 0, 32));
         var key = PlannedPathKey.of(connection);
         var running = Class.forName(IdleRoadGenerationService.class.getName() + "$RunningTask");
+        var constructor = running.getDeclaredConstructor(RuntimeGenerationBudget.Permit.class);
+        constructor.setAccessible(true);
+        Object task = constructor.newInstance(RoadGenerationService.tryAcquireRuntimeSlot(3));
         var entry = IdleRoadGenerationService.class.getDeclaredMethod("runIdleTask", ServerLevel.class,
                 StructureConnection.class, PlannedPathKey.class, int.class, long.class, running);
         entry.setAccessible(true);
         boolean previous = pause.getBoolean(null);
         try {
             pause.setBoolean(null, false);
-            inFlight.put(key, true);
+            inFlight.put(key, task);
             Thread.currentThread().interrupt();
             var failure = assertThrows(InvocationTargetException.class,
-                    () -> entry.invoke(null, null, connection, key, 100, ThreadPoolManager.currentEpoch(), null));
+                    () -> entry.invoke(null, null, connection, key, 100, ThreadPoolManager.currentEpoch(), task));
             assertInstanceOf(java.util.concurrent.CancellationException.class, failure.getCause());
             assertFalse(inFlight.containsKey(key));
             assertTrue(Thread.currentThread().isInterrupted());

@@ -40,9 +40,9 @@ public final class IdleRoadGenerationService {
     private static final int MAX_IDLE_RADIUS_CHUNKS = 16_384;
 
     private static final ConcurrentHashMap<UUID, IdleWindow> WINDOWS = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<PlannedPathKey, Boolean> IDLE_OWNED = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<PlannedPathKey, Boolean> IN_FLIGHT = new ConcurrentHashMap<>();
-    private static final AtomicInteger RUNNING = new AtomicInteger();
+    private static volatile ConcurrentHashMap<PlannedPathKey, Boolean> IDLE_OWNED = new ConcurrentHashMap<>();
+    private static volatile ConcurrentHashMap<PlannedPathKey, RunningTask> IN_FLIGHT = new ConcurrentHashMap<>();
+    private static volatile AtomicInteger RUNNING = new AtomicInteger();
     private static final Set<Future<?>> ALL_RUNNING = ConcurrentHashMap.newKeySet();
     private static final ConcurrentHashMap<PlannedPathKey, RunningTask> RUNNING_TASKS = new ConcurrentHashMap<>();
     private static volatile boolean runtimePausedForDimension;
@@ -70,9 +70,9 @@ public final class IdleRoadGenerationService {
 
     public static void onServerStarted() {
         WINDOWS.clear();
-        IDLE_OWNED.clear();
-        IN_FLIGHT.clear();
-        RUNNING.set(0);
+        IDLE_OWNED = new ConcurrentHashMap<>();
+        IN_FLIGHT = new ConcurrentHashMap<>();
+        RUNNING = new AtomicInteger();
         ALL_RUNNING.clear();
         RUNNING_TASKS.clear();
         runtimePausedForDimension = false;
@@ -87,9 +87,9 @@ public final class IdleRoadGenerationService {
         ALL_RUNNING.clear();
         RUNNING_TASKS.clear();
         WINDOWS.clear();
-        IDLE_OWNED.clear();
-        IN_FLIGHT.clear();
-        RUNNING.set(0);
+        IDLE_OWNED = new ConcurrentHashMap<>();
+        IN_FLIGHT = new ConcurrentHashMap<>();
+        RUNNING = new AtomicInteger();
     }
 
     /** 玩家不在主世界时暂停道路后台施工，不暂停其他模组。 */
@@ -105,9 +105,9 @@ public final class IdleRoadGenerationService {
         RUNNING_TASKS.values().forEach(task -> { try { if (task.future != null) task.future.cancel(true); } catch (Throwable ignored) {} });
         RUNNING_TASKS.clear();
         WINDOWS.clear();
-        IDLE_OWNED.clear();
-        IN_FLIGHT.clear();
-        RUNNING.set(0);
+        IDLE_OWNED = new ConcurrentHashMap<>();
+        IN_FLIGHT = new ConcurrentHashMap<>();
+        RUNNING = new AtomicInteger();
         LOGGER.info("【离开主世界，暂停空闲道路任务】 " + "RoadWeaver idle roads paused outside minecraft:overworld.");
     }
 
@@ -224,86 +224,56 @@ public final class IdleRoadGenerationService {
         int limit = Math.max(1, Math.min(128, cfg.performance().idleConcurrentGenerations()));
 
         while (running.get() < limit) {
-            if (!RoadGenerationService.tryAcquireRuntimeSlot()) break;
-            StructureConnection conn = pollNearestOwnedPlanned(level, players);
-            if (conn == null) {
-                RoadGenerationService.releaseRuntimeSlot();
-                break;
-            }
-
-            PlannedPathKey key = PlannedPathKey.of(conn);
-            ConcurrentHashMap<PlannedPathKey, Boolean> inFlight = IN_FLIGHT;
-            if (inFlight.putIfAbsent(key, Boolean.TRUE) != null) {
-                RoadGenerationService.releaseRuntimeSlot();
-                continue;
-            }
-            if (!RuntimeConnectionUpdates.status(level, conn, ConnectionStatus.GENERATING, ConnectionStatus.PLANNED)) {
-                inFlight.remove(key);
-                RoadGenerationService.releaseRuntimeSlot();
-                continue;
-            }
-
-            running.incrementAndGet();
-            long epoch = ThreadPoolManager.currentEpoch();
-            final StructureConnection task = conn;
-            final RunningTask runningTask = new RunningTask();
-            try {
-                Future<?> future = ThreadPoolManager.submit(
-                        ThreadPoolManager.TaskRole.IDLE,
-                        () -> runIdleTask(level, task, key, duty, epoch, runningTask));
-                runningTask.future = future;
-                RUNNING_TASKS.put(key, runningTask);
-                if (runningTask.released.get()) RUNNING_TASKS.remove(key, runningTask);
-                if (ConnectionDeletionService.shouldAbort(level, task)) {
-                    future.cancel(true);
-                    finishRunningTask(key, runningTask);
-                }
-                ALL_RUNNING.add(future);
-            } catch (Throwable submitFailure) {
-                running.decrementAndGet();
-                inFlight.remove(key);
-                RuntimeConnectionUpdates.status(level, conn, ConnectionStatus.PLANNED, ConnectionStatus.GENERATING);
-                RoadGenerationService.releaseRuntimeSlot();
-                throw submitFailure;
-            }
+            StructureConnection connection = pollNearestOwnedPlanned(level, players);
+            if (connection == null) break;
+            var permit = RoadGenerationService.tryAcquireRuntimeSlot(RoadGenerationService.runtimeGenerationLimit());
+            if (permit == null) break;
+            submitPlannedConnection(level, connection, duty, permit);
         }
     }
 
     private static boolean scheduleCoordinatedRegion(ServerLevel level, int duty) {
-        StructureConnection conn = RoadPlanningReadinessIndex.nextPlannedConnection(level);
-        if (conn == null) return false;
-        if (!RoadGenerationService.tryAcquireRuntimeSlot()) return true;
-        PlannedPathKey key = PlannedPathKey.of(conn);
-        if (IN_FLIGHT.putIfAbsent(key, Boolean.TRUE) != null) {
-            RoadGenerationService.releaseRuntimeSlot();
+        StructureConnection connection = RoadPlanningReadinessIndex.nextPlannedConnection(level);
+        if (connection == null) return false;
+        var permit = RoadGenerationService.tryAcquireRuntimeSlot(RoadGenerationService.runtimeGenerationLimit());
+        return permit == null || submitPlannedConnection(level, connection, duty, permit);
+    }
+
+    /** 两类闲时入口共用认领、状态接纳和提交，所有退出路径归还本次取得的额度。 */
+    private static boolean submitPlannedConnection(ServerLevel level, StructureConnection connection,
+            int duty, RuntimeGenerationBudget.Permit permit) {
+        PlannedPathKey key = PlannedPathKey.of(connection);
+        RunningTask runningTask = new RunningTask(permit);
+        if (runningTask.inFlight.putIfAbsent(key, runningTask) != null) {
+            finishRunningTask(key, runningTask);
             return true;
         }
-        if (!RuntimeConnectionUpdates.status(level, conn, ConnectionStatus.GENERATING, ConnectionStatus.PLANNED)) {
-            IN_FLIGHT.remove(key);
-            RoadGenerationService.releaseRuntimeSlot();
-            return false;
-        }
-
-        RUNNING.incrementAndGet();
         long epoch = ThreadPoolManager.currentEpoch();
-        RunningTask runningTask = new RunningTask();
         try {
-            Future<?> future = ThreadPoolManager.submit(
-                    ThreadPoolManager.TaskRole.IDLE,
-                    () -> runIdleTask(level, conn, key, duty, epoch, runningTask));
+            if (!RuntimeConnectionUpdates.status(level, connection, ConnectionStatus.GENERATING, ConnectionStatus.PLANNED)) {
+                runningTask.inFlight.remove(key, runningTask);
+                finishRunningTask(key, runningTask);
+                return false;
+            }
+            var future = ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.IDLE,
+                    () -> runIdleTask(level, connection, key, duty, epoch, runningTask));
             runningTask.future = future;
+            // 排队任务取消时正文未执行，也必须撤回认领并归还其原额度。
+            future.whenComplete((ignored, failure) -> {
+                if (future.isCancelled()) removeOwnership(key, runningTask);
+                else runningTask.inFlight.remove(key, runningTask);
+                finishRunningTask(key, runningTask);
+            });
             RUNNING_TASKS.put(key, runningTask);
             if (runningTask.released.get()) RUNNING_TASKS.remove(key, runningTask);
-            if (ConnectionDeletionService.shouldAbort(level, conn)) {
+            if (ConnectionDeletionService.shouldAbort(level, connection)) {
                 future.cancel(true);
-                finishRunningTask(key, runningTask);
             }
             ALL_RUNNING.add(future);
         } catch (Throwable submitFailure) {
-            RUNNING.decrementAndGet();
-            IN_FLIGHT.remove(key);
-            RuntimeConnectionUpdates.status(level, conn, ConnectionStatus.PLANNED, ConnectionStatus.GENERATING);
-            RoadGenerationService.releaseRuntimeSlot();
+            finishRunningTask(key, runningTask);
+            runningTask.inFlight.remove(key, runningTask);
+            RuntimeConnectionUpdates.status(level, connection, ConnectionStatus.PLANNED, ConnectionStatus.GENERATING);
             throw submitFailure;
         }
         return true;
@@ -360,7 +330,7 @@ public final class IdleRoadGenerationService {
             if (!ThreadPoolManager.isEpoch(epoch) || runtimePausedForDimension
                     || ConnectionDeletionService.shouldAbort(level, task)) {
                 RuntimeConnectionUpdates.discard(level, attempt);
-                removeOwnership(level, key);
+                removeOwnership(key, runningTask);
                 return;
             }
             ConnectionStatus status = attempt.result().finalStatus();
@@ -369,24 +339,24 @@ public final class IdleRoadGenerationService {
                     RoadGenerationService.addCompletedSupplementalConnection(level, attempt.supplementalConnection());
                 if (status == ConnectionStatus.COMPLETED || status == ConnectionStatus.PROTECTED_GAP)
                     RoadGenerationService.reconcileSavedRoadsAndBackfill(level, attempt, epoch, playerRoute);
-            }, () -> removeOwnership(level, key));
+            }, () -> removeOwnership(key, runningTask));
         } catch (Throwable t) {
             net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             if (ConnectionDeletionService.shouldAbort(level, task)) {
-                executeOnMain(level, epoch, () -> removeOwnership(level, key));
+                executeOnMain(level, epoch, () -> removeOwnership(key, runningTask));
                 return;
             }
             LOGGER.warn("【空闲道路生成失败】 " + "IdleRoad: generate failed {} -> {}", task.from(), task.to(), t);
             executeOnMain(level, epoch, () -> {
                 if (ConnectionDeletionService.shouldAbort(level, task)) {
-                    removeOwnership(level, key);
+                    removeOwnership(key, runningTask);
                     return;
                 }
                 RuntimeConnectionUpdates.status(level, task, ConnectionStatus.FAILED, ConnectionStatus.GENERATING, ConnectionStatus.PLANNED);
-                removeOwnership(level, key);
+                removeOwnership(key, runningTask);
             });
         } finally {
-            IN_FLIGHT.remove(key);
+            runningTask.inFlight.remove(key, runningTask);
             try {
                 ThreadPoolManager.throttle(duty);
             } catch (Throwable ignored) {}
@@ -396,15 +366,17 @@ public final class IdleRoadGenerationService {
     }
 
     private static void finishRunningTask(PlannedPathKey key, RunningTask task) {
-        if (task == null || !task.released.compareAndSet(false, true)) return;
+        if (!task.released.compareAndSet(false, true)) return;
         RUNNING_TASKS.remove(key, task);
-        RUNNING.updateAndGet(value -> Math.max(0, value - 1));
-        RoadGenerationService.releaseRuntimeSlot();
+        task.counter.decrementAndGet();
+        task.permit.close();
     }
 
-    private static void removeOwnership(ServerLevel level, PlannedPathKey key) {
-        IDLE_OWNED.remove(key);
-        IN_FLIGHT.remove(key);
+    private static void removeOwnership(PlannedPathKey key, RunningTask task) {
+        var current = task.inFlight.get(key);
+        if (current != null && current != task) return;
+        task.owned.remove(key);
+        task.inFlight.remove(key, task);
     }
 
     private static void reservePlannedEdges(ServerLevel level) {
@@ -427,7 +399,7 @@ public final class IdleRoadGenerationService {
 
         ConcurrentHashMap<PlannedPathKey, Boolean> owned = IDLE_OWNED;
         if (owned.isEmpty()) return null;
-        ConcurrentHashMap<PlannedPathKey, Boolean> inFlight = IN_FLIGHT;
+        ConcurrentHashMap<PlannedPathKey, RunningTask> inFlight = IN_FLIGHT;
 
         if (WINDOWS.isEmpty()) return null;
 
@@ -640,7 +612,16 @@ public final class IdleRoadGenerationService {
 
     private static final class RunningTask {
         final java.util.concurrent.atomic.AtomicBoolean released = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final AtomicInteger counter = RUNNING;
+        final ConcurrentHashMap<PlannedPathKey, Boolean> owned = IDLE_OWNED;
+        final ConcurrentHashMap<PlannedPathKey, RunningTask> inFlight = IN_FLIGHT;
+        final RuntimeGenerationBudget.Permit permit;
         volatile Future<?> future;
+
+        RunningTask(RuntimeGenerationBudget.Permit permit) {
+            this.permit = permit;
+            counter.incrementAndGet();
+        }
     }
 
     private static long dist2XZ(BlockPos a, BlockPos b) {
