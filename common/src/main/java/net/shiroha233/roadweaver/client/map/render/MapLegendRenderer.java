@@ -5,7 +5,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.shiroha233.roadweaver.client.map.MapTheme;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 
 public final class MapLegendRenderer {
     private static final int SCREEN_MARGIN = MapTheme.HUD_TOP_MARGIN;

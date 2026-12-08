@@ -1,7 +1,6 @@
 /* 文件职责：实现 Fabric 平台道路地图的请求、快照与增量状态网络通信。 */
 package net.shiroha233.roadweaver.network.fabric;
 
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.world.level.Level;
@@ -14,20 +13,15 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.shiroha233.roadweaver.api.RoadNetworkApi;
 import net.shiroha233.roadweaver.generation.ConnectionDeletionService;
-import net.shiroha233.roadweaver.client.map.ClientMapAccessGuard;
-import net.shiroha233.roadweaver.client.map.MapLoadPhase;
-import net.shiroha233.roadweaver.client.map.RoadMapScreen;
-import net.shiroha233.roadweaver.client.map.data.MapDataCollector;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
+import net.shiroha233.roadweaver.map.snapshot.MapDataCollector;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 import net.shiroha233.roadweaver.client.map.data.MapSnapshotCache;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshotPatch;
-import net.shiroha233.roadweaver.client.map.data.MapAutomaticPlanningSamplingCache;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
 import net.shiroha233.roadweaver.map.permission.MapAccessService;
 import net.shiroha233.roadweaver.network.MapNetworkPayloads;
 import net.shiroha233.roadweaver.map.search.MapStructureSearchService;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingActivities;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingBounds;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -55,7 +49,7 @@ public final class MapNetworkFabric {
         lastGapRevision = 0;
     }
 
-    private static synchronized void registerPayloadTypes() {
+    public static synchronized void registerPayloadTypes() {
         if (payloadTypesRegistered) return;
 
         PayloadTypeRegistry.playC2S().register(MapNetworkPayloads.REQ_RECT, MapNetworkPayloads.MapRequestRectPayload.CODEC);
@@ -67,7 +61,6 @@ public final class MapNetworkFabric {
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.SNAP, MapNetworkPayloads.MapSnapshotPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.PATCH, MapNetworkPayloads.MapPatchPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.ROADS_CHANGED, MapNetworkPayloads.MapRoadsChangedPayload.CODEC);
-        PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.AUTO_PLANNING_SAMPLING, MapNetworkPayloads.MapAutomaticPlanningSamplingPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.TP_ACK, MapNetworkPayloads.MapTeleportAckPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.ACCESS_SYNC, MapNetworkPayloads.MapAccessSyncPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(MapNetworkPayloads.SEARCH_RESP, MapNetworkPayloads.MapSearchResponsePayload.CODEC);
@@ -106,8 +99,7 @@ public final class MapNetworkFabric {
                                     level.dimension().location(),
                                     payload.phase(),
                                     payload.responseIndex(),
-                                    snapshot,
-                                    AutomaticPlanningSamplingActivities.snapshot(level)
+                                    snapshot
                             );
                         })
                         .whenComplete((reply, failure) -> {
@@ -213,81 +205,6 @@ public final class MapNetworkFabric {
         });
     }
 
-    public static void registerClientReceivers() {
-        registerPayloadTypes();
-
-        ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.SNAP, (payload, context) ->
-                context.client().execute(() -> {
-                    MapAutomaticPlanningSamplingCache.replace(
-                            payload.dimension(),
-                            payload.automaticPlanningSamplingBounds());
-                    if (context.client().screen instanceof RoadMapScreen screen) {
-                        screen.acceptSnapshotPart(payload.requestSeq(), payload.dimension(), payload.phase(), payload.responseIndex(), payload.snapshot());
-                    }
-                })
-        );
-
-        ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.PATCH, (payload, context) ->
-                context.client().execute(() -> {
-                    if (context.client().screen instanceof RoadMapScreen screen) {
-                        screen.acceptPatch(payload.dimension(), payload.patch());
-                    } else {
-                        MapSnapshotCache.applyPatch(payload.dimension(), payload.patch());
-                    }
-                })
-        );
-
-        ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.ROADS_CHANGED,
-                (payload, context) -> context.client().execute(() -> {
-                    if (context.client().screen instanceof RoadMapScreen screen) {
-                        screen.acceptRoadsChanged(payload.dimension());
-                    } else {
-                        MapSnapshotCache.clearRoadLayer(payload.dimension());
-                    }
-                }));
-
-        ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.TP_ACK, (payload, context) ->
-                context.client().execute(() -> {
-                    if (context.player() == null) return;
-                    if (payload.success()) {
-                        context.player().displayClientMessage(
-                                Component.translatable("gui.roadweaver.map.teleport.success_pos", payload.x(), payload.y(), payload.z()), true);
-                    } else {
-                        context.player().displayClientMessage(Component.translatable("gui.roadweaver.map.teleport.denied"), true);
-                    }
-                })
-        );
-
-        ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.MAP_WORLD_ID, (payload, context) -> {
-            var player = context.player();
-            var mc = context.client();
-            mc.execute(() -> {
-                // 离开的服务器可能还有回调排队；只有原玩家会话能选定自己的笔记目录。
-                if (mc.player != player || mc.getSingleplayerServer() != null || mc.getCurrentServer() == null) return;
-                net.shiroha233.roadweaver.client.map.data.ClientMapNotes.open(
-                        net.shiroha233.roadweaver.client.map.data.MapDataStorage.remote(mc.gameDirectory.toPath(),
-                                mc.getCurrentServer().ip, payload.id(), player.getUUID()));
-            });
-        });
-        ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.ACCESS_SYNC, (payload, context) ->
-                context.client().execute(() -> ClientMapAccessGuard.applyServerState(context.client(), payload.allowed()))
-        );
-
-        ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.AUTO_PLANNING_SAMPLING, (payload, context) ->
-                context.client().execute(() -> MapAutomaticPlanningSamplingCache.replace(
-                        payload.dimension(),
-                        payload.bounds()))
-        );
-
-        ClientPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.SEARCH_RESP, (payload, context) ->
-                context.client().execute(() -> {
-                    if (context.client().screen instanceof RoadMapScreen screen) {
-                        screen.acceptSearchResults(payload.requestSeq(), payload.dimension(), payload.success(), payload.results());
-                    }
-                })
-        );
-    }
-
     private static MapSnapshot buildSnapshot(net.minecraft.server.level.ServerLevel level,
                                              MapLoadPhase phase,
                                              int minX,
@@ -353,7 +270,7 @@ public final class MapNetworkFabric {
             if (!player.isRemoved() && !player.hasDisconnected()) {
                 ServerPlayNetworking.send(player, new MapNetworkPayloads.MapSnapshotPayload(
                         payload.requestSeq(), payload.dimension(), payload.phase(), payload.responseIndex(),
-                        MapSnapshot.empty(), List.of()));
+                        MapSnapshot.empty()));
             }
         });
     }
@@ -376,36 +293,6 @@ public final class MapNetworkFabric {
         if (remaining == 0) IN_FLIGHT_MAP_REQUESTS.remove(playerId, counter);
     }
 
-    public static void requestSnapshot(int requestSeq,
-                                       ResourceLocation dimensionId,
-                                       MapLoadPhase phase,
-                                       int responseIndex,
-                                       int minX,
-                                       int minZ,
-                                       int maxX,
-                                       int maxZ) {
-        ClientPlayNetworking.send(new MapNetworkPayloads.MapRequestRectPayload(
-                requestSeq, dimensionId, phase, responseIndex, minX, minZ, maxX, maxZ));
-    }
-
-    public static void requestTeleport(int x, int y, int z) {
-        ClientPlayNetworking.send(new MapNetworkPayloads.MapTeleportPayload(x, y, z));
-    }
-
-    public static void requestManualConnect(int ax, int az, int bx, int bz) {
-        ClientPlayNetworking.send(new MapNetworkPayloads.MapManualConnectPayload(
-                new BlockPos(ax, 0, az), new BlockPos(bx, 0, bz)));
-    }
-
-    public static void requestDeleteConnection(int ax, int az, int bx, int bz) {
-        ClientPlayNetworking.send(new MapNetworkPayloads.MapDeleteConnectionPayload(
-                new BlockPos(ax, 0, az), new BlockPos(bx, 0, bz)));
-    }
-
-    public static void requestSearch(int requestSeq, ResourceLocation dimensionId, String query) {
-        ClientPlayNetworking.send(new MapNetworkPayloads.MapSearchRequestPayload(requestSeq, dimensionId, query));
-    }
-
     /** 同 tick 的并发拒建合并成一条消息。通知所有在线玩家，切回主世界也要重新取道路。 */
     public static void flushConstructionGapChanges(ServerLevel overworld) {
         long revision = net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.constructionGapRevision(overworld);
@@ -422,14 +309,6 @@ public final class MapNetworkFabric {
     public static void broadcastPatch(ServerPlayer player, ResourceLocation dimensionId, MapSnapshotPatch patch) {
         if (player == null || dimensionId == null || patch == null || patch.isEmpty()) return;
         ServerPlayNetworking.send(player, new MapNetworkPayloads.MapPatchPayload(dimensionId, patch));
-    }
-
-    public static void broadcastAutomaticPlanningSampling(ServerPlayer player,
-                                                          ResourceLocation dimensionId,
-                                                          List<AutomaticPlanningSamplingBounds> bounds) {
-        if (player == null || dimensionId == null) return;
-        ServerPlayNetworking.send(player,
-                new MapNetworkPayloads.MapAutomaticPlanningSamplingPayload(dimensionId, bounds));
     }
 
     public static void syncMapWorld(ServerPlayer player) {

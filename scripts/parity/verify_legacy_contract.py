@@ -46,9 +46,15 @@ def verify(root, baseline, api_root=None):
         actual = sorted([list(x) if isinstance(x, tuple) else x
                          for x in re.findall(spec["pattern"], path.read_text(encoding="utf-8"))])
         # 零匹配必须失败；合法新增项单独登记，不能覆盖掉旧注册的验收清单。
-        expected = sorted(spec["values"] + spec.get("approvedAdditions", []))
+        retired = spec.get("approvedRemovals", [])
+        expected = sorted(value for value in spec["values"] + spec.get("approvedAdditions", [])
+                          if value not in retired)
         if not actual or actual != expected:
             errors.append("网络/键位注册变化: " + relative)
+    for relative, spec in baseline.get("approvedResourceAdditions", {}).items():
+        path = root / relative
+        if not path.is_file() or hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() != spec["sha256"]:
+            errors.append("新增维护资源缺失或变化: " + relative)
     for relative, spec in baseline["languages"].items():
         path = root / relative
         if not path.is_file():

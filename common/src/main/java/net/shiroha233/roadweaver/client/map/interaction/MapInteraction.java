@@ -7,7 +7,7 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.shiroha233.roadweaver.client.map.MapView;
 import net.shiroha233.roadweaver.client.map.data.ClientMapNotes;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 import net.shiroha233.roadweaver.client.map.render.StructureIconRenderer;
 
 /**

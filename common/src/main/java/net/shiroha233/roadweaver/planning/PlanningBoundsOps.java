@@ -16,7 +16,6 @@ import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.path.SharedEndpointPathReuse;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingActivities;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.ComputeService;
 import java.util.*;
@@ -340,6 +339,6 @@ public final class PlanningBoundsOps {
 
     public static void resetAll() {
         PlanningWorkState.clearAll();
-        AutomaticPlanningSamplingActivities.clearAll();
+
     }
 }

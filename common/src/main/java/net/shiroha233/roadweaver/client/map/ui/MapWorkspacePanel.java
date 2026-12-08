@@ -8,7 +8,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.shiroha233.roadweaver.client.map.MapTheme;
 import net.shiroha233.roadweaver.client.map.data.ClientMapNotes;
 import net.shiroha233.roadweaver.client.map.data.MapFilterState;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 import net.shiroha233.roadweaver.client.map.render.MapDockAction;
 import net.shiroha233.roadweaver.client.map.render.MapDockRenderer;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;

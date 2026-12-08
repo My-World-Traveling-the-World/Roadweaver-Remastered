@@ -1,53 +1,20 @@
-/* 文件职责：保存可上传到 OpenCL 的紧凑多根 density graph 程序。 */
+/* 文件职责：保存粗采根节点及其噪声、样条和按依赖排序的节点表。 */
 package net.shiroha233.roadweaver.pathfinding.sampling.opencl;
 
-import java.util.EnumMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * OpenCL密度图编译结果。
  */
 public record DensityGraphProgram(
         int rootNode,
-        Map<DensityGraphRoot, Integer> roots,
-        List<Integer> interpolatedNodes,
         List<DensityGraphNode> nodes,
-        List<Double> constants,
         OpenCLNoiseTables noiseTables,
         List<OpenCLSpline> splines
 ) {
     public DensityGraphProgram {
-        EnumMap<DensityGraphRoot, Integer> copiedRoots = new EnumMap<>(DensityGraphRoot.class);
-        if (roots != null) {
-            copiedRoots.putAll(roots);
-        }
-        roots = Map.copyOf(copiedRoots);
-        interpolatedNodes = List.copyOf(interpolatedNodes == null ? List.of() : interpolatedNodes);
-        nodes = List.copyOf(nodes == null ? List.of() : nodes);
-        constants = List.copyOf(constants == null ? List.of() : constants);
-        noiseTables = noiseTables == null ? new OpenCLNoiseTables(List.of(), List.of(), List.of()) : noiseTables;
-        splines = List.copyOf(splines == null ? List.of() : splines);
-    }
-
-    public DensityGraphProgram(int rootNode,
-                               List<DensityGraphNode> nodes,
-                               List<Double> constants,
-                               OpenCLNoiseTables noiseTables,
-                               List<OpenCLSpline> splines) {
-        this(rootNode, Map.of(), List.of(), nodes, constants, noiseTables, splines);
-    }
-
-    public int root(DensityGraphRoot root) {
-        Integer node = roots.get(root);
-        if (node == null) {
-            throw new IllegalArgumentException("Density root not compiled: " + root);
-        }
-        return node;
-    }
-
-    public boolean hasRoot(DensityGraphRoot root) {
-        return roots.containsKey(root);
+        nodes = List.copyOf(nodes);
+        splines = List.copyOf(splines);
     }
 
     public boolean isEmpty() {

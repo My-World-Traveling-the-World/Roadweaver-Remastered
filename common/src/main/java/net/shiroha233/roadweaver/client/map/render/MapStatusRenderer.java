@@ -4,7 +4,7 @@ package net.shiroha233.roadweaver.client.map.render;
 import net.minecraft.network.chat.Component;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
-import net.shiroha233.roadweaver.client.map.MapLoadPhase;
+import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
 import net.shiroha233.roadweaver.client.map.MapLoadSession;
 import net.shiroha233.roadweaver.client.map.MapTheme;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessionSnapshot;

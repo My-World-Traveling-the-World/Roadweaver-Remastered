@@ -1,6 +1,10 @@
 /* 文件职责：地图快照的加载调度 —— 单机分阶段构建 / 联机分阶段请求。 */
 package net.shiroha233.roadweaver.client.map;
 
+import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
+
+import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
+
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -8,8 +12,8 @@ import java.util.function.Supplier;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 
-import net.shiroha233.roadweaver.client.map.data.MapDataCollector;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapDataCollector;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 import net.shiroha233.roadweaver.client.map.data.MapSnapshotCache;
 import net.shiroha233.roadweaver.network.ClientNetBridge;
 import net.shiroha233.roadweaver.util.ComputeService;
@@ -55,7 +59,7 @@ public final class MapSnapshotLoading {
             MapLoadSession.ResponseRequest request = requests.get(i);
             final int responseIndex = i;
             final MapLoadPhase phase = request.phase();
-            final MapViewportController.RequestRect rect = request.rect();
+            final MapRequestRect rect = request.rect();
             Supplier<MapSnapshot> supplier = () -> buildSnapshotForPhase(level, phase, rect);
             // 经计算服务绑定结果，停服取消会结束本阶段而不执行旧世界快照读取。
             ComputeService.supplyMapReadAsync(supplier)
@@ -78,7 +82,7 @@ public final class MapSnapshotLoading {
                                       List<MapLoadSession.ResponseRequest> requests) {
         for (int i = 0; i < requests.size(); i++) {
             MapLoadSession.ResponseRequest request = requests.get(i);
-            MapViewportController.RequestRect rect = request.rect();
+            MapRequestRect rect = request.rect();
             ClientNetBridge.requestSnapshot(requestSeq, dimensionId, request.phase(), i,
                     rect.minX(), rect.minZ(), rect.maxX(), rect.maxZ());
         }
@@ -87,7 +91,7 @@ public final class MapSnapshotLoading {
     /** 按阶段收集快照。 */
     public static MapSnapshot buildSnapshotForPhase(ServerLevel level,
                                                     MapLoadPhase phase,
-                                                    MapViewportController.RequestRect rect) {
+                                                    MapRequestRect rect) {
         return switch (phase) {
             case STRUCTURES -> MapDataCollector.buildStructuresSnapshot(
                     level, rect.minX(), rect.minZ(), rect.maxX(), rect.maxZ());

@@ -4,7 +4,7 @@ package net.shiroha233.roadweaver.network.fabric;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshotPatch;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
 
 /**
  * Fabric 服务端地图 patch 推送桥接实现。

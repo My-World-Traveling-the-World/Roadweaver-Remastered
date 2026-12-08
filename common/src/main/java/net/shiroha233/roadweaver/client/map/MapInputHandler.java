@@ -4,7 +4,7 @@ package net.shiroha233.roadweaver.client.map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.List;

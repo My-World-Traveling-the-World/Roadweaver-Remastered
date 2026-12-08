@@ -1,8 +1,12 @@
 /* 文件职责：地图加载会话。 */
 package net.shiroha233.roadweaver.client.map;
 
+import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
+
+import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
+
 import net.minecraft.resources.ResourceLocation;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -91,10 +95,10 @@ public final class MapLoadSession {
 
     private record ResponseMarker(MapLoadPhase phase, int responseIndex) {}
 
-    public record ResponseRequest(MapLoadPhase phase, MapViewportController.RequestRect rect) {
-        public static List<ResponseRequest> fromRects(List<MapViewportController.RequestRect> structures,
-                                                      List<MapViewportController.RequestRect> roads,
-                                                      List<MapViewportController.RequestRect> connections) {
+    public record ResponseRequest(MapLoadPhase phase, MapRequestRect rect) {
+        public static List<ResponseRequest> fromRects(List<MapRequestRect> structures,
+                                                      List<MapRequestRect> roads,
+                                                      List<MapRequestRect> connections) {
             ArrayList<ResponseRequest> out = new ArrayList<>();
             append(out, MapLoadPhase.STRUCTURES, structures);
             append(out, MapLoadPhase.ROADS, roads);
@@ -104,9 +108,9 @@ public final class MapLoadSession {
 
         private static void append(ArrayList<ResponseRequest> out,
                                    MapLoadPhase phase,
-                                   List<MapViewportController.RequestRect> rects) {
+                                   List<MapRequestRect> rects) {
             if (rects == null || rects.isEmpty()) return;
-            for (MapViewportController.RequestRect rect : rects) {
+            for (MapRequestRect rect : rects) {
                 if (rect != null) out.add(new ResponseRequest(phase, rect));
             }
         }

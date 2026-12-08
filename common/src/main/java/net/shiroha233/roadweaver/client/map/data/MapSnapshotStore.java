@@ -1,9 +1,14 @@
 /* 文件职责：客户端地图快照的本地存储与增量维护。 */
 package net.shiroha233.roadweaver.client.map.data;
 
+import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
+
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
+
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.minecraft.core.BlockPos;
-import net.shiroha233.roadweaver.client.map.MapLoadPhase;
+import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
 import net.shiroha233.roadweaver.client.map.MapViewportController;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -28,7 +33,7 @@ public final class MapSnapshotStore {
     private final LinkedHashMap<Long, Integer> structureSourcesByPos = new LinkedHashMap<>();
     private final LinkedHashMap<ConnectionKey, StructureConnection> connectionsByKey = new LinkedHashMap<>();
     private final LinkedHashMap<Long, List<BlockPos>> roadsByKey = new LinkedHashMap<>();
-    private final EnumMap<MapLoadPhase, List<MapViewportController.RequestRect>> loadedRects = new EnumMap<>(MapLoadPhase.class);
+    private final EnumMap<MapLoadPhase, List<MapRequestRect>> loadedRects = new EnumMap<>(MapLoadPhase.class);
 
     public MapSnapshotStore() {
         for (MapLoadPhase phase : MapLoadPhase.values()) {
@@ -43,7 +48,7 @@ public final class MapSnapshotStore {
     }
 
     public synchronized void merge(MapLoadPhase phase,
-                                   MapViewportController.RequestRect loadedRect,
+                                   MapRequestRect loadedRect,
                                    MapSnapshot snapshot) {
         // 阶段响应覆盖请求矩形；应用服务端快照前清除此区域旧缓存，补回地图关闭时遗漏的补丁。
 
@@ -99,30 +104,30 @@ public final class MapSnapshotStore {
         return MapSnapshot.withRoadPatches(structures, connections, infos, roads, sources);
     }
 
-    public synchronized List<MapViewportController.RequestRect> loadedRects(MapLoadPhase phase) {
-        List<MapViewportController.RequestRect> rects = loadedRects.get(phase);
+    public synchronized List<MapRequestRect> loadedRects(MapLoadPhase phase) {
+        List<MapRequestRect> rects = loadedRects.get(phase);
         if (rects == null || rects.isEmpty()) return List.of();
         return new ArrayList<>(rects);
     }
 
-    public synchronized void invalidate(MapLoadPhase phase, MapViewportController.RequestRect dirtyRect) {
+    public synchronized void invalidate(MapLoadPhase phase, MapRequestRect dirtyRect) {
         if (phase == null || dirtyRect == null) return;
-        List<MapViewportController.RequestRect> rects = loadedRects.get(phase);
+        List<MapRequestRect> rects = loadedRects.get(phase);
         if (rects == null || rects.isEmpty()) return;
-        ArrayList<MapViewportController.RequestRect> next = new ArrayList<>();
-        for (MapViewportController.RequestRect rect : rects) {
+        ArrayList<MapRequestRect> next = new ArrayList<>();
+        for (MapRequestRect rect : rects) {
             next.addAll(MapViewportController.subtract(rect, dirtyRect));
         }
         loadedRects.put(phase, next);
     }
 
-    public synchronized void clearRect(MapLoadPhase phase, MapViewportController.RequestRect rect) {
+    public synchronized void clearRect(MapLoadPhase phase, MapRequestRect rect) {
         if (phase == null || rect == null) return;
         invalidate(phase, rect);
         clearPhaseData(phase, rect);
     }
 
-    private void clearPhaseData(MapLoadPhase phase, MapViewportController.RequestRect rect) {
+    private void clearPhaseData(MapLoadPhase phase, MapRequestRect rect) {
         if (phase == null || rect == null) return;
         switch (phase) {
             case STRUCTURES -> {
@@ -147,9 +152,9 @@ public final class MapSnapshotStore {
         }
     }
 
-    private void markLoaded(MapLoadPhase phase, MapViewportController.RequestRect loadedRect) {
+    private void markLoaded(MapLoadPhase phase, MapRequestRect loadedRect) {
         if (phase == null || loadedRect == null) return;
-        List<MapViewportController.RequestRect> rects = loadedRects.computeIfAbsent(phase, ignored -> new ArrayList<>());
+        List<MapRequestRect> rects = loadedRects.computeIfAbsent(phase, ignored -> new ArrayList<>());
         rects.add(loadedRect);
     }
 
@@ -243,59 +248,9 @@ public final class MapSnapshotStore {
         }
     }
 
-    /**
-     * ~~把连接端点当作结构点登记~~ —— **★ 2026-09-26（任务 A）已停用**。
-     *
-     * <h2>原来的问题</h2>
-     * 本方法无条件把端点写进 {@code structuresByPos} 并标成
-     * {@link MapStructureSource#UNKNOWN}，然后由 {@code mergeConnections} /
-     * {@code replaceConnections} 对**每一条连接**调用。于是：
-     * <ul>
-     *   <li>自动生成的路连的是真实村庄 ⇒ 端点本来就有真实结构记录，
-     *       {@code putIfAbsent} 不覆盖，看不出问题。</li>
-     *   <li><b>手绘路线</b>的连接端点**没有**对应结构 ⇒ 被标成 UNKNOWN，
-     *       地图上画成 `?`。一条 5 点路线 = 4 条连接 = 最多 8 个端点，
-     *       全都在地图上显示成 `?`，看着很乱。</li>
-     * </ul>
-     *
-     * <h2>为什么这是"第三条路径"</h2>
-     * 0.8.390 只堵了 {@code MapStructureCollector.addConnectionEndpoint}
-     * 那一条；{@code MapPatchService} 本来就过滤了 unknown；
-     * 而本方法走的是**快照实时增量**这条路 —— 地图打开后连接状态一变
-     * （GENERATING → COMPLETED）就会再次触发，所以它才是**活的主路径**，
-     * 表现为"施工完成后 `?` 又出现了"。
-     *
-     * <h2>现在怎么办</h2>
-     * 完全不再由连接推导结构点。真实结构依旧走
-     * {@link #mergeStructures} / {@link #mergeStructureInfos}（村庄、出生小屋等），
-     * **连接线本身照常绘制**（{@code connectionsByKey} 完全不受影响）——
-     * 只是不再凭空造出结构图标。
-     *
-     * <p>用户 2026-09-26 要求：「所有的端点默认全部隐藏了这样更省事，
-     * 玩家开关控制开启关闭」。所以端点标记统一由
-     * {@code MapMarkersVisible} 那个开关控制（默认关）。</p>
-     */
-    @Deprecated
+    /** 缓存非手绘连接的端点，显示设置在客户端筛选时即时应用。 */
     private void ensureStructurePresent(BlockPos pos) {
-        // 保留方法签名以便回溯历史（本仓库的变更历史会引用它），但不再登记结构点。
-        if (pos == null) return;
-        if (!net.shiroha233.roadweaver.client.map.data.MapMarkersVisible.enabled()) {
-            return;
-        }
-        // ★ 2026-09-26 修 W-7：**开关打开时也要跳手绘端点**，与
-        //   MapStructureCollector 的语义保持对称。
-        //
-        //   原先这里只判开关、不判手绘 ⇒ 开关打开时手绘端点经**增量快照路径**
-        //   回归成 `?`（而 Collector 那条路径仍跳手绘）⇒ 两条路径不一致，
-        //   表现为「打开开关后手绘 ? 闪烁/时有时无」。
-        //
-        //   现在两条路径统一为：
-        //     开关关  ⇒ 谁都不登记（默认，画面最干净）
-        //     开关开  ⇒ 只登记**非手绘**连接的端点（手绘端点永不当结构点）
-        if (isPlayerRouteEndpoint(pos)) {
-            return;
-        }
-        // 玩家显式打开开关时才恢复旧行为（便于对照/排查）
+        if (pos == null || isPlayerRouteEndpoint(pos)) return;
         BlockPos normalized = normalize(pos);
         structuresByPos.putIfAbsent(posKey(normalized), normalized);
         structureSourcesByPos.putIfAbsent(posKey(normalized), MapStructureSource.UNKNOWN.id());
@@ -408,13 +363,13 @@ public final class MapSnapshotStore {
         };
     }
 
-    private static boolean inside(BlockPos pos, MapViewportController.RequestRect rect) {
+    private static boolean inside(BlockPos pos, MapRequestRect rect) {
         return pos != null
                 && pos.getX() >= rect.minX() && pos.getX() <= rect.maxX()
                 && pos.getZ() >= rect.minZ() && pos.getZ() <= rect.maxZ();
     }
 
-    private static boolean intersects(StructureConnection connection, MapViewportController.RequestRect rect) {
+    private static boolean intersects(StructureConnection connection, MapRequestRect rect) {
         if (connection == null || connection.from() == null || connection.to() == null) return false;
         int minX = Math.min(connection.from().getX(), connection.to().getX());
         int maxX = Math.max(connection.from().getX(), connection.to().getX());
@@ -424,7 +379,7 @@ public final class MapSnapshotStore {
                 && maxZ >= rect.minZ() && minZ <= rect.maxZ();
     }
 
-    private static boolean intersects(List<BlockPos> road, MapViewportController.RequestRect rect) {
+    private static boolean intersects(List<BlockPos> road, MapRequestRect rect) {
         if (road == null || road.isEmpty()) return false;
         for (BlockPos pos : road) {
             if (inside(pos, rect)) return true;

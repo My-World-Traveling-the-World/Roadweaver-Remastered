@@ -158,8 +158,7 @@ public final class TargetYComputation {
                     startBoundary = UnknownEndpointHeightRegistry.forLevel(level).lockedHeight(
                             PlanningUtils.pos2dKey(connection.from()),
                             crossingPreciseHeight(accurate, startCross, terrainY[0]),
-                            terrainY, smoothed, 0,
-                            SurfaceGradeLimits.capture());
+                            smoothed, 0);
                     applyPreferCutBoundaryGrade(smoothed, 0, startBoundary);
                 }
             } else if (startVillage) {
@@ -183,8 +182,7 @@ public final class TargetYComputation {
                     endBoundary = UnknownEndpointHeightRegistry.forLevel(level).lockedHeight(
                             PlanningUtils.pos2dKey(connection.to()),
                             crossingPreciseHeight(accurate, endCross, terrainY[terrainY.length - 1]),
-                            terrainY, smoothed, smoothed.length - 1,
-                            SurfaceGradeLimits.capture());
+                            smoothed, smoothed.length - 1);
                     applyPreferCutBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
                 }
             } else if (endVillage) {

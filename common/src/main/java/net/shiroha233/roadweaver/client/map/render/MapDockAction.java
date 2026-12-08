@@ -12,7 +12,7 @@ public enum MapDockAction {
      *
      * <p>与 {@link #MANUAL_CONNECT} 是两回事：那个是「点两个结构、连一条路」，
      * 这个是「点任意多个点、画一条可自由编辑的折线」，见
-     * {@code net.shiroha233.roadweaver.route.editor} 包。</p>
+     * {@code net.shiroha233.roadweaver.client.route.editor} 包。</p>
      */
     ROUTE_EDIT("gui.roadweaver.map.dock.route_edit"),
     /**

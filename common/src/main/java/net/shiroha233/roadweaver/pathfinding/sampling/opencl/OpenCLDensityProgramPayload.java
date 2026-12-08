@@ -2,7 +2,6 @@
 package net.shiroha233.roadweaver.pathfinding.sampling.opencl;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -22,23 +21,20 @@ record OpenCLDensityProgramPayload(
         int[] splineInts,
         double[] splineLocations,
         int[] splineValueNodes,
-        double[] splineDerivatives,
-        int[] interpolatedNodes
+        double[] splineDerivatives
 ) {
     static OpenCLDensityProgramPayload from(DensityGraphProgram program) {
         int nodeCount = program.nodes().size();
-        int[] usageMasks = nodeUsageMasks(program);
-        int[] nodeInts = new int[Math.multiplyExact(nodeCount, 6)];
+        int[] nodeInts = new int[Math.multiplyExact(nodeCount, 5)];
         double[] nodeValues = new double[Math.multiplyExact(nodeCount, 4)];
         for (int i = 0; i < nodeCount; i++) {
             DensityGraphNode node = program.nodes().get(i);
-            int intBase = i * 6;
+            int intBase = i * 5;
             nodeInts[intBase] = node.type().ordinal();
             nodeInts[intBase + 1] = node.left();
             nodeInts[intBase + 2] = node.right();
             nodeInts[intBase + 3] = node.extraA();
             nodeInts[intBase + 4] = node.extraB();
-            nodeInts[intBase + 5] = usageMasks[i];
             int valueBase = i * 4;
             nodeValues[valueBase] = node.valueA();
             nodeValues[valueBase + 1] = node.valueB();
@@ -126,60 +122,7 @@ record OpenCLDensityProgramPayload(
                 splineInts,
                 toDoubleArray(splineLocationValues),
                 toIntArray(splineValueNodeValues),
-                toDoubleArray(splineDerivativeValues),
-                toIntArray(program.interpolatedNodes()));
-    }
-
-    private static int[] nodeUsageMasks(DensityGraphProgram program) {
-        int[] masks = new int[program.nodes().size()];
-        if (program.roots().isEmpty()) {
-            Arrays.fill(masks, 1);
-            return masks;
-        }
-        for (DensityGraphRoot root : DensityGraphRoot.values()) {
-            if (program.hasRoot(root)) {
-                markDependencies(program, masks, program.root(root), 1 << root.ordinal());
-            }
-        }
-        int latticeMask = 1 << DensityGraphRoot.values().length;
-        for (int node : program.interpolatedNodes()) {
-            markDependencies(program, masks, node, latticeMask);
-        }
-        return masks;
-    }
-
-    private static void markDependencies(DensityGraphProgram program,
-                                         int[] masks,
-                                         int nodeIndex,
-                                         int usageMask) {
-        if (nodeIndex < 0 || nodeIndex >= masks.length || (masks[nodeIndex] & usageMask) != 0) {
-            return;
-        }
-        masks[nodeIndex] |= usageMask;
-        DensityGraphNode node = program.nodes().get(nodeIndex);
-        if (node.type() == DensityGraphNodeType.BLENDED_NOISE) {
-            markDependencies(program, masks, node.extraB(), usageMask);
-            return;
-        }
-        markDependencies(program, masks, node.left(), usageMask);
-        markDependencies(program, masks, node.right(), usageMask);
-        if (node.type() == DensityGraphNodeType.RANGE_CHOICE
-                || node.type() == DensityGraphNodeType.RANGE_CHOICE_INCLUSIVE
-                || node.type() == DensityGraphNodeType.SHIFTED_NOISE
-                || node.type() == DensityGraphNodeType.MIX) {
-            markDependencies(program, masks, node.extraA(), usageMask);
-        } else if (node.type() == DensityGraphNodeType.CELLULAR_FAST_NOISE) {
-            markDependencies(program, masks, node.extraA(), usageMask);
-            markDependencies(program, masks, node.extraB(), usageMask);
-        } else if (node.type() == DensityGraphNodeType.TECTONIC_CONFIG_NOISE) {
-            markDependencies(program, masks, node.extraB(), usageMask);
-        } else if (node.type() == DensityGraphNodeType.SPLINE) {
-            OpenCLSpline spline = program.splines().get(node.extraA());
-            markDependencies(program, masks, spline.coordinateNode(), usageMask);
-            for (int valueNode : spline.valueNodes()) {
-                markDependencies(program, masks, valueNode, usageMask);
-            }
-        }
+                toDoubleArray(splineDerivativeValues));
     }
 
     private static double[] toDoubleArray(List<Double> values) {

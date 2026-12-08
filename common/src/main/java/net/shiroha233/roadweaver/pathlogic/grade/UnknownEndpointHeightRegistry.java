@@ -6,15 +6,10 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.server.level.ServerLevel;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-/** 预协商共享高度优先，动态来路按端点原子更新，村庄与出生点沿用各自锁高。 */
+/** 保存批次预协商结果，单个候选的试算高度只影响本次剖面。 */
 public final class UnknownEndpointHeightRegistry {
-    private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final int APPROACH_ANCHOR = 16;
     private static final Map<ServerLevel, UnknownEndpointHeightRegistry> BY_LEVEL = new WeakHashMap<>();
-    private final Map<Long, EndpointState> chosen = new ConcurrentHashMap<>();
     private final Map<Long, EndpointPlan> agreed = new ConcurrentHashMap<>();
 
     private UnknownEndpointHeightRegistry() {}
@@ -32,9 +27,8 @@ public final class UnknownEndpointHeightRegistry {
         BY_LEVEL.clear();
     }
 
-    /** 预协商高度直接复用。动态协商按端点原子更新，已见的更低来路不会被并发结果覆盖。 */
-    public int lockedHeight(long endpointKey, int structureSurfaceY, int[] terrainY,
-                                   int[] profile, int endpointStation, SurfaceGradeLimits limits) {
+    /** 预协商高度直接复用，其余按本候选接近高程计算，失败候选不改变后续道路。 */
+    public int lockedHeight(long endpointKey, int structureSurfaceY, int[] profile, int endpointStation) {
         EndpointPlan plan = agreed.get(endpointKey);
         if (plan != null) return plan.height();
         if (profile.length == 0) return structureSurfaceY;
@@ -42,15 +36,7 @@ public final class UnknownEndpointHeightRegistry {
         int anchor = station == 0 ? Math.min(profile.length - 1, APPROACH_ANCHOR)
                 : Math.max(0, station - APPROACH_ANCHOR);
         int base = profile[anchor];
-        EndpointState state = chosen.compute(endpointKey, (key, previous) -> {
-            int lowest = previous == null ? base : Math.min(previous.lowestBase(), base);
-            int chosen = previous == null ? structureSurfaceY : Math.min(previous.chosen(), structureSurfaceY);
-            return new EndpointState(Math.min(chosen, lowest), lowest);
-        });
-        LOGGER.info("【未知端点的共享接近高度已确定】 RoadWeaver unknown endpoint height chosen={} structureSurfaceY={} "
-                        + "approachBaseY={} lowestBase={} window={}",
-                state.chosen(), structureSurfaceY, base, state.lowestBase(), APPROACH_ANCHOR);
-        return state.chosen();
+        return Math.min(structureSurfaceY, base);
     }
 
     public void preplan(long endpointKey, int height) {
@@ -69,6 +55,5 @@ public final class UnknownEndpointHeightRegistry {
         return plan == null || plan.profile() == null ? null : plan.profile().clone();
     }
 
-    private record EndpointState(int chosen, int lowestBase) {}
     private record EndpointPlan(int height, int[] profile) {}
 }

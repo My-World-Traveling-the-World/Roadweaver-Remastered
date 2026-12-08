@@ -64,10 +64,10 @@ final class UnknownEndpointHeightConsistencyTest {
     }
 
     @Test
-    void laterHighApproachCannotRaiseTheLowestSeenHeight() {
+    void aRejectedLowCandidateDoesNotLowerTheNextCandidate() {
         assertEquals(84, height(42, 84, 90));
         assertEquals(70, height(42, 84, 70));
-        assertEquals(70, height(42, 100, 110));
+        assertEquals(100, height(42, 100, 110));
     }
 
     @Test
@@ -99,6 +99,6 @@ final class UnknownEndpointHeightConsistencyTest {
     private int height(long key, int surface, int approach) {
         int[] profile = new int[32];
         Arrays.fill(profile, approach);
-        return registry.lockedHeight(key, surface, profile, profile, 0, SurfaceGradeLimits.capture());
+        return registry.lockedHeight(key, surface, profile, 0);
     }
 }

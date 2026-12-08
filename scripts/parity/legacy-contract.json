@@ -18,8 +18,8 @@
       "reason": "afad646 将模板桥台抬一格以对齐道路脚底"
     },
     "common/src/main/resources/assets/roadweaver/opencl/OpenCLCoarseHeightKernel.cl": {
-      "sha256": "d5bf2c2b5609987c6f98c07574c0a2096856c5388a60c34d36df641919323f87",
-      "reason": "0.9.320将内核注释中文化，已逐词元核对与此前代码一致，保留原始旧版摘要。"
+      "sha256": "693e532799ecfb434b57d02f643e1f717dbee428b33380859ad1e4e3729e6a53",
+      "reason": "移除生产不可达的7个精采内核，粗采数学正文保留，噪声和密度求值拆为独立资源。"
     }
   },
   "apiTokenSha256": {
@@ -192,9 +192,44 @@
           "ROADS_CHANGED"
         ]
       ],
-      "additionReason": "存档身份同步和施工缺口刷新各使用专用消息，全部原接收器保留。"
+      "additionReason": "存档身份同步和施工缺口刷新各使用专用消息，全部原接收器保留。",
+      "approvedRemovals": [
+        [
+          "ClientPlayNetworking",
+          "ACCESS_SYNC"
+        ],
+        [
+          "ClientPlayNetworking",
+          "AUTO_PLANNING_SAMPLING"
+        ],
+        [
+          "ClientPlayNetworking",
+          "PATCH"
+        ],
+        [
+          "ClientPlayNetworking",
+          "SEARCH_RESP"
+        ],
+        [
+          "ClientPlayNetworking",
+          "SNAP"
+        ],
+        [
+          "ClientPlayNetworking",
+          "TP_ACK"
+        ],
+        [
+          "ClientPlayNetworking",
+          "MAP_WORLD_ID"
+        ],
+        [
+          "ClientPlayNetworking",
+          "ROADS_CHANGED"
+        ]
+      ],
+      "changeReason": "客户端接收器迁入client/network，废弃的AUTO_PLANNING_SAMPLING私有包下线。"
     },
-    "fabric/src/main/java/net/shiroha233/roadweaver/route/editor/fabric/RouteKeysBridgeImpl.java": {
+    "fabric/src/main/java/net/shiroha233/roadweaver/client/route/editor/fabric/RouteKeysBridgeImpl.java": {
       "pattern": "KeyBindingHelper\\.registerKeyBinding\\(RouteKeys\\.(\\w+)",
       "values": [
         "CONFIRM_BUILD",
@@ -210,7 +245,47 @@
         "SPEED_BOOST",
         "TOGGLE_PREVIEW",
         "UNDO"
+      ],
+      "approvedAdditions": [
+        "TOGGLE_HUD",
+        "ABORT_PRELOAD"
       ]
+    },
+    "fabric/src/main/java/net/shiroha233/roadweaver/client/network/fabric/MapClientNetworkFabric.java": {
+      "pattern": "(ServerPlayNetworking|ClientPlayNetworking)\\.registerGlobalReceiver\\(MapNetworkPayloads\\.(\\w+)",
+      "values": [
+        [
+          "ClientPlayNetworking",
+          "ACCESS_SYNC"
+        ],
+        [
+          "ClientPlayNetworking",
+          "PATCH"
+        ],
+        [
+          "ClientPlayNetworking",
+          "SEARCH_RESP"
+        ],
+        [
+          "ClientPlayNetworking",
+          "SNAP"
+        ],
+        [
+          "ClientPlayNetworking",
+          "TP_ACK"
+        ]
+      ],
+      "approvedAdditions": [
+        [
+          "ClientPlayNetworking",
+          "MAP_WORLD_ID"
+        ],
+        [
+          "ClientPlayNetworking",
+          "ROADS_CHANGED"
+        ]
+      ],
+      "changeReason": "接收器从混合平台类迁入客户端包，保留所有仍使用的客户端入口。"
     }
   },
   "languages": {
@@ -1838,5 +1913,15 @@
       "config.roadweaver.water_proximity_cost.tooltip"
     ]
   },
-  "retiredConfigReason": "b218b6a 移除无生产读取的旧配置与算法菜单；a_star_step 由 pathGridStep 取代。d4f954b 清理已废弃精采 GPU 开关。CurrentConfigContractTest 验证新序列化、元数据与指纹，全部非配置语言键继续强制保留。"
+  "retiredConfigReason": "b218b6a 移除无生产读取的旧配置与算法菜单；a_star_step 由 pathGridStep 取代。d4f954b 清理已废弃精采 GPU 开关。CurrentConfigContractTest 验证新序列化、元数据与指纹，全部非配置语言键继续强制保留。",
+  "approvedResourceAdditions": {
+    "common/src/main/resources/assets/roadweaver/opencl/OpenCLNoise.cl": {
+      "sha256": "7d4cd2205c1395ecca84c964adbf090537c91b97302a6a612ff9e034c077a86b",
+      "reason": "从原粗采大文件按职责拆出，随同粗采入口按依赖顺序装配。"
+    },
+    "common/src/main/resources/assets/roadweaver/opencl/OpenCLDensityGraph.cl": {
+      "sha256": "df9300bef066856d6c650dd663f61640909d84aa8e7724a553dffbb17b9d2955",
+      "reason": "从原粗采大文件按职责拆出，随同粗采入口按依赖顺序装配。"
+    }
+  }
 }

@@ -5,6 +5,12 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.feature.TreeFeature;
+import net.minecraft.world.level.levelgen.feature.AbstractHugeMushroomFeature;
+import net.minecraft.world.level.levelgen.feature.HugeFungusFeature;
+import net.minecraft.world.level.levelgen.feature.BambooFeature;
+import net.minecraft.world.level.levelgen.feature.BlockColumnFeature;
+import net.minecraft.world.level.levelgen.feature.ChorusPlantFeature;
 import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.util.RandomSource;
@@ -59,13 +65,19 @@ public class GenericVegetationFeatureMixin<FC extends FeatureConfiguration, F ex
         if (cached != null) return cached;
         if (this.feature == null) return false;
         
-        String featureClassName = this.feature.getClass().getName().toLowerCase();
-        
         // 排除已有专门 Mixin 的原版类（避免重复检查）
-        if (roadweaver$isVanillaTreeFeature(featureClassName)) {
+        if (this.feature instanceof TreeFeature || this.feature instanceof AbstractHugeMushroomFeature
+                || this.feature instanceof HugeFungusFeature || this.feature instanceof BambooFeature) {
             this.roadweaver$treeLike = false;
             return false;
         }
+        // 原版类使用类型判定，生产混淆后的类名不能用于关键植被识别。
+        if (this.feature instanceof BlockColumnFeature || this.feature instanceof ChorusPlantFeature) {
+            this.roadweaver$treeLike = true;
+            return true;
+        }
+
+        String featureClassName = this.feature.getClass().getName().toLowerCase(java.util.Locale.ROOT);
         
         // 检查 Feature 类名
         if (roadweaver$containsTreeKeyword(featureClassName)) {
@@ -84,17 +96,6 @@ public class GenericVegetationFeatureMixin<FC extends FeatureConfiguration, F ex
         
         this.roadweaver$treeLike = false;
         return false;
-    }
-
-    /**
-     * 判断是否为已有专门 Mixin 的原版树木类
-     */
-    @Unique
-    private boolean roadweaver$isVanillaTreeFeature(String className) {
-        return className.equals("net.minecraft.world.level.levelgen.feature.treefeature") ||
-               className.equals("net.minecraft.world.level.levelgen.feature.abstracthugemushroomfeature") ||
-               className.equals("net.minecraft.world.level.levelgen.feature.hugefungusfeature") ||
-               className.equals("net.minecraft.world.level.levelgen.feature.bamboofeature");
     }
 
     @Unique

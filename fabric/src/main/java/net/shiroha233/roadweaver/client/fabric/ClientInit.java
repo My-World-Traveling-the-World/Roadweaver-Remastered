@@ -48,15 +48,15 @@ public class ClientInit implements ClientModInitializer {
         // 之后才触发，此时**所有 mod 的 entrypoint 都已跑完**，结果才可信。
         ClientLifecycleEvents.CLIENT_STARTED.register(client ->
                 LOGGER.info("【客户端跨模组负载信号接入状态】 " + "RoadWeaver {}", LoadSignalBridge.describeResolution()));
-        MapNetworkFabric.registerClientReceivers();
+        net.shiroha233.roadweaver.client.network.fabric.MapClientNetworkFabric.registerClientReceivers();
 
         // 世界内手绘路线渲染（线条 + 控制点句柄）。
         // 经 @ExpectPlatform 分派到 fabric 实现，common 模块看不到 fabric-api。
-        net.shiroha233.roadweaver.route.editor.RouteWorldRendererBridge.registerWorldRender();
+        net.shiroha233.roadweaver.client.route.editor.RouteWorldRendererBridge.registerWorldRender();
 
         // 手绘路线编辑器的全部按键（真正的 KeyMapping，玩家可在「选项 → 按键」里改）。
         // 同样经 @ExpectPlatform 分派 —— KeyBindingHelper 在 common 看不见。
-        net.shiroha233.roadweaver.route.editor.RouteKeysBridge.registerAll();
+        net.shiroha233.roadweaver.client.route.editor.RouteKeysBridge.registerAll();
 
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             ClientMapAccessGuard.reset();
@@ -68,9 +68,9 @@ public class ClientInit implements ClientModInitializer {
             // 原来只在「进出编辑模式」时 reset()，所以「编辑模式中退出世界 →
             // 进另一世界」（中间没切过编辑模式）时旧快照仍在，按一下 Z 就会
             // 把旧世界的路线复活到新世界。
-            net.shiroha233.roadweaver.route.editor.RouteWorldEditor.reset();
+            net.shiroha233.roadweaver.client.route.editor.RouteWorldEditor.reset();
             // 手绘路线：从存档载入（单人直接读；多人拿不到 ServerLevel 就跳过）
-            net.shiroha233.roadweaver.route.editor.RouteEditorSession.get().loadFromWorld(client);
+            net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.get().loadFromWorld(client);
             // ★ 审计 R3-P1-4：用存档里的路线**重建服务端登记表**。
             //
             // 登记表（连接 → kind/高度）纯内存且从不持久化，而路径是持久化的 ——
@@ -82,10 +82,10 @@ public class ClientInit implements ClientModInitializer {
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             // 离开世界前先把草稿落盘，否则「画完就退」的路线会丢
-            net.shiroha233.roadweaver.route.editor.RouteEditorSession.get().saveToWorld(client);
+            net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.get().saveToWorld(client);
             // ★ 审计 R3-P3-8：离开世界同样要清，避免下一世界继承旧撤销栈
-            net.shiroha233.roadweaver.route.editor.RouteWorldEditor.reset();
-            net.shiroha233.roadweaver.route.editor.RouteEditorSession.get().clearAll();
+            net.shiroha233.roadweaver.client.route.editor.RouteWorldEditor.reset();
+            net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.get().clearAll();
             // ★ Codex 审查 D-1（2026-09-25）：**服务端登记表也要清**。
             //
             // RouteEditorSession.clearAll() 只清「会话的路线表」，完全没碰
@@ -141,26 +141,26 @@ public class ClientInit implements ClientModInitializer {
             // 手绘路线自动保存：编辑后有改动才落盘，避免崩溃/强退丢线。
             // ⚠️ 必须放在 RoadMapScreen 提前返回【之前】——
             //    玩家恰恰是在地图界面上画线，放后面会导致地图里画的永远不落盘。
-            net.shiroha233.roadweaver.route.editor.RouteEditorSession.get().tickAutoSave(client);
+            net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.get().tickAutoSave(client);
 
             if (client.screen instanceof RoadMapScreen) return;
 
             // ── 世界内：切换手绘路线编辑模式 ──
             while (TOGGLE_ROUTE_EDIT.consumeClick()) {
-                var session = net.shiroha233.roadweaver.route.editor.RouteEditorSession.get();
+                var session = net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.get();
                 session.setActive(!session.isActive());
                 if (session.isActive()) {
                     session.currentOrCreate();
-                    net.shiroha233.roadweaver.route.editor.RouteWorldRenderer.onEnterEditMode();
+                    net.shiroha233.roadweaver.client.route.editor.RouteWorldRenderer.onEnterEditMode();
                 } else {
-                    net.shiroha233.roadweaver.route.editor.RouteWorldRenderer.onExitEditMode();
+                    net.shiroha233.roadweaver.client.route.editor.RouteWorldRenderer.onExitEditMode();
                 }
             }
 
             // ── 世界内编辑：射线选中 + 方向键挪位 + Tab/Delete/Insert ──
-            if (net.shiroha233.roadweaver.route.editor.RouteWorldRenderer.isEditing()) {
-                net.shiroha233.roadweaver.route.editor.RouteWorldEditor.updateSelection(client);
-                net.shiroha233.roadweaver.route.editor.RouteWorldEditor.tick(client);
+            if (net.shiroha233.roadweaver.client.route.editor.RouteWorldRenderer.isEditing()) {
+                net.shiroha233.roadweaver.client.route.editor.RouteWorldEditor.updateSelection(client);
+                net.shiroha233.roadweaver.client.route.editor.RouteWorldEditor.tick(client);
             } else {
                 // ★ 审计 R3-P1-1：**没开编辑模式时也要 drain**。
                 //
@@ -169,7 +169,7 @@ public class ClientInit implements ClientModInitializer {
                 // 一直攒着（只有 setScreen 才清空），等到玩家第一次进编辑模式
                 // 并按住 Ctrl 时集中爆发。CONFIRM_BUILD 默认 F 与原版换副手同键，
                 // 所以「刚进游戏按了几次 F 换副手」就足以埋雷。
-                net.shiroha233.roadweaver.route.editor.RouteWorldEditor.drainActionKeys();
+                net.shiroha233.roadweaver.client.route.editor.RouteWorldEditor.drainActionKeys();
             }
 
             while (OPEN_MAP.consumeClick()) {
@@ -215,7 +215,7 @@ public class ClientInit implements ClientModInitializer {
             }
             // 取会话里**全部**路线（含 READY 的）—— READY 的才是重进世界后
             // 最需要恢复 kind/高度的那些。
-            var routes = net.shiroha233.roadweaver.route.editor.RouteEditorSession.get().allRoutes();
+            var routes = net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.get().allRoutes();
             // 提交元数据可能已落盘而编辑文件尚未保存，空编辑表也要让服务端恢复已接纳任务。
             server.execute(() -> {
                 try {

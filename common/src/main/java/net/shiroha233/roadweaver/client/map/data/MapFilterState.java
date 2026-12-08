@@ -1,6 +1,9 @@
 /* 文件职责：保存地图筛选条件并生成当前可见快照。 */
 package net.shiroha233.roadweaver.client.map.data;
 
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
+
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -86,6 +89,11 @@ public final class MapFilterState {
     }
 
     public MapSnapshot apply(MapSnapshot snapshot) {
+        return apply(snapshot, true);
+    }
+
+    /** 隐藏虚拟端点时仍保留其连接线，真实结构继续使用来源及类型筛选。 */
+    public MapSnapshot apply(MapSnapshot snapshot, boolean showEndpointMarkers) {
         if (snapshot == null) return MapSnapshot.empty();
         List<BlockPos> structures = new ArrayList<>();
         List<StructureInfo> infos = new ArrayList<>();
@@ -94,6 +102,7 @@ public final class MapFilterState {
         HashSet<Long> visibleStructureKeys = new HashSet<>();
         for (BlockPos pos : snapshot.structures()) {
             long key = positionKey(pos);
+            if (!showEndpointMarkers && !StructureInfo.isKnownId(snapshot.structureName(pos))) continue;
             allStructureKeys.add(key);
             if (!acceptsType(snapshot.structureName(pos))
                     || !acceptsSource(snapshot.structureSourceType(pos))) continue;

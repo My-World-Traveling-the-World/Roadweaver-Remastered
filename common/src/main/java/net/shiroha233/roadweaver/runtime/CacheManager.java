@@ -13,7 +13,6 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingStats;
-import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLAccurateProgramCache;
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLAvailability;
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLCoarseHeightBatchSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLRuntime;
@@ -25,7 +24,6 @@ import net.shiroha233.roadweaver.persistence.WorldgenFingerprintService;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingActivities;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.structures.precompute.PendingRoadsideVillageStorage;
 import net.shiroha233.roadweaver.structures.precompute.PendingStructureStorage;
@@ -60,7 +58,7 @@ public final class CacheManager {
         OpenCLCoarseHeightBatchSampler.clearProgramCache();
         OpenCLWorldSupport.clear();
         TerrainSamplingSessions.clearAll();
-        AutomaticPlanningSamplingActivities.clearAll();
+
         RoadTunnelBuilder.clearAll();
         RoadConstructionSafety.clearRuntimeBridges();
         HugeTreeReservation.clearAll();
@@ -198,18 +196,13 @@ public final class CacheManager {
         if (level == null) return;
 
         TerrainSamplingSessions.clear(level);
-        AutomaticPlanningSamplingActivities.clear(level);
+
         SamplerStatics.clearForLevel(level);
         WorldgenFingerprintService.clear(level);
         PlannedPathCache.clear(level);
         RoadWorldgenPlanCache.clear(level);
         RoadTunnelBuilder.clearForLevel(level);
         HugeTreeReservation.clearForLevel(level);
-        try {
-            OpenCLAccurateProgramCache.clear(level.getChunkSource().getGeneratorState().randomState());
-        } catch (Throwable failure) {
-            LOGGER.debug("清理维度 {} OpenCL 精采样程序失败", level.dimension().location(), failure);
-        }
         if (!Level.OVERWORLD.equals(level.dimension())) return;
         RoadConstructionSafety.clearRuntimeBridges();
 

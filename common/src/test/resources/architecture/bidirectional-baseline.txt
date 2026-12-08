@@ -1,8 +1,5 @@
 # 2026-12-08：按实际Java依赖收紧双向边基线。
 bridge <-> pathfinding
-client <-> map
-client <-> network
-client <-> route
 config <-> persistence
 decoration <-> pathlogic
 generation <-> pathfinding

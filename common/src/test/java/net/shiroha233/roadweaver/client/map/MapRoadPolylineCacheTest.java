@@ -1,11 +1,15 @@
 package net.shiroha233.roadweaver.client.map;
 
+import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
+
+import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
+
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 
 import net.minecraft.core.BlockPos;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 import net.shiroha233.roadweaver.client.map.data.MapSnapshotStore;
 import net.shiroha233.roadweaver.client.map.render.MapRenderers;
 import org.junit.jupiter.api.Test;
@@ -61,7 +65,7 @@ final class MapRoadPolylineCacheTest {
     void invalidatingRoadLayerDiscardsEveryPartAndPreservesOtherLayers() {
         // 实体路多于旧补丁的 17 段预清上限，保护缺口刷新须清掉全部旧线。
         var store = new MapSnapshotStore();
-        var rect = new MapViewportController.RequestRect(-100, -100, 100, 100);
+        var rect = new MapRequestRect(-100, -100, 100, 100);
         var lines = java.util.stream.IntStream.range(0, 24)
                 .mapToObj(i -> List.of(at(i * 3, 1), at(i * 3 + 1, 1))).toList();
         store.merge(MapLoadPhase.STRUCTURES, rect, new MapSnapshot(List.of(at(0, 0)), List.of(), List.of(), List.of()));

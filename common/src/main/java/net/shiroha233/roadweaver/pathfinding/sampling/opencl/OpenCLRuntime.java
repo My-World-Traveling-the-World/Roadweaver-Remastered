@@ -22,30 +22,25 @@ import java.util.function.Supplier;
  */
 public final class OpenCLRuntime implements AutoCloseable {
     public static final String COARSE_HEIGHT_KERNEL = "roadweaver_coarse_height_sample";
-    public static final String ACCURATE_LATTICE_KERNEL = "roadweaver_accurate_lattice";
-    public static final String ACCURATE_PRELIMINARY_INIT_KERNEL = "roadweaver_accurate_preliminary_init";
-    public static final String ACCURATE_PRELIMINARY_KERNEL = "roadweaver_accurate_preliminary";
-    public static final String ACCURATE_AQUIFER_KERNEL = "roadweaver_accurate_aquifer";
-    public static final String ACCURATE_HEIGHT_INIT_KERNEL = "roadweaver_accurate_height_init";
-    public static final String ACCURATE_HEIGHT_PARALLEL_KERNEL = "roadweaver_accurate_height_parallel";
-    public static final String ACCURATE_HEIGHT_KERNEL = "roadweaver_accurate_height";
 
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    private static final String KERNEL_RESOURCE = "/assets/roadweaver/opencl/OpenCLCoarseHeightKernel.cl";
+    private static final List<String> KERNEL_RESOURCES = List.of(
+            "/assets/roadweaver/opencl/OpenCLNoise.cl",
+            "/assets/roadweaver/opencl/OpenCLDensityGraph.cl",
+            "/assets/roadweaver/opencl/OpenCLCoarseHeightKernel.cl");
     private static final Object RUNTIME_LOCK = new Object();
-    private static final Map<RuntimeKey, OpenCLRuntime> RUNTIMES = new LinkedHashMap<>();
+    private static final Map<OpenCLDevicePreference, OpenCLRuntime> RUNTIMES = new LinkedHashMap<>();
     /** 为粗开局通道保留独立设备会话，避免与其他采样共用命令队列。 */
     private static final Set<OpenCLRuntime> EXTRA_RUNTIMES = ConcurrentHashMap.newKeySet();
 
     private final Object operationLock = new Object();
     private final OpenCLSubmissionGate submissionGate = new OpenCLSubmissionGate();
-    private final OpenCLAccurateGpuLane accurateGpuLane = new OpenCLAccurateGpuLane();
-    private final RuntimeKey key;
+    private final OpenCLDevicePreference preference;
     private final OpenCLBridge.Session session;
     private final AtomicBoolean failed = new AtomicBoolean();
 
-    private OpenCLRuntime(RuntimeKey key, OpenCLBridge.Session session) {
-        this.key = key;
+    private OpenCLRuntime(OpenCLDevicePreference preference, OpenCLBridge.Session session) {
+        this.preference = preference;
         this.session = session;
     }
 
@@ -54,20 +49,19 @@ public final class OpenCLRuntime implements AutoCloseable {
             return null;
         }
         OpenCLDevicePreference safePreference = preference == null ? OpenCLDevicePreference.AUTO : preference;
-        RuntimeKey key = new RuntimeKey(safePreference, false, true);
         synchronized (RUNTIME_LOCK) {
-            OpenCLRuntime current = findReusable(safePreference, false);
+            OpenCLRuntime current = findReusable(safePreference);
             if (current != null) {
                 return current;
             }
             try {
-                OpenCLRuntime runtime = open(key);
+                OpenCLRuntime runtime = open(safePreference);
                 if (runtime == null) {
                     OpenCLAvailability.disable("未发现支持 FP64 的匹配 OpenCL 设备");
                     OpenCLAvailability.logDisabledOnce(null);
                     return null;
                 }
-                RUNTIMES.put(key, runtime);
+                RUNTIMES.put(safePreference, runtime);
                 LOGGER.info("OpenCL 地形采样运行时已初始化 preference={} device={} fp64={}",
                         safePreference,
                         runtime.deviceName(),
@@ -80,33 +74,13 @@ public final class OpenCLRuntime implements AutoCloseable {
         }
     }
 
-    public static OpenCLRuntime tryCreateAccurateGpu() {
-        RuntimeKey key = new RuntimeKey(OpenCLDevicePreference.GPU, true, true);
-        synchronized (RUNTIME_LOCK) {
-            OpenCLRuntime current = findReusable(OpenCLDevicePreference.GPU, true);
-            if (current != null) {
-                return current;
-            }
-            try {
-                OpenCLRuntime runtime = open(key);
-                if (runtime != null) {
-                    RUNTIMES.put(key, runtime);
-                }
-                return runtime;
-            } catch (Throwable failure) {
-                LOGGER.info("OpenCL 精采样 GPU 运行时不可用: {}", failure.getMessage());
-                return null;
-            }
-        }
-    }
-
     /** 独立粗采样会话隔离命令队列，缓存会话仍要求单所有者使用。 */
     static OpenCLRuntime tryCreateIndependent(OpenCLDevicePreference preference) {
         if (!OpenCLAvailability.isAvailable()) return null;
         OpenCLDevicePreference safePreference = preference == null
                 ? OpenCLDevicePreference.AUTO : preference;
         try {
-            OpenCLRuntime runtime = open(new RuntimeKey(safePreference, false, true));
+            OpenCLRuntime runtime = open(safePreference);
             if (runtime != null) EXTRA_RUNTIMES.add(runtime);
             return runtime;
         } catch (Throwable failure) {
@@ -131,35 +105,29 @@ public final class OpenCLRuntime implements AutoCloseable {
         }
     }
 
-    private static OpenCLRuntime open(RuntimeKey key) throws IOException {
+    private static OpenCLRuntime open(OpenCLDevicePreference preference) throws IOException {
         OpenCLBridge.Session session = OpenCLBridge.open(new OpenCLBridge.OpenRequest(
-                key.preference(),
-                key.gpuOnly(),
-                key.requireFp64(),
+                preference,
+                false,
+                true,
                 readKernelSource(),
-                List.of(COARSE_HEIGHT_KERNEL, ACCURATE_LATTICE_KERNEL, ACCURATE_PRELIMINARY_INIT_KERNEL,
-                        ACCURATE_PRELIMINARY_KERNEL,
-                        ACCURATE_AQUIFER_KERNEL, ACCURATE_HEIGHT_INIT_KERNEL,
-                        ACCURATE_HEIGHT_PARALLEL_KERNEL, ACCURATE_HEIGHT_KERNEL)));
-        return session == null ? null : new OpenCLRuntime(key, session);
+                List.of(COARSE_HEIGHT_KERNEL)));
+        return session == null ? null : new OpenCLRuntime(preference, session);
     }
 
-    private static OpenCLRuntime findReusable(OpenCLDevicePreference preference, boolean gpuOnly) {
-        if (!gpuOnly && preference == OpenCLDevicePreference.AUTO) {
-            OpenCLRuntime gpu = findReusable(OpenCLDevicePreference.GPU, false);
+    private static OpenCLRuntime findReusable(OpenCLDevicePreference preference) {
+        if (preference == OpenCLDevicePreference.AUTO) {
+            OpenCLRuntime gpu = findReusable(OpenCLDevicePreference.GPU);
             if (gpu != null) {
                 return gpu;
             }
-            return findReusable(OpenCLDevicePreference.CPU, false);
+            return findReusable(OpenCLDevicePreference.CPU);
         }
         for (OpenCLRuntime runtime : RUNTIMES.values()) {
             if (!runtime.isUsable()) {
                 continue;
             }
             boolean gpu = runtime.deviceInfo().gpu();
-            if (gpuOnly && !gpu) {
-                continue;
-            }
             if (preference == OpenCLDevicePreference.GPU && !gpu) {
                 continue;
             }
@@ -190,7 +158,7 @@ public final class OpenCLRuntime implements AutoCloseable {
     }
 
     public OpenCLDevicePreference devicePreference() {
-        return key.preference();
+        return preference;
     }
 
     public String deviceName() {
@@ -217,22 +185,6 @@ public final class OpenCLRuntime implements AutoCloseable {
                 return operation.get();
             }
         });
-    }
-
-    boolean tryAcquireAccurateGpuLane() {
-        return accurateGpuLane.tryAcquire();
-    }
-
-    boolean tryAcquireAccurateGpuLanePreferGpu() {
-        return accurateGpuLane.tryAcquirePreferGpu();
-    }
-
-    void acquireAccurateGpuLane() {
-        accurateGpuLane.acquire();
-    }
-
-    void releaseAccurateGpuLane() {
-        accurateGpuLane.release();
     }
 
     public OpenCLBridge.DeviceBuffer upload(int[] values) {
@@ -309,7 +261,6 @@ public final class OpenCLRuntime implements AutoCloseable {
         synchronized (RUNTIME_LOCK) {
             OpenCLCoarseHeightBatchSampler.clearCoarseLanePool();
             OpenCLCoarseHeightBatchSampler.clearProgramCache();
-            OpenCLAccurateProgramCache.clear();
             Set<OpenCLRuntime> uniqueRuntimes = new LinkedHashSet<>(RUNTIMES.values());
             for (OpenCLRuntime runtime : uniqueRuntimes) {
                 runtime.closeSession();
@@ -322,14 +273,16 @@ public final class OpenCLRuntime implements AutoCloseable {
         }
     }
 
-    private static String readKernelSource() throws IOException {
-        try (InputStream stream = OpenCLRuntime.class.getResourceAsStream(KERNEL_RESOURCE)) {
-            if (stream == null) {
-                throw new IOException("missing kernel resource: " + KERNEL_RESOURCE);
+    /** 按依赖顺序拼接自有资源，驱动收到完整源码，不依赖工作目录或磁盘include。 */
+    static String readKernelSource() throws IOException {
+        var source = new StringBuilder();
+        for (String resource : KERNEL_RESOURCES) {
+            try (InputStream stream = OpenCLRuntime.class.getResourceAsStream(resource)) {
+                if (stream == null) throw new IOException("缺少OpenCL内核资源 " + resource);
+                source.append(new String(stream.readAllBytes(), StandardCharsets.UTF_8)).append('\n');
             }
-            String source = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
-            return LithostitchedKernelSupport.inject(source);
         }
+        return LithostitchedKernelSupport.inject(source.toString());
     }
 
     private void closeSession() {
@@ -342,5 +295,4 @@ public final class OpenCLRuntime implements AutoCloseable {
         submissionGate.close();
     }
 
-    private record RuntimeKey(OpenCLDevicePreference preference, boolean gpuOnly, boolean requireFp64) {}
 }

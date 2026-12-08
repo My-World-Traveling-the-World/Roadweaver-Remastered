@@ -3,7 +3,7 @@ package net.shiroha233.roadweaver.network;
 
 import dev.architectury.injectables.annotations.ExpectPlatform;
 import net.minecraft.resources.ResourceLocation;
-import net.shiroha233.roadweaver.client.map.MapLoadPhase;
+import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
 
 /**
  * 客户端网络桥接

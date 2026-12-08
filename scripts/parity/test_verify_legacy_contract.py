@@ -25,7 +25,8 @@ class LegacyContractTest(unittest.TestCase):
                 # 删任意一个真实登记的接收器/键位调用必须失败。
                 import re
                 matches = list(re.finditer(spec["pattern"], text))
-                self.assertEqual(len(spec["values"])+len(spec.get("approvedAdditions", [])), len(matches))
+                self.assertEqual(len(spec["values"])+len(spec.get("approvedAdditions", []))
+                                 - len(spec.get("approvedRemovals", [])), len(matches))
                 for match in matches:
                     path.write_text(text[:match.start()]+text[match.end():], encoding="utf-8")
                     self.assertEqual(1, len(verify(fixture, selected)), match[0])

@@ -195,11 +195,11 @@ public final class AuditFixRegressionTest {
     /** ★ P2-11：高度钳制在世界范围内。 */
     private static void testClampYBounds() {
         System.out.println("[P2-11] 高度钳制");
-        require(net.shiroha233.roadweaver.route.editor.RouteEditorSession.clampY(9999) <= 320,
+        require(net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.clampY(9999) <= 320,
                 "过高被钳制");
-        require(net.shiroha233.roadweaver.route.editor.RouteEditorSession.clampY(-9999) >= -64,
+        require(net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.clampY(-9999) >= -64,
                 "过低被钳制");
-        require(net.shiroha233.roadweaver.route.editor.RouteEditorSession.clampY(100) == 100,
+        require(net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.clampY(100) == 100,
                 "合法值不被改动");
     }
 
@@ -220,7 +220,7 @@ public final class AuditFixRegressionTest {
      */
     private static void testSubmitClearsCurrentSelection() {
         System.out.println("[用户 2026-09-25] 施工后清除当前选择");
-        var session = net.shiroha233.roadweaver.route.editor.RouteEditorSession.get();
+        var session = net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.get();
         session.clearAll();
 
         // 造一条画好的路线并设为编辑对象

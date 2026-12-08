@@ -1,6 +1,9 @@
 /* 文件职责：按存档隔离缓存地图快照，并统一清理地图运行态缓存。 */
 package net.shiroha233.roadweaver.client.map.data;
 
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
+
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
@@ -109,7 +112,7 @@ public final class MapSnapshotCache {
         CLEAR_SEQ.incrementAndGet();
         BY_WORLD.clear();
         STORES_BY_WORLD.clear();
-        MapAutomaticPlanningSamplingCache.clear();
+
     }
 
     public static void clearWorld(String worldId) {
@@ -117,7 +120,7 @@ public final class MapSnapshotCache {
         BY_WORLD.remove(worldId);
         STORES_BY_WORLD.remove(worldId);
         if (worldId.equals(currentWorldId)) {
-            MapAutomaticPlanningSamplingCache.clear();
+
         }
     }
 
@@ -127,7 +130,7 @@ public final class MapSnapshotCache {
             BY_WORLD.remove(wid);
             STORES_BY_WORLD.remove(wid);
         }
-        MapAutomaticPlanningSamplingCache.clear();
+
     }
 }
 

@@ -160,7 +160,7 @@ public class RouteBuildConfirmScreen extends RoadWeaverScreen {
     }
 
     private static String txt(String key, String fallback) {
-        return net.shiroha233.roadweaver.route.editor.RouteText
+        return net.shiroha233.roadweaver.client.route.editor.RouteText
                 .get("roadweaver.route.confirm." + key, fallback);
     }
 }

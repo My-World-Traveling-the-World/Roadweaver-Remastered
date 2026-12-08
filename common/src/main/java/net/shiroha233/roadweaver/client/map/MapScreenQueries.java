@@ -1,18 +1,13 @@
-/* 文件职责：地图界面要问世界的几个只读问题 —— 采样会话、自动化边界、原版出生点。 */
+/* 文件职责：地图界面要问世界的几个只读问题 —— 采样会话与原版出生点。 */
 package net.shiroha233.roadweaver.client.map;
 
-import java.util.List;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 
-import net.shiroha233.roadweaver.client.map.data.MapAutomaticPlanningSamplingCache;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingActivities;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingBounds;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessionSnapshot;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 
@@ -32,20 +27,6 @@ public final class MapScreenQueries {
         ServerLevel level = MapViewportController.resolveSingleplayerLevel(minecraft);
         if (level == null) return null;
         return TerrainSamplingSessions.forLevel(level).snapshot();
-    }
-
-    /**
-     * 自动化规划的采样边界。
-     *
-     * <p>单机按世界实时取；非单机取客户端缓存的那份 —— 否则联机时这块永远为空，
-     * 玩家看不到别人正在规划哪里。</p>
-     */
-    public static List<AutomaticPlanningSamplingBounds> automaticPlanningBounds(
-            ServerLevel level, ResourceLocation currentDimensionId) {
-        if (level != null) {
-            return AutomaticPlanningSamplingActivities.snapshot(level);
-        }
-        return MapAutomaticPlanningSamplingCache.snapshot(currentDimensionId);
     }
 
     /**

@@ -1,26 +1,22 @@
-/* 文件职责为将Minecraft密度函数图编译为OpenCL可执行的紧凑多根图。 */
+/* 文件职责为将Minecraft密度函数图编译为OpenCL可执行的粗采节点表。 */
 package net.shiroha233.roadweaver.pathfinding.sampling.opencl;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.levelgen.synth.PerlinNoise;
 import net.minecraft.world.level.levelgen.synth.SimplexNoise;
 import net.minecraft.util.StringRepresentable;
 import net.minecraft.world.level.levelgen.synth.BlendedNoise;
 import net.minecraft.util.CubicSpline;
-import net.minecraft.world.level.levelgen.PositionalRandomFactory;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
-import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.core.registries.BuiltInRegistries;
 
 /**
@@ -28,41 +24,24 @@ import net.minecraft.core.registries.BuiltInRegistries;
  */
 public final class DensityGraphCompiler {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    private static final AtomicBoolean BLENDED_NOISE_RECOVERY_LOGGED = new AtomicBoolean();
     private final Map<DensityFunction, Integer> seen = new IdentityHashMap<>();
     private final List<DensityGraphNode> nodes = new ArrayList<>();
-    private final List<Double> constants = new ArrayList<>();
     private final NoiseTableExtractor noiseTables = new NoiseTableExtractor();
     private final List<OpenCLSpline> splines = new ArrayList<>();
-    private final List<Integer> interpolatedNodes = new ArrayList<>();
     private final Map<String, Integer> extensionNodeCounts = new HashMap<>();
-    private final boolean preserveInterpolation;
-    private final RandomState randomState;
-    private final boolean legacyRandomSource;
 
-    private DensityGraphCompiler(boolean preserveInterpolation) {
-        this(preserveInterpolation, null, false);
-    }
-
-    private DensityGraphCompiler(boolean preserveInterpolation,
-                                 RandomState randomState,
-                                 boolean legacyRandomSource) {
-        this.preserveInterpolation = preserveInterpolation;
-        this.randomState = randomState;
-        this.legacyRandomSource = legacyRandomSource;
-    }
+    private DensityGraphCompiler() {}
 
     public static DensityGraphCompileResult compile(DensityFunction root) {
         if (root == null) {
             return DensityGraphCompileResult.unsupported("density root is null");
         }
-        DensityGraphCompiler compiler = new DensityGraphCompiler(false);
+        DensityGraphCompiler compiler = new DensityGraphCompiler();
         try {
             int rootNode = compiler.compileNode(root);
             return DensityGraphCompileResult.supported(new DensityGraphProgram(
                     rootNode,
                     compiler.nodes,
-                    compiler.constants,
                     compiler.noiseTables.toTables(),
                     compiler.splines));
         } catch (TemporaryDensityGraphException e) {
@@ -70,52 +49,13 @@ public final class DensityGraphCompiler {
         } catch (UnsupportedDensityGraphException e) {
             return DensityGraphCompileResult.unsupported(e.getMessage());
         } catch (Throwable t) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             LOGGER.info("【OpenCL粗密度图编译失败】 " + "OpenCL density graph compile failed: root={} error={} message={}",
                     root.getClass().getName(),
                     t.getClass().getName(),
                     t.getMessage(),
                     t);
             return DensityGraphCompileResult.unsupported("density graph compile failed: " + t.getClass().getSimpleName());
-        }
-    }
-
-    public static DensityGraphCompileResult compile(Map<DensityGraphRoot, DensityFunction> roots) {
-        return compile(roots, null, false);
-    }
-
-    public static DensityGraphCompileResult compile(Map<DensityGraphRoot, DensityFunction> roots,
-                                                    RandomState randomState,
-                                                    boolean legacyRandomSource) {
-        if (roots == null || roots.isEmpty() || roots.get(DensityGraphRoot.FINAL_DENSITY) == null) {
-            return DensityGraphCompileResult.unsupported("accurate density roots are incomplete");
-        }
-        DensityGraphCompiler compiler = new DensityGraphCompiler(true, randomState, legacyRandomSource);
-        try {
-            EnumMap<DensityGraphRoot, Integer> compiledRoots = new EnumMap<>(DensityGraphRoot.class);
-            for (DensityGraphRoot root : DensityGraphRoot.values()) {
-                DensityFunction function = roots.get(root);
-                if (function != null) {
-                    compiledRoots.put(root, compiler.compileNode(function));
-                }
-            }
-            int finalRoot = compiledRoots.get(DensityGraphRoot.FINAL_DENSITY);
-            return DensityGraphCompileResult.supported(new DensityGraphProgram(
-                    finalRoot,
-                    compiledRoots,
-                    compiler.interpolatedNodes,
-                    compiler.nodes,
-                    compiler.constants,
-                    compiler.noiseTables.toTables(),
-                    compiler.splines));
-        } catch (TemporaryDensityGraphException e) {
-            return DensityGraphCompileResult.retryable(e.getMessage());
-        } catch (UnsupportedDensityGraphException e) {
-            return DensityGraphCompileResult.unsupported(e.getMessage());
-        } catch (Throwable failure) {
-            LOGGER.info("【OpenCL精确密度图编译失败】 " + "OpenCL accurate density graph compile failed: error={} message={}",
-                    failure.getClass().getName(), failure.getMessage(), failure);
-            return DensityGraphCompileResult.unsupported("accurate density graph compile failed: "
-                    + failure.getClass().getSimpleName());
         }
     }
 
@@ -388,8 +328,7 @@ public final class DensityGraphCompiler {
     }
 
     private int constant(double value) {
-        constants.add(value);
-        return add(new DensityGraphNode(DensityGraphNodeType.CONSTANT, -1, -1, constants.size() - 1, -1, value, 0.0D, 0.0D, 0.0D));
+        return add(new DensityGraphNode(DensityGraphNodeType.CONSTANT, -1, -1, -1, -1, value, 0.0D, 0.0D, 0.0D));
     }
 
     private int twoArgument(DensityFunction function, String operation) {
@@ -496,26 +435,7 @@ public final class DensityGraphCompiler {
             throw new UnsupportedDensityGraphException("marker node missing wrapped function");
         }
         int wrapped = compileNode(marker.wrapped());
-        Object markerType = marker.type();
-        String markerName = markerType instanceof StringRepresentable named
-                ? named.getSerializedName()
-                : String.valueOf(markerType);
-        if (!preserveInterpolation || !"interpolated".equalsIgnoreCase(markerName)) {
-            return wrapped;
-        }
-        int slot = interpolatedNodes.size();
-        int node = add(new DensityGraphNode(
-                DensityGraphNodeType.INTERPOLATED,
-                wrapped,
-                -1,
-                slot,
-                -1,
-                0.0D,
-                0.0D,
-                0.0D,
-                0.0D));
-        interpolatedNodes.add(node);
-        return node;
+        return wrapped;
     }
 
     private int holder(DensityFunction function) {
@@ -572,26 +492,6 @@ public final class DensityGraphCompiler {
         PerlinNoise minLimit = readPerlinNoise(runtimeNoise, "minLimitNoise", 0);
         PerlinNoise maxLimit = readPerlinNoise(runtimeNoise, "maxLimitNoise", 1);
         PerlinNoise main = readPerlinNoise(runtimeNoise, "mainNoise", 2);
-        if ((minLimit == null || maxLimit == null || main == null)
-                && randomState != null) {
-            Object randomFactory = DensityGraphReflection.read(randomState, "random");
-            if (!(randomFactory instanceof PositionalRandomFactory)) {
-                randomFactory = DensityGraphReflection.readField(
-                        randomState, PositionalRandomFactory.class, 0);
-            }
-            if (randomFactory instanceof PositionalRandomFactory positionalRandomFactory) {
-                BlendedNoise seeded = blendedNoise.withNewRandom(positionalRandomFactory.fromHashOf(
-                        ResourceLocation.withDefaultNamespace("terrain")));
-                runtimeNoise = seeded;
-                minLimit = readPerlinNoise(runtimeNoise, "minLimitNoise", 0);
-                maxLimit = readPerlinNoise(runtimeNoise, "maxLimitNoise", 1);
-                main = readPerlinNoise(runtimeNoise, "mainNoise", 2);
-                if (minLimit != null && maxLimit != null && main != null
-                        && BLENDED_NOISE_RECOVERY_LOGGED.compareAndSet(false, true)) {
-                    LOGGER.info("【未播种混合噪声兼容路径已恢复原版地形随机状态】 " + "RoadWeaver restored vanilla terrain RandomState for an unseeded blended-noise fallback");
-                }
-            }
-        }
         double xzMultiplier = readNoiseDouble(runtimeNoise, "xzMultiplier", 0);
         double yMultiplier = readNoiseDouble(runtimeNoise, "yMultiplier", 1);
         double xzFactor = readNoiseDouble(runtimeNoise, "xzFactor", 2);
@@ -741,6 +641,7 @@ public final class DensityGraphCompiler {
         try {
             return noiseTables.normalNoiseIndex(holder.noise());
         } catch (Throwable t) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             throw new UnsupportedDensityGraphException("noise table extraction failed: " + t.getClass().getSimpleName());
         }
     }

@@ -1,13 +1,14 @@
 /* 文件职责：地图快照的网络编解码。 */
 package net.shiroha233.roadweaver.network;
 
+import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
+
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
-import net.shiroha233.roadweaver.client.map.MapLoadPhase;
-import net.shiroha233.roadweaver.client.map.MapViewportController;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshot;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshotPatch;
+import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
@@ -139,7 +140,7 @@ public final class MapSnapshotCodec {
         buf.writeVarInt(patch.loadedRects().size());
         for (MapSnapshotPatch.LoadedRect loadedRect : patch.loadedRects()) {
             buf.writeUtf(loadedRect.phase().name());
-            MapViewportController.RequestRect rect = loadedRect.rect();
+            MapRequestRect rect = loadedRect.rect();
             buf.writeVarInt(rect.minX());
             buf.writeVarInt(rect.minZ());
             buf.writeVarInt(rect.maxX());
@@ -204,7 +205,7 @@ public final class MapSnapshotCodec {
             int maxZ = buf.readVarInt();
             loadedRects.add(new MapSnapshotPatch.LoadedRect(
                     phase,
-                    new MapViewportController.RequestRect(minX, minZ, maxX, maxZ)));
+                    new MapRequestRect(minX, minZ, maxX, maxZ)));
         }
 
         int removedCount = readCount(buf, 4096, "removed patch connections");
