@@ -138,8 +138,7 @@ public final class AsyncPlanningOps {
         return ComputeService.supplyAsync(taskRole, () -> {
             long phaseStartedAt = System.nanoTime();
             try {
-                if (Thread.currentThread().isInterrupted()) return new PlannedRegionResult(List.of());
-                if (!ThreadPoolManager.isEpoch(epoch)) return new PlannedRegionResult(List.of());
+                ThreadPoolManager.requireCurrentEpoch(epoch);
                 ArrayList<BlockPos> points = new ArrayList<>();
                 HashSet<Long> seenPos = new HashSet<>();
                 RoadPlanningService.collectStructurePointsInto(
@@ -180,10 +179,7 @@ public final class AsyncPlanningOps {
                             inRect2d(c.to(), candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
                         existingInRect.add(c);
                         if (edgeTouchesRect(c, coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3])
-                                && c.status() != ConnectionStatus.COMPLETED
-                                && c.status() != ConnectionStatus.FILTERED
-                                && c.status() != ConnectionStatus.PROTECTED_GAP
-                                && c.status() != ConnectionStatus.FAILED
+                                && (c.status() == null || c.status().requiresPlannedPath())
                                 && PlannedPathCache.find(
                                         level,
                                         c,
@@ -243,7 +239,8 @@ public final class AsyncPlanningOps {
                 timing.topologyNanos += System.nanoTime() - phaseStartedAt;
             }
         }).thenCompose(result -> {
-                    if (result == null || result.incoming().isEmpty() || !ThreadPoolManager.isEpoch(epoch)) {
+                    ThreadPoolManager.requireCurrentEpoch(epoch);
+                    if (result == null || result.incoming().isEmpty()) {
                         return CompletableFuture.completedFuture(new TerrainPlannedRegionResult(result, null));
                     }
                     long phaseStartedAt = System.nanoTime();
@@ -256,27 +253,26 @@ public final class AsyncPlanningOps {
                                 timing.terrainSnapshotPrepNanos += submittedAt[0] - phaseStartedAt;
                                 return ComputeService.supplyAsync(taskRole, () -> {
                         RoadTerrainPlanningPort.Result terrain = null;
-                        if (ThreadPoolManager.isEpoch(epoch)) {
-                            int[] terrainBounds = boundsIncludingConnections(
-                                    coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3],
-                                    result.incoming());
-                            // 0.9.044（T-7）：lambda 真正开跑 - 提交时刻 = 纯排队等待。
-                            timing.terrainQueueNanos += System.nanoTime() - submittedAt[0];
-                            long[] terrainParts = new long[2];
-                            terrain = planRoadTerrainWithPreparedSnapshots(
-                                    level,
-                                    terrainBounds[0], terrainBounds[1], terrainBounds[2], terrainBounds[3],
-                                    result.incoming(), epoch, terrainParts, startupProgress);
-                            timing.terrainCoreNanos += terrainParts[0];
-                            timing.terrainTailNanos += terrainParts[1];
-                        }
+                        ThreadPoolManager.requireCurrentEpoch(epoch);
+                        int[] terrainBounds = boundsIncludingConnections(
+                                coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3],
+                                result.incoming());
+                        // 0.9.044（T-7）：lambda 真正开跑 - 提交时刻 = 纯排队等待。
+                        timing.terrainQueueNanos += System.nanoTime() - submittedAt[0];
+                        long[] terrainParts = new long[2];
+                        terrain = planRoadTerrainWithPreparedSnapshots(
+                                level,
+                                terrainBounds[0], terrainBounds[1], terrainBounds[2], terrainBounds[3],
+                                result.incoming(), epoch, terrainParts, startupProgress);
+                        timing.terrainCoreNanos += terrainParts[0];
+                        timing.terrainTailNanos += terrainParts[1];
                         return new TerrainPlannedRegionResult(result, terrain);
                     }).whenComplete((completed, failure) ->
                             timing.terrainNanos += System.nanoTime() - phaseStartedAt);
                             });
                 }).thenCompose(planned -> {
-                    if (planned == null || planned.region() == null
-                            || !ThreadPoolManager.isEpoch(epoch)) {
+                    ThreadPoolManager.requireCurrentEpoch(epoch);
+                    if (planned == null || planned.region() == null) {
                         return CompletableFuture.completedFuture(AdaptiveRound.empty(state.margin()));
                     }
                     PlannedRegionResult region = planned.region();
@@ -321,6 +317,7 @@ public final class AsyncPlanningOps {
             AdaptivePlanState state,
             PrepareTiming prepTiming,
             AdaptiveRound round) {
+        ThreadPoolManager.requireCurrentEpoch(epoch);
         if (round == null) return finishAdaptivePlan(level, epoch, timing, state);
         state.observeStructures(timing.structureCount);
         state.absorb(round);
@@ -365,6 +362,7 @@ public final class AsyncPlanningOps {
     /** 0.9.059（②）：所有轮次结束后一次性发布（多轮不重复发布，避免拓扑抖动）。 */
     public static CompletableFuture<Void> finishAdaptivePlan(
             ServerLevel level, long epoch, AsyncPlanningTiming timing, AdaptivePlanState state) {
+        ThreadPoolManager.requireCurrentEpoch(epoch);
         List<StructureConnection> incoming = state.plannedConnections();
         timing.connectionCount = incoming.size();
         if (incoming.isEmpty()) return CompletableFuture.completedFuture(null);

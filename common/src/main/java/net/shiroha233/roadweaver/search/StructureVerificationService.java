@@ -57,6 +57,7 @@ public final class StructureVerificationService {
         try {
             scanAccess = chunkCache.chunkScanner();
         } catch (Throwable t) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             return new ArrayList<>(predicted);
         }
 
@@ -134,14 +135,14 @@ public final class StructureVerificationService {
                 placementsById.put(rl, placements);
             }
 
-            ChunkPos chunkPos = new ChunkPos(info.pos().getX() >> 4, info.pos().getZ() >> 4);
-
             boolean verified = false;
             for (StructurePlacement placement : placements) {
+                ChunkPos chunkPos = startChunk(placement, info.pos());
                 StructureCheckResult checkResult;
                 try {
                     checkResult = checker.checkStart(chunkPos, structure, placement, false);
                 } catch (Throwable t) {
+                    net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
                     continue;
                 }
 
@@ -157,5 +158,12 @@ public final class StructureVerificationService {
         }
 
         return result;
+    }
+
+    /** 定位点含placement的平移偏移，验证需还原原结构起点区块。 */
+    static ChunkPos startChunk(StructurePlacement placement, net.minecraft.core.BlockPos locatePos) {
+        var offset = placement.getLocatePos(new ChunkPos(0, 0));
+        return new ChunkPos(Math.floorDiv(locatePos.getX() - offset.getX(), 16),
+                Math.floorDiv(locatePos.getZ() - offset.getZ(), 16));
     }
 }

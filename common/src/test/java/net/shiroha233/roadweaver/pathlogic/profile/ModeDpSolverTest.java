@@ -28,6 +28,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * （不是复用被测代码），两条实现互相对照才有意义。</p>
  */
 final class ModeDpSolverTest {
+    @Test
+    void interruptedModeRequestStopsBeforeAllocatingState() {
+        var settings = small();
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> ModeDpSolver.solve(new int[]{64, 64, 64}, 1, settings));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally { Thread.interrupted(); }
+    }
+
 
     /** 测试用的小参数：窗口窄、单价小，便于穷举且断言可读。 */
     private static ModeDpSolver.Settings small() {

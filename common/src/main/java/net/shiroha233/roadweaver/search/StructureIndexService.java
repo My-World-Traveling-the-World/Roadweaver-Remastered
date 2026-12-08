@@ -132,6 +132,7 @@ public final class StructureIndexService {
                 }
             } catch (Throwable t) {
                 StructureFileStorage.releaseScanWindow(level, cminx, cminz, cmaxx, cmaxz);
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
                 LOGGER.warn("【结构索引窗口扫描失败】 " + "StructureIndexService: scan window failed rect=[{},{}..{},{}]", cminx, cminz, cmaxx, cmaxz, t);
             }
         }

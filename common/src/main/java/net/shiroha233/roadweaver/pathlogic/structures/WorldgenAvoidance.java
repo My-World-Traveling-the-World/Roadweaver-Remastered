@@ -166,6 +166,7 @@ public final class WorldgenAvoidance {
     }
 
     public static void clearAll() {
+        StructureAvoidanceCache.RUNTIME_CORRIDORS.cancelAll();
         StructureAvoidanceCache.CHUNK_BBOX_CACHE.clear();
         StructureAvoidanceCache.PLANNING_SNAPSHOTS.clear();
         StructureAvoidanceCache.ROUTE_ENDPOINT_OWNERS.clear();

@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.planning;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 
 /**
  * 路径规划相关的工具方法集合
@@ -18,6 +19,11 @@ public final class PlanningUtils {
 
     public static BlockPos posFrom2dKey(long key) {
         return new BlockPos((int) (key >> 32), 0, (int) key);
+    }
+
+    /** 拓扑连接按水平端点去重，路径缓存仍使用完整三维PlannedPathKey。 */
+    public static PlannedPathKey topologyKey(StructureConnection connection) {
+        return PlannedPathKey.of(connection.from().atY(0), connection.to().atY(0));
     }
 
     public static long edgeKey(BlockPos a, BlockPos b) {

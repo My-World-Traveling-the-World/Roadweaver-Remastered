@@ -149,13 +149,13 @@ public final class TargetYComputation {
             startVillage = isSharedElevationEndpoint(level, connection, true);
             endVillage = isSharedElevationEndpoint(level, connection, false);
             if (startUnknown) {
-                startSharedProfile = UnknownEndpointHeightRegistry.lockedProfile(
+                startSharedProfile = UnknownEndpointHeightRegistry.forLevel(level).lockedProfile(
                         PlanningUtils.pos2dKey(connection.from()));
                 if (startSharedProfile != null && startSharedProfile.length > 0) {
                     startBoundary = startSharedProfile[0];
                     applySharedApproachProfile(smoothed, 0, startSharedProfile);
                 } else {
-                    startBoundary = UnknownEndpointHeightRegistry.lockedHeight(
+                    startBoundary = UnknownEndpointHeightRegistry.forLevel(level).lockedHeight(
                             PlanningUtils.pos2dKey(connection.from()),
                             crossingPreciseHeight(accurate, startCross, terrainY[0]),
                             terrainY, smoothed, 0,
@@ -174,13 +174,13 @@ public final class TargetYComputation {
                 endUnknown = false;
                 applySingleBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
             } else if (endUnknown) {
-                endSharedProfile = UnknownEndpointHeightRegistry.lockedProfile(
+                endSharedProfile = UnknownEndpointHeightRegistry.forLevel(level).lockedProfile(
                         PlanningUtils.pos2dKey(connection.to()));
                 if (endSharedProfile != null && endSharedProfile.length > 0) {
                     endBoundary = endSharedProfile[0];
                     applySharedApproachProfile(smoothed, smoothed.length - 1, endSharedProfile);
                 } else {
-                    endBoundary = UnknownEndpointHeightRegistry.lockedHeight(
+                    endBoundary = UnknownEndpointHeightRegistry.forLevel(level).lockedHeight(
                             PlanningUtils.pos2dKey(connection.to()),
                             crossingPreciseHeight(accurate, endCross, terrainY[terrainY.length - 1]),
                             terrainY, smoothed, smoothed.length - 1,

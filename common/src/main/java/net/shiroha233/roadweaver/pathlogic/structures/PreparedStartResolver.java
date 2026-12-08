@@ -98,12 +98,18 @@ public final class PreparedStartResolver {
         LOGGER.info("【精确结构起点解析计划】 " + "RoadWeaver exact structure start plan: dimension={} total={} cached={} unresolved={} batchSize={} windowBatches={}",
                 level.dimension().location(), starts.size(), starts.size() - unresolved.size(),
                 unresolved.size(), STRUCTURE_START_BATCH_SIZE, batchWindow);
-        return resolvePreparedStartWindow(
-                        level, unresolved, trackInitialProgress, resolvedStarts, resolutionRole, batchWindow, timing)
-                .thenApply(ignored -> Map.copyOf(resolvedStarts))
-                .whenComplete((ignored, failure) -> {
-                    if (trackInitialProgress) InitialGenerationProgressTracker.setPlanningActiveWorkers(0);
-                });
+        var window = resolvePreparedStartWindow(
+                level, unresolved, trackInitialProgress, resolvedStarts, resolutionRole, batchWindow, timing);
+        var result = new CompletableFuture<Map<PreparedStartKey, List<OwnedStructureBox>>>();
+        window.whenComplete((ignored, failure) -> {
+            if (trackInitialProgress) InitialGenerationProgressTracker.setPlanningActiveWorkers(0);
+            if (failure == null) result.complete(Map.copyOf(resolvedStarts));
+            else result.completeExceptionally(failure);
+        });
+        result.whenComplete((ignored, failure) -> {
+            if (result.isCancelled()) window.cancel(true);
+        });
+        return result;
     }
 
     public static CompletableFuture<Void> resolvePreparedStartWindow(
@@ -116,6 +122,10 @@ public final class PreparedStartResolver {
             PrepareTiming timing) {
         if (starts.isEmpty()) return CompletableFuture.completedFuture(null);
         CompletableFuture<Void> completed = new CompletableFuture<>();
+        Set<CompletableFuture<Void>> inFlightBatches = ConcurrentHashMap.newKeySet();
+        completed.whenComplete((ignored, failure) -> {
+            if (failure != null) inFlightBatches.forEach(batch -> batch.cancel(true));
+        });
         Object pumpLock = new Object();
         java.util.concurrent.atomic.AtomicInteger nextOffset = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger activeBatches = new java.util.concurrent.atomic.AtomicInteger();
@@ -143,14 +153,18 @@ public final class PreparedStartResolver {
                 }
             }
             for (int offset : offsets) {
-                resolvePreparedStartBatchOnce(
-                                level, starts, offset, trackInitialProgress, 0, resolvedStarts, resolutionRole,
-                                timing)
-                        .whenComplete((ignored, failure) -> {
+                if (completed.isDone()) break;
+                var batch = resolvePreparedStartBatchOnce(
+                        level, starts, offset, trackInitialProgress, 0, resolvedStarts, resolutionRole, timing);
+                inFlightBatches.add(batch);
+                if (completed.isDone()) batch.cancel(true);
+                batch.whenComplete((ignored, failure) -> {
+                            inFlightBatches.remove(batch);
                             boolean finished;
                             if (timing != null) timing.observeWorkerThread();
                             synchronized (pumpLock) {
                                 int remaining = activeBatches.decrementAndGet();
+                                if (completed.isDone()) return;
                                 if (trackInitialProgress) {
                                     int estimatedActiveThreads = Math.min(
                                             remaining * STRUCTURE_START_BATCH_SIZE,
@@ -399,9 +413,11 @@ public final class PreparedStartResolver {
     }
 
     public static ExecutorService nativeDirectExecutor() {
+        ThreadPoolManager.requireCurrentEpoch(ThreadPoolManager.currentEpoch());
         ExecutorService existing = StructureAvoidanceCache.NATIVE_DIRECT_EXECUTOR.get();
         if (existing != null && !existing.isShutdown()) return existing;
         synchronized (StructureAvoidanceCache.NATIVE_DIRECT_EXECUTOR) {
+            ThreadPoolManager.requireCurrentEpoch(ThreadPoolManager.currentEpoch());
             existing = StructureAvoidanceCache.NATIVE_DIRECT_EXECUTOR.get();
             if (existing != null && !existing.isShutdown()) return existing;
             AtomicLong nextThread = new AtomicLong(1L);

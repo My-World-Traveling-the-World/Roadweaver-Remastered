@@ -17,6 +17,17 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 直接核对过滤产物及整批撤销原因，防止统计不变却误删真实对外道路。 */
 class VillageEndpointFilterTest {
     @Test
+    void villageCourtyardUsesPiecesOnBothSidesOfTheEmptyChunk() {
+        var owner = new StructureOwnerKey(0, "minecraft:village_plains");
+        var connection = new StructureConnection(new BlockPos(-8, 0, 8), new BlockPos(200, 0, 8));
+        var snapshot = PlanningSnapshot.forRoute(connection, List.of(
+                new OwnedStructureBox(owner, new BoundingBox(-12, 64, 2, -2, 80, 14)),
+                new OwnedStructureBox(owner, new BoundingBox(34, 64, 2, 46, 80, 14))));
+        assertEquals(owner, snapshot.villageOwnerAt(16, 8), "中间广场所在区块没有建筑片盒，仍属于村庄聚合范围");
+        assertNull(snapshot.villageOwnerAt(64, 8));
+    }
+
+    @Test
     void boundaryTrimUsesSnapshotBoxAcrossDifferentEndpointAndTerrainHeights() {
         var connection = new StructureConnection(new BlockPos(0, 0, 0), new BlockPos(200, 0, 0));
         var owner = new StructureOwnerKey(0L, "minecraft:village_plains");

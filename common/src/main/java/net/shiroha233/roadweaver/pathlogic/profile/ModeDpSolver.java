@@ -193,6 +193,7 @@ public final class ModeDpSolver {
      */
     public static Optional<Solution> solve(int[] terrain, int maxStep, Settings s,
                                            boolean[] groundBanned) {
+        net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
         int n = terrain.length;
         if (n == 0) return Optional.empty();
         if (maxStep < 0) throw new IllegalArgumentException("maxStep 不能为负");
@@ -230,6 +231,7 @@ public final class ModeDpSolver {
         int[][] windowArg = new int[M][W];
 
         for (int i = 1; i < n; i++) {
+            net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
             // ① 每个前一模式，做一次滑动窗口最小
             for (int m = 0; m < M; m++) {
                 Arrays.fill(windowBest[m], INF);

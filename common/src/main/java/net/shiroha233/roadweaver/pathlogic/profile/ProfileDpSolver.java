@@ -152,6 +152,7 @@ public final class ProfileDpSolver {
      *         —— <b>不可行必须报出来</b>，绝不返回一条「看着还行」的坏剖面
      */
     public static Optional<Solution> solve(Problem p) {
+        net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
         int n = p.stations();
         int minH = Integer.MAX_VALUE;
         int maxH = Integer.MIN_VALUE;
@@ -186,6 +187,7 @@ public final class ProfileDpSolver {
 
         int[] deque = new int[width];
         for (int i = 1; i < n; i++) {
+            net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
             java.util.Arrays.fill(cur, INF);
             // 单调队列：在滑动窗口 [k-maxStep, k+maxStep] 上维护 prev 的最小值
             int head = 0;
@@ -299,6 +301,7 @@ public final class ProfileDpSolver {
         }
 
         for (int i = 1; i < n; i++) {
+            net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
             java.util.Arrays.fill(cur, INF);
             parent[i] = new ProfileParentRow((p.lo()[i] - minH) * dCount,
                     (p.hi()[i] - p.lo()[i] + 1) * dCount, dCount);

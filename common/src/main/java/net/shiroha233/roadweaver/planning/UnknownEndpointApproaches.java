@@ -15,6 +15,18 @@ final class UnknownEndpointApproaches {
     private int agreed = Integer.MAX_VALUE;
     private int lowest = Integer.MAX_VALUE;
 
+    /** 缓存保存原路径方向，按实际站序两端与目标端点的距离选择接近窗口。 */
+    void add(List<BlockPos> path, BlockPos endpoint, ToIntFunction<BlockPos> surfaceHeight) {
+        if (path.size() < 2) return;
+        var first = path.getFirst();
+        var last = path.getLast();
+        long firstX = (long) first.getX() - endpoint.getX();
+        long firstZ = (long) first.getZ() - endpoint.getZ();
+        long lastX = (long) last.getX() - endpoint.getX();
+        long lastZ = (long) last.getZ() - endpoint.getZ();
+        add(path, lastX * lastX + lastZ * lastZ < firstX * firstX + firstZ * firstZ, surfaceHeight);
+    }
+
     void add(List<BlockPos> path, boolean tail, ToIntFunction<BlockPos> surfaceHeight) {
         if (path.size() < 2) return;
         int[] heights = new int[Math.min(WINDOW_STATIONS, path.size())];

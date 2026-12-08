@@ -264,7 +264,7 @@ public final class RouteRefinementOps {
         List<BlockPos> positions = List.copyOf(unique.values());
         long epoch = ThreadPoolManager.currentEpoch();
         return ComputeService.supplyAsync(ThreadPoolManager.TaskRole.INITIAL, () -> {
-            if (!ThreadPoolManager.isEpoch(epoch)) return null;
+            ThreadPoolManager.requireCurrentEpoch(epoch);
             AccurateHeightSampler sampler = AccurateHeightSampler.create(level);
             long started = System.nanoTime();
             sampler.samplePositions(positions, batch -> RoadPlanningService.LOGGER.debug(
@@ -311,7 +311,7 @@ public final class RouteRefinementOps {
                 pathfinding.effectivePathGridStep(), bounds[0], bounds[1], bounds[2], bounds[3],
                 tasks.size(), pass);
         return ComputeService.supplyAsync(ThreadPoolManager.TaskRole.INITIAL, () -> {
-            if (!ThreadPoolManager.isEpoch(epoch)) return null;
+            ThreadPoolManager.requireCurrentEpoch(epoch);
             RoadTerrainPlanningPort.Request request = new RoadTerrainPlanningPort.Request(
                     level,
                     new RoadTerrainPlanningPort.Bounds(bounds[0], bounds[1], bounds[2], bounds[3]),
@@ -321,7 +321,7 @@ public final class RouteRefinementOps {
                     0,
                     pass);
             RoadTerrainPlanningPort.Result result = RoadPlanningService.TERRAIN_PLANNING.plan(request);
-            if (!ThreadPoolManager.isEpoch(epoch)) return null;
+            ThreadPoolManager.requireCurrentEpoch(epoch);
             result = filterSuppressedPaths(level, result);
             if (result == null || result.paths().isEmpty()) return result;
             result = SharedEndpointPathReuse.reuseSharedEndpointTails(
@@ -330,9 +330,11 @@ public final class RouteRefinementOps {
             RoadPlanningService.LOGGER.info("【初始精修批次规划结束】 " + "RoadWeaver initial refinement batch planned: step={} requested={} resolvedPaths={}",
                     pathfinding.effectivePathGridStep(), tasks.size(), result.paths().size());
             return result;
-        }).thenCompose(result -> result == null || result.paths().isEmpty()
-                        || !ThreadPoolManager.isEpoch(epoch)
-                ? CompletableFuture.completedFuture(null)
-                : RoadPlanningService.prepareLocalSnapshotsAndPaths(level, result, null, 0));
+        }).thenCompose(result -> {
+            ThreadPoolManager.requireCurrentEpoch(epoch);
+            return result == null || result.paths().isEmpty()
+                    ? CompletableFuture.completedFuture(null)
+                    : RoadPlanningService.prepareLocalSnapshotsAndPaths(level, result, null, 0);
+        });
     }
 }

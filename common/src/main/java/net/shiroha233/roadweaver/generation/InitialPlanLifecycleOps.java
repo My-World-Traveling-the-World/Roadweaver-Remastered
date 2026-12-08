@@ -24,6 +24,7 @@ import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 
 import static net.shiroha233.roadweaver.generation.InitialRoutePersistOps.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
@@ -83,7 +84,8 @@ public final class InitialPlanLifecycleOps {
                         original.from(), original.to());
             }
             ConnectionStatus newStatus = terminalStatus(
-                    result.result() == RoadGenerationService.InitialTaskResult.COMPLETED, effectiveKey, persisted);
+                    result.result() == RoadGenerationService.InitialTaskResult.COMPLETED
+                            || attachment != null && persisted.edges().contains(effectiveKey), effectiveKey, persisted);
             boolean completed = newStatus != ConnectionStatus.FAILED;
             StructureConnection changedConnection = new StructureConnection(
                     completed ? effective.from() : original.from(),
@@ -177,6 +179,8 @@ public final class InitialPlanLifecycleOps {
     }
 
     public static void flushAndFinish(ServerLevel level, List<StructureConnection> publishedJunctions) {
+        long epoch = ThreadPoolManager.currentEpoch();
+        ThreadPoolManager.requireCurrentEpoch(epoch);
         InitialGenerationProgressTracker.enterStage(InitialGenerationStage.POST_PROCESSING, "finalizing_network");
         long startedAt = System.nanoTime();
         RoadShardStorage.flushAll(level);
@@ -184,6 +188,7 @@ public final class InitialPlanLifecycleOps {
         RoadPositionQuery.clearCache(level);
         RoadPlanningReadinessIndex.markInitialCoverageReady(level);
         compactPreparedStartCacheAfterInitialGeneration();
+        ThreadPoolManager.requireCurrentEpoch(epoch);
         InitialGenerationCheckpointStore.markCompleted(level);
         InitialGenManager.LOGGER.info("【初始生成收尾持久化耗时】 " + "RoadWeaver initial finalizing timing: flushAllMs={} totalMs={}",
                 flushMs, elapsedMs(startedAt));

@@ -1,11 +1,4 @@
-/* 文件职责：用精确地形高度做「最后一道」有界修线 —— 只在出现物理不可能的坡度或断崖时改线。
- *
- * 粗规划仍然是权威：本类不主动「优化」路线，只在两种硬伤出现时介入
- * （一格高的不可能坡、12 格量级的断崖式升降）。
- *
- * ⚠ S5 台账标记 DELETE_LATER：它是「跑完再补救」的典型 —— 正确做法是让
- * 判定阶段就算对，而不是事后改线。等全局 DP 切默认后删。
- */
+/* 文件职责：根据精确地形中的纵坡、结构和水域冲突执行有界局部修复。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
 import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
@@ -25,6 +18,7 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -33,8 +27,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
 import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
@@ -95,36 +87,23 @@ public final class AccurateGradeRepairPlanner {
             {1, 0}, {-1, 0}, {0, 1}, {0, -1},
             {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
     };
-    /** 互不重叠的修坡窗口可并行；独立池上限不等于各池合计占核上限。 */
-    static final ExecutorService GRADE_REPAIR_POOL = Executors.newFixedThreadPool(
-            resolvedGradeRepairParallelism(),
-            runnable -> {
-                Thread thread = new Thread(runnable, "RoadWeaver-GradeRepair");
-                thread.setDaemon(true);
-                return thread;
-            });
-
-    /** 线程池初始化时解析修坡并行度，后续配置变化不能假称立即重建此池。 */
-    static int resolvedGradeRepairParallelism() {
-        int processors = Math.max(1, Runtime.getRuntime().availableProcessors());
-        int configured;
+    /** 普通窗口失败保留其它结果，取消、中断和致命错误结束整批。 */
+    private static List<GradePlan> collectGradePlans(List<Future<GradePlan>> futures) {
+        var plans = new ArrayList<GradePlan>(futures.size());
         try {
-            configured = ConfigService.get().planning().gradeRepairParallelism();
-        } catch (Throwable ignored) {
-            configured = 0;
+            for (var future : futures) {
+                try {
+                    plans.add(future.get());
+                } catch (Exception failure) {
+                    TaskFailures.rethrowIfCancelledOrFatal(failure);
+                    LOGGER.warn("【纵坡修复任务失败，跳过当前窗口】", failure);
+                    plans.add(null);
+                }
+            }
+            return plans;
+        } finally {
+            for (var future : futures) if (!future.isDone()) future.cancel(true);
         }
-        if (configured > 0) {
-            return Math.max(1, Math.min(processors, configured));
-        }
-        // 自动局修并发至少为4，随道路工作预算扩展，并受CPU数量上界约束。
-
-        int recommended;
-        try {
-            recommended = Math.max(4, RuntimeLoadPolicy.recommendedRoadWorkerThreads());
-        } catch (Throwable ignored) {
-            recommended = 4;
-        }
-        return Math.max(4, Math.min(processors, recommended));
     }
 
     private AccurateGradeRepairPlanner() {
@@ -191,28 +170,13 @@ public final class AccurateGradeRepairPlanner {
                         working, violation.end(), heightRepairContextBlocks());
                 List<BlockPos> original = new ArrayList<>(
                         working.subList(startIndex, endIndex + 1));
-                futures.add(GRADE_REPAIR_POOL.submit(
+                futures.add(net.shiroha233.roadweaver.runtime.ThreadPoolManager.supplyAsync(
+                        net.shiroha233.roadweaver.runtime.ThreadPoolManager.TaskRole.GRADE_REPAIR,
                         () -> computeGradePlan(level, sampler, fine, connection,
                                 startIndex, endIndex, original, violation)));
             }
 
-            List<GradePlan> plans = new ArrayList<>();
-            for (Future<GradePlan> future : futures) {
-                try {
-                    plans.add(future.get());
-                } catch (Exception e) {
-                    // 0.9.004：池线程（RoadWeaver-GradeRepair）里抛出的任何异常，过去只会变成
-                    // 「这个窗口没有 plan」，与「本来就没找到可行绕行」在日志上完全同形 —— 正是
-                    // 静默降级的温床（长城 0.9.x 事故的最后一环就是这个形状）。这里只补日志：
-                    // 控制流一字不改，仍是 plans.add(null)，该窗口照旧被跳过。
-                    // 刻意不加 Thread.currentThread().interrupt()：本方法现有的取消语义是
-                    // 「该窗口跳过、其余窗口继续」；恢复中断标志会让同一批次里剩下的 future.get()
-                    // 立刻失败从而跳过全部剩余窗口，属改变中止行为，需单独决策。
-                    LOGGER.warn("【纵坡修复任务失败，跳过当前窗口】 " + "[ROAD-GRADE-POOL] grade repair task failed, window will be skipped: {}",
-                            e.toString(), e);
-                    plans.add(null);
-                }
-            }
+            List<GradePlan> plans = collectGradePlans(futures);
 
             // 按起始站号倒序拼接已接受方案，保留早期窗口的原索引。
 
@@ -287,7 +251,9 @@ public final class AccurateGradeRepairPlanner {
             LOGGER.info("【精确纵坡修复已接受】 " + "Accepted accurate RoadWeaver grade repair: rise={} over {} blocks, nodes={} -> {}",
                     violation.rise(), format(violation.length()), original.size(), candidate.size());
             return new GradePlan(startIndex, endIndex, candidate);
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
+            LOGGER.warn("【纵坡修复窗口计算失败】 start={} end={}", startIndex, endIndex, failure);
             return null;
         }
     }
@@ -470,13 +436,6 @@ public final class AccurateGradeRepairPlanner {
                 Math.floorDiv(first.getZ() + last.getZ(), 2));
     }
 
-    /** 同连接的已准备冲突圆窗可复用已完成快照Future，避免每次外扩半径都重复发现结构。 */
-    record CircleSnapshotEntry(long centerKey, int radius,
-                                       java.util.concurrent.CompletableFuture<Void> future) {}
-
-    static final java.util.concurrent.ConcurrentHashMap<net.shiroha233.roadweaver.planning.path.PlannedPathKey, CircleSnapshotEntry>
-            CIRCLE_SNAPSHOT_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
-
     /** 快照等待按采样等待派生且限制在明确范围，避免永久阻塞。 */
     static long snapshotWaitTimeoutMs() {
         return ConfigService.get().planning().structureSnapshotWaitTimeoutMs();
@@ -487,28 +446,13 @@ public final class AccurateGradeRepairPlanner {
                                                    BlockPos center,
                                                    int radius) {
         if (connection == null || center == null) return;
-        // 创建探针前先查已准备圆窗，更大的已采样圆窗覆盖本窗时复用，避免每次扩半径重扫结构。
-
-        var key = net.shiroha233.roadweaver.planning.path.PlannedPathKey.of(connection);
         int effectiveRadius = clampCircleProbeRadius(Math.max(1, radius));
-        CircleSnapshotEntry cached = CIRCLE_SNAPSHOT_CACHE.get(key);
-        if (cached != null && cached.future().isDone()
-                && !cached.future().isCompletedExceptionally()
-                && circleCoveredBy(cached, center, effectiveRadius)) {
-            return;
-        }
         try {
             java.util.concurrent.CompletableFuture<Void> future =
                     ensurePlanningSnapshotForCircleAsync(
                             level, connection, center, effectiveRadius);
             if (future != null) {
-                long centerKey = center.asLong();
-                future.whenComplete((ignored, failure) -> {
-                    if (failure == null) {
-                        CIRCLE_SNAPSHOT_CACHE.put(key,
-                                new CircleSnapshotEntry(centerKey, effectiveRadius, future));
-                    }
-                });
+                // 实际快照按已覆盖区块复用，世界清理或快照淘汰后重新准备。
                 // 结构预测使用独立线程池，有界等待避免道路工作永久阻塞。
 
                 future.get(snapshotWaitTimeoutMs(), java.util.concurrent.TimeUnit.MILLISECONDS);
@@ -521,22 +465,11 @@ public final class AccurateGradeRepairPlanner {
             throw new java.util.concurrent.CancellationException(
                     "interrupted while preparing local structure circle");
         } catch (java.util.concurrent.ExecutionException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             Throwable cause = failure.getCause();
             if (cause instanceof RuntimeException runtime) throw runtime;
             throw new IllegalStateException("local structure circle preparation failed", cause);
         }
-    }
-
-    /** 只有已完成圆窗完整覆盖新请求时才命中，不能靠版本号或相同中心自证覆盖。 */
-    static boolean circleCoveredBy(CircleSnapshotEntry cached,
-                                           BlockPos center,
-                                           int radius) {
-        long dx = BlockPos.getX(cached.centerKey()) - center.getX();
-        long dz = BlockPos.getZ(cached.centerKey()) - center.getZ();
-        double distance = Math.sqrt((double) dx * dx + (double) dz * dz);
-        // 8格网格容差吸收同一走廊多轮修复的冲突中心漂移。
-
-        return distance + radius <= cached.radius() + 8;
     }
 
     public static boolean intersectsRiver(List<BlockPos> path,
@@ -722,15 +655,7 @@ public final class AccurateGradeRepairPlanner {
         return null;
     }
 
-    /**
-     * 0.9.059（③）：{@code [PLAN-LENGTH-CAP]} 诊断行。
-     *
-     * <p>只在"确实剪过节点"时打 INFO（前 40 次 + 之后每 200 次），否则降级为 DEBUG ——
-     * 否则每条路每次局部搜索都打一行会把日志淹掉。{@code pathLen=-1} 表示这一趟没求出解。</p>
-     *
-     * <p>0.9.062（①）：把当次**真正用的** {@code steep} 与 {@code factor} 一起打出来。
-     * 没有这两个字段，验收时无法区分"界放宽了但没剪到"和"界根本没放宽"。</p>
-     */
+    /** 沿搜索父链还原从起点到目标的三维站序。 */
     static List<BlockPos> reconstruct(Node goal) {
         List<BlockPos> result = new ArrayList<>();
         for (Node node = goal; node != null; node = node.parent()) {
@@ -740,7 +665,7 @@ public final class AccurateGradeRepairPlanner {
         return result;
     }
 
-    /** 0.9.009：该列是否"水里"（水面高于河床）。 */
+    /** 二维欧氏距离启发式，与搜索边的水平距离单位一致。 */
     static double heuristic(int x, int z, int goalX, int goalZ) {
         return Math.hypot(goalX - x, goalZ - z);
     }

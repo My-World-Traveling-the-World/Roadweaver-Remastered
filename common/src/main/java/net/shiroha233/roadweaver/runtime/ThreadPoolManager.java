@@ -41,6 +41,7 @@ public final class ThreadPoolManager {
         PLANNING(10),
         COARSE(10),
         GENERATION(20),
+        GRADE_REPAIR(20),
         MAP(30),
         POSTPROCESS(30),
         IDLE(40);
@@ -58,6 +59,7 @@ public final class ThreadPoolManager {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
 
     private static final AtomicReference<ThreadPoolExecutor> INITIAL_WORKERS = new AtomicReference<>();
+    private static final AtomicReference<ThreadPoolExecutor> GRADE_REPAIR_WORKERS = new AtomicReference<>();
     private static final AtomicReference<ThreadPoolExecutor> COARSE_WORKERS = new AtomicReference<>();
     private static final AtomicReference<ThreadPoolExecutor> SHARED_EXEC = new AtomicReference<>();
     private static final AtomicReference<ThreadPoolExecutor> STRUCTURE_WORKERS = new AtomicReference<>();
@@ -85,6 +87,7 @@ public final class ThreadPoolManager {
     private static final ExecutorService COORDINATOR_EXEC = new RoleExecutorService(TaskRole.COORDINATOR);
     private static final ExecutorService PLANNING_EXEC = new RoleExecutorService(TaskRole.PLANNING);
     private static final ExecutorService COARSE_EXEC = new RoleExecutorService(TaskRole.COARSE);
+    private static final ExecutorService GRADE_REPAIR_EXEC = new RoleExecutorService(TaskRole.GRADE_REPAIR);
     private static final ExecutorService GENERATION_EXEC = new RoleExecutorService(TaskRole.GENERATION);
     private static final ExecutorService MAP_EXEC = new RoleExecutorService(TaskRole.MAP);
     private static final ExecutorService POSTPROCESS_EXEC = new RoleExecutorService(TaskRole.POSTPROCESS);
@@ -101,10 +104,13 @@ public final class ThreadPoolManager {
                 EPOCH.incrementAndGet();
                 StartupHardwareProfile startupProfile = resolveStartupHardwareProfile();
                 STARTUP_PROFILE.set(startupProfile);
+                SHARED_CAPACITY.reset();
+                STRUCTURE_CAPACITY.reset();
                 runtimeAdaptiveThreads = resolveSharedWorkerThreads();
                 chunkySupplyThreads = 0;
                 rebuildInitialPool(startupProfile.roadWorkers());
                 rebuildCoarsePool(startupProfile.coarseWorkers());
+                shutdownQuietly(GRADE_REPAIR_WORKERS.getAndSet(null));
                 rebuildSharedPool(runtimeAdaptiveThreads);
                 rebuildStructurePool(startupProfile.structureWorkers());
                 rebuildSnapshotPool();
@@ -127,8 +133,10 @@ public final class ThreadPoolManager {
         List<ThreadPoolExecutor> closing;
         synchronized (ThreadPoolManager.class) {
             EPOCH.incrementAndGet(); chunkySupplyThreads = 0;
+            SHARED_CAPACITY.reset();
+            STRUCTURE_CAPACITY.reset();
             closing = java.util.stream.Stream.of(
-                    INITIAL_WORKERS.getAndSet(null), COARSE_WORKERS.getAndSet(null), SHARED_EXEC.getAndSet(null),
+                    INITIAL_WORKERS.getAndSet(null), COARSE_WORKERS.getAndSet(null), GRADE_REPAIR_WORKERS.getAndSet(null), SHARED_EXEC.getAndSet(null),
                     STRUCTURE_WORKERS.getAndSet(null), SNAPSHOT_WORKERS.getAndSet(null),
                     MAP_WORKERS.getAndSet(null), MAP_READ_WORKERS.getAndSet(null))
                     .filter(java.util.Objects::nonNull).toList();
@@ -200,7 +208,7 @@ public final class ThreadPoolManager {
             synchronized (ThreadPoolManager.class) {
                 if (RoadLifecycle.isStopping()) return;
                 runtimeAdaptiveThreads = clampRuntimeThreads(requestedThreads);
-                applyResolvedRuntimeThreads();
+                applyResolvedRuntimeThreads(false);
             }
         } finally { PoolRetirements.drain(); }
     }
@@ -210,7 +218,7 @@ public final class ThreadPoolManager {
             synchronized (ThreadPoolManager.class) {
                 if (RoadLifecycle.isStopping()) return;
                 chunkySupplyThreads = requestedThreads <= 0 ? 0 : clampRuntimeThreads(requestedThreads);
-                applyResolvedRuntimeThreads();
+                applyResolvedRuntimeThreads(true);
             }
         } finally { PoolRetirements.drain(); }
     }
@@ -229,65 +237,29 @@ public final class ThreadPoolManager {
         return Math.max(1, Math.min(maxRuntimeRoadThreads(), requestedThreads));
     }
 
-    private static void applyResolvedRuntimeThreads() {
+    private static final WorkerCapacityController SHARED_CAPACITY = new WorkerCapacityController();
+    private static final WorkerCapacityController STRUCTURE_CAPACITY = new WorkerCapacityController();
+
+    private static void applyResolvedRuntimeThreads(boolean immediate) {
         int target = resolveRuntimeThreadTarget(
                 runtimeAdaptiveThreads, chunkySupplyThreads, maxRuntimeRoadThreads());
-        applySharedRuntimeThreads(sharedExecutor(), target);
-        applyStructureRuntimeThreads(
-                structureExecutor(), Math.min(target, maxRuntimeStructureThreads()));
-    }
-
-    // ==================== 0.8.345：池子容量去抖 ====================
-
-    /**
-     * 目标容量连续稳定满窗口后调整线程池，收敛短期重复变更产生的线程启动与日志开销。
-     */
-    private static final long CAPACITY_SETTLE_NANOS = TimeUnit.SECONDS.toNanos(3);
-
-    private static final AtomicLong PENDING_SHARED_TARGET = new AtomicLong(Long.MIN_VALUE);
-    private static final AtomicLong SHARED_STABLE_SINCE = new AtomicLong();
-    private static final AtomicLong PENDING_STRUCTURE_TARGET = new AtomicLong(Long.MIN_VALUE);
-    private static final AtomicLong STRUCTURE_STABLE_SINCE = new AtomicLong();
-
-    /** 仅供测试：清空去抖状态。 */
-    static void resetCapacityDebounceForTest() {
-        PENDING_SHARED_TARGET.set(Long.MIN_VALUE);
-        SHARED_STABLE_SINCE.set(0L);
-        PENDING_STRUCTURE_TARGET.set(Long.MIN_VALUE);
-        STRUCTURE_STABLE_SINCE.set(0L);
-    }
-
-    /** 目标容量稳定足够久才应用变更，避免每次压力抖动都调整线程池。
-    *
-    * @return true 表示这次变更应当真正应用（目标已稳定足够久）
-    */
-    private static boolean capacitySettled(AtomicLong pending, AtomicLong stableSince, int target) {
+        var shared = sharedExecutor();
+        var structure = structureExecutor();
+        int structureTarget = Math.min(target, maxRuntimeStructureThreads());
         long now = System.nanoTime();
-        long previous = pending.get();
-        if (previous != target) {
-            // 目标变了 → 重新计时，本次不应用。
-            pending.set(target);
-            stableSince.set(now);
-            return false;
+        if (immediate || SHARED_CAPACITY.settled(shared.getCorePoolSize(), target, now)) {
+            applySharedRuntimeThreads(shared, target);
         }
-        long since = stableSince.get();
-        if (since == 0L) {
-            stableSince.set(now);
-            return false;
+        if (immediate || STRUCTURE_CAPACITY.settled(structure.getCorePoolSize(), structureTarget, now)) {
+            applyStructureRuntimeThreads(structure, structureTarget);
         }
-        return now - since >= CAPACITY_SETTLE_NANOS;
     }
 
     private static void applySharedRuntimeThreads(ThreadPoolExecutor executor, int target) {
         int current = executor.getCorePoolSize();
         if (current == target && executor.getMaximumPoolSize() == target) {
             // 已达标：清掉待应用状态，避免下次抖动误判为"刚稳定"。
-            PENDING_SHARED_TARGET.set(Long.MIN_VALUE);
-            SHARED_STABLE_SINCE.set(0L);
-            return;
-        }
-        if (!capacitySettled(PENDING_SHARED_TARGET, SHARED_STABLE_SINCE, target)) {
-            // 0.8.345：目标尚未稳定 —— 保持当前容量，不 prestartAllCoreThreads。
+            SHARED_CAPACITY.reset();
             return;
         }
         if (target > executor.getMaximumPoolSize()) {
@@ -298,8 +270,7 @@ public final class ThreadPoolManager {
             executor.setMaximumPoolSize(target);
         }
         executor.prestartAllCoreThreads();
-        PENDING_SHARED_TARGET.set(Long.MIN_VALUE);
-        SHARED_STABLE_SINCE.set(0L);
+        SHARED_CAPACITY.reset();
         LOGGER.info("【游玩期共享工作线程容量已调整】 " + "RoadWeaver shared runtime worker capacity changed: {} -> {}.", current, target);
     }
 
@@ -307,14 +278,7 @@ public final class ThreadPoolManager {
         int bounded = Math.max(1, target);
         int current = executor.getCorePoolSize();
         if (current == bounded && executor.getMaximumPoolSize() == bounded) {
-            PENDING_STRUCTURE_TARGET.set(Long.MIN_VALUE);
-            STRUCTURE_STABLE_SINCE.set(0L);
-            return;
-        }
-        // 0.8.345：与 shared 池同样去抖 —— 真机日志里 structure 池的变更同样平稳
-        // （4 小时 7 次），但两池会在同一秒一起变（22:04:46 可见），
-        // 同步去抖可避免短期内重复的 prestartAllCoreThreads。
-        if (!capacitySettled(PENDING_STRUCTURE_TARGET, STRUCTURE_STABLE_SINCE, bounded)) {
+            STRUCTURE_CAPACITY.reset();
             return;
         }
         if (bounded > executor.getMaximumPoolSize()) {
@@ -325,8 +289,7 @@ public final class ThreadPoolManager {
             executor.setMaximumPoolSize(bounded);
         }
         executor.prestartAllCoreThreads();
-        PENDING_STRUCTURE_TARGET.set(Long.MIN_VALUE);
-        STRUCTURE_STABLE_SINCE.set(0L);
+        STRUCTURE_CAPACITY.reset();
         LOGGER.info("【游玩期结构工作线程容量已调整】 " + "RoadWeaver structure runtime worker capacity changed: {} -> {}.", current, bounded);
     }
 
@@ -419,6 +382,7 @@ public final class ThreadPoolManager {
             case PLANNING -> PLANNING_EXEC;
             case COARSE -> COARSE_EXEC;
             case GENERATION -> GENERATION_EXEC;
+            case GRADE_REPAIR -> GRADE_REPAIR_EXEC;
             case MAP -> MAP_EXEC;
             case POSTPROCESS -> POSTPROCESS_EXEC;
             case IDLE -> IDLE_EXEC;
@@ -457,13 +421,21 @@ public final class ThreadPoolManager {
         return EPOCH.get() == epoch;
     }
 
+    /** 旧代次和中断均以取消结束，不能把未执行规划当成正常空结果。 */
+    public static void requireCurrentEpoch(long epoch) {
+        net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
+        if (!isEpoch(epoch) || RoadLifecycle.isStopping()) {
+            throw new java.util.concurrent.CancellationException("道路任务代次已失效或服务端正在停止");
+        }
+    }
+
     /** 换代但不重建物理池，同时取消旧代次结果，避免未执行任务永远等不到 worker。 */
     public static long invalidateRuntimeEpoch() {
         long epoch;
         List<ThreadPoolExecutor> pools;
         synchronized (ThreadPoolManager.class) {
             epoch = EPOCH.incrementAndGet();
-            pools = java.util.stream.Stream.of(INITIAL_WORKERS.get(), COARSE_WORKERS.get(), SHARED_EXEC.get(), STRUCTURE_WORKERS.get(),
+            pools = java.util.stream.Stream.of(INITIAL_WORKERS.get(), COARSE_WORKERS.get(), GRADE_REPAIR_WORKERS.get(), SHARED_EXEC.get(), STRUCTURE_WORKERS.get(),
                     SNAPSHOT_WORKERS.get(), MAP_WORKERS.get(), MAP_READ_WORKERS.get())
                     .filter(java.util.Objects::nonNull).toList();
         }
@@ -533,6 +505,7 @@ public final class ThreadPoolManager {
             case MAP_READ -> mapReadExecutor();
             case STRUCTURE -> structureExecutor();
             case SNAPSHOT -> snapshotExecutor();
+            case GRADE_REPAIR -> gradeRepairExecutor();
             case MAP -> mapExecutor();
             default -> sharedExecutor();
         };
@@ -575,6 +548,49 @@ public final class ThreadPoolManager {
             return e;
         } finally { PoolRetirements.drain(); }
     }
+
+    /** 局修可能等待结构快照，使用独立受控工作池，避免与调用者或快照任务互相占满线程。 */
+    private static ThreadPoolExecutor gradeRepairExecutor() {
+        synchronized (ThreadPoolManager.class) {
+            if (RoadLifecycle.isStopping()) throw new RejectedExecutionException("RoadWeaver is stopping");
+            var pool = GRADE_REPAIR_WORKERS.get();
+            if (pool == null || pool.isShutdown()) {
+                rebuildGradeRepairPool();
+                pool = GRADE_REPAIR_WORKERS.get();
+            }
+            return pool;
+        }
+    }
+
+    private static void rebuildGradeRepairPool() {
+        shutdownQuietly(GRADE_REPAIR_WORKERS.get());
+        int threads = resolvedGradeRepairParallelism();
+        GRADE_REPAIR_WORKERS.set(new LifecycleWorkerPool(threads, threads, 0L, TimeUnit.MILLISECONDS,
+                new PriorityBlockingQueue<>(), namedFactory("RW-GradeRepair")));
+    }
+
+    private static int resolvedGradeRepairParallelism() {
+        int processors = Math.max(1, Runtime.getRuntime().availableProcessors());
+        int configured;
+        try {
+            configured = ConfigService.get().planning().gradeRepairParallelism();
+        } catch (Throwable ignored) {
+            configured = 0;
+        }
+        if (configured > 0) {
+            return Math.max(1, Math.min(processors, configured));
+        }
+        // 自动模式沿用至少4个局修窗口，按道路工作预算与处理器数量扩展。
+
+        int recommended;
+        try {
+            recommended = Math.max(4, RuntimeLoadPolicy.recommendedRoadWorkerThreads());
+        } catch (Throwable ignored) {
+            recommended = 4;
+        }
+        return Math.max(4, Math.min(processors, recommended));
+    }
+
 
     private static ThreadPoolExecutor coarseExecutor() {
         try {
@@ -902,6 +918,7 @@ public final class ThreadPoolManager {
             case MAP_READ -> MAP_READ_WORKERS.get();
             case STRUCTURE -> STRUCTURE_WORKERS.get();
             case SNAPSHOT -> SNAPSHOT_WORKERS.get();
+            case GRADE_REPAIR -> GRADE_REPAIR_WORKERS.get();
             case MAP -> MAP_WORKERS.get();
             default -> SHARED_EXEC.get();
         };

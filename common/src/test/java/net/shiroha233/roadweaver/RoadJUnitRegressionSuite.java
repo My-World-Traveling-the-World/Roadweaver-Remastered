@@ -19,6 +19,11 @@ public final class RoadJUnitRegressionSuite {
     public static void main(String[] args) {
         LauncherDiscoveryRequest request = LauncherDiscoveryRequestBuilder.request()
                 .selectors(
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.search.StructureVerificationServiceTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.structures.CorridorSnapshotQueueTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.PlanningCancellationTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ComponentConnectorTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ConnectionTopologyReconcilerTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLSessionValidationTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLSubmissionGateTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPreflightTest"),

@@ -146,7 +146,7 @@ public final class Road {
             if (!junction.changed()) throw failure;
             LOGGER.warn("【运行期合并定稿失败，恢复独立原路】 connection={}->{}", connection.from(), connection.to(), failure);
         }
-        if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
+        if (!RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
         if (planned != null) PathFinalizeOps.refreshPlanningSnapshot(level, connection, planned);
         return tryGenerateRoadCandidate(persistImmediately, planned, 0, null);
     }
@@ -602,7 +602,7 @@ public final class Road {
                     return null;
                 }
             }
-            PlannedPathCache.discard(level, connection);
+            if (persistImmediately) PlannedPathCache.discard(level, connection);
 
             if (persistImmediately) {
                 try {

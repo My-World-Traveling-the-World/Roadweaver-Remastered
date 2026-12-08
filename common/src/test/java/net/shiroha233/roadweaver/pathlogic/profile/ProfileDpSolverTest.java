@@ -27,6 +27,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 对拍能在写错的当下就抓住，而不是等玩家反馈「这条路莫名其妙多挖了两格」。</p>
  */
 final class ProfileDpSolverTest {
+    @Test
+    void interruptedRequestStopsBeforeSolving() {
+        var problem = flat(10, 64, 1);
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(java.util.concurrent.CancellationException.class, () -> ProfileDpSolver.solve(problem));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally { Thread.interrupted(); }
+    }
+
 
     private static ProfileDpSolver.Problem flat(int n, int y, int maxStep) {
         int[] lo = new int[n];

@@ -180,6 +180,7 @@ public final class ServerPlanningHooks {
 
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             RoadLifecycle.beginStopping();
+            ThreadPoolManager.onServerStopping();
             // 等待只属于当前服务端，退出后不再消费旧河流或长城的迟到完成。
             net.shiroha233.roadweaver.compat.RoadStartupGate.cancelPending();
             // 服务端关停前释放手绘预加载票据，迟到 Future 不再持有施工状态。
@@ -195,7 +196,6 @@ public final class ServerPlanningHooks {
             // 此前 active 只在正常完成路径被清，异常关机后残留 true，
             // 会让下一个世界 begin() 静默早退 → 新世界道路完全不生成（且无日志）。
             net.shiroha233.roadweaver.generation.InitialGenManager.resetForServerStop();
-            ThreadPoolManager.onServerStopping();
             CacheManager.onServerStopping(server.getAllLevels());
             SignTextService.clearPending();
             DeferredInitialRoadConstructionService.clearAll();

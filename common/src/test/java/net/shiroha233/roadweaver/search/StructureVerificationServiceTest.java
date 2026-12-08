@@ -1,0 +1,31 @@
+/* 文件职责：验证跨区块定位偏移与负坐标都能还原实际结构起点。 */
+package net.shiroha233.roadweaver.search;
+
+import java.util.Optional;
+import net.minecraft.core.Vec3i;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
+import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadType;
+import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class StructureVerificationServiceTest {
+    @org.junit.jupiter.api.BeforeAll
+    static void bootstrap() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+    }
+
+    @Test
+    void offsetLocatePositionMapsBackToItsOriginalStartChunk() {
+        var placement = new RandomSpreadStructurePlacement(new Vec3i(40, 0, -35),
+                StructurePlacement.FrequencyReductionMethod.DEFAULT, 1F, 0, Optional.empty(),
+                32, 8, RandomSpreadType.LINEAR);
+        for (var chunk : new ChunkPos[]{new ChunkPos(0, 0), new ChunkPos(-3, -7), new ChunkPos(5, 11)}) {
+            var locate = placement.getLocatePos(chunk);
+            assertNotEquals(chunk, new ChunkPos(locate), "夹具必须真实跨越起点区块");
+            assertEquals(chunk, StructureVerificationService.startChunk(placement, locate));
+        }
+    }
+}

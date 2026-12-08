@@ -441,11 +441,9 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
      * 同一点落在多个村庄聚合盒内时返回 null（歧义，不参与过滤）。
      */
     StructureOwnerKey villageOwnerAt(int x, int z) {
-        if (boxesByChunk.isEmpty()) return null;
-        List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
-        if (candidates == null || candidates.isEmpty()) return null;
         Map<StructureOwnerKey, BoundingBox> aggregate = new HashMap<>();
-        for (OwnedStructureBox owned : candidates) {
+        // 村庄广场可能没有建筑片盒，归属判断使用同村全部片盒的聚合范围。
+        for (OwnedStructureBox owned : boxes) {
             if (owned == null || owned.owner() == null || owned.box() == null) continue;
             if (!isVillageStructure(owned.owner().structureId())) continue;
             aggregate.merge(owned.owner(), owned.box(), StructureAvoidanceService::encapsulate);

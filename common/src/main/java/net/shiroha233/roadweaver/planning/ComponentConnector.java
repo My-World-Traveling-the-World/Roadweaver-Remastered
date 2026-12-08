@@ -56,8 +56,8 @@ public final class ComponentConnector {
 
         int[] parent = new int[n];
         for (int i = 0; i < n; i++) parent[i] = i;
-        java.util.HashMap<BlockPos, Integer> index = new java.util.HashMap<>(n * 2);
-        for (int i = 0; i < n; i++) index.put(points.get(i), i);
+        java.util.HashMap<Long, Integer> index = new java.util.HashMap<>(n * 2);
+        for (int i = 0; i < n; i++) index.put(PlanningUtils.pos2dKey(points.get(i)), i);
 
         java.util.function.IntUnaryOperator find = new java.util.function.IntUnaryOperator() {
             @Override public int applyAsInt(int x) { while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; }
@@ -71,8 +71,11 @@ public final class ComponentConnector {
         Set<Long> keys = new HashSet<>();
         if (base != null) {
             for (StructureConnection c : base) {
-                Integer ia = index.get(c.from());
-                Integer ib = index.get(c.to());
+                if (c.status() == net.shiroha233.roadweaver.core.model.ConnectionStatus.FILTERED
+                        || c.status() == net.shiroha233.roadweaver.core.model.ConnectionStatus.FAILED
+                        || c.status() == net.shiroha233.roadweaver.core.model.ConnectionStatus.PROTECTED_GAP) continue;
+                Integer ia = index.get(PlanningUtils.pos2dKey(c.from()));
+                Integer ib = index.get(PlanningUtils.pos2dKey(c.to()));
                 if (ia == null || ib == null) continue;
                 int a = Math.min(ia, ib);
                 int b = Math.max(ia, ib);

@@ -22,6 +22,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @see ElasticBandSolver
  */
 class ElasticBandObstacleProjectionTest {
+    @Test
+    void obstacleBetweenFreeStationsMovesTheSegmentWhileKeepingItsEndpoints() {
+        var input = List.of(new BandResult.Point(0, 0), new BandResult.Point(8, 0),
+                new BandResult.Point(16, 0));
+        ElasticBandSolver.BlockedCheck obstacle = (x, z) -> x >= 3 && x <= 5 && z == 0;
+        var result = ElasticBandSolver.defaults().smooth(input, obstacle);
+        assertEquals(input.getFirst(), result.points().getFirst());
+        assertEquals(input.getLast(), result.points().getLast());
+        assertEquals(input.size(), result.size());
+        assertTrue(result.projectedPoints() > 0, "三个站点本身都可通行，必须实际处理段内障碍");
+        for (int i = 1; i < result.size(); i++) {
+            var a = result.points().get(i - 1);
+            var b = result.points().get(i);
+            int steps = Math.max(Math.abs(b.x() - a.x()), Math.abs(b.z() - a.z()));
+            for (int k = 0; k <= steps; k++) {
+                double t = k / (double) steps;
+                assertFalse(obstacle.blocked((int) Math.round(a.x() + (b.x() - a.x()) * t),
+                        (int) Math.round(a.z() + (b.z() - a.z()) * t)));
+            }
+        }
+    }
+
 
     /** 竖墙：x == wallX 的整列不可通行。 */
     private static ElasticBandSolver.BlockedCheck verticalWall(int wallX) {

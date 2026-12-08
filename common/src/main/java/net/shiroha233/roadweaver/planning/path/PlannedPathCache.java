@@ -207,6 +207,7 @@ public final class PlannedPathCache {
     }
 
     public static void clear(ServerLevel level) {
+        net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry.clear(level);
         if (level == null) return;
         awaitPendingWrites(5, TimeUnit.SECONDS);
         synchronized (BY_LEVEL) {

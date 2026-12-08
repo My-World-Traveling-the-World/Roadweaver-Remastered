@@ -204,7 +204,6 @@ public final class CacheManager {
         PlannedPathCache.clear(level);
         RoadWorldgenPlanCache.clear(level);
         RoadTunnelBuilder.clearForLevel(level);
-        RoadConstructionSafety.clearRuntimeBridges();
         HugeTreeReservation.clearForLevel(level);
         try {
             OpenCLAccurateProgramCache.clear(level.getChunkSource().getGeneratorState().randomState());
@@ -212,6 +211,7 @@ public final class CacheManager {
             LOGGER.debug("清理维度 {} OpenCL 精采样程序失败", level.dimension().location(), failure);
         }
         if (!Level.OVERWORLD.equals(level.dimension())) return;
+        RoadConstructionSafety.clearRuntimeBridges();
 
         try {
             SignTextService.flushPersistentFallback(level);

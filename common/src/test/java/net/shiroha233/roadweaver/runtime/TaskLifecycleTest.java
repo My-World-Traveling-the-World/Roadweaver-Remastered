@@ -166,7 +166,7 @@ class TaskLifecycleTest {
         assertEquals(0, calls.get());
     }
 
-    @ParameterizedTest @ValueSource(strings = {"INITIAL", "COARSE", "MAP_READ", "STRUCTURE", "SNAPSHOT", "MAP", "PLANNING"})
+    @ParameterizedTest @ValueSource(strings = {"INITIAL", "COARSE", "MAP_READ", "STRUCTURE", "SNAPSHOT", "MAP", "PLANNING", "GRADE_REPAIR"})
     void everyPhysicalPoolCancelsBothFutureTypesInItsQueue(String name) throws Exception {
         var role = ThreadPoolManager.TaskRole.valueOf(name);
         // 每条实际映射都入队两种 Future，防止只把 INITIAL 的构造器换成可追踪池。
@@ -430,7 +430,7 @@ class TaskLifecycleTest {
         // 真实 ServerLevel 留给真机；语法树钉住生产出口，注释及失效辅助方法不算接线。
         Map<String, Map<String, Integer>> expected = Map.of(
                 "pathlogic/junction/ExistingRoadJunctionService.java", Map.of("refine:ThreadPoolManager.supplyAsync", 1),
-                "generation/InitialRoutePersistOps.java", Map.of("persistInitialRoadBatchInternal:ThreadPoolManager.supplyAsync", 1,
+                "generation/InitialRoutePersistOps.java", Map.of("persistInitialRoadBatchInternal:ThreadPoolManager.supplyAsync", 2,
                         "checkAttachmentApproaches:ThreadPoolManager.supplyAsync", 1),
                 "postprocess/RoadSnapService.java", Map.of("snapAroundConnectionAsync:ThreadPoolManager.runAsync", 1,
                         "snapAllRoadsAsync:ThreadPoolManager.runAsync", 1),

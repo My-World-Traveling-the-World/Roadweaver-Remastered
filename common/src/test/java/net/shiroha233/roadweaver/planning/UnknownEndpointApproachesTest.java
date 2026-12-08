@@ -10,6 +10,18 @@ class UnknownEndpointApproachesTest {
     private final List<BlockPos> path = List.of(BlockPos.ZERO, new BlockPos(1, 0, 0));
 
     @Test
+    void selectsTheActualCachedPathEndRegardlessOfConnectionDirection() {
+        var centers = java.util.stream.IntStream.rangeClosed(0, 32)
+                .mapToObj(x -> new BlockPos(x, 0, 0)).toList();
+        var first = new UnknownEndpointApproaches();
+        var reversed = new UnknownEndpointApproaches();
+        first.add(centers, centers.getFirst(), BlockPos::getX);
+        reversed.add(centers.reversed(), centers.getFirst(), BlockPos::getX);
+        assertArrayEquals(first.sharedProfile(), reversed.sharedProfile());
+        assertEquals(0, reversed.sharedProfile()[0]);
+    }
+
+    @Test
     void failedDirectionDoesNotPinHealthyApproachesToZero() {
         var approaches = new UnknownEndpointApproaches();
         approaches.add(path, false, p -> {

@@ -1,4 +1,5 @@
 # 2026-12-08：清除未用导入并按实际语法收紧。任务取消共用util端口，主次路提交沿用既有方向。
+band -> util                               1
 client -> map                              1
 client -> persistence                      1
 client -> route                            22
@@ -13,6 +14,8 @@ generation -> planning                     2
 generation -> route                        19
 generation -> search                       1
 generation -> structures                   1
+generation -> util                         1
+metric -> util                             2
 pathfinding -> config                      3
 pathfinding -> util                        3
 pathlogic -> api                           1
@@ -26,14 +29,15 @@ pathlogic -> persistence                   2
 pathlogic -> planning                      13
 pathlogic -> postprocess                   1
 pathlogic -> runtime                       2
-pathlogic -> util                          2
+pathlogic -> util                          7
 pathlogic -> worldgen                      6
 persistence -> generation                  1
 persistence -> runtime                     1
 planning -> config                         2
-planning -> core                           1
+planning -> core                           4
 planning -> pathfinding                    4
-planning -> pathlogic                      2
+planning -> pathlogic                      3
+planning -> runtime                        2
 postprocess -> compat                      2
 postprocess -> config                      1
 postprocess -> core                        3
@@ -43,6 +47,8 @@ route -> config                            7
 route -> planning                          1
 runtime -> apiimpl                         5
 runtime -> compat                          1
+runtime -> util                            1
+search -> util                             3
 worldgen -> pathlogic                      1
 worldgen -> persistence                    2
 worldgen -> util                           4

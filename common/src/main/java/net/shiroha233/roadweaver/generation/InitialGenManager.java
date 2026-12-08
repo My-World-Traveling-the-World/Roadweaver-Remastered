@@ -27,6 +27,7 @@ import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.RoadPlanningService;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import net.shiroha233.roadweaver.structures.placement.SpawnCabinPlacer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -191,6 +192,7 @@ public final class InitialGenManager {
         } catch (Throwable failure) {
             TerrainSamplingSessions.forLevel(level).clearInitialBand();
             abort("begin", failure);
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
         }
     }
 
@@ -410,6 +412,7 @@ public final class InitialGenManager {
             GreatWallPrewarmCompat.awaitPrewarmForInitialGeneration(level).join();
         } catch (Throwable failure) {
             // 严格入口之后仍可能收到终态失败，交给初始流程统一结案，不能继续施工。
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             if (failure.getCause() instanceof GreatWallPrewarmCompat.WallPrewarmFailedException terminal) {
                 throw terminal;
             }

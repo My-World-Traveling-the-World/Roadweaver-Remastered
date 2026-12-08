@@ -226,12 +226,48 @@ public final class InitialRoutePersistOps {
         if (!roadsToPersist.isEmpty() && constructionChunks.isEmpty())
             throw new java.util.concurrent.CancellationException("道路批次未交付施工，取消发布开局结果");
         long persistMs = elapsedMs(persistStartedAt);
+        List<CompletableFuture<Void>> roadside = new ArrayList<>(roadsToPersist.size());
+        try {
+            for (RoadData road : roadsToPersist) {
+                roadside.add(ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.POSTPROCESS, () -> {
+                    preparePublishedRoadside(level, road);
+                    return null;
+                }));
+            }
+            InitialRoadWait.forLevel(level).join(CompletableFuture.allOf(roadside.toArray(CompletableFuture[]::new)));
+        } finally {
+            for (var future : roadside) if (!future.isDone()) future.cancel(true);
+        }
         InitialGenManager.LOGGER.info("【初始道路后处理和持久化耗时】 " + "RoadWeaver initial post-processing timing: mergeMs={} finalRoadsMs={} persistMs={} "
                         + "totalMs={} persistedRoads={} constructionChunks={}",
                 mergeMs, finalRoadsMs, persistMs, elapsedMs(postProcessStartedAt),
                 roadsToPersist.size(), constructionChunks.size());
         return new PersistedBatch(Set.copyOf(persistedEdges), Set.copyOf(protectedEdges),
                 constructionChunks);
+    }
+
+    /** 只对实际入库的最终道路生成沿路内容，候选回退和淘汰阶段保持只读。 */
+    private static void preparePublishedRoadside(ServerLevel level, RoadData road) {
+        var cache = new TerrainSamplingCache();
+        try {
+            markRoadCorridorPrepared(road.roadSegmentList());
+            RandomSource random = RandomSource.create(level.getSeed()
+                    ^ RoadShardStorage.computeFingerprint(road));
+            long roadsideStructuresStartedAt = System.nanoTime();
+            RoadsideStructurePrecomputer.precomputeStructures(level, road.roadSegmentList(), road.spans(),
+                    road.width(), cache, null, random, road.targetY());
+            DetailedRoadGenerationStats.recordRoadsideStructure(System.nanoTime() - roadsideStructuresStartedAt);
+            long roadsideVillagesStartedAt = System.nanoTime();
+            RoadsideVillagePrecomputer.precomputeVillages(level, road.roadSegmentList(), road.spans(),
+                    road.width(), cache, null, random, road.targetY());
+            DetailedRoadGenerationStats.recordRoadsideVillage(System.nanoTime() - roadsideVillagesStartedAt);
+        } catch (RuntimeException roadsideFailure) {
+            TaskFailures.rethrowIfCancelledOrFatal(roadsideFailure);
+            InitialGenManager.LOGGER.error("【道路已处理，失败的沿路内容已跳过】 " + "RoadWeaver finalized initial road but skipped failed roadside content owners={} -> {}",
+                    road.ownerA2dKey(), road.ownerB2dKey(), roadsideFailure);
+        } finally {
+            cache.clear();
+        }
     }
 
     public static long elapsedMs(long startedAtNanos) {
@@ -529,23 +565,6 @@ public final class InitialRoutePersistOps {
                         }
                         road = original;
                     }
-                }
-                markRoadCorridorPrepared(road.roadSegmentList());
-                try {
-                    RandomSource random = RandomSource.create(level.getSeed()
-                            ^ RoadShardStorage.computeFingerprint(road));
-                    long roadsideStructuresStartedAt = System.nanoTime();
-                    RoadsideStructurePrecomputer.precomputeStructures(level, road.roadSegmentList(), road.spans(),
-                            road.width(), roadsideCache, null, random, road.targetY());
-                    DetailedRoadGenerationStats.recordRoadsideStructure(System.nanoTime() - roadsideStructuresStartedAt);
-                    long roadsideVillagesStartedAt = System.nanoTime();
-                    RoadsideVillagePrecomputer.precomputeVillages(level, road.roadSegmentList(), road.spans(),
-                            road.width(), roadsideCache, null, random, road.targetY());
-                    DetailedRoadGenerationStats.recordRoadsideVillage(System.nanoTime() - roadsideVillagesStartedAt);
-                } catch (RuntimeException roadsideFailure) {
-                    TaskFailures.rethrowIfCancelledOrFatal(roadsideFailure);
-                    InitialGenManager.LOGGER.error("【道路已处理，失败的沿路内容已跳过】 " + "RoadWeaver finalized initial road but skipped failed roadside content owners={} -> {}",
-                            road.ownerA2dKey(), road.ownerB2dKey(), roadsideFailure);
                 }
             return new FinalRoadWork(ownerKey(road), road);
         } finally {

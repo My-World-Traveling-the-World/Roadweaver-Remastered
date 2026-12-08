@@ -50,8 +50,10 @@ public final class ConnectionTopologyReconciler {
         }
 
         LinkedHashMap<PlannedPathKey, StructureConnection> merged = new LinkedHashMap<>();
+        var occupiedTopology = new java.util.HashSet<PlannedPathKey>();
         for (StructureConnection connection : retained) {
             merged.put(PlannedPathKey.of(connection), connection);
+            occupiedTopology.add(PlanningUtils.topologyKey(connection));
         }
 
         Components accepted = completed.copy();
@@ -60,7 +62,8 @@ public final class ConnectionTopologyReconciler {
             for (StructureConnection candidate : incoming) {
                 if (!valid(candidate)) continue;
                 PlannedPathKey key = PlannedPathKey.of(candidate);
-                if (merged.containsKey(key)) continue;
+                // 自动补边按水平身份判重，已存的手绘分层连接继续保留其完整坐标。
+                if (!occupiedTopology.add(PlanningUtils.topologyKey(candidate))) continue;
                 if (accepted.connected(candidate.from(), candidate.to())) continue;
 
                 StructureConnection planned = new StructureConnection(

@@ -22,39 +22,17 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.PathCorridorBuilder.*;
 
-// 仍留在其它同包类里的常量与工具（包内可见），静态导入后方法体不用改 —— 纯搬迁。
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
 
 /**
- * 规划快照编排器。
- *
- * <h2>它负责的边界</h2>
- * <p>「结构起点怎么解析」由 {@code PreparedStartResolver} 负责；
- * 「哪些结构盒会挡路」由 {@code PlanningSnapshot} 负责。
- * 本类只管<b>调度</b>：为哪条路线、在什么时机、并行取几批、谁来等结果。</p>
- *
- * <h2>三条通道，成本差一个数量级</h2>
- * <ul>
- *   <li><b>走廊通道</b>（{@code preparePathCorridorSnapshots}）：已知完整走线，
- *       精确、最贵，用于最终确认；</li>
- *   <li><b>弦通道</b>（{@code preparePlanningSnapshotsForPathsAsync}）：只知道两端，
- *       便宜、可能漏，用于早期粗筛；</li>
- *   <li><b>圆通道</b>（{@code ensurePlanningSnapshotForCircleAsync}）：改道时只知道
- *       圆心与半径，按圆域取一批 —— 半径受 {@code clampCircleProbeRadius} 限制，
- *       否则一次改道会把整条快照通道据为己有。</li>
- * </ul>
- *
- * <h2>为什么全是异步</h2>
- * <p>取快照要读区块。规划线程不能等，所以先返回 future，规划侧拿不到就用空快照
- * 继续 —— 宁可少避让一次，也不许把服务端线程卡住。</p>
- *
+ * 按连接、实际走廊或局部圆窗异步准备结构快照，并复用已覆盖的区块与起点。
+ * 运行期走廊通过无阻塞队列限制并发，取消和失败沿返回Future交给规划入口。
+ * 最终校验读取已准备的完整快照，服务端等待入口负责处理后台回投任务。
  */
 public final class SnapshotOrchestrator {
     public static CompletableFuture<Void> preparePlanningSnapshotsAsync(
@@ -266,20 +244,8 @@ public final class SnapshotOrchestrator {
         if (trackInitialProgress) {
             return preparePathCorridorSnapshotsNow(level, paths, true, requestedRole);
         }
-        AtomicBoolean acquired = new AtomicBoolean(false);
-        return CompletableFuture.runAsync(() -> {
-            try {
-                StructureAvoidanceCache.RUNTIME_CORRIDOR_PERMITS.acquire();
-                acquired.set(true);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new CompletionException(interrupted);
-            }
-        }).thenCompose(ignored ->
-                preparePathCorridorSnapshotsNow(level, paths, false, requestedRole))
-                .whenComplete((completed, failure) -> {
-                    if (acquired.get()) StructureAvoidanceCache.RUNTIME_CORRIDOR_PERMITS.release();
-                });
+        return StructureAvoidanceCache.RUNTIME_CORRIDORS.submit(
+                () -> preparePathCorridorSnapshotsNow(level, paths, false, requestedRole));
     }
 
     static CompletableFuture<Void> preparePathCorridorSnapshotsNow(

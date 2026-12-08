@@ -18,6 +18,21 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ReadinessIndexStateTest {
+    @Test
+    void filteredAndTerminalConnectionsNeedNoPathButPlannedConnectionsDo() {
+        var a = net.minecraft.core.BlockPos.ZERO;
+        var b = a.east(32);
+        for (var status : net.shiroha233.roadweaver.core.model.ConnectionStatus.values()) {
+            var edge = new net.shiroha233.roadweaver.core.model.StructureConnection(a, b, status);
+            boolean pending = status == net.shiroha233.roadweaver.core.model.ConnectionStatus.PLANNED
+                    || status == net.shiroha233.roadweaver.core.model.ConnectionStatus.GENERATING;
+            assertEquals(!pending, RoadPlanningReadinessIndex.regionPlanningDataReady(java.util.List.of(edge),
+                    connection -> true, connection -> false), status.toString());
+            assertTrue(RoadPlanningReadinessIndex.regionPlanningDataReady(java.util.List.of(edge),
+                    connection -> true, connection -> true));
+        }
+    }
+
     @BeforeEach
     @AfterEach
     void clear() { RoadPlanningReadinessIndex.clearRuntime(); }

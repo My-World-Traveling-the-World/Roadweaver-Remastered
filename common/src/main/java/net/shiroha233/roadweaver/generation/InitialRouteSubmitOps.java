@@ -168,7 +168,8 @@ public final class InitialRouteSubmitOps {
         } else {
             ModConfig config = ConfigService.get();
             var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
-            var pathConfig = config.pathfindingCost();
+            var pathConfig = step != null && step > 0
+                    ? config.pathfindingCost().withPathGridStep(step) : config.pathfindingCost();
             for (StructureConnection task : tasks) {
                 if (task == null) continue;
                 List<BlockPos> path = PlannedPathCache.find(level, task, mode, pathConfig).orElse(null);

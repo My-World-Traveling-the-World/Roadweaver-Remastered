@@ -93,7 +93,7 @@ final class InitialConnectivityRepair {
             InitialGenManager.LOGGER.info("【开局补边提交终态验收】 [INITIAL-CONNECTIVITY-REPAIR] inspected={} attempted={} retained={} rejected={} step={}",
                     Math.min(inspected, MAX_FAILURES_INSPECTED), candidates.size(), retained.size(), rejected, step);
         } catch (ExecutionException failure) {
-            if (failure.getCause() instanceof CancellationException cancelled) throw cancelled;
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
             rejected = candidates.size();
             InitialGenManager.LOGGER.warn("【开局补边未完成，保留既有道路计划】 [INITIAL-CONNECTIVITY-REPAIR-FAILED]", failure.getCause());
         } finally {

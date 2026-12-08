@@ -449,15 +449,22 @@ public final class RoadPlanningReadinessIndex {
 
     private static boolean regionPlanningDataReady(ServerLevel level, int regionX, int regionZ) {
         List<StructureConnection> connections = WorldDataProvider.getInstance().getStructureConnections(level);
-        if (connections == null) return false;
         RegionKey key = key(level, regionX, regionZ);
+        return regionPlanningDataReady(connections,
+                connection -> connectionTouchesRegion(level, connection, key),
+                connection -> plannedPath(level, connection) != null);
+    }
+
+    /** 终态和过滤边无需草稿，区域内仍待生成的边必须确有路径。 */
+    static boolean regionPlanningDataReady(List<StructureConnection> connections,
+            java.util.function.Predicate<StructureConnection> touches,
+            java.util.function.Predicate<StructureConnection> hasPath) {
+        if (connections == null) return false;
         for (StructureConnection connection : connections) {
             if (connection == null) continue;
-            if (connection.status() == ConnectionStatus.FAILED
-                    || connection.status() == ConnectionStatus.COMPLETED
-                    || connection.status() == ConnectionStatus.PROTECTED_GAP) continue;
-            if (!connectionTouchesRegion(level, connection, key)) continue;
-            if (plannedPath(level, connection) == null) return false;
+            if (connection.status() != null && !connection.status().requiresPlannedPath()) continue;
+            if (!touches.test(connection)) continue;
+            if (!hasPath.test(connection)) return false;
         }
         return true;
     }

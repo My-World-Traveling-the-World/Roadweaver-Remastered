@@ -22,6 +22,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @see FastMarchingSolver
  */
 class FinslerMetricTest {
+    @Test
+    void interruptedPropagationStopsBeforeBuildingAnArrivalField() {
+        var solver = new FastMarchingSolver(new FinslerMetric(flat(0, 40), ObstacleField.NONE, 0, 0));
+        Thread.currentThread().interrupt();
+        try {
+            org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> solver.solve(20, 20));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally { Thread.interrupted(); }
+    }
+
 
     // ── 测试用地形 ────────────────────────────────────────────────
 

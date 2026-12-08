@@ -131,7 +131,7 @@ public final class ConnectionFallbackService {
 
         Set<Long> reservedEndpoints = new HashSet<>();
         for (StructureConnection connection : current) {
-            if (connection == null || PlanningUtils.sameEdge(connection, failed)) continue;
+            if (connection == null || PlanningUtils.topologyKey(connection).equals(PlanningUtils.topologyKey(failed))) continue;
             if (connection.status() == ConnectionStatus.GENERATING
                     || connection.status() == ConnectionStatus.PLANNED) {
                 reservedEndpoints.add(PlanningUtils.pos2dKey(connection.from()));
@@ -161,7 +161,7 @@ public final class ConnectionFallbackService {
             if (sidePriority >= 2) continue;
             var replacement = new StructureConnection(looseEndpoint, candidate);
             long distance = horizontalDistanceSquared(looseEndpoint, candidate);
-            if (distance > (long) radius * radius || occupied.contains(PlannedPathKey.of(replacement))) continue;
+            if (distance > (long) radius * radius || occupied.contains(PlanningUtils.topologyKey(replacement))) continue;
             var next = new Candidate(replacement, priority, distance, sidePriority);
             // 只有有望胜出的候选才查询禁用和失败历史；被排除不消耗名额。
             if ((best == null || ORDER.compare(next, best) < 0) && allowed.test(replacement)) best = next;
@@ -181,11 +181,12 @@ public final class ConnectionFallbackService {
         if (connections == null) return;
         for (StructureConnection connection : connections) {
             if (connection == null || connection.from() == null || connection.to() == null) continue;
-            occupied.add(PlannedPathKey.of(connection));
+            occupied.add(PlanningUtils.topologyKey(connection));
             // 保护缺口继续占用连接键，但不作为可通行边参与拓扑排名。
 
-            if (PlanningUtils.sameEdge(connection, failed)
+            if (PlanningUtils.topologyKey(connection).equals(PlanningUtils.topologyKey(failed))
                     || connection.status() == ConnectionStatus.FAILED
+                    || connection.status() == ConnectionStatus.FILTERED
                     || connection.status() == ConnectionStatus.PROTECTED_GAP) continue;
             if (confirmedOnly && connection.status() != ConnectionStatus.COMPLETED) continue;
             boolean confirmed = persisted || connection.status() == ConnectionStatus.COMPLETED;
@@ -242,8 +243,10 @@ public final class ConnectionFallbackService {
         if (existing == null || endpoint == null) return 0;
         int degree = 0;
         for (StructureConnection connection : existing) {
-            if (connection == null || PlanningUtils.sameEdge(connection, failed)
-                    || connection.status() == ConnectionStatus.FAILED) continue;
+            if (connection == null || PlanningUtils.topologyKey(connection).equals(PlanningUtils.topologyKey(failed))
+                    || connection.status() == ConnectionStatus.FAILED
+                    || connection.status() == ConnectionStatus.FILTERED
+                    || connection.status() == ConnectionStatus.PROTECTED_GAP) continue;
             if (confirmedOnly && connection.status() != ConnectionStatus.COMPLETED) continue;
             if (same2d(endpoint, connection.from()) || same2d(endpoint, connection.to())) degree++;
         }

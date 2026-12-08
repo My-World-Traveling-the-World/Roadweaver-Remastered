@@ -121,7 +121,8 @@ public final class PlanningBoundsOps {
 
     public static CompletableFuture<Void> publishIncomingConnectionsAsync(
             ServerLevel level, long epoch, List<StructureConnection> incoming) {
-        if (level == null || incoming == null || incoming.isEmpty() || !ThreadPoolManager.isEpoch(epoch)) {
+        ThreadPoolManager.requireCurrentEpoch(epoch);
+        if (level == null || incoming == null || incoming.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
         var server = level.getServer();
@@ -132,15 +133,14 @@ public final class PlanningBoundsOps {
         CompletableFuture<Void> published = new CompletableFuture<>();
         Runnable task = () -> {
             try {
-                if (ThreadPoolManager.isEpoch(epoch)) {
-                    WorldDataProvider provider = WorldDataProvider.getInstance();
-                    List<StructureConnection> existing = provider.getStructureConnections(level);
-                    ConnectionTopologyReconciler.Result reconciled =
-                            ConnectionTopologyReconciler.reconcile(existing, snapshot);
-                    if (reconciled.changed()) {
-                        provider.setStructureConnections(level, reconciled.connections());
-                        publishTopologyChanges(level, reconciled);
-                    }
+                ThreadPoolManager.requireCurrentEpoch(epoch);
+                WorldDataProvider provider = WorldDataProvider.getInstance();
+                List<StructureConnection> existing = provider.getStructureConnections(level);
+                ConnectionTopologyReconciler.Result reconciled =
+                        ConnectionTopologyReconciler.reconcile(existing, snapshot);
+                if (reconciled.changed()) {
+                    provider.setStructureConnections(level, reconciled.connections());
+                    publishTopologyChanges(level, reconciled);
                 }
                 published.complete(null);
             } catch (Throwable failure) {
@@ -221,8 +221,8 @@ public final class PlanningBoundsOps {
                                                               long epoch,
                                                               long[] partsOut,
                                                               boolean captureInitialSolve) {
-        if (level == null || connections == null || connections.isEmpty()
-                || !ThreadPoolManager.isEpoch(epoch)) return null;
+        ThreadPoolManager.requireCurrentEpoch(epoch);
+        if (level == null || connections == null || connections.isEmpty()) return null;
         ModConfig config = ConfigService.get();
         TerrainSamplingMode mode = config.planning().terrainSamplingMode();
         if (mode == null || mode == TerrainSamplingMode.LEGACY_DIRECT) return null;
@@ -238,7 +238,7 @@ public final class PlanningBoundsOps {
         if (partsOut != null && partsOut.length > 0) {
             partsOut[0] = System.nanoTime() - phaseStartedAt;
         }
-        if (!ThreadPoolManager.isEpoch(epoch)) return null;
+        ThreadPoolManager.requireCurrentEpoch(epoch);
         long tailStartedAt = System.nanoTime();
         result = filterSuppressedPaths(level, result);
         if (result != null && !result.paths().isEmpty()) {

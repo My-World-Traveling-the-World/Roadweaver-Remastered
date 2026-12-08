@@ -152,6 +152,7 @@ public final class FastMarchingSolver {
 
     private ArrivalTimeField solveInternal(int sourceX, int sourceZ,
                                            FmmTargets targets, int[][] connectorSources, boolean stopAtAnyTarget) {
+        net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
         TerrainField terrain = metric.terrain();
         int minX = terrain.minX();
         int minZ = terrain.minZ();
@@ -224,7 +225,9 @@ public final class FastMarchingSolver {
         int remainingStops = stopCount;
         int frozenCount = 0, offers = seedCount, peak = seedCount;
 
+        int iterations = 0;
         while (!queue.isEmpty()) {
+            if ((iterations++ & 1023) == 0) net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
             int index = queue.poll();
             if (workspace.frozen(index)) continue;          // 过期条目
             workspace.freeze(index);

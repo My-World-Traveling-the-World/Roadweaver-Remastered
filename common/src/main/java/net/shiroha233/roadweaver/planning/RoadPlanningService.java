@@ -79,14 +79,12 @@ public final class RoadPlanningService {
                 if (planned.isEmpty()) continue;
                 List<BlockPos> path = planned.get();
                 if (path.size() < 2) continue;
-                boolean tail = conn.to() != null
-                        && conn.to().getX() == ep.getX() && conn.to().getZ() == ep.getZ();
-                approaches.add(path, tail, point -> sampler.surfaceHeight(point.getX(), point.getZ()));
+                approaches.add(path, ep, point -> sampler.surfaceHeight(point.getX(), point.getZ()));
             }
             int[] shared = approaches.sharedProfile();
             if (shared != null) {
                 int agreed = shared[0];
-                UnknownEndpointHeightRegistry.preplan(entry.getKey(), agreed, shared);
+                UnknownEndpointHeightRegistry.forLevel(level).preplan(entry.getKey(), agreed, shared);
                 LOGGER.info("【未知端点预规划共享高度已确定】 " + "RoadWeaver unknown endpoint preplanned agreed height={} endpoint=({},{}) "
                                 + "incoming={} class={} windowLowest={} sharedStations={}",
                         agreed, ep.getX(), ep.getZ(), entry.getValue().size(),

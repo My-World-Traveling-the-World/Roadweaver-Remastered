@@ -38,7 +38,7 @@ public final class InitialGenerationCheckpointStore {
      * @param total     该阶段内的连接总数（未知为 0）
      */
     public record ResumePoint(String phaseName, int done, int total) {
-        /** 旧 schema 或无可信阶段信息时为 true —— 调用方应回退到「从头开始」。 */
+        /** 存在非空阶段名时返回true；旧schema或阶段缺失时返回false，由调用方从头检查。 */
         public boolean hasPhase() {
             return phaseName != null && !phaseName.isBlank();
         }
