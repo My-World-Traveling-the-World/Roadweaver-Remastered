@@ -1,51 +1,30 @@
 /* 文件职责：铺设道路段的基础路面。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
-import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 
 
-import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.SlabType;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.config.ModConfig;
-import net.shiroha233.roadweaver.config.PresetService;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.decoration.system.SurfacePlacementUtil;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 
-import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
-import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelClearLedger;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 
 /**
  * 路面铺设器
  */
 public final class SegmentPaver {
-    private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    private static final AtomicLong UNSUPPORTED_STATIONS = new AtomicLong();
-    /** 路肩支撑数量仅作诊断，路肩当前有意关闭，不能因计数为零自动启用。 */
-    private static final AtomicLong SHOULDER_SUPPORTS = new AtomicLong();
-    /**
-     * 0.9.033：保留与定稿铺面完全匹配的受保护路基列数（O-14「单列保护漏单格洞」的取证计数）。
-     *
-     * <p>2026-11-13：读它的 getter {@code pavedOverProtectedRoadbed()} 全仓无人调用，已删。
-     * 计数器本身保留 —— 它还在给日志做节流（{@code paved <= 8 || paved % 64 == 0}）。</p>
-     */
-    private static final AtomicLong PAVED_OVER_PROTECTED_ROADBED = new AtomicLong();
     private SegmentPaver() {}
 
     /** 一列路的三种处置；抽成纯枚举是为了让优先级能被单测钉住。 */
@@ -133,12 +112,7 @@ public final class SegmentPaver {
                 materials, slabMaterials, random, cfg, null);
     }
 
-    /**
-     * T-24: 带施工拒绝收集器的变体。refusalOut(可为 null)在站点被
-     * fill-too-deep / protected-* 终态性原因拒绝时记录 segmentIndex -> reason,
-     * 供 PathFeature 把连续失败站落为施工期 PROTECTED_GAP 并原位替换道路,
-     * 使该 chunk 按完成处理而不再进入 1-5 秒重试循环。
-     */
+    /** 拒建原因按站交回区块事务，供缺口结算与后续补建使用。 */
     public static boolean paveSegment(WorldGenLevel world,
             RoadData road,
             RoadSegmentPlacement seg,
@@ -156,16 +130,7 @@ public final class SegmentPaver {
                 materials, slabMaterials, random, cfg, refusalOut, false);
     }
 
-    /**
-     * 0.9.065：{@code openCutStation = true} 表示这一站被 {@link RoadTunnelBuilder} 判成
-     * <b>洞口明挖段</b>（span 两端 Mouth / 端点洞口 / 头顶没岩石的那几站）。处置分两档：
-     * <ul>
-     *   <li>洞身站（隧道站且不是明挖段）：{@link AboveColumnClearer#clearTunnelBoreHeadroom}
-     *       只清洞身净空，绝不越过洞顶向上清；</li>
-     *   <li>洞口明挖站 / 普通路段：仍走 7 参 {@code clearAboveColumn}（含凸起削平），
-     *       行为与 0.9.064 逐格一致。</li>
-     * </ul>
-     */
+    /** 明挖洞口采用开放净空清理，覆土洞身按计划高度保留洞顶。 */
     public static boolean paveSegment(WorldGenLevel world,
             RoadData road,
             RoadSegmentPlacement seg,
@@ -226,246 +191,9 @@ public final class SegmentPaver {
             List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
             ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean tunnelPavement,
             java.util.function.Predicate<BlockPos> wallProtection, ChunkPos currentChunk) {
-        List<BlockPos> positions = seg.positions();
-        if (positions.isEmpty()) return true;
-        if (grade == null || grade.heights().length != positions.size()) return false;
-        if (positions.stream().noneMatch(pos -> ConstructionChunkBounds.contains(currentChunk, pos))) return true;
-        for (var position : positions) {
-            ConstructionChunkBounds.requireAvailable(world, currentChunk, position, segmentIndex);
-            if (currentChunk != null) for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
-                ConstructionChunkBounds.requireAvailable(world, currentChunk, position.relative(side), segmentIndex);
-            }
-        }
-
-        int[] heights = grade.heights();
-        // 保高标记还包含旱岸引道。跨越本体跳过切填，避免把干沟和水道填死。
-        var spans = road == null ? null : ConstructionSpanMasks.of(road, cfg.bridgeRampSegments());
-        boolean directCrossing = spans != null && spans.directCrossingAt(segmentIndex);
-        var diagonal = spans == null ? null : DiagonalPavement.transition(positions, segmentIndex, centers,
-                targetY, spans, grade.preserveTunnelGrade(), tunnelPavement);
-        // 自然路按落列群系取半砖，存档的全路材料列表可以为空。
-        boolean halfStepPaving = (!grade.preserveTunnelGrade() || tunnelPavement)
-                && (roadType == 1 || slabMaterials != null && !slabMaterials.isEmpty());
-        if (diagonal != null && !grade.preserveTunnelGrade()) {
-            // 普通填挖用逐列高度，终验据同一算法检查新体积。隧道沿用原整数断面。
-            for (int i = 0; i < heights.length; i++) {
-                if (diagonal[i] != DiagonalPavement.UNCHANGED) heights[i] = DiagonalPavement.pavingHeight(diagonal[i]);
-            }
-        }
-        // 即使线路定稿时区块尚未生成，也不能在出现岩浆后落下铺面并把切片记成竣工。
-        int fluidCheckHeight = grade.preserveTunnelGrade() ? cfg.tunnelClearHeight() : cfg.roadClearHeight();
-        for (int i = 0; i < positions.size(); i++) {
-            BlockPos surface = positions.get(i).atY(heights[i]);
-            if (wallProtection.test(surface)) continue;
-            BlockPos fluid = RoadFluidClearance.firstHazard(world, surface, fluidCheckHeight);
-            if (fluid != null) {
-                logSkippedStation(road, segmentIndex, RoadFluidClearance.REFUSAL, fluid, 0);
-                if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.REFUSAL);
-                return false;
-            }
-            if (!grade.preserveTunnelGrade()) {
-                var water = RoadFluidClearance.firstSurfaceWater(world, surface, fluidCheckHeight);
-                if (water != null) {
-                    logSkippedStation(road, segmentIndex, RoadFluidClearance.WATER_REFUSAL, water, 0);
-                    if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.WATER_REFUSAL);
-                    return false;
-                }
-            }
-        }
-        // 0.9.065：洞身段禁止向上清空（岩体就是顶）；洞口明挖段与普通路段不受影响。
-        boolean tunnelBody = tunnelBodyStation(grade.preserveTunnelGrade(), openCutStation);
-        int[] tunnelSpan = grade.preserveTunnelGrade()
-                ? PlannedSectionBuilder.tunnelScope(road, centers, segmentIndex) : null;
-        TunnelClearLedger.Scope tunnelScope = tunnelSpan == null
-                ? null : new TunnelClearLedger.Scope(tunnelSpan[0], tunnelSpan[1]);
-        if (tunnelBody) TunnelClearLedger.noteBodyStation(tunnelScope);
-        if (!grade.preserveTunnelGrade() && !directCrossing
-                && (road != null || !grade.preserveCrossingGrade())) {
-            int clearHeight = cfg.roadClearHeight();
-            for (int i = 0; i < positions.size(); i++) {
-                BlockPos widthBlock = positions.get(i);
-                BlockPos surface = new BlockPos(widthBlock.getX(), heights[i], widthBlock.getZ());
-                if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, surface, road)
-                        || WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, surface.below(), road)) {
-                    continue;
-                }
-                AboveColumnClearer.ClearanceCheck clearance = AboveColumnClearer.checkAboveColumn(
-                        world, surface, road, clearHeight, true);
-                if (!clearance.ready()) {
-                    logSkippedStation(road, segmentIndex, clearance.reason(), clearance.position(), 0);
-                    if (refusalOut != null) refusalOut.put(segmentIndex, clearance.reason());
-                    return false;
-                }
-            }
-            RoadConstructionSafety.GradePreparation preparation =
-                    RoadConstructionSafety.prepareRoadGrade(
-                            world, road, seg.middlePos(), positions, heights, grade.terrain(), currentChunk);
-            if (!preparation.ready()) {
-                logSkippedStation(road, segmentIndex, preparation.reason(),
-                        preparation.position(), preparation.depth());
-                if (refusalOut != null) refusalOut.put(segmentIndex, preparation.reason());
-                // 规划后地形变化若仍造成过深填方，应返回真实施工失败，保证完工账与实际铺面一致。
-
-                if ("fill-too-deep".equals(preparation.reason())
-                        || "fill-too-deep-center".equals(preparation.reason())) {
-                    LOGGER.warn("【地形施工深度不安全，拒绝该缺口】 " + "RoadWeaver rejected terrain construction gap road={} segment={} pos={} depth={}",
-                            road != null && road.hasOwnerPair()
-                                    ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown",
-                            segmentIndex, preparation.position(), preparation.depth());
-                    return false;
-                }
-                return false;
-            }
-        }
-        Map<ResourceLocation, NaturalMaterials> naturalMaterials = roadType == 1 ? new HashMap<>() : Map.of();
-        int tunnelTransitions = 0, firstTunnelTransition = -1;
-        boolean protectedColumnsSkipped = false;
-
-        for (int i = 0; i < positions.size(); i++) {
-            BlockPos widthBlock = positions.get(i);
-            if (!ConstructionChunkBounds.contains(currentChunk, widthBlock)) continue;
-            int y = heights[i];
-            BlockPos pos = new BlockPos(widthBlock.getX(), y, widthBlock.getZ());
-            // 墙拥有整列，必须先于“只补路面”判断；下层写块守卫覆盖不到这条直接写入分支。
-            if (wallProtection.test(pos)) {
-                protectedColumnsSkipped = true;
-                if (refusalOut != null) refusalOut.putIfAbsent(segmentIndex, "protected-column:great-wall");
-                LOGGER.info("【长城保护列未铺，保留现场并交回缺口结算】 [ROAD-PROTECTED-COLUMN] road={} segment={} pos={} reason=great-wall",
-                        road != null && road.hasOwnerPair()
-                                ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown", segmentIndex, pos);
-                continue;
-            }
-
-            // 规划处理整路碰撞，此处逐块保护方块实体、巨树和保护材料，供重铺时兜底。
-
-            //
-            // 0.9.033（O-14）：原来把「路面格受保护」与「路面**下一格**受保护」并成一个
-            // 条件、两种都 continue —— 路面下只要有一个方块实体（isProtectedState 覆盖
-            // hasBlockEntity），这一列路面就被整格跳过，而左右邻列照常铺，驾驶面上留下
-            // 1×1 的坑。判定与处置见 classifyProtectedColumn。
-            ColumnAction columnAction = classifyProtectedColumn(
-                    RoadConstructionSafety.isProtectedPreparedBlock(world, pos, road),
-                    RoadConstructionSafety.isProtectedPreparedBlock(world, pos.below(), road));
-            if (columnAction == ColumnAction.SKIP) {
-                protectedColumnsSkipped = true;
-                if (refusalOut != null) refusalOut.putIfAbsent(segmentIndex, "protected-column:surface");
-                LOGGER.info("【施工列受保护，保留现场并记录未铺列】 [ROAD-PROTECTED-COLUMN] road={} segment={} pos={} block={} locationProtected={}",
-                        road != null && road.hasOwnerPair()
-                                ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown",
-                        segmentIndex, pos, world.getBlockState(pos),
-                        RoadConstructionSafety.isProtectedPreparedLocation(world, pos, road));
-                continue;
-            }
-
-            List<BlockState> baseMats;
-            List<BlockState> slabs;
-            if (roadType == 1) {
-                ResourceLocation biomeId = world.getBiome(pos).unwrapKey().map(key -> key.location()).orElse(null);
-                NaturalMaterials selected = naturalMaterials.computeIfAbsent(
-                        biomeId, ignored -> resolveNaturalMaterials(world, pos, biomeId));
-                baseMats = selected.base();
-                slabs = selected.slabs();
-            } else if (materials != null && !materials.isEmpty()) {
-                baseMats = materials;
-                slabs = slabMaterials;
-            } else {
-                baseMats = List.of();
-                slabs = List.of();
-            }
-
-            int diagonalY = diagonal == null ? DiagonalPavement.UNCHANGED : diagonal[i];
-            // 洞内整数断面保持原位，半砖可在原路基格或其上方，二者均在已验收洞体内。
-            if (tunnelPavement && diagonalY != DiagonalPavement.UNCHANGED) {
-                if (firstTunnelTransition < 0) firstTunnelTransition = i;
-                tunnelTransitions++;
-            }
-            boolean slabTransition = halfStepPaving && (road == null ? grade.slabTransition()
-                    : isHalfStepColumn(road, spans, centers, targetY, segmentIndex, widthBlock, y));
-            var pavement = pavementShape(diagonalY, y, slabTransition);
-            if (!baseMats.isEmpty()) {
-                int clearHeight = grade.preserveTunnelGrade() ? cfg.tunnelClearHeight() : cfg.roadClearHeight();
-                if (columnAction == ColumnAction.PAVE_SURFACE_ONLY) {
-                    // 既有路基必须已经是定稿铺面。向上另铺整砖会把这一列抬高一格，
-                    // 还会让规划体积和竣工台账漏掉真实凸台，因此不匹配时只留缺口。
-                    if (!protectedRoadbedFits(world.getBlockState(pos.below()), baseMats, slabs, pavement.baseSlab())) {
-                        protectedColumnsSkipped = true;
-                        if (refusalOut != null) refusalOut.putIfAbsent(segmentIndex, "protected-column:roadbed");
-                        LOGGER.info("【受保护路基与定稿铺面不符，保留缺口】 [ROAD-PROTECTED-COLUMN] road={} segment={} pos={}",
-                                road != null && road.hasOwnerPair()
-                                        ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown", segmentIndex, pos.below());
-                        continue;
-                    }
-                    if (tunnelBody) {
-                        AboveColumnClearer.clearTunnelBoreHeadroom(world, pos, cfg, road, clearHeight);
-                    } else {
-                        AboveColumnClearer.clearAboveColumn(world, pos, cfg, road, clearHeight);
-                    }
-                    noteClear(tunnelScope, tunnelBody);
-                    long paved = PAVED_OVER_PROTECTED_ROADBED.incrementAndGet();
-                    if (paved <= 8 || paved % 64 == 0) {
-                        LOGGER.info("【受保护既有铺面符合定稿，已保留】 road={} segment={} pos={} count={}",
-                                road != null && road.hasOwnerPair()
-                                        ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown",
-                                segmentIndex, pos.below(), paved);
-                    }
-                } else {
-                    // 半格列直接换铺面格材质，继续走正常保护和净空检查。洞口不可迁移原铺面格。
-                    List<BlockState> pavingMats = baseMats;
-                    if (pavement.baseSlab() && slabs != null && !slabs.isEmpty()) {
-                        var slab = slabs.get(random.nextInt(slabs.size()));
-                        if (slab.getBlock() instanceof SlabBlock) {
-                            pavingMats = List.of(slab.setValue(SlabBlock.TYPE, SlabType.BOTTOM));
-                        }
-                    }
-                    SurfacePlacementUtil.placeOnSurface(world, pos, pavingMats, roadType, random, cfg, road, clearHeight,
-                            !grade.preserveTunnelGrade(), tunnelBody);
-                    noteClear(tunnelScope, tunnelBody);
-                }
-                // 仅用道路材质支撑下方有实地的一格空腔，消除悬空薄边，避免向河道或长坡扩展填方。
-
-                BlockPos under = pos.below(2);
-                if (columnAction == ColumnAction.PAVE_NORMAL && !directCrossing && !grade.preserveTunnelGrade()
-                        && world.getBlockState(pos.below()).blocksMotion()
-                        && world.getBlockState(under).isAir()
-                        && world.getBlockState(under.below()).blocksMotion()
-                        && !wallProtection.test(under)
-                        && !RoadConstructionSafety.isProtectedPreparedBlock(world, under, road)) {
-                    world.setBlock(under, baseMats.get(random.nextInt(baseMats.size())), 3);
-                    long supports = SHOULDER_SUPPORTS.incrementAndGet();
-                    if (supports <= 16 || supports % 256 == 0) {
-                        LOGGER.debug("【道路边缘已补充支撑】 " + "RoadWeaver supported a road lip segment={} pos={} count={}",
-                                segmentIndex, under, supports);
-                    }
-                }
-            }
-
-            // 匹配的既有路基保留原位，半砖仍按定稿的同一零点放置。
-            if (!baseMats.isEmpty() && slabs != null && !slabs.isEmpty()) {
-                // 隧道保留逐列整数断面。只在低站自己的高度加半砖，避免已插值到高侧的列再抬半格。
-                if (pavement.upperSlab()
-                        && !wallProtection.test(pos) && (!tunnelPavement || world.isEmptyBlock(pos))) {
-                    BlockState slabState = slabs.get(random.nextInt(slabs.size()));
-                    if (slabState.getBlock() instanceof SlabBlock) {
-                        slabState = slabState.setValue(SlabBlock.TYPE, SlabType.BOTTOM);
-                    }
-                    world.setBlock(pos, slabState, 3);
-                }
-            }
-        }
-        if (tunnelTransitions > 0) {
-            LOGGER.info("【洞内稀疏斜坡采用定稿半格方案】 [ROAD-TUNNEL-GRADE] road={} segment={} columns={} first={} halfY={}",
-                    road.hasOwnerPair() ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown",
-                    segmentIndex, tunnelTransitions, positions.get(firstTunnelTransition).atY(heights[firstTunnelTransition]),
-                    diagonal[firstTunnelTransition]);
-        }
-        // 路肩扩展保持关闭，按规划路幅铺筑，避免陡地两侧出现平行挖填条带。
-
-        // 0.9.065：一段隧道一行 —— 在它的最后一站铺完之后打 [TUNNEL-CLEAR]。
-        if (tunnelScope != null && segmentIndex >= tunnelScope.spanLast()) {
-            TunnelClearLedger.report(tunnelScope);
-        }
-        // 先建完同站其它安全列，再让区块事务持久化受影响站的缺口，不能把跳列吞成整幅竣工。
-        return !protectedColumnsSkipped;
+        return new SegmentPavingWork(world, road, centers, targetY, cfg, random,
+                new PavingMaterials(roadType, materials, slabMaterials), wallProtection, currentChunk, refusalOut)
+                .pave(seg, segmentIndex, grade, openCutStation, tunnelPavement);
     }
 
     /** 只保留真实材质及半砖形状相符的既有底层，禁止用受保护实体方块冒充定稿铺面。 */
@@ -556,9 +284,9 @@ public final class SegmentPaver {
         if (state.isAir() || !state.getFluidState().isEmpty()) return false;
         var position = cell.materialPosition();
         var material = road.roadType() == 1
-                ? resolveNaturalMaterials(world, position,
+                ? PavingMaterials.forBiome(world, position,
                         world.getBiome(position).unwrapKey().map(key -> key.location()).orElse(null))
-                : new NaturalMaterials(road.materials(), road.slabMaterials());
+                : new PavingMaterials.Selection(road.materials(), road.slabMaterials());
         if (cell.material() == PavementMaterial.BASE || cell.material() == PavementMaterial.BASE_FALLBACK) {
             if (cell.material() == PavementMaterial.BASE_FALLBACK && material.slabs() != null && !material.slabs().isEmpty()
                     && material.slabs().stream().allMatch(s -> s.getBlock() instanceof SlabBlock)) return false;
@@ -575,9 +303,9 @@ public final class SegmentPaver {
         });
     }
 
-    private record PavementShape(boolean baseSlab, boolean upperSlab) {}
+    record PavementShape(boolean baseSlab, boolean upperSlab) {}
 
-    private static PavementShape pavementShape(int halfY, int y, boolean slabTransition) {
+    static PavementShape pavementShape(int halfY, int y, boolean slabTransition) {
         boolean half = halfY != DiagonalPavement.UNCHANGED && (halfY & 1) != 0;
         return new PavementShape(half && y == DiagonalPavement.pavingHeight(halfY),
                 halfY == DiagonalPavement.UNCHANGED && slabTransition
@@ -599,7 +327,7 @@ public final class SegmentPaver {
                 column.getX(), column.getZ(), centers, targetY, index, 2);
     }
 
-    private static boolean isHalfStepColumn(RoadData road, ConstructionSpanMasks.Masks spans,
+    static boolean isHalfStepColumn(RoadData road, ConstructionSpanMasks.Masks spans,
             List<BlockPos> centers, int[] profile, int station, BlockPos column, int surfaceY) {
         int owner = station;
         long nearest = Long.MAX_VALUE;
@@ -642,33 +370,9 @@ public final class SegmentPaver {
                 pos.getX(), pos.getY(), pos.getZ());
     }
 
-    /**
-     * 0.9.065：洞身段判定 —— 隧道站（{@code preserveTunnelGrade}）且不是洞口明挖段。
-     * 抽成纯函数，让「洞身 / 明挖 / 普通」三档能被单测钉住，而不是埋在施工流程里。
-     */
+    /** 保留隧道断面且当前站属于覆土核心时，使用洞身净空规则。 */
     public static boolean tunnelBodyStation(boolean preserveTunnelGrade, boolean openCutStation) {
         return preserveTunnelGrade && !openCutStation;
-    }
-
-    /** 0.9.065：[TUNNEL-CLEAR] 台账记一列路面（洞身列 = 跳过向上清空，明挖列 = 照常清空）。 */
-    private static void noteClear(TunnelClearLedger.Scope scope, boolean tunnelBody) {
-        if (scope == null) return;
-        if (tunnelBody) {
-            TunnelClearLedger.noteSkippedClear(scope, 1);
-        } else {
-            TunnelClearLedger.notePortalClear(scope, 1);
-        }
-    }
-
-    private static void logSkippedStation(RoadData road, int segmentIndex,
-            String reason, BlockPos position, int depth) {
-        long count = UNSUPPORTED_STATIONS.incrementAndGet();
-        if (count <= 16 || count % 128 == 0) {
-            LOGGER.warn("【普通道路站点不安全，本次跳过】 " + "RoadWeaver skipped unsafe ordinary road station road={} segment={} reason={} pos={} depth={} count={}",
-                    road != null && road.hasOwnerPair()
-                            ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown",
-                    segmentIndex, reason, position, depth, count);
-        }
     }
 
     private static int neighborSurfaceY(int[] targetY, int index, int fallback) {
@@ -677,24 +381,6 @@ public final class SegmentPaver {
         }
         // 落块沿用定稿标高，邻站也使用同一口径才不会漏掉半格接坡。
         return targetY[index];
-    }
-
-    private static NaturalMaterials resolveNaturalMaterials(WorldGenLevel world,
-                                                             BlockPos pos,
-                                                             ResourceLocation biomeId) {
-        PresetService.PresetDef preset = PresetService.findNaturalPresetForBiome(biomeId);
-        if (preset != null) {
-            return new NaturalMaterials(
-                    PresetService.toBlockStatesFromIdsAllowEmpty(preset.materials()),
-                    PresetService.toBlockStatesFromIdsAllowEmpty(preset.slabMaterials()));
-        }
-        return new NaturalMaterials(
-                net.shiroha233.roadweaver.decoration.material.BiomeRoadMaterialSelector
-                        .forBiome(world, pos),
-                List.of());
-    }
-
-    private record NaturalMaterials(List<BlockState> base, List<BlockState> slabs) {
     }
 
     public record SegmentGrade(int[] heights,
