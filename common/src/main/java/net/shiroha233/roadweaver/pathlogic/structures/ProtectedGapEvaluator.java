@@ -102,7 +102,7 @@ public final class ProtectedGapEvaluator {
         return crossings;
     }
 
-    /** 判断保护缺口是否全部位于端点接入范围。 */
+    /** 保护跨度的最近边界落在道路端点邻域时，按端点接入缺口处理。 */
     public static boolean hasOnlyEndpointProtectedGaps(ServerLevel level,
                                                         StructureConnection connection,
                                                         RoadData road) {
@@ -115,11 +115,6 @@ public final class ProtectedGapEvaluator {
         if (first == null || last == null) return false;
         return endpointOnlyProtectedGapPattern(
                 List.of(first, last), road.spans());
-    }
-
-    static boolean endpointOnlyProtectedGapPatternForTest(List<BlockPos> endpoints,
-                                                           List<RoadSpan> spans) {
-        return endpointOnlyProtectedGapPattern(endpoints, spans);
     }
 
     static boolean endpointOnlyProtectedGapPattern(List<BlockPos> endpoints,

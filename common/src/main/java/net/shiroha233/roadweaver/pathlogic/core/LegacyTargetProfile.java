@@ -82,7 +82,16 @@ final class LegacyTargetProfile {
     /** 端点锁是独立契约，旧模式每次后处理仍按原顺序重座入口坡道。 */
     record BoundaryLocks(boolean structureGradesLocked, boolean startVillage, boolean endVillage,
                          boolean startUnknown, boolean endUnknown, int[] startSharedProfile,
-                         int[] endSharedProfile, int startBoundary, int endBoundary) {}
+                         int[] endSharedProfile, int startBoundary, int endBoundary) {
+        boolean[] pinnedMask(int stations) {
+            boolean[] mask = new boolean[stations];
+            if (structureGradesLocked) {
+                if (startVillage || startUnknown || startSharedProfile != null) mask[0] = true;
+                if (endVillage || endUnknown || endSharedProfile != null) mask[stations - 1] = true;
+            }
+            return mask;
+        }
+    }
     /** 世界读写留在门面；此处只规定与剖面变换的交错顺序。 */
     interface WorldPasses {
         void crossing(int[] profile);

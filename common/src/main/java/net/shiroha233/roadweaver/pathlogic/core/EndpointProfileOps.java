@@ -4,6 +4,9 @@ package net.shiroha233.roadweaver.pathlogic.core;
 import java.util.*;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -13,18 +16,7 @@ import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer;
 import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 
-/**
- * 端点剖面。
- *
- * <h2>它在收什么口</h2>
- * <p>路的两个端点必须落到目标高度上，而落法有两种：**单侧让坡**（只改一侧）
- * 与**共用接近剖面**（两侧一起改，用于交汇）。选错会让端点出现明显折角。</p>
- *
- * <h2>★ 「优先挖」与「优先填」的区别</h2>
- * <p>同样要降 3 格，挖是把高点削掉、填是把低点垫起。山坡上挖便宜，
- * 水边填会灌水，所以两者不能混用。</p>
- *
- */
+/** 根据结构边界、未知端点共享剖面和主路接点，协调单侧接坡与锁高。 */
 public final class EndpointProfileOps {
     /** 村界换口仍由原端点约束驱动，编排只负责交付当次候选。 */
     static void tryVillageApproaches(Road owner, boolean automatic, List<RoadSegmentPlacement> segments, int width,
@@ -55,6 +47,75 @@ public final class EndpointProfileOps {
         if (selected == segments) {
             VillageDryApproach.tryEnd(segments, !fromStart, width, otherVillage, water, accurate::surfaceHeight, accept);
         }
+    }
+
+    /** 先按实际结构交界与已发布主路锁高，再把相同边界交给各类剖面求解。 */
+    static LegacyTargetProfile.BoundaryLocks lockBoundaries(ServerLevel level, StructureConnection connection,
+            AccurateHeightSampler accurate, List<BlockPos> centers, int[] terrainY, int[] smoothed) {
+        boolean structureGradesLocked = false;
+        boolean startVillage = false;
+        boolean endVillage = false;
+        boolean startUnknown = false;
+        boolean endUnknown = false;
+        int[] startSharedProfile = null;
+        int[] endSharedProfile = null;
+        int startBoundary = terrainY.length == 0 ? 0 : terrainY[0];
+        int endBoundary = terrainY.length == 0 ? 0 : terrainY[terrainY.length - 1];
+        if (connection != null && smoothed.length >= 2) {
+            // 村庄、出生点和已命名结构按实际交界站点的地面锁高，避免结构中心屋顶被当成接路高度；未知端点另行协商，普通路口保持连续坡度。
+
+            BlockPos startCross = boundaryCrossingAnchor(centers, connection.from(), true);
+            BlockPos endCross = boundaryCrossingAnchor(centers, connection.to(), false);
+            startUnknown = RoadSpanProfileOps.isUnknownStructureEndpoint(level, connection, true);
+            endUnknown = RoadSpanProfileOps.isUnknownStructureEndpoint(level, connection, false);
+            startVillage = RoadSpanProfileOps.isSharedElevationEndpoint(level, connection, true);
+            endVillage = RoadSpanProfileOps.isSharedElevationEndpoint(level, connection, false);
+            if (startUnknown) {
+                startSharedProfile = UnknownEndpointHeightRegistry.forLevel(level).lockedProfile(
+                        PlanningUtils.pos2dKey(connection.from()));
+                if (startSharedProfile != null && startSharedProfile.length > 0) {
+                    startBoundary = startSharedProfile[0];
+                    applySharedApproachProfile(smoothed, 0, startSharedProfile);
+                } else {
+                    startBoundary = UnknownEndpointHeightRegistry.forLevel(level).lockedHeight(
+                            PlanningUtils.pos2dKey(connection.from()),
+                            crossingPreciseHeight(accurate, startCross, terrainY[0]),
+                            smoothed, 0);
+                    applyPreferCutBoundaryGrade(smoothed, 0, startBoundary);
+                }
+            } else if (startVillage) {
+                startBoundary = crossingPreciseHeight(accurate, startCross, terrainY[0]);
+                applySingleBoundaryGrade(smoothed, 0, startBoundary);
+            }
+            var junction = TargetYComputation.plannedJunctionEnd(level, connection);
+            if (junction != null) {
+                // 支路只能在主路发布的标高交接，纵断面从接点向村口分配坡长。
+                endBoundary = junction.getY();
+                endVillage = true;
+                endUnknown = false;
+                applySingleBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
+            } else if (endUnknown) {
+                endSharedProfile = UnknownEndpointHeightRegistry.forLevel(level).lockedProfile(
+                        PlanningUtils.pos2dKey(connection.to()));
+                if (endSharedProfile != null && endSharedProfile.length > 0) {
+                    endBoundary = endSharedProfile[0];
+                    applySharedApproachProfile(smoothed, smoothed.length - 1, endSharedProfile);
+                } else {
+                    endBoundary = UnknownEndpointHeightRegistry.forLevel(level).lockedHeight(
+                            PlanningUtils.pos2dKey(connection.to()),
+                            crossingPreciseHeight(accurate, endCross, terrainY[terrainY.length - 1]),
+                            smoothed, smoothed.length - 1);
+                    applyPreferCutBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
+                }
+            } else if (endVillage) {
+                endBoundary = crossingPreciseHeight(accurate, endCross, terrainY[terrainY.length - 1]);
+                applySingleBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
+            }
+            structureGradesLocked = startVillage || endVillage || startUnknown || endUnknown;
+        }
+        return new LegacyTargetProfile.BoundaryLocks(structureGradesLocked,
+                startVillage, endVillage, startUnknown, endUnknown,
+                startSharedProfile, endSharedProfile, startBoundary, endBoundary);
     }
 
     public static void logEndpointProfile(String stage,

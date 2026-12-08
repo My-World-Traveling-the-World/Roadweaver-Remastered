@@ -21,14 +21,12 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
-import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
 import net.shiroha233.roadweaver.pathlogic.profile.ExistingRoadProbe;
 import net.shiroha233.roadweaver.pathlogic.profile.GroundBanSources;
 import net.shiroha233.roadweaver.pathlogic.profile.ModeDpBridge;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileAbObserver;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileTerrainRecorder;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 
 /**
@@ -105,7 +103,7 @@ public final class TargetYComputation {
         }
 
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
-        // 输入组装只搬读边界；旧跨度crossing及后续模式编排保持原样。
+        // 中心地面、路幅支撑和平均高度来自同一批精确采样。
         var inputs = TargetTerrainInputs.sample(segments, centers, Math.max(0, cfg.averagingRadius()),
                 accurate::samplePositions, accurate::surfaceHeight,
                 center -> center == null ? level.getMinBuildHeight()
@@ -121,83 +119,14 @@ public final class TargetYComputation {
                 base, terrainY, footprintSupport, isCrossing,
                 cfg.slopeLimitEnabled(), cfg.maxSlopeStepPerTwoSegments(),
                 RouteProfileTendency.effectiveMode(connection));
-        // 先锁定真实结构边界高度，再选择隧道锚点，防止后续端点改高切断洞口。
-
-        boolean structureGradesLocked = false;
-        boolean startVillage = false;
-        boolean endVillage = false;
-        boolean startUnknown = false;
-        boolean endUnknown = false;
-        int[] startSharedProfile = null;
-        int[] endSharedProfile = null;
-        int startBoundary = terrainY.length == 0 ? 0 : terrainY[0];
-        int endBoundary = terrainY.length == 0 ? 0 : terrainY[terrainY.length - 1];
-        if (connection != null && smoothed.length >= 2) {
-            // 村庄、出生点和已命名结构按实际交界站点的地面锁高，避免结构中心屋顶被当成接路高度；未知端点另行协商，普通路口保持连续坡度。
-
-            BlockPos startCross = EndpointProfileOps.boundaryCrossingAnchor(centers, connection.from(), true);
-            BlockPos endCross = EndpointProfileOps.boundaryCrossingAnchor(centers, connection.to(), false);
-            startUnknown = RoadSpanProfileOps.isUnknownStructureEndpoint(level, connection, true);
-            endUnknown = RoadSpanProfileOps.isUnknownStructureEndpoint(level, connection, false);
-            startVillage = RoadSpanProfileOps.isSharedElevationEndpoint(level, connection, true);
-            endVillage = RoadSpanProfileOps.isSharedElevationEndpoint(level, connection, false);
-            if (startUnknown) {
-                startSharedProfile = UnknownEndpointHeightRegistry.forLevel(level).lockedProfile(
-                        PlanningUtils.pos2dKey(connection.from()));
-                if (startSharedProfile != null && startSharedProfile.length > 0) {
-                    startBoundary = startSharedProfile[0];
-                    EndpointProfileOps.applySharedApproachProfile(smoothed, 0, startSharedProfile);
-                } else {
-                    startBoundary = UnknownEndpointHeightRegistry.forLevel(level).lockedHeight(
-                            PlanningUtils.pos2dKey(connection.from()),
-                            EndpointProfileOps.crossingPreciseHeight(accurate, startCross, terrainY[0]),
-                            smoothed, 0);
-                    EndpointProfileOps.applyPreferCutBoundaryGrade(smoothed, 0, startBoundary);
-                }
-            } else if (startVillage) {
-                startBoundary = EndpointProfileOps.crossingPreciseHeight(accurate, startCross, terrainY[0]);
-                EndpointProfileOps.applySingleBoundaryGrade(smoothed, 0, startBoundary);
-            }
-            var junction = plannedJunctionEnd(level, connection);
-            if (junction != null) {
-                // 支路只能在主路发布的标高交接，纵断面从接点向村口分配坡长。
-                endBoundary = junction.getY();
-                endVillage = true;
-                endUnknown = false;
-                EndpointProfileOps.applySingleBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
-            } else if (endUnknown) {
-                endSharedProfile = UnknownEndpointHeightRegistry.forLevel(level).lockedProfile(
-                        PlanningUtils.pos2dKey(connection.to()));
-                if (endSharedProfile != null && endSharedProfile.length > 0) {
-                    endBoundary = endSharedProfile[0];
-                    EndpointProfileOps.applySharedApproachProfile(smoothed, smoothed.length - 1, endSharedProfile);
-                } else {
-                    endBoundary = UnknownEndpointHeightRegistry.forLevel(level).lockedHeight(
-                            PlanningUtils.pos2dKey(connection.to()),
-                            EndpointProfileOps.crossingPreciseHeight(accurate, endCross, terrainY[terrainY.length - 1]),
-                            smoothed, smoothed.length - 1);
-                    EndpointProfileOps.applyPreferCutBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
-                }
-            } else if (endVillage) {
-                endBoundary = EndpointProfileOps.crossingPreciseHeight(accurate, endCross, terrainY[terrainY.length - 1]);
-                EndpointProfileOps.applySingleBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
-            }
-            structureGradesLocked = startVillage || endVillage || startUnknown || endUnknown;
-        }
+        // 先锁结构边界和已发布主路高度，再确定隧道核心与求坡输入。
+        var boundaryLocks = EndpointProfileOps.lockBoundaries(level, connection, accurate, centers, terrainY, smoothed);
+        int startBoundary = boundaryLocks.startBoundary();
+        int endBoundary = boundaryLocks.endBoundary();
         // 锁定的结构边界高度在后续求坡与隧道处理中保持固定，并作为接坡约束端。
 
-        boolean[] pinnedMask = new boolean[n];
-        if (structureGradesLocked) {
-            if (startVillage || startUnknown || startSharedProfile != null) pinnedMask[0] = true;
-            if (endVillage || endUnknown || endSharedProfile != null) pinnedMask[n - 1] = true;
-        }
-        // ── 2026-11-14（缺陷 C 第二步）：以下两块是**纯输入准备**，与旧 pass 无关，
-        //    上移到所有 pass 之前 —— 这样 DP 才可能在跑 pass 之前就拿到全部输入，
-        //    从而「DP 成功即跳过旧 pass」（去双跑）。纯移动，无行为变化。
-        //
-        // 隧道站掩码：只依赖 spans 与 centers，不读 smoothed。
-        // 仅压平同一隧道内孤立的一格凸点；普通台阶、桥面和跨水剖面按各自规则处理。
-
+        boolean[] pinnedMask = boundaryLocks.pinnedMask(n);
+        // 求解前准备覆土核心，桥涵与普通路面分别保留各自的高程约束。
         SurfaceGradeLimits gradeLimits = SurfaceGradeLimits.capture();
         // 洞口是开放施工区，不能把整条 TUNNEL（含两端）一律套上覆土上界。
         // 用精采后走廊的较低高程识别已有跨度的覆土核心，平滑地表仍可用于没有低位提示的站。
@@ -209,15 +138,8 @@ public final class TargetYComputation {
                 RoadSpanProfileOps.excavationMask(centers, spans == null ? List.of() : spans),
                 Math.max(1, gradeLimits.tunnelCoreOverburden()));
 
-        // 施工端的真实挖填上限。DP 与旧流水线必须用同一套窗口，否则 DP 会挖出
-        // 施工端直接拒收的深度（审计实测：24/12 实验窗口下约 0.3% 的站被判死）。
-        // ── 2026-11-14（缺陷 C 第三步）：先跑 DP，成功就**跳过整段旧 pass**。
-        //
-        // 改动前：旧 15 道 pass 无条件跑完 → 再用 DP 结果整条覆盖（双跑）。
-        // 改动后：DP 拿到全部输入（含上移的 tunnelMask / gradeLimits）后立刻求解；
-        // 普通窗口无解时先复核物理隧道与有界路堑；修复仍无解就明确失败。
-        // 只有显式保留模式或关闭坡限才返回 empty，不能把 DP 无解转交旧 pass。
-        // 求解拒绝也必须留下地形；原来在成功出口录制，现场失败路线恰好全部漏录。
+        // 显式DP模式在同一施工窗口内求坡，失败按其恢复流程处理。
+        // 记录本轮地形供失败重放，记录动作在求解前执行。
         ProfileTerrainRecorder.record(
                 connection == null ? "?" : connection.from() + "->" + connection.to(), terrainY, isBridge);
         java.util.Optional<int[]> dpProfile = java.util.Optional.empty();
@@ -225,9 +147,7 @@ public final class TargetYComputation {
             int[] proposalInitial = smoothed.clone();
             var proposalStations = new LegacyTargetProfile.Stations(centers, terrainY, isCrossing,
                     tunnelMask, pinnedMask, crossingRanges);
-            var proposalLocks = new LegacyTargetProfile.BoundaryLocks(structureGradesLocked,
-                    startVillage, endVillage, startUnknown, endUnknown,
-                    startSharedProfile, endSharedProfile, startBoundary, endBoundary);
+            var proposalLocks = boundaryLocks;
             var proposalSegments = List.copyOf(segments);
             var proposalSamples = Map.copyOf(footprintSamples);
             var proposalConfig = cfg.snapshot();
@@ -274,16 +194,14 @@ public final class TargetYComputation {
         }
         final int[] legacySnapshot;
         if (dpProfile.isPresent()) {
-            // DP 成功：不跑旧 pass。AB 观测器的 legacy 臂因此不存在（见下方 null 守卫）。
+            // 成功的DP剖面直接交付，legacy快照留空。
             smoothed = dpProfile.get();
             legacySnapshot = null;
         } else {
-            // 只对DP明确不适用的入口运行保留模式；DP不可行仍由新版约束回落处理。
+            // 默认旧模式及关闭坡限的入口由连续调坡流程处理。
             smoothed = LegacyTargetProfile.apply(smoothed,
                     new LegacyTargetProfile.Stations(centers, terrainY, isCrossing, tunnelMask, pinnedMask, crossingRanges),
-                    spans, cfg, new LegacyTargetProfile.BoundaryLocks(structureGradesLocked,
-                            startVillage, endVillage, startUnknown, endUnknown,
-                            startSharedProfile, endSharedProfile, startBoundary, endBoundary), connection,
+                    spans, cfg, boundaryLocks, connection,
                     new LegacyTargetProfile.WorldPasses() {
                         @Override
                         public void crossing(int[] profile) {
@@ -310,68 +228,12 @@ public final class TargetYComputation {
             legacySnapshot = smoothed.clone();
         }
 
-        // ── 剖面求解器模式分派（S7 第 1 级）──────────────────────────────
-        // 默认沿用旧版连续调坡，显式 -Droadweaver.profileSolver=dp 才启用 DP。
-        //
-        List<Integer> out = new ArrayList<>(n);
-        for (int v : smoothed) out.add(v);
-        // 记录残留的大站间高差和跨水边界断层，供定位桥头与交叉桥接缝。
-
-        int stepCount = 0;
-        for (int i = 1; i < n; i++) {
-            int delta = Math.abs(smoothed[i] - smoothed[i - 1]);
-            if (delta > 1 && !(isCrossing[i] && isCrossing[i - 1])) {
-                if (stepCount < 8) {
-                    BlockPos a = centers.get(i - 1);
-                    BlockPos b = centers.get(i);
-                    Road.LOGGER.info("【纵断面相邻站点高度突变】 " + "RoadWeaver profile height step idx={} delta={} pos=({},{})y{}->({},{})y{} inWaterSpan={}",
-                            i, delta,
-                            a.getX(), a.getZ(), smoothed[i - 1],
-                            b.getX(), b.getZ(), smoothed[i],
-                            isCrossing[i - 1] && isCrossing[i]);
-                }
-                stepCount++;
-            }
-        }
-        if (stepCount > 0) {
-            Road.LOGGER.info("【纵断面高度突变数量汇总】 " + "RoadWeaver profile height steps total={} stations={} connection={}->{}",
-                    stepCount, n,
-                    connection == null ? "?" : connection.from(),
-                    connection == null ? "?" : connection.to());
-        }
-        for (SpanRange range : crossingRanges) {
-            int before = Math.max(0, range.start() - 1);
-            int after = Math.min(n - 1, range.end() + 1);
-            int yBefore = smoothed[before];
-            int yStart = smoothed[range.start()];
-            int yEnd = smoothed[range.end()];
-            int yAfter = smoothed[after];
-            if (Math.abs(yStart - yBefore) > 1 || Math.abs(yAfter - yEnd) > 1) {
-                Road.LOGGER.info("【水域跨度与岸边存在高度跳变】 " + "RoadWeaver water-span boundary height jump range={}..{} "
-                                + "bankY=({}|{}) spanY=({}|{}) terrainY=({}|{}) connection={}->{}",
-                        range.start(), range.end(), yBefore, yAfter, yStart, yEnd,
-                        terrainY[before] + "|" + terrainY[after],
-                        terrainY[range.start()] + "|" + terrainY[range.end()],
-                        connection == null ? "?" : connection.from(),
-                        connection == null ? "?" : connection.to());
-            }
-        }
+        // 默认连续调坡，显式DP完成后在此统一转换返回值。
+        List<Integer> out = RoadSpanProfileOps.toIntegerList(smoothed);
+        TargetProfileDiagnostics.logHeightSteps(centers, terrainY, smoothed, isCrossing, crossingRanges, connection);
         EndpointProfileOps.logEndpointProfile("computeTargetY-exit", connection, smoothed, terrainY, n, startBoundary, endBoundary);
-        // ── 剖面 AB 双跑（只观察，不改变返回结果）──────────────────────────
-        // 旧流水线已经算出 smoothed。这里另外跑一次全局 DP 并把两者度量并排记下来，
-        // 用于回答「新解到底更好还是更差」——在此之前不允许切默认。
-        // 开关：-Droadweaver.profileAb=on（默认关闭，关闭时一次布尔判断就返回）。
-        //
-        // ★ 观测的第一臂必须是**旧流水线的真实输出**（legacySnapshot），不能是 smoothed ——
-        // 后者此时已经是 DP 的结果，两条臂都成 DP 就测不出任何东西（审计发现）。
-        // 窗口也必须与生产一致：旧代码用的是实验窗口 24/12，会让 DP 挖出施工端拒收的深度。
-        //
-        // ★ 坡度口径（2026-11-13 修正）：配置 maxSlopeStepPerTwoSegments 的语义是
-        // 「每**两**站最多升降 N 格」，必须原样传给二阶约束。曾经用 ceil(N/2) 折算成
-        // 「每站」是错的 —— 那允许「连续每站 +1」，三站升 3 格，比配置允许的多一倍，
-        // 于是 DP 拿「更陡」去换「更少土方」，AB 对比因此不公平。
-        // 2026-11-14（缺陷 C 第三步）：DP 成功时旧 pass 没跑，legacy 臂不存在 ——
-        // 此时**不做 AB 观测**（而不是拿 DP 自己的输出当 legacy 臂，那会让数据彻底失真）。
+        // 对照开关启用时使用真实旧剖面作为第一臂，挖填窗口与隔站坡限沿用本轮输入。
+        // DP直接成功的分支记录缺少旧剖面对照臂。
         if (legacySnapshot != null) {
             ProfileAbObserver.observe(legacySnapshot, terrainY, isCrossing,
                     gradeLimits.plainCut(), gradeLimits.plainFill(),

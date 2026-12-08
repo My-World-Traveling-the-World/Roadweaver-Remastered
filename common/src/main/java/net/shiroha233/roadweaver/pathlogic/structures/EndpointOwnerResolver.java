@@ -60,13 +60,6 @@ public final class EndpointOwnerResolver {
         return resolveEndpointOwnersFromInfos(connection, infos, boxes);
     }
 
-    static Set<StructureOwnerKey> resolveEndpointOwnersForTest(
-            StructureConnection connection,
-            List<StructureInfo> infos,
-            Collection<OwnedStructureBox> boxes) {
-        return resolveEndpointOwnersFromInfos(connection, infos, boxes);
-    }
-
     /** 已知命名结构/村庄端点由身份判定，不因当前快照尚未就绪而变成未知端点。 */
     public static boolean isKnownStructureEndpoint(ServerLevel level, StructureConnection connection, boolean from) {
         if (level == null || connection == null) return false;

@@ -38,11 +38,11 @@ public final class StructureAvoidanceServiceTest {
         StructureConnection connection = new StructureConnection(endpoint, new BlockPos(100, 64, 0));
 
         Set<StructureOwnerKey> inferred =
-                resolveEndpointOwnersForTest(connection, List.of(), List.of(box));
+                resolveEndpointOwnersFromInfos(connection, List.of(), List.of(box));
         require(inferred.contains(owner), "nearby verified endpoint building was not inferred");
 
         Set<StructureOwnerKey> exact =
-                resolveEndpointOwnersForTest(
+                resolveEndpointOwnersFromInfos(
                         connection, List.of(new StructureInfo(endpoint, "test:terminal")), List.of(box));
         require(exact.contains(owner), "known endpoint owner was not retained");
     }
@@ -53,7 +53,7 @@ public final class StructureAvoidanceServiceTest {
         StructureOwnerKey farOwner =
                 new StructureOwnerKey(12L, "test:far");
         Set<StructureOwnerKey> far =
-                resolveEndpointOwnersForTest(
+                resolveEndpointOwnersFromInfos(
                         connection, List.of(), List.of(box(farOwner, 20, 0, 24, 1)));
         require(far.isEmpty(), "far building was incorrectly inferred as endpoint");
 
@@ -62,7 +62,7 @@ public final class StructureAvoidanceServiceTest {
         StructureOwnerKey right =
                 new StructureOwnerKey(14L, "test:right");
         Set<StructureOwnerKey> ambiguous =
-                resolveEndpointOwnersForTest(
+                resolveEndpointOwnersFromInfos(
                         connection, List.of(), List.of(box(left, -4, 0, -4, 0), box(right, 4, 0, 4, 0)));
         require(ambiguous.isEmpty(), "equidistant endpoint buildings were incorrectly selected");
     }
@@ -73,7 +73,7 @@ public final class StructureAvoidanceServiceTest {
         StructureOwnerKey actualVillage =
                 new StructureOwnerKey(15L, "ctov:large/village_mountain");
         Set<StructureOwnerKey> remapped =
-                resolveEndpointOwnersForTest(
+                resolveEndpointOwnersFromInfos(
                         connection,
                         List.of(new StructureInfo(endpoint, "minecraft:village_snowy")),
                         List.of(box(actualVillage, 252, -2164, 263, -2155)));
@@ -83,7 +83,7 @@ public final class StructureAvoidanceServiceTest {
         StructureOwnerKey competing =
                 new StructureOwnerKey(16L, "ctov:small/village_snowy_igloo");
         Set<StructureOwnerKey> ambiguous =
-                resolveEndpointOwnersForTest(
+                resolveEndpointOwnersFromInfos(
                         connection,
                         List.of(new StructureInfo(endpoint, "minecraft:village_snowy")),
                         List.of(box(actualVillage, 252, -2164, 255, -2157),
@@ -119,13 +119,13 @@ public final class StructureAvoidanceServiceTest {
         }
         StructureConnection connection = new StructureConnection(
                 placements.get(0), placements.get(11));
-        require(endpointOnlyProtectedGapPatternForTest(
+        require(endpointOnlyProtectedGapPattern(
                         List.of(placements.get(0), placements.get(11)),
                         List.of(new RoadSpan(placements.get(11), placements.get(11),
                                 SpanType.PROTECTED_GAP))),
                 "endpoint-only protected gap was incorrectly sent to topology fallback");
 
-        require(!endpointOnlyProtectedGapPatternForTest(
+        require(!endpointOnlyProtectedGapPattern(
                         List.of(placements.get(0), placements.get(11)),
                         List.of(new RoadSpan(placements.get(6), placements.get(6),
                                 SpanType.PROTECTED_GAP))),

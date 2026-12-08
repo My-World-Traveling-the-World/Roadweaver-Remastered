@@ -47,7 +47,7 @@ class EndpointOwnerUnresolvedCountTest {
         List<StructureInfo> infos = List.of(
                 new StructureInfo(new BlockPos(9999, 64, 9999), "minecraft:village_plains"));
 
-        Set<StructureOwnerKey> owners = EndpointOwnerResolver.resolveEndpointOwnersForTest(
+        Set<StructureOwnerKey> owners = EndpointOwnerResolver.resolveEndpointOwnersFromInfos(
                 new StructureConnection(FROM, TO), infos, Set.of());
 
         assertTrue(owners.isEmpty(), "两个端点都没解析出 owner，结果必须为空集");
@@ -63,7 +63,7 @@ class EndpointOwnerUnresolvedCountTest {
         // from 的 XZ 与这条 info 完全重合 ⇒ identity 命中 ⇒ 无条件加 owner 键，不算失败
         List<StructureInfo> infos = List.of(new StructureInfo(FROM, "minecraft:village_plains"));
 
-        Set<StructureOwnerKey> owners = EndpointOwnerResolver.resolveEndpointOwnersForTest(
+        Set<StructureOwnerKey> owners = EndpointOwnerResolver.resolveEndpointOwnersFromInfos(
                 new StructureConnection(FROM, TO), infos, Set.of());
 
         assertFalse(owners.isEmpty(),
@@ -82,7 +82,7 @@ class EndpointOwnerUnresolvedCountTest {
                 new StructureInfo(FROM, "minecraft:village_plains"),
                 new StructureInfo(TO, "minecraft:village_taiga"));
 
-        Set<StructureOwnerKey> owners = EndpointOwnerResolver.resolveEndpointOwnersForTest(
+        Set<StructureOwnerKey> owners = EndpointOwnerResolver.resolveEndpointOwnersFromInfos(
                 new StructureConnection(FROM, TO), infos, Set.of());
 
         assertEquals(2, owners.size(), "两端各命中一条应得到两个 owner 键");
@@ -95,7 +95,7 @@ class EndpointOwnerUnresolvedCountTest {
         EndpointOwnerResolver.resetUnresolvedEndpointOwnerCount();
 
         // connection == null 直接返回，不进入端点解析 —— 这不是「失败」，是「没问」
-        assertTrue(EndpointOwnerResolver.resolveEndpointOwnersForTest(null, List.of(), Set.of()).isEmpty());
+        assertTrue(EndpointOwnerResolver.resolveEndpointOwnersFromInfos(null, List.of(), Set.of()).isEmpty());
         assertEquals(0, EndpointOwnerResolver.unresolvedEndpointOwnerCount(),
                 "null 连接属于「没问」，不该计入「问了但没答案」");
     }
@@ -103,7 +103,7 @@ class EndpointOwnerUnresolvedCountTest {
     @Test
     void 重置能清零() {
         EndpointOwnerResolver.resetUnresolvedEndpointOwnerCount();
-        EndpointOwnerResolver.resolveEndpointOwnersForTest(
+        EndpointOwnerResolver.resolveEndpointOwnersFromInfos(
                 new StructureConnection(FROM, TO), List.of(), Set.of());
         assertTrue(EndpointOwnerResolver.unresolvedEndpointOwnerCount() > 0);
 

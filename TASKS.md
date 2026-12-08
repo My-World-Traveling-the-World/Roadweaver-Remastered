@@ -177,6 +177,16 @@ T1优先处理，其中独立的小修可提前交付。T2至T4中的文件拆�
 - 生产Java有效代码106009至105863行，本批净减146行，纯注释17665至17549行，净减116行，build/source-metrics-t4j.tsv。相对审查基线累计净减4809有效行。依赖基线仅记录水价读取配置与局部搜索使用共用取消工具的新增实际依赖。中文说明扫描无新增英文说明。
 - 已完成本批局部改线接口和水价职责整理。TargetYComputation、SegmentPaver、RoadProfileRecovery等长方法仍需按实际阶段继续核查，全仓注释语义尚未全部逐项结束。隔离服保持暂停，整路和客户端实机归T5。
 
+### T4.3目标高程阶段、端点边界与无效声明执行记录
+
+- TargetYComputation将端点锁高交给EndpointProfileOps.lockBoundaries，复用既有LegacyTargetProfile.BoundaryLocks，端点掩码由同一边界结果生成。结构交界精采、未知端点共享剖面与已发布主路接点的处理顺序保留，候选求解与默认旧链复用同一份端点边界。
+- 已求得高程的相邻站跳变和桥岸边界日志归入TargetProfileDiagnostics。主高程方法从345行缩至209行，保留原跨度掩码、桥涵采样、DP恢复回调、旧式调坡及诊断开关。精确水样和实际跨度交接的66项定向回归通过，build/verification-t4k-focused.log。
+- SurfaceGradeLimits移除两层仅围绕配置读取的Throwable兜底，继续按配置和有效模式计算挖填及覆土。删去全仓零引用的包内VILLAGE_GAP_BELOW_TOLERANCE常量。端点归属与保护缺口测试直接使用包内生产算法，删除两层同参ForTest转发包装，保护跨度的近端点说明改为实际的最近边界判据。
+- 清理高程入口、端点模块及挖填限制中的版本流水账、错误纯计算说明和已失效的调度顺序描述。项目Java说明注释扫描无新增英文结果，全仓注释语义继续按文件复核。
+- 2662项离线回归、102项GameTest、Fabric测试及构建通过，跳过、中止、失败均为零，build/verification-t4k-complete.log。26项Python及独立API、资源契约通过。1281份维护代码均不超过1000有效行，最大979行，build/verification-t4k-sizes.log。
+- 生产Java有效代码保持105863行，拆分新增声明与死代码删除在本批相抵，纯注释17549至17480行，净减69行，build/source-metrics-t4k.tsv。相对审查基线累计净减4809有效行。当前方法清单为build/method-inventory-t4k-all.tsv。
+- 本轮连续三批完成村口、局部改线和目标高程的职责整理。SegmentPaver、RoadProfileRecovery及部分施工和运行期长方法仍需逐阶段审查，完整注释语义复核仍在进行。隔离服继续暂停，整路、旧档和客户端实机归T5。
+
 ### 需要专门整理的文件与归属
 
 | 文件或代码组 | 拆分或分类方向 | 必须保留的实际契约 |
