@@ -1,4 +1,4 @@
-/* 文件职责：记录开局道路预热的阶段与进度，使崩溃/蓝屏后能从未完成处续接。 */
+/* 文件职责：持久记录开局阶段与内存进度，供恢复入口定位阶段并核对真实道路存储。 */
 package net.shiroha233.roadweaver.persistence.files;
 
 import net.shiroha233.roadweaver.util.FileStorageIO;
@@ -55,12 +55,7 @@ public final class InitialGenerationCheckpointStore {
         write(level, lines(ACTIVE, null, 0, 0));
     }
 
-    /**
-     * 更新断点阶段与进度。由 {@code InitialGenManager} 在阶段切换与每条连接完成后调用。
-     *
-     * <p>写入是原子的（见 {@link FileStorageIO#writeStringAtomic}），因此崩溃最多只丢失
-     * 「最后一次调用之后」的进度 —— 与用户「丢失几秒数据无所谓」的口径一致。</p>
-     */
+    /** 原子更新阶段与计数，仅记录本次内存进展；实际道路由批次正式提交，恢复时需分别核对。 */
     public static void recordProgress(ServerLevel level, String phaseName, int done, int total) {
         if (!isOverworld(level)) return;
         write(level, lines(ACTIVE, phaseName, done, total));

@@ -32,8 +32,7 @@ import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.plann
  * <ul>
  *   <li><b>结构</b> —— 看包围盒，且允许「端点豁免」的窗口（{@code structureClusterWindowAllows}）；</li>
  *   <li><b>湖</b> —— 分「约束冲突」（硬边界）与「净空冲突」（太贴岸）两种；</li>
- *   <li><b>河</b> —— 沿边逐段判，且有一个 <b>通道分隔</b>的例外
- *       （{@code channelSeparatesWindow}：河把窗口两侧分开了就不算真的穿越）。</li>
+ *   <li><b>河</b> —— 沿完整路幅逐段判断，实际搜索生成候选后再次核查。</li>
  * </ul>
  *
  * <h2>★ 为什么边界检测要「扩展查找表」</h2>

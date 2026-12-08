@@ -169,31 +169,14 @@ public final class RoadGradePlanner {
         return result;
     }
 
-    /**
-     * 0.9.061：把剖面压进当前坡度档位，并打一行汇总（每次生成一行）。
-     *
-     * <p>为什么放在这里：{@link #stabilizeSurfaceProfile} 是<b>真正落到 RoadData.targetY 的那个剖面</b>
-     * 的最后一道工序（唯一生产调用点 {@code Road.java:828}），后面只剩结构端点锁定与隧道判定。
-     * 放在它之前会被 {@link #smoothProfileWithinBudget} 的「挖填预算」重新抬回地形附近，
-     * 放在它之后才是一次真正的硬限坡。</p>
-     *
-     * <p>隧道/桥面不参与（它们各有自己的弦），所以保护掩码与上一轮
-     * {@code constrainProfileToFootprintSupport} 用的同一份（crossing ∪ tunnel）。</p>
-     *
-     * <p>{@code cappedStations} 的定义：<b>被这一道窗口约束实际压低的站数</b>
-     * （比较压前/压后的逐站高度）。这是判断三档怎么选的唯一依据 ——
-     * 如果它长期是 0，说明真正绑住坡度的是别的东西，不是这个剖面档位。</p>
-     */
+    /** 表面平滑后按配置限坡，保护桥面与路口；山体内的自由站仍参与降高，日志统计实际降低站数。 */
     static int[] applyConfiguredGradeCap(int[] profile, boolean[] crossing, boolean slopeEnabled) {
         int total = profile == null ? 0 : profile.length;
         GradeCap.Mode mode = GradeCap.current();
         int cappedStations = 0;
         int[] result = profile;
         if (total > 0 && slopeEnabled) {
-            // 保护掩码只用 crossing（桥面/路口）：它们的纵断面由桥的专业逻辑决定。
-            // **刻意不把隧道掩码算进来** —— 深挖段本来就会被 findTunnelCorridors 认成隧道，
-            // 若一并保护，这道坡度上限在最需要它的山体深挖段上会整段跳过
-            // （实测 cappedStations 恒为 0、三档剖面逐位相同）。
+            // 此阶段仅冻结跨越段，山地隧道候选随后依据降高后的剖面重新判定。
             int[] before = profile.clone();
             result = enforceGradeCap(profile, crossing, null, null, mode);
             for (int i = 0; i < total; i++) {
@@ -313,7 +296,7 @@ public final class RoadGradePlanner {
     /** 纵断面平滑轮数。 */
     static final int PROFILE_SMOOTH_PASSES = 4;
 
-    /** 在中心挖填与全路幅支撑预算内平滑自由站，端点、桥和隧道保持原高程。 */
+    /** 以1-2-1均值平滑自由站并钳回中心挖填和全幅支撑预算；端点与物理跨度冻结，不保证总土方单调下降。 */
     static int[] smoothProfileWithinBudget(int[] profile, int[] terrain, int[] footprintSupport, boolean[] crossing,
                                                    SurfaceGradeLimits limits) {
         int n = profile == null ? 0 : profile.length;

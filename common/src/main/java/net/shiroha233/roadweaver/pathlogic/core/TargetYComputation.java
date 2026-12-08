@@ -388,20 +388,7 @@ public final class TargetYComputation {
         if (!ProfileAbObserver.enabled() && ModeDpBridge.mode() == ModeDpBridge.Mode.OFF
                 && !ModeDpBridge.writebackEnabled()) return out;
 
-        // S4：在同样的物理约束下让联合 DP 自己重新决定桥/隧道/地面。
-        // groundBanned 喂的是「这里不能铺地面」这条物理事实（水面 / 已有公路 / 保护区），
-        // **不喂**旧版判出来的桥/隧道选择 —— 否则 DP 只是在复现旧决策。
-        // ★ 禁地面掩码只算一次，剖面 AB 与桥隧 AB 两臂共用。
-        //   2026-11-15（独立复核）：原先桥隧臂用 GroundBanSources 的独立掩码、
-        //   剖面臂仍用 isCrossing（旧判定产物）⇒ 两臂口径不同、数据不可比。
-        //   现在统一由 GroundBanSources 提供，它才是唯一的禁地面来源。
-        //
-        //   第三条来源「已有公路」（2026-11-15 补齐）：探针由 ExistingRoadProbe 构建，
-        //   它会按端点 owner 键**排除当前路自身** —— 这一步是必需的，
-        //   因为重规划路径（rerouteAvoiding → regenerateRoadWithoutPersist →
-        //   computeTargetY）执行时当前路的旧几何已经在存储里，
-        //   不排除就会把整条走廊判成「已有公路」⇒ 全站禁地面。
-        //   owner 键的算法与 Road.java:115-116 完全一致，都是 pos2dKey(端点)。
+        // 对照与跨度回写共用水域、保护和既有道路约束，既有道路探针按端点所有者排除自身。
         GroundBanSources.RoadProbe existingRoad = null;
         if (connection != null && connection.from() != null && connection.to() != null) {
             long ownerA2d = net.shiroha233.roadweaver.planning.PlanningUtils.pos2dKey(connection.from());
@@ -417,20 +404,7 @@ public final class TargetYComputation {
                     cfg.maxSlopeStepPerTwoSegments(),
                     connection == null ? "?" : connection.from() + "->" + connection.to());
         }
-        // ── 桥隧判定 AB 观测（重制台账批 2 / S7 第 2 级第 3 步）────────────
-        // 拿旧判定（PathSpanExtractor）的 spans 当基线，另外跑一次 ModeDpSolver，
-        // 把「几座桥 / 几条隧道 / 差异站数」记进日志。**不改任何决策** ——
-        // 这一版是纯观测，接错了也只是日志难看。
-        //
-        // 为什么先观测：S7 第 2 级的通过标准是「旧判定判出的每座必须的桥，
-        // 新解也判了（召回率 100%）」，而这个数字只能在真实存档上量。
-        // 开关：-Droadweaver.modeDp=ab / off（默认）。
-        // 禁地面来源已改为「水面 + 保护区」两条独立物理事实（见 GroundBanSources），
-        // isCrossing 只作对照 —— 这样 DP 判出的桥才不是「复述旧判定」。
-        // ── 跨度回写求解（批 2 收尾 / 用户在 2026-11-15 拍板方案 A）──────
-        // 与上面的观测**共用同一次求解**：先把解存进 ThreadLocal 快照，
-        // `Road.generateRoad` 在 spans 定稿后取用并合并。
-        // 回写开关默认关（`-Droadweaver.spanWriteback=on`），关掉时本调用直接返回。
+        // 独立开关控制跨度求解暂存与对照日志；spanWriteback启用时，Road消费暂存结果参与正式跨度定稿。
         ModeDpBridge.solveAndStash(terrainY, groundBans, gradeLimits, cfg, centers);
         ModeDpBridge.observe(terrainY, groundBans, isCrossing,
                 gradeLimits, cfg, centers, spans,

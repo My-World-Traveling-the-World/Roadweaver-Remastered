@@ -61,7 +61,8 @@ public class DistanceSignDecoration extends OrientedDecoration implements BiomeW
         placeFenceStructure(basePos, props);
         try {
             updateSigns(world, signPos, signText);
-        } catch (Throwable t) {
+        } catch (RuntimeException t) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             LOGGER.warn("【距离路牌文字写入失败】 " + "Distance sign text write failed at {}", signPos, t);
         }
     }

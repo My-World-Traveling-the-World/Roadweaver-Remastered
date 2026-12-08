@@ -20,25 +20,14 @@ public final class MapIconRenderer {
             case REFRESH -> refresh(graphics, centerX, centerY, color, s, clip);
             case MANUAL_CONNECT -> connect(graphics, centerX, centerY, color, s, clip);
             case DELETE_CONNECTION -> deleteConnection(graphics, centerX, centerY, color, s, clip);
-            // ⚠️ 审计 P1-7：曾经漏掉这个 case。这是**语句 switch**（不是表达式），
-            // Java 不要求穷尽，所以编译通过、运行时不画任何东西 ——
-            // Dock 上「手绘路线」是功能主入口，却渲染成一个空白格子。
             case ROUTE_EDIT -> routeEdit(graphics, centerX, centerY, color, s, clip);
-            // ★ 任务 A（2026-09-26）：端点标记开关图标。
-            //   ⚠️ 这是**语句 switch**（不是表达式），Java 不要求穷尽 ——
-            //   漏掉 case 会编译通过但渲染成空白格子（审计 P1-7 就是这么出的事）。
             case TOGGLE_MARKERS -> toggleMarkers(graphics, centerX, centerY, color, s, clip);
             case CONFIG -> config(graphics, centerX, centerY, color, s, clip);
             case CLOSE -> close(graphics, centerX, centerY, color, s, clip);
         }
     }
 
-    /**
-     * 「端点标记」图标：三个菱形标记点 + 一条连线（★ 任务 A）。
-     *
-     * <p>语义：地图上的那些端点图标开关。用"菱形标记"而不是圆点，
-     * 与小地图/路线控制点的圆形区分开。</p>
-     */
+    /** 三个菱形与连线表示地图端点标记集合。 */
     private static void toggleMarkers(GuiGraphics g, int cx, int cy, int color, int size, int clip) {
         int r = Math.max(3, size / 6);
         int spread = Math.max(5, size / 3);

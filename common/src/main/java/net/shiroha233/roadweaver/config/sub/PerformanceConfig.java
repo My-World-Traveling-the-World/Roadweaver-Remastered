@@ -17,54 +17,19 @@ public final class PerformanceConfig implements SubConfig {
     /** 单独限制空闲低优先级任务，避免其占满普通道路通道。 */
     private int idleConcurrentGenerations = 1;
 
-    // ═══════════ 手绘路线「施工优先」配置（★ 2026-09-26 修 W-2：收回配置层）═══════════
-    //
-    // 背景：0.8.397 直接在 RoadGenerationService.tick 里一刀切地豁免了
-    // RuntimeLoadPolicy 的暂停（连 CHUNKY 也豁免）—— 触碰红线 6
-    // 「与 Chunky/Streams/Voxy 的资源协调只走配置层」。
-    // 现在把豁免范围与并发上限全部做成**配置**，代码只做查表判定。
+    // 手绘优先的暂停豁免、并发与持续时间均由配置决定。
 
     /** 是否启用手绘路线施工优先（关掉则完全退回让路规则）。 */
     private boolean playerRoutePriorityEnabled = true;
 
-    /**
-     * 优先模式**豁免哪些暂停原因**（逗号分隔的 {@code PauseKind} 名字）。
-     *
-     * <p>可选值：{@code PLAYER_INTERACTION}（玩家开着界面）、
-     * {@code RECOVERY}（前台恢复冷却）、{@code PLAYER_TRAVEL}（玩家跑图）、
-     * {@code SYSTEM_PRESSURE}（Tick/FPS/内存压力）、{@code CHUNKY}（Chunky 独占期）。</p>
-     *
-     * <p>默认 {@code PLAYER_INTERACTION,RECOVERY,PLAYER_TRAVEL} ——
-     * 前两个是 98 秒卡顿日志的**真实原因**；{@code PLAYER_TRAVEL} 按用户要求加入
-     * （「手动道路优先级最高」，跑图时施工不该停）。</p>
-     *
-     * <p>⚠️ <b>默认不含 {@code CHUNKY}</b> —— 那是 0.8.372 用真机取证换来的
-     * 「Chunky 独占期让路」约定（12 lanes 会抢空 14 个 c2me-worker）。
-     * 且用户明确「Chunky 的时候玩家是不会进行手动规划路的」，
-     * 所以不豁免它既符合红线、也不影响体感。</p>
-     *
-     * <p>⚠️ <b>默认不含 {@code SYSTEM_PRESSURE}</b> ——
-     * 那是真实的 Tick/FPS/内存压力，硬扛会伤体验。</p>
-     */
+    /** 手绘优先可豁免的PauseKind名称，以逗号分隔；默认允许交互、恢复和跑图，其他暂停原因仍生效。 */
     private String playerRoutePriorityExemptPauseReasons =
             "PLAYER_INTERACTION,RECOVERY,PLAYER_TRAVEL";
 
-    /**
-     * 优先模式的并发上限；{@code 0} = 自动（沿用 {@code maxConcurrentGenerations}）。
-     *
-     * <p>★ 修 W-5：原先 0.8.397 写死 {@code max(2, maxRuntimeRoadThreads())}
-     * （通常 12），既写死挡位（触碰红线 2 的精神），又因
-     * {@code RUNTIME_SLOTS} 被 {@code maxConcurrentGenerations} 封顶而**实际落空**。
-     * 现在改成配置项，并让它**真正生效**（同步抬高 slot 水位）。</p>
-     */
+    /** 手绘优先的并发上限，零值沿用普通道路并发配置。 */
     private int playerRoutePriorityMaxThreads = 0;
 
-    /**
-     * 优先模式的**安全上限（分钟）**；{@code 0} = 不限。
-     *
-     * <p>用户口径：「建完为止 + 安全上限10分钟」。做成配置便于按需调整
-     * （真机觉得 10 分钟太短时不用改代码）。</p>
-     */
+    /** 手绘优先持续上限，单位分钟；零值持续到任务结算。 */
     private int playerRoutePriorityHardLimitMinutes = 10;
 
     private int threadDutyCycle = RoadConstants.DEFAULT_DUTY_CYCLE;
@@ -88,48 +53,15 @@ public final class PerformanceConfig implements SubConfig {
     private int runtimeCoarseMinThreads = 1;
     /** 四态策略 · 挂机态两次 GPU 粗采样提交之间的最小间隔;0 = 不限。 */
     private int runtimeCoarseGpuMinIntervalMs = 1500;
-    /**
-     * 0.8.341：游玩活跃态（玩家移动/交互/巡航）两次 GPU 粗采样提交之间的最小间隔;0 = 不限。
-     *
-     * <p>背景：0.8.341 起游玩期也开放 GPU 粗采样（{@code runtimeCoarseUseCpuInGameplay=false}）。
-     * 原实现**只有挂机态**有提交间隔闸（{@code acquire} 里的判断是 {@code isGameplayIdle()}），
-     * 活跃态没有 —— 一旦开放游玩期 GPU，活跃态就变成"背靠背连续提交"，
-     * 反而可能比挂机态更抖，违背"分批次慢慢采样"的初衷。本键补上该闸。</p>
-     *
-     * <p>与挂机态**分开设键**：活跃态玩家正在操作、对延迟更敏感，通常希望比挂机态更保守，
-     * 因此允许单独调大（例如 3000）而不影响挂机态。</p>
-     */
+    /** 普通游玩活跃期间GPU粗采样的最小提交间隔，单位毫秒，零值不限。 */
     private int runtimeCoarseGpuActiveMinIntervalMs = 1500;
-    /**
-     * 0.8.344：RoadWeaver 地图界面打开时是否暂停 GPU 粗采样（默认 **true** = 让路）。
-     *
-     * <p>真机取证（20260911）：游玩活跃态粗采样连续占满 GPU 达 25 分钟
-     * （{@code nvidia-smi} utilization 持续 100%，活跃态日志 148 条），
-     * 此时玩家按 H 打开地图会**明显卡顿** —— 地图要渲染 Xaero 地形，与粗采样抢同一块 GPU。</p>
-     *
-     * <p>仅靠 {@link #runtimeCoarseGpuActiveMinIntervalMs} 挡不住：它限制的是"两次提交的间隔"，
-     * 而一个 187 万样本的区域要分约 100 批，即使每批隔 1.5 秒也会有约 150 秒的持续占用。</p>
-     *
-     * <p>设为 false 可关闭让路（地图与采样同时抢 GPU，卡顿会回来）。</p>
-     */
+    /** 地图打开时暂停GPU粗采样，为地图渲染释放设备提交时间。 */
     private boolean pauseCoarseGpuWhileMapOpen = true;
     /**
      * 任意客户端界面打开时暂停GPU粗采样，包含聊天栏。关闭此项时仍由独立地图选项控制地图让路。
      */
     private boolean pauseCoarseGpuWhileGuiOpen = true;
-    /**
-     * 0.8.344：**游玩期**总线程上限（结构解析 + 粗采样共用）。默认 2。
-     *
-     * <p>真机取证（20260911）：游玩期 {@code RW-NativeStructure} 8 线程累计 **1735s** CPU
-     * （占 RoadWeaver 总量 ~70%），叠加 Render/c2me/Server 后把 CPU 打满 → 卡顿。
-     * 用户要求「别让他跑满」，且明确「别的时候打满打满没事」。</p>
-     *
-     * <p>因此本键**只作用于普通游玩**路径：Chunky 运行/预热、开局生成都会在更早的分支返回，
-     * 不经此处 —— 即"游玩时限流、挂机与 Chunky 期放开"。</p>
-     *
-     * <p>默认 2 与旧行为一致（既是既有语义，也避免压到 1 导致"1 个 worker 等嵌套子任务"的自锁）。
-     * 调到 1 更安静但更慢；0 = 不限（恢复旧行为）。</p>
-     */
+    /** 普通游玩的结构解析与粗采样共享线程上限，零值不限；开局与Chunky阶段使用各自预算。 */
     private int gameplayThreadCap = 2;
     /**
      * 沿Z轴将高度采样拆为独立横带，在带间检查让路信号，缩短玩家交互等待。每个样本的坐标与临时缓冲独立，拆分保持采样结果。
@@ -137,20 +69,9 @@ public final class PerformanceConfig implements SubConfig {
     private int coarseHeightBandCount = 4;
     /** 四态策略 · 一条道路完成后,下一次低优先级道路/区域规划的最小间隔;0 = 不限。 */
     private int runtimeRoadCompletionMinIntervalMs = 1500;
-    /**
-     * 0.8.340：GPU 显存预算 —— 允许使用的「空闲显存占比」。默认 0.70。
-     *
-     * <p>空闲量优先来自 Windows PDH 实时读数（总显存 - 全卡已用，含游戏本体与其他 mod）；
-     * 读不到时退化为「总显存 x 本值」。因此小显存卡上游戏本体占用越大，留给
-     * RoadWeaver 的额度自动越小，避免"采样突然吃满显存导致卡顿"。</p>
-     */
+    /** 可用显存预算比例，优先按全卡空闲显存计算，读取失败时按设备总显存估计。 */
     private double gpuBudgetFreeFraction = 0.70;
-    /**
-     * 0.8.340：GPU 显存预算的绝对上限（MiB）。默认 4096（4GB）。
-     *
-     * <p>大显存卡（16/24GB）按比例算出的额度可能很大，单批一次申请过多显存同样会
-     * 造成突发卡顿；本上限把单批预算封顶。设为 0 表示不封顶。</p>
-     */
+    /** 显存预算的绝对上限，单位MiB，与比例预算共同限制单批申请；零值取消绝对封顶。 */
     private int gpuBudgetHardCapMiB = 4096;
 
     @Override
@@ -159,11 +80,11 @@ public final class PerformanceConfig implements SubConfig {
         initialGenerationThreads = sanitizeInitialGenerationThreads(initialGenerationThreads);
         maxConcurrentGenerations = Math.max(1, Math.min(128, maxConcurrentGenerations));
         idleConcurrentGenerations = Math.max(1, Math.min(128, idleConcurrentGenerations));
-        // ★ 手绘优先配置（2026-09-26）
+        // 手绘优先配置
         if (playerRoutePriorityExemptPauseReasons == null) {
             playerRoutePriorityExemptPauseReasons = "PLAYER_INTERACTION,RECOVERY,PLAYER_TRAVEL";
         }
-        // 0 = auto；非 0 时夹到合理范围（不写死上限，但防手滑填 9999）
+        // 零值自动，显式并发范围为1至128。
         playerRoutePriorityMaxThreads = (playerRoutePriorityMaxThreads <= 0)
                 ? 0 : Math.max(1, Math.min(128, playerRoutePriorityMaxThreads));
         // 0 = 不限；负值当 0
@@ -195,7 +116,7 @@ public final class PerformanceConfig implements SubConfig {
         copy.initialGenerationThreads = this.initialGenerationThreads;
         copy.maxConcurrentGenerations = this.maxConcurrentGenerations;
         copy.idleConcurrentGenerations = this.idleConcurrentGenerations;
-        // ★ 手绘优先配置（2026-09-26）
+        // 手绘优先配置
         copy.playerRoutePriorityEnabled = this.playerRoutePriorityEnabled;
         copy.playerRoutePriorityExemptPauseReasons = this.playerRoutePriorityExemptPauseReasons;
         copy.playerRoutePriorityMaxThreads = this.playerRoutePriorityMaxThreads;
@@ -230,7 +151,7 @@ public final class PerformanceConfig implements SubConfig {
     public int maxConcurrentGenerations() { return maxConcurrentGenerations; }
     public void setMaxConcurrentGenerations(int v) { this.maxConcurrentGenerations = Math.max(1, Math.min(128, v)); }
 
-    // ★ 手绘路线「施工优先」配置（2026-09-26 修 W-2/W-5）
+    // 手绘路线优先配置
     public boolean playerRoutePriorityEnabled() { return playerRoutePriorityEnabled; }
     public void setPlayerRoutePriorityEnabled(boolean v) { this.playerRoutePriorityEnabled = v; }
     public String playerRoutePriorityExemptPauseReasons() { return playerRoutePriorityExemptPauseReasons; }

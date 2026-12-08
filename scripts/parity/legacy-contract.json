@@ -1814,7 +1814,9 @@
       "config.roadweaver.use_bidirectional_a_star",
       "config.roadweaver.use_bidirectional_a_star.tooltip",
       "config.roadweaver.water_proximity_cost",
-      "config.roadweaver.water_proximity_cost.tooltip"
+      "config.roadweaver.water_proximity_cost.tooltip",
+      "config.roadweaver.option.planning.riverRepairBypassPrecheck",
+      "config.roadweaver.option.planning.riverRepairBypassPrecheck.tooltip"
     ],
     "common/src/main/resources/assets/roadweaver/lang/en_us.json": [
       "config.roadweaver.a_star_max_steps",
@@ -1910,10 +1912,12 @@
       "config.roadweaver.use_bidirectional_a_star",
       "config.roadweaver.use_bidirectional_a_star.tooltip",
       "config.roadweaver.water_proximity_cost",
-      "config.roadweaver.water_proximity_cost.tooltip"
+      "config.roadweaver.water_proximity_cost.tooltip",
+      "config.roadweaver.option.planning.riverRepairBypassPrecheck",
+      "config.roadweaver.option.planning.riverRepairBypassPrecheck.tooltip"
     ]
   },
-  "retiredConfigReason": "b218b6a 移除无生产读取的旧配置与算法菜单；a_star_step 由 pathGridStep 取代。d4f954b 清理已废弃精采 GPU 开关。CurrentConfigContractTest 验证新序列化、元数据与指纹，全部非配置语言键继续强制保留。",
+  "retiredConfigReason": "b218b6a 移除无生产读取的旧配置与算法菜单；a_star_step 由 pathGridStep 取代。d4f954b 清理已废弃精采 GPU 开关。CurrentConfigContractTest 验证新序列化、元数据与指纹，全部非配置语言键继续强制保留。 河流窗口边缘湿段数不能证明无路可绕，移除误拒预检与配置入口。",
   "approvedResourceAdditions": {
     "common/src/main/resources/assets/roadweaver/opencl/OpenCLNoise.cl": {
       "sha256": "7d4cd2205c1395ecca84c964adbf090537c91b97302a6a612ff9e034c077a86b",

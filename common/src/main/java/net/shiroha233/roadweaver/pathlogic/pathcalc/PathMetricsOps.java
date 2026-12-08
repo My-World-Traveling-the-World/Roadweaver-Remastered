@@ -46,21 +46,8 @@ import java.util.function.ToIntFunction;
 import net.shiroha233.roadweaver.postprocess.PathWidthRasterizer;
 
 /**
- * 路径度量与小工具。
- *
- * <h2>指纹是做什么的</h2>
- * <p>{@code pathFingerprint} 把一条路径压成一个可比较的值，用来判断
- * 「这次算出来的路与上次是不是同一条」—— 缓存、快照复用、重复修复检测都依赖它。</p>
- *
- * <h2>★ 快照等待必须有超时</h2>
- * <p>{@code awaitPlanningSnapshot} 等的是结构避让的规划快照。没有超时就会在
- * 快照迟迟不来的情况下永久挂住 —— 而且这个等待发生在**很热的路径**上。</p>
- *
- * <h2>★ 直连 A* 是「有没有路」的快速判定</h2>
- * <p>{@code calculateAStarRoadPathDetailed} 跑的是最朴素的 A*，只用来看
- * 「这两点之间到底通不通」。**它不做避让、不做坡度优化**，所以不能拿它的结果
- * 当最终路线 —— 只在「连通性」这个判断上用。</p>
- *
+ * 提供路径指纹、有界快照等待和单路精确规划入口。
+ * 无缓存草图时准备结构快照，执行地形走廊规划与完整后处理，返回可继续定稿的路径及地形上下文。
  */
 public final class PathMetricsOps {
     private static final boolean LAND_RELAX_SHADOW =
@@ -487,17 +474,7 @@ public final class PathMetricsOps {
         return calculateAStarRoadPathDetailed(startIn, endIn, width, level, cache, cfg, null);
     }
 
-    /**
-     * 0.9.018：带硬禁行走廊的单条直连重算（D2 平行双桥「方案 C：后者整体改道」）。
-     *
-     * <p>{@code corridorBan} 为 {@code null} 时与上一个重载逐字节等价——禁令只在
-     * 寻路器的邻接扩展里多一次空判断。非 null 时：起点／终点、宽度、外扩边距、
-     * 后续的桥隧 span、纵断面与高度修复全部沿用同一条流水线（
-     * {@link #finalizePath} 之后的部分），所以改道产物与正常规划的产物同构，
-     * 不需要另写一套收尾。</p>
-     *
-     * <p>粗规划器按已有瓦片搜索，需要更大绕行时仅补当前连接的走廊。</p>
-     */
+    /** 带可选走廊禁令的完整单路重算，沿用结构快照、地形规划和统一后处理；更大绕行仅补当前连接的走廊。 */
     public static PathCalculationResult calculateAStarRoadPathDetailed(BlockPos startIn,
                                                                        BlockPos endIn,
                                                                        int width,

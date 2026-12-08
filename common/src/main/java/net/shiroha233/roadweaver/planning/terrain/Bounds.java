@@ -10,20 +10,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 
 /**
- * 局部修复用的网格搜索边界（2026-11-15 从 {@link AccurateGradeRepairPlanner} 抽出）。
- *
- * <p><b>为什么搬到独立文件：</b>{@code AccurateGradeRepairPlanner} 已到 1006 行，
- * 超出「单文件不超过 1000 行」的约束。本类是完整的几何工具（含对齐、枚举、包含判定），
- * 与「坡度修复流程」职责不同，是最自然的分割点。</p>
- *
- * <p><b>为什么外部引用不需要改：</b>它和唯一的使用方（{@code LakeRiverRepair}、
- * {@code LocalRouteSearch} 等）同属 {@code planning.terrain} 包，Java 同包引用免 import。</p>
- *
- * <h2>为什么所有方法都把坐标吸附到 step 网格</h2>
- * <p>局部搜索是**按网格采样**的：如果边界不在网格上，枚举出来的点会与
- * 主搜索的空间划分错位，导致「明明在边界内却取不到」，或者同一格被两个窗口重复访问。
- * 所以 {@code around} 系列用 {@link Math#floorDiv} 向负无穷方向对齐 ——
- * 用普通除法会在负坐标处向零取整，产生不对称的边界。</p>
+ * 局部修复搜索的矩形边界，合并路径点、冲突中心与障碍盒所需覆盖。
+ * 边界按网格步长对齐，负坐标使用向负无穷取整，保持采样与搜索站点一致。
  */
 public record Bounds(int minX, int minZ, int maxX, int maxZ) {
 

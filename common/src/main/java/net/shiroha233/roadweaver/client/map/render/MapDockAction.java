@@ -15,12 +15,7 @@ public enum MapDockAction {
      * {@code net.shiroha233.roadweaver.client.route.editor} 包。</p>
      */
     ROUTE_EDIT("gui.roadweaver.map.dock.route_edit"),
-    /**
-     * **开关地图端点标记**（★ 2026-09-26 任务 A）。
-     *
-     * <p>用户要求：「这里下方不是有一排按钮么加个格外的按钮就行，不用绑定键盘了」——
-     * 所以这是入口只做在 Dock 上，**不占键盘绑定**。</p>
-     */
+    /** 在地图操作栏切换端点标记显示。 */
     TOGGLE_MARKERS("gui.roadweaver.map.dock.toggle_markers"),
     CONFIG("gui.roadweaver.map.dock.config"),
     CLOSE("gui.roadweaver.map.dock.close");

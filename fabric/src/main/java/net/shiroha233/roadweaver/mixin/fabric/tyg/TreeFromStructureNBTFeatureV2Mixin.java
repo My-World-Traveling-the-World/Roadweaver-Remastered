@@ -1,8 +1,8 @@
-/* 文件职责：同上 V2 版本（该 mod 有两个版本的同类特征，需分别拦）。 */
+/* 文件职责：拦截第三方V2模板树起点，避免覆盖道路占地。 */
 package net.shiroha233.roadweaver.mixin.fabric.tyg;
 
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
-import net.shiroha233.roadweaver.persistence.RoadPositionQuery;
+import net.shiroha233.roadweaver.worldgen.fabric.VegetationRoadGuard;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
@@ -17,11 +17,8 @@ public class TreeFromStructureNBTFeatureV2Mixin {
             at = @At("HEAD"), cancellable = true, require = 0)
     private void roadweaver$blockTYGV2TreeOnRoad(FeaturePlaceContext<?> context,
                                                   CallbackInfoReturnable<Boolean> cir) {
-        try {
-            if (RoadPositionQuery.isOnRoad(context.level(), context.origin())) {
-                cir.setReturnValue(false);
-            }
-        } catch (Throwable ignored) {
+        if (VegetationRoadGuard.isOnRoad(context.level(), context.origin())) {
+            cir.setReturnValue(false);
         }
     }
 }

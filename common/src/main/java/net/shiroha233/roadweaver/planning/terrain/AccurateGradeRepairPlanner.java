@@ -514,49 +514,6 @@ public final class AccurateGradeRepairPlanner {
         return ConfigService.get().planning().heightTunnelThresholdBlocks();
     }
 
-    static boolean riverRepairBypassPrecheck() {
-        try {
-            return ConfigService.get().planning().riverRepairBypassPrecheck();
-        } catch (Throwable ignored) {
-            return true;
-        }
-    }
-
-    /**
-     * 0.8.316：河道是否把局部窗口一分为二。
-     *
-     * <p>做法：沿窗口边界（矩形周长，步长 1）采样河道列，数出边界上的河道段数。
-     * 段数 ≥2 说明河道横穿整个窗口；整圈全湿说明窗口泡在水里；两种情况下
-     * "候选路径不触碰任何河道列"都不可能成立，修复注定失败。</p>
-     *
-     * <p>只做判定，不改变任何路径：跳过的是本来就会失败的那次搜索。</p>
-     */
-    static boolean channelSeparatesWindow(Bounds bounds, RiverLookup channels) {
-        int spanX = bounds.maxX() - bounds.minX();
-        int spanZ = bounds.maxZ() - bounds.minZ();
-        if (spanX <= 0 || spanZ <= 0) return false;
-        List<Boolean> ring = new ArrayList<>(2 * (spanX + spanZ));
-        for (int x = bounds.minX(); x < bounds.maxX(); x++) ring.add(channels.isChannel(x, bounds.minZ()));
-        for (int z = bounds.minZ(); z < bounds.maxZ(); z++) ring.add(channels.isChannel(bounds.maxX(), z));
-        for (int x = bounds.maxX(); x > bounds.minX(); x--) ring.add(channels.isChannel(x, bounds.maxZ()));
-        for (int z = bounds.maxZ(); z > bounds.minZ(); z--) ring.add(channels.isChannel(bounds.minX(), z));
-        int size = ring.size();
-        if (size == 0) return false;
-        int wet = 0;
-        int runs = 0;
-        for (int index = 0; index < size; index++) {
-            boolean current = ring.get(index);
-            if (current) wet++;
-            boolean previous = ring.get((index + size - 1) % size);
-            if (current && !previous) runs++;
-        }
-        if (wet == 0) return false;
-        if (wet == size) return true;
-        if (runs >= 2) return true;
-        // 只剩一段河道：只有它几乎绕满一圈（窗口整个泡在水里）才算无解。
-        return wet * 10 >= size * 9;
-    }
-
     static int heightRepairContextBlocks() {
         return ConfigService.get().planning().heightRepairContextBlocks();
     }

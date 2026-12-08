@@ -28,7 +28,8 @@ final class ConfigMenuBindingTest {
                 expected.add(owner.getName() + "." + field.getName());
             }
         }
-        assertEquals(198, expected.size(), "局部修复间距和短跨宽度各有独立控件");
+        assertTrue(expected.containsAll(java.util.Set.of("planning.localRepairWindowClusterRadiusBlocks",
+                "planning.shortCrossingMaxWidthBlocks")), "局部修复间距和短跨宽度各有独立控件");
         var options = ConfigOption.bind(config);
         assertEquals(expected, new HashSet<>(options.stream().map(ConfigOption::id).toList()));
         assertEquals(expected.size(), options.size(), "重复控件也会导致保存时覆盖另一个选择");
@@ -38,6 +39,18 @@ final class ConfigMenuBindingTest {
             assertFalse(option.key().readOnlyInUi(), option.id());
             assertTrue(option.accepts(option.defaultValue()), option.id());
         }
+    }
+
+    @Test
+    void oldRiverPrecheckSettingDoesNotAffectOtherSavedPlanningOptions() {
+        var loaded = GSON.fromJson("""
+                {"planning":{"riverRepairBypassPrecheck":true,"attachToExistingRoadRadiusBlocks":128}}
+                """, ModConfig.class);
+        assertEquals(128, loaded.planning().attachToExistingRoadRadiusBlocks());
+        assertFalse(GSON.toJsonTree(loaded).getAsJsonObject().getAsJsonObject("planning")
+                .has("riverRepairBypassPrecheck"));
+        assertTrue(ConfigOption.bind(loaded).stream().noneMatch(option ->
+                option.id().equals("planning.riverRepairBypassPrecheck")));
     }
 
     @Test

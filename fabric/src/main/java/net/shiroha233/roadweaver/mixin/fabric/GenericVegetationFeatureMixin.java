@@ -14,7 +14,7 @@ import net.minecraft.world.level.levelgen.feature.ChorusPlantFeature;
 import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.util.RandomSource;
-import net.shiroha233.roadweaver.persistence.RoadPositionQuery;
+import net.shiroha233.roadweaver.worldgen.fabric.VegetationRoadGuard;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -47,13 +47,9 @@ public class GenericVegetationFeatureMixin<FC extends FeatureConfiguration, F ex
                                               RandomSource random,
                                               BlockPos pos,
                                               CallbackInfoReturnable<Boolean> cir) {
-        try {
-            if (roadweaver$isTreeLikeFeature()) {
-                if (RoadPositionQuery.isOnRoad(level, pos)) {
-                    cir.setReturnValue(false);
-                }
-            }
-        } catch (Throwable ignored) {}
+        if (roadweaver$isTreeLikeFeature() && VegetationRoadGuard.isOnRoad(level, pos)) {
+            cir.setReturnValue(false);
+        }
     }
 
     /**
@@ -87,7 +83,7 @@ public class GenericVegetationFeatureMixin<FC extends FeatureConfiguration, F ex
         
         // 检查配置类名
         if (this.config != null) {
-            String configName = this.config.getClass().getName().toLowerCase();
+            String configName = this.config.getClass().getName().toLowerCase(java.util.Locale.ROOT);
             if (roadweaver$containsTreeKeyword(configName)) {
                 this.roadweaver$treeLike = true;
                 return true;

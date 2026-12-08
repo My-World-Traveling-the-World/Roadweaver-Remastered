@@ -891,8 +891,6 @@
   "config.roadweaver.option.planning.filterUnknownEndpointInsideVillage.tooltip": "落在村庄内部但无法识别归属的结构起点会被丢弃，避免在村里乱开路",
   "config.roadweaver.option.planning.prefilterStructureStarts": "预筛结构起点",
   "config.roadweaver.option.planning.prefilterStructureStarts.tooltip": "规划前先筛掉数学上不可能的区块。关闭后更慢但不会漏",
-  "config.roadweaver.option.planning.riverRepairBypassPrecheck": "河流修复跳过预检",
-  "config.roadweaver.option.planning.riverRepairBypassPrecheck.tooltip": "河流修复时跳过部分前置检查以提速。关闭更保守",
   "config.roadweaver.option.planning.localRepairWindowClusterRadiusBlocks": "局部修复聚类半径",
   "config.roadweaver.option.planning.localRepairWindowClusterRadiusBlocks.tooltip": "合并附近修复窗口以复用采样；0关闭，否则8..128格。",
   "config.roadweaver.option.planning.preferUnsmoothedOnProtectionGap": "保护缺口时用未平滑路径",

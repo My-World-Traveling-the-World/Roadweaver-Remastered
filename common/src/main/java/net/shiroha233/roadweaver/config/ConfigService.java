@@ -109,20 +109,7 @@ public final class ConfigService {
         return planningFingerprintPayload() + GSON.toJson(pathfinding);
     }
 
-    /**
-     * 只含「决定道路形态」的算法标识，供 Chunky 预热复用判定使用。
-     *
-     * <p>背景（2026-09-14）：原来的 readiness 指纹把 7 段配置的完整 JSON 与
-     * 全部已注册 STRUCTURE id 一起纳入，导致任何运行类参数改动（例如
-     * {@code planning.initialPlanRadiusChunks} —— 它只影响预热覆盖范围，不改变
-     * 道路形态）或一次 mod 升级都会让已完成的千级区块预热整份作废，玩家被迫
-     * 从头重跑。</p>
-     *
-     * <p>现在改为只纳入<b>算法本身</b>：规划算法、寻路算法、寻路代价、采样方式与
-     * 地形剖面模式。这些一旦变化，旧规划确实不再适用（＝废弃重算，符合预期）；
-     * 而它们都是玩家几乎不会改动的固定项。世界种子/维度/生成器/噪声设置由
-     * {@code WorldgenFingerprintService} 单独纳入，不在此重复。</p>
-     */
+    /** 汇总参与预热复用的算法、地形策略和寻路代价；世界生成器与种子由世界指纹单独记录。 */
     public static synchronized String planningAlgorithmFingerprintPayload() {
         JsonObject root = new JsonObject();
         root.addProperty("planningAlgorithm", INSTANCE.planning().planningAlgorithm().name());

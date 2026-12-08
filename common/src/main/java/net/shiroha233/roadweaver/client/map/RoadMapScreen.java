@@ -312,7 +312,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         }
         EnumSet<MapDockAction> disabledActions = EnumSet.noneOf(MapDockAction.class);
         MapDockRenderer.render(g, this.font, dockLayout, mouseX, mouseY,
-                activeActions, disabledActions, -1);
+                activeActions, disabledActions);
         contextMenu.render(g, this.font, mouseX, mouseY, this.width, this.height);
     }
 

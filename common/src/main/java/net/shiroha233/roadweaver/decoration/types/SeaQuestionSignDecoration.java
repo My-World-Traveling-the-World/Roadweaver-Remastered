@@ -52,7 +52,8 @@ public class SeaQuestionSignDecoration extends OrientedDecoration implements Bio
         placeFenceStructure(basePos, props);
         try {
             updateSigns(world, signPos);
-        } catch (Throwable t) {
+        } catch (RuntimeException t) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             LOGGER.warn("【海洋问号路牌文字写入失败】 " + "Sea question sign text write failed at {}", signPos, t);
         }
     }

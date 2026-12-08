@@ -195,19 +195,13 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             boolean allowTunnel, int structureClearance, BoundingBox conflictBox, int tunnelFloorY,
             BlockPos conflictCenter, boolean localStructureDetour, int roadWidth, int profilePerTwo,
             Predicate<List<BlockPos>> accept) {
-        // 0.9.011：陆路闸门。先只走陆路（湿列整列禁行）；只要绕行长度不超过直连距离的
-        // landDetourFactor 倍，就直接采用它 —— 这就是「河边走没事，只有实在绕行太远才架桥」。
-        // 没有水的时候这一趟的结果与放开水面完全相同，所以不产生额外的搜索代价。
+        // 走廊附近有水时先比较受长度预算约束的陆路，再开放含水候选。
         double gateFactor = 1.6D;
         try {
             gateFactor = Math.max(0.0D, Math.min(10.0D,
                     ConfigService.get().planning().landDetourFactor()));
         } catch (Throwable ignored) { }
         if (gateFactor > 0.0D && corridorTouchesWater(original, sampler)) {
-            // 0.9.050（D-10）：只在走廊附近确实有水时才跑这一趟。
-            // 上面那段注释自己写着「没有水的时候这一趟的结果与放开水面完全相同，所以不产生
-            // 额外的搜索代价」—— 但代码里是无条件跑的，等于每个干窗口白跑一整趟 A*。
-            // 真机证据：一局 24 次判定累计 pass1Ms = 116,822 ms，其中绝大多数窗口本来就无水。
             long gateStartedAt = System.nanoTime();
             AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
             double direct = AccurateGradeRepairPlanner.horizontalDistance(original.get(0), original.get(original.size() - 1));
@@ -342,7 +336,7 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
         if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【完整路幅局部搜索实际预算】 [ROAD-LOCAL-BUDGET] configuredStates={} effectiveStates={} budgetMs={} step={} tunnel={} building={} landGate={} sampledColumns={}",
                 SearchBudgetPolicy.repairWindowStateLimit(), expandedStateLimit, (searchDeadlineNanos - searchStartedAt) / 1_000_000L,
                 step, allowTunnel, localStructureDetour, wetBlocked, requests.size());
-        // 0.9.009 / 0.9.011：临河与过水代价参数（每搜索读一次配置，不在展开循环里读）
+        // 每次搜索读取一次临河与过水配置，展开循环使用本轮值。
         double waterBase = 200.0D;
         double waterPerStation = 150.0D;
         double riverPenalty = 8.0D;
@@ -355,9 +349,7 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
         boolean waterGate = true;
         try {
             var plan = ConfigService.get().planning();
-// 0.9.051（D-18）：这两个键（baseWaterPenalty / perStationWaterPenalty）在
-            // **闸门开启（默认）时完全不参与计价** —— 它们只在 :1515 的 !waterGate 分支里
-            // 被赋回 wideBase/widePer。也就是说配置界面里改它们，默认态下没有任何效果。
+            // 基础过水价仅用于关闭分档闸门后的普通计价。
             waterBase = Math.max(0.0D, Math.min(100_000.0D, plan.baseWaterPenalty()));
             waterPerStation = Math.max(0.0D, Math.min(100_000.0D, plan.perStationWaterPenalty()));
             riverPenalty = Math.max(0.0D, Math.min(100_000.0D, plan.riverProximityPenalty()));
@@ -369,7 +361,7 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             widePer = Math.max(0.0D, Math.min(100_000.0D, plan.wideWaterPerStation()));
             waterGate = plan.landDetourFactor() > 0.0D;
         } catch (Throwable ignored) { }
-        // 闸门关闭 ⇒ 完整回到 0.9.010 口径：宽水用 base/per，窄水档不启用。
+        // 闸门关闭时使用基础过水价并关闭窄水分档。
         if (!waterGate) {
             wideBase = waterBase;
             widePer = waterPerStation;
@@ -379,11 +371,8 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
         int culvertMaxWaterDepth = 2;
         try {
             var look = ConfigService.get().roadAppearance();
-culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
-            // 0.9.052（D-13）：culvertEnabled=false 时**施工端不建涵洞**（Road.java:353 才读它），
-            // 但寻路这一侧从来没读过这个开关 —— 于是 ≤6 站浅水仍按涵洞价（2/站）定价，
-            // A* 认为"直接过很便宜"就选穿越，施工阶段却铺普通路面、或被 FinalRoadWaterValidator 打回。
-            // 把档位宽度置 0 即彻底关掉涵洞档，价格自然落到窄水/宽水，选线与施工口径重新一致。
+            culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
+            // 涵洞施工关闭时不使用涵洞低价档，选线与最终施工保持同一开关语义。
             if (!look.culvertEnabled()) {
                 culvertMaxStations = 0;
             }

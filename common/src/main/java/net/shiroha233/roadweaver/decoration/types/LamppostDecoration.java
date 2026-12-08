@@ -9,7 +9,6 @@ import net.minecraft.core.Vec3i;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.Half;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.WorldGenLevel;
 import net.shiroha233.roadweaver.core.model.WoodAssets;
 import net.shiroha233.roadweaver.decoration.base.OrientedDecoration;
@@ -26,18 +25,15 @@ public class LamppostDecoration extends OrientedDecoration implements BiomeWoodA
     private static final WoodAssets DEFAULT_WOOD = new WoodAssets(Blocks.OAK_FENCE, Blocks.OAK_HANGING_SIGN,
             Blocks.OAK_PLANKS);
 
-    private final BlockPos originPos;
     private WoodAssets wood;
 
     public LamppostDecoration(BlockPos pos, Vec3i direction, WorldGenLevel world) {
         super(pos, direction, world);
-        this.originPos = pos;
     }
 
     @Override
     public void place() {
         WorldGenLevel world = this.getWorld();
-        BlockPos fallbackPos = fallbackPos(world);
         try {
             if (wood == null) wood = DEFAULT_WOOD;
             // 使用规划器已确认的道路同高支撑基座，避免placeAllowed重新按地表移动灯位。
@@ -47,7 +43,8 @@ public class LamppostDecoration extends OrientedDecoration implements BiomeWoodA
             }
             BlockPos basePos = this.getPos();
             placeLampStructure(basePos, world);
-        } catch (Throwable t) {
+        } catch (RuntimeException t) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             LOGGER.warn("【灯柱放置失败】 " + "Lamppost placement failed at {}", this.getPos(), t);
         }
     }
@@ -82,19 +79,5 @@ public class LamppostDecoration extends OrientedDecoration implements BiomeWoodA
     @Override
     public void setWoodType(WoodAssets assets) {
         this.wood = assets;
-    }
-
-    private BlockPos fallbackPos(WorldGenLevel world) {
-        int y = world.getHeight(Heightmap.Types.WORLD_SURFACE_WG, originPos.getX(), originPos.getZ());
-        return new BlockPos(originPos.getX(), y, originPos.getZ());
-    }
-
-    private static void placeFallbackLantern(WorldGenLevel world, BlockPos lanternPos) {
-        BlockPos supportPos = lanternPos.below();
-        BlockState support = world.getBlockState(supportPos);
-        if (!support.isFaceSturdy(world, supportPos, Direction.UP)) {
-            world.setBlock(supportPos, Blocks.STONE_BRICKS.defaultBlockState(), 3);
-        }
-        world.setBlock(lanternPos, Blocks.LANTERN.defaultBlockState(), 3);
     }
 }

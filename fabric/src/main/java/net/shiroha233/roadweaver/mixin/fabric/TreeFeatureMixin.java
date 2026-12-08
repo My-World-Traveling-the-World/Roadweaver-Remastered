@@ -4,7 +4,7 @@ package net.shiroha233.roadweaver.mixin.fabric;
 import net.minecraft.world.level.levelgen.feature.TreeFeature;
 import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
-import net.shiroha233.roadweaver.persistence.RoadPositionQuery;
+import net.shiroha233.roadweaver.worldgen.fabric.VegetationRoadGuard;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -19,12 +19,8 @@ public class TreeFeatureMixin {
             at = @At("HEAD"), cancellable = true)
     private void roadweaver$blockTreeOnRoad(FeaturePlaceContext<TreeConfiguration> ctx,
                                             CallbackInfoReturnable<Boolean> cir) {
-        try {
-            if (RoadPositionQuery.isOnRoad(ctx.level(), ctx.origin())) {
-                cir.setReturnValue(false);
-            }
-        } catch (Throwable failure) {
-            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
+        if (VegetationRoadGuard.isOnRoad(ctx.level(), ctx.origin())) {
+            cir.setReturnValue(false);
         }
     }
 }

@@ -891,8 +891,6 @@
   "config.roadweaver.option.planning.filterUnknownEndpointInsideVillage.tooltip": "Filter out connections whose unknown endpoint lies inside a village box (default ON), reducing pointless roads.\nOFF = restore the old behavior.",
   "config.roadweaver.option.planning.prefilterStructureStarts": "Prefilter structure starts",
   "config.roadweaver.option.planning.prefilterStructureStarts.tooltip": "Skip candidate chunks that are provably empty (default ON). Saves time only, never changes results.\nOFF = old behavior (slower).",
-  "config.roadweaver.option.planning.riverRepairBypassPrecheck": "River repair bypass precheck",
-  "config.roadweaver.option.planning.riverRepairBypassPrecheck.tooltip": "Detect doomed river local searches up front and skip them (default ON). Saves time only, never changes results.\nOFF = old behavior (slower).",
   "config.roadweaver.option.planning.localRepairWindowClusterRadiusBlocks": "Local repair cluster radius",
   "config.roadweaver.option.planning.localRepairWindowClusterRadiusBlocks.tooltip": "Merge nearby local repair windows. Zero disables merging; otherwise from 8 to 128 blocks.",
   "config.roadweaver.option.planning.preferUnsmoothedOnProtectionGap": "Prefer unsmoothed on protection gap",

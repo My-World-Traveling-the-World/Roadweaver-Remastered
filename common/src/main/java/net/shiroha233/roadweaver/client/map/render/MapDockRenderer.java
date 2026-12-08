@@ -76,8 +76,7 @@ public final class MapDockRenderer {
                               int mouseX,
                               int mouseY,
                               Set<MapDockAction> active,
-                              Set<MapDockAction> disabled,
-                              int samplePercent) {
+                              Set<MapDockAction> disabled) {
         int x = layout.bounds().x();
         int y = layout.bounds().y();
         int w = layout.bounds().width();

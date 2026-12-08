@@ -17,12 +17,11 @@ import net.shiroha233.roadweaver.config.structure.StructureTagEntry;
 import java.util.*;
 
 /**
- * 结构选择界面 - 最复杂的配置界面
+ * 按模组、标签和路径目录选择参与规划的结构，关闭时保存配置。
  */
 public class StructureSelectionScreen extends Screen {
     private static final int BASE_INDENT_TAG = 30;
     private static final int BASE_INDENT_ORPHAN = 10;
-    private static final int INDENT_STEP = 15;
     private static final int HEADER_HEIGHT = 72;
     private static final int FOOTER_HEIGHT = 40;
     private static final int CONTENT_MARGIN = 8;
@@ -68,6 +67,7 @@ public class StructureSelectionScreen extends Screen {
         listWidget = new StructureListWidget(minecraft, detailWidth, listHeight, listTop);
         listWidget.setLeftPos(detailLeft);
         addRenderableWidget(listWidget);
+        searchBox.setValue(searchFilter);
         rebuildList();
 
         int buttonY = height - 28;
@@ -263,7 +263,8 @@ public class StructureSelectionScreen extends Screen {
             if (isExpanded) {
                 List<StructureEntry> baseList = (!searchFilter.isEmpty() && !modMatchesFilter && !tagMatchesFilter)
                         ? matchingStructures : new ArrayList<>(visibleStructures);
-                addPathNodeEntries(entries, StructurePathNode.buildTree(baseList, tag.namespace()), config, BASE_INDENT_TAG);
+                addPathNodeEntries(entries, StructurePathNode.buildTree(baseList, tag.namespace()), config, BASE_INDENT_TAG,
+                        !modMatchesFilter && !tagMatchesFilter);
             }
             for (StructureEntry structure : visibleStructures) {
                 addedStructures.add(structure.id().toString());
@@ -280,7 +281,7 @@ public class StructureSelectionScreen extends Screen {
         if (!orphanStructures.isEmpty()) {
             entries.add(new StructureListWidget.HeaderEntry(
                     listWidget, Component.translatable("config.roadweaver.structure_selection.other_structures")));
-            addPathNodeEntries(entries, StructurePathNode.buildTree(orphanStructures, modId), config, BASE_INDENT_ORPHAN);
+            addPathNodeEntries(entries, StructurePathNode.buildTree(orphanStructures, modId), config, BASE_INDENT_ORPHAN, !modMatchesFilter);
         }
 
         listWidget.doAddEntry(new StructureListWidget.HeaderEntry(
@@ -315,7 +316,7 @@ public class StructureSelectionScreen extends Screen {
     private void addPathNodeEntries(List<StructureListWidget.Entry> entries,
                                     StructurePathNode node,
                                     StructureSelectionConfig config,
-                                    int currentIndent) {
+                                    int baseIndent, boolean filterStructures) {
         boolean hasSearch = !searchFilter.isEmpty();
 
         for (StructurePathNode child : node.children()) {
@@ -334,26 +335,26 @@ public class StructureSelectionScreen extends Screen {
 
                 entries.add(new StructureListWidget.PathFolderEntry(
                         listWidget, child, isExpanded, allEnabled, partialEnabled,
-                        currentIndent, this::onPathExpandToggle, this::onPathSelectAllToggle
+                        baseIndent, this::onPathExpandToggle, this::onPathSelectAllToggle
                 ));
 
                 if (isExpanded) {
-                    addPathNodeEntries(entries, child, config, currentIndent + INDENT_STEP);
+                    addPathNodeEntries(entries, child, config, baseIndent, filterStructures);
                 }
             } else {
-                addPathNodeEntries(entries, child, config, currentIndent);
+                addPathNodeEntries(entries, child, config, baseIndent, filterStructures);
             }
         }
 
         for (StructureEntry structure : node.structures()) {
-            if (hasSearch && !matchesFilter(structure.displayName())
+            if (hasSearch && filterStructures && !matchesFilter(structure.displayName())
                     && !matchesFilter(structure.id().toString())) {
                 continue;
             }
 
             boolean isEnabled = config.isStructureEnabled(structure.id().toString());
             entries.add(new StructureListWidget.PathStructureEntry(
-                    listWidget, structure, isEnabled, currentIndent, node.depth(),
+                    listWidget, structure, isEnabled, baseIndent, node.depth(),
                     this::onStructureToggle
             ));
         }
@@ -463,19 +464,4 @@ public class StructureSelectionScreen extends Screen {
         minecraft.setScreen(parent);
     }
 
-    @Override
-    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (searchBox.isFocused()) {
-            return searchBox.keyPressed(keyCode, scanCode, modifiers);
-        }
-        return super.keyPressed(keyCode, scanCode, modifiers);
-    }
-
-    @Override
-    public boolean charTyped(char codePoint, int modifiers) {
-        if (searchBox.isFocused()) {
-            return searchBox.charTyped(codePoint, modifiers);
-        }
-        return super.charTyped(codePoint, modifiers);
-    }
 }

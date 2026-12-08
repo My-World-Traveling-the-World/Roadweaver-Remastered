@@ -44,6 +44,7 @@ public class MaterialPresetEditorScreen extends Screen {
     private final List<UiPreset> presets = new ArrayList<>();
     private final Set<String> originalIds = new HashSet<>();
     private int activePresetIndex = -1;
+    private boolean presetsLoaded;
     
     private static class UiPreset {
         String id;
@@ -151,8 +152,9 @@ public class MaterialPresetEditorScreen extends Screen {
         this.addRenderableWidget(saveButton);
         this.addRenderableWidget(cancelButton);
 
-        if (presets.isEmpty()) {
+        if (!presetsLoaded) {
             loadPresets();
+            presetsLoaded = true;
         }
         
         refreshPresetListUI();
@@ -238,11 +240,7 @@ public class MaterialPresetEditorScreen extends Screen {
             presets.remove(activePresetIndex);
             activePresetIndex = -1;
             refreshPresetListUI();
-            if (!presets.isEmpty()) {
-                selectPreset(Math.max(0, presets.size() - 1));
-            } else {
-                setEditorActive(false);
-            }
+            ensureSelectionMatchesFilter();
         }
     }
 
@@ -320,7 +318,8 @@ public class MaterialPresetEditorScreen extends Screen {
     private void ensureSelectionMatchesFilter() {
         if (activePresetIndex >= 0 && activePresetIndex < presets.size()) {
             if (matchesFilter(presets.get(activePresetIndex))) {
-                setEditorActive(true);
+                // 窗口重建后，名称和材料控件需要重新绑定当前草稿。
+                selectPreset(activePresetIndex);
                 return;
             }
         }

@@ -3,20 +3,8 @@ package net.shiroha233.roadweaver.pathlogic.structures;
 
 
 /**
- * 结构避让准备阶段的分段计时。
- *
- * <h2>为什么计时器要单独一个类</h2>
- * <p>结构避让的准备阶段是开局第二大耗时项，但它的耗时一直只有一个总数，
- * 分不出是「解结构起点」贵还是「采地形」贵还是「写缓存」贵。
- * 这个类是<b>纯记账</b>：每个阶段记一段纳秒数，最后打一行汇总。
- * 它不读任何判定用的状态、也不改变任何结果。</p>
- *
- * <h2>它是线程安全的</h2>
- * <p>准备阶段会跨多个 worker 线程跑，所以计数用 volatile，线程名用并发集合收集；
- * {@code ran} 保证同一轮只汇总一次。</p>
- *
- * <p>本类是 2026-11-12 从 4435 行的 {@code StructureAvoidanceService} 里
- * <b>纯搬迁</b>出来的，一行逻辑都没改。</p>
+ * 记录一次快照准备的阶段耗时与参与线程，随异步阶段依赖顺序写入。
+ * volatile使跨线程读取可见，调用方负责同一字段的更新顺序；ran仅标记实际进入过准备阶段。
  */
 public final class PrepareTiming {
     private final long startedAt = System.nanoTime();

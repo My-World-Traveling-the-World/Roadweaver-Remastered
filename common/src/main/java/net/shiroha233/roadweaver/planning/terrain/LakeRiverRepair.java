@@ -17,8 +17,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-// 仍留在其它同包类里的常量、代价函数与工具（包内可见）。
-
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
 
 /**
@@ -122,6 +120,20 @@ public final class LakeRiverRepair {
                 });
         int width = Math.max(1, roadWidth);
         int margin = Math.max(1, localDetourBlocks);
+        return repairRiverIntersections(accuratePath, width, margin, channels, original -> {
+            PathfindingCostConfig fine = config.withPathGridStep(1);
+            try (StructureAvoidanceService.PlanningScope ignored =
+                         StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
+                return LocalRouteSearch.findLocalRoute(original, sampler, fine, margin,
+                        (from, to) -> ConflictDetector.edgeIntersectsRiver(from, to, width, channels),
+                        1, false, 0, null);
+            }
+        });
+    }
+
+    /** 逐个修复实际相交窗口，按候选全路幅复核结果，不凭窗口边缘湿段数判定无解。 */
+    static List<BlockPos> repairRiverIntersections(List<BlockPos> accuratePath, int width, int margin,
+            RiverLookup channels, java.util.function.Function<List<BlockPos>, List<BlockPos>> search) {
         List<BlockPos> working = new ArrayList<>(accuratePath);
         int repaired = 0;
         while (repaired < AccurateGradeRepairPlanner.MAX_RIVER_REPAIRS) {
@@ -135,33 +147,8 @@ public final class LakeRiverRepair {
             endIndex = ConflictDetector.extendWindowAcrossNearbyWetRuns(working, endIndex, 1, channels, margin);
             startIndex = ConflictDetector.extendWindowAcrossNearbyWetRuns(working, startIndex, -1, channels, margin);
             if (endIndex - startIndex < 2) break;
-            // 0.8.316：先判"必然无解"。修复的判据是候选路径不得触碰任何河道列，
-            // 因此只有"河道在窗口内能绕过去"才可能成功；河道把窗口一分为二时（窗口
-            // 边界上出现 ≥2 段河道，或整圈都是水）任何候选都必然被拒。真机近 4 局
-            // 30 次尝试 0 成功，每次都要先付一遍 step=1 的窗口 A*。这里先采样窗口
-            // 边界判定，命中就跳过，只留一行 info。
-            if (AccurateGradeRepairPlanner.riverRepairBypassPrecheck()) {
-                Bounds window = Bounds.around(working.subList(startIndex, endIndex + 1), margin, 1, null);
-                if (AccurateGradeRepairPlanner.channelSeparatesWindow(window, channels)) {
-                    SearchBudgetPolicy.logLocalSearchDiag("river-skipped");
-                    AccurateGradeRepairPlanner.LOGGER.info("【河道横穿整个局部窗口，没有旁路，跳过河流绕行】 " + "RoadWeaver river local repair skipped: channel crosses the whole window "
-                                    + "(no bypass possible) conflictEdge={}..{} window=[{},{} -> {},{}] "
-                                    + "connection={}->{}",
-                            conflict.start(), conflict.end(),
-                            window.minX(), window.minZ(), window.maxX(), window.maxZ(),
-                            connection.from(), connection.to());
-                    return List.copyOf(working);
-                }
-            }
             List<BlockPos> original = new ArrayList<>(working.subList(startIndex, endIndex + 1));
-            PathfindingCostConfig fine = config.withPathGridStep(1);
-            List<BlockPos> candidate;
-            try (StructureAvoidanceService.PlanningScope ignored =
-                         StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
-                candidate = LocalRouteSearch.findLocalRoute(original, sampler, fine, margin,
-                        (from, to) -> ConflictDetector.edgeIntersectsRiver(from, to, width, channels),
-                        1, false, 0, null);
-            }
+            List<BlockPos> candidate = search.apply(original);
             if (!ConflictDetector.isRiverRepairAccepted(original, candidate, width, channels)) break;
 
             ArrayList<BlockPos> replaced = new ArrayList<>(

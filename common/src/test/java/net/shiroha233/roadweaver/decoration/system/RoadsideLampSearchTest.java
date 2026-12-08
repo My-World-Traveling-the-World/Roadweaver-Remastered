@@ -12,6 +12,53 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class RoadsideLampSearchTest {
+    @org.junit.jupiter.api.BeforeAll
+    static void bootstrapBlocks() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+    }
+
+    @Test
+    void lampPlacementUsesThePlannedBaseWithoutReadingTheHeightmap() {
+        var writes = new java.util.HashMap<BlockPos, net.minecraft.world.level.block.state.BlockState>();
+        var world = (net.minecraft.world.level.WorldGenLevel) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{net.minecraft.world.level.WorldGenLevel.class},
+                (proxy, method, arguments) -> switch (method.getName()) {
+                    case "getHeight" -> throw new AssertionError("规划灯座不能再次查询地表高度");
+                    case "getBlockState" -> net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+                    case "setBlock" -> {
+                        writes.put(((BlockPos) arguments[0]).immutable(),
+                                (net.minecraft.world.level.block.state.BlockState) arguments[1]);
+                        yield true;
+                    }
+                    default -> throw new AssertionError("未约定的世界调用 " + method.getName());
+                });
+        var base = new BlockPos(5, 90, 7);
+        new net.shiroha233.roadweaver.decoration.types.LanternPostDecoration(base, new Vec3i(1, 0, 0), world).place();
+        assertTrue(writes.get(base.above(3)).is(net.minecraft.world.level.block.Blocks.LANTERN));
+        writes.clear();
+        new net.shiroha233.roadweaver.decoration.types.LamppostDecoration(base, new Vec3i(1, 0, 0), world).place();
+        assertTrue(writes.get(base.above(5)).is(net.minecraft.world.level.block.Blocks.REDSTONE_LAMP));
+    }
+
+    @Test
+    void lampPlacementPropagatesCancellationAndFatalWorldFailures() {
+        for (var failure : List.of(new java.util.concurrent.CancellationException("取消世界读取"),
+                new AssertionError("世界读取致命错误"))) {
+            var world = (net.minecraft.world.level.WorldGenLevel) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[]{net.minecraft.world.level.WorldGenLevel.class},
+                    (proxy, method, arguments) -> {
+                        if (method.getName().equals("getHeight")) return 64;
+                        throw failure;
+                    });
+            var base = new BlockPos(5, 90, 7);
+            assertSame(failure, assertThrows(failure.getClass(), () ->
+                    new net.shiroha233.roadweaver.decoration.types.LanternPostDecoration(base, new Vec3i(1, 0, 0), world).place()));
+            assertSame(failure, assertThrows(failure.getClass(), () ->
+                    new net.shiroha233.roadweaver.decoration.types.LamppostDecoration(base, new Vec3i(1, 0, 0), world).place()));
+        }
+    }
+
     @Test
     void decorationAlsoClearsTheOtherLegAndSparseBendSegments() {
         var road = List.of(new BlockPos(0, 64, 0), new BlockPos(20, 64, 0),

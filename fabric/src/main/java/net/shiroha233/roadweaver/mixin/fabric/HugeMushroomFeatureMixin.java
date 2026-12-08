@@ -4,7 +4,7 @@ package net.shiroha233.roadweaver.mixin.fabric;
 import net.minecraft.world.level.levelgen.feature.AbstractHugeMushroomFeature;
 import net.minecraft.world.level.levelgen.feature.configurations.HugeMushroomFeatureConfiguration;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
-import net.shiroha233.roadweaver.persistence.RoadPositionQuery;
+import net.shiroha233.roadweaver.worldgen.fabric.VegetationRoadGuard;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -20,10 +20,8 @@ public class HugeMushroomFeatureMixin {
             at = @At("HEAD"), cancellable = true)
     private void roadweaver$blockMushroomOnRoad(FeaturePlaceContext<HugeMushroomFeatureConfiguration> ctx,
                                                  CallbackInfoReturnable<Boolean> cir) {
-        try {
-            if (RoadPositionQuery.isOnRoad(ctx.level(), ctx.origin())) {
-                cir.setReturnValue(false);
-            }
-        } catch (Throwable ignored) {}
+        if (VegetationRoadGuard.isOnRoad(ctx.level(), ctx.origin())) {
+            cir.setReturnValue(false);
+        }
     }
 }

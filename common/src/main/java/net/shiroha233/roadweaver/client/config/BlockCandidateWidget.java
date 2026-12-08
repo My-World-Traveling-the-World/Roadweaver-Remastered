@@ -31,6 +31,7 @@ import net.shiroha233.roadweaver.client.render.SafeGuiItemRenderer;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -124,11 +125,11 @@ public class BlockCandidateWidget extends AbstractContainerEventHandler implemen
 
     private void rebuildFilteredList() {
         filteredBlocks.clear();
-        String q = searchBox.getValue().trim().toLowerCase();
+        String q = searchBox.getValue().trim().toLowerCase(Locale.ROOT);
         for (Block b : allBlocks) {
             ResourceLocation id = BuiltInRegistries.BLOCK.getKey(b);
             if (id == null) continue;
-            if (q.isEmpty() || id.toString().toLowerCase().contains(q)) {
+            if (q.isEmpty() || id.toString().toLowerCase(Locale.ROOT).contains(q)) {
                 filteredBlocks.add(b);
             }
         }

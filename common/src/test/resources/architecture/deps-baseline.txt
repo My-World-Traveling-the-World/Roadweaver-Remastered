@@ -68,10 +68,10 @@ mixin -> config                            3
 mixin -> decoration                        1
 mixin -> generation                        1
 mixin -> map                               1
-mixin -> persistence                       11
+mixin -> persistence                       2
 mixin -> runtime                           2
 mixin -> structures                        1
-mixin -> worldgen                          2
+mixin -> worldgen                          11
 network -> api                             1
 network -> core                            3
 network -> generation                      1
@@ -185,4 +185,5 @@ worldgen -> config                         5
 worldgen -> core                           18
 worldgen -> decoration                     2
 worldgen -> pathlogic                      14
-worldgen -> persistence                    6
+worldgen -> persistence                    7
+worldgen -> util                           1

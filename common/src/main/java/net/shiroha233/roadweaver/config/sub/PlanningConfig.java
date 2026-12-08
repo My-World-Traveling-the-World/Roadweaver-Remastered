@@ -9,12 +9,7 @@ import net.shiroha233.roadweaver.core.constants.RoadConstants;
  */
 public final class PlanningConfig implements SubConfig {
 
-    /**
-     * 规划算法枚举。
-     *
-     * <p>2026-11-13：旧规划器（KNN/Delaunay/RNG/MST/SnapBranch/AlphaModel）已全部删除，
-     * 只剩 PIPELINE（测地距离 MST）一种。</p>
-     */
+    /** 规划拓扑算法，当前生产选项为测地代价最小生成树。 */
     public enum PlanningAlgorithm {
         /**
          * 测地代价最小生成树拓扑，当前唯一生产选项。有限长度先筛候选，再评价实际下发图；
@@ -80,85 +75,31 @@ public final class PlanningConfig implements SubConfig {
     private double autoWaterThresholdFraction = 0.25D;
     /** 单个局部修坡窗口的状态预算，避免一路冲突无限展开。 */
     private int gradeRepairWindowStateLimit = 60_000;
-    /**
-     * 0.9.001：单个局部修坡窗口的 A* 墙钟预算（毫秒，默认 20_000）。
-     *
-     * <p>只靠状态数上限时，跨 90 格深谷这类窗口每次都会把 90 000 次展开跑满、
-     * 空转 95 秒以上再返回无解，而三波重试各跑一次（真机 {@code road_grade_search}
-     * 卡顿的主因之一）。墙钟预算与状态数预算并存，谁先到谁生效；两者耗尽的
-     * 语义完全一致：返回 null，走既有的「无解」兜底路径。</p>
-     *
-     * <p>默认 20 秒 = 修复前单窗口实测 95 秒的约 1/5：正常窗口远跑不到这个量，
-     * 只有病态窗口会被截断到该上界。范围夹到 [1_000, 600_000] 毫秒。</p>
-     */
+    /** 单个局部修坡窗口的墙钟预算，单位毫秒。与状态预算先到先停，耗尽时交回无解结果。 */
     private int gradeRepairWindowBudgetMillis = 20_000;
-    /**
-     * 0.9.003：局部修坡 A* 的「长度上界可证明剪枝」开关（默认 <b>true</b>）。
-     *
-     * <p>调用方最终一定会用 {@code routeLength(candidate) <= max(routeLength(original) + K,
-     * routeLength(original) * 3.0)} 判一次（K = 32 / 64 / 200，视修复类型而定）。打开后
-     * 把同一上界前置进 A*：{@code 累计水平长度 + 到目标的直线距离 - 网格吸附余量 > 上界}
-     * 的子节点直接不展开——这类解本来就会被上面那条判据拒掉，所以<b>不改变结果集</b>，
-     * 只省掉注定被拒的分支。</p>
-     *
-     * <p>默认开：剪枝只依赖已算好的启发值，单次比较是纳秒级；唯一的"风险"是若将来有人
-     * 放宽接受判据（加大 K 或倍率）而忘了同步这里，剪枝就会偏紧。真出现几何异常时可把
-     * 本项改 false 立刻回到 0.9.002 的行为（无需回滚 jar）。</p>
-     */
+    /** 按接受判据的长度上界提前剪枝；修改末次接受范围时须同步搜索上界。 */
     private boolean gradeRepairLengthBoundPrune = true;
 
-    /**
-     * 0.9.009：过河入门费（A* 里每一步"踏进水里"的固定代价）。0 = 关闭该段。
-     * 原实现是硬编码 1_200，与水深无关；改成「入门费 + 每湿步递增」后，长距离跨河才会真的变贵。
-     */
+    /** 关闭陆路优先闸门时使用的过水起价，零值关闭该项代价。 */
     private double baseWaterPenalty = 200.0D;
-    /** 0.9.009：在水里每多累计一步的代价（沿路径累计，见 wetRun）。150 ⇒ 3 站小溪 650、50 站大河 7700。 */
+    /** 关闭陆路优先闸门时使用的每湿站代价。 */
     private double perStationWaterPenalty = 150.0D;
-    /**
-     * 0.9.011：临河距离惩罚（每步），**只用来防「死贴河岸」**，不再用来把路赶出整个河谷。
-     * 距河 &lt;= riverProximityRadius 格时线性衰减，在水里加满。0 = 完全禁用。
-     *
-     * <p>300 → 8 的依据（真机 0.9.010 一局）：原值 300/步 × 8 格半径比过水本身贵得多 ——
-     * 绕 100 格陆地约 100，而沿溪走 10 步约 1900，过 20 格宽的河才 3200 ⇒ A* 学到的是
-     * 「离所有水远一点」而不是「该过就过」，表现为规划阶段一律绕行、桥永远不被选中。
-     * 8 只够让路停在离水 5 格外，不再扭曲整条走廊。</p>
-     */
+    /** 局部搜索的临河代价，按到水域距离线性衰减，水中取满值；零值禁用。 */
     private double riverProximityPenalty = 8.0D;
-    /**
-     * 0.9.011：临河惩罚作用半径（格）。8 → 5：用户要求「离河边 5 格可以，别死贴河边」。
-     * 0 = 禁用。范围 0~32。
-     */
+    /** 临河代价的作用半径，单位格；零值禁用，范围0至32。 */
     private int riverProximityRadius = 5;
 
-    /**
-     * 0.9.009：涵洞段的每步过水代价（默认 2.0）。当连续湿步数 <= roadAppearance.culvertMaxStations
-     * 且该列水深 <= culvertMaxWaterDepth 时，过河总价 = 湿站数 × 本值（3 站 6、6 站 12），
-     * 远低于绕行 20 格 ⇒ 「小溪直接过」；一旦超过 culvertMaxStations 或水深超限，
-     * 总价立刻切成 baseWaterPenalty + perStationWaterPenalty × 湿站数（7 站 1250）⇒ 「大河才绕」。
-     */
+    /** 连续湿站数与水深均满足涵洞限制时的每站代价，超限后按普通过水档计价。 */
     private double culvertCostPerStation = 2.0D;
-    /**
-     * 0.9.011：陆路闸门倍数。&gt; 0 时先跑一趟「湿列禁行」的 A*，只要陆路绕行长度
-     * &lt;= 直连距离 × 本值，就**一定走陆路、绝不架桥**；否则才放开水面重跑。
-     * 这就是「只有实在绕行太远才架桥」的量化。默认 1.6。
-     *
-     * <p>0 = 关闭闸门，退化成 0.9.010 的单趟 A*，并且宽水价目回退到
-     * {@code baseWaterPenalty} / {@code perStationWaterPenalty} —— 即完整回到旧行为。</p>
-     */
+    /** 局部走廊附近有水时先搜索纯陆路，以该倍数构造绕行长度预算；零值直接搜索含水候选。 */
     private double landDetourFactor = 1.6D;
-    /**
-     * 0.9.011：窄水上界（按连续湿步数算，步长由搜索网格决定）。湿步 &lt;= 本值时按
-     * {@code narrowWaterPerStation} 计价（「小桥，直接过」）；超过本值进宽水档
-     * （「大河，重罚绕行」）。默认 20。
-     *
-     * <p>与 {@code roadAppearance.culvertMaxStations}(6) 一起构成 6 / 20 / ∞ 三档断崖。</p>
-     */
+    /** 超过涵洞档后仍按窄水价计费的连续湿站上限，单站间距由搜索网格决定。 */
     private int narrowWaterMaxWidth = 20;
-    /** 0.9.011：窄水（&gt; 涵洞档、&lt;= narrowWaterMaxWidth）每湿步代价。默认 20 ⇒ 20 格宽 = 400。 */
+    /** 陆路优先闸门启用时，窄水档的每湿站代价。 */
     private double narrowWaterPerStation = 20.0D;
-    /** 0.9.011：宽水（&gt; narrowWaterMaxWidth）起跳价。默认 600。仅 landDetourFactor &gt; 0 时生效。 */
+    /** 陆路优先闸门启用时，宽水档的起价。 */
     private double wideWaterBase = 600.0D;
-    /** 0.9.011：宽水每湿步代价。默认 80 ⇒ 40 格 = 600+3200 = 3800。仅 landDetourFactor &gt; 0 时生效。 */
+    /** 陆路优先闸门启用时，宽水档的每湿站代价。 */
     private double wideWaterPerStation = 80.0D;
     /** 粗路径和过渡校验共用最大坡度比例，避免搜索接受后又被同口径校验拒绝。 */
     private double maxGradeFraction = 0.5D;
@@ -167,67 +108,16 @@ public final class PlanningConfig implements SubConfig {
     /** 两种历史设置都并行提交、按连接顺序收集。保留已保存设置对直接取消时中断标记的控制。 */
     private boolean pathfindingParallelWait = false;
 
-    /**
-     * <b>粗规划路径搜索的等待超时（毫秒，0 = 不限时）。默认 180000（3 分钟）。</b>
-     *
-     * <h2>为什么需要（审计 P1-1）</h2>
-     * {@code CoarseCorridorPlanningAdapter.plan} 把每条路的粗搜索提交到
-     * {@code TaskRole.INITIAL} 池，然后在共享池线程上 {@code future.get()} **无超时**等待。
-     *
-     * <p>真机取证（2026-09-24 崩溃日志的 55 份 ModernFix 线程转储）：
-     * {@code RW-Worker-1} 在同一个 {@code FutureTask@4acf1b0d} 上等了
-     * <b>≥14 分钟</b>（08:40:18 → 08:54:42 四份转储都是同一对象），
-     * 而同期 {@code RW-Initial-1..16} 有 15 个是空闲的 —— 子任务并非没线程跑，
-     * 而是**排在队列后面长时间轮不到**（12 条 lane 各投一批分钟级任务 → 护航效应）。</p>
-     *
-     * <p>游玩期和首轮超时交还给既有的重试流程。开局走廊复核已有首轮规划结果，同一连接可以
-     * 用同档初稿继续精采和终验，让完成复核的连接一起推进。</p>
-     *
-     * <h2>取值考量</h2>
-     * 粗搜索本身是**分钟级**任务（真机实测单条 pathfindingMs 可到 81~84 秒，
-     * 内存压力下更久），所以阈值不能小。默认 3 分钟 ≈ 正常耗时的 2 倍余量：
-     * 搜索与物理队列分别限时，主动等游玩许可不消耗搜索期限，避免前台暂停耗尽重试次数。
-     * 设 0 关闭期限，但停服、换世界和中断仍可取消等待。
-     */
+    /** 粗搜索等待期限，单位毫秒，零值不限。排队和搜索分别计时，主动让路暂停不计入搜索期限。 */
     private int coarsePathWaitTimeoutMs = 180_000;
 
     /** 控制局部修复是否仅处理已确认不可施工的冲突。 */
     private boolean localRepairOnlyOnUnavoidable = false;
-    /**
-     * B 阶段：规划前过滤"村庄 V ↔ V 结构盒内的未知端点"。默认启用。
-     *
-     * <p>连接某一端点是未知端点（无已核验 owner），且该端点 XZ 落在某个村庄 V 的
-     * 结构聚合盒内，而另一端点恰好就是那个村庄 V 时，该连接不参与规划/施工/局部
-     * 修复。设 false 可完全恢复旧行为。</p>
-     */
+    /** 过滤结构归属未知、位于对端村庄聚合盒内部的连接，避免在同一村庄内部重复开路。 */
     private boolean filterUnknownEndpointInsideVillage = true;
-    /**
-     * E 阶段：结构起点放置数学预筛。默认启用。
-     *
-     * <p>用 {@code RandomSpreadStructurePlacement.getPotentialStructureChunk} 判定候选区块
-     * 是否是它所属 region 的潜在起点；不是则精确解析必然为空，可直接跳过。非随机散布的
-     * 放置类型保守放行。护栏：预筛前后 exactPieceBoxes 不一致时自动关闭并打警告。</p>
-     */
+    /** 按结构放置数学筛掉不可能的起点；其他放置类型继续解析，精确对照不一致时关闭预筛。 */
     private boolean prefilterStructureStarts = true;
-    /**
-     * 河流局部修复的"必然无解"预判。默认启用。
-     *
-     * <p>河道局部修复的判据是"候选路径不得触碰任何河道列"
-     * （{@code edgeIntersectsRiver} + {@code isRiverRepairAccepted}）。若河道把局部窗口
-     * 一分为二（在窗口边界上出现 ≥2 段河道，或整个窗口泡在水里），则任何候选都必然失败，
-     * 真机近 4 局 30 次尝试 0 成功。启用后先用窗口边界采样判定，命中就直接跳过那次
-     * step=1 的局部 A*（只打一行 info），行为与结果不变。设 false 可完全恢复旧行为。</p>
-     */
-    private boolean riverRepairBypassPrecheck = true;
-    /**
-     * 局部修复窗口合并半径（格）。默认 50，设 0 或负数恢复旧值 padding/4。
-     *
-     * <p>同一条路上的多个冲突点各自起一个半径 100 的圆形窗口，窗口中心相距 30~60 格时
-     * 圆几乎完全重叠：真机 17 个缺口点被旧阈值（padding/4=25）只合并到 13 个窗口，
-     * 于是同一条路跑了 13 次完整局部重规划（每次一次 step=2 圆内 A* + 粗地形预检 +
-     * 隧道重路由 + 走廊快照）。A* 的节点数由圆半径决定、与圆内冲突个数无关，所以把
-     * 相邻窗口合并成一个圆是"同样的单次成本、更少的次数"。</p>
-     */
+    /** 合并相邻局部修复窗口的半径，单位格；非正值沿用窗口边距的四分之一。 */
     private int localRepairWindowClusterRadiusBlocks = 50;
     /**
      * 平滑路径出现保护缺口时补算未平滑候选，缺口更少则采用该候选。
@@ -244,21 +134,13 @@ public final class PlanningConfig implements SubConfig {
     /** 连通分支合并：单点最大度数。默认 3。 */
     private int componentDegreeCap = RoadConstants.DEFAULT_COMPONENT_DEGREE_CAP;
 
-    // 0.8.421：这两项原先写死在 RoadConstants 里，是**真正决定「哪些结构连得上」**的
-    // 唯一旋钮（主连边的长度上限、跨接缺口的上限），现晋升为可配置。
-    // 同样位于 planning() 段内 ⇒ 自动进规划指纹，改任一项 ⇒ 已有缓存路线重算。
+    // 连边与跨接长度参与规划指纹，修改后缓存规划需重新计算。
     /**
      * 主连边长度上限（格）。默认 2048。
      * 调大：允许更远的两个结构直接连边；调小：只连附近的，远距离留给跨接阶段。
      */
     private int planMaxEdgeLenBlocks = RoadConstants.DEFAULT_PLAN_MAX_EDGE_LEN_BLOCKS;
-    /**
-     * 0.9.079：A\* 失败后把端点就近改接到已有道路的搜索半径（格）。0 = 关闭。
-     *
-     * <p>真机取证：23 条连接里 3 条彻底失败，但两端距最近已有道路只有
-     * 0 / 16.6 / 49.2 / 55.0 / 64.3 格 —— 路已经修到旁边了，只是 A* 还在坚持生成
-     * 完整长路而卡在校验上。允许改接后，生成的是几十格的接入短段，几乎必然成功。</p>
-     */
+    /** 原连接生成失败后查询附近既有道路的挂接半径，单位格；零值关闭，挂接候选仍需完整求解。 */
     private int attachToExistingRoadRadiusBlocks = 256;
     /**
      * 跨接缺口上限（格）。默认 1536。
@@ -397,7 +279,6 @@ public final class PlanningConfig implements SubConfig {
         copy.localRepairOnlyOnUnavoidable = this.localRepairOnlyOnUnavoidable;
         copy.filterUnknownEndpointInsideVillage = this.filterUnknownEndpointInsideVillage;
         copy.prefilterStructureStarts = this.prefilterStructureStarts;
-        copy.riverRepairBypassPrecheck = this.riverRepairBypassPrecheck;
         copy.localRepairWindowClusterRadiusBlocks = this.localRepairWindowClusterRadiusBlocks;
         copy.preferUnsmoothedOnProtectionGap = this.preferUnsmoothedOnProtectionGap;
         copy.heightAnomalyDetourMaxBlocks = this.heightAnomalyDetourMaxBlocks;
@@ -536,8 +417,6 @@ public final class PlanningConfig implements SubConfig {
     public void setFilterUnknownEndpointInsideVillage(boolean v) { this.filterUnknownEndpointInsideVillage = v; }
     public boolean prefilterStructureStarts() { return prefilterStructureStarts; }
     public void setPrefilterStructureStarts(boolean v) { this.prefilterStructureStarts = v; }
-    public boolean riverRepairBypassPrecheck() { return riverRepairBypassPrecheck; }
-    public void setRiverRepairBypassPrecheck(boolean v) { this.riverRepairBypassPrecheck = v; }
     public int localRepairWindowClusterRadiusBlocks() { return localRepairWindowClusterRadiusBlocks; }
     public void setLocalRepairWindowClusterRadiusBlocks(int v) { this.localRepairWindowClusterRadiusBlocks = v; }
     public boolean preferUnsmoothedOnProtectionGap() { return preferUnsmoothedOnProtectionGap; }

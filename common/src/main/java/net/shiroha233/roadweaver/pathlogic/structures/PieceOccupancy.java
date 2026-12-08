@@ -25,28 +25,7 @@ import java.util.function.Supplier;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.CollisionContext;
 
-/**
- * 单个结构碎片的占位信息。
- *
- * <h2>它回答的唯一问题</h2>
- * <p>「这条路在这一列会不会撞到这座结构的实体方块？」—— 路面铺在 y 附近时，
- * 结构里飘在高空的装饰不该挡路，而地板、墙、会下落的方块该挡路。</p>
- *
- * <h2>为什么分三档而不是布尔</h2>
- * <ul>
- *   <li>{@code SOLID} —— 实心，冲突</li>
- *   <li>{@code CLUTTER} —— 杂物（告示牌、火把一类），路可以压过去</li>
- *   <li>{@code FALLING} —— 会掉落的块（沙、砂砾），单独处理以免路修好后塌方</li>
- * </ul>
- *
- * <h2>解析是惰性的，而且有缓存上限</h2>
- * <p>模板解析（把 StructureTemplate 展开成方块集合）很贵，所以只在第一次询问时做，
- * 结果按 {@link #MAX_CACHED_BLOCKS} 封顶缓存 —— 超出就不再缓存，宁可重算也不吃满内存。</p>
- *
- * <p>本类是 2026-11-12 从 4766 行的 {@code StructureAvoidanceService} 里<b>纯搬迁</b>
- * 出来的（含它用到的 {@link FallingCapOccupancy} 枚举），一行逻辑都没改 ——
- * 搬迁目的是让那个文件能继续拆下去。</p>
- */
+/** 上方潜在掉落方块的占地判定，未知状态由调用方处理。 */
 enum FallingCapOccupancy {
     AIR,
     SOLID,
@@ -54,8 +33,9 @@ enum FallingCapOccupancy {
     UNKNOWN
 }
 
+/** 惰性解析结构模板的实心、可清杂物与掉落方块占地，按方块数限制缓存。 */
 final class PieceOccupancy {
-    /** 与原外部类同名同 logger —— 搬迁不改变任何日志输出。 */
+    /** 结构占地诊断使用道路统一日志分类。 */
     private static final org.slf4j.Logger LOGGER =
             org.slf4j.LoggerFactory.getLogger("roadweaver");
     private static final int MAX_CACHED_BLOCKS = 200_000;

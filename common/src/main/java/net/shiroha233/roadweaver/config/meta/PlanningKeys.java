@@ -316,12 +316,6 @@ public final class PlanningKeys {
                     "规划前先筛掉数学上不可能的区块。关闭后更慢但不会漏",
                     ""),
 
-            ConfigKey.bool("riverRepairBypassPrecheck", true,
-                    ConfigCategory.CROSSING, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
-                    "河流修复跳过预检", "River repair bypass precheck",
-                    "河流修复时跳过部分前置检查以提速。关闭更保守",
-                    ""),
-
             ConfigKey.integer("localRepairWindowClusterRadiusBlocks", 50, 0, 128,
                     ConfigCategory.PROFILE, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
                     "局部修复聚类半径",

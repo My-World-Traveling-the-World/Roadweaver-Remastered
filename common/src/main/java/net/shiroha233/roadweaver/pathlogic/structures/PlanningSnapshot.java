@@ -19,7 +19,6 @@ import java.util.Map;
 import java.util.Set;
 
 // 这些成员仍留在 StructureAvoidanceService 里（搬迁时放宽到包内可见），
-// 用静态导入引用，保证「纯搬迁、不改逻辑」—— 方法体一个字都不用动。
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.CONSTRUCTION_ABOVE;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.CONSTRUCTION_BELOW;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.ENDPOINT_REPLACEMENT_MATCH_BLOCKS;
@@ -42,10 +41,6 @@ import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceS
  * <p>规划会跨多个 worker 线程，快照按路线缓存、被多个线程共享。
  * 任何可变字段都会变成数据竞争。</p>
  *
- * <p>本类 714 行是 2026-11-12 从 4261 行的 {@code StructureAvoidanceService}
- * 里<b>纯搬迁</b>出来的，一行逻辑都没改。为了让搬迁可行，服务侧有 10 个原本
- * private 的成员放宽到了包内可见（5 个判定方法 + 4 个施工带常量 + LOGGER），
- * 以及 6 个伴随记录（RouteStartPlan 等）—— 它们仍留在服务里，只是不再 private。</p>
  */
 public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                                  Map<Long, List<OwnedStructureBox>> boxesByChunk,
@@ -54,7 +49,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                                  Set<PreparedStartKey> resolvedStarts,
                                  LongSet coveredCandidateChunks,
                                  int roadRadius) {
-    /** 与原外部类同名同 logger —— 搬迁不改变任何日志输出。 */
+    /** 快照诊断使用道路统一日志分类。 */
     private static final org.slf4j.Logger LOGGER =
             org.slf4j.LoggerFactory.getLogger("roadweaver");
 

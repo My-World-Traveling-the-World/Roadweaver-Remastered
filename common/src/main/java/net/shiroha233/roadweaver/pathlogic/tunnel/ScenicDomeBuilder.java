@@ -14,17 +14,8 @@ import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 
 /**
- * 观景穹顶。
- *
- * <h2>它是什么</h2>
- * <p>隧道走到风景好的地方（{@code scenicProgress} 判「走到够长的连续段」），
- * 给这一段加一个玻璃穹顶 —— 玩家在隧道里也能看到外面的景色。</p>
- *
- * <h2>★ 为什么要有「水不封顶」这条</h2>
- * <p>穹顶如果用玻璃封顶，建在水下就会变成「水墙压着玻璃」，观感很怪、
- * 而且玻璃下方会渗水。所以 {@code containsWater} 为真时**不长穹顶**。
- * 这条判据是纯观感的，但它决定了整段要不要走穹顶分支。</p>
- *
+ * 为已选中的观景断面构建玻璃封护壳，并检测壳体与既有道路的争用。
+ * 含水断面启用观景封护，排干后的复建依据既有玻璃壳保留封水角色。
  */
 final class ScenicDomeBuilder {
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/ScenicDomeBuilder");
