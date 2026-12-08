@@ -15,6 +15,30 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class LegacyTargetProfileTest {
     @Test
+    void disablingTheSlopeLimitKeepsAnOrdinaryUnpinnedProfile() {
+        int[] heights = {64, 67, 70, 73, 76};
+        var centers = java.util.stream.IntStream.range(0, heights.length)
+                .mapToObj(i -> new BlockPos(i, heights[i], 0)).toList();
+        var stations = new LegacyTargetProfile.Stations(centers, heights.clone(), new boolean[heights.length],
+                new boolean[heights.length], new boolean[heights.length], List.of());
+        var locks = new LegacyTargetProfile.BoundaryLocks(false, false, false, false, false,
+                null, null, heights[0], heights[heights.length - 1]);
+        var config = new ModConfig();
+        config.roadAppearance().setSlopeLimitEnabled(false);
+        var passes = new LegacyTargetProfile.WorldPasses() {
+            public void crossing(int[] profile) {}
+            public int[] undersea(int[] profile) { return profile; }
+        };
+        assertArrayEquals(heights, LegacyTargetProfile.apply(heights.clone(), stations, List.of(),
+                RoadGenerationConfig.from(config), locks, null, passes),
+                "普通路面关闭坡限时，后道工序也须保留该开关语义");
+        config.roadAppearance().setSlopeLimitEnabled(true);
+        int[] limited = LegacyTargetProfile.apply(heights.clone(), stations, List.of(),
+                RoadGenerationConfig.from(config), locks, null, passes);
+        for (int i = 1; i < limited.length; i++) assertTrue(Math.abs(limited[i] - limited[i - 1]) <= 1);
+    }
+
+    @Test
     void convertedSeaTunnelParticipatesInContinuousGradeClosure() {
         var fixture = fixture(2);
         Arrays.fill(fixture.stations().isCrossing(), true);
@@ -31,7 +55,7 @@ class LegacyTargetProfileTest {
         for (int i = 2; i < result.length; i++) assertTrue(Math.abs(result[i] - result[i - 2]) <= 4);
     }
     @ParameterizedTest
-    @ValueSource(ints = {0, 1, 3, 6, 7})
+    @ValueSource(ints = {0, 1, 3, 6})
     void representativeModesMatchFrozenOrderedProductAndPortInputs(int scenario) {
         Fixture old = fixture(scenario), now = fixture(scenario);
         var before = new Passes(old, false);
@@ -44,6 +68,18 @@ class LegacyTargetProfileTest {
         assertEquals(before.trace, after.trace, "只比终态会漏掉后道工序掩盖的前序差异");
         assertEquals(List.of("crossing", "undersea"), after.order);
         assertEquals(old.spans(), now.spans(), "海底重分类对跨度列表的副作用也必须等价");
+    }
+
+    @Test
+    void disabledSlopeStillRunsTheWorldPassesInOrder() {
+        var fixture = fixture(7);
+        var passes = new Passes(fixture, false);
+        int[] result = run(fixture, passes);
+        assertEquals(List.of("crossing", "undersea"), passes.order);
+        assertEquals(passes.trace.get(0), passes.trace.get(1));
+        assertEquals(passes.trace.get(1), Arrays.toString(result),
+                "关闭通用坡限仍保留世界工序得到的剖面，包括已选山体隧道");
+        assertEquals(76, result[10], "后道工序不能恢复旧版强制压坡");
     }
 
     @ParameterizedTest

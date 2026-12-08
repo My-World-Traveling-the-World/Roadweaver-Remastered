@@ -178,9 +178,11 @@ final class LegacyTargetProfile {
         boolean[] excavation = excavationMask(centers, spans);
         isCrossing = isCrossing.clone();
         for (int i = 0; i < n; i++) if (excavation[i]) isCrossing[i] = false;
-        smoothed = SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(
-                smoothed, isCrossing, cfg.maxSlopeStepPerTwoSegments(), pinnedMask,
-                SlopeContinuityEnforcer.configuredStationSpacing(centers));
+        if (cfg.slopeLimitEnabled()) {
+            smoothed = SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(
+                    smoothed, isCrossing, cfg.maxSlopeStepPerTwoSegments(), pinnedMask,
+                    SlopeContinuityEnforcer.configuredStationSpacing(centers));
+        }
 
         smoothed = closeTunnelWaterBoundary(smoothed, centers, spans);
 
@@ -190,14 +192,16 @@ final class LegacyTargetProfile {
         // 后道闭合与去尖峰都可能改入口，末次重座必须晚于它们，避免锁高处留下断崖。
         if (structureGradesLocked) applyBoundaryGrades(smoothed, locks, pinnedMask[0], pinnedMask[n - 1]);
         if (preserveCandidatePins) restorePins(smoothed, pinnedHeights, pinnedMask);
-        boolean[] finalPins = pinnedMask.clone();
-        for (int i = 0; i < n; i++) finalPins[i] |= isCrossing[i];
-        if (locks.startSharedProfile() != null) Arrays.fill(finalPins, 0,
-                Math.min(n, locks.startSharedProfile().length), true);
-        if (locks.endSharedProfile() != null) Arrays.fill(finalPins,
-                Math.max(0, n - locks.endSharedProfile().length), n, true);
-        closePinnedGrades(smoothed, finalPins, cfg.maxSlopeStepPerTwoSegments(),
-                SlopeContinuityEnforcer.configuredStationSpacing(centers));
+        if (cfg.slopeLimitEnabled()) {
+            boolean[] finalPins = pinnedMask.clone();
+            for (int i = 0; i < n; i++) finalPins[i] |= isCrossing[i];
+            if (locks.startSharedProfile() != null) Arrays.fill(finalPins, 0,
+                    Math.min(n, locks.startSharedProfile().length), true);
+            if (locks.endSharedProfile() != null) Arrays.fill(finalPins,
+                    Math.max(0, n - locks.endSharedProfile().length), n, true);
+            closePinnedGrades(smoothed, finalPins, cfg.maxSlopeStepPerTwoSegments(),
+                    SlopeContinuityEnforcer.configuredStationSpacing(centers));
+        }
 
         return smoothed;
     }

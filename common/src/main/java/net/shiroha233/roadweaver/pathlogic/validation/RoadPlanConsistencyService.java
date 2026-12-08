@@ -196,7 +196,7 @@ public final class RoadPlanConsistencyService {
         //    把与 TUNNEL 重叠的 BRIDGE 裁短或整段丢弃、以及把 BRIDGE 挪到列表末尾
         //    （passthrough 先入、再 TUNNEL、再 BRIDGE），而顺序会影响
         //    RoadSpanProfileOps.applyCrossingProfiles 的"后写覆盖前写"。
-        // 不动任何高度、不动选线。
+        // 本次跨度归一沿用输入高程，方法末尾再局部修复普通路面异常台阶。
         int spanCountBeforeFinalNormalize = merged.size();
         merged = new ArrayList<>(SpanConflictResolver.resolvePhysicalSpanOverlaps(merged, centers));
         if (merged.size() != spanCountBeforeFinalNormalize) {

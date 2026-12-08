@@ -50,30 +50,33 @@ public final class NetworkJunctionDependencies {
         return null;
     }
 
-    /** 显式接点按实际路面列和高度匹配；旧格式没有接点时核对整个共用段。 */
+    /** 逐站核对借道中段，另确认各路口窗口实际接触主路，允许接坡外侧独立施工。 */
     public static boolean supports(RoadData donor, RoadData branch) {
         var mask = ConstructionSpanMasks.of(branch, 0);
-        boolean explicitJunction = false;
-        for (int i = 0; i < mask.size(); i++) explicitJunction |= mask.junctionAt(i);
         Map<Long, Set<Integer>> surface = null;
-        boolean inRun = false, runMatched = false;
+        boolean inJunction = false;
+        boolean junctionMatched = false;
         for (int i = 0; i <= mask.size(); i++) {
-            boolean selected = i < mask.size() && (explicitJunction ? mask.junctionAt(i) : mask.networkReuseAt(i));
-            if (!selected) {
-                if (inRun && !runMatched) return false;
-                inRun = false;
-                runMatched = false;
-                continue;
+            boolean junction = i < mask.size() && mask.junctionAt(i);
+            boolean reused = i < mask.size() && mask.networkReuseAt(i) && !mask.protectedGapAt(i);
+            if (!junction) {
+                if (inJunction && !junctionMatched) return false;
+                inJunction = false;
+                junctionMatched = false;
             }
+            if (!junction && !reused) continue;
             if (donor == null) return false;
             if (surface == null) surface = surface(donor);
             var station = branch.roadSegmentList().get(i);
             int height = i < branch.targetY().size() ? branch.targetY().get(i) : station.middlePos().getY();
             boolean matched = matches(surface, station.middlePos(), height);
             for (BlockPos point : station.positions()) matched |= matches(surface, point, height);
-            if (!explicitJunction && !matched) return false;
-            inRun = true;
-            runMatched |= matched;
+            // 次路在共用中段跳过施工，每站都须有主路路面。接坡锚点窗口保留一次实际接触即可。
+            if (reused && !matched) return false;
+            if (junction) {
+                inJunction = true;
+                junctionMatched |= matched;
+            }
         }
         return true;
     }

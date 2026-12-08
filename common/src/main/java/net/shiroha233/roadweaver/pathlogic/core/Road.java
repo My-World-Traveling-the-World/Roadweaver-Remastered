@@ -625,6 +625,7 @@ public final class Road {
                     DetailedRoadGenerationStats.recordRoadsideVillage(
                             System.nanoTime() - roadsideVillagesStartedAt);
                 } catch (RuntimeException roadsideFailure) {
+                    TaskFailures.rethrowIfCancelledOrFatal(roadsideFailure);
                     LOGGER.error("【道路已持久化，失败的沿路内容已跳过】 " + "RoadWeaver persisted road but skipped failed roadside content {} -> {}",
                             rawStart, rawEnd, roadsideFailure);
                 }

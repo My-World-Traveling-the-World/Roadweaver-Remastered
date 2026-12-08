@@ -250,7 +250,7 @@ public final class ParallelOverlapResolver {
         return candidate;
     }
 
-    /** 用一条路的首末站点还原它的连接（供重算使用）。 */
+    /** 优先使用持久所有者还原连接身份，旧数据缺少所有者时回退到施工首末站。 */
     static StructureConnection connectionOf(RoadData road) {
         List<RoadSegmentPlacement> stations = road == null ? null : road.roadSegmentList();
         if (stations == null || stations.size() < 2) return null;

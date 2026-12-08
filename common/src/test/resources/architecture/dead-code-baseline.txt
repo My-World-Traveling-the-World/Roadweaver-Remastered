@@ -41,7 +41,6 @@ OpenMapKeyTextBridgeImpl               # fabric/src/main/java/net/shiroha233/roa
 RouteKeysBridgeImpl                    # fabric/src/main/java/net/shiroha233/roadweaver/route/editor/fabric/RouteKeysBridgeImpl.java
 RouteWorldRendererBridgeImpl           # fabric/src/main/java/net/shiroha233/roadweaver/route/editor/fabric/RouteWorldRendererBridgeImpl.java
 ServerMapPatchBridgeImpl               # fabric/src/main/java/net/shiroha233/roadweaver/network/fabric/ServerMapPatchBridgeImpl.java
-ServerMapPlanningActivityBridgeImpl    # fabric/src/main/java/net/shiroha233/roadweaver/network/fabric/ServerMapPlanningActivityBridgeImpl.java
 WorldDataProviderImpl                  # fabric/src/main/java/net/shiroha233/roadweaver/persistence/fabric/WorldDataProviderImpl.java
 
 # ── [C] 测试孤岛（接线，或连测试一起删）────────────────────

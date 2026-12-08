@@ -110,20 +110,6 @@ final class SearchBudgetPolicy {
     }
 
     /**
-     * R7（0.9.003）：旧长度上界的加性容差常数（格）——<b>0.9.059 起已不参与任何判据</b>。
-     *
-     * <p>0.9.059（③）把 {@code lengthBoundFor} 的口径从
-     * {@code max(原走廊长+200, 原走廊长×3.0)} 换成
-     * {@code max(直连×1.6, 原走廊长×1.05)}，因此这个 200 的加性项与
-     * {@code MAX_ROUTE_LENGTH_MULTIPLIER}(3.0) 一起从剪枝里退场，只留在
-     * {@code isAccepted / isStructureRepairAccepted / isLakeRepairAccepted /
-     * isRiverRepairAccepted} 这些<b>接受判据</b>里（它们才是"最终要不要采纳这条修复"的口径）。
-     * 保留常量本身是为了让"当年为什么取最松一档"这段推理不丢。</p>
-     */
-    @SuppressWarnings("unused")
-    static final double LOCAL_REPAIR_ACCEPT_SLACK_BLOCKS = 200.0D;
-
-    /**
      * 0.9.059（③）：长度上界的绕行系数。与 {@code PlanningConfig.landDetourFactor} 的
      * 默认值(1.6)同一口径，但<b>刻意做成常量、不读配置</b>：那个键可以被关成 0，
      * 而这里为 0 会让所有局部修复直接判 {@code no_path}（见 {@link #lengthCapFor}）。

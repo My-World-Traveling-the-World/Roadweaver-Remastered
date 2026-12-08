@@ -10,6 +10,7 @@ import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFallback;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import java.util.List;
 import java.util.Optional;
 import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
@@ -201,7 +202,8 @@ final class TargetProfileSolver {
                     deckFloor[i] = deckSampler.sample(i, clearance);
                 }
             }
-        } catch (Throwable deckFailure) {
+        } catch (RuntimeException deckFailure) {
+            TaskFailures.rethrowIfCancelledOrFatal(deckFailure);
             for (int i = 0; i < n; i++) if (isCrossing[i]) deckFloor[i] = Integer.MIN_VALUE;
             LOGGER.warn("【桥面下界采样失败，本次不施加该下界】 " + "RoadWeaver profile deckFloor sampling failed, using no lower bound: {}",
                     deckFailure.toString());
@@ -219,6 +221,7 @@ final class TargetProfileSolver {
                     || perTwo == 1 && RoadProfileRecovery.retainedWholeStepPairs(centers) != null ? Optional.empty()
                     : solver.solve(terrainY, isCrossing, maxCut, maxFill, maxStep, perTwo, constraints);
         } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             // 不捕获虚拟机错误；数学窗口修复放到 catch 外，真正无解不能再被当作求解器异常兜一遍。
             LOGGER.warn("【纵断面DP执行失败，转入施工窗口复核】 stations={} cause={}", n, failure.toString());
             solved = Optional.empty();

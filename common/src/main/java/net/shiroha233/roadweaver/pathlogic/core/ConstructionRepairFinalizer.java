@@ -31,7 +31,7 @@ final class ConstructionRepairFinalizer {
         var genConfig = owner.genConfig;
         var pavementMode = SegmentPaver.pavementMode(repaired);
         if (ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY) {
-            // 施工修复已确定可用高程，只按该高程重整物理跨度，避免重新求坡覆盖修复。
+            // 以施工修复高程重整跨度并局部闭合异常台阶，避免整路求坡覆盖有效修复。
             return RoadPlanConsistencyService.reconcile(
                     level, repaired, cache, terrain, streams, owner.routeBridgeMinWaterDepth());
         }

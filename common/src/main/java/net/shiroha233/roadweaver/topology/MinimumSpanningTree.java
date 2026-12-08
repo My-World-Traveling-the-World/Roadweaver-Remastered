@@ -1,4 +1,4 @@
-/* 文件职责：在测地距离矩阵上求最小生成树（Kruskal + 并查集），得到不相交的边集。 */
+/* 文件职责：按测地权重选择无环连接集，并记录孤立节点。 */
 package net.shiroha233.roadweaver.topology;
 
 import java.util.ArrayList;

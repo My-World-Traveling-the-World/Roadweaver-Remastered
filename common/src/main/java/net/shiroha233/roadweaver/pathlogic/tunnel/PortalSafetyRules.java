@@ -1,4 +1,4 @@
-/* 文件职责：洞口安全规则 —— 什么时候必须开口、什么时候可以封洞。 */
+/* 文件职责：判断洞口与交汇安全，清除洞内水并封闭外壳漏水位置。 */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
 import net.minecraft.world.level.block.Blocks;
@@ -18,23 +18,9 @@ import static net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder.*;
 import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.*;
 
 /**
- * 洞口安全规则。
- *
- * <h2>核心矛盾</h2>
- * <p>隧道两端必须能走进去（要有洞口），但**洞口开在哪里是有代价的**：
- * 开在山体侧面会破坏山形，开在水下会灌水。所以规则分两半：
- * 「必须开」（{@code requiresOpenPortal}）与「能不能开」
- * （{@code portalSafe} / {@code junctionSafe} / {@code roadbedSafe}）。</p>
- *
- * <h2>★ 封洞（sealBore）是兜底，不是常态</h2>
- * <p>万一段落的洞口位置怎么都算不安全，宁可把这一段封成实心隧道
- * （玩家走不过去但地形完整），也不许在山体上开一个大洞。
- * 这条和「修不动就原样退回」是同一族纪律：**宁可少做，不许做坏**。</p>
- *
- * <h2>★ 水面以上也算水</h2>
- * <p>{@code isWaterAboveRoof} —— 洞顶上方有水，即使洞身本身是干的,
- * 挖穿洞顶也会灌进来。只判洞身高度会漏掉这一类。</p>
- *
+ * 判断洞口与路口是否具备开口条件，并协调隧道排水和外壳封水。
+ * <p>sealBore清除洞内水，在既定通行净空外补齐外壳。硬保护方块保持原状，
+ * 处理范围受当前施工区块约束。洞顶上方存在敞水时，洞身仍可能通过开口灌水。</p>
  */
 final class PortalSafetyRules {
     static boolean requiresOpenPortal(WorldGenLevel world, PlannedSection section) {

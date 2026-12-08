@@ -42,6 +42,48 @@ class NetworkJunctionDependenciesTest {
         assertFalse(NetworkJunctionDependencies.supports(null, branch));
     }
 
+    @Test
+    void explicitAnchorsCannotHideAMissingBorrowedMiddle() {
+        var donor = road(0, 1, 2, false);
+        var branch = anchoredBranch(donor, false);
+        assertTrue(NetworkJunctionDependencies.supports(donor, branch));
+        var gap = new RoadSpan(donor.roadSegmentList().get(4).middlePos(),
+                donor.roadSegmentList().get(5).middlePos(), SpanType.PROTECTED_GAP);
+        var broken = new RoadData(3, 0, List.of(), List.of(), donor.roadSegmentList(),
+                List.of(gap), donor.targetY(), 1, 2);
+        assertFalse(NetworkJunctionDependencies.supports(broken, branch),
+                "两端仍相接时，也必须确认跳过次路施工的共用中段确实存在");
+        var original = road(12, 3, 4, false);
+        var roads = new ArrayList<>(List.of(broken, branch));
+        NetworkJunctionDependencies.restoreIndependentRoads(roads,
+                List.of(new NetworkJunctionDependencies.Dependency(original, donor)),
+                candidate -> candidate, ignored -> null);
+        assertSame(original, roads.get(1), "失去主路中段时恢复独立次路");
+    }
+
+    @Test
+    void anchorApproachesMayExtendOutsideTheActuallyBorrowedMiddle() {
+        var donor = road(0, 1, 2, false);
+        var branch = anchoredBranch(donor, true);
+        assertTrue(NetworkJunctionDependencies.supports(donor, branch),
+                "锚点窗口只需实际接触主路，窗口外侧由次路自己的接坡施工");
+    }
+
+    private static RoadData anchoredBranch(RoadData donor, boolean moveApproaches) {
+        var stations = new ArrayList<>(donor.roadSegmentList());
+        if (moveApproaches) {
+            for (int i : new int[]{0, 1, 8, 9}) {
+                var point = stations.get(i).middlePos().offset(0, 0, 8);
+                stations.set(i, new RoadSegmentPlacement(point, List.of(point)));
+            }
+        }
+        var spans = List.of(
+                new RoadSpan(stations.get(2).middlePos(), stations.get(7).middlePos(), SpanType.NETWORK_REUSE),
+                new RoadSpan(stations.get(0).middlePos(), stations.get(2).middlePos(), SpanType.JUNCTION_ANCHOR),
+                new RoadSpan(stations.get(7).middlePos(), stations.get(9).middlePos(), SpanType.JUNCTION_ANCHOR));
+        return new RoadData(3, 0, List.of(), List.of(), stations, spans, donor.targetY(), 3, 4);
+    }
+
     private static RoadData road(int z, long a, long b, boolean reuse) {
         var stations = java.util.stream.IntStream.range(0, 12).mapToObj(x -> {
             var point = new BlockPos(x, 64, z);

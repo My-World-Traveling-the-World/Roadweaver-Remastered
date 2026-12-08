@@ -1,4 +1,4 @@
-/* 文件职责：一条路的唯一权威表示（只读）—— 中心线 + 剖面 + 区间，且区间带站索引。 */
+/* 文件职责：构建道路规格诊断视图，核对站点、高程及跨度索引的一致性。 */
 package net.shiroha233.roadweaver.spec;
 
 import java.util.ArrayList;
@@ -13,13 +13,15 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 
 /**
- * 道路规格视图将不可变RoadData的站点、剖面和跨度统一为站索引。修改道路后须重新创建视图，使索引对应新几何。
+ * 道路规格诊断视图将站点、高程和跨度对齐到站索引，构造时检查长度、区间顺序与边界。
+ * <p>直接构造时沿用调用方的stations和profile引用，调用方须在使用期间保持它们稳定。
+ * from/of复制高度值为数组，sections在构造时冻结。道路改变后须重新创建视图。</p>
  * @see #from(RoadData)
  */
 public record RoadSpec(
         /** 中心线站序列（与 {@code RoadData.roadSegmentList()} 同一对象，不复制）。 */
         List<RoadSegmentPlacement> stations,
-        /** 每站地面高度（与 {@code RoadData.targetY()} 同尺寸）。 */
+        /** 每站目标路面高度（与 {@code RoadData.targetY()} 同尺寸）。 */
         int[] profile,
         /** 区间（带站索引），按起始站升序、互不重叠。 */
         List<Section> sections,

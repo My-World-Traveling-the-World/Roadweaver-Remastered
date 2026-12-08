@@ -543,6 +543,7 @@ public final class InitialRoutePersistOps {
                             road.width(), roadsideCache, null, random, road.targetY());
                     DetailedRoadGenerationStats.recordRoadsideVillage(System.nanoTime() - roadsideVillagesStartedAt);
                 } catch (RuntimeException roadsideFailure) {
+                    TaskFailures.rethrowIfCancelledOrFatal(roadsideFailure);
                     InitialGenManager.LOGGER.error("【道路已处理，失败的沿路内容已跳过】 " + "RoadWeaver finalized initial road but skipped failed roadside content owners={} -> {}",
                             road.ownerA2dKey(), road.ownerB2dKey(), roadsideFailure);
                 }

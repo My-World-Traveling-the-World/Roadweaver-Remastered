@@ -308,6 +308,51 @@ class TargetProfileSolverTest {
     }
 
     @Test
+    void cancelledWaterSamplingStopsBeforeTheOptimizerRuns() {
+        var cancelled = new java.util.concurrent.CancellationException("取消水位采样");
+        var optimized = new java.util.concurrent.atomic.AtomicInteger();
+        var actual = assertThrows(java.util.concurrent.CancellationException.class,
+                () -> solve((station, clearance) -> { throw cancelled; },
+                        (terrain, crossing, cut, fill, step, two, constraints) -> {
+                            optimized.incrementAndGet();
+                            return Optional.empty();
+                        }));
+        assertSame(cancelled, actual);
+        assertEquals(0, optimized.get(), "取消后不能继续无水位约束求解");
+    }
+
+    @Test
+    void cancelledOptimizerStopsBeforeConstructionRecoveryRuns() {
+        var cancelled = new java.util.concurrent.CancellationException("取消高程求解");
+        var recovered = new java.util.concurrent.atomic.AtomicInteger();
+        var actual = assertThrows(java.util.concurrent.CancellationException.class,
+                () -> TargetProfileSolver.solve(null, centers(), TERRAIN, TERRAIN, CROSSING,
+                        TUNNEL, PINNED, 71, 71, config(true), LIMITS, null,
+                        (station, clearance) -> 72,
+                        (terrain, crossing, cut, fill, step, two, constraints) -> { throw cancelled; },
+                        (terrain, crossing, cut, fill, step, two, constraints) -> {
+                            recovered.incrementAndGet();
+                            return Optional.of(terrain);
+                        }));
+        assertSame(cancelled, actual);
+        assertEquals(0, recovered.get(), "取消后不能重新启动施工恢复");
+    }
+
+    @Test
+    void fatalWaterSamplingErrorPropagatesWithoutRunningTheOptimizer() {
+        var fatal = new LinkageError("水位采样依赖失效");
+        var optimized = new java.util.concurrent.atomic.AtomicInteger();
+        var actual = assertThrows(LinkageError.class,
+                () -> solve((station, clearance) -> { throw fatal; },
+                        (terrain, crossing, cut, fill, step, two, constraints) -> {
+                            optimized.incrementAndGet();
+                            return Optional.empty();
+                        }));
+        assertSame(fatal, actual);
+        assertEquals(0, optimized.get(), "致命错误须保留原异常并停止求解");
+    }
+
+    @Test
     void samplingFailureClearsPartialDecksButPreservesOtherConstraints() {
         var calls = new AtomicReference<ProfileDpSource.Constraints>();
         var stations = new ArrayList<Integer>();

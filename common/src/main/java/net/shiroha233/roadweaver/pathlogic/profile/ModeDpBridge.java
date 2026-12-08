@@ -1,4 +1,4 @@
-/* 文件职责：桥隧联合 DP 与旧判定之间的观测桥 —— 只记录差异，不改任何决策。 */
+/* 文件职责：适配桥隧DP观测与可选跨度回写，分别管理两个独立开关。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.util.ArrayList;
@@ -13,66 +13,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 桥隧判定的 AB 观测桥（重制台账批 2 / S7 第 2 级第 3 步）。
- *
- * <h2>它做什么，不做什么</h2>
- * <p><b>做</b>：拿旧判定（{@code PathSpanExtractor}）产出的 {@code spans} 当基线，
- * 另外跑一次 {@link ModeDpSolver}，把两边「几座桥 / 几条隧道 / 差异站在哪」记进日志。</p>
- * <p><b>不做</b>：<b>不修改任何决策</b>。{@code spans} 与剖面都原样传出去 ——
- * 这一版是纯观测，接错了也只是日志难看，不会让一条路变样。</p>
- *
- * <h2>为什么先观测而不是直接接线</h2>
- * <p>S7 第 2 级的通过标准是「旧判定判出的每一座<b>必须</b>的桥，新解也判了
- * （召回率 100%）」。这个数字<b>只能在真实存档上量</b>：合成地形里没有真实的
- * 河宽分布、没有村庄保护区，也没有「已有公路必须桥」这类历史约束。
- * 所以先让它跑一局，拿 {@code [SPAN-AB]} 日志看召回率，达标后再切 {@code on}。</p>
- *
- * <h2>★ 循环论证已解除（2026-11-15，同日发现并修复）</h2>
- *
- * <p><b>曾经的问题：</b>{@code groundBanned} 直接复制 {@code isCrossing}，而
- * {@code isCrossing} 是调用方从<b>旧判定产出的 spans</b> 里推出来的。于是：</p>
- * <pre>
- *   旧 spans ──► isCrossing ──► groundBanned ──► DP 只能在这些站选桥/隧道
- *        └────────────────────────────────────► 再拿 DP 结果与旧 spans 比对
- * </pre>
- * <p>DP 被告知「旧判定认为这里是桥的地方不能铺地面」，再统计它「覆盖了多少旧判定的桥」
- * —— 数字必然偏高，不是独立验证。</p>
- *
- * <p><b>现在的做法：</b>禁地面掩码改由 {@link GroundBanSources} 从
- * <b>与旧判定无关的物理事实</b>构造 —— 水面（地形场水深）与保护区（结构占地快照）。
- * {@code isCrossing} 降级为<b>对照量</b>，只用于日志里比较「独立来源与旧判定差多少」，
- * 不再参与掩码。</p>
- *
- * <p><b>仍需注意两点：</b></p>
- * <ul>
- *   <li>「已有公路」这条来源还没接（现有 API 语义是防树、且被配置门控），属批 4；</li>
- *   <li>保护区快照若不在作用域内会静默返回 false，日志用
- *       {@code snapshot=ok/absent} 如实区分「没有结构」与「没有证据」。</li>
- * </ul>
- * <p>即便解除了循环，{@code [SPAN-AB]} 也只是**同参对照**；
- * 要让 DP 真正接管桥隧决策，还要真机证明「必桥不漏、多判可解释」。</p>
- *
- * <h2>开关</h2>
- * <pre>
- * -Droadweaver.modeDp=ab   只观测
- * -Droadweaver.modeDp=off  完全不跑（默认）
- * -Droadweaver.modeDp=on   已解析但<b>仍未接决策</b>：当前与 ab 一样只观测，
- *                          不回写 spans，也不会主动抛错
- * </pre>
- * <p>{@code on} 的替换逻辑故意没有实现：在没有真机数据证明召回率之前就允许替换，
- * 等于给「桥隧判错」开一道没有验收的门。注释必须如实说明它目前并非开关。</p>
- *
- * <h2>已知的输入简化（第一版有意为之，会低估桥隧需求）</h2>
- * <ul>
- *   <li>{@code groundBanned} 现由 {@link GroundBanSources} 从「水面 + 保护区 + 已有公路」
- *       三条独立物理事实构造（见上面那一节）。<b>三条都已接入</b>
- *       （2026-11-15 更正：此处原先写「已有公路仍未接」，已过时 ——
- *       它由 {@link ExistingRoadProbe#forCorridor} 以走廊 owner 键构造，含自排除）。
- *       日志会分别打 {@code water=} / {@code structure=} / {@code road=} / {@code snapshot=}，
- *       判断各来源贡献。</li>
- *   <li>桥高 / 隧深 / 单价用 {@link ModeDpSolver.Settings#defaults()}，
- *       没有从玩家配置翻译 —— 单价是产品决策，等召回率达标后再统一。</li>
- * </ul>
+ * 比较旧桥隧判定与独立物理输入驱动的DP结果，并按单独开关保存可消费的回写结果。
+ * <p>roadweaver.modeDp默认关闭，ab与on均输出观测日志。生产跨度是否回写仅由
+ * roadweaver.spanWriteback控制，两者可以独立启用。回写仅替换桥隧段，保留其它角色。</p>
+ * <p>禁地面输入来自水域、结构快照和既有道路探针。快照是否准备在日志中单列，
+ * 求解使用ModeDpSolver.Settings的默认成本参数。</p>
  */
 public final class ModeDpBridge {
 
@@ -88,7 +33,7 @@ public final class ModeDpBridge {
         OFF,
         /** 只观测、只记日志。 */
         AB,
-        /** 用 DP 结果替换旧判定（未实现）。 */
+        /** 与AB一样启用观测；跨度回写由独立开关决定。 */
         ON
     }
 
@@ -123,29 +68,7 @@ public final class ModeDpBridge {
         WRITEBACK_APPLIED.set(0);
     }
 
-    // ══════════════════════════════════════════════════════════════════════
-    // 跨度回写（方案 A：ThreadLocal 快照）
-    //
-    // 【为什么需要这一整块】
-    // `observe` 只能把 DP 判出的桥隧数打进日志，**不改任何决策** —— 旧判定仍然
-    // 主导 spans。批 2 要收尾就必须让 DP 的结果真的写回 spans，否则「ModeDpSolver
-    // 接管桥隧」永远只是观测。
-    //
-    // 【为什么用 ThreadLocal 而不是改方法签名】
-    // `computeTargetY` 有 6 个调用点、`SingleSourceOfTruthTest` 按触发文件数数它，
-    // 改签名牵动面大、回退成本高。ThreadLocal 快照的改动面只在三个文件：
-    // 本类（求解+存取）、`TargetYComputation`（求解入口）、`Road`（消费+合并）。
-    //
-    // 【三道保护（这是本方案能上生产的前提）】
-    //   ① 默认关闭：`-Droadweaver.spanWriteback=on` 才生效；关掉时本块所有方法
-    //      都是空操作，零开销、零行为变化。
-    //   ② 可观测：`stashSolved` / `stashConsumed` / `stashMissed` / `writebackApplied`
-    //      四个计数器 + `[SPAN-WB]` 日志，让「没拿到数据」不再静默 ——
-    //      这正是本仓库吃过的亏（`shouldAvoidPlanning` 静默失明，第 6 轮才补观测）。
-    //   ③ 生命周期双保险：`Road.generateRoad` 开场 {@link #clearStash()} 防残留，
-    //      取用时 {@link #consumeStash()} 即清 —— 一条路最多消费一次，
-    //      绝不会把上一条路的解用到下一条路上。
-    // ══════════════════════════════════════════════════════════════════════
+    // 回写结果由当前线程持有。生成入口先清理，消费时移除，避免跨道路复用旧结果。
 
     /** 回写开关。{@code on} 才生效，默认关闭。 */
     private static final String PROPERTY_WRITEBACK = "roadweaver.spanWriteback";
@@ -167,7 +90,6 @@ public final class ModeDpBridge {
         return on;
     }
 
-    /* 一条路上「求解出来的桥隧模式」的快照。 */
     /**
      * 一条路上「求解出来的桥隧模式」的快照。
      *

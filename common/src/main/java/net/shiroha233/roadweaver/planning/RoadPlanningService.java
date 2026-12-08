@@ -9,7 +9,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -21,17 +20,13 @@ import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.generation.IdleRoadGenerationService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingActivities;
-import net.shiroha233.roadweaver.planning.terrain.AutomaticPlanningSamplingBounds;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
-import net.shiroha233.roadweaver.network.ServerMapPlanningActivityBridge;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.search.StructureIndexService;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
@@ -196,15 +191,6 @@ public final class RoadPlanningService {
     }
     static final RoadTerrainPlanningPipeline TERRAIN_PLANNING = new RoadTerrainPlanningPipeline();
 
-    static void prunePlannedIfTooLarge(Level level) {
-        // 规划区块标记是持久进度，大范围扫描后不任意淘汰，避免已经规划的区域重复排队。
-
-        if (level != null) {
-            LOGGER.debug("【保留该维度全部持久规划标记】 " + "RoadWeaver retained all persistent planning markers dimension={}",
-                    level.dimension().location());
-        }
-    }
-
     public static void initialPlan(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return;
         InitialGenerationProgressTracker.enterStage(InitialGenerationStage.PLANNING, "discovering_structures");
@@ -222,104 +208,6 @@ public final class RoadPlanningService {
 
     public static void planAroundPlayer(ServerPlayer player) {
         IdleRoadGenerationService.tickPlayer(player);
-    }
-
-    static void planAroundPlayerLegacy(ServerPlayer player) {
-        if (player == null) return;
-        ServerLevel level = player.serverLevel();
-        if (!Level.OVERWORLD.equals(level.dimension())) return;
-        ModConfig cfg = ConfigService.get();
-        if (!cfg.planning().dynamicPlanEnabled()) return;
-        int radiusChunks = Math.max(1, cfg.planning().dynamicPlanRadiusChunks());
-        int stride = Math.max(1, cfg.planning().dynamicPlanStrideChunks());
-        int tile = Math.max(RoadConstants.PLAN_TILE_MIN, Math.min(RoadConstants.PLAN_TILE_MAX, stride));
-        int pcx = player.chunkPosition().x;
-        int pcz = player.chunkPosition().z;
-        int kx = floorDiv(pcx, tile);
-        int kz = floorDiv(pcz, tile);
-        long key = (((long) kx) << 32) ^ (kz & 0xffffffffL);
-        int minX = (pcx - radiusChunks) * 16;
-        int maxX = (pcx + radiusChunks) * 16;
-        int minZ = (pcz - radiusChunks) * 16;
-        int maxZ = (pcz + radiusChunks) * 16;
-        WorldDataProvider provider0 = WorldDataProvider.getInstance();
-        boolean alreadyPlanned = provider0.getPlannedTileKeys(level).contains(key);
-        boolean hasExistingRoads = RoadShardStorage.hasRoadInRect(level, minX, minZ, maxX, maxZ);
-        var attempt = PlanningWorkState.forLevel(level).begin(key, alreadyPlanned, hasExistingRoads);
-        if (attempt == null) return;
-        AutomaticPlanningSamplingActivities.Activity samplingActivity = beginDynamicPlanningSampling(
-                level,
-                minX,
-                minZ,
-                maxX,
-                maxZ,
-                cfg.planning().terrainSamplingMode());
-        try {
-            planRectAsync(level, minX, minZ, maxX, maxZ).whenComplete((ignored, error) -> {
-                try {
-                    attempt.finish(error == null);
-                    if (error != null) {
-                        LOGGER.warn("动态规划 tile 失败，保留重试机会 dimension={} tile=[{},{}]", level.dimension().location(), kx, kz, error);
-                        return;
-                    }
-                    markPlannedTile(level, key, pcx, pcz);
-                    prunePlannedIfTooLarge(level);
-                } finally {
-                    finishDynamicPlanningSampling(level, samplingActivity);
-                }
-            });
-        } catch (RuntimeException submissionFailure) {
-            attempt.finish(false);
-            finishDynamicPlanningSampling(level, samplingActivity);
-            throw submissionFailure;
-        }
-    }
-
-    static AutomaticPlanningSamplingActivities.Activity beginDynamicPlanningSampling(
-            ServerLevel level,
-            int minBlockX,
-            int minBlockZ,
-            int maxBlockX,
-            int maxBlockZ,
-            TerrainSamplingMode mode) {
-        if (mode == null || mode == TerrainSamplingMode.LEGACY_DIRECT) {
-            return null;
-        }
-        AutomaticPlanningSamplingActivities.Activity activity = AutomaticPlanningSamplingActivities.begin(
-                level,
-                new AutomaticPlanningSamplingBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ));
-        publishDynamicPlanningSampling(level);
-        return activity;
-    }
-
-    static void finishDynamicPlanningSampling(ServerLevel level,
-                                                       AutomaticPlanningSamplingActivities.Activity activity) {
-        if (activity == null) {
-            return;
-        }
-        activity.close();
-        publishDynamicPlanningSampling(level);
-    }
-
-    static void publishDynamicPlanningSampling(ServerLevel level) {
-        if (level == null) {
-            return;
-        }
-        try {
-            ServerMapPlanningActivityBridge.broadcast(level);
-        } catch (RuntimeException failure) {
-            LOGGER.debug("自动规划采样范围同步失败 dimension={}", level.dimension().location(), failure);
-        }
-    }
-
-    static void markPlannedTile(ServerLevel level, long tileKey, int centerChunkX, int centerChunkZ) {
-        WorldDataProvider provider = WorldDataProvider.getInstance();
-        Set<Long> set = new HashSet<>(provider.getPlannedTileKeys(level));
-        set.add(tileKey);
-        Map<Long, Long> centers = new HashMap<>(provider.getPlannedTileCenters(level));
-        centers.putIfAbsent(tileKey, (((long) centerChunkX) << 32) ^ (centerChunkZ & 0xffffffffL));
-        provider.setPlannedTileKeys(level, set);
-        provider.setPlannedTileCenters(level, centers);
     }
 
     static void planRect(ServerLevel level,

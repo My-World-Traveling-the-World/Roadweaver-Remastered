@@ -8,22 +8,9 @@ import static net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner.*;
 import static net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer.*;
 
 /**
- * 最优坡度剖面求解（动态规划）。
- *
- * <h2>它在解什么最优化问题</h2>
- * <p>给定每一站的原始地面高度，求一条满足坡度上限的剖面 y[i]，使总代价最小。
- * 代价 = <b>土方量</b>（挖填） + <b>偏离原高</b>（deviationCost）。</p>
- *
- * <h2>★ 为什么是 DP 而不是逐点贪心</h2>
- * <p>逐点贪心会造出「这里挖深一点、下一站又填回来」的来回折腾；DP 因为看得到
- * 整条窗口，能把连续几站的代价一起摊平。代价函数里 {@code deviationCost}
- * 的权重决定了「贴着地形走」还是「追求平顺」的倾向。</p>
- *
- * <h2>★ 走求的边界来自锚点</h2>
- * <p>{@code findLowerAnchorLeft/Right} 找的是窗口两端「不能低于」的锚点
- * （已有路口、水面、桥头）。DP 只在锚点之间求解 —— 越过锚点就等于
- * 把相邻路段的高程改掉，那是另一条路的事。</p>
- *
+ * 在各连续普通站段内用动态规划求挖填偏移的最小代价，并约束相邻站高差。
+ * <p>splitMask划分求解段，洞身偏移采用对称成本，普通路面使用不同挖填成本。
+ * 可选站距用于计算实际坡限。另向隧道分类器提供低位锚点查询。</p>
  */
 public final class GradeOptimizer {
     public static int[] solveOptimalGradeProfile(int[] targetY,

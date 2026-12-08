@@ -2,9 +2,12 @@
 package net.shiroha233.roadweaver.pathlogic.junction;
 
 import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.postprocess.JunctionConnector;
 
 /** 每次候选生成独占一份状态，失败时由道路入口重新定稿原路。 */
@@ -27,7 +30,15 @@ public final class RuntimeRoadJunction {
                     .contains(RoadShardStorage.computeFingerprint(road));
         }
         RoadData lowered = JunctionConnector.lowerPrimaryTunnelGradeAtJunction(merge.donor(), road);
-        if (lowered != merge.donor() && !validateDonor.test(lowered)) return false;
+        if (lowered != merge.donor()) {
+            // 重进存档后可能只有道路数据，按主路所有者和完整走廊准备它自己的结构证据。
+            if (ConfigService.get().structureAvoidanceEnabled()) {
+                var donorConnection = ParallelOverlapResolver.connectionOf(lowered);
+                PathFinalizeOps.refreshPlanningSnapshot(level, donorConnection,
+                        lowered.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+            }
+            if (!validateDonor.test(lowered)) return false;
+        }
         return RoadShardStorage.commitJunction(level, merge.donor(), lowered, road);
     }
 }
