@@ -212,6 +212,16 @@ T1优先处理，其中独立的小修可提前交付。T2至T4中的文件拆�
 - 57项定向检查通过，build/verification-t4n-focused.log。完整回归首次发现旧高程守卫绑定局部变量写法，调整为阶段接线和实际高程参数后，2668项离线回归、102项GameTest、Fabric测试及构建全部通过，build/verification-t4n-complete.log。26项Python和独立API、资源契约通过。
 - 生产Java有效代码105960至105937行，净减23行，纯注释17459至17453行，净减6行，build/source-metrics-t4n.tsv。1285份维护代码均不超过1000有效行，最大979行，build/verification-t4n-sizes.log。全量Java英文说明注释扫描为零。继续运行期调度与注释语义复核，隔离服暂停。
 
+### T4.3运行期调度职责与配置兜底执行记录
+
+- RoadTaskExecutor的tick由111行缩至54行，手绘活动数和优先计时归updatePlayerRoutePriority，取得共享许可后的登记、提交与失败恢复归submitGeneration。手绘预加载继续在暂停判断前推进，任务完成、取消和服务端状态回传沿原入口执行。
+- ConfigService在初始化、解码及应用配置时已提供完整默认对象。删除运行期容量、手绘优先容量、暂停豁免和优先时限中的重复配置兜底，移除isPlayerRouteSafe包装，三处生产调用直接读取原手绘登记表。暂停原因字符串的空值、空白处理和实际配置边界继续由各自契约决定。
+- 并排改线的正式重建入口原先吞掉CompletionException包装的取消与致命异常。新增GenerationFailurePropagationTest从实际注册表读取入口抛出异常，四项中两个反例在旧代码上失败，build/verification-t4o-reroute-negative.log。修复后保留原取消和致命原因，普通世界读取失败仍返回null供调用方保留原路，接入完整套件。
+- 清理统一异常分类之后不可达的取消判断与重复去重撤销。PlayerRoutePriority重写历史叙述、错位字段注释和固定十分钟说明，开始与超时日志使用当前配置，长时日志仅报告实际持续时间和剩余连接。施工状态注释进一步核实为本片段共同读取的逐站剖面。
+- 80项定向回归通过，build/verification-t4o-focused.log。完整2672项离线回归、102项GameTest、Fabric测试及构建通过，跳过、中止、失败均为零，build/verification-t4o-complete.log。26项Python和独立API、资源契约通过。真实依赖基线同步为四项显式导入增加、七项全限定引用减少，包关系没有新增双向对。
+- 生产Java有效代码105937至105887行，本批净减50行，纯注释17453至17358行，净减95行，build/source-metrics-t4o.tsv。相对独立审查基线累计净减4785有效行，本轮两批合计净减73行。1286份维护代码均不超过1000有效行，最大979行，build/verification-t4o-sizes.log。全量Java英文说明注释扫描为零。
+- 后续继续开局最终发布、异步规划长方法和全量中文注释语义复核，运行期共享许可在优先刷新及生命周期交接中的核算仍需核对。整路、客户端及旧档实机仍归T5，隔离服暂停。
+
 ### 需要专门整理的文件与归属
 
 | 文件或代码组 | 拆分或分类方向 | 必须保留的实际契约 |

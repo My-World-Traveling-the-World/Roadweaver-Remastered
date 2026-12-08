@@ -1,5 +1,6 @@
 /* 文件职责：在开局规划中比较接入已定稿道路的候选。 */
 package net.shiroha233.roadweaver.generation;
+import net.shiroha233.roadweaver.route.RouteBuildRegistry;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -62,7 +63,7 @@ final class InitialNetworkAttachment {
         for (var edge : comparisons) {
             if (proposed.size() >= MAX_PER_BATCH || inspected++ >= MAX_PER_BATCH) break;
             if (ConnectionDeletionService.shouldAbort(level, edge)
-                    || RoadGenerationService.isPlayerRouteSafe(level, edge)) continue;
+                    || RouteBuildRegistry.isPlayerRoute(level, edge)) continue;
             var donors = new LinkedHashSet<>(generated);
             var direct = directRoad(edge, resolved);
             boolean compareDirect = direct != null && !direct.hasProtectedGap();

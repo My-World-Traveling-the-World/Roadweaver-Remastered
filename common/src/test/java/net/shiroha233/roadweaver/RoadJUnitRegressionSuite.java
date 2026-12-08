@@ -30,6 +30,7 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.persistence.files.PendingRoadsideReadFailureTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.path.FilePlannedPathIoTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.IdleTaskCancellationTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.GenerationFailurePropagationTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLSessionValidationTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLKernelAssemblyTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.map.MapSnapshotBoundaryTest"),

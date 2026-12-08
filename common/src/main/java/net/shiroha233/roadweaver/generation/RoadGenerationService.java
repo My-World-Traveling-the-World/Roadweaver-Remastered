@@ -76,21 +76,9 @@ public final class RoadGenerationService {
     static final ResourceLocation ROAD_CF_ID = ResourceLocation.fromNamespaceAndPath("roadweaver", "road_feature");
 
     /**
-     * 0.9.018（D2 平行双桥「方案 C：后者整体改道」）：把一条路按正式生成链路
-     * <b>重算一遍且不落盘</b>，供改道后替换批次里的原件。
-     *
-     * <p>为什么不自己拼 {@code RoadData}：桥/隧 span、纵断面 {@code targetY}、
-     * 高度台阶修复、结构避让、最终校验全都在 {@code Road.generateRoad} 内部，
-     * 自己拼一个只有站点列表的 {@code RoadData} 等于跳过这整条收尾链，
-     * 产出的路会在纵断面和桥上出问题。这里完整复用同一条链路，改道产物与
-     * 正常规划的产物同构。</p>
-     *
-     * <p>禁行走廊由调用方通过 {@code CorridorBan.withScoped} 在当前线程挂好，
-     * 这里不需要也不会传禁令——{@code RoadGenerationService} 内部照常从
-     * {@code ConfigService} 取配置，{@code PathfindingCostConfig.snapshot()}
-     * 会把线程作用域里的那条禁令取进本次请求。</p>
-     *
-     * <p>改线失败返回 {@code null} 供调用方保留原路；任务取消继续向上传递。</p>
+     * 使用正式生成链重算道路，供并排改线替换批次候选，保留完整桥隧和施工校验。
+     * 调用方通过CorridorBan提供线程内禁行走廊，由本次寻路配置快照接收。
+     * 普通重建失败返回null供调用方保留原路，取消和致命错误继续向上传播。
      */
     public static RoadData regenerateRoadWithoutPersist(ServerLevel level, StructureConnection conn) {
         if (level == null || conn == null) return null;
@@ -104,9 +92,8 @@ public final class RoadGenerationService {
             return new Road(level, conn, featureConfig, genConfig,
                     net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.forConnection(level, conn))
                     .generateRoad(false);
-        } catch (CancellationException cancelled) {
-            throw cancelled;
         } catch (RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             LOGGER.warn("【并行道路改线无法重建，保留原路线】 " + "RoadWeaver braid reroute could not regenerate {}->{}; keeping the original route",
                     conn.from(), conn.to(), failure);
             return null;
@@ -196,12 +183,7 @@ public final class RoadGenerationService {
     }
 
     static int runtimeGenerationLimit() {
-        try {
-            return Math.max(1, Math.min(128,
-                    ConfigService.get().performance().maxConcurrentGenerations()));
-        } catch (Throwable ignored) {
-            return DEFAULT_RUNTIME_GENERATIONS;
-        }
+        return Math.max(1, Math.min(128, ConfigService.get().performance().maxConcurrentGenerations()));
     }
 
     public static void cancelConnection(StructureConnection connection) {
@@ -519,36 +501,14 @@ public final class RoadGenerationService {
 
     // ==================== 优先级轮询 ====================
 
-    /** 安全的 isPlayerRoute 包装（异常时按非手绘处理）。 */
-    static boolean isPlayerRouteSafe(ServerLevel level, StructureConnection connection) {
-        if (level == null || connection == null) {
-            return false;
-        }
-        try {
-            return net.shiroha233.roadweaver.route.RouteBuildRegistry
-                    .isPlayerRoute(level, connection);
-        } catch (RuntimeException | LinkageError e) {
-            return false;
-        }
-    }
-
-    /** 显式优先并发同时提高许可水位；自动值沿用普通容量并保证至少两个工作线程。 */
+    /** 显式配置提高共享许可水位。自动值返回至少二的调度上限，实际派发仍受共享许可约束。 */
     static int playerRoutePriorityLimit() {
-        try {
-            var cfg = ConfigService.get();
-            int configured = (cfg == null || cfg.performance() == null)
-                    ? 0 : cfg.performance().playerRoutePriorityMaxThreads();
-            if (configured > 0) {
-                // ★ 让它真正生效：把本次的 slot 水位抬到配置值
-                //   （RUNTIME_SLOTS 由 tryAcquireRuntimeSlot 读取）
-                RUNTIME_SLOTS.set(Math.max(RUNTIME_SLOTS.get(), configured));
-                return configured;
-            }
-            // auto：沿用常规上限，但仍保证至少 2（避免"优先了却只有 1 个 worker"）
-            return Math.max(2, runtimeGenerationLimit());
-        } catch (RuntimeException | LinkageError e) {
-            return Math.max(2, runtimeGenerationLimit());
+        int configured = ConfigService.get().performance().playerRoutePriorityMaxThreads();
+        if (configured > 0) {
+            RUNTIME_SLOTS.set(Math.max(RUNTIME_SLOTS.get(), configured));
+            return configured;
         }
+        return Math.max(2, runtimeGenerationLimit());
     }
 
     /** 从连接表统计排队及生成中的手绘连接，暂停调度时仍可确定优先模式。 */

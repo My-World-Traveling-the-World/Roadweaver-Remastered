@@ -1,5 +1,6 @@
 /* 文件职责：道路生成队列的刷新与轮询 —— 谁先做、做哪些、什么时候暂停。 */
 package net.shiroha233.roadweaver.generation;
+import net.shiroha233.roadweaver.route.RouteBuildRegistry;
 
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -68,19 +69,10 @@ public final class RoadQueueOps {
                                                    ServerLevel level) {
         if (q.isEmpty()) return null;
 
-        // ★ 任务 C（2026-09-26）：**手绘路线连接永远先出队**
-        //   （用户要求「手动道路优先级最高」）。
-        //
-        //   为什么必须加这一级：队列原本只按「离玩家近」排序，
-        //   而自动规划可能一次性入队几十条连接 —— 手绘路线虽然刚提交、
-        //   也离玩家近，但仍可能排在若干更近的自动连接后面。
-        //   玩家点了施工在盯着屏幕，必须让它插到最前。
-        //
-        //   用 isPlayerRoute 判定（登记表），O(1) 查表；异常时按非手绘处理，
-        //   绝不让优先级判定影响主流程。
+        // 已登记的手绘连接先出队，其余连接按玩家距离选择。
         if (level != null) {
             for (StructureConnection e : q) {
-                if (e != null && RoadGenerationService.isPlayerRouteSafe(level, e)) {
+                if (e != null && RouteBuildRegistry.isPlayerRoute(level, e)) {
                     if (q.remove(e)) return e;
                 }
             }
@@ -101,31 +93,18 @@ public final class RoadQueueOps {
         return q.poll();
     }
 
+    /** 只有配置启用并允许当前暂停原因时，调度器才使用手绘优先预算。 */
     public static boolean isPauseExemptForPlayerRoute() {
-        try {
-            var cfg = ConfigService.get();
-            if (cfg == null || cfg.performance() == null
-                    || !cfg.performance().playerRoutePriorityEnabled()) {
-                return false;
-            }
-            String spec = cfg.performance().playerRoutePriorityExemptPauseReasons();
-            if (spec == null || spec.isBlank()) {
-                return false;
-            }
-            var kind = RuntimeLoadPolicy.currentPauseKind();
-            if (kind == RuntimeLoadPolicy.PauseKind.NONE) {
-                return true;   // 没暂停，无需豁免
-            }
-            String wanted = kind.name();
-            for (String part : spec.split(",")) {
-                if (part != null && part.trim().equalsIgnoreCase(wanted)) {
-                    return true;
-                }
-            }
-            return false;
-        } catch (RuntimeException | LinkageError e) {
-            // 配置读不到就按"不豁免"（保守：退回让路规则）
-            return false;
+        var performance = ConfigService.get().performance();
+        if (!performance.playerRoutePriorityEnabled()) return false;
+        String spec = performance.playerRoutePriorityExemptPauseReasons();
+        if (spec == null || spec.isBlank()) return false;
+        var kind = RuntimeLoadPolicy.currentPauseKind();
+        if (kind == RuntimeLoadPolicy.PauseKind.NONE) return true;
+        String wanted = kind.name();
+        for (String part : spec.split(",")) {
+            if (part.trim().equalsIgnoreCase(wanted)) return true;
         }
+        return false;
     }
 }

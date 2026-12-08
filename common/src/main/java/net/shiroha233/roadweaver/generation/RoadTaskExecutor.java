@@ -31,6 +31,7 @@ import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.TaskFailures;
+import net.shiroha233.roadweaver.route.PlayerRoutePriority;
 
 /** 按运行期预算生成道路并尝试候补，将实际结果交回服务端更新连接状态。 */
 public final class RoadTaskExecutor {
@@ -49,34 +50,7 @@ public final class RoadTaskExecutor {
             ThreadPoolManager.submit(ThreadPoolManager.TaskRole.MAP_READ, () -> RoadGenerationService.prewarmPlannedPaths(level));
         }
 
-        // 从连接表计数手绘任务，排队暂停时也能确定是否启用优先预算。
-        int playerRoutePending = RoadGenerationService.countPendingPlayerRouteConnections(level);
-        net.shiroha233.roadweaver.route.PlayerRoutePriority
-                .setActiveCount(level, playerRoutePending);
-        final boolean playerRoutePriority = playerRoutePending > 0;
-        // 配置时限到达后恢复普通调度规则；配置0表示持续优先到任务结算。
-        final boolean overLimit = playerRoutePriority
-                && net.shiroha233.roadweaver.route.PlayerRoutePriority.isOverHardLimit(level);
-        if (overLimit) {
-            net.shiroha233.roadweaver.route.PlayerRoutePriority
-                    .warnIfOverLimitOnce(level, playerRoutePending);
-        }
-
-        if (playerRoutePriority && !overLimit) {
-            net.shiroha233.roadweaver.route.PlayerRoutePriority
-                    .notePriorityStart(level, null, playerRoutePending);
-            // 持续优先时限频记录等待时间，便于定位尚未结算的连接。
-            net.shiroha233.roadweaver.route.PlayerRoutePriority
-                    .warnIfLongRunning(level, playerRoutePending);
-        } else if (!playerRoutePriority) {
-            // 没有手绘任务了 ⇒ 退出优先模式（记录持续时长供观察）
-            net.shiroha233.roadweaver.route.PlayerRoutePriority
-                    .notePriorityEnd(level, null);
-        }
-
-        // 只有配置允许的暂停原因可被手绘优先豁免。
-        final boolean exemptPause = playerRoutePriority && !overLimit
-                && RoadQueueOps.isPauseExemptForPlayerRoute();
+        boolean exemptPause = updatePlayerRoutePriority(level);
 
         if (RuntimeLoadPolicy.pauseScheduling() && !exemptPause) {
             return;
@@ -88,7 +62,7 @@ public final class RoadTaskExecutor {
         if (q.isEmpty()) return;
 
         // 手绘豁免生效时使用优先预算，其余任务服从运行期资源建议。
-        int limit = (playerRoutePriority && !overLimit && exemptPause)
+        int limit = exemptPause
                 ? RoadGenerationService.playerRoutePriorityLimit()
                 : Math.min(RoadGenerationService.runtimeGenerationLimit(),
                         Math.max(1, RuntimeLoadPolicy.recommendedRoadWorkerThreads()));
@@ -112,37 +86,67 @@ public final class RoadTaskExecutor {
                 continue;
             }
 
-            RoadGenerationService.updateConnectionStatus(level, conn, ConnectionStatus.GENERATING);
+            submitGeneration(level, conn);
+        }
+    }
 
-            final StructureConnection task = conn;
-            final PlannedPathKey taskKey = PlannedPathKey.of(task);
-            final RunningTask runningTask = new RunningTask();
-            cnt.incrementAndGet();
-            long epoch = ThreadPoolManager.currentEpoch();
+    /** 更新手绘活动数和计时，返回当前暂停原因是否允许手绘优先派发。 */
+    private static boolean updatePlayerRoutePriority(ServerLevel level) {
+        // 从连接表计数手绘任务，排队暂停时也能确定是否启用优先预算。
+        int playerRoutePending = RoadGenerationService.countPendingPlayerRouteConnections(level);
+        PlayerRoutePriority.setActiveCount(level, playerRoutePending);
+        final boolean playerRoutePriority = playerRoutePending > 0;
+        // 配置时限到达后恢复普通调度规则；配置0表示持续优先到任务结算。
+        final boolean overLimit = playerRoutePriority
+                && PlayerRoutePriority.isOverHardLimit(level);
+        if (overLimit) {
+            PlayerRoutePriority.warnIfOverLimitOnce(level, playerRoutePending);
+        }
 
-            try {
-                Future<?> fut = ThreadPoolManager.submit(ThreadPoolManager.TaskRole.GENERATION, () -> {
-                    try {
-                        safeGenerate(level, task, epoch);
-                    } finally {
-                        RoadGenerationService.finishRunningTask(taskKey, runningTask);
-                    }
-                });
-                runningTask.future = fut;
-                RoadGenerationService.RUNNING_TASKS.put(taskKey, runningTask);
-                if (runningTask.released.get()) RoadGenerationService.RUNNING_TASKS.remove(taskKey, runningTask);
-                if (ConnectionDeletionService.shouldAbort(level, task)) {
-                    fut.cancel(true);
+        if (playerRoutePriority && !overLimit) {
+            PlayerRoutePriority.notePriorityStart(level, null, playerRoutePending);
+            // 持续优先时限频记录等待时间，便于定位尚未结算的连接。
+            PlayerRoutePriority.warnIfLongRunning(level, playerRoutePending);
+        } else if (!playerRoutePriority) {
+            // 活动连接归零时结束本轮优先计时。
+            PlayerRoutePriority.notePriorityEnd(level, null);
+        }
+
+        return playerRoutePriority && !overLimit && RoadQueueOps.isPauseExemptForPlayerRoute();
+    }
+
+    /** 已取得共享许可后登记生成任务，提交失败恢复待建状态，完成或取消统一释放登记。 */
+    private static void submitGeneration(ServerLevel level, StructureConnection task) {
+        RoadGenerationService.updateConnectionStatus(level, task, ConnectionStatus.GENERATING);
+
+        final PlannedPathKey taskKey = PlannedPathKey.of(task);
+        final RunningTask runningTask = new RunningTask();
+        AtomicInteger cnt = RoadGenerationService.RUNNING_COUNT;
+        cnt.incrementAndGet();
+        long epoch = ThreadPoolManager.currentEpoch();
+
+        try {
+            Future<?> fut = ThreadPoolManager.submit(ThreadPoolManager.TaskRole.GENERATION, () -> {
+                try {
+                    safeGenerate(level, task, epoch);
+                } finally {
                     RoadGenerationService.finishRunningTask(taskKey, runningTask);
                 }
-                RoadGenerationService.ALL_RUNNING.add(fut);
-            } catch (Throwable submitFailure) {
-                cnt.decrementAndGet();
-                RoadGenerationService.releaseRuntimeSlot();
-                RoadGenerationService.PROCESSED.remove(PlannedPathKey.of(task));
-                RoadGenerationService.updateConnectionStatus(level, task, ConnectionStatus.PLANNED);
-                throw submitFailure;
+            });
+            runningTask.future = fut;
+            RoadGenerationService.RUNNING_TASKS.put(taskKey, runningTask);
+            if (runningTask.released.get()) RoadGenerationService.RUNNING_TASKS.remove(taskKey, runningTask);
+            if (ConnectionDeletionService.shouldAbort(level, task)) {
+                fut.cancel(true);
+                RoadGenerationService.finishRunningTask(taskKey, runningTask);
             }
+            RoadGenerationService.ALL_RUNNING.add(fut);
+        } catch (Throwable submitFailure) {
+            cnt.decrementAndGet();
+            RoadGenerationService.releaseRuntimeSlot();
+            RoadGenerationService.PROCESSED.remove(PlannedPathKey.of(task));
+            RoadGenerationService.updateConnectionStatus(level, task, ConnectionStatus.PLANNED);
+            throw submitFailure;
         }
     }
 
@@ -266,10 +270,7 @@ public final class RoadTaskExecutor {
         } catch (Throwable t) {
             RoadGenerationService.removeProcessed(level, conn);
             TaskFailures.rethrowIfCancelledOrFatal(t);
-            if (ConnectionDeletionService.shouldAbort(level, conn)) {
-                RoadGenerationService.removeProcessed(level, conn);
-                return;
-            }
+            if (ConnectionDeletionService.shouldAbort(level, conn)) return;
             RoadGenerationService.LOGGER.error("【异步道路连接生成失败】 " + "Asynchronous road generation failed for connection {} -> {}", conn.from(), conn.to(), t);
             RoadGenerationService.executeOnMainThread(level, epoch, () -> {
                 if (ConnectionDeletionService.shouldAbort(level, conn)) {
@@ -319,9 +320,7 @@ public final class RoadTaskExecutor {
         } catch (Throwable t) {
             RoadGenerationService.removeProcessed(level, conn);
             TaskFailures.rethrowIfCancelledOrFatal(t);
-            if (ConnectionDeletionService.shouldAbort(level, conn)
-                    || Thread.currentThread().isInterrupted()
-                    || t instanceof java.util.concurrent.CancellationException) {
+            if (ConnectionDeletionService.shouldAbort(level, conn)) {
                 return GenerationOutcome.failed();
             }
             RoadGenerationService.LOGGER.error("【道路连接生成失败】 " + "Road generation failed for connection {} -> {}", conn.from(), conn.to(), t);

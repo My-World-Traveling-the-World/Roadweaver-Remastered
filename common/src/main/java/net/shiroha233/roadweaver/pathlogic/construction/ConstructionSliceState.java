@@ -7,7 +7,7 @@ public final class ConstructionSliceState {
     private final ConstructionStationCursor cursor;
     private final boolean[] refused;
     private boolean completed=true;
-    // 铺装可原位调整逐站高程，数组只属本次片段；隧道拒建保留原剖面。
+    // 本片段持有逐站高程数组，供桥隧与铺装共同读取，拒建保留原剖面。
     private int[] profile;
     public void profile(int[] value){profile=value;}
     public int[] profile(){return profile;}

@@ -1,5 +1,6 @@
 /* 文件职责：初始路线的落盘与失败记账 —— 持久化批次、记录失败、处理最终路段。 */
 package net.shiroha233.roadweaver.generation;
+import net.shiroha233.roadweaver.route.RouteBuildRegistry;
 import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -78,7 +79,7 @@ public final class InitialRoutePersistOps {
         var playerOwners = new HashSet<PlannedPathKey>();
         for (var result : batch.results().values()) {
             // 开局恢复也可能拿到手绘连接。先用仍带 Y 的连接确认来源，合并后才能用所有者追踪。
-            if (result.road() != null && RoadGenerationService.isPlayerRouteSafe(level, result.effectiveConnection())) {
+            if (result.road() != null && RouteBuildRegistry.isPlayerRoute(level, result.effectiveConnection())) {
                 playerOwners.add(InitialPlanLifecycleOps.ownerKey(result.road()));
             }
         }

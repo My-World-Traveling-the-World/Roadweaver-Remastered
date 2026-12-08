@@ -19,7 +19,7 @@ generation -> apiimpl                      3
 generation -> pathfinding                  4
 generation -> pathlogic                    3
 generation -> planning                     2
-generation -> route                        16
+generation -> route                        9
 generation -> search                       1
 generation -> structures                   1
 generation -> util                         2

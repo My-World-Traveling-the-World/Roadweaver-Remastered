@@ -5,23 +5,17 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.server.level.ServerLevel;
 
-/**
- * 记录待施工与施工中的手绘连接数，供调度器优先推进玩家提交的工作。状态由并发集合维护。
- */
+/** 按世界记录手绘活动连接、优先计时及告警状态，供调度器判断当前暂停豁免。 */
 public final class PlayerRoutePriority {
 
     private PlayerRoutePriority() {
     }
 
-    /**
-     * 按 level 记录「手绘路线待施工/在施工的连接数」。
-     *
-     * <p>用 {@code WeakHashMap} 与登记表同风格 —— level 回收后分区自动消失。</p>
-     */
+    /** 各世界的活动连接数，排队和正在生成的连接均计入。 */
     private static final java.util.Map<ServerLevel, AtomicInteger> ACTIVE =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
-    /** 是否处于「玩家手绘施工优先」模式（>0 表示有手绘连接在排队或在建）。 */
+    /** 当前世界是否有待完成的手绘连接。 */
     public static boolean isActive(ServerLevel level) {
         if (level == null) {
             return false;
@@ -30,7 +24,7 @@ public final class PlayerRoutePriority {
         return n != null && n.get() > 0;
     }
 
-    /** 当前手绘连接数（0 = 没有）。 */
+    /** 返回当前世界的手绘活动连接数。 */
     public static int activeCount(ServerLevel level) {
         if (level == null) {
             return 0;
@@ -39,7 +33,7 @@ public final class PlayerRoutePriority {
         return n == null ? 0 : n.get();
     }
 
-    /** 设置当前手绘连接数（由 RoadGenerationService.tick 每次刷新后调用）。 */
+    /** 由RoadTaskExecutor每次调度刷新，活动数归零时移除该世界记录。 */
     public static void setActiveCount(ServerLevel level, int count) {
         if (level == null) {
             return;
@@ -51,7 +45,7 @@ public final class PlayerRoutePriority {
         ACTIVE.computeIfAbsent(level, k -> new AtomicInteger()).set(count);
     }
 
-    /** 离开世界时清理。 */
+    /** 清除该世界的活动计数，完整计时及告警清理使用clearRuntimeFor。 */
     public static void onWorldLeave(ServerLevel level) {
         if (level == null) {
             return;
@@ -63,16 +57,11 @@ public final class PlayerRoutePriority {
         ACTIVE.clear();
     }
 
-    /**
-     * 第一次进入「手绘优先」时记录时间戳，便于诊断"豁免了多久"。
-     *
-     * <p>用户选择「建完为止」（不设硬上限），但要求能观察 ——
-     * 所以这里只记时间，不强行中断。</p>
-     */
+    /** 优先阶段首次开始的墙钟时间，活动连接归零后由调度器结束本轮计时。 */
     private static final java.util.Map<ServerLevel, Long> STARTED_AT =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
-    /** 进入优先模式时调用（若已在模式中则忽略）。 */
+    /** 首次进入优先阶段时记录时间并输出当前配置时限。 */
     public static void notePriorityStart(ServerLevel level, UUID routeId, int connections) {
         if (level == null) {
             return;
@@ -80,12 +69,12 @@ public final class PlayerRoutePriority {
         Long prev = STARTED_AT.putIfAbsent(level, System.currentTimeMillis());
         if (prev == null) {
             org.slf4j.LoggerFactory.getLogger("roadweaver/route-build").info(
-                    "手绘路线优先模式开始：route={} connections={} —— 暂停期间也为它开路，建完为止",
-                    routeId, connections);
+                    "手绘路线优先模式开始 route={} connections={} 上限={}分钟（0为不限）",
+                    routeId, connections, hardLimitMsFromConfig() / 60_000L);
         }
     }
 
-    /** 退出优先模式时调用，返回本次持续毫秒数（未处于模式则返回 -1）。 */
+    /** 结束本轮计时并返回持续毫秒数，未开始时返回负一。 */
     public static long notePriorityEnd(ServerLevel level, UUID routeId) {
         if (level == null) {
             return -1L;
@@ -100,66 +89,14 @@ public final class PlayerRoutePriority {
         return elapsed;
     }
 
-    /**
-     * **长时优先模式的安全阀**（★ 任务 C，用户要求「超长路线分段提交防止彻底卡死」）。
-     *
-     * <h2>为什么不设硬上限</h2>
-     * 用户明确选了「**建完为止**」，所以这里**不中断**。
-     *
-     * <h2>为什么还是要一个阀</h2>
-     * 「建完为止」的前提是**施工本身是分段的** —— 而它确实是：
-     * <ul>
-     *   <li>施工：一条路线拆成 N 条连接，各自独立入队，
-     *       {@code tick} 每次只取一条 ⇒ 天然分段，不会"一口气做完整条路线"</li>
-     *   <li>预加载：{@code RouteChunkPreloader} 按 {@code BATCH_SIZE=32} 分批，
-     *       <b>每批之间</b>回到 {@code managedBlock} 之外 ⇒ 会让出控制权，
-     *       且每批都检查中止请求（UX-11）</li>
-     * </ul>
-     * 所以「超长路线」不会造成单次不可中断的长任务。
-     *
-     * <p>这个阀只做**可观测性**：优先模式持续超过 {@value #LONG_RUN_WARN_MS} ms 时
-     * 打一条 warn（每 {@value #LONG_RUN_LOG_INTERVAL_MS} ms 最多一条），
-     * 让玩家/日志能看出"后台被豁免了很久"——
-     * 若真出现问题，据此再决定要不要加硬上限。</p>
-     *
-     * @return true 表示本次调用打了一条长时警告
-     */
+    /** 持续两分钟后可报告长时状态，后续告警间隔至少一分钟。 */
     private static final long LONG_RUN_WARN_MS = 120_000L;
     private static final long LONG_RUN_LOG_INTERVAL_MS = 60_000L;
-
-    /**
-     * **安全上限：10 分钟**（★ 2026-09-26，用户要求）。
-     *
-     * <h2>用户的完整口径</h2>
-     * <blockquote>
-     *   「建完为止　**安全上限10分钟**」
-     * </blockquote>
-     * 即：正常情况下「建完为止」（不打断玩家），
-     * 但若优先模式持续超过 10 分钟，说明出问题了（例如某条连接反复重试、
-     * 或后台被饿死太久），此时**强制退出优先模式**让后台恢复，
-     * 避免"玩家施工卡住 + 后台也全停"的最坏组合。
-     *
-     * <h2>为什么这个值合理</h2>
-     * 用户对整体生成耗时的口径是「10~20 分钟可接受」——
-     * 10 分钟足够建完一条很长的手绘路线，又不会让后台被无限饿死。
-     *
-     * <p>超过上限时打 warn 说明原因，并在日志里留下"已强制恢复"的记录，
-     * 便于事后判断是不是上限设小了。</p>
-     */
-    private static final long PRIORITY_HARD_LIMIT_MS = 10 * 60 * 1000L;
 
     private static final java.util.Map<ServerLevel, Long> LAST_LONG_WARN =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
-    /**
-     * 优先模式是否**已超过安全上限**（10 分钟）。
-     *
-     * <p>调用方（{@code RoadGenerationService.tick}）据此**不再豁免暂停** ——
-     * 让后台规划恢复，避免两者都被卡住。</p>
-     *
-     * <p>⚠️ 这只是"不再优先"，**施工本身照常继续**（它一直在正常队列里），
-     * 只是重新受让路规则约束。玩家的路不会被取消。</p>
-     */
+    /** 按当前配置判断是否超时。零值持续到活动连接结算，超时由调度器恢复普通预算。 */
     public static boolean isOverHardLimit(ServerLevel level) {
         if (level == null) {
             return false;
@@ -175,26 +112,13 @@ public final class PlayerRoutePriority {
         return System.currentTimeMillis() - started > limitMs;
     }
 
-    /**
-     * 从配置读安全上限（分钟）；{@code 0} = 不限（★ 2026-09-26 改为配置项）。
-     *
-     * <p>用户口径「建完为止 + 安全上限10分钟」—— 做成配置后，
-     * 真机觉得 10 分钟太短时**不用改代码**。</p>
-     */
+    /** 将配置分钟数转换为毫秒，零值表示不限时。 */
     private static long hardLimitMsFromConfig() {
-        try {
-            var cfg = net.shiroha233.roadweaver.config.ConfigService.get();
-            if (cfg == null || cfg.performance() == null) {
-                return PRIORITY_HARD_LIMIT_MS;   // 读不到就用默认 10 分钟
-            }
-            int minutes = cfg.performance().playerRoutePriorityHardLimitMinutes();
-            return minutes <= 0 ? 0L : (long) minutes * 60_000L;
-        } catch (RuntimeException | LinkageError e) {
-            return PRIORITY_HARD_LIMIT_MS;
-        }
+        int minutes = net.shiroha233.roadweaver.config.ConfigService.get().performance().playerRoutePriorityHardLimitMinutes();
+        return (long) minutes * 60_000L;
     }
 
-    /** 已持续毫秒数（未进入优先模式返回 -1）。 */
+    /** 返回本轮持续毫秒数，尚未进入优先阶段时返回负一。 */
     public static long elapsedMs(ServerLevel level) {
         if (level == null) {
             return -1L;
@@ -203,6 +127,7 @@ public final class PlayerRoutePriority {
         return started == null ? -1L : System.currentTimeMillis() - started;
     }
 
+    /** 长时状态达到阈值且通过告警节流时记录，返回本次是否输出。 */
     public static boolean warnIfLongRunning(ServerLevel level, int connections) {
         if (level == null) {
             return false;
@@ -222,14 +147,12 @@ public final class PlayerRoutePriority {
         }
         LAST_LONG_WARN.put(level, now);
         org.slf4j.LoggerFactory.getLogger("roadweaver/route-build").warn(
-                "手绘路线优先模式已持续 {} ms（剩余 {} 条连接）—— 后台因让路给玩家施工而暂停。"
-                        + "施工是分段的（每 tick 一条连接 / 预加载每批 32 区块），不会单次卡死；"
-                        + "此日志仅作可观测性提示。",
+                "手绘路线优先模式已持续 {} ms，剩余 {} 条连接，按当前预算继续推进。",
                 elapsed, connections);
         return true;
     }
 
-    /** 离开世界时连警告节流状态一起清。 */
+    /** 清除该世界的活动、计时与两类告警状态。 */
     public static void clearRuntimeFor(ServerLevel level) {
         if (level == null) {
             return;
@@ -240,26 +163,18 @@ public final class PlayerRoutePriority {
         HARD_LIMIT_WARNED.remove(level);
     }
 
-    /** 已打过"超上限"警告的 level（避免每 tick 刷屏）。 */
+    /** 同一世界生命周期的超时告警记录，避免每次调度重复输出。 */
     private static final java.util.Set<ServerLevel> HARD_LIMIT_WARNED =
             java.util.Collections.synchronizedSet(
                     java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
 
-    /**
-     * 优先模式超过 10 分钟安全上限时告警**一次**。
-     *
-     * <p>用户要求「建完为止 + 安全上限 10 分钟」——
-     * 超过后不再豁免暂停（让后台恢复），但**施工照常继续**。
-     * 这条日志说明为什么后台突然恢复了。</p>
-     */
+    /** 超时后按实际配置值告警，同一世界生命周期只记录一次。 */
     public static void warnIfOverLimitOnce(ServerLevel level, int connections) {
         if (level == null || !HARD_LIMIT_WARNED.add(level)) {
             return;
         }
         org.slf4j.LoggerFactory.getLogger("roadweaver/route-build").warn(
-                "手绘路线优先模式已达 10 分钟安全上限（剩余 {} 条连接）—— "
-                        + "**停止豁免让路暂停**，后台规划恢复；手绘施工本身照常继续，只是重新受让路约束。"
-                        + "若这是误判（路线确实很长），可考虑调大该上限。",
-                connections);
+                "手绘路线优先模式已达配置的 {} 分钟上限，剩余 {} 条连接，恢复普通调度预算。",
+                hardLimitMsFromConfig() / 60_000L, connections);
     }
 }
