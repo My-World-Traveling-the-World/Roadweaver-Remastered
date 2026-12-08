@@ -1922,6 +1922,10 @@
     "common/src/main/resources/assets/roadweaver/opencl/OpenCLDensityGraph.cl": {
       "sha256": "df9300bef066856d6c650dd663f61640909d84aa8e7724a553dffbb17b9d2955",
       "reason": "从原粗采大文件按职责拆出，随同粗采入口按依赖顺序装配。"
+    },
+    "common/src/main/resources/assets/roadweaver/localization/structure_dictionary_zh_cn.json": {
+      "reason": "从原Java常量词表迁移48项模组、57项精确结构、206项短语和558项单词，按原顺序覆盖重复键。",
+      "sha256": "dac1513c6fa3074dbfb0cc5d1f4d517615716338851f5f32d34422e215d596da"
     }
   }
 }

@@ -58,14 +58,6 @@ public final class StreamsReflowingCompat {
      */
     private static final long STREAMS_QUERY_TIMEOUT_MS = 15_000L;
 
-    /** 读配置失败时的兜底（不允许退化成无限等）。 */
-    private static long streamsPrewarmTimeoutMs() {
-        try {
-            return Math.max(5_000L, STREAMS_PREWARM_TIMEOUT_MS);
-        } catch (Throwable ignored) {
-            return STREAMS_PREWARM_TIMEOUT_MS;
-        }
-    }
     private static final ExecutorService PREWARM_EXECUTOR = Executors.newFixedThreadPool(
             PREWARM_WORKERS, new PrewarmThreadFactory());
     private static final ConcurrentHashMap<Object, PrewarmCoordinator> PREWARM_COORDINATORS =
@@ -254,12 +246,30 @@ public final class StreamsReflowingCompat {
     }
 
     private static void logFailure(Throwable failure) {
+        net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
         if (FAILURE_LOGGED.compareAndSet(false, true)) {
             LOGGER.warn("【河流规划查询失败，本次改用地形判据】 " + "RoadWeaver could not query Streams Reflowing river plans; using terrain fallback: {}",
                     failure.toString());
         }
     }
 
+    /** 严格就绪等待超时必须失败，普通预热允许回到地形识别；取消始终向调用方传播。 */
+    static void awaitPrewarm(CompletableFuture<?> completion, boolean strict, long timeoutMs) {
+        net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
+        try {
+            completion.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException timedOut) {
+            if (strict) throw new CompletionException(timedOut);
+            LOGGER.warn("河流预热超时，继续按地形识别 timeoutMs={}", timeoutMs);
+        } catch (java.util.concurrent.ExecutionException failure) {
+            Throwable cause = net.shiroha233.roadweaver.util.TaskFailures.unwrap(failure);
+            logFailure(cause);
+            if (strict) throw new CompletionException(cause);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(interrupted);
+        }
+    }
     public static final class SamplingSession {
         private static final SamplingSession DISABLED = new SamplingSession(null, null, false);
         private static final SamplingSession FAILED = new SamplingSession(null, null, true);
@@ -382,42 +392,15 @@ public final class StreamsReflowingCompat {
                 }
             } catch (Throwable failure) {
                 logFailure(failure);
+                if (strict) throw new CompletionException(failure);
                 return;
             }
             if (plates.isEmpty()) return;
 
             long started = System.nanoTime();
             List<CompletableFuture<Void>> futures = prewarmCoordinator.schedule(plates);
-            if (await) {
-                try {
-                    // ★ 审计 P2-2：改为有界等待。
-                    //
-                    // 原为无参 join() —— 真机转储里 RW-Initial-7 在
-                    // CountDownLatch@42c641ff 上卡了 ≥3 个转储周期（≥2 分钟）。
-                    // 等的是**外部 Streams mod**，它卡住我们就永久等下去。
-                    //
-                    // 超时只记日志并继续（不抛）：河流预热是**加速手段**而非
-                    // 正确性前提 —— 没有它路照样能建，只是慢些。
-                    // 让整条道路生成因为河流预热卡住才是真正的损失。
-                    CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
-                            .get(streamsPrewarmTimeoutMs(), java.util.concurrent.TimeUnit.MILLISECONDS);
-                } catch (java.util.concurrent.TimeoutException timedOut) {
-                    LOGGER.warn("RoadWeaver Streams plate prewarm 超时（{}ms），继续后续流程；"
-                                    + "河流预热只是加速手段，不应阻塞道路生成 scope={} plates={}",
-                            streamsPrewarmTimeoutMs(), scope, plates.size());
-                } catch (java.util.concurrent.ExecutionException execution) {
-                    Throwable cause = execution.getCause() == null ? execution : execution.getCause();
-                    logFailure(cause);
-                    if (strict) throw new CompletionException(cause);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new CompletionException(new java.util.concurrent.CancellationException(
-                            "streams prewarm interrupted"));
-                } catch (CompletionException failure) {
-                    logFailure(failure.getCause() == null ? failure : failure.getCause());
-                    if (strict) throw failure;
-                }
-            }
+            if (await) awaitPrewarm(CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])),
+                    strict, STREAMS_PREWARM_TIMEOUT_MS);
             LOGGER.info("【河流板块预热范围与耗时】 " + "RoadWeaver Streams plate prewarm: scope={} positions={} requiredPlates={} workers={} await={} elapsedMs={}",
                     scope, positions.size(), plates.size(), PREWARM_WORKERS, await,
                     Math.round((System.nanoTime() - started) / 1_000_000.0D));

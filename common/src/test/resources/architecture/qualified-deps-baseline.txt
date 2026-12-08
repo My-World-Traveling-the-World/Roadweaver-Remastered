@@ -6,6 +6,7 @@ client -> persistence                      1
 client -> route                            26
 client -> runtime                          2
 client -> util                             1
+compat -> util                             4
 config -> pathfinding                      8
 decoration -> compat                       18
 decoration -> core                         1

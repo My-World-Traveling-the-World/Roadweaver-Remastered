@@ -235,6 +235,13 @@ public final class RouteEditorSession {
         // 否则「编辑模式中退出世界 → 进另一世界」后按 Z，
         // 旧世界的快照会被 pop 出来，把旧世界的路线复活到新世界。
         mapUndo.clear();
+        submitCounts.clear();
+        lastSubmitted = null;
+        pendingSubmitResult = NOT_READY;
+        lastMoveUndoAtMs = 0;
+        dirty = false;
+        saveFailed = false;
+        lastAutoSaveAtMs = 0;
         bumpRevision();
     }
 

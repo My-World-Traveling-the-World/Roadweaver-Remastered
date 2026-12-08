@@ -254,6 +254,16 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
                 java.util.List.of(new StructureInfo(new BlockPos(pos.getX(), 0, pos.getZ()), id)),
                 StructureFileStorage.SOURCE_MANUAL
         );
+        if (autoConnect) {
+            locations.stream()
+                    .filter(other -> other.getX() != pos.getX() || other.getZ() != pos.getZ())
+                    .min(java.util.Comparator.comparingDouble(other -> {
+                        double dx = (double) other.getX() - pos.getX();
+                        double dz = (double) other.getZ() - pos.getZ();
+                        return dx * dx + dz * dz;
+                    }))
+                    .ifPresent(nearest -> ensureConnection(level, pos, nearest, false));
+        }
     }
 
     @Override

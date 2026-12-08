@@ -33,6 +33,9 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLSessionValidationTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLKernelAssemblyTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.map.MapSnapshotBoundaryTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.compat.StreamsPrewarmWaitTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.config.localization.ChineseNamesTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.route.editor.RouteEditorWorldResetTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLSubmissionGateTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPreflightTest"),
                         // 配置菜单与算法入口必须实际执行，不能只在编译时出现。

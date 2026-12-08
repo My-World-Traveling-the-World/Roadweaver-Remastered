@@ -1,355 +1,182 @@
-/* 文件职责：把结构/模组的英文名本地化成中文（逻辑部分；词表在 Dictionary 与 Words）。 */
+/* 文件职责：将结构、标签及模组标识转换为中文显示名称。 */
 package net.shiroha233.roadweaver.client.config.localization;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Map.Entry;
+import java.util.StringJoiner;
 import net.shiroha233.roadweaver.config.structure.StructureEntry;
 import net.shiroha233.roadweaver.config.structure.StructureTagEntry;
 
+/** 资源名称优先，未登记名称继续按既有短语、单词及特殊结构规则转换。 */
 public final class ChineseRoadWeaverNames {
-   private static final Map<String, String> MOD_NAMES = new HashMap<>();
-   private static final Map<String, String> EXACT_STRUCTURES = new HashMap<>();
-   private static final Map<String, String> RESOURCE_STRUCTURES = new HashMap<>();
-   private static final Map<String, String> RESOURCE_TAGS = new HashMap<>();
-   private static final Map<String, String> PHRASES = new HashMap<>();
-   private static final Map<String, String> WORDS = new HashMap<>();
+    private static final ChineseNameDictionary DICTIONARY = ChineseNameDictionary.load();
 
-   private ChineseRoadWeaverNames() {
-   }
+    private ChineseRoadWeaverNames() {}
 
-   /**
-    * 取结构标签的中文显示名 —— <b>UI 侧专用</b>。
-    *
-    * <p>数据层（{@code StructureTagEntry.displayName()}）2026-11-13 起只返回原始名，
-    * 本地化职责搬到了这里：{@code client} 依赖 {@code config} 是正常方向，
-    * 反过来就是层次错乱（还会把中文固化进结构缓存）。</p>
-    */
-   public static String tagDisplayName(StructureTagEntry tag) {
-      if (tag == null) return "";
-      return tagName(tag.tagId() == null ? "" : tag.tagId().toString(), tag.displayName());
-   }
+    /** 标签显示本地化只在客户端执行，配置数据保留原始名称。 */
+    public static String tagDisplayName(StructureTagEntry tag) {
+        if (tag == null) return "";
+        return tagName(tag.tagId() == null ? "" : tag.tagId().toString(), tag.displayName());
+    }
 
-   public static String modName(String var0, String var1) {
-      try {
-         String var2 = normalize(var0);
-         String var3 = MOD_NAMES.get(var2);
-         return var3 == null ? var1 : var3;
-      } catch (Throwable var4) {
-         return var1;
-      }
-   }
+    public static String modName(String namespace, String fallback) {
+        return DICTIONARY.mods().getOrDefault(normalize(namespace), fallback);
+    }
 
-   public static String structureName(StructureEntry var0, String var1) {
-      try {
-         return var0 != null && var0.id() != null ? structureIdName(var0.id().toString(), var1) : keep(var1);
-      } catch (Throwable var3) {
-         return var1;
-      }
-   }
+    public static String structureName(StructureEntry entry, String fallback) {
+        return entry != null && entry.id() != null
+                ? structureIdName(entry.id().toString(), fallback) : keep(fallback);
+    }
 
-   public static String structureIdName(String var0, String var1) {
-      try {
-         String var2 = RESOURCE_STRUCTURES.get(normalize(var0));
-         if (var2 != null) {
-            return var2;
-         } else {
-            String var3 = EXACT_STRUCTURES.get(normalize(var0));
-            return var3 != null ? var3 : keep(localizeStructurePath(namespace(var0), path(var0), var1), var1);
-         }
-      } catch (Throwable var4) {
-         return var1;
-      }
-   }
+    public static String structureIdName(String id, String fallback) {
+        String normalized = normalize(id);
+        String translated = DICTIONARY.resourceStructures().get(normalized);
+        if (translated != null) return translated;
+        translated = DICTIONARY.exactStructures().get(normalized);
+        if (translated != null) return translated;
+        String path = path(id);
+        String special = localizeSpecialStructure(namespace(id), path);
+        return keep(special.isBlank() ? localizePath(path, fallback) : special, fallback);
+    }
 
-   public static String leafName(StructureEntry var0, String var1) {
-      try {
-         if (var0 != null && var0.id() != null) {
-            String var2 = var0.id().toString();
-            String var3 = EXACT_STRUCTURES.get(normalize(var2));
-            return var3 != null ? var3 : keep(localizeSegment(var1), var1);
-         } else {
-            return keep(localizeSegment(var1), var1);
-         }
-      } catch (Throwable var4) {
-         return var1;
-      }
-   }
+    /** 树形目录叶节点优先使用精确词典，其余翻译调用方提供的末段名称。 */
+    public static String leafName(StructureEntry entry, String fallback) {
+        if (entry != null && entry.id() != null) {
+            String exact = DICTIONARY.exactStructures().get(normalize(entry.id().toString()));
+            if (exact != null) return exact;
+        }
+        return keep(localizeSegment(fallback), fallback);
+    }
 
-   public static String pathNodeName(String var0, String var1) {
-      try {
-         String var2 = localizeSegment(var1);
-         return keep(var2, var1);
-      } catch (Throwable var3) {
-         return var1;
-      }
-   }
+    public static String pathNodeName(String namespace, String pathNode) {
+        return keep(localizeSegment(pathNode), pathNode);
+    }
 
-   public static String tagName(String var0, String var1) {
-      try {
-         String var2 = RESOURCE_TAGS.get(normalize(var0));
-         if (var2 != null) {
-            return var2.startsWith("#") ? var2 : "#" + var2;
-         } else {
-            String var3 = path(var0);
-            String var4 = localizePath(var3, stripHash(var1));
-            return "#" + keep(var4, stripHash(var1));
-         }
-      } catch (Throwable var5) {
-         return var1;
-      }
-   }
+    public static String tagName(String id, String fallback) {
+        String translated = DICTIONARY.tags().get(normalize(id));
+        if (translated != null) return translated.startsWith("#") ? translated : "#" + translated;
+        String plainFallback = stripHash(fallback);
+        return "#" + keep(localizePath(path(id), plainFallback), plainFallback);
+    }
 
-   private static String localizeStructurePath(String var0, String var1, String var2) {
-      String var3 = normalize(var1);
-      if (var3.isEmpty()) {
-         return var2;
-      } else {
-         String var4 = localizeSpecialStructure(var0, var3);
-         return !var4.isBlank() ? var4 : localizePath(var3, var2);
-      }
-   }
-
-   private static String localizeSpecialStructure(String var0, String var1) {
-      String var2 = PHRASES.get(var1);
-      if (var2 != null) {
-         return var2;
-      } else {
-         if ("ctov".equals(var0)) {
-            String[] var3 = var1.split("/");
-            if (var3.length == 2 && sizeSuffix(var3[0]) != null && var3[1].startsWith("village_")) {
-               return localizeSegment(var3[1]) + "（" + sizeSuffix(var3[0]) + "）";
+    private static String localizeSpecialStructure(String namespace, String path) {
+        String phrase = DICTIONARY.phrases().get(path);
+        if (phrase != null) return phrase;
+        if ("ctov".equals(namespace)) {
+            String[] parts = path.split("/");
+            if (parts.length == 2 && sizeSuffix(parts[0]) != null && parts[1].startsWith("village_")) {
+                return localizeSegment(parts[1]) + "（" + sizeSuffix(parts[0]) + "）";
             }
-         }
+        }
+        if ("towns_and_towers".equals(namespace) && path.startsWith("exclusives/")) {
+            String translated = localizeVillageOrOutpost(path.substring("exclusives/".length()));
+            return translated.isBlank() ? "" : translated + "（专属）";
+        }
+        String settlement = localizeVillageOrOutpost(path);
+        if (!settlement.isBlank()) return settlement;
+        if (path.startsWith("mimic_")) return "仿原版" + localizeSegment(path.substring("mimic_".length()));
+        if (path.startsWith("supply_cache/")) {
+            String variant = path.substring("supply_cache/".length());
+            return ("dark".equals(variant) ? "黑森林" : localizeSegment(variant)) + "补给贮藏点";
+        }
+        if (path.startsWith("watchtower/")) return localizeSegment(path.substring("watchtower/".length())) + "瞭望塔";
+        if (path.startsWith("underwater/")) return localizeSegment(path.substring("underwater/".length()));
+        if (path.startsWith("underground/")) return "地下" + localizeSegment(path.substring("underground/".length()));
+        return "";
+    }
 
-         if ("towns_and_towers".equals(var0) && var1.startsWith("exclusives/")) {
-            String var6 = var1.substring("exclusives/".length());
-            String var7 = localizeVillageOrOutpost(var6);
-            return var7.isBlank() ? "" : var7 + "（专属）";
-         } else {
-            String var5 = localizeVillageOrOutpost(var1);
-            if (!var5.isBlank()) {
-               return var5;
-            } else if (var1.startsWith("mimic_")) {
-               return "仿原版" + localizeSegment(var1.substring("mimic_".length()));
-            } else if (var1.startsWith("supply_cache/")) {
-               String var4 = var1.substring("supply_cache/".length());
-               return ("dark".equals(var4) ? "黑森林" : localizeSegment(var4)) + "补给贮藏点";
-            } else if (var1.startsWith("watchtower/")) {
-               return localizeSegment(var1.substring("watchtower/".length())) + "瞭望塔";
-            } else if (var1.startsWith("underwater/")) {
-               return localizeSegment(var1.substring("underwater/".length()));
+    private static String localizeVillageOrOutpost(String path) {
+        if (path.startsWith("pillager_outpost_"))
+            return localizeSegment(path.substring("pillager_outpost_".length())) + "掠夺者前哨站";
+        if (path.startsWith("village_")) {
+            String variant = path.substring("village_".length());
+            return "wandering_trader_camp".equals(variant) ? "流浪商人营地" : localizeSegment(variant) + "村庄";
+        }
+        return "";
+    }
+
+    private static String sizeSuffix(String size) {
+        return switch (size) {
+            case "large" -> "大";
+            case "medium" -> "中";
+            case "small" -> "小";
+            default -> null;
+        };
+    }
+
+    private static String localizePath(String path, String fallback) {
+        String normalized = normalize(path);
+        if (normalized.isEmpty()) return fallback;
+        String phrase = DICTIONARY.phrases().get(normalized);
+        if (phrase != null) return phrase;
+        var translated = new StringJoiner(" · ");
+        for (String segment : normalized.split("/")) {
+            if (!segment.isEmpty()) translated.add(localizeSegment(segment));
+        }
+        return translated.length() == 0 ? fallback : translated.toString();
+    }
+
+    /** 至少命中一个词条或数字才采用拼接结果，完全未知的名称保留输入。 */
+    private static String localizeSegment(String segment) {
+        String normalized = normalize(segment);
+        if (normalized.isEmpty()) return segment;
+        String phrase = DICTIONARY.phrases().get(normalized);
+        if (phrase != null) return phrase;
+        var translated = new StringBuilder();
+        boolean matched = false;
+        for (String word : normalized.split("_")) {
+            if (word.isEmpty()) continue;
+            String replacement;
+            if (isNumber(word)) {
+                replacement = word;
+                matched = true;
             } else {
-               return var1.startsWith("underground/") ? "地下" + localizeSegment(var1.substring("underground/".length())) : "";
+                replacement = DICTIONARY.words().get(word);
+                if (replacement == null) replacement = titleCase(word);
+                else matched = true;
             }
-         }
-      }
-   }
+            if (!translated.isEmpty() && isAsciiWord(replacement)) translated.append(' ');
+            translated.append(replacement);
+        }
+        return matched && !translated.isEmpty() ? translated.toString() : segment;
+    }
 
-   private static String localizeVillageOrOutpost(String var0) {
-      if (var0.startsWith("pillager_outpost_")) {
-         return localizeSegment(var0.substring("pillager_outpost_".length())) + "掠夺者前哨站";
-      } else if (var0.startsWith("village_")) {
-         String var1 = var0.substring("village_".length());
-         return "wandering_trader_camp".equals(var1) ? "流浪商人营地" : localizeSegment(var1) + "村庄";
-      } else {
-         return "";
-      }
-   }
+    private static String namespace(String id) {
+        String normalized = normalize(id);
+        int separator = normalized.indexOf(':');
+        return separator < 0 ? "" : normalized.substring(0, separator);
+    }
 
-   private static String sizeSuffix(String var0) {
-      return switch (var0) {
-         case "large" -> "大";
-         case "medium" -> "中";
-         case "small" -> "小";
-         default -> null;
-      };
-   }
+    private static String path(String id) {
+        String normalized = normalize(id);
+        return normalized.substring(normalized.indexOf(':') + 1);
+    }
 
-   private static String localizePath(String var0, String var1) {
-      String var2 = normalize(var0);
-      if (var2.isEmpty()) {
-         return var1;
-      } else {
-         String var3 = PHRASES.get(var2);
-         if (var3 != null) {
-            return var3;
-         } else {
-            String[] var4 = var2.split("/");
-            StringBuilder var5 = new StringBuilder();
-            boolean var6 = false;
+    private static String stripHash(String value) {
+        if (value == null) return "";
+        return value.startsWith("#") ? value.substring(1) : value;
+    }
 
-            for (String var10 : var4) {
-               if (!var10.isEmpty()) {
-                  String var11 = localizeSegment(var10);
-                  if (!var11.equals(var10)) {
-                     var6 = true;
-                  }
+    private static String normalize(String value) {
+        return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+    }
 
-                  if (var5.length() > 0) {
-                     var5.append(" · ");
-                  }
+    private static String keep(String value) {
+        return keep(value, "");
+    }
 
-                  var5.append(var11);
-               }
-            }
+    private static String keep(String value, String fallback) {
+        return value != null && !value.isBlank() ? value : fallback;
+    }
 
-            if (!var6 && var5.length() == 0) {
-               return var1;
-            } else {
-               return var5.length() == 0 ? var1 : var5.toString();
-            }
-         }
-      }
-   }
+    private static String titleCase(String word) {
+        return word.substring(0, 1).toUpperCase(Locale.ROOT) + word.substring(1);
+    }
 
-   private static String localizeSegment(String var0) {
-      String var1 = normalize(var0);
-      if (var1.isEmpty()) {
-         return var0;
-      } else {
-         String var2 = PHRASES.get(var1);
-         if (var2 != null) {
-            return var2;
-         } else {
-            String[] var3 = var1.split("_");
-            StringBuilder var4 = new StringBuilder();
-            boolean var5 = false;
+    private static boolean isNumber(String word) {
+        return !word.isEmpty() && word.chars().allMatch(Character::isDigit);
+    }
 
-            for (String var9 : var3) {
-               if (!var9.isEmpty()) {
-                  String var10;
-                  if (isNumber(var9)) {
-                     var10 = var9;
-                     var5 = true;
-                  } else {
-                     var10 = WORDS.get(var9);
-                     if (var10 == null) {
-                        var10 = titleCase(var9);
-                     } else {
-                        var5 = true;
-                     }
-                  }
-
-                  if (var4.length() > 0 && isAsciiWord(var10)) {
-                     var4.append(' ');
-                  }
-
-                  var4.append(var10);
-               }
-            }
-
-            return var5 && var4.length() > 0 ? var4.toString() : var0;
-         }
-      }
-   }
-
-   private static String namespace(String var0) {
-      String var1 = normalize(var0);
-      int var2 = var1.indexOf(58);
-      return var2 < 0 ? "" : var1.substring(0, var2);
-   }
-
-   private static String path(String var0) {
-      String var1 = normalize(var0);
-      int var2 = var1.indexOf(58);
-      return var2 < 0 ? var1 : var1.substring(var2 + 1);
-   }
-
-   private static String stripHash(String var0) {
-      if (var0 == null) {
-         return "";
-      } else {
-         return var0.startsWith("#") ? var0.substring(1) : var0;
-      }
-   }
-
-   private static String normalize(String var0) {
-      return var0 == null ? "" : var0.trim().toLowerCase(Locale.ROOT);
-   }
-
-   private static String keep(String var0) {
-      return var0 != null && !var0.isBlank() ? var0 : "";
-   }
-
-   private static String keep(String var0, String var1) {
-      return var0 != null && !var0.isBlank() ? var0 : var1;
-   }
-
-   private static String titleCase(String var0) {
-      if (var0.isEmpty()) {
-         return var0;
-      } else {
-         return var0.length() == 1 ? var0.toUpperCase(Locale.ROOT) : var0.substring(0, 1).toUpperCase(Locale.ROOT) + var0.substring(1);
-      }
-   }
-
-   private static boolean isNumber(String var0) {
-      for (int var1 = 0; var1 < var0.length(); var1++) {
-         if (!Character.isDigit(var0.charAt(var1))) {
-            return false;
-         }
-      }
-
-      return !var0.isEmpty();
-   }
-
-   private static boolean isAsciiWord(String var0) {
-      for (int var1 = 0; var1 < var0.length(); var1++) {
-         if (var0.charAt(var1) > 127) {
-            return false;
-         }
-      }
-
-      return true;
-   }
-
-   private static void loadResourceTranslations() {
-      loadMapResource("assets/roadweaver/localization/roadweaver_structures_zh_cn.json", "structures", RESOURCE_STRUCTURES);
-      loadMapResource("assets/roadweaver/localization/roadweaver_structures_zh_cn.json", "tags", RESOURCE_TAGS);
-   }
-
-   private static void loadMapResource(String var0, String var1, Map<String, String> var2) {
-      try {
-         try (InputStream var3 = ChineseRoadWeaverNames.class.getClassLoader().getResourceAsStream(var0)) {
-            if (var3 == null) {
-               return;
-            }
-
-            JsonElement var4 = JsonParser.parseReader(new InputStreamReader(var3, StandardCharsets.UTF_8));
-            if (!var4.isJsonObject()) {
-               return;
-            }
-
-            JsonObject var5 = var4.getAsJsonObject();
-            JsonElement var6 = var5.get(var1);
-            if (var6 != null && var6.isJsonObject()) {
-               for (Entry var8 : var6.getAsJsonObject().entrySet()) {
-                  JsonElement var9 = (JsonElement)var8.getValue();
-                  if (var9 != null && var9.isJsonPrimitive()) {
-                     var2.put(normalize((String)var8.getKey()), var9.getAsString());
-                  }
-               }
-
-               return;
-            }
-         }
-      } catch (Throwable var12) {
-         var2.clear();
-      }
-   }
-
-   static {
-      ChineseRoadWeaverDictionary.registerInto(MOD_NAMES, EXACT_STRUCTURES, PHRASES);
-      ChineseRoadWeaverWords.registerInto(WORDS);
-      loadResourceTranslations();
-      loadResourceTranslations();
-   }
+    private static boolean isAsciiWord(String word) {
+        return word.chars().allMatch(character -> character <= 127);
+    }
 }

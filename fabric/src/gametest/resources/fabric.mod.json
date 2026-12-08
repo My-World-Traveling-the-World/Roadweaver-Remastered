@@ -6,6 +6,7 @@
 	"environment": "server",
 	"entrypoints": {
 		"fabric-gametest": [
+			"net.shiroha233.roadweaver.apiimpl.ApiEndpointGameTest",
 			"net.shiroha233.roadweaver.gametest.RoadQualityGameTests",
 			"net.shiroha233.roadweaver.gametest.BridgeGradeGameTest",
 			"net.shiroha233.roadweaver.pathfinding.sampling.FinalGradePreservationGameTest",
