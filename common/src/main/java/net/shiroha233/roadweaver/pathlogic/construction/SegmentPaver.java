@@ -12,13 +12,11 @@ import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 
 /**
