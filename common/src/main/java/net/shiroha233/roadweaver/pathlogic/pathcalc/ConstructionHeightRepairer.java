@@ -55,6 +55,14 @@ final class ConstructionHeightRepairer {
         }
         List<BlockPos> originalProfile = List.copyOf(profile);
 
+        RoadData local = repairLocalGeometry(road, continuity, originalProfile, level, cache, connection, fine, cfg);
+        return local != null ? local : repairProfile(road, continuity, originalProfile, level, cache, connection, fine);
+    }
+
+    /** 优先恢复局部支撑或平面走廊，候选仍使用已经计算的连续性判据。 */
+    private static RoadData repairLocalGeometry(RoadData road, RoadPathCalculator.ConstructionContinuity continuity,
+            List<BlockPos> originalProfile, ServerLevel level, TerrainSamplingCache cache,
+            StructureConnection connection, PathfindingCostConfig fine, RoadGenerationConfig cfg) {
         // 检测到深挖填时先尝试局部平面改线，随后才回退到仅调整高程。
 
         boolean[] physicalBypass = RoadPathCalculator.physicalBypassMask(road);
@@ -131,6 +139,13 @@ final class ConstructionHeightRepairer {
                     road.ownerA2dKey(), road.ownerB2dKey());
         }
 
+        return null;
+    }
+
+    /** 在既定几何上调整高程，重建后核对最终结构与真实挖填。 */
+    private static RoadData repairProfile(RoadData road, RoadPathCalculator.ConstructionContinuity continuity,
+            List<BlockPos> originalProfile, ServerLevel level, TerrainSamplingCache cache,
+            StructureConnection connection, PathfindingCostConfig fine) {
         List<BlockPos> continuityProfile = originalProfile;
         if (continuity.requiresRepair()) {
             boolean[] repairBypass = RoadPathCalculator.physicalBypassMask(road);

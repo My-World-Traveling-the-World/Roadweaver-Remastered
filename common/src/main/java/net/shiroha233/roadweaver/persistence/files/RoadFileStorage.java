@@ -126,6 +126,10 @@ public final class RoadFileStorage {
         return isOverworld(level) ? store(level).deleteRoad(fingerprint) : java.util.Set.of();
     }
 
+    public static java.util.Set<Long> deleteRoad(ServerLevel level, RoadData expected) {
+        return isOverworld(level) ? store(level).deleteRoad(computeFingerprint(expected), expected) : java.util.Set.of();
+    }
+
     public static void replaceRoad(ServerLevel level, long oldFingerprint, RoadData newRoad) {
         if (isOverworld(level)) store(level).replaceRoad(oldFingerprint, newRoad);
     }

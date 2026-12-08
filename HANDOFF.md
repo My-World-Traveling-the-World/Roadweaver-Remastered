@@ -4,9 +4,11 @@
 
 ## 当前结果
 
-2026年12月8日收到以e23a1f4c为基线的Antigravity全仓独立审查报告，已将新增任务整理为TASKS开头的T1至T5。报告已阅读，源码逐项复核尚未完成。T1处理隧道延迟施工、孤立端挂接、规划快照和GPU粗采，已提交9a24ed53。T2第一批处理开局状态、取消、提交副作用、拓扑身份、结构准备及执行器生命周期，2598项离线回归、90项GameTest、Fabric测试及构建通过，日志build/verification-t2.log。T2生产有效代码净增192行，纯注释净减76行，T1和T2累计有效代码净减52行。
+当前以Antigravity报告基线e23a1f4c推进T1至T5。T1至T3已记录批次完成，T4最新批次完成职责拆分、手绘持久归属及运行期结果发布，2650项离线回归、100项GameTest、Fabric测试与构建通过，日志build/verification-t4f-complete.log。生产Java有效代码106385行，相对本次审查基线净减4287行。1274份维护代码均在1000有效行以内，最大979行。客户端配置、装饰和剩余注释语义继续复查，整路实机归T5，隔离服暂停。
 
-InitialRouteBatch持有单次开局结果，协调器分开首轮和局修。CorridorSnapshotQueue承接异步走廊排队，未知端点共享高度按世界隔离，修坡池接入统一生命周期。候选提前影响共享高度、存量连接的手绘归属和静态路边内容表仍需继续处理。T3至T4尚未完成，具体入口、证据和剩余项见TASKS。精采OpenCL与自动规划采样死链经调用核实后清理，独立API公开接口暂按兼容保留，隔离服继续暂停。
+RuntimeConnectionUpdates集中实际连接表写回与主线程接纳。普通运行期与闲时共用完整生成入口及挂接重试，嵌套分支持有原连接取消身份。迟到、旧纪元和取消结果释放未接纳道路，存储按期望内容撤销以保留并发修改的剖面。自动拓扑按持久接纳记录保留手绘三维边，缺少归属元数据的更旧档案仍需结合实际数据复核。
+
+CoarseTerrainProfilePlanner、LandTunnelSpanExtractor、ProfileCandidateGeometry分别承接粗剖面预检、陆地隧道提取和局部候选几何。独立公开API暂按兼容保留，精采OpenCL和废弃自动规划采样链已清理。各批详细范围及证据见TASKS开头。
 
 T3.1第一批已完成旧式施工修复重复协调、斜桥末次接坡、DP可施工候选保留及整幅支撑平滑修复，已提交dba0cac6。RoadWaterFinalizer拆出水域收尾，桥横断面、桥墩区块归属、涵洞锚点和隧道顶板几何同步修正。2611项完整回归及新增净空角色定向检查通过，91项GameTest、Fabric测试和构建通过，日志build/verification-t3.log、build/verification-t3-role-focused.log、build/verification-t3-gametest.log。首轮新增GameTest夹具缺少几何对象，补齐后全量重跑通过。桥墩高度0统一解释为关闭，界面说明已同步。
 

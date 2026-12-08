@@ -1,4 +1,4 @@
-/* 文件职责：死代码守卫 —— 四类分组、剥离注释统计、分类漂移即红。 */
+/* 文件职责：检查类型引用与资源入口，区分未引用类型、平台实现、测试引用和外部契约。 */
 package net.shiroha233.roadweaver.architecture;
 
 import java.io.IOException;
@@ -25,56 +25,9 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 死代码守卫。
- *
- * <h2>它解决什么问题</h2>
- * <p>重构过程中「切出去但没人调」的类会不断堆积，靠人工 review 抓不住。
- * 本项目实测就误判过三次承重类为死代码，根因都是<b>只扫了一个模块</b>：
- * {@code StructureKeys} 被 common 里 11 处引用、{@code RoadBeardifierAccess}
- * 只在 fabric 的 mixin 里被引用。</p>
- *
- * <h2>★ 2026-11-13 口径大修（独立审计 + 我复现确认的两个真问题）</h2>
- *
- * <h3>问题一：javadoc 被当成真实使用</h3>
- * <p>旧口径在<b>原始文本</b>里统计类型名出现次数。于是
- * {@code /** 见 {@link Foo} *}{@code /} 这样的注释也会让 {@code Foo} 算「有人用」。</p>
- * <p>实测后果：<b>10 个类型靠 javadoc 维持活着</b>，其中 4 个连测试都不引用 ——
- * {@code InitialRoadConstructionService}、{@code Records}、
- * {@code RiverReadinessBroadcast}、{@code TwoStagePathfindingManager}。
- * 它们是真死代码，但旧口径永远看不见。</p>
- * <p><b>2026-11-15 后续</b>：这 4 个已全部物理删除（用户拍板「删全部 18 个」）。
- * 保留这段历史是为了记住「javadoc 能让死代码永生」这个教训 ——
- * 现在的口径已经不受它影响了。</p>
- * <p>修法：{@link #stripComments(String)} 剥掉块注释与行注释后再统计。</p>
- *
- * <h3>问题二：把公开 API 门面判成「可以删」</h3>
- * <p>旧基线把 {@code CruiseSignalsApi} / {@code PlanningReadinessApi} /
- * {@code StructureReservationApi} 归进「[A] 真死代码，可以删」。但它们都在
- * {@code api/incoming/}，是<b>别的 mod 调我们的入口</b> ——
- * {@code CruiseSignalsApi} 的注释原文：「消费方（区块预生成侧）用这几个方法，<b>不再反射</b>」。</p>
- * <p>零引用是<b>设计如此</b>：我们不调自己，别人调。真删了会让下游 mod
- * 编译失败或运行崩溃。</p>
- * <p>修法：新增 {@link Kind#D}「对外契约」，{@code api} / {@code api-fabric}
- * 模块里的零引用类型一律归入，禁止删。</p>
- *
- * <h3>问题三：[A]/[B] 分组对断言零影响（藏匿后门）</h3>
- * <p>旧实现把四组的成员都塞进同一个 {@code Set<String> baseline}，
- * 断言只看「在不在并集里」。于是把一条真死代码从 {@code [A]} 挪到
- * {@code [B]}（「平台实现，禁止删」）就<b>合法地藏起来了</b>。
- * 历史上确实发生过一次（提交 50f6bbc）。</p>
- * <p>修法：{@link Kind} 成为断言的一部分 —— <b>分类漂移直接红</b>；
- * 并且 {@code [B]} 的每个成员都要通过 {@link #isPlatformImpl} 的自动校验
- * （类名 XxxImpl + 主类 Xxx 里真的声明了 {@code @ExpectPlatform}）。</p>
- *
- * <h2>四类</h2>
- * <ul>
- *   <li>{@link Kind#A} 真死代码 —— 生产与测试都零引用；</li>
- *   <li>{@link Kind#B} 平台实现 —— {@code @ExpectPlatform} 的 Fabric 侧，删了崩；</li>
- *   <li>{@link Kind#C} 测试孤岛 —— 生产零引用、只有测试用；</li>
- *   <li>{@link Kind#D} 对外契约 —— {@code api} 模块，给外部 mod 用。</li>
- * </ul>
- *
- * <p>守卫只做一件事：<b>不许新增、不许换组</b>（ratchet）。已有债务照实记录，慢慢还。</p>
+ * 跨common与fabric统计生产、测试和资源中的类型引用，并与分类基线核对。
+ * 平台实现按ExpectPlatform接线识别，公开API按外部契约保留，测试夹具需有实际测试引用。
+ * 名称计数提供待查线索，删除实现前仍需核实反射、资源入口与关联模组消费者。
  */
 public final class DeadCodeGuardTest {
 
@@ -88,23 +41,7 @@ public final class DeadCodeGuardTest {
         C,
         /** 对外契约：{@code api} 模块里的公共类型，给外部 mod 调用。 */
         D,
-        /**
-         * 测试夹具：生产零引用、但<b>被测试用来验证内核行为</b>，长期保留。
-         *
-         * <h3>为什么需要这一组，以及它凭什么不是新的藏匿后门</h3>
-         * <p>[C] 的定义是「要么接进生产，要么连测试一起删」—— 那是<b>待办</b>。
-         * 但有些类型永远不会有生产消费者，因为它存在的意义就是给测试当夹具：
-         * 例如 {@code AvoidanceObstacleField} 是 {@code ObstacleField} 的参考实现，
-         * 让内核测试能验证「硬挡真的挡得住」「区域外不可通行」这类行为 ——
-         * 生产侧用的是另一个内联实现，两者本来就不该合并。</p>
-         *
-         * <p>把这类东西塞进 [C] 会让 [C] 永远清不干净（假待办）；
-         * 塞进 [A] 又会把测试一起删掉（真损失）。所以单列一组。</p>
-         *
-         * <p><b>它不是后门</b>：断言 ④ 要求 [E] 的每个成员<b>必须真的有测试引用</b>
-         * （即实际分类必须是 [C]，不能是 [A]）。也就是说 ——
-         * 一个连测试都不用的类型既不能进 [E]，也不能靠 [E] 躲过 [A]。</p>
-         */
+        /** 有实际测试引用的内核夹具，归属基线单独记录。 */
         E
     }
 
@@ -137,12 +74,7 @@ public final class DeadCodeGuardTest {
         }
     }
 
-    /**
-     * 剥掉注释。
-     *
-     * <p>这是本守卫最关键的一行逻辑 —— 不剥注释，{@code {@link Foo}} 就会让
-     * {@code Foo} 永远「有人用」（2026-11-13 实测 10 个类型被这样掩护）。</p>
-     */
+    /** 排除注释中的类型名称，避免说明文本被统计为代码引用。 */
     static String stripComments(String source) {
         String noBlock = BLOCK_COMMENT.matcher(source).replaceAll(" ");
         return LINE_COMMENT.matcher(noBlock).replaceAll(" ");

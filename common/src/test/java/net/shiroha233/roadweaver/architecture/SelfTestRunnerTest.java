@@ -1,4 +1,4 @@
-/* 文件职责：把全仓 32 个「只有 main 的手写自测」接进 JUnit 回归 —— 它们此前从未被自动执行。 */
+/* 文件职责：将保留main入口的断言式自测接入完整JUnit回归。 */
 package net.shiroha233.roadweaver.architecture;
 
 import java.lang.reflect.InvocationTargetException;
@@ -109,11 +109,7 @@ class SelfTestRunnerTest {
             try {
                 Class<?> type = Class.forName(fqcn);
                 Method main = type.getMethod("main", String[].class);
-                // 2026-11-15：捕获 stdout 有两个目的 ——
-                //   ① 32 个自测会打印大量诊断文本，全量回归里是纯噪音；
-                //   ② 更重要的：有几个自测是**条件性**的（缺夹具就打印 SKIP 并正常退出），
-                //      如果不区分，它们会被算作「通过」⇒ **虚报覆盖率**。
-                //      这里把它们单独数出来，让「名义覆盖」在报告里显形。
+                // 汇总自测输出，同时识别正常返回却声明跳过的自测，缺夹具应使完整回归失败。
                 java.io.PrintStream original = System.out;
                 java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
                 String out;

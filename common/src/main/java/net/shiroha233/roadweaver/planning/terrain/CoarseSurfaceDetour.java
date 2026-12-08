@@ -14,7 +14,7 @@ record CoarseSurfaceDetour(List<BlockPos> path, int from, int to) {
         return path == null ? null : new CoarseSurfaceDetour(path, 0, path.size());
     }
 
-    static CoarseSurfaceDetour landSection(RawPathSearch.CoarseProfile base, WaterQuery routingWater,
+    static CoarseSurfaceDetour landSection(CoarseTerrainProfilePlanner.CoarseProfile base, WaterQuery routingWater,
             WaterQuery finalWater, Function<List<BlockPos>, List<BlockPos>> findSurface) {
         var path = base.surface();
         var modes = base.sketch().modes();
@@ -57,7 +57,7 @@ record CoarseSurfaceDetour(List<BlockPos> path, int from, int to) {
         return new CoarseSurfaceDetour(List.copyOf(joined), first, first + replacement.size());
     }
 
-    boolean improves(RawPathSearch.CoarseProfile before, RawPathSearch.CoarseProfile after) {
+    boolean improves(CoarseTerrainProfilePlanner.CoarseProfile before, CoarseTerrainProfilePlanner.CoarseProfile after) {
         var a = before.sketch();
         var b = after.sketch();
         // 保留过水站的顺序与类型；单纯变矮或把既有跨越改成别的工程不算改良。
@@ -67,7 +67,7 @@ record CoarseSurfaceDetour(List<BlockPos> path, int from, int to) {
         return tunnelsAfter <= tunnelsBefore && (b.gradeDeficit() < a.gradeDeficit() || tunnelsAfter < tunnelsBefore);
     }
 
-    private static boolean sameCrossings(RawPathSearch.CoarseProfile before, RawPathSearch.CoarseProfile after) {
+    private static boolean sameCrossings(CoarseTerrainProfilePlanner.CoarseProfile before, CoarseTerrainProfilePlanner.CoarseProfile after) {
         var a = before.sketch().modes();
         var b = after.sketch().modes();
         int i = 0, j = 0;

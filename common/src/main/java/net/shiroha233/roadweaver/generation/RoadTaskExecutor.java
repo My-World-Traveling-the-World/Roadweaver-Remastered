@@ -22,7 +22,6 @@ import net.shiroha233.roadweaver.generation.RoadGenerationService.GenerationOutc
 import net.shiroha233.roadweaver.generation.RoadGenerationService.RunningTask;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.pathlogic.core.Road;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.ExistingRoadAttachment;
 import net.shiroha233.roadweaver.planning.ExistingRoadEndpointReuse;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
@@ -150,6 +149,8 @@ public final class RoadTaskExecutor {
     public static GenerationAttempt tryAttachAndRegenerate(ServerLevel level, StructureConnection conn,
                                                             boolean persistImmediately) {
         if (level == null || conn == null || conn.from() == null || conn.to() == null) return null;
+        if (ConnectionDeletionService.shouldAbort(level, conn)
+                || net.shiroha233.roadweaver.route.RouteBuildRegistry.isPlayerRoute(level, conn)) return null;
         int radius = ConfigService.get().planning().attachToExistingRoadRadiusBlocks();
         if (radius <= 0) return null;
         StructureConnection attached;
@@ -235,17 +236,17 @@ public final class RoadTaskExecutor {
                 return;
             }
 
-            GenerationAttempt attempt = generateConfiguredAttempt(level, conn, true);
+            GenerationAttempt attempt = RoadGenerationService.generateRuntimeAttempt(level, conn);
             if (!ThreadPoolManager.isEpoch(epoch) || RoadGenerationService.runtimePausedForDimension) {
                 if (attempt.outcome().success() && attempt.outcome().road() != null) {
-                    RoadShardStorage.deleteRoad(level, RoadShardStorage.computeFingerprint(attempt.outcome().road()));
+                    RuntimeConnectionUpdates.discard(level, attempt);
                 }
                 RoadGenerationService.removeProcessed(level, conn);
                 return;
             }
             if (ConnectionDeletionService.shouldAbort(level, conn)) {
                 if (attempt.outcome().success() && attempt.outcome().road() != null)
-                    RoadShardStorage.deleteRoad(level, RoadShardStorage.computeFingerprint(attempt.outcome().road()));
+                    RuntimeConnectionUpdates.discard(level, attempt);
                 RoadGenerationService.removeProcessed(level, conn);
                 return;
             }
@@ -254,24 +255,14 @@ public final class RoadTaskExecutor {
 
             DetailedRoadGenerationStats.logSummaryIfDue();
 
-            RoadGenerationService.executeOnMainThread(level, epoch, () -> {
-                if (ConnectionDeletionService.shouldAbort(level, conn)) {
-                    RoadGenerationService.removeProcessed(level, conn);
-                    return;
-                }
-                // 完成状态更新会移除手绘登记，先保留路线以便随后强制加载与补建。
-                final net.shiroha233.roadweaver.route.PlayerRoute playerRouteForConn =
-                        net.shiroha233.roadweaver.route.RouteBuildRegistry
-                                .routeFor(level, conn);
-                RoadGenerationService.updateConnectionResult(level, conn, attempt.connection(), st);
+            RuntimeConnectionUpdates.publish(level, epoch, conn, attempt, playerRoute -> {
                 if (attempt.supplementalConnection() != null) {
                     RoadGenerationService.addCompletedSupplementalConnection(level, attempt.supplementalConnection());
                 }
                 if (st == ConnectionStatus.COMPLETED || st == ConnectionStatus.PROTECTED_GAP) {
-                    RoadGenerationService.reconcileSavedRoadsAndBackfill(level, attempt, epoch, playerRouteForConn);
+                    RoadGenerationService.reconcileSavedRoadsAndBackfill(level, attempt, epoch, playerRoute);
                 }
-                RoadGenerationService.removeProcessed(level, conn);
-            });
+            }, () -> RoadGenerationService.removeProcessed(level, conn));
         } catch (Throwable t) {
             RoadGenerationService.removeProcessed(level, conn);
             TaskFailures.rethrowIfCancelledOrFatal(t);

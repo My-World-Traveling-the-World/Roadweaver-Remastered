@@ -10,7 +10,7 @@ import java.util.function.IntBinaryOperator;
 final class CoarseSlopeShelf {
     private CoarseSlopeShelf() {}
 
-    static List<BlockPos> shift(RawPathSearch.CoarseProfile profile, IntBinaryOperator dryHeight,
+    static List<BlockPos> shift(CoarseTerrainProfilePlanner.CoarseProfile profile, IntBinaryOperator dryHeight,
                                 int step, int radius, int fillLimit) {
         var line = profile.stations();
         var modes = profile.sketch().modes();

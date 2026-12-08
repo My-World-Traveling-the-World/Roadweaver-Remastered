@@ -19,6 +19,12 @@ public final class ConnectionTopologyReconciler {
 
     public static Result reconcile(List<StructureConnection> existing,
                                    List<StructureConnection> incoming) {
+        return reconcile(existing, incoming, connection -> false);
+    }
+
+    /** 自动补边使用二维拓扑，显式保留的手绘连接继续持有完整施工意图。 */
+    public static Result reconcile(List<StructureConnection> existing, List<StructureConnection> incoming,
+            java.util.function.Predicate<StructureConnection> preserve) {
         LinkedHashMap<PlannedPathKey, StructureConnection> normalized = new LinkedHashMap<>();
         if (existing != null) {
             for (StructureConnection connection : existing) {
@@ -41,7 +47,7 @@ public final class ConnectionTopologyReconciler {
         ArrayList<StructureConnection> retained = new ArrayList<>(normalized.size());
         ArrayList<StructureConnection> removed = new ArrayList<>();
         for (StructureConnection connection : normalized.values()) {
-            if (isPending(connection.status())
+            if (isPending(connection.status()) && !preserve.test(connection)
                     && completed.connected(connection.from(), connection.to())) {
                 removed.add(connection);
             } else {
@@ -80,6 +86,15 @@ public final class ConnectionTopologyReconciler {
             List<StructureConnection> existing,
             List<StructureConnection> candidates) {
         return reconcile(existing, candidates).added();
+    }
+
+    /** 在世界入口一次读取已接纳归属，后台线程与重进世界使用同一持久身份。 */
+    public static Result reconcile(net.minecraft.server.level.ServerLevel level,
+            List<StructureConnection> existing, List<StructureConnection> incoming) {
+        var submitted = net.shiroha233.roadweaver.persistence.files.StructureFileStorage.submittedPlayerEdges(level);
+        return reconcile(existing, incoming, connection -> submitted.contains(
+                net.shiroha233.roadweaver.persistence.files.StructureFileStorage.playerEdge(connection))
+                || net.shiroha233.roadweaver.route.RouteBuildRegistry.isPlayerRoute(level, connection));
     }
 
     private static boolean valid(StructureConnection connection) {

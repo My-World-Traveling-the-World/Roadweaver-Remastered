@@ -153,12 +153,11 @@ class ApiLifecycleAndLoadBridgeTest {
     // ── 注册表优先的负载信号桥 ───────────────────────────────────────────
 
     @Test
-    void withoutProviderTheBridgeFallsBackToReflection() {
-        // 没有任何 provider 注册时，桥必须返回 null 让调用方回退反射（= 改造前行为）
+    void withoutProviderTheBridgeReturnsNoAdvice() {
+        // 没有任何 provider 注册时，桥返回无建议，由调用方选择默认值
         assertNull(LoadSignalBridge.booleanSignal(
                 "local.plaincraftchunkyautogen.AdaptiveChunkController", "hasActiveTasks"));
-        assertNull(LoadSignalBridge.intSignal(
-                "local.plaincraftchunkyautogen.AdaptiveChunkController", "recommendedRoadPlanningLanes", 2, 1, 4));
+        assertEquals(-1, LoadSignalBridge.RuntimeSignals.recommendedLanes(2, 1, 4));
         assertNull(LoadSignalBridge.booleanSignal(
                 "local.plaincraft.hyperspeed.CruiseState", "isCpuProtectionActive"));
         assertFalse(LoadSignalBridge.voidIntSignal(
@@ -203,16 +202,14 @@ class ApiLifecycleAndLoadBridgeTest {
                 "local.plaincraftchunkyautogen.AdaptiveChunkController", "hasActiveTasks"));
         assertEquals(Boolean.TRUE, LoadSignalBridge.booleanSignal(
                 "local.plaincraftchunkyautogen.AdaptiveChunkController", "shouldPauseRoadCoordinator"));
-        assertEquals(Integer.valueOf(3), LoadSignalBridge.intSignal(
-                "local.plaincraftchunkyautogen.AdaptiveChunkController", "recommendedRoadPlanningLanes", 2, 1, 4));
-        // 提供方没给的信号（-1 无建议）仍然回退反射
-        assertNull(LoadSignalBridge.intOneArgSignal(
-                "local.plaincraftchunkyautogen.AdaptiveChunkController", "recommendedRoadWorkerThreads", 8));
+        assertEquals(3, LoadSignalBridge.RuntimeSignals.recommendedLanes(2, 1, 4));
+        // 提供方没有给出线程建议时，由道路运行期策略采用默认预算。
+        assertEquals(-1, LoadSignalBridge.RuntimeSignals.recommendedWorkers(8));
     }
 
     @Test
     void unmetOwnerIdIsIgnored() {
-        // 注册了 provider 但 id 不是约定的那两个 → 桥认不出来，仍回退反射
+        // 注册了 provider 但 id 不是约定的那两个 → 桥认不出来，返回无建议
         RoadLoadSignalsRegistry.register(new RoadLoadSignals() {
             @Override
             public String ownerId() {

@@ -166,27 +166,27 @@ class TunnelPipelineIntegrationTest {
         var low = fiveStationLowProfile();
         var columns = tunnelColumns(stations, low);
         var sampler = offlineSampler();
-        var first = PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, columns, sampler);
+        var first = LandTunnelSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, columns, sampler);
         assertTrue(hasTunnel(first),
                 "已采齐的低位路幅、净空和侧墙列应由生产分类器识别洞身");
-        assertEquals(first, PathSpanExtractor.refineTunnelSpansWithSamples(first, stations, low, columns, sampler),
+        assertEquals(first, LandTunnelSpanExtractor.refineTunnelSpansWithSamples(first, stations, low, columns, sampler),
                 "最终低位剖面重新分类仍须保留实际洞身，不能只在预览掩码中临时存在");
         long edge = AccurateHeightSample.key(22 * 8, 3);
         assertTrue(columns.containsKey(edge), "反例必须落在铺面外、施工侧壁所在列");
         var missing = new HashMap<>(columns);
         missing.remove(edge);
-        assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, missing, sampler)),
+        assertFalse(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, missing, sampler)),
                 "侧墙缺采不能借中心高程认定全幅岩顶");
-        assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, Map.of(), sampler)),
+        assertFalse(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, Map.of(), sampler)),
                 "真实采样器零命中时也不能回退离线中心地形夹具");
         int cover = Math.max(SurfaceGradeLimits.capture().tunnelCoreOverburden(), RoadTunnelBuilder.minOverburden());
         var shallow = new HashMap<>(columns);
         shallow.put(edge, drySample(BASE + cover - 1));
-        assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, shallow, sampler)),
+        assertFalse(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, shallow, sampler)),
                 "中间一站侧墙浅覆土将五站核心分成两个不足三站的片段");
         var wet = new HashMap<>(columns);
         wet.put(edge, new AccurateHeightSample(BASE + 33, BASE + 32, BASE + 33));
-        assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, wet, sampler)),
+        assertFalse(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, wet, sampler)),
                 "中心干燥而侧墙湿列时不能新增陆上洞身");
     }
 
@@ -194,11 +194,11 @@ class TunnelPipelineIntegrationTest {
     void missingLiveSamplingContextDoesNotAuthorizeTheOfflineLowProfileCore() throws ReflectiveOperationException {
         var stations = fullWidthFlatMountain();
         var low = fiveStationLowProfile();
-        assertTrue(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(
+        assertTrue(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(
                 List.of(), stations, low, Map.of(), null, true)), "明确无世界的离线夹具保留中心地形回放");
-        assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(
+        assertFalse(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(
                 List.of(), stations, low, Map.of(), null, false)), "实服缺cache不能把未确认断面当成离线中心地形授权");
-        assertTrue(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(
+        assertTrue(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(
                 List.of(), stations, low, tunnelColumns(stations, low), offlineSampler(), false)),
                 "实服已提供真实采样器和全断面列时仍能形成低位洞身");
     }
@@ -214,9 +214,9 @@ class TunnelPipelineIntegrationTest {
         int saved = appearance.tunnelClearHeight();
         try {
             appearance.setTunnelClearHeight(5);
-            assertTrue(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, columns, sampler)));
+            assertTrue(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, columns, sampler)));
             appearance.setTunnelClearHeight(16);
-            assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, columns, sampler)),
+            assertFalse(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, columns, sampler)),
                     "12格采样覆土足够默认净空，放大净空后不够岩顶就不能新增洞身");
         } finally {
             appearance.setTunnelClearHeight(saved);
@@ -228,10 +228,10 @@ class TunnelPipelineIntegrationTest {
         }
         var deep = fiveStationLowProfile();
         var diagonalColumns = tunnelColumns(diagonal, deep);
-        assertTrue(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), diagonal, deep, diagonalColumns, sampler)));
+        assertTrue(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(List.of(), diagonal, deep, diagonalColumns, sampler)));
         assertTrue(diagonalColumns.containsKey(AccurateHeightSample.key(22 * 8 - 2, 22 * 8)));
         diagonalColumns.remove(AccurateHeightSample.key(22 * 8 - 2, 22 * 8));
-        assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), diagonal, deep, diagonalColumns, sampler)),
+        assertFalse(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(List.of(), diagonal, deep, diagonalColumns, sampler)),
                 "斜向断面沿两轴展开的侧墙列也必须真实采齐");
     }
 
@@ -245,13 +245,13 @@ class TunnelPipelineIntegrationTest {
         boolean saved = appearance.landTunnelEnabled();
         try {
             appearance.setLandTunnelEnabled(false);
-            assertFalse(hasTunnel(PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, columns, sampler)));
+            assertFalse(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, columns, sampler)));
         } finally {
             appearance.setLandTunnelEnabled(saved);
         }
         for (var type : List.of(SpanType.BRIDGE, SpanType.ROAD_CROSSING, SpanType.CULVERT)) {
             var crossing = new RoadSpan(stations.get(20).middlePos(), stations.get(24).middlePos(), type);
-            var spans = PathSpanExtractor.refineTunnelSpansWithSamples(List.of(crossing), stations, low, columns, sampler);
+            var spans = LandTunnelSpanExtractor.refineTunnelSpansWithSamples(List.of(crossing), stations, low, columns, sampler);
             assertFalse(hasTunnel(spans), "桥、涵洞和干跨不能因低位剖面被改成陆上隧道 " + type);
             assertTrue(spans.stream().anyMatch(span -> span.type() == type));
         }
@@ -268,7 +268,7 @@ class TunnelPipelineIntegrationTest {
             var blocked = new HashMap<>(columns);
             if (wet) blocked.put(edge, new AccurateHeightSample(BASE + 33, BASE + 32, BASE + 33));
             else blocked.remove(edge);
-            var spans = PathSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, blocked, sampler);
+            var spans = LandTunnelSpanExtractor.refineTunnelSpansWithSamples(List.of(), stations, low, blocked, sampler);
             assertTrue(hasTunnel(spans), "缺采口部旁边的连续安全洞身仍可独立形成候选");
             assertTrue(spans.stream().filter(span -> span.type() == SpanType.TUNNEL)
                     .allMatch(span -> span.start().getX() >= 20 * 8), "洞口外扩不能吞入缺采或湿边列");

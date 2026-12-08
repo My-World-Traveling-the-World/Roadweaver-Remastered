@@ -162,7 +162,7 @@ final class RoadProfileRecoveryTest {
         var candidate = new java.util.ArrayList<>(source);
         candidate.set(15, new BlockPos(30, 83, 3));
         candidate.set(16, new BlockPos(32, 84, 4));
-        var rebuilt = RoadProfileRecovery.rebuildLocalCandidate(source, original, candidate, 5);
+        var rebuilt = ProfileCandidateGeometry.rebuildLocalCandidate(source, original, candidate, 5);
         assertSame(original.get(1), rebuilt.get(1), "改变窗口外仍复用旧站对象");
         assertSame(original.getLast(), rebuilt.getLast(), "尾部旧站对象仍保留");
         assertTrue(rebuilt.stream().map(RoadSegmentPlacement::middlePos)
@@ -183,14 +183,14 @@ final class RoadProfileRecoveryTest {
         assertEquals(2, exteriorGap, "旧路外段仍保持两格稀疏站距");
         var wholeSource = source.stream().map(p -> p.atY(p.getY() + p.getX() / 2)).toList();
         var wholeCandidate = candidate.stream().map(p -> p.atY(p.getY() + p.getX() / 2)).toList();
-        var wholeRebuilt = RoadProfileRecovery.rebuildLocalCandidate(wholeSource,
+        var wholeRebuilt = ProfileCandidateGeometry.rebuildLocalCandidate(wholeSource,
                 PathPostProcessor.rasterizeStations(wholeSource, 5), wholeCandidate, 5);
         assertTrue(wholeRebuilt.stream().filter(s -> s.middlePos().getX() >= 24 && s.middlePos().getX() <= 36)
                 .anyMatch(RoadSegmentPlacement::steepGrade), "连续整格接坡应在新窗口标记");
         var alternating = PathPostProcessor.rasterizeStations(List.of(
                 new BlockPos(0, 80, 0), new BlockPos(1, 80, 0),
                 new BlockPos(2, 81, 0), new BlockPos(3, 81, 0)), 5);
-        assertTrue(RoadProfileRecovery.markSteepStations(alternating,
+        assertTrue(ProfileCandidateGeometry.markSteepStations(alternating,
                 alternating.stream().map(s -> s.middlePos().getY()).toList()).stream()
                 .noneMatch(RoadSegmentPlacement::steepGrade), "交错半格坡不能误标整格许可");
     }
@@ -204,7 +204,7 @@ final class RoadProfileRecoveryTest {
             var station = candidate.get(i);
             candidate.set(i, new RoadSegmentPlacement(station.middlePos(), station.positions(), true, i == 2 ? -1 : 1));
         }
-        var ordinary = RoadProfileRecovery.clearSteepStations(candidate);
+        var ordinary = ProfileCandidateGeometry.clearSteepStations(candidate);
         assertTrue(ordinary.stream().noneMatch(RoadSegmentPlacement::steepGrade),
                 "普通首轮通过也不能将搜索草稿的未许可整格标记交给施工或下次重算");
         assertNull(TargetYComputation.plannedWholeStepPairs(ordinary));
@@ -217,8 +217,8 @@ final class RoadProfileRecoveryTest {
                     "取消整格许可不能丢失已选的挂壁开放侧");
         }
         assertTrue(candidate.get(2).steepGrade(), "候选原数据保持独立");
-        assertSame(ordinary, RoadProfileRecovery.clearSteepStations(ordinary), "无整格标记时直接复用列表");
-        assertSame(placements, RoadProfileRecovery.clearSteepStations(placements));
+        assertSame(ordinary, ProfileCandidateGeometry.clearSteepStations(ordinary), "无整格标记时直接复用列表");
+        assertSame(placements, ProfileCandidateGeometry.clearSteepStations(placements));
     }
 
     private static RoadProfileRecovery.Profile flatRetainedProfile(List<RoadSegmentPlacement> line,
@@ -289,7 +289,7 @@ final class RoadProfileRecoveryTest {
         var line = IntStream.range(0, stations.size()).mapToObj(i -> source.get(i).atY(profile.heights().get(i))).toList();
         var candidate = new java.util.ArrayList<>(line);
         candidate.set(20, candidate.get(20).south(4));
-        var rebuilt = RoadProfileRecovery.rebuildLocalCandidate(line, stations, candidate, 5);
+        var rebuilt = ProfileCandidateGeometry.rebuildLocalCandidate(line, stations, candidate, 5);
         var config = new net.shiroha233.roadweaver.config.ModConfig();
         config.roadAppearance().setMaxSlopeStepPerTwoSegments(1);
         var result = RoadProfileRecovery.solveRetainingExterior(stations, profile, rebuilt, next -> {
@@ -333,7 +333,7 @@ final class RoadProfileRecoveryTest {
         };
         // 本例专验几何恢复后的外段锁高；同走廊调坡也可合法修复，故直接交接原实际改线候选。
         var source = stations.stream().map(RoadSegmentPlacement::middlePos).toList();
-        var rebuilt = RoadProfileRecovery.rebuildLocalCandidate(source, stations, twoReturns(true, true), 5);
+        var rebuilt = ProfileCandidateGeometry.rebuildLocalCandidate(source, stations, twoReturns(true, true), 5);
         var repaired = RoadProfileRecovery.solveRetainingExterior(stations, profile, rebuilt, solve);
         int retained = 0;
         for (int i = 0; i < repaired.segments().size(); i++) {
@@ -366,12 +366,12 @@ final class RoadProfileRecoveryTest {
         var source = centers.stream().map(p -> p.atY(70)).toList();
         var candidate = new java.util.ArrayList<>(source);
         candidate.set(10, candidate.get(10).south(6));
-        var rebuilt = RoadProfileRecovery.rebuildLocalCandidate(source, original, candidate, 5);
+        var rebuilt = ProfileCandidateGeometry.rebuildLocalCandidate(source, original, candidate, 5);
         assertSame(clipped, rebuilt.get(3), "局部改线不能重造远处已裁路幅和整格开敞标记");
         assertEquals(150, rebuilt.get(3).middlePos().getY(), "原地形提示必须保留，定稿Y另行存储");
         assertSame(original.getLast(), rebuilt.getLast(), "变长后的候选仍按尾部对齐原站点");
         assertTrue(rebuilt.stream().anyMatch(s -> s.middlePos().getZ() == 6), "实际改线段必须重新落列");
-        assertSame(original, RoadProfileRecovery.rebuildLocalCandidate(source, original, source, 5),
+        assertSame(original, ProfileCandidateGeometry.rebuildLocalCandidate(source, original, source, 5),
                 "无几何改动时继续复用全部站点");
         var recovered = RoadProfileRecovery.solve(original, 5, stations -> {
             if (stations == original) {

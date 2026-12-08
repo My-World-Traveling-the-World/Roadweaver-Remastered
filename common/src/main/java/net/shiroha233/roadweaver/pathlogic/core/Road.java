@@ -150,8 +150,7 @@ public final class Road {
             List<BlockPos> planned, long lookupNanos, RuntimeRoadJunction junction) {
         boolean legacyProfile = ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY;
         long roadStartedAt = System.nanoTime();
-        // 跨度回写（批 2 方案 A）：开场清掉上一条路可能残留的解。
-        // 关闭时这是空操作；开启时保证「一条路最多消费一次、绝不跨路串味」。
+        // 每次候选生成先清除线程内的跨度暂存，避免消费上一候选的求解结果。
         ModeDpBridge.clearStash();
         // 逐路计时：本线程一条路一份，阶段代码写、finally 打一行。
         DetailedRoadGenerationStats.beginRouteTiming(connection.from() + "->" + connection.to());
@@ -184,6 +183,7 @@ public final class Road {
 
         TerrainSamplingCache cache = new TerrainSamplingCache();
         PathTerrainField terrain = null;
+        RoadData publishedRoad = null;
         try {
             PathCalculationResult pathResult;
             if (planned != null) {
@@ -434,8 +434,8 @@ public final class Road {
                                 && FinalRoadStructureValidator.validate(level, donorConnection, donor, cache, streams).safe())
                         : RoadShardStorage.addRoadsDetailed(level, List.of(rd)).acceptedRoads().contains(persistedFingerprint);
                 if (!published) return null;
+                publishedRoad = rd;
                 if (ConnectionDeletionService.shouldAbort(level, connection)) {
-                    RoadShardStorage.deleteRoad(level, persistedFingerprint);
                     return null;
                 }
             }
@@ -447,7 +447,6 @@ public final class Road {
                     RoadsideStructurePrecomputer.precomputeStructures(
                             level, segments, spans, width, cache, terrain, random, targetY);
                     if (ConnectionDeletionService.shouldAbort(level, connection)) {
-                        RoadShardStorage.deleteRoad(level, persistedFingerprint);
                         return null;
                     }
                     DetailedRoadGenerationStats.recordRoadsideStructure(
@@ -456,7 +455,6 @@ public final class Road {
                     RoadsideVillagePrecomputer.precomputeVillages(
                             level, segments, spans, width, cache, terrain, random, targetY);
                     if (ConnectionDeletionService.shouldAbort(level, connection)) {
-                        RoadShardStorage.deleteRoad(level, persistedFingerprint);
                         return null;
                     }
                     DetailedRoadGenerationStats.recordRoadsideVillage(
@@ -479,10 +477,14 @@ public final class Road {
             RoadBuildEvidence.logSpecIntegrity(rd, rawStart, rawEnd);
             return rd;
         } finally {
-            if (terrain != null) terrain.dispose();
-            cache.clear();
-            DetailedRoadGenerationStats.recordRoad(System.nanoTime() - roadStartedAt, completed);
-            DetailedRoadGenerationStats.logRouteTiming();
+            try {
+                if (!completed && publishedRoad != null) RoadShardStorage.deleteRoad(level, publishedRoad);
+            } finally {
+                if (terrain != null) terrain.dispose();
+                cache.clear();
+                DetailedRoadGenerationStats.recordRoad(System.nanoTime() - roadStartedAt, completed);
+                DetailedRoadGenerationStats.logRouteTiming();
+            }
         }
     }
 
@@ -584,7 +586,7 @@ public final class Road {
         boolean steep = allowsSteepApproach(level) && segments.stream().anyMatch(RoadSegmentPlacement::steepGrade);
         List<Integer> profile = computeTargetY(level, segments, mutable, cache, terrain, genConfig, streams, steep);
         List<RoadSpan> refined = PathSpanExtractor.refineTunnelSpans(mutable, segments, profile, level, cache);
-        var planned = steep ? RoadProfileRecovery.markSteepStations(segments, profile)
+        var planned = steep ? ProfileCandidateGeometry.markSteepStations(segments, profile)
                 : RoadProfileRecovery.retainPermittedSteepStations(segments, profile);
         return new SettledProfile(planned, refined, profile);
     }

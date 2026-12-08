@@ -78,45 +78,6 @@ public final class LoadSignalBridge {
     }
 
     /**
-     * 三参整型信号：{@code recommendedRoadPlanningLanes(pending, readyAhead, currentLanes)}。
-     * {@code null} 表示使用无建议默认值。
-     */
-    public static Integer intSignal(String className, String methodName,
-                                    int pendingRegions, int readyAheadRegions, int currentLanes) {
-        RoadLoadSignals provider = providerFor(className);
-        if (provider == null) {
-            return null;
-        }
-        try {
-            if (!"recommendedRoadPlanningLanes".equals(methodName)) {
-                return null;
-            }
-            int v = provider.recommendedRoadPlanningLanes(pendingRegions, readyAheadRegions, currentLanes);
-            // -1 表示 provider 明确「无建议」→ 也使用无建议默认值，保持负值语义
-            return v < 0 ? null : v;
-        } catch (RuntimeException | LinkageError e) {
-            return null;
-        }
-    }
-
-    /** 单参整型信号：{@code recommendedRoadWorkerThreads(currentThreads)}。{@code null} 表示使用无建议默认值。 */
-    public static Integer intOneArgSignal(String className, String methodName, int currentThreads) {
-        RoadLoadSignals provider = providerFor(className);
-        if (provider == null) {
-            return null;
-        }
-        try {
-            if (!"recommendedRoadWorkerThreads".equals(methodName)) {
-                return null;
-            }
-            int v = provider.recommendedRoadWorkerThreads(currentThreads);
-            return v < 0 ? null : v;
-        } catch (RuntimeException | LinkageError e) {
-            return null;
-        }
-    }
-
-    /**
      * 命令型信号：写 streams 的静态方法。
      *
      * @return {@code true} 表示已由 API 处理；{@code false} 表示调用方使用无建议默认值
@@ -226,11 +187,6 @@ public final class LoadSignalBridge {
             }
         }
         return null;
-    }
-
-    /** 供诊断：某类别是否忙碌（走注册表）。 */
-    public static boolean isBusy(LoadKind kind) {
-        return RoadLoadSignalsRegistry.isBusy(kind);
     }
 
     /** 按信号语义聚合，避免新增提供方必须冒用 Chunky 或 Hyperspeed 的身份才能生效。 */

@@ -207,7 +207,7 @@ public final class RoadGradePlanner {
     /**
      * 0.9.061：把剖面压进「每 N 站抬 M 格」的档位（只降不升）。
      *
-     * <p>与 {@link #enforceContinuousSlopePreferCut} 的关系：后者是旧的「每两站 step2 格」硬约束
+     * <p>与 {@link SlopeContinuityEnforcer#enforceContinuousSlopePreferCut(int[], boolean[], int)} 的关系：后者是旧的「每两站 step2 格」硬约束
      * （默认 step2=1 ⇒ 50%），本方法是在它之上再加一道更宽的窗口约束。两者都是 prefer-cut，
      * 取交集即「更严的那个生效」。之所以不把旧约束删掉：相邻站 ≤1 格是<b>可走性</b>
      * （玩家能走上 1 格台阶），不是坡度，删了会造出台阶；

@@ -229,7 +229,7 @@ public final class RoadPlanningService {
         WorldDataProvider provider = WorldDataProvider.getInstance();
         List<StructureConnection> current = provider.getStructureConnections(level);
         ConnectionTopologyReconciler.Result existingTopology =
-                ConnectionTopologyReconciler.reconcile(current, List.of());
+                ConnectionTopologyReconciler.reconcile(level, current, List.of());
         List<StructureConnection> existing = existingTopology.connections();
 
         ArrayList<StructureConnection> existingInRect = new ArrayList<>();
@@ -259,7 +259,7 @@ public final class RoadPlanningService {
         incoming.addAll(bridges);
         incoming = new ArrayList<>(StructureFileStorage.filterSuppressedConnections(level, incoming));
         ConnectionTopologyReconciler.Result reconciled =
-                ConnectionTopologyReconciler.reconcile(current, incoming);
+                ConnectionTopologyReconciler.reconcile(level, current, incoming);
         if (reconciled.changed()) {
             provider.setStructureConnections(level, reconciled.connections());
             PlanningBoundsOps.publishTopologyChanges(level, reconciled);
@@ -283,10 +283,15 @@ public final class RoadPlanningService {
             // 已持久化拓扑必须「删旧加新」——只走 reconcile 会把旧连接留着，
             // 结果 A→C 与 A→Q 同时存在，生成时又变成两条路。
             List<StructureConnection> persisted = provider.getStructureConnections(level);
+            var replacedTopology = truncatedEdges.keySet().stream().map(PlanningUtils::topologyKey)
+                    .collect(java.util.stream.Collectors.toSet());
+            var playerEdges = StructureFileStorage.submittedPlayerEdges(level);
             ArrayList<StructureConnection> rebuilt = new ArrayList<>();
             if (persisted != null) {
                 for (StructureConnection connection : persisted) {
-                    if (truncatedEdges.containsKey(connection)) continue;
+                    if (replacedTopology.contains(PlanningUtils.topologyKey(connection))
+                            && !playerEdges.contains(StructureFileStorage.playerEdge(connection))
+                            && !net.shiroha233.roadweaver.route.RouteBuildRegistry.isPlayerRoute(level, connection)) continue;
                     rebuilt.add(connection);
                 }
             }

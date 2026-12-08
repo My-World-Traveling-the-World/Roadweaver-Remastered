@@ -18,7 +18,7 @@ generation -> apiimpl                      3
 generation -> pathfinding                  4
 generation -> pathlogic                    3
 generation -> planning                     2
-generation -> route                        18
+generation -> route                        16
 generation -> search                       1
 generation -> structures                   1
 generation -> util                         2
@@ -30,7 +30,7 @@ network -> map                             2
 network -> persistence                     1
 pathfinding -> config                      3
 pathfinding -> core                        1
-pathfinding -> util                        5
+pathfinding -> util                        6
 pathlogic -> compat                        20
 pathlogic -> config                        7
 pathlogic -> core                          37
@@ -47,11 +47,12 @@ persistence -> core                        1
 persistence -> runtime                     1
 planning -> compat                         1
 planning -> config                         2
-planning -> core                           4
+planning -> core                           5
 planning -> generation                     1
 planning -> pathfinding                    4
 planning -> pathlogic                      3
-planning -> route                          2
+planning -> persistence                    2
+planning -> route                          4
 planning -> runtime                        2
 planning -> util                           1
 postprocess -> config                      1

@@ -191,7 +191,7 @@ final class EarlyTunnelProfileRecovery {
         var mutable = new ArrayList<>(spans);
         var heights = compute(context, segments, mutable, filter);
         spans = filter.apply(PathSpanExtractor.refineTunnelSpans(mutable, segments, heights, context.level(), context.cache()));
-        var planned = context.steep() ? RoadProfileRecovery.markSteepStations(segments, heights)
+        var planned = context.steep() ? ProfileCandidateGeometry.markSteepStations(segments, heights)
                 : RoadProfileRecovery.retainPermittedSteepStations(segments, heights);
         var finished = RoadProfileRecovery.finish(new RoadProfileRecovery.Profile(planned, spans, heights, context.mode()),
                 current -> FillBridgeExtender.extendExistingStreamsBridgeApproaches(current, segments, context.streams()),
@@ -201,7 +201,7 @@ final class EarlyTunnelProfileRecovery {
                     var profile = owner.computeTargetY(context.level(), planned, settled, context.cache(),
                             context.terrain(), owner.genConfig, context.streams(), settleSteep, filter);
                     var refined = filter.apply(PathSpanExtractor.refineTunnelSpans(settled, planned, profile, context.level(), context.cache()));
-                    var marked = settleSteep ? RoadProfileRecovery.markSteepStations(planned, profile)
+                    var marked = settleSteep ? ProfileCandidateGeometry.markSteepStations(planned, profile)
                             : RoadProfileRecovery.retainPermittedSteepStations(planned, profile);
                     return new RoadProfileRecovery.Profile(marked, refined, profile, context.mode());
                 }, current -> filter.apply(FillBridgeExtender.refineFinalFillBridgeSpans(

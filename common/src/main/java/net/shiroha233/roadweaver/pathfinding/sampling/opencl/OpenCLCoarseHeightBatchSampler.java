@@ -44,8 +44,6 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
     private static final AtomicInteger NEXT_COARSE_LANE = new AtomicInteger();
     private static final AtomicLong INITIAL_GPU_REQUESTS = new AtomicLong();
     private static final AtomicLong INITIAL_GPU_SAMPLES = new AtomicLong();
-    private static final AtomicLong INITIAL_CPU_DIVERTED_REQUESTS = new AtomicLong();
-    private static final AtomicLong INITIAL_CPU_DIVERTED_SAMPLES = new AtomicLong();
     private static final int RUNTIME_MAX_OPENCL_SAMPLES = 128;
     private static volatile OpenCLSessionValidation sessionValidation = new OpenCLSessionValidation();
     private static final Object PROGRAM_CACHE_LOCK = new Object();

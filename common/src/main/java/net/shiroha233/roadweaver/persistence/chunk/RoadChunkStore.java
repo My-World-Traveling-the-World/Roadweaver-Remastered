@@ -368,12 +368,18 @@ public final class RoadChunkStore implements AutoCloseable {
     public record GapCommit(GapOutcome outcome, Set<Long> changedChunks) {}
 
     public Set<Long> deleteRoad(long fingerprint) {
+        return deleteRoad(fingerprint, null);
+    }
+
+    /** 取消生成仅撤销本次结果，其他任务已更新的同指纹道路继续保留。 */
+    public Set<Long> deleteRoad(long fingerprint, RoadData expected) {
         mutationLock.lock();
         try {
             ensureLoadedLocked();
             RoadSnapshot previous = snapshot.get();
             var old = previous.entries().get(fingerprint);
             if (old == null) return Set.of();
+            if (expected != null && !old.road().equals(expected)) return Set.of();
             long nextGeneration = nextGeneration();
             LinkedHashMap<Long, RoadSnapshot.Entry> entries = new LinkedHashMap<>(previous.entries());
             entries.remove(fingerprint);

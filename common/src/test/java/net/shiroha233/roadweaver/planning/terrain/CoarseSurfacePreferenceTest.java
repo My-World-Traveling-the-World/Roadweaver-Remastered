@@ -69,7 +69,7 @@ final class CoarseSurfacePreferenceTest {
         var path = IntStream.rangeClosed(0, 16).mapToObj(i -> new BlockPos(i * 4, 80, 0)).toList();
         var terrain = new Field((x, z) -> z < -1 && x >= 20 && x <= 44 ? 70 : 80, (x, z) -> 0);
         var sketch = new CoarseRouteSketch(new byte[path.size()], new int[path.size()], 0);
-        var initial = new RawPathSearch.CoarseProfile(path, path, false, false, sketch);
+        var initial = new CoarseTerrainProfilePlanner.CoarseProfile(path, path, false, false, sketch);
         var shifted = CoarseSlopeShelf.shift(initial, terrain::height, 4, 2, 4);
         assertNotNull(shifted);
         assertEquals(path.getFirst(), shifted.getFirst());
@@ -83,10 +83,10 @@ final class CoarseSurfacePreferenceTest {
         var shelf = new ArrayList<>(path);
         shelf.set(14, path.get(14).offset(0, 0, 5));
         var sketch = new CoarseRouteSketch(new byte[path.size()], new int[path.size()], 0);
-        var primary = new RawPathSearch.CoarseProfile(path, path, false, false, sketch);
+        var primary = new CoarseTerrainProfilePlanner.CoarseProfile(path, path, false, false, sketch);
         var choices = new CoarseRouteChoices(primary);
-        choices.offer(new RawPathSearch.CoarseProfile(shelf, shelf, false, false, sketch));
-        choices.offer(new RawPathSearch.CoarseProfile(shelf, shelf, false, false, sketch));
+        choices.offer(new CoarseTerrainProfilePlanner.CoarseProfile(shelf, shelf, false, false, sketch));
+        choices.offer(new CoarseTerrainProfilePlanner.CoarseProfile(shelf, shelf, false, false, sketch));
         var result = choices.publish(primary, sketch.plannedRoute(path));
         var alternatives = net.shiroha233.roadweaver.core.model.PlannedRoute.alternativesOf(result);
         assertEquals(1, alternatives.size());
@@ -114,7 +114,7 @@ final class CoarseSurfacePreferenceTest {
                             terrain, grid, 100, route, 1.0D));
                     assertEquals(route.reversed(), CoarseHeightAwarePlanner.findSurface(null,
                             route.getLast(), route.getFirst(), terrain, grid, 100, route.reversed(), 1.0D));
-                    var draft = RawPathSearch.applyCoarseTerrainModes(route, terrain, grid, null);
+                    var draft = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(route, terrain, grid, null);
                     assertEquals(0.0D, draft.sketch().gradeDeficit());
                     assertEquals(route, draft.stations());
                 }
@@ -123,7 +123,7 @@ final class CoarseSurfacePreferenceTest {
                 var terrain = new QuantizedSlope(x -> heights[x], heights.length - 1, 1);
                 assertNull(CoarseHeightAwarePlanner.findSurface(null, cliff.getFirst(), cliff.getLast(),
                         terrain, grid, 100, cliff, 1.0D));
-                assertEquals(1.0D, RawPathSearch.applyCoarseTerrainModes(cliff, terrain, grid, null).sketch().gradeDeficit());
+                assertEquals(1.0D, CoarseTerrainProfilePlanner.applyCoarseTerrainModes(cliff, terrain, grid, null).sketch().gradeDeficit());
             }
         } finally {
             appearance.setSlopeByArcLength(savedArc);
@@ -143,7 +143,7 @@ final class CoarseSurfacePreferenceTest {
         // 两个升格之间必须有平步，洞身至少有一列需要 11 格埋深。
         assertEquals(5, path.size());
         assertEquals(65, path.get(2).getY());
-        var draft = RawPathSearch.applyHeightAwareModes(path, terrain, grid, null);
+        var draft = CoarseTerrainProfilePlanner.applyHeightAwareModes(path, terrain, grid, null);
         assertEquals(0.0D, draft.sketch().gradeDeficit());
         assertEquals(CoarseRouteSketch.TUNNEL, draft.sketch().modes()[2]);
         for (int i = 2; i < path.size(); i++) {
@@ -164,7 +164,7 @@ final class CoarseSurfacePreferenceTest {
                 var terrain = new QuantizedSlope(x -> heights[x], heights.length - 1, 1);
                 var path = CoarseHeightAwarePlanner.findSurface(null, route.getFirst(), route.getLast(),
                         terrain, grid, 100, route, 1.0D);
-                var draft = RawPathSearch.applyCoarseTerrainModes(route, terrain, grid, null);
+                var draft = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(route, terrain, grid, null);
                 if (heights.length == 6) {
                     assertEquals(route, path);
                     assertEquals(0.0D, draft.sketch().gradeDeficit());
@@ -293,7 +293,7 @@ final class CoarseSurfacePreferenceTest {
         // 山脚进入后沿同一隧道持续爬升，最后一站使用山庄入口高度，不读取入口格的近似地表。
         int[] y = {64, 68, 72, 74, 76, 80, 84, 88};
         var route = IntStream.range(0, y.length).mapToObj(i -> new BlockPos(i * 8, y[i], 0)).toList();
-        var profile = RawPathSearch.applyHeightAwareModes(route, terrain, config(), null);
+        var profile = CoarseTerrainProfilePlanner.applyHeightAwareModes(route, terrain, config(), null);
         assertEquals(route, profile.stations());
         assertArrayEquals(new byte[]{0, 4, 4, 4, 4, 0, 0, 0}, profile.sketch().modes());
         assertEquals(88, profile.stations().getLast().getY());
@@ -684,7 +684,7 @@ final class CoarseSurfacePreferenceTest {
         // 同一座缓山每八格升三格；如果误按一格一站，坡顶会被压入山体。
         var terrain = new Field((x, z) -> 64 + 3 * Math.min(x / 8, 14 - x / 8), false);
         var route = stations(14, terrain);
-        var profile = RawPathSearch.applyCoarseTerrainModes(route, terrain, config(), null);
+        var profile = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(route, terrain, config(), null);
         assertEquals(route, profile.stations());
         assertFalse(profile.needsTunnel());
     }
@@ -703,7 +703,7 @@ final class CoarseSurfacePreferenceTest {
         // 两个同样的查询故障分别落在旱列和真实原版水列，另放一条只由河流模组给出的水道作正控。
         assertTrue(streams.sample(8, 0).isUnknown());
         assertTrue(streams.sample(16, 0).isUnknown());
-        var profile = RawPathSearch.applyCoarseTerrainModes(route, terrain, grid, streams);
+        var profile = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(route, terrain, grid, streams);
         assertEquals(CoarseRouteSketch.ROAD, profile.sketch().modes()[2]);
         assertEquals(CoarseRouteSketch.SHORT_CROSSING, profile.sketch().modes()[4]);
         assertEquals(65, profile.sketch().heights()[4]);
@@ -727,7 +727,7 @@ final class CoarseSurfacePreferenceTest {
         // 山脊顶高于坡限，从 z=16 的山口可连通；直走 z=0 则会进入隧道候选。
         var terrain = new Field((x, z) -> x >= 24 && x <= 56 && z < 16 ? 92 : 64, false);
         var direct = stations(10, terrain);
-        assertTrue(RawPathSearch.applyCoarseTerrainModes(direct, terrain, config(), null).needsTunnel());
+        assertTrue(CoarseTerrainProfilePlanner.applyCoarseTerrainModes(direct, terrain, config(), null).needsTunnel());
         var candidate = CoarseHeightAwarePlanner.findSurface(null, direct.getFirst(), direct.getLast(),
                 terrain, config(), 5_000, direct, 1.25D);
         assertNotNull(candidate);
@@ -742,7 +742,7 @@ final class CoarseSurfacePreferenceTest {
     @Test void closedRidgeKeepsTunnelHintAndWetColumnsStayProtected() {
         var ridge = new Field((x, z) -> x >= 24 && x <= 56 ? 92 : 64, false);
         var direct = stations(10, ridge);
-        var profile = RawPathSearch.applyCoarseTerrainModes(direct, ridge, config(), null);
+        var profile = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(direct, ridge, config(), null);
         assertTrue(profile.needsTunnel());
         assertEquals(CoarseRouteSketch.TUNNEL, profile.sketch().modes()[5]);
         assertEquals(64, profile.stations().get(5).getY());
@@ -751,7 +751,7 @@ final class CoarseSurfacePreferenceTest {
 
         var wet = new Field((x, z) -> 64, true);
         var crossing = stations(10, wet);
-        var waterProfile = RawPathSearch.applyCoarseTerrainModes(crossing, wet, config(), null);
+        var waterProfile = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(crossing, wet, config(), null);
         assertTrue(waterProfile.hasWater());
         assertFalse(waterProfile.needsTunnel());
         assertEquals(crossing, waterProfile.stations());
@@ -795,7 +795,7 @@ final class CoarseSurfacePreferenceTest {
             assertTrue(station.getY() - gentle.height(station.getX(), 0) < 4);
             assertTrue(Math.abs(station.getY() - found.get(i - 1).getY()) <= 2);
         }
-        var result = RawPathSearch.applyCoarseTerrainModes(found, gentle, config, null, true);
+        var result = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(found, gentle, config, null, true);
         assertEquals(found, result.stations(), "重新生成模式草图不能抹掉可行的量化窗口");
         assertEquals(0.0, result.sketch().gradeDeficit());
         assertFalse(result.needsTunnel());
@@ -825,7 +825,7 @@ final class CoarseSurfacePreferenceTest {
         var terrain = new Field((x, z) -> x >= 68 && x <= 84 && z < 8 ? 96 : 64, true);
         var line = IntStream.rangeClosed(0, 28)
                 .mapToObj(i -> new BlockPos(i * 4, terrain.height(i * 4, 0), 0)).toList();
-        var original = RawPathSearch.applyCoarseTerrainModes(line, terrain, config, null);
+        var original = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(line, terrain, config, null);
         assertTrue(original.hasWater());
         assertTrue(original.needsTunnel());
         var detour = RawPathSearch.findLandDetour(null, original, terrain, config, null, 5_000, 1.8);
@@ -833,7 +833,7 @@ final class CoarseSurfacePreferenceTest {
         assertTrue(detour.path().stream().anyMatch(p -> p.getX() == 76 && p.getZ() >= 8));
         assertEquals(line.stream().filter(p -> p.getX() <= 56).toList(),
                 detour.path().stream().filter(p -> p.getX() <= 56).toList());
-        var draft = RawPathSearch.applyCoarseTerrainModes(detour.path(), terrain, config, null, detour.from(), detour.to());
+        var draft = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(detour.path(), terrain, config, null, detour.from(), detour.to());
         assertTrue(detour.improves(original, draft));
         assertFalse(draft.needsTunnel());
     }
@@ -847,10 +847,10 @@ final class CoarseSurfacePreferenceTest {
         var primary = IntStream.rangeClosed(0, 7)
                 .mapToObj(i -> new BlockPos(i * 4, terrain.height(i * 4, 0), 0)).toList();
         var streams = StreamsReflowingCompat.openSession(null);
-        var original = RawPathSearch.applyCoarseTerrainModes(primary, terrain, grid, streams);
+        var original = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(primary, terrain, grid, streams);
         var surface = RawPathSearch.findLandDetour(null, original, terrain, grid, streams, 6_000, 1.3);
         assertNotNull(surface);
-        var partlyImproved = RawPathSearch.applyCoarseTerrainModes(
+        var partlyImproved = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(
                 surface.path(), terrain, grid, streams, surface.from(), surface.to());
         assertTrue(surface.improves(original, partlyImproved));
         // 陆地绕坡确实绕掉山脊，但没有替换靠近端点的高水面，仍需比较另一条走廊。
@@ -881,13 +881,13 @@ final class CoarseSurfacePreferenceTest {
         var start = primary.getFirst();
         var exit = primary.getLast();
         var streams = StreamsReflowingCompat.openSession(null);
-        var original = RawPathSearch.applyCoarseTerrainModes(primary, terrain, grid, streams);
+        var original = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(primary, terrain, grid, streams);
         double deficit = original.sketch().gradeDeficit();
         assertTrue(deficit > 0);
         var searched = CoarseHeightAwarePlanner.find(start, exit, terrain, grid,
                 ConfigService.get().planning().heightAwareStateLimit(), deficit);
         assertNotNull(searched);
-        var expected = RawPathSearch.applyHeightAwareModes(searched, terrain, grid, streams);
+        var expected = CoarseTerrainProfilePlanner.applyHeightAwareModes(searched, terrain, grid, streams);
         assertTrue(expected.needsTunnel());
         assertTrue(expected.sketch().gradeDeficit() < deficit);
         var connection = new StructureConnection(start, exit);
@@ -979,8 +979,8 @@ final class CoarseSurfacePreferenceTest {
         }).toList();
         assertEquals(shortLine.getFirst(), pass.getFirst());
         assertEquals(shortLine.getLast(), pass.getLast());
-        var blocked = RawPathSearch.applyCoarseTerrainModes(shortLine, terrain, config(), null);
-        var reachable = RawPathSearch.applyCoarseTerrainModes(pass, terrain, config(), null);
+        var blocked = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(shortLine, terrain, config(), null);
+        var reachable = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(pass, terrain, config(), null);
         assertTrue(blocked.sketch().gradeDeficit() > 20.0, "短直线存在不可达的落差");
         assertEquals(0.0, reachable.sketch().gradeDeficit(), "缓坡可以保留在地表走廊");
     }

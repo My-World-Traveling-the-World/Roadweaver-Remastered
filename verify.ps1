@@ -59,6 +59,13 @@ function Test-GradleSucceeded {
     return [long]::TryParse($Matches[1], [ref]$tests) -and $tests -gt 0
 }
 
+# 全语言规模检查与构建共享入口，覆盖测试、GameTest、内核和维护脚本。
+& python (Join-Path $root 'scripts/audit/check_source_sizes.py')
+if ($LASTEXITCODE -ne 0) {
+    Write-Host '[verify] FAIL: 全语言源码规模检查失败'
+    exit 1
+}
+
 Write-Host "[verify] stage 1/2: :fabric:test :fabric:compileGametestJava"
 $result1 = Invoke-GradleWithRetry -Arguments @(':fabric:test', ':fabric:compileGametestJava') -Label 'stage 1'
 $out1 = $result1.Output

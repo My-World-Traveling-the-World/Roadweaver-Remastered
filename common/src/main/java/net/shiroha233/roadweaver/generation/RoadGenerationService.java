@@ -230,28 +230,22 @@ public final class RoadGenerationService {
         return RoadTaskExecutor.generateConfiguredAttempt(level, conn, true).outcome().success();
     }
 
-    /** 返回有效连接及道路供调用方持久化；失败后仍可尝试已有路短接，不应把禁用的拓扑换点描述为默认必走。 */
+    /** 生成并持久化实际道路，返回最终采用的连接与道路；原连接失败时可尝试就近挂接。 */
     public static GenerationResult generateTaskResult(ServerLevel level, StructureConnection conn) {
         return generateRuntimeAttempt(level, conn).result();
     }
 
     /** 自动运行期和闲时共用完整结果，保留实际接入连接及候补边。 */
     static GenerationAttempt generateRuntimeAttempt(ServerLevel level, StructureConnection conn) {
-        GenerationAttempt attempt = RoadTaskExecutor.generateConfiguredAttempt(level, conn, true);
-        if (attempt.outcome().success()) {
-            return attempt;
+        try (var ignored = ConnectionDeletionService.beginTask(level, conn)) {
+            GenerationAttempt attempt = RoadTaskExecutor.generateConfiguredAttempt(level, conn, true);
+            if (attempt.outcome().success() || ConnectionDeletionService.shouldAbort(level, conn)) {
+                return attempt;
+            }
+            // 原连接失败后尝试短接附近已有道路，接入段仍经过完整生成与施工校验。
+            GenerationAttempt attached = RoadTaskExecutor.tryAttachAndRegenerate(level, conn, true);
+            return attached != null ? attached : attempt;
         }
-        // 0.9.079：A* 彻底失败后，尝试把端点就近改接到「已有道路」上再生成一次。
-        //
-        // 穷尽各精度、局部修复与回退后，继续尝试连接附近可用道路。
-        // 但它们两端距最近已有道路只有 0 / 16.6 / 49.2 / 55.0 / 64.3 格（只有一条终点在 872 格外）。
-        // 也就是说路早就修到旁边了 —— 缺的不是「可行路线」，而是「允许它接进现有路网」。
-        // 改接只缩短候选，仍须完整生成与校验；失败保留原始失败结果。
-        GenerationAttempt attached = RoadTaskExecutor.tryAttachAndRegenerate(level, conn, true);
-        if (attached != null) {
-            return attached;
-        }
-        return attempt;
     }
 
     /** 一次生成结果区分失败、无需新路的成功和产生道路的成功，避免空道路被统一解释为失败。 */
@@ -395,57 +389,8 @@ public final class RoadGenerationService {
 
     // ==================== 状态更新辅助 ====================
 
-    static void updateConnectionStatus(ServerLevel level, StructureConnection conn, ConnectionStatus status) {
-        WorldDataProvider provider = WorldDataProvider.getInstance();
-        List<StructureConnection> origin = provider.getStructureConnections(level);
-        List<StructureConnection> all = origin != null ? new ArrayList<>(origin) : new ArrayList<>();
-        StructureConnection updated = null;
-        for (int i = 0; i < all.size(); i++) {
-            StructureConnection c = all.get(i);
-            if (PlanningUtils.sameEdge(c, conn)) {
-                updated = new StructureConnection(c.from(), c.to(), status);
-                all.set(i, updated);
-                break;
-            }
-        }
-        provider.setStructureConnections(level, all);
-        if (updated != null) {
-            MapPatchService.publishConnection(level, updated);
-            if (status == ConnectionStatus.COMPLETED || status == ConnectionStatus.PROTECTED_GAP) {
-                MapPatchService.publishRoadForConnectionAsync(level, updated);
-                // ★ 审计 R3-P1-4：完工后清掉手绘路线登记项（历史计数不受影响）。
-                // 原先只有「删除连接」会清，正常完工的项永远留在表里。
-                net.shiroha233.roadweaver.route.RouteBuildRegistry.clearCompleted(level, updated);
-            }
-        }
-    }
-
-    static void updateConnectionResult(ServerLevel level,
-                                               StructureConnection original,
-                                               StructureConnection effective,
-                                               ConnectionStatus status) {
-        if (effective == null || PlanningUtils.sameEdge(original, effective)) {
-            updateConnectionStatus(level, original, status);
-            return;
-        }
-        WorldDataProvider provider = WorldDataProvider.getInstance();
-        List<StructureConnection> current = provider.getStructureConnections(level);
-        ArrayList<StructureConnection> updated = current != null ? new ArrayList<>(current) : new ArrayList<>();
-        boolean replaced = false;
-        for (int i = 0; i < updated.size(); i++) {
-            if (PlanningUtils.sameEdge(updated.get(i), original)) {
-                updated.set(i, new StructureConnection(effective.from(), effective.to(), status));
-                replaced = true;
-                break;
-            }
-        }
-        if (!replaced) updated.add(new StructureConnection(effective.from(), effective.to(), status));
-        provider.setStructureConnections(level, updated);
-        StructureConnection replacement = new StructureConnection(effective.from(), effective.to(), status);
-        MapPatchService.publishConnectionReplacement(level, original, replacement);
-        if (status == ConnectionStatus.COMPLETED || status == ConnectionStatus.PROTECTED_GAP) {
-            MapPatchService.publishRoadForConnectionAsync(level, replacement);
-        }
+    static void updateConnectionStatus(ServerLevel level, StructureConnection connection, ConnectionStatus status) {
+        RuntimeConnectionUpdates.status(level, connection, status);
     }
 
     /** 围绕已提交道路协调邻近存量路并加入补建队列。 */
@@ -456,11 +401,8 @@ public final class RoadGenerationService {
     }
 
     /**
-     * 与上面同名方法的完整版 —— 多带一个「这条连接属于哪条手绘路线」。
-     *
-     * @param playerRoute 手绘路线本体；{@code null} 表示这是**自动生成**的连接。
-     *                    ⚠️ 必须由调用方在 {@code updateConnectionResult} **之前**取好
-     *                    （那一步会清登记项）。为兼容既有调用点保留了两参数重载。
+     * 协调已存道路后补建，手绘路线按其实际经过区块预加载。
+     * @param playerRoute 调用方在完成状态发布前取得的路线，发布会清除手绘登记。
      */
     static void reconcileSavedRoadsAndBackfill(ServerLevel level,
                                                        GenerationAttempt attempt,
@@ -484,17 +426,7 @@ public final class RoadGenerationService {
                 LOGGER.warn("【已存道路协调失败，保留持久化原路线】 " + "RoadWeaver saved-road reconciliation failed; retaining persisted routes", failure);
             }
             if (attempt.outcome().road() != null) {
-                // ★ 2026-09-25 用户要求：手绘路线**强制加载其经过的区块并立即施工**。
-                //
-                // 这里是**唯一正确的挂钩点** —— 此刻 RoadData 刚产出并落盘，
-                // 强加载的区块能立刻拿到有效计划去铺。若放在 submit() 之后
-                // （RoadData 还没生成）就会拿到空计划，把区块误标成
-                // 「终态无需施工」而永久跳过。
-                //
-                // 判定用调用方**提前取好**的 playerRoute（登记项已在
-                // updateConnectionResult 里被清掉，这里再查会得 null）。
-                // 自动生成的路**保持原行为**（只回填已加载的，不强加载）——
-                // 用户明确「不要多拉区块，道路没有经过的不要拉」。
+                // 道路已持久化后再预加载手绘区块，保证施工能读到实际计划。
                 if (playerRoute != null) {
                     net.shiroha233.roadweaver.route.RouteBuildService
                             .preloadRouteChunks(level, playerRoute);
@@ -578,7 +510,7 @@ public final class RoadGenerationService {
         if (level == reconciledLevel && list.equals(reconciledInput)) {
             return reconciledResult;
         }
-        ConnectionTopologyReconciler.Result result = ConnectionTopologyReconciler.reconcile(list, List.of());
+        ConnectionTopologyReconciler.Result result = ConnectionTopologyReconciler.reconcile(level, list, List.of());
         reconciledLevel = level;
         reconciledInput = new ArrayList<>(list);
         reconciledResult = result;

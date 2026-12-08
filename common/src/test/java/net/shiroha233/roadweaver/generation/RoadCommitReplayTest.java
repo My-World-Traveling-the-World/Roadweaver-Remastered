@@ -47,6 +47,37 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RoadCommitReplayTest {
+    @Test void cancelledResultCannotDeleteANewerProfileWithTheSameFingerprint(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var original = road(false);
+            var updated = new RoadData(original.width(), original.roadType(), original.materials(),
+                    original.slabMaterials(), original.roadSegmentList(), original.spans(),
+                    Collections.nCopies(original.targetY().size(), 65), original.ownerA2dKey(), original.ownerB2dKey());
+            long fingerprint = RoadShardStorage.computeFingerprint(original);
+            RoadShardStorage.addRoads(level, List.of(original));
+            RoadShardStorage.replaceRoad(level, fingerprint, updated);
+            RoadShardStorage.deleteRoad(level, original);
+            assertEquals(updated, RoadShardStorage.loadByFingerprint(level, fingerprint));
+            RoadShardStorage.deleteRoad(level, updated);
+            assertNull(RoadShardStorage.loadByFingerprint(level, fingerprint));
+        });
+    }
+
+    @Test void acceptedPlayerEdgesSurviveAutomaticReconciliationBeforeRegistryRebuild(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var low = new StructureConnection(new BlockPos(1, 64, 1), new BlockPos(31, 64, 1),
+                    net.shiroha233.roadweaver.core.model.ConnectionStatus.COMPLETED);
+            var high = new StructureConnection(new BlockPos(1, 90, 1), new BlockPos(31, 90, 1));
+            StructureFileStorage.setStructureConnections(level, List.of(low));
+            StructureFileStorage.addPlayerConnections(level, java.util.UUID.randomUUID(), List.of(high), "{}");
+            var result = net.shiroha233.roadweaver.planning.ConnectionTopologyReconciler.reconcile(level,
+                    StructureFileStorage.getStructureConnections(level), List.of());
+            assertEquals(2, result.connections().size());
+            assertTrue(result.connections().stream().anyMatch(connection -> connection.from().getY() == 90));
+            assertTrue(result.removed().isEmpty(), "持久接纳的手绘边不能在登记重建前被二维连通裁掉");
+        });
+    }
+
     @org.junit.jupiter.api.BeforeAll
     static void installConstructionListener() {
         RoadShardStorage.setChangeListener(DeferredInitialRoadConstructionService::onRoadStorageChanged);

@@ -213,7 +213,7 @@ class CompleteCorridorRecoveryTest {
                 .mapToObj(i -> centers.get(i).atY(qualified[i])).toList();
         var source = java.util.stream.IntStream.range(0, reference.length)
                 .mapToObj(i -> centers.get(i).atY(reference[i])).toList();
-        var ordinary = RoadProfileRecovery.rebuildLocalCandidate(source, road.roadSegmentList(), candidate, road.width());
+        var ordinary = ProfileCandidateGeometry.rebuildLocalCandidate(source, road.roadSegmentList(), candidate, road.width());
         assertEquals(0, ordinary.stream().filter(RoadSegmentPlacement::steepGrade).count(),
                 "仅改变草稿Y不能隐式取得高山整格资格");
         var verticalCalls = new AtomicInteger();

@@ -157,6 +157,12 @@ public final class RoadShardStorage {
         RoadWorldgenPlanCache.invalidate(level, RoadFileStorage.deleteRoad(level, fingerprint));
     }
 
+    /** 撤销未被连接表接纳的生成结果，同时保留其他任务已修改的道路。 */
+    public static void deleteRoad(ServerLevel level, RoadData expected) {
+        if (!RoadLifecycle.allowsWrites() || !isOverworld(level) || expected == null) return;
+        RoadWorldgenPlanCache.invalidate(level, RoadFileStorage.deleteRoad(level, expected));
+    }
+
     public static void replaceRoad(ServerLevel level, long oldFingerprint, RoadData newRoad) {
         replaceRoads(level, List.of(new RoadReplacement(oldFingerprint, newRoad)));
     }

@@ -70,9 +70,7 @@ public final class ConnectionDeletionService {
         provider.setStructureConnections(level, retained);
         PlannedPathCache.discard(level, target);
         WorldgenAvoidance.discardPlanningSnapshot(level, target);
-        // 审计 P1-4 附带项：玩家删除连接时，同步清掉手绘路线的登记项，
-        // 否则 RouteBuildRegistry 里会留一条「指向已删连接」的僵尸记录，
-        // 进度统计（countForRoute）也会把已删的算进去。
+        // 同步撤销手绘登记，后续进度统计只计算仍存在的连接。
         net.shiroha233.roadweaver.route.RouteBuildRegistry.clear(level, target);
         deletePersistedNonCompletedRoad(level, target);
         MapPatchService.publishConnectionRemoval(level, target);
@@ -103,7 +101,8 @@ public final class ConnectionDeletionService {
 
     public static TaskScope beginTask(ServerLevel level, StructureConnection connection) {
         WorldConnectionKey previous = ACTIVE_ROOT.get();
-        ACTIVE_ROOT.set(key(level, connection));
+        // 端点复用与挂接重试属于同一次请求，内层不能替换最初连接的取消身份。
+        if (previous == null) ACTIVE_ROOT.set(key(level, connection));
         return new TaskScope(previous);
     }
 

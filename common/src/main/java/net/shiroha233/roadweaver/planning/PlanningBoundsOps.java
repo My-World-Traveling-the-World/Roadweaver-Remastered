@@ -136,7 +136,7 @@ public final class PlanningBoundsOps {
                 WorldDataProvider provider = WorldDataProvider.getInstance();
                 List<StructureConnection> existing = provider.getStructureConnections(level);
                 ConnectionTopologyReconciler.Result reconciled =
-                        ConnectionTopologyReconciler.reconcile(existing, snapshot);
+                        ConnectionTopologyReconciler.reconcile(level, existing, snapshot);
                 if (reconciled.changed()) {
                     provider.setStructureConnections(level, reconciled.connections());
                     publishTopologyChanges(level, reconciled);

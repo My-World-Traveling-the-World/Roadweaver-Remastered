@@ -12,9 +12,7 @@ public final class PlanningUtils {
     private PlanningUtils() {}
 
     public static long pos2dKey(BlockPos p) {
-        long x = p.getX();
-        long z = p.getZ();
-        return (x << 32) ^ (z & 0xffffffffL);
+        return net.shiroha233.roadweaver.core.model.CoordKeys.blockXz(p);
     }
 
     public static BlockPos posFrom2dKey(long key) {

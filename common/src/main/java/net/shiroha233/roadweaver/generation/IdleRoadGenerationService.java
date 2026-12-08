@@ -9,9 +9,7 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
@@ -55,19 +53,7 @@ public final class IdleRoadGenerationService {
         volatile int radiusChunks;
         final ArrayDeque<RadialRegionOrder.Region> planningRegions = new ArrayDeque<>();
         RadialRegionOrder.Region activePlanningRegion;
-        /**
-         * 0.8.361：上一次执行「覆盖推进」（{@link #advancePlanningCoverage}）的时间。
-         *
-         * <p>该推进会查 region 状态、必要时向 {@code RoadPlanningReadinessIndex} 请求
-         * 规划，是 tickPlayer 里真正有成本的部分。游玩期实测 RW-NativeStructure
-         * 线程族合计约 1.07 核（与 Render thread 的 1.08 核相当），即「跑起来就掉帧」
-         * 的主因。</p>
-         *
-         * <p>用户口径：动态生成以玩家为中心、<b>按时间</b>检查，期望 1 分钟一次。
-         * 因此这里对覆盖推进做时间节流（间隔见
-         * {@link #COVERAGE_ADVANCE_INTERVAL_NANOS}，取 50 秒以避开与外层 60 秒
-         * 调用周期的双重节流）。</p>
-         */
+        /** 最近一次覆盖推进时间，用于限制区域状态查询与规划请求的频率。 */
         volatile long lastCoverageAdvanceNanos;
         /** 最近一次重定中心/扩张后，是否还需要在下个周期立刻推进一次覆盖。 */
         volatile boolean coverageDirty = true;
@@ -79,19 +65,7 @@ public final class IdleRoadGenerationService {
         }
     }
 
-    /**
-     * 0.8.361：动态规划「覆盖推进」的最小间隔 —— 50 秒。
-     *
-     * <p><b>刻意比外层的调用周期（{@code ServerPlanningHooks} 的 1200 tick =
-     * 60 秒）短 10 秒</b>，否则会形成「双重节流」：外层按 tick 计数计时、内层按
-     * {@code System.nanoTime()} 计时，两者都取 60 秒时，内层只要差几毫秒未到阈值
-     * 就会把本次调用判为「本分钟已推进过」而跳过，实际周期被拉长到 120 秒 ——
-     * 相当于把用户要求的「1 分钟一次」变成「2 分钟一次」。</p>
-     *
-     * <p>取 50 秒可保证外层每次调用都必然放行（50 &lt; 60），同时内层仍作为护栏
-     * 存在：将来若把外层周期调回更短的值（例如 1 秒），内层会自动把实际执行
-     * 频率压到 50 秒一次，不会重新出现每秒推进。</p>
-     */
+    /** 比外层1200刻轮询略短，避免内外各取60秒时因时钟误差跳过一次轮询。 */
     private static final long COVERAGE_ADVANCE_INTERVAL_NANOS = 50_000_000_000L;
 
     public static void onServerStarted() {
@@ -149,20 +123,7 @@ public final class IdleRoadGenerationService {
 
         if (!cfg.performance().idleGenerationEnabled() && !cfg.planning().dynamicPlanEnabled()) return;
 
-        // 0.8.372：前台压力期不推进「空闲铺路窗口」。
-        //
-        // 真机取证（20260919 08:38~08:53）：玩家跑图时 RoadWeaver 仍在推进
-        // radial 规划窗口（dynamicPlanRadiusChunks=256），日志显示
-        // 运行期径向规划日志示例，仍有287个区域待处理。
-        // 并伴随 lanes=12 / streams=12 的线程爆发，把 c2me 生成 worker 抢空
-        // （14 个 worker 全部 park，游戏总 CPU 仅 27%）。
-        //
-        // 本服务的方法名就叫 **Idle**RoadGenerationService —— 它的语义本就是
-        // 「玩家空闲时铺路」，因此前台压力期（跑图/飞行/交互）直接返回是正确的，
-        // 与设计意图一致，且不丢路：
-        //   · 玩家停下后 tickPlayer 会照常推进，窗口继续跟随；
-        //   · RoadPlanningService 的 backfill 机制会在检测到「该区域有路但未规划」时补回；
-        //   · dynamicPlanEnabled / dynamicPlanRadiusChunks 均保持不变。
+        // 前台有跑图或交互压力时延后推进，下一次闲时轮询继续使用当前窗口。
         if (RuntimeLoadPolicy.isForegroundPressureActive()) return;
 
         int startingRadius = resolveStartingRadiusChunks(cfg);
@@ -205,8 +166,7 @@ public final class IdleRoadGenerationService {
             return;
         }
 
-        // 0.8.361：站在原地的「覆盖推进」按 60 秒节流（见 COVERAGE_ADVANCE_INTERVAL_NANOS）。
-        // tickPlayer 每秒被调一次，而这一步要查 region 状态并可能请求规划，是真正的开销来源。
+        // 窗口稳定时按50秒下限推进覆盖，首次创建、迁移和扩张由脏标记立即放行。
         if (!advancePlanningCoverageThrottled(level, win)) return;
         if (!isWindowFinished(level, win)) {
             return;
@@ -223,13 +183,7 @@ public final class IdleRoadGenerationService {
         advancePlanningCoverageThrottled(level, win);
     }
 
-    /**
-     * 0.8.361：带时间节流的覆盖推进。
-     *
-     * <p>首次（或刚重定中心/刚扩张，{@code coverageDirty}）立即执行；其余情况每
-     * {@link #COVERAGE_ADVANCE_INTERVAL_NANOS} 最多执行一次。语义与直接调用
-     * {@link #advancePlanningCoverage} 一致 —— 只是把高频调用降为约每分钟一次。</p>
-     */
+    /** 首次或窗口变更立即推进，其余调用服从覆盖间隔；被节流时返回false供后续轮询重试。 */
     private static boolean advancePlanningCoverageThrottled(ServerLevel level, IdleWindow window) {
         if (level == null || window == null) return false;
         long now = System.nanoTime();
@@ -283,7 +237,7 @@ public final class IdleRoadGenerationService {
                 RoadGenerationService.releaseRuntimeSlot();
                 continue;
             }
-            if (!updateStatus(level, conn, ConnectionStatus.GENERATING, ConnectionStatus.PLANNED)) {
+            if (!RuntimeConnectionUpdates.status(level, conn, ConnectionStatus.GENERATING, ConnectionStatus.PLANNED)) {
                 inFlight.remove(key);
                 RoadGenerationService.releaseRuntimeSlot();
                 continue;
@@ -308,7 +262,7 @@ public final class IdleRoadGenerationService {
             } catch (Throwable submitFailure) {
                 running.decrementAndGet();
                 inFlight.remove(key);
-                updateStatus(level, conn, ConnectionStatus.PLANNED, ConnectionStatus.GENERATING);
+                RuntimeConnectionUpdates.status(level, conn, ConnectionStatus.PLANNED, ConnectionStatus.GENERATING);
                 RoadGenerationService.releaseRuntimeSlot();
                 throw submitFailure;
             }
@@ -324,7 +278,7 @@ public final class IdleRoadGenerationService {
             RoadGenerationService.releaseRuntimeSlot();
             return true;
         }
-        if (!updateStatus(level, conn, ConnectionStatus.GENERATING, ConnectionStatus.PLANNED)) {
+        if (!RuntimeConnectionUpdates.status(level, conn, ConnectionStatus.GENERATING, ConnectionStatus.PLANNED)) {
             IN_FLIGHT.remove(key);
             RoadGenerationService.releaseRuntimeSlot();
             return false;
@@ -348,7 +302,7 @@ public final class IdleRoadGenerationService {
         } catch (Throwable submitFailure) {
             RUNNING.decrementAndGet();
             IN_FLIGHT.remove(key);
-            updateStatus(level, conn, ConnectionStatus.PLANNED, ConnectionStatus.GENERATING);
+            RuntimeConnectionUpdates.status(level, conn, ConnectionStatus.PLANNED, ConnectionStatus.GENERATING);
             RoadGenerationService.releaseRuntimeSlot();
             throw submitFailure;
         }
@@ -403,27 +357,19 @@ public final class IdleRoadGenerationService {
             ThreadPoolManager.requireCurrentEpoch(epoch);
 
             var attempt = RoadGenerationService.generateRuntimeAttempt(level, task);
-            ThreadPoolManager.requireCurrentEpoch(epoch);
-            RoadGenerationService.GenerationResult result = attempt.result();
-            StructureConnection effective = result.effectiveConnection() == null ? task : result.effectiveConnection();
-            ConnectionStatus st = result.finalStatus();
-            if (ConnectionDeletionService.shouldAbort(level, task)) {
-                executeOnMain(level, epoch, () -> removeOwnership(level, key));
+            if (!ThreadPoolManager.isEpoch(epoch) || runtimePausedForDimension
+                    || ConnectionDeletionService.shouldAbort(level, task)) {
+                RuntimeConnectionUpdates.discard(level, attempt);
+                removeOwnership(level, key);
                 return;
             }
-            executeOnMain(level, epoch, () -> {
-                if (ConnectionDeletionService.shouldAbort(level, task)) {
-                    removeOwnership(level, key);
-                    return;
-                }
-                updateGenerationResult(level, task, effective, st,
-                        ConnectionStatus.GENERATING, ConnectionStatus.PLANNED);
+            ConnectionStatus status = attempt.result().finalStatus();
+            RuntimeConnectionUpdates.publish(level, epoch, task, attempt, playerRoute -> {
                 if (attempt.supplementalConnection() != null)
                     RoadGenerationService.addCompletedSupplementalConnection(level, attempt.supplementalConnection());
-                if (st == ConnectionStatus.COMPLETED || st == ConnectionStatus.PROTECTED_GAP)
-                    RoadGenerationService.reconcileSavedRoadsAndBackfill(level, attempt, epoch);
-                removeOwnership(level, key);
-            });
+                if (status == ConnectionStatus.COMPLETED || status == ConnectionStatus.PROTECTED_GAP)
+                    RoadGenerationService.reconcileSavedRoadsAndBackfill(level, attempt, epoch, playerRoute);
+            }, () -> removeOwnership(level, key));
         } catch (Throwable t) {
             net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             if (ConnectionDeletionService.shouldAbort(level, task)) {
@@ -436,7 +382,7 @@ public final class IdleRoadGenerationService {
                     removeOwnership(level, key);
                     return;
                 }
-                updateStatus(level, task, ConnectionStatus.FAILED, ConnectionStatus.GENERATING, ConnectionStatus.PLANNED);
+                RuntimeConnectionUpdates.status(level, task, ConnectionStatus.FAILED, ConnectionStatus.GENERATING, ConnectionStatus.PLANNED);
                 removeOwnership(level, key);
             });
         } finally {
@@ -505,70 +451,6 @@ public final class IdleRoadGenerationService {
             }
         }
         return best;
-    }
-
-    private static boolean updateStatus(ServerLevel level, StructureConnection conn, ConnectionStatus to, ConnectionStatus... allowedFrom) {
-        WorldDataProvider provider = WorldDataProvider.getInstance();
-        List<StructureConnection> origin = provider.getStructureConnections(level);
-        if (origin == null || origin.isEmpty()) return false;
-
-        Set<ConnectionStatus> allowed = new HashSet<>();
-        if (allowedFrom != null) {
-            for (ConnectionStatus st : allowedFrom) {
-                if (st != null) allowed.add(st);
-            }
-        }
-
-        List<StructureConnection> all = new ArrayList<>(origin);
-        for (int i = 0; i < all.size(); i++) {
-            StructureConnection c = all.get(i);
-            if (!PlanningUtils.sameEdge(c, conn)) continue;
-            if (!allowed.isEmpty() && !allowed.contains(c.status())) return false;
-            StructureConnection updated = new StructureConnection(c.from(), c.to(), to);
-            all.set(i, updated);
-            provider.setStructureConnections(level, all);
-            MapPatchService.publishConnection(level, updated);
-            if (to == ConnectionStatus.COMPLETED) {
-                MapPatchService.publishRoadForConnectionAsync(level, updated);
-            }
-            return true;
-        }
-        return false;
-    }
-
-    private static boolean updateGenerationResult(ServerLevel level,
-                                                  StructureConnection original,
-                                                  StructureConnection effective,
-                                                  ConnectionStatus status,
-                                                  ConnectionStatus... allowedFrom) {
-        if (level == null || original == null || effective == null) return false;
-        WorldDataProvider provider = WorldDataProvider.getInstance();
-        List<StructureConnection> origin = provider.getStructureConnections(level);
-        if (origin == null || origin.isEmpty()) return false;
-        Set<ConnectionStatus> allowed = new HashSet<>();
-        if (allowedFrom != null) {
-            for (ConnectionStatus from : allowedFrom) if (from != null) allowed.add(from);
-        }
-        List<StructureConnection> updated = new ArrayList<>(origin);
-        for (int i = 0; i < updated.size(); i++) {
-            StructureConnection current = updated.get(i);
-            if (!PlanningUtils.sameEdge(current, original)) continue;
-            if (!allowed.isEmpty() && !allowed.contains(current.status())) return false;
-            StructureConnection replacement = new StructureConnection(
-                    effective.from(), effective.to(), status);
-            updated.set(i, replacement);
-            provider.setStructureConnections(level, updated);
-            if (PlanningUtils.sameEdge(original, replacement)) {
-                MapPatchService.publishConnection(level, replacement);
-            } else {
-                MapPatchService.publishConnectionReplacement(level, original, replacement);
-            }
-            if (status == ConnectionStatus.COMPLETED || status == ConnectionStatus.PROTECTED_GAP) {
-                MapPatchService.publishRoadForConnectionAsync(level, replacement);
-            }
-            return true;
-        }
-        return false;
     }
 
     private static void cleanupWindows(ServerLevel level) {

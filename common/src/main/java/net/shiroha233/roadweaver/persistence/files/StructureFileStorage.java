@@ -198,6 +198,17 @@ public final class StructureFileStorage {
         return state.readFailed ? Set.of() : PlayerRouteSubmissions.ids(state.meta);
     }
 
+    /** 从已接纳批次读取完整三维边身份，供自动拓扑整理保留手绘施工意图。 */
+    public static synchronized Set<String> submittedPlayerEdges(ServerLevel level) {
+        var state = state(level);
+        var edges = new HashSet<String>();
+        for (var route : PlayerRouteSubmissions.ids(state.meta)) {
+            var submissions = PlayerRouteSubmissions.read(state.meta, route);
+            if (submissions != null) for (var submission : submissions) edges.addAll(submission.edges());
+        }
+        return Set.copyOf(edges);
+    }
+
     static List<StructureConnection> claimPlayerEdges(StateData state, java.util.UUID route,
             List<StructureConnection> proposed, String submittedRoute) {
         var occupied = new HashSet<PlannedPathKey>();

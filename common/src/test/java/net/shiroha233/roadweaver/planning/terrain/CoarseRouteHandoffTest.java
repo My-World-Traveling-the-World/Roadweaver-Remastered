@@ -70,7 +70,7 @@ final class CoarseRouteHandoffTest {
         assertEquals(new CoarseRouteSketch.EndpointClimb(4, 2, 30), sketch.climb());
         // 低点之后需要额外路程，保留前缀。搜索端按低到高传递。
         var detour = List.of(line.get(2), new BlockPos(8, 67, 6), line.getLast());
-        var profile = new RawPathSearch.CoarseProfile(line, line, false, false, sketch);
+        var profile = new CoarseTerrainProfilePlanner.CoarseProfile(line, line, false, false, sketch);
         var window = CoarseClimbSplice.findWindow(profile);
         assertNotNull(window);
         assertEquals(line.get(2), window.low());
@@ -370,7 +370,7 @@ final class CoarseRouteHandoffTest {
             var expected = IntStream.rangeClosed(0, 8).mapToObj(i -> new BlockPos(2 * i, 64 + i, 0)).toList();
             assertEquals(expected, draft.path());
             assertEquals(0.0D, draft.deficit());
-            var profile = RawPathSearch.applyHeightAwareModes(draft.path(), terrain, grid, streams);
+            var profile = CoarseTerrainProfilePlanner.applyHeightAwareModes(draft.path(), terrain, grid, streams);
             assertArrayEquals(new byte[]{0, 0, 0, 4, 4, 4, 4, 4, 0}, profile.sketch().modes());
             planning.setSurfaceFillMaxBlocks(1);
             assertNull(CoarseHeightAwarePlanner.findAfterPlanarMiss(null, start, exit, terrain, grid, 260_000),

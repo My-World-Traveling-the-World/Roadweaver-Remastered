@@ -1,4 +1,4 @@
-/* 文件职责：守卫的前置条件守卫 —— 防止任何一个架构守卫因为「找不到根」而静默跳过。 */
+/* 文件职责：检查架构守卫所需仓库根、文件、基线引用与回归登记。 */
 package net.shiroha233.roadweaver.architecture;
 
 import java.io.IOException;
@@ -16,36 +16,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 守卫的前置条件守卫（2026-11-15 新增，批 7「补守卫」）。
- *
- * <h2>它要解决什么问题</h2>
- * <p>{@code architecture/} 下 16 个守卫类里有 <b>7 个</b>用
- * {@code Assumptions.assumeTrue(root != null, "找不到源码根，跳过")}。
- * <b>被 assume 跳过的测试，在 JUnit 里算「通过」</b> —— 也就是说：
- * 一旦根解析失效（工作目录变了、Gradle 换了 test 工作目录、仓库被移动），
- * 这 7 个守卫会<b>全部静默变成绿色</b>，而构建输出只说 `PASS tests=N`，
- * 没有任何一行提示「守卫其实没跑」。</p>
- *
- * <p>风险有多大：{@code UiFeatureGuardTest}（6 个用例）、
- * {@code S5MethodMapTest}（2 个）、{@code SingleSourceOfTruthTest}（2 个）
- * 的<b>全部</b>用例都可以被跳过；{@code DeadCodeGuardTest}、
- * {@code LegacyLedgerTest}、{@code ConfigUiHonestyTest}、
- * {@code ConfigStatusHonestyTest}、{@code PostprocessLedgerTest}、
- * {@code MaintainabilityReportTest} 各有一个。</p>
- *
- * <h2>这个守卫做什么</h2>
- * <ol>
- *   <li><b>用与各守卫完全相同的方式解析根</b>（从 {@code user.dir} 向上找
- *       {@code settings.gradle}），并断言解析成功；</li>
- *   <li>断言<b>每个守卫依赖的具体文件/目录都存在</b> —— 少一个就说明某个守卫会跳过；</li>
- *   <li>断言根解析「向上走几层」在合理范围内（防止误把某个子目录当成根）。</li>
- * </ol>
- *
- * <h2>它<b>不</b>能做什么</h2>
- * <p>它证明的是「前置条件成立、所以那些守卫会跑」，<b>不是</b>「那些守卫的判据本身有效」。
- * 后者只能靠给每个守卫做负控（本项目已经踩过三次「守卫看起来在守、其实抓不到」：
- * 通配 import 让依赖守卫失明、按 {@code \n} 切行让千行守卫少算 46%、
- * 「至少一处」的宽松断言让负控仍绿）。</p>
+ * 核对源码根解析、守卫输入文件、基线消费关系及测试登记。
+ * JUnit前提不满足会记为中止；完整回归要求中止数为零，此处进一步给出缺失输入的定位。
  */
 class GuardPreconditionTest {
 
@@ -65,8 +37,8 @@ class GuardPreconditionTest {
         assertTrue(root != null,
                 "从 user.dir=" + System.getProperty("user.dir")
                         + " 向上 8 层都没找到 settings.gradle。\n"
-                        + "★★ 这意味着 architecture/ 下 7 个用 Assumptions 的守卫会**全部静默跳过**，"
-                        + "而构建仍报 PASS。请先修根解析（通常是 Gradle test 的工作目录被改）");
+                        + "架构守卫缺少源码输入，完整回归不能完成，"
+                        + "请检查仓库位置与测试工作目录。");
         assertTrue(Files.isRegularFile(root.resolve("settings.gradle")),
                 "解析到的根里没有 settings.gradle: " + root);
     }

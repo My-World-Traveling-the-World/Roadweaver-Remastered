@@ -27,6 +27,6 @@ class CoarseProfileCancellationTest {
                 new Class<?>[]{PathTerrainField.class}, (proxy, method, arguments) -> { throw cancelled; });
         var route = List.of(BlockPos.ZERO, new BlockPos(4, 0, 0), new BlockPos(8, 0, 0));
         assertSame(cancelled, assertThrows(CancellationException.class,
-                () -> RawPathSearch.applyCoarseTerrainModes(route, terrain, new PathfindingCostConfig(), null)));
+                () -> CoarseTerrainProfilePlanner.applyCoarseTerrainModes(route, terrain, new PathfindingCostConfig(), null)));
     }
 }

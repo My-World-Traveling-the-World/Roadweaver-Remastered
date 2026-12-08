@@ -10,6 +10,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ConnectionTopologyReconcilerTest {
     @Test
+    void pendingPlayerRouteIsNotRemovedByAnAutomaticRoadBelowIt() {
+        var low = edge(64, ConnectionStatus.COMPLETED);
+        var high = edge(90, ConnectionStatus.PLANNED);
+        var result = ConnectionTopologyReconciler.reconcile(List.of(low, high), List.of(), high::equals);
+        assertEquals(List.of(low, high), result.connections());
+        assertTrue(result.removed().isEmpty());
+    }
+
+    @Test
     void automaticIncomingDoesNotDuplicateAReversedPendingEdgeAtAnotherHeight() {
         var stored = edge(64, ConnectionStatus.PLANNED);
         var flat = edge(0, ConnectionStatus.PLANNED);

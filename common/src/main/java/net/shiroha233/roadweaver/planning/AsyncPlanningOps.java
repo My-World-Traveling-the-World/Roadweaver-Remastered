@@ -80,7 +80,7 @@ public final class AsyncPlanningOps {
         {
             WorldDataProvider prov = WorldDataProvider.getInstance();
             List<StructureConnection> ex = prov.getStructureConnections(level);
-            existingSnapshot = ConnectionTopologyReconciler.reconcile(ex, List.of()).connections();
+            existingSnapshot = ConnectionTopologyReconciler.reconcile(level, ex, List.of()).connections();
         }
         // 0.9.060（②）：预热规模保护。coreBounds 随预热范围变大（256/512/1024/2048 区块 ⇒ 核心区
         // 边长 8192/16384/32768/65536），固定 256 格余量会失去意义甚至反噬（候选比旧 6144 还大）。

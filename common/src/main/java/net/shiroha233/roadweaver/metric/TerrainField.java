@@ -1,7 +1,4 @@
-/* 文件职责：度量层对「地形」的唯一依赖 —— 高度与坡度；不含任何采样实现。
- * ⚠ 本文件不得 import pathlogic.* —— 度量层是最底层，反向依赖会破坏分层。
- *   2026-11-13：这里曾残留一行 import static ...ObstacleJudge.*;（零引用、同步脚本副产物），
- *   修好守卫的 import 正则后才被发现。 */
+/* 文件职责：度量层的地形输入端口，提供方块坐标的高度与方向坡度。 */
 package net.shiroha233.roadweaver.metric;
 
 /**
