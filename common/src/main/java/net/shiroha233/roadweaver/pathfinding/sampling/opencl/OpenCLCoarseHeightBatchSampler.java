@@ -14,6 +14,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.CpuCoarseHeightBatchSample
 import net.shiroha233.roadweaver.pathfinding.sampling.FastHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.bridge.OpenCLBridge;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,11 +47,9 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
     private static final AtomicLong INITIAL_CPU_DIVERTED_REQUESTS = new AtomicLong();
     private static final AtomicLong INITIAL_CPU_DIVERTED_SAMPLES = new AtomicLong();
     private static final int RUNTIME_MAX_OPENCL_SAMPLES = 128;
-    private static final Object SESSION_VALIDATION_LOCK = new Object();
+    private static volatile OpenCLSessionValidation sessionValidation = new OpenCLSessionValidation();
     private static final Object PROGRAM_CACHE_LOCK = new Object();
     private static final IdentityHashMap<Object, CachedDensityProgram> PROGRAM_CACHE = new IdentityHashMap<>();
-    private static boolean sessionValidationStarted;
-    private static boolean sessionValidationFinished;
 
     private final ServerLevel level;
     private final OpenCLRuntime runtime;
@@ -110,6 +109,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
             }
             return sampler;
         } catch (Throwable t) {
+            TaskFailures.rethrowIfCancelledOrFatal(t);
             String reason = "OpenCL 粗采样器创建失败: " + t.getClass().getSimpleName();
             if (OpenCLWorldSupport.markUnsupported(reason)) {
                 LOGGER.info("OpenCL 粗采样器创建失败，主世界回退到 CPU: {}", t.getMessage(), t);
@@ -125,11 +125,8 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
             }
             PROGRAM_CACHE.clear();
         }
-        synchronized (SESSION_VALIDATION_LOCK) {
-            sessionValidationStarted = false;
-            sessionValidationFinished = false;
-            SESSION_VALIDATION_LOCK.notifyAll();
-        }
+        // 新会话独占校验状态，旧请求结束时不会把新会话标记为已校验。
+        sessionValidation = new OpenCLSessionValidation();
     }
 
     private static CachedCompileResult compileInitialDensity(ServerLevel level) {
@@ -159,6 +156,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         } catch (CancellationException cancelled) {
             throw cancelled;
         } catch (Throwable t) {
+            TaskFailures.rethrowIfCancelledOrFatal(t);
             String message = t.getMessage();
             return CachedCompileResult.retryable("initial density graph unavailable: "
                     + t.getClass().getSimpleName()
@@ -197,18 +195,13 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         }
         long startedAt = System.currentTimeMillis();
         try {
-            ValidationMode validationMode = validationMode();
-            if (validationMode == ValidationMode.NONE && OpenCLWorldSupport.isUnsupported()) {
-                InitialGenerationProgressTracker.setBackend("CPU", "CPU",
-                        OpenCLWorldSupport.unsupportedReason());
-                return fallback().sampleHeights(request);
-            }
-            int[] heights = sampleHeightsOpenCL(request);
-            try {
-                if (validationMode.shouldValidate()) {
-                    ValidationResult validation = validationMode == ValidationMode.CONFIG
-                            ? validateFullRequest(request, heights)
-                            : validateSessionSpotCheck(request, heights);
+            boolean fullValidation = shouldValidateSamples();
+            int[] heights = sessionValidation.sample(fullValidation,
+                    () -> OpenCLWorldSupport.isUnsupported()
+                            ? fallback().sampleHeights(request) : sampleHeightsOpenCL(request), actual -> {
+                    ValidationResult validation = fullValidation
+                            ? validateFullRequest(request, actual)
+                            : validateSessionSpotCheck(request, actual);
                     if (!validation.matches()) {
                         String mismatch = validation.detail();
                         String reason = "OpenCL coarse sampling validation failed: " + mismatch;
@@ -218,14 +211,12 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
                         InitialGenerationProgressTracker.setBackend("CPU", "CPU", mismatch);
                         return fallback().sampleHeights(request);
                     }
-                    if (validationMode == ValidationMode.SESSION) {
+                    if (!fullValidation) {
                         LOGGER.info("【GPU粗采样会话抽查通过】 " + "OpenCL coarse sampling session spot check passed: samples={} checked={}",
                                 request.sampleCount(), validation.checkedSamples());
                     }
-                }
-            } finally {
-                finishSessionValidation(validationMode);
-            }
+                    return actual;
+            });
             if (KERNEL_LOGGED.compareAndSet(false, true)) {
                 long scratchBytes = Math.multiplyExact(
                         Math.multiplyExact((long) request.sampleCount(), (long) Math.max(1, program.nodes().size())),
@@ -238,24 +229,8 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
             InitialGenerationProgressTracker.recordSampleBatch("OPENCL", request.sampleCount(),
                     System.currentTimeMillis() - startedAt, runtime.deviceName(), null);
             return heights;
-        } catch (CancellationException cancelled) {
-            // 0.8.354 修复：**取消/中断不是 OpenCL 故障，必须原样穿透，绝不能禁用 OpenCL。**
-            //
-            // 真机事故（20260913 07:28:22）：玩家关闭存档时，
-            // RuntimeLoadPolicy.beforeBackgroundUnit → cancelIfStopping 抛出
-            // 停服取消向上传播。
-            // 该异常从 CoarseTerrainTileSampler.sampleHeightsBanded（带间让步点）
-            // 一路冒泡到这里，被下面的 catch (Throwable) 吞掉，
-            // 于是 OpenCLAvailability.disable("OpenCL kernel 执行失败") 把 OpenCL
-            // **整场会话永久禁用**，后端静默退化为 CPU —— 开局预热从 GPU 掉到 CPU，
-            // 玩家在进度条上直接看到「回退原因: OpenCL kernel 执行失败」。
-            //
-            // 为什么以前没暴露：beforeBackgroundUnit 此前只在**瓦片之间**（外层
-            // CoarseTerrainRegionSampler.loadTiles*）调用，取消异常在那层就被处理，
-            // 从不进入本方法。0.8.350 的分带把让步点移进了本方法的调用栈内，
-            // 才把这个既有的过宽 catch 暴露出来。
-            throw cancelled;
         } catch (Throwable t) {
+            TaskFailures.rethrowIfCancelledOrFatal(t);
             OpenCLAvailability.disable("OpenCL kernel 执行失败", t);
             InitialGenerationProgressTracker.setBackend("CPU", "CPU", OpenCLAvailability.disabledReason());
             return fallback().sampleHeights(request);
@@ -354,17 +329,11 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         }
         try {
             return runtime.submit(OpenCLSubmissionPriority.COARSE,
-                    () -> sampleHeightsOpenCLLocked(request));
+                    () -> sampleHeightsOpenCLWithProgram(request));
         } finally {
             if (permit != null) {
                 permit.close();
             }
-        }
-    }
-
-    private int[] sampleHeightsOpenCLLocked(CoarseHeightBatchRequest request) {
-        synchronized (cachedProgram) {
-            return sampleHeightsOpenCLWithProgram(request);
         }
     }
 
@@ -431,6 +400,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
             if (info == null || !info.gpu()) return 0L;
             return GpuMemoryProbe.configBudgetBytes(info.globalMemoryBytes());
         } catch (Throwable ignored) {
+            TaskFailures.rethrowIfCancelledOrFatal(ignored);
             return 0L;
         }
     }
@@ -439,41 +409,11 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         return Math.multiplyExact((long) Math.max(1, count), (long) Integer.BYTES);
     }
 
-    private static ValidationMode validationMode() {
-        if (shouldValidateSamples()) {
-            return ValidationMode.CONFIG;
-        }
-        synchronized (SESSION_VALIDATION_LOCK) {
-            while (sessionValidationStarted && !sessionValidationFinished) {
-                try {
-                    SESSION_VALIDATION_LOCK.wait();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return ValidationMode.NONE;
-                }
-            }
-            if (sessionValidationFinished) {
-                return ValidationMode.NONE;
-            }
-            sessionValidationStarted = true;
-            return ValidationMode.SESSION;
-        }
-    }
-
-    private static void finishSessionValidation(ValidationMode mode) {
-        if (mode != ValidationMode.SESSION) {
-            return;
-        }
-        synchronized (SESSION_VALIDATION_LOCK) {
-            sessionValidationFinished = true;
-            SESSION_VALIDATION_LOCK.notifyAll();
-        }
-    }
-
     private static boolean shouldValidateSamples() {
         try {
             return ConfigService.get().performance().openclValidateSamples();
         } catch (Throwable ignored) {
+            TaskFailures.rethrowIfCancelledOrFatal(ignored);
             return false;
         }
     }
@@ -510,16 +450,6 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
             return ValidationResult.matched(checks);
         } finally {
             cpu.clearCache();
-        }
-    }
-
-    private enum ValidationMode {
-        NONE,
-        SESSION,
-        CONFIG;
-
-        private boolean shouldValidate() {
-            return this != NONE;
         }
     }
 

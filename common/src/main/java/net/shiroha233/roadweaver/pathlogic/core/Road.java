@@ -590,11 +590,11 @@ public final class Road {
             if (!RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (persistImmediately) {
                 persistedFingerprint = RoadShardStorage.computeFingerprint(rd);
-                boolean published = junction != null ? junction.publish(level, rd, donor ->
+                boolean published = junction != null ? junction.publish(level, rd, (donorConnection, donor) ->
                         RoadDataValidator.validateForPublication(donor).valid()
                                 && RoadPathCalculator.hasBuildableConstructionHeight(donor, level, cache)
                                 && FinalRoadWaterValidator.validate(level, donor, cache, streams).safe()
-                                && FinalRoadStructureValidator.validate(level, donor, cache, streams).safe())
+                                && FinalRoadStructureValidator.validate(level, donorConnection, donor, cache, streams).safe())
                         : RoadShardStorage.addRoadsDetailed(level, List.of(rd)).acceptedRoads().contains(persistedFingerprint);
                 if (!published) return null;
                 if (ConnectionDeletionService.shouldAbort(level, connection)) {

@@ -23,21 +23,6 @@ import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.*
  * 处理范围受当前施工区块约束。洞顶上方存在敞水时，洞身仍可能通过开口灌水。</p>
  */
 final class PortalSafetyRules {
-    static boolean requiresOpenPortal(WorldGenLevel world, PlannedSection section) {
-        if (world == null || section == null) return false;
-        try {
-            for (BlockPos column : section.road()) {
-                int rock = TunnelReadTiming.rock(world, column.getX(), column.getZ());
-                if (rock > column.getY() + roofOffset()) continue;
-                if (isWaterAboveRoof(world, column)) continue;
-                return true;
-            }
-        } catch (RuntimeException unavailableWorldgenColumn) {
-            return false;
-        }
-        return false;
-    }
-
     /** 统计密封洞内实际移除的水格，不能将探测量当作处理量。 */
     static final AtomicLong DRIED_BORE_CELLS = new AtomicLong();
     /** 统计壳层水格被衬砌实际替换的数量，便于区分排水与封水。 */
@@ -110,75 +95,36 @@ final class PortalSafetyRules {
         return false;
     }
 
-    static boolean shouldOpenPortalTransition(String reason, List<BlockPos> centers, int[] profile,
-                                              int spanStart, int spanEnd, int segmentIndex) {
-        return "insufficient-overburden".equals(reason)
-                && hasNearbyPortalSection(centers, profile, spanStart, spanEnd, segmentIndex);
-    }
-
-    static boolean shouldOpenPortalTransition(String reason, List<BlockPos> centers, int[] profile,
-                                                      Span span, int segmentIndex) {
-        return span != null && shouldOpenPortalTransition(
-                reason, centers, profile, span.start(), span.end(), segmentIndex);
-    }
-
-    /**
-     * 仅真实硬结构保护可阻断洞体，几何与加载失败交由重试或失败链处理。
-     */
-    static boolean isContinuityOnlyFailure(String reason) {
-        if (reason == null) return false;
-        return reason.equals("insufficient-overburden")
-                || reason.equals("insufficient-wall-overburden")
-                || reason.startsWith("unavailable-")
-                || reason.startsWith("invalid-");
-    }
-
-    static boolean hasNearbyPortalSection(List<BlockPos> centers, int[] profile,
-                                                  int spanStart, int spanEnd, int segmentIndex) {
-        if (centers == null || profile == null || centers.size() != profile.length
-                || segmentIndex < spanStart || segmentIndex > spanEnd) return false;
-        int from = Math.max(spanStart, segmentIndex - PORTAL_TRANSITION_SEGMENTS);
-        int to = Math.min(spanEnd, segmentIndex + PORTAL_TRANSITION_SEGMENTS);
-        for (int index = from; index <= to; index++) {
-            if (isPortalSection(centers, profile, index)) return true;
-        }
-        return false;
-    }
-
     static SafetyCheck portalSafe(WorldGenLevel world, RoadData road, PlannedSection section, SpanState state) {
-        try {
-            SafetyCheck roadbed = roadbedSafe(world, road, section);
-            if (!roadbed.safe()) return roadbed;
-            for (BlockPos column : section.interior()) {
-                if (!columnAvailableWithoutLoading(world, column)) {
-                    return SafetyCheck.failure("unavailable-loaded-portal-column", column);
-                }
-                int terrain = TunnelReadTiming.terrain(world, column.getX(), column.getZ());
-                int clearTo = portalClearHeight(terrain, column.getY());
-                if (column.getY() < world.getMinBuildHeight()
-                        || column.getY() + clearTo >= world.getMaxBuildHeight()) {
-                    return SafetyCheck.failure("invalid-portal-height", column);
-                }
-                int fromDy = section.isRoadColumn(column) ? 0 : 1;
-                for (int dy = fromDy; dy <= clearTo; dy++) {
-                    BlockPos volume = column.above(dy);
-                    var fluid = TunnelReadTiming.block(world, volume).getFluidState();
-                    if (!fluid.isEmpty() && !fluid.is(FluidTags.WATER)) {
-                        return SafetyCheck.failure("fluid-in-portal", volume);
-                    }
-                }
-                BlockPos clearanceStart = section.isRoadColumn(column) ? column : column.above();
-                int clearanceHeight = section.isRoadColumn(column) ? clearTo + 1 : clearTo;
-                AboveColumnClearer.ClearanceCheck clearance = AboveColumnClearer.checkAboveColumnExact(
-                        world, clearanceStart, road, clearanceHeight, true,
-                        pos -> isOwnTunnelLantern(world, pos, road, state)
-                                || isOwnLegacyPortalWall(world, pos, road, section));
-                if (!clearance.ready()) return SafetyCheck.failure(clearance.reason(), clearance.position());
+        SafetyCheck roadbed = roadbedSafe(world, road, section);
+        if (!roadbed.safe()) return roadbed;
+        for (BlockPos column : section.interior()) {
+            if (!columnAvailableWithoutLoading(world, column)) {
+                throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
             }
-            return SafetyCheck.success();
-        } catch (RuntimeException unavailableWorldgenColumn) {
-            return SafetyCheck.failure("unavailable-portal-column", section.lantern());
+            int terrain = TunnelReadTiming.terrain(world, column.getX(), column.getZ());
+            int clearTo = portalClearHeight(terrain, column.getY());
+            if (column.getY() < world.getMinBuildHeight()
+                    || column.getY() + clearTo >= world.getMaxBuildHeight()) {
+                return SafetyCheck.failure("invalid-portal-height", column);
+            }
+            int fromDy = section.isRoadColumn(column) ? 0 : 1;
+            for (int dy = fromDy; dy <= clearTo; dy++) {
+                BlockPos volume = column.above(dy);
+                var fluid = TunnelReadTiming.block(world, volume).getFluidState();
+                if (!fluid.isEmpty() && !fluid.is(FluidTags.WATER)) {
+                    return SafetyCheck.failure("fluid-in-portal", volume);
+                }
+            }
+            BlockPos clearanceStart = section.isRoadColumn(column) ? column : column.above();
+            int clearanceHeight = section.isRoadColumn(column) ? clearTo + 1 : clearTo;
+            AboveColumnClearer.ClearanceCheck clearance = AboveColumnClearer.checkAboveColumnExact(
+                    world, clearanceStart, road, clearanceHeight, true,
+                    pos -> isOwnTunnelLantern(world, pos, road, state)
+                            || isOwnLegacyPortalWall(world, pos, road, section));
+            if (!clearance.ready()) return SafetyCheck.failure(clearance.reason(), clearance.position());
         }
+        return SafetyCheck.success();
     }
 
     /** 读取明挖断面实际会触碰的已加载列；洞顶之外的流体不属于本次清障。 */
@@ -197,46 +143,42 @@ final class PortalSafetyRules {
 
     static SafetyCheck junctionSafe(WorldGenLevel world, RoadData road, PlannedSection section,
                                             SpanState state, boolean externalJunction) {
-        try {
-            SafetyCheck roadbed = roadbedSafe(world, road, section);
-            if (!roadbed.safe()) return roadbed;
-            for (BlockPos column : section.interior()) {
-                if (!columnAvailableWithoutLoading(world, column)) {
-                    return SafetyCheck.failure("unavailable-loaded-junction-column", column);
-                }
-                if (column.getY() < world.getMinBuildHeight()
-                        || column.getY() + roofOffset() >= world.getMaxBuildHeight()) {
-                    return SafetyCheck.failure("invalid-junction-height", column);
-                }
-                int fromDy = section.isRoadColumn(column) ? 0 : 1;
-                for (int dy = fromDy; dy <= clearHeight(); dy++) {
-                    BlockPos volume = column.above(dy);
-                    if (!TunnelReadTiming.block(world, volume).getFluidState().isEmpty()
-                            && !TunnelReadTiming.block(world, volume).getFluidState().is(FluidTags.WATER)) {
-                        return SafetyCheck.failure("fluid-in-junction", volume);
-                    }
-                }
-                BlockPos clearanceStart = section.isRoadColumn(column) ? column : column.above();
-                int clearanceHeight = section.isRoadColumn(column) ? clearHeight() + 1 : clearHeight();
-                AboveColumnClearer.ClearanceCheck clearance = AboveColumnClearer.checkAboveColumnExact(
-                        world, clearanceStart, road, clearanceHeight, true,
-                        pos -> isOwnTunnelLantern(world, pos, road, state)
-                                || (externalJunction
-                                && RoadConstructionSafety.isClearableExternalJunctionStructureBlock(
-                                world, pos, road)));
-                if (!clearance.ready()) return SafetyCheck.failure(clearance.reason(), clearance.position());
+        SafetyCheck roadbed = roadbedSafe(world, road, section);
+        if (!roadbed.safe()) return roadbed;
+        for (BlockPos column : section.interior()) {
+            if (!columnAvailableWithoutLoading(world, column)) {
+                throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
             }
-            return SafetyCheck.success();
-        } catch (RuntimeException unavailableWorldgenColumn) {
-            return SafetyCheck.failure("unavailable-junction-column", section.lantern());
+            if (column.getY() < world.getMinBuildHeight()
+                    || column.getY() + roofOffset() >= world.getMaxBuildHeight()) {
+                return SafetyCheck.failure("invalid-junction-height", column);
+            }
+            int fromDy = section.isRoadColumn(column) ? 0 : 1;
+            for (int dy = fromDy; dy <= clearHeight(); dy++) {
+                BlockPos volume = column.above(dy);
+                if (!TunnelReadTiming.block(world, volume).getFluidState().isEmpty()
+                        && !TunnelReadTiming.block(world, volume).getFluidState().is(FluidTags.WATER)) {
+                    return SafetyCheck.failure("fluid-in-junction", volume);
+                }
+            }
+            BlockPos clearanceStart = section.isRoadColumn(column) ? column : column.above();
+            int clearanceHeight = section.isRoadColumn(column) ? clearHeight() + 1 : clearHeight();
+            AboveColumnClearer.ClearanceCheck clearance = AboveColumnClearer.checkAboveColumnExact(
+                    world, clearanceStart, road, clearanceHeight, true,
+                    pos -> isOwnTunnelLantern(world, pos, road, state)
+                            || (externalJunction
+                            && RoadConstructionSafety.isClearableExternalJunctionStructureBlock(
+                            world, pos, road)));
+            if (!clearance.ready()) return SafetyCheck.failure(clearance.reason(), clearance.position());
         }
+        return SafetyCheck.success();
     }
 
     static SafetyCheck roadbedSafe(WorldGenLevel world, RoadData road, PlannedSection section) {
         for (BlockPos roadColumn : section.road()) {
             BlockPos roadbed = roadColumn.below();
             if (!columnAvailableWithoutLoading(world, roadbed)) {
-                return SafetyCheck.failure("unavailable-loaded-roadbed", roadbed);
+                throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
             }
             int terrain = TunnelReadTiming.terrain(world, roadbed.getX(), roadbed.getZ());
             if (RoadConstructionSafety.isProtectedTunnelVolume(world, roadbed, road,

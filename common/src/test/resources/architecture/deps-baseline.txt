@@ -72,6 +72,7 @@ pathfinding -> pathlogic                   9
 pathfinding -> persistence                 2
 pathfinding -> pipeline                    1
 pathfinding -> runtime                     8
+pathfinding -> util                        3
 pathlogic -> compat                        21
 pathlogic -> config                        68
 pathlogic -> core                          235
@@ -79,7 +80,7 @@ pathlogic -> decoration                    24
 pathlogic -> generation                    27
 pathlogic -> pathfinding                   70
 pathlogic -> persistence                   19
-pathlogic -> planning                      27
+pathlogic -> planning                      26
 pathlogic -> postprocess                   13
 pathlogic -> runtime                       8
 pathlogic -> search                        6
@@ -106,13 +107,13 @@ planning -> generation                     12
 planning -> map                            1
 planning -> metric                         3
 planning -> pathfinding                    49
-planning -> pathlogic                      36
+planning -> pathlogic                      37
 planning -> persistence                    20
 planning -> pipeline                       2
 planning -> runtime                        11
 planning -> search                         1
 planning -> topology                       2
-planning -> util                           7
+planning -> util                           8
 postprocess -> config                      3
 postprocess -> core                        34
 postprocess -> map                         1

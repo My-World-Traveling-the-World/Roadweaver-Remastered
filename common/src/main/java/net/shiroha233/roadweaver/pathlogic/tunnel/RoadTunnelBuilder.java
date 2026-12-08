@@ -1,8 +1,4 @@
-/* 文件职责：按已持久化的 TUNNEL span 保守开挖隧道 —— 不安全的一段就不动，绝不当地面路铺进实心地形。
- *
- * 「不安全就保持原样」是刻意的保守策略：把隧道段退化成地面铺装会造成
- * 实心地形里出现一条悬空的路面，比不建更糟。所以宁可不建。
- */
+/* 文件职责：按定稿隧道角色预检并施工断面，临时缺列交由区块施工延后重试。 */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
 import java.util.Collections;
@@ -21,9 +17,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.SpanType;
@@ -63,14 +57,6 @@ public final class RoadTunnelBuilder {
     static final int WALL_OFFSET = 2;
     /** 隧道灯按站序间隔设置；该间隔并非严格世界格距离。 */
     static final int LANTERN_INTERVAL = 10;
-    /** 无采样或无地形时才用口部站数默认值；正常洞口长度按实际地形求解，避免短隧道全成露天沟。 */
-    static final int PORTAL_TRANSITION_SEGMENTS = 14;
-    /**
-     * 单个洞口段的站数上限，同时限制portalAdvance；更深山坡交由覆土判定，避免整片山体被当成洞口明挖。
-     */
-    static final int PORTAL_MAX_SEGMENTS = 32;
-    /** 保留最短喉口，避免隧道入口被直接封死。 */
-    static final int PORTAL_MIN_SEGMENTS = 1;
     /** 观景隧道与水下跨越共用壳层尺寸，保持截面衔接。 */
     static final int DOME_RADIUS = ScenicGlassShell.RADIUS;
     /** 实时读取净空以确定起拱高度，保证体积计划和落块一致。 */
@@ -193,17 +179,6 @@ public final class RoadTunnelBuilder {
             check = sectionSafe(world, road, section, state, halfOpen);
         }
         if (!check.safe()) {
-            if (!halfOpen && isContinuityOnlyFailure(check.reason())) {
-                LOGGER.info("【按连续洞身规则施工当前隧道站点】 " + "RoadWeaver tunnel forced continuous bore segment={} role={} reason={} center={},{}",
-                        segmentIndex,
-                        junction ? "JUNCTION" : (portal ? "PORTAL" : "SEALED"),
-                        check.reason(),
-                        segment == null || segment.middlePos() == null ? -1 : segment.middlePos().getX(),
-                        segment == null || segment.middlePos() == null ? -1 : segment.middlePos().getZ());
-                return new TunnelPlan(section.interior(), section.walls(), section.lantern(),
-                        segmentIndex % LANTERN_INTERVAL == 0, road,
-                        portal, junction, scenicWater, false, false);
-            }
             if (isHardProtectionFailure(check.reason())) {
                 if (!isHeadroomOnly(check.reason())) {
                     return protectedGapPlan(road, centers, span, segmentIndex,
@@ -240,72 +215,57 @@ public final class RoadTunnelBuilder {
         return proposed;
     }
 
+    /** 定稿角色决定洞身形式；逐列检查流体与保护，薄覆土不提前结束安全检查。 */
     static SafetyCheck sectionSafe(WorldGenLevel world, RoadData road, PlannedSection section, SpanState state, boolean halfOpen) {
-        try {
-            SafetyCheck roadbed = roadbedSafe(world, road, section);
-            if (!roadbed.safe()) return roadbed;
-            for (BlockPos column : section.interior()) {
-                if (!columnAvailableWithoutLoading(world, column)) {
-                    return SafetyCheck.failure("unavailable-loaded-column", column);
+        SafetyCheck roadbed = roadbedSafe(world, road, section);
+        if (!roadbed.safe()) return roadbed;
+        for (BlockPos column : section.interior()) {
+            if (!columnAvailableWithoutLoading(world, column)) {
+                throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
+            }
+            int terrain = TunnelReadTiming.terrain(world, column.getX(), column.getZ());
+            if (column.getY() < world.getMinBuildHeight()
+                    || column.getY() + roofOffset() >= world.getMaxBuildHeight()) {
+                return SafetyCheck.failure("invalid-section-height", column);
+            }
+            int fromDy = section.isRoadColumn(column) ? 0 : 1;
+            for (int dy = fromDy; dy <= roofOffset(); dy++) {
+                BlockPos volume = column.above(dy);
+                BlockState block = TunnelReadTiming.block(world, volume);
+                if (!block.getFluidState().isEmpty()
+                        && (halfOpen || !block.getFluidState().is(FluidTags.WATER))) {
+                    return SafetyCheck.failure("fluid-in-volume", volume);
                 }
-                int terrain = TunnelReadTiming.terrain(world, column.getX(), column.getZ());
-                // 覆土按实岩计算，水面的可行走高度会把无岩盖的海底洞误判为有覆土。
-
-                int rock = TunnelReadTiming.rock(world, column.getX(), column.getZ());
-                if (column.getY() < world.getMinBuildHeight()
-                        || column.getY() + roofOffset() >= world.getMaxBuildHeight()) {
-                    return SafetyCheck.failure("invalid-section-height", column);
-                }
-                if (!halfOpen && rock < column.getY() + minOverburden()) {
-                    return SafetyCheck.failure("insufficient-overburden", column);
-                }
-                int fromDy = section.isRoadColumn(column) ? 0 : 1;
-                for (int dy = fromDy; dy <= roofOffset(); dy++) {
-                    BlockPos volume = column.above(dy);
-                    BlockState block = TunnelReadTiming.block(world, volume);
-                    if (!block.getFluidState().isEmpty()
-                            && (halfOpen || !block.getFluidState().is(FluidTags.WATER))) {
-                        return SafetyCheck.failure("fluid-in-volume", volume);
-                    }
-                    if (isProtectedTunnelBlock(world, road, volume, block, state, terrain)) {
-                        // T-22 分级净空:洞顶层(dy>=3)的保护方块不阻断贯通 ——
-                        // apply() 只清空到保护块下方,dy=1..2 的空气层保留
-                        // ≥2 格通行净空,该列放弃人工顶板。dy<=2(通行空间内)
-                        // 的保护仍然拒绝,由逐站 PROTECTED_GAP 兜底。
-                        if (dy >= 3) continue;
-                        return SafetyCheck.failure("protected-block", volume);
-                    }
+                if (isProtectedTunnelBlock(world, road, volume, block, state, terrain)) {
+                    // T-22 分级净空:洞顶层(dy>=3)的保护方块不阻断贯通 ——
+                    // apply() 只清空到保护块下方,dy=1..2 的空气层保留
+                    // ≥2 格通行净空,该列放弃人工顶板。dy<=2(通行空间内)
+                    // 的保护仍然拒绝,由逐站 PROTECTED_GAP 兜底。
+                    if (dy >= 3) continue;
+                    return SafetyCheck.failure("protected-block", volume);
                 }
             }
-            for (BlockPos wall : section.walls()) {
-                if (!columnAvailableWithoutLoading(world, wall)) {
-                    return SafetyCheck.failure("unavailable-loaded-wall-column", wall);
-                }
-                int terrain = TunnelReadTiming.terrain(world, wall.getX(), wall.getZ());
-                int rock = TunnelReadTiming.rock(world, wall.getX(), wall.getZ());
-                if (wall.getY() < world.getMinBuildHeight()
-                        || wall.getY() + roofOffset() >= world.getMaxBuildHeight()) {
-                    return SafetyCheck.failure("invalid-wall-height", wall);
-                }
-                // 敞开断面的顶部由人工顶板承担，山侧有原岩立墙即可。
-                if (rock < wall.getY() + (halfOpen ? 1 : minOverburden())) {
-                    return SafetyCheck.failure("insufficient-wall-overburden", wall);
-                }
-                for (int dy = 0; dy <= roofOffset(); dy++) {
-                    BlockPos volume = wall.above(dy);
-                    BlockState block = TunnelReadTiming.block(world, volume);
-                    if (!block.getFluidState().isEmpty()
-                            && !block.getFluidState().is(FluidTags.WATER)) {
-                        return SafetyCheck.failure("fluid-in-wall-volume", volume);
-                    }
-                    // 洞壳处的硬保护逐体素跳过，保留洞内站点的可施工部分。
-
-                }
-            }
-            return SafetyCheck.success();
-        } catch (RuntimeException unavailableWorldgenColumn) {
-            return SafetyCheck.failure("unavailable-worldgen-column", section.lantern());
         }
+        for (BlockPos wall : section.walls()) {
+            if (!columnAvailableWithoutLoading(world, wall)) {
+                throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
+            }
+            if (wall.getY() < world.getMinBuildHeight()
+                    || wall.getY() + roofOffset() >= world.getMaxBuildHeight()) {
+                return SafetyCheck.failure("invalid-wall-height", wall);
+            }
+            for (int dy = 0; dy <= roofOffset(); dy++) {
+                BlockPos volume = wall.above(dy);
+                BlockState block = TunnelReadTiming.block(world, volume);
+                if (!block.getFluidState().isEmpty()
+                        && !block.getFluidState().is(FluidTags.WATER)) {
+                    return SafetyCheck.failure("fluid-in-wall-volume", volume);
+                }
+                // 洞壳处的硬保护逐体素跳过，保留洞内站点的可施工部分。
+
+            }
+        }
+        return SafetyCheck.success();
     }
 
     /** 在铺路器写入选定甲板后调用，避免壳层覆盖或悬离实际路面。 */
@@ -507,265 +467,6 @@ public final class RoadTunnelBuilder {
             }
         }
     }
-
-    /** 判断当前站点是否处于隧道开口段。 */
-    static boolean isPortalSection(List<BlockPos> centers, int[] profile, int segmentIndex) {
-        return false;
-    }
-
-    static boolean isTunnelEndpointPortal(List<BlockPos> centers,
-                                                  Span span,
-                                                  int segmentIndex) {
-        if (centers == null || centers.isEmpty() || span == null) return false;
-        int first = Math.min(span.start(), span.end());
-        int last = Math.max(span.start(), span.end());
-        if (segmentIndex != first && segmentIndex != last) return false;
-        return (first <= 0 && segmentIndex == first)
-                || (last >= centers.size() - 1 && segmentIndex == last);
-    }
-
-    /** 隧道跨度喉口保持开放，即使其位于山内也保留可进入口。 */
-    static boolean isSpanMouthSegment(PortalSplit split, Span span, int segmentIndex) {
-        if (split != null) {
-            return Math.abs(segmentIndex - split.spanFirst()) < split.portalStart()
-                    || Math.abs(segmentIndex - split.spanLast()) < split.portalEnd();
-        }
-        // 判定结果缺失（世界/span 异常）时退回历史口径：绝不因为缺地形把整段隧道改成洞身。
-        if (span == null) return false;
-        int first = Math.min(span.start(), span.end());
-        int last = Math.max(span.start(), span.end());
-        return Math.abs(segmentIndex - first) < PORTAL_TRANSITION_SEGMENTS
-                || Math.abs(segmentIndex - last) < PORTAL_TRANSITION_SEGMENTS;
-    }
-
-    // ── 0.9.064：洞口段长改按坡度推（本版唯一一处行为改动）────────────────────
-
-    /**
-     * 洞口段长唯一需要的地形输入：某一世界列的地表高度；拿不到（世界缺失 / 区块不可采样）就返回
-     * {@code null}。
-     *
-     * <p>两端段长使用生成器原始高度，因为区块已削坡或尚未加载时，施工世界的列高会变化。
-     * 当前区块的岩层、液体与建筑方块仍由落块预检读取。</p>
-     */
-    @FunctionalInterface
-    interface PortalTerrain {
-        Integer surfaceAt(int x, int z);
-    }
-
-    /**
-     * 一次洞口段长判定的结果。
-     *
-     * @param segments 洞口段长（站）
-     * @param reason   {@code null} = 按坡度推出来的；{@code no-sampler} / {@code no-terrain} = 退回兜底 14 站
-     */
-    record PortalAdvance(int segments, String reason) {
-        boolean fallback() { return reason != null; }
-
-        String logValue() { return reason == null ? "slope" : reason; }
-    }
-
-    /**
-     * 一个 span 的洞口判定结果（洞身两端对称处理）。
-     *
-     * <p>{@code openCutOnly = true} 表示洞身长度 ≤ 0 —— 判据判出了隧道，施工端却整段都是明挖。
-     * 这一档必须看得见：{@link #announcePortalSplit} 用 {@code WARN} 打 {@code span=} 与 {@code len=}。
-     */
-    record PortalSplit(int spanFirst,
-                       int spanLast,
-                       int stations,
-                       int portalStart,
-                       int portalEnd,
-                       int bodyStart,
-                       int bodyEnd,
-                       boolean openCutOnly,
-                       String reason) {
-
-        int bodyLength() { return bodyEnd - bodyStart + 1; }
-
-        /** {@code [TUNNEL-PORTAL]} 的完整一行（不含日志级别/时间前缀）。 */
-        String logLine() {
-            return "[TUNNEL-PORTAL] span=" + spanFirst + ".." + spanLast
-                    + " len=" + stations
-                    + " portalStart=" + portalStart
-                    + " portalEnd=" + portalEnd
-                    + " bodyStart=" + bodyStart
-                    + " bodyEnd=" + bodyEnd
-                    + " openCutOnly=" + openCutOnly
-                    + " reason=" + logValue();
-        }
-
-        /** 判出隧道但洞身为空时的那一行（必须 WARN）。 */
-        String openCutOnlyLine() {
-            return "[TUNNEL-PORTAL] openCutOnly=true span=" + spanFirst + ".." + spanLast
-                    + " len=" + stations
-                    + " portalStart=" + portalStart
-                    + " portalEnd=" + portalEnd
-                    + " bodyLen=" + bodyLength()
-                    + " reason=" + logValue();
-        }
-
-        private String logValue() { return reason == null ? "slope" : reason; }
-    }
-
-    /**
-     * 洞口段长（站）= 从洞身端点往外，地形还能以允许坡度开出引道的站数。
-     *
-     * <p>公式（本版唯一一处「按坡度推」的实现）：
-     * <pre>
-     *   depth    = max( 洞口站各路面列的地形高度 − 该列路面高度 )
-     *   rise/站  = RoadConstants.DEFAULT_SOFT_GRADE_LIMIT(0.08) × 站距(格)
-     *   segments = clamp( ceil(depth / rise/站), 1, 32 )
-     * </pre>
-     * 洞口埋得越深（山体在洞口抬得越陡）引道越长；平坦地形 {@code depth <= 0} ⇒ 1 站。
-     *
-     * <p><b>推</b>的：坡度取既有 {@code DEFAULT_SOFT_GRADE_LIMIT}（A* 开始付坡罚的坡度，引道再陡
-     * 就不会被选出来）；量纲与规划侧 {@code TunnelEnvelopeCriterion#evaluate} 的
-     * {@code requiredRampStations = ceil(promMax / (portalMaxGrade × stationSpacing))} 完全同口径。
-     * <b>拍</b>的：{@link #PORTAL_MAX_SEGMENTS} = 32（上限，防在山脚无限延伸）与
-     * {@link #PORTAL_MIN_SEGMENTS} = 1（洞口至少一站）。站距用<b>实测</b>相邻站距而不是名义 8 格 ——
-     * 坡度是「升 / 水平」，分母必须是真的水平距离。
-     *
-     * @param terrain           地形读取；{@code null} ⇒ 退回 14 站并记 {@code no-sampler}
-     * @param mouthRoad         洞口站的路面列（含路面高度）；空 ⇒ 退回 14 站并记 {@code no-terrain}
-     * @param stationStepBlocks 实测站距（格），非正数时用 {@link RoadConstants#DEFAULT_PATH_GRID_STEP}
-     */
-    static PortalAdvance portalAdvance(PortalTerrain terrain, List<BlockPos> mouthRoad,
-                                       double stationStepBlocks) {
-        if (terrain == null) {
-            return new PortalAdvance(PORTAL_TRANSITION_SEGMENTS, "no-sampler");
-        }
-        if (mouthRoad == null || mouthRoad.isEmpty()) {
-            return new PortalAdvance(PORTAL_TRANSITION_SEGMENTS, "no-terrain");
-        }
-        double step = stationStepBlocks > 1.0E-6D
-                ? stationStepBlocks
-                : Math.max(1, RoadConstants.DEFAULT_PATH_GRID_STEP);
-        int depth;
-        try {
-            depth = 0;
-            for (BlockPos column : mouthRoad) {
-                if (column == null) {
-                    return new PortalAdvance(PORTAL_TRANSITION_SEGMENTS, "no-terrain");
-                }
-                Integer surface = terrain.surfaceAt(column.getX(), column.getZ());
-                if (surface == null) {
-                    return new PortalAdvance(PORTAL_TRANSITION_SEGMENTS, "no-terrain");
-                }
-                depth = Math.max(depth, surface - column.getY());
-            }
-        } catch (RuntimeException unavailableTerrain) {
-            // 未加载列 / 世界生成边界上采样会抛：洞口段长退回历史值，绝不因此否掉整段隧道。
-            return new PortalAdvance(PORTAL_TRANSITION_SEGMENTS, "no-terrain");
-        }
-        if (depth <= 0) {
-            // 洞口站的路面已经在地表或地表之上：没有引道要挖，只要一站让路走进洞身。
-            return new PortalAdvance(PORTAL_MIN_SEGMENTS, null);
-        }
-        double risePerStation = RoadConstants.DEFAULT_SOFT_GRADE_LIMIT * step;
-        if (!(risePerStation > 0.0D)) {
-            return new PortalAdvance(PORTAL_MAX_SEGMENTS, null);
-        }
-        int needed = (int) Math.ceil(depth / risePerStation);
-        int segments = Math.max(PORTAL_MIN_SEGMENTS, Math.min(PORTAL_MAX_SEGMENTS, needed));
-        return new PortalAdvance(segments, null);
-    }
-
-    /** 把一个 span 两端的洞口站长折成洞身区间（两端对称处理；洞身为空即 openCutOnly）。 */
-    static PortalSplit portalSplit(int spanFirst, int spanLast, PortalAdvance start, PortalAdvance end) {
-        int first = Math.min(spanFirst, spanLast);
-        int last = Math.max(spanFirst, spanLast);
-        int stations = Math.max(1, last - first + 1);
-        PortalAdvance head = start == null ? new PortalAdvance(PORTAL_TRANSITION_SEGMENTS, "no-sampler") : start;
-        PortalAdvance tail = end == null ? new PortalAdvance(PORTAL_TRANSITION_SEGMENTS, "no-sampler") : end;
-        // 单端洞口段长不得超过整段站数（否则日志里的 portalStart 会比 span 本身还长）。
-        int portalStart = Math.max(PORTAL_MIN_SEGMENTS, Math.min(stations, head.segments()));
-        int portalEnd = Math.max(PORTAL_MIN_SEGMENTS, Math.min(stations, tail.segments()));
-        int bodyStart = first + portalStart;
-        int bodyEnd = last - portalEnd;
-        boolean openCutOnly = bodyEnd - bodyStart + 1 <= 0;
-        String reason = head.reason() != null ? head.reason() : tail.reason();
-        return new PortalSplit(first, last, stations, portalStart, portalEnd,
-                bodyStart, bodyEnd, openCutOnly, reason);
-    }
-
-    /** 判定一个 span 的洞口段长；地形拿不到时退回历史 14 站并记 reason。 */
-    static PortalSplit resolvePortalSplit(ServerLevel level, RoadData road, List<BlockPos> centers,
-                                          int[] profile, Span span) {
-        return resolvePortalSplit(basePortalTerrain(level), road, centers, profile, span);
-    }
-
-    static PortalSplit resolvePortalSplit(PortalTerrain terrain, RoadData road, List<BlockPos> centers,
-                                          int[] profile, Span span) {
-        if (span == null) return null;
-        int first = Math.min(span.start(), span.end());
-        int last = Math.max(span.start(), span.end());
-        PortalAdvance start;
-        PortalAdvance end;
-        try {
-            start = portalAdvance(terrain, mouthRoad(road, centers, profile, span, first),
-                    stationStep(centers, first, 1));
-            end = portalAdvance(terrain, mouthRoad(road, centers, profile, span, last),
-                    stationStep(centers, last, -1));
-        } catch (RuntimeException unavailableSpan) {
-            start = new PortalAdvance(PORTAL_TRANSITION_SEGMENTS, "no-terrain");
-            end = new PortalAdvance(PORTAL_TRANSITION_SEGMENTS, "no-terrain");
-        }
-        return portalSplit(first, last, start, end);
-    }
-
-    /** 从生成器取两端列高，回填顺序和远端区块是否已加载都不会影响输入。 */
-    private static PortalTerrain basePortalTerrain(ServerLevel level) {
-        if (level == null) return null;
-        var source = level.getChunkSource();
-        var generator = source.getGenerator();
-        var randomState = source.getGeneratorState().randomState();
-        return (x, z) -> generator.getBaseHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, level, randomState);
-    }
-
-    /** 洞口站的路面列（含路面高度）；取不到就返回 {@code null}（⇒ 退回 14 站）。 */
-    static List<BlockPos> mouthRoad(RoadData road, List<BlockPos> centers, int[] profile,
-                                            Span span, int station) {
-        if (road == null || road.roadSegmentList() == null) return null;
-        List<RoadSegmentPlacement> segments = road.roadSegmentList();
-        if (station < 0 || station >= segments.size()) return null;
-        PlannedSection mouth = plannedSection(segments.get(station), station, centers, profile, span.start());
-        return mouth == null ? null : mouth.road();
-    }
-
-    /** 实测站距（格）：洞口站与相邻内侧站的水平距离；取不到就用名义步长。 */
-    static double stationStep(List<BlockPos> centers, int station, int inward) {
-        if (centers == null) return RoadConstants.DEFAULT_PATH_GRID_STEP;
-        int other = station + inward;
-        if (station < 0 || station >= centers.size() || other < 0 || other >= centers.size()) {
-            return RoadConstants.DEFAULT_PATH_GRID_STEP;
-        }
-        BlockPos here = centers.get(station);
-        BlockPos next = centers.get(other);
-        if (here == null || next == null) return RoadConstants.DEFAULT_PATH_GRID_STEP;
-        double step = Math.hypot(here.getX() - next.getX(), here.getZ() - next.getZ());
-        return step > 1.0E-6D ? step : RoadConstants.DEFAULT_PATH_GRID_STEP;
-    }
-
-    /**
-     * 打日志并返回判定结果（每个 span 只调一次）。
-     *
-     * <p>{@code openCutOnly=true} 用 {@code WARN}：判据判出了隧道、施工端却整段明挖 —— 这是最需要
-     * 在日志里被看见的一档，{@code span=} 与 {@code len=} 必须同时出现，否则无法定位是哪条路。
-     */
-    static PortalSplit announcePortalSplit(PortalSplit split) {
-        if (split == null) return null;
-        LOGGER.info("【隧道洞口与洞身分段结果】 {}", split.logLine());
-        if (split.openCutOnly()) {
-            LOGGER.warn("【整段隧道仅作明挖，没有封闭洞身】 {}", split.openCutOnlyLine());
-        }
-        return split;
-    }
-
-    /** 洞内排水统计转交专用安全规则，避免门面重复维护计数。 */
-    static final AtomicLong DRIED_BORE_CELLS = new AtomicLong();
-    /** 壳层封水统计转交专用安全规则，避免两个实现口径分离。 */
-    static final AtomicLong SEALED_SHELL_CELLS = new AtomicLong();
-    static final int[][] BORE_SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 
     /** 仅读取当前区域地形；无世界或位置返回未知哨兵，不触发加载。 */
     static int terrainHeightAt(WorldGenLevel world, BlockPos pos) {

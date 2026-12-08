@@ -19,6 +19,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.opencl.RuntimeCoarseGpuBud
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 
 import java.util.concurrent.atomic.AtomicLong;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 /**
  * 单个粗采样地形瓦片采样器。
@@ -80,7 +81,7 @@ public final class CoarseTerrainTileSampler {
      * <p><b>代价</b>：每条带各提交一次 kernel、各占一份 scratch，
      * 总耗时可能上升。带数由 {@code performance.coarseHeightBandCount} 控制（默认 8，1 = 不分带）。</p>
      *
-     * @return 整块采样结果；被中断时返回 {@code null}（与旧行为一致，调用方按失败处理）。
+     * @return 完整瓦片的高度结果，后端无结果时返回 {@code null}；中断以取消异常向上传播。
      */
     private static int[] sampleHeightsBanded(CoarseHeightBatchSampler heightSampler,
                                              int minBlockX,
@@ -124,7 +125,7 @@ public final class CoarseTerrainTileSampler {
             int rowCount = Math.min(rowsPerBand, expandedHeight - firstRow);
             // 带间让路：把一次较长的不可打断区间切成 N 段（0.8.350 S1-A）。
             RuntimeLoadPolicy.beforeBackgroundUnit(false);
-            if (Thread.currentThread().isInterrupted()) return null;
+            TaskFailures.throwIfInterrupted();
             // 间隔闸在第一条带提交前计费一次；后续带背靠背提交、不再计费。
             if (band == 0 && billTileSubmit) {
                 RuntimeCoarseGpuBudget.awaitTileSubmitInterval();
@@ -146,6 +147,7 @@ public final class CoarseTerrainTileSampler {
         try {
             return ConfigService.get().performance().coarseHeightBandCount();
         } catch (Throwable ignored) {
+            TaskFailures.rethrowIfCancelledOrFatal(ignored);
             return 8;
         }
     }
@@ -187,7 +189,7 @@ public final class CoarseTerrainTileSampler {
 
             long biomeStartedAt = System.nanoTime();
             for (int ez = 0; ez < expandedHeight; ez++) {
-                if (Thread.currentThread().isInterrupted()) return null;
+                TaskFailures.throwIfInterrupted();
                 int sampleZ = key.minBlockZ() + (ez - haloSamples) * key.step();
                 for (int ex = 0; ex < expandedWidth; ex++) {
                     int sampleX = key.minBlockX() + (ex - haloSamples) * key.step();
@@ -223,6 +225,7 @@ public final class CoarseTerrainTileSampler {
             refreshTerrainColors(level, key, seaLevel, heights, oceanFloors, flags,
                     terrainArgb, sampledBiomes, sampleWidth, sampleHeight);
             TIMING_COLOR_NANOS.addAndGet(System.nanoTime() - colorStartedAt);
+            TaskFailures.throwIfInterrupted();
             TIMING_TILES.incrementAndGet();
             return new CoarseTerrainTile(key, seaLevel, sampleWidth, sampleHeight, heights, oceanFloors, flags, terrainArgb);
         }
@@ -248,7 +251,7 @@ public final class CoarseTerrainTileSampler {
             }
         }
         for (int z = 0; z < sampleHeight; z++) {
-            if (Thread.currentThread().isInterrupted()) return;
+            TaskFailures.throwIfInterrupted();
             for (int x = 0; x < sampleWidth; x++) {
                 int index = z * sampleWidth + x;
                 if (hasColumnWaterNearby(waterPrefix, prefixWidth,
@@ -271,7 +274,7 @@ public final class CoarseTerrainTileSampler {
                                              int sampleHeight) {
         int step = key.step();
         for (int z = 0; z < sampleHeight; z++) {
-            if (Thread.currentThread().isInterrupted()) return;
+            TaskFailures.throwIfInterrupted();
             int sampleZ = key.blockZAt(z);
             for (int x = 0; x < sampleWidth; x++) {
                 int sampleX = key.blockXAt(x);

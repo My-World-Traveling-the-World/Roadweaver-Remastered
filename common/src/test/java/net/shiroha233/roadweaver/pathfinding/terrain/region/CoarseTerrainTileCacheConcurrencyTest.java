@@ -142,7 +142,9 @@ final class CoarseTerrainTileCacheConcurrencyTest {
 
             CoarseTerrainTileCache.clearAll();
             releaseOwner.countDown();
-            assertNull(owner.get(5, TimeUnit.SECONDS));
+            var failure = org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> owner.get(5, TimeUnit.SECONDS));
+            org.junit.jupiter.api.Assertions.assertInstanceOf(java.util.concurrent.CancellationException.class, failure.getCause());
         } finally {
             releaseOwner.countDown();
             pool.shutdownNow();

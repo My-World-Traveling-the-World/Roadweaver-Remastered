@@ -14,6 +14,7 @@ generation -> route                        19
 generation -> search                       1
 generation -> structures                   1
 pathfinding -> config                      3
+pathfinding -> util                        3
 pathlogic -> api                           1
 pathlogic -> compat                        20
 pathlogic -> config                        2
@@ -26,7 +27,7 @@ pathlogic -> planning                      13
 pathlogic -> postprocess                   1
 pathlogic -> runtime                       2
 pathlogic -> util                          2
-pathlogic -> worldgen                      1
+pathlogic -> worldgen                      6
 persistence -> generation                  1
 persistence -> runtime                     1
 planning -> config                         2

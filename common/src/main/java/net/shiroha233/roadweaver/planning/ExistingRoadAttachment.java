@@ -9,6 +9,8 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -47,10 +49,18 @@ public final class ExistingRoadAttachment {
         try {
             roads = RoadShardStorage.queryRect(level, minX, minZ, maxX, maxZ);
         } catch (Throwable couldNotQuery) {
+            TaskFailures.rethrowIfCancelledOrFatal(couldNotQuery);
             LOGGER.debug("【既有道路挂接查询失败】 " + "RoadWeaver attachment query failed", couldNotQuery);
             return null;
         }
+        return find(original, maxRadius, roads);
+    }
+
+    /** 保留尚未接入的原端点，双端均可接入时选择较短的一段；方向沿用原连接。 */
+    static StructureConnection find(StructureConnection original, int maxRadius, List<RoadData> roads) {
         if (roads == null || roads.isEmpty()) return null;
+        BlockPos from = original.from();
+        BlockPos to = original.to();
 
         BlockPos bestFrom = null;
         int bestFromDist = Integer.MAX_VALUE;
@@ -61,7 +71,10 @@ public final class ExistingRoadAttachment {
             if (road == null) continue;
             List<RoadSegmentPlacement> segments = road.roadSegmentList();
             if (segments == null) continue;
-            for (RoadSegmentPlacement segment : segments) {
+            var mask = ConstructionSpanMasks.of(road, 0);
+            for (int i = 0; i < segments.size(); i++) {
+                if (mask.protectedGapAt(i) || mask.networkReuseAt(i)) continue;
+                RoadSegmentPlacement segment = segments.get(i);
                 if (segment == null) continue;
                 BlockPos station = segment.middlePos();
                 if (station == null) continue;
@@ -78,23 +91,22 @@ public final class ExistingRoadAttachment {
             }
         }
 
-        if (bestFrom == null && bestTo == null) return null;
-
-        boolean fromOnRoad = bestFromDist <= ON_ROAD_EPSILON;
-        boolean toOnRoad = bestToDist <= ON_ROAD_EPSILON;
-        BlockPos newFrom = fromOnRoad ? from : bestFrom;
-        BlockPos newTo = toOnRoad ? to : bestTo;
-        if (newFrom == null) newFrom = from;
-        if (newTo == null) newTo = to;
-        if (newFrom.equals(from) && newTo.equals(to)) return null;
-
-        int attachLength = horizontalDistance(newFrom, newTo);
-        if (!shouldAttach(bestFromDist, bestToDist, attachLength, horizontalDistance(from, to))) return null;
-
-        StructureConnection attached = new StructureConnection(newFrom, newTo, ConnectionStatus.PLANNED);
+        int originalLength = horizontalDistance(from, to);
+        StructureConnection attached = null;
+        if (bestFrom != null && bestFromDist > ON_ROAD_EPSILON
+                && shouldAttach(bestFromDist, bestToDist, bestFromDist, originalLength)) {
+            attached = new StructureConnection(from, bestFrom, ConnectionStatus.PLANNED);
+        }
+        if (bestTo != null && bestToDist > ON_ROAD_EPSILON
+                && shouldAttach(bestFromDist, bestToDist, bestToDist, originalLength)
+                && (attached == null || bestToDist < bestFromDist)) {
+            attached = new StructureConnection(bestTo, to, ConnectionStatus.PLANNED);
+        }
+        if (attached == null) return null;
+        int attachLength = horizontalDistance(attached.from(), attached.to());
         LOGGER.info("【失败连接尝试挂接既有道路】 " + "RoadWeaver attaching failed connection to existing road: {} -> {} becomes {} -> {} "
                         + "(fromDistance={} toDistance={} attachLength={})",
-                from, to, newFrom, newTo, bestFromDist, bestToDist, attachLength);
+                from, to, attached.from(), attached.to(), bestFromDist, bestToDist, attachLength);
         return attached;
     }
 

@@ -35,6 +35,27 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 public final class RoadCutGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 1000)
+    public void refreshingTheSamePathRebuildsAnEvictedSnapshot(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(-1024, 0, 1024);
+        var connection = new StructureConnection(origin, origin.east(2), ConnectionStatus.PLANNED);
+        var path = List.of(origin, origin.east(), origin.east(2));
+        var future = java.util.concurrent.CompletableFuture.runAsync(() -> {
+            net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps.refreshPlanningSnapshot(level, connection, path);
+            var first = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
+            WorldgenAvoidance.discardPlanningSnapshot(level, connection);
+            net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps.refreshPlanningSnapshot(level, connection, path);
+            var rebuilt = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
+            if (first == rebuilt) throw new AssertionError("淘汰后必须重建真实快照");
+        });
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(future.isDone(), "等待淘汰后的走廊重建"))
+                .thenExecute(() -> {
+                    try { future.join(); }
+                    finally { WorldgenAvoidance.discardPlanningSnapshot(level, connection); }
+                }).thenSucceed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 100)
     public void localSpliceUsesItsOriginalRoadSnapshot(GameTestHelper helper) {
         var level = helper.getLevel();

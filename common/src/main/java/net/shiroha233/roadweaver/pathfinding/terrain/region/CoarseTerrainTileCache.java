@@ -29,7 +29,7 @@ public final class CoarseTerrainTileCache {
     private static final int MEMORY_CAPACITY = RoadConstants.COARSE_TERRAIN_TILE_CACHE_MAX_ENTRIES;
     private static final int MEMORY_SHARD_COUNT = 16;
     private static final int DEFAULT_IN_FLIGHT_TIMEOUT_MS = 3_000;
-    private static ConcurrentHashMap<CoarseTerrainTileKey, CompletableFuture<CoarseTerrainTile>> IN_FLIGHT =
+    private static volatile ConcurrentHashMap<CoarseTerrainTileKey, CompletableFuture<CoarseTerrainTile>> IN_FLIGHT =
             new ConcurrentHashMap<>();
     private static volatile LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile>[] MEMORY_SHARDS =
             createMemoryShards();
@@ -122,9 +122,10 @@ public final class CoarseTerrainTileCache {
             return loaded;
         } catch (CancellationException cancelled) {
             future.completeExceptionally(cancelled);
-            return null;
+            throw cancelled;
         } catch (Throwable t) {
             future.completeExceptionally(t);
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             LOGGER.warn("加载粗采样地形瓦片失败 tile=[{},{}]", key.tileX(), key.tileZ(), t);
             return null;
         } finally {
@@ -148,8 +149,9 @@ public final class CoarseTerrainTileCache {
             return new AwaitResult(AwaitOutcome.FAILED, null);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            return new AwaitResult(AwaitOutcome.FAILED, null);
+            throw new CancellationException("等待粗采样瓦片时被中断");
         } catch (Throwable failed) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failed);
             // 加载异常沿用未命中契约，允许调用方后续重试。
 
             return new AwaitResult(AwaitOutcome.FAILED, null);
@@ -228,6 +230,7 @@ public final class CoarseTerrainTileCache {
     }
 
     private static void ensureCurrentGeneration(long generation) {
+        net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
         if (CACHE_GENERATION.get() != generation) {
             throw new CancellationException("Coarse terrain cache generation changed");
         }

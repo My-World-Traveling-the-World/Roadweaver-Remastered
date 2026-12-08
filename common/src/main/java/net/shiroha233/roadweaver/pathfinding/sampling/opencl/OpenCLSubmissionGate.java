@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.pathfinding.sampling.opencl;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats;
 
 import java.util.concurrent.locks.Condition;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
@@ -50,6 +51,9 @@ final class OpenCLSubmissionGate {
     }
 
     private void acquire(OpenCLSubmissionPriority priority) {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new CancellationException("提交OpenCL任务前已被中断");
+        }
         boolean accurate = priority == OpenCLSubmissionPriority.ACCURATE;
         lock.lock();
         try {
@@ -68,7 +72,9 @@ final class OpenCLSubmissionGate {
                     }
                     available.signalAll();
                     Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Interrupted while waiting for the OpenCL device", interrupted);
+                    var cancelled = new CancellationException("等待OpenCL设备时被中断");
+                    cancelled.initCause(interrupted);
+                    throw cancelled;
                 }
                 if (closed) {
                     if (accurate) {

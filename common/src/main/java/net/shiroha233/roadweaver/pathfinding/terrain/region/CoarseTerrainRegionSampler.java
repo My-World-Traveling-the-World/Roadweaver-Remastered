@@ -8,6 +8,8 @@ import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import net.shiroha233.roadweaver.util.TaskFailures;
+import java.util.concurrent.CancellationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -91,7 +93,7 @@ public final class CoarseTerrainRegionSampler {
         // 稀疏视图的实际采样进度按瓦片记账，矩形只作为坐标边界。
         progressSink.onPlan(keys.size(), corridors.isEmpty() || keys.isEmpty() ? bounds.sampleCount()
                 : (long) keys.size() * expandedSamplesPerTile(keys.getFirst().tileSizeChunks(), bounds.step()));
-        logRegionLoad(bounds, keys.size(), keys.getFirst().tileSizeChunks(), initialGeneration);
+        logRegionLoad(bounds, keys.size(), tileChunks, initialGeneration);
 
         CoarseTerrainTileCache.TimingSnapshot timingBefore = CoarseTerrainTileCache.timingSnapshot();
         CoarseTerrainTileSampler.TimingSnapshot samplerTimingBefore = CoarseTerrainTileSampler.timingSnapshot();
@@ -296,9 +298,9 @@ public final class CoarseTerrainRegionSampler {
         boolean initialGeneration = InitialGenManager.isActive()
                 || RuntimeLoadPolicy.isChunkyPreflightActive();
         for (CoarseTerrainTileKey key : keys) {
-            if (Thread.currentThread().isInterrupted()) return out;
+            TaskFailures.throwIfInterrupted();
             RuntimeLoadPolicy.beforeBackgroundUnit(initialGeneration);
-            if (Thread.currentThread().isInterrupted()) return out;
+            TaskFailures.throwIfInterrupted();
             CoarseTerrainTile tile = CoarseTerrainTileCache.getOrLoad(level, key);
             if (tile != null) {
                 out.put(key, tile);
@@ -318,48 +320,51 @@ public final class CoarseTerrainRegionSampler {
         int submitted = 0;
         int completed = 0;
         int window = Math.min(parallelism, keys.size());
+        List<Future<TileLoadResult>> pending = new ArrayList<>(keys.size());
         boolean initialGeneration = InitialGenManager.isActive()
                 || RuntimeLoadPolicy.isChunkyPreflightActive();
-        while (submitted < window) {
-            RuntimeLoadPolicy.beforeBackgroundUnit(initialGeneration);
-            if (Thread.currentThread().isInterrupted()) return out;
-            submitLoad(completion, level, keys.get(submitted++), initialGeneration);
-        }
-
-        while (completed < keys.size()) {
-            if (Thread.currentThread().isInterrupted()) return out;
-            try {
+        try {
+            while (submitted < window) {
+                RuntimeLoadPolicy.beforeBackgroundUnit(initialGeneration);
+                TaskFailures.throwIfInterrupted();
+                pending.add(submitLoad(completion, level, keys.get(submitted++), initialGeneration));
+            }
+            while (completed < keys.size()) {
+                TaskFailures.throwIfInterrupted();
                 Future<TileLoadResult> future = completion.take();
                 TileLoadResult result = future.get();
                 if (result != null && result.tile() != null) {
                     out.put(result.key(), result.tile());
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return out;
-            } catch (ExecutionException ignored) {
-            } finally {
                 completed++;
                 progress.onTileCompleted(completed, keys.size());
                 if (submitted < keys.size()) {
                     RuntimeLoadPolicy.beforeBackgroundUnit(initialGeneration);
-                    if (Thread.currentThread().isInterrupted()) return out;
-                    submitLoad(completion, level, keys.get(submitted++), initialGeneration);
+                    TaskFailures.throwIfInterrupted();
+                    pending.add(submitLoad(completion, level, keys.get(submitted++), initialGeneration));
                 }
             }
+            return out;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException("等待粗采样区域时被中断");
+        } catch (ExecutionException failed) {
+            TaskFailures.rethrowIfCancelledOrFatal(failed);
+            throw new IllegalStateException("粗采样区域中的瓦片加载失败", TaskFailures.unwrap(failed));
+        } finally {
+            for (var future : pending) if (!future.isDone()) future.cancel(true);
         }
-        return out;
     }
 
-    private static void submitLoad(ExecutorCompletionService<TileLoadResult> completion,
+    private static Future<TileLoadResult> submitLoad(ExecutorCompletionService<TileLoadResult> completion,
                                    ServerLevel level,
                                    CoarseTerrainTileKey key,
                                    boolean initialGeneration) {
-        completion.submit(() -> {
+        return completion.submit(() -> {
             boolean acquired = RuntimeLoadPolicy.acquireCoarseUnit(initialGeneration);
             if (!acquired) return new TileLoadResult(key, null);
             try {
-                if (Thread.currentThread().isInterrupted()) return new TileLoadResult(key, null);
+                TaskFailures.throwIfInterrupted();
                 return new TileLoadResult(key, CoarseTerrainTileCache.getOrLoad(level, key));
             } finally {
                 RuntimeLoadPolicy.releaseCoarseUnit(initialGeneration);

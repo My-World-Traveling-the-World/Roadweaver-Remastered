@@ -9,6 +9,11 @@ import java.util.concurrent.ExecutionException;
 public final class TaskFailures {
     private TaskFailures() {}
 
+    /** 取消检查保留中断标记，调用方不可把未完成结果当作正常数据发布。 */
+    public static void throwIfInterrupted() {
+        if (Thread.currentThread().isInterrupted()) throw new CancellationException("道路任务被中断");
+    }
+
     public static Throwable unwrap(Throwable failure) {
         while ((failure instanceof CompletionException || failure instanceof ExecutionException)
                 && failure.getCause() != null) {

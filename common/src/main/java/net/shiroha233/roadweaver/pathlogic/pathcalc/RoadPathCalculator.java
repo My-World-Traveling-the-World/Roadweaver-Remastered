@@ -40,7 +40,6 @@ import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.Arrays;
 import java.util.function.Function;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps.*;
@@ -922,10 +921,6 @@ public final class RoadPathCalculator {
                                   StructureConnection ownerConnection) {}
 
     /** 相同连接且路径未变时复用已完成快照Future，避免每次等待重新预测结构。 */
-    record SnapshotWaitEntry(int pathFingerprint, CompletableFuture<Void> future) {}
-
-    static final java.util.concurrent.ConcurrentHashMap<PlannedPathKey, SnapshotWaitEntry>
-            SNAPSHOT_WAIT_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     public record PathCalculationResult(List<RoadSegmentPlacement> segments, PathTerrainField terrain) {
         public static PathCalculationResult failure() {

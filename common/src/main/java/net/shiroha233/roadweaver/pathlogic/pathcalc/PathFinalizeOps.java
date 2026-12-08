@@ -17,7 +17,6 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -489,23 +488,10 @@ public final class PathFinalizeOps {
                                                 List<BlockPos> path) {
         long startedAt = System.nanoTime();
         try {
-            PlannedPathKey key = PlannedPathKey.of(connection);
-            int fingerprint = pathFingerprint(path);
-            SnapshotWaitEntry cached = SNAPSHOT_WAIT_CACHE.get(key);
-            if (cached != null && cached.pathFingerprint() == fingerprint
-                    && cached.future().isDone() && !cached.future().isCompletedExceptionally()) {
-                // 同连接、相同路径且快照已准备时复用采样结果。
-
-                return;
-            }
+            // 真实快照按世界和走廊覆盖范围复用，淘汰后由同一入口重建。
             InitialGenerationProgressTracker.reportRoadTaskWaiting("STRUCTURE_SNAPSHOT_FUTURE");
             CompletableFuture<Void> future =
                     ensurePlanningSnapshotForPathAsync(level, connection, path);
-            future.whenComplete((ignored, failure) -> {
-                if (failure == null) {
-                    SNAPSHOT_WAIT_CACHE.put(key, new SnapshotWaitEntry(fingerprint, future));
-                }
-            });
             awaitPlanningSnapshot(future, level.getServer());
         } finally {
             InitialGenerationProgressTracker.advanceCurrentRoadTask(370, "road_structure_snapshot_ready");

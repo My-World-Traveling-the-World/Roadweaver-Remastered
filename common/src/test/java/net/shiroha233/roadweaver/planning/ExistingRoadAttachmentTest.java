@@ -1,6 +1,17 @@
 package net.shiroha233.roadweaver.planning;
 
 import org.junit.jupiter.api.Test;
+import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -13,6 +24,62 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 本类把「什么情况下值得改接」逐条钉住，防止以后调参把边界搞坏。</p>
  */
 class ExistingRoadAttachmentTest {
+
+    @Test
+    void preservesTheIsolatedEndpointInBothDirections() {
+        var orphan = new BlockPos(0, 64, 64);
+        var connected = new BlockPos(256, 64, 0);
+        var anchor = new BlockPos(0, 64, 0);
+        var roads = List.of(road(List.of(anchor, connected), List.of()));
+        var forward = ExistingRoadAttachment.find(connection(orphan, connected), 128, roads);
+        assertNotNull(forward);
+        assertEquals(orphan, forward.from());
+        assertEquals(anchor, forward.to());
+        var reverse = ExistingRoadAttachment.find(connection(connected, orphan), 128, roads);
+        assertNotNull(reverse);
+        assertEquals(anchor, reverse.from());
+        assertEquals(orphan, reverse.to());
+    }
+
+    @Test
+    void twoIsolatedEndpointsKeepTheEndpointWithTheShorterUsableAccess() {
+        var from = new BlockPos(0, 64, 80);
+        var to = new BlockPos(256, 64, 48);
+        var anchor = new BlockPos(256, 64, 0);
+        var selected = ExistingRoadAttachment.find(connection(from, to), 128,
+                List.of(road(List.of(new BlockPos(0, 64, 0), anchor), List.of())));
+        assertNotNull(selected);
+        assertEquals(anchor, selected.from());
+        assertEquals(to, selected.to());
+    }
+
+    @Test
+    void doesNotReplaceTwoAlreadyConnectedEndpoints() {
+        var a = new BlockPos(0, 64, 0);
+        var b = new BlockPos(256, 64, 0);
+        assertNull(ExistingRoadAttachment.find(connection(a, b), 128,
+                List.of(road(List.of(a, b), List.of()))));
+    }
+
+    @Test
+    void unavailableAndBorrowedStationsCannotServeAsPhysicalAnchors() {
+        for (var type : List.of(SpanType.PROTECTED_GAP, SpanType.NETWORK_REUSE)) {
+            var a = new BlockPos(0, 64, 0);
+            var b = new BlockPos(256, 64, 0);
+            assertNull(ExistingRoadAttachment.find(connection(a.south(64), b.south(64)), 128,
+                    List.of(road(List.of(a, b), List.of(new RoadSpan(a, b, type))))));
+        }
+    }
+
+    private static StructureConnection connection(BlockPos a, BlockPos b) {
+        return new StructureConnection(a, b, ConnectionStatus.FAILED);
+    }
+
+    private static RoadData road(List<BlockPos> centers, List<RoadSpan> spans) {
+        return new RoadData(3, 0, List.of(), List.of(),
+                centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList(),
+                spans, centers.stream().map(BlockPos::getY).toList(), 1, 2);
+    }
 
     private static final int NEVER = Integer.MAX_VALUE;   // 搜索半径内没有道路站点
 
