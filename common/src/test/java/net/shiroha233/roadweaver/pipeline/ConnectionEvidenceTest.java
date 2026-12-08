@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ConnectionEvidenceTest {
     @Test
     void selectedAndAlternativeEvidenceUsesRealEndpointsAndLeavesTopologyUnchanged() {
-        var pipeline = new RoadPipeline(metric(), null);
+        var pipeline = new RoadPipeline(metric());
         var nodes = nodes();
         var expected = pipeline.planTopology(nodes);
         List<RoadPipeline.ConnectionEvidence> events = new ArrayList<>();
@@ -31,7 +31,7 @@ class ConnectionEvidenceTest {
 
     @Test
     void throwingObserverCannotTriggerFallbackOrChangeSelectedEdges() {
-        var pipeline = new RoadPipeline(metric(), null);
+        var pipeline = new RoadPipeline(metric());
         int[] calls = {0};
         var expected = pipeline.planTopology(nodes());
         var actual = pipeline.planTopologyWithShadow(nodes(), 0, null, (x, z) -> 0, e -> {

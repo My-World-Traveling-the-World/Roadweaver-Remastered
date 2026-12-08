@@ -1,7 +1,7 @@
 /* 文件职责：使用真实 READY 文件核验原格式、指纹与重开，避免仅测试内存集合。 */
 package net.shiroha233.roadweaver.planning;
 
-import net.shiroha233.roadweaver.persistence.files.FileStorageIO;
+import net.shiroha233.roadweaver.util.FileStorageIO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;

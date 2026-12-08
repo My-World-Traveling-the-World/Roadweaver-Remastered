@@ -1,6 +1,8 @@
 /* 文件职责：持久化结构位置、来源和道路连接状态。 */
 package net.shiroha233.roadweaver.persistence.files;
 
+import net.shiroha233.roadweaver.util.FileStorageIO;
+
 import static net.shiroha233.roadweaver.persistence.files.StoredStructureConnections.mergeConnections;
 import static net.shiroha233.roadweaver.persistence.files.StoredStructureConnections.normalizeConnections;
 import static net.shiroha233.roadweaver.persistence.files.StoredStructureConnections.validConnection;
@@ -20,7 +22,7 @@ import net.minecraft.server.level.ServerLevel;
 
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureLocationData;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import org.slf4j.Logger;

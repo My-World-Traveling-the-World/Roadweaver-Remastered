@@ -1,5 +1,5 @@
 /* 文件职责：钉住 AvoidanceObstacleField 的采样步长语义 —— 尤其「只在采样点调判据」。 */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import net.minecraft.core.BlockPos;
 
@@ -88,6 +88,8 @@ class AvoidanceObstacleFieldStepTest {
         assertTrue(field.impassable(10, 11), "吸附半径内仍不可通行");
         assertFalse(field.impassable(0, 0), "另一个采样点不受影响");
         assertFalse(field.impassable(16, 16), "最后一个采样点不受影响");
+        assertTrue(field.potential(16, 16) < field.potential(8, 8),
+                "范围内软势须按采样下标查询，不能把步长放大后的坐标当作界外点");
     }
 
     @Test

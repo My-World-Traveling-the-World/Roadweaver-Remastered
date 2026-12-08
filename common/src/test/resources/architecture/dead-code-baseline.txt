@@ -1,57 +1,15 @@
-# 死代码基线（ratchet：**四组都只许缩小，不许新增**）
-#
-# ★ 2026-11-13 口径大修（两个真问题）：
-#
-# 1) 统计引用时**剥离注释与 javadoc**。旧口径把 `{@link Foo}` 也算「有人用」，
-#    导致 10 个类型靠 javadoc 维持活着，其中 4 个连测试都不引用：
-#      InitialRoadConstructionService / Records /
-#      RiverReadinessBroadcast / TwoStagePathfindingManager
-#
-# 2) 旧基线把 3 个**公开 API 门面**判成「[A] 真死代码，可以删」：
-#      CruiseSignalsApi / PlanningReadinessApi / StructureReservationApi
-#    它们都在 api/incoming/，是**别的 mod 调我们的入口**（CruiseSignalsApi 的注释原文：
-#    「消费方（区块预生成侧）用这几个方法，不再反射」）。零引用是设计如此 ——
-#    真删了会让下游 mod 编译失败或运行崩溃。现在单独归入 [D] 对外契约，禁止删。
-#
-# 四组的区别：
-#   [A] 真死代码     生产与测试都零引用。删掉即可，删完把这行也删了。
-#   [B] 平台实现     Architectury @ExpectPlatform 的 Fabric 侧实现。删了直接崩。
-#                    守卫会**自动校验**：类名须是 XxxImpl 且主类 Xxx 里真声明了
-#                    @ExpectPlatform。不符合的判为「藏匿」，直接红。
-#   [C] 测试孤岛     生产零引用、只有测试在用。要么接进生产，要么连测试一起删。
-#   （生产零引用 + 测试有引用 = 待办：接线，或连测试一起删）
-#   （2026-11-13：ConfigKeyTable 已接进生产 —— ConfigScreenFactoryImpl 打开界面时
-#     用 ConfigKeyTable.all() / byCategory() 打一行元数据自证日志，不再是孤岛。）
-#   （2026-11-13：AbRunner 也接进生产了 —— AbObservingPathfinder 在 AB 模式下
-#     用它的四项中立度量出报告，不再是孤岛。）
-#   （2026-11-13：BandRouteSolver 同样接进生产 —— BandPathfinder 现在委托它
-#     求解单条路线，消除「AB 观测用的算法 ≠ 生产用的算法」的漂移隐患。）
-#   （2026-11-13：RoadPipeline 也接进生产 —— 新增 planningAlgorithm=PIPELINE，
-#     由 PipelinePlanner 用它做测地距离的 MST。出厂默认仍是 RNG。）
-#   [D] 对外契约     api / api-fabric 模块里的公共类型。零引用是正常的 ——
-#                    它们的存在意义就是给外部 mod 调用，不是给我们自己用。
-
-# ── [A] 真死代码（可以删）────────────────────────────────
-（2026-11-15：本组 18 个类已全部物理删除，见下）
-
-# ── [B] 平台实现（禁止删；守卫自动校验它真的是平台实现）──────────
-ClientNetBridgeImpl                    # fabric/src/main/java/net/shiroha233/roadweaver/network/fabric/ClientNetBridgeImpl.java
+# 零直接引用类型的分类基线。只记录当前主仓维护的类型。
+# -- [A] 生产与测试均无引用
+# -- [B] Architectury平台实现，由对应ExpectPlatform入口加载
+ClientNetBridgeImpl                    # fabric/src/main/java/net/shiroha233/roadweaver/client/network/fabric/ClientNetBridgeImpl.java
 MapAccessPlatformBridgeImpl            # fabric/src/main/java/net/shiroha233/roadweaver/map/permission/fabric/MapAccessPlatformBridgeImpl.java
 OpenMapKeyTextBridgeImpl               # fabric/src/main/java/net/shiroha233/roadweaver/client/loading/fabric/OpenMapKeyTextBridgeImpl.java
 RouteKeysBridgeImpl                    # fabric/src/main/java/net/shiroha233/roadweaver/client/route/editor/fabric/RouteKeysBridgeImpl.java
 RouteWorldRendererBridgeImpl           # fabric/src/main/java/net/shiroha233/roadweaver/client/route/editor/fabric/RouteWorldRendererBridgeImpl.java
 ServerMapPatchBridgeImpl               # fabric/src/main/java/net/shiroha233/roadweaver/network/fabric/ServerMapPatchBridgeImpl.java
 WorldDataProviderImpl                  # fabric/src/main/java/net/shiroha233/roadweaver/persistence/fabric/WorldDataProviderImpl.java
-
-# ── [C] 测试孤岛（接线，或连测试一起删）────────────────────
-
-# ── [D] 对外契约（禁止删：删了会让下游 mod 崩）────────────────
-CruiseSignalsApi                       # api/src/main/java/net/shiroha233/roadweaver/api/incoming/CruiseSignalsApi.java   测试引用 0 次
-PlanningReadinessApi                   # api/src/main/java/net/shiroha233/roadweaver/api/incoming/PlanningReadinessApi.java   测试引用 0 次
-RiverReadinessBroadcast                # api/src/main/java/net/shiroha233/roadweaver/api/outgoing/RiverReadinessBroadcast.java   测试引用 0 次
-StructureReservationApi                # api/src/main/java/net/shiroha233/roadweaver/api/incoming/StructureReservationApi.java   测试引用 2 次
-
-# ── [E] 测试夹具（生产零引用 + 测试有引用，长期保留）──────────
-# 这一组不是「待办」也不是「可以删」：它存在的意义就是给测试当夹具。
-# 守卫要求每个成员都必须真的有测试引用（连测试都不用的，那是 [A] 真死代码）。
-AvoidanceObstacleField                 # common/src/main/java/net/shiroha233/roadweaver/bridge/AvoidanceObstacleField.java   测试引用 6 次
+# -- [C] 仅测试引用的生产类型
+# -- [D] 主仓独立公开契约
+# 独立plaincraft-worldgen-api不在本仓扫描范围，接口继续兼容。
+# -- [E] 测试夹具
+# 夹具已迁入src/test，生产源集无需为其保留分类豁免。

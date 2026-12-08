@@ -3,7 +3,7 @@ package net.shiroha233.roadweaver.planning;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 
 /**
  * 路径规划相关的工具方法集合

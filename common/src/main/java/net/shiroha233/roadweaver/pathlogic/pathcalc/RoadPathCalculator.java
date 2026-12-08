@@ -18,7 +18,7 @@ import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.OrdinaryFillPreflight;
@@ -115,7 +115,7 @@ public final class RoadPathCalculator {
     static final int REBUILD_MAX_CENTER_STEP = 2;
     /** 0.8.324：未平滑版本最多允许比平滑版本长多少倍（超过就保留平滑版）。 */
     static final double UNSMOOTHED_MAX_LENGTH_RATIO = 1.15D;
-    static final ConcurrentHashMap<net.shiroha233.roadweaver.planning.path.PlannedPathKey, BlockPos>
+    static final ConcurrentHashMap<net.shiroha233.roadweaver.core.model.PlannedPathKey, BlockPos>
             CONSTRUCTION_CONFLICT_HINTS = new ConcurrentHashMap<>();
 
     record ConstructionContinuity(boolean requiresRepair,
@@ -404,7 +404,7 @@ public final class RoadPathCalculator {
                             reroutedRoad, level, cache);
                     if (!reroutedContinuity.requiresRepair()) {
                         CONSTRUCTION_CONFLICT_HINTS.remove(
-                                net.shiroha233.roadweaver.planning.path.PlannedPathKey.of(connection));
+                                net.shiroha233.roadweaver.core.model.PlannedPathKey.of(connection));
                         LOGGER.info("【施工前高度绕行已接受】 " + "RoadWeaver accepted pre-construction height reroute "
                                         + "maxFillDepth={} maxCutDepth={} conflictSegment={}",
                                 continuity.maxFillDepth(), continuity.maxCutDepth(), continuity.conflictSegment());
@@ -474,7 +474,7 @@ public final class RoadPathCalculator {
             if (continuity.requiresRepair()) {
                 if (isBuildableContinuity(continuity)) {
                     CONSTRUCTION_CONFLICT_HINTS.remove(
-                            net.shiroha233.roadweaver.planning.path.PlannedPathKey.of(connection));
+                            net.shiroha233.roadweaver.core.model.PlannedPathKey.of(connection));
                     BlockPos bConflict = conflictPosition(road, continuity.conflictSegment());
                     LOGGER.info("【已接受可施工的局部中心纵坡】 " + "RoadWeaver accepted buildable local centre grade owners={} -> {} "
                                     + "maxCutDepth={} maxFillDepth={} conflictSegment={} conflictPos=({},{})",
@@ -543,7 +543,7 @@ public final class RoadPathCalculator {
         if (repairedContinuity.requiresRepair()) {
             if (isBuildableContinuity(repairedContinuity)) {
                 CONSTRUCTION_CONFLICT_HINTS.remove(
-                        net.shiroha233.roadweaver.planning.path.PlannedPathKey.of(connection));
+                        net.shiroha233.roadweaver.core.model.PlannedPathKey.of(connection));
                 BlockPos bConflict = conflictPosition(road, repairedContinuity.conflictSegment());
                 LOGGER.info("【剩余局部中心纵坡可施工，接受该修复】 " + "RoadWeaver accepted buildable residual local centre grade owners={} -> {} "
                                 + "maxCutDepth={} maxFillDepth={} conflictSegment={} conflictPos=({},{}) nodes={} -> {}",
@@ -569,7 +569,7 @@ public final class RoadPathCalculator {
             return null;
         }
         CONSTRUCTION_CONFLICT_HINTS.remove(
-                net.shiroha233.roadweaver.planning.path.PlannedPathKey.of(connection));
+                net.shiroha233.roadweaver.core.model.PlannedPathKey.of(connection));
         LOGGER.info("【局部连续性和高度修复已接受】 " + "RoadWeaver accepted local continuity/height repair owners={} -> {} nodes={} -> {}",
                 road.ownerA2dKey(), road.ownerB2dKey(), road.roadSegmentList().size(), rebuilt.size());
         return candidate;
@@ -610,7 +610,7 @@ public final class RoadPathCalculator {
     public static void recordConstructionConflictHint(StructureConnection connection, BlockPos position) {
         if (connection == null || position == null) return;
         CONSTRUCTION_CONFLICT_HINTS.put(
-                net.shiroha233.roadweaver.planning.path.PlannedPathKey.of(connection), position);
+                net.shiroha233.roadweaver.core.model.PlannedPathKey.of(connection), position);
     }
 
     static RoadData rebuildRoadDataFromProfileInternal(RoadData road,
@@ -647,7 +647,7 @@ public final class RoadPathCalculator {
     public static BlockPos consumeConstructionConflictHint(StructureConnection connection) {
         if (connection == null) return null;
         return CONSTRUCTION_CONFLICT_HINTS.remove(
-                net.shiroha233.roadweaver.planning.path.PlannedPathKey.of(connection));
+                net.shiroha233.roadweaver.core.model.PlannedPathKey.of(connection));
     }
 
     public static void clearRuntimeHints() {
@@ -816,7 +816,7 @@ public final class RoadPathCalculator {
             BlockPos conflict = road.roadSegmentList().get(conflictSegment).middlePos();
             if (conflict != null) {
                 CONSTRUCTION_CONFLICT_HINTS.put(
-                        net.shiroha233.roadweaver.planning.path.PlannedPathKey.of(
+                        net.shiroha233.roadweaver.core.model.PlannedPathKey.of(
                                 net.shiroha233.roadweaver.planning.PlanningUtils.posFrom2dKey(road.ownerA2dKey()),
                                 net.shiroha233.roadweaver.planning.PlanningUtils.posFrom2dKey(road.ownerB2dKey())),
                         conflict);

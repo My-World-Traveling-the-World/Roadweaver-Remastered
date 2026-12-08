@@ -1,5 +1,5 @@
 /* 文件职责：客户端网络桥接。 */
-package net.shiroha233.roadweaver.network;
+package net.shiroha233.roadweaver.client.network;
 
 import dev.architectury.injectables.annotations.ExpectPlatform;
 import net.minecraft.resources.ResourceLocation;

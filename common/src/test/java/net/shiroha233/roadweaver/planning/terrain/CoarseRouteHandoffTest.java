@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.shiroha233.roadweaver.bridge.BandPathfinder;
+import net.shiroha233.roadweaver.solverbridge.BandPathfinder;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;

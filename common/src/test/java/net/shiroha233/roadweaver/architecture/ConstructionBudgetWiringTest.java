@@ -1,5 +1,7 @@
 /* 文件职责：预算生产接线不能只剩离线端口或注释。 */
 package net.shiroha233.roadweaver.architecture;
+
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 import com.sun.source.tree.*;
 import com.sun.source.util.*;
 import javax.tools.ToolProvider;
@@ -36,7 +38,7 @@ class ConstructionBudgetWiringTest {
         assertTrue(body.contains("nearby.getInt(pair)"),"不能计算候选后仍忽略索引输出");
     }
     @Test void roadConstructionUsesReadOnlySpanMasksAndKeepsMutableHeightAndBridgeCopies() throws Exception {
-        var bodies=methods("pathlogic/PathFeature.java").get("processRoadSlice");assertNotNull(bodies);assertEquals(1,bodies.size());
+        var bodies=methods("worldgen/road/PathFeature.java").get("processRoadSlice");assertNotNull(bodies);assertEquals(1,bodies.size());
         String body=bodies.getFirst()+methods("pathlogic/construction/ConstructionStationWork.java").get("accept").getFirst();
         assertTrue(body.contains("ConstructionSpanMasks.of(data, cfg.bridgeRampSegments())"),"生产必须按同一冻结道路和坡道配置复用");
         for(String call:List.of("networkReuseAt(i)","protectedGapAt(i)","preserveGradeAt(i)","directCrossingAt(i)","tunnelAt(i)"))
@@ -46,7 +48,7 @@ class ConstructionBudgetWiringTest {
     }
 
     @Test void liveConstructionUsesSynchronousCursorAndKeepsFinalizationOutsideIt() throws Exception {
-        String slice=methods("pathlogic/PathFeature.java").get("processRoadSlice").getFirst();
+        String slice=methods("worldgen/road/PathFeature.java").get("processRoadSlice").getFirst();
         assertTrue(slice.contains("new net.shiroha233.roadweaver.pathlogic.construction.ConstructionSliceState"));
         assertTrue(slice.contains("state.cursor().runAll(work)"));
         assertTrue(slice.contains("new net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess(world, server)"));
@@ -54,7 +56,7 @@ class ConstructionBudgetWiringTest {
                 +"&&refusalSink.stations().values().stream().noneMatch(PathFeature::mustRemainUnbuilt);")));
         assertTrue(slice.contains("return completed"));
         assertFalse(slice.contains("markComplete("));assertFalse(slice.contains("releaseChunk("));
-        var all=methods("pathlogic/PathFeature.java").get("placeChunk");
+        var all=methods("worldgen/road/PathFeature.java").get("placeChunk");
         assertTrue(all.stream().anyMatch(body->body.contains("DecorationExecutor.tryPlaceDecorations(decorations)")
                 && body.contains("RoadConstructionLedger.markComplete(") && body.contains("ConstructionChunkTransaction") && body.contains("HugeTreeReservation.releaseChunk(")));
     }
@@ -114,7 +116,7 @@ class ConstructionBudgetWiringTest {
         var original=(TryTree)old.getFirst().getBody().getStatements().getFirst();
         var statements=original.getBlock().getStatements();
         assertEquals(20,statements.size(),"冻结旧入口发生变化时必须逐句重新核实");
-        var live=methods("pathlogic/PathFeature.java");
+        var live=methods("worldgen/road/PathFeature.java");
         java.util.function.BiConsumer<String,String> same=(name,body)-> {
             assertEquals(1,live.get(name).size(),name);
             assertEquals(compact(body),compact(live.get(name).getFirst()),name);
@@ -169,7 +171,7 @@ class ConstructionBudgetWiringTest {
     }
     @Test void realChunkEntryUsesPhaseObservedTransaction() throws Exception {
         // 计时组件行为测试不能替代真实入口；同时守住世界入口和事务包装两段接线。
-        var entry=methods("pathlogic/PathFeature.java").get("placeChunk").stream()
+        var entry=methods("worldgen/road/PathFeature.java").get("placeChunk").stream()
                 .map(ConstructionBudgetWiringTest::compact).toList();
         assertTrue(entry.stream().anyMatch(body->body.contains(
                 ".run(server.dimension().location()+\":\"+currentChunk.x+\",\"+currentChunk.z)")));

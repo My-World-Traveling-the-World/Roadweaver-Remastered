@@ -1,8 +1,8 @@
 /* 文件职责：让新地形瓦片穿过真实采样门面，验证驱逐、认领与关闭没有被旁路。 */
 package net.shiroha233.roadweaver.pathfinding.sampling;
 
-import net.shiroha233.roadweaver.bridge.SampledTerrainField;
-import net.shiroha233.roadweaver.bridge.TiledTerrainField;
+import net.shiroha233.roadweaver.solverbridge.SampledTerrainField;
+import net.shiroha233.roadweaver.solverbridge.TiledTerrainField;
 import net.shiroha233.roadweaver.metric.GridLayout;
 import org.junit.jupiter.api.Test;
 

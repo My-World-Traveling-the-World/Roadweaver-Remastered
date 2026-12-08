@@ -1,5 +1,5 @@
 /* 文件职责：客户端网络桥的 Fabric 实现。 */
-package net.shiroha233.roadweaver.network.fabric;
+package net.shiroha233.roadweaver.client.network.fabric;
 
 import net.minecraft.resources.ResourceLocation;
 import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;

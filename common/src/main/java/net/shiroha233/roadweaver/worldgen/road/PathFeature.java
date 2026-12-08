@@ -1,5 +1,5 @@
 /* 文件职责：实现普通道路的世界生成入口。 */
-package net.shiroha233.roadweaver.pathlogic;
+package net.shiroha233.roadweaver.worldgen.road;
 
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import com.mojang.serialization.Codec;

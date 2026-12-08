@@ -1,7 +1,7 @@
 /* 文件职责：用无需大数组的边界夹具钉住大范围规划分配前的尺寸与载荷计算。 */
 package net.shiroha233.roadweaver.metric;
 
-import net.shiroha233.roadweaver.bridge.SampledTerrainField;
+import net.shiroha233.roadweaver.solverbridge.SampledTerrainField;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightGridRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;

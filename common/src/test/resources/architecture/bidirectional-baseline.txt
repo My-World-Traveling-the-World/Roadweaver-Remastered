@@ -1,24 +1,29 @@
-# 2026-12-08：按实际Java依赖收紧双向边基线。
-bridge <-> pathfinding
-config <-> persistence
+# 2026-12-08：公共与Fabric源码，合并导入及全限定名的双向关系。
+apiimpl <-> generation
+config <-> pathfinding
 decoration <-> pathlogic
 generation <-> pathfinding
 generation <-> pathlogic
+generation <-> persistence
 generation <-> planning
+generation <-> route
 generation <-> runtime
 map <-> network
 map <-> pathlogic
+map <-> persistence
 map <-> planning
 pathfinding <-> pathlogic
 pathfinding <-> persistence
 pathfinding <-> runtime
+pathfinding <-> solverbridge
 pathlogic <-> persistence
 pathlogic <-> planning
 pathlogic <-> postprocess
 pathlogic <-> runtime
 pathlogic <-> worldgen
-persistence <-> planning
 persistence <-> runtime
 persistence <-> structures
 persistence <-> worldgen
+planning <-> route
 planning <-> runtime
+runtime <-> util

@@ -11,10 +11,10 @@ import net.minecraft.server.level.ServerLevel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import net.shiroha233.roadweaver.bridge.SampledTerrainField;
-import net.shiroha233.roadweaver.bridge.ConfiguredRouteSolvers;
+import net.shiroha233.roadweaver.solverbridge.SampledTerrainField;
+import net.shiroha233.roadweaver.solverbridge.ConfiguredRouteSolvers;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.bridge.TiledTerrainField;
+import net.shiroha233.roadweaver.solverbridge.TiledTerrainField;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
@@ -201,7 +201,7 @@ public final class PipelinePlanner implements NetworkPlanner {
         try {
             // 空间桶只剪掉水平距离必然超限的对；高度仍由原端点判据决定。
             // 无上限时所有节点都合法，无需另外建候选掩码。
-            var pipeline = new RoadPipeline(metric, null);
+            var pipeline = new RoadPipeline(metric);
             if (shadowSurface != null) {
                 topology = pipeline.planTopologyWithShadow(nodes, maxEdgeLenBlocks,
                         maxEdgeLenBlocks <= 0 ? null : (from, to) ->

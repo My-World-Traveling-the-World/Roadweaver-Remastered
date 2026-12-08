@@ -10,6 +10,8 @@
 
 package net.shiroha233.roadweaver.pathlogic.grade;
 
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
+
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionGround;
 
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;

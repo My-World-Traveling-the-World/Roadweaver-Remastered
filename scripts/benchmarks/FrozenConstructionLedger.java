@@ -7,7 +7,7 @@ import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
-import net.shiroha233.roadweaver.persistence.files.FileStorageIO;
+import net.shiroha233.roadweaver.util.FileStorageIO;
 import net.shiroha233.roadweaver.persistence.files.FileStoragePathResolver;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import org.slf4j.Logger;

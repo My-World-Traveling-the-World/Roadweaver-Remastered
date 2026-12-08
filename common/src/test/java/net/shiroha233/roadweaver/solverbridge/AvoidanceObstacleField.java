@@ -1,5 +1,5 @@
 /* 文件职责：把现有避让判据采样成势场 —— 判据一字不改，只换表达形式。 */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 import net.minecraft.core.BlockPos;
@@ -219,7 +219,7 @@ public final class AvoidanceObstacleField {
                 return 1.0;
             }
             // 软势按采样点坐标查 —— ObstaclePotential 只认 1:1 网格
-            return soft.potential(minX + snapX(x) * step, minZ + snapZ(z) * step);
+            return soft.potential(minX + snapX(x), minZ + snapZ(z));
         }
 
         @Override

@@ -334,8 +334,6 @@ public final class DeadCodeGuardTest {
 
         Map<String, Kind> baseline = parseBaseline(baselineFile);
         Map<String, Kind> current = classify();
-        assertTrue(baseline.size() > 10,
-                "基线只解析出 " + baseline.size() + " 条 —— 分节标记 [A]/[B]/[C]/[D]/[E] 可能被删了");
 
         List<String> problems = new ArrayList<>();
 

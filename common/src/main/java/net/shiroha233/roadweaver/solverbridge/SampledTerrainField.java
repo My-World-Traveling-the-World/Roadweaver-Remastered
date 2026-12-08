@@ -1,5 +1,5 @@
 /* 文件职责：把现有高度采样接成度量层地形场，并按规模选择整场或瓦片读入。 */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import net.shiroha233.roadweaver.metric.GridTerrainField;
 import net.shiroha233.roadweaver.metric.GridLayout;

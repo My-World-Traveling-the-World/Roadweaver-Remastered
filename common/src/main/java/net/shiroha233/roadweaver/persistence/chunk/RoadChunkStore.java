@@ -12,7 +12,7 @@ import net.minecraft.nbt.Tag;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
-import net.shiroha233.roadweaver.persistence.files.FileStorageIO;
+import net.shiroha233.roadweaver.util.FileStorageIO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

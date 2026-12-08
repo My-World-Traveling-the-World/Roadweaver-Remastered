@@ -1,29 +1,18 @@
-/* 文件职责：求解算法的切换开关 —— 出厂默认走旧链，新算法必须显式选择。 */
+/* 文件职责：解析历史求解模式标签，供正式入口兼容与离线对照使用。 */
 package net.shiroha233.roadweaver.pipeline.ab;
 
 import java.util.Locale;
 
-/**
- * 求解算法模式。
- *
- * <h2>为什么默认是 CLASSIC</h2>
- * <p>换算法必须是<b>显式</b>选择。如果默认走新链，那么玩家一升级就会毫无预警地
- * 换掉全部道路形态 —— 而新算法还没经过真机验证。0.9.098 的行为是当前唯一
- * 被真机证明过的基线，所以默认必须指向它。</p>
- *
- * <h2>AB 模式下谁生效</h2>
- * <p><b>旧链生效，新链只观察。</b>AB 的目的是收集对比数据，不是试验田 ——
- * 如果 AB 模式下新链生效，那这个模式就没法用来「安全地看新算法表现」。</p>
- */
+/** 保留历史模式标签及离线对照臂语义，正式工厂各模式统一使用Band实现。 */
 public enum SolverMode {
 
-    /** 旧链（A* + 后处理 8 段）。**出厂默认**，行为与 0.9.098 一致。 */
+    /** 默认历史标签；正式入口使用当前Band实现。 */
     CLASSIC("classic"),
 
     /** 新三层内核（metric + topology + band）。 */
     BAND("band"),
 
-    /** 两套都跑，旧链生效，输出逐项对比。 */
+    /** 历史对照标签；正式入口使用单个Band实例，双臂对照归离线工具。 */
     AB("ab");
 
     /** 系统属性名：`-Droadweaver.solverMode=classic|band|ab`。 */
@@ -40,17 +29,17 @@ public enum SolverMode {
         return configKey;
     }
 
-    /** 本模式下是否需要跑新链。 */
+    /** 离线对照标签是否包含Band臂。 */
     public boolean runsBand() {
         return this == BAND || this == AB;
     }
 
-    /** 本模式下是否需要跑旧链。 */
+    /** 离线对照标签是否包含CLASSIC臂。 */
     public boolean runsClassic() {
         return this == CLASSIC || this == AB;
     }
 
-    /** 本模式下哪一套的结果真正生效。 */
+    /** 离线对照中采用的权威臂标签。 */
     public SolverMode effective() {
         return this == BAND ? BAND : CLASSIC;
     }

@@ -55,36 +55,8 @@ tasks.withType(Test).configureEach {
     exclude '**/*'
 }
 
-// ⚠ registerMainRegression(taskName, testClass) 的第二个参数是**全限定类名**，
-//   写错时不会在配置期报错，只会在真正跑这个任务时抛 ClassNotFoundException ——
-//   于是任务"存在但不执行"，覆盖悄悄少掉一块。
-//
-//   2026-11-13 实测：本文件里有 7 个任务还写着重制前的旧包名
-//     features.path.pathlogic.core.*   ->  现在在 pathlogic/{structures,validation,grade}
-//     pathfinding.cache.opencl.*       ->  现在在 pathfinding/sampling/opencl
-//   这 7 个 harness 共 101 处断言，因为类名错**从未执行过**。已全部修正。
-// ── 手写自测的 JavaExec 入口 ────────────────────────────────────────────────
-//
-// ⚠️ 2026-11-15 状态说明（历史很重要，别误删也误留着）：
-//
-// 这些类都是「只有 public static void main、没有 @Test」的手写自测。
-// 历史上它们**从不被执行** —— 标准 `test` 任务被 `exclude '**/*'` 关掉了，
-// 而这里是唯一的入口，但没有人会记得手工敲 `gradle structureAvoidanceRegression`。
-//
-// 现在它们已经被 `SelfTestRunnerTest`（architecture 包）**全部接进
-// `roadJUnitRegressionSuite`** —— 那个 runner 用反射逐个调用本清单里这些类的 main()，
-// 所以常规验证（verify.ps1 → roadJUnitRegressionSuite）**已经覆盖到它们**。
-//
-// ⇒ 下面这些 JavaExec 任务保留的意义只剩「单独调试某一个自测」：
-//     `gradle :common:roadBrakeRegression` 之类可以直接看它自己的完整 stdout。
-//    **不是**必需的验证步骤；删掉不会造成覆盖缺口，但保留也无害。
-//
-// ⇒ 新增手写自测时请**只登记进 `SelfTestRunnerTest.SELF_TESTS`**（那才是回归入口）；
-//    要不要在这里加 JavaExec 入口纯看是否需要单独调试。
-//
-// 判据（以后核查用）：测试目录下有 main、没有 @Test ⇒ 必须出现在
-// `SelfTestRunnerTest.SELF_TESTS` 里；本文件的任务清单不是权威名单。
-
+// 手写main自测统一由SelfTestRunnerTest接入套件；独立JavaExec任务用于定向调试。
+// 第二个参数必须是真实全限定类名，GradleTestEntryTest负责核对入口。
 def registerMainRegression = { String taskName, String testClass ->
     tasks.register(taskName, JavaExec) {
         dependsOn tasks.named('testClasses')
@@ -255,59 +227,24 @@ tasks.named('roadCenterlineAudit', JavaExec).configure {
     }
 }
 
+// 聚合只运行一次套件，避免再次执行已登记的main自测。
 tasks.named('test').configure {
     dependsOn tasks.named('roadJUnitRegressionSuite')
-    dependsOn tasks.named('routeSmootherRegression')
-    dependsOn tasks.named('routeCodecRegression')
-    dependsOn tasks.named('routeSegmentMapperRegression')
-    dependsOn tasks.named('routeRoadDataPatcherRegression')
-    dependsOn tasks.named('routeBuildProgressRegression')
-    dependsOn tasks.named('auditFixRegression')
-    dependsOn tasks.named('chunkyPreheatFixRegression')
-    // ★ 第三轮审计的 5 项几何/曲线缺陷回归（修完后从"已知红"转为常驻）
-    dependsOn tasks.named('routeAuditRound3Regression')
-    dependsOn tasks.named('sharedEndpointReuseRegression')
-    dependsOn tasks.named('connectionFallbackPolicyRegression')
-    dependsOn tasks.named('structureAvoidanceRegression')
-    dependsOn tasks.named('roadDataValidatorRegression')
-    dependsOn tasks.named('roadTopologyWaterSimulation')
-    dependsOn tasks.named('roadWholeFlowSimulation')
-    dependsOn tasks.named('tunnelJunctionGradeRegression')
-    dependsOn tasks.named('parallelCorridorReuseAudit')
-    dependsOn tasks.named('waterOnlyBridgePolicy')
-    dependsOn tasks.named('roadConstructionSafetyPolicy')
-    // ★ 2026-09-25（第三轮外部审计发现）：以下 4 个 regression 任务**注册了却没挂进聚合**，
-    //    因此长期不参与全量回归 —— 其中 savedEndpoint528Simulation 甚至一直在失败
-    //    （它回放的特定真机存档已被删除）而无人察觉。现已全部接线。
-    //    savedEndpoint528Simulation 已改为「缺存档则 SKIP 并正常退出」，可安全常驻。
-    dependsOn tasks.named('plannedReuseMatch')
-    dependsOn tasks.named('parallelCorridorHeadingTest')
-    dependsOn tasks.named('endpointLockSimulation')
-    dependsOn tasks.named('savedEndpoint528Simulation')
-    // ★ 2026-09-26：预加载就绪判定的时序回归
-    dependsOn tasks.named('routePreloadTimingRegression')
-    // ★ 2026-09-26：「IO 失败 ≠ 数据损坏」不变量回归
-    dependsOn tasks.named('ioNotCorruptionRegression')
-    // ★ 2026-09-26：预加载调用点的静态守卫（钉住「只挂成功分支」这个架构假设）
-    dependsOn tasks.named('routePreloadCallSiteGuard')
-    // ★ 2026-09-26：手绘连接待施工数的口径回归（防 W-1 死锁复现）
-    dependsOn tasks.named('playerRoutePendingCountRegression')
-    // ★ 2026-09-26：IO 只读降级行为链回归
-    dependsOn tasks.named('ioDegradedReadOnlyChainRegression')
-    // ★ 0.8.400：预加载兜底链路守卫（submit 登记 / 暂停前检测 / 0.5 秒节流）
-    dependsOn tasks.named('routePreloadFallbackGuard')
-    // ★ 0.8.401：checkpoint 缓存回归 + 预热豁免守卫
-    dependsOn tasks.named('checkpointCacheRegression')
-    dependsOn tasks.named('preflightExemptionGuard')
-    // ★ 0.8.402：GPU lane 边界
-    dependsOn tasks.named('coarseLaneCountBoundary')
 }
- 
+
+// JDK词法器仅用于开发期源码统计，不进入生产产物。
+tasks.named('compileTestJava', JavaCompile).configure {
+    options.release = null
+    options.compilerArgs += ['--add-exports', 'jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED',
+                             '--add-exports', 'jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED']
+}
+tasks.withType(JavaExec).configureEach {
+    jvmArgs '--add-exports=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED',
+            '--add-exports=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED'
+}
+
 sourceSets {
     main {
-        java {
-            exclude 'net/shiroha233/roadweaver/client/gui/**'
-        }
         resources {
             exclude 'pack.mcmeta'
         }

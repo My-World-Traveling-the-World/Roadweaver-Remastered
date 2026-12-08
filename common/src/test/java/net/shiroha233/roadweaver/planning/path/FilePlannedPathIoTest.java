@@ -1,6 +1,8 @@
 /* 文件职责：确认待生成路径的读盘故障保留原路径，解析损坏才执行隔离。 */
 package net.shiroha233.roadweaver.planning.path;
 
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;

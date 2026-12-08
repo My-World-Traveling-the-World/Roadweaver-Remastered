@@ -1,5 +1,5 @@
 /* 文件职责：按步长采样的地形场 —— 让 1500×1500 的包围盒不必逐格采样。 */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import net.shiroha233.roadweaver.metric.TerrainField;
 

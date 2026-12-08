@@ -542,6 +542,7 @@ public final class PathMetricsOps {
                     List.of(planningConnection),
                     pathCfg));
         } catch (RuntimeException failure) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
             LOGGER.warn("【完整粗候选准备或搜索失败】 [ROAD-DIRECT-PLAN] connection={}->{} step={} result=failed",
                     ownerConnection.from(), ownerConnection.to(), dGrid, failure);
             return PathCalculationResult.failure();
@@ -556,6 +557,7 @@ public final class PathMetricsOps {
             awaitPlanningSnapshot(
                     ensurePlanningSnapshotForPathAsync(level, ownerConnection, rawPath), level.getServer());
         } catch (RuntimeException snapshotFailure) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(snapshotFailure);
             LOGGER.warn("【无法为直连路线准备结构走廊】 " + "RoadWeaver could not prepare a structure corridor for direct route connection={}->{}",
                     ownerConnection.from(), ownerConnection.to(), snapshotFailure);
             return PathCalculationResult.failure();

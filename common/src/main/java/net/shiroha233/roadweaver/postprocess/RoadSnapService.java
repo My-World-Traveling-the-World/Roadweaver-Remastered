@@ -80,17 +80,6 @@ public final class RoadSnapService {
     /** 仅慢协调输出INFO，普通批次留DEBUG，避免路对数放大日志负担。 */
     static final long SNAP_TIMING_LOG_MS = 250L;
 
-    public static void snapAllRoads(ServerLevel level, int minX, int minZ, int maxX, int maxZ) {
-        if (level == null) return;
-        synchronized (RECONCILIATION_LOCK) {
-            int margin = SPLIT_THRESHOLD;
-            List<RoadData> roads = RoadShardStorage.queryRect(level,
-                    minX - margin, minZ - margin, maxX + margin, maxZ + margin);
-            if (roads == null || roads.size() < 2) return;
-            snapRoadList(level, roads);
-        }
-    }
-
     public static void snapAroundConnection(ServerLevel level, BlockPos from, BlockPos to) {
         if (level == null || from == null || to == null) return;
         synchronized (RECONCILIATION_LOCK) {
@@ -128,23 +117,6 @@ public final class RoadSnapService {
 
                     synchronized (RECONCILIATION_LOCK) {
                         snapAroundConnection(level, from, to);
-                    }
-                }));
-    }
-
-    /** 持久道路协调不加载新区块，避免后台合流改变世界加载范围。 */
-    public static CompletableFuture<Void> snapAllRoadsAsync(ServerLevel level) {
-        if (level == null || RoadLifecycle.isStopping()) return CompletableFuture.completedFuture(null);
-        var server = level.getServer();
-        if (server == null) return CompletableFuture.completedFuture(null);
-        long epoch = ThreadPoolManager.currentEpoch();
-        return CompletableFuture.supplyAsync(() -> RoadShardStorage.loadAll(level))
-                .thenCompose(roads -> ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.POSTPROCESS, () -> {
-                    // 与局部修整共用可终结任务口，不把 JDK 内部阶段交给角色池。
-                    if (!ThreadPoolManager.isEpoch(epoch) || RoadLifecycle.isStopping()
-                            || roads == null || roads.size() < 2) return;
-                    synchronized (RECONCILIATION_LOCK) {
-                        snapRoadList(level, roads);
                     }
                 }));
     }

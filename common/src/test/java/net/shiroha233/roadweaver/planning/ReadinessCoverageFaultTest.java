@@ -2,7 +2,7 @@
 package net.shiroha233.roadweaver.planning;
 
 import com.sun.nio.file.ExtendedOpenOption;
-import net.shiroha233.roadweaver.persistence.files.FileStorageIO;
+import net.shiroha233.roadweaver.util.FileStorageIO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;

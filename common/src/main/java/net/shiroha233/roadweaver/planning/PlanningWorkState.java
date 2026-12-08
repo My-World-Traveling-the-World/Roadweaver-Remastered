@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 
 final class PlanningWorkState {
     private static final Map<ServerLevel, PlanningWorkState> WORLDS = new WeakHashMap<>();

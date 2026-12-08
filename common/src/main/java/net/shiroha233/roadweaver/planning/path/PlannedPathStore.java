@@ -1,6 +1,8 @@
 /* 文件职责：定义待生成道路路径的持久化端口。 */
 package net.shiroha233.roadweaver.planning.path;
 
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+
 import java.io.IOException;
 import java.util.List;
 import java.util.Optional;

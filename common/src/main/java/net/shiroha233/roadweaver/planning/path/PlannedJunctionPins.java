@@ -1,6 +1,8 @@
 /* 文件职责：为开局借道批次提供同一份确定路口坐标与高度。 */
 package net.shiroha233.roadweaver.planning.path;
 
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;

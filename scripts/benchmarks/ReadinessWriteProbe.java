@@ -4,7 +4,7 @@ package net.shiroha233.roadweaver.planning;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import net.shiroha233.roadweaver.persistence.files.FileStorageIO;
+import net.shiroha233.roadweaver.util.FileStorageIO;
 
 final class ReadinessWriteProbe {
     public static void main(String[] args) throws Exception {

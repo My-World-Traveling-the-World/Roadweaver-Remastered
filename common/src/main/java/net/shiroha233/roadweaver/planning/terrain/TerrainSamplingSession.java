@@ -2,7 +2,7 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
-import net.shiroha233.roadweaver.bridge.InitialBandSolveReuse;
+import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;

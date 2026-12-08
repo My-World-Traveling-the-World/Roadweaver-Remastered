@@ -19,13 +19,13 @@ import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.gametest.RoadWalkability;
-import net.shiroha233.roadweaver.pathlogic.PathFeature;
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 public final class InitialAttachmentGameTest implements FabricGameTest {

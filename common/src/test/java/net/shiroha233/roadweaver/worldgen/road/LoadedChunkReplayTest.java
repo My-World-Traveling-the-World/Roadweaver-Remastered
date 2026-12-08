@@ -1,4 +1,6 @@
-package net.shiroha233.roadweaver.pathlogic;
+package net.shiroha233.roadweaver.worldgen.road;
+
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -12,7 +14,7 @@ import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompiler;
 import org.junit.jupiter.api.Test;
 
-import static net.shiroha233.roadweaver.pathlogic.PathFeature.LoadedPlacement.*;
+import static net.shiroha233.roadweaver.worldgen.road.PathFeature.LoadedPlacement.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class LoadedChunkReplayTest {

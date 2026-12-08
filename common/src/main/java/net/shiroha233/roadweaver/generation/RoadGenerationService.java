@@ -34,7 +34,7 @@ import net.shiroha233.roadweaver.planning.PlanningBoundsOps;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.postprocess.RoadSnapService;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
@@ -49,8 +49,6 @@ import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*
 
 /** 调度运行期道路生成并维护在途任务与规划路径生命周期。 */
 public final class RoadGenerationService {
-    /** 原始连接失败保持可诊断，拓扑候选开关不在这里隐式放宽。 */
-    static final boolean TOPOLOGY_CANDIDATES_ENABLED = false;
     private RoadGenerationService() {}
 
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
@@ -232,7 +230,7 @@ public final class RoadGenerationService {
     // ==================== 生成与持久化编排：失败和副作用由各入口契约区分 ====================
 
     public static boolean generateTask(ServerLevel level, StructureConnection conn) {
-        return generateTaskWithFallback(level, conn, true).outcome().success();
+        return generateConfiguredAttempt(level, conn, true).outcome().success();
     }
 
     /** 返回有效连接及道路供调用方持久化；失败后仍可尝试已有路短接，不应把禁用的拓扑换点描述为默认必走。 */
@@ -242,7 +240,7 @@ public final class RoadGenerationService {
 
     /** 自动运行期和闲时共用完整结果，保留实际接入连接及候补边。 */
     static GenerationAttempt generateRuntimeAttempt(ServerLevel level, StructureConnection conn) {
-        GenerationAttempt attempt = generateTaskWithFallback(level, conn, true);
+        GenerationAttempt attempt = generateConfiguredAttempt(level, conn, true);
         if (attempt.outcome().success()) {
             return attempt;
         }
@@ -320,55 +318,6 @@ public final class RoadGenerationService {
     }
 
     /* 初始任务由协调器负责重试及结案；本入口优先消费已有粗走廊，不能把无路径误报为已建。 */
-    /** <b>⚠️ 死代码：只被 {@link #generateInitialRoad} 调用，而后者零调用点。</b> */
-    public static InitialTaskResult generateInitialTask(ServerLevel level, StructureConnection conn) {
-        return generateInitialRoad(level, conn).result();
-    }
-
-    /**
-     * <b>⚠️ 死代码：全仓零调用点（0.9.085 核实）。</b>
-     *
-     * <p>唯一曾经调用它的 {@code InitialGenManager.submitAndCollect()} 本身也没有调用者 ——
-     * 初始生成真正走的是 {@link #generateInitialRoadAtStep}。所以任何加在这里的
-     * 「失败兜底」逻辑都<b>不会执行</b>（0.9.082 的接入就栽在这上面，真机 0 次触发）。
-     * 保留是为了不改变公开 API，但请勿在此处新增行为。</p>
-     */
-    public static InitialGenerationResult generateInitialRoad(ServerLevel level, StructureConnection conn) {
-        if (level == null || conn == null || !Level.OVERWORLD.equals(level.dimension())) {
-            return new InitialGenerationResult(InitialTaskResult.FAILED, null);
-        }
-        try {
-            ModConfig cfg = ConfigService.get();
-            boolean hasStartupPath = PlannedPathCache.find(
-                    level,
-                    conn,
-                    TerrainSamplingSessions.forLevel(level).effectiveMode(),
-                    cfg.pathfindingCost()).isPresent();
-            if (!hasStartupPath) {
-                LOGGER.warn("【缺少粗规划路径，进世界前执行详细规划】 " + "Initial road has no coarse planned path: {} -> {}. Running the detailed planner before world entry.",
-                        conn.from(), conn.to());
-            }
-            GenerationAttempt attempt = generateTaskWithFallback(level, conn, false);
-            GenerationOutcome outcome = attempt.outcome();
-            if (!outcome.success()) {
-                // 0.9.082：所有精度档 + 局部修复 + 降级都试过仍失败时，最后再试一次就近接入。
-                // 真机 4 条失败连接的端点距最近已有道路只有 0~65 格（只有 1 条终点在 872 格外）。
-                GenerationAttempt attached = tryAttachAndRegenerate(level, conn, false);
-                if (attached != null) {
-                    return new InitialGenerationResult(InitialTaskResult.COMPLETED,
-                            attached.outcome().road(), attached.connection());
-                }
-            }
-            return new InitialGenerationResult(
-                    outcome.success() ? InitialTaskResult.COMPLETED : InitialTaskResult.FAILED,
-                    outcome.road(), attempt.connection());
-        } catch (RuntimeException failure) {
-            TaskFailures.rethrowIfCancelledOrFatal(failure);
-            LOGGER.error("【初始道路连接生成失败】 " + "Initial road generation failed for connection {} -> {}", conn.from(), conn.to(), failure);
-            return new InitialGenerationResult(InitialTaskResult.FAILED, null);
-        }
-    }
-
     /** 以指定采样步长生成开局单路候选，由批次调用方负责最终发布。 */
     public static InitialGenerationResult generateInitialRoadAtStep(
             ServerLevel level, StructureConnection conn, int step) {
@@ -589,23 +538,6 @@ public final class RoadGenerationService {
         MapPatchService.publishRoadForConnectionAsync(level, completed);
         LOGGER.info("【原路保留，另加入未连通的游玩期候补边】 " + "RoadWeaver added disconnected runtime candidate edge {} -> {} while retaining original route",
                 completed.from(), completed.to());
-    }
-
-    /** 候选必须接触除被替换原路之外的已存道路，避免以原路自证连通。 */
-    static boolean candidateConnectsToExistingNetwork(ServerLevel level,
-                                                              RoadData candidate,
-                                                              RoadData deferredOriginal) {
-        if (level == null || candidate == null || candidate.roadSegmentList().isEmpty()) return false;
-        long deferredFingerprint = deferredOriginal == null ? Long.MIN_VALUE
-                : RoadShardStorage.computeFingerprint(deferredOriginal);
-        long candidateFingerprint = RoadShardStorage.computeFingerprint(candidate);
-        for (RoadData existing : RoadShardStorage.loadAll(level)) {
-            if (existing == null) continue;
-            long fingerprint = RoadShardStorage.computeFingerprint(existing);
-            if (fingerprint == deferredFingerprint || fingerprint == candidateFingerprint) continue;
-            if (roadsGeometricallyConnected(existing, candidate)) return true;
-        }
-        return false;
     }
 
     static boolean roadsGeometricallyConnected(RoadData first, RoadData second) {

@@ -1,6 +1,8 @@
 /* 文件职责：BuildFrame 缓存的正确性测试 —— 重点是「发出去的副本不许和缓存串味」。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
 
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
+
 import java.util.ArrayList;
 import java.util.List;
 

@@ -20,7 +20,7 @@ import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.planning.ConnectionFallbackService;
 import net.shiroha233.roadweaver.planning.RouteRefinementOps;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 
 final class InitialConnectivityRepair {
     private static final int MAX_FAILURES_INSPECTED = 8;

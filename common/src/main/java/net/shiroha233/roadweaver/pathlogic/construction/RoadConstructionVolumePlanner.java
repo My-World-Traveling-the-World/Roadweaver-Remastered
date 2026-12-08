@@ -5,6 +5,8 @@
  */
 package net.shiroha233.roadweaver.pathlogic.construction;
 
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
+
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSection;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;

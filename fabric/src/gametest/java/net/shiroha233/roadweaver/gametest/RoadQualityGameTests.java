@@ -27,7 +27,7 @@ import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccuratePathHeightResolver;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.shiroha233.roadweaver.pathlogic.PathFeature;
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeBuilder;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater;

@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RoadPipelineTest {
     @Test
     void 影子必须实际抽样且不改下发的边和顺序() {
-        var pipeline = new RoadPipeline(FinslerMetric.of(flat(61), ObstacleField.NONE), null);
+        var pipeline = new RoadPipeline(FinslerMetric.of(flat(61), ObstacleField.NONE));
         var nodes = squareCorners();
         MinimumSpanningTree.EdgeFilter allowed = (a, b) -> a != 0 || b != 2;
         var baseline = pipeline.planTopology(nodes, allowed);
@@ -63,7 +63,7 @@ class RoadPipelineTest {
 
     @Test
     void 影子限制候补边和重算场并在大图跳过() {
-        var pipeline = new RoadPipeline(FinslerMetric.of(flat(61), ObstacleField.NONE), null);
+        var pipeline = new RoadPipeline(FinslerMetric.of(flat(61), ObstacleField.NONE));
         var nodes = new ArrayList<RoadNode>();
         for (int i = 0; i < 20; i++) nodes.add(new RoadNode("s" + i, 5 + i % 5 * 10, 5 + i / 5 * 10));
         var reports = new ArrayList<BuildabilityShadow.Report>();
@@ -77,7 +77,7 @@ class RoadPipelineTest {
         assertEquals(report.edges().stream().map(e -> e.choice().from()).distinct().count(), report.solves());
 
         // 附近端点很快即可完成原始拓扑，但图太大仍不许进入第二轮。
-        var large = new RoadPipeline(FinslerMetric.of(flat(550), ObstacleField.NONE), null);
+        var large = new RoadPipeline(FinslerMetric.of(flat(550), ObstacleField.NONE));
         var pair = List.of(new RoadNode("a", 0, 0), new RoadNode("b", 2, 0));
         assertEquals(1, large.planTopology(pair, null, (x, z) -> {
             throw new AssertionError("预算不足应跳过影子读取");
@@ -154,7 +154,7 @@ class RoadPipelineTest {
         assertEquals(full.distance(0, 1), sparse.distance(0, 1));
         assertEquals(full.distance(2, 3), sparse.distance(2, 3));
         var baseline = MinimumSpanningTree.solve(full, allowed);
-        var selected = new RoadPipeline(metric, null).planTopology(nodes, allowed);
+        var selected = new RoadPipeline(metric).planTopology(nodes, allowed);
         assertEquals(2, baseline.edges().size());
         assertEquals(baseline.edges(), selected.edges());
         assertEquals(List.of(4), selected.isolatedNodes());
@@ -179,8 +179,7 @@ class RoadPipelineTest {
     @Test
     void 正方形四角应产出三条边且全部连通() {
         FinslerMetric metric = new FinslerMetric(flat(61), ObstacleField.NONE, 0.0, 0.0);
-        RoadNetworkPlan plan = new RoadPipeline(metric, ElasticBandSolver.defaults())
-                .run(squareCorners());
+        RoadNetworkPlan plan = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(metric), squareCorners());
 
         assertEquals(4, plan.nodes().size(), "应有 4 个节点");
         assertEquals(3, plan.edgeCount(), "4 个连通节点应有 3 条边");
@@ -195,8 +194,7 @@ class RoadPipelineTest {
     @Test
     void 每条曲线的端点必须精确等于节点坐标() {
         FinslerMetric metric = new FinslerMetric(flat(61), ObstacleField.NONE, 0.0, 0.0);
-        RoadNetworkPlan plan = new RoadPipeline(metric, ElasticBandSolver.defaults())
-                .run(squareCorners());
+        RoadNetworkPlan plan = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(metric), squareCorners());
 
         for (RoadNetworkPlan.RoadEdge edge : plan.edges()) {
             RoadNode from = plan.nodes().get(edge.from());
@@ -227,7 +225,7 @@ class RoadPipelineTest {
                 new RoadNode("a", 5, 5),
                 new RoadNode("b", 37, 21),
                 new RoadNode("c", 11, 45));
-        RoadNetworkPlan plan = new RoadPipeline(metric, ElasticBandSolver.defaults()).run(nodes);
+        RoadNetworkPlan plan = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(metric), nodes);
 
         assertFalse(plan.edges().isEmpty(), "应有至少一条边");
         for (RoadNetworkPlan.RoadEdge edge : plan.edges()) {
@@ -251,14 +249,14 @@ class RoadPipelineTest {
         };
         // 保护列既不在两端、也不在采样格；只有终点短边穿过它。
         var metric = FinslerMetric.of(flatStep8(), protectedColumn);
-        var pipeline = new RoadPipeline(metric, null);
+        var pipeline = new RoadPipeline(metric);
         assertEquals(1, pipeline.planTopology(nodes).edgeCount(), "粗拓扑仍有且仅有这一条边");
-        var clean = new RoadPipeline(FinslerMetric.of(flatStep8(), ObstacleField.NONE), null).run(nodes);
+        var clean = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(FinslerMetric.of(flatStep8(), ObstacleField.NONE)), nodes);
         assertEquals(1, clean.edgeCount(), "正控：无保护列时两个节点能连通");
         assertEquals(new Point(32, 16),
                 clean.edges().getFirst().curve().reversed().get(1), "终点前必须保留实际采样格");
 
-        RoadNetworkPlan blocked = pipeline.run(nodes);
+        RoadNetworkPlan blocked = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(pipeline, nodes);
         assertEquals(0, blocked.edgeCount(), "无合法端点短边就没有成路");
         assertEquals(List.of(0, 1), blocked.isolatedNodes(), "报告应按成路后的边计孤点");
     }
@@ -266,7 +264,7 @@ class RoadPipelineTest {
     @Test
     void 同一采样格的不同节点仍有两个真实端点() {
         var metric = FinslerMetric.of(flatStep8(), ObstacleField.NONE);
-        var plan = new RoadPipeline(metric, null).run(
+        var plan = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(metric), 
                 List.of(new RoadNode("a", 6, 8), new RoadNode("b", 8, 10)));
         assertEquals(1, plan.edgeCount());
         assertEquals(List.of(new Point(6, 8),
@@ -293,8 +291,7 @@ class RoadPipelineTest {
             return h;
         });
         FinslerMetric metric = new FinslerMetric(hilly, ObstacleField.NONE, 1.0, 0.0);
-        RoadNetworkPlan plan = new RoadPipeline(metric, ElasticBandSolver.defaults())
-                .run(squareCorners());
+        RoadNetworkPlan plan = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(metric), squareCorners());
 
         assertTrue(plan.edgeCount() >= 3, "应有至少 3 条边");
         for (RoadNetworkPlan.RoadEdge edge : plan.edges()) {
@@ -309,10 +306,9 @@ class RoadPipelineTest {
     @Test
     void 正常路网必须通过质量门() {
         FinslerMetric metric = new FinslerMetric(flat(61), ObstacleField.NONE, 0.0, 0.0);
-        RoadNetworkPlan plan = new RoadPipeline(metric, ElasticBandSolver.defaults())
-                .run(squareCorners());
+        RoadNetworkPlan plan = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(metric), squareCorners());
 
-        QualityGate.Report report = QualityGate.evaluate(plan, QualityGate.Thresholds.defaults());
+        QualityGate.Report report = net.shiroha233.roadweaver.pipeline.OfflineRoadQuality.evaluate(plan, QualityGate.Thresholds.defaults());
         assertTrue(report.passed(), "正常路网应通过质量门，实际: " + report.describe());
         assertTrue(report.metrics().stream().anyMatch(m -> m.startsWith("weightedDetour=")),
                 "报告必须包含绕行比指标（指标不是装饰）");
@@ -342,16 +338,16 @@ class RoadPipelineTest {
                 new RoadNode("a", 10, 10),
                 new RoadNode("b", 50, 10),
                 new RoadNode("c", 30, 55));
-        RoadNetworkPlan plan = new RoadPipeline(metric, ElasticBandSolver.defaults()).run(nodes);
+        RoadNetworkPlan plan = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(metric), nodes);
 
         assertFalse(plan.isolatedNodes().isEmpty(), "应检测到孤立节点");
 
-        QualityGate.Report strict = QualityGate.evaluate(plan, QualityGate.Thresholds.defaults());
+        QualityGate.Report strict = net.shiroha233.roadweaver.pipeline.OfflineRoadQuality.evaluate(plan, QualityGate.Thresholds.defaults());
         assertFalse(strict.passed(), "有孤立节点时默认阈值必须拒绝");
         assertTrue(strict.failures().stream().anyMatch(f -> f.contains("孤立节点")),
                 "拒绝原因必须说明是孤立节点，实际: " + strict.failures());
 
-        QualityGate.Report lenient = QualityGate.evaluate(plan, QualityGate.Thresholds.lenient());
+        QualityGate.Report lenient = net.shiroha233.roadweaver.pipeline.OfflineRoadQuality.evaluate(plan, QualityGate.Thresholds.lenient());
         // 放宽后不再因孤立节点拒绝（可能因其他项拒绝，所以只断言该条原因消失）
         assertFalse(lenient.failures().stream().anyMatch(f -> f.contains("孤立节点")),
                 "放宽阈值后不应再因孤立节点拒绝");
@@ -369,14 +365,14 @@ class RoadPipelineTest {
         List<RoadNode> nodes = List.of(
                 new RoadNode("west", 10, 30),
                 new RoadNode("east", 50, 30));
-        RoadNetworkPlan plan = new RoadPipeline(metric, ElasticBandSolver.defaults()).run(nodes);
+        RoadNetworkPlan plan = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(metric), nodes);
 
         assertEquals(1, plan.edgeCount(), "两个节点一条边");
         double detour = plan.weightedDetourRatio();
         assertTrue(detour > 1.5,
                 "必须绕行山脊，绕行比应明显大于 1.5，实际 " + detour);
 
-        QualityGate.Report report = QualityGate.evaluate(plan, QualityGate.Thresholds.defaults());
+        QualityGate.Report report = net.shiroha233.roadweaver.pipeline.OfflineRoadQuality.evaluate(plan, QualityGate.Thresholds.defaults());
         assertFalse(report.passed(), "绕行比超标必须被拒绝，实际: " + report.describe());
         assertTrue(report.failures().stream().anyMatch(f -> f.contains("绕行比")),
                 "拒绝原因必须说明是绕行比，实际: " + report.failures());
@@ -387,10 +383,10 @@ class RoadPipelineTest {
     @Test
     void 相同输入必须得到相同路网() {
         FinslerMetric metric = new FinslerMetric(flat(61), ObstacleField.NONE, 0.0, 0.0);
-        RoadPipeline pipeline = new RoadPipeline(metric, ElasticBandSolver.defaults());
+        RoadPipeline pipeline = new RoadPipeline(metric);
 
-        RoadNetworkPlan first = pipeline.run(squareCorners());
-        RoadNetworkPlan second = pipeline.run(squareCorners());
+        RoadNetworkPlan first = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(pipeline, squareCorners());
+        RoadNetworkPlan second = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(pipeline, squareCorners());
 
         assertEquals(first.edgeCount(), second.edgeCount(), "边数必须一致");
         assertEquals(first.totalGeodesicDistance(), second.totalGeodesicDistance(), 1e-9,
@@ -418,10 +414,10 @@ class RoadPipelineTest {
     @Test
     void 只跑拓扑与完整流水线必须产出同一组边() {
         FinslerMetric metric = new FinslerMetric(flat(61), ObstacleField.NONE, 0.0, 0.0);
-        RoadPipeline pipeline = new RoadPipeline(metric, ElasticBandSolver.defaults());
+        RoadPipeline pipeline = new RoadPipeline(metric);
 
         TopologyPlan topology = pipeline.planTopology(squareCorners());
-        RoadNetworkPlan full = pipeline.run(squareCorners());
+        RoadNetworkPlan full = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(pipeline, squareCorners());
 
         assertEquals(full.nodes().size(), topology.nodes().size(), "节点数必须一致");
         assertEquals(full.edgeCount(), topology.edgeCount(), "边数必须一致");

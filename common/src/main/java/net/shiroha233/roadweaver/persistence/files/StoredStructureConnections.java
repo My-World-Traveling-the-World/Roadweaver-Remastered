@@ -6,7 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 
 /** 文件读取、正式替换与合并共用原规则，迁移不能另造一套连接归并语义。 */
 final class StoredStructureConnections {

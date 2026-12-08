@@ -16,7 +16,6 @@ import net.shiroha233.roadweaver.generation.ConnectionDeletionService;
 import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
 import net.shiroha233.roadweaver.map.snapshot.MapDataCollector;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
-import net.shiroha233.roadweaver.client.map.data.MapSnapshotCache;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
 import net.shiroha233.roadweaver.map.permission.MapAccessService;
 import net.shiroha233.roadweaver.network.MapNetworkPayloads;

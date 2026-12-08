@@ -5,8 +5,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import net.shiroha233.roadweaver.bridge.AbObservingPathfinder;
-import net.shiroha233.roadweaver.bridge.BandPathfinder;
+import net.shiroha233.roadweaver.solverbridge.BandPathfinder;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig.PathfindingAlgorithm;
 import net.shiroha233.roadweaver.pipeline.ab.SolverMode;
 
@@ -88,14 +87,14 @@ final class SolverModeWiringTest {
     }
 
     @Test
-    void abModeWrapsTheClassicAlgorithm() {
+    void abModeUsesTheCurrentSingleSolver() {
         Pathfinder ab = PathfinderFactory.decide(PathfindingAlgorithm.BAND, SolverMode.AB);
-        assertInstanceOf(AbObservingPathfinder.class, ab, "case=ab-wraps");
+        assertInstanceOf(BandPathfinder.class, ab, "case=ab-wraps");
 
         Pathfinder viaCreate;
         System.setProperty(SolverMode.PROPERTY, "ab");
         viaCreate = PathfinderFactory.create(PathfindingAlgorithm.BAND);
-        assertInstanceOf(AbObservingPathfinder.class, viaCreate, "case=ab-via-create");
+        assertInstanceOf(BandPathfinder.class, viaCreate, "case=ab-via-create");
     }
 
     @Test

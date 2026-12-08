@@ -2,7 +2,7 @@
 package dev.streamsreflowing.compat.roadweaver;
 
 import com.mojang.serialization.Codec;
-import net.shiroha233.roadweaver.pathlogic.PathFeature;
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 import net.shiroha233.roadweaver.config.PathFeatureConfig;
 
 /** 使用河流兼容包名保留道路顶层施工，避免被河流通用植被否决误拦；不要随意迁移此类包名。 */

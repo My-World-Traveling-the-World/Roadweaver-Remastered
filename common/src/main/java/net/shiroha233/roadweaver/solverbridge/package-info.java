@@ -29,4 +29,4 @@
  * @see net.shiroha233.roadweaver.metric.TerrainField
  * @see SampledTerrainField
  */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;

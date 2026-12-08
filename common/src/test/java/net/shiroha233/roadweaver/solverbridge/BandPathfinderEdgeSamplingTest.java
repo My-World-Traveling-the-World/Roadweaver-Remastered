@@ -1,5 +1,5 @@
 /* 文件职责：钉住 BandPathfinder 的边级障碍采样几何 —— 8 格长的边不会被建筑「从缝里钻过去」。 */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import org.junit.jupiter.api.Test;
 

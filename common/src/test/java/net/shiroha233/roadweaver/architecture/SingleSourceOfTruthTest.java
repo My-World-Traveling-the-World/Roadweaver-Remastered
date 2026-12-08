@@ -1,6 +1,8 @@
 /* 文件职责：只算一次守卫 —— 统计「重算热点被多少个模块触发」，只许减少不许新增。 */
 package net.shiroha233.roadweaver.architecture;
 
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -167,7 +169,7 @@ public final class SingleSourceOfTruthTest {
     @Test
     void 施工热路径不许直接重算全路() throws IOException {
         Assumptions.assumeTrue(repoRoot != null, "找不到源码根，跳过");
-        Path feature = srcRoot.resolve("net/shiroha233/roadweaver/pathlogic/PathFeature.java");
+        Path feature = srcRoot.resolve("net/shiroha233/roadweaver/worldgen/road/PathFeature.java");
         assertTrue(Files.isRegularFile(feature), "找不到施工热路径文件：" + feature);
         String src = Files.readString(feature, StandardCharsets.UTF_8);
 

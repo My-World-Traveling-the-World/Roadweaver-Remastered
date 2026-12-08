@@ -14,7 +14,7 @@ def main():
     work = ROOT / ".analysis_tmp/source-size-probe"
     work.mkdir(parents=True, exist_ok=True)
     subprocess.run([str(JAVA / "javac.exe"), *EXPORTS, "-encoding", "UTF-8", "-d", str(work),
-                    str(ROOT / "scripts/audit/SourceSizeProbe.java")], check=True, capture_output=True)
+                    str(ROOT / "common/src/test/java/net/shiroha233/roadweaver/architecture/SourceCodeLines.java")], check=True, capture_output=True)
     summary = {}
     for repo_name in ["streams-reflowing-src", "roadweaver-next", "plaincraft-great-wall"]:
         repo = ROOT.parent / repo_name
@@ -24,7 +24,7 @@ def main():
             sources = [p for p in sources if not p.startswith(("src/main/java/dev/streamsreflowing/forge/",
                                                               "src/main/java/dev/streamsreflowing/neoforge/"))]
         assert sources, repo_name
-        run = subprocess.run([str(JAVA / "java.exe"), *EXPORTS, "-cp", str(work), "SourceSizeProbe"],
+        run = subprocess.run([str(JAVA / "java.exe"), *EXPORTS, "-cp", str(work), "net.shiroha233.roadweaver.architecture.SourceCodeLines"],
                              input=("\n".join(str(repo / p) for p in sources) + "\n").encode("utf-8"),
                              check=True, capture_output=True)
         rows = [tuple(map(int, line.split(","))) for line in run.stdout.decode("ascii").splitlines()]

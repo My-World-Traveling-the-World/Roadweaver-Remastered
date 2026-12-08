@@ -1,6 +1,8 @@
 /* 文件职责：按存储与路径串行化文件操作，临时锁随最后一个使用者退出而释放。 */
 package net.shiroha233.roadweaver.planning.path;
 
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+
 import java.io.IOException;
 import java.util.concurrent.ConcurrentHashMap;
 

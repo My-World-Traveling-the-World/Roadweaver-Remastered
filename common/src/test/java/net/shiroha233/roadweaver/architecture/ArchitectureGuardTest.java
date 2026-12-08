@@ -1,4 +1,4 @@
-/* 文件职责：钉死架构约束，防止重构几年后烂回旧仓那个样子。 */
+/* 文件职责：检查生产源码的包依赖、类规模和职责文档。 */
 package net.shiroha233.roadweaver.architecture;
 
 import java.io.IOException;
@@ -10,38 +10,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * 架构守卫。
- *
- * <h2>为什么必须有这个测试</h2>
- * <p>旧仓不是一开始就烂的 —— 它也是从干净结构开始的，三年后变成
- * {@code StructureAvoidanceService} 单类 4,766 行 / 173 个方法、
- * 22 个包里 6 个在说「路径/规划」谁也分不清。**单次重构一定会腐烂，
- * 因为没有任何机制阻止它重新腐烂。**</p>
- *
- * <p>所以这里用 <b>ratchet（棘轮）</b> 机制：把当前的违规集合记成基线，
- * 之后<b>只允许减少、不允许增加</b>。每清理一个，基线就往下调一格。</p>
- *
- * <h2>六条约束</h2>
- * <ol>
- *   <li>新架构包必须存在，且带中文 {@code package-info}</li>
- *   <li>层依赖必须单向（反向依赖直接红）</li>
- *   <li>有效代码行超过 800 的类必须属于基线集合（不许新增；注释不计）</li>
- *   <li>超过 60 个方法的类必须属于基线集合（不许新增）</li>
- *   <li>有「文件职责」头注的文件数不得少于基线</li>
- *   <li>{@code HANDOFF.md} 必须列出每个新架构包的职责</li>
- * </ol>
- *
- * @see <a href="file:../../../../../../../HANDOFF.md">HANDOFF.md</a>
- */
+/** 核对公共与Fabric生产源码的分层、真实依赖和类规模，改动后同步收紧已消除的债务。 */
 class ArchitectureGuardTest {
 
     /** JavaExec 的工作目录是 common 模块，源码根在它下面。 */
@@ -49,7 +24,7 @@ class ArchitectureGuardTest {
     private static final String ROOT_PKG = "net/shiroha233/roadweaver/";
     private static final Path ROOT = SRC.resolve(ROOT_PKG);
 
-    /** 新架构的求解层包（本轮新建，未来所有新代码进这里）。 */
+    /** 具有独立分层规则的求解包。 */
     private static final List<String> SOLVER_PACKAGES =
             List.of("metric", "topology", "band", "pipeline");
 
@@ -64,82 +39,18 @@ class ArchitectureGuardTest {
             new String[]{"topology", "metric,foundation-core,api,util"},
             new String[]{"band",     "topology,foundation-core,api,util"},
             new String[]{"pipeline", "metric,topology,band,foundation-core,api,util"},
-            // bridge 是适配器层：唯一同时认识 foundation 与求解层的地方。
-            // 反向（求解层 import bridge）会被上面四条规则拦住。
-            new String[]{"bridge", "metric,topology,band,pipeline,core,util,api,pathfinding,pathlogic,config"}
+            // 求解适配层允许读取道路与配置，纯求解包不能反向引用适配器。
+            new String[]{"solverbridge", "metric,topology,band,pipeline,core,util,api,pathfinding,pathlogic,config"}
     );
 
-    /**
-     * 基线：有效代码行超过 <b>1000</b> 的文件（注释不计）（2026-11-12 用户硬约束：一个文件不得超过千行）。
-     *
-     * <p>这 17 个文件合计 32,257 行，是重构的<b>主要债务</b>。规则是 ratchet：
-     * 只能从这里删，不许往这里加。拆完一个就从这里删掉一个，
-     * 最终这个集合必须为空。</p>
-     *
-     * <p>拆分方向（按功能，不按行数均分）：</p>
-     * <ul>
-     *   <li>内部 record / enum / interface → 各自独立成文件（机械拆分，零风险）</li>
-     *   <li>按职责分组的方法 → 拆成协作类（如「快照构建」/「避让查询」/「端点筛选」）</li>
-     * </ul>
-     */
-    // 2026-11-12：client.map.RoadMapScreen（1244 行，原唯一超限界面类）已拆到 999 行，
-    // 从此表移除。留这条注释是为了让「为什么界面类突然不在名单里」有据可查。
-    private static final java.util.Set<String> BASELINE_OVER_1000 = java.util.Set.of(
-    );
+    /** 超过800行的现有生产文件；1000行硬限由全源集规模守卫负责。 */
+    private static final Set<String> BASELINE_LONG_CLASSES = Set.of("client.map.RoadMapScreen");
 
-    /** 基线：超过 800 行的类（2026-11-12）。只许从这里删，不许往这里加。 */
-    private static final Set<String> BASELINE_LONG_CLASSES = Set.of(
-            "pathlogic.structures.StructureAvoidanceService",
-            // 999 行：2026-11-12 已从 1244 拆到千行以内，但仍超 800 行的门槛
-            "client.map.RoadMapScreen",
-            "postprocess.RoadSnapService",
-            "planning.terrain.AccurateGradeRepairPlanner",
-            "planning.RoadPlanningService",
-            "generation.InitialGenManager",
-            "pathfinding.PathSpanExtractor",
-            "pathlogic.pathcalc.RoadPathCalculator",
-            "pathlogic.core.Road",
-            "pathlogic.tunnel.RoadTunnelBuilder",
-            "generation.RoadGenerationService",
-            "pathlogic.grade.RoadGradePlanner",
-            "pathlogic.junction.ExistingRoadJunctionService",
-            "pathfinding.sampling.AccurateHeightSampler",
-            "postprocess.PathPostProcessor",
-            "client.route.editor.RouteEditorSession",
-            "runtime.RuntimeLoadPolicy",
-            "persistence.files.StructureFileStorage",
-            "pathlogic.grade.RoadConstructionSafety",
-            "client.route.editor.RouteMapRenderer",
-            "route.RouteChunkPreloader",
-            "runtime.ThreadPoolManager",
-            "persistence.chunk.RoadChunkStore",
-            "planning.RoadPlanningReadinessIndex",
-            "generation.progress.InitialGenerationProgressTracker",
-            "pathfinding.sampling.opencl.DensityGraphCompiler"
-    );
-
-    /** 基线：超过 60 个方法的类（2026-11-12）。只许减不许增。 */
+    /** 超过60个显式方法的现有生产文件，清理后必须移出基线。 */
     private static final Set<String> BASELINE_WIDE_CLASSES = Set.of(
-            "pathlogic.structures.StructureAvoidanceService",
-            "postprocess.RoadSnapService",
-            "config.sub.PathfindingCostConfig",
-            "config.sub.PlanningConfig",
-            "planning.terrain.AccurateGradeRepairPlanner",
-            "planning.RoadPlanningService",
-            "runtime.ThreadPoolManager",
-            "config.sub.PerformanceConfig",
-            "pathlogic.tunnel.RoadTunnelBuilder",
-            "persistence.files.StructureFileStorage",
-            "generation.progress.InitialGenerationProgressTracker"
-    );
-
-    /**
-     * 基线：有「文件职责」头注的文件数。
-     *
-     * <p>2026-11-12 设 172（当时共 461 个 java 文件）；到 2026-11-13 实际已达 <b>298 / 586</b>，
-     * 基线却还停在 172 ⇒ ratchet 早已失效：文件数掉到 173 也能过检。
-     * 现按实测抬到 298，之后只许升不许降。2026-11-13 又补 12 个最大的文件 ⇒ 320。</p>
-     */
+            "config.sub.PathfindingCostConfig", "config.sub.PerformanceConfig", "config.sub.PlanningConfig",
+            "generation.progress.InitialGenerationProgressTracker", "persistence.files.StructureFileStorage",
+            "runtime.ThreadPoolManager");
 
     private static final String INTERNAL = "net.shiroha233.roadweaver.";
     private static java.util.Map<Path, JavaDependencyScanTest.References> parsedDependencies;
@@ -152,9 +63,6 @@ class ArchitectureGuardTest {
         return java.util.Objects.requireNonNull(parsedDependencies.get(file.toAbsolutePath().normalize()), file.toString());
     }
 
-    private static final Pattern METHOD_DECL = Pattern.compile(
-            "^\\s+(?:public|private|protected)\\s+(?:static\\s+)?[\\w<>\\[\\],.?\\s]+\\s+\\w+\\s*\\(",
-            Pattern.MULTILINE);
 
     // ── 约束 1：新架构包存在且带中文职责 ──────────────────────────
 
@@ -213,32 +121,14 @@ class ArchitectureGuardTest {
 
     // ── 约束 2b：28 个包的跨包依赖 ratchet（2026-11-13 补强）──────────
 
-    /**
-     * 跨包依赖基线文件。
-     *
-     * <p>2026-11-13 之前，守卫的分层规则**只覆盖 metric/topology/band/pipeline/bridge
-     * 五个包**，其余 23 个包零约束 —— 实测长出 39 对双向依赖而无人报警。
-     * 现在把全部 28 个包都纳入 ratchet：<b>现有的 157 条依赖边是基线，只许缩小不许新增</b>。</p>
-     *
-     * <p>为什么不是一次性收紧成硬规则：现有边里就藏着真违规（例如
-     * {@code network -> client} 9 处、{@code config -> client} 1 处），
-     * 一次性硬卡会直接把构建打红、逼人绕过守卫。ratchet 是唯一可持续的做法 ——
-     * 它承认债务存在，但保证债务不会变大。</p>
-     *
-     * <p>要消除某条边：改代码，然后把该行从基线文件里删掉。</p>
-     */
-    /** 双向依赖基线（ratchet：只许减少）。边 ratchet 管不了循环，这份专门管。 */
+    /** 普通导入、全限定名与双向关系分别记录，均覆盖公共模块和Fabric。 */
     private static final Path BIDIRECTIONAL_BASELINE =
             Paths.get("src", "test", "resources", "architecture", "bidirectional-baseline.txt");
     private static final Path DEPS_BASELINE =
             Paths.get("src", "test", "resources", "architecture", "deps-baseline.txt");
 
-    /** 已知「服务端包 import 客户端」的债务：只许减少，不许新增。 */
-    private static final java.util.Map<String, Integer> CLIENT_LEAK_BASELINE = java.util.Map.of(
-            "config", 1,
-            "map", 1,
-            "network", 9,
-            "route", 2);
+    /** 平台启动和渲染混入需要访问客户端，其余包的现存引用逐项记录。 */
+    private static final java.util.Map<String, Integer> CLIENT_LEAK_BASELINE = java.util.Map.of("mixin", 3);
 
     /** 扫出全部「源包 -> 目标包」的依赖边及出现次数。 */
     private static java.util.Map<String, Integer> crossPackageEdges() throws IOException {
@@ -254,15 +144,9 @@ class ArchitectureGuardTest {
     private static java.util.Map<String, Integer> crossPackageEdges(boolean qualified) throws IOException {
         java.util.Map<String, Integer> edges = new java.util.TreeMap<>();
         for (Path f : allJavaFiles()) {
-            // 必须相对 ROOT（src/main/java/net/shiroha233/roadweaver）而不是 SRC ——
-            // 否则首段会算成仓库根包名 net，得到 net -> core 这种荒谬的边。
-            String rel = ROOT.relativize(f).toString();
-            // src/main/java 下还有不属于本模组命名空间的目录（如 architectury 的 dev/），
-            // 它们会 relativize 成 ..\dev\… —— 不是我们的包，跳过。
-            if (rel.startsWith("..")) continue;
-            String srcPkg = rel.contains(java.io.File.separator)
-                    ? rel.substring(0, rel.indexOf(java.io.File.separator))
-                    : "(root)";
+            String source = qualifiedClassName(f);
+            if (!source.startsWith(INTERNAL)) continue;
+            String srcPkg = source.substring(INTERNAL.length()).contains(".") ? topPackage(source) : "(root)";
             var refs = dependencies(f);
             for (String fqn : qualified ? refs.qualified() : refs.imports()) {
                 if (!fqn.startsWith(INTERNAL)) continue;
@@ -288,9 +172,6 @@ class ArchitectureGuardTest {
 
     private static void assertDependencyRatchet(Path file, java.util.Map<String, Integer> current) throws IOException {
         assertTrue(Files.isRegularFile(file), "缺跨包依赖基线文件: " + file.toAbsolutePath());
-        // ★ 2026-11-13 修正：旧版用 replaceAll("\\s+\\d+$", "") 把次数抹掉，只比对「边是否存在」。
-        // 于是同一条边上的 import 翻倍膨胀完全不被发现（独立审计实测：core->postprocess
-        // 从 2 涨到 3，回归仍 689 全绿）。现在改成真计数 ratchet。
         java.util.Map<String, Integer> baseline = new java.util.TreeMap<>();
         for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
             String s = line.trim();
@@ -320,11 +201,11 @@ class ArchitectureGuardTest {
 
         List<String> problems = new ArrayList<>();
         if (!added.isEmpty()) {
-            problems.add("新增了跨包依赖（28 个包的依赖图是 ratchet，只许缩小）：\n    "
+            problems.add("新增了跨包依赖：\n    "
                     + String.join("\n    ", added));
         }
         if (!grown.isEmpty()) {
-            problems.add("已有依赖边上的 import 变多了（次数也是 ratchet）：\n    "
+            problems.add("已有依赖边上的引用次数增加：\n    "
                     + String.join("\n    ", grown));
         }
         if (!stale.isEmpty()) {
@@ -339,10 +220,6 @@ class ArchitectureGuardTest {
 
     @Test
     void 双向依赖不许新增() throws IOException {
-        // ★ 2026-11-13 补：deps-baseline 的「边 ratchet」管不了循环 ——
-        // A->B 与 B->A 各自都是合法边，加起来却是一个环。而 LAYER_RULES 只对 5 个
-        // 求解包做了方向约束，其余 24 个顶层包没有方向规则 ⇒ 此前「新形成一对循环」
-        // 完全无人看守（独立审计实测：全仓已有 34 对）。
         assertTrue(Files.isRegularFile(BIDIRECTIONAL_BASELINE),
                 "缺双向依赖基线: " + BIDIRECTIONAL_BASELINE.toAbsolutePath());
         java.util.Set<String> allowed = new java.util.TreeSet<>();
@@ -358,7 +235,7 @@ class ArchitectureGuardTest {
             allowed.add(a.compareTo(b) <= 0 ? a + " <-> " + b : b + " <-> " + a);
         }
 
-        java.util.Map<String, Integer> edges = crossPackageEdges();
+        java.util.Map<String, Integer> edges = allDependencyEdges();
         java.util.Set<String> current = new java.util.TreeSet<>();
         for (String edge : edges.keySet()) {
             int arrow = edge.indexOf(" -> ");
@@ -394,87 +271,35 @@ class ArchitectureGuardTest {
 
     @Test
     void 服务端包不得依赖客户端() throws IOException {
-        List<String> problems = new ArrayList<>();
-        for (java.util.Map.Entry<String, Integer> e : crossPackageEdges().entrySet()) {
-            String[] parts = e.getKey().split(" -> ");
-            if (!"client".equals(parts[1]) || "client".equals(parts[0])) continue;
-            Integer allowed = CLIENT_LEAK_BASELINE.get(parts[0]);
-            if (allowed == null) {
-                problems.add(parts[0] + " -> client（新增，客户端类不该出现在服务端包里，"
-                        + e.getValue() + " 处）");
-            } else if (e.getValue() > allowed) {
-                problems.add(parts[0] + " -> client（" + e.getValue() + " 处 > 基线 " + allowed + "）");
-            }
-        }
-        assertTrue(problems.isEmpty(),
-                "服务端包不得依赖客户端类（专用服务器上这些类不存在）。\n  "
-                        + String.join("\n  ", problems)
-                        + "\n若只是 DTO，请把它搬到中立包（如 core.model）。");
+        var actual = new java.util.TreeMap<String, Integer>();
+        allDependencyEdges().forEach((edge, count) -> {
+            String[] parts = edge.split(" -> ");
+            if (parts[1].equals("client") && !parts[0].equals("client")) actual.put(parts[0], count);
+        });
+        org.junit.jupiter.api.Assertions.assertEquals(CLIENT_LEAK_BASELINE, actual,
+                "客户端依赖变化需核对实际环境并同步收紧基线");
+    }
 
-        // 反向也要守：债务只许减少 —— 减少了就顺手把基线数字改小。
-        for (java.util.Map.Entry<String, Integer> e : CLIENT_LEAK_BASELINE.entrySet()) {
-            int now = crossPackageEdges().getOrDefault(e.getKey() + " -> client", 0);
-            assertTrue(now <= e.getValue(),
-                    "基线数字小于实际：" + e.getKey() + " 现在 " + now + " 处 > 基线 " + e.getValue());
-        }
+    private static java.util.Map<String, Integer> allDependencyEdges() throws IOException {
+        var edges = new java.util.TreeMap<>(crossPackageEdges());
+        crossPackageEdges(true).forEach((edge, count) -> edges.merge(edge, count, Integer::sum));
+        return edges;
     }
 
     // ── 约束 3 / 4：类规模 ratchet ───────────────────────────────
 
     @Test
-    void 一个文件不得超过一千行() throws IOException {
-        List<String> overLimit = new ArrayList<>();
-        for (Path f : allJavaFiles()) {
-            int lines = effectiveCodeLines(f);
-            if (lines <= 1000) continue;
-            String name = className(f);
-            if (!BASELINE_OVER_1000.contains(name)) {
-                overLimit.add(name + " (" + lines + " 行)");
-            }
-        }
-        assertTrue(overLimit.isEmpty(),
-                "【硬约束】一个文件的有效代码行不得超过 1000（注释不计）。新增超限文件必须拆分。\n"
-                        + "新超限文件:\n  " + String.join("\n  ", overLimit)
-                        + "\n（当前基线 " + BASELINE_OVER_1000.size()
-                        + " 个文件超限，拆完一个就从 BASELINE_OVER_1000 删掉一个）");
-    }
-
-    @Test
     void 超过八百行的类不许新增() throws IOException {
-        List<String> found = new ArrayList<>();
-        List<String> notInBaseline = new ArrayList<>();
-        for (Path f : allJavaFiles()) {
-            int lines = effectiveCodeLines(f);
-            if (lines <= 800) continue;
-            String name = className(f);
-            found.add(name + " (" + lines + " 行)");
-            if (!BASELINE_LONG_CLASSES.contains(name)) notInBaseline.add(name + " (" + lines + " 行)");
-        }
-        assertTrue(notInBaseline.isEmpty(),
-                "新增了超过 800 行的类。请拆分（单类职责单一，建议 ≤400 行）。\n"
-                        + "新超限类:\n  " + String.join("\n  ", notInBaseline)
-                        + "\n当前超限 " + found.size() + " 个（基线 "
-                        + BASELINE_LONG_CLASSES.size() + " 个）。"
-                        + "清理掉一个后，把基线里对应名字删掉。");
+        Set<String> names = new java.util.TreeSet<>();
+        for (Path file : allJavaFiles()) if (effectiveCodeLines(file) > 800) names.add(className(file));
+        org.junit.jupiter.api.Assertions.assertEquals(BASELINE_LONG_CLASSES, names, "超过800行的规模基线必须与实际一致");
     }
 
     @Test
     void 超过六十个方法的类不许新增() throws IOException {
-        List<String> notInBaseline = new ArrayList<>();
-        for (Path f : allJavaFiles()) {
-            String text = Files.readString(f, StandardCharsets.UTF_8);
-            int count = 0;
-            Matcher m = METHOD_DECL.matcher(text);
-            while (m.find()) count++;
-            if (count <= 60) continue;
-            String name = className(f);
-            if (!BASELINE_WIDE_CLASSES.contains(name)) {
-                notInBaseline.add(name + " (" + count + " 方法)");
-            }
-        }
-        assertTrue(notInBaseline.isEmpty(),
-                "新增了超过 60 个方法的类 —— 典型上帝类，必须拆。\n  "
-                        + String.join("\n  ", notInBaseline));
+        Set<String> names = new java.util.TreeSet<>();
+        for (Path file : allJavaFiles()) if (dependencies(file).methods() > 60) names.add(className(file));
+        org.junit.jupiter.api.Assertions.assertEquals(BASELINE_WIDE_CLASSES, names, "方法规模基线必须与实际一致");
     }
 
     // ── 约束 5：中文「文件职责」头注 ratchet ─────────────────────
@@ -500,67 +325,28 @@ class ArchitectureGuardTest {
     // ── 工具 ─────────────────────────────────────────────────────
 
     private static List<Path> allJavaFiles() throws IOException {
-        assertTrue(Files.isDirectory(SRC),
-                "源码根不存在: " + SRC.toAbsolutePath() + "（工作目录应为 common 模块）");
-        try (Stream<Path> files = Files.walk(SRC)) {
-            return files.filter(p -> p.toString().endsWith(".java")).toList();
+        List<Path> files = new ArrayList<>();
+        for (Path root : List.of(SRC, Paths.get("..", "fabric", "src", "main", "java"))) {
+            assertTrue(Files.isDirectory(root), "缺生产源码根 " + root);
+            try (Stream<Path> stream = Files.walk(root)) {
+                files.addAll(stream.filter(p -> p.toString().endsWith(".java")).toList());
+            }
         }
+        return files;
     }
 
-    /** 把 apps 的绝对路径转成 {@code pathlogic.structures.Xxx} 这种包名+类名。 */
-    private static String className(Path f) {
-        String rel = SRC.relativize(f).toString().replace('\\', '/');
-        String pkg = rel.substring(0, rel.lastIndexOf('/')).replace('/', '.');
-        String cls = rel.substring(rel.lastIndexOf('/') + 1);
-        cls = cls.substring(0, cls.length() - ".java".length());
-        String prefix = "net.shiroha233.roadweaver.";
-        return pkg.startsWith(prefix) ? pkg.substring(prefix.length()) + "." + cls : pkg + "." + cls;
+    private static String qualifiedClassName(Path file) {
+        String path = file.toString().replace('\\', '/');
+        String relative = path.substring(path.indexOf("src/main/java/") + "src/main/java/".length());
+        return relative.substring(0, relative.length() - ".java".length()).replace('/', '.');
     }
-    /**
-     * 统计Java有效代码行，逐字符区分注释、字符串与字符字面量，保留同行真实代码并排除空行。
-     */
-    private static int effectiveCodeLines(java.nio.file.Path file) throws java.io.IOException {
-        String text = java.nio.file.Files.readString(file, java.nio.charset.StandardCharsets.UTF_8);
-        int count = 0;
-        boolean inBlock = false;
-        boolean inLine = false;
-        boolean sawCode = false;
-        for (int i = 0; i < text.length(); i++) {
-            char ch = text.charAt(i);
-            char next = i + 1 < text.length() ? text.charAt(i + 1) : '\0';
-            if (inLine) {
-                if (ch == '\n') {
-                    inLine = false;
-                    if (sawCode) { count++; sawCode = false; }
-                }
-                continue;
-            }
-            if (inBlock) {
-                if (ch == '*' && next == '/') { inBlock = false; i++; }
-                else if (ch == '\n' && sawCode) { count++; sawCode = false; }
-                continue;
-            }
-            if (ch == '/' && next == '/') { inLine = true; i++; continue; }
-            if (ch == '/' && next == '*') { inBlock = true; i++; continue; }
-            if (ch == '"' || ch == '\'') {
-                sawCode = true;
-                char quote = ch;
-                i++;
-                while (i < text.length()) {
-                    char d = text.charAt(i);
-                    if (d == '\\') { i += 2; continue; }
-                    if (d == quote || d == '\n') { break; }
-                    i++;
-                }
-                continue;
-            }
-            if (ch == '\n') {
-                if (sawCode) { count++; sawCode = false; }
-            } else if (!Character.isWhitespace(ch)) {
-                sawCode = true;
-            }
-        }
-        if (sawCode) count++;
-        return count;
+
+    private static String className(Path file) {
+        String name = qualifiedClassName(file);
+        return name.startsWith(INTERNAL) ? name.substring(INTERNAL.length()) : name;
+    }
+
+    private static int effectiveCodeLines(Path file) throws IOException {
+        return SourceCodeLines.counts(Files.readString(file, StandardCharsets.UTF_8))[1];
     }
 }

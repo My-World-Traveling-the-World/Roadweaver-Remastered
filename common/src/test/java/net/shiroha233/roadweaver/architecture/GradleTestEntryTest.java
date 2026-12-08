@@ -18,35 +18,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 守卫：{@code common/build.gradle} 里注册的测试入口必须指向真实存在的类。
- *
- * <h2>为什么需要这条（2026-11-13 实测）</h2>
- * <p>{@code common/build.gradle} 用 {@code registerMainRegression('任务名', '全限定类名')}
- * 注册了一批 {@code JavaExec} 任务，它们全部挂在 {@code tasks.named('test')} 的
- * {@code dependsOn} 上。第二个参数写错时：</p>
- * <ul>
- *   <li><b>配置期不报错</b> —— Gradle 只存字符串，不解析类；</li>
- *   <li><b>只有真跑那个任务时才 {@code ClassNotFoundException}</b>；</li>
- *   <li>而没人天天跑 {@code :common:test}（{@code verify.ps1} 只跑
- *       {@code :common:roadJUnitRegressionSuite}）⇒ <b>错误可以躺很久</b>。</li>
- * </ul>
- *
- * <p>实测后果：重制把包从 {@code features.path.pathlogic.core} 改到
- * {@code pathlogic.*}、从 {@code pathfinding.cache.opencl} 改到
- * {@code pathfinding.sampling.opencl}，但 <b>7 个任务还写着旧包名</b>。
- * 这 7 个 harness 共 <b>101 处断言从未执行过</b>。修好类名后第一次跑，
- * {@code coarseLaneCountBoundary} 立刻红了一条 —— 而且因为
- * {@code if (src == null) return;} 提前返回，它<b>真正有价值的 2 条断言
- * （"源码不得再出现截断写法"）从来没跑过</b>。</p>
- *
- * <h2>双重掩护为什么危险</h2>
- * <p>同一个错误在两层同时存在时，它们会互相掩护：</p>
- * <ul>
- *   <li>gradle 任务类名错 ⇒ harness 不执行 ⇒ 里面的断言不会红；</li>
- *   <li>harness 不红 ⇒ 没人怀疑 gradle 任务名有问题。</li>
- * </ul>
- * <p>所以这道守卫查的是<b>入口</b>，而 {@link RegressionRegistrationTest} 查的是
- * <b>JUnit 套件清单</b>。两条合起来才盖住「测试写了但没跑」的全部形态。</p>
+ * 校验独立JavaExec调试任务引用的真实类名。
+ * 全量套件由RegressionRegistrationTest核对登记，手写自测由SelfTestRunnerTest调用。
  */
 public final class GradleTestEntryTest {
 

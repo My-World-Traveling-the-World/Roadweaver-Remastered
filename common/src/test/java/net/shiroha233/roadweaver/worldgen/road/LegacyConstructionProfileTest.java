@@ -1,5 +1,7 @@
 /* 文件职责：直接传入缺target_y的兼容施工只生成本次共享剖面，不迁移或重发存档。 */
-package net.shiroha233.roadweaver.pathlogic;
+package net.shiroha233.roadweaver.worldgen.road;
+
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 
 import java.util.List;
 import net.minecraft.core.BlockPos;

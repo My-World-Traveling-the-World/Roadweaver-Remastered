@@ -1,5 +1,5 @@
 /* 文件职责：把配置快照翻译为数学内核参数，保持度量层和弹性带不依赖配置服务。 */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import net.shiroha233.roadweaver.band.ElasticBandSolver;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;

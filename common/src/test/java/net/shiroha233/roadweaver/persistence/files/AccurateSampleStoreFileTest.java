@@ -1,5 +1,7 @@
 package net.shiroha233.roadweaver.persistence.files;
 
+import net.shiroha233.roadweaver.util.FileStorageIO;
+
 import com.sun.nio.file.ExtendedOpenOption;
 import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.pathfinding.sampling.*;

@@ -2,7 +2,7 @@
 package net.shiroha233.roadweaver.planning.impl;
 
 import net.minecraft.core.BlockPos;
-import net.shiroha233.roadweaver.bridge.SampledTerrainField;
+import net.shiroha233.roadweaver.solverbridge.SampledTerrainField;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightGrid;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTopologyGrid;

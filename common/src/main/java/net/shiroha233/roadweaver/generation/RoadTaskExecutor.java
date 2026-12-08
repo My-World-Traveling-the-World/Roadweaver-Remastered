@@ -28,7 +28,7 @@ import net.shiroha233.roadweaver.planning.ExistingRoadAttachment;
 import net.shiroha233.roadweaver.planning.ExistingRoadEndpointReuse;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
@@ -190,22 +190,18 @@ public final class RoadTaskExecutor {
     public static GenerationAttempt tryAttachAndRegenerate(ServerLevel level, StructureConnection conn,
                                                             boolean persistImmediately) {
         if (level == null || conn == null || conn.from() == null || conn.to() == null) return null;
-        int radius;
-        try {
-            radius = ConfigService.get().planning().attachToExistingRoadRadiusBlocks();
-        } catch (Throwable couldNotRead) {
-            return null;
-        }
+        int radius = ConfigService.get().planning().attachToExistingRoadRadiusBlocks();
         if (radius <= 0) return null;
         StructureConnection attached;
         try {
             attached = ExistingRoadAttachment.find(level, conn, radius);
-        } catch (Throwable couldNotAttach) {
+        } catch (RuntimeException couldNotAttach) {
+            TaskFailures.rethrowIfCancelledOrFatal(couldNotAttach);
             RoadGenerationService.LOGGER.debug("【既有道路挂接查询失败】 " + "RoadWeaver attachment lookup failed", couldNotAttach);
             return null;
         }
         if (attached == null) return null;
-        GenerationAttempt retry = generateTaskWithFallback(level, attached, persistImmediately);
+        GenerationAttempt retry = generateConfiguredAttempt(level, attached, persistImmediately);
         if (!retry.outcome().success()) {
             RoadGenerationService.LOGGER.info("【挂接既有道路后的重试仍失败】 " + "RoadWeaver attachment retry also failed: {} -> {} (original {} -> {})",
                     attached.from(), attached.to(), conn.from(), conn.to());
@@ -217,28 +213,16 @@ public final class RoadTaskExecutor {
         return retry;
     }
 
-    public static GenerationAttempt generateTaskWithFallback(
+    public static GenerationAttempt generateConfiguredAttempt(
             ServerLevel level, StructureConnection connection, boolean persistImmediately) {
         try (ConnectionDeletionService.TaskScope ignored = ConnectionDeletionService.beginTask(level, connection)) {
             if (ConnectionDeletionService.shouldAbort(level, connection)) {
                 return new GenerationAttempt(connection, GenerationOutcome.failed());
             }
             int configuredStep = ConfigService.get().pathfindingCost().effectivePathGridStep();
-            StructureConnection endpointReuse = ExistingRoadEndpointReuse.findCandidate(level, connection);
-
-            // ★ 审计 P1-4：手绘路线必须跳过 endpoint reuse 分支。
-            //
-            // 该分支会把 connection 替换成「附近的既有道路端点」，
-            // 并在替换前 discard 掉我们预置的玩家路径 —— 结果是玩家画的线
-            // 被既有道路的走向悄悄替换掉（静默失效，正是最该避免的一类）。
-            // 手绘路线的整条意义就是「按玩家画的走」，所以直接跳过这个优化。
-            if (endpointReuse != null
-                    && net.shiroha233.roadweaver.route.RouteBuildRegistry
-                    .isPlayerRoute(level, connection)) {
-                RoadGenerationService.LOGGER.info("【手绘路线跳过既有道路端点复用】 " + "RoadWeaver skipped existing-road endpoint reuse for player-drawn route: {} -> {}",
-                        connection.from(), connection.to());
-                endpointReuse = null;
-            }
+            boolean playerRoute = net.shiroha233.roadweaver.route.RouteBuildRegistry.isPlayerRoute(level, connection);
+            // 手绘沿玩家预置路径施工，只有自动道路查询可替代端点。
+            StructureConnection endpointReuse = playerRoute ? null : ExistingRoadEndpointReuse.findCandidate(level, connection);
 
             if (endpointReuse != null) {
                 RoadGenerationService.LOGGER.info("【生成前尝试复用既有道路端点】 " + "RoadWeaver trying existing-road endpoint reuse before original generation: "
@@ -259,28 +243,11 @@ public final class RoadTaskExecutor {
                         connection.from(), connection.to());
             }
             GenerationOutcome primary = generateTaskInternal(level, connection, persistImmediately, configuredStep);
-            boolean primaryProtectedGap = primary.success()
-                    && primary.road() != null
-                    && primary.road().hasProtectedGap();
-            boolean endpointOnlyProtectedGap = primaryProtectedGap
-                    && hasOnlyEndpointProtectedGaps(
-                    level, connection, primary.road());
-            if ((primary.success() && (!primaryProtectedGap || endpointOnlyProtectedGap))
-                    || ConnectionDeletionService.shouldAbort(level, connection)) {
-                if (endpointOnlyProtectedGap) {
-                    RoadGenerationService.LOGGER.info("【仅端点存在保护缺口，保留原拓扑连接】 " + "RoadWeaver retained endpoint-only protected gap without topology replacement connection={}->{}",
-                            connection.from(), connection.to());
-                }
+            if (primary.success() || ConnectionDeletionService.shouldAbort(level, connection)) {
                 return new GenerationAttempt(connection, primary);
             }
-            if (primaryProtectedGap) {
-                RoadGenerationService.LOGGER.info("【原路存在建筑保护缺口，先尝试拓扑候补】 " + "RoadWeaver primary route has a protected building gap; trying topology candidates before retaining it connection={}->{}",
-                        connection.from(), connection.to());
-            }
-            // ★ 审计 P1-4：手绘路线不 discard 预置路径。
-            // 这里 discard 之后再走 topology fallback，重试必然退回 A*，
-            // 玩家画的线就丢了。手绘路线宁可直接判定失败，也不静默改成算法路径。
-            if (net.shiroha233.roadweaver.route.RouteBuildRegistry.isPlayerRoute(level, connection)) {
+            // 手绘失败保留玩家草稿，供之后重新提交施工。
+            if (playerRoute) {
                 RoadGenerationService.LOGGER.warn("【手绘路线失败，保留玩家路径且不转用旧寻路】 " + "RoadWeaver player-drawn route failed at step={}; "
                                 + "keeping player path instead of falling back to A*: {} -> {}",
                         configuredStep, connection.from(), connection.to());
@@ -289,72 +256,8 @@ public final class RoadTaskExecutor {
             PlannedPathCache.discard(level, connection);
             discardPlanningSnapshot(level, connection);
 
-            RoadGenerationService.LOGGER.warn("【原连接在配置精度下失败，准备评估拓扑候补】 " + "RoadWeaver original connection failed at configured precision step={} before topology fallback: {} -> {}",
-                    configuredStep, connection.from(), connection.to());
-
-            if (!RoadGenerationService.TOPOLOGY_CANDIDATES_ENABLED) {
-                RoadGenerationService.LOGGER.warn("【拓扑候补已禁用，保留原失败原因】 " + "RoadWeaver topology candidates disabled; retaining original failure for diagnosis: {} -> {}",
-                        connection.from(), connection.to());
-                return new GenerationAttempt(connection, primary);
-            }
-
-            List<StructureConnection> candidates = ConnectionFallbackService.candidates(level, connection);
-            if (candidates.isEmpty()) {
-                RoadGenerationService.LOGGER.warn("【没有符合条件的拓扑候补】 " + "RoadWeaver topology fallback has no eligible replacement candidates: {} -> {}",
-                        connection.from(), connection.to());
-            } else {
-                RoadGenerationService.LOGGER.info("【可尝试的拓扑候补数量】 " + "RoadWeaver topology fallback candidates={} for {} -> {}",
-                        candidates.size(), connection.from(), connection.to());
-            }
-            for (int attempt = 0; attempt < candidates.size(); attempt++) {
-                if (ConnectionDeletionService.shouldAbort(level, connection)) break;
-                StructureConnection replacement = candidates.get(attempt);
-                RoadGenerationService.LOGGER.warn("【正在尝试有界拓扑候补替换】 " + "RoadWeaver attempting bounded topology fallback {}/{}: {} -> {} replaced by {} -> {}",
-                        attempt + 1, candidates.size(), connection.from(), connection.to(),
-                        replacement.from(), replacement.to());
-                PlannedPathCache.discard(level, replacement);
-                discardPlanningSnapshot(level, replacement);
-                GenerationOutcome outcome = generateTaskInternal(
-                        level, replacement, persistImmediately, configuredStep);
-                if (outcome.success()) {
-                    boolean connected = RoadGenerationService.candidateConnectsToExistingNetwork(level, outcome.road(), primary.road());
-                    boolean spawnConnected = !primaryProtectedGap || primary.road() == null
-                            || SpawnConnectivityValidator.replacementRemainsConnectedToPersistedNetwork(
-                            level, outcome.road(), primary.road());
-                    boolean originalSpawnConnected = primaryProtectedGap && primary.road() != null
-                            && SpawnConnectivityValidator.routeRemainsConnectedToPersistedNetwork(
-                            level, primary.road());
-                    if (primaryProtectedGap && primary.road() != null) {
-                        boolean sameDirection = SpawnConnectivityValidator.sameOverallDirection(
-                                primary.road(), outcome.road());
-                        if (!sameDirection) {
-                            RoadGenerationService.LOGGER.info("【游玩期原路与候补方向不同，保留两条连接】 " + "RoadWeaver retained different-direction runtime original and candidate original={}->{} candidate={}->{} originalConnectedToSpawn={} candidateConnectedToSpawn={}",
-                                    connection.from(), connection.to(), replacement.from(), replacement.to(),
-                                    originalSpawnConnected, spawnConnected);
-                            return new GenerationAttempt(connection, primary, replacement);
-                        }
-                        if (persistImmediately && primary.road() != null) {
-                            RoadShardStorage.deleteRoad(level, RoadShardStorage.computeFingerprint(primary.road()));
-                        }
-                        RoadGenerationService.LOGGER.info("【已接受游玩期同方向候补替换】 " + "RoadWeaver accepted same-direction runtime candidate replacement original={}->{} candidate={}->{} originalConnectedToSpawn={} candidateConnectedToSpawn={}",
-                                connection.from(), connection.to(), replacement.from(), replacement.to(),
-                                originalSpawnConnected, spawnConnected);
-                        return new GenerationAttempt(replacement, outcome);
-                    }
-                    if (primaryProtectedGap && persistImmediately && primary.road() != null) {
-                        RoadShardStorage.deleteRoad(level, RoadShardStorage.computeFingerprint(primary.road()));
-                    }
-                    RoadGenerationService.LOGGER.info("【已接受游玩期拓扑候补】 " + "RoadWeaver accepted runtime topology candidate connection={} -> {} candidate={} -> {} connected={}",
-                            connection.from(), connection.to(), replacement.from(), replacement.to(), connected);
-                    return new GenerationAttempt(replacement, outcome);
-                }
-                // 执行异常没有道路不可施工的证据，下次规划仍可重试。
-                if (outcome.profileConflict() == null || ConnectionDeletionService.shouldAbort(level, replacement)) continue;
-                StructureFileStorage.recordFailedFallbackAttempt(level, connection, replacement);
-                RoadGenerationService.LOGGER.warn("【本次拓扑候补替换失败，已记录结果】 " + "RoadWeaver recorded failed topology fallback {}/{}: {} -> {} replacement={} -> {}",
-                        attempt + 1, candidates.size(), connection.from(), connection.to(),
-                        replacement.from(), replacement.to());
-            }
+            RoadGenerationService.LOGGER.warn("【原连接在配置精度下失败，保留当前结果】 connection={}->{} step={}",
+                    connection.from(), connection.to(), configuredStep);
             return new GenerationAttempt(connection, primary);
         }
     }
@@ -372,7 +275,7 @@ public final class RoadTaskExecutor {
                 return;
             }
 
-            GenerationAttempt attempt = generateTaskWithFallback(level, conn, true);
+            GenerationAttempt attempt = generateConfiguredAttempt(level, conn, true);
             if (!ThreadPoolManager.isEpoch(epoch) || RoadGenerationService.runtimePausedForDimension) {
                 if (attempt.outcome().success() && attempt.outcome().road() != null) {
                     RoadShardStorage.deleteRoad(level, RoadShardStorage.computeFingerprint(attempt.outcome().road()));

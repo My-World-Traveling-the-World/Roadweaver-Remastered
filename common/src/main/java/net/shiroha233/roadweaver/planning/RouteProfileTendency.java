@@ -4,7 +4,7 @@ package net.shiroha233.roadweaver.planning;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;

@@ -15,7 +15,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.map.snapshot.MapDataCollector;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 import net.shiroha233.roadweaver.client.map.data.MapSnapshotCache;
-import net.shiroha233.roadweaver.network.ClientNetBridge;
+import net.shiroha233.roadweaver.client.network.ClientNetBridge;
 import net.shiroha233.roadweaver.util.ComputeService;
 
 /**

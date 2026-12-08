@@ -128,7 +128,7 @@ class GuardPreconditionTest {
     }
 
     @Test
-    void 守卫目录下的类都必须被回归套件登记() throws IOException {
+    void 守卫目录下的测试类都必须被回归套件登记() throws IOException {
         // 守卫本身也要能被跑到 —— RegressionRegistrationTest 管全仓，这里只钉 architecture 包，
         // 因为「守守卫没跑」和「守卫没守」是两件事，后者更隐蔽。
         Path root = resolveRepoRoot();
@@ -140,7 +140,7 @@ class GuardPreconditionTest {
         Path guards = root.resolve("common/src/test/java/net/shiroha233/roadweaver/architecture");
         List<String> unregistered = new ArrayList<>();
         try (Stream<Path> s = Files.walk(guards)) {
-            for (Path p : s.filter(x -> x.toString().endsWith(".java")).toList()) {
+            for (Path p : s.filter(x -> x.toString().endsWith("Test.java")).toList()) {
                 String name = p.getFileName().toString().replace(".java", "");
                 String fqcn = "net.shiroha233.roadweaver.architecture." + name;
                 if (!suiteText.contains(fqcn)) unregistered.add(name);

@@ -30,7 +30,7 @@ import net.shiroha233.roadweaver.client.map.ui.ContextMenu;
 import net.shiroha233.roadweaver.client.map.ui.MapWorkspacePanel;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.network.ClientNetBridge;
+import net.shiroha233.roadweaver.client.network.ClientNetBridge;
 import net.shiroha233.roadweaver.map.search.MapSearchResult;
 import net.shiroha233.roadweaver.map.search.MapStructureSearchService;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessionSnapshot;

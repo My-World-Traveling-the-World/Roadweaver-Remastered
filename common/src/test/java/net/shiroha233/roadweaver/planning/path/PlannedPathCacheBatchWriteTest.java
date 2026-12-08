@@ -1,5 +1,7 @@
 package net.shiroha233.roadweaver.planning.path;
 
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;

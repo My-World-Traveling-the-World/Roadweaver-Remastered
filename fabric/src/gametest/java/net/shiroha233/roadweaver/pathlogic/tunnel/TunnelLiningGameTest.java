@@ -1,6 +1,8 @@
 /* 文件职责：用实际存档的弯道断面复测石砖衬砌和洞内净空。 */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
+
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
@@ -221,7 +223,7 @@ public final class TunnelLiningGameTest implements FabricGameTest {
                             TunnelStationRoles.prepare(level, stored, (x, z, roof) -> true);
                         }
                     }
-                    net.shiroha233.roadweaver.pathlogic.PathFeature.replayLoadedChunk(level, part, 31);
+                    net.shiroha233.roadweaver.worldgen.road.PathFeature.replayLoadedChunk(level, part, 31);
                 }
                 helper.assertTrue(level.getBlockState(pavement).equals(expected),
                         "跨区块正序、反序与复建均须保留计划路面 pass=" + pass);
@@ -412,7 +414,7 @@ public final class TunnelLiningGameTest implements FabricGameTest {
                         TunnelStationRoles.prepare(level, stored, (x,z,roof) -> true);
                     }
                 }
-                for (var part : parts) net.shiroha233.roadweaver.pathlogic.PathFeature.replayLoadedChunk(level, part, 31);
+                for (var part : parts) net.shiroha233.roadweaver.worldgen.road.PathFeature.replayLoadedChunk(level, part, 31);
             } finally {
                 net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.deleteRoad(level, fingerprint);
             }
@@ -610,7 +612,7 @@ public final class TunnelLiningGameTest implements FabricGameTest {
                     TunnelStationRoles.prepare(level, stored, (x,z,roof) -> allPortals || roof >= origin.getY() + 9);
                 }
             }
-            for (var part : chunks) net.shiroha233.roadweaver.pathlogic.PathFeature.replayLoadedChunk(level, part, 31);
+            for (var part : chunks) net.shiroha233.roadweaver.worldgen.road.PathFeature.replayLoadedChunk(level, part, 31);
             if (wholeSteps) for (int i = 0; i < centers.size(); i++) {
                 var surface = centers.get(i).atY(heights.get(i));
                 helper.assertTrue(level.getBlockState(surface.below()).is(Blocks.STONE_BRICKS)
@@ -693,7 +695,7 @@ public final class TunnelLiningGameTest implements FabricGameTest {
             }
             var reverse = new ArrayList<>(chunks);
             java.util.Collections.reverse(reverse);
-            for (var chunk : reverse) net.shiroha233.roadweaver.pathlogic.PathFeature.replayLoadedChunk(level, chunk, 31);
+            for (var chunk : reverse) net.shiroha233.roadweaver.worldgen.road.PathFeature.replayLoadedChunk(level, chunk, 31);
             var result = net.shiroha233.roadweaver.gametest.RoadWalkability.walk(level, List.of(road),
                     centers.getFirst(), centers.getLast());
             helper.assertTrue(result.reached(), "洞身必须半格连续通行 " + result);

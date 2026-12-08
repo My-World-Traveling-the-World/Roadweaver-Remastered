@@ -1,5 +1,5 @@
 /* 文件职责：把瓦片接缝、三通道、驱逐与故障作为真实读入行为逐项验证。 */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import net.shiroha233.roadweaver.metric.GridLayout;
 import net.shiroha233.roadweaver.metric.GridTerrainField;

@@ -199,7 +199,7 @@ class MinimumSpanningTreeTest {
         assertTrue(hasAsymmetry, "至少一条边只测正向会变重");
         assertEquals(6, checked);
         TopologyPlan expected = MinimumSpanningTree.solve(dense);
-        TopologyPlan actual = new RoadPipeline(metric, null).planTopologyWithin(nodes, radius, allowed);
+        TopologyPlan actual = new RoadPipeline(metric).planTopologyWithin(nodes, radius, allowed);
         assertEquals(4, expected.edgeCount());
         assertEquals(4, actual.componentCount());
         assertEquals(expected, actual);

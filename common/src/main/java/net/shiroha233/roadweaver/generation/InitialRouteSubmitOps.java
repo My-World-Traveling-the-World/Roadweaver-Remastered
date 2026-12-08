@@ -23,7 +23,7 @@ import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.BackgroundCpuWork;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
@@ -97,51 +97,6 @@ public final class InitialRouteSubmitOps {
             }
 
             return collectInitialRouteBatch(level, tasks, step, futures);
-        } finally {
-            InitialGenManager.roadGenerationWorkersActive = false;
-            ThreadPoolManager.setSharedRuntimeThreads(ThreadPoolManager.configuredSharedWorkerThreads());
-        }
-    }
-
-    public static BatchGenerationResult submitAndCollect(ServerLevel level,
-                                                           List<StructureConnection> tasks) {
-        InitialGenManager.roadGenerationWorkersActive = true;
-        ThreadPoolManager.setSharedRuntimeThreads(Math.max(
-                ThreadPoolManager.configuredSharedWorkerThreads(),
-                ThreadPoolManager.initialGenerationThreadCapacity()));
-        try {
-            prefetchInitialRoadHeights(level, tasks, null, null);
-            List<Future<GenResult>> futures = new ArrayList<>();
-            for (StructureConnection task : tasks) {
-                futures.add(ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
-                    InitialGenManager.generating.incrementAndGet();
-                    InitialGenerationProgressTracker.routePhaseWorkerStarted();
-                    InitialGenerationProgressTracker.beginRoadTask("road_preparing", task, -1);
-                    InitialGenerationProgressTracker.updateConnections(InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
-                    try {
-                        RoadGenerationService.InitialGenerationResult generated =
-                                RoadGenerationService.generateInitialRoad(level, task);
-                        RoadGenerationService.InitialTaskResult result = generated.result();
-                        // 开局道路先在内存定稿，整批形成早期路口后统一持久化。
-
-                        if (result == RoadGenerationService.InitialTaskResult.COMPLETED) {
-                            InitialGenManager.done.incrementAndGet();
-                        } else {
-                            InitialGenManager.failed.incrementAndGet();
-                        }
-                        InitialGenerationProgressTracker.updateConnections(InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
-                        StructureConnection effective = generated.connection() != null ? generated.connection() : task;
-                        return new GenResult(PlannedPathKey.of(task), effective, result, generated.road());
-                    } finally {
-                        InitialGenerationProgressTracker.finishRoadTask();
-                        InitialGenerationProgressTracker.routePhaseWorkerFinished();
-                        InitialGenManager.generating.decrementAndGet();
-                        InitialGenerationProgressTracker.updateConnections(InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
-                    }
-                }));
-            }
-
-            return collectInitialRouteBatch(level, tasks, -1, futures);
         } finally {
             InitialGenManager.roadGenerationWorkersActive = false;
             ThreadPoolManager.setSharedRuntimeThreads(ThreadPoolManager.configuredSharedWorkerThreads());

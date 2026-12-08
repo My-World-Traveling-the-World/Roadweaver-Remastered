@@ -1,6 +1,8 @@
 /* 文件职责：以语法树守住真实世界边界的观测接线，避免仅测试格式器却生产零调用。 */
 package net.shiroha233.roadweaver.planning;
 
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
+
 import com.sun.source.tree.*;
 import com.sun.source.util.*;
 import java.nio.file.*;
@@ -112,7 +114,7 @@ class RouteEvidenceWiringTest {
 
     @Test
     void chunkEvidenceUsesActualAttemptSetsAndCoarseObserverUsesRealCoordinates() throws Exception {
-        var chunk = parse("pathlogic/PathFeature.java");
+        var chunk = parse("worldgen/road/PathFeature.java");
         var event = only(calls(chunk, "RoadBuildEvidence.chunk"));
         assertDirectGate(event);
         var arguments = ((MethodInvocationTree)event.getLeaf()).getArguments();

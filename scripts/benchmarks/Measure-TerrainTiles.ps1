@@ -18,7 +18,7 @@ $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ('roadweaver-terrain-' + 
 $source = Join-Path $repo 'common/src/main/java/net/shiroha233/roadweaver'
 try {
     # 同 JVM 冻结首版瓦片类，单独量同块梯度优化，避免两次启动的噪声被当作收益。
-    $baselineText = (git -C $repo show "$($Baseline):common/src/main/java/net/shiroha233/roadweaver/bridge/TiledTerrainField.java") -join "`n"
+    $baselineText = (git -C $repo show "$($Baseline):common/src/main/java/net/shiroha233/roadweaver/solverbridge/TiledTerrainField.java") -join "`n"
     if ($LASTEXITCODE -ne 0 -or $baselineText -notmatch 'public final class TiledTerrainField') { throw 'Baseline tile source unavailable.' }
     $baselineFile = Join-Path $scratch 'BaselineTiledTerrainField.java'
     [System.IO.File]::WriteAllText($baselineFile, ($baselineText -creplace '\bTiledTerrainField\b', 'BaselineTiledTerrainField'),

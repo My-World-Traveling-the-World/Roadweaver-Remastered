@@ -5,7 +5,7 @@ import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.shiroha233.roadweaver.bridge.InitialBandSolveReuse;
+import net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuse;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
@@ -915,6 +915,7 @@ final class RawPathSearch {
                     planning.dryDepressionBridgeDepth(), byArc, stationAllowances);
             return new CoarseProfile(path, List.copyOf(result), changed > 0, hasWater, sketch);
         } catch (RuntimeException failure) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
             LOGGER.debug("【粗规划桥隧模式预检已跳过】 " + "RoadWeaver coarse terrain mode precheck skipped", failure);
             // 无草图不得把该候选判作已满足接坡；后续仍可精修已找到的 XZ 走廊。
             return new CoarseProfile(path, path, false, false,

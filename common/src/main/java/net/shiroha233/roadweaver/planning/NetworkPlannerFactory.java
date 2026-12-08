@@ -20,13 +20,7 @@ import net.minecraft.server.level.ServerLevel;
 public final class NetworkPlannerFactory {
     private NetworkPlannerFactory() {}
 
-    /**
-     * 只需算法枚举的入口（无世界时可用）。
-     *
-     * <p>{@code PIPELINE} 在这里会拿到一个没有世界的实例 —— 它会退回直线距离的 MST
-     * （见 {@code PipelinePlanner.plan} 的降级分支）。生产路径请用
-     * {@link #create(PlanningAlgorithm, ServerLevel)}，否则测地距离永远用不上。</p>
-     */
+    /** 创建暂未绑定世界的规划器；执行规划前必须提供世界上下文。 */
     public static NetworkPlanner create(PlanningAlgorithm algorithm) {
         return create(algorithm, null);
     }

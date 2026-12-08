@@ -13,7 +13,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.planning.ConflictWindowOps;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 
 /** 状态只属于当前开局，工作线程结果由协调器收集后再合入，候选阶段不持久化。 */
 final class InitialRouteBatch {

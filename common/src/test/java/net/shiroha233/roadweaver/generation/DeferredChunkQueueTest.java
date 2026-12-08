@@ -1,6 +1,8 @@
 package net.shiroha233.roadweaver.generation;
 
-import net.shiroha233.roadweaver.pathlogic.PathFeature.LoadedPlacement;
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
+
+import net.shiroha233.roadweaver.worldgen.road.PathFeature.LoadedPlacement;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;

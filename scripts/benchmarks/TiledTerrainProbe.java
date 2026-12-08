@@ -1,8 +1,8 @@
 /* 文件职责：独立测量三通道瓦片的分配、重读和密集代价，不把假地形当作真机性能。 */
 package net.shiroha233.roadweaver.metric;
 
-import net.shiroha233.roadweaver.bridge.TiledTerrainField;
-import net.shiroha233.roadweaver.bridge.BaselineTiledTerrainField;
+import net.shiroha233.roadweaver.solverbridge.TiledTerrainField;
+import net.shiroha233.roadweaver.solverbridge.BaselineTiledTerrainField;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightGrid;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightGridRequest;
 

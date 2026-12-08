@@ -121,7 +121,7 @@ class GridTerrainFieldStepTest {
     @Test
     void 采样器入口必须按步长折算列数而不是方块宽() {
         // 覆盖 0..6 共 7 格方块，step=2 ⇒ 4 个采样列
-        TerrainField field = net.shiroha233.roadweaver.bridge.SampledTerrainField.of(
+        TerrainField field = net.shiroha233.roadweaver.solverbridge.SampledTerrainField.of(
                 0, 0, 7, 3, 2,
                 (minX, minZ, columns, rows) -> {
                     assertEquals(0, minX);

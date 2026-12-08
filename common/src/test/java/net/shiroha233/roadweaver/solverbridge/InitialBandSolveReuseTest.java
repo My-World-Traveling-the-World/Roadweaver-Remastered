@@ -1,4 +1,4 @@
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import it.unimi.dsi.fastutil.longs.LongSet;
 import net.minecraft.SharedConstants;

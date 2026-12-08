@@ -1,8 +1,8 @@
 /* 文件职责：用冻结整场求解器验证瓦片高度不会改变场值、回溯和最终选边。 */
 package net.shiroha233.roadweaver.metric;
 
-import net.shiroha233.roadweaver.bridge.SampledTerrainField;
-import net.shiroha233.roadweaver.bridge.TiledTerrainField;
+import net.shiroha233.roadweaver.solverbridge.SampledTerrainField;
+import net.shiroha233.roadweaver.solverbridge.TiledTerrainField;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightGrid;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightGridRequest;
 import net.shiroha233.roadweaver.topology.GeodesicMatrix;

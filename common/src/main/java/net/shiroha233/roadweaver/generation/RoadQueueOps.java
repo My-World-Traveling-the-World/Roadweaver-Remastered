@@ -10,7 +10,7 @@ import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.planning.ConnectionTopologyReconciler;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import java.util.HashSet;
 import java.util.List;

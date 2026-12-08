@@ -34,6 +34,7 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLKernelAssemblyTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.map.MapSnapshotBoundaryTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.compat.StreamsPrewarmWaitTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.terrain.CoarseProfileCancellationTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.config.localization.ChineseNamesTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.route.editor.RouteEditorWorldResetTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLSubmissionGateTest"),
@@ -41,7 +42,7 @@ public final class RoadJUnitRegressionSuite {
                         // 配置菜单与算法入口必须实际执行，不能只在编译时出现。
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.ProfileFailureSnapshotTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.config.ConfigMenuBindingTest"),
-                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.bridge.ConfiguredRouteSolversTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.solverbridge.ConfiguredRouteSolversTest"),
                         // 架构守卫（2026-11-12 重构起）：钉死层依赖单向、类规模、
                         // 中文注释规范、文档与代码同源。ratchet 机制 —— 只许降不许升。
                         DiscoverySelectors.selectClass(
@@ -70,7 +71,7 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.metric.GridTerrainFieldTest"),
                         DiscoverySelectors.selectClass(
-                                "net.shiroha233.roadweaver.bridge.SampledTerrainFieldTest"),
+                                "net.shiroha233.roadweaver.solverbridge.SampledTerrainFieldTest"),
                         // 区域状态转换与统计独立于世界读写，防止计数优化绕过行为守卫。
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ReadinessRegionTableTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ReadinessIndexStateTest"),
@@ -79,7 +80,7 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ReadinessPersistenceCompletionTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ReadinessPersistenceWiringTest"),
                         // 真正跨瓦片对拍场值与落选边；新类必须显式登记，避免守卫从未运行。
-                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.bridge.TiledTerrainFieldTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.solverbridge.TiledTerrainFieldTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.metric.TiledTerrainFmmTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.impl.PipelinePlannerSamplingTest"),
                         // 取消或精确采样失败必须保留失败，不能以旧直线MST掩盖。
@@ -94,7 +95,7 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pipeline.RoadPipelineTest"),
                         DiscoverySelectors.selectClass(
-                                "net.shiroha233.roadweaver.bridge.AvoidanceObstacleFieldTest"),
+                                "net.shiroha233.roadweaver.solverbridge.AvoidanceObstacleFieldTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pipeline.ab.AbRunnerTest"),
                         DiscoverySelectors.selectClass(
@@ -116,7 +117,7 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.metric.ArrivalTimeFieldTest"),
                         DiscoverySelectors.selectClass(
-                                "net.shiroha233.roadweaver.bridge.AvoidanceObstacleFieldStepTest"),
+                                "net.shiroha233.roadweaver.solverbridge.AvoidanceObstacleFieldStepTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.architecture.DeadCodeGuardTest"),
                         DiscoverySelectors.selectClass(
@@ -266,18 +267,16 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathlogic.profile.ProfileTerrainReplayTest"),
                         DiscoverySelectors.selectClass(
-                                "net.shiroha233.roadweaver.bridge.StridedTerrainFieldTest"),
+                                "net.shiroha233.roadweaver.solverbridge.StridedTerrainFieldTest"),
                         DiscoverySelectors.selectClass(
-                                "net.shiroha233.roadweaver.bridge.BandPathfinderEdgeSamplingTest"),
+                                "net.shiroha233.roadweaver.solverbridge.BandPathfinderEdgeSamplingTest"),
                         // 直接跑生产 BAND，防止适配器再次忘记读取走廊约束。
                         DiscoverySelectors.selectClass(
-                                "net.shiroha233.roadweaver.bridge.BandPathfinderCorridorTest"),
+                                "net.shiroha233.roadweaver.solverbridge.BandPathfinderCorridorTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservationTest"),
                         DiscoverySelectors.selectClass(
-                                "net.shiroha233.roadweaver.bridge.BandPathfinderWaterCostTest"),
-                        DiscoverySelectors.selectClass(
-                                "net.shiroha233.roadweaver.bridge.AbObservingPathfinderTest"),
+                                "net.shiroha233.roadweaver.solverbridge.BandPathfinderWaterCostTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.client.loading.LoadingOverlayTextTest"),
                         DiscoverySelectors.selectClass(
@@ -465,7 +464,7 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.architecture.OptimizationWiringTest"),
                         // 回填计划只查一次的回归走同一生产编排。
                         DiscoverySelectors.selectClass(
-                                "net.shiroha233.roadweaver.pathlogic.LoadedChunkReplayTest"),
+                                "net.shiroha233.roadweaver.worldgen.road.LoadedChunkReplayTest"),
                         // 密度光栅裁边仍要保留路肩、跨路禁切填与重叠优先级。
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.worldgen.road.RoadChunkDensityRasterTest"),
@@ -573,7 +572,7 @@ public final class RoadJUnitRegressionSuite {
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RetainedPlatformContinuationTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RoadRouteQualityImproverTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.CompleteCorridorRecoveryTest"),
-                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.LegacyConstructionProfileTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.worldgen.road.LegacyConstructionProfileTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkSafetyTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.construction.PlanningBlockReadsTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.validation.FinalTunnelConstructionVolumesTest"),
@@ -620,7 +619,7 @@ public final class RoadJUnitRegressionSuite {
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.RuntimeCpuSamplingWorkTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.terrain.CoarsePathTasksTest"),
                 // 真正重放开局 BAND，防止阈值或避让变化后误用旧解。
-                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.bridge.InitialBandSolveReuseTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.solverbridge.InitialBandSolveReuseTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.terrain.InitialBandHandoffTest"),
                 // 停服终态必须随全量执行，避免只在定向任务中通过。
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.runtime.TaskLifecycleTest"),

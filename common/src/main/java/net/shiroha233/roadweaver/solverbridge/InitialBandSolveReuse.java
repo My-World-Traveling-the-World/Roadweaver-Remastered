@@ -1,5 +1,5 @@
 /* 文件职责：在开局的两遍粗规划之间复用输入相同的 BAND 解。 */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;

@@ -1,5 +1,5 @@
 /* 文件职责：验证避让判据被正确采样成势场，且硬挡真的能挡住求解器。 */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import java.util.List;
 
@@ -88,13 +88,13 @@ class AvoidanceObstacleFieldTest {
         List<RoadNode> nodes = List.of(
                 new RoadNode("west", 5, 20),
                 new RoadNode("east", 35, 20));
-        RoadNetworkPlan plan = new RoadPipeline(metric, null).run(nodes);
+        RoadNetworkPlan plan = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(metric), nodes);
 
         assertFalse(plan.isolatedNodes().isEmpty(),
                 "整列被硬挡时对岸必须不可达 —— 这正是旧实现 PROTECTED_GAP 缺的那条 fail-safe");
         assertEquals(0, plan.edgeCount(), "不可达时不该凭空产出一条边");
 
-        QualityGate.Report report = QualityGate.evaluate(plan, QualityGate.Thresholds.defaults());
+        QualityGate.Report report = net.shiroha233.roadweaver.pipeline.OfflineRoadQuality.evaluate(plan, QualityGate.Thresholds.defaults());
         assertFalse(report.passed(), "存在不可达端点时必须被质量门拒绝");
     }
 
@@ -111,7 +111,7 @@ class AvoidanceObstacleFieldTest {
         List<RoadNode> nodes = List.of(
                 new RoadNode("west", 5, 20),
                 new RoadNode("east", 35, 20));
-        RoadNetworkPlan plan = new RoadPipeline(metric, null).run(nodes);
+        RoadNetworkPlan plan = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(metric), nodes);
 
         assertTrue(plan.isolatedNodes().isEmpty(), "有缺口时两端必须可达");
         assertEquals(1, plan.edgeCount(), "应产出一条边");

@@ -23,7 +23,7 @@ import net.shiroha233.roadweaver.persistence.files.InitialGenerationCheckpointSt
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
-import net.shiroha233.roadweaver.planning.path.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 
 import static net.shiroha233.roadweaver.generation.InitialRoutePersistOps.*;

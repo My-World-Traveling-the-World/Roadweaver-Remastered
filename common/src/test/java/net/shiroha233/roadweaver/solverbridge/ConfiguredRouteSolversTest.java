@@ -1,4 +1,4 @@
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;

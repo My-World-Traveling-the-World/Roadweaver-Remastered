@@ -1,5 +1,5 @@
 /* 文件职责：用有界三通道瓦片承接全局地形查询，避免先分配整场高度数组。 */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import net.shiroha233.roadweaver.metric.GridLayout;

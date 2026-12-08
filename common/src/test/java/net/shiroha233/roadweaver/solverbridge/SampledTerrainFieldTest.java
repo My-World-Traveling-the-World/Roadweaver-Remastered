@@ -1,5 +1,5 @@
 /* 文件职责：验证 terrain 适配器把采样接成地形场后，度量层能正确工作。 */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import java.util.List;
 

@@ -1,8 +1,10 @@
 /* 文件职责：以校验过的 Deflate 二进制文件持久化待生成道路路径。 */
 package net.shiroha233.roadweaver.planning.path;
 
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+
 import net.minecraft.core.BlockPos;
-import net.shiroha233.roadweaver.persistence.files.FileStorageIO;
+import net.shiroha233.roadweaver.util.FileStorageIO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

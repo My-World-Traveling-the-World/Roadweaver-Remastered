@@ -1,6 +1,8 @@
 /* 文件职责：铺设道路段的基础路面。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
 
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
+
 import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.minecraft.core.BlockPos;

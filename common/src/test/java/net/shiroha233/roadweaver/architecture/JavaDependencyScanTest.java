@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.architecture;
 import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.MemberSelectTree;
+import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.TreeScanner;
@@ -29,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 final class JavaDependencyScanTest {
     private static final String INTERNAL = "net.shiroha233.roadweaver.";
 
-    record References(List<String> imports, List<String> qualified) {}
+    record References(List<String> imports, List<String> qualified, int methods) {}
 
     @Test
     void 普通静态通配和同行导入都有相同解析口径() throws IOException {
@@ -100,7 +101,13 @@ final class JavaDependencyScanTest {
                 .map(tree -> tree.getQualifiedIdentifier().toString())
                 .toList();
         List<String> qualified = new ArrayList<>();
+        int[] methods = {0};
         var scanner = new TreeScanner<Void, Void>() {
+            @Override public Void visitMethod(MethodTree tree, Void unused) {
+                if (!tree.getName().contentEquals("<init>")) methods[0]++;
+                return super.visitMethod(tree, unused);
+            }
+
             @Override public Void visitMemberSelect(MemberSelectTree tree, Void unused) {
                 String name = nameOf(tree);
                 if (name != null && name.startsWith(INTERNAL)) {
@@ -114,7 +121,7 @@ final class JavaDependencyScanTest {
         // import 已单独统计；字面字符串、注释与文档链接不构成 Java 层依赖。
         scanner.scan(unit.getPackageAnnotations(), null);
         scanner.scan(unit.getTypeDecls(), null);
-        return new References(imports, List.copyOf(qualified));
+        return new References(imports, List.copyOf(qualified), methods[0]);
     }
 
     private static String nameOf(Tree tree) {

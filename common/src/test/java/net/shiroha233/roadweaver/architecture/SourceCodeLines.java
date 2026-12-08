@@ -1,3 +1,6 @@
+/* 文件职责：共用JDK词法统计，供文件规模守卫和离线源码清单调用。 */
+package net.shiroha233.roadweaver.architecture;
+
 import com.sun.tools.javac.parser.ScannerFactory;
 import com.sun.tools.javac.parser.Tokens.TokenKind;
 import com.sun.tools.javac.util.Context;
@@ -9,8 +12,8 @@ import java.nio.file.Path;
 import java.util.BitSet;
 
 /** 使用JDK21真实词法器统计代码所在行，注释不计，字符串/文本块及孤立CR不漏算。 */
-public final class SourceSizeProbe {
-    private static int[] counts(String text) {
+public final class SourceCodeLines {
+    public static int[] counts(String text) {
         int[] lines = new int[text.length() + 1];
         int line = 0;
         for (int i = 0; i < text.length(); i++) {

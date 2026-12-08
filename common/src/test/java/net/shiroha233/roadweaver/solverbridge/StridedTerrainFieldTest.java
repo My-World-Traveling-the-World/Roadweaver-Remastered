@@ -1,5 +1,5 @@
 /* 文件职责：验证按步长采样的地形场与寻路器工厂的算法选择。 */
-package net.shiroha233.roadweaver.bridge;
+package net.shiroha233.roadweaver.solverbridge;
 
 import java.util.List;
 

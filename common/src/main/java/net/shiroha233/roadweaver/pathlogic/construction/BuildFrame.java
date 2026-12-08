@@ -1,6 +1,8 @@
 /* 文件职责：按路缓存「建造帧」（中心线 + 规划期桥范围）—— 把每区块的重算变成一次。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
 
+import net.shiroha233.roadweaver.worldgen.road.PathFeature;
+
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;

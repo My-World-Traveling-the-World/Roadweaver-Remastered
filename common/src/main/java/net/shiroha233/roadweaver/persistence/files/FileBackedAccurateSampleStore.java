@@ -1,6 +1,8 @@
 /* 文件职责：以稀疏瓦片文件实现精确高度样本持久化。 */
 package net.shiroha233.roadweaver.persistence.files;
 
+import net.shiroha233.roadweaver.util.FileStorageIO;
+
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap.Entry;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
