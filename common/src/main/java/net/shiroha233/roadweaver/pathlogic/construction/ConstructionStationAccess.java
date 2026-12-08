@@ -23,6 +23,7 @@ public interface ConstructionStationAccess {
     // 缺甲板可以换工法，保护拒建由上层记为尚未完成。
     PlacementResult templateBridge(ChunkPos chunk, RoadData data, Line line, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, int deck, boolean landing);
     boolean proceduralBridge(RoadData data, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, BlockPos next, int width, int actual, int deck, int index, RandomSource random, ModConfig cfg, List<int[]> ranges, int[] profile, int station, BridgeSegmentPlanner.Context context, Line line);
+    /** 在隧道计划作用域内同步调用consumer，返回前完成该站回调或向外传播异常。 */
     void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, boolean junction, java.util.function.Consumer<net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan> consumer);
     default void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers,
             int[] profile, boolean junction, java.util.function.Consumer<net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan> consumer,

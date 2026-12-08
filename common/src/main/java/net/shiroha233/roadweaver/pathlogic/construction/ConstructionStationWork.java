@@ -68,236 +68,200 @@ public final class ConstructionStationWork implements java.util.function.IntCons
     public ConstructionStationWork(Inputs inputs, ConstructionSliceState state,
             ConstructionStationAccess access, IntPredicate claim, IntConsumer releaseClaim,
             Set<Decoration> decorations, RandomSource random, Map<Integer,String> refusals) {
-        this.inputs=inputs;this.state=state;this.access=access;this.claim=claim;
-        this.releaseClaim=releaseClaim;
-        this.decorations=decorations;this.random=random;this.refusals=refusals;
+        this.inputs = inputs;
+        this.state = state;
+        this.access = access;
+        this.claim = claim;
+        this.releaseClaim = releaseClaim;
+        this.decorations = decorations;
+        this.random = random;
+        this.refusals = refusals;
     }
 
     /** 只在有共桥候选的区块收集真实完成的桥站，供同一轮后续切片读取。 */
     public void recordBuiltBridgeStations(BitSet stations) {
         builtBridgeStations = stations;
     }
-    /** 同步跑完与分批恢复共用实际分支；外层装饰落地、台账及巨树租约仍由事务所有者处理。 */
-    @Override public void accept(int i) {
-        RoadData data=inputs.data();
-        long roadFingerprint=inputs.roadFingerprint();
-        ChunkPos currentChunk=inputs.currentChunk();
-        RoadChunkSlice slice=inputs.slice();
-        ModConfig cfg=inputs.cfg();
-        boolean bridgeEnabled=inputs.bridgeEnabled();
-        int roadType=inputs.roadType();
-        int roadWidth=inputs.roadWidth();
-        List<BlockState> materials=inputs.materials();
-        List<BlockState> slabMaterials=inputs.slabMaterials();
-        List<RoadSegmentPlacement> segments=inputs.segments();
-        List<BlockPos> middlePositions=inputs.middlePositions();
-        boolean[] isBridge=inputs.isBridge();
-        List<int[]> bridgeRanges=inputs.bridgeRanges();
-        boolean[] skipSegments=inputs.skipSegments();
-        ConstructionSpanMasks.Masks spanMasks=inputs.spanMasks();
-        boolean useBuoysInstead=inputs.useBuoysInstead();
-        boolean useBuoysWhenSkipped=inputs.useBuoysWhenSkipped();
-        boolean[] buoyMarkersForBridge=inputs.buoyMarkersForBridge();
-        boolean[] buoyMarkersForSkipped=inputs.buoyMarkersForSkipped();
-        BridgeSegment bridgeSegment=inputs.bridgeSegment();
-        int deckY=inputs.deckY();
-        BridgeSegmentPlanner.Context bridgeCtx=inputs.bridgeCtx();
-        BuildFrame.Frames buildFrame=inputs.buildFrame();
-        int[] baseYArr=state.profile();
-
-            // 共用站在后路中只保留导航信息，铺面、清理、桥墩、隧道及装饰均由所有者道路施工。
-
-            if (spanMasks.networkReuseAt(i) || spanMasks.protectedGapAt(i)) return;
-            BlockPos middle = middlePositions.get(i);
-            int segmentIndex = Math.max(0, Math.min(segments.size() - 2, i));
-            boolean centerOwned = contains(currentChunk, middle);
-            boolean templateBridgeCandidate = bridgeEnabled && isBridge[i];
-            if (!centerOwned && !templateBridgeCandidate) {
-                boolean localPavement = segments.get(i).positions().stream().anyMatch(pos -> contains(currentChunk, pos));
-                if (!localPavement) {
-                    // 同一施工事务的定稿不变，洞壳索引只建一次，避免每个邻块站重复扫描整路。
-                    if (tunnelFootprint == null) {
-                        tunnelFootprint = TunnelConstructionFootprint.of(data);
-                    }
-                    if (!tunnelFootprint.stationTouchesChunk(i, currentChunk, slice.isTunnelJunction(i))) return;
-                }
+    /** 依次判断本站归属、读取中心高程、施工和规划装饰；事务统一处理落地与结案。 */
+    @Override
+    public void accept(int i) {
+        var spanMasks = inputs.spanMasks();
+        // 共用站的实体和装饰由所有者道路施工，保护缺口沿用定稿。
+        if (spanMasks.networkReuseAt(i) || spanMasks.protectedGapAt(i)) return;
+        var middlePositions = inputs.middlePositions();
+        BlockPos middle = middlePositions.get(i);
+        boolean centerOwned = contains(inputs.currentChunk(), middle);
+        boolean bridge = inputs.bridgeEnabled() && inputs.isBridge()[i];
+        if (!centerOwned && !bridge) {
+            boolean localPavement = inputs.segments().get(i).positions().stream()
+                    .anyMatch(pos -> contains(inputs.currentChunk(), pos));
+            if (!localPavement) {
+                // 洞壳索引属于当前施工事务，邻块站共用同一份定稿索引。
+                if (tunnelFootprint == null) tunnelFootprint = TunnelConstructionFootprint.of(inputs.data());
+                if (!tunnelFootprint.stationTouchesChunk(i, inputs.currentChunk(), inputs.slice().isTunnelJunction(i))) return;
             }
-            if (!claim.test(i))
-                return;
+        }
+        if (!claim.test(i)) return;
 
-            BlockPos prev = middlePositions.get(Math.max(0, i - 2));
-            BlockPos next = middlePositions.get(Math.min(middlePositions.size() - 1, i + 2));
+        int segmentIndex = Math.max(0, Math.min(inputs.segments().size() - 2, i));
+        BlockPos prev = middlePositions.get(Math.max(0, i - 2));
+        BlockPos next = middlePositions.get(Math.min(middlePositions.size() - 1, i + 2));
+        int[] profile = state.profile();
+        int baseY = profile != null ? profile[i] : middle.getY();
+        BlockPos averaged = null;
+        if (centerOwned) {
+            int sea = access.seaLevel();
+            int motion = access.height(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, middle.getX(), middle.getZ());
+            int surface = access.height(Heightmap.Types.WORLD_SURFACE_WG, middle.getX(), middle.getZ());
+            int topY = motion > sea + 2 ? motion : surface;
+            averaged = middle.atY(topY);
+            if (profile == null) baseY = topY;
+        }
+        if (placeBuoyIfSkipped(i, middle, centerOwned)) return;
+        if (bridge) {
+            buildBridge(i, segmentIndex, baseY, centerOwned);
+            return;
+        }
+        if (!buildPavement(i)) return;
 
-            BlockPos averaged = null;
-            int baseYForThis = baseYArr != null ? baseYArr[i] : middle.getY();
-            if (centerOwned) {
-                int sea = access.seaLevel();
-                int motion = access.height(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, middle.getX(), middle.getZ());
-                int surface = access.height(Heightmap.Types.WORLD_SURFACE_WG, middle.getX(), middle.getZ());
-                int topYCenter = (motion > sea + 2) ? motion : surface;
-                averaged = new BlockPos(middle.getX(), topYCenter, middle.getZ());
-                if (baseYArr == null) {
-                    baseYForThis = topYCenter;
-                }
-            }
-
-            RoadSegmentPlacement seg = segments.get(i);
-            if (skipSegments != null && i >= 0 && i < skipSegments.length && skipSegments[i]) {
-                if (!centerOwned) {
-                    return;
-                }
-                if (useBuoysWhenSkipped && buoyMarkersForSkipped != null && i < buoyMarkersForSkipped.length
-                        && buoyMarkersForSkipped[i]) {
-                    access.buoy( middle, access.seaLevel(), random, cfg);
-                }
-                return;
-            }
-
-            if (useBuoysInstead && isBridge != null && i >= 0 && i < isBridge.length && isBridge[i]) {
-                if (!centerOwned) {
-                    return;
-                }
-                if (buoyMarkersForBridge != null && i < buoyMarkersForBridge.length && buoyMarkersForBridge[i]) {
-                    access.buoy( middle, access.seaLevel(), random, cfg);
-                }
-                return;
-            }
-
-            if (bridgeEnabled && isBridge[i]) {
-                var line = bridgeSegment.getLine(i);
-                int actualDeckY = baseYForThis;
-                boolean ownsDeck = centerOwned || bridgeCtx.hasLocalDeck(seg, line);
-                boolean waterCorridor = (ownsDeck || bridgeCtx.hasLocalShell(seg, prev, next, line))
-                        && bridgeCtx.plannedSubmerged(i, seg, line, actualDeckY);
-                // 确认淹没的站共用完整横断面，模板不能只替换其中一个区块的甲板。
-                PlacementResult template = line == null || waterCorridor ? PlacementResult.NO_DECK
-                        : access.templateBridge(currentChunk, data, line, seg, middle, prev, actualDeckY,
-                                bridgeSegment.isLanding(i));
-                // 模板已因保护拒建，不再用另一套几何绕过这次拒绝。
-                if (template == PlacementResult.BLOCKED) {
-                    if (ownsDeck) {
-                        // 模板明确拒绝了必要桥面，交区块事务把受阻站写进定稿缺口。
-                        refusals.putIfAbsent(i, "protected-bridge-template");
-                        state.refuse(i);
-                        state.fail();
-                        releaseClaim.accept(i);
-                        LOGGER.warn("【模板桥遇到保护方块或净空受阻，站点暂未完工】 road={} segment={} pos={}",
-                                roadFingerprint, i, middle);
-                    }
-                    return;
-                }
-                if (template == PlacementResult.NO_DECK) {
-                    // 程序桥按甲板归属补建，水廊允许只拥有玻璃侧墙的区块施工。
-                    BlockPos pierCenter = line == null ? middle : line.mapRoadPosition(middle);
-                    boolean localPier = cfg.bridgePierMaxHeight() > 0
-                            && segmentIndex % Math.max(3, cfg.bridgePierInterval()) == 0
-                            && bridgeCtx.hasLocalPier(pierCenter, cfg.bridgePierWidth());
-                    if (!ownsDeck && !waterCorridor && !localPier) {
-                        return;
-                    }
-                    boolean placedFallback = access.proceduralBridge( data, seg, middle, prev, next, roadWidth, actualDeckY,
-                            deckY, segmentIndex, random, cfg, bridgeRanges, baseYArr, i, bridgeCtx, line);
-                    if (!placedFallback) {
-                        // 程序桥的真实断口也要进入持久化缺口，地图与后续借道才能看到断开。
-                        refusals.putIfAbsent(i, "bridge-construction-refused");
-                        state.refuse(i);
-                        state.fail();
-                        releaseClaim.accept(i);
-                        LOGGER.warn("【桥梁站点施工失败】 " + "RoadWeaver bridge segment construction failed road={} segment={} pos={}",
-                                data.hasOwnerPair() ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown",
-                                i, middle);
-                        return;
-                    }
-                }
-                if (builtBridgeStations != null) builtBridgeStations.set(i);
-            } else {
-                try {
-                    access.tunnel( data, seg, i, middlePositions, baseYArr,
-                            slice.isTunnelJunction(i), tunnel -> {
-                        if (tunnel.blocked()) {
-                            if (tunnel.protectedGap()) {
-                                // 确证的结构方块、基岩、方块实体、保留主干或保护区只阻止当前站开挖，记录保护缺口后继续其它洞段，避免对同一缺口反复补建。
-
-                                LOGGER.warn("【隧道站点按保护缺口跳过，跨度仍保持隧道类型】 " + "RoadWeaver tunnel station skipped as PROTECTED_GAP road={} segment={} pos={} action=skip_station span_stays_tunnel",
-                                        data != null && data.hasOwnerPair()
-                                                ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown",
-                                        i, middle);
-                                // 隧道预检只返回拒建计划，不写存档；统一交回区块事务叠加缺口并重编译。
-                                refusals.putIfAbsent(i, "protected-tunnel-volume");
-                                state.refuse(i);
-                                state.fail();
-                                releaseClaim.accept(i);
-                                return;
-                            }
-                            // 拒建站保持原定稿。按地表高程落块会把洞身接成断崖，还可能碰到计划外建筑。
-                            if (tunnel.refusalReason() != null) {
-                                refusals.putIfAbsent(i, tunnel.refusalReason());
-                                state.refuse(i);
-                            }
-                            state.fail();
-                            releaseClaim.accept(i);
-                            return;
-                        }
-                        SegmentPaver.SegmentGrade grade = access.grade( seg, i, middlePositions, baseYArr, tunnel.active(),
-                                spanMasks.preserveGradeAt(i), currentChunk);
-                        // 所有隧道共用半格铺面，观景封护在同一完整路基外施工。
-                        boolean paved = access.pave( data, seg, i, middlePositions, baseYArr, grade,
-                                roadType, materials, slabMaterials, random, cfg, refusals,
-                                tunnel.portal(), tunnel.active(), currentChunk);
-                        if (!paved) {
-                            if (refusals.containsKey(i)) state.refuse(i);
-                            state.fail();
-                            // 同次缺口重放仍须重验失败站，不能让此前认领吞掉岩浆等未完工原因。
-                            releaseClaim.accept(i);
-                            // 铺面或净空预检失败时跳过洞壳，避免孤立洞口、平台和断路。
-
-                            return;
-                        }
-                        access.apply(tunnel, currentChunk);
-                    }, currentChunk);
-                } catch (RoadChunkPlan.Deferred unavailable) {
-                    // 临时依赖不可读不得进入永久拒单台账，原事务重入时仅重验未完成站。
-                    releaseClaim.accept(i);
-                    throw unavailable;
-                }
-
-                if (centerOwned && cfg.roadAppearance().roadSignsEnabled()) {
-                    access.bankSign(
-                            decorations,
-                            averaged,
-                            next,
-                            prev,
-                            roadWidth,
-                            skipSegments,
-                            i);
-                }
-            }
-
-            // 桥段使用专属护栏灯笼，避免普通路灯重复生成或落到水下。
-
-            // T-24: 施工拒绝站不放路灯 —— 失败站没有任何路面,路灯会插进
-            // 村庄/地形里(用户观察点 -523,144,-263 的密集路灯即来源于此)。
-            if (centerOwned && !spanMasks.directCrossingAt(i) && !isBridge[i]
-                    && !spanMasks.tunnelAt(i)
-                    && !state.refused(i)) {
-                // 里程按全路站序共享；仍只给本站读取当前配置，以保持装饰和拒绝分支的顺序。
-                int lampInterval = Math.max(1, cfg.lampInterval());
-                access.decorate(
-                        decorations,
-                        middle.atY(baseYForThis),
-                        segmentIndex,
-                        next,
-                        prev,
-                        middlePositions,
-                        roadWidth,
-                        random,
-                        buildFrame.stationSpacing().nearestToMultiple(segmentIndex, lampInterval),
-                        lampInterval,
-                        (roadType == 0 ? DecorationPlanner.Mode.ARTIFICIAL : DecorationPlanner.Mode.NATURAL));
-            }
+        ModConfig cfg = inputs.cfg();
+        if (centerOwned && cfg.roadAppearance().roadSignsEnabled()) {
+            access.bankSign(decorations, averaged, next, prev, inputs.roadWidth(), inputs.skipSegments(), i);
+        }
+        // 只给已铺好的普通站规划路灯，桥隧及交叉口采用各自的装饰规则。
+        if (centerOwned && !spanMasks.directCrossingAt(i) && !inputs.isBridge()[i]
+                && !spanMasks.tunnelAt(i) && !state.refused(i)) {
+            int lampInterval = Math.max(1, cfg.lampInterval());
+            access.decorate(decorations, middle.atY(baseY), segmentIndex, next, prev, middlePositions,
+                    inputs.roadWidth(), random,
+                    inputs.buildFrame().stationSpacing().nearestToMultiple(segmentIndex, lampInterval),
+                    lampInterval, inputs.roadType() == 0 ? DecorationPlanner.Mode.ARTIFICIAL : DecorationPlanner.Mode.NATURAL);
+        }
     }
+
+    /** 跳过段和浮标桥只处理中心所属块，命中后结束本站实体施工。 */
+    private boolean placeBuoyIfSkipped(int i, BlockPos middle, boolean centerOwned) {
+        boolean[] skipped = inputs.skipSegments();
+        if (skipped != null && i >= 0 && i < skipped.length && skipped[i]) {
+            boolean[] markers = inputs.buoyMarkersForSkipped();
+            if (centerOwned && inputs.useBuoysWhenSkipped() && markers != null && i < markers.length && markers[i]) {
+                access.buoy(middle, access.seaLevel(), random, inputs.cfg());
+            }
+            return true;
+        }
+        boolean[] bridges = inputs.isBridge();
+        if (inputs.useBuoysInstead() && bridges != null && i >= 0 && i < bridges.length && bridges[i]) {
+            boolean[] markers = inputs.buoyMarkersForBridge();
+            if (centerOwned && markers != null && i < markers.length && markers[i]) {
+                access.buoy(middle, access.seaLevel(), random, inputs.cfg());
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** 模板缺甲板时转程序桥，明确拒建则保留缺口；共桥台账只记录实际建成的站。 */
+    private void buildBridge(int i, int segmentIndex, int actualDeckY, boolean centerOwned) {
+        var data = inputs.data();
+        var seg = inputs.segments().get(i);
+        var middlePositions = inputs.middlePositions();
+        BlockPos middle = middlePositions.get(i);
+        BlockPos prev = middlePositions.get(Math.max(0, i - 2));
+        BlockPos next = middlePositions.get(Math.min(middlePositions.size() - 1, i + 2));
+        var bridgeSegment = inputs.bridgeSegment();
+        var bridgeCtx = inputs.bridgeCtx();
+        ModConfig cfg = inputs.cfg();
+        var line = bridgeSegment.getLine(i);
+        boolean ownsDeck = centerOwned || bridgeCtx.hasLocalDeck(seg, line);
+        boolean waterCorridor = (ownsDeck || bridgeCtx.hasLocalShell(seg, prev, next, line))
+                && bridgeCtx.plannedSubmerged(i, seg, line, actualDeckY);
+        // 淹没站使用完整封护断面，同一模板不能只替换其中一块甲板。
+        PlacementResult template = line == null || waterCorridor ? PlacementResult.NO_DECK
+                : access.templateBridge(inputs.currentChunk(), data, line, seg, middle, prev, actualDeckY,
+                        bridgeSegment.isLanding(i));
+        if (template == PlacementResult.BLOCKED) {
+            if (ownsDeck) {
+                refusals.putIfAbsent(i, "protected-bridge-template");
+                state.refuse(i);
+                releaseClaim.accept(i);
+                LOGGER.warn("【模板桥遇到保护方块或净空受阻，站点暂未完工】 road={} segment={} pos={}",
+                        inputs.roadFingerprint(), i, middle);
+            }
+            return;
+        }
+        if (template == PlacementResult.NO_DECK) {
+            BlockPos pierCenter = line == null ? middle : line.mapRoadPosition(middle);
+            boolean localPier = cfg.bridgePierMaxHeight() > 0
+                    && segmentIndex % Math.max(3, cfg.bridgePierInterval()) == 0
+                    && bridgeCtx.hasLocalPier(pierCenter, cfg.bridgePierWidth());
+            if (!ownsDeck && !waterCorridor && !localPier) return;
+            boolean placed = access.proceduralBridge(data, seg, middle, prev, next, inputs.roadWidth(), actualDeckY,
+                    inputs.deckY(), segmentIndex, random, cfg, inputs.bridgeRanges(), state.profile(), i, bridgeCtx, line);
+            if (!placed) {
+                refusals.putIfAbsent(i, "bridge-construction-refused");
+                state.refuse(i);
+                releaseClaim.accept(i);
+                LOGGER.warn("【桥梁站点施工失败】 RoadWeaver bridge segment construction failed road={} segment={} pos={}",
+                        data.hasOwnerPair() ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown", i, middle);
+                return;
+            }
+        }
+        if (builtBridgeStations != null) builtBridgeStations.set(i);
+    }
+
+    /** 隧道预检、求坡、铺面和洞壳写入在同一同步作用域内完成，只有全部成功才允许规划装饰。 */
+    private boolean buildPavement(int i) {
+        var data = inputs.data();
+        var seg = inputs.segments().get(i);
+        var middlePositions = inputs.middlePositions();
+        int[] baseYArr = state.profile();
+        ChunkPos currentChunk = inputs.currentChunk();
+        // 端口同步消费计划，局部结果只用于把回调内的施工结论交回本站编排。
+        boolean[] completed = {false};
+        try {
+            access.tunnel(data, seg, i, middlePositions, baseYArr, inputs.slice().isTunnelJunction(i), tunnel -> {
+                if (tunnel.blocked()) {
+                    String reason = tunnel.protectedGap() ? "protected-tunnel-volume" : tunnel.refusalReason();
+                    if (tunnel.protectedGap()) {
+                        LOGGER.warn("【隧道站点按保护缺口跳过，跨度仍保持隧道类型】 RoadWeaver tunnel station skipped as PROTECTED_GAP road={} segment={} pos={} action=skip_station span_stays_tunnel",
+                                data != null && data.hasOwnerPair() ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown",
+                                i, middlePositions.get(i));
+                    }
+                    // 拒建保留原高程。区块事务统一持久化明确原因并重编译缺口。
+                    if (reason != null) {
+                        refusals.putIfAbsent(i, reason);
+                        state.refuse(i);
+                    } else {
+                        state.fail();
+                    }
+                    releaseClaim.accept(i);
+                    return;
+                }
+                SegmentPaver.SegmentGrade grade = access.grade(seg, i, middlePositions, baseYArr, tunnel.active(),
+                        inputs.spanMasks().preserveGradeAt(i), currentChunk);
+                boolean paved = access.pave(data, seg, i, middlePositions, baseYArr, grade,
+                        inputs.roadType(), inputs.materials(), inputs.slabMaterials(), random, inputs.cfg(), refusals,
+                        tunnel.portal(), tunnel.active(), currentChunk);
+                if (!paved) {
+                    if (refusals.containsKey(i)) state.refuse(i);
+                    else state.fail();
+                    // 失败站撤回认领，缺口重放仍须重验岩浆、净空及路基。
+                    releaseClaim.accept(i);
+                    return;
+                }
+                access.apply(tunnel, currentChunk);
+                completed[0] = true;
+            }, currentChunk);
+        } catch (RoadChunkPlan.Deferred unavailable) {
+            // 临时缺邻列交回事务等待，不能变成永久拒建原因。
+            releaseClaim.accept(i);
+            throw unavailable;
+        }
+        return completed[0];
+    }
+
     private static boolean contains(ChunkPos chunk, BlockPos pos) {
-        return pos.getX()>=chunk.getMinBlockX() && pos.getX()<=chunk.getMaxBlockX()
-                && pos.getZ()>=chunk.getMinBlockZ() && pos.getZ()<=chunk.getMaxBlockZ();
+        return pos.getX() >= chunk.getMinBlockX() && pos.getX() <= chunk.getMaxBlockX()
+                && pos.getZ() >= chunk.getMinBlockZ() && pos.getZ() <= chunk.getMaxBlockZ();
     }
 }

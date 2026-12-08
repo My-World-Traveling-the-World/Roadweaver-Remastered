@@ -38,12 +38,13 @@ class ConstructionBudgetWiringTest {
     }
     @Test void roadConstructionUsesReadOnlySpanMasksAndKeepsMutableHeightAndBridgeCopies() throws Exception {
         var bodies=methods("worldgen/road/PathFeature.java").get("processRoadSlice");assertNotNull(bodies);assertEquals(1,bodies.size());
-        String body=bodies.getFirst()+methods("pathlogic/construction/ConstructionStationWork.java").get("accept").getFirst();
+        var station = methods("pathlogic/construction/ConstructionStationWork.java");
+        String body=bodies.getFirst()+station.get("accept").getFirst()+station.get("buildPavement").getFirst();
         assertTrue(body.contains("ConstructionSpanMasks.of(data, cfg.bridgeRampSegments())"),"生产必须按同一冻结道路和坡道配置复用");
         for(String call:List.of("networkReuseAt(i)","protectedGapAt(i)","preserveGradeAt(i)","directCrossingAt(i)","tunnelAt(i)"))
-            assertTrue(body.contains("spanMasks."+call),"生产必须实际消费掩码: "+call);
+            assertTrue(body.contains("spanMasks."+call) || body.contains("inputs.spanMasks()."+call),"生产必须实际消费掩码: "+call);
         assertTrue(body.contains("buildFrame.copyForUser()"),"运行期桥晋级必须持有独立可变副本");
-        assertTrue(body.contains("targetY.stream().mapToInt(Integer::intValue).toArray()"),"隧道拒绝会改高度，不能跨区块共享数组");
+        assertTrue(body.contains("targetY.stream().mapToInt(Integer::intValue).toArray()"),"铺装使用片段自有高程，不能跨区块共享可变数组");
     }
 
     @Test void liveConstructionUsesSynchronousCursorAndKeepsFinalizationOutsideIt() throws Exception {

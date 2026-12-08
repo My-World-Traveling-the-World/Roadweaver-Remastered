@@ -7,7 +7,7 @@ public final class ConstructionSliceState {
     private final ConstructionStationCursor cursor;
     private final boolean[] refused;
     private boolean completed=true;
-    // 隧道拒绝会原位写回地表高度，数组只属本次片段，不能在多个区块间共享。
+    // 铺装可原位调整逐站高程，数组只属本次片段；隧道拒建保留原剖面。
     private int[] profile;
     public void profile(int[] value){profile=value;}
     public int[] profile(){return profile;}

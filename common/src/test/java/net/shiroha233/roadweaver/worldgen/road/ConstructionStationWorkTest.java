@@ -1,4 +1,4 @@
-/* 文件职责：用生产站动作对拍冻结旧循环的完整事件，任意站边界暂停不能改变随机、拒绝和高度回写。 */
+/* 文件职责：用生产站动作对拍冻结旧循环，核对分批顺序、随机消费、拒绝、逐站高程及失败后的装饰边界。 */
 package net.shiroha233.roadweaver.worldgen.road;
 import java.lang.reflect.Proxy;
 import java.util.*;
@@ -26,7 +26,8 @@ class ConstructionStationWorkTest {
                 now.state.cursor().advance(batch,()->true,work);
                 if(now.state.cursor().state()==ConstructionStationCursor.State.READY)assertFalse(now.state.completed());
             }
-            assertEquals(old.events, now.events);
+            // 冻结循环会给第十站的已拒建铺面规划岸边牌，当前入口须在施工失败处结束本站。
+            assertEquals(old.events.stream().filter(event -> !event.equals("sign:10")).toList(), now.events);
             assertEquals(old.refusals,now.refusals);
             assertEquals(completed,now.state.completed());
             for(int i=0;i<24;i++)assertEquals(old.state.refused(i),now.state.refused(i));
@@ -80,6 +81,42 @@ class ConstructionStationWorkTest {
         assertTrue(fixture.events.contains("apply:9"));
         assertEquals(65, fixture.state.profile()[7]);
         assertFalse(fixture.state.completed());
+    }
+
+    @Test void failedStationsCannotReachSignsOrOrdinaryDecorations() {
+        for (int failure = 0; failure < 4; failure++) {
+            var fixture = new Fixture(0);
+            fixture.allowSuccess = true;
+            fixture.rejectTunnel = failure == 0;
+            fixture.protectTunnel = failure == 1;
+            fixture.lavaPave = failure == 2;
+            fixture.unexplainedPaveFailure = failure == 3;
+            int station = failure == 0 ? 7 : failure == 1 ? 8 : 10;
+            fixture.inputs.skipSegments()[station + 1] = true;
+            fixture.state.cursor().runAll(fixture.work());
+            assertFalse(fixture.state.completed());
+            assertFalse(fixture.claimed.contains(station));
+            assertFalse(fixture.events.contains("sign:" + station), "未完成站不能作为跳桥岸边路牌的基座");
+            assertFalse(fixture.events.stream().anyMatch(event -> event.startsWith("decorate:" + station + ":")),
+                    "没有拒绝原因的失败站同样不能进入路灯规划");
+            assertTrue(fixture.events.stream().anyMatch(event -> event.startsWith("decorate:12:")),
+                    "本站失败不能阻止后续安全站施工和装饰");
+        }
+    }
+
+    @Test void deferredTunnelWorkReleasesOnlyItsClaimAndPreservesTheException() {
+        for (String operation : List.of("tunnel", "grade", "pave", "apply")) {
+            var fixture = new Fixture(0);
+            fixture.allowSuccess = true;
+            fixture.deferOperation = operation;
+            assertSame(fixture.deferred, assertThrows(RoadChunkPlan.Deferred.class,
+                    () -> fixture.work().accept(7)));
+            assertFalse(fixture.claimed.contains(7));
+            assertTrue(fixture.claimed.contains(4));
+            assertTrue(fixture.refusals.isEmpty());
+            assertFalse(fixture.state.refused(7));
+            assertFalse(fixture.events.contains("sign:7"));
+        }
     }
 
     @Test void protectedTunnelReportsItsGapWithoutCancellingLaterSafeStations() {
@@ -202,6 +239,10 @@ class ConstructionStationWorkTest {
         boolean rejectProcedural;
         boolean lavaPave;
         boolean scenicSealConflict;
+        boolean unexplainedPaveFailure;
+        boolean checkChunk;
+        String deferOperation;
+        final RoadChunkPlan.Deferred deferred = new RoadChunkPlan.Deferred();
         Fixture(int mode) {
             var segments=new ArrayList<RoadSegmentPlacement>();var ys=new ArrayList<Integer>();
             for(int i=0;i<24;i++){var p=new BlockPos(i,64,0);segments.add(new RoadSegmentPlacement(p,List.of(p,p.offset(0,0,1))));ys.add(64+i%3);}
@@ -226,6 +267,10 @@ class ConstructionStationWorkTest {
             // 动态代理只实现世界操作，未命名操作立即报错；测试不复制生产编排分支。
             access=(ConstructionStationAccess)Proxy.newProxyInstance(getClass().getClassLoader(),
                     new Class<?>[]{ConstructionStationAccess.class},(proxy,method,args)->{
+                if (method.getName().equals(deferOperation)) throw deferred;
+                if (checkChunk && Set.of("tunnel", "grade", "pave", "apply").contains(method.getName())) {
+                    assertSame(chunk, args[args.length - 1], "施工各阶段必须收到原当前区块");
+                }
                 switch(method.getName()) {
                     case "seaLevel": events.add("sea");return 63;
                     case "height": events.add("height:"+args[0]+":"+args[1]+":"+args[2]);return 70+events.size()%4;
@@ -233,10 +278,15 @@ class ConstructionStationWorkTest {
                     case "buoy": events.add("buoy:"+args[0]+":"+random.nextInt());return null;
                     case "templateBridge": {
                         int i=((BlockPos)args[4]).getX();events.add("template:"+i+":"+args[6]+":"+args[7]);
+                        assertEquals(state.profile()[i], args[6], "模板桥直接使用本站定稿脚底高程");
                         if (i == 1 && blockTemplate) return PlacementResult.BLOCKED;
                         return i == 2 ? PlacementResult.NO_DECK : PlacementResult.PLACED;
                     }
-                    case "proceduralBridge":events.add("procedural:"+args[13]);return !rejectProcedural;
+                    case "proceduralBridge": {
+                        events.add("procedural:"+args[13]);
+                        assertEquals(state.profile()[(int) args[13]], args[6], "程序桥沿用同一站定稿脚底高程");
+                        return !rejectProcedural;
+                    }
                     case "tunnel": {
                         int i=(int)args[2];events.add("tunnel:"+i+":"+args[5]);
                         TunnelPlan plan=i==7 && scenicSealConflict ? TunnelPlan.blockedPlan("scenic-seal-conflicts-planned-road")
@@ -252,6 +302,7 @@ class ConstructionStationWorkTest {
                     case "pave": {
                         int i=(int)args[2];events.add("pave:"+i+":"+Arrays.toString((int[])args[4])+":"+random.nextInt()+":"+(args.length==13?args[12]:"surface"));
                         if(throwAfterPave)throw new IllegalStateException("模拟已产生施工副作用后失败");
+                        if(unexplainedPaveFailure && i==10)return false;
                         if(lavaPave && i==10){refusals.put(i,RoadFluidClearance.REFUSAL);return false;}
                         if(!allowSuccess && i==10){refusals.put(i,"protected-column");return false;}return true;
                     }
@@ -270,6 +321,7 @@ class ConstructionStationWorkTest {
         boolean claim(int i){events.add("claim:"+i);return claimed.add(i);}
         ConstructionStationWork work(){return work(state);}
         ConstructionStationWork work(ConstructionSliceState nextState) {
+            checkChunk = true;
             return new ConstructionStationWork(inputs, nextState, access, this::claim, claimed::remove,
                     decorations, random, refusals);
         }

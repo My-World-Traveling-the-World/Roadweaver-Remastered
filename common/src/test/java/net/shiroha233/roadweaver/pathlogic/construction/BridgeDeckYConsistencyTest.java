@@ -60,7 +60,7 @@ class BridgeDeckYConsistencyTest {
         assertTrue(compact(registry).contains("structure.heightOffset+2"), "模板映射须与实际资产的偏移配套");
 
         String feature = stripComments(read(PKG + "pathlogic/construction/ConstructionStationWork.java"));
-        assertTrue(compact(feature).contains("intactualDeckY=baseYForThis;"),
+        assertTrue(compact(feature).contains("buildBridge(i,segmentIndex,baseY,centerOwned);"),
                 "两种桥共享同一个脚底高度");
     }
 
