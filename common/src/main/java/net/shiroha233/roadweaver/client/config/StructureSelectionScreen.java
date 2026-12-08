@@ -459,7 +459,7 @@ public class StructureSelectionScreen extends Screen {
             whitelist = List.of("#minecraft:village");
         }
         ConfigService.get().setStructureWhitelist(whitelist);
-        ConfigService.get().setStructureBlacklist(new ArrayList<>(selection.getDisabledStructures()));
+        ConfigService.get().setStructureBlacklist(selection.toBlacklist());
         ConfigService.save();
         minecraft.setScreen(parent);
     }

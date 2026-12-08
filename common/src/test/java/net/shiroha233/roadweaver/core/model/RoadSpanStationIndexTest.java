@@ -11,6 +11,14 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class RoadSpanStationIndexTest {
+    @Test void coordinateLookupUsesTheMatchingLevelBeforeItsColumnFallback() {
+        var centers = java.util.Arrays.asList(new BlockPos(2,64,0), null, new BlockPos(2,80,0));
+        assertEquals(2, RoadSpanStationIndex.firstCoordinateMatch(centers, new BlockPos(2,80,0)));
+        assertEquals(0, RoadSpanStationIndex.firstCoordinateMatch(centers, new BlockPos(2,72,0)));
+        assertEquals(-1, RoadSpanStationIndex.firstCoordinateMatch(centers, new BlockPos(3,80,0)));
+        assertEquals(-1, RoadSpanStationIndex.firstCoordinateMatch(centers, null));
+    }
+
     @Test void temporaryReferencesDisambiguateInsertedAndFutureStationsBeforeTheFirstProfile() {
         var original = List.of(new BlockPos(0,150,0),new BlockPos(4,150,0),new BlockPos(4,150,4),
                 new BlockPos(2,150,4),new BlockPos(2,150,0));

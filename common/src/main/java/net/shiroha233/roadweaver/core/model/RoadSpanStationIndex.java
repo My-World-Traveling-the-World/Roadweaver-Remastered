@@ -26,6 +26,19 @@ public final class RoadSpanStationIndex {
         this.preferLast = preferLast;
     }
 
+    /** 单次坐标定位优先匹配完整三维坐标，找不到时沿用第一同列站；不授予邻列漂移权限。 */
+    public static int firstCoordinateMatch(List<BlockPos> centers, BlockPos endpoint) {
+        if (centers == null || endpoint == null) return -1;
+        int sameColumn = -1;
+        long column = CoordKeys.blockXz(endpoint);
+        for (int i = 0; i < centers.size(); i++) {
+            var center = centers.get(i);
+            if (endpoint.equals(center)) return i;
+            if (sameColumn < 0 && center != null && CoordKeys.blockXz(center) == column) sameColumn = i;
+        }
+        return sameColumn;
+    }
+
     /** 规划沿用首站回退，避免调整只有高程漂移的原跨度。 */
     public static RoadSpanStationIndex firstMatch(List<BlockPos> centers) {
         var index = new RoadSpanStationIndex(false);

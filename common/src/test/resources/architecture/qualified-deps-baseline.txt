@@ -33,7 +33,7 @@ pathfinding -> core                        1
 pathfinding -> util                        6
 pathlogic -> compat                        20
 pathlogic -> config                        7
-pathlogic -> core                          37
+pathlogic -> core                          38
 pathlogic -> decoration                    2
 pathlogic -> generation                    2
 pathlogic -> pathfinding                   2

@@ -14,6 +14,7 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.util.WeakIdentityCache;
@@ -121,27 +122,11 @@ public final class PlannedSectionBuilder {
         return false;
     }
 
-    /**
-     * 站索引反查：优先精确三维坐标，原定位规则用于漂移端点。
-     *
-     * <p>为什么必须有兜底：`RoadSpan` 只存 BlockPos 不存站索引，而站序列会被
-     * `ExistingRoadJunctionService.mergeRoads` / `Road.rebuild` 重建过，
-     * 重建后同一逻辑位置的坐标可能漂 1~2 格。原来精确匹配 == 找不到 ==
-     * `findSpan` 返回 null == <b>整段隧道一格都不挖</b>，而且全程静默。
-     * 这与 0.9.036 修「桥共享丢整座桥」是同一个病根，这里用同一套兜底思路：
-     * 允许 ≤{@value #STATION_XZ_FALLBACK_TOLERANCE} 格的漂移，超过就放弃（宁可丢不可错配）。</p>
-     */
+    /** 先按三维及同列站定位；旧洞口允许在施工容差内匹配邻站，超出时记录并跳过该跨度。 */
     public static int indexOf(List<BlockPos> centers, BlockPos target) {
         if (target == null || centers == null || centers.isEmpty()) return -1;
-        long targetKey = xzKey(target);
-        int sameColumn = -1;
-        for (int i = 0; i < centers.size(); i++) {
-            var center = centers.get(i);
-            if (target.equals(center)) return i;
-            // 继续查同列的另一层，避免上层洞口错绑到较早经过的下层。
-            if (sameColumn < 0 && xzKey(center) == targetKey) sameColumn = i;
-        }
-        if (sameColumn >= 0) return sameColumn;
+        int matched = RoadSpanStationIndex.firstCoordinateMatch(centers, target);
+        if (matched >= 0) return matched;
         int best = -1;
         int bestDist = Integer.MAX_VALUE;
         for (int i = 0; i < centers.size(); i++) {

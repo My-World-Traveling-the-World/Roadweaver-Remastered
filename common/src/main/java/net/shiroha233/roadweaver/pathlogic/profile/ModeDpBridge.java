@@ -440,12 +440,7 @@ public final class ModeDpBridge {
     }
 
     private static int indexOf(BlockPos p, List<BlockPos> centers) {
-        if (p == null || centers == null) return -1;
-        for (int i = 0; i < centers.size(); i++) {
-            BlockPos c = centers.get(i);
-            if (c != null && c.getX() == p.getX() && c.getZ() == p.getZ()) return i;
-        }
-        return -1;
+        return net.shiroha233.roadweaver.core.model.RoadSpanStationIndex.firstCoordinateMatch(centers, p);
     }
 
     /**

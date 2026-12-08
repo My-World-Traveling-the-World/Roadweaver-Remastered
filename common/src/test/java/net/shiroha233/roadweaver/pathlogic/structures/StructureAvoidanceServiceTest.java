@@ -94,16 +94,21 @@ public final class StructureAvoidanceServiceTest {
 
     private static void testProtectedGapPolicy() {
         List<BlockPos> path = path(20);
-        require(protectedGapPatternAcceptableForTest(
-                        path, mask(20, 5, 15)), "internal long building gap should be accepted");
-        require(protectedGapPatternAcceptableForTest(
-                        path, mask(20, 3, 4, 12, 13)), "separate internal building gaps should be accepted");
-        require(protectedGapPatternAcceptableForTest(
-                        path, mask(20, 0, 3)), "route-start building gap should retain the remaining route");
-        require(protectedGapPatternAcceptableForTest(
-                        path, mask(20, 16, 19)), "route-end building gap should retain the remaining route");
-        require(!protectedGapPatternAcceptableForTest(
-                        path, new boolean[20]), "route without a building collision should not be a gap");
+        var internal = new boolean[20];
+        Arrays.fill(internal, 5, 16, true);
+        require(protectedGapSpans(path, internal).equals(
+                        List.of(new RoadSpan(path.get(5), path.get(15), SpanType.PROTECTED_GAP))),
+                "中间建筑占用段应转成真实保护跨度");
+        require(protectedGapSpans(path, mask(20, 3, 4, 12, 13)).size() == 2,
+                "两段分离的建筑占用应分别保留");
+        require(protectedGapSpans(path, mask(20, 0, 1, 2, 3)).size() == 1,
+                "起点建筑外的可用道路应保留");
+        require(protectedGapSpans(path, mask(20, 16, 17, 18, 19)).size() == 1,
+                "终点建筑外的可用道路应保留");
+        require(protectedGapSpans(path, new boolean[20]).isEmpty(), "无建筑占用时没有保护跨度");
+        var covered = new boolean[20];
+        Arrays.fill(covered, true);
+        require(protectedGapSpans(path, covered).isEmpty(), "整条路被占用时不能以缺口方案交付");
     }
 
     private static void testEndpointOnlyGapDoesNotRequireCandidate() {

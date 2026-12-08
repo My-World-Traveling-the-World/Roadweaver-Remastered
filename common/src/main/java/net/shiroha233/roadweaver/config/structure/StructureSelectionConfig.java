@@ -189,6 +189,20 @@ public final class StructureSelectionConfig {
 
     public boolean hasAnySelection() { return !enabledStructures.isEmpty() || !enabledTags.isEmpty(); }
 
+    /** 旧预测格式的空白名单代表不限，界面全不选时需明确排除已发现结构。 */
+    public List<String> toBlacklist() {
+        var excluded = new LinkedHashSet<>(disabledStructures);
+        if (!hasAnySelection()) {
+            var discovery = StructureDiscoveryService.getResult();
+            if (discovery != null) {
+                for (var structure : discovery.allStructures()) {
+                    excluded.add(structure.id().toString().toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return List.copyOf(excluded);
+    }
+
     // ==================== 持久化 ====================
 
     private Path getConfigFilePath() {

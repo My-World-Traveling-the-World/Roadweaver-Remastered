@@ -375,10 +375,9 @@ public final class Road {
             // 自动路线在定稿时才比较海底方案，避免之后的桥隧重分类擦掉选中的洞身。
             if (persistImmediately) {
                 // 只有自动道路按配置调整半砖平台，手绘路线仍以玩家的目标标高为准。
-                var appearance = ConfigService.get().roadAppearance();
                 rd = RoadPlanConsistencyService.finalizeTunnelRoles(level, rd, cache, streams,
                         automatic ? candidate -> FinalRoadStructureValidator.validate(level, connection, candidate, cache, streams).safe()
-                                : null, appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : -1);
+                                : null, genConfig.slopeLimitEnabled() ? genConfig.maxSlopeStepPerTwoSegments() : -1);
                 spans = rd.spans();
                 targetY = rd.targetY();
             }

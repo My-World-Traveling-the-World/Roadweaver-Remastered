@@ -1,4 +1,4 @@
-/* 文件职责：钉住桥隧 AB 观测桥的换算与统计 —— 它产出的数字是「召回率」唯一的证据来源。 */
+/* 文件职责：验证桥隧求解桥的开关、跨度转换、合并顺序与统计。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.util.ArrayList;
@@ -17,19 +17,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * 桥隧 AB 观测桥测试（2026-11-14）。
- *
- * <h2>为什么这个类必须有测试</h2>
- * <p>批 2（桥隧判定）的验收标准是「旧判定判出的每座必须的桥，新解也判了
- * —— 召回率 100%」。这个结论<b>只能由 {@code [SPAN-AB]} 日志支撑</b>，
- * 而日志里的数字就是这个类算出来的。算错了 ⇒ 召回率结论错 ⇒ 可能把
- * 判错的桥隧方案放进正式路径。</p>
- *
- * <p>所以这里不测「桥隧判得对不对」（那要真机数据），只测
- * <b>「给定 modes / spans，统计出来的数字对不对」</b> —— 这是纯函数，可以钉死。</p>
- */
+/** 用确定性站点与模式验证跨度交付和对照数据，实际地形上的方案选择由整路测试覆盖。 */
 class ModeDpBridgeTest {
+    @Test
+    void mergedSpansFollowTheMatchingHeightAtARepeatedColumn() {
+        var centers = List.of(new BlockPos(2,64,0), new BlockPos(4,64,0), new BlockPos(2,80,0));
+        var upper = new RoadSpan(centers.get(2), centers.get(2), SpanType.JUNCTION_ANCHOR);
+        var lower = new RoadSpan(centers.get(1), centers.get(1), SpanType.JUNCTION_ANCHOR);
+        var modes = new ModeDpSolver.Mode[]{ModeDpSolver.Mode.GROUND, ModeDpSolver.Mode.GROUND, ModeDpSolver.Mode.GROUND};
+        assertEquals(List.of(lower, upper), ModeDpBridge.mergeByModes(List.of(upper, lower), modes, centers, centers.size()));
+    }
+
     @Test
     void disabledSlopeLimitDoesNotReuseTheEnabledPerStationCap() {
         var config = new net.shiroha233.roadweaver.config.ModConfig();

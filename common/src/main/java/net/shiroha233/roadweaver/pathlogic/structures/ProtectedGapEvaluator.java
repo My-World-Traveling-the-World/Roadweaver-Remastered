@@ -1,11 +1,10 @@
-/* 文件职责：保护缺口与过村判定 —— 判断「这里的碰撞是不是端点豁免造成的」。 */
+/* 文件职责：按真实建筑占地和过路村庄生成保护区间，识别端点接入缺口。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -14,26 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 
-/**
- * 保护缺口（PROTECTED_GAP）与过村判定。
- *
- * <h2>它回答的问题</h2>
- * <p>路与结构「相交」并不总是错误 —— 路<b>必须</b>能接到它的端点村庄里。
- * 但一旦允许了这种相交，就必须回答：这次相交是<b>端点豁免</b>造成的，
- * 还是<b>真的撞进了无关建筑</b>？前者放行，后者否决。</p>
- *
- * <h2>判据是「缺口形态」而不是「有没有碰撞」</h2>
- * <p>做法是把整条路上与建筑碰撞的区间收集成「缺口」，再看这组缺口的形态：
- * 只有<b>紧贴端点</b>且<b>长度受限</b>的缺口才算豁免；一旦出现夹在中间的缺口，
- * 就说明路从村中间穿过去了 —— 那是切房子，必须拒。</p>
- *
- * <h2>★ 已知的脆弱点（历史遗留，搬迁时原样保留）</h2>
- * <p>这套判据是旧实现里多个根因的汇点，且<b>没有 fail-safe 分支</b>
- * （对照之下 {@code NETWORK_REUSE} 有 {@code verifySurrenderedReuse} 兜底）。
- * 也就是说判据本身出错时不会自动退到「拒绝」这一侧。搬迁不改它 ——
- * 但这里明确记下来，免得下一个人以为它已经是安全的设计。</p>
- *
- */
+/** 基于准备好的真实建筑占地生成保护缺口，并区分端点接入与中间受保护区间。 */
 public final class ProtectedGapEvaluator {
     public static String describePreparedProtection(ServerLevel level, StructureConnection connection,
                                                       List<RoadSegmentPlacement> segments) {
@@ -60,23 +40,6 @@ public final class ProtectedGapEvaluator {
         return false;
     }
 
-    /** 仅解码真实建筑碰撞可形成保护缺口；未知回落盒不作为已确认建筑。 */
-    public static boolean intersectsPreparedRouteWithUnresolvedStructure(
-            ServerLevel level,
-            StructureConnection connection,
-            List<RoadSegmentPlacement> segments) {
-        // 仅有预测包围盒时按元数据处理，避免把未确认建筑当成改线或拓扑回退依据。
-
-        return false;
-    }
-
-    /** 已确认建筑冲突只有在缺口两侧仍有可用道路时保留为显式保护缺口，不能吞掉整个连接。 */
-    public static boolean isProtectedGapAcceptable(ServerLevel level,
-                                                    StructureConnection connection,
-                                                    List<BlockPos> path) {
-        return hasAcceptableBuildingGaps(level, connection, path);
-    }
-
     /** 最终路的所有缺口均验证通过后才生成持久缺口跨度，不能只验第一处。 */
     public static List<RoadSpan> protectedGapSpans(ServerLevel level,
                                                     StructureConnection connection,
@@ -84,25 +47,28 @@ public final class ProtectedGapEvaluator {
         if (level == null || connection == null || segments == null || segments.size() < 3) return List.of();
         PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         boolean[] collisions = new boolean[segments.size()];
-        // T-23: 过路村庄聚合盒分段裁剪 —— 非端点村庄(如 dark_forest 这类仅被
-        // 巨路穿过、并非本连接端点的村庄)聚合盒内的站点落为 PROTECTED_GAP,
-        // 施工器据此跳过密度 stamp 与装饰,消除切村、路灯与反复重试。
-        // 端点村庄被显式排除:它们由 stopAtVillageBuilding 的着陆逻辑处理,
-        // 其盒永远不产生缺口。开关关闭时掩码全 false,行为与旧版一致。
-        boolean[] passThroughVillage = snapshot.passThroughVillageGapMask(
-                segments.stream().map(segment -> segment == null ? null : segment.middlePos()).toList());
-        double[] distance = new double[segments.size()];
+        var centers = segments.stream().map(segment -> segment == null ? null : segment.middlePos()).toList();
+        // 非端点村庄按配置裁出保护区间，端点村庄由其接入规则处理。
+        boolean[] passThroughVillage = snapshot.passThroughVillageGapMask(centers);
         for (int i = 0; i < segments.size(); i++) {
             RoadSegmentPlacement segment = segments.get(i);
             collisions[i] = segment != null
                     && (snapshot.blocksSegmentFootprint(segment) || passThroughVillage[i]);
-            if (i > 0 && segment != null && segments.get(i - 1) != null) {
-                distance[i] = distance[i - 1] + Math.hypot(
-                        segment.middlePos().getX() - segments.get(i - 1).middlePos().getX(),
-                        segment.middlePos().getZ() - segments.get(i - 1).middlePos().getZ());
+        }
+        return protectedGapSpans(centers, collisions);
+    }
+
+    /** 将连续受保护站转换为实际跨度；整路被占用时交回空结果。 */
+    static List<RoadSpan> protectedGapSpans(List<BlockPos> centers, boolean[] collisions) {
+        double total = 0;
+        for (int i = 1; i < centers.size(); i++) {
+            var previous = centers.get(i - 1);
+            var current = centers.get(i);
+            if (previous != null && current != null) {
+                total += Math.hypot((double) current.getX() - previous.getX(),
+                        (double) current.getZ() - previous.getZ());
             }
         }
-        double total = distance[distance.length - 1];
         if (total <= 0.0D) return List.of();
         List<RoadSpan> result = new ArrayList<>();
         for (int i = 0; i < collisions.length;) {
@@ -110,14 +76,11 @@ public final class ProtectedGapEvaluator {
             int start = i;
             while (i + 1 < collisions.length && collisions[i + 1]) i++;
             int end = i;
-            double gap = Math.max(1.0D, distance[end] - distance[start]);
             // 端点建筑允许接路，实物占用站点留空以停在建筑边缘；整条路均被建筑占用时仍不可用。
 
-            if (start == 0 && end == collisions.length - 1
-                    || distance[start] < 0.0D
-                    || total - distance[end] < 0.0D) return List.of();
-            BlockPos from = segments.get(start).middlePos();
-            BlockPos to = segments.get(end).middlePos();
+            if (start == 0 && end == collisions.length - 1) return List.of();
+            BlockPos from = centers.get(start);
+            BlockPos to = centers.get(end);
             if (from != null && to != null) result.add(new RoadSpan(from, to, SpanType.PROTECTED_GAP));
             i++;
         }
@@ -189,18 +152,9 @@ public final class ProtectedGapEvaluator {
         return true;
     }
 
-    /** 候选路径按配置道路本体宽度验保护，不能只验中心线。 */
+    /** 沿路径扫掠准备快照的建筑占地，站间按格插值，避免稀疏中心站漏查碰撞。 */
     public static boolean intersectsPreparedPath(ServerLevel level,
-                                                 StructureConnection connection,
-                                                 List<BlockPos> path) {
-        return intersectsPreparedPath(level, connection, path, null);
-    }
-
-    /** 候选路径按配置道路本体宽度验保护，不能只验中心线。 */
-    public static boolean intersectsPreparedPath(ServerLevel level,
-                                                 StructureConnection connection,
-                                                 List<BlockPos> path,
-                                                 AccurateHeightSampler terrainSampler) {
+            StructureConnection connection, List<BlockPos> path) {
         if (level == null || connection == null || path == null || path.isEmpty()) return false;
         if (!ConfigService.get().structureAvoidanceEnabled()) return false;
         PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
@@ -226,112 +180,4 @@ public final class ProtectedGapEvaluator {
         return false;
     }
 
-    /** 只判中心路径是否触及未解析回落结构，不能冒充精确建筑碰撞。 */
-    public static boolean intersectsPreparedPathWithUnresolvedStructure(
-            ServerLevel level,
-            StructureConnection connection,
-            List<BlockPos> path) {
-        // 未知结构盒保留用于诊断，后续绕行依据真实碰撞。
-
-        return false;
-    }
-
-    /** 按真实建筑碰撞判断局部缺口是否可保留。 */
-    public static boolean hasAcceptableBuildingGaps(ServerLevel level,
-                                                     StructureConnection connection,
-                                                     List<BlockPos> path) {
-        if (level == null || connection == null || path == null || path.size() < 3) return false;
-        PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
-        boolean[] collisions = sweptBuildingCollisionMask(snapshot, path);
-        return evaluateProtectedGapPattern(path, collisions, connection);
-    }
-
-    /** 保护缺口检查整段扫掠路面，避免粗站间建筑漏采后误判整路不可用。 */
-    static boolean[] sweptBuildingCollisionMask(PlanningSnapshot snapshot,
-                                                         List<BlockPos> path) {
-        boolean[] collisions = new boolean[path.size()];
-        for (int i = 0; i < path.size(); i++) {
-            BlockPos current = path.get(i);
-            if (current == null) continue;
-            collisions[i] |= snapshot.blocks(current);
-            if (i == 0) continue;
-            BlockPos previous = path.get(i - 1);
-            if (previous == null) continue;
-            int samples = Math.max(1, (int) Math.ceil(Math.hypot(
-                    current.getX() - previous.getX(), current.getZ() - previous.getZ())));
-            for (int sample = 1; sample <= samples; sample++) {
-                double t = sample / (double) samples;
-                BlockPos point = new BlockPos(
-                        (int) Math.round(previous.getX() + (current.getX() - previous.getX()) * t),
-                        (int) Math.round(previous.getY() + (current.getY() - previous.getY()) * t),
-                        (int) Math.round(previous.getZ() + (current.getZ() - previous.getZ()) * t));
-                if (snapshot.blocks(point)) {
-                    collisions[i] = true;
-                    break;
-                }
-            }
-        }
-        return collisions;
-    }
-
-    /** 包内纯策略端口用于直接验证保护判据，避免测试依赖真实世界。 */
-    static boolean protectedGapPatternAcceptableForTest(List<BlockPos> path, boolean[] collisions) {
-        return evaluateProtectedGapPattern(path, collisions, null);
-    }
-
-    static boolean evaluateProtectedGapPattern(List<BlockPos> path,
-                                                       boolean[] collisions,
-                                                       StructureConnection connection) {
-        if (path == null || collisions == null || path.size() < 3 || collisions.length != path.size()) {
-            return false;
-        }
-        double total = routeHorizontalLength(path, 0, path.size() - 1);
-        if (total <= 0.0D) return false;
-
-        boolean foundBuilding = false;
-        for (int i = 0; i < path.size();) {
-            if (!collisions[i]) {
-                i++;
-                continue;
-            }
-            foundBuilding = true;
-            int start = i;
-            while (i + 1 < path.size() && collisions[i + 1]) i++;
-            int end = i;
-            if (start == 0 && end >= path.size() - 1) {
-                if (connection != null) {
-                    StructureAvoidanceService.LOGGER.warn("【建筑吞没整条路线，拒绝保护缺口方案】 " + "RoadWeaver rejected building protection gap because the building consumes the whole route connection={} -> {} span={}..{}",
-                            connection.from(), connection.to(), start, end);
-                }
-                return false;
-            }
-
-            // 逐个连续碰撞段保留建筑缺口，使不同建筑之间的可通路面继续铺筑。
-
-            double before = routeHorizontalLength(path, 0, start);
-            double after = routeHorizontalLength(path, end, path.size() - 1);
-            boolean endpointGap = start == 0 || end >= path.size() - 1;
-            if ((!endpointGap && (before <= 0.0D || after <= 0.0D))
-                    || (start == 0 && after <= 0.0D)
-                    || (end >= path.size() - 1 && before <= 0.0D)) {
-                if (connection != null) {
-                    StructureAvoidanceService.LOGGER.warn("【建筑外没有可用道路，拒绝保护缺口方案】 " + "RoadWeaver rejected building protection gap without usable road outside the building connection={} -> {} span={}..{} before={} after={}",
-                            connection.from(), connection.to(), start, end, before, after);
-                }
-                return false;
-            }
-            i++;
-        }
-        return foundBuilding;
-    }
-
-    static double routeHorizontalLength(List<BlockPos> path, int from, int to) {
-        double length = 0.0D;
-        for (int i = Math.max(1, from + 1); i <= to && i < path.size(); i++) {
-            BlockPos a = path.get(i - 1);
-            BlockPos b = path.get(i);
-            if (a != null && b != null) length += Math.hypot(b.getX() - a.getX(), b.getZ() - a.getZ());
-        }
-        return length;
-    }
 }

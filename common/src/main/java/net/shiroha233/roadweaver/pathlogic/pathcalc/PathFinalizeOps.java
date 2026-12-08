@@ -222,13 +222,6 @@ public final class PathFinalizeOps {
             return PathCalculationResult.failure();
         }
         if (connection != null
-                && ProtectedGapEvaluator.intersectsPreparedRoute(level, connection, segments)
-                && ProtectedGapEvaluator.intersectsPreparedRouteWithUnresolvedStructure(level, connection, segments)) {
-            RoadPathCalculator.LOGGER.error("【精确占地仍侵入保护建筑，拒绝定稿】 " + "RoadWeaver refused to finalize a route whose exact footprint still intersects a protected structure connection={}->{}",
-                    connection.from(), connection.to());
-            return PathCalculationResult.failure();
-        }
-        if (connection != null
                 && ProtectedGapEvaluator.intersectsPreparedRoute(level, connection, segments)) {
             RoadPathCalculator.LOGGER.info("【保留已确认建筑的保护缺口，施工跳过重叠列】 " + "RoadWeaver retained verified structure protection gaps connection={}->{}; construction will skip only overlapping columns",
                     connection.from(), connection.to());
@@ -305,14 +298,14 @@ public final class PathFinalizeOps {
                         break;
                     }
                     refreshPlanningSnapshot(level, connection, exact);
-                    if (!ProtectedGapEvaluator.intersectsPreparedPath(level, connection, exact, accurate)) {
+                    if (!ProtectedGapEvaluator.intersectsPreparedPath(level, connection, exact)) {
                         RoadPathCalculator.LOGGER.info("【单处建筑精细局部修复已接受】 " + "RoadWeaver accepted single building local repair radius={} fine-precision connection={}->{}",
                                 localRepairRadius, connection.from(), connection.to());
                         return exact;
                     }
                     working = List.copyOf(exact);
                 }
-                if (!ProtectedGapEvaluator.intersectsPreparedPath(level, connection, working, accurate)) {
+                if (!ProtectedGapEvaluator.intersectsPreparedPath(level, connection, working)) {
                     RoadPathCalculator.LOGGER.info("【建筑局部修复后保留已确认的保护缺口】 " + "RoadWeaver accepted verified structure protection gap after building radius={} connection={}->{}",
                             localRepairRadius, connection.from(), connection.to());
                     return working;
