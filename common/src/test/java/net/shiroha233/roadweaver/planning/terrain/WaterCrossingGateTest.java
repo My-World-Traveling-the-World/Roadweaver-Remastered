@@ -1,6 +1,7 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
+import net.shiroha233.roadweaver.config.ConfigService;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -107,6 +108,39 @@ final class WaterCrossingGateTest {
         assertEquals(2.4D, copy.landDetourFactor(), 1e-9);
         assertEquals(30, copy.narrowWaterMaxWidth());
         assertEquals(cfg.wideWaterBase(), copy.wideWaterBase(), 1e-9);
+    }
+
+    @Test
+    void localCostsCaptureConfiguredTiersAndKeepTheirOwnValues() {
+        var planning = ConfigService.get().planning();
+        var appearance = ConfigService.get().roadAppearance();
+        var previous = planning.snapshot();
+        boolean culvertEnabled = appearance.culvertEnabled();
+        try {
+            planning.setLandDetourFactor(1.6D);
+            planning.setNarrowWaterMaxWidth(20);
+            planning.setNarrowWaterPerStation(37.0D);
+            appearance.setCulvertEnabled(false);
+            var captured = WaterCostModel.captureLocalCosts();
+            assertEquals(37.0D, captured.crossingIncrement(1, 2, 1));
+
+            planning.setNarrowWaterPerStation(5.0D);
+            assertEquals(37.0D, captured.crossingIncrement(1, 2, 1), "本轮水价不读取后续配置修改");
+            assertEquals(5.0D, WaterCostModel.captureLocalCosts().crossingIncrement(1, 2, 1));
+
+            planning.setLandDetourFactor(0.0D);
+            planning.setBaseWaterPenalty(12.0D);
+            planning.setPerStationWaterPenalty(3.0D);
+            assertEquals(15.0D, WaterCostModel.captureLocalCosts().crossingIncrement(1, 2, 1),
+                    "关闭分档闸门后使用基础水价，已关闭涵洞的低价档也应停用");
+        } finally {
+            planning.setLandDetourFactor(previous.landDetourFactor());
+            planning.setNarrowWaterMaxWidth(previous.narrowWaterMaxWidth());
+            planning.setNarrowWaterPerStation(previous.narrowWaterPerStation());
+            planning.setBaseWaterPenalty(previous.baseWaterPenalty());
+            planning.setPerStationWaterPenalty(previous.perStationWaterPenalty());
+            appearance.setCulvertEnabled(culvertEnabled);
+        }
     }
 
     /**

@@ -215,7 +215,9 @@ public final class AccurateGradeRepairPlanner {
                              StructureAvoidanceService.activatePlanningSnapshot(
                                      level, connection, HEIGHT_ANOMALY_DETOUR_BLOCKS)) {
                     searched = LocalRouteSearch.findLocalRoute(original, sampler, fine,
-                            HEIGHT_ANOMALY_DETOUR_BLOCKS, EdgeObstacle.NONE, 2, false, 0);
+                            new LocalRouteSearch.Window(HEIGHT_ANOMALY_DETOUR_BLOCKS, 2, null, null),
+                            new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, 0, Integer.MIN_VALUE, false, 0, -1),
+                            null);
                 }
                 candidate = keepCandidateOnNull(candidate, searched,
                         windowLabel(startIndex, endIndex), "surface");
@@ -226,8 +228,9 @@ public final class AccurateGradeRepairPlanner {
                              StructureAvoidanceService.activatePlanningSnapshot(
                                      level, connection, HEIGHT_ANOMALY_DETOUR_BLOCKS)) {
                     searched = LocalRouteSearch.findLocalRoute(original, sampler, fine,
-                            HEIGHT_ANOMALY_DETOUR_BLOCKS, EdgeObstacle.NONE, 2, true, 0,
-                            null, level.getMinBuildHeight());
+                            new LocalRouteSearch.Window(HEIGHT_ANOMALY_DETOUR_BLOCKS, 2, null, null),
+                            new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, 0, level.getMinBuildHeight(), false, 0, -1),
+                            null);
                 }
                 candidate = keepCandidateOnNull(candidate, searched,
                         windowLabel(startIndex, endIndex), "tunnel");
@@ -368,8 +371,9 @@ public final class AccurateGradeRepairPlanner {
             try (StructureAvoidanceService.PlanningScope ignored =
                          StructureAvoidanceService.activatePlanningSnapshot(level, connection, margin)) {
                 candidate = LocalRouteSearch.findLocalRoute(original, sampler, fine,
-                        margin, EdgeObstacle.NONE, 2,
-                        true, 0, null, level.getMinBuildHeight(), conflictCenter);
+                        new LocalRouteSearch.Window(margin, 2, null, conflictCenter),
+                        new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, 0, level.getMinBuildHeight(), false, 0, -1),
+                        null);
             }
             var replaced = RepairAcceptance.isAccepted(original, candidate)
                     ? HeightDetourGeometry.splice(path, startIndex, endIndex, candidate, clearance) : null;
@@ -377,8 +381,9 @@ public final class AccurateGradeRepairPlanner {
                 try (StructureAvoidanceService.PlanningScope ignored =
                              StructureAvoidanceService.activatePlanningSnapshot(level, connection, margin)) {
                     candidate = LocalRouteSearch.findLocalRoute(original, sampler, fine,
-                            margin, EdgeObstacle.NONE, 2,
-                            false, 0, null, Integer.MIN_VALUE, conflictCenter);
+                            new LocalRouteSearch.Window(margin, 2, null, conflictCenter),
+                            new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, 0, Integer.MIN_VALUE, false, 0, -1),
+                            null);
                 }
                 if (RepairAcceptance.isAccepted(original, candidate)) {
                     // 也查拼接两端及窗外的既有路，单独检查候选会漏掉这些相交。

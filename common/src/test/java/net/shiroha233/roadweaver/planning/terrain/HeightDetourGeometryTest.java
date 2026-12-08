@@ -23,8 +23,26 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 final class HeightDetourGeometryTest {
+    @Test void cancelledCandidateAcceptanceCannotReturnASuccessfulShortRoute() throws ReflectiveOperationException {
+        var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 64, 0));
+        try {
+            assertThrows(java.util.concurrent.CancellationException.class, () -> LocalRouteSearch.searchLocalRoute(
+                    path, sampledTunnelTerrain((x, z) -> 64), new PathfindingCostConfig(),
+                    new LocalRouteSearch.Window(4, 2, null, null),
+                    new LocalRouteSearch.Constraints((from, to) -> false, false, 0,
+                            Integer.MIN_VALUE, false, 0, -1), false, route -> {
+                        Thread.currentThread().interrupt();
+                        return true;
+                    }));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
     @Test void theIncomingGradeIsPartOfTheLocalSearchState() {
         var risingParent = new AccurateGradeRepairPlanner.Node(0, 68, 0, 0, 0, 0, 0, 0, null);
         var flatParent = new AccurateGradeRepairPlanner.Node(0, 69, 0, 0, 0, 0, 0, 0, null);
@@ -40,9 +58,10 @@ final class HeightDetourGeometryTest {
     @Test void localTunnelCandidateAlreadyHasEnoughStationsForTheOrdinaryGrade() throws ReflectiveOperationException {
         for (int step : new int[]{2, 4}) {
             var path = List.of(new BlockPos(0, 68, 0), new BlockPos(0, 70, 10), new BlockPos(8, 72, 0));
-            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 80),
-                    new PathfindingCostConfig(), 12, (from, to) -> false, step, true, 0, null, 64,
-                    null, false, 3, 1, candidate -> true);
+            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 80), new PathfindingCostConfig(),
+                    new LocalRouteSearch.Window(12, step, null, null),
+                    new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 64, false, 3, 1),
+                    candidate -> true);
             assertNotNull(route, "已留绕行空间的普通洞内接坡应有实际候选，step=" + step);
             var dense = net.shiroha233.roadweaver.postprocess.PathPostProcessor.densifyStationGaps(route, 1);
             for (int i = 1; i < dense.size(); i++) {
@@ -56,10 +75,10 @@ final class HeightDetourGeometryTest {
     @Test void ordinaryTunnelClimbUsesTheSamePhysicalGradeAtDifferentSearchSteps() throws ReflectiveOperationException {
         var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 76, 0));
         for (int step : new int[]{2, 4}) {
-            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84),
-                    new PathfindingCostConfig(), 12, (from, to) -> from.getZ() != 0 || to.getZ() != 0,
-                    step, true, 0, null, 64,
-                    null, false, 3, 1, candidate -> AccurateGradeRepairPlanner.routeLength(candidate) <= 16.001D);
+            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84), new PathfindingCostConfig(),
+                    new LocalRouteSearch.Window(12, step, null, null),
+                    new LocalRouteSearch.Constraints((from, to) -> from.getZ() != 0 || to.getZ() != 0, true, 0, 64, false, 3, 1),
+                    candidate -> AccurateGradeRepairPlanner.routeLength(candidate) <= 16.001D);
             assertNotNull(route, "水平16格升8格已有半格铺面能力，粗网格不应要求额外折返，step=" + step);
             assertEquals(path.getFirst(), route.getFirst());
             assertEquals(path.getLast(), route.getLast());
@@ -79,9 +98,10 @@ final class HeightDetourGeometryTest {
         var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 76, 0));
         for (int step : new int[]{2, 4}) {
             var seen = new java.util.ArrayList<List<BlockPos>>();
-            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84),
-                    new PathfindingCostConfig(), 12, (from, to) -> false, step, true, 0, null, 64, null,
-                    false, 3, 1, candidate -> {
+            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84), new PathfindingCostConfig(),
+                    new LocalRouteSearch.Window(12, step, null, null),
+                    new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 64, false, 3, 1),
+                    candidate -> {
                         seen.add(List.copyOf(candidate));
                         return AccurateGradeRepairPlanner.routeLength(candidate) <= 16.001D;
                     });
@@ -101,9 +121,10 @@ final class HeightDetourGeometryTest {
     void rejectingTheLengthCandidateResumesTheOriginalCostQueueForTheThirdValidation() throws ReflectiveOperationException {
         var seen = new java.util.ArrayList<List<BlockPos>>();
         var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 76, 0));
-        var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84),
-                new PathfindingCostConfig(), 12, (from, to) -> false, 2, true, 0, null, 64, null,
-                false, 3, 1, candidate -> {
+        var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84), new PathfindingCostConfig(),
+                new LocalRouteSearch.Window(12, 2, null, null),
+                new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 64, false, 3, 1),
+                candidate -> {
                     seen.add(List.copyOf(candidate));
                     return seen.size() == 3;
                 });
@@ -123,9 +144,10 @@ final class HeightDetourGeometryTest {
             AccurateGradeRepairPlanner.EdgeObstacle blocked = (from, to) -> from.getX() == 8 && from.getZ() == 0
                     || to.getX() == 8 && to.getZ() == 0;
             var seen = new java.util.ArrayList<List<BlockPos>>();
-            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84),
-                    new PathfindingCostConfig(), 12, blocked, step, true, 0, null, 64, null,
-                    false, 3, 1, candidate -> {
+            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84), new PathfindingCostConfig(),
+                    new LocalRouteSearch.Window(12, step, null, null),
+                    new LocalRouteSearch.Constraints(blocked, true, 0, 64, false, 3, 1),
+                    candidate -> {
                         seen.add(List.copyOf(candidate));
                         for (int i = 1; i < candidate.size(); i++) {
                             assertFalse(blocked.blocked(candidate.get(i - 1), candidate.get(i)));
@@ -150,9 +172,10 @@ final class HeightDetourGeometryTest {
         try {
             var seen = new java.util.ArrayList<List<BlockPos>>();
             var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 68, 0));
-            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84),
-                    new PathfindingCostConfig(), 6, (from, to) -> false, 2, true, 0, null, 64, null,
-                    false, 3, 1, candidate -> {
+            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 84), new PathfindingCostConfig(),
+                    new LocalRouteSearch.Window(6, 2, null, null),
+                    new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 64, false, 3, 1),
+                    candidate -> {
                         assertFalse(seen.contains(candidate), "长度目标再次遇到首条路线时不能重复调用整路终验");
                         seen.add(List.copyOf(candidate));
                         return false;
@@ -264,10 +287,11 @@ final class HeightDetourGeometryTest {
             throws ReflectiveOperationException {
         var path = List.of(new BlockPos(origin, 68, 0), new BlockPos(origin + 7, 74, 0));
         return LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain((x, z) -> tunnel ? 100
-                        : x == origin + 6 ? penultimateHeight : 68 + Math.clamp(x - origin, 0, 6)),
-                new PathfindingCostConfig(), 4, (from, to) -> from.getZ() != 0 || to.getZ() != 0
-                        || to.getX() <= from.getX() || to.getX() == origin + 6 && to.getY() != penultimateHeight,
-                2, tunnel, 0, null, 60, null, false, false, 5);
+                        : x == origin + 6 ? penultimateHeight : 68 + Math.clamp(x - origin, 0, 6)), new PathfindingCostConfig(),
+                new LocalRouteSearch.Window(4, 2, null, null),
+                new LocalRouteSearch.Constraints((from, to) -> from.getZ() != 0 || to.getZ() != 0
+                        || to.getX() <= from.getX() || to.getX() == origin + 6 && to.getY() != penultimateHeight, tunnel, 0, 60, false, 5, -1),
+                false, null);
     }
 
     @Test void mountainTunnelBudgetHonorsExplicitStatesWithoutUsingTheBuildingCap() {
@@ -294,8 +318,9 @@ final class HeightDetourGeometryTest {
     @Test void localProfileSearchContinuesAfterTheFirstCompleteRouteIsRejected() throws ReflectiveOperationException {
         var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 68, 0));
         var seen = new java.util.ArrayList<List<BlockPos>>();
-        var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 100),
-                new PathfindingCostConfig(), 6, (from, to) -> false, 2, true, 0, null, 60, null, false, 5,
+        var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 100), new PathfindingCostConfig(),
+                new LocalRouteSearch.Window(6, 2, null, null),
+                new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 60, false, 5, -1),
                 candidate -> { seen.add(List.copyOf(candidate)); return seen.size() == 2; });
         assertNotNull(route, "首条完整剖面未通过时，应继续原队列比较下一条候选");
         assertEquals(2, seen.size());
@@ -311,8 +336,9 @@ final class HeightDetourGeometryTest {
         try {
             var path = List.of(new BlockPos(0, 68, 0), new BlockPos(16, 68, 0));
             var seen = new java.util.ArrayList<List<BlockPos>>();
-            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 100),
-                    new PathfindingCostConfig(), 6, (from, to) -> false, 2, true, 0, null, 60, null, false, 5,
+            var route = LocalRouteSearch.findLocalRoute(path, sampledTunnelTerrain((x, z) -> 100), new PathfindingCostConfig(),
+                    new LocalRouteSearch.Window(6, 2, null, null),
+                    new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 60, false, 5, -1),
                     candidate -> { seen.add(List.copyOf(candidate)); return false; });
             String diagnostic = SearchBudgetPolicy.consumeLocalSearchDiag();
             assertNull(route);
@@ -337,8 +363,10 @@ final class HeightDetourGeometryTest {
             planning.setGradeRepairWindowStateLimit(20_000);
             planning.setGradeRepairWindowBudgetMillis(60_000);
             var path = List.of(new BlockPos(0, 68, 0), new BlockPos(32, 100, 0));
-            var route = LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain((x, z) -> 100),
-                    new PathfindingCostConfig(), 8, (from, to) -> false, 2, true, 0, null, 60, null, false, false, 5);
+            var route = LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain((x, z) -> 100), new PathfindingCostConfig(),
+                    new LocalRouteSearch.Window(8, 2, null, null),
+                    new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 60, false, 5, -1),
+                    false, null);
             String diagnostic = SearchBudgetPolicy.consumeLocalSearchDiag();
             System.out.println("PINNED-TUNNEL-SEARCH " + diagnostic);
             assertNotNull(route, "已有完整地形和可达洞内接坡应在两万状态内交出路线 " + diagnostic);
@@ -397,9 +425,10 @@ final class HeightDetourGeometryTest {
             planning.setGradeRepairWindowBudgetMillis(60_000);
             var path = List.of(new BlockPos(0, 100, 0), new BlockPos(0, 100, 40),
                     new BlockPos(8, 64, 40), new BlockPos(8, 64, 0));
-            var route = LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain(), new PathfindingCostConfig(), 4,
-                    (from, to) -> to.getX() == 8 && to.getZ() == 0,
-                    2, true, 0, null, 60, null, false, false, 0);
+            var route = LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain(), new PathfindingCostConfig(),
+                    new LocalRouteSearch.Window(4, 2, null, null),
+                    new LocalRouteSearch.Constraints((from, to) -> to.getX() == 8 && to.getZ() == 0, true, 0, 60, false, 0, -1),
+                    false, null);
             assertNull(route);
             String diagnostic = SearchBudgetPolicy.consumeLocalSearchDiag();
             assertTrue(diagnostic.contains("expanded=20000 limit=20000"), diagnostic);
@@ -407,8 +436,10 @@ final class HeightDetourGeometryTest {
                     "还留有搜索状态时耗尽额度不能被当作确实无路，进而错误放开陆路闸门");
             assertTrue(diagnostic.contains("stop=state_limit"), diagnostic);
 
-            LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain(), new PathfindingCostConfig(), 4,
-                    (from, to) -> true, 2, true, 0, null, 60, null, false, false, 0);
+            LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain(), new PathfindingCostConfig(),
+                    new LocalRouteSearch.Window(4, 2, null, null),
+                    new LocalRouteSearch.Constraints((from, to) -> true, true, 0, 60, false, 0, -1),
+                    false, null);
             assertEquals(Boolean.FALSE, AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get());
             assertTrue(SearchBudgetPolicy.consumeLocalSearchDiag().contains("stop=no_path"));
         } finally {
@@ -422,10 +453,11 @@ final class HeightDetourGeometryTest {
 
     private static List<BlockPos> searchPinnedTunnelExit(int exitY) throws ReflectiveOperationException {
         var path = List.of(new BlockPos(0, 68, 0), new BlockPos(8, exitY, 0));
-        return LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain(), new PathfindingCostConfig(), 4,
-                (from, to) -> from.getZ() != 0 || to.getZ() != 0 || to.getX() <= from.getX()
-                        || to.getX() != 8 && to.getY() != 68,
-                2, true, 0, null, 60, null, false, false, 5);
+        return LocalRouteSearch.searchLocalRoute(path, sampledTunnelTerrain(), new PathfindingCostConfig(),
+                new LocalRouteSearch.Window(4, 2, null, null),
+                new LocalRouteSearch.Constraints((from, to) -> from.getZ() != 0 || to.getZ() != 0 || to.getX() <= from.getX()
+                        || to.getX() != 8 && to.getY() != 68, true, 0, 60, false, 5, -1),
+                false, null);
     }
 
     private static AccurateHeightSampler sampledTunnelTerrain() throws ReflectiveOperationException {

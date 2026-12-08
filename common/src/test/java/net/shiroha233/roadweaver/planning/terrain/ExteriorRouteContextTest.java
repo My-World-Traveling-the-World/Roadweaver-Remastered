@@ -82,7 +82,9 @@ class ExteriorRouteContextTest {
         };
         var path = List.of(new BlockPos(0, 80, 0), new BlockPos(16, 80, 0));
         var route = LocalRouteSearch.findLocalRoute(path, flatSampler(), new PathfindingCostConfig(),
-                8, obstacle, 2, true, 0, null, 64, null, false, 3, 1, candidate -> true);
+                new LocalRouteSearch.Window(8, 2, null, null),
+                new LocalRouteSearch.Constraints(obstacle, true, 0, 64, false, 3, 1),
+                candidate -> true);
         assertNotNull(route);
         assertTrue(calls.get() > 0, "正式搜索入口必须消费外腿软代价");
         assertTrue(route.stream().anyMatch(pos -> pos.getZ() != 0), "代价较高的直线旁仍有可选通路");

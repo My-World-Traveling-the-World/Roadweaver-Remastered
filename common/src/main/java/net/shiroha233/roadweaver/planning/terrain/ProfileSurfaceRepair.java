@@ -97,10 +97,10 @@ public final class ProfileSurfaceRepair {
                 var exterior = new ExteriorRouteContext(path, from, to, width, tunnel, exclude);
                 try (var scope = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
                     replacement = LocalRouteSearch.findLocalRoute(original, sampler, repairConfig,
-                            radius, exterior, step, tunnel, 0, null,
-                            tunnel ? Math.max(level.getMinBuildHeight(), Math.min(original.getFirst().getY(),
-                                    original.getLast().getY()) - CoarseHeightAwarePlanner.foldClearance()) : Integer.MIN_VALUE,
-                            center, false, width, perTwo, candidateRoute -> scope.testInParent(() -> {
+                            new LocalRouteSearch.Window(radius, step, null, center),
+                            new LocalRouteSearch.Constraints(exterior, tunnel, 0, tunnel ? Math.max(level.getMinBuildHeight(), Math.min(original.getFirst().getY(),
+                                    original.getLast().getY()) - CoarseHeightAwarePlanner.foldClearance()) : Integer.MIN_VALUE, false, width, perTwo),
+                            candidateRoute -> scope.testInParent(() -> {
                                 attempts[0]++;
                                 verdict[0] = "length_rejected";
                                 if (candidateLengthAllowed(original, candidateRoute)) {

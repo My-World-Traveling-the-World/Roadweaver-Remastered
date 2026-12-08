@@ -110,6 +110,18 @@ public record Bounds(int minX, int minZ, int maxX, int maxZ) {
         return unique.values();
     }
 
+    /** 保留圆域或定高路口的实际端点请求，网格外短接仍需要其精确样本。 */
+    Collection<BlockPos> positionsForRoute(int step, BlockPos center, int radius,
+            BlockPos start, BlockPos goal, boolean pinnedEndpoints) {
+        Collection<BlockPos> requests = center == null ? positions(step) : positionsWithinRadius(step, center, radius);
+        if (center == null && !pinnedEndpoints) return requests;
+        Map<Long, BlockPos> unique = new LinkedHashMap<>();
+        for (BlockPos request : requests) unique.put(key(request.getX(), request.getZ()), request);
+        if (contains(start.getX(), start.getZ())) unique.put(key(start.getX(), start.getZ()), start);
+        if (contains(goal.getX(), goal.getZ())) unique.put(key(goal.getX(), goal.getZ()), goal);
+        return unique.values();
+    }
+
     /** 该 XZ 是否落在边界内（含边界本身）。 */
     boolean contains(int x, int z) {
         return x >= minX && x <= maxX && z >= minZ && z <= maxZ;

@@ -196,9 +196,9 @@ public final class StructureRepair {
                 for (RepairSlice slice : repairSlices) {
                     List<BlockPos> slicePath = slice.path();
                     candidate = LocalRouteSearch.findLocalRoute(slicePath, sampler, config,
-                            Math.max(config.effectivePathGridStep(), localDetourBlocks),
-                            EdgeObstacle.NONE, 2, false, collisionClearance, conflictBox,
-                            Integer.MIN_VALUE, searchCenter);
+                            new LocalRouteSearch.Window(Math.max(config.effectivePathGridStep(), localDetourBlocks), 2, conflictBox, searchCenter),
+                            new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, collisionClearance, Integer.MIN_VALUE, false, 0, -1),
+                            null);
                     candidate = smoothCandidateGrade(candidate);
                     if (RepairAcceptance.isStructureRepairAccepted(slicePath, candidate, collisionClearance)) {
                         selectedSlice = slice;
@@ -236,9 +236,9 @@ public final class StructureRepair {
 
                     tunnelSearchUsed = true;
                     candidate = LocalRouteSearch.findLocalRoute(slicePath, sampler, config,
-                            Math.max(config.effectivePathGridStep(), localDetourBlocks),
-                            EdgeObstacle.NONE, rerouteStep, true, collisionClearance, conflictBox,
-                            SearchBudgetPolicy.localDetourTunnelFloor(level, searchCenter), searchCenter, true);
+                            new LocalRouteSearch.Window(Math.max(config.effectivePathGridStep(), localDetourBlocks), rerouteStep, conflictBox, searchCenter),
+                            new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, collisionClearance, SearchBudgetPolicy.localDetourTunnelFloor(level, searchCenter), true, 0, -1),
+                            null);
                     candidate = smoothCandidateGrade(candidate);
                     if (RepairAcceptance.isStructureRepairAccepted(slicePath, candidate, collisionClearance)) {
                         selectedSlice = slice;
@@ -266,9 +266,9 @@ public final class StructureRepair {
                     // 比"四方向盲试"更对症：禁止进入后，A* 会自己从各个方向找出口。
                     EdgeObstacle blockEnteringBox = (from, to) -> AccurateGradeRepairPlanner.pointInsideBox(conflictBox, to);
                     candidate = LocalRouteSearch.findLocalRoute(slicePath, sampler, config,
-                            Math.max(config.effectivePathGridStep(), localDetourBlocks),
-                            blockEnteringBox, 2, false, collisionClearance, conflictBox,
-                            Integer.MIN_VALUE, searchCenter);
+                            new LocalRouteSearch.Window(Math.max(config.effectivePathGridStep(), localDetourBlocks), 2, conflictBox, searchCenter),
+                            new LocalRouteSearch.Constraints(blockEnteringBox, false, collisionClearance, Integer.MIN_VALUE, false, 0, -1),
+                            null);
                     candidate = smoothCandidateGrade(candidate);
                     if (RepairAcceptance.isStructureRepairAccepted(slicePath, candidate, collisionClearance)) {
                         selectedSlice = slice;

@@ -2,75 +2,68 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.config.ConfigService;
 import java.util.Map;
 
-// 仍留在其它同包类里的常量、代价函数与工具（包内可见）。
-
 /**
- * 过水代价与临河距离场。
- *
- * <h2>三档水价（0.9.012 定案）</h2>
- * <ul>
- *   <li><b>涵洞</b>（run ≤ 6 且 depth ≤ 2）：{@code run × 2} —— 便宜，鼓励直接过；</li>
- *   <li><b>窄水</b>（run ≤ narrowWaterMaxWidth）：{@code run × 20}；</li>
- *   <li><b>宽水</b>（run > 20）：{@code 600 + 80 × run} —— 20 格 400、21 格 2280，
- *       **5.7 倍断崖**，刻意让 A* 在 20/21 之间做清晰选择。</li>
- * </ul>
- *
- * <h2>★ landDetourCap 的两支取较松（真 bug 修出来的）</h2>
- * <p>陆路闸门的上限若只取「直连距离 × 系数」，而局部修复的输入本身可能已经是
- * 三倍直连的之字路，就会把<b>合格的陆路修复</b>判成绕太远、桥又冒出来。
- * 现在取 **max(直连×系数, 原走廊长×1.05)**。</p>
- *
- * <h2>临河距离场</h2>
- * <p>{@code buildRiverDistanceField} 建一张到最近河的距离图，用来给「贴河走」
- * 加一点惩罚（2026-11-05 起 radius 8→5、penalty 300→8：只防死贴河岸，
- * 让路自己稳在离水 5 格，而不是强行把路推开）。</p>
- *
+ * 计算涵洞、窄水和宽水累计代价，以及到最近湿列的网格距离场。
+ * <p>涵洞阈值按连续湿站数计，窄水阈值按连续湿站乘网格步长换算为格数。
+ * 陆路绕行上限同时保留直连倍数与原走廊长度，允许修复本来已绕远的局部走线。
  */
 final class WaterCostModel {
+    /** 一轮局部搜索的水域计价快照，展开循环只读这些值。 */
+    record LocalCosts(double base, double perStation, double culvertPerStation,
+            int culvertMaxStations, int culvertMaxDepth, int narrowMaxWidth, double narrowPerStation,
+            double riverPenalty, int riverRadius) {
+        double crossingIncrement(int run, int depth, int step) {
+            double total = waterCrossingCost(run, depth, base, perStation, culvertPerStation,
+                    culvertMaxStations, culvertMaxDepth, narrowMaxWidth, narrowPerStation, step);
+            double previous = run > 1 ? waterCrossingCost(run - 1, depth, base, perStation,
+                    culvertPerStation, culvertMaxStations, culvertMaxDepth, narrowMaxWidth, narrowPerStation, step) : 0.0D;
+            return Math.max(0.0D, total - previous);
+        }
+
+        double proximityCost(int distance) {
+            return riverProximityCost(distance, riverPenalty, riverRadius);
+        }
+    }
+
+    static LocalCosts captureLocalCosts() {
+        var config = ConfigService.get();
+        var plan = config.planning();
+        var appearance = config.roadAppearance();
+        boolean waterGate = plan.landDetourFactor() > 0.0D;
+        return new LocalCosts(
+                Math.max(0.0D, Math.min(100_000.0D, waterGate ? plan.wideWaterBase() : plan.baseWaterPenalty())),
+                Math.max(0.0D, Math.min(100_000.0D, waterGate ? plan.wideWaterPerStation() : plan.perStationWaterPenalty())),
+                Math.max(0.0D, Math.min(100.0D, plan.culvertCostPerStation())),
+                appearance.culvertEnabled() ? Math.max(0, Math.min(16, appearance.culvertMaxStations())) : 0,
+                Math.max(1, Math.min(4, appearance.culvertMaxWaterDepth())),
+                waterGate ? Math.max(0, Math.min(256, plan.narrowWaterMaxWidth())) : 0,
+                Math.max(0.0D, Math.min(100_000.0D, plan.narrowWaterPerStation())),
+                Math.max(0.0D, Math.min(100_000.0D, plan.riverProximityPenalty())),
+                Math.max(0, Math.min(32, plan.riverProximityRadius())));
+    }
+
     static boolean isWetColumn(AccurateHeightSample sample) {
-        // 0.9.045（D-8）：恢复「水深 > 1 才算湿」。
-        //
-        // 0.9.009（cb800f5）把这里从 depth > 1 放宽成 depth >= 1，后果三条，第二条致命：
-        //   ① 1 格深的水从"免费"直接进最贵档（窄水 run×20）；
-        //   ② 同一判据还被陆路闸门的 wetBlocked 用（:1586）⇒ **一个 1 格深的水洼
-        //      就能让闸门永久判 no-land-route**，landDetourFactor 那道"能绕就绕"
-        //      的硬保证在浅水地形上整条失效；
-        //   ③ 贴河走满 13 站就算桥（crossingWidthBlocks 量的是沿路长度）。
-        // 恢复 > 1 之后：浅水洼重新可通行、重新免费，闸门重新工作。
+        // 一格浅水不进入禁水闸门和分档水价，实际跨水类型仍由后续规划确定。
         return sample != null
                 && sample.worldSurfaceWg() - sample.oceanFloorWg() > 1;
     }
 
-    /**
-     * 0.9.011：三档价目（宽度 = 连续湿步数，由 {@code wetRun} 维护）。
-     * <ol>
-     *   <li>涵洞：{@code run <= culvertMaxStations} 且 {@code depth <= culvertMaxWaterDepth}
-     *       → {@code run × culvertPer}</li>
-     *   <li>窄水：{@code run <= narrowMaxWidth} → {@code run × narrowPer}（小桥，直接过）</li>
-     *   <li>宽水：其余 → {@code base + per × run}（大河，重罚绕行）</li>
-     * </ol>
-     * {@code narrowMaxWidth <= 0} 时跳过窄水档，语义等同 0.9.010 的两档。
-     */
+    /** 单格步长的累计水价入口，供相同单位的调用方使用。 */
     static double waterCrossingCost(int run, int depth, double base, double per,
                                            double culvertPer, int culvertMaxStations,
                                            int culvertMaxWaterDepth,
                                            int narrowMaxWidth, double narrowPer) {
-        // 旧签名 = step 1（此时"步数"与"格数"同量纲），保持既有单测逐位不变。
+        // 步长为一时，连续湿站数与跨水格数相同。
         return waterCrossingCost(run, depth, base, per, culvertPer, culvertMaxStations,
                 culvertMaxWaterDepth, narrowMaxWidth, narrowPer, 1);
     }
 
     /**
-     * 0.9.053（D-12）：{@code narrowMaxWidth} 是**格**（配置项叫 narrowWaterMaxWidth），
-     * 而 {@code run} 是**连续湿步数** —— 两者量纲不同。{@code step=2} 的调用点原来拿
-     * 「8 步」去比「20 格」，等于把阈值当成 40 格用：同一条 21 格河，河修复路径（step1）
-     * 判宽水、修坡路径（step2）判窄水，**同一条河 10.4 倍价差**。
-     *
-     * <p>本次只在**窄水档的比较**上按格折算（{@code run × step}）；
-     * 计价乘数仍用 {@code run}（与 A* 的每步代价同量纲），涵洞档仍按
-     * {@code culvertMaxStations}（语义就是"站"）比较。{@code step = 1} 时逐位不变。</p>
+     * 按连续湿站选择涵洞、窄水或宽水档。窄水宽度换算为格数，累计费用仍按站数计。
+     * 涵洞限制还包含水深；窄水上限非正数时直接使用宽水价。
      */
     static double waterCrossingCost(int run, int depth, double base, double per,
                                            double culvertPer, int culvertMaxStations,
@@ -87,36 +80,23 @@ final class WaterCostModel {
         return base + per * run;
     }
 
-    /**
-     * 0.9.011：陆路闸门的长度上限（格）。抽成纯函数是为了能被单测钉住 ——
-     * 尤其是「之字形走廊」那一支：{@code findLocalRoute} 是局部修复，原走廊本身
-     * 可能已是一条 3 倍于直连距离的之字路，只看直连会把完美的陆路修复误判成
-     * 「绕太远」而放开水面，桥就又会冒出来。
-     *
-     * @param direct         起点到终点的直线距离
-     * @param originalLength 待修复走廊的现有长度
-     * @param factor         landDetourFactor
-     */
+    /** 陆路长度上限取直连倍数和原走廊容差的较松值，单位为格。 */
     static double landDetourCap(double direct, double originalLength, double factor) {
         return Math.max(Math.max(direct, 8.0D) * factor, originalLength * 1.05D);
     }
 
-    /** 0.9.011：陆路闸门判定计数（只读观测）。 */
+    /** 陆路比选的判定计数，只用于观测。 */
     static final java.util.concurrent.atomic.AtomicLong WATER_GATE_SEEN =
             new java.util.concurrent.atomic.AtomicLong();
     static final java.util.concurrent.atomic.AtomicLong WATER_GATE_LAND =
             new java.util.concurrent.atomic.AtomicLong();
     static final java.util.concurrent.atomic.AtomicLong WATER_GATE_CROSS =
             new java.util.concurrent.atomic.AtomicLong();
-    /** 闸门第一趟（湿列禁行）累计耗时。它是这版唯一可能让修复变贵的地方，必须看得见。 */
+    /** 前置禁水搜索累计耗时，包含未找到候选和额度耗尽的尝试。 */
     static final java.util.concurrent.atomic.AtomicLong WATER_GATE_PASS1_NANOS =
             new java.util.concurrent.atomic.AtomicLong();
 
-    /**
-     * 0.9.011：陆路闸门判定日志。节流（前 40 次 + 之后每 200 次一条）。
-     * 带累计 land / cross 计数（一局就能看出「桥到底还建不建」）与
-     * 第一趟累计耗时 {@code pass1Ms}（判断这版是否让道路修复变慢的硬指标）。
-     */
+    /** 前四十次及以后每两百次记录判定，耗时同时显示本次和累计值。 */
     static void recordWaterGateDiag(String verdict, double landLength, double direct,
                                             double factor, long gateNanos) {
         if ("land".equals(verdict)) {
@@ -128,9 +108,6 @@ final class WaterCostModel {
         long seen = WATER_GATE_SEEN.incrementAndGet();
         if (seen <= 40 || seen % 200 == 0) {
             AccurateGradeRepairPlanner.LOGGER.info("【道路水域决策的陆路绕行成本对照】 " + "[ROAD-WATER-GATE] #{} verdict={} landLen={} direct={} factor={} "
-                            // 0.9.049（D-16）：这两个数**是同一个量**（同一个 gateNanos），
-                // 一个单次、一个累计。原来叫 gateMs/pass1Ms 会让人以为"闸门额外开销"被分开了，
-                // 实际从来没有——闸门的开销就是这一趟 pass1，没有别的部分。改成自解释的名字。
                 + "land={} cross={} pass1MsThisCall={} pass1MsTotal={}",
                     seen, verdict,
                     landLength < 0.0D ? "n/a" : String.format("%.1f", landLength),
@@ -141,7 +118,7 @@ final class WaterCostModel {
         }
     }
 
-    /** 0.9.009：临河距离惩罚。d<=0（在水里）加满；d<=radius 线性衰减；否则 0。 */
+    /** 湿列取满额临河代价，半径内随距离线性衰减，半径外为零。 */
     static double riverProximityCost(int distanceBlocks, double penalty, int radius) {
         if (penalty <= 0.0D || radius <= 0) return 0.0D;
         if (distanceBlocks <= 0) return penalty;
@@ -150,8 +127,8 @@ final class WaterCostModel {
     }
 
     /**
-     * 0.9.009：窗口内「到最近湿列」的距离场（两遍 chamfer，单位=网格步）。
-     * 湿列来自已采样的 {@code samples}（worldSurfaceWg > oceanFloorWg），不需要任何额外世界查询。
+     * 窗口到最近湿列的四邻域距离场，两遍传播，单位为网格步。
+     * 湿列由已采样的水深大于一格判据确定，不发起额外世界查询。
      * 网格太大（> 2M 格）时返回 null ⇒ 退化为"无临河惩罚"，绝不为了这个惩罚把内存打爆。
      */
     static int[] buildRiverDistanceField(Bounds bounds, int step,
@@ -195,7 +172,7 @@ final class WaterCostModel {
         return dist;
     }
 
-    /** 0.9.009：查距离场，返回格数（步数 × step）；越界或未建场返回 Integer.MAX_VALUE（=无惩罚）。 */
+    /** 距离场网格步换算为格数，越界、未建场或不可达时返回最大整数以免附加代价。 */
     static int riverDistanceBlocks(int[] field, int gridW, Bounds bounds, int step, int x, int z) {
         if (field == null || gridW <= 0) return Integer.MAX_VALUE;
         int gx = (x - bounds.minX()) / step;

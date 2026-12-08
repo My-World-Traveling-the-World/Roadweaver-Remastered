@@ -118,7 +118,7 @@ pipeline -> band                           2
 pipeline -> metric                         5
 pipeline -> topology                       8
 planning -> compat                         10
-planning -> config                         69
+planning -> config                         70
 planning -> core                           80
 planning -> decoration                     1
 planning -> generation                     18
@@ -134,7 +134,7 @@ planning -> runtime                        16
 planning -> search                         1
 planning -> solverbridge                   5
 planning -> topology                       2
-planning -> util                           12
+planning -> util                           13
 postprocess -> config                      3
 postprocess -> core                        35
 postprocess -> pathfinding                 9
