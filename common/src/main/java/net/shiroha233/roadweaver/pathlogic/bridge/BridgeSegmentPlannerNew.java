@@ -268,9 +268,6 @@ public final class BridgeSegmentPlannerNew {
         return !world.getBlockState(new BlockPos(pos.getX(), top, pos.getZ())).getFluidState().isEmpty();
     }
 
-    /** 未显式限制时仍限制支撑向下探测范围，避免无限扫描。 */
-    private static final int DEFAULT_PIER_DESCENT_CAP = 48;
-
     /** 在本区块内为模板桥放置支撑墩。 */
     private static void placeTemplatePiers(PlacementAccess access, ChunkPos currentChunk, RoadData road,
                                            Line line, int deckY) {
@@ -296,10 +293,10 @@ public final class BridgeSegmentPlannerNew {
         });
     }
 
-    /** 独立模板墩使用自身的默认探深，不能套用程序桥的开关和深度语义。 */
+    /** 模板桥与程序桥共用开关，零或负值关闭支撑，返回空区间。 */
     public static int templatePierBottomY(int deckY, int configuredCap, int minBuildY) {
-        int cap = configuredCap > 0 ? configuredCap : DEFAULT_PIER_DESCENT_CAP;
-        return Math.max(minBuildY + 1, deckY - 1 - cap);
+        if (!BridgePierPolicy.isEnabled(configuredCap)) return deckY;
+        return Math.max(minBuildY + 1, deckY - 1 - configuredCap);
     }
 
     @FunctionalInterface

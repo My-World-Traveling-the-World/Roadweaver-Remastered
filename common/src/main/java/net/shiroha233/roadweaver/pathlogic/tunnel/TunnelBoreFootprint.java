@@ -55,7 +55,10 @@ final class TunnelBoreFootprint {
     BridgeRangeCalculator.Settings bridgeSettings() { return bridgeSettings; }
 
     static TunnelBoreFootprint build(RoadData road, int roof) {
-        var config = ConfigService.get();
+        return build(road, roof, ConfigService.get());
+    }
+
+    static TunnelBoreFootprint build(RoadData road, int roof, net.shiroha233.roadweaver.config.ModConfig config) {
         var footprint = new TunnelBoreFootprint(roof, config.bridgeRampSegments(), Math.max(1, config.roadClearHeight()),
                 BridgeRangeCalculator.Settings.from(config));
         var tunnel = new BitSet();

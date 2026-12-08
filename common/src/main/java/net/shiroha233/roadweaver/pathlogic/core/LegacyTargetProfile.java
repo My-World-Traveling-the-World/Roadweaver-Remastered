@@ -107,9 +107,11 @@ final class LegacyTargetProfile {
         }
         applyBoundaryGrades(proposed, locks, locks.startVillage() || locks.startUnknown(),
                 locks.endVillage() || locks.endUnknown());
-        proposed = SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(
-                proposed, stations.isCrossing(), cfg.maxSlopeStepPerTwoSegments(), stations.pinnedMask(),
-                SlopeContinuityEnforcer.configuredStationSpacing(stations.centers()));
+        if (cfg.slopeLimitEnabled()) {
+            proposed = SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(
+                    proposed, stations.isCrossing(), cfg.maxSlopeStepPerTwoSegments(), stations.pinnedMask(),
+                    SlopeContinuityEnforcer.configuredStationSpacing(stations.centers()));
+        }
         // 共享接近段包含不止端点一站，整段平滑后仍按原协议重座，由严格求解判断能否接坡。
         applyBoundaryGrades(proposed, locks, stations.pinnedMask()[0],
                 stations.pinnedMask()[proposed.length - 1]);
@@ -199,7 +201,7 @@ final class LegacyTargetProfile {
                     Math.min(n, locks.startSharedProfile().length), true);
             if (locks.endSharedProfile() != null) Arrays.fill(finalPins,
                     Math.max(0, n - locks.endSharedProfile().length), n, true);
-            closePinnedGrades(smoothed, finalPins, cfg.maxSlopeStepPerTwoSegments(),
+            closePinnedGrades(smoothed, finalPins, isCrossing, cfg.maxSlopeStepPerTwoSegments(),
                     SlopeContinuityEnforcer.configuredStationSpacing(centers));
         }
 

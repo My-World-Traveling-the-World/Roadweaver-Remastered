@@ -8,6 +8,8 @@
 
 InitialRouteBatch持有单次开局结果，协调器分开首轮和局修。CorridorSnapshotQueue承接异步走廊排队，未知端点共享高度按世界隔离，修坡池接入统一生命周期。候选提前影响共享高度、存量连接的手绘归属和静态路边内容表仍需继续处理。T3至T4尚未完成，具体入口、证据和剩余项见TASKS。精采OpenCL与自动规划采样死链经调用核实后清理，独立API公开接口暂按兼容保留，隔离服继续暂停。
 
+T3.1第一批已完成旧式施工修复重复协调、斜桥末次接坡、DP可施工候选保留及整幅支撑平滑修复。RoadWaterFinalizer拆出水域收尾，桥横断面、桥墩区块归属、涵洞锚点和隧道顶板几何同步修正。2611项完整回归及新增净空角色定向检查通过，91项GameTest、Fabric测试和构建通过，日志build/verification-t3.log、build/verification-t3-role-focused.log、build/verification-t3-gametest.log。首轮新增GameTest夹具缺少几何对象，补齐后全量重跑通过。桥墩高度0统一解释为关闭，界面说明已同步。当前继续T3.2借道、运行期与存储。
+
 0.9.321独立审核修复与本地验证完成。代码提交为ccc3f2314b4c6ba8d57e7bf580c86a9e4f434135，完整任务与各项完成范围见[TASKS.md](TASKS.md)。本轮处理Antigravity报告中的高程覆盖、端点接坡、主次路依赖、运行期原子发布、取消传播、缓存竞态及延迟补建问题，同时完成职责拆分和项目自有注释中文化。
 
 2573项离线回归、89项GameTest及Fabric构建通过，跳过、中止、失败均为零。另有26项Python测试、25份独立API文件和82份资源契约检查通过。最终JAR通过独立API验包，最终源码已通过完整回归、GameTest与构建。

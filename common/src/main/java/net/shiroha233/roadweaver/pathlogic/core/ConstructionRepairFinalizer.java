@@ -14,7 +14,6 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
-import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService;
 
 import static net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps.tryVillageApproaches;
 import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
@@ -26,15 +25,12 @@ final class ConstructionRepairFinalizer {
 
     static RoadData resettle(Road owner, boolean automatic, RoadData repaired, TerrainSamplingCache cache,
             PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams) {
+        // 旧式求坡保留已修复的高程，主流程在路口合并后统一重整一次跨度和接坡。
+        if (ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY) return repaired;
         var level = owner.level;
         var connection = owner.connection;
         var genConfig = owner.genConfig;
         var pavementMode = SegmentPaver.pavementMode(repaired);
-        if (ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY) {
-            // 以施工修复高程重整跨度并局部闭合异常台阶，避免整路求坡覆盖有效修复。
-            return RoadPlanConsistencyService.reconcile(
-                    level, repaired, cache, terrain, streams, owner.routeBridgeMinWaterDepth());
-        }
         var result = RoadProfileRecovery.resettleConstructionRepair(repaired, segments -> {
             var spans = RoadProfileRecovery.retainConstructionMetadata(
                     owner.extractPhysicalSpans(segments, level, cache, terrain, streams), repaired.spans());

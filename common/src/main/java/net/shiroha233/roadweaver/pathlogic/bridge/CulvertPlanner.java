@@ -225,42 +225,52 @@ public final class CulvertPlanner {
     }
 
     private static boolean isWetStation(RoadSegmentPlacement segment, Probe probe) {
-        Water water = stationWater(segment, probe);
+        var water = stationWater(segment, probe);
         return water.available() && water.water();
     }
 
     /** 仅自身列为水且计划路面位于水体中的站点才候选涵洞。 */
     private static boolean isCulvertStation(RoadSegmentPlacement segment, int plannedY,
                                             int maxWaterDepth, Probe probe) {
-        Water water = stationWater(segment, probe);
+        var water = stationWater(segment, probe);
         return water.available() && water.water()
                 && water.depth() <= maxWaterDepth
                 && plannedY < water.surfaceY();
     }
 
     private static int deckAt(RoadSegmentPlacement segment, int plannedY, Probe probe) {
-        Water water = stationWater(segment, probe);
+        var water = stationWater(segment, probe);
         int deck = water.available() && water.water() ? water.surfaceY() + DECK_ABOVE_WATER : plannedY;
         return Math.max(plannedY, deck);
     }
 
     private static int depthAt(RoadSegmentPlacement segment, Probe probe) {
-        Water water = stationWater(segment, probe);
+        var water = stationWater(segment, probe);
         return water.available() && water.water() ? water.depth() : 0;
     }
 
-    /** 涵洞水深取中心及道路两侧探测的最深值，避免中心浅而侧面深时误建。 */
-    private static Water stationWater(RoadSegmentPlacement segment, Probe probe) {
-        if (segment == null || segment.middlePos() == null) return Water.unavailable();
-        Water worst = probe.at(segment.middlePos().getX(), segment.middlePos().getZ());
-        if (segment.positions() == null) return worst;
-        for (BlockPos position : segment.positions()) {
+    private record FootprintWater(boolean available, boolean water, int surfaceY, int depth) {}
+
+    /** 全幅最大水深决定涵洞资格，最高水面决定甲板，两者可以来自不同列。 */
+    private static FootprintWater stationWater(RoadSegmentPlacement segment, Probe probe) {
+        if (segment == null || segment.middlePos() == null)
+            return new FootprintWater(false, false, Integer.MIN_VALUE, 0);
+        Water center = probe.at(segment.middlePos().getX(), segment.middlePos().getZ());
+        boolean available = center.available();
+        boolean wet = center.water();
+        int surface = wet ? center.surfaceY() : Integer.MIN_VALUE;
+        int depth = center.depth();
+        if (segment.positions() != null) for (BlockPos position : segment.positions()) {
             if (position == null || position.equals(segment.middlePos())) continue;
             Water other = probe.at(position.getX(), position.getZ());
             if (!other.available()) continue;
-            if (!worst.available() || (other.water() && other.depth() > worst.depth())) worst = other;
+            available = true;
+            if (!other.water()) continue;
+            wet = true;
+            surface = Math.max(surface, other.surfaceY());
+            depth = Math.max(depth, other.depth());
         }
-        return worst;
+        return new FootprintWater(available, wet, surface, depth);
     }
 
     private static boolean ramp(int[] heights, int edge, int direction, int deck, boolean[] blocked,
@@ -294,7 +304,8 @@ public final class CulvertPlanner {
             if (span == null || span.type() == null || span.start() == null || span.end() == null) continue;
             if (span.type() != SpanType.BRIDGE && span.type() != SpanType.TUNNEL
                     && span.type() != SpanType.ROAD_CROSSING && span.type() != SpanType.PROTECTED_GAP
-                    && span.type() != SpanType.CULVERT) continue;
+                    && span.type() != SpanType.CULVERT && span.type() != SpanType.NETWORK_REUSE
+                    && span.type() != SpanType.JUNCTION_ANCHOR && span.type() != SpanType.TUNNEL_JUNCTION) continue;
             Integer start = indices.get(key(span.start()));
             Integer end = indices.get(key(span.end()));
             if (start == null || end == null) continue;

@@ -188,7 +188,11 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                 }
                 if (template == PlacementResult.NO_DECK) {
                     // 程序桥按甲板归属补建，水廊允许只拥有玻璃侧墙的区块施工。
-                    if (!ownsDeck && !waterCorridor) {
+                    BlockPos pierCenter = line == null ? middle : line.mapRoadPosition(middle);
+                    boolean localPier = cfg.bridgePierMaxHeight() > 0
+                            && segmentIndex % Math.max(3, cfg.bridgePierInterval()) == 0
+                            && bridgeCtx.hasLocalPier(pierCenter, cfg.bridgePierWidth());
+                    if (!ownsDeck && !waterCorridor && !localPier) {
                         return;
                     }
                     boolean placedFallback = access.proceduralBridge( data, seg, middle, prev, next, roadWidth, actualDeckY,

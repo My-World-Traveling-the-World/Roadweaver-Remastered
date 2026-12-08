@@ -324,7 +324,7 @@ public final class Road {
                     return null;
                 }
                 if (mergedConstructionRepaired != rd) {
-                    rd = mergedConstructionRepaired;
+                    rd = ConstructionRepairFinalizer.resettle(this, automatic, mergedConstructionRepaired, cache, terrain, streams);
                     segments = rd.roadSegmentList();
                     spans = rd.spans();
                     targetY = rd.targetY();
@@ -364,169 +364,11 @@ public final class Road {
                         level, connection, rd, localRetryStep());
                 return null;
             }
-            FinalRoadWaterValidator.ValidationResult waterValidation =
-                    FinalRoadWaterValidator.validate(level, rd, cache, streams);
-            InitialGenerationProgressTracker.advanceCurrentRoadTask(900, "road_water_validation");
-            FinalRoadWaterValidator.Collision waterCollision = waterValidation.collision();
-            if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-            if (!waterValidation.safe()) {
-                if ("ordinary_construction_in_water".equals(waterValidation.reason())
-                        && waterCollision != null
-                        && waterCollision.source() != null
-                        && waterCollision.source().startsWith("streams_channel")) {
-                    RoadData crossed = forceCrossingAtWaterCollision(rd, waterCollision.segmentIndex());
-                    if (crossed != rd) {
-                        try {
-                            var settled = settleProfile(crossed.roadSegmentList(), crossed.spans(), level, cache,
-                                    terrain, genConfig, streams);
-                            // 最后发现入水时也要重新求坡，标签不能代替甲板；手绘高度意图仍由终验核实。
-                            crossed = buildIntent.apply(new RoadData(rd.width(), rd.roadType(), rd.materials(),
-                                    rd.slabMaterials(), settled.segments(), settled.spans(), settled.targetY(),
-                                    rd.ownerA2dKey(), rd.ownerB2dKey()));
-                        } catch (ProfileConflict.Rejected rejected) {
-                            LOGGER.debug("【临时过水方案不可接坡】 {}", rejected.conflict());
-                            crossed = rd;
-                        }
-                    }
-                    if (crossed != rd) {
-                        FinalRoadWaterValidator.ValidationResult crossedValidation =
-                                FinalRoadWaterValidator.validate(level, crossed, cache, streams);
-                        if (crossedValidation.safe()
-                                && RoadDataValidator.validateFinalRoad(crossed).valid()) {
-                            SpanType promotedType = crossingTypeAtCollision(
-                                    crossed, waterCollision.segmentIndex());
-                            rd = crossed;
-                            segments = rd.roadSegmentList();
-                            spans = rd.spans();
-                            targetY = rd.targetY();
-                            waterValidation = crossedValidation;
-                            waterCollision = null;
-                            LOGGER.warn("【河流碰撞已晋级为对应过水类型】 " + "RoadWeaver promoted Streams river collision to {} connection={}->{}",
-                                    promotedType, rawStart, rawEnd);
-                        }
-                    }
-                }
-                if ("ordinary_construction_in_water".equals(waterValidation.reason())) {
-                    RoadData rerouted = tryRiverRepair(rd, cache, terrain, streams);
-                    if (rerouted != rd) {
-                        // 绕河重新求解了高度和跨度，须对新中心线重新施加此分段的手绘意图。
-                        rd = buildIntent.apply(rerouted);
-                        segments = rd.roadSegmentList();
-                        spans = rd.spans();
-                        targetY = rd.targetY();
-                        waterValidation = FinalRoadWaterValidator.validate(level, rd, cache, streams);
-                        waterCollision = waterValidation.collision();
-                    }
-                }
-                if (automatic && waterCollision != null
-                        && FinalRoadWaterValidator.LOADED_SURFACE_WATER.equals(waterCollision.source())) {
-                    var observed = CulvertPlanner.crossObserved(rd, shortCrossingMaxWidth(),
-                            genConfig.slopeLimitEnabled() ? genConfig.maxSlopeStepPerTwoSegments() : 2,
-                            ConfigService.get().bridgeRampSegments(),
-                            FinalRoadWaterValidator.loadedWaterProbe(level, rd));
-                    if (observed.changed()) {
-                        var candidate = observed.road();
-                        var geometry = RoadDataValidator.validateFinalRoad(candidate);
-                        if (geometry.valid() && RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)) {
-                            var checked = FinalRoadWaterValidator.validate(level, candidate, cache, streams);
-                            if (checked.safe()) {
-                                rd = candidate;
-                                segments = rd.roadSegmentList();
-                                spans = rd.spans();
-                                targetY = rd.targetY();
-                                waterValidation = checked;
-                                waterCollision = null;
-                            }
-                            LOGGER.info("【已加载地表水跨越复验】 [ROAD-SURFACE-WATER] connection={}->{} runs={} stations={} safe={} reason={}",
-                                    rawStart, rawEnd, observed.runs(), observed.stations(), checked.safe(), checked.reason());
-                        } else {
-                            LOGGER.info("【已加载地表水跨越不能接坡或全幅施工】 [ROAD-SURFACE-WATER] connection={}->{} runs={} stations={} geometry={}",
-                                    rawStart, rawEnd, observed.runs(), observed.stations(), geometry.reason());
-                        }
-                    } else {
-                        LOGGER.info("【已加载地表水跨越未找到可施工的引道】 [ROAD-SURFACE-WATER] connection={}->{} station={}",
-                                rawStart, rawEnd, waterCollision.segmentIndex());
-                    }
-                }
-                if ("ordinary_construction_in_water".equals(waterValidation.reason())
-                        && waterCollision != null) {
-                    // 浅水抬起路面留出过水断面，以免路基填成坝。
-                    var roadCfg = ConfigService.get();
-                    if (roadCfg != null && roadCfg.culvertEnabled()) {
-                        CulvertPlanner.Result culvert = CulvertPlanner.cross(rd,
-                                roadCfg.culvertMaxStations(), roadCfg.culvertMaxWaterDepth(),
-                                roadCfg.slopeLimitEnabled() ? roadCfg.maxSlopeStepPerTwoSegments() : 2,
-                                FinalRoadWaterValidator.probe(level, cache, streams));
-                        if (culvert.changed()) {
-                            RoadData culverted = culvert.road();
-                            if (RoadDataValidator.validateFinalRoad(culverted).valid()) {
-                                rd = culverted;
-                                segments = rd.roadSegmentList();
-                                spans = rd.spans();
-                                targetY = rd.targetY();
-                                waterValidation = FinalRoadWaterValidator.validate(level, rd, cache, streams);
-                                waterCollision = waterValidation.collision();
-                                LOGGER.warn("【窄水域已按涵洞方案处理，后续仍须终态校验】 " + "RoadWeaver culverted narrow water connection={}->{} runs={} "
-                                                + "stations={} safe={} reason={}",
-                                        rawStart, rawEnd, culvert.runs(), culvert.stations(),
-                                        waterValidation.safe(), waterValidation.reason());
-                            }
-                        }
-                    }
-                }
-                if ("ordinary_construction_in_water".equals(waterValidation.reason())
-                        && waterCollision != null) {
-                    // 同一条路可能碰到多个独立水洼，按实际碰撞逐个保留缺口。
-                    RoadData gapped = FinalRoadWaterValidator.retainProtectedGaps(
-                            rd, FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
-                            candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams));
-                    if (gapped != null) {
-                        rd = gapped;
-                        segments = rd.roadSegmentList();
-                        spans = rd.spans();
-                        targetY = rd.targetY();
-                        waterValidation = FinalRoadWaterValidator.validate(level, rd, cache, streams);
-                        waterCollision = waterValidation.collision();
-                        LOGGER.warn("【保留河流保护缺口和剩余可用路线】 " + "RoadWeaver retained river protection gaps and preserved remaining route "
-                                        + "connection={}->{} firstSegment={} pos={} source={}",
-                                rawStart, rawEnd, waterCollision == null ? -1 : waterCollision.segmentIndex(),
-                                waterCollision == null ? null : waterCollision.position(),
-                                waterCollision == null ? null : waterCollision.source());
-                    }
-                }
-            }
-            // 自动规划可在定稿前绕开实测流体，手绘路线保留玩家画出的走向。
-            if (automatic && !waterValidation.safe()) {
-                var detour = LoadedFluidRoadRepair.tryRepair(level, connection, rd, cache, streams, waterValidation);
-                if (detour != rd) {
-                    rd = detour;
-                    segments = rd.roadSegmentList();
-                    spans = rd.spans();
-                    targetY = rd.targetY();
-                    waterValidation = FinalRoadWaterValidator.ValidationResult.success();
-                    waterCollision = null;
-                }
-            }
-            if (RoadBuildEvidence.enabled()) LOGGER.info("【路线最终水域校验证据】 " + "{}", RoadBuildEvidence.validation(
-                    level.dimension().location().toString(), level.getSeed(), rd,
-                    "final-water", waterValidation.safe(), waterValidation.reason()));
-            if (!waterValidation.safe()) {
-                LOGGER.error("【最终道路入水，拒绝路线】 " + "RoadWeaver rejected finalized road in water {} -> {} reason={} "
-                                + "segment={} pos={} targetY={} waterSurfaceY={} bedY={} span={} source={}",
-                        rawStart, rawEnd, waterValidation.reason(),
-                        waterCollision == null ? -1 : waterCollision.segmentIndex(),
-                        waterCollision == null ? null : waterCollision.position(),
-                        waterCollision == null ? null : waterCollision.targetY(),
-                        waterCollision == null ? null : waterCollision.waterSurfaceY(),
-                        waterCollision == null ? null : waterCollision.bedY(),
-                        waterCollision == null ? null : waterCollision.activeSpan(),
-                        waterCollision == null ? null : waterCollision.source());
-                LOGGER.warn("【路线被过滤：最终道路入水】 " + "RoadWeaver route filtered: reason=finalized_road_in_water:{} connection={}->{}",
-                        waterValidation.reason(), rawStart, rawEnd);
-                RoadPlanningService.rebindGeneratedRouteForRetry(
-                        level, connection, rd, localRetryStep());
-                return null;
-            }
+            rd = RoadWaterFinalizer.finish(this, rd, cache, terrain, streams, automatic, buildIntent);
+            if (rd == null) return null;
+            segments = rd.roadSegmentList();
+            spans = rd.spans();
+            targetY = rd.targetY();
             // 只在撞到真实保护体积后尝试局部绕行，继续使用已采的地形。
             DetailedRoadGenerationStats.recordPlanningRepair(System.nanoTime() - planningRepairStartedAt);
             rd = RoadStructureFinalizer.finish(this, rd, cache, terrain, streams, buildIntent);

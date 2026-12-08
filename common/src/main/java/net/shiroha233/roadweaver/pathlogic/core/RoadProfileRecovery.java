@@ -752,6 +752,11 @@ final class RoadProfileRecovery {
                 return profiles.apply(candidate);
             }, landing, conflict, profile -> buildable.test(withProfile(repaired, profile)));
             if (result != null) return withProfile(repaired, result);
+            // 重新求坡没有候选时，已经能施工且几何有效的修复稿仍可交付。
+            if (buildable.test(repaired)
+                    && net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.validateFinalRoad(repaired).valid()) {
+                return repaired;
+            }
             int center = repairStation(conflict, segments.size());
             if (center < 0) throw failure;
             throw new ProfileConflict.Rejected(conflict.atRepairCenter(segments.get(center).middlePos()));

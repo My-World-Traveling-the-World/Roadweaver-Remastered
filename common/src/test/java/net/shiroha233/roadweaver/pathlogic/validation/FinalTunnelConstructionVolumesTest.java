@@ -25,6 +25,28 @@ final class FinalTunnelConstructionVolumesTest {
     private static final BlockPos SEAL = new BlockPos(9, 65, 3);
 
     @Test
+    void volumeUsesTheSuppliedClearanceSnapshotForRoofAndGlassCrown() {
+        var road = road(SpanType.TUNNEL, 0, null);
+        var snapshot = context(Map.of(WATER, Blocks.WATER.defaultBlockState()), true);
+        snapshot.config().roadAppearance().setTunnelClearHeight(9);
+        var volumes = collect(road, snapshot);
+        assertTrue(contains(volumes, new BlockPos(13, 76, 4)));
+        assertFalse(contains(volumes, new BlockPos(13, 77, 4)));
+        // 随后以不同净空重新枚举同一道路，不能复用前一次的高洞壳。
+        assertFalse(contains(collect(road, context(Map.of(WATER, Blocks.WATER.defaultBlockState()), true)),
+                new BlockPos(13, 76, 4)));
+    }
+
+    @Test
+    void waterValidationIncludesTheSolidRoofAboveTheWalkingClearance() {
+        var road = road(SpanType.TUNNEL, 0, null);
+        assertFalse(FinalRoadWaterValidator.validate(road, 5,
+                (x, z) -> FinalRoadWaterValidator.WaterColumn.wet(72, 69, "simulation")).safe());
+        assertTrue(FinalRoadWaterValidator.validate(road, 5,
+                (x, z) -> FinalRoadWaterValidator.WaterColumn.wet(72, 70, "simulation")).safe());
+    }
+
+    @Test
     void dryTunnelKeepsPotentialGlassOutOfItsActualValidationVolume() {
         var road = road(SpanType.TUNNEL, 0, null);
         var potential = new ArrayList<BlockPos>();

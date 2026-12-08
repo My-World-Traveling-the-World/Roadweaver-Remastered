@@ -125,6 +125,12 @@ final class RoadStructureFinalizer {
                     level, rebuilt, cache, terrain, streams, owner.routeBridgeMinWaterDepth());
             if (rebuilt == null) break;
             rebuilt = buildIntent.apply(rebuilt);
+            var rebuiltGeometry = net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.validateFinalRoad(rebuilt);
+            if (!rebuiltGeometry.valid()) {
+                LOGGER.warn("【结构绕行后的最终几何不可用，保留原候选】 connection={}->{} reason={}",
+                        rawStart, rawEnd, rebuiltGeometry.reason());
+                break;
+            }
             FinalRoadWaterValidator.ValidationResult rebuiltWater =
                     FinalRoadWaterValidator.validate(level, rebuilt, cache, streams);
             if (!rebuiltWater.safe()) {
@@ -172,6 +178,11 @@ final class RoadStructureFinalizer {
                 structureValidation = FinalRoadStructureValidator.ValidationResult.success();
                 LOGGER.warn("【结构绕行未通过，仅保留实际碰撞的施工缺口】 connection={}->{}", rawStart, rawEnd);
             }
+        }
+        // 失败的绕行及原稿缺口尝试都可能换过快照，交回的道路必须对应当前真实走廊。
+        if (rd != beforeStructureDetour || structureValidation.collision() != null) {
+            PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                    rd.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
         }
         long finalValidationNanos = System.nanoTime() - finalValidationStartedAt;
         DetailedRoadGenerationStats.recordFinalValidation(finalValidationNanos);

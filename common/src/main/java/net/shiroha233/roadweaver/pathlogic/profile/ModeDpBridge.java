@@ -192,6 +192,8 @@ public final class ModeDpBridge {
 
     /** 把坡度口径折算成「每站最大高差」，与 {@link #observe} 内部同口径。 */
     static int slopeStepPerStation(RoadGenerationConfig cfg) {
+        // 求解器以非负相邻高差表示约束，关闭坡限时覆盖完整合法高度域。
+        if (cfg != null && !cfg.slopeLimitEnabled()) return Integer.MAX_VALUE / 4;
         int perTwo = Math.max(1, cfg == null ? 2 : cfg.maxSlopeStepPerTwoSegments());
         return Math.max(1, (perTwo + 1) / 2);
     }

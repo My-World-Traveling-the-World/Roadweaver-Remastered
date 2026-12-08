@@ -38,10 +38,14 @@ public final class TunnelConstructionVolumes {
     }
 
     public static boolean scenic(PlannedSection section, BlockLookup blocks, boolean retainGlass) {
-        if (containsWater(section.interior(), blocks) || containsWater(section.walls(), blocks)) return true;
+        return scenic(section, blocks, retainGlass, RoadTunnelBuilder.roofOffset());
+    }
+
+    public static boolean scenic(PlannedSection section, BlockLookup blocks, boolean retainGlass, int roof) {
+        if (containsWater(section.interior(), blocks, roof) || containsWater(section.walls(), blocks, roof)) return true;
         if (!retainGlass) return false;
         for (var column : section.interior()) {
-            if (blocks.get(column.above(RoadTunnelBuilder.roofOffset())).getBlock() instanceof StainedGlassBlock) return true;
+            if (blocks.get(column.above(roof)).getBlock() instanceof StainedGlassBlock) return true;
         }
         for (var wall : section.walls()) {
             if (blocks.get(wall.above()).getBlock() instanceof StainedGlassBlock) return true;
@@ -49,9 +53,9 @@ public final class TunnelConstructionVolumes {
         return false;
     }
 
-    private static boolean containsWater(List<BlockPos> columns, BlockLookup blocks) {
+    private static boolean containsWater(List<BlockPos> columns, BlockLookup blocks, int roof) {
         for (var column : columns) {
-            for (int dy = 0; dy <= RoadTunnelBuilder.roofOffset() + 3; dy++) {
+            for (int dy = 0; dy <= roof + 3; dy++) {
                 if (blocks.water(blocks.get(column.above(dy)))) return true;
             }
         }
@@ -61,19 +65,27 @@ public final class TunnelConstructionVolumes {
     /** 先虚拟本断面的开挖与封顶，再运行真实封水内核，避免把原岩中不存在的水墙算成必建。 */
     public static boolean visit(RoadData road, PlannedSection section, boolean portal, boolean junction,
             boolean halfOpen, boolean scenic, boolean drySeal, BlockLookup blocks, Predicate<BlockPos> visitor) {
+        return visit(road, section, portal, junction, halfOpen, scenic, drySeal, blocks, visitor,
+                RoadTunnelBuilder.roofOffset(), net.shiroha233.roadweaver.config.ConfigService.get());
+    }
+
+    /** 体积枚举使用调用方的配置快照，壳层、洞内避让和封水保持同一净空。 */
+    public static boolean visit(RoadData road, PlannedSection section, boolean portal, boolean junction,
+            boolean halfOpen, boolean scenic, boolean drySeal, BlockLookup blocks, Predicate<BlockPos> visitor,
+            int roof, net.shiroha233.roadweaver.config.ModConfig config) {
         if (halfOpen && scenic) return false;
         var plan = new TunnelPlan(section.interior(), section.walls(), section.lantern(), false,
                 road, portal, junction, scenic, false, false, halfOpen);
-        var bore = TunnelBoreFootprint.of(road);
+        var bore = road == null || road.targetY().size() != road.roadSegmentList().size()
+                ? TunnelBoreFootprint.of(road) : TunnelStationRoles.bore(road, roof, config);
         var state = new VirtualSection(blocks, visitor);
         boolean enclosed = scenic || !portal && !junction;
-        int roof = RoadTunnelBuilder.roofOffset();
         for (var interior : section.interior()) {
             for (int dy = 1; dy <= roof; dy++) state.stage(interior.above(dy), Blocks.AIR.defaultBlockState());
             if (enclosed && !bore.contains(interior.above(roof)))
                 state.stage(interior.above(roof), Blocks.STONE_BRICKS.defaultBlockState());
         }
-        if (scenic && !visitScenic(road, section, bore, blocks, state)) return false;
+        if (scenic && !visitScenic(road, section, bore, blocks, state, roof)) return false;
         // 普通洞口与洞内路口不补封边，挂壁保留开放侧；有观景壳的口部仍需封水。
         if (drySeal && (scenic || !portal && !junction && !halfOpen))
             TunnelBoreSealer.seal(plan, roof, state);
@@ -81,7 +93,7 @@ public final class TunnelConstructionVolumes {
     }
 
     private static boolean visitScenic(RoadData road, PlannedSection section, TunnelBoreFootprint bore,
-            BlockLookup blocks, VirtualSection state) {
+            BlockLookup blocks, VirtualSection state, int roof) {
         for (var interior : section.interior()) {
             var floor = interior.below();
             if (blocks.water(blocks.get(floor)) && !bore.containsClearance(floor)) {
@@ -97,7 +109,7 @@ public final class TunnelConstructionVolumes {
             if (dx == 0 && dz == 0) dx = 1;
             for (int outward = 0; outward <= RoadTunnelBuilder.DOME_RADIUS; outward++) {
                 var column = wall.offset(dx * outward, 0, dz * outward);
-                int top = RoadTunnelBuilder.domeSpring() + ScenicGlassShell.archRise(outward);
+                int top = roof + 2 - RoadTunnelBuilder.DOME_RADIUS + ScenicGlassShell.archRise(outward);
                 for (int dy = 0; dy <= top; dy++) {
                     var volume = column.above(dy);
                     if (bore.contains(volume) || outward > 0 && (bore.ordinaryStationAt(volume) >= 0

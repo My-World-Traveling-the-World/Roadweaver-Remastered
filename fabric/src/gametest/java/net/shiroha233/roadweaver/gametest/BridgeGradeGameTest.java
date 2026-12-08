@@ -24,6 +24,38 @@ import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 public final class BridgeGradeGameTest implements FabricGameTest {
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
+    public void aWideProceduralPierIsCompletedByEachOwningChunk(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(42000, 0, -42000);
+        var firstChunk = new ChunkPos(origin);
+        var secondChunk = new ChunkPos(firstChunk.x + 1, firstChunk.z);
+        level.getChunk(firstChunk.x, firstChunk.z);
+        level.getChunk(secondChunk.x, secondChunk.z);
+        var middle = new BlockPos(firstChunk.getMaxBlockX(), level.getSeaLevel() + 80, firstChunk.getMinBlockZ() + 8);
+        var station = new RoadSegmentPlacement(middle, List.of(middle));
+        var road = new RoadData(1, 0, List.of(), List.of(), List.of(station), List.of(), List.of(middle.getY()), 93201, 93202);
+        var config = new net.shiroha233.roadweaver.config.ModConfig();
+        config.bridge().setPierWidth(2);
+        config.bridge().setPierMaxHeight(3);
+        var geometry = new BridgeSegment(new boolean[]{false}, List.of(station), new int[]{middle.getY()});
+        for (var position : BlockPos.betweenClosed(middle.offset(-1, -5, -1), middle.offset(1, 5, 1)))
+            level.setBlock(position, Blocks.AIR.defaultBlockState(), 2);
+        for (var chunk : List.of(firstChunk, secondChunk)) {
+            var context = net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner.newContext(
+                    chunk, List.of(station), geometry, 1, i -> 0);
+            helper.assertTrue(net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner.processSegment(
+                    level, road, station, middle, middle.north(), middle.south(), 1,
+                    middle.getY(), middle.getY(), 0, net.minecraft.util.RandomSource.create(1), config,
+                    List.of(), new int[]{middle.getY()}, 0, context), "本区块程序桥施工应完成");
+            if (chunk.equals(firstChunk)) helper.assertTrue(level.getBlockState(middle.offset(1, -2, 0)).isAir(),
+                    "中心区块不得提前写入邻块桥墩");
+        }
+        for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++)
+            helper.assertTrue(!level.getBlockState(middle.offset(x, -2, z)).isAir(), "两块分别施工后应补齐宽墩每一列");
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
     public void protectedProceduralBridgePersistsItsGapAcrossChunksAndRestart(GameTestHelper helper) {
         var level = helper.getLevel();

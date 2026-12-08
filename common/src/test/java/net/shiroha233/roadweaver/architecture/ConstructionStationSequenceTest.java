@@ -116,6 +116,14 @@ class ConstructionStationSequenceTest {
         assertTrue(expected.contains(oldDecoration));
         expected=expected.replace(oldDecoration,compact("access.decorate(decorations, middle.atY(baseYForThis),"));
         expected=expected.replace(compact("refusalSink.stations()"),compact("refusals"));
+        // 宽墩邻列由所属区块补建，世界操作顺序仍与冻结循环对拍。
+        expected = expected.replace(compact("if (!ownsDeck && !waterCorridor)"), compact("""
+                BlockPos pierCenter = line == null ? middle : line.mapRoadPosition(middle);
+                boolean localPier = cfg.bridgePierMaxHeight() > 0
+                        && segmentIndex % Math.max(3, cfg.bridgePierInterval()) == 0
+                        && bridgeCtx.hasLocalPier(pierCenter, cfg.bridgePierWidth());
+                if (!ownsDeck && !waterCorridor && !localPier)
+                """));
         String actual=accept[0].getBody().toString();
         actual=actual.replace("RoadData data = inputs.data();","");
         actual=actual.replace("long roadFingerprint = inputs.roadFingerprint();","");

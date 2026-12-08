@@ -912,7 +912,8 @@ final class RoadProfileRecoveryTest {
         changed.set(1, new RoadSegmentPlacement(new BlockPos(2, 64, -1), stations.get(1).positions()));
         var first = new ProfileConflict.Rejected(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 0, 65, 64));
         // 即使替代求解能通过，保护跨度中间换了一站也不能挂回原有共用桥。
-        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.resettleConstructionRepair(input, line -> {
+        // 拒绝移动保护段的替代线，原施工稿仍有效时保留它。
+        assertSame(input, RoadProfileRecovery.resettleConstructionRepair(input, line -> {
             if (line == input.roadSegmentList()) throw first;
             return new RoadProfileRecovery.Profile(line, List.of(shared), input.targetY());
         }, (line, rejected, accept) -> assertFalse(accept.test(List.copyOf(changed))), proposed -> true));

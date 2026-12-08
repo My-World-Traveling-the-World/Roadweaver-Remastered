@@ -42,6 +42,43 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class BridgeDeckGeometryTest {
     @Test
+    void pierColumnsAreOwnedIndividuallyAcrossAChunkBoundary() {
+        var center = new BlockPos(15, 70, 8);
+        var station = new RoadSegmentPlacement(center, List.of(center));
+        var left = BridgeSegmentPlanner.newContext(new ChunkPos(0, 0), List.of(station), null, 1, i -> 0);
+        var right = BridgeSegmentPlanner.newContext(new ChunkPos(1, 0), List.of(station), null, 1, i -> 0);
+        assertTrue(left.hasLocalPier(center, 2));
+        assertTrue(right.hasLocalPier(center, 2));
+        for (int x = 14; x <= 16; x++) {
+            var column = new BlockPos(x, 65, 8);
+            assertEquals(x < 16, left.writes(column));
+            assertEquals(x == 16, right.writes(column));
+        }
+    }
+
+    @Test
+    void crossSectionSlotsKeepTheirMeaningAtLargePositiveAndNegativeCoordinates() {
+        var previous = new BlockPos(0, 0, 0);
+        var next = new BlockPos(10, 0, 3);
+        var columns = List.of(new BlockPos(5, 0, -1), new BlockPos(5, 0, 1), new BlockPos(5, 0, 3));
+        var station = new RoadSegmentPlacement(columns.get(1), columns);
+        var range = BridgeCrossSection.projectionRange(station, previous, next);
+        for (int shift : new int[]{-29_000_000, 29_000_000}) {
+            var moved = new RoadSegmentPlacement(station.middlePos().offset(shift, 0, shift),
+                    columns.stream().map(pos -> pos.offset(shift, 0, shift)).toList());
+            var movedRange = BridgeCrossSection.projectionRange(moved, previous.offset(shift, 0, shift), next.offset(shift, 0, shift));
+            assertArrayEquals(range, movedRange);
+        }
+    }
+
+    @Test
+    void templatePierDepthUsesTheSameOffSwitchAsTheProceduralBridge() {
+        assertEquals(80, BridgeSegmentPlannerNew.templatePierBottomY(80, 0, -64));
+        assertEquals(80, BridgeSegmentPlannerNew.templatePierBottomY(80, -1, -64));
+        assertEquals(75, BridgeSegmentPlannerNew.templatePierBottomY(80, 4, -64));
+    }
+
+    @Test
     void exactProceduralDeckUsesWholeCrossSectionPhaseAndTopEdgeSlabs() {
         var middle = new BlockPos(20, 64, 8);
         var positions = java.util.stream.IntStream.rangeClosed(-3, 3).mapToObj(middle::south).toList();

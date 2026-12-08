@@ -649,7 +649,7 @@
   "config.roadweaver.option.bridge.pierWidth": "Procedural bridge pier width",
   "config.roadweaver.option.bridge.pierWidth.tooltip": "Width of procedural piers. Template bridge support columns keep their existing voxel layout.",
   "config.roadweaver.option.bridge.pierMaxHeight": "Pier max height",
-  "config.roadweaver.option.bridge.pierMaxHeight.tooltip": "Stop extending a pier downward once this height is reached.",
+  "config.roadweaver.option.bridge.pierMaxHeight.tooltip": "Maximum downward pier extension. Set to 0 to disable piers.",
   "config.roadweaver.option.bridge.rampSegments": "Ramp segments",
   "config.roadweaver.option.bridge.rampSegments.tooltip": "Number of segments used to smoothly ramp from ground height to deck height at both bridge ends.",
   "config.roadweaver.option.bridge.minWaterDepth": "Min water depth",

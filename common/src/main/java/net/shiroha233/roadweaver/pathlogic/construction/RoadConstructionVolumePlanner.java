@@ -24,6 +24,7 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeCrossSection;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater;
 import net.shiroha233.roadweaver.pathlogic.bridge.ScenicBridgeShell;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
@@ -492,12 +493,14 @@ public final class RoadConstructionVolumePlanner {
         if (section == null) return true;
         boolean junction = masks.tunnelJunction[index];
         boolean halfOpen = !junction && segment.openTunnelSide() != 0;
+        int clearHeight = Math.max(1, context.config().tunnelClearHeight());
+        int roof = clearHeight + 1;
         boolean portal = !junction && (context.level() == null
                 ? index == spanStart || index == masks.tunnelEnd[index]
-                    || !halfOpen && TunnelStationRoles.isPortal(section, (x, z, roofY) -> context.terrain().sample(x, z) <= roofY)
+                    || !halfOpen && TunnelStationRoles.isPortal(section, (x, z, roofY) -> context.terrain().sample(x, z) <= roofY, roof)
                 : TunnelStationRoles.isPortal(context.level(), road, centers, profile, index,
-                    spanStart, masks.tunnelEnd[index], context.originalTunnelGround()));
-        boolean scenic = TunnelConstructionVolumes.scenic(section, context.blockAt(), !halfOpen);
+                    spanStart, masks.tunnelEnd[index], context.originalTunnelGround(), roof));
+        boolean scenic = TunnelConstructionVolumes.scenic(section, context.blockAt(), !halfOpen, roof);
         if (halfOpen && scenic) return false;
         Kind kind = junction ? Kind.TUNNEL_JUNCTION : portal ? Kind.TUNNEL_PORTAL : Kind.TUNNEL;
         Set<Long> paved = new HashSet<>();
@@ -506,12 +509,12 @@ public final class RoadConstructionVolumePlanner {
         for (BlockPos column : section.interior()) {
             int clearTo;
             if (junction) {
-                clearTo = RoadTunnelBuilder.clearHeight();
+                clearTo = clearHeight;
             } else if (portal) {
                 int terrain = context.terrain().sample(column.getX(), column.getZ());
-                clearTo = Math.max(RoadTunnelBuilder.clearHeight(), terrain - column.getY() + 1);
+                clearTo = Math.min(RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT, Math.max(clearHeight, terrain - column.getY() + 1));
             } else {
-                clearTo = RoadTunnelBuilder.roofOffset();
+                clearTo = roof;
             }
             int minY = paved.contains(column.asLong()) ? column.getY() - 1 : column.getY() + 1;
             if (!visitor.visit(new ColumnVolume(index, kind, column.getX(), column.getZ(),
@@ -520,12 +523,12 @@ public final class RoadConstructionVolumePlanner {
         if (!portal && !junction) {
             for (BlockPos wall : section.walls()) {
                 if (!visitor.visit(new ColumnVolume(index, kind, wall.getX(), wall.getZ(),
-                        wall.getY(), wall.getY() + RoadTunnelBuilder.roofOffset()))) return false;
+                        wall.getY(), wall.getY() + roof))) return false;
             }
         }
         return TunnelConstructionVolumes.visit(road, section, portal, junction, halfOpen, scenic,
                 context.config().tunnelDrySeal(), context.blockAt(), position -> visitor.visit(new ColumnVolume(
-                        index, kind, position.getX(), position.getZ(), position.getY(), position.getY())));
+                        index, kind, position.getX(), position.getZ(), position.getY(), position.getY())), roof, context.config());
     }
 
     private static boolean visitBridge(RoadData road,
@@ -598,14 +601,14 @@ public final class RoadConstructionVolumePlanner {
             previous = line.mapRoadPosition(previous);
             next = line.mapRoadPosition(next);
         }
-        int[] edgeRange = edgeProjectionRange(new RoadSegmentPlacement(segment.middlePos(), nextPositions), previous, next);
+        int[] edgeRange = BridgeCrossSection.projectionRange(new RoadSegmentPlacement(segment.middlePos(), nextPositions), previous, next);
         int[] range = containingRange(ranges.mergedRanges(), index);
         boolean landing = range != null && (index == range[0] || index == range[1]);
         int phase = Math.floorMod(index, BRIDGE_BODY_PERIOD);
         if (phase == BRIDGE_SUPPORT_PHASE) {
             for (BlockPos position : nextPositions) {
                 if (coveredByTemplate(templateChunks, position)) continue;
-                int slot = widthSlot(edgeProjection(position, previous, next), edgeRange);
+                int slot = widthSlot(BridgeCrossSection.projection(position, previous, next), edgeRange);
                 if (slot != 1 && slot != 4) continue;
                 int terrain = context.foundation().sample(position.getX(), position.getZ());
                 for (int depth = 1; depth <= 3; depth++) {
@@ -619,7 +622,7 @@ public final class RoadConstructionVolumePlanner {
         if (!landing && edgeRange[0] != edgeRange[1]) {
             for (BlockPos position : nextPositions) {
                 if (coveredByTemplate(templateChunks, position)) continue;
-                int projection = edgeProjection(position, previous, next);
+                int projection = BridgeCrossSection.projection(position, previous, next);
                 if (projection != edgeRange[0] && projection != edgeRange[1]) continue;
                 if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_DECK,
                         position.getX(), position.getZ(), deckBlockY + 1, deckBlockY + 1))) return false;
@@ -746,27 +749,8 @@ public final class RoadConstructionVolumePlanner {
         return null;
     }
 
-    private static int[] edgeProjectionRange(RoadSegmentPlacement segment, BlockPos previous, BlockPos next) {
-        int min = Integer.MAX_VALUE;
-        int max = Integer.MIN_VALUE;
-        for (BlockPos pos : segment.positions()) {
-            int projection = edgeProjection(pos, previous, next);
-            min = Math.min(min, projection);
-            max = Math.max(max, projection);
-        }
-        return new int[]{min, max};
-    }
-
-    private static int edgeProjection(BlockPos pos, BlockPos previous, BlockPos next) {
-        int dx = Integer.compare(next.getX(), previous.getX());
-        int dz = Integer.compare(next.getZ(), previous.getZ());
-        return pos.getX() * -dz + pos.getZ() * dx;
-    }
-
     private static int widthSlot(int projection, int[] range) {
-        if (range[0] >= range[1]) return 3;
-        double normalized = (projection - range[0]) / (double) (range[1] - range[0]);
-        return Math.max(0, Math.min(6, (int) Math.round(normalized * 6.0D)));
+        return BridgeCrossSection.widthSlot(projection, range);
     }
 
     private static long columnKey(int x, int z) {

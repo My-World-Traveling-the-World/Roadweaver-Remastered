@@ -52,6 +52,14 @@ public final class BridgeSegmentPlanner {
             return !sharedGeometry || ChunkPos.asLong(position) == chunkKey;
         }
 
+        /** 宽墩跨界时，各区块只接管落在自身范围的支撑列。 */
+        public boolean hasLocalPier(BlockPos center, int width) {
+            if (!sharedGeometry) return true;
+            int half = Math.max(0, width - 1);
+            return center.getX() + half >= chunk.getMinBlockX() && center.getX() - half <= chunk.getMaxBlockX()
+                    && center.getZ() + half >= chunk.getMinBlockZ() && center.getZ() - half <= chunk.getMaxBlockZ();
+        }
+
         public boolean hasLocalDeck(RoadSegmentPlacement station, Line line) {
             if (!sharedGeometry) return false;
             // 有实际甲板才补做桥。模板投影只擦到本块外侧时，不借机清理自然地形。

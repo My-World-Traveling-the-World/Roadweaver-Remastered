@@ -25,6 +25,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class CulvertPlannerTest {
     @Test
+    void reuseAndJunctionAnchorsCannotBeRaisedByACulvert() {
+        for (var type : List.of(SpanType.NETWORK_REUSE, SpanType.JUNCTION_ANCHOR, SpanType.TUNNEL_JUNCTION)) {
+            var base = straightRoad(32, GROUND);
+            var span = new RoadSpan(base.roadSegmentList().get(8).middlePos(), base.roadSegmentList().get(22).middlePos(), type);
+            var road = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                    base.roadSegmentList(), List.of(span), base.targetY(), base.ownerA2dKey(), base.ownerB2dKey());
+            assertSame(road, CulvertPlanner.cross(road, 6, 2, waterBetween(14, 16, WATER_SURFACE, BED)).road());
+        }
+    }
+
+    @Test
+    void theHighestWaterColumnSetsTheDeckEvenWhenAnotherColumnIsDeeper() {
+        var base = straightRoad(40, GROUND);
+        var stations = base.roadSegmentList().stream().map(station -> new RoadSegmentPlacement(station.middlePos(),
+                List.of(station.middlePos(), station.middlePos().south()))).toList();
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(), base.targetY(), 1, 2);
+        var result = CulvertPlanner.cross(road, 6, 4, (x, z) -> x >= 18 && x <= 20
+                ? z == 0 ? CulvertPlanner.Water.wet(64, 61) : CulvertPlanner.Water.wet(65, 64)
+                : CulvertPlanner.Water.dry());
+        assertTrue(result.changed());
+        assertEquals(67, result.road().targetY().get(19));
+    }
+
+    @Test
     void observedWaterQueriesThePlannedRoadLayer() {
         var road = straightRoad(40, 64);
         var probe = new CulvertPlanner.Probe() {

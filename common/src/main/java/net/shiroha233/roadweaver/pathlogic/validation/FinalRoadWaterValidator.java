@@ -317,7 +317,7 @@ public final class FinalRoadWaterValidator {
                 wetColumns++;
                 // 洞顶恰好贴合采样河床时仍位于水下，允许等高以容纳整格量化边界。
 
-                if (tunnel[index] && targetY + Math.max(1, tunnelClearHeight) <= column.bedY()) continue;
+                if (tunnel[index] && targetY + Math.max(1, tunnelClearHeight) + 1 <= column.bedY()) continue;
                 SpanType active = bridge[index] ? SpanType.BRIDGE : tunnel[index] ? SpanType.TUNNEL
                         : culvert[index] ? SpanType.CULVERT : crossing[index] ? SpanType.ROAD_CROSSING : null;
                 String spanAt = bridge[index] ? "BRIDGE"

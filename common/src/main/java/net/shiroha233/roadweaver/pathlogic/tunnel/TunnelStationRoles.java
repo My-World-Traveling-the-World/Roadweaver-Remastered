@@ -19,19 +19,20 @@ import java.util.function.Predicate;
 public final class TunnelStationRoles {
     private TunnelStationRoles() {}
 
-    private static final Map<ServerLevel, WeakIdentityCache<RoadData, Map<Span, SpanPlan>>> ROLES =
+    private static final Map<ServerLevel, WeakIdentityCache<RoadData, Map<RoleKey, SpanPlan>>> ROLES =
             new WeakHashMap<>();
     private static final WeakIdentityCache<RoadData, TunnelBoreFootprint> BORES = new WeakIdentityCache<>(128);
+    private record RoleKey(Span span, int roofOffset) {}
 
     private record SpanPlan(int first, boolean[] portals, boolean[] resolved, Map<Long, Integer> surfaces) {
         synchronized boolean isPortal(ServerLevel level, RoadData road, List<BlockPos> centers, int[] profile,
-                                      Span span, int index, Ground ground) {
+                                      Span span, int index, Ground ground, int roof) {
             int offset = index - first;
             if (!resolved[offset]) {
                 long started = System.nanoTime();
                 int columnsBefore = surfaces.size();
                 Ground selected = ground == null ? originalGround(level, surfaces) : ground;
-                portals[offset] = computePortal(road, centers, profile, span, index, selected);
+                portals[offset] = computePortal(road, centers, profile, span, index, selected, roof);
                 resolved[offset] = true;
                 long elapsed = (System.nanoTime() - started) / 1_000_000L;
                 if (elapsed >= 50) LOGGER.info("【隧道单站角色采样耗时】 road={}->{} station={} span={}..{} portal={} elapsedMs={} newOriginalColumns={} cachedOriginalColumns={} roadInstance={}",
@@ -97,19 +98,23 @@ public final class TunnelStationRoles {
     }
 
     static TunnelBoreFootprint bore(RoadData road, int roof) {
+        return bore(road, roof, ConfigService.get());
+    }
+
+    static TunnelBoreFootprint bore(RoadData road, int roof, net.shiroha233.roadweaver.config.ModConfig config) {
         var cached = BORES.get(road);
         // 半砖几何也受桥头保高范围影响，热改引道长度后不能沿用旧铺面格。
         if (cached != null && cached.roofOffset() == roof
-                && cached.rampSegments() == ConfigService.get().bridgeRampSegments()
-                && cached.roadClearHeight() == Math.max(1, ConfigService.get().roadClearHeight())
-                && cached.bridgeSettings().equals(net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator.Settings.from(ConfigService.get()))) return cached;
+                && cached.rampSegments() == config.bridgeRampSegments()
+                && cached.roadClearHeight() == Math.max(1, config.roadClearHeight())
+                && cached.bridgeSettings().equals(net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator.Settings.from(config))) return cached;
         // 净空是纯几何，按定稿道路和配置高度复用。冷构建在缓存锁外执行，避免其他道路等待长洞计算。
-        var footprint = TunnelBoreFootprint.build(road, roof);
+        var footprint = TunnelBoreFootprint.build(road, roof, config);
         BORES.put(road, footprint);
         return footprint;
     }
 
-    private static Map<Span, SpanPlan> forRoad(ServerLevel level, RoadData road) {
+    private static Map<RoleKey, SpanPlan> forRoad(ServerLevel level, RoadData road) {
         synchronized (ROLES) {
             var roads = ROLES.computeIfAbsent(level, ignored -> new WeakIdentityCache<>(4096));
             var plans = roads.get(road);
@@ -143,8 +148,14 @@ public final class TunnelStationRoles {
 
     public static boolean isPortal(ServerLevel level, RoadData road, List<BlockPos> centers,
                                    int[] profile, int index, int first, int last, Ground ground) {
+        return isPortal(level, road, centers, profile, index, first, last, ground, RoadTunnelBuilder.roofOffset());
+    }
+
+    /** 体积计划显式传入本次配置的顶板偏移，热改净空不会复用旧角色。 */
+    public static boolean isPortal(ServerLevel level, RoadData road, List<BlockPos> centers,
+            int[] profile, int index, int first, int last, Ground ground, int roof) {
         var span = new Span(first, last);
-        return spanPlan(level, road, span).isPortal(level, road, centers, profile, span, index, ground);
+        return spanPlan(level, road, span, roof).isPortal(level, road, centers, profile, span, index, ground, roof);
     }
 
     public record PortalFluid(int station, BlockPos position) {}
@@ -250,22 +261,23 @@ public final class TunnelStationRoles {
         return true;
     }
 
-    private static SpanPlan spanPlan(ServerLevel level, RoadData road, Span span) {
+    private static SpanPlan spanPlan(ServerLevel level, RoadData road, Span span, int roof) {
         // 重进档时角色缓存可能尚未建立，施工查询只解析当前站，不能同步重算数百站的原始地形。
-        return forRoad(level, road).computeIfAbsent(span, key -> {
-            int count = key.end() - key.start() + 1;
-            return new SpanPlan(key.start(), new boolean[count], new boolean[count], new ConcurrentHashMap<>());
+        return forRoad(level, road).computeIfAbsent(new RoleKey(span, roof), key -> {
+            int count = key.span().end() - key.span().start() + 1;
+            return new SpanPlan(key.span().start(), new boolean[count], new boolean[count], new ConcurrentHashMap<>());
         });
     }
 
     private static SpanPlan planSpan(ServerLevel level, RoadData road, List<BlockPos> centers,
                                      int[] profile, Span span, Ground ground) {
         long startedAt = System.nanoTime();
-        var plan = spanPlan(level, road, span);
+        int roof = RoadTunnelBuilder.roofOffset();
+        var plan = spanPlan(level, road, span, roof);
         var selectedGround = ground == null ? originalGround(level) : ground;
         // 规划预备仍补齐全段，已解析站复用原结果，保持规划、施工与终验判据一致。
         for (int index = span.start(); index <= span.end(); index++) {
-            plan.isPortal(level, road, centers, profile, span, index, selectedGround);
+            plan.isPortal(level, road, centers, profile, span, index, selectedGround, roof);
         }
         int sealed = 0;
         for (boolean portal : plan.portals()) if (!portal) sealed++;
@@ -279,21 +291,25 @@ public final class TunnelStationRoles {
     static boolean[] computePortals(RoadData road, List<BlockPos> centers,
                                     int[] profile, Span span, Ground ground) {
         boolean[] portals = new boolean[span.end() - span.start() + 1];
-        for (int i = span.start(); i <= span.end(); i++) portals[i - span.start()] = computePortal(road, centers, profile, span, i, ground);
+        int roof = RoadTunnelBuilder.roofOffset();
+        for (int i = span.start(); i <= span.end(); i++) portals[i - span.start()] = computePortal(road, centers, profile, span, i, ground, roof);
         return portals;
     }
 
     private static boolean computePortal(RoadData road, List<BlockPos> centers, int[] profile,
-                                          Span span, int index, Ground ground) {
+                                          Span span, int index, Ground ground, int roof) {
         if (index == span.start() || index == span.end()) return true;
         var station = road.roadSegmentList().get(index);
         var section = PlannedSectionBuilder.plannedSection(station, index, centers, profile, span.start());
         // 有完整覆土的内部站保留洞顶，洞口长度不能只按两端坡度外推到洞身里面。
-        return section == null || station.openTunnelSide() == 0 && isPortal(section, ground);
+        return section == null || station.openTunnelSide() == 0 && isPortal(section, ground, roof);
     }
 
     public static boolean isPortal(PlannedSection section, Ground ground) {
-        int roof = RoadTunnelBuilder.roofOffset();
+        return isPortal(section, ground, RoadTunnelBuilder.roofOffset());
+    }
+
+    public static boolean isPortal(PlannedSection section, Ground ground, int roof) {
         for (BlockPos column : section.road()) {
             if (ground.open(column.getX(), column.getZ(), column.getY() + roof)) return true;
         }

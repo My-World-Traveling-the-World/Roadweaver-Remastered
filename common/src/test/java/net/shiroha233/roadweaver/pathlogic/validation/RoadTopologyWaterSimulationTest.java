@@ -66,7 +66,7 @@ public final class RoadTopologyWaterSimulationTest {
                 SpanType.TUNNEL)));
         require(FinalRoadWaterValidator.validate(tunnel, 5,
                         (x, z) -> x >= 1 && x <= 3
-                                ? FinalRoadWaterValidator.WaterColumn.wet(70, 69, "simulation")
+                                ? FinalRoadWaterValidator.WaterColumn.wet(71, 70, "simulation")
                                 : FinalRoadWaterValidator.WaterColumn.dry()).safe(),
                 "tunnel roof touching riverbed was rejected");
     }

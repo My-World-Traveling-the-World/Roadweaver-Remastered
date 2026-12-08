@@ -15,7 +15,7 @@ class EndpointProfileOpsTest {
     void finalBoundarySeatingRespectsBothPinnedEndsAndTwoStationGrade() {
         int[] profile = {70, 71, 72, 72, 72, 71, 70};
         boolean[] pins = {true, false, false, false, false, false, true};
-        EndpointProfileOps.closePinnedGrades(profile, pins, 1, null);
+        EndpointProfileOps.closePinnedGrades(profile, pins, null, 1, null);
         assertEquals(70, profile[0]);
         assertEquals(70, profile[6]);
         for (int i = 2; i < profile.length; i++) assertTrue(Math.abs(profile[i] - profile[i - 2]) <= 1);
@@ -27,8 +27,24 @@ class EndpointProfileOpsTest {
         int[] profile = {64, 66, 68, 70, 72};
         int[] expected = profile.clone();
         EndpointProfileOps.closePinnedGrades(profile, new boolean[]{true, false, true, false, true},
-                2, new double[]{1, 2, 2, 2, 2});
+                null, 2, new double[]{1, 2, 2, 2, 2});
         assertArrayEquals(expected, profile);
+    }
+
+    @Test
+    void slopingBridgeDoesNotPreventTheDistantEndpointRampFromClosing() {
+        int[] profile = {60, 60, 60, 60, 60, 61, 62, 70, 70, 70, 70, 70, 70, 70, 66};
+        boolean[] crossing = new boolean[profile.length];
+        Arrays.fill(crossing, 4, 7, true);
+        boolean[] pins = crossing.clone();
+        pins[0] = pins[profile.length - 1] = true;
+        EndpointProfileOps.closePinnedGrades(profile, pins, crossing, 1, null);
+        assertEquals(60, profile[4]);
+        assertEquals(61, profile[5]);
+        assertEquals(62, profile[6]);
+        assertEquals(66, profile[14]);
+        assertTrue(Math.abs(profile[14] - profile[13]) <= 1);
+        assertTrue(Math.abs(profile[14] - profile[12]) <= 1);
     }
 
     private static int[] filled(int n, int y) {

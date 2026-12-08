@@ -649,7 +649,7 @@
   "config.roadweaver.option.bridge.pierWidth": "程序桥桥墩宽度",
   "config.roadweaver.option.bridge.pierWidth.tooltip": "程序桥桥墩的横向宽度；模板桥的补充支撑仍使用模板已有列，不缩放体素。",
   "config.roadweaver.option.bridge.pierMaxHeight": "桥墩最大高度",
-  "config.roadweaver.option.bridge.pierMaxHeight.tooltip": "0 表示不限制。超过此高度改用浮标",
+  "config.roadweaver.option.bridge.pierMaxHeight.tooltip": "桥墩向下延伸的最大高度。0 表示关闭桥墩。",
   "config.roadweaver.option.bridge.rampSegments": "桥头引桥段数",
   "config.roadweaver.option.bridge.rampSegments.tooltip": "桥两端各用多少站做坡度过渡，越大越平缓也越占地方",
   "config.roadweaver.option.bridge.minWaterDepth": "最小水深",

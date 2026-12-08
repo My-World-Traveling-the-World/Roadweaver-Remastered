@@ -22,6 +22,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** 验证定稿洞口角色、原始地形复用和露天路堑候选。 */
 class TunnelStationRolesTest {
     @Test
+    void theSameRoadRecomputesItsRoleWhenTheRoofHeightChanges() {
+        var road = cutCandidate(64);
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        TunnelStationRoles.Ground ground = (x, z, roof) -> roof >= 72;
+        try {
+            assertFalse(TunnelStationRoles.isPortal(null, road, centers, profile, 8, 1, 16, ground, 6));
+            assertTrue(TunnelStationRoles.isPortal(null, road, centers, profile, 8, 1, 16, ground, 10));
+            assertFalse(TunnelStationRoles.isPortal(null, road, centers, profile, 8, 1, 16, ground, 6));
+        } finally {
+            TunnelStationRoles.clear();
+        }
+    }
+
+    @Test
     void anOrdinaryCliffRoadMovesIntoTheMountainAndPublishesAnOpenSide() {
         var road = cliffRoad();
         var selected = DryRoadCutFinalizer.repairSideFill(road, 20, 40, 30, 4,

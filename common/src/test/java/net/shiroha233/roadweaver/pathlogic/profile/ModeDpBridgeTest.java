@@ -30,6 +30,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <b>「给定 modes / spans，统计出来的数字对不对」</b> —— 这是纯函数，可以钉死。</p>
  */
 class ModeDpBridgeTest {
+    @Test
+    void disabledSlopeLimitDoesNotReuseTheEnabledPerStationCap() {
+        var config = new net.shiroha233.roadweaver.config.ModConfig();
+        config.roadAppearance().setSlopeLimitEnabled(false);
+        var generation = net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config);
+        assertTrue(ModeDpBridge.slopeStepPerStation(generation) > 1024);
+        config.roadAppearance().setSlopeLimitEnabled(true);
+        assertTrue(ModeDpBridge.slopeStepPerStation(
+                net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config)) <= 2);
+    }
 
     @AfterEach
     void clearCache() {

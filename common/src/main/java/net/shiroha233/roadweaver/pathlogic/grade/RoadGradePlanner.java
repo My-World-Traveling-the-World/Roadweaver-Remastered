@@ -166,7 +166,7 @@ public final class RoadGradePlanner {
                     slopeEnabled ? maxStepPerTwoSegments : 0, limits);
             if (Arrays.equals(before, result)) break;
         }
-        result = smoothProfileWithinBudget(result, centerTerrain, crossing, limits);
+        result = smoothProfileWithinBudget(result, centerTerrain, footprintSupport, crossing, limits);
         result = applyConfiguredGradeCap(result, crossing, slopeEnabled);
         return result;
     }
@@ -315,22 +315,8 @@ public final class RoadGradePlanner {
     /** 纵断面平滑轮数。 */
     static final int PROFILE_SMOOTH_PASSES = 4;
 
-    /**
-     * 在「挖填预算」内把纵断面拉成缓坡（0.9.016）。
-     *
-     * <p>动机：{@code constrainProfile} 只做钳位、不做平滑 —— 路被限制在
-     * {@code [地形-挖, 地形+填]} 的窄带里，就只能逐级跟着地形台阶上下，视觉上
-     * 「突然高低」。这里在**完全相同的带宽内**做多轮 1-2-1 加权：每轮平滑后立刻
-     * 重新钳回带宽，因此**物理约束逐点保持**（挖填量永不增大），只会把锯齿状的
-     * 剖面摊成缓坡。</p>
-     *
-     * <p>桥 / 隧道 / 交叉一律不动：它们的纵断面必须由各自的专业逻辑决定
-     * （桥面平直、隧道口锚点）。端点也不动。</p>
-     *
-     * <p>等价性边界：输出逐点仍在 {@code [terrain - cut, terrain + fill]} 内且端点不变，
-     * 因此不改变起终点高度、不增加任何土方，也不改变「哪条路」这个选线决策。</p>
-     */
-    static int[] smoothProfileWithinBudget(int[] profile, int[] terrain, boolean[] crossing,
+    /** 在中心挖填与全路幅支撑预算内平滑自由站，端点、桥和隧道保持原高程。 */
+    static int[] smoothProfileWithinBudget(int[] profile, int[] terrain, int[] footprintSupport, boolean[] crossing,
                                                    SurfaceGradeLimits limits) {
         int n = profile == null ? 0 : profile.length;
         if (n < 3 || terrain == null || terrain.length != n) return profile;
@@ -342,7 +328,7 @@ public final class RoadGradePlanner {
             boolean mountain = !isBridge(crossing, i)
                     && terrain[i] - profile[i] >= limits.tunnelCoreOverburden();
             minimum[i] = terrain[i] - limits.cut(mountain);
-            maximum[i] = terrain[i] + limits.fill(mountain);
+            maximum[i] = Math.min(terrain[i], footprintSupport[i]) + limits.fill(mountain);
         }
         int[] result = profile.clone();
         for (int pass = 0; pass < PROFILE_SMOOTH_PASSES; pass++) {
@@ -353,8 +339,7 @@ public final class RoadGradePlanner {
                 // 0.9.043（D-27）：整数除法向零截断，负坐标剖面会比正坐标偏一格。
                 // PathPostProcessor 的同款 1-2-1 平滑早已换成 Math.round，这里漏改了很久。
                 int smoothed = (int) Math.round((result[i - 1] + 2 * result[i] + result[i + 1]) / 4.0D);
-                if (smoothed < minimum[i]) smoothed = minimum[i];
-                else if (smoothed > maximum[i]) smoothed = maximum[i];
+                smoothed = Math.min(maximum[i], Math.max(minimum[i], smoothed));
                 if (smoothed != result[i]) moved = true;
                 next[i] = smoothed;
             }
@@ -435,7 +420,7 @@ public final class RoadGradePlanner {
             // 限坡贴地剖面的挖方在短坡预算内时保留明挖；持续山包超出预算才转为隧道弦线。
 
             if (surfaceCutFeasible(terrain, crossing, leftAnchor, rightAnchor,
-                    maxStepPerTwoSegments, limits.tunnelCoreOverburden(), coarseRise)) {
+                    slopeEnabled ? maxStepPerTwoSegments : 0, limits.tunnelCoreOverburden(), coarseRise)) {
                 index = runEnd + 1;
                 continue;
             }

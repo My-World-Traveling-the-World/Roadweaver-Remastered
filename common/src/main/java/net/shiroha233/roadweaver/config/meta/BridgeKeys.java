@@ -77,7 +77,7 @@ public final class BridgeKeys {
                     RoadConstants.BRIDGE_PIER_MAX_HEIGHT_MIN, RoadConstants.BRIDGE_PIER_MAX_HEIGHT_MAX,
                     ConfigCategory.CROSSING, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
                     "桥墩最大高度", "Pier max height",
-                    "0 表示不限制。超过此高度改用浮标",
+                    "桥墩向下延伸的最大高度。0 表示关闭桥墩。",
                     "格", ""),
 
             ConfigKey.integer("rampSegments", RoadConstants.DEFAULT_BRIDGE_RAMP_SEGMENTS,

@@ -121,8 +121,8 @@ public final class EndpointProfileOps {
         }
     }
 
-    /** 按固定站传播可达上下界，再接平自由站，末次端点重座不能重新制造陡坡。 */
-    static void closePinnedGrades(int[] profile, boolean[] pins, int step2, double[] spacing) {
+    /** 按固定站闭合引道。桥内坡度由跨度负责，普通隔站坡限不能使整路放弃接坡。 */
+    static void closePinnedGrades(int[] profile, boolean[] pins, boolean[] crossing, int step2, double[] spacing) {
         if (step2 <= 0 || profile.length < 2) return;
         int adjacent = Math.max(1, (step2 + 1) / 2);
         long[] lower = new long[profile.length], upper = new long[profile.length];
@@ -139,7 +139,7 @@ public final class EndpointProfileOps {
                         adjacent, spacing, Math.max(i, previous));
                 lower[i] = Math.max(lower[i], lower[previous] - rise);
                 upper[i] = Math.min(upper[i], upper[previous] + rise);
-                if (second >= 0 && second < profile.length) {
+                if (second >= 0 && second < profile.length && !crossesBridgeEdge(crossing, i, second)) {
                     int two = SlopeContinuityEnforcer.twoStepAt(
                             step2, spacing, Math.max(i, second));
                     lower[i] = Math.max(lower[i], lower[second] - two);
@@ -160,7 +160,7 @@ public final class EndpointProfileOps {
                     low = Math.max(low, (long) profile[previous] - rise);
                     high = Math.min(high, (long) profile[previous] + rise);
                 }
-                if (second >= 0 && second < profile.length) {
+                if (second >= 0 && second < profile.length && !crossesBridgeEdge(crossing, i, second)) {
                     int two = SlopeContinuityEnforcer.twoStepAt(
                             step2, spacing, Math.max(i, second));
                     low = Math.max(low, (long) profile[second] - two);
@@ -169,6 +169,12 @@ public final class EndpointProfileOps {
                 profile[i] = (int) Math.max(low, Math.min(high, profile[i]));
             }
         }
+    }
+
+    private static boolean crossesBridgeEdge(boolean[] crossing, int first, int second) {
+        if (crossing == null) return false;
+        int low = Math.min(first, second);
+        return crossing[low] && crossing[low + 1] || crossing[low + 1] && crossing[low + 2];
     }
 
     /** 取得跨水边界精确高度，缺样结果沿用调用方回退契约。 */

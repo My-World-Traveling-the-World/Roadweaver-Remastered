@@ -20,7 +20,7 @@ pathfinding -> config                      3
 pathfinding -> util                        3
 pathlogic -> api                           1
 pathlogic -> compat                        20
-pathlogic -> config                        2
+pathlogic -> config                        7
 pathlogic -> core                          35
 pathlogic -> decoration                    2
 pathlogic -> generation                    2

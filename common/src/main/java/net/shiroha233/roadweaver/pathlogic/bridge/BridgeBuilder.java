@@ -56,11 +56,11 @@ public final class BridgeBuilder {
 
     private static List<PlannedDeckCell> plannedMappedDeckCells(RoadSegmentPlacement segment, BlockPos previous,
             BlockPos next, int deckY, int phase, BridgeMaterialPalette palette, List<BlockPos> joins) {
-        int[] range = edgeProjectionRange(segment, previous, next);
+        int[] range = BridgeCrossSection.projectionRange(segment, previous, next);
         var result = new java.util.ArrayList<PlannedDeckCell>(segment.positions().size());
         for (var position : segment.positions()) {
             boolean join = joins.contains(position);
-            int slot = widthSlot(edgeProjection(position, previous, next), range);
+            int slot = widthSlot(BridgeCrossSection.projection(position, previous, next), range);
             result.add(new PlannedDeckCell(position.atY(deckY), join ? palette.deck() : deckState(phase, slot, palette), join));
         }
         return List.copyOf(result);
@@ -138,8 +138,6 @@ public final class BridgeBuilder {
     ) {
         if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.BRIDGE, middle.getX(), middle.getY(), middle.getZ()))
             return refuseStation(road, segmentIndex, middle, "great-wall");
-        // 宽墩仍由原中心块布置一次。把它和甲板一起裁列会丢失伸出路幅的支撑。
-        boolean ownsPier = placePier && context.writes(middle);
         var joins = geometryLine == null ? List.<BlockPos>of() : geometryLine.roadDeckJoins(seg.positions());
         var localJoins = joins.isEmpty() ? joins : joins.stream().filter(context::writes).toList();
         if (geometryLine != null && geometryLine.isCurved()) {
@@ -151,6 +149,11 @@ public final class BridgeBuilder {
             next = geometryLine.mapRoadPosition(next);
         }
         int deckBlockY = deckSurfaceY - 1;
+        boolean ownsPier = placePier && context.hasLocalPier(middle, cfg.bridgePierWidth());
+        if (!context.hasLocalDeck(seg, null) && !context.writes(middle) && !plannedSubmerged) {
+            if (ownsPier) placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette, context);
+            return true;
+        }
         for (var join : localJoins) {
             BlockPos deck = join.atY(deckBlockY);
             if (world.isOutsideBuildHeight(deck) || isWallOwned(deck)
@@ -160,7 +163,7 @@ public final class BridgeBuilder {
                 return refuseStation(road, segmentIndex, deck, "join-protected-or-height");
             }
         }
-        int[] edgeRange = edgeProjectionRange(seg, prev, next);
+        int[] edgeRange = BridgeCrossSection.projectionRange(seg, prev, next);
 
         // 0.9.005：桥面净空按「隧道净空」取（默认 5，可用 bridge.clearHeight 覆盖）。
         int headroom = AboveColumnClearer.bridgeHeadroom(cfg);
@@ -190,7 +193,7 @@ public final class BridgeBuilder {
             if (submerged) {
                 writeScenicGlass(world, glassBlocks, middle, geometryLine);
             } else if (ownsPier) {
-                placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette);
+                placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette, context);
             }
             return true;
         }
@@ -240,7 +243,7 @@ public final class BridgeBuilder {
             placeRails(world, road, seg, middle, prev, next, deckBlockY, rail, context, joins, geometryLine);
         }
 
-        if (ownsPier) placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette);
+        if (ownsPier) placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette, context);
         return true;
     }
 
@@ -251,7 +254,8 @@ public final class BridgeBuilder {
     }
 
     private static void placeStationPier(WorldGenLevel world, RoadData road, BlockPos middle, int deckBlockY,
-                                         int segmentIndex, ModConfig cfg, BridgeMaterialPalette palette) {
+                                         int segmentIndex, ModConfig cfg, BridgeMaterialPalette palette,
+                                         BridgeSegmentPlanner.Context context) {
         if (BridgePierPolicy.isEnabled(cfg.bridgePierMaxHeight())) {
             int interval = Math.max(3, cfg.bridgePierInterval());
             if (segmentIndex % interval == 0) {
@@ -264,7 +268,7 @@ public final class BridgeBuilder {
                         deckBlockY - 1,
                         cfg.bridgePierMaxHeight(),
                         pierWidth,
-                        withAxis(palette.support(), Direction.Axis.Y));
+                        withAxis(palette.support(), Direction.Axis.Y), context);
             }
         }
     }
@@ -274,7 +278,7 @@ public final class BridgeBuilder {
             BridgeSegmentPlanner.Context context) {
         context.visitSideColumns(segment.positions(), deckY, radius, position -> {
             // 方形邻域只用来枚举。沿走向的前后列交给各自的桥站，削坡只发生在实际路幅外侧。
-            int projection = edgeProjection(position, previous, next);
+            int projection = BridgeCrossSection.projection(position, previous, next);
             if (projection < width[0] || projection > width[1]) {
                 AboveColumnClearer.clearForcedHeadroom(world, position, road, headroom);
             }
@@ -333,7 +337,7 @@ public final class BridgeBuilder {
                                             int roofRise,
                                             BlockState glass,
                                             BridgeSegmentPlanner.Context context) {
-        int interval = RoadConstants.DEFAULT_BRIDGE_LIGHT_INTERVAL_BLOCKS;
+        int interval = net.shiroha233.roadweaver.config.ConfigService.get().bridge().lightIntervalBlocks();
         if (interval <= 0) return;
         double distance;
         if (geometryLine != null) {
@@ -369,14 +373,14 @@ public final class BridgeBuilder {
             List<BlockPos> joins,
             Line geometryLine
     ) {
-        int[] range = edgeProjectionRange(seg, prev, next);
+        int[] range = BridgeCrossSection.projectionRange(seg, prev, next);
         if (range[0] == range[1]) {
             return;
         }
         BlockState connectedRail = withRailConnections(rail, middle, prev, next);
         for (BlockPos pos : seg.positions()) {
             if (joins.contains(pos)) continue;
-            int projection = edgeProjection(pos, prev, next);
+            int projection = BridgeCrossSection.projection(pos, prev, next);
             if (projection != range[0] && projection != range[1]) {
                 continue;
             }
@@ -447,11 +451,11 @@ public final class BridgeBuilder {
 
             return null;
         }
-        int[] range = edgeProjectionRange(seg, prev, next);
+        int[] range = BridgeCrossSection.projectionRange(seg, prev, next);
         BlockPos center = null;
         double best = Double.POSITIVE_INFINITY;
         for (BlockPos pos : seg.positions()) {
-            if (widthSlot(edgeProjection(pos, prev, next), range) != 3) continue;
+            if (widthSlot(BridgeCrossSection.projection(pos, prev, next), range) != 3) continue;
             double dx = pos.getX() - middle.getX();
             double dz = pos.getZ() - middle.getZ();
             double distance = dx * dx + dz * dz;
@@ -508,11 +512,11 @@ public final class BridgeBuilder {
         if (Math.floorMod(bridgePhase, BODY_PERIOD) != SUPPORT_PHASE) {
             return;
         }
-        int[] range = edgeProjectionRange(seg, prev, next);
+        int[] range = BridgeCrossSection.projectionRange(seg, prev, next);
         BlockState verticalSupport = withAxis(support, Direction.Axis.Y);
         for (BlockPos pos : seg.positions()) {
             if (!context.writes(pos)) continue;
-            int slot = widthSlot(edgeProjection(pos, prev, next), range);
+            int slot = widthSlot(BridgeCrossSection.projection(pos, prev, next), range);
             if (slot != 1 && slot != 4) {
                 continue;
             }
@@ -532,11 +536,7 @@ public final class BridgeBuilder {
     }
 
     static int widthSlot(int projection, int[] range) {
-        if (range[0] >= range[1]) {
-            return 3;
-        }
-        double normalized = (projection - range[0]) / (double) (range[1] - range[0]);
-        return Math.max(0, Math.min(6, (int) Math.round(normalized * 6.0)));
+        return BridgeCrossSection.widthSlot(projection, range);
     }
 
     private static boolean isWallOwned(BlockPos pos) {
@@ -591,12 +591,14 @@ public final class BridgeBuilder {
             int fromY,
             int maxHeight,
             int pierWidth,
-            BlockState pier
+            BlockState pier,
+            BridgeSegmentPlanner.Context context
     ) {
         int minY = world.getMinBuildHeight();
         int half = Math.max(0, pierWidth - 1);
         for (int dx = -half; dx <= half; dx++) {
             for (int dz = -half; dz <= half; dz++) {
+                if (!context.writes(new BlockPos(x + dx, fromY, z + dz))) continue;
                 int y = fromY;
                 int placed = 0;
                 while (y >= minY && placed < maxHeight) {
@@ -614,29 +616,6 @@ public final class BridgeBuilder {
                 }
             }
         }
-    }
-
-    private static int[] edgeProjectionRange(RoadSegmentPlacement seg, BlockPos prev, BlockPos next) {
-        int min = Integer.MAX_VALUE;
-        int max = Integer.MIN_VALUE;
-        for (BlockPos pos : seg.positions()) {
-            int projection = edgeProjection(pos, prev, next);
-            min = Math.min(min, projection);
-            max = Math.max(max, projection);
-        }
-        return new int[]{min, max};
-    }
-
-    private static int edgeProjection(BlockPos pos, BlockPos prev, BlockPos next) {
-        // 使用道路真实单位法向并放大256倍保留定点精度，避免斜路统一按四十五度错分宽度槽位。
-
-        double dx = next.getX() - prev.getX();
-        double dz = next.getZ() - prev.getZ();
-        double len = Math.sqrt(dx * dx + dz * dz);
-        if (len < 1e-6) return 0;
-        double normalX = -dz / len;
-        double normalZ = dx / len;
-        return (int) Math.round((pos.getX() * normalX + pos.getZ() * normalZ) * 256.0);
     }
 
     private static BlockState withAxis(BlockState state, Direction.Axis axis) {
