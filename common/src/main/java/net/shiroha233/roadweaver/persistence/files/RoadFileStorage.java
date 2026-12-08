@@ -144,6 +144,12 @@ public final class RoadFileStorage {
         return isOverworld(level) ? store(level).commitJunction(expectedDonor, donor, secondary) : RoadChunkChanges.EMPTY;
     }
 
+    public static RoadChunkChanges commitJunction(ServerLevel level, RoadData expectedDonor,
+            RoadData expectedSecondary, RoadData donor, RoadData secondary) {
+        return isOverworld(level) ? store(level).commitJunction(expectedDonor, expectedSecondary, donor, secondary)
+                : RoadChunkChanges.EMPTY;
+    }
+
     public static boolean hasAnyRoad(ServerLevel level) {
         return isOverworld(level) && store(level).hasAnyRoad();
     }

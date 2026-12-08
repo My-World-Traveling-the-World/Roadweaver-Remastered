@@ -1,11 +1,6 @@
-/* 文件职责：把后建的路接到先建好的路上 —— 且**绝不修改先建的那条**。
- *
- * 「只连不改」是硬约束：先建的路可能已经有玩家建筑贴边、已经有存档引用，
- * 事后改它的段序列会让已有存档的落盘数据和新数据打架。
- */
+/* 文件职责：道路吸附和借道几何操作；存量道路的校验及主次路共同提交交给专用协调器。 */
 package net.shiroha233.roadweaver.postprocess;
 
-import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -13,11 +8,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.map.MapPatchService;
-import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
-import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import org.slf4j.Logger;
@@ -50,7 +41,7 @@ public final class RoadSnapService {
     static final int GRID_SHIFT = RoadConstants.ROAD_SNAP_GRID_SHIFT;
     static final int GRID_CELL_SIZE = 1 << GRID_SHIFT;
     static final int GRID_SEARCH_RADIUS = Math.max(1,
-            (SNAP_THRESHOLD + GRID_CELL_SIZE - 1) / GRID_CELL_SIZE);
+            (Math.max(SNAP_THRESHOLD, SPLIT_THRESHOLD) + GRID_CELL_SIZE - 1) / GRID_CELL_SIZE);
     static final int ENDPOINT_RUN_MAX_OFFSET = 12;
     static final int MAX_TARGET_INDEX_STEP = 4;
     static final int MAX_REPEATED_TARGETS = 2;
@@ -159,157 +150,18 @@ public final class RoadSnapService {
     }
 
     static void snapRoadList(ServerLevel level, List<RoadData> roads) {
-        long snapStartedAt = System.nanoTime();
-        long[] fingerprints = new long[roads.size()];
-        for (int i = 0; i < roads.size(); i++) {
-            fingerprints[i] = RoadShardStorage.computeFingerprint(roads.get(i));
-        }
-        RoadBounds[] bounds = new RoadBounds[roads.size()];
-        for (int i = 0; i < roads.size(); i++) {
-            bounds[i] = roadBounds(roads.get(i));
-        }
-
-        boolean[] modified = new boolean[roads.size()];
-        RoadData[] current = roads.toArray(new RoadData[0]);
-
-        // 按存储顺序确定所有权，后路缩短接向前路。
-
-        for (int primaryIdx = 0; primaryIdx < current.length; primaryIdx++) {
-            RoadData primary = current[primaryIdx];
-            if (!isUsable(primary)) continue;
-
-            for (int secondaryIdx = primaryIdx + 1; secondaryIdx < current.length; secondaryIdx++) {
-                RoadData originalSecondary = current[secondaryIdx];
-                if (!isUsable(originalSecondary)) continue;
-                // 包围盒距离已排除共用可能时，跳过昂贵的格点匹配与道路终验。
-
-                if (bounds[primaryIdx] != null && bounds[secondaryIdx] != null
-                        && bounds[primaryIdx].gap(bounds[secondaryIdx]) > SPATIAL_REJECT_MARGIN) {
-                    continue;
-                }
-
-                RoadData connected = connectSecondaryToPrimary(primary, originalSecondary);
-                if (connected == null) continue;
-
-                RoadData existingBest = current[secondaryIdx];
-                // 已存道路具有长共用段时，不因第一次扫描就替换成更短的单端接点方案。
-
-                if (!preferReuseCandidate(connected, existingBest)) continue;
-
-                RoadData loweredPrimary = lowerPrimaryTunnelGradeAtJunction(primary, connected);
-                if (loweredPrimary != primary) {
-                    current[primaryIdx] = loweredPrimary;
-                    modified[primaryIdx] = true;
-                    primary = loweredPrimary;
-                }
-                current[secondaryIdx] = connected;
-                modified[secondaryIdx] = true;
-            }
-        }
-
-        List<RoadReplacement> replacements = new ArrayList<>();
-        TerrainSamplingCache refinementCache = null;
-        net.shiroha233.roadweaver.compat.StreamsReflowingCompat.SamplingSession streams =
-                net.shiroha233.roadweaver.compat.StreamsReflowingCompat.openSession(level);
-        try {
-            for (int i = 0; i < current.length; i++) {
-                if (!modified[i]) continue;
-                if (refinementCache == null) refinementCache = new TerrainSamplingCache();
-                current[i] = enforceNetworkReuseConstructionOwnership(
-                        PathSpanExtractor.refineRoadTunnels(current[i], level, refinementCache));
-                net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator.ValidationResult
-                        waterValidation =
-                        net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator.validate(
-                                level, current[i], refinementCache, streams);
-                if (!waterValidation.safe()) {
-                    var collision = waterValidation.collision();
-                    // 0.8.322：循环标记保护缺口（旧实现只标一格，多个水洼时整条路仍被丢弃）。
-                    // lambda 只能捕获 effectively-final 变量，这里先取一个局部副本。
-                    final TerrainSamplingCache validationCache = refinementCache;
-                    RoadData gapped = collision != null
-                            && "ordinary_construction_in_water".equals(waterValidation.reason())
-                            ? net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator
-                                    .retainProtectedGaps(current[i],
-                                            net.shiroha233.roadweaver.pathlogic.validation
-                                                    .FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
-                                            candidate -> net.shiroha233.roadweaver.pathlogic.validation
-                                                    .FinalRoadWaterValidator.validate(
-                                                            level, candidate, validationCache, streams))
-                            : null;
-                    if (gapped == null) {
-                        LOGGER.warn("【加载后道路吸附导致入水，撤销改写】 " + "RoadWeaver discarded underwater post-load road snap owners={} -> {} "
-                                + "reason={} collision={}",
-                                current[i].ownerA2dKey(), current[i].ownerB2dKey(),
-                                waterValidation.reason(), waterValidation.collision());
-                        continue;
-                    }
-                    current[i] = gapped;
-                    LOGGER.warn("【加载后道路吸附保留河流保护缺口】 " + "RoadWeaver retained post-load river protection gaps owners={} -> {} "
-                                    + "firstSegment={} pos={}", current[i].ownerA2dKey(), current[i].ownerB2dKey(),
-                            collision.segmentIndex(), collision.position());
-                }
-                net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator.ValidationResult
-                        structureValidation;
-                try {
-                    structureValidation =
-                            net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator.validate(
-                                    level, current[i], refinementCache, streams);
-                } catch (net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException unavailable) {
-                    LOGGER.warn("【精确结构快照不可用，跳过加载后道路吸附】 " + "RoadWeaver skipped post-load road snap because its exact structure snapshot is unavailable "
-                                    + "owners={} -> {} reason={}",
-                            current[i].ownerA2dKey(), current[i].ownerB2dKey(), unavailable.getMessage());
-                    continue;
-                }
-                if (!structureValidation.safe()) {
-                    LOGGER.warn("【加载后道路吸附不安全，撤销改写】 " + "RoadWeaver discarded unsafe post-load road snap owners={} -> {} collision={}",
-                            current[i].ownerA2dKey(), current[i].ownerB2dKey(),
-                            structureValidation.collision());
-                    continue;
-                }
-                replacements.add(new RoadReplacement(fingerprints[i], current[i]));
-            }
-        } finally {
-            if (refinementCache != null) refinementCache.clear();
-        }
-        if (replacements.isEmpty()) {
-            logSnapTiming(roads.size(), 0, (System.nanoTime() - snapStartedAt) / 1_000_000L);
-            return;
-        }
-
-        try {
-            RoadShardStorage.replaceRoads(level, replacements);
-            if (RoadLifecycle.allowsWrites()) {
-                MapPatchService.publishRoads(level, replacements.stream()
-                        .map(RoadReplacement::newRoad)
-                        .toList());
-            }
-        } catch (Exception e) {
-            LOGGER.error("【直接道路路口持久化失败】 " + "RoadWeaver failed to persist direct road junctions", e);
-        }
-        logSnapTiming(roads.size(), replacements.size(), (System.nanoTime() - snapStartedAt) / 1_000_000L);
+        net.shiroha233.roadweaver.pathlogic.junction.StoredRoadJunctionCoordinator.reconcile(level, roads);
     }
 
-    /** 每条路完成都会协调，只有慢过程升INFO以控制日志量。 */
-    static void logSnapTiming(int roads, int replaced, long elapsedMs) {
-        if (elapsedMs < SNAP_TIMING_LOG_MS) {
-            LOGGER.debug("【已存道路协调数量与耗时】 " + "RoadWeaver saved-road reconciliation roads={} replaced={} elapsedMs={}",
-                    roads, replaced, elapsedMs);
-            return;
-        }
-        LOGGER.info("【已存道路协调数量与耗时】 " + "RoadWeaver saved-road reconciliation roads={} replaced={} elapsedMs={}",
-                roads, replaced, elapsedMs);
-    }
-
-    /** 只有能证明安全直连时返回次路替换；不安全返回无候选，不先修改主路。 */
-    static void smoothTunnelBoundary(List<Integer> targetY, RoadData road,
-                                             int boundary, int direction,
-                                             int transitionSegments) {
+    /** 从已降高的洞内接点向外平缓接回，离开洞段即停止。 */
+    static void smoothTunnelBoundary(List<Integer> targetY, RoadData road, int boundary, int direction,
+            int transitionSegments) {
         if (boundary < 0 || boundary >= targetY.size()) return;
         int previous = boundary;
         for (int distance = 1, index = boundary + direction;
-             distance <= Math.max(JUNCTION_ANCHOR_SEGMENTS, transitionSegments)
-                     && index >= 0 && index < targetY.size();
-             distance++, index += direction) {
+                distance <= Math.max(JUNCTION_ANCHOR_SEGMENTS, transitionSegments)
+                        && index >= 0 && index < targetY.size();
+                distance++, index += direction) {
             if (!isIndexInSpan(road, index, SpanType.TUNNEL)) break;
             int current = targetY.get(index);
             int previousValue = targetY.get(previous);
@@ -319,7 +171,7 @@ public final class RoadSnapService {
         }
     }
 
-    static boolean preferReuseCandidate(RoadData candidate, RoadData existing) {
+    public static boolean preferReuseCandidate(RoadData candidate, RoadData existing) {
         if (candidate == null) return false;
         if (existing == null) return true;
         int candidateReuse = networkReuseStationCount(candidate);
@@ -774,8 +626,8 @@ public final class RoadSnapService {
             if (clippedStart == null || clippedEnd == null) continue;
             boolean duplicate = target.stream().anyMatch(existing -> existing != null
                     && existing.type() == span.type()
-                    && xzKey(existing.start()) == clippedStart.asLong()
-                    && xzKey(existing.end()) == clippedEnd.asLong());
+                    && xzKey(existing.start()) == xzKey(clippedStart)
+                    && xzKey(existing.end()) == xzKey(clippedEnd));
             if (!duplicate) target.add(new RoadSpan(clippedStart, clippedEnd, span.type()));
         }
     }

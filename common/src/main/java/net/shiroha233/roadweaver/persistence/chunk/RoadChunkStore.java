@@ -240,6 +240,12 @@ public final class RoadChunkStore implements AutoCloseable {
 
     /** 核对主路快照后一次发布主次路，重试不能覆盖其它任务刚提交的主路。 */
     public RoadChunkChanges commitJunction(RoadData expectedDonor, RoadData donor, RoadData secondary) {
+        return commitJunction(expectedDonor, null, donor, secondary);
+    }
+
+    /** 存量路协调同时核对主次路旧版本，任何一方已被改写都不提交。 */
+    public RoadChunkChanges commitJunction(RoadData expectedDonor, RoadData expectedSecondary,
+            RoadData donor, RoadData secondary) {
         mutationLock.lock();
         try {
             ensureLoadedLocked();
@@ -248,8 +254,13 @@ public final class RoadChunkStore implements AutoCloseable {
             if (current == null || !current.road().equals(expectedDonor)
                     || !isValidRoad(donor) || !isValidRoad(secondary)) return RoadChunkChanges.EMPTY;
             long secondaryKey = RoadFingerprint.compute(secondary);
+            long previousSecondaryKey = expectedSecondary == null ? secondaryKey : RoadFingerprint.compute(expectedSecondary);
+            if (expectedSecondary != null) {
+                var currentSecondary = snapshot.get().entries().get(previousSecondaryKey);
+                if (currentSecondary == null || !currentSecondary.road().equals(expectedSecondary)) return RoadChunkChanges.EMPTY;
+            }
             var changes = replaceRoads(List.of(new RoadReplacement(donorKey, donor),
-                    new RoadReplacement(secondaryKey, secondary)));
+                    new RoadReplacement(previousSecondaryKey, secondary)));
             var published = snapshot.get().entries().get(secondaryKey);
             var publishedDonor = snapshot.get().entries().get(RoadFingerprint.compute(donor));
             if (published == null || !published.road().equals(secondary)
@@ -367,7 +378,7 @@ public final class RoadChunkStore implements AutoCloseable {
             LinkedHashMap<Long, RoadSnapshot.Entry> entries = new LinkedHashMap<>(previous.entries());
             entries.remove(fingerprint);
             return publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration, old.footprint().chunkKeys(),
-                    Set.of(), Set.of(), Set.of())
+                    Set.of(fingerprint), Set.of(), new LinkedHashSet<>())
                     ? old.footprint().worldChunkKeys() : Set.of();
         } finally {
             mutationLock.unlock();
@@ -384,9 +395,14 @@ public final class RoadChunkStore implements AutoCloseable {
         try {
             ensureLoadedLocked();
             FileStorageIO.deleteTree(root, LOGGER, "清理道路 ChunkPos 分片失败");
+            if (!Files.notExists(root)) throw new java.io.UncheckedIOException(
+                    new IOException("道路目录未清理完成，保留当前内存视图 " + root));
             snapshot.set(RoadSnapshot.empty());
             generation = 0L;
             loaded = true;
+            readOnlyDegraded = false;
+            metadataRepairPending = false;
+            pendingShardRepair = null;
         } finally {
             mutationLock.unlock();
         }

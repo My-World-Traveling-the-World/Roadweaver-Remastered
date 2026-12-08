@@ -237,9 +237,9 @@ public final class RoadOverlapTruncator {
                 continue;
             }
 
+            if (sameColumn(mergePoint, connection.from()) || sameColumn(mergePoint, connection.to())) continue;
             if (mergeFrom) {
                 if (path.size() < MIN_KEPT_STATIONS) continue;
-                if (sameColumn(mergePoint, connection.from())) continue;
                 StructureConnection merged = new StructureConnection(mergePoint, connection.to());
                 replaced.put(connection, merged);
                 LOGGER.info("【村庄路网已接入共用主干】 " + "RoadWeaver village merge: {} -> {} becomes {} -> {} "
@@ -248,7 +248,6 @@ public final class RoadOverlapTruncator {
                         mergePoint, connection.from(), trunk.from(), trunk.to(), trunkPath.size());
             } else {
                 if (path.size() < MIN_KEPT_STATIONS) continue;
-                if (sameColumn(mergePoint, connection.to())) continue;
                 StructureConnection merged = new StructureConnection(connection.from(), mergePoint);
                 replaced.put(connection, merged);
                 LOGGER.info("【村庄路网已接入共用主干】 " + "RoadWeaver village merge: {} -> {} becomes {} -> {} "

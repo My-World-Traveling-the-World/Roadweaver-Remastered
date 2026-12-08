@@ -36,11 +36,89 @@ import net.shiroha233.roadweaver.route.RouteStatus;
 import net.shiroha233.roadweaver.route.RouteStorage;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
 import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
+import net.shiroha233.roadweaver.structures.precompute.PendingStructureStorage;
+import net.shiroha233.roadweaver.structures.precompute.PendingRoadsideVillageStorage;
+import net.shiroha233.roadweaver.structures.precompute.PendingRoadsideVillage;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RoadCommitReplayTest {
+    @Test void pendingRoadsideContentBelongsToItsWorld(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root.resolve("first"), first -> {
+            var chunk = new ChunkPos(3, -7);
+            var village = pendingVillage(chunk);
+            PendingStructureStorage.addPendingStructure(first, village.structureId(),
+                    chunk.getMiddleBlockPosition(64), Rotation.NONE, 3, 4, 3);
+            assertTrue(PendingRoadsideVillageStorage.addPendingVillage(first, village));
+            inTemporaryWorld(root.resolve("second"), second -> {
+                assertFalse(PendingStructureStorage.hasPendingStructures(second, chunk));
+                assertTrue(PendingRoadsideVillageStorage.getPendingVillages(second, chunk).isEmpty());
+                PendingStructureStorage.markAsInjected(second, chunk);
+                PendingRoadsideVillageStorage.markAsInjected(second, chunk);
+                assertTrue(PendingStructureStorage.hasPendingStructures(first, chunk));
+                assertEquals(List.of(village), PendingRoadsideVillageStorage.getPendingVillages(first, chunk));
+            });
+        });
+    }
+
+    @Test void failedPendingVillageWriteDoesNotConsumePlacementAndCanBeRetried(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var chunk = new ChunkPos(3, -7);
+            var village = pendingVillage(chunk);
+            var directory = FileStoragePathResolver.categoryRoot(level, "pending_roadside_content").resolve("villages");
+            Files.createDirectories(directory.getParent());
+            Files.writeString(directory, "blocked");
+            assertThrows(java.io.UncheckedIOException.class,
+                    () -> PendingRoadsideVillageStorage.addPendingVillage(level, village));
+            assertTrue(PendingRoadsideVillageStorage.getPendingVillages(level, chunk).isEmpty());
+            Files.delete(directory);
+            assertTrue(PendingRoadsideVillageStorage.addPendingVillage(level, village));
+            assertFalse(PendingRoadsideVillageStorage.addPendingVillage(level, village));
+            PendingRoadsideVillageStorage.clear(level);
+            assertEquals(List.of(village), PendingRoadsideVillageStorage.getPendingVillages(level, chunk));
+        });
+    }
+
+    private static PendingRoadsideVillage pendingVillage(ChunkPos chunk) {
+        var id = ResourceLocation.fromNamespaceAndPath("roadweaver", "test_pending");
+        return new PendingRoadsideVillage(id, id, chunk, 0, 10, id, 1,
+                new BoundingBox(48, 60, -112, 56, 70, -104), List.of());
+    }
+
+    @Test void removingAndReaddingTheSameRoadRevokesTheOldConstructionLedger(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var road = road(false);
+            long fingerprint = RoadShardStorage.computeFingerprint(road);
+            var chunks = RoadShardStorage.addRoads(level, List.of(road));
+            for (long key : chunks) RoadConstructionLedger.markComplete(level, new ChunkPos(key), fingerprint);
+            RoadConstructionLedger.flush(level);
+            RoadShardStorage.deleteRoad(level, fingerprint);
+            RoadShardStorage.addRoads(level, List.of(road));
+            for (long key : chunks) assertFalse(RoadConstructionLedger.isSettled(level, new ChunkPos(key), fingerprint));
+        });
+    }
+
+    @Test void storedJunctionRejectsAChangedSecondaryWithoutTouchingItsDonor(@TempDir Path root) {
+        var donor = road(false, -8);
+        var branchBase = road(false, 40);
+        var branch = new RoadData(3, 1, List.of(), List.of(), branchBase.roadSegmentList(), List.of(), branchBase.targetY(), 31, 32);
+        var lowered = new RoadData(3, 1, List.of(), List.of(), donor.roadSegmentList(), List.of(),
+                Collections.nCopies(donor.targetY().size(), 63), 11, 20);
+        var newer = new RoadData(3, 1, List.of(), List.of(), branch.roadSegmentList(), List.of(),
+                Collections.nCopies(branch.targetY().size(), 65), 31, 32);
+        try (var store = new RoadChunkStore(root)) {
+            store.addRoads(List.of(donor, branch));
+            store.replaceRoads(List.of(new RoadReplacement(RoadShardStorage.computeFingerprint(branch), newer)));
+            assertTrue(store.commitJunction(donor, branch, lowered, branch).acceptedRoads().isEmpty());
+            assertTrue(store.storedEntries().stream().anyMatch(entry -> entry.road().equals(donor)));
+            assertTrue(store.storedEntries().stream().anyMatch(entry -> entry.road().equals(newer)));
+            assertFalse(store.storedEntries().stream().anyMatch(entry -> entry.road().equals(lowered)));
+        }
+    }
     @Test
     void newRoadQueuesEveryAffectedChunkBeyondTheFirstEight(@TempDir Path root) throws Exception {
         inTemporaryWorld(root, level -> {
@@ -791,6 +869,8 @@ class RoadCommitReplayTest {
             try {
                 check.run(level);
             } finally {
+                PendingStructureStorage.clear(level);
+                PendingRoadsideVillageStorage.clear(level);
                 RouteBuildRegistry.onWorldLeave(level);
                 PlannedPathCache.clear(level);
                 TerrainSamplingSessions.clear(level);

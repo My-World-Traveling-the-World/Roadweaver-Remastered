@@ -82,18 +82,26 @@ public final class PendingRoadsideContentFileStorage {
     }
 
     private static <T> T read(ServerLevel level, String kind, long chunkKey, Class<T> type) {
-        Path path = path(level, kind, chunkKey);
-        if (!Files.isRegularFile(path)) return null;
+        return read(path(level, kind, chunkKey), type);
+    }
+
+    static <T> T read(Path path, Class<T> type) {
+        if (Files.notExists(path)) return null;
         try {
             return GSON.fromJson(Files.readString(path, StandardCharsets.UTF_8), type);
-        } catch (Exception failure) {
+        } catch (IOException failure) {
+            throw new java.io.UncheckedIOException("路边待办暂时读取失败，保留文件等待重试 " + path, failure);
+        } catch (com.google.gson.JsonParseException failure) {
             FileStorageIO.quarantineCorrupt(path, LOGGER, "Quarantined corrupt pending roadside content");
             return null;
         }
     }
 
     private static void writeOrDelete(ServerLevel level, String kind, long chunkKey, Object rows) {
-        Path path = path(level, kind, chunkKey);
+        writeOrDelete(path(level, kind, chunkKey), rows);
+    }
+
+    static void writeOrDelete(Path path, Object rows) {
         int count = rows instanceof Object[] array ? array.length : 0;
         try {
             if (count == 0) {
@@ -102,7 +110,7 @@ public final class PendingRoadsideContentFileStorage {
                 FileStorageIO.writeStringAtomic(path, GSON.toJson(rows));
             }
         } catch (IOException failure) {
-            LOGGER.warn("【沿路内容待办持久化失败】 " + "Could not persist pending roadside content kind={} chunk={}", kind, chunkKey, failure);
+            throw new java.io.UncheckedIOException("路边待办写入失败，调用方保留原状态 " + path, failure);
         }
     }
 

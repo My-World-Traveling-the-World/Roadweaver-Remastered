@@ -401,10 +401,11 @@ public final class IdleRoadGenerationService {
         ThreadPoolManager.resetThrottle();
         try {
             if (runtimePausedForDimension) return;
-            if (Thread.currentThread().isInterrupted()) return;
-            if (!ThreadPoolManager.isEpoch(epoch)) return;
+            ThreadPoolManager.requireCurrentEpoch(epoch);
 
-            RoadGenerationService.GenerationResult result = RoadGenerationService.generateTaskResult(level, task);
+            var attempt = RoadGenerationService.generateRuntimeAttempt(level, task);
+            ThreadPoolManager.requireCurrentEpoch(epoch);
+            RoadGenerationService.GenerationResult result = attempt.result();
             StructureConnection effective = result.effectiveConnection() == null ? task : result.effectiveConnection();
             ConnectionStatus st = result.finalStatus();
             if (ConnectionDeletionService.shouldAbort(level, task)) {
@@ -418,9 +419,14 @@ public final class IdleRoadGenerationService {
                 }
                 updateGenerationResult(level, task, effective, st,
                         ConnectionStatus.GENERATING, ConnectionStatus.PLANNED);
+                if (attempt.supplementalConnection() != null)
+                    RoadGenerationService.addCompletedSupplementalConnection(level, attempt.supplementalConnection());
+                if (st == ConnectionStatus.COMPLETED || st == ConnectionStatus.PROTECTED_GAP)
+                    RoadGenerationService.reconcileSavedRoadsAndBackfill(level, attempt, epoch);
                 removeOwnership(level, key);
             });
         } catch (Throwable t) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             if (ConnectionDeletionService.shouldAbort(level, task)) {
                 executeOnMain(level, epoch, () -> removeOwnership(level, key));
                 return;
@@ -435,6 +441,7 @@ public final class IdleRoadGenerationService {
                 removeOwnership(level, key);
             });
         } finally {
+            IN_FLIGHT.remove(key);
             try {
                 ThreadPoolManager.throttle(duty);
             } catch (Throwable ignored) {}
@@ -477,41 +484,25 @@ public final class IdleRoadGenerationService {
         if (owned.isEmpty()) return null;
         ConcurrentHashMap<PlannedPathKey, Boolean> inFlight = IN_FLIGHT;
 
-        ConcurrentHashMap<UUID, IdleWindow> perLevel = WINDOWS;
-        if (perLevel.isEmpty()) return null;
+        if (WINDOWS.isEmpty()) return null;
 
         StructureConnection best = null;
         long bestDist = Long.MAX_VALUE;
 
-        for (Map.Entry<UUID, IdleWindow> windowEntry : perLevel.entrySet()) {
-            IdleWindow w = windowEntry.getValue();
-            if (w == null) continue;
-            int wcCx = w.centerChunkX;
-            int wcCz = w.centerChunkZ;
-            int wRadius = w.radiusChunks;
-
-            for (StructureConnection c : conns) {
-                if (c == null || c.status() != ConnectionStatus.PLANNED) continue;
-                if (RoadPlanningReadinessIndex.shouldReserveForCoordinator(level, c)) {
-                    owned.remove(PlannedPathKey.of(c));
-                    continue;
-                }
-                PlannedPathKey key = PlannedPathKey.of(c);
-                if (!owned.containsKey(key)) continue;
-                int mx = (c.from().getX() + c.to().getX()) >> 1;
-                int mz = (c.from().getZ() + c.to().getZ()) >> 1;
-                int mcx = mx >> 4;
-                int mcz = mz >> 4;
-                if (Math.abs(mcx - wcCx) > wRadius || Math.abs(mcz - wcCz) > wRadius) {
-                    owned.remove(key);
-                    continue;
-                }
-                if (inFlight.containsKey(key)) continue;
-                long d = playerDistance2(c, players);
-                if (d < bestDist) {
-                    bestDist = d;
-                    best = c;
-                }
+        for (StructureConnection c : conns) {
+            if (c == null || c.status() != ConnectionStatus.PLANNED) continue;
+            PlannedPathKey key = PlannedPathKey.of(c);
+            if (!owned.containsKey(key)) continue;
+            // 归属取所有玩家窗口的并集，某位玩家离开不会撤销其他玩家仍覆盖的道路。
+            if (RoadPlanningReadinessIndex.shouldReserveForCoordinator(level, c) || !isInsideAnyWindow(level, c)) {
+                owned.remove(key);
+                continue;
+            }
+            if (inFlight.containsKey(key)) continue;
+            long d = playerDistance2(c, players);
+            if (d < bestDist) {
+                bestDist = d;
+                best = c;
             }
         }
         return best;

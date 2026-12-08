@@ -237,9 +237,14 @@ public final class RoadGenerationService {
 
     /** 返回有效连接及道路供调用方持久化；失败后仍可尝试已有路短接，不应把禁用的拓扑换点描述为默认必走。 */
     public static GenerationResult generateTaskResult(ServerLevel level, StructureConnection conn) {
+        return generateRuntimeAttempt(level, conn).result();
+    }
+
+    /** 自动运行期和闲时共用完整结果，保留实际接入连接及候补边。 */
+    static GenerationAttempt generateRuntimeAttempt(ServerLevel level, StructureConnection conn) {
         GenerationAttempt attempt = generateTaskWithFallback(level, conn, true);
         if (attempt.outcome().success()) {
-            return new GenerationResult(true, attempt.connection(), attempt.outcome().road());
+            return attempt;
         }
         // 0.9.079：A* 彻底失败后，尝试把端点就近改接到「已有道路」上再生成一次。
         //
@@ -249,9 +254,9 @@ public final class RoadGenerationService {
         // 改接只缩短候选，仍须完整生成与校验；失败保留原始失败结果。
         GenerationAttempt attached = tryAttachAndRegenerate(level, conn, true);
         if (attached != null) {
-            return new GenerationResult(true, attached.connection(), attached.outcome().road());
+            return attached;
         }
-        return new GenerationResult(false, attempt.connection(), attempt.outcome().road());
+        return attempt;
     }
 
     /** 一次生成结果区分失败、无需新路的成功和产生道路的成功，避免空道路被统一解释为失败。 */
@@ -280,6 +285,10 @@ public final class RoadGenerationService {
                                      StructureConnection supplementalConnection) {
         GenerationAttempt(StructureConnection connection, GenerationOutcome outcome) {
             this(connection, outcome, null);
+        }
+
+        GenerationResult result() {
+            return new GenerationResult(outcome.success(), connection, outcome.road());
         }
     }
 

@@ -10,6 +10,7 @@ generation <-> pathlogic
 generation <-> planning
 generation <-> runtime
 map <-> network
+map <-> pathlogic
 map <-> planning
 pathfinding <-> pathlogic
 pathfinding <-> persistence

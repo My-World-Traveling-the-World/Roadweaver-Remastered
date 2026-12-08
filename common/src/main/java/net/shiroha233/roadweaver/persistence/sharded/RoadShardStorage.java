@@ -39,6 +39,15 @@ public final class RoadShardStorage {
         return committed.acceptedRoads().contains(computeFingerprint(secondary));
     }
 
+    /** 已存主次路的快照须同时匹配，防止协调结果覆盖玩家删除或并发补建缺口。 */
+    public static boolean commitJunction(ServerLevel level, RoadData expectedDonor, RoadData expectedSecondary,
+            RoadData donor, RoadData secondary) {
+        if (!RoadLifecycle.allowsWrites() || !isOverworld(level)) return false;
+        var committed = RoadFileStorage.commitJunction(level, expectedDonor, expectedSecondary, donor, secondary);
+        refreshConstruction(level, committed.changed(), committed.reopened());
+        return committed.acceptedRoads().contains(computeFingerprint(secondary));
+    }
+
     /** 返回本次真正接受的道路指纹及区块变化，调用方据此发布连接状态。 */
     public static RoadChunkChanges addRoadsDetailed(
             ServerLevel level, Collection<RoadData> roads) {

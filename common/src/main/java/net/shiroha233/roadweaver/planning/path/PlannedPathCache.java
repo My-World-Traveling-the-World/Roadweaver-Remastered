@@ -86,25 +86,27 @@ public final class PlannedPathCache {
                                           Entry entry,
                                           Object dimensionIdForLog) {
         PENDING_WRITES.incrementAndGet();
-        writeExecutor().execute(() -> {
-            try {
-                // 同键的登记、写盘与删除共用映射锁；迟到的旧任务只认自己发布的那份条目。
-                memory.computeIfPresent(key, (ignored, current) -> {
-                    if (current != entry) return current;
-                    try {
+        try {
+            writeExecutor().execute(() -> {
+                try {
+                    PlannedPathIo.locked(store, key, () -> {
+                        if (memory.get(key) != entry) return null;
                         store.save(key, entry.fingerprint(), entry.path());
-                    } catch (IOException failure) {
-                        LOGGER.warn("持久化待生成路径失败 dimension={} key={}", dimensionIdForLog, key, failure);
-                    }
-                    return current;
-                });
-            } catch (RuntimeException failure) {
-                TaskFailures.rethrowIfCancelledOrFatal(failure);
-                LOGGER.warn("持久化待生成路径异常 dimension={} key={}", dimensionIdForLog, key, failure);
-            } finally {
-                PENDING_WRITES.decrementAndGet();
-            }
-        });
+                        return null;
+                    });
+                } catch (IOException failure) {
+                    LOGGER.warn("持久化待生成路径失败 dimension={} key={}", dimensionIdForLog, key, failure);
+                } catch (RuntimeException failure) {
+                    TaskFailures.rethrowIfCancelledOrFatal(failure);
+                    LOGGER.warn("持久化待生成路径异常 dimension={} key={}", dimensionIdForLog, key, failure);
+                } finally {
+                    PENDING_WRITES.decrementAndGet();
+                }
+            });
+        } catch (RuntimeException | Error rejected) {
+            PENDING_WRITES.decrementAndGet();
+            throw rejected;
+        }
     }
 
     private static final AtomicInteger PENDING_WRITES = new AtomicInteger();
@@ -169,16 +171,25 @@ public final class PlannedPathCache {
             return Optional.of(cached.path());
         }
         if (!persistent) return Optional.empty();
-        Entry loaded = memory.compute(key, (ignored, current) -> {
-            if (current != null && current.fingerprint().equals(fingerprint)) return current;
-            try {
-                return store(level).load(key, fingerprint).map(path -> new Entry(fingerprint, path)).orElse(null);
-            } catch (IOException failure) {
-                LOGGER.warn("读取待生成路径失败 dimension={} key={}", level.dimension().location(), key, failure);
-                return null;
-            }
-        });
-        return loaded == null ? Optional.empty() : Optional.of(loaded.path());
+        Entry loaded;
+        PlannedPathStore store = store(level);
+        try {
+            loaded = PlannedPathIo.locked(store, key, () -> {
+                Entry current = memory.get(key);
+                if (current != null && current.fingerprint().equals(fingerprint)) return current;
+                var candidate = store.load(key, fingerprint).map(path -> new Entry(fingerprint, path)).orElse(null);
+                // 读盘期间可发布新路径，旧读取只能替换自己看到的版本。
+                if (candidate != null) {
+                    if (current == null) memory.putIfAbsent(key, candidate);
+                    else memory.replace(key, current, candidate);
+                }
+                return memory.get(key);
+            });
+        } catch (IOException failure) {
+            LOGGER.warn("读取待生成路径失败 dimension={} key={}", level.dimension().location(), key, failure);
+            return Optional.empty();
+        }
+        return loaded == null || !loaded.fingerprint().equals(fingerprint) ? Optional.empty() : Optional.of(loaded.path());
     }
 
     public static void discard(ServerLevel level, StructureConnection connection) {
@@ -196,14 +207,15 @@ public final class PlannedPathCache {
 
     static void discardInternal(ConcurrentHashMap<PlannedPathKey, Entry> memory,
                                 PlannedPathStore store, PlannedPathKey key) {
-        memory.compute(key, (ignored, current) -> {
-            try {
+        try {
+            PlannedPathIo.locked(store, key, () -> {
+                memory.remove(key);
                 store.delete(key);
-            } catch (IOException failure) {
-                LOGGER.warn("删除待生成路径失败 key={}", key, failure);
-            }
-            return null;
-        });
+                return null;
+            });
+        } catch (IOException failure) {
+            LOGGER.warn("删除待生成路径失败 key={}", key, failure);
+        }
     }
 
     public static void clear(ServerLevel level) {

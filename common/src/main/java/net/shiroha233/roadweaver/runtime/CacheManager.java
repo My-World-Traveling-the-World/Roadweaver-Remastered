@@ -235,8 +235,8 @@ public final class CacheManager {
         }
 
         RoadSpatialIndex.clearCache(level);
-        PendingStructureStorage.clearAll();
-        PendingRoadsideVillageStorage.clearAll();
+        PendingStructureStorage.clear(level);
+        PendingRoadsideVillageStorage.clear(level);
         RoadsideStructureRegistry.clearCache();
         BridgeTemplateStructureRegistry.clearCache();
         SignTextService.onDimensionUnload(level);

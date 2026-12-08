@@ -22,9 +22,75 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** 通过可控写盘顺序验证规划缓存批写、更新与删除竞态。 */
 final class PlannedPathCacheBatchWriteTest {
+    @Test
+    void rejectedWriterSubmissionDoesNotLeakThePendingCount() throws Exception {
+        PlannedPathCache.clearAll();
+        var writerField = PlannedPathCache.class.getDeclaredField("WRITE_EXECUTOR");
+        var pendingField = PlannedPathCache.class.getDeclaredField("PENDING_WRITES");
+        writerField.setAccessible(true);
+        pendingField.setAccessible(true);
+        Object previous = writerField.get(null);
+        var pending = (AtomicInteger) pendingField.get(null);
+        int before = pending.get();
+        var rejected = java.util.concurrent.Executors.newSingleThreadExecutor();
+        rejected.shutdown();
+        try {
+            writerField.set(null, rejected);
+            var memory = new ConcurrentHashMap<PlannedPathKey, PlannedPathCache.Entry>();
+            var store = new RecordingStore(0, false, null);
+            assertThrows(java.util.concurrent.RejectedExecutionException.class, () ->
+                    PlannedPathCache.registerInternal(memory, store, "fp", Map.of(connection(9000), path(9000)), null));
+            assertEquals(before, pending.get());
+            assertEquals(path(9000), memory.get(PlannedPathKey.of(connection(9000))).path());
+        } finally {
+            writerField.set(null, previous);
+        }
+    }
+
+    @Test
+    void publishingANewVersionDoesNotWaitForTheOldFileWrite() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var disk = new ConcurrentHashMap<PlannedPathKey, List<BlockPos>>();
+        var memory = new ConcurrentHashMap<PlannedPathKey, PlannedPathCache.Entry>();
+        var connection = connection(5000);
+        var before = path(5000);
+        var after = path(5001);
+        PlannedPathStore store = new PlannedPathStore() {
+            public Optional<List<BlockPos>> load(PlannedPathKey key, String fingerprint) { return Optional.ofNullable(disk.get(key)); }
+            public void delete(PlannedPathKey key) { disk.remove(key); }
+            public void save(PlannedPathKey key, String fingerprint, List<BlockPos> path) throws IOException {
+                if (path.equals(before)) {
+                    entered.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new IOException("写盘夹具未释放");
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(interrupted);
+                    }
+                }
+                disk.put(key, path);
+            }
+        };
+        try {
+            PlannedPathCache.registerInternal(memory, store, "fp", Map.of(connection, before), null);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            var publication = java.util.concurrent.CompletableFuture.runAsync(() ->
+                    PlannedPathCache.registerInternal(memory, store, "fp", Map.of(connection, after), null));
+            publication.get(1, TimeUnit.SECONDS);
+            assertEquals(after, memory.get(PlannedPathKey.of(connection)).path());
+            release.countDown();
+            PlannedPathCache.clearAll();
+            assertEquals(after, disk.get(PlannedPathKey.of(connection)));
+        } finally {
+            release.countDown();
+        }
+    }
+
     @Test
     void queuedOldWritesCannotRestoreDiscardedPathsOrOverwriteNewerPaths() throws Exception {
         int workers = PlannedPathCache.writeExecutorCapacity();

@@ -45,8 +45,10 @@ public final class FilePlannedPathStore implements PlannedPathStore {
         Objects.requireNonNull(key, "key");
         Path file = fileFor(key);
         if (!Files.exists(file)) return Optional.empty();
+        // 文件占用等读取故障交给调用方重试，只有拿到字节后解析失败才隔离。
+        byte[] encoded = Files.readAllBytes(file);
         try {
-            StoredPath stored = decode(Files.readAllBytes(file));
+            StoredPath stored = decode(encoded);
             if (!key.equals(stored.key()) || !Objects.equals(normalize(fingerprint), stored.fingerprint())) {
                 return Optional.empty();
             }

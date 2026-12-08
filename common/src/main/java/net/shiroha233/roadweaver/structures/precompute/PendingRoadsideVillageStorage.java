@@ -12,7 +12,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 路边村庄待注入存储
@@ -21,14 +20,20 @@ public final class PendingRoadsideVillageStorage {
     private PendingRoadsideVillageStorage() {}
 
     private static final int MAX_INJECTED = 2048;
-    private static final Map<Long, List<PendingRoadsideVillage>> PENDING = new ConcurrentHashMap<>();
-    private static final Set<ResourceLocation> PLACED = createPlacementSet();
-    private static final Set<Long> INJECTED_CHUNKS = createLimitedChunkSet();
-    private static final Set<Long> LOADED_CHUNKS = ConcurrentHashMap.newKeySet();
-    private static final Object STORAGE_LOCK = new Object();
+    private static final Map<ServerLevel, WorldState> WORLDS = new java.util.WeakHashMap<>();
 
-    private static Set<ResourceLocation> createPlacementSet() {
-        return Collections.newSetFromMap(new ConcurrentHashMap<>());
+    /** 内存去重和注入记录只属于对应世界，所有字段在实例锁内访问。 */
+    private static final class WorldState {
+        final Map<Long, List<PendingRoadsideVillage>> pending = new java.util.HashMap<>();
+        final Set<Long> loaded = new java.util.HashSet<>();
+        final Set<Long> injected = createLimitedChunkSet();
+        final Set<ResourceLocation> placed = new java.util.HashSet<>();
+    }
+
+    private static WorldState state(ServerLevel level) {
+        synchronized (WORLDS) {
+            return WORLDS.computeIfAbsent(level, ignored -> new WorldState());
+        }
     }
 
     private static Set<Long> createLimitedChunkSet() {
@@ -47,14 +52,16 @@ public final class PendingRoadsideVillageStorage {
     public static boolean addPendingVillage(ServerLevel level, PendingRoadsideVillage village) {
         if (!isOverworld(level) || village == null || village.placementId() == null) return false;
         long chunkKey = village.chunkKey();
-        synchronized (STORAGE_LOCK) {
-            if (INJECTED_CHUNKS.contains(chunkKey)) return false;
-            ensureLoaded(level, chunkKey);
-            if (!PLACED.add(village.placementId())) return false;
-            List<PendingRoadsideVillage> villages =
-                    PENDING.computeIfAbsent(chunkKey, k -> Collections.synchronizedList(new ArrayList<>()));
+        WorldState state = state(level);
+        synchronized (state) {
+            if (state.injected.contains(chunkKey)) return false;
+            if (!ensureLoaded(level, chunkKey, state)) return false;
+            if (state.placed.contains(village.placementId())) return false;
+            var villages = new ArrayList<>(state.pending.getOrDefault(chunkKey, List.of()));
             villages.add(village);
             PendingRoadsideContentFileStorage.saveVillages(level, chunkKey, List.copyOf(villages));
+            state.pending.put(chunkKey, villages);
+            state.placed.add(village.placementId());
             return true;
         }
     }
@@ -63,10 +70,11 @@ public final class PendingRoadsideVillageStorage {
         if (!isOverworld(level) || chunkPos == null) return Collections.emptyList();
         long chunkKey = chunkPos.toLong();
 
-        synchronized (STORAGE_LOCK) {
-            if (INJECTED_CHUNKS.contains(chunkKey)) return Collections.emptyList();
-            ensureLoaded(level, chunkKey);
-            List<PendingRoadsideVillage> villages = PENDING.get(chunkKey);
+        WorldState state = state(level);
+        synchronized (state) {
+            if (state.injected.contains(chunkKey)) return Collections.emptyList();
+            if (!ensureLoaded(level, chunkKey, state)) return Collections.emptyList();
+            List<PendingRoadsideVillage> villages = state.pending.get(chunkKey);
             return villages == null ? Collections.emptyList() : new ArrayList<>(villages);
         }
     }
@@ -74,39 +82,45 @@ public final class PendingRoadsideVillageStorage {
     public static void markAsInjected(ServerLevel level, ChunkPos chunkPos) {
         if (!isOverworld(level) || chunkPos == null) return;
         long chunkKey = chunkPos.toLong();
-        synchronized (STORAGE_LOCK) {
-            INJECTED_CHUNKS.add(chunkKey);
-            List<PendingRoadsideVillage> removed = PENDING.remove(chunkKey);
-            if (removed != null) {
-                for (PendingRoadsideVillage village : removed) PLACED.remove(village.placementId());
-            }
-            LOADED_CHUNKS.add(chunkKey);
+        WorldState state = state(level);
+        synchronized (state) {
             PendingRoadsideContentFileStorage.saveVillages(level, chunkKey, List.of());
+            state.injected.add(chunkKey);
+            List<PendingRoadsideVillage> removed = state.pending.remove(chunkKey);
+            if (removed != null) {
+                for (PendingRoadsideVillage village : removed) state.placed.remove(village.placementId());
+            }
+            state.loaded.add(chunkKey);
         }
     }
 
+    public static void clear(ServerLevel level) {
+        synchronized (WORLDS) { WORLDS.remove(level); }
+    }
+
     public static void clearAll() {
-        synchronized (STORAGE_LOCK) {
-            PENDING.clear();
-            PLACED.clear();
-            INJECTED_CHUNKS.clear();
-            LOADED_CHUNKS.clear();
-        }
+        synchronized (WORLDS) { WORLDS.clear(); }
     }
 
     private static boolean isOverworld(ServerLevel level) {
         return level != null && Level.OVERWORLD.equals(level.dimension());
     }
 
-    private static void ensureLoaded(ServerLevel level, long chunkKey) {
-        if (!LOADED_CHUNKS.add(chunkKey)) return;
-        List<PendingRoadsideVillage> persisted =
-                PendingRoadsideContentFileStorage.loadVillages(level, chunkKey);
-        if (persisted.isEmpty()) return;
-        List<PendingRoadsideVillage> villages =
-                PENDING.computeIfAbsent(chunkKey, ignored -> Collections.synchronizedList(new ArrayList<>()));
-        for (PendingRoadsideVillage village : persisted) {
-            if (PLACED.add(village.placementId())) villages.add(village);
+    private static boolean ensureLoaded(ServerLevel level, long chunkKey, WorldState state) {
+        if (state.loaded.contains(chunkKey)) return true;
+        List<PendingRoadsideVillage> persisted;
+        try {
+            persisted = PendingRoadsideContentFileStorage.loadVillages(level, chunkKey);
+        } catch (java.io.UncheckedIOException failure) {
+            org.slf4j.LoggerFactory.getLogger("roadweaver").warn("【路边村庄待办读取失败，稍后重试】 chunk={}", chunkKey, failure);
+            return false;
         }
+        List<PendingRoadsideVillage> villages =
+                state.pending.computeIfAbsent(chunkKey, ignored -> new ArrayList<>());
+        for (PendingRoadsideVillage village : persisted) {
+            if (state.placed.add(village.placementId())) villages.add(village);
+        }
+        state.loaded.add(chunkKey);
+        return true;
     }
 }

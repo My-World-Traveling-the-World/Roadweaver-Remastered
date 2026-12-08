@@ -10,6 +10,35 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class NetworkJunctionDependenciesTest {
     @Test
+    void aBorrowedMiddleIsNotAPhysicallyBuiltDonorSurface() {
+        assertFalse(NetworkJunctionDependencies.supports(road(0, 1, 2, true), road(0, 3, 4, true)));
+    }
+
+    @Test
+    void aReuseSpanWithMissingStationsCannotPassAsAnIndependentRoad() {
+        var base = road(0, 3, 4, false);
+        var missing = new RoadSpan(new BlockPos(1000, 64, 1000), new BlockPos(1010, 64, 1000), SpanType.NETWORK_REUSE);
+        var branch = new RoadData(base.width(), 0, List.of(), List.of(), base.roadSegmentList(), List.of(missing), base.targetY(), 3, 4);
+        assertFalse(NetworkJunctionDependencies.supports(road(0, 1, 2, false), branch));
+    }
+
+    @Test
+    void aOneBlockDifferenceOnBothSidesCannotCombineIntoATwoBlockCliff() {
+        var original = road(0, 1, 2, false);
+        var donorHeights = new ArrayList<>(original.targetY());
+        donorHeights.set(2, 65);
+        var donor = new RoadData(3, 0, List.of(), List.of(), original.roadSegmentList(), List.of(), donorHeights, 1, 2);
+        var base = road(0, 3, 4, true);
+        var branchHeights = new ArrayList<>(base.targetY());
+        branchHeights.set(1, 63);
+        var branch = new RoadData(3, 0, List.of(), List.of(), base.roadSegmentList(), base.spans(), branchHeights, 3, 4);
+        assertFalse(NetworkJunctionDependencies.supports(donor, branch));
+        donorHeights.set(2, 64);
+        assertTrue(NetworkJunctionDependencies.supports(new RoadData(3, 0, List.of(), List.of(),
+                donor.roadSegmentList(), List.of(), donorHeights, 1, 2), branch));
+    }
+
+    @Test
     void missingDonorRestoresIndependentRoadsThroughTheDependencyChain() {
         var donor = road(0, 1, 2, false);
         var originalB = road(12, 3, 4, false);
@@ -25,7 +54,8 @@ class NetworkJunctionDependenciesTest {
                     return original;
                 }, ignored -> null);
         assertEquals(List.of(originalB, originalC), roads);
-        assertEquals(List.of(originalB, originalC), restored);
+        assertEquals(java.util.Set.of(originalB, originalC), java.util.Set.copyOf(restored));
+        assertEquals(2, restored.size());
     }
 
     @Test

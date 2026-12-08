@@ -179,7 +179,7 @@ public final class RoadBraidDetector {
         Report best = Report.none("no-overlap-run");
         for (int[] run : extractRuns(targets, sec.size())) {
             Report candidate = inspectRun(pri, sec, targets, run[0], run[1], minDot, reach);
-            if (candidate.braided() && candidate.stations() > best.stations()) {
+            if (candidate.braided() && (!best.braided() || candidate.stations() > best.stations())) {
                 best = candidate;
             } else if (!best.braided() && candidate.stations() > best.stations()) {
                 best = candidate;

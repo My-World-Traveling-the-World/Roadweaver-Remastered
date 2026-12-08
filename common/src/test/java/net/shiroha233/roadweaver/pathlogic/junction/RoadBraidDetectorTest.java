@@ -33,6 +33,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class RoadBraidDetectorTest {
 
+    @Test
+    void aLongCrossingRunDoesNotHideAShorterParallelRun() {
+        List<int[]> main = new ArrayList<>();
+        for (int x = 0; x <= 260; x++) main.add(new int[]{x, 64, 0});
+        List<int[]> branch = new ArrayList<>();
+        for (int z = -15; z <= 15; z++) branch.add(new int[]{50, 64, z});
+        branch.add(new int[]{1000, 64, 1000});
+        for (int x = 200; x <= 215; x++) branch.add(new int[]{x, 64, 4});
+        var report = RoadBraidDetector.compare(road(main), road(branch));
+        assertTrue(report.braided());
+        assertEquals(32, report.secondaryFrom());
+        assertEquals(16, report.stations());
+    }
+
     @BeforeAll
     static void bootstrap() {
         SharedConstants.tryDetectVersion();

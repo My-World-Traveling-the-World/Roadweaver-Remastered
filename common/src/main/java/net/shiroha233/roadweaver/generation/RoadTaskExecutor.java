@@ -241,13 +241,13 @@ public final class RoadTaskExecutor {
             }
 
             if (endpointReuse != null) {
-                PlannedPathCache.discard(level, connection);
                 RoadGenerationService.LOGGER.info("【生成前尝试复用既有道路端点】 " + "RoadWeaver trying existing-road endpoint reuse before original generation: "
                                 + "{} -> {} replaced by {} -> {}",
                         connection.from(), connection.to(), endpointReuse.from(), endpointReuse.to());
                 GenerationOutcome reused = generateTaskInternal(
                         level, endpointReuse, persistImmediately, configuredStep);
                 if (reused.success()) {
+                    PlannedPathCache.discard(level, connection);
                     RoadGenerationService.LOGGER.info("【已接受既有道路端点复用】 " + "RoadWeaver accepted existing-road endpoint reuse: {} -> {} replaced by {} -> {}",
                             connection.from(), connection.to(), endpointReuse.from(), endpointReuse.to());
                     return new GenerationAttempt(endpointReuse, reused);
@@ -381,13 +381,12 @@ public final class RoadTaskExecutor {
                 return;
             }
             if (ConnectionDeletionService.shouldAbort(level, conn)) {
+                if (attempt.outcome().success() && attempt.outcome().road() != null)
+                    RoadShardStorage.deleteRoad(level, RoadShardStorage.computeFingerprint(attempt.outcome().road()));
                 RoadGenerationService.removeProcessed(level, conn);
                 return;
             }
-            boolean ok = attempt.outcome().success();
-            ConnectionStatus st = !ok ? ConnectionStatus.FAILED
-                    : attempt.outcome().road() != null && attempt.outcome().road().hasProtectedGap()
-                    ? ConnectionStatus.PROTECTED_GAP : ConnectionStatus.COMPLETED;
+            ConnectionStatus st = attempt.result().finalStatus();
             // 阶段计时有变化时最多每10分钟汇总一次运行期统计。
 
             DetailedRoadGenerationStats.logSummaryIfDue();

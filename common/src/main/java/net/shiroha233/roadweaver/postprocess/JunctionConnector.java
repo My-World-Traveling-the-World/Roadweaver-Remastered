@@ -343,7 +343,7 @@ public final class JunctionConnector {
             BlockPos end = nearestWithin(span.end(), retained, SNAP_THRESHOLD);
             if (start == null || end == null || start.equals(end)) continue;
             if (spans.stream().noneMatch(existing -> existing != null && existing.type() == span.type()
-                    && xzKey(existing.start()) == start.asLong() && xzKey(existing.end()) == end.asLong())) {
+                    && xzKey(existing.start()) == xzKey(start) && xzKey(existing.end()) == xzKey(end))) {
                 spans.add(new RoadSpan(start, end, span.type()));
             }
         }

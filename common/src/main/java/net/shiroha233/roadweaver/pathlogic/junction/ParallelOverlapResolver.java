@@ -289,12 +289,10 @@ public final class ParallelOverlapResolver {
             long dedupMs = elapsedMs(dedupStartedAt);
             int nodesBeforeRepair = best.roadSegmentList() == null ? 0 : best.roadSegmentList().size();
             long repairStartedAt = System.nanoTime();
+            var repairConnection = connectionOf(best);
+            if (repairConnection == null) return new MergeResult(item.index(), secondary, secondary, item.selection().donor());
             RoadData refinedHeight = RoadPathCalculator.repairAfterNetworkMerge(
-                    best, level, cache,
-                    new net.shiroha233.roadweaver.core.model.StructureConnection(
-                            PlanningUtils.posFrom2dKey(best.ownerA2dKey()),
-                            PlanningUtils.posFrom2dKey(best.ownerB2dKey()),
-                            net.shiroha233.roadweaver.core.model.ConnectionStatus.GENERATING));
+                    best, level, cache, repairConnection);
             long repairMs = elapsedMs(repairStartedAt);
             LOGGER.info("【合并路线精修各阶段耗时】 " + "RoadWeaver merge refine timing: index={} owners={} -> {} tunnelMs={} dedupMs={} "
                             + "repairMs={} nodes={} -> {}",

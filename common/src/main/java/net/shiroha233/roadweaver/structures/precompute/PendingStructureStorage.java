@@ -10,7 +10,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.persistence.files.PendingRoadsideContentFileStorage;
 
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 预计算结构存储服务
@@ -18,12 +17,21 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class PendingStructureStorage {
     private PendingStructureStorage() {}
 
-    private static final ConcurrentHashMap<Long, List<PendingRoadsideStructure>> PENDING = new ConcurrentHashMap<>();
-    private static final Set<Long> LOADED_CHUNKS = ConcurrentHashMap.newKeySet();
-    private static final Object STORAGE_LOCK = new Object();
-
     private static final int MAX_INJECTED = 4096;
-    private static final Set<Long> INJECTED = createLimitedSet();
+    private static final Map<ServerLevel, WorldState> WORLDS = new java.util.WeakHashMap<>();
+
+    /** 内存去重和注入记录只属于对应世界，所有字段在实例锁内访问。 */
+    private static final class WorldState {
+        final Map<Long, List<PendingRoadsideStructure>> pending = new java.util.HashMap<>();
+        final Set<Long> loaded = new java.util.HashSet<>();
+        final Set<Long> injected = createLimitedSet();
+    }
+
+    private static WorldState state(ServerLevel level) {
+        synchronized (WORLDS) {
+            return WORLDS.computeIfAbsent(level, ignored -> new WorldState());
+        }
+    }
 
     private static Set<Long> createLimitedSet() {
         return java.util.Collections.newSetFromMap(
@@ -48,23 +56,25 @@ public final class PendingStructureStorage {
             structureId, anchor, rotation, sizeX, sizeY, sizeZ
         );
         long chunkKey = pending.chunkKey();
-        synchronized (STORAGE_LOCK) {
-            if (INJECTED.contains(chunkKey)) return;
-            ensureLoaded(level, chunkKey);
-            List<PendingRoadsideStructure> structures =
-                    PENDING.computeIfAbsent(chunkKey, k -> Collections.synchronizedList(new ArrayList<>()));
+        WorldState state = state(level);
+        synchronized (state) {
+            if (state.injected.contains(chunkKey)) return;
+            if (!ensureLoaded(level, chunkKey, state)) return;
+            var structures = new ArrayList<>(state.pending.getOrDefault(chunkKey, List.of()));
             if (!structures.contains(pending)) structures.add(pending);
             PendingRoadsideContentFileStorage.saveStructures(level, chunkKey, List.copyOf(structures));
+            state.pending.put(chunkKey, structures);
         }
     }
 
     public static List<PendingRoadsideStructure> getPendingStructures(ServerLevel level, ChunkPos chunkPos) {
         if (!isOverworld(level) || chunkPos == null) return Collections.emptyList();
         long chunkKey = ((long) chunkPos.x << 32) | (chunkPos.z & 0xFFFFFFFFL);
-        synchronized (STORAGE_LOCK) {
-            if (INJECTED.contains(chunkKey)) return Collections.emptyList();
-            ensureLoaded(level, chunkKey);
-            List<PendingRoadsideStructure> structures = PENDING.get(chunkKey);
+        WorldState state = state(level);
+        synchronized (state) {
+            if (state.injected.contains(chunkKey)) return Collections.emptyList();
+            if (!ensureLoaded(level, chunkKey, state)) return Collections.emptyList();
+            List<PendingRoadsideStructure> structures = state.pending.get(chunkKey);
             return structures != null ? new ArrayList<>(structures) : Collections.emptyList();
         }
     }
@@ -73,11 +83,12 @@ public final class PendingStructureStorage {
         if (!isOverworld(level) || chunkPos == null) return;
         long chunkKey = ((long) chunkPos.x << 32) | (chunkPos.z & 0xFFFFFFFFL);
 
-        synchronized (STORAGE_LOCK) {
-            INJECTED.add(chunkKey);
-            PENDING.remove(chunkKey);
-            LOADED_CHUNKS.add(chunkKey);
+        WorldState state = state(level);
+        synchronized (state) {
             PendingRoadsideContentFileStorage.saveStructures(level, chunkKey, List.of());
+            state.injected.add(chunkKey);
+            state.pending.remove(chunkKey);
+            state.loaded.add(chunkKey);
         }
     }
 
@@ -85,26 +96,28 @@ public final class PendingStructureStorage {
         if (!isOverworld(level) || chunkPos == null) return false;
         long chunkKey = ((long) chunkPos.x << 32) | (chunkPos.z & 0xFFFFFFFFL);
 
-        synchronized (STORAGE_LOCK) {
-            if (INJECTED.contains(chunkKey)) return false;
-            ensureLoaded(level, chunkKey);
-            List<PendingRoadsideStructure> structures = PENDING.get(chunkKey);
+        WorldState state = state(level);
+        synchronized (state) {
+            if (state.injected.contains(chunkKey)) return false;
+            if (!ensureLoaded(level, chunkKey, state)) return false;
+            List<PendingRoadsideStructure> structures = state.pending.get(chunkKey);
             return structures != null && !structures.isEmpty();
         }
     }
 
+    public static void clear(ServerLevel level) {
+        synchronized (WORLDS) { WORLDS.remove(level); }
+    }
+
     public static void clearAll() {
-        synchronized (STORAGE_LOCK) {
-            PENDING.clear();
-            INJECTED.clear();
-            LOADED_CHUNKS.clear();
-        }
+        synchronized (WORLDS) { WORLDS.clear(); }
     }
 
     public static int getPendingCount(ServerLevel level) {
         if (!isOverworld(level)) return 0;
-        synchronized (STORAGE_LOCK) {
-            return PENDING.values().stream().mapToInt(List::size).sum();
+        WorldState state = state(level);
+        synchronized (state) {
+            return state.pending.values().stream().mapToInt(List::size).sum();
         }
     }
 
@@ -112,13 +125,20 @@ public final class PendingStructureStorage {
         return level != null && Level.OVERWORLD.equals(level.dimension());
     }
 
-    private static void ensureLoaded(ServerLevel level, long chunkKey) {
-        if (!LOADED_CHUNKS.add(chunkKey)) return;
-        List<PendingRoadsideStructure> persisted =
-                PendingRoadsideContentFileStorage.loadStructures(level, chunkKey);
+    private static boolean ensureLoaded(ServerLevel level, long chunkKey, WorldState state) {
+        if (state.loaded.contains(chunkKey)) return true;
+        List<PendingRoadsideStructure> persisted;
+        try {
+            persisted = PendingRoadsideContentFileStorage.loadStructures(level, chunkKey);
+        } catch (java.io.UncheckedIOException failure) {
+            org.slf4j.LoggerFactory.getLogger("roadweaver").warn("【路边结构待办读取失败，稍后重试】 chunk={}", chunkKey, failure);
+            return false;
+        }
         if (!persisted.isEmpty()) {
-            PENDING.computeIfAbsent(chunkKey, ignored -> Collections.synchronizedList(new ArrayList<>()))
+            state.pending.computeIfAbsent(chunkKey, ignored -> new ArrayList<>())
                     .addAll(persisted);
         }
+        state.loaded.add(chunkKey);
+        return true;
     }
 }

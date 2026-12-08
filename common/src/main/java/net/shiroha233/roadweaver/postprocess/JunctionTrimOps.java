@@ -161,6 +161,8 @@ public final class JunctionTrimOps {
         }
         // 至少 2 站才算"一段重复的头"；裁完还要留够长度。
         if (head < 2 || n - head < 5) return null;
+        // 保留最后一个贴主路的站作为接点，不能从已经离开主路的站开始裁后路线。
+        head--;
 
         Map<Long, Integer> indices = new HashMap<>();
         for (int i = 0; i < n; i++) {
@@ -180,6 +182,9 @@ public final class JunctionTrimOps {
         }
         List<RoadSegmentPlacement> retainedSegments = new ArrayList<>(secSegs.subList(head, n));
         List<Integer> retainedTargetY = new ArrayList<>(candidate.targetY().subList(head, n));
+        retainedSpans.add(new RoadSpan(retainedSegments.getFirst().middlePos(),
+                retainedSegments.get(Math.min(JUNCTION_ANCHOR_SEGMENTS, retainedSegments.size() - 1)).middlePos(),
+                SpanType.JUNCTION_ANCHOR));
         RoadData trimmed = new RoadData(candidate.width(), candidate.roadType(),
                 candidate.materials(), candidate.slabMaterials(),
                 retainedSegments, List.copyOf(retainedSpans), retainedTargetY,

@@ -25,6 +25,7 @@ import java.util.Map;
 public final class SharedEndpointPathReuse {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final int MIN_REUSABLE_STATIONS = 4;
+    private record Donor(StructureConnection connection, List<BlockPos> path) {}
 
     private SharedEndpointPathReuse() {
     }
@@ -39,6 +40,7 @@ public final class SharedEndpointPathReuse {
         if (result == null || result.paths().size() < 2) return result;
 
         Map<StructureConnection, List<BlockPos>> rewritten = new LinkedHashMap<>(result.paths());
+        Map<StructureConnection, List<Donor>> pendingReuse = new LinkedHashMap<>();
         Map<Long, List<StructureConnection>> byEndpoint = new HashMap<>();
         for (StructureConnection connection : result.paths().keySet()) {
             if (connection == null || connection.from() == null || connection.to() == null) continue;
@@ -74,8 +76,8 @@ public final class SharedEndpointPathReuse {
                 if (level != null && join != null && !primary.isEmpty()) {
                     // 共用关系记录主路身份和坐标快照，不能把主路坐标作为次路键，也不依赖主路缓存仍存在。
 
-                    PlannedPathCache.recordReuse(level, secondaryConnection,
-                            PlannedPathKey.of(primaryConnection), primary);
+                    pendingReuse.computeIfAbsent(secondaryConnection, ignored -> new ArrayList<>())
+                            .add(new Donor(primaryConnection, List.copyOf(primary)));
                 }
                 reused++;
                 LOGGER.info("【精细规划前共用端点走廊复用】 " + "RoadWeaver pre-detail shared-endpoint reuse endpoint={} primary={} secondary={} stations={}->{}",
@@ -101,8 +103,8 @@ public final class SharedEndpointPathReuse {
                 if (level != null) {
                     // 另一类共用接点也保存主路身份和坐标快照。
 
-                    PlannedPathCache.recordReuse(level, secondaryConnection,
-                            PlannedPathKey.of(primaryConnection), primary);
+                    pendingReuse.computeIfAbsent(secondaryConnection, ignored -> new ArrayList<>())
+                            .add(new Donor(primaryConnection, List.copyOf(primary)));
                 }
                 spatialReused++;
                 LOGGER.info("【精细规划前空间邻近道路复用】 " + "RoadWeaver pre-detail spatial road reuse primary={} secondary={} "
@@ -133,6 +135,7 @@ public final class SharedEndpointPathReuse {
                         level, entry.getKey(), mergedPath);
                 if (crossingsAfter > crossingsBefore) {
                     rewritten.put(entry.getKey(), originalPath);
+                    pendingReuse.remove(entry.getKey());
                     LOGGER.info("【合并引入额外途经村庄冲突，撤销共用端点合并】 " + "RoadWeaver reverted shared-endpoint merge that introduced a pass-through village "
                                     + "crossing connection={} -> {} crossings={} -> {}",
                             entry.getKey().from(), entry.getKey().to(), crossingsBefore, crossingsAfter);
@@ -140,6 +143,9 @@ public final class SharedEndpointPathReuse {
             }
         }
         if (reused > 0 || spatialReused > 0) {
+            for (var entry : pendingReuse.entrySet()) for (var donor : entry.getValue()) {
+                PlannedPathCache.recordReuse(level, entry.getKey(), PlannedPathKey.of(donor.connection()), donor.path());
+            }
             LOGGER.info("【精细规划前共用端点复用汇总】 " + "RoadWeaver pre-detail shared-endpoint reuse completed paths={} endpointReused={} spatialReused={} joinDistance={}",
                     result.paths().size(), reused, spatialReused, reuseDistance);
             return new RoadTerrainPlanningPort.Result(result.mode(), rewritten);

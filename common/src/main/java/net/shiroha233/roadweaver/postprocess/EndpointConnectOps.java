@@ -265,9 +265,11 @@ public final class EndpointConnectOps {
             junction = findSurfaceTunnelEndpointApproach(
                     primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
         }
+        boolean heightTransitionJoin = false;
         if (junction == null) {
             junction = findHeightTransitionEndpointApproach(
                     primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
+            heightTransitionJoin = junction != null;
         }
         if (junction != null && increasingTargets == null) {
             // 空间发现的接点没有吸附目标单调数组，接坡会尝试两个方向，使用中性默认即可。
@@ -285,7 +287,6 @@ public final class EndpointConnectOps {
         boolean oneSidedTunnelJoin = !tunnelGradeJoin
                 && isTunnelGradeTransitionPair(primary, junction.primaryIndex(), secondary,
                 junction.secondaryIndex());
-        boolean heightTransitionJoin = !tunnelGradeJoin && !oneSidedTunnelJoin;
         boolean gradeJoin = tunnelGradeJoin || oneSidedTunnelJoin || heightTransitionJoin;
         int tunnelGradeLimit = gradeJoin
                 ? tunnelGradeLimit(primary, junction.primaryIndex(), secondary, junction.secondaryIndex())
@@ -366,10 +367,6 @@ public final class EndpointConnectOps {
 
         if (!gradeJoin) {
             alignSecondaryGradeToAnchor(connectedY, anchorFrom, anchorTo, sharedAtStart);
-        }
-        if (!gradeJoin) {
-            alignJunctionToLowerTunnelGrade(connectedY, anchorFrom, anchorTo, sharedAtStart,
-                    JUNCTION_ANCHOR_SEGMENTS);
         }
 
         if (connectedSegments.size() < MIN_RUN

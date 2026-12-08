@@ -301,11 +301,14 @@ final class NetworkReuseMerger {
 
             List<RoadSegmentPlacement> merged = new ArrayList<>(sec.size() - (to - from + 1) + (pTo - pFrom + 1));
             List<Integer> mergedY = new ArrayList<>(merged.size());
-            appendRange(secondary, 0, from + 1, merged, mergedY);
-            appendRange(primary, pFrom, pTo + 1, merged, mergedY);
-            appendRange(secondary, to, sec.size(), merged, mergedY);
-            int mergedSharedStart = from + 1;
-            int mergedSharedEnd = mergedSharedStart + (pTo - pFrom);
+            // 重合接缝由主路承担，保留主路高程且只放一个站；借道下标取实际拼接结果。
+            boolean sameStart = xzKey(sec.get(from).middlePos()) == xzKey(pri.get(primaryFrom).middlePos());
+            boolean sameEnd = xzKey(sec.get(to).middlePos()) == xzKey(pri.get(primaryTo).middlePos());
+            appendRange(secondary, 0, sameStart ? from : from + 1, merged, mergedY);
+            int mergedSharedStart = merged.size();
+            appendDirected(primary, primaryFrom, primaryTo, merged, mergedY);
+            int mergedSharedEnd = merged.size() - 1;
+            appendRange(secondary, sameEnd ? to + 1 : to, sec.size(), merged, mergedY);
             if (!validMergedSequence(merged, mergedY)) {
                 // 共用中段采用主路已定稿几何，次路按优先挖方接到主路高程，随后重新检查连接数据。
 
@@ -329,7 +332,7 @@ final class NetworkReuseMerger {
             int sharedEnd = mergedSharedEnd;
             addClippedOwnerSpans(spans, primary, pFrom, pTo, merged);
             addNetworkReuse(spans, merged, sharedStart, sharedEnd);
-            addJunctionAnchor(spans, merged, from, sharedStart);
+            addJunctionAnchor(spans, merged, Math.max(0, sharedStart - 1), sharedStart);
             addJunctionAnchor(spans, merged, sharedEnd, Math.min(merged.size() - 1, sharedEnd + 1));
             LOGGER.info("【并行走廊合并完成】 " + "RoadWeaver merged parallel corridor primary={} secondary={} secondaryRun={}..{} primaryRun={}..{} segments={}",
                     RoadShardStorage.computeFingerprint(primary), RoadShardStorage.computeFingerprint(secondary),
