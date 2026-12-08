@@ -12,8 +12,6 @@ import net.shiroha233.roadweaver.planning.PlanningUtils;
 import java.util.*;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 
-import static net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.*;
-
 /**
  * 过水交叉与中心索引。
  *
@@ -92,7 +90,7 @@ public final class RoadCrossingOps {
         long dz = (long) end.getZ() - start.getZ();
         double distance = Math.sqrt((double) dx * dx + (double) dz * dz);
         // 精修补上的局部跨越也按玩家设置分类，否则首稿和冲突恢复会用两套宽度。
-        return distance <= shortCrossingMaxWidth() ? SpanType.ROAD_CROSSING : SpanType.BRIDGE;
+        return distance <= RoadSpanProfileOps.shortCrossingMaxWidth() ? SpanType.ROAD_CROSSING : SpanType.BRIDGE;
     }
 
     public static int indexOfCenter(List<RoadSegmentPlacement> segments, BlockPos point) {

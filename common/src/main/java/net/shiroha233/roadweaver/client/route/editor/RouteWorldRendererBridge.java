@@ -1,7 +1,6 @@
 /* 文件职责：世界渲染注册的跨平台桥。 */
 package net.shiroha233.roadweaver.client.route.editor;
 
-import net.shiroha233.roadweaver.client.network.ClientNetBridge;
 
 import dev.architectury.injectables.annotations.ExpectPlatform;
 

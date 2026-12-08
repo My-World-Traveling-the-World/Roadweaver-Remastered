@@ -13,9 +13,6 @@ import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer;
 import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 
-import static net.shiroha233.roadweaver.pathlogic.core.Road.*;
-import static net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.*;
-
 /**
  * 端点剖面。
  *
@@ -67,11 +64,11 @@ public final class EndpointProfileOps {
                                            int stations,
                                            int startBoundary,
                                            int endBoundary) {
-        if (profile == null || profile.length == 0 || !LOGGER.isInfoEnabled()) return;
+        if (profile == null || profile.length == 0 || !Road.LOGGER.isInfoEnabled()) return;
         int last = profile.length - 1;
         int startTerrain = terrain != null && terrain.length > 0 ? terrain[0] : -1;
         int endTerrain = terrain != null && terrain.length > 0 ? terrain[terrain.length - 1] : -1;
-        LOGGER.info("【端点纵断面高度与锁高差异】 " + "RoadWeaver endpoint profile stage={} connection={}->{} stations={} "
+        Road.LOGGER.info("【端点纵断面高度与锁高差异】 " + "RoadWeaver endpoint profile stage={} connection={}->{} stations={} "
                         + "profileStart={} terrainStart={} lockedStart={} startDelta={} "
                         + "profileEnd={} terrainEnd={} lockedEnd={} endDelta={}",
                 stage,
@@ -103,7 +100,7 @@ public final class EndpointProfileOps {
         if (profile == null || endpoint < 0 || endpoint >= profile.length) return;
         profile[endpoint] = boundaryHeight;
         int half = Math.max(1, Math.min(96, (profile.length - 1) / 2));
-        constrainEndpointRamp(profile, endpoint, endpoint == 0 ? 1 : -1, half);
+        RoadSpanProfileOps.constrainEndpointRamp(profile, endpoint, endpoint == 0 ? 1 : -1, half);
     }
 
     /** 将结构边界锁高向路内以优先下切方式接坡。 */

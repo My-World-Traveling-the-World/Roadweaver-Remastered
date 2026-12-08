@@ -1,7 +1,7 @@
 /* 文件职责：把新三层内核接成旧链的 Pathfinder —— 这是 AB 开关真正生效的地方。 */
 package net.shiroha233.roadweaver.solverbridge;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.shouldAvoidPlanning;
 import java.util.ArrayList;
 import java.util.List;
@@ -75,7 +75,7 @@ public final class BandPathfinder implements Pathfinder {
     }
 
     BandPathfinder(TreeMaskSource treeMasks) {
-        this(treeMasks, () -> activeRoutingSnapshot());
+        this(treeMasks, () -> ObstacleJudge.activeRoutingSnapshot());
     }
 
     // 保持两阶段走真实 BAND；离线只替换世界提供的保护快照。
@@ -136,7 +136,7 @@ public final class BandPathfinder implements Pathfinder {
         return new EdgeProbe() {
             @Override
             public boolean hard(int x, int y, int z) {
-                return blocksPlanningObstacle(new BlockPos(x, y, z), clearance);
+                return ObstacleJudge.blocksPlanningObstacle(new BlockPos(x, y, z), clearance);
             }
 
             @Override
@@ -187,7 +187,7 @@ public final class BandPathfinder implements Pathfinder {
         int blockDepth = maxZ - minZ + 1;
         int columns = (blockWidth - 1) / step + 1;
         int rows = (blockDepth - 1) / step + 1;
-        int clearance = planningRoadRadius();
+        int clearance = ObstacleJudge.planningRoadRadius();
         // findRawPath 传 1；实际道路半径取施工配置，显式传入更宽时也不能漏掉路缘。
         var trees = treeMasks.snapshot(level, minX, minZ, maxX, maxZ,
                 Math.max(clearance, (int) Math.ceil(width / 2.0)));
@@ -196,7 +196,7 @@ public final class BandPathfinder implements Pathfinder {
         // 精采、隧道提示或共桥优惠会改求解输入；只复用开局重复调用的原始粗求解。
         var reuse = InitialBandSolveReuse.current();
         if (reuse != null && !hasBan && !hasAttract && terrain == reuse.activeTerrain()) {
-            return reuse.solve(new InitialBandSolveReuse.Key(start, end, buildingObstacleMode()),
+            return reuse.solve(new InitialBandSolveReuse.Key(start, end, ObstacleJudge.buildingObstacleMode()),
                     new InitialBandSolveReuse.Parameters(width, clearance, step, paddingX, paddingZ, waterCost.wet(), waterCost.dry(),
                             config.finslerGradeWeight(), config.finslerObstacleWeight(), config.elasticBandStiffness()),
                     routingSnapshot.get(), trees,
@@ -260,7 +260,7 @@ public final class BandPathfinder implements Pathfinder {
                 int z = minZ + iz * step;
                 int y = heights[index];
                 BlockPos pos = new BlockPos(x, y, z);
-                boolean hard = blocksPlanningObstacle(pos, clearance);
+                boolean hard = ObstacleJudge.blocksPlanningObstacle(pos, clearance);
                 // 改道禁行与建筑硬转软无关；只将建筑放进软势，避免把禁行带再膨胀一层。
                 // 巨树是硬禁列，不受建筑 PENALTY 模式的降级影响。
                 blocked[index] = hard || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z));

@@ -1,9 +1,6 @@
 /* 文件职责：道路侧访问长城只读守卫的唯一入口。 */
 package net.shiroha233.roadweaver.compat;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -37,7 +34,6 @@ public final class GreatWallRoadGuard {
 
     private static final Map<Ch, AtomicLong> SKIPS = new ConcurrentHashMap<>();
     private static final Set<Long> CONTACT_CELLS = ConcurrentHashMap.newKeySet();
-    private static final List<int[]> CONTACTS = Collections.synchronizedList(new ArrayList<>());
     private static volatile boolean blockedLogged;
     private static volatile boolean failureLogged;
 
@@ -47,17 +43,7 @@ public final class GreatWallRoadGuard {
     // ---------------- 内部 ----------------
 
     private static boolean active() {
-        if (!WallRoadAdapter.present()) return false;
-        try {
-            return true;
-        } catch (Throwable failure) {
-            if (!failureLogged) {
-                failureLogged = true;
-                LOGGER.warn("【长城保护接口不可用，保持既有铺路行为】 " + "Great Wall road guard unavailable ({}); roads keep laying as before",
-                        failure.toString());
-            }
-            return false;
-        }
+        return WallRoadAdapter.present();
     }
 
     private static void note(Ch ch) {
@@ -70,9 +56,8 @@ public final class GreatWallRoadGuard {
     private static void recordContact(int x, int y, int z) {
         long cell = (((long) (x >> 3)) << 32) ^ ((z >> 3) & 0xFFFFFFFFL);
         if (!CONTACT_CELLS.add(cell)) return;
-        CONTACTS.add(new int[]{x, y, z});
-        if (CONTACTS.size() <= 40) {
-            LOGGER.info("【道路接触长城的位置】 " + "ROAD_WALL_CONTACT #{} at {} {} {}", CONTACTS.size(), x, y, z);
+        if (CONTACT_CELLS.size() <= 40) {
+            LOGGER.info("【道路接触长城的位置】 " + "ROAD_WALL_CONTACT #{} at {} {} {}", CONTACT_CELLS.size(), x, y, z);
         }
     }
 
@@ -85,7 +70,6 @@ public final class GreatWallRoadGuard {
     /** 世界会话结束时清除接触与跳过统计，避免下一存档沿用旧诊断。 */
     public static void resetDiagnostics() {
         CONTACT_CELLS.clear();
-        CONTACTS.clear();
         SKIPS.clear();
         blockedLogged = false;
         failureLogged = false;
@@ -173,15 +157,4 @@ public final class GreatWallRoadGuard {
         return WallRoadAdapter.present();
     }
 
-    /** 已上报的交界点（x,y,z），供长城侧读取后放便门。 */
-    public static List<int[]> contacts() {
-        synchronized (CONTACTS) {
-            return new ArrayList<>(CONTACTS);
-        }
-    }
-
-    /** 交界点数量。 */
-    public static int contactCount() {
-        return CONTACTS.size();
-    }
 }

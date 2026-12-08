@@ -246,8 +246,10 @@ public final class DeferredInitialRoadConstructionService {
 
     /** 唤醒旧空块、撤销结案和换指纹的新占地，沿用已有预算及区块加载筛选。 */
     public static void onRoadStorageChanged(ServerLevel level, Collection<Long> changed, Collection<Long> reopened) {
-        unmarkNoConstructionRequired(level, changed);
-        enqueue(level, changed);
+        Set<Long> affected = new java.util.LinkedHashSet<>(changed);
+        affected.addAll(reopened);
+        unmarkNoConstructionRequired(level, affected);
+        enqueue(level, affected);
     }
 
     /** 覆盖该区块的所有道路分片都须台账完成，不能只检查第一条路。 */

@@ -110,7 +110,8 @@ final class JavaDependencyScanTest {
 
             @Override public Void visitMemberSelect(MemberSelectTree tree, Void unused) {
                 String name = nameOf(tree);
-                if (name != null && name.startsWith(INTERNAL)) {
+                if (name != null && (name.startsWith(INTERNAL) || name.startsWith("net.minecraft.client.")
+                        || name.startsWith("com.mojang.blaze3d."))) {
                     qualified.add(name);
                     // A.B.C 是一处引用，不能把 A.B 及其每段前缀再计一次。
                     return null;

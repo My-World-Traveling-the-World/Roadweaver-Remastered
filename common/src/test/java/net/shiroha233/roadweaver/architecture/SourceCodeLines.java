@@ -13,6 +13,21 @@ import java.util.BitSet;
 
 /** 使用JDK21真实词法器统计代码所在行，注释不计，字符串/文本块及孤立CR不漏算。 */
 public final class SourceCodeLines {
+    /** OpenCL的字符串与字符先整体识别，只有字面量外的注释被替换为空白。 */
+    public static int openClLines(String text) {
+        var tokens = java.util.regex.Pattern.compile(
+                "\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|(/\\*.*?\\*/|//[^\\r\\n]*)",
+                java.util.regex.Pattern.DOTALL).matcher(text);
+        var code = new StringBuilder(text);
+        while (tokens.find()) {
+            if (tokens.group(1) == null) continue;
+            for (int i = tokens.start(); i < tokens.end(); i++) {
+                if (code.charAt(i) != '\r' && code.charAt(i) != '\n') code.setCharAt(i, ' ');
+            }
+        }
+        return (int) code.toString().lines().filter(line -> !line.isBlank()).count();
+    }
+
     public static int[] counts(String text) {
         int[] lines = new int[text.length() + 1];
         int line = 0;

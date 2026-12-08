@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import net.shiroha233.roadweaver.config.meta.ConfigKey;
@@ -186,35 +185,6 @@ public final class ConfigStatusHonestyTest {
         }
         // 新版不再保留无效旋钮；零项是删除后的契约，用明确断言守住，不能继续要求存在死键。
         assertTrue(unwired.isEmpty() && deprecated.isEmpty(), "无效配置应从字段、元数据与菜单一起删除");
-
-        List<String> problems = new ArrayList<>();
-        for (int i = 0; i < unwired.size(); i++) {
-            String field = unwired.get(i);
-            List<String> sites = readSites(field);
-            if (sites.isEmpty()) {
-                continue;
-            }
-            problems.add("[UNWIRED] " + field + " —— 元数据说「未接线」，但代码里有 "
-                    + sites.size() + " 处读取：" + sites);
-        }
-        for (int i = 0; i < deprecated.size(); i++) {
-            String field = deprecated.get(i);
-            List<String> sites = readSites(field);
-            if (sites.isEmpty()) {
-                continue;
-            }
-            problems.add("[DEPRECATED] " + field + " —— 元数据说「已废弃」，但代码里有 "
-                    + sites.size() + " 处读取：" + sites);
-        }
-
-        assertTrue(problems.isEmpty(),
-                "配置元数据的状态标注与代码不一致。这类漂移最危险的方向是「把能用的功能说成不能用」，"
-                        + "玩家因此永远不去调它。\n  "
-                        + String.join("\n  ", problems)
-                        + "\n修法二选一："
-                        + "\n  a) 那个键其实接线了 ⇒ 把 ConfigStatus 改成 ACTIVE，并删掉注释里过期的说法；"
-                        + "\n  b) 那个读取点确实多余（例如只把值打进日志）⇒ 删掉读取点。"
-                        + "\n改完请同步 lang 的 tooltip（中英文各一份）。");
 
         System.out.println("ConfigStatusHonestyTest: UNWIRED=" + unwired.size()
                 + " DEPRECATED=" + deprecated.size() + "，全部与代码一致");

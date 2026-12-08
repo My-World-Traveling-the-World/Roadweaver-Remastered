@@ -1,5 +1,12 @@
 /* 文件职责：按固定顺序选主、发起批量精修并提交通过校验的路网结果。 */
 package net.shiroha233.roadweaver.pathlogic.junction;
+import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.BatchAccess;
+import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.BatchRefinement;
+import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.BraidPrecheck;
+import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.JunctionSelection;
+import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.MergeBatchResult;
+import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.MergeResult;
+import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.MergeWork;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -17,7 +24,7 @@ import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidato
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.postprocess.JunctionConnector;
-import static net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.*;
+
 import static net.shiroha233.roadweaver.pathlogic.junction.ParallelOverlapResolver.elapsedMs;
 
 /** 批次编排不负责单路几何或世界读取，仍由现有端口提供精修与校验。 */
@@ -37,7 +44,7 @@ final class JunctionBatchCoordinator {
                 current.add(road);
             }
         }
-        List<RoadData> persisted = access == null ? List.of() : loadNearbyPersisted(access, current);
+        List<RoadData> persisted = access == null ? List.of() : ExistingRoadJunctionService.loadNearbyPersisted(access, current);
         BatchRefinement refinement = access == null ? null : access.openRefinement();
         InitialGenerationProgressTracker.setConstructionChunkPlan(
                 Math.max(1, current.size()), "merging_final_network");
@@ -59,7 +66,7 @@ final class JunctionBatchCoordinator {
             owners.addAll(persisted);
             for (int secondaryIndex = 0; secondaryIndex < current.size(); secondaryIndex++) {
                 RoadData secondary = current.get(secondaryIndex);
-                JunctionSelection selection = selectSingleNetworkJunction(owners, secondary);
+                JunctionSelection selection = ExistingRoadJunctionService.selectSingleNetworkJunction(owners, secondary);
                 RoadData best = selection.road();
                 current.set(secondaryIndex, best);
                 owners.add(best);
@@ -90,10 +97,10 @@ final class JunctionBatchCoordinator {
                     // 加超时把这个隐患彻底堵死：超时按既有语义「保留原 candidate」
                     // （下面的 catch 分支已经是这么做的），不会引入新行为。
                     results.add(futures.get(i).get(
-                            junctionRefineTimeoutMs(), java.util.concurrent.TimeUnit.MILLISECONDS));
+                            ExistingRoadJunctionService.junctionRefineTimeoutMs(), java.util.concurrent.TimeUnit.MILLISECONDS));
                 } catch (java.util.concurrent.TimeoutException timedOut) {
-                    LOGGER.warn("RoadWeaver merged interface check 超时（{}ms）index={} owners={} -> {}; retaining original",
-                            junctionRefineTimeoutMs(), item.index(),
+                    ExistingRoadJunctionService.LOGGER.warn("RoadWeaver merged interface check 超时（{}ms）index={} owners={} -> {}; retaining original",
+                            ExistingRoadJunctionService.junctionRefineTimeoutMs(), item.index(),
                             item.secondary().ownerA2dKey(), item.secondary().ownerB2dKey());
                     futures.get(i).cancel(true);
                     results.add(new MergeResult(item.index(), item.secondary(), item.secondary(), item.selection().donor()));
@@ -105,7 +112,7 @@ final class JunctionBatchCoordinator {
                     while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
                     if (cause instanceof CancellationException cancelled) throw cancelled;
                     if (cause instanceof Error fatal) throw fatal;
-                    LOGGER.warn("【并行道路合并接口校验失败，保留原路】 " + "RoadWeaver parallel merged interface check failed index={} owners={} -> {}; retaining original",
+                    ExistingRoadJunctionService.LOGGER.warn("【并行道路合并接口校验失败，保留原路】 " + "RoadWeaver parallel merged interface check failed index={} owners={} -> {}; retaining original",
                             item.index(), item.secondary().ownerA2dKey(), item.secondary().ownerB2dKey(), cause);
                     results.add(new MergeResult(item.index(), item.secondary(), item.secondary(), item.selection().donor()));
                 }
@@ -129,7 +136,7 @@ final class JunctionBatchCoordinator {
                 if (!dataValidation.valid() || structureValidation == null || !structureValidation.safe()) {
                     RoadData fallback = secondary;
                     // 有些结构拒绝只有原因、没有碰撞坐标；记录两者才能分辨是哪一道守卫拒绝。
-                    LOGGER.warn("【内存路口不安全，撤销本次改写】 " + "RoadWeaver discarded unsafe in-memory junction owners={} -> {} dataReason={} "
+                    ExistingRoadJunctionService.LOGGER.warn("【内存路口不安全，撤销本次改写】 " + "RoadWeaver discarded unsafe in-memory junction owners={} -> {} dataReason={} "
                                     + "structureReason={} collision={} fallback={}",
                             fallback.ownerA2dKey(), fallback.ownerB2dKey(), dataValidation.reason(),
                             structureValidation == null ? null : structureValidation.reason(),
@@ -179,7 +186,7 @@ final class JunctionBatchCoordinator {
             // 串完构造与终验再统计近桥。使用候选数观测选线，禁止把它当成已共享的施工证据。
             var bridgeShare = BridgeShareService.inspect(current,
                     net.shiroha233.roadweaver.config.ConfigService.get().bridgeShareRadius());
-            LOGGER.info("【路网合并各阶段耗时与共用桥统计】 " + "RoadWeaver network merge timing: routes={} persisted={} merged={} donorSelectMs={} "
+            ExistingRoadJunctionService.LOGGER.info("【路网合并各阶段耗时与共用桥统计】 " + "RoadWeaver network merge timing: routes={} persisted={} merged={} donorSelectMs={} "
                             + "refineMs={} commitMs={} totalMs={} braidPairs={} braidRerouted={} "
                             + "braidRejected={} braidScanMs={} braidRerouteMs={} "
                             + "braidSkipAbsorbed={} braidSkipTotal={} "

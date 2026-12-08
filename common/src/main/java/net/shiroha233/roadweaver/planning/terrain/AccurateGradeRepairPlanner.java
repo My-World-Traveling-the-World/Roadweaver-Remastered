@@ -1,7 +1,7 @@
 /* 文件职责：根据精确地形中的纵坡、结构和水域冲突执行有界局部修复。 */
 package net.shiroha233.roadweaver.planning.terrain;
+import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -17,7 +17,6 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,11 +27,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Future;
-import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
-import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
-import static net.shiroha233.roadweaver.planning.terrain.StructureRepair.*;
-import static net.shiroha233.roadweaver.planning.terrain.SearchBudgetPolicy.*;
-import static net.shiroha233.roadweaver.planning.terrain.RepairAcceptance.*;
 
 /** 按实际不可施工冲突执行有界精确地形修复。 */
 public final class AccurateGradeRepairPlanner {
@@ -140,9 +134,9 @@ public final class AccurateGradeRepairPlanner {
                         cursor + tailViolation.end(),
                         tailViolation.rise(),
                         tailViolation.length());
-                int windowStart = walkContextStart(
+                int windowStart = ConflictDetector.walkContextStart(
                         working, absolute.start(), heightRepairContextBlocks());
-                int windowEnd = walkContextEnd(
+                int windowEnd = ConflictDetector.walkContextEnd(
                         working, absolute.end(), heightRepairContextBlocks());
                 if (windowEnd - windowStart < 2) {
                     unrepaired = absolute;
@@ -164,9 +158,9 @@ public final class AccurateGradeRepairPlanner {
             List<Future<GradePlan>> futures = new ArrayList<>();
             for (Violation violation : batch) {
                 logGradeDiagnostics(working, violation, sampler);
-                int startIndex = walkContextStart(
+                int startIndex = ConflictDetector.walkContextStart(
                         working, violation.start(), heightRepairContextBlocks());
-                int endIndex = walkContextEnd(
+                int endIndex = ConflictDetector.walkContextEnd(
                         working, violation.end(), heightRepairContextBlocks());
                 List<BlockPos> original = new ArrayList<>(
                         working.subList(startIndex, endIndex + 1));
@@ -215,39 +209,39 @@ public final class AccurateGradeRepairPlanner {
             // 0.9.062（④）：局部搜索返回 null 时不许把已经算出来的候选盖掉（旧代码直接赋 null，
             // 于是 solveGradeProfileWindow 的成果被吞，整窗失败时日志里也没有任何证据）。
             List<BlockPos> candidate = solveGradeProfileWindow(original, sampler);
-            if (!isAccepted(original, candidate)) {
+            if (!RepairAcceptance.isAccepted(original, candidate)) {
                 List<BlockPos> searched;
                 try (StructureAvoidanceService.PlanningScope ignored =
                              StructureAvoidanceService.activatePlanningSnapshot(
                                      level, connection, HEIGHT_ANOMALY_DETOUR_BLOCKS)) {
-                    searched = findLocalRoute(original, sampler, fine,
+                    searched = LocalRouteSearch.findLocalRoute(original, sampler, fine,
                             HEIGHT_ANOMALY_DETOUR_BLOCKS, EdgeObstacle.NONE, 2, false, 0);
                 }
                 candidate = keepCandidateOnNull(candidate, searched,
                         windowLabel(startIndex, endIndex), "surface");
             }
-            if (!isAccepted(original, candidate)) {
+            if (!RepairAcceptance.isAccepted(original, candidate)) {
                 List<BlockPos> searched;
                 try (StructureAvoidanceService.PlanningScope ignored =
                              StructureAvoidanceService.activatePlanningSnapshot(
                                      level, connection, HEIGHT_ANOMALY_DETOUR_BLOCKS)) {
-                    searched = findLocalRoute(original, sampler, fine,
+                    searched = LocalRouteSearch.findLocalRoute(original, sampler, fine,
                             HEIGHT_ANOMALY_DETOUR_BLOCKS, EdgeObstacle.NONE, 2, true, 0,
                             null, level.getMinBuildHeight());
                 }
                 candidate = keepCandidateOnNull(candidate, searched,
                         windowLabel(startIndex, endIndex), "tunnel");
             }
-            if (!isAccepted(original, candidate)) {
-                candidate = forceSmoothHeightWindow(original);
+            if (!RepairAcceptance.isAccepted(original, candidate)) {
+                candidate = StructureRepair.forceSmoothHeightWindow(original);
             }
-            if (!isAccepted(original, candidate)) {
-                logLocalSearchDiag("grade-rejected");
+            if (!RepairAcceptance.isAccepted(original, candidate)) {
+                SearchBudgetPolicy.logLocalSearchDiag("grade-rejected");
                 LOGGER.warn("【精确纵坡修复无法替换陡崖窗口】 " + "RoadWeaver accurate grade repair could not replace cliff window start={} end={} rise={} length={}",
                         violation.start(), violation.end(), violation.rise(), format(violation.length()));
                 return null;
             }
-            logLocalSearchDiag("grade-accepted");
+            SearchBudgetPolicy.logLocalSearchDiag("grade-accepted");
             LOGGER.info("【精确纵坡修复已接受】 " + "Accepted accurate RoadWeaver grade repair: rise={} over {} blocks, nodes={} -> {}",
                     violation.rise(), format(violation.length()), original.size(), candidate.size());
             return new GradePlan(startIndex, endIndex, candidate);
@@ -357,8 +351,8 @@ public final class AccurateGradeRepairPlanner {
         var appearance = ConfigService.get().roadAppearance();
         int clearance = Math.max(appearance.roadClearHeight(), appearance.tunnelClearHeight());
         for (int margin = startMargin; ; margin = maxMargin) {
-            int startIndex = walkContextStart(path, conflictSegment, margin);
-            int endIndex = walkContextEnd(path, conflictSegment, margin);
+            int startIndex = ConflictDetector.walkContextStart(path, conflictSegment, margin);
+            int endIndex = ConflictDetector.walkContextEnd(path, conflictSegment, margin);
             if (endIndex - startIndex < 2) {
                 if (margin >= maxMargin) return path;
                 continue;
@@ -373,26 +367,26 @@ public final class AccurateGradeRepairPlanner {
 
             try (StructureAvoidanceService.PlanningScope ignored =
                          StructureAvoidanceService.activatePlanningSnapshot(level, connection, margin)) {
-                candidate = findLocalRoute(original, sampler, fine,
+                candidate = LocalRouteSearch.findLocalRoute(original, sampler, fine,
                         margin, EdgeObstacle.NONE, 2,
                         true, 0, null, level.getMinBuildHeight(), conflictCenter);
             }
-            var replaced = isAccepted(original, candidate)
+            var replaced = RepairAcceptance.isAccepted(original, candidate)
                     ? HeightDetourGeometry.splice(path, startIndex, endIndex, candidate, clearance) : null;
             if (replaced == null) {
                 try (StructureAvoidanceService.PlanningScope ignored =
                              StructureAvoidanceService.activatePlanningSnapshot(level, connection, margin)) {
-                    candidate = findLocalRoute(original, sampler, fine,
+                    candidate = LocalRouteSearch.findLocalRoute(original, sampler, fine,
                             margin, EdgeObstacle.NONE, 2,
                             false, 0, null, Integer.MIN_VALUE, conflictCenter);
                 }
-                if (isAccepted(original, candidate)) {
+                if (RepairAcceptance.isAccepted(original, candidate)) {
                     // 也查拼接两端及窗外的既有路，单独检查候选会漏掉这些相交。
                     replaced = HeightDetourGeometry.splice(path, startIndex, endIndex, candidate, clearance);
                 }
             }
             if (replaced != null) {
-                logLocalSearchDiag("height-reroute-accepted");
+                SearchBudgetPolicy.logLocalSearchDiag("height-reroute-accepted");
                 LOGGER.info("【施工前高度局部绕行已接受】 " + "RoadWeaver accepted pre-construction height reroute conflictSegment={} "
                                 + "window={}..{} margin={} nodes={} -> {}",
                         conflictSegment, startIndex, endIndex, margin, original.size(), candidate.size());
@@ -400,7 +394,7 @@ public final class AccurateGradeRepairPlanner {
             }
             if (margin >= maxMargin) break;
         }
-        logLocalSearchDiag("height-reroute-no-bypass");
+        SearchBudgetPolicy.logLocalSearchDiag("height-reroute-no-bypass");
         LOGGER.warn("【施工高度绕行未找到旁路，保留原缺口】 " + "RoadWeaver construction-height reroute no bypass; keeping original gap "
                 + "connection={}->{} conflictSegment={} rise={} triedMargin={}..{}",
                 connection.from(), connection.to(), conflictSegment,
@@ -446,10 +440,10 @@ public final class AccurateGradeRepairPlanner {
                                                    BlockPos center,
                                                    int radius) {
         if (connection == null || center == null) return;
-        int effectiveRadius = clampCircleProbeRadius(Math.max(1, radius));
+        int effectiveRadius = SnapshotOrchestrator.clampCircleProbeRadius(Math.max(1, radius));
         try {
             java.util.concurrent.CompletableFuture<Void> future =
-                    ensurePlanningSnapshotForCircleAsync(
+                    SnapshotOrchestrator.ensurePlanningSnapshotForCircleAsync(
                             level, connection, center, effectiveRadius);
             if (future != null) {
                 // 实际快照按已覆盖区块复用，世界清理或快照淘汰后重新准备。
@@ -483,7 +477,7 @@ public final class AccurateGradeRepairPlanner {
                     StreamsReflowingCompat.RiverColumn column = streams.sample(x, z);
                     return column.isUnknown() || column.inChannel();
                 });
-        return findFirstRiverConflict(path, Math.max(1, roadWidth), channels) != null;
+        return ConflictDetector.findFirstRiverConflict(path, Math.max(1, roadWidth), channels) != null;
     }
 
     public static boolean intersectsLake(List<BlockPos> path,
@@ -497,7 +491,7 @@ public final class AccurateGradeRepairPlanner {
                     StreamsReflowingCompat.LakeColumn column = streams.sampleLake(x, z);
                     return column.isUnknown() || column.present();
                 });
-        return findFirstLakeConflict(path, Math.max(1, roadWidth), lakes) != null;
+        return ConflictDetector.findFirstLakeConflict(path, Math.max(1, roadWidth), lakes) != null;
     }
 
     public static boolean intersectsLakeConstraints(List<BlockPos> path,
@@ -512,7 +506,7 @@ public final class AccurateGradeRepairPlanner {
                     StreamsReflowingCompat.LakeColumn column = streams.sampleLake(x, z);
                     return column.isUnknown() || column.present();
                 });
-        return findFirstLakeConstraintConflict(
+        return ConflictDetector.findFirstLakeConstraintConflict(
                 path, Math.max(1, roadWidth), lakes, sampler::surfaceHeight) != null;
     }
 

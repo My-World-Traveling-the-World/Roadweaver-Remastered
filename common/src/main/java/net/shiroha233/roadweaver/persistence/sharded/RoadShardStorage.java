@@ -21,6 +21,18 @@ import net.shiroha233.roadweaver.worldgen.road.RoadWorldgenPlanCache;
 
 /** 道路数据存储门面。 */
 public final class RoadShardStorage {
+    /** 平台初始化时接入施工调度，存储层只发布已经提交的变化。 */
+    @FunctionalInterface
+    public interface ChangeListener {
+        void changed(ServerLevel level, Set<Long> changed, Set<Long> reopened);
+    }
+
+    private static volatile ChangeListener changeListener = (level, changed, reopened) -> {};
+
+    public static void setChangeListener(ChangeListener listener) {
+        changeListener = java.util.Objects.requireNonNull(listener);
+    }
+
     private RoadShardStorage() {}
 
     public static void addRoad(ServerLevel level, RoadData road) {
@@ -60,10 +72,9 @@ public final class RoadShardStorage {
 
     /** 索引提交成功后一起作废两处旧结论；否则回填会继续相信“这个区块没有路”。 */
     private static void refreshConstruction(ServerLevel level, Set<Long> changed, Set<Long> reopened) {
-        if (changed.isEmpty()) return;
+        if (changed.isEmpty() && reopened.isEmpty()) return;
         RoadWorldgenPlanCache.invalidate(level, changed);
-        net.shiroha233.roadweaver.generation.DeferredInitialRoadConstructionService
-                .onRoadStorageChanged(level, changed, reopened);
+        changeListener.changed(level, changed, reopened);
     }
 
     public static Collection<RoadSnapshot.Entry> storedEntries(ServerLevel level) {

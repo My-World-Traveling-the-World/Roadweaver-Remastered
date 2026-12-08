@@ -19,6 +19,53 @@ import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 
 public final class FinalGradePreservationGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
+    public void unchangedInvalidFootprintCannotPassHeightRepair(GameTestHelper helper) {
+        var origin = helper.absolutePos(BlockPos.ZERO).offset(-4096, 100, 4096);
+        var cache = new TerrainSamplingCache();
+        var sampler = cache.getAccurateSampler(helper.getLevel());
+        var segments = new ArrayList<RoadSegmentPlacement>();
+        var heights = new ArrayList<Integer>();
+        for (int chunkX = (origin.getX() - 16) >> 4; chunkX <= (origin.getX() + 32) >> 4; chunkX++) {
+            for (int chunkZ = (origin.getZ() - 16) >> 4; chunkZ <= (origin.getZ() + 16) >> 4; chunkZ++) {
+                var samples = new int[256];
+                java.util.Arrays.fill(samples, origin.getY());
+                sampler.putCached(ChunkPos.asLong(chunkX, chunkZ),
+                        new AccurateHeightChunk(chunkX, chunkZ, samples, samples, samples));
+            }
+        }
+        for (int i = 0; i < 8; i++) {
+            var center = origin.offset(i, 0, 0);
+            segments.add(new RoadSegmentPlacement(center, List.of()));
+            heights.add(center.getY());
+        }
+        var road = new RoadData(1, 0, List.of(Blocks.STONE.defaultBlockState()), List.of(),
+                segments, List.of(), heights, 4, 5);
+        helper.assertTrue(!RoadDataValidator.validateFinalRoad(road).valid(), "夹具须包含无效铺面");
+        var result = RoadPathCalculator.repairFinalHeightConflict(road, helper.getLevel(), cache,
+                new StructureConnection(segments.getFirst().middlePos(), segments.getLast().middlePos()));
+        helper.assertTrue(result == null || RoadDataValidator.validateFinalRoad(result).valid(),
+                "高程未改变时不可重新交回缺铺面的原路");
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE)
+    public void incompleteHeightProfileCannotBeReturnedAsRepaired(GameTestHelper helper) {
+        var origin = helper.absolutePos(BlockPos.ZERO);
+        var segments = new ArrayList<RoadSegmentPlacement>();
+        for (int i = 0; i < 8; i++) {
+            var center = origin.offset(i, 0, 0);
+            segments.add(new RoadSegmentPlacement(center, List.of(center)));
+        }
+        var road = new RoadData(1, 0, List.of(Blocks.STONE.defaultBlockState()), List.of(),
+                segments, List.of(), List.of(), 2, 3);
+        var repaired = RoadPathCalculator.repairFinalHeightConflict(road, helper.getLevel(),
+                new TerrainSamplingCache(), new StructureConnection(segments.getFirst().middlePos(),
+                        segments.getLast().middlePos()));
+        helper.assertTrue(repaired == null, "缺失目标高度的原路不能作为成功修复结果返回");
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)
     public void buildableFillKeepsTheApprovedSteepTunnelProfile(GameTestHelper helper) {
         var level = helper.getLevel();
         var origin = helper.absolutePos(BlockPos.ZERO).offset(-3072, 0, 3072);

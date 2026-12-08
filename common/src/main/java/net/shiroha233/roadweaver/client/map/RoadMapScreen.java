@@ -38,7 +38,6 @@ import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessionSnapshot
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Set;
 
 import org.lwjgl.glfw.GLFW;
 

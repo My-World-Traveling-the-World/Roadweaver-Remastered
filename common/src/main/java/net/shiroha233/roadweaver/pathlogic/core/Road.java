@@ -1,5 +1,7 @@
 /* 文件职责：生成单条道路并协调精确地形路径、跨度与附属结构。 */
 package net.shiroha233.roadweaver.pathlogic.core;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
+import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 
 import java.util.*;
 
@@ -26,7 +28,6 @@ import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTr
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PavementMode;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.junction.RuntimeRoadJunction;
@@ -57,12 +58,6 @@ import net.shiroha233.roadweaver.structures.precompute.RoadsideVillagePrecompute
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-import static net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps.*;
-import static net.shiroha233.roadweaver.pathlogic.core.RoadCrossingOps.*;
-import static net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 
 /**
  * 道路生成器
@@ -166,9 +161,9 @@ public final class Road {
         BlockPos rawEnd = connection.to();
         long ownerA2d = PlanningUtils.pos2dKey(rawStart);
         long ownerB2d = PlanningUtils.pos2dKey(rawEnd);
-        RandomSource random = RandomSource.create(deterministicRoadSeed(
+        RandomSource random = RandomSource.create(RoadCrossingOps.deterministicRoadSeed(
                 level.getSeed(), ownerA2d, ownerB2d));
-        int width = genConfig.effectiveRoadWidth(getRandomWidth(random, featureConfig));
+        int width = genConfig.effectiveRoadWidth(RoadCrossingOps.getRandomWidth(random, featureConfig));
         boolean allowA = genConfig.allowArtificial();
         boolean allowN = genConfig.allowNatural();
         if (!allowA && !allowN) return null;
@@ -232,7 +227,7 @@ public final class Road {
                     ? solveInitialProfile(segments, level, cache, routeTerrain, streams, false, pavementMode, profileTemplate)
                     : RoadProfileRecovery.solve(segments, width,
                     ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, false, pavementMode, profileTemplate)),
-                    (candidate, conflict, accept) -> tryVillageApproaches(this, automatic, candidate, width,
+                    (candidate, conflict, accept) -> EndpointProfileOps.tryVillageApproaches(this, automatic, candidate, width,
                             FinalRoadWaterValidator.probe(level, cache, streams), cache.getAccurateSampler(level), conflict, accept),
                     (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, width, level,
                             connection, cache, genConfig.pathfinding(), accept),
@@ -254,7 +249,7 @@ public final class Road {
             List<Integer> targetY = preparation.heights();
             InitialGenerationProgressTracker.advanceCurrentRoadTask(680, "road_target_height_ready");
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-            List<RoadSpan> protectedGaps = protectedGapSpans(
+            List<RoadSpan> protectedGaps = ProtectedGapEvaluator.protectedGapSpans(
                     level, connection, segments);
             if (!protectedGaps.isEmpty()) {
                 ArrayList<RoadSpan> withGaps = new ArrayList<>(spans);
@@ -285,7 +280,7 @@ public final class Road {
             //      旧判定继续生效 —— 绝不能因为「DP 没算出来」就把桥删掉。
             //   ③ **默认关闭**：`-Droadweaver.spanWriteback=on` 才进来；
             //      关闭时本块零执行、零行为变化，可直接当回退开关用。
-            spans = applySpanWriteback(spans, ownerA2d, ownerB2d, "main");
+            spans = RoadSpanProfileOps.applySpanWriteback(spans, ownerA2d, ownerB2d, "main");
             long planningRepairStartedAt = System.nanoTime();
             RoadData rd = new RoadData(width, type, materials, slabMaterials, segments, spans, targetY, ownerA2d, ownerB2d);
             RoadData constructionRepaired = RoadPathCalculator.repairFinalHeightConflict(
@@ -427,7 +422,7 @@ public final class Road {
             spans = rd.spans();
             targetY = rd.targetY();
             if (persistImmediately) {
-                markRoadCorridorPrepared(segments);
+                WorldgenAvoidance.markRoadCorridorPrepared(segments);
             }
             if (!RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (persistImmediately) {
@@ -477,7 +472,7 @@ public final class Road {
             if (RoadBuildEvidence.enabled()) LOGGER.info("【路线终态校验通过；尚不代表方块竣工】 " + "{}", RoadBuildEvidence.validation(
                     level.dimension().location().toString(), level.getSeed(), rd, "validated", true, "accepted"));
             LOGGER.info("【道路计划已通过校验】 " + "RoadWeaver route PLANNED_OK connection={}->{} stations={} spans={} {}",
-                    rawStart, rawEnd, rd.roadSegmentList().size(), rd.spans().size(), summarizeSpans(rd.spans()));
+                    rawStart, rawEnd, rd.roadSegmentList().size(), rd.spans().size(), RoadSpanProfileOps.summarizeSpans(rd.spans()));
             // 每条定稿道路记录质量指标，每十条输出一次会话汇总。
 
             RoadQualityMetrics.record(rd, rawStart, rawEnd);
@@ -521,7 +516,7 @@ public final class Road {
                         level, connection, cache, genConfig.pathfinding(), accept),
                 ProfileFailureFiles.footprintSink(this, prepared));
         if (repaired == road) return road;
-        var physical = applySpanWriteback(repaired.spans(), prepared.ownerA2dKey(), prepared.ownerB2dKey(), "post-footprint");
+        var physical = RoadSpanProfileOps.applySpanWriteback(repaired.spans(), prepared.ownerA2dKey(), prepared.ownerB2dKey(), "post-footprint");
         repaired = RoadProfileRecovery.withProfile(repaired, new RoadProfileRecovery.Profile(
                 repaired.roadSegmentList(), physical, repaired.targetY(), SegmentPaver.pavementMode(repaired)));
         PathFinalizeOps.refreshPlanningSnapshot(level, connection,

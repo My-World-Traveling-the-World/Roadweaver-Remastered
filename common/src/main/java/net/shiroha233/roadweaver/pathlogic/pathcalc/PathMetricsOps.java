@@ -1,9 +1,12 @@
 /* 文件职责：路径度量与小工具 —— 指纹、快照等待超时、坡度记录、最近站、直连 A*。 */
 package net.shiroha233.roadweaver.pathlogic.pathcalc;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.DirectRouteConnections;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.PathCalculationResult;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
+import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -41,9 +44,6 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import net.shiroha233.roadweaver.postprocess.PathWidthRasterizer;
-
-import static net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.*;
-import static net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps.*;
 
 /**
  * 路径度量与小工具。
@@ -119,7 +119,7 @@ public final class PathMetricsOps {
         } finally {
             long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
             if (elapsedMs >= 1000 || !"ready".equals(result)) {
-                LOGGER.info("【结构走廊快照等待结果】 [ROAD-STRUCTURE-WAIT] result={} elapsedMs={} budgetMs={} futureDone={} thread={} serverThread={}",
+                RoadPathCalculator.LOGGER.info("【结构走廊快照等待结果】 [ROAD-STRUCTURE-WAIT] result={} elapsedMs={} budgetMs={} futureDone={} thread={} serverThread={}",
                         result, elapsedMs, budgetMs, future.isDone(), Thread.currentThread().getName(), serverThread);
             }
         }
@@ -134,11 +134,11 @@ public final class PathMetricsOps {
         try {
             // 局修阶段复用已记录的高度冲突，仅重搜周围五十格；成功拼回，失败保留原路。
 
-            BlockPos hinted = consumeConstructionConflictHint(connection);
+            BlockPos hinted = RoadPathCalculator.consumeConstructionConflictHint(connection);
             if (hinted != null && path != null && path.size() >= 3) {
                 int segment = nearestSegmentIndex(path, hinted);
                 if (segment >= 0) {
-                    LOGGER.info("【已读取局部修复的持久冲突提示】 " + "RoadWeaver local-repair conflict-hint consumed connection={}->{} hint={},{} segment={} nodes={}",
+                    RoadPathCalculator.LOGGER.info("【已读取局部修复的持久冲突提示】 " + "RoadWeaver local-repair conflict-hint consumed connection={}->{} hint={},{} segment={} nodes={}",
                             connection == null ? "?" : connection.from(),
                             connection == null ? "?" : connection.to(),
                             hinted.getX(), hinted.getZ(), segment, path.size());
@@ -146,11 +146,11 @@ public final class PathMetricsOps {
                             AccurateGradeRepairPlanner.rerouteConstructionHeightConflict(
                                     path, segment, level, accurate, pathCfg, connection));
                     if (!rerouted.equals(path)) {
-                        LOGGER.info("【冲突局部绕行已拼回原路线】 " + "RoadWeaver local-repair conflict reroute MERGED segment={} nodes={} -> {}",
+                        RoadPathCalculator.LOGGER.info("【冲突局部绕行已拼回原路线】 " + "RoadWeaver local-repair conflict reroute MERGED segment={} nodes={} -> {}",
                                 segment, path.size(), rerouted.size());
                         return List.copyOf(rerouted);
                     }
-                    LOGGER.warn("【局部绕行未避开冲突，保留原保护缺口】 " + "RoadWeaver local-repair conflict reroute could not bypass, keeping original gap "
+                    RoadPathCalculator.LOGGER.warn("【局部绕行未避开冲突，保留原保护缺口】 " + "RoadWeaver local-repair conflict reroute could not bypass, keeping original gap "
                                     + "connection={}->{} hint={},{} segment={}",
                             connection == null ? "?" : connection.from(),
                             connection == null ? "?" : connection.to(),
@@ -158,13 +158,13 @@ public final class PathMetricsOps {
                 }
             }
             if (hinted != null) {
-                LOGGER.info("【冲突提示没有可用局部段，转入整路修复】 " + "RoadWeaver local-repair hint found but no usable segment, falling back to whole-path repair "
+                RoadPathCalculator.LOGGER.info("【冲突提示没有可用局部段，转入整路修复】 " + "RoadWeaver local-repair hint found but no usable segment, falling back to whole-path repair "
                                 + "connection={}->{} hint={},{}",
                         connection == null ? "?" : connection.from(),
                         connection == null ? "?" : connection.to(),
                         hinted.getX(), hinted.getZ());
             }
-            LOGGER.info("【开始整路纵坡修复】 " + "RoadWeaver whole-path grade repair connection={}->{} nodes={}",
+            RoadPathCalculator.LOGGER.info("【开始整路纵坡修复】 " + "RoadWeaver whole-path grade repair connection={}->{} nodes={}",
                     connection == null ? "?" : connection.from(),
                     connection == null ? "?" : connection.to(),
                     path == null ? 0 : path.size());
@@ -258,8 +258,8 @@ public final class PathMetricsOps {
                         path, width, level, cache, terrain,
                         PathPostProcessor.configuredBridgeMinWaterDepth(), accurate),
                 connection,
-                new GeometryProtection(segments -> intersectsPreparedRoute(level, connection, segments),
-                        segments -> protectedGapSpans(level, connection, segments).size(),
+                new GeometryProtection(segments -> ProtectedGapEvaluator.intersectsPreparedRoute(level, connection, segments),
+                        segments -> ProtectedGapEvaluator.protectedGapSpans(level, connection, segments).size(),
                         PathMetricsOps::preferUnsmoothedOnProtectionGap));
     }
 
@@ -271,11 +271,11 @@ public final class PathMetricsOps {
         long added = after.stream().filter(p -> !before.contains(p)).count();
         long removed = before.stream().filter(p -> !after.contains(p)).count();
         // 比较真正铺装的唯一列与站距；站数相同也可能挤进保护区或漏一列。
-        LOGGER.info("【第二次陆地松弛的影子产物对照】 " + "[LAND-RELAX-SHADOW] tag={} changed={} base={} withRelaxProtection={} "
+        RoadPathCalculator.LOGGER.info("【第二次陆地松弛的影子产物对照】 " + "[LAND-RELAX-SHADOW] tag={} changed={} base={} withRelaxProtection={} "
                         + "shadow={} withoutRelaxProtection={} maxStep={}->{} columns={}->{} added={} removed={}",
                 tag, !base.equals(shadow), GeometryDriftObserver.measure(baseCenters),
-                describePreparedProtection(level, connection, base), GeometryDriftObserver.measure(shadowCenters),
-                describePreparedProtection(level, connection, shadow),
+                ProtectedGapEvaluator.describePreparedProtection(level, connection, base), GeometryDriftObserver.measure(shadowCenters),
+                ProtectedGapEvaluator.describePreparedProtection(level, connection, shadow),
                 maxStep(baseCenters), maxStep(shadowCenters), before.size(), after.size(), added, removed);
     }
 
@@ -330,14 +330,14 @@ public final class PathMetricsOps {
                         // 20260909 16.15 存档 (288,-256)->(880,208)：缺口 5->0，但站点
                         // 从 1217 涨到 2067（+70%），8 次局部 splice 的成果全被丢弃，
                         // 路面上留下 61 处来回折角。只有长度增幅不超过阈值才换用它。
-                        if (unsmoothed.size() <= Math.round(curved.size() * UNSMOOTHED_MAX_LENGTH_RATIO)) {
-                            LOGGER.info("【未平滑路线保护缺口更少，采用未平滑产物】 " + "RoadWeaver preferred unsmoothed route: protection gaps {} -> {} "
+                        if (unsmoothed.size() <= Math.round(curved.size() * RoadPathCalculator.UNSMOOTHED_MAX_LENGTH_RATIO)) {
+                            RoadPathCalculator.LOGGER.info("【未平滑路线保护缺口更少，采用未平滑产物】 " + "RoadWeaver preferred unsmoothed route: protection gaps {} -> {} "
                                             + "curvedSegments={} unsmoothedSegments={} connection={}->{}",
                                     curvedGaps, unsmoothedGaps, curved.size(), unsmoothed.size(),
                                     connection.from(), connection.to());
                             return unsmoothed;
                         }
-                        LOGGER.info("【未平滑路线过长，保留平滑产物】 " + "RoadWeaver kept smoothed route: unsmoothed variant too long "
+                        RoadPathCalculator.LOGGER.info("【未平滑路线过长，保留平滑产物】 " + "RoadWeaver kept smoothed route: unsmoothed variant too long "
                                         + "protection gaps {} -> {} curvedSegments={} unsmoothedSegments={} "
                                         + "connection={}->{}",
                                 curvedGaps, unsmoothedGaps, curved.size(), unsmoothed.size(),
@@ -345,7 +345,7 @@ public final class PathMetricsOps {
                     }
                 }
             }
-            LOGGER.warn("【保留含内部建筑保护缺口的路线】 " + "RoadWeaver retained route with internal building protection gap gaps={} connection={}->{}",
+            RoadPathCalculator.LOGGER.warn("【保留含内部建筑保护缺口的路线】 " + "RoadWeaver retained route with internal building protection gap gaps={} connection={}->{}",
                     curvedGaps, connection.from(), connection.to());
             return curved;
         }
@@ -356,18 +356,18 @@ public final class PathMetricsOps {
         }
         if (linear != null && linear.size() >= 2
                 && !protection.intersects().test(linear)) {
-            LOGGER.info("【为保护建筑保留未平滑路线】 " + "RoadWeaver retained unsmoothed route to preserve a structure connection={}->{}",
+            RoadPathCalculator.LOGGER.info("【为保护建筑保留未平滑路线】 " + "RoadWeaver retained unsmoothed route to preserve a structure connection={}->{}",
                     connection.from(), connection.to());
             return linear;
         }
         if (linear != null && linear.size() >= 3 && connection != null
                 && protection.gapCount().applyAsInt(linear) > 0) {
-            LOGGER.warn("【保留含内部建筑保护缺口的线性路线】 " + "RoadWeaver retained linear route with internal building protection gap connection={}->{}",
+            RoadPathCalculator.LOGGER.warn("【保留含内部建筑保护缺口的线性路线】 " + "RoadWeaver retained linear route with internal building protection gap connection={}->{}",
                     connection.from(), connection.to());
             return linear;
         }
         LAST_SEGMENT_FAILURE.set("still_intersects_protected_structure");
-        LOGGER.warn("【后处理后仍侵入保护建筑，拒绝路线】 " + "RoadWeaver rejected post-processed route that still intersects a protected structure connection={}->{}",
+        RoadPathCalculator.LOGGER.warn("【后处理后仍侵入保护建筑，拒绝路线】 " + "RoadWeaver rejected post-processed route that still intersects a protected structure connection={}->{}",
                 connection.from(), connection.to());
         return null;
     }
@@ -459,7 +459,7 @@ public final class PathMetricsOps {
     }
 
     public static long xzKey(BlockPos pos) {
-        return ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
+        return CoordKeys.blockXz(pos);
     }
 
     public static List<RoadSegmentPlacement> calculateAStarRoadPath(BlockPos startIn,
@@ -524,15 +524,15 @@ public final class PathMetricsOps {
         try {
             // 粗搜也要看到端点村盒。等待最终路径后才准备会让重试绕过村界和建筑保护。
             long snapshotStarted = System.nanoTime();
-            awaitPlanningSnapshot(preparePlanningSnapshotsAsync(level, List.of(ownerConnection), null, false),
+            awaitPlanningSnapshot(SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, List.of(ownerConnection), null, false),
                     level.getServer());
             try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, ownerConnection)) {
-                LOGGER.info("【完整粗候选的村界快照】 [ROAD-DIRECT-PLAN] connection={}->{} step={} phase=coarse "
+                RoadPathCalculator.LOGGER.info("【完整粗候选的村界快照】 [ROAD-DIRECT-PLAN] connection={}->{} step={} phase=coarse "
                                 + "fromVillage={} toVillage={} snapshotMs={}", ownerConnection.from(), ownerConnection.to(),
-                        dGrid, activeVillageApproachBox(ownerConnection, true), activeVillageApproachBox(ownerConnection, false),
+                        dGrid, ObstacleJudge.activeVillageApproachBox(ownerConnection, true), ObstacleJudge.activeVillageApproachBox(ownerConnection, false),
                         (System.nanoTime() - snapshotStarted) / 1_000_000L);
             }
-            planned = TERRAIN_PLANNING.plan(new RoadTerrainPlanningPort.Request(
+            planned = RoadPathCalculator.TERRAIN_PLANNING.plan(new RoadTerrainPlanningPort.Request(
                     level,
                     new RoadTerrainPlanningPort.Bounds(
                             Math.min(start.getX(), end.getX()) - margin,
@@ -543,7 +543,7 @@ public final class PathMetricsOps {
                     pathCfg));
         } catch (RuntimeException failure) {
             net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
-            LOGGER.warn("【完整粗候选准备或搜索失败】 [ROAD-DIRECT-PLAN] connection={}->{} step={} result=failed",
+            RoadPathCalculator.LOGGER.warn("【完整粗候选准备或搜索失败】 [ROAD-DIRECT-PLAN] connection={}->{} step={} result=failed",
                     ownerConnection.from(), ownerConnection.to(), dGrid, failure);
             return PathCalculationResult.failure();
         }
@@ -555,14 +555,14 @@ public final class PathMetricsOps {
 
         try {
             awaitPlanningSnapshot(
-                    ensurePlanningSnapshotForPathAsync(level, ownerConnection, rawPath), level.getServer());
+                    SnapshotOrchestrator.ensurePlanningSnapshotForPathAsync(level, ownerConnection, rawPath), level.getServer());
         } catch (RuntimeException snapshotFailure) {
             net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(snapshotFailure);
-            LOGGER.warn("【无法为直连路线准备结构走廊】 " + "RoadWeaver could not prepare a structure corridor for direct route connection={}->{}",
+            RoadPathCalculator.LOGGER.warn("【无法为直连路线准备结构走廊】 " + "RoadWeaver could not prepare a structure corridor for direct route connection={}->{}",
                     ownerConnection.from(), ownerConnection.to(), snapshotFailure);
             return PathCalculationResult.failure();
         }
-        return finalizePath(rawPath, width, level, cache, null, pathCfg, ownerConnection);
+        return PathFinalizeOps.finalizePath(rawPath, width, level, cache, null, pathCfg, ownerConnection);
     }
 
     public static DirectRouteConnections directRouteConnections(BlockPos startIn, BlockPos endIn) {

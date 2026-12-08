@@ -1,5 +1,7 @@
 # 2026-12-08：覆盖common与fabric，基础类型归位及无消费者生产链清理后的真实依赖。
+(root) -> generation                       1
 (root) -> map                              1
+(root) -> persistence                      1
 (root) -> worldgen                         1
 band -> util                               1
 client -> config                           3
@@ -23,13 +25,15 @@ generation -> util                         2
 metric -> util                             2
 mixin -> compat                            1
 mixin -> runtime                           1
+mixin -> util                              1
 network -> map                             2
 network -> persistence                     1
 pathfinding -> config                      3
+pathfinding -> core                        1
 pathfinding -> util                        5
 pathlogic -> compat                        20
 pathlogic -> config                        7
-pathlogic -> core                          41
+pathlogic -> core                          37
 pathlogic -> decoration                    2
 pathlogic -> generation                    2
 pathlogic -> pathfinding                   2
@@ -37,9 +41,9 @@ pathlogic -> persistence                   2
 pathlogic -> planning                      5
 pathlogic -> postprocess                   1
 pathlogic -> runtime                       2
-pathlogic -> util                          9
+pathlogic -> util                          11
 pathlogic -> worldgen                      6
-persistence -> generation                  1
+persistence -> core                        1
 persistence -> runtime                     1
 planning -> compat                         1
 planning -> config                         2
@@ -60,6 +64,7 @@ runtime -> apiimpl                         5
 runtime -> compat                          1
 runtime -> util                            1
 search -> util                             3
+structures -> core                         1
 worldgen -> api                            1
 worldgen -> pathlogic                      10
 worldgen -> persistence                    2

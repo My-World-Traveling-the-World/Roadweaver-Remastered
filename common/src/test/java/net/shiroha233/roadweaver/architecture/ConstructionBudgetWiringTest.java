@@ -1,7 +1,6 @@
 /* 文件职责：预算生产接线不能只剩离线端口或注释。 */
 package net.shiroha233.roadweaver.architecture;
 
-import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 import com.sun.source.tree.*;
 import com.sun.source.util.*;
 import javax.tools.ToolProvider;
@@ -137,6 +136,7 @@ class ConstructionBudgetWiringTest {
         }
         // 原有阶段对拍仍覆盖，新增的施工版本要和落块证据一起传到结案阶段。
         same.accept("prepare",prepare.append('}').toString()
+                .replace("prepareConstructionChunk(", "WorldgenAvoidance.prepareConstructionChunk(")
                 .replace("refusals=", "constructionVersions=new HashMap<>();refusals="));
         same.accept("process","{"+statements.get(10).toString()
                 .replace("incompleteRoads, refusals", "incompleteRoads, constructionVersions, refusals")+"}");

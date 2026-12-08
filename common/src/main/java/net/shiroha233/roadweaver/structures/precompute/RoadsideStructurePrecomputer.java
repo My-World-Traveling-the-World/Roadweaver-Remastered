@@ -1,5 +1,6 @@
 /* 文件职责：基于道路与共享精确地形预计算路边结构位置。 */
 package net.shiroha233.roadweaver.structures.precompute;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
@@ -360,6 +361,6 @@ public final class RoadsideStructurePrecomputer {
     }
 
     private static long xzKey(net.minecraft.core.BlockPos pos) {
-        return pos == null ? Long.MIN_VALUE : ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
+        return pos == null ? Long.MIN_VALUE : CoordKeys.blockXz(pos);
     }
 }

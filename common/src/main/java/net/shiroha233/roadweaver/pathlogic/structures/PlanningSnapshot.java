@@ -1,8 +1,6 @@
 /* 文件职责：结构避让的规划快照 —— 哪些结构盒会挡路、哪些端点归属者要豁免。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSets;
@@ -12,8 +10,6 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -32,7 +28,6 @@ import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceS
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.intersectsPlanningBand;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.isVillageStructure;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.horizontalDistanceSquared;
-import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.encapsulate;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.endpointStructureFamily;
 
 /**
@@ -306,7 +301,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
 
     /** 村庄群聚合盒判定（端点结构豁免）。 */
     boolean blocksCluster(int x, int z, int minY, int maxY, int horizontalRadius) {
-        Map<StructureOwnerKey, BoundingBox> clusters = clusterBoxes(this);
+        Map<StructureOwnerKey, BoundingBox> clusters = ObstacleJudge.clusterBoxes(this);
         if (clusters.isEmpty()) return false;
         int radius = Math.max(0, horizontalRadius);
         for (BoundingBox box : clusters.values()) {
@@ -393,9 +388,9 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                 BoundingBox box = owned.box();
                 if (box != null && maxY >= box.minY()
                         && owned.intersects(x, z, box.minY(), box.maxY(), horizontalRadius)
-                        && isVerifiedBuilding(owned)) return owned;
+                        && WorldgenAvoidance.isVerifiedBuilding(owned)) return owned;
             } else if (intersectsPlanningBand(owned, x, z, minY, maxY, horizontalRadius)
-                    && isVerifiedBuilding(owned)) {
+                    && WorldgenAvoidance.isVerifiedBuilding(owned)) {
                 return owned;
             }
         }
@@ -411,7 +406,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
             // 包围盒不相交时，没必要触发真实模板占用的惰性解码。
             if (!ownsEndpoint(owned.owner())) continue;
             if (intersectsPlanningBand(owned, x, z, minY, maxY, horizontalRadius)
-                    && isVerifiedBuilding(owned)) return owned;
+                    && WorldgenAvoidance.isVerifiedBuilding(owned)) return owned;
         }
         return null;
     }
@@ -795,7 +790,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
             long toDistance = StructureAvoidanceService.horizontalDistanceSquared(
                     owned.box(), connection.to());
             // 路线边上的其他村庄不影响端点归属，无需解码其模板。
-            if (Math.min(fromDistance, toDistance) <= radiusSquared && isVerifiedBuilding(owned)) {
+            if (Math.min(fromDistance, toDistance) <= radiusSquared && WorldgenAvoidance.isVerifiedBuilding(owned)) {
                 expanded.add(owned.owner());
             }
         }

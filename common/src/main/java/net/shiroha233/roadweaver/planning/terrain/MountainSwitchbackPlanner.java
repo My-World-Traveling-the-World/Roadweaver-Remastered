@@ -1,7 +1,7 @@
 /* 文件职责：山体盘山（之字形回头弯）路线的规划。 */
 package net.shiroha233.roadweaver.planning.terrain;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
@@ -223,7 +223,7 @@ final class MountainSwitchbackPlanner {
                 if (StructureAvoidanceService.shouldAvoidPlanning(nextPos)
                         || PathfindingHelper.edgeIntersectsPlanningObstacle(
                         new BlockPos(current.x(), currentHeight, current.z()), nextPos,
-                        planningRoadRadius(), step)) continue;
+                        ObstacleJudge.planningRoadRadius(), step)) continue;
                 double nextCost = current.cost() + movementCost(current, nextX, nextZ,
                         currentHeight, nextHeight, direction, start, goal, terrain, config, step);
                 StateKey key = new StateKey(nextX, nextZ, direction);

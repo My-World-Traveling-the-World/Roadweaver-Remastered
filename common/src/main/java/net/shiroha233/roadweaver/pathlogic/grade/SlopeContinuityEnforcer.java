@@ -5,8 +5,6 @@ package net.shiroha233.roadweaver.pathlogic.grade;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 
-import static net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner.*;
-
 /** 按配置、锁高和物理跨度约束收敛纵向坡度。 */
 public final class SlopeContinuityEnforcer {
     public static int[] enforceContinuousSlope(int[] source,
@@ -19,9 +17,9 @@ public final class SlopeContinuityEnforcer {
 
         int index = 0;
         while (index < result.length) {
-            while (index < result.length && isBridge(protectedMask, index)) index++;
+            while (index < result.length && RoadGradePlanner.isBridge(protectedMask, index)) index++;
             int start = index;
-            while (index < result.length && !isBridge(protectedMask, index)) index++;
+            while (index < result.length && !RoadGradePlanner.isBridge(protectedMask, index)) index++;
             int end = index - 1;
             if (start <= end) constrainRun(result, start, end, step2);
         }
@@ -61,9 +59,9 @@ public final class SlopeContinuityEnforcer {
 
         int index = 0;
         while (index < result.length) {
-            while (index < result.length && isBridge(protectedMask, index)) index++;
+            while (index < result.length && RoadGradePlanner.isBridge(protectedMask, index)) index++;
             int start = index;
-            while (index < result.length && !isBridge(protectedMask, index)) index++;
+            while (index < result.length && !RoadGradePlanner.isBridge(protectedMask, index)) index++;
             int end = index - 1;
             if (start <= end) lowerRunToSlope(result, start, end, step2, pinnedMask, stationSpacing);
         }
@@ -85,7 +83,7 @@ public final class SlopeContinuityEnforcer {
         int adjacentStep = Math.max(1, (step2 + 1) / 2);
         for (int pass = 0; pass < 2; pass++) {
             for (int i = start + 1; i <= end; i++) {
-                if (isPinned(pinnedMask, i)) continue;
+                if (RoadGradePlanner.isPinned(pinnedMask, i)) continue;
                 profile[i] = Math.min(profile[i],
                         profile[i - 1] + adjacentStepAt(adjacentStep, stationSpacing, i));
                 if (i >= start + 2) {
@@ -94,7 +92,7 @@ public final class SlopeContinuityEnforcer {
                 }
             }
             for (int i = end - 1; i >= start; i--) {
-                if (isPinned(pinnedMask, i)) continue;
+                if (RoadGradePlanner.isPinned(pinnedMask, i)) continue;
                 profile[i] = Math.min(profile[i],
                         profile[i + 1] + adjacentStepAt(adjacentStep, stationSpacing, i + 1));
                 if (i <= end - 2) {
@@ -157,19 +155,19 @@ public final class SlopeContinuityEnforcer {
         for (int pass = 0; pass < 2; pass++) {
             for (int i = start + 1; i <= end; i++) {
                 int adjacentStep = i == start + 1 ? halfLow : halfHigh;
-                profile[i] = clamp(profile[i], profile[i - 1] - adjacentStep,
+                profile[i] = RoadGradePlanner.clamp(profile[i], profile[i - 1] - adjacentStep,
                         profile[i - 1] + adjacentStep);
                 if (i >= start + 2) {
-                    profile[i] = clamp(profile[i], profile[i - 2] - step2,
+                    profile[i] = RoadGradePlanner.clamp(profile[i], profile[i - 2] - step2,
                             profile[i - 2] + step2);
                 }
             }
             for (int i = end - 1; i >= start; i--) {
                 int adjacentStep = i == end - 1 ? halfLow : halfHigh;
-                profile[i] = clamp(profile[i], profile[i + 1] - adjacentStep,
+                profile[i] = RoadGradePlanner.clamp(profile[i], profile[i + 1] - adjacentStep,
                         profile[i + 1] + adjacentStep);
                 if (i <= end - 2) {
-                    profile[i] = clamp(profile[i], profile[i + 2] - step2,
+                    profile[i] = RoadGradePlanner.clamp(profile[i], profile[i + 2] - step2,
                             profile[i + 2] + step2);
                 }
             }

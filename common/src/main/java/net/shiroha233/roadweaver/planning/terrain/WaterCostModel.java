@@ -2,11 +2,9 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
-import java.util.Arrays;
 import java.util.Map;
 
 // 仍留在其它同包类里的常量、代价函数与工具（包内可见）。
-import static net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.*;
 
 /**
  * 过水代价与临河距离场。
@@ -129,7 +127,7 @@ final class WaterCostModel {
         long pass1Nanos = WATER_GATE_PASS1_NANOS.addAndGet(Math.max(0L, gateNanos));
         long seen = WATER_GATE_SEEN.incrementAndGet();
         if (seen <= 40 || seen % 200 == 0) {
-            LOGGER.info("【道路水域决策的陆路绕行成本对照】 " + "[ROAD-WATER-GATE] #{} verdict={} landLen={} direct={} factor={} "
+            AccurateGradeRepairPlanner.LOGGER.info("【道路水域决策的陆路绕行成本对照】 " + "[ROAD-WATER-GATE] #{} verdict={} landLen={} direct={} factor={} "
                             // 0.9.049（D-16）：这两个数**是同一个量**（同一个 gateNanos），
                 // 一个单次、一个累计。原来叫 gateMs/pass1Ms 会让人以为"闸门额外开销"被分开了，
                 // 实际从来没有——闸门的开销就是这一趟 pass1，没有别的部分。改成自解释的名字。

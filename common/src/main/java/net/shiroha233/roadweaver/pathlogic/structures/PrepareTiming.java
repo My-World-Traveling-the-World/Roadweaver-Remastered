@@ -1,8 +1,6 @@
 /* 文件职责：结构避让「准备阶段」的分段计时 —— 只记时间，不参与任何判定。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 结构避让准备阶段的分段计时。

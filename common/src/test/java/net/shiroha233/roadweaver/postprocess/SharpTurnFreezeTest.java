@@ -6,7 +6,6 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 0.9.067（C2）：急弯冻结 —— 发卡弯顶点不参与 relax 平滑，不被 1-2-1 磨圆。

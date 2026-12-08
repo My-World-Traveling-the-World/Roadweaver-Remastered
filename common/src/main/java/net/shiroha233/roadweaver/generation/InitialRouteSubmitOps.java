@@ -1,5 +1,6 @@
 /* 文件职责：初始路线批次的提交与收集 —— 分步提交、增量收集、预取高度。 */
 package net.shiroha233.roadweaver.generation;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -28,9 +29,6 @@ import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.BackgroundCpuWork;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.TaskFailures;
-
-import static net.shiroha233.roadweaver.generation.InitialRoutePersistOps.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 
 /** 提交并收集开局单路任务，保留普通失败以外的取消语义。 */
 public final class InitialRouteSubmitOps {
@@ -74,7 +72,7 @@ public final class InitialRouteSubmitOps {
                             // RoadPathCalculator 里真正的冲突窗口半径采样修复同名。
                             InitialGenManager.LOGGER.info("【精细重算耗时与产物站数】 " + "RoadWeaver fine regenerate timing: step={} wallMs={} result={} "
                                             + "stations={} connection={}->{}",
-                                    step, elapsedMs(taskStartedAt), result,
+                                    step, InitialRoutePersistOps.elapsedMs(taskStartedAt), result,
                                     generated.road() == null ? -1
                                             : generated.road().roadSegmentList().size(),
                                     task.from(), task.to());
@@ -256,7 +254,7 @@ public final class InitialRouteSubmitOps {
                                         && result.road() != null
                                         && result.road().hasProtectedGap()
                                         && task != null
-                                        && !hasOnlyEndpointProtectedGaps(
+                                        && !ProtectedGapEvaluator.hasOnlyEndpointProtectedGaps(
                                         level, task, result.road());
                                 if (result.result() == RoadGenerationService.InitialTaskResult.COMPLETED
                                         && result.road() != null) {
@@ -296,7 +294,7 @@ public final class InitialRouteSubmitOps {
                     } catch (ExecutionException failedTask) {
                         TaskFailures.rethrowIfCancelledOrFatal(failedTask);
                         Throwable cause = TaskFailures.unwrap(failedTask);
-                        recordInitialRouteFailure(results, task, step, "worker_exception", cause);
+                        InitialRoutePersistOps.recordInitialRouteFailure(results, task, step, "worker_exception", cause);
                     }
                 }
 

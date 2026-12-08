@@ -4,8 +4,8 @@
  * 至于「能不能放、要不要跳过」由施工侧按世界状态决定。
  */
 package net.shiroha233.roadweaver.pathlogic.construction;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
-import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSection;
@@ -341,7 +341,7 @@ public final class RoadConstructionVolumePlanner {
                 BridgeApproachVolumes.forRoad(road, bridgeRanges.isBridge(), profile, config, frame));
         LinkedHashMap<Long, BlockPos> unique = new LinkedHashMap<>();
         java.util.function.Consumer<BlockPos> add = position -> {
-            if (position != null) unique.putIfAbsent(columnKey(position.getX(), position.getZ()), position);
+            if (position != null) unique.putIfAbsent(CoordKeys.blockXz(position.getX(), position.getZ()), position);
         };
         for (int index = 0; index < segments.size() && index < centers.size(); index++) {
             RoadSegmentPlacement segment = segments.get(index);
@@ -753,10 +753,6 @@ public final class RoadConstructionVolumePlanner {
 
     private static int widthSlot(int projection, int[] range) {
         return BridgeCrossSection.widthSlot(projection, range);
-    }
-
-    private static long columnKey(int x, int z) {
-        return ((long) x << 32) ^ (z & 0xffffffffL);
     }
 
     private static final class SpanMasks {

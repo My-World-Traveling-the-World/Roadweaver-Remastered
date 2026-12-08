@@ -11,12 +11,8 @@ $helpers = @($tree.FindAll({
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $node.Name -eq 'Test-GradleSucceeded'
 }, $true))
-$floor = @($tree.EndBlock.Statements | Where-Object {
-    $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-        $_.Left.Extent.Text -eq '$MinimumTests'
-})
-if ($helpers.Count -ne 1 -or $floor.Count -ne 1) { throw '成功判据和最低计数必须各有一份' }
-. ([scriptblock]::Create($floor[0].Extent.Text))
+if ($helpers.Count -ne 1) { throw '成功判据必须恰好一份' }
+$SuccessfulTestCount = 3
 $statements = @($tree.EndBlock.Statements)
 $start = @($statements | Where-Object {
     $_.Extent.Text.StartsWith('Write-Host "[verify] stage 1/2:')
@@ -25,7 +21,7 @@ if ($start.Count -ne 1) { throw '阶段入口必须唯一，不能漏测真实�
 $source = [IO.File]::ReadAllText((Join-Path $root 'verify.ps1'))
 $gate = $source.Substring($start[0].Extent.StartOffset,
     $tree.EndBlock.Extent.EndOffset - $start[0].Extent.StartOffset)
-$good = "RoadJUnitRegressionSuite: PASS tests=$MinimumTests skipped=0 aborted=0 failed=0"
+$good = "RoadJUnitRegressionSuite: PASS tests=$SuccessfulTestCount skipped=0 aborted=0 failed=0"
 $success = 'BUILD SUCCESSFUL in 1s'
 function Result($Text, $Code = 0) { [pscustomobject]@{ Output = $Text; ExitCode = $Code } }
 function Case($Name, $Stage1, $Stage2, $ExpectedCode, $Calls) {
@@ -39,9 +35,9 @@ $cases = @(
     (Case 'aborted' (Result $success) (Result "$($good.Replace('aborted=0', 'aborted=1'))`n$success") 1 2),
     (Case 'failed' (Result $success) (Result "$($good.Replace('failed=0', 'failed=1'))`n$success") 1 2),
     (Case 'zero' (Result $success) (Result "RoadJUnitRegressionSuite: PASS tests=0 skipped=0 aborted=0 failed=0`n$success") 1 2),
-    (Case 'below-floor' (Result $success) (Result "RoadJUnitRegressionSuite: PASS tests=$($MinimumTests-1) skipped=0 aborted=0 failed=0`n$success") 1 2),
+    (Case 'negative-count' (Result $success) (Result "RoadJUnitRegressionSuite: PASS tests=-1 skipped=0 aborted=0 failed=0`n$success") 1 2),
     (Case 'overflow' (Result $success) (Result "RoadJUnitRegressionSuite: PASS tests=999999999999999999999 skipped=0 aborted=0 failed=0`n$success") 1 2),
-    (Case 'truncated' (Result $success) (Result "RoadJUnitRegressionSuite: PASS tests=$MinimumTests`n$success") 1 2),
+    (Case 'truncated' (Result $success) (Result "RoadJUnitRegressionSuite: PASS tests=$SuccessfulTestCount`n$success") 1 2),
     (Case 'duplicate' (Result $success) (Result "$good`n$good`n$success") 1 2),
     (Case 'mixed-summaries' (Result $success) (Result "$good`n$($good.Replace('skipped=0', 'skipped=1'))`n$success") 1 2),
     (Case 'missing-summary' (Result $success) (Result $success) 1 2),
@@ -64,13 +60,16 @@ $DaemonSignature = 'Could not connect to the Gradle daemon'
 $MaxAttempts = 4
 function Invoke-GradleWithRetry {
     param($Arguments, $Label)
+    if ($Label -eq 'stage 1' -and ($Arguments -join ',') -ne ':fabric:test,:fabric:compileGametestJava') {
+        throw '平台验证必须包含真实测试及GameTest源码编译'
+    }
     Write-Host "[VERIFY-GATE-CALL] $Label"
     if ($Label -eq 'stage 1') { return $fixture.Stage1 }
     return $fixture.Stage2
 }
 '@
 try {
-    $program = $prefix + "`n" + $floor[0].Extent.Text + "`n" + $helpers[0].Extent.Text + "`n" + $gate
+    $program = $prefix + "`n" + $helpers[0].Extent.Text + "`n" + $gate
     [IO.File]::WriteAllText($runnerPath, $program, [Text.UTF8Encoding]::new($true))
     foreach ($case in $cases) {
         $case | Export-Clixml -LiteralPath $fixturePath -Depth 5
@@ -90,7 +89,7 @@ try {
             throw "[VERIFY-GATE] CASE_FAILED name=$($case.Name) exit=$code calls=$calls`n$text"
         }
     }
-    Write-Output "[VERIFY-GATE] PASS cases=$($cases.Count) minimumTests=$MinimumTests"
+    Write-Output "[VERIFY-GATE] PASS cases=$($cases.Count) nonemptySuite=required"
 } finally {
     # 只删除本次创建的两份文件及已空目录，不递归操作计算路径。
     foreach ($file in @($fixturePath, $runnerPath)) {

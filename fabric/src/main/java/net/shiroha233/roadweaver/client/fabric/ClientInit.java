@@ -16,7 +16,6 @@ import net.shiroha233.roadweaver.client.map.data.MapDataStorage;
 import net.shiroha233.roadweaver.client.map.data.MapSnapshotCache;
 import net.shiroha233.roadweaver.client.map.tile.ClientMapTileTextureCache;
 import net.shiroha233.roadweaver.apiimpl.LoadSignalBridge;
-import net.shiroha233.roadweaver.network.fabric.MapNetworkFabric;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

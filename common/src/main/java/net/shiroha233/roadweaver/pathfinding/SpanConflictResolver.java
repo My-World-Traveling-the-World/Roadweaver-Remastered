@@ -1,5 +1,6 @@
 /* 文件职责：跨度冲突消解 —— 同段路上桥与隧道重叠、水跨重叠时如何取舍。 */
 package net.shiroha233.roadweaver.pathfinding;
+import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor.BridgeWaterSample;
 
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -18,7 +19,6 @@ import java.util.Map;
 import java.util.function.Function;
 
 // 仍留在其它同包类里的常量与工具（包内可见）。
-import static net.shiroha233.roadweaver.pathfinding.PathSpanExtractor.*;
 
 /**
  * 跨度冲突消解。
@@ -121,7 +121,7 @@ public final class SpanConflictResolver {
         var actual = RoadSpanStationIndex.firstMatch(centers);
         return resolveOverlappingWaterSpans(spans, centers, point -> {
             Integer found = actual.find(point);
-            return found != null || centerIndex == null || point == null ? found : centerIndex.get(xzKey(point));
+            return found != null || centerIndex == null || point == null ? found : centerIndex.get(PathSpanExtractor.xzKey(point));
         });
     }
 
@@ -173,14 +173,14 @@ public final class SpanConflictResolver {
                 result.add(span);
                 continue;
             }
-            LOGGER.info("【物理跨度重叠已消解，隧道优先并保留其余片段】 " + "RoadWeaver resolved physical span overlap: tunnel wins, {} range={}..{} "
+            PathSpanExtractor.LOGGER.info("【物理跨度重叠已消解，隧道优先并保留其余片段】 " + "RoadWeaver resolved physical span overlap: tunnel wins, {} range={}..{} "
                             + "kept as {} remainder run(s)",
                     span.type(), from, to, freeRuns.size());
             for (int[] run : freeRuns) {
                 // 裁切后只剩一站的桥由重叠隧道覆盖，单站过路跨度仍可保留。
 
                 if (span.type() == SpanType.BRIDGE && run[0] == run[1]) {
-                    LOGGER.info("【隧道内部的单站桥余段已移除】 " + "RoadWeaver dropped one-station bridge remainder inside tunnel range={}..{}",
+                    PathSpanExtractor.LOGGER.info("【隧道内部的单站桥余段已移除】 " + "RoadWeaver dropped one-station bridge remainder inside tunnel range={}..{}",
                             from, to);
                     continue;
                 }
@@ -248,7 +248,7 @@ public final class SpanConflictResolver {
             int minimumBed = Integer.MAX_VALUE;
             for (int i = from; i <= to; i++) {
                 BlockPos center = centers.get(i);
-                BridgeWaterSample water = bridgeWaterSample(
+                BridgeWaterSample water = PathSpanExtractor.bridgeWaterSample(
                         level, cache, terrain, accurate, samples, streams, center, bridgeMinWaterDepth);
                 if (!water.water()) continue;
                 foundWater = true;
@@ -262,7 +262,7 @@ public final class SpanConflictResolver {
                 }
             }
             if (foundWater && safelyBelowEveryWaterColumn) {
-                LOGGER.info("【水面下仍有足够覆土，保留地下隧道】 " + "RoadWeaver retained underground tunnel below surface water type={} range={}..{} "
+                PathSpanExtractor.LOGGER.info("【水面下仍有足够覆土，保留地下隧道】 " + "RoadWeaver retained underground tunnel below surface water type={} range={}..{} "
                                 + "maximumTunnelCeilingY={} minimumRiverBedY={}",
                         span.type(), from, to, maximumTunnelCeiling, minimumBed);
                 continue;

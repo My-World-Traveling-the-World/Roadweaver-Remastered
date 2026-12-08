@@ -4,6 +4,7 @@
  * （这正是 RoadSpan 只存 BlockPos 会导致桥被静默丢掉的根源，见 spec/RoadSpec）。
  */
 package net.shiroha233.roadweaver.pathlogic.junction;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.shiroha233.roadweaver.postprocess.JunctionConnector;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -34,7 +35,6 @@ import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.postprocess.JunctionTrimOps;
-import static net.shiroha233.roadweaver.pathlogic.junction.ParallelOverlapResolver.*;
 
 /** 新路接入已完成路网时复用既有走廊，避免重复施工。 */
 public final class ExistingRoadJunctionService {
@@ -91,7 +91,7 @@ public final class ExistingRoadJunctionService {
                 public CompletableFuture<MergeResult> refine(MergeWork item) {
                     // 让精修结果在排队/闸门取消时也结束，避免批量 join 永久等待。
                     return ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.POSTPROCESS,
-                            () -> refineMergedCandidate(level, item));
+                            () -> ParallelOverlapResolver.refineMergedCandidate(level, item));
                 }
 
                 public FinalRoadStructureValidator.ValidationResult validate(RoadData road) {
@@ -105,7 +105,7 @@ public final class ExistingRoadJunctionService {
         }
 
         public BraidPrecheck resolveOverlaps(List<RoadData> current, List<RoadData> persisted, boolean[] skip) {
-            return resolveParallelOverlaps(level, current, persisted, skip);
+            return ParallelOverlapResolver.resolveParallelOverlaps(level, current, persisted, skip);
         }
     }
 
@@ -625,6 +625,6 @@ public final class ExistingRoadJunctionService {
     }
 
     static long xzKey(BlockPos pos) {
-        return pos == null ? Long.MIN_VALUE : ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
+        return pos == null ? Long.MIN_VALUE : CoordKeys.blockXz(pos);
     }
 }

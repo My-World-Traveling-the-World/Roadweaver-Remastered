@@ -36,7 +36,7 @@ public final class RoadSpanStationIndex {
     public void add(BlockPos center, int index) {
         if (center == null) return;
         var next = new Station(center, index);
-        long column = column(center);
+        long column = CoordKeys.blockXz(center);
         var previous = preferLast ? byColumn.put(column, next) : byColumn.putIfAbsent(column, next);
         var same = previous != null && center.equals(previous.position()) ? previous : stacked.get(center);
         if (same != null && same.index() != index) {
@@ -69,7 +69,7 @@ public final class RoadSpanStationIndex {
 
     private Integer find(BlockPos endpoint, boolean columnFallback) {
         if (endpoint == null) return null;
-        var fallback = byColumn.get(column(endpoint));
+        var fallback = byColumn.get(CoordKeys.blockXz(endpoint));
         if (fallback == null) return null;
         var references = tied.get(endpoint);
         if (references != null && !preferLast) {
@@ -89,7 +89,4 @@ public final class RoadSpanStationIndex {
         return columnFallback ? fallback.index() : null;
     }
 
-    private static long column(BlockPos point) {
-        return ((long) point.getX() << 32) | (point.getZ() & 0xffffffffL);
-    }
 }

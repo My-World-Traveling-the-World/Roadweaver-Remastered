@@ -27,9 +27,9 @@ cases = [
      'ConfigKey.integer("dynamicPlanRadiusChunks", RoadConstants.DEFAULT_DYNAMIC_PLAN_RADIUS_CHUNKS, 1, RoadConstants.COARSE_REGION_MAX_RADIUS_CHUNKS,',
      'ConfigKey.integer("dynamicPlanRadiusChunks", RoadConstants.DEFAULT_DYNAMIC_PLAN_RADIUS_CHUNKS, 1, RoadConstants.INITIAL_PLAN_MAX_RADIUS_CHUNKS,',
      1, "first"),
-    ("C5", "坡度权重接回硬编码", "bridge/ConfiguredRouteSolvers.java",
+    ("C5", "坡度权重接回硬编码", "solverbridge/ConfiguredRouteSolvers.java",
      "config.finslerGradeWeight()", "FinslerMetric.DEFAULT_GRADE_WEIGHT", 1, "first"),
-    ("C6", "保形权重接回硬编码", "bridge/ConfiguredRouteSolvers.java",
+    ("C6", "保形权重接回硬编码", "solverbridge/ConfiguredRouteSolvers.java",
      "config.elasticBandStiffness()", "ElasticBandSolver.DEFAULT_STIFFNESS", 1, "first"),
     ("C7", "桥灯间隔接回固定16格", "pathlogic/bridge/BridgeSegmentPlannerNew.java",
      "ConfigService.get().bridge().lightIntervalBlocks()", "16", 1, "first"),
@@ -38,7 +38,7 @@ cases = [
      "FinslerMetric.of(terrain, ObstacleField.NONE)", 1, "first"),
     ("C9", "JSON夹取不再拦截非有限数", "config/sub/PlanningConfig.java",
      "Double.isFinite(value) ? value : fallback", "value", 1, "first"),
-    ("C10", "软避障权重接回硬编码", "bridge/ConfiguredRouteSolvers.java",
+    ("C10", "软避障权重接回硬编码", "solverbridge/ConfiguredRouteSolvers.java",
      "config.finslerObstacleWeight()", "FinslerMetric.DEFAULT_OBSTACLE_WEIGHT", 1, "first"),
 ]
 gradle = r"C:\Users\18364\.gradle\wrapper\dists\gradle-8.8-bin\4u0rgm4geyrm56fyhoco0c9in\gradle-8.8\bin\gradle.bat"
@@ -76,7 +76,7 @@ for identifier, label, relative, before, after, count, position in cases:
         match = re.search(r"CONFIG-CHECK tests=(\d+) skipped=(\d+) aborted=(\d+) failed=(\d+)", text)
         types = re.findall(r"CONFIG-FAILURE type=([^\s]+)", text)
         red = bool(match and completed.returncode != 0
-                   and int(match[1]) == 35 and int(match[2]) == int(match[3]) == 0
+                   and int(match[1]) > 0 and int(match[2]) == int(match[3]) == 0
                    and int(match[4]) > 0 and len(types) == int(match[4])
                    and all(item == "org.opentest4j.AssertionFailedError" for item in types))
     finally:

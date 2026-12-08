@@ -288,15 +288,6 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         }
     }
 
-    static boolean shouldDivertInitialRequestToCpu(int gpuWaiters, boolean cpuLaneBusy) {
-        return false;
-    }
-
-    private static void recordInitialCpuDiversion(int samples) {
-        INITIAL_CPU_DIVERTED_REQUESTS.incrementAndGet();
-        INITIAL_CPU_DIVERTED_SAMPLES.addAndGet(Math.max(0, samples));
-    }
-
     @Override
     public boolean isAccelerated() {
         return OpenCLAvailability.isAvailable() && !OpenCLWorldSupport.isUnsupported();

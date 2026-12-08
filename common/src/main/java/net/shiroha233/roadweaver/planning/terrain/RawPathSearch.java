@@ -1,7 +1,7 @@
 /* 文件职责：统一使用量化地形场执行道路原始路径搜索。 */
 package net.shiroha233.roadweaver.planning.terrain;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -135,7 +135,7 @@ final class RawPathSearch {
             }
             var searchTerrain = terrain;
             long trees = HugeTreeReservation.routingRevision();
-            return InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), activeRoutingSnapshot(), trees,
+            return InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), ObstacleJudge.activeRoutingSnapshot(), trees,
                     () -> solveWithVillageLandings(level, connection, config, cache, searchTerrain,
                             start, end, step, pathfinder, rivers, checkpoint, false),
                     () -> captureDraftProfile(connection),
@@ -163,7 +163,7 @@ final class RawPathSearch {
 
     static PathfindingCostConfig respectPinnedVillageBoundary(PathfindingCostConfig config,
             StructureConnection connection, BlockPos entrance, boolean fromStart) {
-        return withVillageCorridorBan(config, activeVillageApproachBox(connection, entrance, fromStart));
+        return withVillageCorridorBan(config, ObstacleJudge.activeVillageApproachBox(connection, entrance, fromStart));
     }
 
     static PathfindingCostConfig withVillageCorridorBan(PathfindingCostConfig config, BoundingBox village) {
@@ -179,8 +179,8 @@ final class RawPathSearch {
             PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
             BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession rivers,
             CoarseCorridorPlanningAdapter.DraftCheckpoint checkpoint, boolean fixedEnd) {
-        var first = activeVillageApproachBox(connection, true);
-        var last = activeVillageApproachBox(connection, false);
+        var first = ObstacleJudge.activeVillageApproachBox(connection, true);
+        var last = ObstacleJudge.activeVillageApproachBox(connection, false);
         if (first == null && last == null) {
             return solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
         }
@@ -401,7 +401,7 @@ final class RawPathSearch {
             if (mountain && config.coarseDetourDisk()) {
                 var shelf = CoarseSlopeShelf.shift(routeProfile, (x, z) ->
                         terrain.contains(x, z) && !terrain.isRoutingWater(x, z) ? terrain.height(x, z) : Integer.MIN_VALUE,
-                        step, planningRoadRadius(), planning.surfaceFillMaxBlocks());
+                        step, ObstacleJudge.planningRoadRadius(), planning.surfaceFillMaxBlocks());
                 if (shelf != null && allowedByCorridor(config, shelf)) {
                     var candidate = applyHeightAwareModes(shelf, terrain, config, streams);
                     if (!hasCoarseStructureConflict(candidate.stations(), terrain, step)) {
@@ -467,7 +467,7 @@ final class RawPathSearch {
                             // 局部接坡必须保留既定跨越。拼回整条路复核后才能结束搜索。
                             boolean wet = approach.stream().anyMatch(pos -> climbTerrain.isColumnWater(pos.getX(), pos.getZ()));
                             var detour = wet ? null : climb.splice(base.sketch().seedCrossings(base.stations()),
-                                    approach, planningRoadRadius() * 2, CoarseHeightAwarePlanner.foldClearance());
+                                    approach, ObstacleJudge.planningRoadRadius() * 2, CoarseHeightAwarePlanner.foldClearance());
                             boolean inCorridor = detour != null && allowedByCorridor(config, detour);
                             var candidate = inCorridor ? applyHeightAwareModes(detour, climbTerrain, config, streams) : null;
                             double deficit = candidate == null ? Double.NaN : candidate.sketch().gradeDeficit();
@@ -555,7 +555,7 @@ final class RawPathSearch {
                 // 硬障碍被全部无视。与主搜索同一口径包进 HARD 作用域。
                 final PathResult hintedResult;
                 try (StructureAvoidanceService.BuildingObstacleScope tunnelScope =
-                             withBuildingObstacleMode(
+                             ObstacleJudge.withBuildingObstacleMode(
                                      StructureAvoidanceService.BuildingObstacleMode.HARD_BUILDINGS_AND_CLUSTERS)) {
                     hintedResult = pathfinder.findRawPath(
                             start, end, level, cache, hintedTerrain, config);
@@ -629,7 +629,6 @@ final class RawPathSearch {
         var ban = config.corridorBan();
         return ban == null || ban.isEmpty() || !ban.intersectsPath(candidate);
     }
-
 
     /** 只有AUTO按山水占比选倾向；两项都高时取较大者，显式模式不被自动覆盖。 */
     static RouteProfileTendency.Tendency resolveAutoTendency(
@@ -719,7 +718,7 @@ final class RawPathSearch {
                     - terrain.height(previous.getX(), previous.getZ()));
             maxGrade = Math.max(maxGrade, rise / horizontal);
             if (PathfindingHelper.edgeIntersectsPlanningObstacle(
-                    previous, current, planningRoadRadius(), step)) {
+                    previous, current, ObstacleJudge.planningRoadRadius(), step)) {
                 conflicts++;
             }
         }
@@ -748,7 +747,7 @@ final class RawPathSearch {
                                                               PathTerrainField terrain) {
         PathResult hard;
         try (StructureAvoidanceService.BuildingObstacleScope ignored =
-                     withBuildingObstacleMode(
+                     ObstacleJudge.withBuildingObstacleMode(
                              StructureAvoidanceService.BuildingObstacleMode.HARD_BUILDINGS_AND_CLUSTERS)) {
             hard = pathfinder.findRawPath(start, end, level, cache, terrain, config);
         }
@@ -763,7 +762,7 @@ final class RawPathSearch {
                                                        PathTerrainField terrain,
                                                        int step) {
         if (path == null || path.size() < 2) return false;
-        int radius = planningRoadRadius();
+        int radius = ObstacleJudge.planningRoadRadius();
         for (int i = 1; i < path.size(); i++) {
             BlockPos previous = path.get(i - 1);
             BlockPos current = path.get(i);

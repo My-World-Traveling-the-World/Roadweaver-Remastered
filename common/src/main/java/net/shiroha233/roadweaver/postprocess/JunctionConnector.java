@@ -14,12 +14,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
-import static net.shiroha233.roadweaver.postprocess.EndpointApproachConnector.*;
 
 // 仍留在其它同包类里的常量、类型与工具。
-import static net.shiroha233.roadweaver.postprocess.RoadSnapService.*;
-import static net.shiroha233.roadweaver.postprocess.JunctionTrimOps.*;
 
 /**
  * 副线接入主线。
@@ -46,16 +42,16 @@ import static net.shiroha233.roadweaver.postprocess.JunctionTrimOps.*;
  */
 public final class JunctionConnector {
     public static RoadData connectSecondaryToPrimary(RoadData primary, RoadData secondary) {
-        if (!isUsable(primary) || !isUsable(secondary)) return null;
+        if (!EndpointApproachConnector.isUsable(primary) || !EndpointApproachConnector.isUsable(secondary)) return null;
         RoadData best = connectSecondaryToPrimaryOnce(primary, secondary);
         if (best == null) return null;
 
-        int reused = networkReuseStationCount(best);
-        double constructionLength = ordinaryConstructionLength(best);
-        for (int window = 1; window < MAX_REUSE_WINDOWS_PER_PAIR; window++) {
+        int reused = JunctionTrimOps.networkReuseStationCount(best);
+        double constructionLength = JunctionTrimOps.ordinaryConstructionLength(best);
+        for (int window = 1; window < RoadSnapService.MAX_REUSE_WINDOWS_PER_PAIR; window++) {
             RoadData next = connectSecondaryToPrimaryOnce(primary, best);
             if (next == null) break;
-            int nextReused = networkReuseStationCount(next);
+            int nextReused = JunctionTrimOps.networkReuseStationCount(next);
             // 已合并走廊的后续改写必须增加实际共用段，单端点再次吸附不重写整段结果。
 
             if (nextReused <= reused) break;
@@ -63,9 +59,9 @@ public final class JunctionConnector {
             // 只有"复用站点增加且总施工长度确实缩短"才值得继续;construction
             // length 停止改善时立即终止该路对的走廊扩展,不再为几乎不变的
             // 结果重复整个候选选择。
-            double nextConstructionLength = ordinaryConstructionLength(next);
-            if (nextConstructionLength > constructionLength - CONSTRUCTION_LENGTH_MIN_IMPROVEMENT) break;
-            LOGGER.info("【共用走廊已延长，减少次路重复施工】 " + "RoadWeaver extended shared corridor primary={} secondary={} window={} "
+            double nextConstructionLength = JunctionTrimOps.ordinaryConstructionLength(next);
+            if (nextConstructionLength > constructionLength - RoadSnapService.CONSTRUCTION_LENGTH_MIN_IMPROVEMENT) break;
+            RoadSnapService.LOGGER.info("【共用走廊已延长，减少次路重复施工】 " + "RoadWeaver extended shared corridor primary={} secondary={} window={} "
                             + "reuseStations={} -> {} constructionLength={} -> {}",
                     RoadShardStorage.computeFingerprint(primary), RoadShardStorage.computeFingerprint(secondary),
                     window + 1, reused, nextReused, constructionLength, nextConstructionLength);
@@ -113,11 +109,11 @@ public final class JunctionConnector {
         for (int i = 0; i < priSegs.size(); i++) {
             RoadSegmentPlacement segment = priSegs.get(i);
             if (segment == null || segment.middlePos() == null) continue;
-            primaryHeights.putIfAbsent(xzKey(segment.middlePos()), priY.get(i));
+            primaryHeights.putIfAbsent(RoadSnapService.xzKey(segment.middlePos()), priY.get(i));
         }
         if (primaryHeights.isEmpty()) return candidate;
 
-        boolean[] reused = spanMaskView(candidate, SpanType.NETWORK_REUSE);
+        boolean[] reused = RoadSnapService.spanMaskView(candidate, SpanType.NETWORK_REUSE);
         int lastReuse = -1;
         for (int i = 0; i < reused.length; i++) {
             if (reused[i]) lastReuse = i;
@@ -127,8 +123,8 @@ public final class JunctionConnector {
         Set<Long> spanEndpoints = new HashSet<>();
         for (RoadSpan span : candidate.spans()) {
             if (span == null) continue;
-            if (span.start() != null) spanEndpoints.add(xzKey(span.start()));
-            if (span.end() != null) spanEndpoints.add(xzKey(span.end()));
+            if (span.start() != null) spanEndpoints.add(RoadSnapService.xzKey(span.start()));
+            if (span.end() != null) spanEndpoints.add(RoadSnapService.xzKey(span.end()));
         }
 
         // 收集所有合格共用段，路线中途离开再回到主路时也能去重。逐段添加共用跨度，不删除站点，最终结果仍通过道路数据检查。
@@ -146,7 +142,7 @@ public final class JunctionConnector {
                 continue;
             }
             BlockPos pos = segment.middlePos();
-            boolean usable = !spanEndpoints.contains(xzKey(pos))
+            boolean usable = !spanEndpoints.contains(RoadSnapService.xzKey(pos))
                     && matchesPrimaryCorridor(primaryHeights, pos, secY.get(i));
             if (!usable) {
                 if (runStart >= 0 && runEnd - runStart + 1 >= REUSE_EXTEND_MIN_RUN) {
@@ -174,7 +170,7 @@ public final class JunctionConnector {
                 candidate.ownerA2dKey(), candidate.ownerB2dKey());
         RoadDataValidator.ValidationResult validation = RoadDataValidator.validateFinalRoad(extended);
         if (!validation.valid()) {
-            LOGGER.warn("【延长复用段未通过校验，保留次路原复用范围】 " + "RoadWeaver kept secondary reuse as-is: extended reuse failed validation reason={} "
+            RoadSnapService.LOGGER.warn("【延长复用段未通过校验，保留次路原复用范围】 " + "RoadWeaver kept secondary reuse as-is: extended reuse failed validation reason={} "
                             + "index={} pos={} detail={} primary={} secondary={} runs={} first={}..{}",
                     validation.reason(), validation.index(), validation.position(), validation.detail(),
                     RoadShardStorage.computeFingerprint(primary),
@@ -186,12 +182,12 @@ public final class JunctionConnector {
         int lastRun = runs.get(runs.size() - 1)[1];
         BlockPos runFrom = secSegs.get(firstRun).middlePos();
         BlockPos runTo = secSegs.get(lastRun).middlePos();
-        LOGGER.info("【次路复用跨度已延长越过路口】 " + "RoadWeaver extended secondary reuse past junction primary={} secondary={} "
+        RoadSnapService.LOGGER.info("【次路复用跨度已延长越过路口】 " + "RoadWeaver extended secondary reuse past junction primary={} secondary={} "
                         + "run={}..{} runs={} from=({},{}) to=({},{}) reuseStations={} -> {}",
                 RoadShardStorage.computeFingerprint(primary),
                 RoadShardStorage.computeFingerprint(candidate), firstRun, lastRun, runs.size(),
                 runFrom.getX(), runFrom.getZ(), runTo.getX(), runTo.getZ(),
-                networkReuseStationCount(candidate), networkReuseStationCount(extended));
+                JunctionTrimOps.networkReuseStationCount(candidate), JunctionTrimOps.networkReuseStationCount(extended));
         return extended;
     }
 
@@ -201,7 +197,7 @@ public final class JunctionConnector {
         for (int dx = -REUSE_EXTEND_TOLERANCE; dx <= REUSE_EXTEND_TOLERANCE; dx++) {
             for (int dz = -REUSE_EXTEND_TOLERANCE; dz <= REUSE_EXTEND_TOLERANCE; dz++) {
                 Integer donorY = primaryHeights.get(
-                        xzKey(new BlockPos(pos.getX() + dx, 0, pos.getZ() + dz)));
+                        RoadSnapService.xzKey(new BlockPos(pos.getX() + dx, 0, pos.getZ() + dz)));
                 if (donorY != null && Math.abs(donorY - targetY) <= REUSE_EXTEND_MAX_HEIGHT_DELTA) {
                     return true;
                 }
@@ -235,8 +231,8 @@ public final class JunctionConnector {
                 || secSegs.size() < 7) {
             return candidate;
         }
-        if (spanMaskView(candidate, SpanType.NETWORK_REUSE).length > 0
-                && networkReuseStationCount(candidate) > 0) {
+        if (RoadSnapService.spanMaskView(candidate, SpanType.NETWORK_REUSE).length > 0
+                && JunctionTrimOps.networkReuseStationCount(candidate) > 0) {
             return extendSecondaryReuseAtJunction(primary, candidate);
         }
 
@@ -244,15 +240,15 @@ public final class JunctionConnector {
         for (int i = 0; i < priSegs.size(); i++) {
             RoadSegmentPlacement segment = priSegs.get(i);
             if (segment == null || segment.middlePos() == null) continue;
-            primaryHeights.putIfAbsent(xzKey(segment.middlePos()), priY.get(i));
+            primaryHeights.putIfAbsent(RoadSnapService.xzKey(segment.middlePos()), priY.get(i));
         }
         if (primaryHeights.isEmpty()) return candidate;
 
         Set<Long> spanEndpoints = new HashSet<>();
         for (RoadSpan span : candidate.spans()) {
             if (span == null) continue;
-            if (span.start() != null) spanEndpoints.add(xzKey(span.start()));
-            if (span.end() != null) spanEndpoints.add(xzKey(span.end()));
+            if (span.start() != null) spanEndpoints.add(RoadSnapService.xzKey(span.start()));
+            if (span.end() != null) spanEndpoints.add(RoadSnapService.xzKey(span.end()));
         }
 
         int bestStart = -1;
@@ -263,7 +259,7 @@ public final class JunctionConnector {
             if (i < secSegs.size()) {
                 RoadSegmentPlacement segment = secSegs.get(i);
                 inRun = segment != null && segment.middlePos() != null
-                        && !spanEndpoints.contains(xzKey(segment.middlePos()))
+                        && !spanEndpoints.contains(RoadSnapService.xzKey(segment.middlePos()))
                         && matchesPrimaryCorridor(primaryHeights, segment.middlePos(), secY.get(i));
             }
             if (inRun) {
@@ -287,7 +283,7 @@ public final class JunctionConnector {
                 candidate.ownerA2dKey(), candidate.ownerB2dKey());
         RoadDataValidator.ValidationResult validation = RoadDataValidator.validateFinalRoad(created);
         if (!validation.valid()) {
-            LOGGER.warn("【新复用跨度未通过校验，保留次路原走廊】 " + "RoadWeaver kept secondary corridor as-is: new reuse span failed validation reason={} "
+            RoadSnapService.LOGGER.warn("【新复用跨度未通过校验，保留次路原走廊】 " + "RoadWeaver kept secondary corridor as-is: new reuse span failed validation reason={} "
                             + "index={} pos={} detail={} primary={} secondary={} run={}..{}",
                     validation.reason(), validation.index(), validation.position(), validation.detail(),
                     RoadShardStorage.computeFingerprint(primary),
@@ -296,12 +292,12 @@ public final class JunctionConnector {
         }
         BlockPos from = secSegs.get(bestStart).middlePos();
         BlockPos to = secSegs.get(bestEnd).middlePos();
-        LOGGER.info("【已为共用走廊建立次路复用跨度】 " + "RoadWeaver created secondary reuse for shared corridor primary={} secondary={} "
+        RoadSnapService.LOGGER.info("【已为共用走廊建立次路复用跨度】 " + "RoadWeaver created secondary reuse for shared corridor primary={} secondary={} "
                         + "run={}..{} from=({},{}) to=({},{}) reuseStations=0 -> {}",
                 RoadShardStorage.computeFingerprint(primary),
                 RoadShardStorage.computeFingerprint(candidate), bestStart, bestEnd,
                 from.getX(), from.getZ(), to.getX(), to.getZ(),
-                networkReuseStationCount(created));
+                JunctionTrimOps.networkReuseStationCount(created));
         return created;
     }
 
@@ -309,18 +305,18 @@ public final class JunctionConnector {
      * 单次提交一个安全共用窗口，外层可继续吸收建筑缺口或局部接坡后的独立窗口。
      */
     public static RoadData connectSecondaryToPrimaryOnce(RoadData primary, RoadData secondary) {
-        boolean[] primarySpecial = junctionBlockedSpanMask(primary);
+        boolean[] primarySpecial = RoadSnapService.junctionBlockedSpanMask(primary);
         // 共用端点附近的特殊跨度也可提供连续性证据，实际路口锚仍设在普通路段。
 
-        SegmentGrid primaryGrid = buildGrid(primary, null);
-        RoadData connected = tryConnect(primary, primaryGrid, primarySpecial, secondary);
+        SegmentGrid primaryGrid = RoadSnapService.buildGrid(primary, null);
+        RoadData connected = JunctionTrimOps.tryConnect(primary, primaryGrid, primarySpecial, secondary);
         if (connected == null) return null;
         connected = carryCompatibleNonPhysicalSpans(secondary, connected);
-        connected = enforceNetworkReuseConstructionOwnership(deduplicateExactSpans(connected), primary);
+        connected = RoadSnapService.enforceNetworkReuseConstructionOwnership(RoadSnapService.deduplicateExactSpans(connected), primary);
         connected = RoadDataValidator.repairFinalHeightSteps(connected);
         RoadDataValidator.ValidationResult validation = RoadDataValidator.validateFinalRoad(connected);
         if (!validation.valid()) {
-            LOGGER.warn("【路口候选道路数据无效，拒绝该候选】 " + "RoadWeaver rejected invalid junction candidate owners={} -> {} reason={} index={} pos={} detail={}",
+            RoadSnapService.LOGGER.warn("【路口候选道路数据无效，拒绝该候选】 " + "RoadWeaver rejected invalid junction candidate owners={} -> {} reason={} index={} pos={} detail={}",
                     secondary.ownerA2dKey(), secondary.ownerB2dKey(), validation.reason(),
                     validation.index(), validation.position(), validation.detail());
             return null;
@@ -339,11 +335,11 @@ public final class JunctionConnector {
             if (span == null || span.start() == null || span.end() == null
                     || span.type() == SpanType.BRIDGE || span.type() == SpanType.ROAD_CROSSING
                     || span.type() == SpanType.TUNNEL) continue;
-            BlockPos start = nearestWithin(span.start(), retained, SNAP_THRESHOLD);
-            BlockPos end = nearestWithin(span.end(), retained, SNAP_THRESHOLD);
+            BlockPos start = nearestWithin(span.start(), retained, RoadSnapService.SNAP_THRESHOLD);
+            BlockPos end = nearestWithin(span.end(), retained, RoadSnapService.SNAP_THRESHOLD);
             if (start == null || end == null || start.equals(end)) continue;
             if (spans.stream().noneMatch(existing -> existing != null && existing.type() == span.type()
-                    && xzKey(existing.start()) == xzKey(start) && xzKey(existing.end()) == xzKey(end))) {
+                    && RoadSnapService.xzKey(existing.start()) == RoadSnapService.xzKey(start) && RoadSnapService.xzKey(existing.end()) == RoadSnapService.xzKey(end))) {
                 spans.add(new RoadSpan(start, end, span.type()));
             }
         }
@@ -357,7 +353,7 @@ public final class JunctionConnector {
         long bestDist = (long) maxDistance * maxDistance;
         for (RoadSegmentPlacement segment : retained) {
             if (segment == null || segment.middlePos() == null) continue;
-            long distance = dist2XZ(target, segment.middlePos());
+            long distance = RoadSnapService.dist2XZ(target, segment.middlePos());
             if (distance <= bestDist) {
                 bestDist = distance;
                 best = segment.middlePos();
@@ -368,13 +364,13 @@ public final class JunctionConnector {
 
     /** 复制锚点后若隧道降高须同步写回真正所有者，避免地图连上而实体主隧道仍在旧高度。 */
     public static RoadData lowerPrimaryTunnelGradeAtJunction(RoadData primary, RoadData connected) {
-        if (!isUsable(primary) || !isUsable(connected)
+        if (!EndpointApproachConnector.isUsable(primary) || !EndpointApproachConnector.isUsable(connected)
                 || primary.targetY() == null || primary.targetY().size() != primary.roadSegmentList().size()
                 || connected.targetY() == null || connected.targetY().size() != connected.roadSegmentList().size()) {
             return primary;
         }
 
-        boolean[] reused = spanMask(connected, SpanType.NETWORK_REUSE);
+        boolean[] reused = JunctionTrimOps.spanMask(connected, SpanType.NETWORK_REUSE);
         boolean hasReuse = false;
         for (boolean value : reused) {
             if (value) {
@@ -388,7 +384,7 @@ public final class JunctionConnector {
         for (int i = 0; i < primary.roadSegmentList().size(); i++) {
             RoadSegmentPlacement segment = primary.roadSegmentList().get(i);
             if (segment != null && segment.middlePos() != null) {
-                primaryByXZ.putIfAbsent(posKey(segment.middlePos().getX(), segment.middlePos().getZ()), i);
+                primaryByXZ.putIfAbsent(RoadSnapService.posKey(segment.middlePos().getX(), segment.middlePos().getZ()), i);
             }
         }
 
@@ -400,10 +396,10 @@ public final class JunctionConnector {
             if (!reused[i]) continue;
             RoadSegmentPlacement segment = connected.roadSegmentList().get(i);
             if (segment == null || segment.middlePos() == null) continue;
-            Integer primaryIndex = primaryByXZ.get(posKey(segment.middlePos().getX(), segment.middlePos().getZ()));
+            Integer primaryIndex = primaryByXZ.get(RoadSnapService.posKey(segment.middlePos().getX(), segment.middlePos().getZ()));
             if (primaryIndex == null) continue;
-            boolean tunnelOwner = isIndexInSpan(primary, primaryIndex, SpanType.TUNNEL);
-            boolean explicitJunction = junctionKeys.contains(posKey(segment.middlePos().getX(), segment.middlePos().getZ()));
+            boolean tunnelOwner = RoadSnapService.isIndexInSpan(primary, primaryIndex, SpanType.TUNNEL);
+            boolean explicitJunction = junctionKeys.contains(RoadSnapService.posKey(segment.middlePos().getX(), segment.middlePos().getZ()));
             if (!tunnelOwner && !explicitJunction) continue;
             int oldY = result.get(primaryIndex);
             int requestedY = connected.targetY().get(i);
@@ -419,19 +415,19 @@ public final class JunctionConnector {
 
         int changedFrom = changed.stream().min(Integer::compareTo).orElse(-1);
         int changedTo = changed.stream().max(Integer::compareTo).orElse(-1);
-        int transitionSegments = requiredTunnelAnchorSegments(
+        int transitionSegments = RoadSnapService.requiredTunnelAnchorSegments(
                 primary.targetY().get(changedFrom), result.get(changedFrom));
         for (int index : changed) {
             transitionSegments = Math.max(transitionSegments,
-                    requiredTunnelAnchorSegments(primary.targetY().get(index), result.get(index)));
+                    RoadSnapService.requiredTunnelAnchorSegments(primary.targetY().get(index), result.get(index)));
         }
         if (changedTunnel[changedFrom]) {
-            smoothTunnelBoundary(result, primary, changedFrom, -1, transitionSegments);
+            RoadSnapService.smoothTunnelBoundary(result, primary, changedFrom, -1, transitionSegments);
         } else {
             smoothJunctionBoundary(result, changedFrom, -1, transitionSegments);
         }
         if (changedTunnel[changedTo]) {
-            smoothTunnelBoundary(result, primary, changedTo, 1, transitionSegments);
+            RoadSnapService.smoothTunnelBoundary(result, primary, changedTo, 1, transitionSegments);
         } else {
             smoothJunctionBoundary(result, changedTo, 1, transitionSegments);
         }
@@ -442,8 +438,8 @@ public final class JunctionConnector {
         int lower = result.get(junctionIndex);
         for (RoadSpan span : connected.spans()) {
             if (span == null || span.type() != SpanType.TUNNEL_JUNCTION) continue;
-            Integer candidate = primaryByXZ.get(posKey(span.start().getX(), span.start().getZ()));
-            if (candidate == null) candidate = primaryByXZ.get(posKey(span.end().getX(), span.end().getZ()));
+            Integer candidate = primaryByXZ.get(RoadSnapService.posKey(span.start().getX(), span.start().getZ()));
+            if (candidate == null) candidate = primaryByXZ.get(RoadSnapService.posKey(span.end().getX(), span.end().getZ()));
             if (candidate != null && changed.contains(candidate)) {
                 junctionIndex = candidate;
                 lower = result.get(candidate);
@@ -451,14 +447,14 @@ public final class JunctionConnector {
             }
         }
         result = new ArrayList<>(changedTunnel[junctionIndex]
-                ? repairTunnelGradeJoins(primary, result)
+                ? RoadSnapService.repairTunnelGradeJoins(primary, result)
                 : repairLocalHeightJoinsCopy(result));
         if (result.equals(primary.targetY())) return primary;
         RoadData lowered = new RoadData(primary.width(), primary.roadType(), primary.materials(),
                 primary.slabMaterials(), primary.roadSegmentList(), primary.spans(),
                 result, primary.ownerA2dKey(), primary.ownerB2dKey());
         if (!RoadDataValidator.validateFinalRoad(lowered).valid()) {
-            LOGGER.warn("【局部统一纵断面无效，保留主路原路口高度】 " + "RoadWeaver kept primary junction grade because the local unified profile is invalid "
+            RoadSnapService.LOGGER.warn("【局部统一纵断面无效，保留主路原路口高度】 " + "RoadWeaver kept primary junction grade because the local unified profile is invalid "
                             + "owners={} -> {} index={} grade={}",
                     primary.ownerA2dKey(), primary.ownerB2dKey(), junctionIndex, lower);
             return primary;
@@ -468,7 +464,7 @@ public final class JunctionConnector {
             RoadSegmentPlacement jSeg = primary.roadSegmentList().get(junctionIndex);
             if (jSeg != null) jPos = jSeg.middlePos();
         }
-        LOGGER.info("【主路路口高度已统一】 " + "RoadWeaver unified primary junction height owners={} -> {} pos=({},{}) "
+        RoadSnapService.LOGGER.info("【主路路口高度已统一】 " + "RoadWeaver unified primary junction height owners={} -> {} pos=({},{}) "
                         + "index={} grade={}",
                 primary.ownerA2dKey(), primary.ownerB2dKey(),
                 jPos == null ? "?" : jPos.getX(), jPos == null ? "?" : jPos.getZ(),
@@ -482,8 +478,8 @@ public final class JunctionConnector {
         for (RoadSpan span : road.spans()) {
             if (span == null || (span.type() != SpanType.JUNCTION_ANCHOR
                     && span.type() != SpanType.TUNNEL_JUNCTION)) continue;
-            if (span.start() != null) result.add(posKey(span.start().getX(), span.start().getZ()));
-            if (span.end() != null) result.add(posKey(span.end().getX(), span.end().getZ()));
+            if (span.start() != null) result.add(RoadSnapService.posKey(span.start().getX(), span.start().getZ()));
+            if (span.end() != null) result.add(RoadSnapService.posKey(span.end().getX(), span.end().getZ()));
         }
         return result;
     }
@@ -495,7 +491,7 @@ public final class JunctionConnector {
         if (targetY == null || boundary < 0 || boundary >= targetY.size()) return;
         int previous = boundary;
         for (int distance = 1, index = boundary + direction;
-             distance <= Math.max(JUNCTION_ANCHOR_SEGMENTS, transitionSegments)
+             distance <= Math.max(RoadSnapService.JUNCTION_ANCHOR_SEGMENTS, transitionSegments)
                      && index >= 0 && index < targetY.size();
              distance++, index += direction) {
             int current = targetY.get(index);
@@ -513,7 +509,7 @@ public final class JunctionConnector {
     public static List<Integer> repairLocalHeightJoinsCopy(List<Integer> values) {
         if (values == null || values.size() < 2) return values == null ? List.of() : List.copyOf(values);
         List<Integer> result = new ArrayList<>(values);
-        repairLocalHeightJoins(result);
+        NetworkReuseMerger.repairLocalHeightJoins(result);
         return List.copyOf(result);
     }
 }

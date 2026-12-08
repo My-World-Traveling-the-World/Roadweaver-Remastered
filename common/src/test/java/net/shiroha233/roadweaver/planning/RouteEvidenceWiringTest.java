@@ -1,7 +1,6 @@
 /* 文件职责：以语法树守住真实世界边界的观测接线，避免仅测试格式器却生产零调用。 */
 package net.shiroha233.roadweaver.planning;
 
-import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 
 import com.sun.source.tree.*;
 import com.sun.source.util.*;

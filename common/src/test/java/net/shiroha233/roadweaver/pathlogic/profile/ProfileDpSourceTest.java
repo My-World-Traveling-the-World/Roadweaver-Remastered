@@ -28,6 +28,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </ul>
  */
 final class ProfileDpSourceTest {
+    @Test
+    void observerCancellationRemainsVisibleToTheGeneratingTask() {
+        System.setProperty("roadweaver.profileAb", "on");
+        int[] terrain = new int[]{64, 64, 64, 64};
+        try {
+            Thread.currentThread().interrupt();
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> ProfileAbObserver.observe(terrain.clone(), terrain, new boolean[4], 4, 4, 1, "cancel"));
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> ProfileAbObserver.observeModes(terrain.clone(), terrain, new boolean[4], new boolean[4], 1, "cancel"));
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
 
     @Test
     void boundsOnlyKeepsNegativePinsDeckFloorsAndCoveredWindowsWithoutCost() {

@@ -4,7 +4,6 @@
  */
 package net.shiroha233.roadweaver.client.route.editor;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -209,14 +208,6 @@ public final class RouteEditorSession {
         return routes.get(id);
     }
 
-    public void removeRoute(UUID id) {
-        routes.remove(id);
-        if (id != null && id.equals(editingId)) {
-            editingId = routes.isEmpty() ? null : routes.keySet().iterator().next();
-        }
-        bumpRevision();
-    }
-
     /** 丢弃当前路线（重新画）。 */
     public void discardCurrent() {
         if (editingId != null) {
@@ -245,14 +236,7 @@ public final class RouteEditorSession {
         bumpRevision();
     }
 
-    // ─────────────────── 路线生命周期入口（★ 审计 R3-P2-8）───────────────────
-    //
-    // 原先 discardCurrent / removeRoute / RouteBuildService.cancel / isEditable
-    // 全都是**死代码**（全仓无调用者），于是：
-    //   · 「新建路线」不存在 ⇒ 第二条路线永远画不出来（多路线配色不可达）
-    //   · 「删除路线」不存在 ⇒ 画错只能改存档
-    //   · READY 路线无法退回编辑 ⇒ 一旦提交就永久锁死
-    // 下面这一组把入口补齐，界面（工具栏 / HUD）接上即可。
+    // 路线生命周期由工具栏、地图和提交回调调用。
 
     /**
      * 施工成功后：把编辑对象切到一条**新的空路线**（用户 2026-09-25 要求）。

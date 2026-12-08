@@ -1,6 +1,5 @@
 package net.shiroha233.roadweaver.persistence;
 
-import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;

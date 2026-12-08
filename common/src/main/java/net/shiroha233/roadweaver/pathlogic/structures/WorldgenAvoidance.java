@@ -23,10 +23,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
-import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
 
 // 仍留在其它同包类里的常量与工具（包内可见），静态导入后方法体不用改 —— 纯搬迁。
-import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
 
 /**
  * 世界生成期的结构避让查询。
@@ -73,7 +71,7 @@ public final class WorldgenAvoidance {
             }
         }
         if (entry == null || !entry.ready) {
-            requestMainThreadPreload(level, cx, cz, key);
+            StructureAvoidanceService.requestMainThreadPreload(level, cx, cz, key);
             // 生成区域无法解析结构引用时暂留该列，避免首次装饰在异步缓存就绪前切入建筑。
 
             return true;
@@ -81,8 +79,8 @@ public final class WorldgenAvoidance {
         if (entry.boxes.isEmpty()) return false;
 
         for (OwnedStructureBox owned : entry.boxes) {
-            if (intersectsConstructionBand(owned, pos.getX(), pos.getZ(), pos.getY() - CONSTRUCTION_BELOW,
-                    pos.getY() + CONSTRUCTION_ABOVE)) {
+            if (StructureAvoidanceService.intersectsConstructionBand(owned, pos.getX(), pos.getZ(), pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW,
+                    pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE)) {
                 return true;
             }
         }
@@ -104,12 +102,12 @@ public final class WorldgenAvoidance {
         ServerLevel level = world.getLevel();
         ChunkEntry entry = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4));
         if (entry == null || !entry.ready) return shouldAvoid(world, pos);
-        Set<StructureOwnerKey> endpointOwners = endpointOwnersForRoad(level, road);
+        Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.endpointOwnersForRoad(level, road);
         for (OwnedStructureBox owned : entry.boxes) {
             if (endpointOwners.contains(owned.owner())) continue;
             // 先按施工体积排除无关包围盒，避免仅为分类就解码整个模板。
-            if (intersectsConstructionBand(owned, pos.getX(), pos.getZ(),
-                    pos.getY() - CONSTRUCTION_BELOW, pos.getY() + CONSTRUCTION_ABOVE)
+            if (StructureAvoidanceService.intersectsConstructionBand(owned, pos.getX(), pos.getZ(),
+                    pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW, pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE)
                     && isVerifiedBuilding(owned)) return true;
         }
         return false;
@@ -120,11 +118,11 @@ public final class WorldgenAvoidance {
         if (!ConfigService.get().structureAvoidanceEnabled() || world == null || pos == null) return false;
         ChunkEntry entry = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4));
         if (entry == null || !entry.ready || entry.boxes.isEmpty()) return false;
-        Set<StructureOwnerKey> endpointOwners = endpointOwnersForRoad(world.getLevel(), road);
+        Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.endpointOwnersForRoad(world.getLevel(), road);
         for (OwnedStructureBox owned : entry.boxes) {
             if (endpointOwners.contains(owned.owner())) continue;
-            if (intersectsConstructionBand(owned, pos.getX(), pos.getZ(),
-                    pos.getY() - CONSTRUCTION_BELOW, pos.getY() + CONSTRUCTION_ABOVE)) return true;
+            if (StructureAvoidanceService.intersectsConstructionBand(owned, pos.getX(), pos.getZ(),
+                    pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW, pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE)) return true;
         }
         return false;
     }
@@ -134,7 +132,7 @@ public final class WorldgenAvoidance {
         if (!ConfigService.get().structureAvoidanceEnabled() || world == null || pos == null) return false;
         ChunkEntry entry = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4));
         if (entry == null || !entry.ready || entry.boxes.isEmpty()) return false;
-        Set<StructureOwnerKey> endpointOwners = endpointOwnersForRoad(world.getLevel(), road);
+        Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.endpointOwnersForRoad(world.getLevel(), road);
         for (OwnedStructureBox owned : entry.boxes) {
             if (endpointOwners.contains(owned.owner())) continue;
             if (owned.intersects(pos.getX(), pos.getZ(), pos.getY(), pos.getY(), 0)
@@ -149,7 +147,7 @@ public final class WorldgenAvoidance {
                                                             RoadData road) {
         if (world == null || pos == null || road == null
                 || !ConfigService.get().structureAvoidanceEnabled()) return false;
-        PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(routeKey(world.getLevel(), road));
+        PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(StructureAvoidanceService.routeKey(world.getLevel(), road));
         if (snapshot == null || snapshot == PlanningSnapshot.EMPTY) return false;
         OwnedStructureBox owned = snapshot.findBuildingCollision(
                 pos.getX(), pos.getZ(), pos.getY(), pos.getY(), 0);
@@ -197,7 +195,7 @@ public final class WorldgenAvoidance {
 
     public static void discardPlanningSnapshot(ServerLevel level, StructureConnection connection) {
         if (level == null || connection == null) return;
-        RouteKey key = routeKey(level, connection);
+        RouteKey key = StructureAvoidanceService.routeKey(level, connection);
         StructureAvoidanceCache.PLANNING_SNAPSHOTS.remove(key);
         StructureAvoidanceCache.PLANNING_SNAPSHOT_ORDER.remove(key);
         StructureAvoidanceCache.ROUTE_ENDPOINT_OWNERS.remove(key);
@@ -250,7 +248,7 @@ public final class WorldgenAvoidance {
             if (chunk == null) return null;
             Set<OwnedStructureBox> boxes = new HashSet<>();
             for (Map.Entry<Structure, StructureStart> start : chunk.getAllStarts().entrySet()) {
-                collectPieces(world.getLevel(), levelOwner(world.getLevel(), start.getKey(), chunk.getPos().toLong()),
+                collectPieces(world.getLevel(), EndpointOwnerResolver.levelOwner(world.getLevel(), start.getKey(), chunk.getPos().toLong()),
                         start.getValue(), boxes);
             }
             for (Map.Entry<Structure, LongSet> reference : chunk.getAllReferences().entrySet()) {
@@ -259,7 +257,7 @@ public final class WorldgenAvoidance {
                     ChunkAccess startChunk = level.getChunkSource().getChunkNow(
                             startPos.x, startPos.z);
                     if (startChunk == null) return null;
-                    collectPieces(world.getLevel(), levelOwner(world.getLevel(), reference.getKey(), startChunkLong),
+                    collectPieces(world.getLevel(), EndpointOwnerResolver.levelOwner(world.getLevel(), reference.getKey(), startChunkLong),
                             startChunk.getStartForStructure(reference.getKey()), boxes);
                 }
             }

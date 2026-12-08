@@ -13,9 +13,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 
-import static net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.tunnel.PortalSafetyRules.*;
-
 /**
  * 观景穹顶。
  *
@@ -41,15 +38,15 @@ final class ScenicDomeBuilder {
             int floorStation = bore.ordinaryStationAt(floor);
             if (floorStation >= 0 && !bore.containsClearance(floor)
                     && TunnelReadTiming.block(world, floor).getFluidState().is(FluidTags.WATER)
-                    && !isWallOwned(floor)
+                    && !PortalSafetyRules.isWallOwned(floor)
                     && !RoadConstructionSafety.isProtectedExactConstructionBlock(world, floor, plan.road())) {
                 return new SealConflict(floor, floorStation);
             }
-            var roof = column.above(roofOffset());
+            var roof = column.above(RoadTunnelBuilder.roofOffset());
             int station = bore.ordinaryStationAt(roof);
             if (station >= 0 && !bore.contains(roof)) return new SealConflict(roof, station);
         }
-        int top = domeSpring() + DOME_RADIUS;
+        int top = RoadTunnelBuilder.domeSpring() + RoadTunnelBuilder.DOME_RADIUS;
         for (var wall : plan.walls()) {
             for (int dy = 0; dy <= top; dy++) {
                 var volume = wall.above(dy);
@@ -60,7 +57,7 @@ final class ScenicDomeBuilder {
         if (ConfigService.get().tunnelDrySeal()) {
             // 凹面与纵向端缘也会由逐格封水器补墙，须在铺路和清洞之前拒绝真实的水墙冲突。
             for (var column : plan.interior()) {
-                for (int dy = 1; dy <= roofOffset(); dy++) {
+                for (int dy = 1; dy <= RoadTunnelBuilder.roofOffset(); dy++) {
                     var inside = column.above(dy);
                     for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
                         var shell = inside.relative(side);
@@ -81,7 +78,7 @@ final class ScenicDomeBuilder {
         for (BlockPos position : positions) {
             if (position == null) continue;
             // 相邻站已经排干地板也可能仍承受顶板外水压，只检查脚底会把封水段重判成敞开洞口。
-            int top = Math.min(world.getMaxBuildHeight() - 1, position.getY() + roofOffset() + 3);
+            int top = Math.min(world.getMaxBuildHeight() - 1, position.getY() + RoadTunnelBuilder.roofOffset() + 3);
             for (int y = position.getY(); y <= top; y++) {
                 if (TunnelReadTiming.block(world, position.atY(y)).getFluidState().is(FluidTags.WATER)) return true;
             }
@@ -92,7 +89,7 @@ final class ScenicDomeBuilder {
     static boolean hasScenicShell(WorldGenLevel world, PlannedSection section) {
         // 排干后的复建可能已看不到近处水，既有定稿玻璃壳仍须保留，不能重新挖成开放洞口。
         for (var column : section.interior()) {
-            if (TunnelReadTiming.block(world, column.above(roofOffset())).getBlock()
+            if (TunnelReadTiming.block(world, column.above(RoadTunnelBuilder.roofOffset())).getBlock()
                     instanceof net.minecraft.world.level.block.StainedGlassBlock) return true;
         }
         for (var column : section.walls()) {
@@ -145,7 +142,7 @@ final class ScenicDomeBuilder {
             var floor = column.below();
             // 扩列没有经过铺路器。上坡底板下的水源会沿相邻低断面回灌，不能只排空脚面及以上。
             if (!TunnelReadTiming.block(world, floor).getFluidState().is(FluidTags.WATER)
-                    || bore.containsClearance(floor) || isWallOwned(floor)
+                    || bore.containsClearance(floor) || PortalSafetyRules.isWallOwned(floor)
                     || RoadConstructionSafety.isProtectedExactConstructionBlock(world, floor, plan.road())) continue;
             world.setBlock(floor, Blocks.STONE_BRICKS.defaultBlockState(), 3);
             sealedFloors++;
@@ -155,7 +152,7 @@ final class ScenicDomeBuilder {
             LOGGER.info("【观景洞体扩列底板已封水】 [ROAD-TUNNEL-SEAL] subfloorCells={} first={}", sealedFloors, firstFloor);
         }
         for (BlockPos wall : plan.walls()) {
-            BlockPos nearest = nearestInterior(wall, plan.interior());
+            BlockPos nearest = RoadTunnelBuilder.nearestInterior(wall, plan.interior());
             if (nearest == null) continue;
             int dx = Integer.compare(wall.getX() - nearest.getX(), 0);
             int dz = Integer.compare(wall.getZ() - nearest.getZ(), 0);
@@ -170,10 +167,10 @@ final class ScenicDomeBuilder {
             //
             // 横向距离从墙线向外计，拱高按圆方程sqrt(r²-outward²)计算，墙线处为拱顶，半径处回到起拱高度。
 
-            for (int outward = 0; outward <= DOME_RADIUS; outward++) {
+            for (int outward = 0; outward <= RoadTunnelBuilder.DOME_RADIUS; outward++) {
                 BlockPos column = wall.offset(dx * outward, 0, dz * outward);
                 if (!net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, column)) continue;
-                int top = domeSpring() + ScenicGlassShell.archRise(outward);
+                int top = RoadTunnelBuilder.domeSpring() + ScenicGlassShell.archRise(outward);
                 for (int dy = 0; dy <= top; dy++) {
                     BlockPos glassPos = column.above(dy);
                     int roadStation = bore.ordinaryStationAt(glassPos);
@@ -184,7 +181,7 @@ final class ScenicDomeBuilder {
                         continue;
                     }
                     // 玻璃也是实体，侧窗转弯时同样要让开相邻断面的净空。
-                    if (bore.contains(glassPos) || isWallOwned(glassPos)
+                    if (bore.contains(glassPos) || PortalSafetyRules.isWallOwned(glassPos)
                             || RoadConstructionSafety.isProtectedExactConstructionBlock(world, glassPos, plan.road())) {
                         continue;
                     }

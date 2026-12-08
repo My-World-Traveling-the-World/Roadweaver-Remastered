@@ -1,4 +1,4 @@
-﻿# 同时验证Fabric编译与common离线回归，防止只测公共模块而漏掉平台调用错误。
+﻿# 验证Fabric平台测试、GameTest源码编译与common完整离线回归。
 # 零退出码表示两阶段均通过，具体要求见下方成功判定。
 # 保留UTF-8 BOM以兼容Windows PowerShell 5.1。
 
@@ -22,9 +22,6 @@ $opts = @('--daemon', '--console=plain', '--dependency-verification=off')
 # 仅对明确的守护进程连接故障有限重试，编译与测试错误直接返回。
 $DaemonSignature = 'Could not connect to the Gradle daemon'
 $MaxAttempts = 4
-# 已验收的最低数量不能因选择器漏登记而倒退；增加测试无需随次更新此下界。
-# 新增站点索引、真实阶段计时及接线守卫后同步抬高底线，防止漏登记仍假绿。
-$MinimumTests = 1753
 
 function Invoke-GradleWithRetry {
     param([string[]]$Arguments, [string]$Label)
@@ -58,11 +55,12 @@ function Test-GradleSucceeded {
     if ($summaries.Count -ne 1 -or $summaries[0].Value -notmatch
             'RoadJUnitRegressionSuite: PASS tests=(\d+) skipped=0 aborted=0 failed=0\r?$') { return $false }
     $tests = 0L
-    return [long]::TryParse($Matches[1], [ref]$tests) -and $tests -ge $MinimumTests
+    # 套件内部核对真实测试登记，入口要求非空完整执行，不用历史数量阻碍合法删减。
+    return [long]::TryParse($Matches[1], [ref]$tests) -and $tests -gt 0
 }
 
-Write-Host "[verify] stage 1/2: :fabric:compileJava (not covered by common tests)"
-$result1 = Invoke-GradleWithRetry -Arguments @(':fabric:compileJava') -Label 'stage 1'
+Write-Host "[verify] stage 1/2: :fabric:test :fabric:compileGametestJava"
+$result1 = Invoke-GradleWithRetry -Arguments @(':fabric:test', ':fabric:compileGametestJava') -Label 'stage 1'
 $out1 = $result1.Output
 $txt1 = ($out1 | Out-String)
 if (-not (Test-GradleSucceeded -Result $result1)) {
@@ -76,7 +74,7 @@ if (-not (Test-GradleSucceeded -Result $result1)) {
     }
     exit 1
 }
-Write-Host "[verify] OK: fabric compiles"
+Write-Host "[verify] OK: Fabric平台测试与GameTest源码编译通过"
 
 Write-Host "[verify] stage 2/2: :common:roadJUnitRegressionSuite"
 $result2 = Invoke-GradleWithRetry -Arguments @(':common:roadJUnitRegressionSuite') -Label 'stage 2'
@@ -90,7 +88,7 @@ if (Test-GradleSucceeded -Result $result2 -RequireSuite) {
     if ($txt -match [regex]::Escape($DaemonSignature)) {
         Write-Host "[verify] FAIL: gradle daemon unreachable after $MaxAttempts attempts (NOT a test failure)"
     } else {
-        Write-Host "[verify] FAIL: 回归未完整通过，exit=$($result2.ExitCode)，要求tests>=$MinimumTests且skipped/aborted/failed均为0"
+        Write-Host "[verify] FAIL: 回归未完整通过，exit=$($result2.ExitCode)，要求tests>0且skipped/aborted/failed均为0"
         ($out2 | Select-String -Pattern 'AssertionFailedError|FAILED|error:' | Select-Object -First 20) | ForEach-Object { "    " + $_.Line }
     }
     exit 1

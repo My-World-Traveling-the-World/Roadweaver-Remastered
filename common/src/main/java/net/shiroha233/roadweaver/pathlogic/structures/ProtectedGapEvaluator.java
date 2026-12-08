@@ -14,7 +14,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 // 仍留在避让服务里的常量与工具（包内可见），静态导入后方法体不用改 —— 纯搬迁。
-import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
 
 /**
  * 保护缺口（PROTECTED_GAP）与过村判定。
@@ -55,7 +54,7 @@ public final class ProtectedGapEvaluator {
                                                   List<RoadSegmentPlacement> segments) {
         if (level == null || connection == null || segments == null || segments.isEmpty()) return false;
         if (!ConfigService.get().structureAvoidanceEnabled()) return false;
-        PlanningSnapshot snapshot = requirePlanningSnapshot(level, connection);
+        PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         for (RoadSegmentPlacement segment : segments) {
             if (snapshot.blocksSegmentFootprint(segment)) return true;
         }
@@ -84,7 +83,7 @@ public final class ProtectedGapEvaluator {
                                                     StructureConnection connection,
                                                     List<RoadSegmentPlacement> segments) {
         if (level == null || connection == null || segments == null || segments.size() < 3) return List.of();
-        PlanningSnapshot snapshot = requirePlanningSnapshot(level, connection);
+        PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         boolean[] collisions = new boolean[segments.size()];
         // T-23: 过路村庄聚合盒分段裁剪 —— 非端点村庄(如 dark_forest 这类仅被
         // 巨路穿过、并非本连接端点的村庄)聚合盒内的站点落为 PROTECTED_GAP,
@@ -140,7 +139,7 @@ public final class ProtectedGapEvaluator {
         } catch (Throwable ignored) {
             return -1;
         }
-        PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(routeKey(level, connection));
+        PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(StructureAvoidanceService.routeKey(level, connection));
         if (snapshot == null || snapshot == PlanningSnapshot.EMPTY
                 || snapshot.boxes() == null || snapshot.boxes().isEmpty()) return -1;
         boolean[] mask = snapshot.passThroughVillageGapMask(path);
@@ -181,10 +180,10 @@ public final class ProtectedGapEvaluator {
             BlockPos end = span.end();
             if (start == null && end == null) return false;
             long nearest = Math.min(
-                    Math.min(horizontalDistanceSquared(start, first), horizontalDistanceSquared(start, last)),
-                    Math.min(horizontalDistanceSquared(end, first), horizontalDistanceSquared(end, last)));
-            if (nearest > (long) ENDPOINT_PROTECTED_GAP_RADIUS_BLOCKS
-    * ENDPOINT_PROTECTED_GAP_RADIUS_BLOCKS) {
+                    Math.min(StructureAvoidanceService.horizontalDistanceSquared(start, first), StructureAvoidanceService.horizontalDistanceSquared(start, last)),
+                    Math.min(StructureAvoidanceService.horizontalDistanceSquared(end, first), StructureAvoidanceService.horizontalDistanceSquared(end, last)));
+            if (nearest > (long) StructureAvoidanceService.ENDPOINT_PROTECTED_GAP_RADIUS_BLOCKS
+    * StructureAvoidanceService.ENDPOINT_PROTECTED_GAP_RADIUS_BLOCKS) {
                 return false;
             }
         }
@@ -205,7 +204,7 @@ public final class ProtectedGapEvaluator {
                                                  AccurateHeightSampler terrainSampler) {
         if (level == null || connection == null || path == null || path.isEmpty()) return false;
         if (!ConfigService.get().structureAvoidanceEnabled()) return false;
-        PlanningSnapshot snapshot = requirePlanningSnapshot(level, connection);
+        PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         BlockPos previous = null;
         for (BlockPos current : path) {
             if (current == null) continue;
@@ -243,7 +242,7 @@ public final class ProtectedGapEvaluator {
                                                      StructureConnection connection,
                                                      List<BlockPos> path) {
         if (level == null || connection == null || path == null || path.size() < 3) return false;
-        PlanningSnapshot snapshot = requirePlanningSnapshot(level, connection);
+        PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         boolean[] collisions = sweptBuildingCollisionMask(snapshot, path);
         return evaluateProtectedGapPattern(path, collisions, connection);
     }
@@ -302,7 +301,7 @@ public final class ProtectedGapEvaluator {
             int end = i;
             if (start == 0 && end >= path.size() - 1) {
                 if (connection != null) {
-                    LOGGER.warn("【建筑吞没整条路线，拒绝保护缺口方案】 " + "RoadWeaver rejected building protection gap because the building consumes the whole route connection={} -> {} span={}..{}",
+                    StructureAvoidanceService.LOGGER.warn("【建筑吞没整条路线，拒绝保护缺口方案】 " + "RoadWeaver rejected building protection gap because the building consumes the whole route connection={} -> {} span={}..{}",
                             connection.from(), connection.to(), start, end);
                 }
                 return false;
@@ -317,7 +316,7 @@ public final class ProtectedGapEvaluator {
                     || (start == 0 && after <= 0.0D)
                     || (end >= path.size() - 1 && before <= 0.0D)) {
                 if (connection != null) {
-                    LOGGER.warn("【建筑外没有可用道路，拒绝保护缺口方案】 " + "RoadWeaver rejected building protection gap without usable road outside the building connection={} -> {} span={}..{} before={} after={}",
+                    StructureAvoidanceService.LOGGER.warn("【建筑外没有可用道路，拒绝保护缺口方案】 " + "RoadWeaver rejected building protection gap without usable road outside the building connection={} -> {} span={}..{} before={} after={}",
                             connection.from(), connection.to(), start, end, before, after);
                 }
                 return false;

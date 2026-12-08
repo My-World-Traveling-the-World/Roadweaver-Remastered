@@ -14,7 +14,6 @@ S5M|RoadGradePlanner|robustWindowHeight|1|TargetYComputation(1)|LEGACY_ONLY
 S5M|RoadGradePlanner|robustFootprintSupport|1|TargetYComputation(2)|LEGACY_ONLY
 S5M|RoadGradePlanner|ignoredFootprintColumns|0||DELETE_WITH_LEGACY
 S5M|RoadGradePlanner|constrainProfileToFootprintSupport|0||DELETE_WITH_LEGACY
-S5M|RoadGradePlanner|enforceContinuousSlopePreferCut|2|SlopeContinuityEnforcer(5),TargetYComputation(1)|LEGACY_ONLY
 S5M|RoadGradePlanner|stabilizeSurfaceProfile|1|TargetYComputation(1)|LEGACY_ONLY
 S5M|RoadGradePlanner|applyConfiguredGradeCap|0||DELETE_WITH_LEGACY
 S5M|RoadGradePlanner|enforceGradeCap|0||DELETE_WITH_LEGACY

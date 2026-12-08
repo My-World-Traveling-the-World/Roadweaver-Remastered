@@ -1,5 +1,6 @@
 /* 文件职责：在正式求坡前补齐单位施工站，保留原站身份和已约定的施工语义。 */
 package net.shiroha233.roadweaver.pathlogic.core;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -85,7 +86,7 @@ final class RoadUnitStations {
         boolean changed = false;
         for (int i = 0; i < segments.size(); i++) {
             var station = segments.get(i);
-            if (!columns.contains(column(station.middlePos()))) continue;
+            if (!columns.contains(CoordKeys.blockXz(station.middlePos()))) continue;
             var center = station.middlePos().atY(heights.get(i));
             if (!center.equals(station.middlePos())) {
                 result.set(i, new RoadSegmentPlacement(center, station.positions(), station.steepGrade(), station.openTunnelSide()));
@@ -112,7 +113,7 @@ final class RoadUnitStations {
     private static Set<Long> ambiguousColumns(List<RoadSegmentPlacement> segments) {
         var seen = new HashSet<BlockPos>();
         var columns = new HashSet<Long>();
-        for (var station : segments) if (!seen.add(station.middlePos())) columns.add(column(station.middlePos()));
+        for (var station : segments) if (!seen.add(station.middlePos())) columns.add(CoordKeys.blockXz(station.middlePos()));
         return columns;
     }
 
@@ -125,7 +126,7 @@ final class RoadUnitStations {
             var center = segments.get(i).middlePos();
             identities.merge(center, i, (previous, next) -> -1);
             exact.computeIfAbsent(center, ignored -> new ArrayList<>()).add(i);
-            columns.computeIfAbsent(column(center), ignored -> new ArrayList<>()).add(i);
+            columns.computeIfAbsent(CoordKeys.blockXz(center), ignored -> new ArrayList<>()).add(i);
         }
         int[][] result = new int[spans.size()][2];
         for (int i = 0; i < spans.size(); i++) {
@@ -144,7 +145,7 @@ final class RoadUnitStations {
             return identity;
         }
         var matches = exact.get(endpoint);
-        if (matches == null) matches = columns.get(column(endpoint));
+        if (matches == null) matches = columns.get(CoordKeys.blockXz(endpoint));
         if (matches == null || matches.size() != 1) {
             throw ambiguous(endpoint, -1);
         }
@@ -164,10 +165,6 @@ final class RoadUnitStations {
             List<RoadSpan> spans, List<Integer> heights) {
         return new RoadData(source.width(), source.roadType(), source.materials(), source.slabMaterials(),
                 segments, spans, heights, source.ownerA2dKey(), source.ownerB2dKey());
-    }
-
-    private static long column(BlockPos center) {
-        return ((long) center.getX() << 32) | (center.getZ() & 0xffffffffL);
     }
 
     private static ProfileConflict.Rejected ambiguous(BlockPos center, int station) {

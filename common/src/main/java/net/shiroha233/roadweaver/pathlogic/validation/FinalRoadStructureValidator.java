@@ -1,5 +1,6 @@
 /* 文件职责：落盘前对每条路做结构层面的最终校验（借用体积规划遍历全部列）。 */
 package net.shiroha233.roadweaver.pathlogic.validation;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
@@ -351,14 +352,14 @@ public final class FinalRoadStructureValidator {
         for (int i = 0; i < n; i++) {
             RoadSegmentPlacement segment = segments.get(i);
             if (segment != null && segment.middlePos() != null) {
-                indices.putIfAbsent(xzKey(segment.middlePos()), i);
+                indices.putIfAbsent(CoordKeys.blockXz(segment.middlePos()), i);
             }
         }
         List<int[]> ranges = new ArrayList<>();
         for (RoadSpan span : road.spans()) {
             if (span == null || span.type() != SpanType.PROTECTED_GAP) continue;
-            Integer start = indices.get(xzKey(span.start()));
-            Integer end = indices.get(xzKey(span.end()));
+            Integer start = indices.get(CoordKeys.blockXz(span.start()));
+            Integer end = indices.get(CoordKeys.blockXz(span.end()));
             if (start == null || end == null) continue;
             ranges.add(new int[]{Math.min(start, end), Math.max(start, end)});
         }
@@ -379,8 +380,8 @@ public final class FinalRoadStructureValidator {
                     && span.type() != SpanType.CULVERT
                     && span.type() != SpanType.TUNNEL
                     && span.type() != SpanType.TUNNEL_JUNCTION) continue;
-            Integer start = indices.get(xzKey(span.start()));
-            Integer end = indices.get(xzKey(span.end()));
+            Integer start = indices.get(CoordKeys.blockXz(span.start()));
+            Integer end = indices.get(CoordKeys.blockXz(span.end()));
             if (start == null || end == null) continue;
             for (int i = Math.min(start, end); i <= Math.max(start, end); i++) frozen[i] = true;
         }
@@ -469,10 +470,6 @@ public final class FinalRoadStructureValidator {
             if (Math.abs(profile[i] - profile[i - 1]) > 1 && !gapMask[i] && !gapMask[i - 1]) steps++;
         }
         return steps;
-    }
-
-    private static long xzKey(BlockPos pos) {
-        return ((long) pos.getX() << 32) ^ (pos.getZ() & 0xffffffffL);
     }
 
     private static RoadData withProtectedGaps(RoadData road, java.util.BitSet additions) {

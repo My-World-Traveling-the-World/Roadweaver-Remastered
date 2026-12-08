@@ -1,5 +1,8 @@
 /* 文件职责：局部窗口内的 A* 重路由 —— 只在窗口里找新走线，不管判据与预算。 */
 package net.shiroha233.roadweaver.planning.terrain;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.EdgeObstacle;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.Node;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.StateKey;
 
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.horizontalDistanceSquared;
 import net.minecraft.core.BlockPos;
@@ -20,11 +23,8 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 // 仍留在 AccurateGradeRepairPlanner 里的常量、代价函数与工具（包内可见）。
-import static net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.*;
+
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
-import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
-import static net.shiroha233.roadweaver.planning.terrain.SearchBudgetPolicy.*;
-import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
 
 /**
  * 局部窗口 A* 重路由。
@@ -52,7 +52,7 @@ final class LocalRouteSearch {
     static List<BlockPos> findLocalRoute(List<BlockPos> original,
                                                   AccurateHeightSampler sampler,
                                                   PathfindingCostConfig config) {
-        return findLocalRoute(original, sampler, config, SEARCH_MARGIN_BLOCKS, EdgeObstacle.NONE,
+        return findLocalRoute(original, sampler, config, AccurateGradeRepairPlanner.SEARCH_MARGIN_BLOCKS, EdgeObstacle.NONE,
                 Math.max(1, config.effectivePathGridStep()), false, 0, null, Integer.MIN_VALUE);
     }
 
@@ -154,7 +154,7 @@ final class LocalRouteSearch {
         if (requests.isEmpty()) return true;
         Map<Long, AccurateHeightSample> samples = sampler.samplePositions(requests);
         for (BlockPos pos : requests) {
-            if (isWetColumn(samples.get(AccurateHeightSample.key(pos.getX(), pos.getZ())))) return true;
+            if (WaterCostModel.isWetColumn(samples.get(AccurateHeightSample.key(pos.getX(), pos.getZ())))) return true;
         }
         return false;
     }
@@ -209,12 +209,12 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             // 额外的搜索代价」—— 但代码里是无条件跑的，等于每个干窗口白跑一整趟 A*。
             // 真机证据：一局 24 次判定累计 pass1Ms = 116,822 ms，其中绝大多数窗口本来就无水。
             long gateStartedAt = System.nanoTime();
-            LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
-            double direct = horizontalDistance(original.get(0), original.get(original.size() - 1));
-            double landCap = landDetourCap(direct, routeLength(original), gateFactor);
-            double landCapMetric = landCap + routeClimb(original) * VERTICAL_EQUIV_BLOCKS;
+            AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
+            double direct = AccurateGradeRepairPlanner.horizontalDistance(original.get(0), original.get(original.size() - 1));
+            double landCap = WaterCostModel.landDetourCap(direct, AccurateGradeRepairPlanner.routeLength(original), gateFactor);
+            double landCapMetric = landCap + AccurateGradeRepairPlanner.routeClimb(original) * AccurateGradeRepairPlanner.VERTICAL_EQUIV_BLOCKS;
             Predicate<List<BlockPos>> landAccept = accept == null ? null
-                    : route -> routeLength(route) + routeClimb(route) * VERTICAL_EQUIV_BLOCKS <= landCapMetric
+                    : route -> AccurateGradeRepairPlanner.routeLength(route) + AccurateGradeRepairPlanner.routeClimb(route) * AccurateGradeRepairPlanner.VERTICAL_EQUIV_BLOCKS <= landCapMetric
                             && accept.test(route);
             List<BlockPos> land = searchLocalRoute(original, sampler, config, searchMarginBlocks,
                     obstacle, step, allowTunnel, structureClearance, conflictBox, tunnelFloorY,
@@ -228,27 +228,27 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             String verdict;
             double landLength = -1.0D;
             if (land == null) {
-                if (Boolean.TRUE.equals(LAST_SEARCH_BUDGET_EXHAUSTED.get())) {
+                if (Boolean.TRUE.equals(AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get())) {
                     // 0.9.069（D-11a）：陆路是「没搜完」（预算耗尽），不是「真不通」。
                     // 放开水域会 fail-open 到架桥（慢机/预算小的时候尤其爱乱架桥）。
                     // 这里直接返回 null，让上层 keepCandidateOnNull 保留原走廊。
-                    recordWaterGateDiag("budget-exhausted", -1.0D, direct, gateFactor, gateNanos);
+                    WaterCostModel.recordWaterGateDiag("budget-exhausted", -1.0D, direct, gateFactor, gateNanos);
                     return null;
                 }
                 verdict = "no-land-route";
             } else {
-                landLength = routeLength(land);
+                landLength = AccurateGradeRepairPlanner.routeLength(land);
 // 0.9.054（D-15）：把竖向爬升折算进比较，两边用**同一个系数** ——
                 // 爬升相近时结果恒等于原来的纯水平比较，只有「陆路要爬的崖明显多于原走廊」
                 // 才会被拒。这样既堵住「爬 25 格崖换 4 格水平」的漏洞，又不改常态行为。
-                double landMetric = landLength + routeClimb(land) * VERTICAL_EQUIV_BLOCKS;
+                double landMetric = landLength + AccurateGradeRepairPlanner.routeClimb(land) * AccurateGradeRepairPlanner.VERTICAL_EQUIV_BLOCKS;
                 if (landMetric <= landCapMetric) {
-                    recordWaterGateDiag("land", landLength, direct, gateFactor, gateNanos);
+                    WaterCostModel.recordWaterGateDiag("land", landLength, direct, gateFactor, gateNanos);
                     return land;
                 }
                 verdict = "detour-too-long";
             }
-            recordWaterGateDiag(verdict, landLength, direct, gateFactor, gateNanos);
+            WaterCostModel.recordWaterGateDiag(verdict, landLength, direct, gateFactor, gateNanos);
         }
         return searchLocalRoute(original, sampler, config, searchMarginBlocks, obstacle, step,
                 allowTunnel, structureClearance, conflictBox, tunnelFloorY, conflictCenter,
@@ -290,7 +290,7 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             BlockPos conflictCenter, boolean localStructureDetour, boolean wetBlocked, int roadWidth,
             int profilePerTwo, Predicate<List<BlockPos>> accept) {
         step = Math.max(1, step);
-        LAST_LOCAL_SEARCH_DIAG.remove();
+        SearchBudgetPolicy.LAST_LOCAL_SEARCH_DIAG.remove();
         BlockPos start = original.get(0);
         BlockPos goal = original.get(original.size() - 1);
         boolean pinnedEndpoints = roadWidth > 0;
@@ -317,12 +317,12 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             requests = requestMap.values();
         }
         if (requests.isEmpty()) return null;
-        int expandedStateLimit = expandedStateLimit(requests.size(), allowTunnel, step, localStructureDetour);
+        int expandedStateLimit = SearchBudgetPolicy.expandedStateLimit(requests.size(), allowTunnel, step, localStructureDetour);
         long searchStartedAt = System.nanoTime();
         // 0.9.001：状态数预算之外再加一条墙钟预算。只靠 expandedStateLimit 时，
         // 跨 90 格深谷这种窗口每次都把 90 000 展开跑满、空转 95 秒以上再返回无解
         // （真机 road_grade_search 卡顿主因，三波重试各跑一次）。两者谁先到谁生效。
-        long searchDeadlineNanos = searchStartedAt + repairWindowBudgetNanos();
+        long searchDeadlineNanos = searchStartedAt + SearchBudgetPolicy.repairWindowBudgetNanos();
         if (wetBlocked) {
             // 0.9.014：陆路闸门这一趟只负责回答「陆路到底通不通」，不该跑满全预算。
             // 真机实测（低挡位一局）：24 次判定累计 pass1Ms=116,822，其中 12 次
@@ -337,10 +337,10 @@ static List<BlockPos> findLocalRoute(List<BlockPos> original,
             //   · repairWindowBudgetNanos() 的下限是 1_000 ms = 1e9 ns ⇒ /4 = 2.5e8 ns > 5e7 ns。
             // 删掉两个死下限，真实有效下限写在这里：**5 000 个展开状态 / 250 ms**。
             expandedStateLimit = expandedStateLimit / 4;
-            searchDeadlineNanos = searchStartedAt + repairWindowBudgetNanos() / 4L;
+            searchDeadlineNanos = searchStartedAt + SearchBudgetPolicy.repairWindowBudgetNanos() / 4L;
         }
-        if (roadWidth > 0) LOGGER.info("【完整路幅局部搜索实际预算】 [ROAD-LOCAL-BUDGET] configuredStates={} effectiveStates={} budgetMs={} step={} tunnel={} building={} landGate={} sampledColumns={}",
-                repairWindowStateLimit(), expandedStateLimit, (searchDeadlineNanos - searchStartedAt) / 1_000_000L,
+        if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【完整路幅局部搜索实际预算】 [ROAD-LOCAL-BUDGET] configuredStates={} effectiveStates={} budgetMs={} step={} tunnel={} building={} landGate={} sampledColumns={}",
+                SearchBudgetPolicy.repairWindowStateLimit(), expandedStateLimit, (searchDeadlineNanos - searchStartedAt) / 1_000_000L,
                 step, allowTunnel, localStructureDetour, wetBlocked, requests.size());
         // 0.9.009 / 0.9.011：临河与过水代价参数（每搜索读一次配置，不在展开循环里读）
         double waterBase = 200.0D;
@@ -394,13 +394,13 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         // 现在换成 max(直连×1.6, 原走廊长×1.05)（见 lengthCapFor 的等价性/剪枝安全性说明）。
         // 任何经过某节点的解，其**返回路径长度**下界为 g_len + hypot(到目标) - 两端网格吸附偏差，
         // 一旦该下界已超过上界，这个解必然被拒 ⇒ 剪掉不改变"≤ cap 的解"的结果集。
-        double chord = chordLength(original);
-        double originalLength = routeLength(original);
+        double chord = SearchBudgetPolicy.chordLength(original);
+        double originalLength = AccurateGradeRepairPlanner.routeLength(original);
         // 0.9.062（①）：factor / cap 要等窗口网格采完之后才能定 —— steep 判据要用那张网格的高度。
         double lengthBound;
         // 两端偏差各 <= step*sqrt(2)，取 4*step (> 2.83*step) 做安全余量。
         double lengthSlack = 4.0D * step;
-        boolean lengthBoundPrune = lengthBoundPruneEnabled();
+        boolean lengthBoundPrune = SearchBudgetPolicy.lengthBoundPruneEnabled();
         int prunedByLength = 0;
         Map<Long, AccurateHeightSample> samples = sampler.samplePositions(requests);
         Map<Long, Integer> heights = new HashMap<>(samples.size() * 2);
@@ -412,22 +412,22 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         }
         // 0.9.062（①）：策略感知的长度界。判据只读上面这张**已经采过**的窗口网格（heights map），
         // 不发起任何新的地形查询；弦被圆心窗口截断时采不到足够的点 ⇒ steep=false ⇒ 仍是 1.6。
-        boolean steepChord = steepLengthCapEnabled()
-                && chordIsSteep(chordProfile(heights, start, goal, bounds.minX(), bounds.minZ(), step),
-                chordSampleSpacing(start, goal, step));
-        double lengthFactor = detourFactorFor(steepChord);
-        lengthBound = lengthCapFor(chord, originalLength, steepChord);
+        boolean steepChord = SearchBudgetPolicy.steepLengthCapEnabled()
+                && SearchBudgetPolicy.chordIsSteep(SearchBudgetPolicy.chordProfile(heights, start, goal, bounds.minX(), bounds.minZ(), step),
+                SearchBudgetPolicy.chordSampleSpacing(start, goal, step));
+        double lengthFactor = SearchBudgetPolicy.detourFactorFor(steepChord);
+        lengthBound = SearchBudgetPolicy.lengthCapFor(chord, originalLength, steepChord);
         // 0.9.009：窗口内一次性建「到最近湿列」的距离场（两遍 chamfer，O(窗口面积)），
         // 之后每次邻居展开只做一次数组读 —— 不做逐邻居查河，expanded 不会因此上涨。
         int[] riverDistanceField = riverPenalty > 0.0D && riverRadius > 0
-                ? buildRiverDistanceField(bounds, step, samples) : null;
+                ? WaterCostModel.buildRiverDistanceField(bounds, step, samples) : null;
         int riverDistanceGridW = riverDistanceField == null ? 0
                 : (bounds.maxX() - bounds.minX()) / step + 1;
 
-        int startX = pinnedEndpoints ? start.getX() : nearestGrid(start.getX(), bounds.minX(), step);
-        int startZ = pinnedEndpoints ? start.getZ() : nearestGrid(start.getZ(), bounds.minZ(), step);
-        int goalX = pinnedEndpoints ? goal.getX() : nearestGrid(goal.getX(), bounds.minX(), step);
-        int goalZ = pinnedEndpoints ? goal.getZ() : nearestGrid(goal.getZ(), bounds.minZ(), step);
+        int startX = pinnedEndpoints ? start.getX() : AccurateGradeRepairPlanner.nearestGrid(start.getX(), bounds.minX(), step);
+        int startZ = pinnedEndpoints ? start.getZ() : AccurateGradeRepairPlanner.nearestGrid(start.getZ(), bounds.minZ(), step);
+        int goalX = pinnedEndpoints ? goal.getX() : AccurateGradeRepairPlanner.nearestGrid(goal.getX(), bounds.minX(), step);
+        int goalZ = pinnedEndpoints ? goal.getZ() : AccurateGradeRepairPlanner.nearestGrid(goal.getZ(), bounds.minZ(), step);
         int startGridX = Math.floorDiv(startX, step) * step;
         int startGridZ = Math.floorDiv(startZ, step) * step;
         boolean offGridStart = pinnedEndpoints && (startX != startGridX || startZ != startGridZ);
@@ -437,15 +437,15 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         if (startY == null || goalY == null) return null;
         // 完整路幅冲突可能发生在深洞内，修复必须接回已定稿路面，不能重新吸到山顶。
         if (pinnedEndpoints) {
-            LOGGER.info("【局部候选固定定稿接坡】 [ROAD-LOCAL-ENDPOINTS] start={} goal={} sampledY={}/{} floor={} step={} tunnel={} pinnedXZ=true",
+            AccurateGradeRepairPlanner.LOGGER.info("【局部候选固定定稿接坡】 [ROAD-LOCAL-ENDPOINTS] start={} goal={} sampledY={}/{} floor={} step={} tunnel={} pinnedXZ=true",
                     start, goal, startY, goalY, tunnelFloorY, step, allowTunnel);
             startY = start.getY();
             goalY = goal.getY();
         }
         if (profilePerTwo >= 0) {
             double previousCap = lengthBound;
-            lengthBound = profileLengthBudget(lengthBound, originalLength, Math.abs((double) goalY - startY), step, profilePerTwo);
-            LOGGER.info("【局部候选按实际爬升预留路程】 [ROAD-LOCAL-GRADE] perTwo={} stationStep=1 verticalStep=1 rise={} lengthCap={} previousCap={}",
+            lengthBound = SearchBudgetPolicy.profileLengthBudget(lengthBound, originalLength, Math.abs((double) goalY - startY), step, profilePerTwo);
+            AccurateGradeRepairPlanner.LOGGER.info("【局部候选按实际爬升预留路程】 [ROAD-LOCAL-GRADE] perTwo={} stationStep=1 verticalStep=1 rise={} lengthCap={} previousCap={}",
                     profilePerTwo, Math.abs((double) goalY - startY), lengthBound, previousCap);
         }
 
@@ -453,14 +453,14 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         // 未带正式纵坡约束的旧调用仍使用原来的 A* 权重 1，避免改变其它修复口径。
         double searchHeuristicWeight = profilePerTwo >= 0 && Double.isFinite(config.heuristicWeight())
                 ? Math.max(0.0D, config.heuristicWeight()) : 1.0D;
-        if (roadWidth > 0) LOGGER.info("【局部候选启发权重】 [ROAD-LOCAL-HEURISTIC] profilePerTwo={} weight={}",
+        if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【局部候选启发权重】 [ROAD-LOCAL-HEURISTIC] profilePerTwo={} weight={}",
                 profilePerTwo, searchHeuristicWeight);
 
         Node first = new Node(startX, startY, startZ, -1, 0.0D, 0.0D, 0,
                 allowTunnel && roadWidth > 0 ? pinnedTunnelHeuristic(
-                        heuristic(startX, startZ, goalX, goalZ), startY, goalY, step, profilePerTwo)
+                        AccurateGradeRepairPlanner.heuristic(startX, startZ, goalX, goalZ), startY, goalY, step, profilePerTwo)
                         * searchHeuristicWeight
-                        : heuristic(startX, startZ, goalX, goalZ) * searchHeuristicWeight, null);
+                        : AccurateGradeRepairPlanner.heuristic(startX, startZ, goalX, goalZ) * searchHeuristicWeight, null);
         var frontiers = new LocalCandidateFrontiers(first, goalX, goalZ, profilePerTwo >= 0 && accept != null,
                 expandedStateLimit, searchDeadlineNanos);
         int expanded = 0;
@@ -474,15 +474,15 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
             Node current = frontiers.poll();
             if (!frontiers.current(current)) continue;
             if (current.x() == goalX && current.z() == goalZ && (!pinnedEndpoints || current.y() == goalY)) {
-                List<BlockPos> route = reconstruct(current);
+                List<BlockPos> route = AccurateGradeRepairPlanner.reconstruct(current);
                 route.set(0, start);
                 route.set(route.size() - 1, goal);
                 if (accept != null) {
                     if (rejectedPaths.contains(route)) continue;
                     boolean accepted = accept.test(route);
-                    LOGGER.info("【局部候选完整规划验收】 [ROAD-LOCAL-CANDIDATE] candidate={} objective={} tunnel={} width={} stations={} length={} engineeringCost={} expanded={} accepted={}",
+                    AccurateGradeRepairPlanner.LOGGER.info("【局部候选完整规划验收】 [ROAD-LOCAL-CANDIDATE] candidate={} objective={} tunnel={} width={} stations={} length={} engineeringCost={} expanded={} accepted={}",
                             rejectedPaths.size() + 1, frontiers.objective(), allowTunnel, roadWidth, route.size(),
-                            routeLength(route), current.cost(), expanded, accepted);
+                            AccurateGradeRepairPlanner.routeLength(route), current.cost(), expanded, accepted);
                     if (!accepted) {
                         rejectedPaths.add(List.copyOf(route));
                         // 正式候选仍共三次验收；首条拒绝后在原额度内预留一次不同目标父链。
@@ -491,23 +491,23 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                             continue;
                         }
                         frontiers.finish("candidate_limit", expanded);
-                        LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
-                        recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel, localStructureDetour,
+                        AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
+                        SearchBudgetPolicy.recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel, localStructureDetour,
                                 searchStartedAt, false, true, prunedByLength, "candidate_limit");
-                        if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=candidate_limit",
+                        if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=candidate_limit",
                                 roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded, foldTriggers[0], footprintDeferred, roadWidth / 2.0D);
                         return null;
                     }
                 }
-                LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
+                AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
                 frontiers.finish("found", expanded);
-                recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
+                SearchBudgetPolicy.recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
                         localStructureDetour, searchStartedAt, true, false, prunedByLength);
                 // 0.9.059（③）：长度上界诊断（cap 与这条路的实际长度、弦长同框）。
                 // 0.9.062（①）：steep/factor 是这一趟真正用的那两个数。
-                recordLengthCapDiag(lengthBound, lengthFactor, steepChord, chord, originalLength,
-                        routeLength(route), prunedByLength, expanded, true);
-                if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=found",
+                SearchBudgetPolicy.recordLengthCapDiag(lengthBound, lengthFactor, steepChord, chord, originalLength,
+                        AccurateGradeRepairPlanner.routeLength(route), prunedByLength, expanded, true);
+                if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=found",
                         roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded, foldTriggers[0], footprintDeferred, roadWidth / 2.0D);
                 return route;
             }
@@ -518,7 +518,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 // 仍会跑满 90 000 次展开（真机 95 秒）。语义与同文件
                 // prepareLocalStructureCircle 的处理一致：立刻转成 CancellationException。
                 if (Thread.currentThread().isInterrupted()) {
-                    recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
+                    SearchBudgetPolicy.recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
                             localStructureDetour, searchStartedAt, false, false, prunedByLength);
                     throw new java.util.concurrent.CancellationException(
                             "interrupted during local grade repair search");
@@ -530,14 +530,14 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
             Node parent = current.parent();
             // 定稿接点可位于网格之间。入口连到所在格四角，出口补实际短边，不能事后改写端点。
             boolean entryLink = offGridStart && parent == null;
-            int neighbors = entryLink ? 4 : DIRECTIONS.length;
+            int neighbors = entryLink ? 4 : AccurateGradeRepairPlanner.DIRECTIONS.length;
             boolean exitLink = (offGridGoal || entryLink)
                     && Math.max(Math.abs(current.x() - goalX), Math.abs(current.z() - goalZ)) <= step;
             for (int direction = 0; direction < neighbors + (exitLink ? 1 : 0); direction++) {
                 int nextX = direction == neighbors ? goalX : entryLink
-                        ? startGridX + (direction & 1) * step : current.x() + DIRECTIONS[direction][0] * step;
+                        ? startGridX + (direction & 1) * step : current.x() + AccurateGradeRepairPlanner.DIRECTIONS[direction][0] * step;
                 int nextZ = direction == neighbors ? goalZ : entryLink
-                        ? startGridZ + (direction / 2) * step : current.z() + DIRECTIONS[direction][1] * step;
+                        ? startGridZ + (direction / 2) * step : current.z() + AccurateGradeRepairPlanner.DIRECTIONS[direction][1] * step;
                 if (nextX == current.x() && nextZ == current.z()) continue;
                 // 同一条边折回不能靠改变 Y 爬升。施工无法为折返点确定断面，搜相邻新列继续爬坡。
                 if (parent != null && nextX == parent.x() && nextZ == parent.z()) continue;
@@ -552,7 +552,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 if (wetBlocked
                         && !(nextX == goalX && nextZ == goalZ)
                         && !(nextX == startX && nextZ == startZ)
-                        && isWetColumn(samples.get(AccurateHeightSample.key(nextX, nextZ)))) {
+                        && WaterCostModel.isWetColumn(samples.get(AccurateHeightSample.key(nextX, nextZ)))) {
                     continue;
                 }
                 int[] candidateYs;
@@ -560,7 +560,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 if (nextX == goalX && nextZ == goalZ) candidateYs = new int[]{goalY};
                 else if (nextX == startX && nextZ == startZ) candidateYs = new int[]{startY};
                 else candidateYs = allowTunnel
-                            ? reachableTunnelHeights(terrainY, profilePerTwo >= 0 ? 1 : step, tunnelFloorY, current.y(),
+                            ? SearchBudgetPolicy.reachableTunnelHeights(terrainY, profilePerTwo >= 0 ? 1 : step, tunnelFloorY, current.y(),
                                     (int) Math.floor(Math.hypot(nextX - current.x(), nextZ - current.z())))
                             : new int[]{terrainY};
                 for (int nextY : candidateYs) {
@@ -575,7 +575,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 }
                 // R7：长度上界剪枝放在最贵的 edgeIntersectsProtected / obstacle.blocked 之前，
                 // 只用一个已算好的启发值做比较。能到这里说明垂直与网格都已通过。
-                double remaining = heuristic(nextX, nextZ, goalX, goalZ);
+                double remaining = AccurateGradeRepairPlanner.heuristic(nextX, nextZ, goalX, goalZ);
                 double nextLength = current.length() + horizontal;
                 if (lengthBoundPrune && nextLength + remaining - lengthSlack > lengthBound) {
                     prunedByLength++;
@@ -596,7 +596,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                         foldPenalty = 90.0D * horizontal;
                     } else footprintPruned++;
                     if (foldClash.deferred() ? footprintDeferred <= 3 : footprintPruned <= 3) {
-                        LOGGER.info("【局部近折返施工列判据】 [ROAD-LOCAL-FOOTPRINT] reason=stable_shared_column action={} source={} mode={} stations={}/{} column={} separation={} tailDeferred=6",
+                        AccurateGradeRepairPlanner.LOGGER.info("【局部近折返施工列判据】 [ROAD-LOCAL-FOOTPRINT] reason=stable_shared_column action={} source={} mode={} stations={}/{} column={} separation={} tailDeferred=6",
                                 foldClash.deferred() ? "deferred" : "hard", foldClash.deferred() ? foldClash.deferredReason()
                                         : foldClash.tunnel() ? "sampled_full_shell" : "surface_columns",
                                 foldClash.tunnel() ? "tunnel_proposal" : "surface", foldClash.earlier(), foldClash.later(),
@@ -606,13 +606,13 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                 }
                 BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
                 BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
-                if (edgeIntersectsProtected(currentPos, nextPos,
+                if (ConflictDetector.edgeIntersectsProtected(currentPos, nextPos,
                         Math.max(0, structureClearance))
                         || obstacle.blocked(currentPos, nextPos)) continue;
 
                 double grade = rise / Math.max(1.0D, horizontal);
                 AccurateHeightSample nextSample = samples.get(AccurateHeightSample.key(nextX, nextZ));
-                boolean wet = isWetColumn(nextSample);
+                boolean wet = WaterCostModel.isWetColumn(nextSample);
                 // (b) 过河代价按「连续水站数」递增，替换原来的固定 1200：3 步 650 / 50 步 7700。
                 int nextWetRun = wet ? current.wetRun() + 1 : 0;
                 // 过河总价 T(run)：run <= culvertMaxStations 且水深 <= culvertMaxWaterDepth 时
@@ -624,19 +624,19 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
                         : 0;
                 double waterPenalty = 0.0D;
                 if (wet) {
-                    double total = waterCrossingCost(nextWetRun, wetDepth, wideBase, widePer,
+                    double total = WaterCostModel.waterCrossingCost(nextWetRun, wetDepth, wideBase, widePer,
                             culvertPerStation, culvertMaxStations, culvertMaxWaterDepth,
                             narrowWaterMax, narrowWaterPer, step);
                     double previous = nextWetRun > 1
-                            ? waterCrossingCost(nextWetRun - 1, wetDepth, wideBase, widePer,
+                            ? WaterCostModel.waterCrossingCost(nextWetRun - 1, wetDepth, wideBase, widePer,
                                     culvertPerStation, culvertMaxStations, culvertMaxWaterDepth,
                                     narrowWaterMax, narrowWaterPer, step)
                             : 0.0D;
                     waterPenalty = Math.max(0.0D, total - previous);
                 }
                 // (a) 临河距离惩罚：距最近湿列越近越贵，在水里加满；O(1) 查距离场。
-                double riverCost = riverProximityCost(
-                        riverDistanceBlocks(riverDistanceField, riverDistanceGridW, bounds, step,
+                double riverCost = WaterCostModel.riverProximityCost(
+                        WaterCostModel.riverDistanceBlocks(riverDistanceField, riverDistanceGridW, bounds, step,
                                 nextX, nextZ),
                         riverPenalty, riverRadius);
                 double turnPenalty = current.direction() < 0 || current.direction() == direction ? 0.0D : 4.0D;
@@ -661,12 +661,12 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
         // 队列尚有状态即为额度中断，状态上限与墙钟上限都不能被陆路闸门当作确实无路。
         boolean budgetExhausted = frontiers.hasWork();
         frontiers.finish(budgetExhausted ? "budget_exhausted" : "queue_empty", expanded);
-        LAST_SEARCH_BUDGET_EXHAUSTED.set(budgetExhausted);
-        recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
+        AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(budgetExhausted);
+        SearchBudgetPolicy.recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
                 localStructureDetour, searchStartedAt, false, budgetExhausted, prunedByLength);
-        recordLengthCapDiag(lengthBound, lengthFactor, steepChord, chord, originalLength, -1.0D,
+        SearchBudgetPolicy.recordLengthCapDiag(lengthBound, lengthFactor, steepChord, chord, originalLength, -1.0D,
                 prunedByLength, expanded, false);
-        if (roadWidth > 0) LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=no_path",
+        if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=no_path",
                 roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded, foldTriggers[0], footprintDeferred, roadWidth / 2.0D);
         return null;
     }
@@ -712,7 +712,7 @@ culvertMaxStations = Math.max(0, Math.min(16, look.culvertMaxStations()));
             int[] triggers) {
         if (!mayFoldNearStableSection(current, nextX, nextY, nextZ, width, allowTunnel)) return null;
         if (triggers != null) triggers[0]++;
-        var path = reconstruct(current);
+        var path = AccurateGradeRepairPlanner.reconstruct(current);
         path.add(new BlockPos(nextX, nextY, nextZ));
         boolean[] tunnel = new boolean[path.size()];
         // 允许隧道时只构造壳几何提案；完整已采干壳覆土确认后才可硬筛，其余记风险。

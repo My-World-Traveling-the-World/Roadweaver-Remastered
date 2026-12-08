@@ -10,9 +10,8 @@ import java.util.List;
 import java.util.Map;
 
 // 仍留在其它同包类里的常量、代价函数与工具（包内可见）。
-import static net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.*;
+
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
-import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
 
 /**
  * 搜索预算与长度闸门。
@@ -47,13 +46,13 @@ final class SearchBudgetPolicy {
         String verdict = found ? "found" : "no_path";
         String factorText = String.format(java.util.Locale.ROOT, "%.2f", factor);
         if (prunedNodes > 0 && (seq <= 40L || seq % 200L == 0L)) {
-            LOGGER.info("【局部搜索长度上限和剪枝结果】 " + "[PLAN-LENGTH-CAP] #{} steep={} factor={} cap={} prunedNodes={} pathLen={} chord={} "
+            AccurateGradeRepairPlanner.LOGGER.info("【局部搜索长度上限和剪枝结果】 " + "[PLAN-LENGTH-CAP] #{} steep={} factor={} cap={} prunedNodes={} pathLen={} chord={} "
                             + "originalLength={} expanded={} prunedTotal={} result={}",
                     seq, steep, factorText, fmt1(cap), prunedNodes,
                     pathLength < 0.0D ? "n/a" : fmt1(pathLength),
                     fmt1(chord), fmt1(originalLength), expanded, prunedTotal, verdict);
-        } else if (LOGGER.isDebugEnabled()) {
-            LOGGER.debug("【局部搜索长度上限和剪枝结果】 " + "[PLAN-LENGTH-CAP] #{} steep={} factor={} cap={} prunedNodes={} pathLen={} chord={} "
+        } else if (AccurateGradeRepairPlanner.LOGGER.isDebugEnabled()) {
+            AccurateGradeRepairPlanner.LOGGER.debug("【局部搜索长度上限和剪枝结果】 " + "[PLAN-LENGTH-CAP] #{} steep={} factor={} cap={} prunedNodes={} pathLen={} chord={} "
                             + "originalLength={} expanded={} prunedTotal={} result={}",
                     seq, steep, factorText, fmt1(cap), prunedNodes,
                     pathLength < 0.0D ? "n/a" : fmt1(pathLength),
@@ -133,8 +132,8 @@ final class SearchBudgetPolicy {
     /** 0.9.062（①）：判「必须翻山」的总爬升/弦长阈值，推导见 {@link #chordIsSteep}。 */
     static final double STEEP_CHORD_CLIMB_RATIO = 0.20D;
 
-    /** 0.9.062（①）：坡度判据的窗口宽度（格）—— 与 {@link #LOCAL_WINDOW_BLOCKS} 同口径。 */
-    static final int STEEP_CHORD_WINDOW_BLOCKS = LOCAL_WINDOW_BLOCKS;
+    /** 坡度判据的窗口宽度，沿用{@link AccurateGradeRepairPlanner#LOCAL_WINDOW_BLOCKS}。 */
+    static final int STEEP_CHORD_WINDOW_BLOCKS = AccurateGradeRepairPlanner.LOCAL_WINDOW_BLOCKS;
 
     /** 0.9.062（①）：弦有效采样点少于这么多个就不判（判不出来就回退 1.6，不许凭空放宽）。 */
     static final int STEEP_CHORD_MIN_SAMPLES = 5;
@@ -157,10 +156,10 @@ final class SearchBudgetPolicy {
      * 真机一局出现过"弦 1053 格的路走了 3826 格（detour 3.63）"—— 旧界（3 倍原走廊长）
      * 比它还松，A* 于是可以合法地跑出一条 3.63 倍绕行。新界的含义是
      * <b>"绕行不得超过直连的 1.6 倍；原走廊本身已经很长时，再给它 5% 的余量"</b>，
-     * 与 {@link #landDetourCap(double, double, double)}（陆路闸门，factor 默认 1.6）同一口径。</p>
+     * 与{@link WaterCostModel#landDetourCap(double, double, double)}使用同一长度口径。</p>
      */
     static double lengthBoundFor(List<BlockPos> original) {
-        return lengthCapFor(chordLength(original), routeLength(original));
+        return lengthCapFor(chordLength(original), AccurateGradeRepairPlanner.routeLength(original));
     }
 
     /**
@@ -179,7 +178,7 @@ final class SearchBudgetPolicy {
      * （既有回归直接钉它）；策略感知的那一支见 {@link #lengthCapFor(double, double, boolean)}。</p>
      */
     static double lengthCapFor(double chord, double originalLength) {
-        return landDetourCap(chord, originalLength, LENGTH_CAP_DETOUR_FACTOR);
+        return WaterCostModel.landDetourCap(chord, originalLength, LENGTH_CAP_DETOUR_FACTOR);
     }
 
     static double profileLengthBudget(double existingCap, double originalLength, double rise, int step, int perTwo) {
@@ -195,7 +194,7 @@ final class SearchBudgetPolicy {
      * {@code steep=false} 时与两参版本逐位相同（硬约束：判据不成立就必须回到 1.6）。
      */
     static double lengthCapFor(double chord, double originalLength, boolean steep) {
-        return landDetourCap(chord, originalLength, detourFactorFor(steep));
+        return WaterCostModel.landDetourCap(chord, originalLength, detourFactorFor(steep));
     }
 
     /**
@@ -221,7 +220,7 @@ final class SearchBudgetPolicy {
         return pathLength <= lengthCapFor(chord, originalLength, steep) + 1.0E-6D;
     }
 
-    /** 起点到终点的水平直线距离（"弦"）。与 {@link #routeLength(List)} 同口径，只算水平分量。 */
+    /** 起终点水平弦长，与{@link AccurateGradeRepairPlanner#routeLength(List)}同样只计水平分量。 */
     static double chordLength(List<BlockPos> path) {
         if (path == null || path.size() < 2) return 0.0D;
         BlockPos first = path.get(0);
@@ -282,8 +281,8 @@ final class SearchBudgetPolicy {
             double ratio = i / (double) samples;
             int rawX = start.getX() + (int) Math.round(dx * ratio);
             int rawZ = start.getZ() + (int) Math.round(dz * ratio);
-            Integer height = heights.get(key(nearestGrid(rawX, originX, step),
-                    nearestGrid(rawZ, originZ, step)));
+            Integer height = heights.get(key(AccurateGradeRepairPlanner.nearestGrid(rawX, originX, step),
+                    AccurateGradeRepairPlanner.nearestGrid(rawZ, originZ, step)));
             if (height == null) break;
             profile[filled++] = height;
         }
@@ -349,7 +348,7 @@ final class SearchBudgetPolicy {
      * 现在每条分支在自己的出口各消费一次，诊断归属于产生它的那次搜索。</p>
      */
     static void logLocalSearchDiag(String stage) {
-        LOGGER.info("【局部路径搜索阶段诊断】 " + "RoadWeaver local search diag stage={} {}", stage, consumeLocalSearchDiag());
+        AccurateGradeRepairPlanner.LOGGER.info("【局部路径搜索阶段诊断】 " + "RoadWeaver local search diag stage={} {}", stage, consumeLocalSearchDiag());
     }
 
     static String consumeLocalSearchDiag() {
@@ -361,7 +360,7 @@ final class SearchBudgetPolicy {
     static int[] tunnelHeights(int terrainY, int horizontalStep, int tunnelFloorY) {
         int verticalStep = Math.max(1, Math.min(2, horizontalStep));
         int depth = tunnelFloorY == Integer.MIN_VALUE
-                ? tunnelDepthBlocks()
+                ? AccurateGradeRepairPlanner.tunnelDepthBlocks()
                 : Math.max(0, terrainY - tunnelFloorY);
         int levels = depth / verticalStep + 1;
         int[] result = new int[levels];
@@ -372,7 +371,7 @@ final class SearchBudgetPolicy {
     /** 先与上一站可达高程相交，深洞只枚举真正能走到的层，保留原序列奇偶和顺序。 */
     static int[] reachableTunnelHeights(int terrainY, int horizontalStep, int tunnelFloorY, int currentY, int rise) {
         int verticalStep = Math.max(1, Math.min(2, horizontalStep));
-        int floor = tunnelFloorY == Integer.MIN_VALUE ? terrainY - tunnelDepthBlocks() : tunnelFloorY;
+        int floor = tunnelFloorY == Integer.MIN_VALUE ? terrainY - AccurateGradeRepairPlanner.tunnelDepthBlocks() : tunnelFloorY;
         int low = Math.max(floor, currentY - rise);
         int high = Math.min(terrainY, currentY + rise);
         int first = terrainY - Math.ceilDiv(terrainY - high, verticalStep) * verticalStep;
@@ -395,14 +394,14 @@ final class SearchBudgetPolicy {
         if (localStructureDetour) {
             // 0.8.326：局部结构绕行是"建筑挡路"的局部修补，不该用全局隧道搜索
             // 的 24 万放大预算。真机三次 tunnel 尝试 20~29s 全部 no_path。
-            return horizontalStep == 1 ? Math.min(MAX_EXACT_BUILDING_EXPANDED_STATES, base) : base;
+            return horizontalStep == 1 ? Math.min(AccurateGradeRepairPlanner.MAX_EXACT_BUILDING_EXPANDED_STATES, base) : base;
         }
         int verticalStep = Math.max(1, Math.min(2, horizontalStep));
-        int verticalLevels = tunnelDepthBlocks() / verticalStep + 1;
+        int verticalLevels = AccurateGradeRepairPlanner.tunnelDepthBlocks() / verticalStep + 1;
         long requested = Math.max(0L, (long) sampledColumns) * verticalLevels;
         // 24万仅限制按地形列数自动推导的额度；玩家明确给的额度不能再被旧默认硬上限压回。
         // 建筑逐格绕行已在上面的独立分支限流，普通山路不能误用建筑的2.4万状态上限。
-        return (int) Math.max(base, Math.min(MAX_TUNNEL_EXPANDED_STATES, requested));
+        return (int) Math.max(base, Math.min(AccurateGradeRepairPlanner.MAX_TUNNEL_EXPANDED_STATES, requested));
     }
 
     static int repairWindowStateLimit() {
@@ -410,7 +409,7 @@ final class SearchBudgetPolicy {
             return Math.max(20_000, Math.min(500_000,
                     ConfigService.get().planning().gradeRepairWindowStateLimit()));
         } catch (Throwable ignored) {
-            return MAX_EXPANDED_STATES;
+            return AccurateGradeRepairPlanner.MAX_EXPANDED_STATES;
         }
     }
 
@@ -426,7 +425,7 @@ final class SearchBudgetPolicy {
             return Math.max(1_000L, Math.min(600_000L,
                     ConfigService.get().planning().gradeRepairWindowBudgetMillis())) * 1_000_000L;
         } catch (Throwable ignored) {
-            return DEFAULT_LOCAL_SEARCH_BUDGET_NANOS;
+            return AccurateGradeRepairPlanner.DEFAULT_LOCAL_SEARCH_BUDGET_NANOS;
         }
     }
 }

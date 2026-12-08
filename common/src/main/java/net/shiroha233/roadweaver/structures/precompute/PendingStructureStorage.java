@@ -69,7 +69,7 @@ public final class PendingStructureStorage {
 
     public static List<PendingRoadsideStructure> getPendingStructures(ServerLevel level, ChunkPos chunkPos) {
         if (!isOverworld(level) || chunkPos == null) return Collections.emptyList();
-        long chunkKey = ((long) chunkPos.x << 32) | (chunkPos.z & 0xFFFFFFFFL);
+        long chunkKey = chunkPos.toLong();
         WorldState state = state(level);
         synchronized (state) {
             if (state.injected.contains(chunkKey)) return Collections.emptyList();
@@ -81,7 +81,7 @@ public final class PendingStructureStorage {
 
     public static void markAsInjected(ServerLevel level, ChunkPos chunkPos) {
         if (!isOverworld(level) || chunkPos == null) return;
-        long chunkKey = ((long) chunkPos.x << 32) | (chunkPos.z & 0xFFFFFFFFL);
+        long chunkKey = chunkPos.toLong();
 
         WorldState state = state(level);
         synchronized (state) {
@@ -94,7 +94,7 @@ public final class PendingStructureStorage {
 
     public static boolean hasPendingStructures(ServerLevel level, ChunkPos chunkPos) {
         if (!isOverworld(level) || chunkPos == null) return false;
-        long chunkKey = ((long) chunkPos.x << 32) | (chunkPos.z & 0xFFFFFFFFL);
+        long chunkKey = chunkPos.toLong();
 
         WorldState state = state(level);
         synchronized (state) {

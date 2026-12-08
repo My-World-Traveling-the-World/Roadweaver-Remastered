@@ -6,7 +6,6 @@ import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
 import net.shiroha233.roadweaver.client.map.MapViewportController;

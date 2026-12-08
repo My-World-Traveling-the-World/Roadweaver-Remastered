@@ -1,5 +1,6 @@
 /* 文件职责：保留旧模式编排，并为新版严格求解提供无世界副作用的整段调坡候选。 */
 package net.shiroha233.roadweaver.pathlogic.core;
+import net.shiroha233.roadweaver.pathlogic.core.Road.SpanRange;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
@@ -9,9 +10,6 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import java.util.*;
-import static net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps.*;
-import static net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.*;
-import static net.shiroha233.roadweaver.pathlogic.core.Road.*;
 
 final class LegacyTargetProfile {
     private LegacyTargetProfile() {}
@@ -50,7 +48,7 @@ final class LegacyTargetProfile {
         }
         List<RoadSpan> frozenSpans = spans == null ? List.of() : List.copyOf(spans);
         var inputs = new Stations(List.copyOf(stations.centers()), stations.terrainY().clone(),
-                stations.isCrossing().clone(), excavationMask(stations.centers(), frozenSpans),
+                stations.isCrossing().clone(), RoadSpanProfileOps.excavationMask(stations.centers(), frozenSpans),
                 pins, List.copyOf(stations.crossingRanges()));
         var boundaries = new BoundaryLocks(locks.structureGradesLocked(), locks.startVillage(), locks.endVillage(),
                 locks.startUnknown(), locks.endUnknown(),
@@ -60,7 +58,7 @@ final class LegacyTargetProfile {
         RoadGenerationConfig frozenConfig = cfg.snapshot();
         ProfileCandidateScope.registerLegacy(inputs.centers());
         return () -> {
-            throwIfInterrupted();
+            RoadSpanProfileOps.throwIfInterrupted();
             if (frozen.length == 0) return frozen.clone();
             long started = System.nanoTime();
             int[] proposal = apply(frozen.clone(), inputs, frozenSpans, frozenConfig, boundaries, null,
@@ -72,7 +70,7 @@ final class LegacyTargetProfile {
                     }, true);
             int changed = 0;
             for (int i = 0; i < proposal.length; i++) if (proposal[i] != frozen[i]) changed++;
-            LOGGER.info("【完整旧剖面候选已交给正式约束复核】 [ROAD-LEGACY-PROFILE] stages=mountain,boundary,crossing,undersea,slope,water_boundary,spike,boundary "
+            Road.LOGGER.info("【完整旧剖面候选已交给正式约束复核】 [ROAD-LEGACY-PROFILE] stages=mountain,boundary,crossing,undersea,slope,water_boundary,spike,boundary "
                             + "stations={} spans={} changedStations={} elapsedMs={}",
                     proposal.length, frozenSpans.size(), changed, (System.nanoTime() - started) / 1_000_000L);
             return proposal;
@@ -150,7 +148,7 @@ final class LegacyTargetProfile {
             for (int i = 0; i < smoothed.length; i++) {
                 if (smoothed[i] != tunnelProfile[i]) changed++;
             }
-            LOGGER.info("【主动隧道规划已选取山体剖面】 " + "RoadWeaver proactive tunnel planning selected mountain profile: changedStations={} totalStations={}",
+            Road.LOGGER.info("【主动隧道规划已选取山体剖面】 " + "RoadWeaver proactive tunnel planning selected mountain profile: changedStations={} totalStations={}",
                     changed, smoothed.length);
             smoothed = tunnelProfile;
         }
@@ -159,7 +157,7 @@ final class LegacyTargetProfile {
         if (structureGradesLocked && connection != null) {
             BlockPos startCross = connection.from();
             BlockPos endCross = connection.to();
-            LOGGER.info("【建筑边界纵坡与端点高度已锁定】 " + "RoadWeaver structure boundary grades locked connection={}->{} startY={} endY={} "
+            Road.LOGGER.info("【建筑边界纵坡与端点高度已锁定】 " + "RoadWeaver structure boundary grades locked connection={}->{} startY={} endY={} "
                             + "terrainStartY={} terrainEndY={} startCross=({},{}) endCross=({},{}) stations={} "
                             + "startLocked={} endLocked={} startUnknown={} endUnknown={}",
                     connection.from(), connection.to(), startBoundary, endBoundary,
@@ -169,7 +167,7 @@ final class LegacyTargetProfile {
                     smoothed.length,
                     startVillage, endVillage, startUnknown, endUnknown);
         }
-        logEndpointProfile("after-structure-lock", connection, smoothed, terrainY, n, startBoundary, endBoundary);
+        EndpointProfileOps.logEndpointProfile("after-structure-lock", connection, smoothed, terrainY, n, startBoundary, endBoundary);
         // 世界操作保持交叉剖面在前、海底重分类在后，不能借拆分交换副作用顺序。
         passes.crossing(smoothed);
         if (preserveCandidatePins) restorePins(smoothed, pinnedHeights, pinnedMask);
@@ -177,7 +175,7 @@ final class LegacyTargetProfile {
         if (preserveCandidatePins) restorePins(smoothed, pinnedHeights, pinnedMask);
 
         // 海桥转洞后按洞身参与连续调坡，不能继续享有桥面跳过调坡的权限。
-        boolean[] excavation = excavationMask(centers, spans);
+        boolean[] excavation = RoadSpanProfileOps.excavationMask(centers, spans);
         isCrossing = isCrossing.clone();
         for (int i = 0; i < n; i++) if (excavation[i]) isCrossing[i] = false;
         if (cfg.slopeLimitEnabled()) {
@@ -186,7 +184,7 @@ final class LegacyTargetProfile {
                     SlopeContinuityEnforcer.configuredStationSpacing(centers));
         }
 
-        smoothed = closeTunnelWaterBoundary(smoothed, centers, spans);
+        smoothed = RoadSpanProfileOps.closeTunnelWaterBoundary(smoothed, centers, spans);
 
         // 海底方案可能刚把桥改成洞，按最终跨度识别洞段，避免沿用转换前的桥掩码漏掉孤峰。
         smoothed = RoadGradePlanner.removeSingleStationSpikes(smoothed, excavation);
@@ -201,7 +199,7 @@ final class LegacyTargetProfile {
                     Math.min(n, locks.startSharedProfile().length), true);
             if (locks.endSharedProfile() != null) Arrays.fill(finalPins,
                     Math.max(0, n - locks.endSharedProfile().length), n, true);
-            closePinnedGrades(smoothed, finalPins, isCrossing, cfg.maxSlopeStepPerTwoSegments(),
+            EndpointProfileOps.closePinnedGrades(smoothed, finalPins, isCrossing, cfg.maxSlopeStepPerTwoSegments(),
                     SlopeContinuityEnforcer.configuredStationSpacing(centers));
         }
 
@@ -241,11 +239,11 @@ final class LegacyTargetProfile {
 
     private static void applyBoundaryGrade(int[] profile, int endpoint, int[] shared, boolean unknown, int boundary) {
         if (shared != null && shared.length > 0) {
-            applySharedApproachProfile(profile, endpoint, shared);
+            EndpointProfileOps.applySharedApproachProfile(profile, endpoint, shared);
         } else if (unknown) {
-            applyPreferCutBoundaryGrade(profile, endpoint, boundary);
+            EndpointProfileOps.applyPreferCutBoundaryGrade(profile, endpoint, boundary);
         } else {
-            applySingleBoundaryGrade(profile, endpoint, boundary);
+            EndpointProfileOps.applySingleBoundaryGrade(profile, endpoint, boundary);
         }
     }
 }

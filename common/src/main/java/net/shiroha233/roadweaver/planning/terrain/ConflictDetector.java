@@ -1,5 +1,10 @@
 /* 文件职责：路与结构/湖/河的冲突检测 —— 只回答「哪里冲突、冲突多重」。 */
 package net.shiroha233.roadweaver.planning.terrain;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.HeightLookup;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.LakeLookup;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.RepairSlice;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.RiverLookup;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.Violation;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -11,10 +16,9 @@ import java.util.List;
 import java.util.Map;
 
 // 仍留在 AccurateGradeRepairPlanner 里的常量、代价函数与工具（包内可见）。
-import static net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.*;
+
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningCollisionBox;
-import static net.shiroha233.roadweaver.planning.terrain.StructureRepair.*;
 
 /**
  * 冲突检测：结构 / 湖 / 河。
@@ -60,7 +64,7 @@ final class ConflictDetector {
     }
 
     static Violation findFirstStructureConflict(List<BlockPos> path) {
-        return findFirstStructureConflict(path, STRUCTURE_AHEAD_CLEARANCE_BLOCKS);
+        return findFirstStructureConflict(path, AccurateGradeRepairPlanner.STRUCTURE_AHEAD_CLEARANCE_BLOCKS);
     }
 
     static Violation findFirstStructureConflict(List<BlockPos> path, int structureClearance) {
@@ -74,7 +78,7 @@ final class ConflictDetector {
             BlockPos current = path.get(i);
             if (edgeIntersectsProtected(previous, current, clearance)) {
                 return new Violation(i - 1, i, Math.abs(current.getY() - previous.getY()),
-                        horizontalDistance(previous, current));
+                        AccurateGradeRepairPlanner.horizontalDistance(previous, current));
             }
         }
         return null;
@@ -97,7 +101,7 @@ final class ConflictDetector {
         if (cluster == null) return first;
         // 结构聚类按实际道路占地决定，不叠加独立地形采样半径。
 
-        int bodyRadius = roadBodyRadius();
+        int bodyRadius = StructureRepair.roadBodyRadius();
         cluster = cluster.inflatedBy(Math.max(1, bodyRadius));
         boolean changed;
         do {
@@ -131,7 +135,7 @@ final class ConflictDetector {
     static double routeHorizontalLength(List<BlockPos> path, int from, int to) {
         double distance = 0.0D;
         for (int i = Math.max(1, from + 1); i <= to && i < path.size(); i++) {
-            distance += horizontalDistance(path.get(i - 1), path.get(i));
+            distance += AccurateGradeRepairPlanner.horizontalDistance(path.get(i - 1), path.get(i));
         }
         return distance;
     }
@@ -183,7 +187,7 @@ final class ConflictDetector {
         int best = -1;
         double bestDistance = Double.MAX_VALUE;
         for (int i = Math.max(0, from - 1); i >= 0; i--) {
-            double distance = horizontalDistance(path.get(i), center);
+            double distance = AccurateGradeRepairPlanner.horizontalDistance(path.get(i), center);
             if (distance > maxDistance) {
                 if (best >= 0) break;
                 // 仅沿本地路段寻找圆内锚点，避免跨过无关远段重新进入搜索圈。
@@ -203,7 +207,7 @@ final class ConflictDetector {
         int best = -1;
         double bestDistance = Double.MAX_VALUE;
         for (int i = Math.min(path.size() - 1, from + 1); i < path.size(); i++) {
-            double distance = horizontalDistance(path.get(i), center);
+            double distance = AccurateGradeRepairPlanner.horizontalDistance(path.get(i), center);
             if (distance > maxDistance) {
                 if (best >= 0) break;
                 break;
@@ -236,7 +240,7 @@ final class ConflictDetector {
 
     static boolean structureClusterWindowAllows(List<BlockPos> path, int start, int candidateEnd) {
         return routeHorizontalLength(path, start, candidateEnd)
-                <= MAX_STRUCTURE_CLUSTER_SPAN_BLOCKS;
+                <= AccurateGradeRepairPlanner.MAX_STRUCTURE_CLUSTER_SPAN_BLOCKS;
     }
 
     static Violation findFirstLakeConflict(List<BlockPos> path,
@@ -265,7 +269,7 @@ final class ConflictDetector {
         int end = Math.min(path.size() - 1, Math.max(first, last));
         return new Violation(start, end,
                 Math.abs(path.get(end).getY() - path.get(start).getY()),
-                horizontalDistance(path.get(start), path.get(end)));
+                AccurateGradeRepairPlanner.horizontalDistance(path.get(start), path.get(end)));
     }
 
     static Violation findFirstRiverConflict(List<BlockPos> path,
@@ -289,7 +293,7 @@ final class ConflictDetector {
         int end = Math.min(path.size() - 1, Math.max(first, last));
         return new Violation(start, end,
                 Math.abs(path.get(end).getY() - path.get(start).getY()),
-                horizontalDistance(path.get(start), path.get(end)));
+                AccurateGradeRepairPlanner.horizontalDistance(path.get(start), path.get(end)));
     }
 
     static boolean isRiverRepairAccepted(List<BlockPos> original,
@@ -297,11 +301,11 @@ final class ConflictDetector {
                                                   int roadWidth,
                                                   RiverLookup channels) {
         if (candidate == null || candidate.size() < 2
-                || findFirstViolation(candidate) != null
+                || AccurateGradeRepairPlanner.findFirstViolation(candidate) != null
                 || findFirstRiverConflict(candidate, roadWidth, channels) != null) return false;
-        double originalLength = routeLength(original);
-        return routeLength(candidate) <= Math.max(originalLength + 200.0D,
-                originalLength * MAX_ROUTE_LENGTH_MULTIPLIER);
+        double originalLength = AccurateGradeRepairPlanner.routeLength(original);
+        return AccurateGradeRepairPlanner.routeLength(candidate) <= Math.max(originalLength + 200.0D,
+                originalLength * AccurateGradeRepairPlanner.MAX_ROUTE_LENGTH_MULTIPLIER);
     }
 
     static boolean edgeIntersectsRiver(BlockPos from,
@@ -351,7 +355,7 @@ final class ConflictDetector {
             if (edgeIntersectsUnstableLakeShore(previous, current, roadWidth, lakes, terrain)) {
                 return new Violation(index - 1, index,
                         Math.abs(current.getY() - previous.getY()),
-                        horizontalDistance(previous, current));
+                        AccurateGradeRepairPlanner.horizontalDistance(previous, current));
             }
         }
         return null;
@@ -392,7 +396,7 @@ final class ConflictDetector {
             if (edgeIntersectsMask(previous, current, mask)) {
                 return new Violation(index - 1, index,
                         Math.abs(current.getY() - previous.getY()),
-                        horizontalDistance(previous, current));
+                        AccurateGradeRepairPlanner.horizontalDistance(previous, current));
             }
         }
         return null;
@@ -401,7 +405,7 @@ final class ConflictDetector {
     static boolean edgeIntersectsMask(BlockPos from,
                                               BlockPos to,
                                               LakeLookup mask) {
-        double horizontal = horizontalDistance(from, to);
+        double horizontal = AccurateGradeRepairPlanner.horizontalDistance(from, to);
         int samples = Math.max(1, (int) Math.ceil(horizontal));
         for (int sample = 0; sample <= samples; sample++) {
             double t = sample / (double) samples;
@@ -439,7 +443,7 @@ final class ConflictDetector {
         double normalX = horizontal < 0.001D ? 1.0D : -dz / horizontal;
         double normalZ = horizontal < 0.001D ? 0.0D : dx / horizontal;
         int halfWidth = Math.max(0, roadWidth / 2);
-        int shoreProbe = halfWidth + LAKE_SHORE_PROBE_BLOCKS;
+        int shoreProbe = halfWidth + AccurateGradeRepairPlanner.LAKE_SHORE_PROBE_BLOCKS;
         for (int sample = 0; sample <= samples; sample++) {
             double t = sample / (double) samples;
             double centerX = from.getX() + dx * t;
@@ -460,8 +464,8 @@ final class ConflictDetector {
                 int x = (int) Math.round(centerX + normalX * offset);
                 int z = (int) Math.round(centerZ + normalZ * offset);
                 int terrainY = terrain.height(x, z);
-                if (terrainY - roadY > MAX_LAKE_SHORE_CUT_DEPTH
-                        || roadY - terrainY > MAX_LAKE_SHORE_FILL_DEPTH) return true;
+                if (terrainY - roadY > AccurateGradeRepairPlanner.MAX_LAKE_SHORE_CUT_DEPTH
+                        || roadY - terrainY > AccurateGradeRepairPlanner.MAX_LAKE_SHORE_FILL_DEPTH) return true;
             }
         }
         return false;
@@ -484,7 +488,7 @@ final class ConflictDetector {
     }
 
     static boolean edgeIntersectsProtected(BlockPos from, BlockPos to, int horizontalClearance) {
-        double horizontal = horizontalDistance(from, to);
+        double horizontal = AccurateGradeRepairPlanner.horizontalDistance(from, to);
         int samples = Math.max(1, (int) Math.ceil(horizontal));
         for (int i = 0; i <= samples; i++) {
             double t = i / (double) samples;
@@ -501,7 +505,7 @@ final class ConflictDetector {
         double distance = 0.0D;
         int result = Math.max(0, index);
         while (result > 0 && distance < blocks) {
-            distance += horizontalDistance(path.get(result - 1), path.get(result));
+            distance += AccurateGradeRepairPlanner.horizontalDistance(path.get(result - 1), path.get(result));
             result--;
         }
         return result;
@@ -530,7 +534,7 @@ final class ConflictDetector {
             dryRun++;
             // 较长陆地间隔表示后续湿段属于另一组跨水冲突。
 
-            if (dryRun > RIVER_RUN_MERGE_MAX_DRY_STATIONS) break;
+            if (dryRun > AccurateGradeRepairPlanner.RIVER_RUN_MERGE_MAX_DRY_STATIONS) break;
         }
         return result;
     }
@@ -539,7 +543,7 @@ final class ConflictDetector {
         double distance = 0.0D;
         int result = Math.min(path.size() - 1, index);
         while (result + 1 < path.size() && distance < blocks) {
-            distance += horizontalDistance(path.get(result), path.get(result + 1));
+            distance += AccurateGradeRepairPlanner.horizontalDistance(path.get(result), path.get(result + 1));
             result++;
         }
         return result;

@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
 
 /**
  * 0.9.061：最大坡度三档。

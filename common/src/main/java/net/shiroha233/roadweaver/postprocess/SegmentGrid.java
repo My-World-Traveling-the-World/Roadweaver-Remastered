@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.Map;
 
 // 仍留在 RoadSnapService 里的常量与工具（包内可见）。
-import static net.shiroha233.roadweaver.postprocess.RoadSnapService.*;
 
 /**
  * 路面段的网格索引。
@@ -27,16 +26,16 @@ class SegmentGrid {
     }
 
     NearestResult findNearest(BlockPos target) {
-        int gridX = target.getX() >> GRID_SHIFT;
-        int gridZ = target.getZ() >> GRID_SHIFT;
+        int gridX = target.getX() >> RoadSnapService.GRID_SHIFT;
+        int gridZ = target.getZ() >> RoadSnapService.GRID_SHIFT;
         int bestIndex = -1;
         long bestDistance = Long.MAX_VALUE;
-        for (int dx = -GRID_SEARCH_RADIUS; dx <= GRID_SEARCH_RADIUS; dx++) {
-            for (int dz = -GRID_SEARCH_RADIUS; dz <= GRID_SEARCH_RADIUS; dz++) {
-                List<IndexedPos> cell = cells.get(gridKey(gridX + dx, gridZ + dz));
+        for (int dx = -RoadSnapService.GRID_SEARCH_RADIUS; dx <= RoadSnapService.GRID_SEARCH_RADIUS; dx++) {
+            for (int dz = -RoadSnapService.GRID_SEARCH_RADIUS; dz <= RoadSnapService.GRID_SEARCH_RADIUS; dz++) {
+                List<IndexedPos> cell = cells.get(RoadSnapService.gridKey(gridX + dx, gridZ + dz));
                 if (cell == null) continue;
                 for (IndexedPos indexed : cell) {
-                    long distance = dist2XZ(target, indexed.pos());
+                    long distance = RoadSnapService.dist2XZ(target, indexed.pos());
                     if (distance < bestDistance) {
                         bestDistance = distance;
                         bestIndex = indexed.index();

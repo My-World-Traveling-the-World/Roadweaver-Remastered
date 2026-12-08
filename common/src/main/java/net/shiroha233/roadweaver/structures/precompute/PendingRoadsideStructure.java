@@ -38,6 +38,6 @@ public record PendingRoadsideStructure(
     }
     
     public long chunkKey() {
-        return ((long) chunkX() << 32) | (chunkZ() & 0xFFFFFFFFL);
+        return net.shiroha233.roadweaver.core.model.CoordKeys.chunkPos(chunkX(), chunkZ());
     }
 }

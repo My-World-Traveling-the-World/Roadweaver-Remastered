@@ -1,7 +1,7 @@
 /* 文件职责：跳过桥梁岸边路牌规划器。 */
 package net.shiroha233.roadweaver.decoration.system;
+import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
 import net.minecraft.world.level.WorldGenLevel;
@@ -49,7 +49,7 @@ public final class SkippedBridgeBankSignPlanner {
                 ? placePos.offset(ortho.getX() * sideOffset, 0, ortho.getZ() * sideOffset)
                 : placePos.offset(-ortho.getX() * sideOffset, 0, -ortho.getZ() * sideOffset);
 
-        if (shouldAvoid(world, shifted)) return;
+        if (WorldgenAvoidance.shouldAvoid(world, shifted)) return;
         out.add(new SeaQuestionSignDecoration(shifted, ortho, world, isStart));
     }
 }

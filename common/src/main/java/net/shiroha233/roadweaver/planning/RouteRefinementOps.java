@@ -1,5 +1,6 @@
 /* 文件职责：路线精化 —— 初始路线与局部窗口的异步精化、预取。 */
 package net.shiroha233.roadweaver.planning;
+import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
@@ -26,15 +27,11 @@ import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.ComputeService;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.planning.ConflictWindowOps.*;
-import static net.shiroha233.roadweaver.planning.PlanningBoundsOps.*;
-
 /** 精修已规划路线并收集可交付结果，失败范围与取消由入口契约区分。 */
 public final class RouteRefinementOps {
     /** 新候补边需要和常规规划一样先认出村庄边界，进度仍留在道路补边。 */
     public static CompletableFuture<Void> prepareConnectivityCandidates(ServerLevel level, List<StructureConnection> candidates) {
-        return preparePlanningSnapshotsAsync(level, candidates, null, false);
+        return SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, candidates, null, false);
     }
     public static CompletableFuture<Void> refineInitialRoutesAsync(
             ServerLevel level,
@@ -67,7 +64,7 @@ public final class RouteRefinementOps {
                 continue;
             }
             var failure = profileFailures.get(PlannedPathKey.of(connection));
-            List<LocalSamplingWindow> localWindows = conflictSamplingWindows(level, connection, padding,
+            List<LocalSamplingWindow> localWindows = ConflictWindowOps.conflictSamplingWindows(level, connection, padding,
                     originalPath, failure == null ? null : failure.repairCenter());
             if (localWindows.isEmpty()) {
                 RoadPlanningService.LOGGER.warn("【没有识别出局部冲突，跳过大范围端点扫描】 " + "RoadWeaver local route refinement skipped broad endpoint scan: "
@@ -156,7 +153,7 @@ public final class RouteRefinementOps {
         PathfindingCostConfig pathfinding = config.pathfindingCost().withPathGridStep(localStep);
 
         // 一次准备覆盖整个拼接窗口的结构证据，所有候选都按原道路读取这份快照。
-        var prepared = preparePlanningSnapshotForSearchWindow(level, connection, window.center(), window.radius());
+        var prepared = SnapshotOrchestrator.preparePlanningSnapshotForSearchWindow(level, connection, window.center(), window.radius());
         return prepared.thenCompose(ignored -> ComputeService.supplyAsync(ThreadPoolManager.TaskRole.INITIAL, () -> {
             RoadTerrainPlanningPort.Bounds localBounds =
                     new RoadTerrainPlanningPort.Bounds(bounds[0], bounds[1], bounds[2], bounds[3]);
@@ -214,7 +211,7 @@ public final class RouteRefinementOps {
                     level, connection, RoadPlanningService.resultMode(level), pathfinding).orElse(List.of());
             return merged.isEmpty()
                     ? CompletableFuture.completedFuture(null)
-                    : preparePlanningSnapshotsForPathsAsync(
+                    : SnapshotOrchestrator.preparePlanningSnapshotsForPathsAsync(
                             level, Map.of(connection, merged), ThreadPoolManager.TaskRole.INITIAL);
         });
     }
@@ -243,10 +240,10 @@ public final class RouteRefinementOps {
                 if (window == null || window.center() == null || window.radius() <= 0) continue;
                 int radius = window.radius();
                 long radiusSquared = (long) radius * radius;
-                int minX = saturatingAdd(window.center().getX(), -radius);
-                int maxX = saturatingAdd(window.center().getX(), radius);
-                int minZ = saturatingAdd(window.center().getZ(), -radius);
-                int maxZ = saturatingAdd(window.center().getZ(), radius);
+                int minX = PlanningBoundsOps.saturatingAdd(window.center().getX(), -radius);
+                int maxX = PlanningBoundsOps.saturatingAdd(window.center().getX(), radius);
+                int minZ = PlanningBoundsOps.saturatingAdd(window.center().getZ(), -radius);
+                int maxZ = PlanningBoundsOps.saturatingAdd(window.center().getZ(), radius);
                 for (int z = minZ; z <= maxZ; z += localStep) {
                     for (int x = minX; x <= maxX; x += localStep) {
                         long dx = (long) x - window.center().getX();
@@ -298,7 +295,7 @@ public final class RouteRefinementOps {
         if (mode == null || mode == TerrainSamplingMode.LEGACY_DIRECT) {
             return CompletableFuture.completedFuture(null);
         }
-        int[] bounds = normalizedBounds(
+        int[] bounds = PlanningBoundsOps.normalizedBounds(
                 samplingBounds == null ? 0 : samplingBounds[0],
                 samplingBounds == null ? 0 : samplingBounds[1],
                 samplingBounds == null ? 0 : samplingBounds[2],
@@ -322,7 +319,7 @@ public final class RouteRefinementOps {
                     pass);
             RoadTerrainPlanningPort.Result result = RoadPlanningService.TERRAIN_PLANNING.plan(request);
             ThreadPoolManager.requireCurrentEpoch(epoch);
-            result = filterSuppressedPaths(level, result);
+            result = PlanningBoundsOps.filterSuppressedPaths(level, result);
             if (result == null || result.paths().isEmpty()) return result;
             result = SharedEndpointPathReuse.reuseSharedEndpointTails(
                     level, result, pathfinding.effectivePathGridStep());

@@ -117,9 +117,12 @@ public final class PendingRoadsideContentFileStorage {
     }
 
     private static Path path(ServerLevel level, String kind, long chunkKey) {
+        // 结构待办沿用历史X高位文件名，村庄待办原本就使用原版区块键。
+        long fileKey = "structures".equals(kind)
+                ? net.shiroha233.roadweaver.core.model.CoordKeys.legacyChunkKey(chunkKey) : chunkKey;
         return FileStoragePathResolver.categoryRoot(level, CATEGORY)
                 .resolve(kind)
-                .resolve(Long.toString(chunkKey) + ".json");
+                .resolve(Long.toString(fileKey) + ".json");
     }
 
     private record StructureFile(String structureId,

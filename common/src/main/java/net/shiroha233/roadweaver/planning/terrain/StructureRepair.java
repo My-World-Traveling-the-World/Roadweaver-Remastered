@@ -1,5 +1,8 @@
 /* 文件职责：结构相交修复 —— 判断路切进建筑后怎么改线，改不动就保持原样。 */
 package net.shiroha233.roadweaver.planning.terrain;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.EdgeObstacle;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.RepairSlice;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.Violation;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -11,15 +14,11 @@ import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import java.util.ArrayList;
 import java.util.List;
-import static net.shiroha233.roadweaver.planning.terrain.LocalRouteSearch.*;
-import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
 
 // 仍留在其它同包类里的常量、代价函数与工具（包内可见）。
-import static net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.*;
+
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningCollisionBox;
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.describePlanningCollision;
-import static net.shiroha233.roadweaver.planning.terrain.SearchBudgetPolicy.*;
-import static net.shiroha233.roadweaver.planning.terrain.RepairAcceptance.*;
 
 /**
  * 结构相交修复。
@@ -50,7 +49,7 @@ public final class StructureRepair {
                                                                 PathfindingCostConfig config,
                                                                 StructureConnection connection) {
         return repairStructureIntersections(
-                accuratePath, level, sampler, config, connection, STRUCTURE_SEARCH_MARGIN_BLOCKS);
+                accuratePath, level, sampler, config, connection, AccurateGradeRepairPlanner.STRUCTURE_SEARCH_MARGIN_BLOCKS);
     }
 
     public static List<BlockPos> repairStructureIntersections(List<BlockPos> accuratePath,
@@ -60,7 +59,7 @@ public final class StructureRepair {
                                                                 StructureConnection connection,
                                                                 int localDetourBlocks) {
         return repairStructureIntersections(accuratePath, level, sampler, config, connection,
-                localDetourBlocks, STRUCTURE_AHEAD_CLEARANCE_BLOCKS);
+                localDetourBlocks, AccurateGradeRepairPlanner.STRUCTURE_AHEAD_CLEARANCE_BLOCKS);
     }
 
     /** 最终建筑精修允许贴近真实轮廓，路面本体仍不得进入解码建筑列。 */
@@ -136,34 +135,34 @@ public final class StructureRepair {
         // 快照仅按物理路幅扩展；地形搜索半径独立于建筑碰撞范围。
 
         int snapshotRadius = Math.max(0, roadBodyRadius());
-        while (repaired < MAX_STRUCTURE_REPAIRS) {
+        while (repaired < AccurateGradeRepairPlanner.MAX_STRUCTURE_REPAIRS) {
             Violation conflict;
             try (StructureAvoidanceService.PlanningScope ignored =
                          StructureAvoidanceService.activatePlanningSnapshot(level, connection,
                                  snapshotRadius)) {
-                conflict = findFirstStructureConflict(working, collisionClearance);
+                conflict = ConflictDetector.findFirstStructureConflict(working, collisionClearance);
             }
             if (conflict == null) break;
 
             // 原走廊快照可能未覆盖整个修复圆，先解析邻块结构再寻路，避免把缺样区一律视为受阻。
 
-            BlockPos localCenter = conflictCenter(working, conflict);
+            BlockPos localCenter = AccurateGradeRepairPlanner.conflictCenter(working, conflict);
             if (localCenter != null && localDetourBlocks > 0) {
-                awaitLocalStructureCircle(level, connection, localCenter, localDetourBlocks);
+                AccurateGradeRepairPlanner.awaitLocalStructureCircle(level, connection, localCenter, localDetourBlocks);
             }
             try (StructureAvoidanceService.PlanningScope ignored =
                          StructureAvoidanceService.activatePlanningSnapshot(level, connection,
                                  snapshotRadius)) {
-                conflict = findFirstStructureConflict(working, collisionClearance);
+                conflict = ConflictDetector.findFirstStructureConflict(working, collisionClearance);
                 if (conflict != null) {
-                    conflict = expandNearbyStructureCluster(
+                    conflict = ConflictDetector.expandNearbyStructureCluster(
                             working, conflict, collisionClearance, localDetourBlocks);
                 }
             }
             if (conflict == null) break;
 
-            int repairContext = Math.max(1, Math.min(STRUCTURE_CONTEXT_BLOCKS, localDetourBlocks));
-            List<RepairSlice> repairSlices = structureRepairSlices(
+            int repairContext = Math.max(1, Math.min(AccurateGradeRepairPlanner.STRUCTURE_CONTEXT_BLOCKS, localDetourBlocks));
+            List<RepairSlice> repairSlices = ConflictDetector.structureRepairSlices(
                     working, conflict, localCenter, repairContext);
             if (repairSlices.isEmpty()) break;
             RepairSlice selectedSlice = null;
@@ -196,30 +195,30 @@ public final class StructureRepair {
 
                 for (RepairSlice slice : repairSlices) {
                     List<BlockPos> slicePath = slice.path();
-                    candidate = findLocalRoute(slicePath, sampler, config,
+                    candidate = LocalRouteSearch.findLocalRoute(slicePath, sampler, config,
                             Math.max(config.effectivePathGridStep(), localDetourBlocks),
                             EdgeObstacle.NONE, 2, false, collisionClearance, conflictBox,
                             Integer.MIN_VALUE, searchCenter);
                     candidate = smoothCandidateGrade(candidate);
-                    if (isStructureRepairAccepted(slicePath, candidate, collisionClearance)) {
+                    if (RepairAcceptance.isStructureRepairAccepted(slicePath, candidate, collisionClearance)) {
                         selectedSlice = slice;
                         accepted = true;
-                        LOGGER.info("【建筑局部地表绕行候选已接受】 " + "RoadWeaver structure local candidate accepted mode=surface radius={} roadWidth={} "
+                        AccurateGradeRepairPlanner.LOGGER.info("【建筑局部地表绕行候选已接受】 " + "RoadWeaver structure local candidate accepted mode=surface radius={} roadWidth={} "
                                         + "bodyRadius={} conflictEdge={}..{} center={} box={} slice={}..{} nodes={} -> {} {} connection={}->{}",
                                 localDetourBlocks, ConfigService.get().roadAppearance().roadWidth(), roadBodyRadius,
                                 conflict.start(), conflict.end(), searchCenter, conflictBox,
                                 slice.startIndex(), slice.endIndex(), slicePath.size(), candidate.size(),
-                                consumeLocalSearchDiag(),
+                                SearchBudgetPolicy.consumeLocalSearchDiag(),
                                 connection.from(), connection.to());
                         break;
                     }
-                    LOGGER.info("【建筑局部地表绕行候选被拒绝】 " + "RoadWeaver structure local candidate rejected mode=surface radius={} roadWidth={} "
+                    AccurateGradeRepairPlanner.LOGGER.info("【建筑局部地表绕行候选被拒绝】 " + "RoadWeaver structure local candidate rejected mode=surface radius={} roadWidth={} "
                                     + "bodyRadius={} conflictEdge={}..{} center={} box={} slice={}..{} candidateNodes={} reason={} {} connection={}->{}",
                             localDetourBlocks, ConfigService.get().roadAppearance().roadWidth(), roadBodyRadius,
                             conflict.start(), conflict.end(), searchCenter, conflictBox,
                             slice.startIndex(), slice.endIndex(), candidate == null ? 0 : candidate.size(),
                             describeStructureCandidateFailure(slicePath, candidate, collisionClearance),
-                            consumeLocalSearchDiag(),
+                            SearchBudgetPolicy.consumeLocalSearchDiag(),
                             connection.from(), connection.to());
 
                     // 0.8.330：surface 搜索"根本没路"时跳过隧道搜索。真机 20260909 21_51
@@ -228,7 +227,7 @@ public final class StructureRepair {
                     // slice 再试 surface 往往就成功了。隧道搜索只有在"surface 找得到路
                     // 但过不去"时才值得一试。
                     if (candidate == null || candidate.size() < 2) {
-                        LOGGER.info("【地表搜索没有路径，跳过当前局部隧道搜索】 " + "RoadWeaver structure local tunnel search skipped: surface found no path "
+                        AccurateGradeRepairPlanner.LOGGER.info("【地表搜索没有路径，跳过当前局部隧道搜索】 " + "RoadWeaver structure local tunnel search skipped: surface found no path "
                                         + "conflictEdge={}..{} center={} slice={}..{} connection={}->{}",
                                 conflict.start(), conflict.end(), searchCenter,
                                 slice.startIndex(), slice.endIndex(), connection.from(), connection.to());
@@ -236,67 +235,67 @@ public final class StructureRepair {
                     }
 
                     tunnelSearchUsed = true;
-                    candidate = findLocalRoute(slicePath, sampler, config,
+                    candidate = LocalRouteSearch.findLocalRoute(slicePath, sampler, config,
                             Math.max(config.effectivePathGridStep(), localDetourBlocks),
                             EdgeObstacle.NONE, rerouteStep, true, collisionClearance, conflictBox,
-                            localDetourTunnelFloor(level, searchCenter), searchCenter, true);
+                            SearchBudgetPolicy.localDetourTunnelFloor(level, searchCenter), searchCenter, true);
                     candidate = smoothCandidateGrade(candidate);
-                    if (isStructureRepairAccepted(slicePath, candidate, collisionClearance)) {
+                    if (RepairAcceptance.isStructureRepairAccepted(slicePath, candidate, collisionClearance)) {
                         selectedSlice = slice;
                         accepted = true;
-                        LOGGER.info("【建筑局部隧道候选已接受】 " + "RoadWeaver structure local candidate accepted mode=tunnel radius={} roadWidth={} "
+                        AccurateGradeRepairPlanner.LOGGER.info("【建筑局部隧道候选已接受】 " + "RoadWeaver structure local candidate accepted mode=tunnel radius={} roadWidth={} "
                                         + "bodyRadius={} conflictEdge={}..{} center={} box={} slice={}..{} nodes={} -> {} {} connection={}->{}",
                                 localDetourBlocks, ConfigService.get().roadAppearance().roadWidth(), roadBodyRadius,
                                 conflict.start(), conflict.end(), searchCenter, conflictBox,
                                 slice.startIndex(), slice.endIndex(), slicePath.size(), candidate.size(),
-                                consumeLocalSearchDiag(),
+                                SearchBudgetPolicy.consumeLocalSearchDiag(),
                                 connection.from(), connection.to());
                         break;
                     }
-                    LOGGER.info("【建筑局部隧道候选被拒绝】 " + "RoadWeaver structure local candidate rejected mode=tunnel radius={} roadWidth={} "
+                    AccurateGradeRepairPlanner.LOGGER.info("【建筑局部隧道候选被拒绝】 " + "RoadWeaver structure local candidate rejected mode=tunnel radius={} roadWidth={} "
                                     + "bodyRadius={} conflictEdge={}..{} center={} box={} slice={}..{} candidateNodes={} reason={} {} connection={}->{}",
                             localDetourBlocks, ConfigService.get().roadAppearance().roadWidth(), roadBodyRadius,
                             conflict.start(), conflict.end(), searchCenter, conflictBox,
                             slice.startIndex(), slice.endIndex(), candidate == null ? 0 : candidate.size(),
                             describeStructureCandidateFailure(slicePath, candidate, collisionClearance),
-                            consumeLocalSearchDiag(),
+                            SearchBudgetPolicy.consumeLocalSearchDiag(),
                             connection.from(), connection.to());
 
                     // ③ 硬绕行重试：把冲突建筑盒设为"禁止进入"的边障碍，强制局部 A*
                     // 从盒外绕过去，而不是贴着或穿过它（用户要求：建筑该绕行还是得绕行）。
                     // 比"四方向盲试"更对症：禁止进入后，A* 会自己从各个方向找出口。
-                    EdgeObstacle blockEnteringBox = (from, to) -> pointInsideBox(conflictBox, to);
-                    candidate = findLocalRoute(slicePath, sampler, config,
+                    EdgeObstacle blockEnteringBox = (from, to) -> AccurateGradeRepairPlanner.pointInsideBox(conflictBox, to);
+                    candidate = LocalRouteSearch.findLocalRoute(slicePath, sampler, config,
                             Math.max(config.effectivePathGridStep(), localDetourBlocks),
                             blockEnteringBox, 2, false, collisionClearance, conflictBox,
                             Integer.MIN_VALUE, searchCenter);
                     candidate = smoothCandidateGrade(candidate);
-                    if (isStructureRepairAccepted(slicePath, candidate, collisionClearance)) {
+                    if (RepairAcceptance.isStructureRepairAccepted(slicePath, candidate, collisionClearance)) {
                         selectedSlice = slice;
                         accepted = true;
-                        LOGGER.info("【建筑局部硬绕行候选已接受】 " + "RoadWeaver structure local candidate accepted mode=hard-detour radius={} "
+                        AccurateGradeRepairPlanner.LOGGER.info("【建筑局部硬绕行候选已接受】 " + "RoadWeaver structure local candidate accepted mode=hard-detour radius={} "
                                         + "conflictEdge={}..{} center={} box={} slice={}..{} nodes={} -> {} {} connection={}->{}",
                                 localDetourBlocks, conflict.start(), conflict.end(), searchCenter, conflictBox,
                                 slice.startIndex(), slice.endIndex(), slicePath.size(), candidate.size(),
-                                consumeLocalSearchDiag(),
+                                SearchBudgetPolicy.consumeLocalSearchDiag(),
                                 connection.from(), connection.to());
                         break;
                     }
-                    LOGGER.info("【建筑局部硬绕行候选被拒绝】 " + "RoadWeaver structure local candidate rejected mode=hard-detour radius={} "
+                    AccurateGradeRepairPlanner.LOGGER.info("【建筑局部硬绕行候选被拒绝】 " + "RoadWeaver structure local candidate rejected mode=hard-detour radius={} "
                                     + "conflictEdge={}..{} center={} box={} slice={}..{} candidateNodes={} {} connection={}->{}",
                             localDetourBlocks, conflict.start(), conflict.end(), searchCenter, conflictBox,
                             slice.startIndex(), slice.endIndex(), candidate == null ? 0 : candidate.size(),
-                            consumeLocalSearchDiag(),
+                            SearchBudgetPolicy.consumeLocalSearchDiag(),
                             connection.from(), connection.to());
                 }
             }
             if (!accepted) {
-                LOGGER.warn("【精确建筑修复未找到可用绕行】 " + "RoadWeaver exact structure repair could not reroute conflict edge={}..{} windowNodes={} "
+                AccurateGradeRepairPlanner.LOGGER.warn("【精确建筑修复未找到可用绕行】 " + "RoadWeaver exact structure repair could not reroute conflict edge={}..{} windowNodes={} "
                                 + "slices={} rerouteStep={} clearance={} tunnelSearch={} {}",
                         conflict.start(), conflict.end(), repairSlices.get(0).path().size(), repairSlices.size(),
                         rerouteStep, collisionClearance, tunnelSearchUsed, conflictDetail);
                 if (rejectedCenterSink != null) {
-                    BlockPos center = conflictCenter(working, conflict);
+                    BlockPos center = AccurateGradeRepairPlanner.conflictCenter(working, conflict);
                     if (center != null) rejectedCenterSink.add(center);
                 }
                 if (rejectedIndexSink != null) {
@@ -316,7 +315,7 @@ public final class StructureRepair {
             replaced.addAll(working.subList(endIndex + 1, working.size()));
             working = replaced;
             repaired++;
-            LOGGER.info("【精确建筑局部绕行已接受】 " + "Accepted exact local RoadWeaver structure reroute: detour={} clearance={} "
+            AccurateGradeRepairPlanner.LOGGER.info("【精确建筑局部绕行已接受】 " + "Accepted exact local RoadWeaver structure reroute: detour={} clearance={} "
                             + "tunnelSearch={} conflictEdge={}..{} nodes={} -> {}",
                     localDetourBlocks, localDetourBlocks, tunnelSearchUsed,
                     conflict.start(), conflict.end(),
@@ -330,25 +329,25 @@ public final class StructureRepair {
                                                             int structureClearance) {
         if (candidate == null) return "no_path";
         if (candidate.size() < 2) return "path_too_short";
-        if (sameFullPath(original, candidate)) return "unchanged_path";
-        Violation grade = findFirstViolation(candidate);
+        if (ConflictDetector.sameFullPath(original, candidate)) return "unchanged_path";
+        Violation grade = AccurateGradeRepairPlanner.findFirstViolation(candidate);
         if (grade != null) {
             return "grade edge=" + grade.start() + ".." + grade.end()
-                    + " rise=" + grade.rise() + " length=" + format(grade.length());
+                    + " rise=" + grade.rise() + " length=" + AccurateGradeRepairPlanner.format(grade.length());
         }
-        Violation structure = findFirstStructureConflict(candidate, structureClearance);
+        Violation structure = ConflictDetector.findFirstStructureConflict(candidate, structureClearance);
         if (structure != null) {
             BlockPos from = candidate.get(Math.max(0, structure.start()));
             BlockPos to = candidate.get(Math.max(0, Math.min(candidate.size() - 1, structure.end())));
             return "structure edge=" + structure.start() + ".." + structure.end() + " "
                     + describePlanningCollision(from, to);
         }
-        double originalLength = routeLength(original);
-        double candidateLength = routeLength(candidate);
+        double originalLength = AccurateGradeRepairPlanner.routeLength(original);
+        double candidateLength = AccurateGradeRepairPlanner.routeLength(candidate);
         if (candidateLength > Math.max(originalLength + 64.0D,
-                originalLength * MAX_ROUTE_LENGTH_MULTIPLIER)) {
-            return "detour_too_long candidate=" + format(candidateLength)
-                    + " original=" + format(originalLength);
+                originalLength * AccurateGradeRepairPlanner.MAX_ROUTE_LENGTH_MULTIPLIER)) {
+            return "detour_too_long candidate=" + AccurateGradeRepairPlanner.format(candidateLength)
+                    + " original=" + AccurateGradeRepairPlanner.format(originalLength);
         }
         return "rejected_by_acceptance_policy";
     }
@@ -362,7 +361,7 @@ public final class StructureRepair {
             BlockPos previous = original.get(i - 1);
             BlockPos current = original.get(i);
             if (previous == null || current == null) return null;
-            distances[i] = distances[i - 1] + horizontalDistance(previous, current);
+            distances[i] = distances[i - 1] + AccurateGradeRepairPlanner.horizontalDistance(previous, current);
         }
         double total = distances[size - 1];
         if (total <= 0.001D) return null;
@@ -382,12 +381,12 @@ public final class StructureRepair {
         for (int pass = 0; pass < 4; pass++) {
             for (int i = 1; i < size - 1; i++) {
                 int limit = Math.max(0, (int) Math.floor(
-                        horizontalDistance(original.get(i - 1), original.get(i))));
+                        AccurateGradeRepairPlanner.horizontalDistance(original.get(i - 1), original.get(i))));
                 heights[i] = clamp(heights[i], heights[i - 1] - limit, heights[i - 1] + limit);
             }
             for (int i = size - 2; i >= 1; i--) {
                 int limit = Math.max(0, (int) Math.floor(
-                        horizontalDistance(original.get(i), original.get(i + 1))));
+                        AccurateGradeRepairPlanner.horizontalDistance(original.get(i), original.get(i + 1))));
                 heights[i] = clamp(heights[i], heights[i + 1] - limit, heights[i + 1] + limit);
             }
         }
@@ -415,10 +414,10 @@ public final class StructureRepair {
      */
     public static List<BlockPos> smoothCandidateGrade(List<BlockPos> candidate) {
         if (candidate == null || candidate.size() < 3) return candidate;
-        if (findFirstViolation(candidate) == null) return candidate;
+        if (AccurateGradeRepairPlanner.findFirstViolation(candidate) == null) return candidate;
         List<BlockPos> smoothed = forceSmoothHeightWindow(candidate);
         if (smoothed == null || smoothed.size() != candidate.size()) return candidate;
-        return findFirstViolation(smoothed) == null ? smoothed : candidate;
+        return AccurateGradeRepairPlanner.findFirstViolation(smoothed) == null ? smoothed : candidate;
     }
 
     public static int roadBodyRadius() {

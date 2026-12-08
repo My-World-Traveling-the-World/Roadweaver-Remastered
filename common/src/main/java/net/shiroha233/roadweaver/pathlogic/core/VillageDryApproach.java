@@ -1,5 +1,6 @@
 /* 文件职责：在村庄边界比较干岸及低位入口，并以整路纵断面验收筛选接入引道。 */
 package net.shiroha233.roadweaver.pathlogic.core;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
@@ -72,7 +73,7 @@ final class VillageDryApproach {
         int forwardX = next.getX() - wetMouth.getX();
         int forwardZ = next.getZ() - wetMouth.getZ();
         var originalColumns = new LongOpenHashSet(road.size());
-        for (var station : road) originalColumns.add(columnKey(station.middlePos()));
+        for (var station : road) originalColumns.add(CoordKeys.blockXz(station.middlePos()));
         int checked = 0;
         for (int distance = 1; distance <= RADIUS; distance++) {
             for (int dx = -distance; dx <= distance; dx++) {
@@ -96,7 +97,7 @@ final class VillageDryApproach {
                     if (lead.isEmpty()) continue;
                     var added = lead.subList(0, lead.size() - 1);
                     if (added.stream().anyMatch(station ->
-                            originalColumns.contains(columnKey(station.middlePos())))) continue;
+                            originalColumns.contains(CoordKeys.blockXz(station.middlePos())))) continue;
                     // 新端锚在实际旱地，湿端保留在路上。跨度提取与纵断面按新站序计算桥面和坡道。
                     var candidate = splice(road, fromStart, endpoint, lead);
                     if (accept.test(candidate)) return candidate;
@@ -270,10 +271,6 @@ final class VillageDryApproach {
             candidate.addAll(lead.subList(0, lead.size() - 1).reversed());
         }
         return List.copyOf(candidate);
-    }
-
-    private static long columnKey(BlockPos pos) {
-        return pos.getX() & 0xffffffffL | (long) pos.getZ() << 32;
     }
 
     private static boolean dry(CulvertPlanner.Water water) {

@@ -2,10 +2,6 @@
 
 package net.shiroha233.roadweaver.pathlogic.grade;
 
-import java.util.Arrays;
-
-import static net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner.*;
-import static net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer.*;
 
 /**
  * 在各连续普通站段内用动态规划求挖填偏移的最小代价，并约束相邻站高差。
@@ -56,12 +52,12 @@ public final class GradeOptimizer {
         int adjacentStep = Math.max(1, (step2 + 1) / 2);
         int index = 0;
         while (index < targetY.length) {
-            if (isBridge(splitMask, index)) {
+            if (RoadGradePlanner.isBridge(splitMask, index)) {
                 index++;
                 continue;
             }
             int start = index;
-            while (index < targetY.length && !isBridge(splitMask, index)) {
+            while (index < targetY.length && !RoadGradePlanner.isBridge(splitMask, index)) {
                 index++;
             }
             solveGradeSegment(targetY, result, start, index - 1, adjacentStep, flatCostMask, stationSpacing);
@@ -78,8 +74,8 @@ public final class GradeOptimizer {
         if (length < 4) {
             return;
         }
-        final int low = -ACCURATE_MAX_CUT;
-        final int high = ACCURATE_MAX_FILL;
+        final int low = -RoadGradePlanner.ACCURATE_MAX_CUT;
+        final int high = RoadGradePlanner.ACCURATE_MAX_FILL;
         final int h = high - low + 1;
         final int inf = Integer.MAX_VALUE / 4;
 
@@ -88,16 +84,16 @@ public final class GradeOptimizer {
         byte[] parent = new byte[length * h];
         java.util.Arrays.fill(previous, inf);
         for (int o = low; o <= high; o++) {
-            previous[o - low] = deviationCost(o, isBridge(flatCostMask, start))
-                    + ENDPOINT_DEVIATION_WEIGHT * Math.abs(o);
+            previous[o - low] = deviationCost(o, RoadGradePlanner.isBridge(flatCostMask, start))
+                    + RoadGradePlanner.ENDPOINT_DEVIATION_WEIGHT * Math.abs(o);
         }
 
         for (int k = 1; k < length; k++) {
             int targetPrev = targetY[start + k - 1];
             int targetHere = targetY[start + k];
             // 站距与土方模式只依赖当前站，不能在每对候选高度内重复换算。
-            int allowedStep = adjacentStepAt(adjacentStep, stationSpacing, start + k);
-            boolean flat = isBridge(flatCostMask, start + k);
+            int allowedStep = SlopeContinuityEnforcer.adjacentStepAt(adjacentStep, stationSpacing, start + k);
+            boolean flat = RoadGradePlanner.isBridge(flatCostMask, start + k);
             java.util.Arrays.fill(current, inf);
             for (int c = low; c <= high; c++) {
                 int y = targetHere + c;
@@ -110,7 +106,7 @@ public final class GradeOptimizer {
                     }
                     int step = Math.abs(y - (targetPrev + a));
                     int excess = Math.max(0, step - allowedStep);
-                    int cost = value + excess * SLOPE_EXCESS_WEIGHT;
+                    int cost = value + excess * RoadGradePlanner.SLOPE_EXCESS_WEIGHT;
                     if (cost < best) {
                         best = cost;
                         bestA = a;
@@ -133,7 +129,7 @@ public final class GradeOptimizer {
         int bestC = low;
         int bestCost = inf;
         for (int c = low; c <= high; c++) {
-            int total = previous[c - low] + ENDPOINT_DEVIATION_WEIGHT * Math.abs(c);
+            int total = previous[c - low] + RoadGradePlanner.ENDPOINT_DEVIATION_WEIGHT * Math.abs(c);
             if (total < bestCost) {
                 bestCost = total;
                 bestC = c;
@@ -199,20 +195,20 @@ public final class GradeOptimizer {
         forward[0] = y;
         for (int i = from + 1; i <= to; i++) {
             int rise = coarseRise == null ? adjacentStep : coarseRise[i];
-            y = clamp(terrain[i], y - rise, y + rise);
+            y = RoadGradePlanner.clamp(terrain[i], y - rise, y + rise);
             forward[i - from] = y;
         }
         y = terrain[to];
         for (int i = to; i >= from; i--) {
             if (i < to) {
                 int rise = coarseRise == null ? adjacentStep : coarseRise[i + 1];
-                y = clamp(terrain[i], y - rise, y + rise);
+                y = RoadGradePlanner.clamp(terrain[i], y - rise, y + rise);
             }
-            if (isBridge(crossing, i)) continue;
+            if (RoadGradePlanner.isBridge(crossing, i)) continue;
             int upper = Math.min(forward[i - from], y);
-            if (terrain[i] - upper > TUNNEL_SURFACE_CUT_BUDGET) {
-                if (LOGGER.isDebugEnabled()) {
-                    LOGGER.debug("【明挖深度超过门槛，允许采用隧道弦线】 " + "RoadWeaver tunnel chord justified: surface cut would reach {} blocks at station {} (anchor span {}..{}) overburden threshold {}",
+            if (terrain[i] - upper > RoadGradePlanner.TUNNEL_SURFACE_CUT_BUDGET) {
+                if (RoadGradePlanner.LOGGER.isDebugEnabled()) {
+                    RoadGradePlanner.LOGGER.debug("【明挖深度超过门槛，允许采用隧道弦线】 " + "RoadWeaver tunnel chord justified: surface cut would reach {} blocks at station {} (anchor span {}..{}) overburden threshold {}",
                             terrain[i] - upper, i, from, to, tunnelCoreOverburden);
                 }
                 return false;
@@ -222,9 +218,9 @@ public final class GradeOptimizer {
     }
 
     public static int findLowerAnchorLeft(int[] terrain, boolean[] crossing, int index,
-                                           int tunnelCoreOverburden) {        int lowerBound = Math.max(0, index - TUNNEL_ANCHOR_SEARCH_STATIONS);
+                                           int tunnelCoreOverburden) {        int lowerBound = Math.max(0, index - RoadGradePlanner.TUNNEL_ANCHOR_SEARCH_STATIONS);
         for (int candidate = index - 1; candidate >= lowerBound; candidate--) {
-            if (isBridge(crossing, candidate)
+            if (RoadGradePlanner.isBridge(crossing, candidate)
                     || terrain[candidate] + tunnelCoreOverburden > terrain[index]) continue;
             return candidate;
         }
@@ -233,9 +229,9 @@ public final class GradeOptimizer {
 
     public static int findLowerAnchorRight(int[] terrain, boolean[] crossing, int index,
                                             int tunnelCoreOverburden) {
-        int upperBound = Math.min(terrain.length - 1, index + TUNNEL_ANCHOR_SEARCH_STATIONS);
+        int upperBound = Math.min(terrain.length - 1, index + RoadGradePlanner.TUNNEL_ANCHOR_SEARCH_STATIONS);
         for (int candidate = index + 1; candidate <= upperBound; candidate++) {
-            if (isBridge(crossing, candidate)
+            if (RoadGradePlanner.isBridge(crossing, candidate)
                     || terrain[candidate] + tunnelCoreOverburden > terrain[index]) continue;
             return candidate;
         }
@@ -255,7 +251,7 @@ public final class GradeOptimizer {
     public static boolean[] mergeMasks(boolean[] first, boolean[] second, int length) {
         boolean[] result = new boolean[Math.max(0, length)];
         for (int i = 0; i < result.length; i++) {
-            result[i] = isBridge(first, i) || isBridge(second, i);
+            result[i] = RoadGradePlanner.isBridge(first, i) || RoadGradePlanner.isBridge(second, i);
         }
         return result;
     }

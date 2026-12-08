@@ -499,17 +499,6 @@ public final class RouteChunkPreloader {
         NEXT_DRAIN.remove(level);
     }
 
-    // ★ 2026-09-26 修 I-10/W-9：**删除了「等待轮数」整套机制**
-    //   （`WAITED` 表、`waited()`、`forgetWait()`、`forgetWaitFor()`）。
-    //
-    //   它是 0.8.392 为「有界等待」引入的；但 0.8.395 改用
-    //   decideReadiness（连接状态机）之后，**没有任何代码再读它** ——
-    //   纯死代码。而且它还会误导后来者以为存在一套"等待预算"机制
-    //   （WorkBuddy 指出的"下一个 R-10"隐患）。
-    //
-    //   `RouteBuildService.submit` 里原先对这一项的 `forgetWaitFor` 调用
-    //   也已同步删除。
-
     /**
      * 忘掉某条路线的预加载标记（★ 2026-09-25 修 R-2）。     *
      * <h2>为什么需要</h2>
@@ -528,56 +517,6 @@ public final class RouteChunkPreloader {
             set.remove(routeId);
             return set.isEmpty() ? null : set;   // 空了就把分区也去掉
         });
-    }
-
-    /**
-     * 预加载就绪判定的结果（★ 2026-09-26 引入，供测试直接验证）。
-     *
-     * <p>抽成**纯函数 + 枚举**是为了能被离线回归钉住 —— R-1 这类
-     * "时序假设错误"的缺陷在真机上极难复现（要恰好让某条连接失败），
-     * 但它本质上是**一个可以用几个整数验证的判断**。</p>
-     */
-    public enum Readiness {
-        /** 全部区块已有计划 ⇒ 可以预加载了。 */
-        READY,
-        /** 还有连接未结算 ⇒ 继续等，下一轮触发再判。 */
-        WAIT,
-        /** 连接已全部结算但仍有区块无计划（有连接失败）⇒ 放行，只铺有计划的。 */
-        PROCEED_PARTIAL
-    }
-
-    /**
-     * **就绪判定的纯逻辑**（★ 可离线测试，见 {@code RoutePreloadTimingTest}）。
-     *
-     * <h2>为什么必须是纯函数</h2>
-     * 原先的判据是「等待轮数 &lt; {@code route.segmentCount()}」——
-     * 它隐含假设「每条连接**成功或失败**都会触发一次预加载」。
-     * 而实际触发点只在连接**成功**回调里（{@code RoadGenerationService}
-     * 的 {@code road != null} 分支），失败连接**不触发**。
-     * 于是 N 段路线失败 1 段 ⇒ 最多触发 N−1 次 &lt; N ⇒ 上限永不可达
-     * ⇒ 整条路线永不预加载（0.8.391 的核心承诺在有失败时完全失效）。
-     *
-     * <p>根因是「用**触发次数**推断**连接状态**」这个错误映射。
-     * 现在直接用连接状态机：</p>
-     * <pre>
-     *   allChunksHavePlan == true                 → READY        （不用看轮数）
-     *   allChunksHavePlan == false, active &gt; 0    → WAIT         （真的还在生成）
-     *   allChunksHavePlan == false, active == 0   → PROCEED_PARTIAL（已结算，有人失败）
-     * </pre>
-     *
-     * <p><b>关键性质</b>：{@code WAIT} 的判定**完全不含"次数"**，
-     * 所以"失败连接少触发一次"不会让它永真 —— 只要那些连接结算完，
-     * {@code active} 归零，下一次触发必然放行。而"下一次触发"是必然发生的：
-     * 还有 {@code active} 就说明还有连接在跑，它终会有结论。</p>
-     *
-     * @param allChunksHavePlan 该路线的区块是否都编译出了非空计划
-     * @param activeConnections 仍未结算的连接数（PLANNED + GENERATING）
-     */
-    public static Readiness decideReadiness(boolean allChunksHavePlan, int activeConnections) {
-        if (allChunksHavePlan) {
-            return Readiness.READY;
-        }
-        return activeConnections > 0 ? Readiness.WAIT : Readiness.PROCEED_PARTIAL;
     }
 
 }

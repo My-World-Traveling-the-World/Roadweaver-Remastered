@@ -9,12 +9,9 @@ import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.search.StructurePredictor;
-import static net.shiroha233.roadweaver.pathlogic.structures.PathCorridorBuilder.*;
+
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
 
 // 大块编排整体迁移，保留代次检查和发布次序，避免拆散后让旧世界结果进入新缓存。
 final class PlanningSnapshotPreparation {
@@ -63,16 +60,16 @@ final class PlanningSnapshotPreparation {
             }
             long tileSampleStartedAt = System.nanoTime();
             Map<RouteKey, List<StructurePredictor.AvoidanceStructureCandidate>> obstacleCandidates =
-                    predictObstacleCandidates(level, connections, trackInitialProgress);
+                    PathCorridorBuilder.predictObstacleCandidates(level, connections, trackInitialProgress);
             if (timing != null) timing.addTileSample(System.nanoTime() - tileSampleStartedAt);
             long startKeyStartedAt = System.nanoTime();
             Map<RouteKey, RouteStartPlan> routePlans = new LinkedHashMap<>();
             Set<PreparedStartKey> uniqueStarts = new LinkedHashSet<>();
             for (StructureConnection connection : connections) {
                 if (connection == null) continue;
-                RouteKey key = routeKey(level, connection);
+                RouteKey key = StructureAvoidanceService.routeKey(level, connection);
                 if (StructureAvoidanceCache.PLANNING_SNAPSHOTS.containsKey(key)) continue;
-                Set<PreparedStartKey> starts = collectPlanningStartKeys(
+                Set<PreparedStartKey> starts = PathCorridorBuilder.collectPlanningStartKeys(
                         level, connection, storageSnapshot, obstacleCandidates.getOrDefault(key, List.of()));
                 routePlans.put(key, new RouteStartPlan(connection, starts, Set.of()));
                 uniqueStarts.addAll(starts);
@@ -83,9 +80,9 @@ final class PlanningSnapshotPreparation {
                 timing.setStarts(uniqueStarts.size());
             }
             SnapshotPreparation preparation = new SnapshotPreparation(routePlans, List.copyOf(uniqueStarts));
-            LOGGER.debug("【结构预测阶段耗时】 " + "RoadWeaver structure prediction timing: dimension={} routes={} uniqueStarts={} elapsedMs={}",
+            StructureAvoidanceService.LOGGER.debug("【结构预测阶段耗时】 " + "RoadWeaver structure prediction timing: dimension={} routes={} uniqueStarts={} elapsedMs={}",
                     level.dimension().location(), routePlans.size(), uniqueStarts.size(),
-                    elapsedMillis(predictionStartedAt));
+                    StructureAvoidanceService.elapsedMillis(predictionStartedAt));
             return preparation;
         }).thenCompose(preparation -> {
             if (!ThreadPoolManager.isEpoch(epoch)) {
@@ -97,7 +94,7 @@ final class PlanningSnapshotPreparation {
                         preparation.uniqueStarts().size(), "loading_exact_structure_starts");
             }
             long resolutionStartedAt = System.nanoTime();
-            return resolvePreparedStartsAsync(level, preparation.uniqueStarts(), trackInitialProgress, timing)
+            return PreparedStartResolver.resolvePreparedStartsAsync(level, preparation.uniqueStarts(), trackInitialProgress, timing)
                     .thenAccept(resolvedStarts -> {
                 if (!ThreadPoolManager.isEpoch(epoch)) return;
                 // 0.9.059（①）：结构占用叠加段 = 精确起点解析整段。
@@ -109,14 +106,14 @@ final class PlanningSnapshotPreparation {
                         List<OwnedStructureBox> prepared = resolvedStarts.get(start);
                         if (prepared != null) boxes.addAll(prepared);
                     }
-                    indexConstructionBoxes(boxes);
-                    Set<StructureOwnerKey> endpointOwners = resolveEndpointOwners(
+                    StructureAvoidanceService.indexConstructionBoxes(boxes);
+                    Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.resolveEndpointOwners(
                             entry.getValue().connection(), storageSnapshot, boxes);
                     PlanningSnapshot snapshot = PlanningSnapshot.forRoute(
                             entry.getValue().connection(), boxes, entry.getValue().starts(), Set.of(), endpointOwners);
                     StructureAvoidanceCache.ROUTE_ENDPOINT_OWNERS.put(entry.getKey(), snapshot.endpointOwners());
-                    putBounded(StructureAvoidanceCache.PLANNING_SNAPSHOTS, StructureAvoidanceCache.PLANNING_SNAPSHOT_ORDER, entry.getKey(), snapshot,
-                            PLANNING_SNAPSHOT_CACHE_CAPACITY);
+                    StructureAvoidanceService.putBounded(StructureAvoidanceCache.PLANNING_SNAPSHOTS, StructureAvoidanceCache.PLANNING_SNAPSHOT_ORDER, entry.getKey(), snapshot,
+                            StructureAvoidanceService.PLANNING_SNAPSHOT_CACHE_CAPACITY);
                 }
                 if (trackInitialProgress) {
                     InitialGenerationProgressTracker.completePlanningSnapshots("structure_snapshots_ready");
@@ -144,20 +141,20 @@ final class PlanningSnapshotPreparation {
                     timing.setResolvedBoxes((int) Math.min(Integer.MAX_VALUE, boxes));
                 }
                 if (predicted + manual + cacheHits + tiles + tileCacheHits > 0L) {
-                    LOGGER.info("【结构快照来源、缓存与精确包围盒统计】 " + "RoadWeaver structure snapshots: obstacleTiles={} predictionChunks={} obstacleTileCacheHits={} obstacleCandidates={} corridorCandidates={} predictedDirect={} nativeDirectStarts={} realChunkFallbacks={} manualReferenceFallback={} cacheHits={} emptyResults={} exactPieceBoxes={} prefilterSkipped={} prefilterKept={} prefilterEnabled={}",
+                    StructureAvoidanceService.LOGGER.info("【结构快照来源、缓存与精确包围盒统计】 " + "RoadWeaver structure snapshots: obstacleTiles={} predictionChunks={} obstacleTileCacheHits={} obstacleCandidates={} corridorCandidates={} predictedDirect={} nativeDirectStarts={} realChunkFallbacks={} manualReferenceFallback={} cacheHits={} emptyResults={} exactPieceBoxes={} prefilterSkipped={} prefilterKept={} prefilterEnabled={}",
                             tiles, predictionChunks, tileCacheHits, candidates, corridorCandidates,
                             predicted, directStarts, directFallbacks,
                             manual, cacheHits, empty, boxes,
-                            PREFILTERED_CANDIDATES.get(), PREFILTER_KEPT_CANDIDATES.get(),
-                            STRUCTURE_PREFILTER_ENABLED.get());
+                            StructureAvoidanceService.PREFILTERED_CANDIDATES.get(), StructureAvoidanceService.PREFILTER_KEPT_CANDIDATES.get(),
+                            StructureAvoidanceService.STRUCTURE_PREFILTER_ENABLED.get());
                 }
-                LOGGER.info("【结构快照解析及总耗时】 " + "RoadWeaver structure snapshot timing: dimension={} routes={} uniqueStarts={} resolutionMs={} totalMs={}",
+                StructureAvoidanceService.LOGGER.info("【结构快照解析及总耗时】 " + "RoadWeaver structure snapshot timing: dimension={} routes={} uniqueStarts={} resolutionMs={} totalMs={}",
                         level.dimension().location(), preparation.routePlans().size(),
-                        preparation.uniqueStarts().size(), elapsedMillis(resolutionStartedAt),
-                        elapsedMillis(snapshotStartedAt));
+                        preparation.uniqueStarts().size(), StructureAvoidanceService.elapsedMillis(resolutionStartedAt),
+                        StructureAvoidanceService.elapsedMillis(snapshotStartedAt));
                 // 0.9.034（R-07 计数模式）：累计值（进程内），不改任何结果。
                 // wouldRejectNonEmpty 就是「开群系预筛会丢掉的真实结构数」—— 必须是 0 才算可证明安全。
-                LOGGER.info("【群系预筛仅计数探测，不改变结构结果】 " + "RoadWeaver structure biome-prefilter probe (count only, results unchanged): "
+                StructureAvoidanceService.LOGGER.info("【群系预筛仅计数探测，不改变结构结果】 " + "RoadWeaver structure biome-prefilter probe (count only, results unchanged): "
                                 + "probed={} wouldReject={} wouldRejectNonEmpty={} emptyResults={}",
                         StructureAvoidanceDiagnostics.BIOME_PROBE_PROBED.get(), StructureAvoidanceDiagnostics.BIOME_PROBE_REJECTED.get(),
                         StructureAvoidanceDiagnostics.BIOME_PROBE_REJECTED_NONEMPTY.get(), empty);

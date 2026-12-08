@@ -1,7 +1,6 @@
 /* 文件职责：RoadsideStructureConfig 5 个键的元数据。 */
 package net.shiroha233.roadweaver.config.meta;
 
-import java.util.List;
 
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 

@@ -110,8 +110,20 @@ T1优先处理，其中独立的小修可提前交付。T2至T4中的文件拆�
 - 架构扫描纳入Fabric，双向关系合并普通导入与全限定名。规模与客户端依赖白名单按实际精确收紧，文件规模改用共用JDK21词法器，覆盖生产、测试、GameTest和维护Java工具。守卫登记只要求真实测试类，辅助统计类通过其调用测试覆盖。
 - common:test只调用一次完整套件，删除29个重复JavaExec依赖和已失效的客户端源码exclude。独立调试任务保留。源码统计工具与清单脚本共用同一词法实现，注释、文本块和孤立回车有反例覆盖。
 - 2640项离线回归、92项GameTest、Fabric测试及构建通过，日志build/verification-t4d-final.log。测试数减少来自删除两个死AB包装测试、合并重复规模检查及新增实际取消、词法反例。26项Python检查和独立API资源契约通过，日志build/verification-t4d-parity.log、build/verification-t4d-evidence.log、build/verification-t4d-contract.log。
-- 生产Java有效代码107436至106627行，净减809行，统计build/source-metrics-t4d.tsv。1257份维护代码的全语言词法清单无超过1000行文件，最大Java为979行，证据build/source-size-all-t4d.json。Java使用JDK词法器，OpenCL和脚本用本机语言词法器另行统计，完整多语言自动入口继续补齐。
+- 生产Java有效代码107436至106627行，净减809行，统计build/source-metrics-t4d.tsv。1257份维护代码的全语言词法清单无超过1000行文件，最大Java为979行，证据build/verification-t4d-sizes.log。Java使用JDK词法器，OpenCL和脚本用本机语言词法器另行统计，完整多语言自动入口继续补齐。
 - 剩余T4代码继续处理最终施工修复的统一结果校验、坐标键布局与旧存档兼容、存储变化通知、无调用小方法、跨类通配导入、中文注释语义及验证脚本漏跑入口。隔离服继续暂停。
+
+### T4.3施工修复、坐标兼容及调用归属执行记录
+
+- ConstructionHeightRepairer从RoadPathCalculator拆出施工高度协调，保留可施工原剖面，改线结果先整理最终几何再按同一几何及挖填条件接纳。无法重建或原剖面未改变时，不再把原本未通过的道路当成功结果交回。两项新增GameTest经真实repairFinalHeightConflict入口检查缺目标高度和缺铺面原路，原有高山整格坡保留测试继续通过。
+- CoordKeys集中二维列和原版区块键，20处私有重复实现或兼容入口改用公共编码。PendingStructureStorage内存统一原版区块键，文件边界显式转换为历史X高位文件名。负坐标和整数边界测试通过，真实文件门面覆盖旧待办读取、追加、清缓存重载及注入删除。
+- 存储变化改经平台初始化注册的监听端口通知施工调度，移除persistence对generation的反向依赖。changed与reopened共同唤醒待办，只有重开施工而占地不变也会解除旧空块标记。
+- 82份生产文件的1328处跨类调用或静态状态显式标出所属类，前后29796处静态方法与字段绑定一致，日志build/verification-t4e-static-binding.log。清理93项无用显式导入，代码词法对照不变。对应源码守卫更新实际类型和文件路径，方法清单用Java语法解析，删除误将方法调用登记为声明的旧条目。
+- 删除仅测试维持的Readiness/decideReadiness、无消费pendingCount和removeRoute、恒假GPU分流及无用常量。预加载回归直接穷举生产Snapshot.isSettled。两类配置子页入口共用OpenScreenEntry。528历史存档重放归scripts/benchmarks独立探针，需显式指定存档，缺数据报失败，常规自测出现跳过也直接失败。
+- 验证脚本补上fabric:test和compileGametestJava，按真实测试登记及非空完整摘要判成功，移除过时测试数下界。18项成功门控、3项重试模拟通过。配置故障注入脚本修正旧包路径、已删除菜单路径及固定35项假设，实际负控执行随干净提交后继续。
+- 修正模式DP已进入生产、模式观测仅一阶坡限、平台入口、结构阶段和施工修复日志等中文说明，清除相关版本流水账及断链。普通观测失败只记统计，取消和致命错误继续传播。Java注释扫描先用夹具证明能识别英文说明并排除字符串数据，再扫描全部维护Java，未发现需翻译的纯英文说明。
+- 2647项离线回归通过，日志build/verification-t4e-final.log。GameTest首轮在既有悬空岩层夹具的连续山体断言失败，补齐山顶以上列清理和实际高程诊断后，全部94项GameTest、Fabric测试与构建通过，日志build/verification-t4e-gametest.log。夹具原山顶断言保留，未把首次失败算通过。
+- 生产Java有效代码106627至106379行，净减248行，统计build/source-metrics-t4e.tsv。当前1262份维护代码均未超过1000行，Java最大979行。剩余运行期状态写回、候选搜索职责、全语言自动检查及非关键类注释语义继续复核，隔离服仍暂停。
 
 ### 需要专门整理的文件与归属
 

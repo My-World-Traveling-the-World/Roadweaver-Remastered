@@ -1,7 +1,6 @@
 /* 文件职责：用实际存档的弯道断面复测石砖衬砌和洞内净空。 */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
-import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.minecraft.core.BlockPos;

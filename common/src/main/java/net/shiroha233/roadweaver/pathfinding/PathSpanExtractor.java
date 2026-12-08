@@ -1,5 +1,6 @@
 /* 文件职责：从道路段中心线中提取桥梁与隧道跨度。 */
 package net.shiroha233.roadweaver.pathfinding;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -26,9 +27,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWaterLike;
-import static net.shiroha233.roadweaver.pathfinding.FillBridgeExtender.*;
-import static net.shiroha233.roadweaver.pathfinding.SpanConflictResolver.*;
-import static net.shiroha233.roadweaver.pathfinding.TunnelFootprintSampler.*;
 
 /**
  * 道路跨度提取器。
@@ -228,7 +226,7 @@ public final class PathSpanExtractor {
         if (segments == null || targetY == null || segments.size() != targetY.size() || segments.size() < 3)
             return refineTunnelSpansWithSamples(existing, segments, targetY, Map.of(), null);
         var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
-        Map<Long, AccurateHeightSample> samples = sampleTunnelFootprints(segments, centers, targetY, level, cache);
+        Map<Long, AccurateHeightSample> samples = TunnelFootprintSampler.sampleTunnelFootprints(segments, centers, targetY, level, cache);
         AccurateHeightSampler accurate = level != null && cache != null ? cache.getAccurateSampler(level) : null;
         return refineTunnelSpansWithSamples(existing, segments, targetY, samples, accurate, level == null);
     }
@@ -286,7 +284,7 @@ public final class PathSpanExtractor {
                     centers, targetY, Math.max(0, candidate.start() - 1),
                     Math.min(centers.size() - 1, candidate.end() + 1), tunnelCosts.softGradeLimit(),
                     i -> !bridge[i] && !isWetStation(centers, footprintSamples, i)
-                            && fullWidthSurfaceConnected(segments, centers, targetY, footprintSamples, accurate, i, limits))) {
+                            && TunnelFootprintSampler.fullWidthSurfaceConnected(segments, centers, targetY, footprintSamples, accurate, i, limits))) {
                 LOGGER.info("【已有缓坡地表可满足挖填预算，取消隧道候选】 [ROAD-TUNNEL-SURFACE] seg={}..{}",
                         candidate.start(), candidate.end());
                 continue;
@@ -319,7 +317,7 @@ public final class PathSpanExtractor {
         int runPromMin = Integer.MAX_VALUE;
         int runPromMax = Integer.MIN_VALUE;
         for (int i = 0; i < centers.size(); i++) {
-            int footprintOver = maximumFootprintOverburden(
+            int footprintOver = TunnelFootprintSampler.maximumFootprintOverburden(
                     segments, centers, targetY, footprintSamples, accurate, i);
             int centerOver = centerStationOverburden(centers, targetY, footprintSamples, accurate, i);
             boolean wet = isWetStation(centers, footprintSamples, i);
@@ -370,7 +368,7 @@ public final class PathSpanExtractor {
                         runWater, bridge[runStart] ? "yes" : "no",
                         runPromMin == Integer.MAX_VALUE ? "n/a" : String.valueOf(runPromMin),
                         runPromMax == Integer.MIN_VALUE ? "n/a" : String.valueOf(runPromMax));
-                appendTunnelWithSurfaceMouths(result, segments, centers, targetY, bridge,
+                TunnelFootprintSampler.appendTunnelWithSurfaceMouths(result, segments, centers, targetY, bridge,
                         footprintSamples, accurate, runStart, end, limits);
                 runStart = -1;
                 runOld = 0;
@@ -399,8 +397,8 @@ public final class PathSpanExtractor {
         }
         // 实服缺采样上下文时不新增低位许可，只有明确无世界的离线夹具可使用中心地形。
         if (landTunnelSwitch && (accurate != null || offlineFixture))
-            appendLowProfileTunnels(result, segments, centers, targetY, bridge, footprintSamples, accurate, limits);
-        return normalizeTunnelSpans(result, centers);
+            TunnelFootprintSampler.appendLowProfileTunnels(result, segments, centers, targetY, bridge, footprintSamples, accurate, limits);
+        return SpanConflictResolver.normalizeTunnelSpans(result, centers);
     }
 
     /**
@@ -571,7 +569,7 @@ public final class PathSpanExtractor {
             AccurateHeightSample sample = samples.get(AccurateHeightSample.key(center.getX(), center.getZ()));
             if (sample != null) return accurate.surfaceHeight(sample) - targetY.get(index);
         }
-        return overburden(centers, targetY, index);
+        return TunnelFootprintSampler.overburden(centers, targetY, index);
     }
 
     /** 中心列是否水域由水面与海床高度关系判断，不能只认河流群系。 */
@@ -593,7 +591,7 @@ public final class PathSpanExtractor {
                 road.spans(), road.roadSegmentList(), road.targetY(), level, cache);
         // 路口改写可能产生新的干洼地，重跑有界最终高程分类，避免普通施工逐站跳过后留下缺口。
 
-        refined = refineFinalFillBridgeSpans(
+        refined = FillBridgeExtender.refineFinalFillBridgeSpans(
                 refined, road.roadSegmentList(), road.targetY(), level, cache);
         if (refined.equals(road.spans())) return road;
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
@@ -941,7 +939,7 @@ public final class PathSpanExtractor {
     }
 
     static long xzKey(BlockPos pos) {
-        return pos == null ? Long.MIN_VALUE : ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
+        return pos == null ? Long.MIN_VALUE : CoordKeys.blockXz(pos);
     }
 
     /** 干凹地桥判据按完整路面最低支撑列的填方深度计算，与普通填方上限分离。 */

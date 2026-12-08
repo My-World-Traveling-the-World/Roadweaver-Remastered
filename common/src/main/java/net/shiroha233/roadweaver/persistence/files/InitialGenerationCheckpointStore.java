@@ -3,7 +3,6 @@ package net.shiroha233.roadweaver.persistence.files;
 
 import net.shiroha233.roadweaver.util.FileStorageIO;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import org.slf4j.Logger;
@@ -217,11 +216,6 @@ public final class InitialGenerationCheckpointStore {
                     misses, loaded.active, loaded.completed);
         }
         return loaded;
-    }
-
-    /** 真正的磁盘读取。只在缓存未命中时执行。 */
-    private static State load(ServerLevel level) {
-        return load(path(level));
     }
 
     /** 真正的磁盘读取（测试可调用）。 */

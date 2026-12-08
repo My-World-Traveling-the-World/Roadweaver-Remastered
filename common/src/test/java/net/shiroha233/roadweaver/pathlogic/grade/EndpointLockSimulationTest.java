@@ -1,9 +1,7 @@
 package net.shiroha233.roadweaver.pathlogic.grade;
 
 import net.minecraft.SharedConstants;
-import net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps;
 import net.minecraft.server.Bootstrap;
-import net.shiroha233.roadweaver.pathlogic.core.Road;
 
 /** 模拟端点锁高在后续坡面处理中的保留。 */
 public final class EndpointLockSimulationTest {

@@ -18,8 +18,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-import static net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler.*;
-
 /**
  * 采样器的纯静态辅助。
  *
@@ -44,8 +42,8 @@ public final class SamplerStatics {
             return;
         }
         AccurateHeightSampler sampler;
-        synchronized (SHARED_SAMPLERS) {
-            sampler = SHARED_SAMPLERS.remove(level);
+        synchronized (AccurateHeightSampler.SHARED_SAMPLERS) {
+            sampler = AccurateHeightSampler.SHARED_SAMPLERS.remove(level);
         }
         if (sampler != null) {
             sampler.closeInternal();
@@ -54,9 +52,9 @@ public final class SamplerStatics {
 
     public static void clearAll() {
         List<AccurateHeightSampler> samplers;
-        synchronized (SHARED_SAMPLERS) {
-            samplers = new ArrayList<>(SHARED_SAMPLERS.values());
-            SHARED_SAMPLERS.clear();
+        synchronized (AccurateHeightSampler.SHARED_SAMPLERS) {
+            samplers = new ArrayList<>(AccurateHeightSampler.SHARED_SAMPLERS.values());
+            AccurateHeightSampler.SHARED_SAMPLERS.clear();
         }
         for (AccurateHeightSampler sampler : samplers) {
             sampler.closeInternal();

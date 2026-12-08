@@ -1,4 +1,4 @@
-/* 文件职责：剖面 AB 双跑观察器 —— 只观察、只记日志，绝不改变返回的剖面。 */
+/* 文件职责：按开关比较现行剖面与实验DP的指标，记录可行性、成本及模式统计。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.util.Optional;
@@ -8,31 +8,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 剖面 AB 双跑观察器。
- *
- * <h2>它做什么</h2>
- * <p>在旧版剖面算完之后，<b>另外</b>跑一次全局 DP，把两者的
- * {@link ProfileMetrics} 并排打进日志。旧版结果照旧返回，
- * <b>一个字节都不改</b> —— 这也是它能安全上线的唯一原因。</p>
- *
- * <h2>为什么先观察而不是直接切换</h2>
- * <p>用户的铁律是「行为变更必须与旧版逐项对照」。直接切默认等于拿玩家存档做实验：
- * 剖面矮一格就是看得见的地形改动，而且旧存档里已经建好的路不会跟着变，
- * 新旧剖面在接缝处会打架。所以顺序必须是：</p>
- * <ol>
- *   <li><b>观察</b>（本类）：在真实路线上并排记录，谁更好由数据说话；</li>
- *   <li><b>解释差异</b>：新解更差的那些路，差在哪一段、为什么；</li>
- *   <li><b>再切默认</b>。</li>
- * </ol>
- *
- * <h2>怎么打开</h2>
- * <pre>-Droadweaver.profileAb=on</pre>
- * <p>默认关闭，关闭时本类在第一次判断后就返回，零开销。</p>
- *
- * <h2>坑</h2>
- * <p>DP 求解失败必须是<b>可解释的事件</b>而不是异常。地形太陡、窗口太窄都会让问题不可行，
- * 那是参数问题不是 bug —— 所以这里只记一次「不可行」，并且带上原因，
- * 而不是每 16 条路刷一次让人以为出事了。</p>
+ * 现行剖面与实验DP的诊断比较，输入数组由调用方持有。
+ * 系统属性roadweaver.profileAb决定本次调用是否执行观测，统计按当前进程累计。
+ * 剖面观测使用给定挖填和坡限，模式观测另用固定实验成本及一阶坡限。
+ * 普通观测失败记入失败数，取消与致命错误继续交回道路生成任务。
  */
 public final class ProfileAbObserver {
 
@@ -124,7 +103,8 @@ public final class ProfileAbObserver {
                 LOGGER.info("【新旧纵断面对照汇总】 " + "[PROFILE-AB-SUMMARY] {}", summarize());
             }
         } catch (Throwable t) {
-            // 观察器绝不能影响主流程
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
+            // 普通观测失败只影响统计，任务取消与致命错误继续向上传播。
             int bad = FAILED.incrementAndGet();
             if (bad <= 3) {
                 LOGGER.warn("[PROFILE-AB] 观察失败（已忽略，不影响主流程）：{}", t.toString());
@@ -146,34 +126,16 @@ public final class ProfileAbObserver {
     private static final AtomicInteger MODE_FAILED = new AtomicInteger();
 
     /**
-     * 模式 AB：在<b>同样的物理约束</b>下，让联合 DP 自己重新决定桥/隧道/地面。
-     *
-     * <h2>它回答什么问题</h2>
-     * <p>旧版先判桥再算剖面。这里把旧版判出来的「不可铺地面」当作
-     * <b>物理事实</b>喂进去（水面、已有公路、保护区），然后问一个问题：</p>
-     *
-     * <blockquote>在同样的物理约束下，联合求解认为需要几座桥、几条隧道？</blockquote>
-     *
-     * <p>如果联合求解认为「完全不需要桥」，而旧版判了 3 座，那 3 座就是
-     * 判定与剖面互相打架的产物 —— 这就是 S4 可能的收益。</p>
-     *
-     * <h2>为什么不喂旧版的桥/隧道选择</h2>
-     * <p>那会让 DP 复现旧版的决策，对比就没意义了。喂进去的只有
-     * <b>「这里不能铺地面」</b>这一条物理约束，桥还是隧道由 DP 自己权衡。</p>
-     *
-     * @param groundBanned 不可铺地面的站。**由 {@link GroundBanSources} 统一提供**
-     *                     （水面 + 保护区两条与旧判定无关的来源），
-     *                     不再传本观测器自己从旧 spans 推出的 isCrossing ——
-     *                     否则「DP 判桥 vs 旧判定判桥」会变成循环论证。
-     *                     2026-11-15 独立复核后统一：剖面 AB 与桥隧 AB 共用同一份掩码。
-     * @param legacyTunnel 旧版判为隧道的站（仅用于对比展示，不参与求解）
+     * 以固定实验成本、一阶坡限和独立禁地面掩码比较桥隧站数。
+     * @param groundBanned 来自GroundBanSources的独立物理约束
+     * @param legacyTunnel 现行隧道站，仅作统计展示
      */
     public static void observeModes(int[] legacyProfile, int[] terrainY, boolean[] groundBanned,
                                     boolean[] legacyTunnel, int maxStep, String tag) {
         observeModes(legacyProfile, terrainY, groundBanned, legacyTunnel, maxStep, -1, tag);
     }
 
-    /** 观察桥隧模式（带二阶坡度约束，口径同 {@link #observe}）。 */
+    /** 历史重载保留参数兼容；模式观测内核只使用相邻站的一阶坡限。 */
     public static void observeModes(int[] legacyProfile, int[] terrainY, boolean[] groundBanned,
                                     boolean[] legacyTunnel, int maxStep, int maxStepPerTwo, String tag) {
         if (!enabled()) return;
@@ -209,6 +171,7 @@ public final class ProfileAbObserver {
                         String.format("%.1f", s.totalCost()));
             }
         } catch (Throwable t) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             int bad = MODE_FAILED.incrementAndGet();
             if (bad <= 3) {
                 LOGGER.warn("[PROFILE-AB-MODE] 观察失败（已忽略，不影响主流程）：{}", t.toString());

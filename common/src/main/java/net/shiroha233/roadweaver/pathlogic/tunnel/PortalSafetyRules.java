@@ -8,14 +8,10 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.tags.FluidTags;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
-import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.construction.LoadedRoadFluids;
-
-import static net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.*;
 
 /**
  * 判断洞口与路口是否具备开口条件，并协调隧道排水和外壳封水。
@@ -36,7 +32,7 @@ final class PortalSafetyRules {
     static int[] sealBore(WorldGenLevel world, TunnelPlan plan, net.minecraft.world.level.ChunkPos currentChunk) {
         if (world == null || plan == null || plan.interior().isEmpty()) return new int[]{0, 0};
         // 集中世界边界，使离线夹具能验证封水的真实写入顺序和保护判断。
-        int[] counts = TunnelBoreSealer.seal(plan, roofOffset(), new TunnelBoreSealer.Port() {
+        int[] counts = TunnelBoreSealer.seal(plan, RoadTunnelBuilder.roofOffset(), new TunnelBoreSealer.Port() {
             @Override public BlockState block(BlockPos position) {
                 return TunnelReadTiming.block(world, position);
             }
@@ -62,7 +58,7 @@ final class PortalSafetyRules {
             long total = DRIED_BORE_CELLS.addAndGet(dried) + SEALED_SHELL_CELLS.addAndGet(sealed);
             if (plan.scenic() || total <= 64 || total % 512 == 0) {
                 BlockPos sample = plan.interior().get(plan.interior().size() / 2);
-                LOGGER.info("【密封隧道排水与壳体处理结果】 [ROAD-TUNNEL-SEAL] "
+                RoadTunnelBuilder.LOGGER.info("【密封隧道排水与壳体处理结果】 [ROAD-TUNNEL-SEAL] "
                                 + "RoadWeaver tunnel sealed bore dried={} shell={} at {},{} y={} total={} scenic={}",
                         dried, sealed, sample.getX(), sample.getZ(), sample.getY(), total, plan.scenic());
             }
@@ -83,7 +79,7 @@ final class PortalSafetyRules {
 
     /** 按当前可读取列判断洞顶上方是否有敞水。 */
     static boolean isWaterAboveRoof(WorldGenLevel world, BlockPos column) {
-        int from = column.getY() + roofOffset() + 1;
+        int from = column.getY() + RoadTunnelBuilder.roofOffset() + 1;
         // 向上扫描足以抵达深洞上方海面，并以世界建造高度为界。
         int to = Math.min(world.getMaxBuildHeight() - 1,
                 Math.max(world.getSeaLevel() + 2, from + 128));
@@ -99,11 +95,11 @@ final class PortalSafetyRules {
         SafetyCheck roadbed = roadbedSafe(world, road, section);
         if (!roadbed.safe()) return roadbed;
         for (BlockPos column : section.interior()) {
-            if (!columnAvailableWithoutLoading(world, column)) {
+            if (!PlannedSectionBuilder.columnAvailableWithoutLoading(world, column)) {
                 throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
             }
             int terrain = TunnelReadTiming.terrain(world, column.getX(), column.getZ());
-            int clearTo = portalClearHeight(terrain, column.getY());
+            int clearTo = RoadTunnelBuilder.portalClearHeight(terrain, column.getY());
             if (column.getY() < world.getMinBuildHeight()
                     || column.getY() + clearTo >= world.getMaxBuildHeight()) {
                 return SafetyCheck.failure("invalid-portal-height", column);
@@ -133,7 +129,7 @@ final class PortalSafetyRules {
             int x = column.getX(), z = column.getZ(), roadY = column.getY();
             int terrainY = snapshot.ground(x, z);
             if (terrainY == Integer.MIN_VALUE) continue;
-            int top = roadY + portalClearHeight(terrainY, roadY);
+            int top = roadY + RoadTunnelBuilder.portalClearHeight(terrainY, roadY);
             int first = roadY + (section.isRoadColumn(column) ? 0 : 1);
             var fluid = snapshot.firstHazard(column, first, top);
             if (fluid != null) return fluid;
@@ -146,15 +142,15 @@ final class PortalSafetyRules {
         SafetyCheck roadbed = roadbedSafe(world, road, section);
         if (!roadbed.safe()) return roadbed;
         for (BlockPos column : section.interior()) {
-            if (!columnAvailableWithoutLoading(world, column)) {
+            if (!PlannedSectionBuilder.columnAvailableWithoutLoading(world, column)) {
                 throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
             }
             if (column.getY() < world.getMinBuildHeight()
-                    || column.getY() + roofOffset() >= world.getMaxBuildHeight()) {
+                    || column.getY() + RoadTunnelBuilder.roofOffset() >= world.getMaxBuildHeight()) {
                 return SafetyCheck.failure("invalid-junction-height", column);
             }
             int fromDy = section.isRoadColumn(column) ? 0 : 1;
-            for (int dy = fromDy; dy <= clearHeight(); dy++) {
+            for (int dy = fromDy; dy <= RoadTunnelBuilder.clearHeight(); dy++) {
                 BlockPos volume = column.above(dy);
                 if (!TunnelReadTiming.block(world, volume).getFluidState().isEmpty()
                         && !TunnelReadTiming.block(world, volume).getFluidState().is(FluidTags.WATER)) {
@@ -162,7 +158,7 @@ final class PortalSafetyRules {
                 }
             }
             BlockPos clearanceStart = section.isRoadColumn(column) ? column : column.above();
-            int clearanceHeight = section.isRoadColumn(column) ? clearHeight() + 1 : clearHeight();
+            int clearanceHeight = section.isRoadColumn(column) ? RoadTunnelBuilder.clearHeight() + 1 : RoadTunnelBuilder.clearHeight();
             AboveColumnClearer.ClearanceCheck clearance = AboveColumnClearer.checkAboveColumnExact(
                     world, clearanceStart, road, clearanceHeight, true,
                     pos -> isOwnTunnelLantern(world, pos, road, state)
@@ -177,7 +173,7 @@ final class PortalSafetyRules {
     static SafetyCheck roadbedSafe(WorldGenLevel world, RoadData road, PlannedSection section) {
         for (BlockPos roadColumn : section.road()) {
             BlockPos roadbed = roadColumn.below();
-            if (!columnAvailableWithoutLoading(world, roadbed)) {
+            if (!PlannedSectionBuilder.columnAvailableWithoutLoading(world, roadbed)) {
                 throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
             }
             int terrain = TunnelReadTiming.terrain(world, roadbed.getX(), roadbed.getZ());
@@ -243,7 +239,7 @@ final class PortalSafetyRules {
                 world.setBlock(position, Blocks.AIR.defaultBlockState(), 3);
             }
         }
-        if (retained > 0) LOGGER.info("【洞口清旧墙已避让定稿路底与通行体积】 road={}->{} retained={}",
+        if (retained > 0) RoadTunnelBuilder.LOGGER.info("【洞口清旧墙已避让定稿路底与通行体积】 road={}->{} retained={}",
                 plan.road().ownerA2dKey(), plan.road().ownerB2dKey(), retained);
     }
 

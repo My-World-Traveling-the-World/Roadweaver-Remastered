@@ -4,6 +4,7 @@
  * 所以这里的修复宁可保守（拒绝）也不要猜。
  */
 package net.shiroha233.roadweaver.pathlogic.validation;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -103,12 +104,12 @@ public final class RoadDataValidator {
             footprints.add(section == null ? station.positions() : section.shell());
         }
         var oldCenters = new LongOpenHashSet(before.size());
-        for (var station : before) oldCenters.add(xzKey(station.middlePos()));
+        for (var station : before) oldCenters.add(CoordKeys.blockXz(station.middlePos()));
         var newColumns = new LongOpenHashSet();
         for (int i = 0; i < candidate.roadSegmentList().size(); i++) {
             var station = candidate.roadSegmentList().get(i);
-            if (heightChanged.test(i) || !oldCenters.contains(xzKey(station.middlePos()))) {
-                for (var column : footprints.get(i)) newColumns.add(xzKey(column));
+            if (heightChanged.test(i) || !oldCenters.contains(CoordKeys.blockXz(station.middlePos()))) {
+                for (var column : footprints.get(i)) newColumns.add(CoordKeys.blockXz(column));
             }
         }
         if (newColumns.isEmpty()) return null;
@@ -124,7 +125,7 @@ public final class RoadDataValidator {
             for (var column : footprints.get(i)) {
                 int y = tunnel[i] ? RoadHeightInterpolator.getInterpolatedYNear(
                         column.getX(), column.getZ(), centers, profile, i, 2) : profile[i];
-                long key = xzKey(column);
+                long key = CoordKeys.blockXz(column);
                 if (!newColumns.contains(key)) continue;
                 var stations = visits.computeIfAbsent(key, ignored -> new IntArrayList(2));
                 for (int j = 0; j < stations.size(); j++) {
@@ -206,11 +207,11 @@ public final class RoadDataValidator {
                 cells = new Long2ObjectOpenHashMap<>();
                 for (var cell : SegmentPaver.plannedPavementGeometry(road, station, centers, profile, masks,
                         tunnel[station], mode)) {
-                    cells.computeIfAbsent(xzKey(cell.position()), ignored -> new ArrayList<>(2)).add(cell);
+                    cells.computeIfAbsent(CoordKeys.blockXz(cell.position()), ignored -> new ArrayList<>(2)).add(cell);
                 }
                 byStation.set(station, cells);
             }
-            return cells.getOrDefault(xzKey(column), List.of());
+            return cells.getOrDefault(CoordKeys.blockXz(column), List.of());
         }
     }
 
@@ -291,7 +292,7 @@ public final class RoadDataValidator {
                         "missing center, footprint, or target height");
             }
             BlockPos center = segment.middlePos();
-            long key = xzKey(center);
+            long key = CoordKeys.blockXz(center);
             List<Integer> existingHeights = centerHeights.computeIfAbsent(key, ignored -> new java.util.ArrayList<>());
             for (int existingY : existingHeights) {
                 if (Math.abs(existingY - targetY.get(i)) <= 1) {
@@ -301,7 +302,7 @@ public final class RoadDataValidator {
                 }
             }
             existingHeights.add(targetY.get(i));
-            indices.put(xzKey(center), i);
+            indices.put(CoordKeys.blockXz(center), i);
             positionIndices.putIfAbsent(positionKey(center), i);
             if (i == 0) continue;
             BlockPos previous = segments.get(i - 1).middlePos();
@@ -436,7 +437,7 @@ public final class RoadDataValidator {
         for (int i = 0; i < segments.size(); i++) {
             BlockPos center = segments.get(i).middlePos();
             exact.putIfAbsent(positionKey(center), i);
-            horizontal.put(xzKey(center), i);
+            horizontal.put(CoordKeys.blockXz(center), i);
             // 整格接坡是终验输入，后处理只为普通坡补半格平台。
             fixed[i] = segments.get(i).steepGrade();
         }
@@ -607,7 +608,7 @@ public final class RoadDataValidator {
             for (int i = 0; i < size; i++) {
                 RoadSegmentPlacement segment = road.roadSegmentList().get(i);
                 if (segment != null && segment.middlePos() != null) {
-                    indices.putIfAbsent(xzKey(segment.middlePos()), i);
+                    indices.putIfAbsent(CoordKeys.blockXz(segment.middlePos()), i);
                 }
             }
             for (RoadSpan span : road.spans()) {
@@ -618,8 +619,8 @@ public final class RoadDataValidator {
                         && span.type() != net.shiroha233.roadweaver.core.model.SpanType.TUNNEL
                         && span.type() != net.shiroha233.roadweaver.core.model.SpanType.TUNNEL_JUNCTION
                         && span.type() != net.shiroha233.roadweaver.core.model.SpanType.NETWORK_REUSE) continue;
-                Integer start = indices.get(xzKey(span.start()));
-                Integer end = indices.get(xzKey(span.end()));
+                Integer start = indices.get(CoordKeys.blockXz(span.start()));
+                Integer end = indices.get(CoordKeys.blockXz(span.end()));
                 if (start == null || end == null) continue;
                 for (int i = Math.min(start, end); i < Math.max(start, end) && i + 1 < size; i++) {
                     protectedEdges[i + 1] = true;
@@ -668,14 +669,14 @@ public final class RoadDataValidator {
         for (RoadSpan span : spans) {
             if (span != null && span.type() == net.shiroha233.roadweaver.core.model.SpanType.JUNCTION_ANCHOR
                     && span.start() != null) {
-                anchors.add(xzKey(span.start()) + ":" + span.start().getY());
+                anchors.add(CoordKeys.blockXz(span.start()) + ":" + span.start().getY());
             }
         }
         boolean changed = false;
         for (RoadSegmentPlacement segment : road.roadSegmentList()) {
             BlockPos center = segment == null ? null : segment.middlePos();
             if (center == null) continue;
-            long xz = xzKey(center);
+            long xz = CoordKeys.blockXz(center);
             if (firstByXz.putIfAbsent(xz, 1) == null) continue;
             String anchorKey = xz + ":" + center.getY();
             if (anchors.add(anchorKey)) {
@@ -756,10 +757,6 @@ public final class RoadDataValidator {
         };
     }
 
-    private static long xzKey(BlockPos pos) {
-        return ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
-    }
-
     /** 0.8.327：含高度的站点键，(x,z,y) 三元组位打包。 */
     private static long positionKey(BlockPos pos) {
         return ((long) (pos.getX() & 0x3FFFFFFL) << 38)
@@ -814,6 +811,6 @@ public final class RoadDataValidator {
                                            BlockPos pos) {
         if (pos == null) return null;
         Integer exact = positionIndices.get(positionKey(pos));
-        return exact != null ? exact : xzIndices.get(xzKey(pos));
+        return exact != null ? exact : xzIndices.get(CoordKeys.blockXz(pos));
     }
 }

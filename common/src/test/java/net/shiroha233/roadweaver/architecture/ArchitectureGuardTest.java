@@ -286,6 +286,26 @@ class ArchitectureGuardTest {
         return edges;
     }
 
+    @Test
+    void 客户端类只在客户端实现或已登记客户端混入中引用() throws IOException {
+        Path config = Path.of("..", "fabric", "src", "main", "resources", "roadweaver.mixins.json");
+        var mixins = com.google.gson.JsonParser.parseString(Files.readString(config)).getAsJsonObject();
+        Set<String> clientMixins = new java.util.HashSet<>();
+        String prefix = mixins.get("package").getAsString() + ".";
+        for (var entry : mixins.getAsJsonArray("client")) clientMixins.add(prefix + entry.getAsString());
+        List<String> violations = new ArrayList<>();
+        for (Path file : allJavaFiles()) {
+            String name = qualifiedClassName(file);
+            if (file.toString().replace('\\', '/').contains("/client/") || clientMixins.contains(name)) continue;
+            var refs = dependencies(file);
+            for (String reference : Stream.concat(refs.imports().stream(), refs.qualified().stream()).toList()) {
+                if (reference.startsWith(INTERNAL + "client.") || reference.startsWith("net.minecraft.client.")
+                        || reference.startsWith("com.mojang.blaze3d.")) violations.add(file + " -> " + reference);
+            }
+        }
+        assertTrue(violations.isEmpty(), "服务端源码读取客户端类型\n" + String.join("\n", violations));
+    }
+
     // ── 约束 3 / 4：类规模 ratchet ───────────────────────────────
 
     @Test

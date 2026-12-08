@@ -1,7 +1,7 @@
 /* 文件职责：规划范围计算 —— 候选边界扩展、边长上限、矩形相交判定。 */
 package net.shiroha233.roadweaver.planning;
+import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -182,7 +182,7 @@ public final class PlanningBoundsOps {
                 .thenCompose(result -> result == null || result.paths().isEmpty()
                                 || !ThreadPoolManager.isEpoch(epoch)
                         ? CompletableFuture.completedFuture(null)
-                        : preparePlanningSnapshotsForPathsAsync(
+                        : SnapshotOrchestrator.preparePlanningSnapshotsForPathsAsync(
                                 level, result.paths()))
                 .exceptionally(failure -> {
                     if (ThreadPoolManager.isEpoch(epoch)) {

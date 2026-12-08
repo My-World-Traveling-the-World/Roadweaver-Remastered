@@ -13,9 +13,6 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import java.util.*;
 import java.util.function.BiConsumer;
 
-import static net.shiroha233.roadweaver.postprocess.SplineHelper.*;
-import static net.shiroha233.roadweaver.postprocess.BridgeMaskTool.*;
-
 /**
  * 路径后处理器
  */
@@ -80,8 +77,8 @@ public final class PathPostProcessor {
 
         int gridStep = deriveGridStep(rawPath);
         List<BlockPos> simplified = simplifyPath(rawPath, gridStep);
-        boolean[] bridgeMask = detectBridgeMask(simplified, level, cache, terrain, bridgeMinWaterDepth, sampler);
-        List<BlockPos> straightened = straightenBridgeRuns(simplified, bridgeMask);
+        boolean[] bridgeMask = BridgeMaskTool.detectBridgeMask(simplified, level, cache, terrain, bridgeMinWaterDepth, sampler);
+        List<BlockPos> straightened = BridgeMaskTool.straightenBridgeRuns(simplified, bridgeMask);
         List<BlockPos> controlPoints = relaxPathSkippingBridge(straightened, bridgeMask);
         if (controlPoints.size() < 2) return new ArrayList<>();
 
@@ -357,7 +354,7 @@ public final class PathPostProcessor {
         AccurateHeightSampler sampler = accurate != null
                 ? accurate
                 : (cache != null ? cache.getAccurateSampler(level) : AccurateHeightSampler.create(level));
-        boolean[] bridgeMask = detectBridgeMask(rawPath, level, cache, terrain, bridgeMinWaterDepth, sampler);
+        boolean[] bridgeMask = BridgeMaskTool.detectBridgeMask(rawPath, level, cache, terrain, bridgeMinWaterDepth, sampler);
         List<Vec2d> splinePoints = generateSplinePoints(rawPath, bridgeMask, CurveMode.LINEAR);
         List<Double> centerDists = new ArrayList<>();
         List<BlockPos> centers = extractCenters(splinePoints, rawPath, rawTargetY, centerDists);

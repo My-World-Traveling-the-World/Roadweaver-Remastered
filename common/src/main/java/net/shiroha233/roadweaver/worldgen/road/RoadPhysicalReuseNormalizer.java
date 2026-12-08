@@ -1,5 +1,6 @@
 /* 文件职责：把互相覆盖的道路归一化成「物理归属唯一」——重复段只留一条路的方块。 */
 package net.shiroha233.roadweaver.worldgen.road;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -517,7 +518,7 @@ final class RoadPhysicalReuseNormalizer {
     }
 
     static long xzKey(BlockPos pos) {
-        return ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
+        return CoordKeys.blockXz(pos);
     }
 
 }

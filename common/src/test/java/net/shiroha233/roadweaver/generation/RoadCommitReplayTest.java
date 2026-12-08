@@ -47,6 +47,45 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RoadCommitReplayTest {
+    @org.junit.jupiter.api.BeforeAll
+    static void installConstructionListener() {
+        RoadShardStorage.setChangeListener(DeferredInitialRoadConstructionService::onRoadStorageChanged);
+    }
+
+    @Test void reopeningConstructionWithoutChangingFootprintWakesTheChunk(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            long key = new ChunkPos(2, -3).toLong();
+            DeferredInitialRoadConstructionService.markNoConstructionRequired(level, List.of(key));
+            DeferredInitialRoadConstructionService.onRoadStorageChanged(level, List.of(), List.of(key));
+            assertFalse(DeferredInitialRoadConstructionService.isMarkedNoConstructionRequired(level, key));
+        });
+    }
+
+    @Test void oldRoadsideStructureFileLoadsWithTheWorldChunkKey(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var chunk = new ChunkPos(-2, 3);
+            long legacyKey = ((long) chunk.x << 32) | (chunk.z & 0xffffffffL);
+            var directory = FileStoragePathResolver.categoryRoot(level, "pending_roadside_content").resolve("structures");
+            Files.createDirectories(directory);
+            var oldFile = directory.resolve(legacyKey + ".json");
+            Files.writeString(oldFile, """
+                    [{"structureId":"roadweaver:test_pending","x":-17,"y":64,"z":49,
+                      "rotation":"NONE","sizeX":3,"sizeY":4,"sizeZ":3}]
+                    """);
+            var loaded = PendingStructureStorage.getPendingStructures(level, chunk);
+            assertEquals(1, loaded.size(), "旧文件名必须继续可读取");
+            assertEquals(chunk.toLong(), loaded.getFirst().chunkKey(), "内存使用原版区块身份");
+            PendingStructureStorage.addPendingStructure(level, loaded.getFirst().structureId(),
+                    new BlockPos(-18, 64, 50), Rotation.NONE, 3, 4, 3);
+            assertTrue(Files.isRegularFile(oldFile), "追加继续写回旧格式文件名");
+            assertFalse(Files.exists(directory.resolve(chunk.toLong() + ".json")));
+            PendingStructureStorage.clear(level);
+            assertEquals(2, PendingStructureStorage.getPendingStructures(level, chunk).size());
+            PendingStructureStorage.markAsInjected(level, chunk);
+            assertFalse(Files.exists(oldFile));
+        });
+    }
+
     @Test void pendingRoadsideContentBelongsToItsWorld(@TempDir Path root) throws Exception {
         inTemporaryWorld(root.resolve("first"), first -> {
             var chunk = new ChunkPos(3, -7);

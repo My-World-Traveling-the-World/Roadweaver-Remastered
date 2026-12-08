@@ -1,5 +1,6 @@
 /* 文件职责：协调地形采样、端点高度和跨度处理，产出逐站目标高程。 */
 package net.shiroha233.roadweaver.pathlogic.core;
+import net.shiroha233.roadweaver.pathlogic.core.Road.SpanRange;
 import java.util.*;
 
 import net.minecraft.core.BlockPos;
@@ -30,19 +31,11 @@ import net.shiroha233.roadweaver.pathlogic.profile.ProfileTerrainRecorder;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 
-import static net.shiroha233.roadweaver.pathlogic.core.EndpointProfileOps.*;
-import static net.shiroha233.roadweaver.pathlogic.core.Road.*;
-import static net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.*;
-
 /**
  * 目标高度编排：读取本次地形与结构输入，协调跨度和剖面处理。
  * 本类会访问世界，并非纯函数；DP 硬约束与回落编排由 TargetProfileSolver 独立承担。
  */
 public final class TargetYComputation {
-    /** 剖面 AB 实验窗口：允许挖多深。实验参数，非生产值。 */
-    private static final int PROFILE_AB_MAX_CUT = 24;
-    /** 剖面 AB 实验窗口：允许填多高。实验参数，非生产值。 */
-    private static final int PROFILE_AB_MAX_FILL = 12;
 
     static BlockPos plannedJunctionEnd(ServerLevel level, StructureConnection connection) {
         return net.shiroha233.roadweaver.planning.path.PlannedJunctionPins.end(level, connection);
@@ -82,10 +75,10 @@ public final class TargetYComputation {
                                      java.util.function.Function<List<Integer>, boolean[]> tunnelSelector) {
         int n = segments.size();
         boolean[] plannedWholeStepPairs = allowSteepApproach ? plannedWholeStepPairs(segments) : null;
-        throwIfInterrupted();
+        RoadSpanProfileOps.throwIfInterrupted();
         List<BlockPos> centers = new ArrayList<>(n);
         for (RoadSegmentPlacement s : segments) {
-            throwIfInterrupted();
+            RoadSpanProfileOps.throwIfInterrupted();
             centers.add(s.middlePos());
         }
 
@@ -95,7 +88,7 @@ public final class TargetYComputation {
         if (spans != null && !spans.isEmpty()) {
             var indexMap = RoadSpanStationIndex.firstMatch(centers);
             for (RoadSpan sp : spans) {
-                throwIfInterrupted();
+                RoadSpanProfileOps.throwIfInterrupted();
                 if (sp.type() != SpanType.BRIDGE && sp.type() != SpanType.ROAD_CROSSING
                         && sp.type() != SpanType.CULVERT) continue;
                 Integer si = indexMap.findExact(sp.start());
@@ -142,28 +135,28 @@ public final class TargetYComputation {
         if (connection != null && smoothed.length >= 2) {
             // 村庄、出生点和已命名结构按实际交界站点的地面锁高，避免结构中心屋顶被当成接路高度；未知端点另行协商，普通路口保持连续坡度。
 
-            BlockPos startCross = boundaryCrossingAnchor(centers, connection.from(), true);
-            BlockPos endCross = boundaryCrossingAnchor(centers, connection.to(), false);
-            startUnknown = isUnknownStructureEndpoint(level, connection, true);
-            endUnknown = isUnknownStructureEndpoint(level, connection, false);
-            startVillage = isSharedElevationEndpoint(level, connection, true);
-            endVillage = isSharedElevationEndpoint(level, connection, false);
+            BlockPos startCross = EndpointProfileOps.boundaryCrossingAnchor(centers, connection.from(), true);
+            BlockPos endCross = EndpointProfileOps.boundaryCrossingAnchor(centers, connection.to(), false);
+            startUnknown = RoadSpanProfileOps.isUnknownStructureEndpoint(level, connection, true);
+            endUnknown = RoadSpanProfileOps.isUnknownStructureEndpoint(level, connection, false);
+            startVillage = RoadSpanProfileOps.isSharedElevationEndpoint(level, connection, true);
+            endVillage = RoadSpanProfileOps.isSharedElevationEndpoint(level, connection, false);
             if (startUnknown) {
                 startSharedProfile = UnknownEndpointHeightRegistry.forLevel(level).lockedProfile(
                         PlanningUtils.pos2dKey(connection.from()));
                 if (startSharedProfile != null && startSharedProfile.length > 0) {
                     startBoundary = startSharedProfile[0];
-                    applySharedApproachProfile(smoothed, 0, startSharedProfile);
+                    EndpointProfileOps.applySharedApproachProfile(smoothed, 0, startSharedProfile);
                 } else {
                     startBoundary = UnknownEndpointHeightRegistry.forLevel(level).lockedHeight(
                             PlanningUtils.pos2dKey(connection.from()),
-                            crossingPreciseHeight(accurate, startCross, terrainY[0]),
+                            EndpointProfileOps.crossingPreciseHeight(accurate, startCross, terrainY[0]),
                             smoothed, 0);
-                    applyPreferCutBoundaryGrade(smoothed, 0, startBoundary);
+                    EndpointProfileOps.applyPreferCutBoundaryGrade(smoothed, 0, startBoundary);
                 }
             } else if (startVillage) {
-                startBoundary = crossingPreciseHeight(accurate, startCross, terrainY[0]);
-                applySingleBoundaryGrade(smoothed, 0, startBoundary);
+                startBoundary = EndpointProfileOps.crossingPreciseHeight(accurate, startCross, terrainY[0]);
+                EndpointProfileOps.applySingleBoundaryGrade(smoothed, 0, startBoundary);
             }
             var junction = plannedJunctionEnd(level, connection);
             if (junction != null) {
@@ -171,23 +164,23 @@ public final class TargetYComputation {
                 endBoundary = junction.getY();
                 endVillage = true;
                 endUnknown = false;
-                applySingleBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
+                EndpointProfileOps.applySingleBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
             } else if (endUnknown) {
                 endSharedProfile = UnknownEndpointHeightRegistry.forLevel(level).lockedProfile(
                         PlanningUtils.pos2dKey(connection.to()));
                 if (endSharedProfile != null && endSharedProfile.length > 0) {
                     endBoundary = endSharedProfile[0];
-                    applySharedApproachProfile(smoothed, smoothed.length - 1, endSharedProfile);
+                    EndpointProfileOps.applySharedApproachProfile(smoothed, smoothed.length - 1, endSharedProfile);
                 } else {
                     endBoundary = UnknownEndpointHeightRegistry.forLevel(level).lockedHeight(
                             PlanningUtils.pos2dKey(connection.to()),
-                            crossingPreciseHeight(accurate, endCross, terrainY[terrainY.length - 1]),
+                            EndpointProfileOps.crossingPreciseHeight(accurate, endCross, terrainY[terrainY.length - 1]),
                             smoothed, smoothed.length - 1);
-                    applyPreferCutBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
+                    EndpointProfileOps.applyPreferCutBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
                 }
             } else if (endVillage) {
-                endBoundary = crossingPreciseHeight(accurate, endCross, terrainY[terrainY.length - 1]);
-                applySingleBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
+                endBoundary = EndpointProfileOps.crossingPreciseHeight(accurate, endCross, terrainY[terrainY.length - 1]);
+                EndpointProfileOps.applySingleBoundaryGrade(smoothed, smoothed.length - 1, endBoundary);
             }
             structureGradesLocked = startVillage || endVillage || startUnknown || endUnknown;
         }
@@ -241,14 +234,14 @@ public final class TargetYComputation {
             var proposalPasses = new LegacyTargetProfile.CandidatePasses() {
                         @Override
                         public void crossing(int[] profile, LegacyTargetProfile.Stations inputs) {
-                            applyCrossingProfiles(level, cache, terrain, proposalSegments, inputs.centers(), profile,
+                            RoadSpanProfileOps.applyCrossingProfiles(level, cache, terrain, proposalSegments, inputs.centers(), profile,
                                     inputs.crossingRanges(), proposalConfig, streams, bridgeMinWaterDepth);
                         }
 
                         @Override
                         public int[] undersea(int[] profile, List<RoadSpan> selectedSpans) {
                             // 当前掩码和甲板约束只描述已选跨度，改桥为洞须在外层建立另一份完整候选。
-                            return UnderseaTunnelPlanner.applyUnderseaTunnelProfile(toIntegerList(profile),
+                            return UnderseaTunnelPlanner.applyUnderseaTunnelProfile(RoadSpanProfileOps.toIntegerList(profile),
                                     selectedSpans, proposalSegments, level, cache, proposalSamples,
                                     proposalConfig.tunnelClearHeight()).stream().mapToInt(Integer::intValue).toArray();
                         }
@@ -271,7 +264,7 @@ public final class TargetYComputation {
                             shortDeckFloors);
             } catch (IllegalArgumentException failure) {
                 // 高程数组来自本次精采；不能拿中心点携带的旧规划Y代替地形来判断锁高是否正确。
-                LOGGER.warn("【纵断面拒绝输入】 connection={}->{} cause={} startXZ={} startTerrain={} startLocked={} "
+                Road.LOGGER.warn("【纵断面拒绝输入】 connection={}->{} cause={} startXZ={} startTerrain={} startLocked={} "
                                 + "startPinned={} endXZ={} endTerrain={} endLocked={} endPinned={}",
                         connection == null ? "?" : connection.from(), connection == null ? "?" : connection.to(),
                         failure.toString(), centers.getFirst(), terrainY[0], startBoundary, pinnedMask[0],
@@ -294,7 +287,7 @@ public final class TargetYComputation {
                     new LegacyTargetProfile.WorldPasses() {
                         @Override
                         public void crossing(int[] profile) {
-                            applyCrossingProfiles(level, cache, terrain, segments, centers, profile, crossingRanges,
+                            RoadSpanProfileOps.applyCrossingProfiles(level, cache, terrain, segments, centers, profile, crossingRanges,
                                     cfg, streams, bridgeMinWaterDepth);
                         }
                         @Override
@@ -310,7 +303,7 @@ public final class TargetYComputation {
                                 }
                             }
                             return UnderseaTunnelPlanner.applyUnderseaTunnelProfile(
-                                    toIntegerList(profile), spans, segments, level, cache, footprintSamples,
+                                    RoadSpanProfileOps.toIntegerList(profile), spans, segments, level, cache, footprintSamples,
                                     cfg.tunnelClearHeight()).stream().mapToInt(Integer::intValue).toArray();
                         }
                     });
@@ -331,7 +324,7 @@ public final class TargetYComputation {
                 if (stepCount < 8) {
                     BlockPos a = centers.get(i - 1);
                     BlockPos b = centers.get(i);
-                    LOGGER.info("【纵断面相邻站点高度突变】 " + "RoadWeaver profile height step idx={} delta={} pos=({},{})y{}->({},{})y{} inWaterSpan={}",
+                    Road.LOGGER.info("【纵断面相邻站点高度突变】 " + "RoadWeaver profile height step idx={} delta={} pos=({},{})y{}->({},{})y{} inWaterSpan={}",
                             i, delta,
                             a.getX(), a.getZ(), smoothed[i - 1],
                             b.getX(), b.getZ(), smoothed[i],
@@ -341,7 +334,7 @@ public final class TargetYComputation {
             }
         }
         if (stepCount > 0) {
-            LOGGER.info("【纵断面高度突变数量汇总】 " + "RoadWeaver profile height steps total={} stations={} connection={}->{}",
+            Road.LOGGER.info("【纵断面高度突变数量汇总】 " + "RoadWeaver profile height steps total={} stations={} connection={}->{}",
                     stepCount, n,
                     connection == null ? "?" : connection.from(),
                     connection == null ? "?" : connection.to());
@@ -354,7 +347,7 @@ public final class TargetYComputation {
             int yEnd = smoothed[range.end()];
             int yAfter = smoothed[after];
             if (Math.abs(yStart - yBefore) > 1 || Math.abs(yAfter - yEnd) > 1) {
-                LOGGER.info("【水域跨度与岸边存在高度跳变】 " + "RoadWeaver water-span boundary height jump range={}..{} "
+                Road.LOGGER.info("【水域跨度与岸边存在高度跳变】 " + "RoadWeaver water-span boundary height jump range={}..{} "
                                 + "bankY=({}|{}) spanY=({}|{}) terrainY=({}|{}) connection={}->{}",
                         range.start(), range.end(), yBefore, yAfter, yStart, yEnd,
                         terrainY[before] + "|" + terrainY[after],
@@ -363,7 +356,7 @@ public final class TargetYComputation {
                         connection == null ? "?" : connection.to());
             }
         }
-        logEndpointProfile("computeTargetY-exit", connection, smoothed, terrainY, n, startBoundary, endBoundary);
+        EndpointProfileOps.logEndpointProfile("computeTargetY-exit", connection, smoothed, terrainY, n, startBoundary, endBoundary);
         // ── 剖面 AB 双跑（只观察，不改变返回结果）──────────────────────────
         // 旧流水线已经算出 smoothed。这里另外跑一次全局 DP 并把两者度量并排记下来，
         // 用于回答「新解到底更好还是更差」——在此之前不允许切默认。
@@ -386,7 +379,7 @@ public final class TargetYComputation {
                     cfg.maxSlopeStepPerTwoSegments(),
                     connection == null ? "?" : connection.from() + "->" + connection.to());
         } else if (ProfileAbObserver.enabled()) {
-            LOGGER.info("RoadWeaver profile AB skipped: DP 已跳过旧 pass，无 legacy 臂可对比"
+            Road.LOGGER.info("RoadWeaver profile AB skipped: DP 已跳过旧 pass，无 legacy 臂可对比"
                     + " stations={} connection={}->{}", n,
                     connection == null ? "?" : connection.from(),
                     connection == null ? "?" : connection.to());

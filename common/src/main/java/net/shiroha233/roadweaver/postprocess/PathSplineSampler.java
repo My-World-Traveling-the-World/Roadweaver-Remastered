@@ -6,7 +6,7 @@ import net.shiroha233.roadweaver.postprocess.SplineHelper.Vec2d;
 import java.util.*;
 
 import net.shiroha233.roadweaver.postprocess.SplineHelper.CurveMode;
-import static net.shiroha233.roadweaver.postprocess.SplineHelper.*;
+
 import static net.shiroha233.roadweaver.postprocess.PathControlRelaxer.SHARP_TURN_FREEZE_DEG;
 import static net.shiroha233.roadweaver.postprocess.PathControlRelaxer.turningAngleDeg;
 
@@ -62,12 +62,12 @@ final class PathSplineSampler {
                 double t = (double) s / steps;
                 Vec2d pt;
                 if (tangentAligned || sharpSeg || curveMode == CurveMode.LINEAR) {
-                    pt = lerp2d(p1.getX(), p1.getZ(), p2.getX(), p2.getZ(), t);
+                    pt = SplineHelper.lerp2d(p1.getX(), p1.getZ(), p2.getX(), p2.getZ(), t);
                 } else if (curveMode == CurveMode.BEZIER_CASTELJAU) {
-                    pt = catmullRomBezierCasteljau(p0.getX(), p0.getZ(), p1.getX(), p1.getZ(),
+                    pt = SplineHelper.catmullRomBezierCasteljau(p0.getX(), p0.getZ(), p1.getX(), p1.getZ(),
                             p2.getX(), p2.getZ(), p3.getX(), p3.getZ(), t);
                 } else {
-                    pt = catmullRomSpline(p0.getX(), p0.getZ(), p1.getX(), p1.getZ(),
+                    pt = SplineHelper.catmullRomSpline(p0.getX(), p0.getZ(), p1.getX(), p1.getZ(),
                             p2.getX(), p2.getZ(), p3.getX(), p3.getZ(), t);
                 }
                 splinePoints.add(pt);

@@ -10,7 +10,6 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.generation.RoutePrecisionRetryPolicy;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
-import net.shiroha233.roadweaver.postprocess.RoadSnapService;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;

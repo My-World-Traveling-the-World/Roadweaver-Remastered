@@ -1,9 +1,7 @@
 package net.shiroha233.roadweaver.route;
 
 import com.google.gson.JsonElement;
-import com.mojang.serialization.Codec;
 import com.mojang.serialization.JsonOps;
-import java.util.List;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;

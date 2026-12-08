@@ -44,25 +44,12 @@ public enum SolverMode {
         return this == BAND ? BAND : CLASSIC;
     }
 
-    /**
-     * 从系统属性读当前模式。
-     *
-     * <p>用系统属性而不是配置键，是因为这个开关属于<b>开发期诊断</b>：
-     * 它不该出现在玩家的配置界面里 —— 换算法必须由我们显式决定，
-     * 而不是让玩家在 UI 上点一下就把整片地图的路形改掉。</p>
-     *
-     * <p>没设、设了空、设了不认识的值，一律回落 {@link #CLASSIC}。</p>
-     */
+    /** 读取诊断模式标签，未设置或无法识别时使用CLASSIC标签。 */
     public static SolverMode fromProperty() {
         return parse(System.getProperty(PROPERTY));
     }
 
-    /**
-     * 解析配置字符串。
-     *
-     * <p>无法识别时<b>回落到 CLASSIC</b> 并返回它 —— 静默换算法是绝对不能接受的行为，
-     * 所以「不认识」必须等价于「不换」。</p>
-     */
+    /** 解析历史标签，正式工厂对各标签使用当前统一实现。 */
     public static SolverMode parse(String raw) {
         if (raw == null) return CLASSIC;
         String normalized = raw.trim().toLowerCase(Locale.ROOT);

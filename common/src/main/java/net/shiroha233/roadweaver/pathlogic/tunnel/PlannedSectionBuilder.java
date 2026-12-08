@@ -1,5 +1,6 @@
 /* 文件职责：计划小节装配 —— 把隧道切成 chunk 能独立处理的小节并算横向偏移。 */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -16,8 +17,6 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.util.WeakIdentityCache;
-
-import static net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder.*;
 
 /** 将隧道站点剖面转成挖空、衬墙、洞口和灯位计划。 */
 public final class PlannedSectionBuilder {
@@ -65,16 +64,16 @@ public final class PlannedSectionBuilder {
     public static void lateral(Map<Long, BlockPos> interior, Map<Long, BlockPos> walls,
                                 BlockPos pos, int sign, int nx, int nz, boolean diagonal) {
         if (diagonal) {
-            add(interior, pos.offset(sign * SIDE_CLEARANCE * nx, 0, 0));
-            add(interior, pos.offset(0, 0, sign * SIDE_CLEARANCE * nz));
+            add(interior, pos.offset(sign * RoadTunnelBuilder.SIDE_CLEARANCE * nx, 0, 0));
+            add(interior, pos.offset(0, 0, sign * RoadTunnelBuilder.SIDE_CLEARANCE * nz));
             if (walls != null) {
-                add(walls, pos.offset(sign * WALL_OFFSET * nx, 0, 0));
-                add(walls, pos.offset(0, 0, sign * WALL_OFFSET * nz));
+                add(walls, pos.offset(sign * RoadTunnelBuilder.WALL_OFFSET * nx, 0, 0));
+                add(walls, pos.offset(0, 0, sign * RoadTunnelBuilder.WALL_OFFSET * nz));
             }
             return;
         }
-        add(interior, pos.offset(sign * SIDE_CLEARANCE * nx, 0, sign * SIDE_CLEARANCE * nz));
-        if (walls != null) add(walls, pos.offset(sign * WALL_OFFSET * nx, 0, sign * WALL_OFFSET * nz));
+        add(interior, pos.offset(sign * RoadTunnelBuilder.SIDE_CLEARANCE * nx, 0, sign * RoadTunnelBuilder.SIDE_CLEARANCE * nz));
+        if (walls != null) add(walls, pos.offset(sign * RoadTunnelBuilder.WALL_OFFSET * nx, 0, sign * RoadTunnelBuilder.WALL_OFFSET * nz));
     }
 
     /**
@@ -154,15 +153,15 @@ public final class PlannedSectionBuilder {
                 best = i;
             }
         }
-        if (best >= 0 && bestDist <= STATION_XZ_FALLBACK_TOLERANCE) {
-            if (STATION_FALLBACK_HITS.incrementAndGet() <= 8) {
-                LOGGER.info("【隧道跨度端点已匹配最近站点】 " + "RoadWeaver tunnel span endpoint matched by nearest station: target={} nearest={} dxz={}",
+        if (best >= 0 && bestDist <= RoadTunnelBuilder.STATION_XZ_FALLBACK_TOLERANCE) {
+            if (RoadTunnelBuilder.STATION_FALLBACK_HITS.incrementAndGet() <= 8) {
+                RoadTunnelBuilder.LOGGER.info("【隧道跨度端点已匹配最近站点】 " + "RoadWeaver tunnel span endpoint matched by nearest station: target={} nearest={} dxz={}",
                         target, centers.get(best), bestDist);
             }
             return best;
         }
-        if (STATION_FALLBACK_MISSES.incrementAndGet() <= 8) {
-            LOGGER.warn("【隧道跨度端点无法匹配，本跨度将整体跳过】 " + "RoadWeaver tunnel span endpoint unmatchable: target={} nearestDxz={} centers={} "
+        if (RoadTunnelBuilder.STATION_FALLBACK_MISSES.incrementAndGet() <= 8) {
+            RoadTunnelBuilder.LOGGER.warn("【隧道跨度端点无法匹配，本跨度将整体跳过】 " + "RoadWeaver tunnel span endpoint unmatchable: target={} nearestDxz={} centers={} "
                     + "-> this tunnel span will be skipped entirely",
                     target, best < 0 ? -1 : bestDist, centers.size());
         }
@@ -170,7 +169,7 @@ public final class PlannedSectionBuilder {
     }
 
     public static long xzKey(BlockPos pos) {
-        return pos == null ? Long.MIN_VALUE : ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
+        return pos == null ? Long.MIN_VALUE : CoordKeys.blockXz(pos);
     }
 
     public static Map<Long, BlockPos> unique(Iterable<BlockPos> positions) {
@@ -186,8 +185,8 @@ public final class PlannedSectionBuilder {
     public static SpanState spanState(net.minecraft.server.level.ServerLevel level, RoadData road,
             Span span, List<BlockPos> centers) {
         WeakIdentityCache<RoadData, ConcurrentHashMap<SpanKey, SpanState>> roads;
-        synchronized (SPAN_STATES) {
-            roads = SPAN_STATES.computeIfAbsent(level, ignored -> new WeakIdentityCache<>(128));
+        synchronized (RoadTunnelBuilder.SPAN_STATES) {
+            roads = RoadTunnelBuilder.SPAN_STATES.computeIfAbsent(level, ignored -> new WeakIdentityCache<>(128));
         }
         ConcurrentHashMap<SpanKey, SpanState> states;
         synchronized (roads) {
@@ -198,6 +197,6 @@ public final class PlannedSectionBuilder {
             }
         }
         // 高程或占地变化会产生新的不可变道路；净空变化也须重新准备洞内灯位。
-        return states.computeIfAbsent(new SpanKey(span.start(), span.end(), clearHeight()), ignored -> new SpanState());
+        return states.computeIfAbsent(new SpanKey(span.start(), span.end(), RoadTunnelBuilder.clearHeight()), ignored -> new SpanState());
     }
 }

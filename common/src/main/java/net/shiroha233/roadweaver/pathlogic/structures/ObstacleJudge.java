@@ -1,7 +1,8 @@
 /* 文件职责：路径障碍判定：三种严格度的「这一格能不能过」（已验证建筑 / 规划障碍 / 村庄群），以及诊断用的碰撞盒与描述。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
+import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode;
+import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleScope;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -16,7 +17,6 @@ import java.util.Map;
 import java.util.Set;
 
 // 仍留在其它同包类里的常量与工具（包内可见），静态导入后方法体不用改 —— 纯搬迁。
-import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
 
 /**
  * 规划期的障碍判定：这一列会不会挡住路。
@@ -45,13 +45,13 @@ public final class ObstacleJudge {
     }
 
     public static BuildingObstacleMode buildingObstacleMode() {
-        return BUILDING_OBSTACLE_MODE.get();
+        return StructureAvoidanceService.BUILDING_OBSTACLE_MODE.get();
     }
 
     public static BuildingObstacleScope withBuildingObstacleMode(BuildingObstacleMode mode) {
-        BuildingObstacleMode previous = BUILDING_OBSTACLE_MODE.get();
-        BUILDING_OBSTACLE_MODE.set(mode == null ? BuildingObstacleMode.PENALTY : mode);
-        return () -> BUILDING_OBSTACLE_MODE.set(previous);
+        BuildingObstacleMode previous = StructureAvoidanceService.BUILDING_OBSTACLE_MODE.get();
+        StructureAvoidanceService.BUILDING_OBSTACLE_MODE.set(mode == null ? BuildingObstacleMode.PENALTY : mode);
+        return () -> StructureAvoidanceService.BUILDING_OBSTACLE_MODE.set(previous);
     }
 
     /**
@@ -60,7 +60,7 @@ public final class ObstacleJudge {
      * 与 {@link #shouldAvoidPlanning(BlockPos, int)} 同口径（都是严格建筑判定）。
      */
     public static boolean blocksVerifiedBuilding(BlockPos pos, int horizontalClearance) {
-        return shouldAvoidPlanning(pos, horizontalClearance);
+        return StructureAvoidanceService.shouldAvoidPlanning(pos, horizontalClearance);
     }
 
     /**
@@ -69,9 +69,9 @@ public final class ObstacleJudge {
      */
     public static boolean blocksPlanningObstacle(BlockPos pos, int horizontalClearance) {
         if (pos == null) return false;
-        BuildingObstacleMode mode = BUILDING_OBSTACLE_MODE.get();
+        BuildingObstacleMode mode = StructureAvoidanceService.BUILDING_OBSTACLE_MODE.get();
         if (mode == BuildingObstacleMode.PENALTY) return false;
-        if (shouldAvoidPlanning(pos, horizontalClearance)) return true;
+        if (StructureAvoidanceService.shouldAvoidPlanning(pos, horizontalClearance)) return true;
         return mode == BuildingObstacleMode.HARD_BUILDINGS_AND_CLUSTERS
                 && blocksVillageCluster(pos, horizontalClearance);
     }
@@ -88,7 +88,7 @@ public final class ObstacleJudge {
         // 但省掉一次无意义的空快照查询，也让「没有可用快照」这个意图在代码里显式。
         if (!StructureAvoidanceCache.isUsableSnapshot(snapshot)) return false;
         return snapshot.blocksCluster(pos.getX(), pos.getZ(),
-                pos.getY() - CONSTRUCTION_BELOW, pos.getY() + CONSTRUCTION_ABOVE,
+                pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW, pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE,
                 Math.max(0, horizontalClearance));
     }
 
@@ -120,7 +120,7 @@ public final class ObstacleJudge {
                 StructureOwnerKey owner = owned.owner();
                 if (owner == null || snapshot.ownsEndpoint(owner)) continue;
                 // 被端点豁免的建筑不参与绕行簇，没必要解析真实占用。
-                if (!isVerifiedBuilding(owned)) continue;
+                if (!WorldgenAvoidance.isVerifiedBuilding(owned)) continue;
                 pieces.computeIfAbsent(owner, ignored -> new LinkedHashSet<>()).add(owned);
             }
         }
@@ -168,8 +168,8 @@ public final class ObstacleJudge {
         // 2026-11-15（A 方案）：EMPTY 直接返回 null —— 与改前等价（空快照本来就找不到碰撞盒），
         // 但省掉两次空查询，并让「没有可用快照」在代码里显式。
         if (!StructureAvoidanceCache.isUsableSnapshot(snapshot) || pos == null) return null;
-        int minY = pos.getY() - CONSTRUCTION_BELOW;
-        int maxY = pos.getY() + CONSTRUCTION_ABOVE;
+        int minY = pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW;
+        int maxY = pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE;
         int radius = Math.max(0, horizontalClearance);
         OwnedStructureBox owned = snapshot.findBuildingCollision(
                 pos.getX(), pos.getZ(), minY, maxY, radius);
@@ -190,14 +190,14 @@ public final class ObstacleJudge {
                                                                    StructureConnection connection,
                                                                    List<RoadSegmentPlacement> segments) {
         if (level == null || connection == null || segments == null || segments.size() < 3) return segments;
-        PlanningSnapshot snapshot = requirePlanningSnapshot(level, connection);
+        PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         return snapshot.stopAtVillageBuilding(connection, segments);
     }
 
     /** 选择替代入口时仍限定在这条连接所属的村庄边界。 */
     public static BoundingBox villageApproachBox(ServerLevel level, StructureConnection connection,
                                                  BlockPos position, boolean fromStart) {
-        return requirePlanningSnapshot(level, connection).villageApproachBox(connection, position, fromStart);
+        return StructureAvoidanceService.requirePlanningSnapshot(level, connection).villageApproachBox(connection, position, fromStart);
     }
 
     /** 粗规划只用已经发布的村庄盒，预测不足时沿用原始端点。 */
@@ -229,7 +229,7 @@ public final class ObstacleJudge {
                                                                     StructureConnection connection,
                                                                     List<RoadSegmentPlacement> segments) {
         if (level == null || connection == null || segments == null || segments.size() < 3) return segments;
-        PlanningSnapshot snapshot = requirePlanningSnapshot(level, connection);
+        PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         int firstSafe = 0;
         while (firstSafe < segments.size()
                 && snapshot.blocksEndpointBuildingSegmentFootprint(segments.get(firstSafe))) firstSafe++;
@@ -238,12 +238,12 @@ public final class ObstacleJudge {
                 && snapshot.blocksEndpointBuildingSegmentFootprint(segments.get(lastSafe))) lastSafe--;
         if (firstSafe == 0 && lastSafe == segments.size() - 1) return segments;
         if (firstSafe > lastSafe || lastSafe - firstSafe + 1 < 2) {
-            LOGGER.warn("【端点建筑占据整条路线，拒绝该连接】 " + "RoadWeaver endpoint building consumed the complete route connection={}->{}",
+            StructureAvoidanceService.LOGGER.warn("【端点建筑占据整条路线，拒绝该连接】 " + "RoadWeaver endpoint building consumed the complete route connection={}->{}",
                     connection.from(), connection.to());
             return null;
         }
         List<RoadSegmentPlacement> clipped = List.copyOf(segments.subList(firstSafe, lastSafe + 1));
-        LOGGER.info("【建筑端点接近段已裁到最后安全站点】 " + "RoadWeaver stopped structure endpoint approach at last safe station connection={}->{} "
+        StructureAvoidanceService.LOGGER.info("【建筑端点接近段已裁到最后安全站点】 " + "RoadWeaver stopped structure endpoint approach at last safe station connection={}->{} "
                         + "segments={} -> {} firstTrim={} lastTrim={}",
                 connection.from(), connection.to(), segments.size(), clipped.size(),
                 firstSafe, segments.size() - 1 - lastSafe);

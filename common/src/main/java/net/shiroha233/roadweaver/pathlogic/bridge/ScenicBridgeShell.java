@@ -1,5 +1,6 @@
 /* 文件职责：枚举水下桥两侧的玻璃墙和顶板，统一索引、施工和保护终验。 */
 package net.shiroha233.roadweaver.pathlogic.bridge;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
@@ -39,21 +40,18 @@ public final class ScenicBridgeShell {
         double nz = length > 1.0E-6D ? dx / length : 0.0D;
         // 甲板和邻列大多重叠，先占用甲板列并合并侧墙列，避免重复落同一处玻璃。
         var seen = new LongOpenHashSet();
-        for (BlockPos column : deck) seen.add(columnKey(column));
+        for (BlockPos column : deck) seen.add(CoordKeys.blockXz(column));
         for (BlockPos column : deck) {
             for (int outward = 1; outward <= SIDE_REACH; outward++) {
                 for (int side = -1; side <= 1; side += 2) {
                     int x = (int) Math.round(nx * side * outward);
                     int z = (int) Math.round(nz * side * outward);
                     BlockPos at = column.offset(x, 0, z);
-                    if (seen.add(columnKey(at)) && !visitor.test(at)) return false;
+                    if (seen.add(CoordKeys.blockXz(at)) && !visitor.test(at)) return false;
                 }
             }
         }
         return true;
     }
 
-    private static long columnKey(BlockPos pos) {
-        return ((long) pos.getX() << 32) ^ (pos.getZ() & 0xffffffffL);
-    }
 }

@@ -1,3 +1,4 @@
+/* 文件职责：按显式存档路径单独重放528端点的三条历史道路，不参与合成回归计数。 */
 package net.shiroha233.roadweaver.postprocess;
 
 import com.mojang.serialization.Dynamic;
@@ -7,7 +8,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.server.Bootstrap;
-import net.minecraft.world.level.block.Blocks;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -17,38 +17,22 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 
 /** 重放用户测试存档中(528,-304)端点的道路。 */
-public final class SavedEndpoint528SimulationTest {
-    private SavedEndpoint528SimulationTest() {}
+public final class SavedEndpoint528Probe {
+    private SavedEndpoint528Probe() {}
 
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        // ★ 2026-09-25：本测试回放的是**某个特定真机存档**（`1_6_2测试08241035`）里的三条路，
-        // 而该存档早已被删除 ⇒ 在绝大多数机器上它会直接抛 NoSuchFileException。
-        // 它曾因此长期失败却无人发现 —— 因为虽然注册了 regression 任务，
-        // 却**没有挂进 `test` 聚合**（第三轮外部审计指出）。
-        //
-        // 现在：**数据不在就明确 SKIP 并正常退出（退出码 0）**，数据在就照常断言。
-        // 这样既能安全挂进 `test` 聚合（不会因缺存档把全量回归弄红），
-        // 又能在有该存档的机器上保留原有覆盖。
-        //
-        // 有数据的机器上可显式指定：`-Droad.audit.root=<roads 目录>`。
-        Path root = Path.of(System.getProperty("road.audit.root",
-                "D:/minecraft/Plain Craft Launcher 2/.minecraft/versions/\u3010\u4e91\u6e38\u56db\u6d77\u3011WAYFARING/saves/1_6_2\u6d4b\u8bd508241035/data/roadweaver/persistence/roads/minecraft_overworld/roads"));
+        // 指定完整旧存档分片目录后单独执行，缺数据按失败报告。
+        String source = System.getProperty("road.audit.root");
+        if (source == null || source.isBlank()) throw new IllegalArgumentException("请通过-Droad.audit.root指定旧存档分片目录");
+        Path root = Path.of(source);
         Path spawnShard = root.resolve("16068679120591869979.g2.nbt");
         Path villageShard = root.resolve("7088572418556922306.g2.nbt");
         Path mountainShard = root.resolve("1745531605162883077.g1.nbt");
-        if (!Files.isRegularFile(spawnShard) || !Files.isRegularFile(villageShard)
-                || !Files.isRegularFile(mountainShard)) {
-            System.out.println("SavedEndpoint528SimulationTest: SKIP "
-                    + "(audit save not present on this machine; expected 3 road shards under " + root + ")");
-            System.out.println("SavedEndpoint528SimulationTest: PASS (skipped)");
-            return;
-        }
         RoadData spawnToVillage = read(spawnShard);
         RoadData villageToSouth = read(villageShard);
         RoadData mountainToVillage = read(mountainShard);
@@ -60,7 +44,7 @@ public final class SavedEndpoint528SimulationTest {
 
         int reuse = JunctionTrimOps.networkReuseStationCount(merged);
         int parallel = longestNonReusedParallelRun(spawnToVillage, merged);
-        System.out.println("SavedEndpoint528SimulationTest: reuseStations=" + reuse
+        System.out.println("SavedEndpoint528Probe: reuseStations=" + reuse
                 + " longestParallelRun=" + parallel
                 + " mergedSegments=" + merged.roadSegmentList().size());
         require(reuse >= 300, "saved shared endpoint still only reused a short tail: " + reuse);
@@ -69,9 +53,9 @@ public final class SavedEndpoint528SimulationTest {
         // 第三条路从村庄另一侧到达，没有共用引道时应保留独立支路。
 
         RoadData chained = JunctionConnector.connectSecondaryToPrimary(mountainToVillage, merged);
-        System.out.println("SavedEndpoint528SimulationTest: thirdRouteReuse="
+        System.out.println("SavedEndpoint528Probe: thirdRouteReuse="
                 + (chained == null ? 0 : JunctionTrimOps.networkReuseStationCount(chained)));
-        System.out.println("SavedEndpoint528SimulationTest: PASS");
+        System.out.println("SavedEndpoint528Probe: PASS");
     }
 
     private static RoadData read(Path path) throws IOException {

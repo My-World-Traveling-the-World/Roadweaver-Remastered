@@ -26,7 +26,6 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CancellationException;
@@ -35,8 +34,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 
 public final class StructureAvoidanceService {
     private StructureAvoidanceService() {}
@@ -152,7 +149,7 @@ public final class StructureAvoidanceService {
             for (PreparedStartKey start : skipped) {
                 if (checked >= PREFILTER_GUARD_SAMPLE) break;
                 checked++;
-                boxes += resolvePredictedStructureSetBoxes(
+                boxes += PreparedStartResolver.resolvePredictedStructureSetBoxes(
                         level, new ChunkPos(start.chunkKey()), start.structureSet()).size();
             }
             boolean match = boxes == 0L;
@@ -296,7 +293,7 @@ public final class StructureAvoidanceService {
         OwnedStructureBox owned = snapshot.findCollision(position.getX(), position.getZ(), minY, maxY);
         return owned != null
                 && owner.equals(owned.owner())
-                && isVerifiedBuilding(owned)
+                && WorldgenAvoidance.isVerifiedBuilding(owned)
                 && !snapshot.ownsEndpoint(owner);
     }
 
@@ -489,7 +486,7 @@ public final class StructureAvoidanceService {
             return;
         }
         long epoch = ThreadPoolManager.currentEpoch();
-        resolveReferenceChunkBoxesAsync(level, cx, cz)
+        PreparedStartResolver.resolveReferenceChunkBoxesAsync(level, cx, cz)
                 .whenComplete((boxes, failure) -> {
                     try {
                         if (!ThreadPoolManager.isEpoch(epoch) || failure != null) {

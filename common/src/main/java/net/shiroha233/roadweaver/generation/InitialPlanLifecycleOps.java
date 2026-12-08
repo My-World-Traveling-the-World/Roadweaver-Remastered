@@ -1,5 +1,6 @@
 /* 文件职责：初始规划的收尾与生命周期 —— 连接状态归一、收尾、日志汇总、中止。 */
 package net.shiroha233.roadweaver.generation;
+import net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -25,9 +26,6 @@ import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-
-import static net.shiroha233.roadweaver.generation.InitialRoutePersistOps.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.PreparedStartResolver.*;
 
 /** 收尾开局结果、连接状态与就绪检查点。 */
 public final class InitialPlanLifecycleOps {
@@ -184,14 +182,14 @@ public final class InitialPlanLifecycleOps {
         InitialGenerationProgressTracker.enterStage(InitialGenerationStage.POST_PROCESSING, "finalizing_network");
         long startedAt = System.nanoTime();
         RoadShardStorage.flushAll(level);
-        long flushMs = elapsedMs(startedAt);
+        long flushMs = InitialRoutePersistOps.elapsedMs(startedAt);
         RoadPositionQuery.clearCache(level);
         RoadPlanningReadinessIndex.markInitialCoverageReady(level);
-        compactPreparedStartCacheAfterInitialGeneration();
+        PreparedStartResolver.compactPreparedStartCacheAfterInitialGeneration();
         ThreadPoolManager.requireCurrentEpoch(epoch);
         InitialGenerationCheckpointStore.markCompleted(level);
         InitialGenManager.LOGGER.info("【初始生成收尾持久化耗时】 " + "RoadWeaver initial finalizing timing: flushAllMs={} totalMs={}",
-                flushMs, elapsedMs(startedAt));
+                flushMs, InitialRoutePersistOps.elapsedMs(startedAt));
         // 0.8.355：收尾汇总 —— 明确写出「本轮一共做了什么、哪些是复用的」，
         // 这是玩家判断「这次有没有白跑」的唯一依据。
         logCompletionSummary(level, publishedJunctions);
@@ -233,7 +231,7 @@ public final class InitialPlanLifecycleOps {
                 + "so the next world load can resume instead of restarting. phase={} done={}/{}",
                 phase, InitialGenManager.done.get(), InitialGenManager.total.get());
         InitialGenManager.roadGenerationWorkersActive = false;
-        compactPreparedStartCacheAfterInitialGeneration();
+        PreparedStartResolver.compactPreparedStartCacheAfterInitialGeneration();
         InitialGenManager.active = false;
         InitialGenManager.generating.set(0);
         InitialGenManager.failed.incrementAndGet();

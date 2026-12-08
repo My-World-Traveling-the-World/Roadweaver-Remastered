@@ -1,6 +1,5 @@
 package net.shiroha233.roadweaver.generation;
 
-import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 
 import net.shiroha233.roadweaver.worldgen.road.PathFeature.LoadedPlacement;
 import org.junit.jupiter.api.Test;

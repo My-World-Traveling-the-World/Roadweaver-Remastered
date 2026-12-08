@@ -11,8 +11,6 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.planning.RoadPlanningService.LocalSamplingWindow;
 
-import static net.shiroha233.roadweaver.planning.PlanningBoundsOps.*;
-
 /** 管理冲突窗口的局部候选、缺口提示与修复范围。 */
 public final class ConflictWindowOps {
     static List<LocalSamplingWindow> conflictSamplingWindows(ServerLevel level, StructureConnection connection,
@@ -91,10 +89,10 @@ public final class ConflictWindowOps {
     public static LocalSamplingWindow windowForConflictCenter(BlockPos center, int padding) {
         int radius = Math.max(1, padding);
         return new LocalSamplingWindow(new int[]{
-                saturatingAdd(center.getX(), -radius),
-                saturatingAdd(center.getZ(), -radius),
-                saturatingAdd(center.getX(), radius),
-                saturatingAdd(center.getZ(), radius)}, center, radius);
+                PlanningBoundsOps.saturatingAdd(center.getX(), -radius),
+                PlanningBoundsOps.saturatingAdd(center.getZ(), -radius),
+                PlanningBoundsOps.saturatingAdd(center.getX(), radius),
+                PlanningBoundsOps.saturatingAdd(center.getZ(), radius)}, center, radius);
     }
 
     /** 检查粗节点间扫掠线，避免建筑藏在相邻采样点之间。 */
@@ -135,10 +133,10 @@ public final class ConflictWindowOps {
                 Math.floorDiv(first.getY() + last.getY(), 2),
                 Math.floorDiv(first.getZ() + last.getZ(), 2));
         return new LocalSamplingWindow(new int[]{
-                saturatingAdd(minX, -padding),
-                saturatingAdd(minZ, -padding),
-                saturatingAdd(maxX, padding),
-                saturatingAdd(maxZ, padding)}, center, padding);
+                PlanningBoundsOps.saturatingAdd(minX, -padding),
+                PlanningBoundsOps.saturatingAdd(minZ, -padding),
+                PlanningBoundsOps.saturatingAdd(maxX, padding),
+                PlanningBoundsOps.saturatingAdd(maxZ, padding)}, center, padding);
     }
 
     public static List<LocalSamplingWindow> mergeNearbyWindows(List<LocalSamplingWindow> windows, int padding) {
@@ -197,19 +195,19 @@ public final class ConflictWindowOps {
         int maxX = (cx + radiusChunks) * 16;
         int minZ = (cz - radiusChunks) * 16;
         int maxZ = (cz + radiusChunks) * 16;
-        return boundsIncludingConnections(minX, minZ, maxX, maxZ, connections);
+        return PlanningBoundsOps.boundsIncludingConnections(minX, minZ, maxX, maxZ, connections);
     }
 
     /** 候选及绕行的采样矩形有界合并，防止局部失败膨胀成全域扫描。 */
     public static int[] samplingBoundsForConnections(
             List<StructureConnection> connections, int paddingBlocks) {
-        int[] bounds = boundsIncludingConnections(0, 0, 0, 0, connections);
+        int[] bounds = PlanningBoundsOps.boundsIncludingConnections(0, 0, 0, 0, connections);
         int padding = Math.max(0, paddingBlocks);
         return new int[]{
-                saturatingAdd(bounds[0], -padding),
-                saturatingAdd(bounds[1], -padding),
-                saturatingAdd(bounds[2], padding),
-                saturatingAdd(bounds[3], padding)};
+                PlanningBoundsOps.saturatingAdd(bounds[0], -padding),
+                PlanningBoundsOps.saturatingAdd(bounds[1], -padding),
+                PlanningBoundsOps.saturatingAdd(bounds[2], padding),
+                PlanningBoundsOps.saturatingAdd(bounds[3], padding)};
     }
 
     /** 失败路线只提取端点走廊窗口，不无条件重采完整地图。 */
@@ -237,9 +235,9 @@ public final class ConflictWindowOps {
         if (minX == Integer.MAX_VALUE) return new int[]{0, 0, 0, 0};
         int padding = Math.max(0, paddingBlocks);
         return new int[]{
-                saturatingAdd(minX, -padding),
-                saturatingAdd(minZ, -padding),
-                saturatingAdd(maxX, padding),
-                saturatingAdd(maxZ, padding)};
+                PlanningBoundsOps.saturatingAdd(minX, -padding),
+                PlanningBoundsOps.saturatingAdd(minZ, -padding),
+                PlanningBoundsOps.saturatingAdd(maxX, padding),
+                PlanningBoundsOps.saturatingAdd(maxZ, padding)};
     }
 }

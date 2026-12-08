@@ -17,7 +17,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
-import static net.shiroha233.roadweaver.pathfinding.sampling.SamplerStatics.*;
 
 /**
  * 精确高度采样统一门面。
@@ -221,7 +220,7 @@ public final class AccurateHeightSampler {
             var sample = columns.get(key);
             if (sample == null) {
                 var chunk = chunks.get(ChunkPos.asLong(x >> 4, z >> 4));
-                if (chunk != null) sample = sampleFromChunk(chunk, x, z);
+                if (chunk != null) sample = SamplerStatics.sampleFromChunk(chunk, x, z);
             }
             if (sample != null) samples.put(key, sample);
         }
@@ -258,7 +257,7 @@ public final class AccurateHeightSampler {
     public Map<Long, AccurateHeightSample> sampleByChunk(Collection<BlockPos> positions) {
         if (positions == null || positions.isEmpty()) return Map.of();
         ensureOpen();
-        LinkedHashMap<Long, BlockPos> unique = uniquePositions(positions);
+        LinkedHashMap<Long, BlockPos> unique = SamplerStatics.uniquePositions(positions);
         if (unique.isEmpty()) return Map.of();
         LinkedHashMap<Long, List<BlockPos>> byChunk = new LinkedHashMap<>();
         for (BlockPos position : unique.values()) {
@@ -293,7 +292,7 @@ public final class AccurateHeightSampler {
         // 只读查询也会读盘并填充缓存，关闭后不能把它当成无副作用的诊断 API。
         ensureOpen();
         if (positions == null || positions.isEmpty()) return Map.of();
-        LinkedHashMap<Long, BlockPos> unique = uniquePositions(positions);
+        LinkedHashMap<Long, BlockPos> unique = SamplerStatics.uniquePositions(positions);
         LinkedHashMap<Long, AccurateHeightSample> result = new LinkedHashMap<>();
         LinkedHashSet<Long> missing = new LinkedHashSet<>();
         for (Map.Entry<Long, BlockPos> entry : unique.entrySet()) {
@@ -310,12 +309,12 @@ public final class AccurateHeightSampler {
             for (Map.Entry<Long, AccurateHeightSample> entry : stored.entrySet()) {
                 putColumnCached(entry.getKey(), entry.getValue());
                 result.put(entry.getKey(), entry.getValue());
-                loadedTiles.add(tileKey((int) (entry.getKey() >> 32), (int) (long) entry.getKey()));
+                loadedTiles.add(SamplerStatics.tileKey((int) (entry.getKey() >> 32), (int) (long) entry.getKey()));
             }
             // 门面只读也填缓存；必须先放样本再通知旧未命中请求重查，不能重复整网格计算。
             publications.publishedTiles(loadedTiles);
         }
-        return orderedSamples(unique.keySet(), result);
+        return SamplerStatics.orderedSamples(unique.keySet(), result);
     }
 
     public AccurateHeightSample cachedSample(int x, int z) {
@@ -330,7 +329,7 @@ public final class AccurateHeightSampler {
         if (sample != null) {
             putColumnCached(key, sample);
             // 单列入口与批量入口共用发布记录，不让调用入口决定并发复用是否生效。
-            publications.publishedTiles(java.util.Set.of(tileKey(x, z)));
+            publications.publishedTiles(java.util.Set.of(SamplerStatics.tileKey(x, z)));
         }
         return sample;
     }
@@ -476,7 +475,7 @@ public final class AccurateHeightSampler {
         if (chunk == null) {
             return null;
         }
-        AccurateHeightSample fromChunk = sampleFromChunk(chunk, blockX, blockZ);
+        AccurateHeightSample fromChunk = SamplerStatics.sampleFromChunk(chunk, blockX, blockZ);
         putColumnCached(key, fromChunk);
         return fromChunk;
     }

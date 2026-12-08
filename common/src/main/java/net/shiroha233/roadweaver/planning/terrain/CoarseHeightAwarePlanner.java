@@ -1,7 +1,7 @@
 /* 文件职责：粗规划阶段的 3D 高度感知候选寻路。 */
 package net.shiroha233.roadweaver.planning.terrain;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -77,7 +77,7 @@ final class CoarseHeightAwarePlanner {
 
     /** 有了桥面草图后仍要复查，接水时抬高的站也可能进入保护带。 */
     static boolean clearsBuildings(List<BlockPos> path, int step) {
-        int radius = planningRoadRadius();
+        int radius = ObstacleJudge.planningRoadRadius();
         return reconstructedIsClear(path, pos -> blocksBuilding(pos, radius), step);
     }
 
@@ -116,7 +116,7 @@ final class CoarseHeightAwarePlanner {
     }
 
     private static boolean blocksBuilding(BlockPos pos, int radius) {
-        return StructureAvoidanceService.shouldAvoidPlanning(pos, radius) || blocksVillageCluster(pos, radius);
+        return StructureAvoidanceService.shouldAvoidPlanning(pos, radius) || ObstacleJudge.blocksVillageCluster(pos, radius);
     }
 
     /** 地表只展开单层；没找到可验收的候选，仍可由多层分支规划隧道。 */
@@ -239,12 +239,12 @@ final class CoarseHeightAwarePlanner {
         var tried = acceptApproach == null ? null : new ArrayList<List<BlockPos>>(PINNED_APPROACH_CANDIDATES);
         var ban = config.corridorBan();
         boolean hasBan = ban != null && !ban.isEmpty();
-        int roadRadius = planningRoadRadius();
+        int roadRadius = ObstacleJudge.planningRoadRadius();
         // 洞身要容下净空、洞顶和上层铺面，粗搜也不能让两个路腿争用同一高度。
         int foldClearance = foldClearance();
         // 快照覆盖整个候选走廊，不能让绕坡绕出 BAND 原始查询范围后漏掉巨树。
         int margin = (int) Math.ceil(corridor.lateralLimit() + corridor.endpointPadding());
-        var trees = avoidBuildings ? planningTreeMask(level,
+        var trees = avoidBuildings ? ObstacleJudge.planningTreeMask(level,
                 Math.min(startX, goalX) - margin, Math.min(startZ, goalZ) - margin,
                 Math.max(startX, goalX) + margin, Math.max(startZ, goalZ) + margin, roadRadius) : null;
         boolean hasTrees = trees != null && !trees.isEmpty();

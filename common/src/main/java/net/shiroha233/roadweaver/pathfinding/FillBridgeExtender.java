@@ -19,7 +19,6 @@ import java.util.Set;
 import java.util.function.IntFunction;
 
 // 仍留在其它同包类里的常量与工具（包内可见）。
-import static net.shiroha233.roadweaver.pathfinding.PathSpanExtractor.*;
 
 /**
  * 填方桥跨度的补齐与延长。
@@ -165,7 +164,7 @@ public final class FillBridgeExtender {
     }
 
     private static boolean corridorResumes(int size, IntFunction<BankColumn> lookup, int from, int direction) {
-        for (int step = 1; step <= STREAMS_BRIDGE_CORRIDOR_GAP_SEGMENTS; step++) {
+        for (int step = 1; step <= PathSpanExtractor.STREAMS_BRIDGE_CORRIDOR_GAP_SEGMENTS; step++) {
             int candidate = from + direction * step;
             if (candidate < 0 || candidate >= size) return false;
             BankColumn column = lookup.apply(candidate);
@@ -188,7 +187,7 @@ public final class FillBridgeExtender {
         boolean[] special = specialSpanMask(result, centers);
         // 干洼地成桥有独立阈值，普通填方上限继续读取统一坡度预算。
 
-        int dryBridgeDepth = dryDepressionBridgeDepth();
+        int dryBridgeDepth = PathSpanExtractor.dryDepressionBridgeDepth();
         boolean[] unsafeFill = new boolean[targetY.size()];
         for (int index = 0; index < targetY.size(); index++) {
             if (special[index] || lowestFootprintSurface[index] == Integer.MAX_VALUE) continue;
@@ -250,17 +249,17 @@ public final class FillBridgeExtender {
                 maximumDepth = Math.max(maximumDepth,
                         targetY.get(candidate) - lowestFootprintSurface[candidate]);
             }
-            int widthBlocks = crossingWidthBlocks(centers, bridgeStart, bridgeEnd);
+            int widthBlocks = PathSpanExtractor.crossingWidthBlocks(centers, bridgeStart, bridgeEnd);
             int bankHeightDelta = Math.abs(targetY.get(bridgeStart) - targetY.get(bridgeEnd));
-            SpanType type = crossingTypeForWidth(widthBlocks);
+            SpanType type = PathSpanExtractor.crossingTypeForWidth(widthBlocks);
             // 深洼地或两岸高差过大时，即使水平跨度短也按桥处理，避免作为普通高填方反复被下游拒绝。
 
-            if (maximumDepth >= DRY_DEPRESSION_FORCE_BRIDGE_DEPTH
-                    || bankHeightDelta > MAX_DRY_CROSSING_ENDPOINT_DELTA) {
+            if (maximumDepth >= PathSpanExtractor.DRY_DEPRESSION_FORCE_BRIDGE_DEPTH
+                    || bankHeightDelta > PathSpanExtractor.MAX_DRY_CROSSING_ENDPOINT_DELTA) {
                 type = SpanType.BRIDGE;
             }
-            appendNormalizedWaterSpan(spans, centers, bridgeStart, bridgeEnd, type);
-            LOGGER.info("【最终纵断面的干谷跨越方案】 " + "RoadWeaver final-grade dry depression plan type={} widthBlocks={} "
+            PathSpanExtractor.appendNormalizedWaterSpan(spans, centers, bridgeStart, bridgeEnd, type);
+            PathSpanExtractor.LOGGER.info("【最终纵断面的干谷跨越方案】 " + "RoadWeaver final-grade dry depression plan type={} widthBlocks={} "
                             + "unsafeFillRange={}..{} stableRange={}..{} depth={} bankHeightDelta={}",
                     type, widthBlocks, unsafeStart, unsafeEnd, bridgeStart, bridgeEnd,
                     maximumDepth, bankHeightDelta);
@@ -272,7 +271,7 @@ public final class FillBridgeExtender {
                                              boolean[] unsafeFill,
                                              boolean[] special) {
         if (unsafeFill == null || special == null || unsafeFill.length != special.length) return -1;
-        for (int distance = 1; distance <= DRY_DEPRESSION_BANK_SEARCH_STATIONS; distance++) {
+        for (int distance = 1; distance <= PathSpanExtractor.DRY_DEPRESSION_BANK_SEARCH_STATIONS; distance++) {
             int index = start + direction * distance;
             if (index < 0 || index >= unsafeFill.length) return -1;
             if (!unsafeFill[index] && !special[index]) return index;

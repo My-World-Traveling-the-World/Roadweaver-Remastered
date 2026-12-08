@@ -4,6 +4,7 @@
  * 就只能挖穿或绕道，代价大得多。
  */
 package net.shiroha233.roadweaver.structures.precompute;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
@@ -679,6 +680,6 @@ public final class RoadsideVillagePrecomputer {
     private record WindowCandidate(int startIndex, int endIndex, int centerIndex, double score) {}
 
     private static long xzKey(net.minecraft.core.BlockPos pos) {
-        return pos == null ? Long.MIN_VALUE : ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
+        return pos == null ? Long.MIN_VALUE : CoordKeys.blockXz(pos);
     }
 }

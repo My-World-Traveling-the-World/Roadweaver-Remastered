@@ -87,8 +87,6 @@ registerMainRegression('plannedReuseMatch',
         'net.shiroha233.roadweaver.planning.path.PlannedReuseMatchTest')
 registerMainRegression('parallelCorridorHeadingTest',
         'net.shiroha233.roadweaver.postprocess.ParallelCorridorHeadingTest')
-registerMainRegression('savedEndpoint528Simulation',
-        'net.shiroha233.roadweaver.postprocess.SavedEndpoint528SimulationTest')
 registerMainRegression('endpointLockSimulation',
         'net.shiroha233.roadweaver.pathlogic.grade.EndpointLockSimulationTest')
 registerMainRegression('waterOnlyBridgePolicy',

@@ -1,5 +1,7 @@
 /* 文件职责：找端点附近的「可接入段」并把副线接上去 —— 只做几何连接。 */
 package net.shiroha233.roadweaver.postprocess;
+import net.shiroha233.roadweaver.postprocess.RoadSnapService.AnchorPlan;
+import net.shiroha233.roadweaver.postprocess.RoadSnapService.JunctionCandidate;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -11,10 +13,8 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
 
 // 仍留在 RoadSnapService 与 NetworkReuseMerger 里的常量、类型与工具。
-import static net.shiroha233.roadweaver.postprocess.RoadSnapService.*;
 
 /**
  * 端点接入：找可接入段 + 生成连接器。
@@ -43,30 +43,30 @@ final class EndpointApproachConnector {
                                                                  boolean sharedAtStart) {
         List<RoadSegmentPlacement> secondarySegments = secondary.roadSegmentList();
         List<RoadSegmentPlacement> primarySegments = primary.roadSegmentList();
-        int maxOffset = Math.min(ENDPOINT_RUN_MAX_OFFSET, secondarySegments.size() - 2);
+        int maxOffset = Math.min(RoadSnapService.ENDPOINT_RUN_MAX_OFFSET, secondarySegments.size() - 2);
         JunctionCandidate best = null;
         int bestDistance = Integer.MAX_VALUE;
         for (int offset = 0; offset <= maxOffset; offset++) {
             int secondaryIndex = sharedAtStart ? offset : secondarySegments.size() - 1 - offset;
             int adjacentIndex = sharedAtStart ? secondaryIndex + 1 : secondaryIndex - 1;
-            if (isSpecial(secondarySpecial, secondaryIndex)
-                    || isSpecial(secondarySpecial, adjacentIndex)
-                    || (!isSafeJunctionIndex(secondary, adjacentIndex)
-                    && !isIndexInSpan(secondary, adjacentIndex, SpanType.TUNNEL))) continue;
+            if (RoadSnapService.isSpecial(secondarySpecial, secondaryIndex)
+                    || RoadSnapService.isSpecial(secondarySpecial, adjacentIndex)
+                    || (!RoadSnapService.isSafeJunctionIndex(secondary, adjacentIndex)
+                    && !RoadSnapService.isIndexInSpan(secondary, adjacentIndex, SpanType.TUNNEL))) continue;
             RoadSegmentPlacement adjacent = secondarySegments.get(adjacentIndex);
             if (adjacent == null || adjacent.middlePos() == null) continue;
             for (int primaryIndex = 0; primaryIndex < primarySegments.size(); primaryIndex++) {
-                if (isSpecial(primarySpecial, primaryIndex)
-                        || (!isSafeJunctionIndex(primary, primaryIndex)
-                        && !isTunnelJunctionPair(primary, primaryIndex, secondary, adjacentIndex))) continue;
+                if (RoadSnapService.isSpecial(primarySpecial, primaryIndex)
+                        || (!RoadSnapService.isSafeJunctionIndex(primary, primaryIndex)
+                        && !RoadSnapService.isTunnelJunctionPair(primary, primaryIndex, secondary, adjacentIndex))) continue;
                 RoadSegmentPlacement candidate = primarySegments.get(primaryIndex);
                 if (candidate == null || candidate.middlePos() == null) continue;
                 BlockPos a = adjacent.middlePos();
                 BlockPos b = candidate.middlePos();
                 int distance = Math.max(Math.abs(a.getX() - b.getX()), Math.abs(a.getZ() - b.getZ()));
-                if (distance > MAX_APPROACH_CONNECTOR_DISTANCE
-                        || !gradeCompatibleAtJunction(primary, primaryIndex, secondary, adjacentIndex, distance)
-                        || (distance == 0 && !isTunnelJunctionPair(primary, primaryIndex,
+                if (distance > RoadSnapService.MAX_APPROACH_CONNECTOR_DISTANCE
+                        || !RoadSnapService.gradeCompatibleAtJunction(primary, primaryIndex, secondary, adjacentIndex, distance)
+                        || (distance == 0 && !RoadSnapService.isTunnelJunctionPair(primary, primaryIndex,
                         secondary, adjacentIndex))) {
                     continue;
                 }
@@ -90,30 +90,30 @@ final class EndpointApproachConnector {
             boolean sharedAtStart) {
         List<RoadSegmentPlacement> secondarySegments = secondary.roadSegmentList();
         List<RoadSegmentPlacement> primarySegments = primary.roadSegmentList();
-        int maxOffset = Math.min(ENDPOINT_RUN_MAX_OFFSET, secondarySegments.size() - 2);
+        int maxOffset = Math.min(RoadSnapService.ENDPOINT_RUN_MAX_OFFSET, secondarySegments.size() - 2);
         JunctionCandidate best = null;
         int bestDistance = Integer.MAX_VALUE;
         for (int offset = 0; offset <= maxOffset; offset++) {
             int secondaryIndex = sharedAtStart ? offset : secondarySegments.size() - 1 - offset;
             int adjacentIndex = sharedAtStart ? secondaryIndex + 1 : secondaryIndex - 1;
-            if (isSpecial(secondarySpecial, secondaryIndex)
-                    || isSpecial(secondarySpecial, adjacentIndex)
-                    || (!isSafeJunctionIndex(secondary, adjacentIndex)
-                    && !isTunnelBoundaryNear(secondary, adjacentIndex))) continue;
+            if (RoadSnapService.isSpecial(secondarySpecial, secondaryIndex)
+                    || RoadSnapService.isSpecial(secondarySpecial, adjacentIndex)
+                    || (!RoadSnapService.isSafeJunctionIndex(secondary, adjacentIndex)
+                    && !RoadSnapService.isTunnelBoundaryNear(secondary, adjacentIndex))) continue;
             RoadSegmentPlacement adjacent = secondarySegments.get(adjacentIndex);
             if (adjacent == null || adjacent.middlePos() == null) continue;
             for (int primaryIndex = 0; primaryIndex < primarySegments.size(); primaryIndex++) {
-                if (isSpecial(primarySpecial, primaryIndex)
-                        || !isSafeJunctionIndex(primary, primaryIndex)) continue;
+                if (RoadSnapService.isSpecial(primarySpecial, primaryIndex)
+                        || !RoadSnapService.isSafeJunctionIndex(primary, primaryIndex)) continue;
                 RoadSegmentPlacement candidate = primarySegments.get(primaryIndex);
                 if (candidate == null || candidate.middlePos() == null
-                        || !isTunnelGradeTransitionPair(primary, primaryIndex, secondary, adjacentIndex)) continue;
+                        || !RoadSnapService.isTunnelGradeTransitionPair(primary, primaryIndex, secondary, adjacentIndex)) continue;
                 BlockPos a = adjacent.middlePos();
                 BlockPos b = candidate.middlePos();
                 int distance = Math.max(Math.abs(a.getX() - b.getX()), Math.abs(a.getZ() - b.getZ()));
-                if (distance > MAX_APPROACH_CONNECTOR_DISTANCE
-                        || !gradeCompatibleAtJunction(primary, primaryIndex, secondary, adjacentIndex, distance)
-                        || (distance == 0 && !isTunnelGradeTransitionPair(primary, primaryIndex,
+                if (distance > RoadSnapService.MAX_APPROACH_CONNECTOR_DISTANCE
+                        || !RoadSnapService.gradeCompatibleAtJunction(primary, primaryIndex, secondary, adjacentIndex, distance)
+                        || (distance == 0 && !RoadSnapService.isTunnelGradeTransitionPair(primary, primaryIndex,
                         secondary, adjacentIndex))) continue;
                 if (!safeBoundary(primary, primaryIndex, secondary, adjacentIndex)) continue;
                 if (distance < bestDistance) {
@@ -135,29 +135,29 @@ final class EndpointApproachConnector {
             boolean sharedAtStart) {
         List<RoadSegmentPlacement> secondarySegments = secondary.roadSegmentList();
         List<RoadSegmentPlacement> primarySegments = primary.roadSegmentList();
-        int maxOffset = Math.min(ENDPOINT_RUN_MAX_OFFSET, secondarySegments.size() - 2);
+        int maxOffset = Math.min(RoadSnapService.ENDPOINT_RUN_MAX_OFFSET, secondarySegments.size() - 2);
         JunctionCandidate best = null;
         int bestDistance = Integer.MAX_VALUE;
         for (int offset = 0; offset <= maxOffset; offset++) {
             int secondaryIndex = sharedAtStart ? offset : secondarySegments.size() - 1 - offset;
             int adjacentIndex = sharedAtStart ? secondaryIndex + 1 : secondaryIndex - 1;
-            if (isSpecial(secondarySpecial, secondaryIndex)
-                    || isSpecial(secondarySpecial, adjacentIndex)
-                    || !isSafeJunctionIndex(secondary, adjacentIndex)) continue;
+            if (RoadSnapService.isSpecial(secondarySpecial, secondaryIndex)
+                    || RoadSnapService.isSpecial(secondarySpecial, adjacentIndex)
+                    || !RoadSnapService.isSafeJunctionIndex(secondary, adjacentIndex)) continue;
             RoadSegmentPlacement adjacent = secondarySegments.get(adjacentIndex);
             if (adjacent == null || adjacent.middlePos() == null) continue;
             for (int primaryIndex = 0; primaryIndex < primarySegments.size(); primaryIndex++) {
-                if (isSpecial(primarySpecial, primaryIndex)
-                        || !isSafeJunctionIndex(primary, primaryIndex)) continue;
+                if (RoadSnapService.isSpecial(primarySpecial, primaryIndex)
+                        || !RoadSnapService.isSafeJunctionIndex(primary, primaryIndex)) continue;
                 RoadSegmentPlacement candidate = primarySegments.get(primaryIndex);
                 if (candidate == null || candidate.middlePos() == null) continue;
                 BlockPos a = adjacent.middlePos();
                 BlockPos b = candidate.middlePos();
                 int distance = Math.max(Math.abs(a.getX() - b.getX()), Math.abs(a.getZ() - b.getZ()));
-                if (distance > MAX_APPROACH_CONNECTOR_DISTANCE) continue;
+                if (distance > RoadSnapService.MAX_APPROACH_CONNECTOR_DISTANCE) continue;
                 int height = Math.abs(targetAt(primary, primaryIndex)
                         - targetAt(secondary, adjacentIndex));
-                int allowed = Math.max(distance, MAX_TUNNEL_JUNCTION_ANCHOR_SEGMENTS);
+                int allowed = Math.max(distance, RoadSnapService.MAX_TUNNEL_JUNCTION_ANCHOR_SEGMENTS);
                 if (height > allowed || !safeBoundaryIgnoringGrade(
                         primary, primaryIndex, secondary, adjacentIndex)) continue;
                 if (distance < bestDistance) {
@@ -180,7 +180,7 @@ final class EndpointApproachConnector {
         if (distance == 0) return true;
         // 高程过渡会插入真实连接站，一两格中心偏移不要求事先已有铺面重叠。
 
-        return distance <= MAX_APPROACH_CONNECTOR_DISTANCE;
+        return distance <= RoadSnapService.MAX_APPROACH_CONNECTOR_DISTANCE;
     }
 
     static void alignSecondaryGradeToAnchor(List<Integer> targetY,
@@ -226,7 +226,7 @@ final class EndpointApproachConnector {
                 sharedAtStart ? -1 : 1, lower, transitionSegments);
         smoothGradeSide(targetY, junction,
                 sharedAtStart ? 1 : -1, lower, transitionSegments);
-        repairLocalHeightJoins(targetY);
+        NetworkReuseMerger.repairLocalHeightJoins(targetY);
     }
 
     static void smoothGradeSide(List<Integer> targetY, int start,
@@ -271,10 +271,10 @@ final class EndpointApproachConnector {
                     primary, primarySpecial, secondary, adjacentIndex, targets[secondaryIndex]);
             if (adjacentIndex >= 0 && adjacentIndex < secondary.roadSegmentList().size()
                     && primaryIndex >= 0 && primaryIndex < primary.roadSegmentList().size()
-                    && !isSpecial(secondarySpecial, secondaryIndex)
-                    && !isSpecial(secondarySpecial, adjacentIndex)
-                    && (isSafeJunctionIndex(secondary, adjacentIndex)
-                    || isTunnelJunctionPair(primary, primaryIndex, secondary, adjacentIndex))
+                    && !RoadSnapService.isSpecial(secondarySpecial, secondaryIndex)
+                    && !RoadSnapService.isSpecial(secondarySpecial, adjacentIndex)
+                    && (RoadSnapService.isSafeJunctionIndex(secondary, adjacentIndex)
+                    || RoadSnapService.isTunnelJunctionPair(primary, primaryIndex, secondary, adjacentIndex))
                     ) {
                 return new JunctionCandidate(secondaryIndex, primaryIndex);
             }
@@ -291,9 +291,9 @@ final class EndpointApproachConnector {
         if (secondary == null || secondaryIndex < 0
                 || secondaryIndex >= secondary.roadSegmentList().size()) return -1;
         if (suggestedIndex >= 0 && suggestedIndex < primary.roadSegmentList().size()
-                && !isSpecial(primarySpecial, suggestedIndex)
-                && (isSafeJunctionIndex(primary, suggestedIndex)
-                    || isTunnelJunctionPair(primary, suggestedIndex, secondary, secondaryIndex))
+                && !RoadSnapService.isSpecial(primarySpecial, suggestedIndex)
+                && (RoadSnapService.isSafeJunctionIndex(primary, suggestedIndex)
+                    || RoadSnapService.isTunnelJunctionPair(primary, suggestedIndex, secondary, secondaryIndex))
                 && safeBoundary(primary, suggestedIndex, secondary, secondaryIndex)) return suggestedIndex;
 
         BlockPos target = secondary.roadSegmentList().get(secondaryIndex).middlePos();
@@ -301,13 +301,13 @@ final class EndpointApproachConnector {
         int bestIndex = -1;
         long bestDistance = Long.MAX_VALUE;
         for (int primaryIndex = 0; primaryIndex < primary.roadSegmentList().size(); primaryIndex++) {
-            if (isSpecial(primarySpecial, primaryIndex)
-                    || (!isSafeJunctionIndex(primary, primaryIndex)
-                    && !isTunnelJunctionPair(primary, primaryIndex, secondary, secondaryIndex))) continue;
+            if (RoadSnapService.isSpecial(primarySpecial, primaryIndex)
+                    || (!RoadSnapService.isSafeJunctionIndex(primary, primaryIndex)
+                    && !RoadSnapService.isTunnelJunctionPair(primary, primaryIndex, secondary, secondaryIndex))) continue;
             RoadSegmentPlacement candidate = primary.roadSegmentList().get(primaryIndex);
             if (candidate == null || candidate.middlePos() == null
                     || !safeBoundary(primary, primaryIndex, secondary, secondaryIndex)) continue;
-            long distance = dist2XZ(target, candidate.middlePos());
+            long distance = RoadSnapService.dist2XZ(target, candidate.middlePos());
             if (distance < bestDistance) {
                 bestDistance = distance;
                 bestIndex = primaryIndex;
@@ -328,12 +328,12 @@ final class EndpointApproachConnector {
         BlockPos a = primarySegment.middlePos();
         BlockPos b = secondarySegment.middlePos();
         int centerStep = Math.max(Math.abs(a.getX() - b.getX()), Math.abs(a.getZ() - b.getZ()));
-        if (centerStep > MAX_APPROACH_CONNECTOR_DISTANCE
-                || !gradeCompatibleAtJunction(primary, primaryIndex, secondary, secondaryIndex, centerStep)) {
+        if (centerStep > RoadSnapService.MAX_APPROACH_CONNECTOR_DISTANCE
+                || !RoadSnapService.gradeCompatibleAtJunction(primary, primaryIndex, secondary, secondaryIndex, centerStep)) {
             return false;
         }
         if (centerStep == 0) {
-            return isTunnelJunctionPair(primary, primaryIndex, secondary, secondaryIndex);
+            return RoadSnapService.isTunnelJunctionPair(primary, primaryIndex, secondary, secondaryIndex);
         }
         // 直接接头须共用实际路边，附近平行路通过插值站连接，避免跨站跳接。
 
@@ -356,7 +356,7 @@ final class EndpointApproachConnector {
                                                     int destinationY,
                                                     boolean tunnelGradeTransition) {
         return appendApproachConnector(output, targetY, width, destination, destinationY,
-                tunnelGradeTransition, MAX_TUNNEL_JUNCTION_GRADE_DELTA);
+                tunnelGradeTransition, RoadSnapService.MAX_TUNNEL_JUNCTION_GRADE_DELTA);
     }
 
     static boolean appendApproachConnector(List<RoadSegmentPlacement> output,
@@ -376,23 +376,23 @@ final class EndpointApproachConnector {
         int dz = destinationPos.getZ() - origin.getZ();
         int steps = Math.max(Math.abs(dx), Math.abs(dz));
         int originY = targetY.getLast();
-        if (steps == 0 || steps > MAX_APPROACH_CONNECTOR_DISTANCE
+        if (steps == 0 || steps > RoadSnapService.MAX_APPROACH_CONNECTOR_DISTANCE
                 || (!tunnelGradeTransition && Math.abs(destinationY - originY) > steps)
                 || (tunnelGradeTransition
-                && Math.abs(destinationY - originY) > Math.max(MAX_TUNNEL_JUNCTION_GRADE_DELTA,
-                Math.min(MAX_TUNNEL_JUNCTION_ANCHOR_SEGMENTS, tunnelGradeLimit)))) return false;
+                && Math.abs(destinationY - originY) > Math.max(RoadSnapService.MAX_TUNNEL_JUNCTION_GRADE_DELTA,
+                Math.min(RoadSnapService.MAX_TUNNEL_JUNCTION_ANCHOR_SEGMENTS, tunnelGradeLimit)))) return false;
         if (steps <= RoadConstants.MAX_CENTER_STEP) return true;
 
         Set<Long> centers = new HashSet<>();
         for (RoadSegmentPlacement segment : output) {
             if (segment != null && segment.middlePos() != null) {
-                centers.add(posKey(segment.middlePos().getX(), segment.middlePos().getZ()));
+                centers.add(RoadSnapService.posKey(segment.middlePos().getX(), segment.middlePos().getZ()));
             }
         }
         for (int step = 1; step < steps; step++) {
             int x = (int) Math.round(origin.getX() + dx * (step / (double) steps));
             int z = (int) Math.round(origin.getZ() + dz * (step / (double) steps));
-            long key = posKey(x, z);
+            long key = RoadSnapService.posKey(x, z);
             if (!centers.add(key)) return false;
             int y = (int) Math.round(originY + (destinationY - originY) * (step / (double) steps));
             BlockPos center = new BlockPos(x, y, z);
@@ -436,7 +436,7 @@ final class EndpointApproachConnector {
             boolean touches = false;
             for (int dx = -1; dx <= 1 && !touches; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
-                    if (larger.contains(posKey(x + dx, z + dz))) {
+                    if (larger.contains(RoadSnapService.posKey(x + dx, z + dz))) {
                         touches = true;
                         break;
                     }
@@ -450,10 +450,10 @@ final class EndpointApproachConnector {
     static Set<Long> footprintColumns(RoadSegmentPlacement segment) {
         Set<Long> columns = new LinkedHashSet<>();
         if (segment == null || segment.middlePos() == null) return columns;
-        columns.add(posKey(segment.middlePos().getX(), segment.middlePos().getZ()));
+        columns.add(RoadSnapService.posKey(segment.middlePos().getX(), segment.middlePos().getZ()));
         if (segment.positions() != null) {
             for (BlockPos pos : segment.positions()) {
-                if (pos != null) columns.add(posKey(pos.getX(), pos.getZ()));
+                if (pos != null) columns.add(RoadSnapService.posKey(pos.getX(), pos.getZ()));
             }
         }
         return columns;
@@ -466,7 +466,7 @@ final class EndpointApproachConnector {
                                               boolean increasingTargets,
                                               boolean sharedAtStart) {
         return buildAnchorPlan(primarySegments, primaryTargetY, primarySpecial,
-                targetIndex, increasingTargets, sharedAtStart, JUNCTION_ANCHOR_SEGMENTS);
+                targetIndex, increasingTargets, sharedAtStart, RoadSnapService.JUNCTION_ANCHOR_SEGMENTS);
     }
 
     static AnchorPlan buildAnchorPlan(List<RoadSegmentPlacement> primarySegments,
@@ -493,7 +493,7 @@ final class EndpointApproachConnector {
                                               int outputStep,
                                               boolean sharedAtStart) {
         return buildAnchorPlan(primarySegments, primaryTargetY, primarySpecial,
-                targetIndex, outputStep, sharedAtStart, JUNCTION_ANCHOR_SEGMENTS);
+                targetIndex, outputStep, sharedAtStart, RoadSnapService.JUNCTION_ANCHOR_SEGMENTS);
     }
 
     static AnchorPlan buildAnchorPlan(List<RoadSegmentPlacement> primarySegments,
@@ -503,8 +503,8 @@ final class EndpointApproachConnector {
                                               int outputStep,
                                               boolean sharedAtStart,
                                               int anchorSegments) {
-        int count = Math.max(JUNCTION_ANCHOR_SEGMENTS,
-                Math.min(MAX_TUNNEL_JUNCTION_ANCHOR_SEGMENTS, anchorSegments));
+        int count = Math.max(RoadSnapService.JUNCTION_ANCHOR_SEGMENTS,
+                Math.min(RoadSnapService.MAX_TUNNEL_JUNCTION_ANCHOR_SEGMENTS, anchorSegments));
         int firstIndex = sharedAtStart
                 ? targetIndex - outputStep * (count - 1)
                 : targetIndex;
@@ -556,7 +556,7 @@ final class EndpointApproachConnector {
         for (int i = from; i <= to; i++) {
             RoadSegmentPlacement current = segments.get(i);
             if (current == null || current.middlePos() == null) return false;
-            long key = posKey(current.middlePos().getX(), current.middlePos().getZ());
+            long key = RoadSnapService.posKey(current.middlePos().getX(), current.middlePos().getZ());
             if (!centers.add(key)) return false;
             int currentY = targetY.get(i);
             if (previous != null) {
@@ -580,6 +580,6 @@ final class EndpointApproachConnector {
     }
 
     static boolean isUsable(RoadData road) {
-        return road != null && road.roadSegmentList() != null && road.roadSegmentList().size() >= MIN_RUN;
+        return road != null && road.roadSegmentList() != null && road.roadSegmentList().size() >= RoadSnapService.MIN_RUN;
     }
 }

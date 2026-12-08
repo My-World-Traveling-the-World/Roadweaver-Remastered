@@ -4,6 +4,11 @@
  * 历史上这里曾有 9 处 Class.forName 硬编码探测，是「静默失效」的重灾区。
  */
 package net.shiroha233.roadweaver.runtime;
+import net.shiroha233.roadweaver.runtime.RuntimeSignalMethods.OptionalBooleanMethod;
+import net.shiroha233.roadweaver.runtime.RuntimeSignalMethods.OptionalBooleanOneArgMethod;
+import net.shiroha233.roadweaver.runtime.RuntimeSignalMethods.OptionalIntMethod;
+import net.shiroha233.roadweaver.runtime.RuntimeSignalMethods.OptionalIntOneArgMethod;
+import net.shiroha233.roadweaver.runtime.RuntimeSignalMethods.OptionalVoidIntMethod;
 
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
@@ -13,7 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.CancellationException;
-import static net.shiroha233.roadweaver.runtime.RuntimeSignalMethods.*;
+
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;

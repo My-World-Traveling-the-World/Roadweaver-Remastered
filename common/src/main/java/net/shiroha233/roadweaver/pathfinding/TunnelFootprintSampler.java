@@ -17,7 +17,6 @@ import java.util.List;
 import java.util.Map;
 
 // 仍留在其它同包类里的常量与工具（包内可见）。
-import static net.shiroha233.roadweaver.pathfinding.PathSpanExtractor.*;
 
 /**
  * 隧道洞口与覆盖层采样。
@@ -41,7 +40,7 @@ public final class TunnelFootprintSampler {
             AccurateHeightSampler accurate,
             int buriedStart, int buriedEnd,
             SurfaceGradeLimits limits) {
-        if (buriedEnd - buriedStart + 1 < TUNNEL_RUN_MIN_LENGTH) return;
+        if (buriedEnd - buriedStart + 1 < PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) return;
 
         // 隧道包含完整引道直到最后的地表高度站，开放洞口由施工器处理，避免只保留深覆土核心而在路面与洞身间埋下断口。
 
@@ -65,9 +64,9 @@ public final class TunnelFootprintSampler {
             if (bridge[fallbackStart]) fallbackStart++;
             int fallbackEnd = Math.min(centers.size() - 1, rightMouth);
             if (bridge[fallbackEnd]) fallbackEnd--;
-            if (fallbackEnd - fallbackStart + 1 >= TUNNEL_RUN_MIN_LENGTH) {
+            if (fallbackEnd - fallbackStart + 1 >= PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) {
                 result.add(new RoadSpan(centers.get(fallbackStart), centers.get(fallbackEnd), SpanType.TUNNEL));
-                LOGGER.warn("【深挖段未找到稳定地表洞口，仍保留隧道】 " + "RoadWeaver retained deep-cut tunnel without stable surface mouths "
+                PathSpanExtractor.LOGGER.warn("【深挖段未找到稳定地表洞口，仍保留隧道】 " + "RoadWeaver retained deep-cut tunnel without stable surface mouths "
                                 + "range={}..{} buried={}..{}",
                         fallbackStart, fallbackEnd, buriedStart, buriedEnd);
             }
@@ -75,7 +74,7 @@ public final class TunnelFootprintSampler {
         }
         int tunnelStart = leftMouth;
         int tunnelEnd = rightMouth;
-        if (tunnelEnd - tunnelStart + 1 >= TUNNEL_RUN_MIN_LENGTH) {
+        if (tunnelEnd - tunnelStart + 1 >= PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) {
             result.add(new RoadSpan(centers.get(tunnelStart), centers.get(tunnelEnd), SpanType.TUNNEL));
         }
     }
@@ -126,8 +125,8 @@ public final class TunnelFootprintSampler {
                 if (start < 0) start = i;
                 runCover = Math.min(runCover, minimum[i]);
             } else if (start >= 0) {
-                if (i - start >= TUNNEL_RUN_MIN_LENGTH) {
-                    LOGGER.info("【低位剖面形成全幅采样覆土洞身候选】 [ROAD-TUNNEL-CORE] source=low_profile seg={}..{} stations={} minimumCover={} requiredCover={}",
+                if (i - start >= PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) {
+                    PathSpanExtractor.LOGGER.info("【低位剖面形成全幅采样覆土洞身候选】 [ROAD-TUNNEL-CORE] source=low_profile seg={}..{} stations={} minimumCover={} requiredCover={}",
                             start, i - 1, i - start, runCover, cover);
                     appendTunnelWithSurfaceMouths(result, segments, centers, targetY, blocked,
                             samples, accurate, start, i - 1, limits);

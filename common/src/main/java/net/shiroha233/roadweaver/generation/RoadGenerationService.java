@@ -1,5 +1,6 @@
 /* 文件职责：调度道路生成任务并维护规划路径缓存生命周期。 */
 package net.shiroha233.roadweaver.generation;
+import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,7 +29,6 @@ import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileCac
 import net.shiroha233.roadweaver.pathlogic.core.Road;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.ConnectionTopologyReconciler;
 import net.shiroha233.roadweaver.planning.PlanningBoundsOps;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
@@ -43,9 +43,6 @@ import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-import static net.shiroha233.roadweaver.generation.RoadTaskExecutor.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 
 /** 调度运行期道路生成并维护在途任务与规划路径生命周期。 */
 public final class RoadGenerationService {
@@ -127,7 +124,7 @@ public final class RoadGenerationService {
         runtimePausedForDimension = false;
         PlannedPathCache.clearAll();
         CoarseTerrainTileCache.clearAll();
-        clearAll();
+        WorldgenAvoidance.clearAll();
         RoadPlanningReadinessIndex.clearRuntime();
         ConnectionDeletionService.clearRuntime();
         RoadPathCalculator.clearRuntimeHints();
@@ -172,7 +169,7 @@ public final class RoadGenerationService {
         PlanningBoundsOps.resetAll();
         PlannedPathCache.clearAll();
         CoarseTerrainTileCache.clearAll();
-        clearAll();
+        WorldgenAvoidance.clearAll();
         RoadPlanningReadinessIndex.clearRuntime();
         ConnectionDeletionService.clearRuntime();
         RoadPathCalculator.clearRuntimeHints();
@@ -230,7 +227,7 @@ public final class RoadGenerationService {
     // ==================== 生成与持久化编排：失败和副作用由各入口契约区分 ====================
 
     public static boolean generateTask(ServerLevel level, StructureConnection conn) {
-        return generateConfiguredAttempt(level, conn, true).outcome().success();
+        return RoadTaskExecutor.generateConfiguredAttempt(level, conn, true).outcome().success();
     }
 
     /** 返回有效连接及道路供调用方持久化；失败后仍可尝试已有路短接，不应把禁用的拓扑换点描述为默认必走。 */
@@ -240,7 +237,7 @@ public final class RoadGenerationService {
 
     /** 自动运行期和闲时共用完整结果，保留实际接入连接及候补边。 */
     static GenerationAttempt generateRuntimeAttempt(ServerLevel level, StructureConnection conn) {
-        GenerationAttempt attempt = generateConfiguredAttempt(level, conn, true);
+        GenerationAttempt attempt = RoadTaskExecutor.generateConfiguredAttempt(level, conn, true);
         if (attempt.outcome().success()) {
             return attempt;
         }
@@ -250,7 +247,7 @@ public final class RoadGenerationService {
         // 但它们两端距最近已有道路只有 0 / 16.6 / 49.2 / 55.0 / 64.3 格（只有一条终点在 872 格外）。
         // 也就是说路早就修到旁边了 —— 缺的不是「可行路线」，而是「允许它接进现有路网」。
         // 改接只缩短候选，仍须完整生成与校验；失败保留原始失败结果。
-        GenerationAttempt attached = tryAttachAndRegenerate(level, conn, true);
+        GenerationAttempt attached = RoadTaskExecutor.tryAttachAndRegenerate(level, conn, true);
         if (attached != null) {
             return attached;
         }
@@ -360,19 +357,11 @@ public final class RoadGenerationService {
                     return new InitialGenerationResult(InitialTaskResult.FAILED, null, conn);
                 }
             }
-            GenerationOutcome outcome = generateTaskInternal(level, conn, false, safeStep);
+            GenerationOutcome outcome = RoadTaskExecutor.generateTaskInternal(level, conn, false, safeStep);
 
         if (!outcome.success() && localOnly) {
-            // 0.9.085：这才是**真正会被执行**的失败兜底路径。
-            //
-            // 开局失败连接也需要进入已有道路接入流程。
-            // 精度档位 → 局部修复波次；而 0.9.082 把接入逻辑加在了
-            // generateInitialRoad() 里 —— 那个方法与 submitAndCollect() 一起
-            // **零调用点**（全仓检索只有定义），于是接入一次都没执行过。
-            //
-            // localOnly=true 只出现在「局部修复波次」，是最后一道；
-            // 此前的档位重试不接，避免过早把路接到还不完整的路网上。
-            GenerationAttempt attached = tryAttachAndRegenerate(level, conn, false);
+            // 最后一轮局部修复失败后尝试接入既有道路，此时首轮网络已经形成。
+            GenerationAttempt attached = RoadTaskExecutor.tryAttachAndRegenerate(level, conn, false);
             if (attached != null) {
                 return new InitialGenerationResult(InitialTaskResult.COMPLETED,
                         attached.outcome().road(), attached.connection());
@@ -611,24 +600,7 @@ public final class RoadGenerationService {
         }
     }
 
-    /**
-     * 优先模式的并发上限（★ 2026-09-26 修 W-5）。
-     *
-     * <h2>原来错在哪</h2>
-     * 0.8.397 写的是 {@code Math.max(2, ThreadPoolManager.maxRuntimeRoadThreads())}
-     * （通常 12）—— 两个问题：
-     * <ol>
-     *   <li><b>写死挡位</b>，绕过 {@code recommendedRoadWorkerThreads()} 的全部自适应
-     *       （游玩压 2、界面压 2、Chunky 压 8）⇒ 触碰红线 2 的精神</li>
-     *   <li><b>实际落空</b>：{@code tryAcquireRuntimeSlot()} 受
-     *       {@code RUNTIME_SLOTS} 封顶，而它 ≤ {@code maxConcurrentGenerations}
-     *       （默认 3）⇒ 写 12 实际只拿到 3（WorkBuddy W-5）</li>
-     * </ol>
-     *
-     * <p>现在：配置 {@code playerRoutePriorityMaxThreads}
-     * —— {@code 0}=auto（沿用 {@code maxConcurrentGenerations}）；
-     * {@code >0} 时既作为上限、又**同步抬高 slot 水位**让它真正生效。</p>
-     */
+    /** 显式优先并发同时提高许可水位；自动值沿用普通容量并保证至少两个工作线程。 */
     static int playerRoutePriorityLimit() {
         try {
             var cfg = ConfigService.get();
@@ -647,28 +619,7 @@ public final class RoadGenerationService {
         }
     }
 
-    /**
-     * 统计「还有多少条**手绘路线**的连接待施工」（★ 任务 C，2026-09-26 修 W-1/I-1）。
-     *
-     * <h2>★ 为什么改走 provider 口径（原实现是死锁）</h2>
-     * 原实现遍历调度队列 {@code QUEUE}，但 **QUEUE 只在
-     * {@code pauseScheduling() == false} 时才由 {@link #refreshQueue} 填充**，
-     * 而本方法的结果又决定是否豁免暂停 —— 于是死锁：
-     * <pre>
-     *   玩家点施工（确认框是 Screen）⇒ isScreenPauseActive() 真
-     *     ⇒ pauseScheduling() 真 ⇒ tick 在 refreshQueue 之前就 return
-     *     ⇒ QUEUE 永远空 ⇒ 本方法返回 0 ⇒ 不豁免 ⇒ 循环
-     * </pre>
-     * 即「**开着地图盯进度**」恰恰是让施工不动的操作（WorkBuddy W-1）。
-     *
-     * <p>现在改用 {@link RouteBuildProgress#countActivePlayerRouteConnections}
-     * —— 它查的是连接表（`WorldDataProvider`）这个**真源**，
-     * 与暂停状态完全无关；且天然包含 {@code GENERATING}（已出队、在建）的连接，
-     * 正好补上原 javadoc 承诺却从未实现的「把正在施工的也算进去」（W-3）。</p>
-     *
-     * <p>同时消解第三个问题：10 分钟上限不再被「最后一条连接出队后计数归零」
-     * 意外重置（续杯）。</p>
-     */
+    /** 从连接表统计排队及生成中的手绘连接，暂停调度时仍可确定优先模式。 */
     static int countPendingPlayerRouteConnections(ServerLevel level) {
         return net.shiroha233.roadweaver.route.RouteBuildProgress
                 .countActivePlayerRouteConnections(level);

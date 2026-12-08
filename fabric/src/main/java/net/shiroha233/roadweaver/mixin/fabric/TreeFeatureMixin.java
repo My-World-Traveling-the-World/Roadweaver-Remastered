@@ -1,4 +1,4 @@
-/* 文件职责：在路面上阻止原版树木生成（同上模式：命中路面直接返回 false）。 */
+/* 文件职责：原版树木起点命中道路占地时取消本次生成。 */
 package net.shiroha233.roadweaver.mixin.fabric;
 
 import net.minecraft.world.level.levelgen.feature.TreeFeature;
@@ -23,6 +23,8 @@ public class TreeFeatureMixin {
             if (RoadPositionQuery.isOnRoad(ctx.level(), ctx.origin())) {
                 cir.setReturnValue(false);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable failure) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
+        }
     }
 }

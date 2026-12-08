@@ -8,6 +8,6 @@ public record AccurateHeightSample(int worldSurfaceWg,
                                    int oceanFloorWg,
                                    int motionBlockingNoLeaves) {
     public static long key(int blockX, int blockZ) {
-        return ((long) blockX << 32) | (blockZ & 0xFFFFFFFFL);
+        return net.shiroha233.roadweaver.core.model.CoordKeys.blockXz(blockX, blockZ);
     }
 }

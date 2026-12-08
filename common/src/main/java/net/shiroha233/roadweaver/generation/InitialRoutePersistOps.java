@@ -1,5 +1,6 @@
 /* 文件职责：初始路线的落盘与失败记账 —— 持久化批次、记录失败、处理最终路段。 */
 package net.shiroha233.roadweaver.generation;
+import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -43,9 +44,6 @@ import net.shiroha233.roadweaver.structures.precompute.RoadsideStructurePrecompu
 import net.shiroha233.roadweaver.structures.precompute.RoadsideVillagePrecomputer;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
-import static net.shiroha233.roadweaver.generation.InitialPlanLifecycleOps.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
-
 /** 组织开局道路的最终发布、状态回写与施工通知。 */
 public final class InitialRoutePersistOps {
     public static void recordInitialRouteFailure(
@@ -81,7 +79,7 @@ public final class InitialRoutePersistOps {
         for (var result : batch.results().values()) {
             // 开局恢复也可能拿到手绘连接。先用仍带 Y 的连接确认来源，合并后才能用所有者追踪。
             if (result.road() != null && RoadGenerationService.isPlayerRouteSafe(level, result.effectiveConnection())) {
-                playerOwners.add(ownerKey(result.road()));
+                playerOwners.add(InitialPlanLifecycleOps.ownerKey(result.road()));
             }
         }
         // 开局最后的合并精修与定稿临时借用开局线程预算，结束后恢复运行期配置。
@@ -106,7 +104,7 @@ public final class InitialRoutePersistOps {
         Map<PlannedPathKey, RoadData> originalsByEdge = new HashMap<>();
         for (RoadData road : roads) {
             if (road != null && road.hasOwnerPair()) {
-                originalsByEdge.put(ownerKey(road), road);
+                originalsByEdge.put(InitialPlanLifecycleOps.ownerKey(road), road);
             }
         }
         // 候补已由调用方决定，成功道路先在内存形成最终路网，再统一保存。
@@ -164,7 +162,7 @@ public final class InitialRoutePersistOps {
                 long roadStartedAt = System.nanoTime();
                 try {
                     FinalRoadWork work = processFinalRoad(level, finalConnectedRoad, originalsByEdge, StreamsReflowingCompat.openSession(level),
-                            refinedRoadFingerprints, !playerOwners.contains(ownerKey(finalConnectedRoad)));
+                            refinedRoadFingerprints, !playerOwners.contains(InitialPlanLifecycleOps.ownerKey(finalConnectedRoad)));
                     if (work.road() != null && work.road() != finalConnectedRoad) {
                         finalRoadChanged.incrementAndGet();
                     }
@@ -188,7 +186,7 @@ public final class InitialRoutePersistOps {
         NetworkJunctionDependencies.restoreIndependentRoads(roadsToPersist, mergeBatch.dependencies(), original -> {
             try {
                 return processFinalRoad(level, original, originalsByEdge, StreamsReflowingCompat.openSession(level),
-                        Set.of(), !playerOwners.contains(ownerKey(original))).road();
+                        Set.of(), !playerOwners.contains(InitialPlanLifecycleOps.ownerKey(original))).road();
             } catch (RuntimeException failure) {
                 TaskFailures.rethrowIfCancelledOrFatal(failure);
                 InitialGenManager.LOGGER.error("【主路变化后独立原路定稿失败】 owners={}->{}", original.ownerA2dKey(), original.ownerB2dKey(), failure);
@@ -208,7 +206,7 @@ public final class InitialRoutePersistOps {
         var rejectedAttachments = InitialNetworkAttachment.discardAlternatives(roadsToPersist, attachments,
                 fingerprint -> RoadShardStorage.loadByFingerprint(level, fingerprint));
         if (!rejectedAttachments.isEmpty()) {
-            roadsToPersist.removeIf(road -> rejectedAttachments.contains(ownerKey(road)));
+            roadsToPersist.removeIf(road -> rejectedAttachments.contains(InitialPlanLifecycleOps.ownerKey(road)));
             persistedEdges.removeAll(rejectedAttachments);
             protectedEdges.removeAll(rejectedAttachments);
         }
@@ -219,8 +217,8 @@ public final class InitialRoutePersistOps {
         persistedEdges.clear();
         protectedEdges.clear();
         for (RoadData road : roadsToPersist) {
-            persistedEdges.add(ownerKey(road));
-            if (road.hasProtectedGap()) protectedEdges.add(ownerKey(road));
+            persistedEdges.add(InitialPlanLifecycleOps.ownerKey(road));
+            if (road.hasProtectedGap()) protectedEdges.add(InitialPlanLifecycleOps.ownerKey(road));
         }
         // 停服时存储会拒绝交付，不能把只通过几何验收的边报告成已落盘。
         if (!roadsToPersist.isEmpty() && constructionChunks.isEmpty())
@@ -250,7 +248,7 @@ public final class InitialRoutePersistOps {
     private static void preparePublishedRoadside(ServerLevel level, RoadData road) {
         var cache = new TerrainSamplingCache();
         try {
-            markRoadCorridorPrepared(road.roadSegmentList());
+            WorldgenAvoidance.markRoadCorridorPrepared(road.roadSegmentList());
             RandomSource random = RandomSource.create(level.getSeed()
                     ^ RoadShardStorage.computeFingerprint(road));
             long roadsideStructuresStartedAt = System.nanoTime();
@@ -290,7 +288,7 @@ public final class InitialRoutePersistOps {
                     RoadData road = connected.get(index);
                     InitialGenManager.LOGGER.error("【单路最终处理失败，其余成功道路继续落盘】 [ROAD-FINAL-FAILED] owners={}->{}",
                             road.ownerA2dKey(), road.ownerB2dKey(), cause);
-                    results.add(new FinalRoadWork(ownerKey(road), null));
+                    results.add(new FinalRoadWork(InitialPlanLifecycleOps.ownerKey(road), null));
                 }
                 InitialGenerationProgressTracker.recordFinalRoadDone(index + 1);
             }
@@ -341,7 +339,7 @@ public final class InitialRoutePersistOps {
         for (var road : roads) {
             if (road == null) continue;
             // 两个备选都走终验。先隔离它们，才能防止未发布的路线被其它道路当作主路。
-            if (road.hasOwnerPair() && provisionalEdges.contains(ownerKey(road))) alternatives.add(road);
+            if (road.hasOwnerPair() && provisionalEdges.contains(InitialPlanLifecycleOps.ownerKey(road))) alternatives.add(road);
             else network.add(road);
         }
         return new MergeInputs(network, alternatives);
@@ -412,7 +410,7 @@ public final class InitialRoutePersistOps {
         try {
             RoadData road = RoadDataValidator.normalizeDuplicateJunctions(connectedRoad);
                 // 原路已经通过正式验收。合并结果与自身相同只证明去重没有修改，不能免掉复验。
-                RoadData original = originalsByEdge.get(ownerKey(connectedRoad));
+                RoadData original = originalsByEdge.get(InitialPlanLifecycleOps.ownerKey(connectedRoad));
                 boolean alreadyRefined = road == connectedRoad && refinedRoadFingerprints.contains(
                         RoadShardStorage.computeFingerprint(connectedRoad));
                 if (road != null && road.hasOwnerPair() && road != original && !alreadyRefined) {
@@ -462,7 +460,7 @@ public final class InitialRoutePersistOps {
                     InitialGenManager.LOGGER.warn("【路线被过滤：最终道路数据无效】 " + "RoadWeaver route filtered: reason=invalid_finalized_initial_road:{} owners={} -> {}",
                             validation.reason(), road == null ? "null" : road.ownerA2dKey(),
                             road == null ? "null" : road.ownerB2dKey());
-                    return new FinalRoadWork(ownerKey(connectedRoad), null);
+                    return new FinalRoadWork(InitialPlanLifecycleOps.ownerKey(connectedRoad), null);
                 }
                 FinalRoadWaterValidator.ValidationResult waterValidation =
                         road == original ? FinalRoadWaterValidator.ValidationResult.success()
@@ -504,7 +502,7 @@ public final class InitialRoutePersistOps {
                                     collision == null ? null : collision.source());
                             InitialGenManager.LOGGER.warn("【路线被过滤：最终道路入水】 " + "RoadWeaver route filtered: reason=finalized_initial_road_in_water:{} owners={} -> {}",
                                     waterValidation.reason(), road.ownerA2dKey(), road.ownerB2dKey());
-                            return new FinalRoadWork(ownerKey(connectedRoad), null);
+                            return new FinalRoadWork(InitialPlanLifecycleOps.ownerKey(connectedRoad), null);
                         }
                     }
                 }
@@ -542,7 +540,7 @@ public final class InitialRoutePersistOps {
                             road.ownerA2dKey(), road.ownerB2dKey(), structureValidation.collision());
                     InitialGenManager.LOGGER.warn("【路线被过滤：施工体积与保护区域相交】 " + "RoadWeaver route filtered: reason=initial_construction_volume_intersection:{} owners={} -> {}",
                             structureValidation.reason(), road.ownerA2dKey(), road.ownerB2dKey());
-                    return new FinalRoadWork(ownerKey(connectedRoad), null);
+                    return new FinalRoadWork(InitialPlanLifecycleOps.ownerKey(connectedRoad), null);
                 }
                 // 开局合并可能重写跨度，自动改写等终态路口通过验收后进行。
                 var appearance = ConfigService.get().roadAppearance();
@@ -561,12 +559,12 @@ public final class InitialRoutePersistOps {
                         if (!originalValidation.valid()) {
                             InitialGenManager.LOGGER.warn("【最终发布没有可用候选，交回规划】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{}",
                                     connectedRoad.ownerA2dKey(), connectedRoad.ownerB2dKey());
-                            return new FinalRoadWork(ownerKey(connectedRoad), null);
+                            return new FinalRoadWork(InitialPlanLifecycleOps.ownerKey(connectedRoad), null);
                         }
                         road = original;
                     }
                 }
-            return new FinalRoadWork(ownerKey(road), road);
+            return new FinalRoadWork(InitialPlanLifecycleOps.ownerKey(road), road);
         } finally {
             roadsideCache.clear();
             DetailedRoadGenerationStats.logRouteTiming();

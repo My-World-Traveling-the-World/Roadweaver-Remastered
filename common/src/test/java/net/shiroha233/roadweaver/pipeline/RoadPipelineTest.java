@@ -6,7 +6,6 @@ import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import net.shiroha233.roadweaver.band.BandResult.Point;
-import net.shiroha233.roadweaver.band.ElasticBandSolver;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
 import net.shiroha233.roadweaver.metric.GridTerrainField;
 import net.shiroha233.roadweaver.metric.ObstacleField;
@@ -264,7 +263,7 @@ class RoadPipelineTest {
     @Test
     void 同一采样格的不同节点仍有两个真实端点() {
         var metric = FinslerMetric.of(flatStep8(), ObstacleField.NONE);
-        var plan = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(metric), 
+        var plan = net.shiroha233.roadweaver.pipeline.OfflineRoadPipeline.run(new RoadPipeline(metric),
                 List.of(new RoadNode("a", 6, 8), new RoadNode("b", 8, 10)));
         assertEquals(1, plan.edgeCount());
         assertEquals(List.of(new Point(6, 8),

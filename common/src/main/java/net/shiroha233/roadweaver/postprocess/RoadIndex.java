@@ -11,8 +11,6 @@ import java.util.List;
 import java.util.Map;
 
 // 仍留在 RoadSnapService 里的常量与工具（包内可见）。
-import static net.shiroha233.roadweaver.postprocess.RoadSnapService.*;
-import static net.shiroha233.roadweaver.postprocess.JunctionTrimOps.*;
 
 /**
  * 既有路网的索引。
@@ -36,7 +34,7 @@ class RoadIndex {
         Map<Long, Integer> indices = new HashMap<>(Math.max(16, segmentCount * 2));
         for (int i = 0; i < segmentCount; i++) {
             RoadSegmentPlacement segment = segments.get(i);
-            if (segment != null && segment.middlePos() != null) indices.put(xzKey(segment.middlePos()), i);
+            if (segment != null && segment.middlePos() != null) indices.put(RoadSnapService.xzKey(segment.middlePos()), i);
         }
         this.xzToIndex = indices;
     }
@@ -49,8 +47,8 @@ class RoadIndex {
         for (RoadSpan span : spans) {
             if (span == null || span.type() != type) continue;
             if (span.start() == null || span.end() == null) continue;
-            Integer start = xzToIndex.get(xzKey(span.start()));
-            Integer end = xzToIndex.get(xzKey(span.end()));
+            Integer start = xzToIndex.get(RoadSnapService.xzKey(span.start()));
+            Integer end = xzToIndex.get(RoadSnapService.xzKey(span.end()));
             if (start == null || end == null) continue;
             for (int i = Math.min(start, end); i <= Math.max(start, end); i++) mask[i] = true;
         }

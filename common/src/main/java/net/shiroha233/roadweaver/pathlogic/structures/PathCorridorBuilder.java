@@ -27,7 +27,6 @@ import java.util.Set;
 import java.util.function.BiPredicate;
 
 // 仍留在避让服务里的常量与工具（包内可见），静态导入后方法体不用改 —— 纯搬迁。
-import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
 
 /**
  * 避让走廊构建器。
@@ -55,7 +54,7 @@ public final class PathCorridorBuilder {
             Map<StructureConnection, List<BlockPos>> paths,
             boolean onlyUncoveredChunks) {
         Map<RouteKey, PathCorridorPlan> result = new LinkedHashMap<>();
-        int reachChunks = STRUCTURE_START_REACH_CHUNKS + PATH_CORRIDOR_MARGIN_CHUNKS;
+        int reachChunks = StructureAvoidanceService.STRUCTURE_START_REACH_CHUNKS + StructureAvoidanceService.PATH_CORRIDOR_MARGIN_CHUNKS;
         int reachSquared = reachChunks * reachChunks;
         for (Map.Entry<StructureConnection, List<BlockPos>> entry : paths.entrySet()) {
             StructureConnection connection = entry.getKey();
@@ -78,7 +77,7 @@ public final class PathCorridorBuilder {
             }
             if (pathChunks.isEmpty()) continue;
 
-            RouteKey routeKey = routeKey(level, connection);
+            RouteKey routeKey = StructureAvoidanceService.routeKey(level, connection);
             PlanningSnapshot previousSnapshot = onlyUncoveredChunks
                     ? StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(routeKey)
                     : null;
@@ -143,8 +142,8 @@ public final class PathCorridorBuilder {
                 requiredTiles.add(new ObstacleTileKey(
                         level.dimension().location().toString(),
                         level.getSeed(),
-                        Math.floorDiv(chunk.x, AVOIDANCE_PREDICTION_TILE_CHUNKS),
-                        Math.floorDiv(chunk.z, AVOIDANCE_PREDICTION_TILE_CHUNKS)));
+                        Math.floorDiv(chunk.x, StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS),
+                        Math.floorDiv(chunk.z, StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS)));
             }
         }
 
@@ -158,21 +157,21 @@ public final class PathCorridorBuilder {
             List<StructurePredictor.AvoidanceStructureCandidate> tileCandidates =
                     StructureAvoidanceCache.OBSTACLE_TILE_CANDIDATES.get(tileKey);
             if (tileCandidates == null) {
-                int tileMinChunkX = tileKey.tileX() * AVOIDANCE_PREDICTION_TILE_CHUNKS;
-                int tileMinChunkZ = tileKey.tileZ() * AVOIDANCE_PREDICTION_TILE_CHUNKS;
+                int tileMinChunkX = tileKey.tileX() * StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS;
+                int tileMinChunkZ = tileKey.tileZ() * StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS;
                 tileCandidates = List.copyOf(StructurePredictor.predictAvoidanceStructuresInRect(
                         level,
                         tileMinChunkX,
                         tileMinChunkZ,
-                        tileMinChunkX + AVOIDANCE_PREDICTION_TILE_CHUNKS - 1,
-                        tileMinChunkZ + AVOIDANCE_PREDICTION_TILE_CHUNKS - 1));
-                List<StructurePredictor.AvoidanceStructureCandidate> existing = putIfAbsentBounded(
+                        tileMinChunkX + StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS - 1,
+                        tileMinChunkZ + StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS - 1));
+                List<StructurePredictor.AvoidanceStructureCandidate> existing = StructureAvoidanceService.putIfAbsentBounded(
                         StructureAvoidanceCache.OBSTACLE_TILE_CANDIDATES, StructureAvoidanceCache.OBSTACLE_TILE_ORDER, tileKey, tileCandidates,
-                        OBSTACLE_TILE_CACHE_CAPACITY);
+                        StructureAvoidanceService.OBSTACLE_TILE_CACHE_CAPACITY);
                 if (existing == null) {
                     StructureAvoidanceDiagnostics.OBSTACLE_PREDICTION_TILES.incrementAndGet();
                     StructureAvoidanceDiagnostics.OBSTACLE_PREDICTION_CHUNKS.addAndGet(
-                            (long) AVOIDANCE_PREDICTION_TILE_CHUNKS * AVOIDANCE_PREDICTION_TILE_CHUNKS);
+                            (long) StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS * StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS);
                     StructureAvoidanceDiagnostics.OBSTACLE_CANDIDATES.addAndGet(tileCandidates.size());
                 } else {
                     tileCandidates = existing;
@@ -195,8 +194,8 @@ public final class PathCorridorBuilder {
                 routeTiles.add(new ObstacleTileKey(
                         level.dimension().location().toString(),
                         level.getSeed(),
-                        Math.floorDiv(chunk.x, AVOIDANCE_PREDICTION_TILE_CHUNKS),
-                        Math.floorDiv(chunk.z, AVOIDANCE_PREDICTION_TILE_CHUNKS)));
+                        Math.floorDiv(chunk.x, StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS),
+                        Math.floorDiv(chunk.z, StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS)));
             }
             for (ObstacleTileKey tileKey : routeTiles) {
                 List<StructurePredictor.AvoidanceStructureCandidate> tileCandidates =
@@ -230,7 +229,7 @@ public final class PathCorridorBuilder {
                 .map(entry -> entry.getKey() + "=" + entry.getValue())
                 .reduce((left, right) -> left + "," + right)
                 .orElse("none");
-        LOGGER.info("【路径结构走廊预测范围】 " + "RoadWeaver corridor prediction scope: routes={} pathChunks={} candidateChunks={} predictionTiles={} predictedCandidates={} topSets={}",
+        StructureAvoidanceService.LOGGER.info("【路径结构走廊预测范围】 " + "RoadWeaver corridor prediction scope: routes={} pathChunks={} candidateChunks={} predictionTiles={} predictedCandidates={} topSets={}",
                 corridors.size(), pathChunks, candidateChunks, requiredTiles.size(), predictedCandidates, topSets);
         return result;
     }
@@ -265,7 +264,7 @@ public final class PathCorridorBuilder {
     /** 按走廊折线段距离判定覆盖，避免仅查离散节点漏掉边中区域。 */
     static boolean withinCorridorPath(BlockPos pos, List<BlockPos> corridorPath) {
         if (pos == null || corridorPath == null || corridorPath.isEmpty()) return false;
-        long reachSquared = (long) PLANNING_CORRIDOR_RADIUS * PLANNING_CORRIDOR_RADIUS;
+        long reachSquared = (long) StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS * StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS;
         BlockPos previous = null;
         for (BlockPos point : corridorPath) {
             if (point == null) continue;
@@ -273,7 +272,7 @@ public final class PathCorridorBuilder {
                 previous = point;
                 continue;
             }
-            if (distanceSquaredToSegment(pos.getX(), pos.getZ(), previous, point) <= reachSquared) {
+            if (StructureAvoidanceService.distanceSquaredToSegment(pos.getX(), pos.getZ(), previous, point) <= reachSquared) {
                 return true;
             }
             previous = point;
@@ -284,22 +283,22 @@ public final class PathCorridorBuilder {
     static Map<RouteKey, List<StructurePredictor.AvoidanceStructureCandidate>> predictObstacleCandidates(
             ServerLevel level, Collection<StructureConnection> connections, boolean trackInitialProgress) {
         Map<RouteKey, List<StructurePredictor.AvoidanceStructureCandidate>> result = new HashMap<>();
-        int reachBlocks = PLANNING_CORRIDOR_RADIUS + STRUCTURE_START_REACH_CHUNKS * 16;
+        int reachBlocks = StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS + StructureAvoidanceService.STRUCTURE_START_REACH_CHUNKS * 16;
         long reachSquared = (long) reachBlocks * reachBlocks;
         Map<RouteKey, RoutePredictionBounds> routeBounds = new LinkedHashMap<>();
         Set<ObstacleTileKey> requiredTiles = new LinkedHashSet<>();
         for (StructureConnection connection : connections) {
             if (connection == null) continue;
-            RouteKey routeKey = routeKey(level, connection);
+            RouteKey routeKey = StructureAvoidanceService.routeKey(level, connection);
             if (StructureAvoidanceCache.PLANNING_SNAPSHOTS.containsKey(routeKey)) continue;
             int minChunkX = Math.floorDiv(Math.min(connection.from().getX(), connection.to().getX()) - reachBlocks, 16);
             int maxChunkX = Math.floorDiv(Math.max(connection.from().getX(), connection.to().getX()) + reachBlocks, 16);
             int minChunkZ = Math.floorDiv(Math.min(connection.from().getZ(), connection.to().getZ()) - reachBlocks, 16);
             int maxChunkZ = Math.floorDiv(Math.max(connection.from().getZ(), connection.to().getZ()) + reachBlocks, 16);
-            int minTileX = Math.floorDiv(minChunkX, AVOIDANCE_PREDICTION_TILE_CHUNKS);
-            int maxTileX = Math.floorDiv(maxChunkX, AVOIDANCE_PREDICTION_TILE_CHUNKS);
-            int minTileZ = Math.floorDiv(minChunkZ, AVOIDANCE_PREDICTION_TILE_CHUNKS);
-            int maxTileZ = Math.floorDiv(maxChunkZ, AVOIDANCE_PREDICTION_TILE_CHUNKS);
+            int minTileX = Math.floorDiv(minChunkX, StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS);
+            int maxTileX = Math.floorDiv(maxChunkX, StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS);
+            int minTileZ = Math.floorDiv(minChunkZ, StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS);
+            int maxTileZ = Math.floorDiv(maxChunkZ, StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS);
 
             RoutePredictionBounds bounds = new RoutePredictionBounds(
                     connection, minChunkX, maxChunkX, minChunkZ, maxChunkZ,
@@ -322,19 +321,19 @@ public final class PathCorridorBuilder {
             List<StructurePredictor.AvoidanceStructureCandidate> tileCandidates =
                     StructureAvoidanceCache.OBSTACLE_TILE_CANDIDATES.get(tileKey);
             if (tileCandidates == null) {
-                int tileMinChunkX = tileKey.tileX() * AVOIDANCE_PREDICTION_TILE_CHUNKS;
-                int tileMinChunkZ = tileKey.tileZ() * AVOIDANCE_PREDICTION_TILE_CHUNKS;
-                int tileMaxChunkX = tileMinChunkX + AVOIDANCE_PREDICTION_TILE_CHUNKS - 1;
-                int tileMaxChunkZ = tileMinChunkZ + AVOIDANCE_PREDICTION_TILE_CHUNKS - 1;
+                int tileMinChunkX = tileKey.tileX() * StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS;
+                int tileMinChunkZ = tileKey.tileZ() * StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS;
+                int tileMaxChunkX = tileMinChunkX + StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS - 1;
+                int tileMaxChunkZ = tileMinChunkZ + StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS - 1;
                 tileCandidates = List.copyOf(StructurePredictor.predictAvoidanceStructuresInRect(
                         level, tileMinChunkX, tileMinChunkZ, tileMaxChunkX, tileMaxChunkZ));
-                List<StructurePredictor.AvoidanceStructureCandidate> existing = putIfAbsentBounded(
+                List<StructurePredictor.AvoidanceStructureCandidate> existing = StructureAvoidanceService.putIfAbsentBounded(
                         StructureAvoidanceCache.OBSTACLE_TILE_CANDIDATES, StructureAvoidanceCache.OBSTACLE_TILE_ORDER, tileKey, tileCandidates,
-                        OBSTACLE_TILE_CACHE_CAPACITY);
+                        StructureAvoidanceService.OBSTACLE_TILE_CACHE_CAPACITY);
                 if (existing == null) {
                     StructureAvoidanceDiagnostics.OBSTACLE_PREDICTION_TILES.incrementAndGet();
                     StructureAvoidanceDiagnostics.OBSTACLE_PREDICTION_CHUNKS.addAndGet(
-                            (long) AVOIDANCE_PREDICTION_TILE_CHUNKS * AVOIDANCE_PREDICTION_TILE_CHUNKS);
+                            (long) StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS * StructureAvoidanceService.AVOIDANCE_PREDICTION_TILE_CHUNKS);
                     StructureAvoidanceDiagnostics.OBSTACLE_CANDIDATES.addAndGet(tileCandidates.size());
                 } else {
                     tileCandidates = existing;
@@ -374,10 +373,10 @@ public final class PathCorridorBuilder {
                                                                   StructureConnection connection,
                                                                   StructureFileStorage.StructureSnapshot storageSnapshot,
                                                                   List<StructurePredictor.AvoidanceStructureCandidate> obstacleCandidates) {
-        int minX = Math.min(connection.from().getX(), connection.to().getX()) - PLANNING_CORRIDOR_RADIUS;
-        int maxX = Math.max(connection.from().getX(), connection.to().getX()) + PLANNING_CORRIDOR_RADIUS;
-        int minZ = Math.min(connection.from().getZ(), connection.to().getZ()) - PLANNING_CORRIDOR_RADIUS;
-        int maxZ = Math.max(connection.from().getZ(), connection.to().getZ()) + PLANNING_CORRIDOR_RADIUS;
+        int minX = Math.min(connection.from().getX(), connection.to().getX()) - StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS;
+        int maxX = Math.max(connection.from().getX(), connection.to().getX()) + StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS;
+        int minZ = Math.min(connection.from().getZ(), connection.to().getZ()) - StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS;
+        int maxZ = Math.max(connection.from().getZ(), connection.to().getZ()) + StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS;
         List<StructureInfo> known = storageSnapshot.locations().structureInfos();
 
         Set<PreparedStartKey> starts = new LinkedHashSet<>();
@@ -386,8 +385,8 @@ public final class PathCorridorBuilder {
                 if (info == null || info.pos() == null) continue;
                 BlockPos pos = info.pos();
                 if (pos.getX() < minX || pos.getX() > maxX || pos.getZ() < minZ || pos.getZ() > maxZ) continue;
-                if (distanceSquaredToSegment(pos.getX(), pos.getZ(), connection.from(), connection.to())
-                        > (long) PLANNING_CORRIDOR_RADIUS * PLANNING_CORRIDOR_RADIUS) continue;
+                if (StructureAvoidanceService.distanceSquaredToSegment(pos.getX(), pos.getZ(), connection.from(), connection.to())
+                        > (long) StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS * StructureAvoidanceService.PLANNING_CORRIDOR_RADIUS) continue;
                 collectCandidateStartKey(level, info, storageSnapshot.sourceAt(pos), starts);
             }
         }
@@ -406,11 +405,11 @@ public final class PathCorridorBuilder {
         BlockPos from = bounds.connection().from();
         BlockPos to = bounds.connection().to();
         BlockPos locate = candidate.pos();
-        if (distanceSquaredToSegment(locate.getX(), locate.getZ(), from, to) <= bounds.reachSquared()) return true;
+        if (StructureAvoidanceService.distanceSquaredToSegment(locate.getX(), locate.getZ(), from, to) <= bounds.reachSquared()) return true;
         if (ChunkPos.asLong(locate) == start.toLong()) return false;
         // 定位点跨到了邻块时，检查原区块的覆盖。加半个区块对角线做宽筛，具体占地由结构盒判定。
         double reach = Math.sqrt(bounds.reachSquared()) + 12.0;
-        return distanceSquaredToSegment(start.getMiddleBlockX(), start.getMiddleBlockZ(), from, to) <= reach * reach;
+        return StructureAvoidanceService.distanceSquaredToSegment(start.getMiddleBlockX(), start.getMiddleBlockZ(), from, to) <= reach * reach;
     }
 
     static PredictedCandidateKey predictedIdentity(StructurePredictor.AvoidanceStructureCandidate candidate) {
@@ -431,10 +430,10 @@ public final class PathCorridorBuilder {
             ChunkPos start = candidate.startChunk();
             // 预筛和精确解析必须用同一个原始区块；定位点即便在走廊中也不能拿来请求区块。
             if (!potential.test(candidate.structureSet(), start)) {
-                PREFILTERED_CANDIDATES.incrementAndGet();
+                StructureAvoidanceService.PREFILTERED_CANDIDATES.incrementAndGet();
                 continue;
             }
-            PREFILTER_KEPT_CANDIDATES.incrementAndGet();
+            StructureAvoidanceService.PREFILTER_KEPT_CANDIDATES.incrementAndGet();
             var key = predictedIdentity(candidate);
             starts.add(new PreparedStartKey(dimension, seed, key.chunkKey(),
                     StructureFileStorage.SOURCE_PREDICTED, key.structureSet()));
@@ -448,6 +447,6 @@ public final class PathCorridorBuilder {
         if (info == null || info.pos() == null) return;
         int cx = info.pos().getX() >> 4;
         int cz = info.pos().getZ() >> 4;
-        starts.add(preparedStartKey(level, cx, cz, source, null));
+        starts.add(StructureAvoidanceService.preparedStartKey(level, cx, cz, source, null));
     }
 }

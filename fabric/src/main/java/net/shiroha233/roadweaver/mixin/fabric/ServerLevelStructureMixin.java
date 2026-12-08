@@ -16,7 +16,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * 在原版结构生成完成后，注入预计算的路边结构。
  * 这样 Beardifier 在噪声生成阶段可以检测到这些结构并自动进行地形适应。
  * 
- * 1.20.1 适配：钩入 ServerLevel.onStructureStartsAvailable 方法
+ * 注入onStructureStartsAvailable头部，使其余结构可用通知读取到新增起点。
  */
 @Mixin(ServerLevel.class)
 public class ServerLevelStructureMixin {

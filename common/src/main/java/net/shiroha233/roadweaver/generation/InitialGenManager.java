@@ -40,9 +40,6 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
-import static net.shiroha233.roadweaver.generation.InitialRoutePersistOps.*;
-import static net.shiroha233.roadweaver.generation.InitialPlanLifecycleOps.*;
-import static net.shiroha233.roadweaver.generation.InitialPlanWaiter.*;
 
 /** 管理开局道路批次及其进度、预热和重入生命周期。 */
 public final class InitialGenManager {
@@ -188,10 +185,10 @@ public final class InitialGenManager {
 
             InitialGenerationProgressTracker.updateConnections(
                     total.get(), generating.get(), done.get(), failed.get());
-            update(level);
+            InitialPlanLifecycleOps.update(level);
         } catch (Throwable failure) {
             TerrainSamplingSessions.forLevel(level).clearInitialBand();
-            abort("begin", failure);
+            InitialPlanLifecycleOps.abort("begin", failure);
             TaskFailures.rethrowIfCancelledOrFatal(failure);
         }
     }
@@ -355,10 +352,10 @@ public final class InitialGenManager {
         net.shiroha233.roadweaver.apiimpl.ApiBackendImpl.fireInitialGenerationStart();
         long startedAt = System.nanoTime();
         try {
-            blockUntilDoneInternal(level);
+            InitialPlanWaiter.blockUntilDoneInternal(level);
         } finally {
             net.shiroha233.roadweaver.apiimpl.ApiBackendImpl.fireInitialGenerationEnd(
-                    total.get(), done.get(), failed.get(), elapsedMs(startedAt));
+                    total.get(), done.get(), failed.get(), InitialRoutePersistOps.elapsedMs(startedAt));
         }
     }
 

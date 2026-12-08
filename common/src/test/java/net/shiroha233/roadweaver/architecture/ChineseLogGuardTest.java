@@ -108,7 +108,7 @@ final class ChineseLogGuardTest {
 
     @Test
     void continuityDiagnosticKeepsRangeWidthAndOwnersAligned() throws IOException {
-        assertDiagnosticArguments("pathlogic/pathcalc/RoadPathCalculator.java",
+        assertDiagnosticArguments("pathlogic/pathcalc/ConstructionHeightRepairer.java",
                 "RoadWeaver continuity preflight:", 12);
     }
 

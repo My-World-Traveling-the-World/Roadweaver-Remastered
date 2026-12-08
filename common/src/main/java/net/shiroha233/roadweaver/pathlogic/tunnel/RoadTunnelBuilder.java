@@ -10,7 +10,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
@@ -27,10 +26,6 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.util.WeakIdentityCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.*;
-import static net.shiroha233.roadweaver.pathlogic.tunnel.PortalSafetyRules.*;
-import static net.shiroha233.roadweaver.pathlogic.tunnel.ScenicDomeBuilder.*;
 
 /** 按区块生成隧道截面、覆土、洞口、观景壳与灯具。 */
 public final class RoadTunnelBuilder {
@@ -92,8 +87,8 @@ public final class RoadTunnelBuilder {
             int segmentIndex, List<BlockPos> centers, int[] profile, boolean externalJunction,
             Consumer<TunnelPlan> construction, net.minecraft.world.level.ChunkPos currentChunk) {
         if (construction == null) return;
-        Span span = findSpan(road == null ? null : road.spans(), centers, segmentIndex);
-        boolean junction = externalJunction || isInSpan(road == null ? null : road.spans(), centers,
+        Span span = PlannedSectionBuilder.findSpan(road == null ? null : road.spans(), centers, segmentIndex);
+        boolean junction = externalJunction || PlannedSectionBuilder.isInSpan(road == null ? null : road.spans(), centers,
                 segmentIndex, SpanType.TUNNEL_JUNCTION);
         if (span == null && junction) {
             span = new Span(Math.max(0, segmentIndex - 1), Math.min(centers.size() - 1, segmentIndex + 1));
@@ -107,7 +102,7 @@ public final class RoadTunnelBuilder {
                 segment == null || segment.middlePos() == null ? -1 : segment.middlePos().getX(),
                 segment == null || segment.middlePos() == null ? -1 : segment.middlePos().getZ(),
                 junction);
-        SpanState state = spanState(world.getLevel(), road, span, centers);
+        SpanState state = PlannedSectionBuilder.spanState(world.getLevel(), road, span, centers);
         TunnelPlan plan;
         // 消费者可能立即铺路；先结束只读阶段的计时，避免把落块计进探测。
         try (var timing = TunnelReadTiming.begin("probe", segment == null ? null : segment.middlePos())) {
@@ -138,7 +133,7 @@ public final class RoadTunnelBuilder {
         if (world == null || road == null || segment == null || centers == null || profile == null || span == null) {
             return TunnelPlan.blockedPlan("missing-tunnel-input");
         }
-        PlannedSection section = plannedSection(segment, segmentIndex, centers, profile, span.start());
+        PlannedSection section = PlannedSectionBuilder.plannedSection(segment, segmentIndex, centers, profile, span.start());
         if (section == null) {
             return reject(world, road, centers, span, segmentIndex, "invalid-section", null);
         }
@@ -147,13 +142,13 @@ public final class RoadTunnelBuilder {
             net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds
                     .requireAvailable(world, currentChunk, column, segmentIndex);
         }
-        boolean scenicWater = containsWater(world, section.interior())
-                || containsWater(world, section.walls());
+        boolean scenicWater = ScenicDomeBuilder.containsWater(world, section.interior())
+                || ScenicDomeBuilder.containsWater(world, section.walls());
         boolean halfOpen = !junction && segment.openTunnelSide() != 0;
         if (halfOpen && scenicWater) {
             return reject(world, road, centers, span, segmentIndex, "fluid-in-half-open-section", segment.middlePos());
         }
-        if (!halfOpen && !scenicWater && hasScenicShell(world, section)) {
+        if (!halfOpen && !scenicWater && ScenicDomeBuilder.hasScenicShell(world, section)) {
             scenicWater = true;
             LOGGER.info("【复建保留已排干观景隧道的封水壳】 [ROAD-TUNNEL-SEAL] segment={} center={} source=existing-glass",
                     segmentIndex, segment.middlePos());
@@ -172,9 +167,9 @@ public final class RoadTunnelBuilder {
         }
         SafetyCheck check;
         if (junction) {
-            check = junctionSafe(world, road, section, state, externalJunction);
+            check = PortalSafetyRules.junctionSafe(world, road, section, state, externalJunction);
         } else if (portal) {
-            check = portalSafe(world, road, section, state);
+            check = PortalSafetyRules.portalSafe(world, road, section, state);
         } else {
             check = sectionSafe(world, road, section, state, halfOpen);
         }
@@ -217,10 +212,10 @@ public final class RoadTunnelBuilder {
 
     /** 定稿角色决定洞身形式；逐列检查流体与保护，薄覆土不提前结束安全检查。 */
     static SafetyCheck sectionSafe(WorldGenLevel world, RoadData road, PlannedSection section, SpanState state, boolean halfOpen) {
-        SafetyCheck roadbed = roadbedSafe(world, road, section);
+        SafetyCheck roadbed = PortalSafetyRules.roadbedSafe(world, road, section);
         if (!roadbed.safe()) return roadbed;
         for (BlockPos column : section.interior()) {
-            if (!columnAvailableWithoutLoading(world, column)) {
+            if (!PlannedSectionBuilder.columnAvailableWithoutLoading(world, column)) {
                 throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
             }
             int terrain = TunnelReadTiming.terrain(world, column.getX(), column.getZ());
@@ -236,7 +231,7 @@ public final class RoadTunnelBuilder {
                         && (halfOpen || !block.getFluidState().is(FluidTags.WATER))) {
                     return SafetyCheck.failure("fluid-in-volume", volume);
                 }
-                if (isProtectedTunnelBlock(world, road, volume, block, state, terrain)) {
+                if (PortalSafetyRules.isProtectedTunnelBlock(world, road, volume, block, state, terrain)) {
                     // T-22 分级净空:洞顶层(dy>=3)的保护方块不阻断贯通 ——
                     // apply() 只清空到保护块下方,dy=1..2 的空气层保留
                     // ≥2 格通行净空,该列放弃人工顶板。dy<=2(通行空间内)
@@ -247,7 +242,7 @@ public final class RoadTunnelBuilder {
             }
         }
         for (BlockPos wall : section.walls()) {
-            if (!columnAvailableWithoutLoading(world, wall)) {
+            if (!PlannedSectionBuilder.columnAvailableWithoutLoading(world, wall)) {
                 throw new net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan.Deferred();
             }
             if (wall.getY() < world.getMinBuildHeight()
@@ -295,7 +290,7 @@ public final class RoadTunnelBuilder {
         // 水下浅埋段也可能被标作洞口，观景封水壳仍需连续顶板，不能等流体 tick 后回灌。
         boolean enclosed = plan.scenic() || (!plan.portal() && !plan.junction());
         BlockPos spanStart = plan.interior().isEmpty() ? null : plan.interior().get(0);
-        double spanLength = scenicSpanLength(plan);
+        double spanLength = ScenicDomeBuilder.scenicSpanLength(plan);
         int builtColumns = 0;
         int roofedColumns = 0;
         // 0.9.027（N-11 取证）：洞身净空到底清了多少格、有多少列没清到底、留了多少盏灯。
@@ -311,7 +306,7 @@ public final class RoadTunnelBuilder {
         for (BlockPos interior : plan.interior()) {
             if (!net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, interior)) continue;
             // 逐列计算颜色，使长隧道沿纵向连续渐变。
-            BlockState glass = scenicGlassState(scenicProgress(interior, spanStart, spanLength));
+            BlockState glass = ScenicDomeBuilder.scenicGlassState(ScenicDomeBuilder.scenicProgress(interior, spanStart, spanLength));
             int terrain = TunnelReadTiming.terrain(world, interior.getX(), interior.getZ());
             // 使用岩面高度计算覆土，海面行走高度会虚增海底覆土。
 
@@ -321,7 +316,7 @@ public final class RoadTunnelBuilder {
             maxOverburden = Math.max(maxOverburden, overburden);
             // 扩出的侧向洞内列没有经过铺路器，底层水源也必须排干，含水半砖只去水而保留脚面。
             BlockState floor = TunnelReadTiming.block(world, interior);
-            if (plan.scenic() && floor.getFluidState().is(FluidTags.WATER) && !isWallOwned(interior)
+            if (plan.scenic() && floor.getFluidState().is(FluidTags.WATER) && !PortalSafetyRules.isWallOwned(interior)
                     && !RoadConstructionSafety.isProtectedTunnelVolumeWithoutStructures(world, interior, terrain)) {
                 world.setBlock(interior, floor.hasProperty(BlockStateProperties.WATERLOGGED)
                         ? floor.setValue(BlockStateProperties.WATERLOGGED, false) : Blocks.AIR.defaultBlockState(), 3);
@@ -381,7 +376,7 @@ public final class RoadTunnelBuilder {
             if (enclosed && clearTop == roofOffset()) {
                 BlockPos roof = interior.above(roofOffset());
                 if (!bore.contains(roof)
-                        && !RoadConstructionSafety.isProtectedTunnelVolumeWithoutStructures(world, roof, terrain) && !isWallOwned(roof)) {
+                        && !RoadConstructionSafety.isProtectedTunnelVolumeWithoutStructures(world, roof, terrain) && !PortalSafetyRules.isWallOwned(roof)) {
                     world.setBlock(roof, plan.scenic() ? glass : stone, 3);
                     roofedColumns++;
                 }
@@ -399,7 +394,7 @@ public final class RoadTunnelBuilder {
                 //   规范：封顶永远不得低于洞顶线，只往上让不让往下塞。
                 int roofLineY = interior.getY() + roofOffset();
                 BlockPos shallowRoof = new BlockPos(interior.getX(), Math.max(rock - 1, roofLineY), interior.getZ());
-                if (!bore.contains(shallowRoof) && !isWallOwned(shallowRoof)
+                if (!bore.contains(shallowRoof) && !PortalSafetyRules.isWallOwned(shallowRoof)
                         && !RoadConstructionSafety.isProtectedTunnelVolume(world, shallowRoof, plan.road(),
                         TunnelReadTiming.block(world, shallowRoof), terrain)) {
                     world.setBlock(shallowRoof, plan.scenic() ? glass : stone, 3);
@@ -411,10 +406,10 @@ public final class RoadTunnelBuilder {
         if (plan.scenic()) {
             // 保留路面地板，以玻璃封闭两侧与顶部，形成水下观景管道。
 
-            placeScenicDome(world, plan, bore, spanStart, spanLength, currentChunk);
-            if (ConfigService.get().tunnelDrySeal()) sealBore(world, plan, currentChunk);
+            ScenicDomeBuilder.placeScenicDome(world, plan, bore, spanStart, spanLength, currentChunk);
+            if (ConfigService.get().tunnelDrySeal()) PortalSafetyRules.sealBore(world, plan, currentChunk);
         } else if (plan.portal()) {
-            clearLegacyPortalWalls(world, plan, currentChunk);
+            PortalSafetyRules.clearLegacyPortalWalls(world, plan, currentChunk);
         } else if (!plan.junction()) {
             for (BlockPos wall : plan.walls()) {
                 if (!net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, wall)) continue;
@@ -423,20 +418,20 @@ public final class RoadTunnelBuilder {
 
                 // 半开放段已定稿人工侧墙，天然岩体只需承托墙基，余下墙高按图铺设。
                 if (!plan.halfOpen() && TunnelReadTiming.rock(world, wall.getX(), wall.getZ())
-                        < wall.getY() + roofOffset() && !isWaterAboveRoof(world, wall)) continue;
+                        < wall.getY() + roofOffset() && !PortalSafetyRules.isWaterAboveRoof(world, wall)) continue;
                 for (int dy = 0; dy <= roofOffset(); dy++) {
                     BlockPos volume = wall.above(dy);
                     // 洞外壳遇硬保护时逐格保留原物，避免拒绝整个截面。
 
                     if (bore.contains(volume) || RoadConstructionSafety.isProtectedTunnelVolume(world, volume, plan.road(),
-                            TunnelReadTiming.block(world, volume), terrain) || isWallOwned(volume)) {
+                            TunnelReadTiming.block(world, volume), terrain) || PortalSafetyRules.isWallOwned(volume)) {
                         continue;
                     }
                     world.setBlock(volume, stone, 3);
                 }
             }
             // 封闭洞须同步止水，具体规则见sealBore。
-            if (!plan.halfOpen() && ConfigService.get().tunnelDrySeal()) sealBore(world, plan, currentChunk);
+            if (!plan.halfOpen() && ConfigService.get().tunnelDrySeal()) PortalSafetyRules.sealBore(world, plan, currentChunk);
         }
         // 观景段由玻璃拱壳封闭，按海床被归为洞口时仍需布灯。
         //
@@ -445,7 +440,7 @@ public final class RoadTunnelBuilder {
         if (litSection && plan.lantern() != null && plan.placeLantern()
                 && net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, plan.lantern())) {
             BlockPos lantern = plan.lantern().above(clearHeight());
-            if (!RoadConstructionSafety.isProtectedTunnelVolumeWithoutStructures(world, lantern, terrainHeightAt(world, plan.lantern())) && !isWallOwned(lantern)) {
+            if (!RoadConstructionSafety.isProtectedTunnelVolumeWithoutStructures(world, lantern, terrainHeightAt(world, plan.lantern())) && !PortalSafetyRules.isWallOwned(lantern)) {
                 world.setBlock(lantern,
                         Blocks.LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true), 3);
             }

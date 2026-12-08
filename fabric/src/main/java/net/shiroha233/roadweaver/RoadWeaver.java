@@ -34,6 +34,8 @@ public class RoadWeaver implements ModInitializer {
         // 若本行晚于它们的注册时机，backend 仍是 null，注册会返回 false。
         // fabric.mod.json 的 depends 保证 roadweaver_api 先于本 mod 加载。
         RoadWeaverApi.installBackend(ApiBackendImpl.INSTANCE);
+        net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage.setChangeListener(
+                net.shiroha233.roadweaver.generation.DeferredInitialRoadConstructionService::onRoadStorageChanged);
         net.shiroha233.roadweaver.worldgen.road.RoadPreviewProvider.register();
         net.shiroha233.roadweaver.map.RoadOverlayProvider.register();
         LOGGER.info("【道路公共接口状态】 " + "RoadWeaver api: {}", RoadWeaverApi.describe());

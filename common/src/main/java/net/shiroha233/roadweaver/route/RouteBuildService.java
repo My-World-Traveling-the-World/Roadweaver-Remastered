@@ -8,7 +8,6 @@ import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.route.RouteInjector.InjectionPlan;
@@ -423,32 +422,4 @@ public final class RouteBuildService {
         return restored;
     }
 
-    /**
-     * 查询某条路线当前登记了多少待施工连接。
-     *
-     * <p>用于 HUD 显示「待施工 N 段」。注意它数的是**当前登记表**里的项，
-     * 完工项会被 {@code RouteBuildRegistry.clearCompleted} 移走 ——
-     * 要「历史提交总数」请用 {@code RouteBuildRegistry.countForRoute}。</p>
-     */
-    public static int pendingCount(ServerLevel level, PlayerRoute route) {
-        if (level == null || route == null) {
-            return 0;
-        }
-        int n = 0;
-        var ids = RouteBuildRegistry.registeredRouteIds(level);
-        if (!ids.contains(route.id())) {
-            return 0;
-        }
-        List<StructureConnection> all = WorldDataProvider.getInstance().getStructureConnections(level);
-        if (all == null) {
-            return 0;
-        }
-        for (StructureConnection c : all) {
-            var e = RouteBuildRegistry.lookup(level, c);
-            if (e != null && route.id().equals(e.routeId())) {
-                n++;
-            }
-        }
-        return n;
-    }
 }

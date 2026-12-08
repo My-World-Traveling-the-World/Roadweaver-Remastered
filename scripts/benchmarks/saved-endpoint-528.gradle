@@ -1,0 +1,19 @@
+// 文件职责：为显式指定存档的528端点重放提供独立编译和执行入口。
+gradle.projectsEvaluated {
+    gradle.rootProject.project(':common') {
+        def output = layout.buildDirectory.dir('saved-endpoint-528')
+        tasks.register('compileSavedEndpoint528Probe', JavaCompile) {
+            dependsOn tasks.named('classes')
+            source rootProject.file('scripts/benchmarks/SavedEndpoint528Probe.java')
+            classpath = sourceSets.test.runtimeClasspath
+            destinationDirectory = output
+            options.encoding = 'UTF-8'
+        }
+        tasks.register('savedEndpoint528Probe', JavaExec) {
+            dependsOn tasks.named('compileSavedEndpoint528Probe')
+            classpath = files(output) + sourceSets.test.runtimeClasspath
+            mainClass = 'net.shiroha233.roadweaver.postprocess.SavedEndpoint528Probe'
+            systemProperty 'road.audit.root', providers.gradleProperty('roadAuditRoot').getOrElse('')
+        }
+    }
+}

@@ -4,10 +4,10 @@
  * 已经各算各的，合并时只能二选一，接缝必然打架。
  */
 package net.shiroha233.roadweaver.planning.path;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -130,10 +130,10 @@ public final class SharedEndpointPathReuse {
                 List<BlockPos> originalPath = result.paths().get(entry.getKey());
                 List<BlockPos> mergedPath = entry.getValue();
                 if (originalPath == null || mergedPath == null || originalPath.equals(mergedPath)) continue;
-                int crossingsBefore = passThroughVillageCrossings(
+                int crossingsBefore = ProtectedGapEvaluator.passThroughVillageCrossings(
                         level, entry.getKey(), originalPath);
                 if (crossingsBefore < 0) continue;
-                int crossingsAfter = passThroughVillageCrossings(
+                int crossingsAfter = ProtectedGapEvaluator.passThroughVillageCrossings(
                         level, entry.getKey(), mergedPath);
                 if (crossingsAfter > crossingsBefore) {
                     rewritten.put(entry.getKey(), originalPath);

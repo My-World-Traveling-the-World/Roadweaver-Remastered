@@ -4,7 +4,6 @@ config <-> pathfinding
 decoration <-> pathlogic
 generation <-> pathfinding
 generation <-> pathlogic
-generation <-> persistence
 generation <-> planning
 generation <-> route
 generation <-> runtime

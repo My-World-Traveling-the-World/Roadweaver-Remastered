@@ -1,74 +1,11 @@
-/* 文件职责：预设编辑器入口的 Fabric 实现（@ExpectPlatform 的平台侧）。 */
+/* 文件职责：在配置菜单中提供材料预设编辑入口。 */
 package net.shiroha233.roadweaver.client.fabric;
 
-import me.shedaniel.clothconfig2.api.AbstractConfigListEntry;
-import me.shedaniel.math.Rectangle;
-import net.minecraft.network.chat.Component;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.events.GuiEventListener;
-import net.minecraft.client.gui.narration.NarratableEntry;
 import net.shiroha233.roadweaver.client.config.MaterialPresetEditorScreen;
 
-import java.util.Collections;
-import java.util.List;
-import java.util.Optional;
-
-/**
- * 材料预设编辑器入口
- */
-public class OpenPresetEditorEntry extends AbstractConfigListEntry<Void> {
-    private Rectangle lastArea;
-
+/** 材料预设编辑页的现有菜单入口。 */
+public class OpenPresetEditorEntry extends OpenScreenEntry {
     public OpenPresetEditorEntry() {
-        super(Component.translatable("config.roadweaver.open_preset_editor"), false);
-    }
-
-    @Override
-    public Void getValue() {
-        return null;
-    }
-
-    public void setValue(Void value) {}
-
-    @Override
-    public Optional<Void> getDefaultValue() {
-        return Optional.empty();
-    }
-
-    @Override
-    public void render(GuiGraphics g, int index, int y, int x, int entryWidth, int entryHeight,
-                       int mouseX, int mouseY, boolean isHovered, float delta) {
-        super.render(g, index, y, x, entryWidth, entryHeight, mouseX, mouseY, isHovered, delta);
-        this.lastArea = getEntryArea(x, y, entryWidth, entryHeight);
-
-        Font font = Minecraft.getInstance().font;
-        Component label = getDisplayedFieldName();
-        int color = getPreferredTextColor();
-        int textY = y + (entryHeight - font.lineHeight) / 2;
-        g.drawString(font, label, x + 4, textY, color, false);
-    }
-
-    @Override
-    public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (button == 0 && lastArea != null && lastArea.contains(mouseX, mouseY)) {
-            Minecraft mc = Minecraft.getInstance();
-            if (mc != null) {
-                mc.setScreen(new MaterialPresetEditorScreen(mc.screen));
-            }
-            return true;
-        }
-        return false;
-    }
-
-    @Override
-    public List<? extends GuiEventListener> children() {
-        return Collections.emptyList();
-    }
-
-    @Override
-    public List<? extends NarratableEntry> narratables() {
-        return Collections.emptyList();
+        super("config.roadweaver.open_preset_editor", MaterialPresetEditorScreen::new);
     }
 }

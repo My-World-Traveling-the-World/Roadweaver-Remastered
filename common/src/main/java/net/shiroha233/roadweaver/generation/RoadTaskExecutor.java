@@ -1,5 +1,6 @@
-/* 文件职责：道路生成任务的执行骨架 —— 每 tick 推进、单任务生成、失败回退。 */
+/* 文件职责：运行期道路调度、单次生成与主线程结果发布。 */
 package net.shiroha233.roadweaver.generation;
+import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -21,9 +22,7 @@ import net.shiroha233.roadweaver.generation.RoadGenerationService.GenerationOutc
 import net.shiroha233.roadweaver.generation.RoadGenerationService.RunningTask;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.pathlogic.core.Road;
-import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.planning.ConnectionFallbackService;
 import net.shiroha233.roadweaver.planning.ExistingRoadAttachment;
 import net.shiroha233.roadweaver.planning.ExistingRoadEndpointReuse;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
@@ -33,10 +32,6 @@ import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.TaskFailures;
-
-import static net.shiroha233.roadweaver.generation.RoadQueueOps.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator.*;
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 
 /** 按运行期预算生成道路并尝试候补，将实际结果交回服务端更新连接状态。 */
 public final class RoadTaskExecutor {
@@ -55,32 +50,12 @@ public final class RoadTaskExecutor {
             ThreadPoolManager.submit(ThreadPoolManager.TaskRole.MAP_READ, () -> RoadGenerationService.prewarmPlannedPaths(level));
         }
 
-        // ★ 任务 C（2026-09-26）：先算出「有没有手绘路线在等施工」，
-        //   它决定后面是否豁免暂停、是否给足 worker。
-        //
-        //   用户要求：「手动道路优先级最高」。
-        //   真机日志实证过：不豁免时，手绘施工会被"为性能让路"的暂停
-        //   挡住 98 秒才真正开始（玩家点了施工盯着屏幕干等）。
+        // 从连接表计数手绘任务，排队暂停时也能确定是否启用优先预算。
         int playerRoutePending = RoadGenerationService.countPendingPlayerRouteConnections(level);
         net.shiroha233.roadweaver.route.PlayerRoutePriority
                 .setActiveCount(level, playerRoutePending);
         final boolean playerRoutePriority = playerRoutePending > 0;
-        // ★ 任务 C（2026-09-26）：**安全上限 10 分钟**（用户要求「建完为止 + 安全上限10分钟」）。
-        //
-        //   正常情况下"建完为止"；但若优先模式持续超过上限，说明可能出了问题
-        //   （某条连接反复重试 / 后台被饿死太久）—— 此时**不再豁免暂停**，
-        //   让后台规划恢复，避免"玩家施工卡住 + 后台全停"的最坏组合。
-        //
-        //   ⚠️ **2026-09-26 修 W-4：更正措辞**。原先注释写"施工照常继续"，
-        //      这不准确 —— 超限后手绘施工**重新受让路规则约束**，
-        //      若此时正好处于暂停状态（例如玩家开着地图），
-        //      tick 会在 refreshQueue 前 return，连接**确实会一起被暂停**。
-        //      这是**刻意的**：上限的意义正是"不再为手绘破例"，
-        //      让后台有机会恢复。玩家的路不会被取消，只是回到正常优先级。
-        //
-        //   ★ 另：上限值现在是**配置项**
-        //      （performance.playerRoutePriorityHardLimitMinutes，0=不限），
-        //      真机觉得 10 分钟太短时不用改代码。
+        // 配置时限到达后恢复普通调度规则；配置0表示持续优先到任务结算。
         final boolean overLimit = playerRoutePriority
                 && net.shiroha233.roadweaver.route.PlayerRoutePriority.isOverHardLimit(level);
         if (overLimit) {
@@ -91,10 +66,7 @@ public final class RoadTaskExecutor {
         if (playerRoutePriority && !overLimit) {
             net.shiroha233.roadweaver.route.PlayerRoutePriority
                     .notePriorityStart(level, null, playerRoutePending);
-            // ★ 任务 C：长时优先模式的可观测性（用户要求「超长路线分段提交防止彻底卡死」）。
-            //   不设硬上限（用户选「建完为止」），只在持续时间过长时打 warn，
-            //   让日志能看出"后台被豁免了很久"。施工本身是分段的（每 tick 一条连接），
-            //   所以不会出现单次不可中断的长任务。
+            // 持续优先时限频记录等待时间，便于定位尚未结算的连接。
             net.shiroha233.roadweaver.route.PlayerRoutePriority
                     .warnIfLongRunning(level, playerRoutePending);
         } else if (!playerRoutePriority) {
@@ -103,32 +75,20 @@ public final class RoadTaskExecutor {
                     .notePriorityEnd(level, null);
         }
 
-        // overLimit 时按普通规则走（受让路暂停约束），不再为手绘开路。
-        //
-        // ★ 2026-09-26 修 W-2（红线 6）：豁免**不再一刀切**，而是
-        //   按**暂停原因**与**配置的豁免集合**比较 —— 协调通道全部走配置层。
-        //   默认豁免 PLAYER_INTERACTION / RECOVERY / PLAYER_TRAVEL，
-        //   **不含 CHUNKY**（0.8.372 真机取证换来的让路约定）、
-        //   **不含 SYSTEM_PRESSURE**（真实 Tick/FPS/内存压力）。
+        // 只有配置允许的暂停原因可被手绘优先豁免。
         final boolean exemptPause = playerRoutePriority && !overLimit
-                && isPauseExemptForPlayerRoute();
+                && RoadQueueOps.isPauseExemptForPlayerRoute();
 
         if (RuntimeLoadPolicy.pauseScheduling() && !exemptPause) {
             return;
         }
-        refreshQueue(level);
+        RoadQueueOps.refreshQueue(level);
         RoadGenerationService.ALL_RUNNING.removeIf(f -> f == null || f.isDone() || f.isCancelled());
 
         ConcurrentLinkedQueue<StructureConnection> q = RoadGenerationService.QUEUE;
         if (q.isEmpty()) return;
 
-        // 开局使用专属线程池，运行期并发按玩家负载预算调整。
-
-        //
-        // ★ 任务 C：**手绘路线优先时不受让路降级** —— 让路的本意是
-        //   「别在玩家需要性能时抢资源」，而"玩家自己点了施工"恰恰是最该
-        //   优先执行的操作。所以这里给足预算（仍受硬件上限约束，
-        //   不会无限开线程）。
+        // 手绘豁免生效时使用优先预算，其余任务服从运行期资源建议。
         int limit = (playerRoutePriority && !overLimit && exemptPause)
                 ? RoadGenerationService.playerRoutePriorityLimit()
                 : Math.min(RoadGenerationService.runtimeGenerationLimit(),
@@ -142,7 +102,7 @@ public final class RoadTaskExecutor {
             if (q.isEmpty()) break;
             if (!RoadGenerationService.tryAcquireRuntimeSlot()) break;
 
-            StructureConnection conn = pollNearest(q, players, level);
+            StructureConnection conn = RoadQueueOps.pollNearest(q, players, level);
             if (conn == null) {
                 RoadGenerationService.releaseRuntimeSlot();
                 continue;
@@ -237,7 +197,7 @@ public final class RoadTaskExecutor {
                     return new GenerationAttempt(endpointReuse, reused);
                 }
                 PlannedPathCache.discard(level, endpointReuse);
-                discardPlanningSnapshot(level, endpointReuse);
+                WorldgenAvoidance.discardPlanningSnapshot(level, endpointReuse);
                 RoadGenerationService.LOGGER.warn("【既有道路端点复用失败，保留原连接】 " + "RoadWeaver existing-road endpoint reuse failed; retaining original connection: "
                                 + "{} -> {}",
                         connection.from(), connection.to());
@@ -254,7 +214,7 @@ public final class RoadTaskExecutor {
                 return new GenerationAttempt(connection, primary);
             }
             PlannedPathCache.discard(level, connection);
-            discardPlanningSnapshot(level, connection);
+            WorldgenAvoidance.discardPlanningSnapshot(level, connection);
 
             RoadGenerationService.LOGGER.warn("【原连接在配置精度下失败，保留当前结果】 connection={}->{} step={}",
                     connection.from(), connection.to(), configuredStep);
@@ -299,10 +259,7 @@ public final class RoadTaskExecutor {
                     RoadGenerationService.removeProcessed(level, conn);
                     return;
                 }
-                // ★ 2026-09-25：**必须在 updateConnectionResult 之前**取这条连接
-                //   属于哪条手绘路线 —— 因为那个方法在转 COMPLETED 时会调
-                //   RouteBuildRegistry.clearCompleted() 把登记项删掉。
-                //   晚一步 routeFor 就返回 null，强加载分支永远走不到。
+                // 完成状态更新会移除手绘登记，先保留路线以便随后强制加载与补建。
                 final net.shiroha233.roadweaver.route.PlayerRoute playerRouteForConn =
                         net.shiroha233.roadweaver.route.RouteBuildRegistry
                                 .routeFor(level, conn);

@@ -13,8 +13,6 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
 
-import static net.shiroha233.roadweaver.pathfinding.sampling.SamplerStatics.*;
-
 /** 整块调度不进入此类；逐列和网格必须共享同一实例的瓦片状态。 */
 final class AccurateColumnBatch {
     /** 高度缓存由门面统一持有，保留整块派生列、分片与容量口径。 */
@@ -85,7 +83,7 @@ final class AccurateColumnBatch {
                 }
                 cache.put(entry.getKey(), sample);
                 int index = entry.getValue();
-                loadedTiles.add(tileKey(request.blockX(index), request.blockZ(index)));
+                loadedTiles.add(SamplerStatics.tileKey(request.blockX(index), request.blockZ(index)));
                 fillGridColumn(worldSurface, oceanFloor, motionBlocking, index, sample);
             }
             // 只查盘也可能让并发请求的旧未命中失效；版本只能在样本进入缓存之后发布。
@@ -166,7 +164,7 @@ final class AccurateColumnBatch {
             AccurateHeightSample sample = stored.get(key);
             if (sample != null) {
                 cache.put(key, sample);
-                loadedTiles.add(tileKey(request.blockX(index), request.blockZ(index)));
+                loadedTiles.add(SamplerStatics.tileKey(request.blockX(index), request.blockZ(index)));
                 fillGridColumn(worldSurface, oceanFloor, motionBlocking, index, sample);
                 resolvedCount++;
                 continue;
@@ -209,7 +207,7 @@ final class AccurateColumnBatch {
         cache.ensureOpen();
         long observedVersion = publications.version();
 
-        LinkedHashMap<Long, BlockPos> unique = uniquePositions(positions);
+        LinkedHashMap<Long, BlockPos> unique = SamplerStatics.uniquePositions(positions);
         if (unique.isEmpty()) {
             return Map.of();
         }
@@ -236,7 +234,7 @@ final class AccurateColumnBatch {
 
         resolveStoredColumns(unresolved, result);
         while (!unresolved.isEmpty()) {
-            LinkedHashMap<Long, LinkedHashMap<Long, BlockPos>> byTile = groupColumnsByTile(unresolved);
+            LinkedHashMap<Long, LinkedHashMap<Long, BlockPos>> byTile = SamplerStatics.groupColumnsByTile(unresolved);
             try (AccurateTileClaims.Lease lease = claims.claim(byTile.keySet(), acceleratedOnly)) {
                 if (lease.isOwner()) {
                     try {
@@ -244,7 +242,7 @@ final class AccurateColumnBatch {
                         if (publications.changedSince(lease.keys(), observedVersion)) {
                             resolveCachedColumns(unresolved, result);
                             resolveStoredColumns(unresolved, result);
-                            byTile = groupColumnsByTile(unresolved);
+                            byTile = SamplerStatics.groupColumnsByTile(unresolved);
                         }
                         completeOwnedColumnTiles(lease, byTile, unresolved, result, progress, acceleratedOnly);
                     } catch (Throwable failure) {
@@ -261,7 +259,7 @@ final class AccurateColumnBatch {
             resolveCachedColumns(unresolved, result);
             resolveStoredColumns(unresolved, result);
         }
-        return orderedSamples(unique.keySet(), result);
+        return SamplerStatics.orderedSamples(unique.keySet(), result);
     }
 
     void completeOwnedColumnTiles(
@@ -321,7 +319,7 @@ final class AccurateColumnBatch {
                                                             boolean acceleratedOnly, long observedVersion) {
         LinkedHashSet<Long> tileKeys = new LinkedHashSet<>();
         for (int index = 0; index < request.sampleCount(); index++) {
-            tileKeys.add(tileKey(request.blockX(index), request.blockZ(index)));
+            tileKeys.add(SamplerStatics.tileKey(request.blockX(index), request.blockZ(index)));
         }
         try (AccurateTileClaims.Lease lease = claims.claim(tileKeys, acceleratedOnly)) {
             if (!lease.isOwner()) {
@@ -390,7 +388,7 @@ final class AccurateColumnBatch {
             }
             cache.put(entry.getKey(), sample);
             result.put(entry.getKey(), sample);
-            loadedTiles.add(tileKey(entry.getValue().getX(), entry.getValue().getZ()));
+            loadedTiles.add(SamplerStatics.tileKey(entry.getValue().getX(), entry.getValue().getZ()));
             iterator.remove();
         }
         // 与后端计算发布共用版本口径，避免只读盘命中后外层仍重复计算整网格。

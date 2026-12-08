@@ -23,7 +23,7 @@ final class WallRoadAdapter {
                 Class.forName("local.plaincraft.greatwall.api.WallRoadApi", false,
                         WallRoadAdapter.class.getClassLoader());
                 present = true;
-            } catch (Throwable absent) {
+            } catch (ClassNotFoundException | LinkageError absent) {
                 present = false;
             }
             resolved = true;
@@ -43,11 +43,4 @@ final class WallRoadAdapter {
         return local.plaincraft.greatwall.api.WallRoadApi.coarseMayAffect(x, z);
     }
 
-    static long millisSinceLastMark() {
-        return local.plaincraft.greatwall.api.WallRoadApi.millisSinceLastMark();
-    }
-
-    static boolean hasMarks() {
-        return local.plaincraft.greatwall.api.WallRoadApi.hasMarks();
-    }
 }

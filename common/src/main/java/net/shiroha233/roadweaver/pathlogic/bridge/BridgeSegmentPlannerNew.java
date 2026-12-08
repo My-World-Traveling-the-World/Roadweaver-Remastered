@@ -4,6 +4,7 @@
  * 跨区块写入会和另一个正在生成的区块抢同一列。
  */
 package net.shiroha233.roadweaver.pathlogic.bridge;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
@@ -211,7 +212,7 @@ public final class BridgeSegmentPlannerNew {
         for (var iterator = placements.iterator(); iterator.hasNext(); ) {
             BlockPos pos = iterator.next().pos();
             if (!access.isProtected(pos, road)) continue;
-            if (footprint.columns().contains(columnKey(pos.getX(), pos.getZ()))) return PlacementResult.BLOCKED;
+            if (footprint.columns().contains(CoordKeys.blockXz(pos.getX(), pos.getZ()))) return PlacementResult.BLOCKED;
             iterator.remove();
         }
         // 只接收模板外伸件的区块可能一个可写体素都不剩，仍应报告没有可施工模板。
@@ -615,7 +616,7 @@ public final class BridgeSegmentPlannerNew {
                 columns.add(new ProjectedColumn(x, z, localX, frame.closestPoint.y,
                         offset.x * frame.normal0.x, frame.normal0.y, offset.z * frame.normal0.z,
                         offset.x * frame.binormal0.x, frame.binormal0.y, offset.z * frame.binormal0.z,
-                        roadColumns.contains(columnKey(x, z)), line.roadDeckHeight(x, z, Integer.MIN_VALUE)));
+                        roadColumns.contains(CoordKeys.blockXz(x, z)), line.roadDeckHeight(x, z, Integer.MIN_VALUE)));
             }
         }
         return columns;
@@ -694,15 +695,11 @@ public final class BridgeSegmentPlannerNew {
             // 只承认与程序桥和净空一致的弯后占地，原弦线不会落甲板。
             for (BlockPos mapped : line.mapRoadPositions(segment.positions())) {
                 if (mapped == null) continue;
-                columns.add(columnKey(mapped.getX(), mapped.getZ()));
+                columns.add(CoordKeys.blockXz(mapped.getX(), mapped.getZ()));
                 chunks.add(ChunkPos.asLong(mapped));
             }
         }
         return new DeckFootprint(columns, chunks);
-    }
-
-    private static long columnKey(int x, int z) {
-        return ((long) x << 32) ^ (z & 0xffffffffL);
     }
 
     static boolean ownsTarget(ChunkPos chunk, BlockPos pos) {

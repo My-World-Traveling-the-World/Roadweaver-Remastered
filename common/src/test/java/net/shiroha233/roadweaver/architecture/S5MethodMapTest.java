@@ -58,12 +58,6 @@ public final class S5MethodMapTest {
     private static final Set<String> CATEGORIES = Set.of(
             "DELETE_WITH_LEGACY", "LEGACY_ONLY", "KEEP_INPUT", "AMBIGUOUS");
 
-    /** 方法声明（4 空格缩进）。 */
-    private static final Pattern METHOD_DECL = Pattern.compile(
-            "^    (?:public |private |protected )?(?:static )?(?:final )?"
-                    + "[\\w<>\\[\\],.?\\s]+?\\s+(\\w+)\\s*\\(",
-            Pattern.MULTILINE);
-
     private static Path repoRoot;
     private static Path srcRoot;
 
@@ -129,15 +123,16 @@ public final class S5MethodMapTest {
             if (!Files.isRegularFile(f)) continue;
             String cls = f.getFileName().toString().replace(".java", "");
             Set<String> declared = new LinkedHashSet<>();
-            Matcher m = METHOD_DECL.matcher(Files.readString(f, StandardCharsets.UTF_8));
-            while (m.find()) {
-                String name = m.group(1);
-                if (name.equals("if") || name.equals("for") || name.equals("while")
-                        || name.equals("switch") || name.equals("return")
-                        || name.equals("new") || name.equals("super") || name.equals("this")) {
-                    continue;
-                }
-                declared.add(name);
+            var compiler = javax.tools.ToolProvider.getSystemJavaCompiler();
+            try (var manager = compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
+                var task = (com.sun.source.util.JavacTask) compiler.getTask(null, manager, null,
+                        List.of("-proc:none"), null, manager.getJavaFileObjects(f));
+                for (var unit : task.parse()) new com.sun.source.util.TreeScanner<Void, Void>() {
+                    @Override public Void visitMethod(com.sun.source.tree.MethodTree method, Void unused) {
+                        declared.add(method.getName().contentEquals("<init>") ? cls : method.getName().toString());
+                        return super.visitMethod(method, unused);
+                    }
+                }.scan(unit, null);
             }
             Map<String, String> row = listed.getOrDefault(cls, Map.of());
             for (String name : declared) {

@@ -1,12 +1,14 @@
 /* 文件职责：修复结果的接受判据 —— 结构 / 湖 / 河三种，口径各不同。 */
 package net.shiroha233.roadweaver.planning.terrain;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.HeightLookup;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.LakeLookup;
+import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.Violation;
 
 import net.minecraft.core.BlockPos;
 import java.util.List;
-import static net.shiroha233.roadweaver.planning.terrain.ConflictDetector.*;
 
 // 仍留在其它同包类里的常量、代价函数与工具（包内可见）。
-import static net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.*;
+
 import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius;
 
 /**
@@ -27,33 +29,33 @@ import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.plann
  */
 final class RepairAcceptance {
     static boolean isAccepted(List<BlockPos> original, List<BlockPos> candidate) {
-        if (candidate == null || candidate.size() < 2 || findFirstViolation(candidate) != null) return false;
+        if (candidate == null || candidate.size() < 2 || AccurateGradeRepairPlanner.findFirstViolation(candidate) != null) return false;
         return withinDetourLength(original, candidate);
     }
 
     /** 纵断面候选先约束长度；实采地形坡度不能替代经挖填后的正式道路坡度。 */
     static boolean withinDetourLength(List<BlockPos> original, List<BlockPos> candidate) {
         if (candidate == null || candidate.size() < 2) return false;
-        double originalLength = routeLength(original);
-        return routeLength(candidate) <= Math.max(originalLength + 32.0D,
-                originalLength * MAX_ROUTE_LENGTH_MULTIPLIER);
+        double originalLength = AccurateGradeRepairPlanner.routeLength(original);
+        return AccurateGradeRepairPlanner.routeLength(candidate) <= Math.max(originalLength + 32.0D,
+                originalLength * AccurateGradeRepairPlanner.MAX_ROUTE_LENGTH_MULTIPLIER);
     }
 
     static boolean isStructureRepairAccepted(List<BlockPos> original, List<BlockPos> candidate) {
-        return isStructureRepairAccepted(original, candidate, STRUCTURE_AHEAD_CLEARANCE_BLOCKS);
+        return isStructureRepairAccepted(original, candidate, AccurateGradeRepairPlanner.STRUCTURE_AHEAD_CLEARANCE_BLOCKS);
     }
 
     static boolean isStructureRepairAccepted(List<BlockPos> original, List<BlockPos> candidate,
                                                       int structureClearance) {
         if (candidate == null || candidate.size() < 2
-                || findFirstViolation(candidate) != null
-                || findFirstStructureConflict(candidate, structureClearance) != null) return false;
+                || AccurateGradeRepairPlanner.findFirstViolation(candidate) != null
+                || ConflictDetector.findFirstStructureConflict(candidate, structureClearance) != null) return false;
         // 建筑修复必须改变走廊，接受原样路径会把已知碰撞误记为修复成功。
 
-        if (sameFullPath(original, candidate)) return false;
-        double originalLength = routeLength(original);
-        return routeLength(candidate) <= Math.max(originalLength + 64.0D,
-                originalLength * MAX_ROUTE_LENGTH_MULTIPLIER);
+        if (ConflictDetector.sameFullPath(original, candidate)) return false;
+        double originalLength = AccurateGradeRepairPlanner.routeLength(original);
+        return AccurateGradeRepairPlanner.routeLength(candidate) <= Math.max(originalLength + 64.0D,
+                originalLength * AccurateGradeRepairPlanner.MAX_ROUTE_LENGTH_MULTIPLIER);
     }
 
     static boolean isLakeRepairAccepted(List<BlockPos> original,
@@ -65,49 +67,49 @@ final class RepairAcceptance {
         // 按原短路判断顺序记录首个拒绝原因，便于定位失败阶段。
 
         if (candidate == null || candidate.size() < 2) {
-            LOGGER.debug("【湖泊修复候选为空或过短，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason={} originalNodes={} candidateNodes={}",
+            AccurateGradeRepairPlanner.LOGGER.debug("【湖泊修复候选为空或过短，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason={} originalNodes={} candidateNodes={}",
                     candidate == null ? "null_candidate" : "path_too_short",
                     original == null ? -1 : original.size(),
                     candidate == null ? -1 : candidate.size());
             return false;
         }
-        Violation grade = findFirstViolation(candidate);
+        Violation grade = AccurateGradeRepairPlanner.findFirstViolation(candidate);
         if (grade != null) {
-            LOGGER.debug("【湖泊修复候选纵坡超限，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason=grade edge={}..{} rise={} length={} nodes={}",
-                    grade.start(), grade.end(), grade.rise(), format(grade.length()), candidate.size());
+            AccurateGradeRepairPlanner.LOGGER.debug("【湖泊修复候选纵坡超限，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason=grade edge={}..{} rise={} length={} nodes={}",
+                    grade.start(), grade.end(), grade.rise(), AccurateGradeRepairPlanner.format(grade.length()), candidate.size());
             return false;
         }
-        Violation structure = findFirstStructureConflict(candidate,
+        Violation structure = ConflictDetector.findFirstStructureConflict(candidate,
                 // 碰撞范围取实际路体宽度；额外十格前置净空曾误拒擦边可通走廊。
 
                 planningRoadRadius());
         if (structure != null) {
             BlockPos from = candidate.get(Math.max(0, structure.start()));
             BlockPos to = candidate.get(Math.max(0, Math.min(candidate.size() - 1, structure.end())));
-            LOGGER.debug("【湖泊修复候选与建筑冲突，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason=structure_conflict edge={}..{} pos={} nodes={}",
+            AccurateGradeRepairPlanner.LOGGER.debug("【湖泊修复候选与建筑冲突，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason=structure_conflict edge={}..{} pos={} nodes={}",
                     structure.start(), structure.end(), from != null ? from : to, candidate.size());
             return false;
         }
-        Violation lake = findFirstLakeConstraintConflict(candidate, roadWidth, lakes, terrain);
+        Violation lake = ConflictDetector.findFirstLakeConstraintConflict(candidate, roadWidth, lakes, terrain);
         if (lake != null) {
-            LOGGER.debug("【湖泊修复候选仍与湖泊冲突，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason=lake_conflict edge={}..{} nodes={}",
+            AccurateGradeRepairPlanner.LOGGER.debug("【湖泊修复候选仍与湖泊冲突，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason=lake_conflict edge={}..{} nodes={}",
                     lake.start(), lake.end(), candidate.size());
             return false;
         }
-        Violation mask = findFirstMaskConflict(candidate, lakeClearance);
+        Violation mask = ConflictDetector.findFirstMaskConflict(candidate, lakeClearance);
         if (mask != null) {
-            LOGGER.debug("【湖泊修复候选侵入湖泊净距掩码，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason=lake_clearance_mask edge={}..{} nodes={}",
+            AccurateGradeRepairPlanner.LOGGER.debug("【湖泊修复候选侵入湖泊净距掩码，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason=lake_clearance_mask edge={}..{} nodes={}",
                     mask.start(), mask.end(), candidate.size());
             return false;
         }
-        double originalLength = routeLength(original);
-        double candidateLength = routeLength(candidate);
+        double originalLength = AccurateGradeRepairPlanner.routeLength(original);
+        double candidateLength = AccurateGradeRepairPlanner.routeLength(candidate);
         double maxLength = Math.max(originalLength + 200.0D,
-                originalLength * MAX_ROUTE_LENGTH_MULTIPLIER);
+                originalLength * AccurateGradeRepairPlanner.MAX_ROUTE_LENGTH_MULTIPLIER);
         if (candidateLength > maxLength) {
-            LOGGER.debug("【湖泊修复候选绕行过长，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason=detour_too_long "
+            AccurateGradeRepairPlanner.LOGGER.debug("【湖泊修复候选绕行过长，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason=detour_too_long "
                             + "candidateLength={} maxLength={} originalLength={} nodes={}",
-                    format(candidateLength), format(maxLength), format(originalLength), candidate.size());
+                    AccurateGradeRepairPlanner.format(candidateLength), AccurateGradeRepairPlanner.format(maxLength), AccurateGradeRepairPlanner.format(originalLength), candidate.size());
             return false;
         }
         return true;

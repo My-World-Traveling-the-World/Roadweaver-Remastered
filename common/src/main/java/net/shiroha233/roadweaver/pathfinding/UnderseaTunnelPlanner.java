@@ -19,8 +19,6 @@ import java.util.Map;
 import java.util.SplittableRandom;
 
 // 仍留在其它同包类里的常量与工具（包内可见）。
-import static net.shiroha233.roadweaver.pathfinding.PathSpanExtractor.*;
-import static net.shiroha233.roadweaver.pathfinding.SpanConflictResolver.*;
 
 /**
  * 超长海桥 -> 海底隧道。
@@ -73,13 +71,13 @@ public final class UnderseaTunnelPlanner {
             }
             int from = Math.min(start, end);
             int to = Math.max(start, end);
-            if (crossingWidthBlocks(centers, from, to) < UNDERSEA_TUNNEL_MIN_LENGTH_BLOCKS) {
+            if (PathSpanExtractor.crossingWidthBlocks(centers, from, to) < PathSpanExtractor.UNDERSEA_TUNNEL_MIN_LENGTH_BLOCKS) {
                 result.add(span);
                 continue;
             }
             if (!chooseUnderseaTunnel(span, centers)) {
                 result.add(span);
-                LOGGER.info("【按既有半数选择规则保留长海桥】 " + "RoadWeaver retained long ocean bridge by 50%% selection range={}..{}",
+                PathSpanExtractor.LOGGER.info("【按既有半数选择规则保留长海桥】 " + "RoadWeaver retained long ocean bridge by 50%% selection range={}..{}",
                         from, to);
                 continue;
             }
@@ -106,20 +104,20 @@ public final class UnderseaTunnelPlanner {
             int spanColumns = Math.max(1, to - from + 1);
             if (oceanColumns < Math.max(3, Math.ceilDiv(spanColumns * 3, 4))
                     || waterColumns != oceanColumns
-                    || maximumDepth < UNDERSEA_TUNNEL_MIN_DEPTH_BLOCKS
+                    || maximumDepth < PathSpanExtractor.UNDERSEA_TUNNEL_MIN_DEPTH_BLOCKS
                     || minimumBed == Integer.MAX_VALUE) {
                 result.add(span);
                 continue;
             }
-            int tunnelFrom = extendIndexByDistance(centers, from, -1, UNDERSEA_APPROACH_TUNNEL_BLOCKS);
-            int tunnelTo = extendIndexByDistance(centers, to, 1, UNDERSEA_APPROACH_TUNNEL_BLOCKS);
+            int tunnelFrom = extendIndexByDistance(centers, from, -1, PathSpanExtractor.UNDERSEA_APPROACH_TUNNEL_BLOCKS);
+            int tunnelTo = extendIndexByDistance(centers, to, 1, PathSpanExtractor.UNDERSEA_APPROACH_TUNNEL_BLOCKS);
             result.add(new RoadSpan(centers.get(tunnelFrom), centers.get(tunnelTo), SpanType.TUNNEL));
             converted++;
-            LOGGER.info("【长海桥已转换为海底隧道】 " + "RoadWeaver converted long ocean bridge to undersea tunnel range={}..{} approach={} lengthBlocks={} minBedY={} maxDepth={}",
-                    tunnelFrom, tunnelTo, UNDERSEA_APPROACH_TUNNEL_BLOCKS,
-                    crossingWidthBlocks(centers, from, to), minimumBed, maximumDepth);
+            PathSpanExtractor.LOGGER.info("【长海桥已转换为海底隧道】 " + "RoadWeaver converted long ocean bridge to undersea tunnel range={}..{} approach={} lengthBlocks={} minBedY={} maxDepth={}",
+                    tunnelFrom, tunnelTo, PathSpanExtractor.UNDERSEA_APPROACH_TUNNEL_BLOCKS,
+                    PathSpanExtractor.crossingWidthBlocks(centers, from, to), minimumBed, maximumDepth);
         }
-        return converted == 0 ? List.copyOf(existing) : normalizeTunnelSpans(result, centers);
+        return converted == 0 ? List.copyOf(existing) : SpanConflictResolver.normalizeTunnelSpans(result, centers);
     }
 
     public static boolean chooseUnderseaTunnel(RoadSpan span, List<BlockPos> centers) {
@@ -138,7 +136,7 @@ public final class UnderseaTunnelPlanner {
         while (travelled < blocks) {
             int next = index + direction;
             if (next < 0 || next >= centers.size()) break;
-            travelled += horizontalDistance(centers.get(index), centers.get(next));
+            travelled += PathSpanExtractor.horizontalDistance(centers.get(index), centers.get(next));
             index = next;
         }
         return index;

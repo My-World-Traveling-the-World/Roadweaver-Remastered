@@ -1,5 +1,6 @@
 /* 文件职责：优先消费河流公开计划契约；旧提供方保留隔离适配，生命周期就绪另走公开API。 */
 package net.shiroha233.roadweaver.compat;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import java.util.Map;
 
@@ -313,13 +314,13 @@ public final class StreamsReflowingCompat {
         public RiverColumn sample(int x, int z) {
             if (failed || degraded) return RiverColumn.UNKNOWN;
             if (!isAvailable()) return RiverColumn.NONE;
-            return columns.computeIfAbsent(columnKey(x, z), ignored -> query(x, z));
+            return columns.computeIfAbsent(CoordKeys.blockXz(x, z), ignored -> query(x, z));
         }
 
         public LakeColumn sampleLake(int x, int z) {
             if (failed || degraded) return LakeColumn.UNKNOWN;
             if (!isAvailable()) return LakeColumn.NONE;
-            return lakes.computeIfAbsent(columnKey(x, z), ignored -> queryLake(x, z));
+            return lakes.computeIfAbsent(CoordKeys.blockXz(x, z), ignored -> queryLake(x, z));
         }
 
         /** 只有已知水面才能约束甲板；河廊和查询故障不能当作有水或水位。 */
@@ -475,9 +476,6 @@ public final class StreamsReflowingCompat {
             }
         }
 
-        private static long columnKey(int x, int z) {
-            return ((long) x << 32) ^ (z & 0xffffffffL);
-        }
     }
 
     private static final class PrewarmCoordinator {

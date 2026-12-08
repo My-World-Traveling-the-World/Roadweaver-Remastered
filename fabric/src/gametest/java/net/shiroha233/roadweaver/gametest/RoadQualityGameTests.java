@@ -97,6 +97,10 @@ public final class RoadQualityGameTests implements FabricGameTest {
         for (int y = contiguousHill.getY() - 1; y <= cliffTop.getY(); y++) {
             level.setBlock(contiguousHill.atY(y), Blocks.STONE.defaultBlockState(), 3);
         }
+        // 夹具列可落在模板范围外，先排除自然地形或其他测试在山顶上方留下的实块。
+        for (int y = cliffTop.getY() + 1; y < level.getMaxBuildHeight(); y++) {
+            level.setBlock(contiguousHill.atY(y), Blocks.AIR.defaultBlockState(), 3);
+        }
         level.setBlock(roadbed.below(), Blocks.STONE.defaultBlockState(), 3);
         var centers = List.of(roadbed, roadbed.east());
         var station = new RoadSegmentPlacement(roadbed, List.of(roadbed));
@@ -108,7 +112,10 @@ public final class RoadQualityGameTests implements FabricGameTest {
         var hill = new RoadSegmentPlacement(contiguousHill, List.of(contiguousHill));
         var hillGrade = SegmentPaver.planGrade(level, hill, 0, List.of(contiguousHill, contiguousHill.east()),
                 new int[]{roadbed.getY(), roadbed.getY()}, false, true);
-        if (hillGrade.terrain()[0] != cliffTop.getY() + 1) helper.fail("连续山体仍应认山顶");
+        if (hillGrade.terrain()[0] != cliffTop.getY() + 1) {
+            helper.fail("连续山体仍应认山顶，实际=" + hillGrade.terrain()[0]
+                    + " 预期=" + (cliffTop.getY() + 1) + " 位置=" + contiguousHill);
+        }
         var paved = SegmentPaver.paveSegment(level, null, station, 0, centers,
                 new int[]{roadbed.getY(), roadbed.getY()}, grade, 0,
                 List.of(Blocks.POLISHED_ANDESITE.defaultBlockState()), List.of(), RandomSource.create(1), new ModConfig());

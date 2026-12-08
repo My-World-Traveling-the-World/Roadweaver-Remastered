@@ -1,7 +1,6 @@
 /* 文件职责：钉住 AvoidanceObstacleField 的采样步长语义 —— 尤其「只在采样点调判据」。 */
 package net.shiroha233.roadweaver.solverbridge;
 
-import net.minecraft.core.BlockPos;
 
 import net.shiroha233.roadweaver.metric.ObstacleField;
 import net.shiroha233.roadweaver.metric.TerrainField;

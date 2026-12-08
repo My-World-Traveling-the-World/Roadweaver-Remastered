@@ -1,7 +1,6 @@
 /* 文件职责：地图搜索的纯状态机 —— 防抖、请求序号、超时、本地与服务端结果合并。 */
 package net.shiroha233.roadweaver.client.map;
 
-import net.shiroha233.roadweaver.client.network.ClientNetBridge;
 
 import java.util.LinkedHashMap;
 import java.util.List;

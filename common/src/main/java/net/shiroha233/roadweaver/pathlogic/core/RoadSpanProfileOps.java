@@ -1,10 +1,12 @@
 /* 文件职责：路段跨度与纵断面观感 —— 交叉口剖面、隧道口水面闭合、端点坡道约束。 */
 package net.shiroha233.roadweaver.pathlogic.core;
+import net.shiroha233.roadweaver.pathlogic.core.Road.SpanRange;
+import net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver;
 
 // 诊断保留桥面判据字段，中文说明避免将最低桥面误读成实际落块高度。
 
 import net.shiroha233.roadweaver.pathlogic.profile.ModeDpBridge;
-import static net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver.*;
+
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -21,11 +23,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import org.slf4j.LoggerFactory;
 import java.util.*;
 import java.util.concurrent.CancellationException;
-
-import static net.shiroha233.roadweaver.pathlogic.core.Road.*;
 
 /**
  * 路段跨度与纵断面观感。
@@ -77,7 +76,7 @@ public final class RoadSpanProfileOps {
         if (!ModeDpBridge.writebackEnabled()) return current;
         ModeDpBridge.Stash stash = ModeDpBridge.consumeStash();
         if (stash == null) {
-            LOGGER.info("【没有暂存跨度解，保留当前跨度】 " + "RoadWeaver [SPAN-WB] phase={} no stashed solution, keeping legacy spans"
+            Road.LOGGER.info("【没有暂存跨度解，保留当前跨度】 " + "RoadWeaver [SPAN-WB] phase={} no stashed solution, keeping legacy spans"
                             + " connection={}->{} {}",
                     phase, ownerA2d, ownerB2d, ModeDpBridge.writebackStats());
             return current;
@@ -85,7 +84,7 @@ public final class RoadSpanProfileOps {
         List<RoadSpan> merged = ModeDpBridge.mergeByModes(
                 current, stash.solution().modes(), stash.centers(), stash.stations());
         ModeDpBridge.noteWritebackApplied();
-        LOGGER.info("【跨度解已写回道路数据】 " + "RoadWeaver [SPAN-WB] phase={} spans written back connection={}->{}"
+        Road.LOGGER.info("【跨度解已写回道路数据】 " + "RoadWeaver [SPAN-WB] phase={} spans written back connection={}->{}"
                         + " before={} after={} {}",
                 phase, ownerA2d, ownerB2d, current.size(), merged.size(), ModeDpBridge.writebackStats());
         return merged;
@@ -110,7 +109,7 @@ public final class RoadSpanProfileOps {
         if (level == null || connection == null) return false;
         BlockPos endpoint = from ? connection.from() : connection.to();
         if (endpoint == null) return false;
-        if (isVillageEndpoint(level, connection, from)) return true;
+        if (EndpointOwnerResolver.isVillageEndpoint(level, connection, from)) return true;
         BlockPos spawn = level.getSharedSpawnPos();
         if (spawn != null && spawn.getX() == endpoint.getX()
                 && spawn.getZ() == endpoint.getZ()) {
@@ -139,7 +138,7 @@ public final class RoadSpanProfileOps {
         if (level == null || connection == null) return false;
         BlockPos endpoint = from ? connection.from() : connection.to();
         if (endpoint == null) return false;
-        if (isVillageEndpoint(level, connection, from)) return false;
+        if (EndpointOwnerResolver.isVillageEndpoint(level, connection, from)) return false;
         BlockPos spawn = level.getSharedSpawnPos();
         if (spawn != null && spawn.getX() == endpoint.getX()
                 && spawn.getZ() == endpoint.getZ()) {
@@ -159,7 +158,7 @@ public final class RoadSpanProfileOps {
         }
         // 仅确认无结构、非村庄且非出生点的节点使用未知高度协商；结构快照尚未准备好时保留真实地面约束。
 
-        return !isKnownStructureEndpoint(level, connection, from);
+        return !EndpointOwnerResolver.isKnownStructureEndpoint(level, connection, from);
     }
 
     public static void constrainEndpointRamp(int[] profile, int endpoint,
@@ -321,7 +320,7 @@ public final class RoadSpanProfileOps {
                                                 RoadGenerationConfig cfg) {
         if (highestWater == Integer.MIN_VALUE) return;
         // T-21: 浅滩甲板 = 水位 + FORD_DECK_CLEARANCE(可涉水)。
-        int required = highestWater + FORD_DECK_CLEARANCE;
+        int required = highestWater + Road.FORD_DECK_CLEARANCE;
         boolean lifted = false;
         for (int i = range.start(); i <= range.end(); i++) {
             if (profile[i] < required) {

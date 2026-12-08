@@ -1,7 +1,6 @@
 /* 文件职责：结构端点的归属推断 —— 判断哪个结构「属于」这条路的两端。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -19,11 +18,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 
 // 仍留在避让服务里的常量与工具（包内可见），静态导入后方法体不用改 —— 纯搬迁。
-import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.*;
 
 /**
  * 结构端点归属推断。
@@ -68,7 +64,7 @@ public final class EndpointOwnerResolver {
 
     static Set<StructureOwnerKey> endpointOwnersForRoad(ServerLevel level, RoadData road) {
         if (level == null || road == null || !road.hasOwnerPair()) return Set.of();
-        RouteKey key = routeKey(level, road);
+        RouteKey key = StructureAvoidanceService.routeKey(level, road);
         PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(key);
         if (snapshot != null && snapshot != PlanningSnapshot.EMPTY) {
             StructureAvoidanceCache.ROUTE_ENDPOINT_OWNERS.put(key, snapshot.endpointOwners());
@@ -123,25 +119,25 @@ public final class EndpointOwnerResolver {
         if (spawn != null && spawn.getX() == endpoint.getX() && spawn.getZ() == endpoint.getZ()) {
             return false;
         }
-        PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(routeKey(level, connection));
+        PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(StructureAvoidanceService.routeKey(level, connection));
         if (snapshot == null || snapshot == PlanningSnapshot.EMPTY
                 || snapshot.boxes() == null || snapshot.boxes().isEmpty()) return false;
-        long maxDistanceSquared = (long) ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS
-    * ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS;
+        long maxDistanceSquared = (long) StructureAvoidanceService.ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS
+    * StructureAvoidanceService.ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS;
         // 原来是遍历 snapshot.boxes() 全表 —— 每次端点推断都要扫一遍所有结构盒。
         // 快照自带「区块 → 盒」桶表，这里零拷贝复用成空间索引：只取端点周围
         // ±ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS 覆盖的桶。
         // 3x3 桶 = 每轴 ±16..31 格，必然覆盖「距离 ≤ 16」的全部盒 ⇒ 结果是超集，
         // 下面的判据一字未改，所以返回值与全表扫描逐位相同。
-        int reach = ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS;
+        int reach = StructureAvoidanceService.ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS;
         List<OwnedStructureBox> candidates = StructureBoxIndex
                 .fromChunkBuckets(snapshot.boxesByChunk())
                 .query(endpoint.getX() - reach, endpoint.getZ() - reach,
                         endpoint.getX() + reach, endpoint.getZ() + reach);
         for (OwnedStructureBox owned : candidates) {
             if (owned == null || owned.box() == null || owned.owner() == null) continue;
-            if (!isVillageStructure(owned.owner().structureId())) continue;
-            if (horizontalDistanceSquared(owned.box(), endpoint) <= maxDistanceSquared) return true;
+            if (!StructureAvoidanceService.isVillageStructure(owned.owner().structureId())) continue;
+            if (StructureAvoidanceService.horizontalDistanceSquared(owned.box(), endpoint) <= maxDistanceSquared) return true;
         }
         return false;
     }
@@ -179,7 +175,7 @@ public final class EndpointOwnerResolver {
             InferredEndpointOwner inferred = inferNearbyEndpointOwner(endpoint, boxes);
             if (inferred != null) {
                 result.add(inferred.owner());
-                LOGGER.info("【从附近已确认建筑推断端点归属】 " + "RoadWeaver inferred endpoint owner from nearby verified building endpoint={} owner={} distance={}",
+                StructureAvoidanceService.LOGGER.info("【从附近已确认建筑推断端点归属】 " + "RoadWeaver inferred endpoint owner from nearby verified building endpoint={} owner={} distance={}",
                         endpoint, inferred.owner(), Math.sqrt(inferred.distanceSquared()));
                 return;
             }
@@ -216,7 +212,7 @@ public final class EndpointOwnerResolver {
         StructureOwnerKey unique = null;
         for (Map.Entry<StructureOwnerKey, BoundingBox> entry : matching.entrySet()) {
             if (!identity.structureId().equals(entry.getKey().structureId())) continue;
-            if (!containsHorizontal(entry.getValue(), endpoint)) continue;
+            if (!StructureAvoidanceService.containsHorizontal(entry.getValue(), endpoint)) continue;
             if (unique != null && !unique.equals(entry.getKey())) return;
             unique = entry.getKey();
         }
@@ -227,17 +223,17 @@ public final class EndpointOwnerResolver {
 
         // 地形包可能以命名空间变体替换原版预测村庄，仅在附近同末级族名候选唯一时匹配端点。
 
-        String family = endpointStructureFamily(identity.structureId());
+        String family = StructureAvoidanceService.endpointStructureFamily(identity.structureId());
         if (family.isEmpty()) return;
         StructureOwnerKey replacement = null;
         long replacementDistance = Long.MAX_VALUE;
         boolean ambiguous = false;
-        long maximumDistanceSquared = (long) ENDPOINT_REPLACEMENT_MATCH_BLOCKS
-    * ENDPOINT_REPLACEMENT_MATCH_BLOCKS;
+        long maximumDistanceSquared = (long) StructureAvoidanceService.ENDPOINT_REPLACEMENT_MATCH_BLOCKS
+    * StructureAvoidanceService.ENDPOINT_REPLACEMENT_MATCH_BLOCKS;
         for (Map.Entry<StructureOwnerKey, BoundingBox> entry : matching.entrySet()) {
             StructureOwnerKey owner = entry.getKey();
-            if (owner == null || !family.equals(endpointStructureFamily(owner.structureId()))) continue;
-            long distance = horizontalDistanceSquared(entry.getValue(), endpoint);
+            if (owner == null || !family.equals(StructureAvoidanceService.endpointStructureFamily(owner.structureId()))) continue;
+            long distance = StructureAvoidanceService.horizontalDistanceSquared(entry.getValue(), endpoint);
             if (distance > maximumDistanceSquared) continue;
             if (distance < replacementDistance) {
                 replacement = owner;
@@ -249,8 +245,8 @@ public final class EndpointOwnerResolver {
         }
         if (replacement != null && !ambiguous) {
             result.add(replacement);
-            if (ENDPOINT_OWNER_LOGGED.add(endpoint.toString())) {
-                LOGGER.info("【端点登记归属与实际建筑不一致，已重新映射】 " + "RoadWeaver remapped selected endpoint owner endpoint={} registered={} actual={} distance={}",
+            if (StructureAvoidanceService.ENDPOINT_OWNER_LOGGED.add(endpoint.toString())) {
+                StructureAvoidanceService.LOGGER.info("【端点登记归属与实际建筑不一致，已重新映射】 " + "RoadWeaver remapped selected endpoint owner endpoint={} registered={} actual={} distance={}",
                         endpoint, identity.structureId(), replacement.structureId(), Math.sqrt(replacementDistance));
             }
             return;
@@ -261,8 +257,8 @@ public final class EndpointOwnerResolver {
         InferredEndpointOwner inferred = inferNearbyEndpointOwner(endpoint, boxes);
         if (inferred != null) {
             result.add(inferred.owner());
-            if (ENDPOINT_OWNER_LOGGED.add(endpoint.toString())) {
-                LOGGER.info("【已推断端点出口所属建筑】 " + "RoadWeaver inferred endpoint exit owner endpoint={} registered={} actual={} distance={}",
+            if (StructureAvoidanceService.ENDPOINT_OWNER_LOGGED.add(endpoint.toString())) {
+                StructureAvoidanceService.LOGGER.info("【已推断端点出口所属建筑】 " + "RoadWeaver inferred endpoint exit owner endpoint={} registered={} actual={} distance={}",
                         endpoint, identity.structureId(), inferred.owner().structureId(),
                         Math.sqrt(inferred.distanceSquared()));
             }
@@ -279,7 +275,7 @@ public final class EndpointOwnerResolver {
     private static void noteUnresolvedEndpointOwner(BlockPos endpoint, String registeredId) {
         long n = UNRESOLVED_ENDPOINT_OWNERS.incrementAndGet();
         if (UNRESOLVED_WARNED.compareAndSet(false, true)) {
-            LOGGER.warn("【端点归属无法解析，目的建筑不再豁免避让；优先检查归属登记】 " + "RoadWeaver could not resolve any owner for endpoint {} (registered={})"
+            StructureAvoidanceService.LOGGER.warn("【端点归属无法解析，目的建筑不再豁免避让；优先检查归属登记】 " + "RoadWeaver could not resolve any owner for endpoint {} (registered={})"
                             + " — this endpoint's structure loses its exemption, so the road may be"
                             + " blocked by its own destination building. First of possibly many (count={})",
                     endpoint, registeredId, n);
@@ -303,18 +299,18 @@ public final class EndpointOwnerResolver {
         Map<StructureOwnerKey, BoundingBox> merged = new HashMap<>();
         for (OwnedStructureBox owned : boxes) {
             if (owned == null || owned.owner() == null || owned.box() == null) continue;
-            if (!isVillageStructure(owned.owner().structureId())) continue;
+            if (!StructureAvoidanceService.isVillageStructure(owned.owner().structureId())) continue;
             // 距离要在合并同一村庄的盒子后判断；只把非村庄的类型筛选前移。
-            if (!isVerifiedBuilding(owned)) continue;
+            if (!WorldgenAvoidance.isVerifiedBuilding(owned)) continue;
             merged.merge(owned.owner(), owned.box(), StructureAvoidanceService::encapsulate);
         }
-        long maximumDistanceSquared = (long) ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS
-                * ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS;
+        long maximumDistanceSquared = (long) StructureAvoidanceService.ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS
+                * StructureAvoidanceService.ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS;
         StructureOwnerKey nearest = null;
         long nearestDistance = Long.MAX_VALUE;
         boolean ambiguous = false;
         for (Map.Entry<StructureOwnerKey, BoundingBox> entry : merged.entrySet()) {
-            long distance = horizontalDistanceSquared(entry.getValue(), endpoint);
+            long distance = StructureAvoidanceService.horizontalDistanceSquared(entry.getValue(), endpoint);
             if (distance > maximumDistanceSquared) continue;
             if (distance < nearestDistance) {
                 nearest = entry.getKey();

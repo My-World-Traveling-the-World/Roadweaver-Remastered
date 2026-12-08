@@ -1,7 +1,7 @@
 /* 文件职责：协调结构发现、连接拓扑规划与道路地形规划用例。 */
 package net.shiroha233.roadweaver.planning;
+import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
 import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps;
 import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
@@ -37,9 +37,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import static net.shiroha233.roadweaver.planning.AsyncPlanningOps.*;
-import static net.shiroha233.roadweaver.planning.ConflictWindowOps.*;
-import static net.shiroha233.roadweaver.planning.PlanningBoundsOps.*;
 
 /** 协调区域拓扑、选线、端点预协商与动态规划。 */
 public final class RoadPlanningService {
@@ -160,7 +157,7 @@ public final class RoadPlanningService {
                 if (point != null && StructureAvoidanceService.shouldAvoidPlanning(point)) return true;
             }
             for (int i = 1; i < path.size(); i++) {
-                if (pathEdgeConflicts(path, i)) return true;
+                if (ConflictWindowOps.pathEdgeConflicts(path, i)) return true;
             }
         }
         return false;
@@ -238,8 +235,8 @@ public final class RoadPlanningService {
         ArrayList<StructureConnection> existingInRect = new ArrayList<>();
         if (existing != null) {
             for (StructureConnection c : existing) {
-                if (inRect2d(c.from(), minBlockX, minBlockZ, maxBlockX, maxBlockZ)
-                        && inRect2d(c.to(), minBlockX, minBlockZ, maxBlockX, maxBlockZ)) {
+                if (PlanningBoundsOps.inRect2d(c.from(), minBlockX, minBlockZ, maxBlockX, maxBlockZ)
+                        && PlanningBoundsOps.inRect2d(c.to(), minBlockX, minBlockZ, maxBlockX, maxBlockZ)) {
                     existingInRect.add(c);
                 }
             }
@@ -249,7 +246,7 @@ public final class RoadPlanningService {
                 ConnectionTopologyReconciler.filterNewConnections(existing, primaryEdges);
         ArrayList<StructureConnection> base = new ArrayList<>(existingInRect);
         base.addAll(filteredPrimary);
-        ArrayList<BlockPos> componentPoints = collectComponentPoints(points, existingInRect, filteredPrimary);
+        ArrayList<BlockPos> componentPoints = PlanningBoundsOps.collectComponentPoints(points, existingInRect, filteredPrimary);
 
         List<StructureConnection> bridges = ComponentConnector.connectComponents(
                 componentPoints, base,
@@ -265,10 +262,10 @@ public final class RoadPlanningService {
                 ConnectionTopologyReconciler.reconcile(current, incoming);
         if (reconciled.changed()) {
             provider.setStructureConnections(level, reconciled.connections());
-            publishTopologyChanges(level, reconciled);
+            PlanningBoundsOps.publishTopologyChanges(level, reconciled);
         }
         long terrainStartedAt = System.nanoTime();
-        planRoadTerrain(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ, incoming);
+        PlanningBoundsOps.planRoadTerrain(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ, incoming);
 
         // 0.9.083：路径全算完了，趁进入生成之前把「末尾并行」的重复路截断成接入主干。
         //
@@ -444,7 +441,7 @@ public final class RoadPlanningService {
         int maxZ = (cz + radiusChunks) * 16;
         // 开局在加载界面后使用专属线程池，运行期线程池继续服务玩家优先的后台工作。
 
-        return planRectAsync(
+        return AsyncPlanningOps.planRectAsync(
                 level, minX, minZ, maxX, maxZ,
                 ThreadPoolManager.TaskRole.INITIAL, false);
     }
@@ -458,11 +455,11 @@ public final class RoadPlanningService {
         CompletableFuture<Void> circle = CompletableFuture.completedFuture(null);
         if (samplingCenter != null && samplingRadius > 0 && result.paths().size() == 1) {
             StructureConnection connection = result.paths().keySet().iterator().next();
-            circle = ensurePlanningSnapshotForCircleAsync(
+            circle = SnapshotOrchestrator.ensurePlanningSnapshotForCircleAsync(
                     level, connection, samplingCenter, samplingRadius);
         }
         return circle.thenCompose(ignored ->
-                preparePlanningSnapshotsForPathsAsync(
+                SnapshotOrchestrator.preparePlanningSnapshotsForPathsAsync(
                         level, result.paths(), ThreadPoolManager.TaskRole.INITIAL));
     }
 

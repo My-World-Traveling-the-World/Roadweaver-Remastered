@@ -48,7 +48,7 @@ class LegacyTargetProfileWiringTest {
             var undersea = new ArrayList<MethodInvocationTree>();
             new TreeScanner<Void, Void>() {
                 @Override public Void visitMethodInvocation(MethodInvocationTree call, Void unused) {
-                    if (call.getMethodSelect().toString().equals("applyCrossingProfiles")) crossing.add(call);
+                    if (call.getMethodSelect().toString().equals("RoadSpanProfileOps.applyCrossingProfiles")) crossing.add(call);
                     if (call.getMethodSelect().toString().equals("UnderseaTunnelPlanner.applyUnderseaTunnelProfile")
                             || call.getMethodSelect().toString().equals("UnderseaTunnelPlanner.convertLongOceanBridgesToUnderseaTunnels")) {
                         undersea.add(call);
@@ -62,7 +62,7 @@ class LegacyTargetProfileWiringTest {
                     crossing.getFirst().getArguments().stream().map(Object::toString).toList());
             assertEquals(1, undersea.size(), "候选内部不得转换桥隧类型而沿用旧掩码");
             assertEquals("UnderseaTunnelPlanner.applyUnderseaTunnelProfile", undersea.getFirst().getMethodSelect().toString());
-            assertEquals(List.of("toIntegerList(profile)", "selectedSpans", "proposalSegments", "level", "cache",
+            assertEquals(List.of("RoadSpanProfileOps.toIntegerList(profile)", "selectedSpans", "proposalSegments", "level", "cache",
                             "proposalSamples", "proposalConfig.tunnelClearHeight()"),
                     undersea.getFirst().getArguments().stream().map(Object::toString).toList());
         }
@@ -120,7 +120,7 @@ class LegacyTargetProfileWiringTest {
                     assertEquals(1, statements.size());
                     var statement = assertInstanceOf(ExpressionStatementTree.class, statements.getFirst());
                     var direct = assertInstanceOf(MethodInvocationTree.class, statement.getExpression());
-                    assertEquals("applyCrossingProfiles", direct.getMethodSelect().toString());
+                    assertEquals("RoadSpanProfileOps.applyCrossingProfiles", direct.getMethodSelect().toString());
                     assertEquals(List.of("level", "cache", "terrain", "segments", "centers", "profile",
                             "crossingRanges", "cfg", "streams", "bridgeMinWaterDepth"),
                             direct.getArguments().stream().map(Object::toString).toList());
@@ -138,7 +138,7 @@ class LegacyTargetProfileWiringTest {
                             && selected.getExpression() instanceof MethodInvocationTree inner) expression = inner;
                     var applied = assertInstanceOf(MethodInvocationTree.class, expression);
                     assertEquals("UnderseaTunnelPlanner.applyUnderseaTunnelProfile", applied.getMethodSelect().toString());
-                    assertEquals(List.of("toIntegerList(profile)", "spans", "segments", "level", "cache", "footprintSamples", "cfg.tunnelClearHeight()"),
+                    assertEquals(List.of("RoadSpanProfileOps.toIntegerList(profile)", "spans", "segments", "level", "cache", "footprintSamples", "cfg.tunnelClearHeight()"),
                             applied.getArguments().stream().map(Object::toString).toList());
                 }
                 var names = new ArrayList<String>();
@@ -150,7 +150,7 @@ class LegacyTargetProfileWiringTest {
                 }.scan(method.getBody(), null);
                 portCalls.put(method.getName().toString(), names);
             }
-            assertEquals(List.of("applyCrossingProfiles"), portCalls.get("crossing"));
+            assertEquals(List.of("RoadSpanProfileOps.applyCrossingProfiles"), portCalls.get("crossing"));
             var sea = portCalls.get("undersea");
             assertNotNull(sea);
             assertEquals(1, Collections.frequency(sea, "UnderseaTunnelPlanner.convertLongOceanBridgesToUnderseaTunnels"));

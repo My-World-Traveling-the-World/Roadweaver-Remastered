@@ -1,7 +1,6 @@
 /* 文件职责：ClientConfig 4 个键的元数据。 */
 package net.shiroha233.roadweaver.config.meta;
 
-import java.util.List;
 
 /**
  * {@code ClientConfig} 的键元数据表。

@@ -9,8 +9,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Arrays;
-import static net.shiroha233.roadweaver.pathlogic.grade.GradeOptimizer.*;
-import static net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer.*;
 
 /** 旧式连续求坡及显式DP模式共用的高程计算入口。 */
 public final class RoadGradePlanner {
@@ -117,7 +115,7 @@ public final class RoadGradePlanner {
             }
         }
         return maxStepPerTwoSegments > 0
-                ? enforceContinuousSlopePreferCut(result, protectedMask, maxStepPerTwoSegments)
+                ? SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(result, protectedMask, maxStepPerTwoSegments)
                 : result;
     }
 
@@ -160,7 +158,7 @@ public final class RoadGradePlanner {
             int[] before = result.clone();
             boolean[] tunnel = findTunnelCorridors(result, centerTerrain, crossing,
                     limits.tunnelCoreOverburden());
-            boolean[] protectedMask = mergeMasks(crossing, tunnel, result.length);
+            boolean[] protectedMask = GradeOptimizer.mergeMasks(crossing, tunnel, result.length);
             result = constrainProfile(result, centerTerrain, protectedMask, limits);
             result = constrainProfileToFootprintSupport(result, footprintSupport, protectedMask,
                     slopeEnabled ? maxStepPerTwoSegments : 0, limits);
@@ -321,7 +319,7 @@ public final class RoadGradePlanner {
         int n = profile == null ? 0 : profile.length;
         if (n < 3 || terrain == null || terrain.length != n) return profile;
         boolean[] tunnel = findTunnelCorridors(profile, terrain, crossing, limits.tunnelCoreOverburden());
-        boolean[] frozen = mergeMasks(crossing, tunnel, n);
+        boolean[] frozen = GradeOptimizer.mergeMasks(crossing, tunnel, n);
         int[] minimum = new int[n];
         int[] maximum = new int[n];
         for (int i = 0; i < n; i++) {
@@ -391,8 +389,8 @@ public final class RoadGradePlanner {
                 index++;
                 continue;
             }
-            int leftAnchor = findLowerAnchorLeft(terrain, crossing, index, overburden);
-            int rightAnchor = findLowerAnchorRight(terrain, crossing, index, overburden);
+            int leftAnchor = GradeOptimizer.findLowerAnchorLeft(terrain, crossing, index, overburden);
+            int rightAnchor = GradeOptimizer.findLowerAnchorRight(terrain, crossing, index, overburden);
             // 首尾站本身可作为山体开口锚点；仅向路端开放此回退，内部地形仍按正常隧道条件分类。
 
             if (leftAnchor < 0 && index <= ENDPOINT_TUNNEL_ANCHOR_WINDOW
@@ -410,7 +408,7 @@ public final class RoadGradePlanner {
             int runStart = index;
             int runEnd = index;
             while (runEnd + 1 < rightAnchor && !isBridge(crossing, runEnd + 1)
-                    && aboveAnchorChord(terrain, leftAnchor, rightAnchor, runEnd + 1, overburden)) {
+                    && GradeOptimizer.aboveAnchorChord(terrain, leftAnchor, rightAnchor, runEnd + 1, overburden)) {
                 runEnd++;
             }
             if (runEnd - runStart + 1 < limits.tunnelMinRun()) {
@@ -419,7 +417,7 @@ public final class RoadGradePlanner {
             }
             // 限坡贴地剖面的挖方在短坡预算内时保留明挖；持续山包超出预算才转为隧道弦线。
 
-            if (surfaceCutFeasible(terrain, crossing, leftAnchor, rightAnchor,
+            if (GradeOptimizer.surfaceCutFeasible(terrain, crossing, leftAnchor, rightAnchor,
                     slopeEnabled ? maxStepPerTwoSegments : 0, limits.tunnelCoreOverburden(), coarseRise)) {
                 index = runEnd + 1;
                 continue;
@@ -476,7 +474,7 @@ public final class RoadGradePlanner {
                 }
             }
         } else if (slopeEnabled) {
-            result = enforceContinuousSlopePreferCut(result, crossing, maxStepPerTwoSegments);
+            result = SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(result, crossing, maxStepPerTwoSegments);
         }
         return result;
     }
@@ -548,7 +546,7 @@ public final class RoadGradePlanner {
         if (!slopeLimitEnabled) {
             return targetY.clone();
         }
-        int[] result = solveOptimalGradeProfile(targetY, splitMask, maxStepPerTwoSegments, flatCostMask,
+        int[] result = GradeOptimizer.solveOptimalGradeProfile(targetY, splitMask, maxStepPerTwoSegments, flatCostMask,
                 stationSpacing);
         // 0.9.061：坡度上限档位（每 N 站抬 1 格）。分层 DAG 的软坡度罚只看相邻站
         // （adjacentStep=(step2+1)/2），表达不了「8 站抬 1 格」这种窗口约束，
@@ -603,7 +601,7 @@ public final class RoadGradePlanner {
             negativeFloor[i] = -target[i];
         }
         if (negativeFloor == null) return profile;
-        negativeFloor = enforceContinuousSlopePreferCut(negativeFloor, null, step, null, spacing);
+        negativeFloor = SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(negativeFloor, null, step, null, spacing);
         negativeFloor = enforceGradeCap(negativeFloor, null, null, spacing, GradeCap.current(), sparse);
         for (int i = 0; i < profile.length; i++) profile[i] = Math.max(profile[i], -negativeFloor[i]);
         return profile;

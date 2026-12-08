@@ -9,12 +9,11 @@
  */
 
 package net.shiroha233.roadweaver.pathlogic.grade;
+import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 
-import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionGround;
 
-import static net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance.*;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
@@ -284,8 +283,8 @@ public final class RoadConstructionSafety {
             BlockPos roadBlock = construction.below();
             // 已解析的建筑实块保留为施工缺口，邻列继续铺筑。
 
-            if (isVerifiedPreparedStructureBlock(world, roadBlock, road)
-                    || isVerifiedPreparedStructureBlock(world, construction, road)) {
+            if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, roadBlock, road)
+                    || WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, construction, road)) {
                 continue;
             }
             if (isProtectedPreparedBlock(world, roadBlock, road)) {
@@ -307,7 +306,7 @@ public final class RoadConstructionSafety {
                 }
                 for (int y = target; y < original; y++) {
                     BlockPos volume = new BlockPos(column.getX(), y, column.getZ());
-                    if (isVerifiedPreparedStructureBlock(world, volume, road)) {
+                    if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, volume, road)) {
                         continue;
                     }
                     if (isProtectedPreparedBlock(world, volume, road)) {
@@ -321,7 +320,7 @@ public final class RoadConstructionSafety {
                 }
                 for (int y = original; y < target; y++) {
                     BlockPos volume = new BlockPos(column.getX(), y, column.getZ());
-                    if (isVerifiedPreparedStructureBlock(world, volume, road)) {
+                    if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, volume, road)) {
                         continue;
                     }
                     BlockState state = world.getBlockState(volume);
@@ -545,7 +544,7 @@ public final class RoadConstructionSafety {
     }
 
     public static boolean isProtectedConstructionColumn(WorldGenLevel world, BlockPos pos, RoadData road) {
-        return isProtectedColumn(world, pos) || shouldAvoidConstruction(world, pos, road);
+        return isProtectedColumn(world, pos) || WorldgenAvoidance.shouldAvoidConstruction(world, pos, road);
     }
 
     /** 桥和模板体积使用精确保护检查，避免桥侧件越出中心保护带。 */
@@ -554,7 +553,7 @@ public final class RoadConstructionSafety {
         return HugeTreeReservation.isReserved(world.getLevel(), pos)
                 || isSanctuary(world, new ChunkPos(pos))
                 || isProtectedState(world.getBlockState(pos))
-                || shouldAvoidPreparedExact(world, pos, road);
+                || WorldgenAvoidance.shouldAvoidPreparedExact(world, pos, road);
     }
 
     /** 只依据规划快照查询精确体积保护，不把未解码包围盒当作精确方块证据。 */
@@ -568,7 +567,7 @@ public final class RoadConstructionSafety {
         if (world == null || pos == null) return true;
         return HugeTreeReservation.isReserved(world.getLevel(), pos)
                 || isSanctuary(world, new ChunkPos(pos))
-                || shouldAvoidPreparedExact(world, pos, road);
+                || WorldgenAvoidance.shouldAvoidPreparedExact(world, pos, road);
     }
 
     /** 隧道深处的普通岩石不受二维树干预留误拦；已确认结构、实体方块、基岩及硬保护仍在所有高度生效。 */
@@ -577,7 +576,7 @@ public final class RoadConstructionSafety {
         if (world == null || pos == null) return true;
         if (pos.getY() >= columnTerrainY && HugeTreeReservation.isReserved(world.getLevel(), pos)) return true;
         if (isSanctuary(world, new ChunkPos(pos))) return true;
-        if (shouldAvoidPreparedExact(world, pos, road)) return true;
+        if (WorldgenAvoidance.shouldAvoidPreparedExact(world, pos, road)) return true;
         return isProtectedState(state);
     }
 
@@ -612,7 +611,7 @@ public final class RoadConstructionSafety {
                 || isProtectedState(world.getBlockState(pos))) {
             return false;
         }
-        return shouldAvoidPreparedExact(world, pos, road);
+        return WorldgenAvoidance.shouldAvoidPreparedExact(world, pos, road);
     }
 
     /** 读取当前生成区域最终水状态，供桥梁及挡水检查使用。 */
@@ -715,7 +714,7 @@ public final class RoadConstructionSafety {
         for (int y = fromY; y <= toY; y++) {
             BlockPos pos = new BlockPos(column.getX(), y, column.getZ());
             if (isProtectedState(world.getBlockState(pos))
-                    || isVerifiedPreparedStructureBlock(world, pos, road)) return;
+                    || WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, pos, road)) return;
         }
         for (int y = fromY; y <= toY; y++) world.setBlock(new BlockPos(column.getX(), y, column.getZ()), Blocks.AIR.defaultBlockState(), 3);
         AboveColumnClearer.clearUnsupportedSurfaceClutter(
@@ -732,7 +731,7 @@ public final class RoadConstructionSafety {
         for (int y = fromY; y < targetY; y++) {
             BlockPos pos = new BlockPos(column.getX(), y, column.getZ());
             if (ConstructionWaterObservation.isWaterState(world.getBlockState(pos))
-                    || isVerifiedPreparedStructureBlock(world, pos, road)) return;
+                    || WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, pos, road)) return;
         }
         for (int y = fromY; y < targetY; y++) {
             BlockPos pos = new BlockPos(column.getX(), y, column.getZ());

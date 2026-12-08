@@ -86,14 +86,14 @@ public record RoadData(
         var originalIndex = RoadSpanStationIndex.firstMatch(originalCenters);
         var byColumn = new HashMap<Long, List<Integer>>();
         for (int i = 0; i < roadSegmentList.size(); i++) {
-            byColumn.computeIfAbsent(column(originalCenters.get(i)), ignored -> new ArrayList<>()).add(i);
+            byColumn.computeIfAbsent(CoordKeys.blockXz(originalCenters.get(i)), ignored -> new ArrayList<>()).add(i);
         }
         var remapped = new HashMap<Integer, BlockPos>();
         int[] origins = new int[rebuilt.size()];
         Arrays.fill(origins, -1);
         for (int i = 0; i < rebuilt.size(); i++) {
             var center = rebuilt.get(i).middlePos();
-            var matches = byColumn.get(column(center));
+            var matches = byColumn.get(CoordKeys.blockXz(center));
             if (matches == null) continue;
             // 同列上下层都可能经过，按定稿高度找原站，不能把高层标记和跨度套到低层。
             int nearest = matches.getFirst();
@@ -135,7 +135,4 @@ public record RoadData(
                 ownerA2dKey, ownerB2dKey);
     }
 
-    private static long column(BlockPos point) {
-        return ((long) point.getX() << 32) | (point.getZ() & 0xffffffffL);
-    }
 }

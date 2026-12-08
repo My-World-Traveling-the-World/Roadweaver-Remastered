@@ -1,7 +1,6 @@
 /* 文件职责：只算一次守卫 —— 统计「重算热点被多少个模块触发」，只许减少不许新增。 */
 package net.shiroha233.roadweaver.architecture;
 
-import net.shiroha233.roadweaver.worldgen.road.PathFeature;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

@@ -1,5 +1,6 @@
 /* 文件职责：道路吸附和借道几何操作；存量道路的校验及主次路共同提交交给专用协调器。 */
 package net.shiroha233.roadweaver.postprocess;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -22,10 +23,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import static net.shiroha233.roadweaver.postprocess.NetworkReuseMerger.*;
-import static net.shiroha233.roadweaver.postprocess.EndpointApproachConnector.*;
-import static net.shiroha233.roadweaver.postprocess.JunctionConnector.*;
-import static net.shiroha233.roadweaver.postprocess.JunctionTrimOps.*;
 
 /** 后建道路接入先建道路时保持主路归属；需捐赠路降高的特殊场景由显式写回链处理。 */
 public final class RoadSnapService {
@@ -77,8 +74,6 @@ public final class RoadSnapService {
     /** 包围盒只提前排除明显超出最大吸附范围的路对，实际连接仍用精确规则。 */
     static final int SPATIAL_REJECT_MARGIN = SNAP_THRESHOLD * 4;
     static final Object RECONCILIATION_LOCK = new Object();
-    /** 仅慢协调输出INFO，普通批次留DEBUG，避免路对数放大日志负担。 */
-    static final long SNAP_TIMING_LOG_MS = 250L;
 
     public static void snapAroundConnection(ServerLevel level, BlockPos from, BlockPos to) {
         if (level == null || from == null || to == null) return;
@@ -146,10 +141,10 @@ public final class RoadSnapService {
     public static boolean preferReuseCandidate(RoadData candidate, RoadData existing) {
         if (candidate == null) return false;
         if (existing == null) return true;
-        int candidateReuse = networkReuseStationCount(candidate);
-        int existingReuse = networkReuseStationCount(existing);
+        int candidateReuse = JunctionTrimOps.networkReuseStationCount(candidate);
+        int existingReuse = JunctionTrimOps.networkReuseStationCount(existing);
         if (candidateReuse != existingReuse) return candidateReuse > existingReuse;
-        return ordinaryConstructionLength(candidate) < ordinaryConstructionLength(existing);
+        return JunctionTrimOps.ordinaryConstructionLength(candidate) < JunctionTrimOps.ordinaryConstructionLength(existing);
     }
 
     static List<Integer> repairTunnelGradeJoins(RoadData road, List<Integer> targetY) {
@@ -334,7 +329,7 @@ public final class RoadSnapService {
         int runStart = -1;
         int previousTarget = -1;
         for (int i = 0; i < targets.length; i++) {
-            boolean close = junctionNear(primary, secondary, targets, i)
+            boolean close = NetworkReuseMerger.junctionNear(primary, secondary, targets, i)
                     && (previousTarget < 0 || Math.abs(targets[i] - previousTarget) <= MAX_TARGET_INDEX_STEP)
                     && directionCompatible(secondary.roadSegmentList(), i,
                     primary.roadSegmentList(), targets[i]);
@@ -509,7 +504,7 @@ public final class RoadSnapService {
     /** 依据两侧道路的隧道角色取得接坡限制。 */
     static int tunnelGradeLimit(RoadData first, int firstIndex,
                                          RoadData second, int secondIndex) {
-        int delta = Math.abs(targetAt(first, firstIndex) - targetAt(second, secondIndex));
+        int delta = Math.abs(EndpointApproachConnector.targetAt(first, firstIndex) - EndpointApproachConnector.targetAt(second, secondIndex));
         return Math.min(MAX_TUNNEL_JUNCTION_ANCHOR_SEGMENTS,
                 Math.max(MAX_TUNNEL_JUNCTION_GRADE_DELTA, delta));
     }
@@ -517,7 +512,7 @@ public final class RoadSnapService {
     static boolean gradeCompatibleAtJunction(RoadData first, int firstIndex,
                                                       RoadData second, int secondIndex,
                                                       int horizontalDistance) {
-        int delta = Math.abs(targetAt(first, firstIndex) - targetAt(second, secondIndex));
+        int delta = Math.abs(EndpointApproachConnector.targetAt(first, firstIndex) - EndpointApproachConnector.targetAt(second, secondIndex));
         if (isTunnelGradeTransitionPair(first, firstIndex, second, secondIndex)) {
             return delta <= Math.min(MAX_TUNNEL_JUNCTION_ANCHOR_SEGMENTS,
                     Math.max(horizontalDistance, tunnelGradeLimit(first, firstIndex, second, secondIndex)));
@@ -668,7 +663,7 @@ public final class RoadSnapService {
     }
 
     static long xzKey(BlockPos pos) {
-        return pos == null ? Long.MIN_VALUE : ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
+        return pos == null ? Long.MIN_VALUE : CoordKeys.blockXz(pos);
     }
 
     /** 包围盒只依赖冻结的站中心；按弱实例缓存减少扫描且不延长道路存活。 */

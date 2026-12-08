@@ -1,5 +1,8 @@
 /* 文件职责：并行走廊重叠的消解与改道 —— 只判「并排了没」并给出改道方案。 */
 package net.shiroha233.roadweaver.pathlogic.junction;
+import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.BraidPrecheck;
+import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.MergeResult;
+import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.MergeWork;
 
 import net.shiroha233.roadweaver.postprocess.JunctionConnector;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
@@ -22,8 +25,6 @@ import net.shiroha233.roadweaver.planning.PlanningUtils;
 import java.util.ArrayList;
 import java.util.List;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-
-import static net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.*;
 
 /** 识别并排走廊并尝试局部改线，保留原始连接所有者身份。 */
 public final class ParallelOverlapResolver {
@@ -70,7 +71,7 @@ public final class ParallelOverlapResolver {
             RoadData secondary = batch.get(index);
             owners.add(secondary);
             if (owners.size() < 2) continue;
-            for (int attempt = 0; attempt < BRAID_REROUTE_ATTEMPTS; attempt++) {
+            for (int attempt = 0; attempt < ExistingRoadJunctionService.BRAID_REROUTE_ATTEMPTS; attempt++) {
                 RoadData braidedWith = null;
                 RoadBraidDetector.Report report = null;
                 for (RoadData owner : owners) {
@@ -86,7 +87,7 @@ public final class ParallelOverlapResolver {
                 }
                 if (braidedWith == null) break;
                 pairs++;
-                LOGGER.info("【检测到并行缠绕道路】 " + "RoadWeaver braid detected attempt={} primary={} secondary={} "
+                ExistingRoadJunctionService.LOGGER.info("【检测到并行缠绕道路】 " + "RoadWeaver braid detected attempt={} primary={} secondary={} "
                                 + "secondaryRange={}..{} primaryRange={}..{} stations={} "
                                 + "votes={}/{} worstDot={} medianDistance={}",
                         attempt, RoadShardStorage.computeFingerprint(braidedWith),
@@ -104,20 +105,20 @@ public final class ParallelOverlapResolver {
                 rerouteMs += elapsedMs(rerouteStartedAt);
                 if (candidate == null) {
                     rejected++;
-                    LOGGER.info("【并行道路改线被拒，保留原路线】 " + "RoadWeaver braid reroute rejected primary={} secondary={} "
+                    ExistingRoadJunctionService.LOGGER.info("【并行道路改线被拒，保留原路线】 " + "RoadWeaver braid reroute rejected primary={} secondary={} "
                                     + "stations={} -> kept original",
                             RoadShardStorage.computeFingerprint(braidedWith),
                             RoadShardStorage.computeFingerprint(secondary), report.stations());
                     break;
                 }
-                LOGGER.info("【并行道路改线已接受】 " + "RoadWeaver braid rerouted primary={} secondary={} stations={} -> {} "
+                ExistingRoadJunctionService.LOGGER.info("【并行道路改线已接受】 " + "RoadWeaver braid rerouted primary={} secondary={} stations={} -> {} "
                                 + "banCells={} secondaryRange={}..{}",
                         RoadShardStorage.computeFingerprint(braidedWith),
                         RoadShardStorage.computeFingerprint(secondary),
                         secondary.roadSegmentList().size(), candidate.roadSegmentList().size(),
                         CorridorBan.aroundRoadRun(braidedWith,
-                                report.primaryFrom() - BRAID_BAN_STATION_MARGIN,
-                                report.primaryTo() + BRAID_BAN_STATION_MARGIN, radius).cellCount(),
+                                report.primaryFrom() - ExistingRoadJunctionService.BRAID_BAN_STATION_MARGIN,
+                                report.primaryTo() + ExistingRoadJunctionService.BRAID_BAN_STATION_MARGIN, radius).cellCount(),
                         report.secondaryFrom(), report.secondaryTo());
                 batch.set(index, candidate);
                 secondary = candidate;
@@ -148,7 +149,7 @@ public final class ParallelOverlapResolver {
             RoadSnapService.RoadBounds a = RoadSnapService.roadBounds(primary);
             RoadSnapService.RoadBounds b = RoadSnapService.roadBounds(secondary);
             if (a == null || b == null) return true;
-            return a.gap(b) <= maxDistance + BRAID_BOX_MARGIN;
+            return a.gap(b) <= maxDistance + ExistingRoadJunctionService.BRAID_BOX_MARGIN;
         } catch (RuntimeException unavailable) {
             return true;
         }
@@ -180,8 +181,8 @@ public final class ParallelOverlapResolver {
         List<RoadSegmentPlacement> originalStations = secondary.roadSegmentList();
         if (originalStations == null || originalStations.isEmpty()) return null;
         CorridorBan ban = CorridorBan.aroundRoadRun(primary,
-                report.primaryFrom() - BRAID_BAN_STATION_MARGIN,
-                report.primaryTo() + BRAID_BAN_STATION_MARGIN, radius,
+                report.primaryFrom() - ExistingRoadJunctionService.BRAID_BAN_STATION_MARGIN,
+                report.primaryTo() + ExistingRoadJunctionService.BRAID_BAN_STATION_MARGIN, radius,
                 // R-05：在次路两个端点周围把禁令挖开（半径取 24 与 1.33×radius 的较大者）。
                 // 不挖洞的话，重叠段一旦覆盖到端点，A* 的终止条件（manhattan < 2×步距=16）
                 // 落在禁区（有效半宽 20~23）里面 ⇒ 必然无解 ⇒ 该形态改道成功率 0%，
@@ -195,7 +196,7 @@ public final class ParallelOverlapResolver {
         if (candidate == null || candidate.roadSegmentList() == null) {
             // 0.9.028：这一支原来是**静默**返回 null，调用方只会打一句
             // 区分寻路无解与其它候选拒绝原因。
-            LOGGER.info("【并行道路改线未产生候选】 " + "RoadWeaver braid reroute null-candidate primary={} secondary={} "
+            ExistingRoadJunctionService.LOGGER.info("【并行道路改线未产生候选】 " + "RoadWeaver braid reroute null-candidate primary={} secondary={} "
                             + "banCells={} radius={} primaryRange={}..{}",
                     RoadShardStorage.computeFingerprint(primary),
                     RoadShardStorage.computeFingerprint(secondary),
@@ -206,9 +207,9 @@ public final class ParallelOverlapResolver {
         // 可以被一个 6 站的短桩「替换掉」，那不是改道而是把路删了。下界取
         // max(12, 0.6×原站数)：既挡住短桩，也给山区绕行留 40% 的收缩余地。
         int minimumStations = Math.max(12,
-                (int) Math.floor(originalStations.size() * BRAID_REROUTE_MIN_LENGTH_RATIO));
+                (int) Math.floor(originalStations.size() * ExistingRoadJunctionService.BRAID_REROUTE_MIN_LENGTH_RATIO));
         if (candidate.roadSegmentList().size() < minimumStations) {
-            LOGGER.info("【并行道路改线候选过短】 " + "RoadWeaver braid reroute too short primary={} secondary={} stations={} minimum={}",
+            ExistingRoadJunctionService.LOGGER.info("【并行道路改线候选过短】 " + "RoadWeaver braid reroute too short primary={} secondary={} stations={} minimum={}",
                     RoadShardStorage.computeFingerprint(primary),
                     RoadShardStorage.computeFingerprint(secondary),
                     candidate.roadSegmentList().size(), minimumStations);
@@ -216,7 +217,7 @@ public final class ParallelOverlapResolver {
         }
         int limit = (int) Math.floor(originalStations.size() * maxLengthRatio);
         if (candidate.roadSegmentList().size() > limit) {
-            LOGGER.info("【并行道路改线候选过长】 " + "RoadWeaver braid reroute too long primary={} secondary={} stations={} limit={}",
+            ExistingRoadJunctionService.LOGGER.info("【并行道路改线候选过长】 " + "RoadWeaver braid reroute too long primary={} secondary={} stations={} limit={}",
                     RoadShardStorage.computeFingerprint(primary),
                     RoadShardStorage.computeFingerprint(secondary),
                     candidate.roadSegmentList().size(), limit);
@@ -224,7 +225,7 @@ public final class ParallelOverlapResolver {
         }
         RoadDataValidator.ValidationResult validation = RoadDataValidator.validateFinalRoad(candidate);
         if (validation == null || !validation.valid()) {
-            LOGGER.info("【并行道路改线候选数据无效】 " + "RoadWeaver braid reroute invalid primary={} secondary={} reason={}",
+            ExistingRoadJunctionService.LOGGER.info("【并行道路改线候选数据无效】 " + "RoadWeaver braid reroute invalid primary={} secondary={} reason={}",
                     RoadShardStorage.computeFingerprint(primary),
                     RoadShardStorage.computeFingerprint(secondary),
                     validation == null ? null : validation.reason());
@@ -233,14 +234,14 @@ public final class ParallelOverlapResolver {
         // 后处理也能挪横向路心；只发布仍然避开禁区的最终改道。
         if (ban.intersectsPath(candidate.roadSegmentList().stream()
                 .map(RoadSegmentPlacement::middlePos).toList())) {
-            LOGGER.info("【改线后走廊仍与禁行区相交，拒绝候选】 " + "RoadWeaver braid reroute rejected: final corridor intersects ban {}->{}",
+            ExistingRoadJunctionService.LOGGER.info("【改线后走廊仍与禁行区相交，拒绝候选】 " + "RoadWeaver braid reroute rejected: final corridor intersects ban {}->{}",
                     connection.from(), connection.to());
             return null;
         }
         RoadBraidDetector.Report afterReroute = RoadBraidDetector.compare(primary, candidate, minDot, maxDistance);
         if (afterReroute.braided()) {
             // 0.9.028：这一支原本静默 —— 是「改道了但还是并排」这一档。
-            LOGGER.info("【改线后仍存在并行缠绕，拒绝候选】 " + "RoadWeaver braid reroute still-parallel primary={} secondary={} stations={}..{} "
+            ExistingRoadJunctionService.LOGGER.info("【改线后仍存在并行缠绕，拒绝候选】 " + "RoadWeaver braid reroute still-parallel primary={} secondary={} stations={}..{} "
                             + "medianDistance={} worstDot={}",
                     RoadShardStorage.computeFingerprint(primary),
                     RoadShardStorage.computeFingerprint(secondary),
@@ -294,14 +295,14 @@ public final class ParallelOverlapResolver {
             RoadData refinedHeight = RoadPathCalculator.repairAfterNetworkMerge(
                     best, level, cache, repairConnection);
             long repairMs = elapsedMs(repairStartedAt);
-            LOGGER.info("【合并路线精修各阶段耗时】 " + "RoadWeaver merge refine timing: index={} owners={} -> {} tunnelMs={} dedupMs={} "
+            ExistingRoadJunctionService.LOGGER.info("【合并路线精修各阶段耗时】 " + "RoadWeaver merge refine timing: index={} owners={} -> {} tunnelMs={} dedupMs={} "
                             + "repairMs={} nodes={} -> {}",
                     item.index(), secondary.ownerA2dKey(), secondary.ownerB2dKey(),
                     tunnelMs, dedupMs, repairMs, nodesBeforeRepair,
                     refinedHeight == null || refinedHeight.roadSegmentList() == null
                             ? -1 : refinedHeight.roadSegmentList().size());
             if (refinedHeight == null) {
-                LOGGER.warn("【局部接口修复失败，撤销并行路口改写】 " + "RoadWeaver discarded parallel junction rewrite because local interface repair failed owners={} -> {}",
+                ExistingRoadJunctionService.LOGGER.warn("【局部接口修复失败，撤销并行路口改写】 " + "RoadWeaver discarded parallel junction rewrite because local interface repair failed owners={} -> {}",
                         best.ownerA2dKey(), best.ownerB2dKey());
                 // 0.8.328：合并结果整体丢弃时，至少保留"共用走廊"的复用标记——否则
                 // secondary 会连同复用段一起退回合并前版本，两条路把同一段走廊各铺一遍
@@ -330,7 +331,7 @@ public final class ParallelOverlapResolver {
             }
             return new MergeResult(item.index(), secondary, best, item.selection().donor());
         } catch (PlanningSnapshotUnavailableException unavailable) {
-            LOGGER.warn("【精确结构快照不可用，保留并行路口原路线】 " + "RoadWeaver retained original road because parallel junction structure snapshot is unavailable owners={} -> {} reason={}",
+            ExistingRoadJunctionService.LOGGER.warn("【精确结构快照不可用，保留并行路口原路线】 " + "RoadWeaver retained original road because parallel junction structure snapshot is unavailable owners={} -> {} reason={}",
                     secondary.ownerA2dKey(), secondary.ownerB2dKey(), unavailable.getMessage());
             return new MergeResult(item.index(), secondary, secondary, item.selection().donor());
         } finally {

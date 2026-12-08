@@ -34,9 +34,9 @@ CASES = [
      "        // 负控：漏掉仍决定桥隧经济比较的软坡单价。",
      "activeControlsStillChangeActualFingerprints"),
     ("lost_ui_binding",
-     "fabric/src/main/java/net/shiroha233/roadweaver/client/fabric/PathfindingCostsSection.java",
-     "                .setSaveConsumer(cfg::setHardGradePenalty)",
-     "                .setSaveConsumer(value -> { /* 负控：修改界面但不保存。 */ })",
+     "fabric/src/main/java/net/shiroha233/roadweaver/client/fabric/MetadataConfigScreen.java",
+     "        var options = ConfigOption.bind(draft);",
+     "        var options = java.util.List.<net.shiroha233.roadweaver.config.meta.ConfigOption>of();",
      "currentUiKeepsRealControlsAndDropsRetiredPage"),
 ]
 

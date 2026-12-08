@@ -1,5 +1,6 @@
 /* 文件职责：把新三层内核（度量→拓扑）接成路网规划器 —— 第六种 planningAlgorithm。 */
 package net.shiroha233.roadweaver.planning.impl;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -125,7 +126,7 @@ public final class PipelinePlanner implements NetworkPlanner {
             if (p == null) {
                 continue;
             }
-            long key = xzKey(p.getX(), p.getZ());
+            long key = CoordKeys.blockXz(p.getX(), p.getZ());
             if (!seen.add(key)) {
                 continue;
             }
@@ -271,10 +272,6 @@ public final class PipelinePlanner implements NetworkPlanner {
 
     static boolean withinMaxEdge(BlockPos from, BlockPos to, int maxEdgeLenBlocks) {
         return maxEdgeLenBlocks <= 0 || from.distSqr(to) <= (long) maxEdgeLenBlocks * maxEdgeLenBlocks;
-    }
-
-    private static long xzKey(int x, int z) {
-        return ((long) x << 32) ^ (z & 0xFFFFFFFFL);
     }
 
     /** 不清除中断位，调用方才能把终止与正常无候选区分；也不让已取消请求启动新采样。 */

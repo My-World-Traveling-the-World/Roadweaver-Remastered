@@ -44,7 +44,6 @@ class SelfTestRunnerTest {
             "net.shiroha233.roadweaver.planning.terrain.StructureClusterWindowTest",
             "net.shiroha233.roadweaver.postprocess.ParallelCorridorHeadingTest",
             "net.shiroha233.roadweaver.postprocess.ParallelCorridorReuseAuditTest",
-            "net.shiroha233.roadweaver.postprocess.SavedEndpoint528SimulationTest",
             "net.shiroha233.roadweaver.postprocess.TunnelJunctionGradeSimulationTest",
             "net.shiroha233.roadweaver.route.AuditFixRegressionTest",
             "net.shiroha233.roadweaver.route.PlayerRoutePendingCountTest",
@@ -143,10 +142,8 @@ class SelfTestRunnerTest {
                     + SELF_TESTS.length + " 总数）：" + failures);
         }
         if (skipped > 0) {
-            // 用 System.out 而不是 fail：条件跳过是设计如此（缺存档不能把回归弄红），
-            // 但必须让人看见「有多少覆盖是名义上的」。
-            System.out.println("[SELFTEST] " + skipped + "/" + SELF_TESTS.length
-                    + " 个自测因缺夹具而跳过（覆盖是名义上的）：" + skippedNames);
+            // 常规回归必须携带自己的夹具，历史存档重放由独立探针执行。
+            fail("常规自测出现跳过，需补齐夹具或归入独立探针：" + skippedNames);
         }
         assertTrue(passed > 0, "至少要有一个真通过的自测，实际 " + passed);
     }

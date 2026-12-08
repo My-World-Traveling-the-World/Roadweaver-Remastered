@@ -11,8 +11,6 @@ import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 import java.util.*;
 import static net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper.isWaterLike;
 
-import static net.shiroha233.roadweaver.postprocess.PathPostProcessor.*;
-
 /**
  * 桥面掩码与拉直。
  *
@@ -57,13 +55,13 @@ public final class BridgeMaskTool {
             try {
                 ground = sampler.worldSurfaceWg(p.getX(), p.getZ());
             } catch (RuntimeException missingHeight) {
-                if (MISSING_HEIGHTS.getAndIncrement() < 8L) {
-                    LOGGER.warn("【高度后端拒绝该列，按既有规则视作平地并保留路线】 " + "Height backend refused column {},{}; treating the ground as level and "
+                if (PathPostProcessor.MISSING_HEIGHTS.getAndIncrement() < 8L) {
+                    PathPostProcessor.LOGGER.warn("【高度后端拒绝该列，按既有规则视作平地并保留路线】 " + "Height backend refused column {},{}; treating the ground as level and "
                             + "keeping the route", p.getX(), p.getZ(), missingHeight);
                 }
                 ground = p.getY();
             }
-            boolean overDryDepression = p.getY() - ground >= DRY_VIADUCT_MIN_DROP;
+            boolean overDryDepression = p.getY() - ground >= PathPostProcessor.DRY_VIADUCT_MIN_DROP;
             if (terrain != null && terrain.hasAccurateSample(p.getX(), p.getZ())) {
                 mask[i] = terrain.isBridgeWater(p.getX(), p.getZ(), bridgeMinWaterDepth) || overDryDepression;
                 if (overDryDepression) dryViaduct++;
@@ -94,8 +92,8 @@ public final class BridgeMaskTool {
             if (overDryDepression) dryViaduct++;
         }
         if (dryViaduct > 0) {
-            LOGGER.info("【干地高架桥的离地高度判定】 " + "RoadWeaver DRY_VIADUCT stations={} minDrop={} of={}",
-                    dryViaduct, DRY_VIADUCT_MIN_DROP, n);
+            PathPostProcessor.LOGGER.info("【干地高架桥的离地高度判定】 " + "RoadWeaver DRY_VIADUCT stations={} minDrop={} of={}",
+                    dryViaduct, PathPostProcessor.DRY_VIADUCT_MIN_DROP, n);
         }
         return mask;
     }

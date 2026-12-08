@@ -131,7 +131,7 @@ public final class RoutePreloadCallSiteGuardTest {
      * <p>JavaExec 任务**没有设置 workingDir**，所以工作目录取决于 Gradle 的调用方式
      * （通常就是 `common/` 子项目目录，但也可能是仓库根）。
      * 这里依次尝试多个候选，并允许用
-     * {@code -Droad.repo.root=<仓库根>} 显式指定（与 SavedEndpoint528SimulationTest
+     * {@code -Droad.repo.root=<仓库根>} 显式指定（与 SavedEndpoint528Probe
      * 的 `-Droad.audit.root` 同一风格）。</p>
      */
     private static Path locateSource() {

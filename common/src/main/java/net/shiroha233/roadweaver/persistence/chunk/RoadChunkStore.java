@@ -545,8 +545,8 @@ public final class RoadChunkStore implements AutoCloseable {
     }
 
     private static void addReplayChunks(Map<Long, Set<Long>> byChunk, RoadFootprint footprint, long fingerprint) {
-        for (long key : footprint.chunkKeys()) {
-            byChunk.computeIfAbsent(Long.rotateLeft(key, 32), ignored -> new LinkedHashSet<>()).add(fingerprint);
+        for (long key : footprint.worldChunkKeys()) {
+            byChunk.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).add(fingerprint);
         }
     }
 

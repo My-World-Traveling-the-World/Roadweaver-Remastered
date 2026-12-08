@@ -1,5 +1,6 @@
 /* 文件职责：异步规划编排 —— 分批、逐轮推进、收尾与日志。 */
 package net.shiroha233.roadweaver.planning;
+import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
@@ -8,7 +9,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
-import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.pathlogic.structures.PrepareTiming;
@@ -25,9 +25,6 @@ import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.ComputeService;
-
-import static net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator.*;
-import static net.shiroha233.roadweaver.planning.PlanningBoundsOps.*;
 
 /** 编排异步矩形规划与已过滤连接的交付。 */
 public final class AsyncPlanningOps {
@@ -77,7 +74,7 @@ public final class AsyncPlanningOps {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return CompletableFuture.completedFuture(null);
         final long epoch = ThreadPoolManager.currentEpoch();
         final AsyncPlanningTiming timing = new AsyncPlanningTiming();
-        final int[] coreBounds = normalizedBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ);
+        final int[] coreBounds = PlanningBoundsOps.normalizedBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ);
         final boolean startupProgress = taskRole == ThreadPoolManager.TaskRole.INITIAL;
         final List<StructureConnection> existingSnapshot;
         {
@@ -96,7 +93,7 @@ public final class AsyncPlanningOps {
                     : "余量已收窄到能落进 cap；core 仍完整枚举（红线）");
         }
         final AdaptivePlanState state =
-                new AdaptivePlanState(configuredPlanMaxEdgeLenBlocks(), guard.finalMargin());
+                new AdaptivePlanState(PlanningBoundsOps.configuredPlanMaxEdgeLenBlocks(), guard.finalMargin());
         final PrepareTiming prepTiming =
                 new PrepareTiming();
         return planRectRound(level, epoch, coreBounds, taskRole, requireCompletePaths,
@@ -149,12 +146,12 @@ public final class AsyncPlanningOps {
                     BlockPos f = new BlockPos(c.from().getX(), 0, c.from().getZ());
                     BlockPos t = new BlockPos(c.to().getX(), 0, c.to().getZ());
                     if (RoadPlanningService.isPlanningEndpointAllowed(level, f)
-                            && inRect2d(f, candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
+                            && PlanningBoundsOps.inRect2d(f, candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
                         long kf = PlanningUtils.pos2dKey(f);
                         if (seenPos.add(kf)) points.add(f);
                     }
                     if (RoadPlanningService.isPlanningEndpointAllowed(level, t)
-                            && inRect2d(t, candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
+                            && PlanningBoundsOps.inRect2d(t, candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
                         long kt = PlanningUtils.pos2dKey(t);
                         if (seenPos.add(kt)) points.add(t);
                     }
@@ -175,10 +172,10 @@ public final class AsyncPlanningOps {
                 ArrayList<StructureConnection> existingInRect = new ArrayList<>();
                 ArrayList<StructureConnection> missingExistingPaths = new ArrayList<>();
                 for (StructureConnection c : existingSnapshot) {
-                    if (inRect2d(c.from(), candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3]) &&
-                            inRect2d(c.to(), candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
+                    if (PlanningBoundsOps.inRect2d(c.from(), candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3]) &&
+                            PlanningBoundsOps.inRect2d(c.to(), candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
                         existingInRect.add(c);
-                        if (edgeTouchesRect(c, coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3])
+                        if (PlanningBoundsOps.edgeTouchesRect(c, coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3])
                                 && (c.status() == null || c.status().requiresPlannedPath())
                                 && PlannedPathCache.find(
                                         level,
@@ -194,7 +191,7 @@ public final class AsyncPlanningOps {
                 if (primaryEdges.isEmpty() && existingInRect.isEmpty()) return new PlannedRegionResult(List.of());
 
                 primaryEdges = primaryEdges.stream()
-                        .filter(connection -> edgeTouchesRect(
+                        .filter(connection -> PlanningBoundsOps.edgeTouchesRect(
                                 connection, coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3]))
                         .toList();
 
@@ -203,7 +200,7 @@ public final class AsyncPlanningOps {
 
                 ArrayList<StructureConnection> base = new ArrayList<>(existingInRect);
                 base.addAll(filteredPrimary);
-                ArrayList<BlockPos> componentPoints = collectComponentPoints(points, existingInRect, filteredPrimary);
+                ArrayList<BlockPos> componentPoints = PlanningBoundsOps.collectComponentPoints(points, existingInRect, filteredPrimary);
                 List<StructureConnection> bridges = ComponentConnector.connectComponents(
                         componentPoints, base,
                         cfg0.planning().bridgeJoinLenBlocks(),
@@ -211,7 +208,7 @@ public final class AsyncPlanningOps {
                         cfg0.planning().componentDegreeCap()
                 );
                 bridges = bridges.stream()
-                        .filter(connection -> edgeTouchesRect(
+                        .filter(connection -> PlanningBoundsOps.edgeTouchesRect(
                                 connection, coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3]))
                         .toList();
 
@@ -245,7 +242,7 @@ public final class AsyncPlanningOps {
                     }
                     long phaseStartedAt = System.nanoTime();
                     long[] submittedAt = new long[1];
-                    return preparePlanningSnapshotsAsync(
+                    return SnapshotOrchestrator.preparePlanningSnapshotsAsync(
                                     level, result.incoming(), prepTiming)
                             .thenCompose(ignored -> {
                                 // 0.9.044（T-7）：快照准备到这一刻为止，单独记账。
@@ -254,13 +251,13 @@ public final class AsyncPlanningOps {
                                 return ComputeService.supplyAsync(taskRole, () -> {
                         RoadTerrainPlanningPort.Result terrain = null;
                         ThreadPoolManager.requireCurrentEpoch(epoch);
-                        int[] terrainBounds = boundsIncludingConnections(
+                        int[] terrainBounds = PlanningBoundsOps.boundsIncludingConnections(
                                 coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3],
                                 result.incoming());
                         // 0.9.044（T-7）：lambda 真正开跑 - 提交时刻 = 纯排队等待。
                         timing.terrainQueueNanos += System.nanoTime() - submittedAt[0];
                         long[] terrainParts = new long[2];
-                        terrain = planRoadTerrainWithPreparedSnapshots(
+                        terrain = PlanningBoundsOps.planRoadTerrainWithPreparedSnapshots(
                                 level,
                                 terrainBounds[0], terrainBounds[1], terrainBounds[2], terrainBounds[3],
                                 result.incoming(), epoch, terrainParts, startupProgress);
@@ -285,12 +282,12 @@ public final class AsyncPlanningOps {
                     // 0.9.059（②）：走线不完整不再立刻抛 —— 交给自适应轮次决定是否扩一档再试；
                     // requireCompletePaths 的硬失败移到最后一轮（见 planRectRounds 的终点）。
                     // 开局首轮允许局部交付。已完成草稿先补齐走廊证据，缺稿的边仍随拓扑进入下一轮。
-                    if (paths.isEmpty() || !startupProgress && !containsAllPaths(region.incoming(), paths)) {
+                    if (paths.isEmpty() || !startupProgress && !PlanningBoundsOps.containsAllPaths(region.incoming(), paths)) {
                         return CompletableFuture.completedFuture(
                                 AdaptiveRound.of(region.incoming(), paths, state.margin()));
                     }
                     long phaseStartedAt = System.nanoTime();
-                    return preparePlanningSnapshotsForPathsAsync(
+                    return SnapshotOrchestrator.preparePlanningSnapshotsForPathsAsync(
                                     level, paths, taskRole)
                             .thenApply(ignored -> AdaptiveRound.of(region.incoming(), paths, state.margin()))
                             .whenComplete((ignored, failure) ->
@@ -367,7 +364,7 @@ public final class AsyncPlanningOps {
         timing.connectionCount = incoming.size();
         if (incoming.isEmpty()) return CompletableFuture.completedFuture(null);
         long phaseStartedAt = System.nanoTime();
-        return publishIncomingConnectionsAsync(level, epoch, incoming)
+        return PlanningBoundsOps.publishIncomingConnectionsAsync(level, epoch, incoming)
                 .whenComplete((ignored, failure) ->
                         timing.publishNanos = System.nanoTime() - phaseStartedAt);
     }
