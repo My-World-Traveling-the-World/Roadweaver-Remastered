@@ -9,9 +9,6 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.runtime.RoadLifecycle;
-import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,10 +51,7 @@ public final class RoadSnapService {
      * 建筑缺口与接坡可能将一条共用走廊分成多个窗口，每轮严格缩短施工长度并限制扩展次数。
      */
     static final int MAX_REUSE_WINDOWS_PER_PAIR = 8;
-    /**
-     * 去重/取整噪声,立即停止扩展——这是"constructionLength 几乎不缩短仍
-     * 完整重算"的直接止血点。取 1.0 块:一个真实复用窗口吸收 ≥
-     * PHYSICAL_REUSE_MIN_RUN(4)个站点,正常合并的缩短量远大于该阈值。 */
+    /** 每轮复用至少缩短一格施工长度，避免取整噪声触发无收益的重复扩展。 */
     static final double CONSTRUCTION_LENGTH_MIN_IMPROVEMENT = 1.0D;
     // 合并中段可以带短的真实横向连接，其距离采用现有安全吸附范围。
 
@@ -67,57 +61,16 @@ public final class RoadSnapService {
     static final int PARALLEL_CORRIDOR_HEADING_SAMPLES = 5;
     /** 共享段允许有限离群站，避免单站偏移否定长段；真正交叉仍有大部分站超距。 */
     static final double PARALLEL_CORRIDOR_OUTLIER_FRACTION = 0.1D;
-    /** 历史长度比例门已由真实最近站映射替代；保留常量不能误写成现行准入条件。 */
-    static final double PARALLEL_CORRIDOR_MIN_LENGTH_RATIO = 0.6D;
     static final long SNAP_DIST2 = (long) SNAP_THRESHOLD * SNAP_THRESHOLD;
     static final long SPLIT_DIST2 = (long) SPLIT_THRESHOLD * SPLIT_THRESHOLD;
     /** 包围盒只提前排除明显超出最大吸附范围的路对，实际连接仍用精确规则。 */
     static final int SPATIAL_REJECT_MARGIN = SNAP_THRESHOLD * 4;
-    static final Object RECONCILIATION_LOCK = new Object();
-
     public static void snapAroundConnection(ServerLevel level, BlockPos from, BlockPos to) {
-        if (level == null || from == null || to == null) return;
-        synchronized (RECONCILIATION_LOCK) {
-            int minX = Math.min(from.getX(), to.getX());
-            int minZ = Math.min(from.getZ(), to.getZ());
-            int maxX = Math.max(from.getX(), to.getX());
-            int maxZ = Math.max(from.getZ(), to.getZ());
-            int margin = SPLIT_THRESHOLD * 2;
-            List<RoadData> roads = RoadShardStorage.queryRect(level,
-                    minX - margin, minZ - margin, maxX + margin, maxZ + margin);
-            if (roads == null || roads.size() < 2) return;
-            snapRoadList(level, roads);
-        }
+        net.shiroha233.roadweaver.pathlogic.junction.StoredRoadJunctionCoordinator.snapAroundConnection(level, from, to);
     }
 
     public static CompletableFuture<Void> snapAroundConnectionAsync(ServerLevel level, BlockPos from, BlockPos to) {
-        if (level == null || from == null || to == null || RoadLifecycle.isStopping()) {
-            return CompletableFuture.completedFuture(null);
-        }
-        int minX = Math.min(from.getX(), to.getX());
-        int minZ = Math.min(from.getZ(), to.getZ());
-        int maxX = Math.max(from.getX(), to.getX());
-        int maxZ = Math.max(from.getZ(), to.getZ());
-        int margin = SPLIT_THRESHOLD * 2;
-        long epoch = ThreadPoolManager.currentEpoch();
-        var server = level.getServer();
-        if (server == null) return CompletableFuture.completedFuture(null);
-
-        return RoadShardStorage.queryRectAsync(level,
-                minX - margin, minZ - margin, maxX + margin, maxZ + margin)
-                .thenCompose(ignored -> ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.POSTPROCESS, () -> {
-                    // 跟踪真正的落地任务，前置读取完成后停服也能结束整条完成链。
-                    if (!ThreadPoolManager.isEpoch(epoch) || RoadLifecycle.isStopping()) return;
-                    // 后处理线程执行路网协调，协调锁串行化各轮，道路存储支持工作线程替换，地图补丁自行切到服务端线程广播。
-
-                    synchronized (RECONCILIATION_LOCK) {
-                        snapAroundConnection(level, from, to);
-                    }
-                }));
-    }
-
-    static void snapRoadList(ServerLevel level, List<RoadData> roads) {
-        net.shiroha233.roadweaver.pathlogic.junction.StoredRoadJunctionCoordinator.reconcile(level, roads);
+        return net.shiroha233.roadweaver.pathlogic.junction.StoredRoadJunctionCoordinator.snapAroundConnectionAsync(level, from, to);
     }
 
     /** 从已降高的洞内接点向外平缓接回，离开洞段即停止。 */

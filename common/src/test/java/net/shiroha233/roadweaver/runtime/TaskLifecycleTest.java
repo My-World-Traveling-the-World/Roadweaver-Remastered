@@ -435,7 +435,7 @@ class TaskLifecycleTest {
                         "prepareRoadside:ThreadPoolManager.supplyAsync", 1),
                 "generation/RoadTaskExecutor.java", Map.of("submitGeneration:ThreadPoolManager.runAsync", 1),
                 "generation/IdleRoadGenerationService.java", Map.of("submitPlannedConnection:ThreadPoolManager.runAsync", 1),
-                "postprocess/RoadSnapService.java", Map.of("snapAroundConnectionAsync:ThreadPoolManager.runAsync", 1),
+                "pathlogic/junction/StoredRoadJunctionCoordinator.java", Map.of("snapAroundConnectionAsync:ThreadPoolManager.runAsync", 1),
                 "client/map/MapSnapshotLoading.java", Map.of("scheduleSingleplayer:ComputeService.supplyMapReadAsync", 1),
                 "../fabric/src/main/java/net/shiroha233/roadweaver/network/fabric/MapNetworkFabric.java",
                 Map.of("registerServerReceivers:ThreadPoolManager.supplyAsync", 2));

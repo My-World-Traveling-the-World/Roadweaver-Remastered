@@ -57,7 +57,7 @@ planning -> runtime                        2
 planning -> util                           1
 postprocess -> config                      1
 postprocess -> core                        3
-postprocess -> pathlogic                   1
+postprocess -> pathlogic                   2
 postprocess -> util                        1
 route -> config                            4
 route -> planning                          1

@@ -1,21 +1,10 @@
 /* 文件职责：持久化结构位置、来源和道路连接状态。 */
 package net.shiroha233.roadweaver.persistence.files;
 
-import net.shiroha233.roadweaver.util.FileStorageIO;
-
 import static net.shiroha233.roadweaver.persistence.files.StoredStructureConnections.mergeConnections;
 import static net.shiroha233.roadweaver.persistence.files.StoredStructureConnections.normalizeConnections;
 import static net.shiroha233.roadweaver.persistence.files.StoredStructureConnections.validConnection;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonDeserializationContext;
-import com.google.gson.JsonDeserializer;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParseException;
-import com.google.gson.JsonSerializationContext;
-import com.google.gson.JsonSerializer;
 import net.minecraft.core.BlockPos;
 
 import net.minecraft.server.level.ServerLevel;
@@ -29,10 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -51,20 +37,10 @@ public final class StructureFileStorage {
     public static final int SCAN_TILE_SIZE_CHUNKS = 128;
 
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    /* 显式按x、y、z序列化BlockPos，避免Gson反射进入JDK内部，并兼容旧存档坐标格式。 */
-    private static final Gson GSON = new GsonBuilder()
-            .registerTypeHierarchyAdapter(BlockPos.class, new BlockPosAdapter())
-            .setPrettyPrinting()
-            .create();
     private static final String CATEGORY = "structures";
     private static final String STATE_FILE = "state.json";
 
-    /**
-     * 只读快照按存档与维度的 ServerLevel 实例隔离。
-     * value 为不可变 {@link StructureSnapshot}，由 level 版本号做失效。
-     * 所有访问都在 {@code VersionedSnapshotCache} 的实例锁内，无需额外
-     * 并发容器；缓存语义集中在该类，便于无 ServerLevel 的确定性并发测试。
-     */
+    /** 快照按世界实例隔离，状态变化后递增版本并在下次读取时重建。 */
     private static final VersionedSnapshotCache<ServerLevel, StructureSnapshot> SNAPSHOT_CACHE =
             new VersionedSnapshotCache<>();
 
@@ -79,36 +55,8 @@ public final class StructureFileStorage {
         Map<Long, Long> scanTiles = new HashMap<>();
         Set<String> suppressedConnections = new HashSet<>();
         Set<String> failedFallbackAttempts = new HashSet<>();
-        /**
-         * 结构位置的 64×64 网格桶索引：{@code queryRect} 只扫覆盖矩形的那几个桶，
-         * 不再全表扫描。{@code transient} ⇒ 不写进 state.json（持久化格式零变化），
-         * 任何改动结构表的路径都把它置 null，下次查询懒重建。
-         */
+        /** 256格空间桶只驻留内存，结构变更后清空，下次查询按当前数据重建。 */
         private transient Map<Long, List<StructureInfo>> structureBuckets;
-    }
-
-    private static final class BlockPosAdapter implements JsonSerializer<BlockPos>, JsonDeserializer<BlockPos> {
-        @Override
-        public JsonElement serialize(BlockPos pos, Type type, JsonSerializationContext context) {
-            JsonObject out = new JsonObject();
-            out.addProperty("x", pos.getX());
-            out.addProperty("y", pos.getY());
-            out.addProperty("z", pos.getZ());
-            return out;
-        }
-
-        @Override
-        public BlockPos deserialize(JsonElement json, Type type, JsonDeserializationContext context)
-                throws JsonParseException {
-            if (json == null || !json.isJsonObject()) {
-                throw new JsonParseException("expected BlockPos object");
-            }
-            JsonObject in = json.getAsJsonObject();
-            if (!in.has("x") || !in.has("y") || !in.has("z")) {
-                throw new JsonParseException("BlockPos is missing x, y, or z");
-            }
-            return new BlockPos(in.get("x").getAsInt(), in.get("y").getAsInt(), in.get("z").getAsInt());
-        }
     }
 
     public record StructureSnapshot(StructureLocationData locations, Map<Long, Integer> sources) {
@@ -329,7 +277,6 @@ public final class StructureFileStorage {
         if (!RoadLifecycle.allowsWrites() || level == null || !validConnection(original)
                 || !validConnection(candidate)) return;
         StateData state = state(level);
-        if (state.failedFallbackAttempts == null) state.failedFallbackAttempts = new HashSet<>();
         if (state.failedFallbackAttempts.add(fallbackAttemptKey(original, candidate))) save(level, state);
     }
 
@@ -338,8 +285,7 @@ public final class StructureFileStorage {
                                                                  StructureConnection candidate) {
         if (level == null || !validConnection(original) || !validConnection(candidate)) return false;
         StateData state = state(level);
-        return state.failedFallbackAttempts != null
-                && state.failedFallbackAttempts.contains(fallbackAttemptKey(original, candidate));
+        return state.failedFallbackAttempts.contains(fallbackAttemptKey(original, candidate));
     }
 
     public static synchronized void suppressConnection(ServerLevel level, BlockPos from, BlockPos to) {
@@ -416,7 +362,7 @@ public final class StructureFileStorage {
                 putStructure(state, info, source);
             }
         }
-        state.scanTiles.put(scanWindowKey(minChunkX, minChunkZ, maxChunkX, maxChunkZ),
+        state.scanTiles.put(StructureScanWindowTracker.windowKey(minChunkX, minChunkZ, maxChunkX, maxChunkZ),
                 System.currentTimeMillis() / 1000L);
         save(level, state);
     }
@@ -424,17 +370,12 @@ public final class StructureFileStorage {
     public static synchronized List<StructureInfo> queryRect(ServerLevel level, int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ, int... sources) {
         if (level == null) return List.of();
         StateData state = state(level);
-        List<StructureInfo> flat = state.structureLocations == null
-                ? List.of() : state.structureLocations.structureInfos();
+        List<StructureInfo> flat = state.structureLocations.structureInfos();
         return queryRectFromIndex(buckets(state), flat, state.structureSources, normalizeSources(sources),
                 minBlockX, minBlockZ, maxBlockX, maxBlockZ);
     }
 
-    /**
-     * 桶边长（格）。**256 格实测最优**：1×1 点查询只碰 1 个桶；2048×2048 扫描窗口 8×8=64 个桶；
-     * 4000×4000 窗口 16×16=256 个桶。64 格桶在大窗口下要 thousands 次装箱 HashMap 取值，
-     * 实测反而比平扫还慢（见 {@code StructureFileStorageQueryRectTest} 的基准输出）。
-     */
+    /** 结构位置按256格分桶，小范围查询只访问覆盖的桶。 */
     static final int QUERY_BUCKET_SHIFT = 8;
     static final int QUERY_BUCKET_SIZE = 1 << QUERY_BUCKET_SHIFT;
 
@@ -446,14 +387,13 @@ public final class StructureFileStorage {
 
     /** 结构表任何改动后调用：把索引置空，下次 queryRect 懒重建。 */
     private static void invalidateBuckets(StateData state) {
-        if (state != null) state.structureBuckets = null;
+        state.structureBuckets = null;
     }
 
     private static Map<Long, List<StructureInfo>> buckets(StateData state) {
         Map<Long, List<StructureInfo>> cached = state.structureBuckets;
         if (cached != null) return cached;
-        Map<Long, List<StructureInfo>> built = buildBucketIndex(state.structureLocations == null
-                ? List.of() : state.structureLocations.structureInfos());
+        Map<Long, List<StructureInfo>> built = buildBucketIndex(state.structureLocations.structureInfos());
         state.structureBuckets = built;
         return built;
     }
@@ -471,15 +411,8 @@ public final class StructureFileStorage {
     }
 
     /**
-     * 按桶查询矩形内的结构（包可见：回归测试直接驱动，保证与全表扫描结果一致）。
-     *
-     * <p>桶数超过结构总数时「扫所有桶」并不比扫一遍平表便宜（每个桶都是一次额外的
-     * HashMap 取值 + 链表跳转），此时直接扫 {@code flat}（连续数组，缓存友好）。
-     * 实测（2,000 结构 / 800 次查询，见 {@code StructureFileStorageQueryRectTest}）：
-     * 1×1 点查询 ~13×、300×40 长条 ~16× 提升；4000×4000 与全图窗口退回平扫 ≈ 持平。
-     *
-     * <p><b>结果顺序不保证</b>（按桶分组返回，零排序开销）；现有调用方
-     * （规划窗口 / 扫描窗口 / 单点查询 / map tile）都不依赖顺序。
+     * 查询矩形内符合来源筛选的结构，覆盖桶数达到结构数时改为扫描平表。
+     * 结果按桶内原序收集，不保证不同查询范围之间的全局顺序。
      */
     static List<StructureInfo> queryRectFromIndex(Map<Long, List<StructureInfo>> index,
                                                  List<StructureInfo> flat,
@@ -558,50 +491,32 @@ public final class StructureFileStorage {
 
     public static synchronized boolean claimScanTile(ServerLevel level, int tileX, int tileZ) {
         if (!RoadLifecycle.allowsWrites()) return false;
-        StateData state = state(level);
-        long now = System.currentTimeMillis() / 1000L;
-        long key = chunkKey(tileX, tileZ);
-        Long scannedAt = state.scanTiles.get(key);
-        if (scannedAt != null) {
-            if (scannedAt > 0) return false;
-            long start = scannedAt < 0 ? -scannedAt : now - 10 * 60 - 1;
-            if (now - start < 10 * 60) return false;
-            state.scanTiles.put(key, -now);
-            save(level, state);
-            return true;
-        }
-        state.scanTiles.put(key, -now);
-        save(level, state);
-        return true;
+        return claimScanKey(level, chunkKey(tileX, tileZ));
     }
 
     public static synchronized void markScanTileDone(ServerLevel level, int tileX, int tileZ) {
         if (!RoadLifecycle.allowsWrites()) return;
-        StateData state = state(level);
-        state.scanTiles.put(chunkKey(tileX, tileZ), System.currentTimeMillis() / 1000L);
-        save(level, state);
+        markScanKeyDone(level, chunkKey(tileX, tileZ));
     }
 
     public static synchronized void releaseScanTile(ServerLevel level, int tileX, int tileZ) {
         if (!RoadLifecycle.allowsWrites()) return;
-        StateData state = state(level);
-        state.scanTiles.remove(chunkKey(tileX, tileZ));
-        save(level, state);
+        releaseScanKey(level, chunkKey(tileX, tileZ));
     }
 
     public static synchronized boolean claimScanWindow(ServerLevel level, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ) {
         if (!RoadLifecycle.allowsWrites()) return false;
-        return claimScanKey(level, scanWindowKey(minChunkX, minChunkZ, maxChunkX, maxChunkZ));
+        return claimScanKey(level, StructureScanWindowTracker.windowKey(minChunkX, minChunkZ, maxChunkX, maxChunkZ));
     }
 
     public static synchronized void markScanWindowDone(ServerLevel level, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ) {
         if (!RoadLifecycle.allowsWrites()) return;
-        markScanKeyDone(level, scanWindowKey(minChunkX, minChunkZ, maxChunkX, maxChunkZ));
+        markScanKeyDone(level, StructureScanWindowTracker.windowKey(minChunkX, minChunkZ, maxChunkX, maxChunkZ));
     }
 
     public static synchronized void releaseScanWindow(ServerLevel level, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ) {
         if (!RoadLifecycle.allowsWrites()) return;
-        releaseScanKey(level, scanWindowKey(minChunkX, minChunkZ, maxChunkX, maxChunkZ));
+        releaseScanKey(level, StructureScanWindowTracker.windowKey(minChunkX, minChunkZ, maxChunkX, maxChunkZ));
     }
 
     public static synchronized boolean hasAnyStructure(ServerLevel level) {
@@ -653,17 +568,7 @@ public final class StructureFileStorage {
 
     private static boolean claimScanKey(ServerLevel level, long key) {
         StateData state = state(level);
-        long now = System.currentTimeMillis() / 1000L;
-        Long scannedAt = state.scanTiles.get(key);
-        if (scannedAt != null) {
-            if (scannedAt > 0) return false;
-            long start = scannedAt < 0 ? -scannedAt : now - 10 * 60 - 1;
-            if (now - start < 10 * 60) return false;
-            state.scanTiles.put(key, -now);
-            save(level, state);
-            return true;
-        }
-        state.scanTiles.put(key, -now);
+        if (!StructureScanWindowTracker.claim(state.scanTiles, key, System.currentTimeMillis() / 1000L)) return false;
         save(level, state);
         return true;
     }
@@ -678,21 +583,6 @@ public final class StructureFileStorage {
         StateData state = state(level);
         state.scanTiles.remove(key);
         save(level, state);
-    }
-
-    private static long scanWindowKey(int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ) {
-        long hash = 0xcbf29ce484222325L;
-        hash = mixScanHash(hash, minChunkX);
-        hash = mixScanHash(hash, minChunkZ);
-        hash = mixScanHash(hash, maxChunkX);
-        hash = mixScanHash(hash, maxChunkZ);
-        return hash;
-    }
-
-    private static long mixScanHash(long hash, int value) {
-        hash ^= value;
-        hash *= 0x100000001b3L;
-        return hash;
     }
 
     private static Set<Integer> normalizeSources(int[] sources) {
@@ -717,7 +607,7 @@ public final class StructureFileStorage {
         if (cached != null) return cached;
         long now = System.nanoTime();
         Long retry = RETRY_AT.get(level);
-        if (retry != null && now - retry < 0) return failedRead();
+        if (retry != null && now - retry < 0) return StructureFileCodec.failedRead();
         var loaded = readFileState(statePath(level), retry != null);
         if (loaded.readFailed) {
             RETRY_AT.put(level, now + java.util.concurrent.TimeUnit.SECONDS.toNanos(5));
@@ -728,32 +618,8 @@ public final class StructureFileStorage {
         return loaded;
     }
 
-    private static StateData failedRead() {
-        var empty = new StateData();
-        empty.readFailed = true;
-        return empty;
-    }
-
     static StateData readFileState(Path path, boolean retrying) {
-        String json;
-        try {
-            // 分开读盘和解析：不得因为 Gson 包装了 IO 异常而隔离好文件。
-            json = Files.readString(path, StandardCharsets.UTF_8);
-        } catch (java.nio.file.NoSuchFileException absent) {
-            // 刚发生过读故障时，临时移走的文件不代表真正的新世界。
-            return retrying ? failedRead() : new StateData();
-        } catch (IOException e) {
-            LOGGER.error("无法读取结构文件，暂停此存档的结构写入并稍后重试: {}", path, e);
-            return failedRead();
-        }
-        try {
-            var data = GSON.fromJson(json, StateData.class);
-            if (data == null) throw new JsonParseException("结构状态必须是对象");
-            return normalize(data);
-        } catch (RuntimeException malformed) {
-            FileStorageIO.quarantineCorrupt(path, LOGGER, "结构状态文件损坏");
-            return Files.notExists(path) ? new StateData() : failedRead();
-        }
+        return StructureFileCodec.read(path, retrying, StructureFileStorage::normalize);
     }
 
     private static StateData normalize(StateData state) {
@@ -769,6 +635,7 @@ public final class StructureFileStorage {
         if (state.meta == null) state.meta = new HashMap<>();
         if (state.scanTiles == null) state.scanTiles = new HashMap<>();
         if (state.suppressedConnections == null) state.suppressedConnections = new HashSet<>();
+        if (state.failedFallbackAttempts == null) state.failedFallbackAttempts = new HashSet<>();
         state.connections.removeIf(connection -> isSuppressed(state, connection.from(), connection.to()));
         if (state.structureSources.isEmpty()) {
             state.structureSources = rebuildSources(state.structureLocations, Map.of(), SOURCE_PREDICTED);
@@ -868,8 +735,7 @@ public final class StructureFileStorage {
     }
 
     private static boolean isSuppressed(StateData state, BlockPos from, BlockPos to) {
-        return state != null && state.suppressedConnections != null
-                && state.suppressedConnections.contains(connectionKey(from, to));
+        return state.suppressedConnections.contains(connectionKey(from, to));
     }
 
     private static boolean sameEdge2d(StructureConnection connection, BlockPos from, BlockPos to) {
@@ -905,15 +771,12 @@ public final class StructureFileStorage {
     }
 
     static void writeFileState(Path path, StateData state) throws IOException {
-        if (state.readFailed) throw new IllegalStateException("结构状态尚未读全，拒绝覆盖原文件: " + path);
-        FileStorageIO.writeStringAtomic(path, GSON.toJson(state));
+        StructureFileCodec.write(path, state);
     }
 
     /**
-     * 每个维度的只读快照版本号。所有落盘路径都经
-     * {@link #save(ServerLevel, StateData)} 汇聚，落盘成功后 +1，
-     * 使下一次 {@link #getStructureSnapshot(ServerLevel)} 因版本不匹配而
-     * 重新读盘并重建不可变快照。
+     * 修改成功或写入失败丢弃缓存时递增快照版本。
+     * 下次查询按当前世界状态重建不可变快照，健康状态沿用内存数据，失效状态重新读盘。
      */
     private static void bumpSnapshotVersion(ServerLevel level) {
         if (level == null) return;
@@ -921,9 +784,7 @@ public final class StructureFileStorage {
     }
 
     /**
-     * 清理全部只读快照缓存与版本计数。由 {@code CacheManager} 在服务端
-     * 停止/启动时调用，避免跨世界残留 stale 快照（版本号可能因新世界重复
-     * 使用相同维度 key 而偶然命中）。
+     * 生命周期切换时清除世界状态、读取重试期限及只读快照版本。
      */
     public static synchronized void resetSnapshotCache() {
         SNAPSHOT_CACHE.reset();

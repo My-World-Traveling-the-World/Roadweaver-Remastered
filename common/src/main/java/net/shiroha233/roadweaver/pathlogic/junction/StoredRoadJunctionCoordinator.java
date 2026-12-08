@@ -5,6 +5,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.core.BlockPos;
+import java.util.concurrent.CompletableFuture;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
@@ -29,6 +32,43 @@ import org.slf4j.Logger;
 public final class StoredRoadJunctionCoordinator {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private StoredRoadJunctionCoordinator() {}
+
+    private static final Object RECONCILIATION_LOCK = new Object();
+
+    public static void snapAroundConnection(ServerLevel level, BlockPos from, BlockPos to) {
+        if (level == null || from == null || to == null) return;
+        synchronized (RECONCILIATION_LOCK) {
+            int minX = Math.min(from.getX(), to.getX());
+            int minZ = Math.min(from.getZ(), to.getZ());
+            int maxX = Math.max(from.getX(), to.getX());
+            int maxZ = Math.max(from.getZ(), to.getZ());
+            int margin = RoadConstants.ROAD_SNAP_SPLIT_THRESHOLD * 2;
+            List<RoadData> roads = RoadShardStorage.queryRect(level,
+                    minX - margin, minZ - margin, maxX + margin, maxZ + margin);
+            if (roads.size() < 2) return;
+            reconcile(level, roads);
+        }
+    }
+
+    public static CompletableFuture<Void> snapAroundConnectionAsync(ServerLevel level, BlockPos from, BlockPos to) {
+        if (level == null || from == null || to == null || RoadLifecycle.isStopping()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        int minX = Math.min(from.getX(), to.getX());
+        int minZ = Math.min(from.getZ(), to.getZ());
+        int maxX = Math.max(from.getX(), to.getX());
+        int maxZ = Math.max(from.getZ(), to.getZ());
+        int margin = RoadConstants.ROAD_SNAP_SPLIT_THRESHOLD * 2;
+        long epoch = ThreadPoolManager.currentEpoch();
+        return RoadShardStorage.queryRectAsync(level,
+                minX - margin, minZ - margin, maxX + margin, maxZ + margin)
+                .thenCompose(ignored -> ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.POSTPROCESS, () -> {
+                    // 跟踪真正的落地任务，前置读取完成后停服也能结束整条完成链。
+                    if (!ThreadPoolManager.isEpoch(epoch) || RoadLifecycle.isStopping()) return;
+                    // 同步入口串行完成当前世界的重新查询、终验和提交。
+                    snapAroundConnection(level, from, to);
+                }));
+    }
 
     public static void reconcile(ServerLevel level, List<RoadData> roads) {
         long started = System.nanoTime();
