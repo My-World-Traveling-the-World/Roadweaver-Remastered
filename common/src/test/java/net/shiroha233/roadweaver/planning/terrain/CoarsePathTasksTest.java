@@ -482,8 +482,8 @@ class CoarsePathTasksTest {
         try {
             planning.setCoarseHeightAwareEnabled(false);
             Future<RawPathSearch.Draft> search = workers.submit(() -> RawPathSearch.measure(() ->
-                    RawPathSearch.solveWithVillageLandings(null, edge, config, null, terrain, from, to, 8,
-                            (a, b, width, level, cache, field, cfg) -> {
+                    new VillageLandingSearch(null, edge, config, null, terrain, 8,
+                    (a, b, width, level, cache, field, cfg) -> {
                                 if (!a.equals(fromBoundary) || !b.equals(toBoundary)) {
                                     startedAlternative.countDown();
                                     await(finishAlternative);
@@ -492,8 +492,8 @@ class CoarsePathTasksTest {
                                 // 两个村界之间有实测式的突升，首个粗稿有坡度缺口，真实流程必继续比较换口。
                                 return PathResult.raw(List.of(a, new BlockPos(40, 72, 9), new BlockPos(48, 115, 12),
                                         new BlockPos(56, 115, 15), b));
-                            }, StreamsReflowingCompat.openSession(null), first, last,
-                            p -> CoarseSurfacePreferenceTest.dry(terrain.height(p.getX(), p.getZ())), checkpoint)));
+                            }, StreamsReflowingCompat.openSession(null))
+                    .find(from, to, first, last, p -> CoarseSurfacePreferenceTest.dry(terrain.height(p.getX(), p.getZ())), checkpoint, false)));
             await(startedAlternative);
             for (var pass : List.of(RoadTerrainPlanningPort.InitialSolvePass.CAPTURE,
                     RoadTerrainPlanningPort.InitialSolvePass.REPLAY,

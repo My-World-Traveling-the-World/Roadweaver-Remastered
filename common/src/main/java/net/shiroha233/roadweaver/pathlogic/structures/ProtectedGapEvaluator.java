@@ -40,7 +40,7 @@ public final class ProtectedGapEvaluator {
         return false;
     }
 
-    /** 最终路的所有缺口均验证通过后才生成持久缺口跨度，不能只验第一处。 */
+    /** 将完整道路上命中建筑占地及过路村庄的连续站点转为持久保护跨度。 */
     public static List<RoadSpan> protectedGapSpans(ServerLevel level,
                                                     StructureConnection connection,
                                                     List<RoadSegmentPlacement> segments) {
@@ -87,20 +87,12 @@ public final class ProtectedGapEvaluator {
         return List.copyOf(result);
     }
 
-    /**
-     * T-23.2: SharedEndpointPathReuse 合并完成后重新执行的过路村庄检查入口。
-     * 返回 path 上落入非端点村庄聚合盒的站点数;快照不可用或开关关闭时返回 -1
-     * (调用方据此跳过检查,finalize 阶段的缺口计算仍会在快照就绪后执行)。
-     */
+    /** 借道合并前后比较非端点村庄占用站数，开关关闭或快照未就绪时返回负一。 */
     public static int passThroughVillageCrossings(ServerLevel level,
                                                   StructureConnection connection,
                                                   List<BlockPos> path) {
         if (level == null || connection == null || path == null || path.isEmpty()) return 0;
-        try {
-            if (!ConfigService.get().planning().passThroughVillageClipping()) return -1;
-        } catch (Throwable ignored) {
-            return -1;
-        }
+        if (!ConfigService.get().planning().passThroughVillageClipping()) return -1;
         PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(StructureAvoidanceService.routeKey(level, connection));
         if (snapshot == null || snapshot == PlanningSnapshot.EMPTY
                 || snapshot.boxes() == null || snapshot.boxes().isEmpty()) return -1;

@@ -249,14 +249,15 @@ final class CoarseRouteHandoffTest {
         var connection = new StructureConnection(from, to);
         try {
             // 斜线出盒点与村中心、另一端的坐标投影都不同，不能围绕中心先解整段路。
-            var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection,
-                    grid, null, terrain, from, to, 8, (a, b, width, level, cache, field, cfg) -> {
+            var draft = RawPathSearch.measure(() -> new VillageLandingSearch(null, connection, grid, null, terrain, 8,
+                    (a, b, width, level, cache, field, cfg) -> {
                         assertEquals(entry, a);
                         assertEquals(exit, b);
                         assertTrue(cfg.corridorBan().intersectsSegment(8, 0, 32, 0));
                         assertTrue(cfg.corridorBan().intersectsSegment(63, 18, 80, 18));
                         return PathResult.raw(List.of(a, new BlockPos(40, 80, 8), new BlockPos(48, 80, 16), b));
-                    }, StreamsReflowingCompat.openSession(null), first, last, point -> dry(point.getX() == 32 ? 79 : 81)));
+                    }, StreamsReflowingCompat.openSession(null))
+                    .find(from, to, first, last, point -> dry(point.getX() == 32 ? 79 : 81), null, false));
             assertNotNull(draft.path());
             assertEquals(entry, draft.path().getFirst());
             assertEquals(exit, draft.path().getLast());
@@ -278,15 +279,16 @@ final class CoarseRouteHandoffTest {
         var entry = new BlockPos(32, 80, 0);
         var checkpoint = new CoarseCorridorPlanningAdapter.DraftCheckpoint();
         try {
-            var path = RawPathSearch.solveWithVillageLandings(null, connection, grid, null, terrain,
-                    source.atY(80), pin, 4, (a, b, width, level, cache, field, cfg) -> {
+            var path = new VillageLandingSearch(null, connection, grid, null, terrain, 4,
+                    (a, b, width, level, cache, field, cfg) -> {
                         assertEquals(entry, a);
                         assertEquals(pin, b);
                         assertEquals(82, field.height(b.getX(), b.getZ()));
                         assertTrue(cfg.corridorBan().intersectsSegment(16, 0, 32, 0));
                         assertTrue(cfg.corridorBan().intersectsSegment(61, 0, 64, 0));
                         return PathResult.raw(List.of(a, new BlockPos(44, 80, 0), new BlockPos(56, 81, 0), b));
-                    }, StreamsReflowingCompat.openSession(null), sourceBox, donorVillage, point -> {
+                    }, StreamsReflowingCompat.openSession(null))
+                    .find(source.atY(80), pin, sourceBox, donorVillage, point -> {
                         assertEquals(entry.atY(0), point.atY(0));
                         return dry(80);
                     }, checkpoint, true);
@@ -310,14 +312,13 @@ final class CoarseRouteHandoffTest {
                 .mapToObj(i -> new BlockPos(16 - 4 * i, i == 0 ? 63 : 64, 0)).toList();
         try {
             // 湿口也从盒外精采坐标出发，只有接岸后的方案才算完成。
-            var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection,
-                    grid, null, terrain, village, destination, 4,
+            var draft = RawPathSearch.measure(() -> new VillageLandingSearch(null, connection, grid, null, terrain, 4,
                     (a, b, width, level, cache, field, cfg) -> {
                         assertEquals(route.getFirst(), a);
                         return PathResult.raw(route);
-                    },
-                    StreamsReflowingCompat.openSession(null), box, null, point -> point.equals(route.getFirst().atY(0))
-                            ? new CoarseVillageLanding.Column(63, false) : null));
+                    }, StreamsReflowingCompat.openSession(null))
+                    .find(village, destination, box, null, point -> point.equals(route.getFirst().atY(0))
+                            ? new CoarseVillageLanding.Column(63, false) : null, null, false));
             assertNotNull(draft.path());
             assertEquals(65, draft.path().getFirst().getY(), "草稿已有可抬升的湿站");
             assertTrue(draft.deficit() > 0, "村界湿站不可当成已经接通的干端点");

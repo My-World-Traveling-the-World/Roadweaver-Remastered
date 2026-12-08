@@ -279,7 +279,7 @@ public final class StreamsReflowingCompat {
         private final Object engine;
         private final boolean failed;
         private final PrewarmCoordinator prewarmCoordinator;
-        /** 某次查询超时后置位:这一份会话余下的列直接按"查不到"走,不再让每一列各等一次。 */
+        /** 查询超时后余下河流与湖泊列返回未知，不再逐列等待，也不据此估计水位。 */
         private volatile boolean degraded;
         private final ConcurrentHashMap<Long, RiverColumn> columns = new ConcurrentHashMap<>();
         private final ConcurrentHashMap<Long, LakeColumn> lakes = new ConcurrentHashMap<>();

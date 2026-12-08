@@ -4,13 +4,19 @@ package net.shiroha233.roadweaver.planning.terrain;
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
+import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CoarseProfileCancellationTest {
@@ -28,5 +34,25 @@ class CoarseProfileCancellationTest {
         var route = List.of(BlockPos.ZERO, new BlockPos(4, 0, 0), new BlockPos(8, 0, 0));
         assertSame(cancelled, assertThrows(CancellationException.class,
                 () -> CoarseTerrainProfilePlanner.applyCoarseTerrainModes(route, terrain, new PathfindingCostConfig(), null)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void interruptedPlanarMissStopsBeforeTheNextSearch(int interruptOnCall) {
+        var calls = new AtomicInteger();
+        var connection = new StructureConnection(new BlockPos(0, 64, 0), new BlockPos(16, 64, 0));
+        var terrain = new CoarseSurfacePreferenceTest.Field((x, z) -> 64, false);
+        try {
+            assertThrows(CancellationException.class, () -> RawPathSearch.solve(null, connection,
+                    new PathfindingCostConfig(), null, terrain, connection.from(), connection.to(), 4,
+                    (start, end, width, level, cache, field, config) -> {
+                        if (calls.incrementAndGet() == interruptOnCall) Thread.currentThread().interrupt();
+                        return PathResult.failure();
+                    }, StreamsReflowingCompat.openSession(null)));
+            assertEquals(interruptOnCall, calls.get(), "取消后的失败不能继续软障碍或三维搜索");
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
     }
 }

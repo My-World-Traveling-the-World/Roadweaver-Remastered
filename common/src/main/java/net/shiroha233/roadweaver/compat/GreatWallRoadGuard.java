@@ -11,10 +11,8 @@ import org.slf4j.LoggerFactory;
 /**
  * 道路侧访问长城只读守卫的唯一入口。
  *
- * <p>0.8.460 起不再用反射：长城把接口编译进一个只含 {@code api} 包的极小 jar，
- * 道路侧 {@code compileOnly} 依赖它，于是**签名一旦变化编译就失败**，不会再静默失效。
- * 没装长城时的风险全部关在 {@link WallRoadAdapter} 里（先用 {@code present()} 挡住，
- * 永不执行引用长城类的方法）。
+ * <p>通过编译期只读API查询长城占地，未安装时由 {@link WallRoadAdapter} 的可用性检测跳过。
+ * 普通写块查询失败时保留保护，密度粗筛失败时返回未命中，由写块阶段继续确认。
  */
 public final class GreatWallRoadGuard {
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/GreatWallRoadGuard");
@@ -22,13 +20,7 @@ public final class GreatWallRoadGuard {
     /** 哪条写块通道在问，用于分通道计数与日志。 */
     public enum Ch {
         SURFACE, CLEAR, BRIDGE, BUOY, DECO, DENSITY,
-        /**
-         * 施工期「挖方」通道：路肩削坡、横断面开山、隧道贯通清障。
-         *
-         * <p>这一路过去**没有任何护栏**，是 0.8.460 之前把墙挖成通高竖缝的真凶：
-         * 长城永远高于地表，高度图把墙顶当成「地面」，施工期就把整面墙当成一段
-         * 十几格深的横断面土方去削平。删方块的入口现在统一走这个通道。
-         */
+        /** 路肩削坡、横断面开山和隧道清障的挖方通道。 */
         CUT
     }
 

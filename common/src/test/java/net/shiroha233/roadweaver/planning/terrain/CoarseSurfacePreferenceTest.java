@@ -333,8 +333,8 @@ final class CoarseSurfacePreferenceTest {
         try {
             assertTrue(terrain.isRoutingWater(gate.getX(), gate.getZ()));
             var streams = StreamsReflowingCompat.openSession(null);
-            var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection, grid,
-                    null, terrain, outside, village, 4, (a, b, width, level, cache, field, cfg) -> {
+            var draft = RawPathSearch.measure(() -> new VillageLandingSearch(null, connection, grid, null, terrain, 4,
+                    (a, b, width, level, cache, field, cfg) -> {
                         // 假寻路只列出站点。确认寻路水代价也读到已核实的村口，同时保持其他水列。
                         assertEquals(gate, b);
                         assertEquals(68, field.height(20, 0));
@@ -343,7 +343,8 @@ final class CoarseSurfacePreferenceTest {
                         assertTrue(cfg.corridorBan().intersectsSegment(20, 0, 28, 0));
                         return PathResult.raw(IntStream.rangeClosed(0, 5)
                                 .mapToObj(i -> new BlockPos(4 * i, field.height(4 * i, 0), 0)).toList());
-                    }, streams, null, box, point -> point.getX() == 20 && point.getZ() == 0 ? dry(68) : null));
+                    }, streams)
+                    .find(outside, village, null, box, point -> point.getX() == 20 && point.getZ() == 0 ? dry(68) : null, null, false));
             assertEquals(0.0D, draft.deficit());
             assertNotNull(draft.path());
             assertEquals(6, draft.path().size());
@@ -384,8 +385,8 @@ final class CoarseSurfacePreferenceTest {
         boolean saved = planning.coarseHeightAwareEnabled();
         try {
             planning.setCoarseHeightAwareEnabled(false);
-            var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection,
-                    grid, null, terrain, village, outside, 4, (a, b, width, level, cache, field, cfg) -> {
+            var draft = RawPathSearch.measure(() -> new VillageLandingSearch(null, connection, grid, null, terrain, 4,
+                    (a, b, width, level, cache, field, cfg) -> {
                         if (!attempts.contains(a)) attempts.add(a);
                         if (a.equals(steep)) {
                             // 西侧直接通向对端，但 16 格路长接不下 12 格高差。
@@ -399,11 +400,12 @@ final class CoarseSurfacePreferenceTest {
                         assertEquals(north, a);
                         assertNotNull(cfg.corridorBan(), "备选村口必须带包围盒禁入");
                         return PathResult.raw(safe);
-                    }, StreamsReflowingCompat.openSession(null), box, null, point -> {
+                    }, StreamsReflowingCompat.openSession(null))
+                    .find(village, outside, box, null, point -> {
                         if (point.getX() == 16 && point.getZ() == 0) return dry(76);
                         if (point.getX() == 17 && (point.getZ() == 8 || point.getZ() == -12)) return dry(64);
                         return null;
-                    }));
+                    }, null, false));
             assertEquals(List.of(steep, south, north), attempts);
             assertEquals(safe, draft.path(), "首选和穿村候选均不可用时，选实际能接坡的另一侧");
             assertEquals(0.0D, draft.deficit());
@@ -441,12 +443,13 @@ final class CoarseSurfacePreferenceTest {
         boolean saved = planning.coarseHeightAwareEnabled();
         try {
             planning.setCoarseHeightAwareEnabled(false);
-            var draft = RawPathSearch.measure(() -> RawPathSearch.solveWithVillageLandings(null, connection,
-                    grid, null, terrain, village, outside, 4, (a, b, width, level, cache, field, cfg) -> {
+            var draft = RawPathSearch.measure(() -> new VillageLandingSearch(null, connection, grid, null, terrain, 4,
+                    (a, b, width, level, cache, field, cfg) -> {
                         attempts.add(a);
                         return a.equals(north) ? PathResult.raw(corridor) : null;
-                    }, StreamsReflowingCompat.openSession(null), box, null, point ->
-                            point.equals(preferred.atY(0)) || point.equals(north.atY(0)) ? dry(64) : null));
+                    }, StreamsReflowingCompat.openSession(null))
+                    .find(village, outside, box, null, point ->
+                            point.equals(preferred.atY(0)) || point.equals(north.atY(0)) ? dry(64) : null, null, false));
             assertEquals(List.of(preferred, north), List.copyOf(attempts));
             assertTrue(faultInjected.get());
             assertEquals(Double.POSITIVE_INFINITY, draft.deficit());
@@ -470,14 +473,15 @@ final class CoarseSurfacePreferenceTest {
         var samples = new ArrayList<BlockPos>();
         var starts = new ArrayList<BlockPos>();
         try {
-            var result = RawPathSearch.solveWithVillageLandings(null, connection, grid,
-                    null, terrain, village, outside, 4, (a, b, width, level, cache, field, cfg) -> {
+            var result = new VillageLandingSearch(null, connection, grid, null, terrain, 4,
+                    (a, b, width, level, cache, field, cfg) -> {
                         starts.add(a);
                         return PathResult.raw(route);
-                    }, StreamsReflowingCompat.openSession(null), box, null, point -> {
+                    }, StreamsReflowingCompat.openSession(null))
+                    .find(village, outside, box, null, point -> {
                         samples.add(point);
                         return dry(64);
-                    });
+                    }, null, false);
             // 确认可接坡就停止，正常沿海路线不多开任何精采列或搜索。
             assertEquals(route, result);
             assertEquals(List.of(gate), starts);
@@ -516,11 +520,12 @@ final class CoarseSurfacePreferenceTest {
         boolean saved = planning.coarseHeightAwareEnabled();
         try {
             planning.setCoarseHeightAwareEnabled(false);
-            var result = RawPathSearch.solveWithVillageLandings(null, connection, grid,
-                    null, terrain, start, end, 4, (a, b, width, level, cache, field, cfg) -> {
+            var result = new VillageLandingSearch(null, connection, grid, null, terrain, 4,
+                    (a, b, width, level, cache, field, cfg) -> {
                         attempts.add(List.of(a, b));
                         return null;
-                    }, StreamsReflowingCompat.openSession(null), first, last, point -> dry(64));
+                    }, StreamsReflowingCompat.openSession(null))
+                    .find(start, end, first, last, point -> dry(64), null, false);
             // 两头都有多处旱口时仍只试首选和四个额外组合，禁止沿用全组合的计算量。
             assertNull(result);
             assertEquals(5, attempts.size());
@@ -605,8 +610,8 @@ final class CoarseSurfacePreferenceTest {
             // 隔离草图评分，反向从村口出发。四个 4 格步长只容许升降 8 格。
             planning.setCoarseHeightAwareEnabled(false);
             var streams = StreamsReflowingCompat.openSession(null);
-            Supplier<List<BlockPos>> search = () -> RawPathSearch.solveWithVillageLandings(null, connection, grid,
-                    null, terrain, village, outside, 4, (a, b, width, level, cache, field, cfg) -> {
+            Supplier<List<BlockPos>> search = () -> new VillageLandingSearch(null, connection, grid, null, terrain, 4,
+                    (a, b, width, level, cache, field, cfg) -> {
                         // 另一面旱口能接通时选它，粗稿复核不得把已解决的坡面改回高口。
                         if (timedOut && a.equals(gate)) RawPathSearch.markIncompleteSearch();
                         if (a.equals(alternate)) {
@@ -614,9 +619,9 @@ final class CoarseSurfacePreferenceTest {
                         }
                         return PathResult.raw(IntStream.rangeClosed(0, a.getX() / 4).map(i -> a.getX() - 4 * i)
                                 .mapToObj(x -> new BlockPos(x, field.height(x, 0), 0)).toList());
-                    },
-                    streams, box, null, point -> point.equals(gate.atY(0)) ? dry(76)
-                            : alternateIsBuildable && point.equals(alternate.atY(0)) ? dry(64) : null);
+                    }, streams)
+                    .find(village, outside, box, null, point -> point.equals(gate.atY(0)) ? dry(76)
+                            : alternateIsBuildable && point.equals(alternate.atY(0)) ? dry(64) : null, null, false);
             var draft = replay ? assertClimbDeficitReplay(connection, search, !timedOut || alternateIsBuildable)
                     : RawPathSearch.measure(search);
             assertNotNull(draft.path());

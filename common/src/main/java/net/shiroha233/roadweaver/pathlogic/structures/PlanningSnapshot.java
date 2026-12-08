@@ -18,7 +18,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-// 这些成员仍留在 StructureAvoidanceService 里（搬迁时放宽到包内可见），
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.CONSTRUCTION_ABOVE;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.CONSTRUCTION_BELOW;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.ENDPOINT_REPLACEMENT_MATCH_BLOCKS;

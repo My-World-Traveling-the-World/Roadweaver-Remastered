@@ -21,44 +21,15 @@ import java.util.Set;
 
 
 /**
- * 结构端点归属推断。
- *
- * <h2>它解决什么问题</h2>
- * <p>一条路的起点/终点常常就落在某个村庄或要塞里。这些结构是<b>它的端点</b>，
- * 不该当成挡路障碍把自己拦下来 —— 否则路永远连不上村子。但反过来，
- * 路边的<b>另一个</b>同类型结构必须照常避让。所以需要一把精确的「归属」判据。</p>
- *
- * <h2>三道依据（越靠后越弱）</h2>
- * <ol>
- *   <li><b>结构信息</b>：连接上直接带了结构 id 与坐标，最可靠；</li>
- *   <li><b>端点重合</b>：端点正好落在某个已知结构的包围盒里；</li>
- *   <li><b>邻近推断</b>：附近只有一个候选且距离够近 —— <b>并列即放弃</b>，
- *       宁可判不出也不误判（误判会让本该避让的结构被放进路里）。</li>
- * </ol>
- *
+ * 依据端点登记身份识别可接入的结构，并保留其他结构的避让。
+ * <p>登记坐标按二维匹配，先保留其所有者，再查实际建筑盒中的同标识归属、
+ * 同族替代和附近已验证村庄。缺少登记身份时仅使用最后一项推断，等距歧义不予选中。
  */
 public final class EndpointOwnerResolver {
-
-    /**
-
-     * 端点归属四段解析全失败的累计次数（2026-11-15 新增，纯取证）。
-
-     *
-
-     * <p>四段依次是：①精确 identity（XZ 匹配）②盒内唯一同 id ③同名族替换（ctov 之类改名村庄）
-
-     * ④附近已验证建筑推断。全失败时<b>一个 owner 键都不会加</b>，
-
-     * 意味着这个端点所在的结构不再享受豁免 —— 而它与「端点本来就在结构外面」完全同形。</p>
-
-     */
-
+    /** 未找到登记身份且附近建筑推断失败的端点累计次数。已登记身份始终保留其所有者键。 */
     private static final java.util.concurrent.atomic.AtomicLong UNRESOLVED_ENDPOINT_OWNERS =
-
             new java.util.concurrent.atomic.AtomicLong();
-
     private static final java.util.concurrent.atomic.AtomicBoolean UNRESOLVED_WARNED =
-
             new java.util.concurrent.atomic.AtomicBoolean(false);
 
     static Set<StructureOwnerKey> endpointOwnersForRoad(ServerLevel level, RoadData road) {
@@ -123,11 +94,7 @@ public final class EndpointOwnerResolver {
                 || snapshot.boxes() == null || snapshot.boxes().isEmpty()) return false;
         long maxDistanceSquared = (long) StructureAvoidanceService.ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS
     * StructureAvoidanceService.ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS;
-        // 原来是遍历 snapshot.boxes() 全表 —— 每次端点推断都要扫一遍所有结构盒。
-        // 快照自带「区块 → 盒」桶表，这里零拷贝复用成空间索引：只取端点周围
-        // ±ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS 覆盖的桶。
-        // 3x3 桶 = 每轴 ±16..31 格，必然覆盖「距离 ≤ 16」的全部盒 ⇒ 结果是超集，
-        // 下面的判据一字未改，所以返回值与全表扫描逐位相同。
+        // 先按区块桶取覆盖端点邻域的候选，再以真实盒距离确认村庄归属。
         int reach = StructureAvoidanceService.ENDPOINT_OWNER_INFERENCE_MATCH_BLOCKS;
         List<OwnedStructureBox> candidates = StructureBoxIndex
                 .fromChunkBuckets(snapshot.boxesByChunk())
@@ -178,13 +145,8 @@ public final class EndpointOwnerResolver {
                         endpoint, inferred.owner(), Math.sqrt(inferred.distanceSquared()));
                 return;
             }
-            // 2026-11-15：**这是唯一的零 owner 出口** —— 精确 identity 没找到，
-            // 附近推断也失败，于是这个端点拿不到任何 owner 键。
-            // 后果：端点所在结构不再享受豁免，路可能被自己的目的地建筑挡回来；
-            // 而它与「端点本来就在结构外面」完全同形，原来日志里一个字都没有。
-            // 注意：identity 找到时会无条件加 expected（见下面的 result.add），
-            // 所以那条路径不可能零 owner —— 不要把计数搬到方法末尾，那里不可达。
-            noteUnresolvedEndpointOwner(endpoint, null);
+            // 未登记且附近推断失败的端点不取得结构豁免，计数供归属诊断使用。
+            noteUnresolvedEndpointOwner(endpoint);
             return;
         }
         StructureOwnerKey expected = new StructureOwnerKey(
@@ -265,23 +227,18 @@ public final class EndpointOwnerResolver {
         }
     }
 
-    /**
-     * 记一次「端点四段归属解析全失败」（2026-11-15 新增，纯取证）。
-     *
-     * <p>只在首次打 warning（{@code compareAndSet} 保证），之后只累加计数 ——
-     * 解析发生在每次规划、每条路的两端，逐次打日志会把 latest.log 冲爆。</p>
-     */
-    private static void noteUnresolvedEndpointOwner(BlockPos endpoint, String registeredId) {
+    /** 累计未解析端点，仅首次告警，避免每条路线的重复推断持续刷日志。 */
+    private static void noteUnresolvedEndpointOwner(BlockPos endpoint) {
         long n = UNRESOLVED_ENDPOINT_OWNERS.incrementAndGet();
         if (UNRESOLVED_WARNED.compareAndSet(false, true)) {
-            StructureAvoidanceService.LOGGER.warn("【端点归属无法解析，目的建筑不再豁免避让；优先检查归属登记】 " + "RoadWeaver could not resolve any owner for endpoint {} (registered={})"
+            StructureAvoidanceService.LOGGER.warn("【端点归属无法解析，目的建筑不再豁免避让；优先检查归属登记】 " + "RoadWeaver could not resolve any owner for endpoint {}"
                             + " — this endpoint's structure loses its exemption, so the road may be"
                             + " blocked by its own destination building. First of possibly many (count={})",
-                    endpoint, registeredId, n);
+                    endpoint, n);
         }
     }
 
-    /** 「端点归属四段解析全失败」的累计次数（只读取证）。 */
+    /** 读取未登记且附近推断失败的端点累计次数。 */
     public static long unresolvedEndpointOwnerCount() {
         return UNRESOLVED_ENDPOINT_OWNERS.get();
     }
