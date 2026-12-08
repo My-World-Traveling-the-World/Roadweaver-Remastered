@@ -430,8 +430,9 @@ class TaskLifecycleTest {
         // 真实 ServerLevel 留给真机；语法树钉住生产出口，注释及失效辅助方法不算接线。
         Map<String, Map<String, Integer>> expected = Map.of(
                 "pathlogic/junction/ExistingRoadJunctionService.java", Map.of("refine:ThreadPoolManager.supplyAsync", 1),
-                "generation/InitialRoutePersistOps.java", Map.of("persistInitialRoadBatchInternal:ThreadPoolManager.supplyAsync", 2,
-                        "checkAttachmentApproaches:ThreadPoolManager.supplyAsync", 1),
+                "generation/InitialRoutePersistOps.java", Map.of("checkAttachmentApproaches:ThreadPoolManager.supplyAsync", 1),
+                "generation/InitialRoadBatchPublisher.java", Map.of("finalizeRoads:ThreadPoolManager.supplyAsync", 1,
+                        "prepareRoadside:ThreadPoolManager.supplyAsync", 1),
                 "generation/RoadTaskExecutor.java", Map.of("submitGeneration:ThreadPoolManager.runAsync", 1),
                 "generation/IdleRoadGenerationService.java", Map.of("submitPlannedConnection:ThreadPoolManager.runAsync", 1),
                 "postprocess/RoadSnapService.java", Map.of("snapAroundConnectionAsync:ThreadPoolManager.runAsync", 1),

@@ -216,7 +216,7 @@ class InitialMergedRoadValidationTest {
         var lastWork = new InitialGenManager.FinalRoadWork(InitialPlanLifecycleOps.ownerKey(last), last);
         var lastFuture = new CompletableFuture<InitialGenManager.FinalRoadWork>();
         var wait = new InitialRoadWait(ready -> lastFuture.complete(lastWork));
-        var results = InitialRoutePersistOps.collectFinalRoads(List.of(first, failed, last), List.of(
+        var results = InitialRoadBatchPublisher.collectFinalRoads(List.of(first, failed, last), List.of(
                 CompletableFuture.completedFuture(firstWork),
                 CompletableFuture.failedFuture(new IllegalStateException("route sampling failed")), lastFuture), wait);
         assertSame(firstWork, results.get(0));
@@ -234,7 +234,7 @@ class InitialMergedRoadValidationTest {
         if (wrapped) stopped.completeExceptionally(new java.util.concurrent.CompletionException(
                 new CancellationException("world stopped")));
         else stopped.cancel(true);
-        assertThrows(CancellationException.class, () -> InitialRoutePersistOps.collectFinalRoads(
+        assertThrows(CancellationException.class, () -> InitialRoadBatchPublisher.collectFinalRoads(
                 List.of(road(0), road(1)), List.of(stopped, pending), new InitialRoadWait(null)));
         assertTrue(pending.isCancelled());
     }
@@ -243,7 +243,7 @@ class InitialMergedRoadValidationTest {
     void fatalFinalRoadFailureStopsTheBatchAndCancelsPendingWork() {
         var fatal = new AssertionError("fatal finalization failure");
         var pending = new CompletableFuture<InitialGenManager.FinalRoadWork>();
-        assertSame(fatal, assertThrows(AssertionError.class, () -> InitialRoutePersistOps.collectFinalRoads(
+        assertSame(fatal, assertThrows(AssertionError.class, () -> InitialRoadBatchPublisher.collectFinalRoads(
                 List.of(road(0), road(1)), List.of(CompletableFuture.failedFuture(fatal), pending),
                 new InitialRoadWait(null))));
         assertTrue(pending.isCancelled());

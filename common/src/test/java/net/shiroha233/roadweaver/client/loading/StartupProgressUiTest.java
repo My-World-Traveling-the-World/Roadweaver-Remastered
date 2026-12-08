@@ -91,7 +91,7 @@ class StartupProgressUiTest {
         var corridor = Files.readString(root.resolve("pathlogic/structures/SnapshotOrchestrator.java"));
         assertTrue(corridor.contains("InitialGenerationProgressTracker.enterCorridorCheck();"));
         assertFalse(corridor.contains("InitialGenerationStage.PLANNING, \"predicting_road_corridor_structures\""));
-        var planning = Files.readString(root.resolve("planning/AsyncPlanningOps.java"));
+        var planning = Files.readString(root.resolve("planning/AdaptivePlanningSession.java"));
         assertTrue(planning.contains("InitialGenerationProgressTracker.beginPlanningRound(state.rounds());"));
         assertTrue(planning.contains("InitialGenerationProgressTracker.beginCoarseTopology(points.size());"));
         var renderer = Files.readString(root.resolve("client/loading/LoadingGenerationOverlayRenderer.java"));

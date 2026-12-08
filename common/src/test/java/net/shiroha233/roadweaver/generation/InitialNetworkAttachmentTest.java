@@ -129,7 +129,7 @@ class InitialNetworkAttachmentTest {
         var branch = branch(candidate, 75);
         var direct = new RoadData(3, 0, List.of(), List.of(), branch.roadSegmentList(), List.of(),
                 branch.targetY(), PlanningUtils.pos2dKey(c), PlanningUtils.pos2dKey(b));
-        var inputs = InitialRoutePersistOps.partitionMergeInputs(List.of(direct, donor, branch), List.of(candidate));
+        var inputs = InitialRoadBatchPublisher.partitionMergeInputs(List.of(direct, donor, branch), List.of(candidate));
         // 直达和支路都尚未发布，只有已经确定的主路能在批量合并中捐赠。
         assertEquals(List.of(donor), inputs.network());
         assertEquals(List.of(direct, branch), inputs.alternatives());

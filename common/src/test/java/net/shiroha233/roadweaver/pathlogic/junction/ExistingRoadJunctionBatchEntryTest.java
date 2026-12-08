@@ -1,4 +1,4 @@
-/* 文件职责：批 4 主入口 connectPlannedBatch 的契约测试（探边界用，先只测早退分支）。 */
+/* 文件职责：核对网络合并入口的空输入、无世界调用、短路过滤与最小站数边界。 */
 package net.shiroha233.roadweaver.pathlogic.junction;
 
 import java.util.ArrayList;
@@ -14,11 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code ExistingRoadJunctionService.connectPlannedBatch(List)} 的契约测试。
- *
- * <p>这是 842 行主入口里<b>不依赖 {@code ServerLevel}</b> 的重载。
- * 它在两条早退分支之后才会走到 {@code ConfigService.get()}，
- * 本类先钉住「早退分支的返回契约」，并探明「2 条以上路」在单测环境里的真实行为。</p>
+ * 从实际网络合并入口验证无需世界读取的输入边界。
+ * 无世界的单路提前返回，批量调用则由JunctionBatchCoordinator过滤空路和不足五站的道路。
  */
 class ExistingRoadJunctionBatchEntryTest {
 
@@ -62,7 +59,7 @@ class ExistingRoadJunctionBatchEntryTest {
 
     @Test
     void 两条相距很远的路都保留() {
-        // 探边界时先确认：无 level 且 2 条路**不会抛异常**（ConfigService 在单测里可用）。
+        // 相距足够远的两条路没有可选接点，无世界调用仍保留各自几何。
         List<RoadData> two = List.of(road(0, 0, 8), road(0, 2000, 8));
         ExistingRoadJunctionService.MergeBatchResult r =
                 ExistingRoadJunctionService.connectPlannedBatchDetailed(null, two);
@@ -71,24 +68,7 @@ class ExistingRoadJunctionBatchEntryTest {
                         + "若这里变小，说明合并判据变激进了");
     }
 
-    // ══════════ 「不足 5 站 = 退化路」的四点一致约定 ══════════
-    //
-    // connectPlannedBatchDetailed 用 `road.roadSegmentList().size() >= 5`
-    // 过滤输入，然后**返回过滤后的列表**（`List.copyOf(current)`）。
-    // 调用方 InitialRoutePersistOps:154 拿 `mergeBatch.roads()` 直接去持久化。
-    //
-    // ★ 复查结论（2026-11-15，我先误判成 bug、复查后更正）：
-    //   **这不是 bug，是与校验层一致的约定。** 同一个 `< 5` 判据在全仓共 **4 处**：
-    //   · RoadDataValidator:45   —— validateFinalRoad 返回 "road-too-short" 失败
-    //   · RoadDataValidator:454  —— normalizeLegacyRoad 返回 null
-    //   · ExistingRoadJunctionService:119  —— 本方法的过滤
-    //   · ExistingRoadJunctionService:352  —— connectToExistingNetwork 早退
-    //   ⇒ 不足 5 站的路本来就会被 validateFinalRoad 判死，这里只是**提前**剔掉。
-    //
-    // ⚠️ 真正的问题（次要）：这个 `5` 是**裸魔数**，4 处重复、**没有具名常量、
-    //   没有注释**。任何一处单独改动都会与其余三处漂移。
-    //   本节把这条契约变成显式被测契约：以后谁改阈值或改「丢弃/保留」语义，
-    //   都必须先改这里并说明理由。
+    // 批量合并采用与最终数据校验相同的五站下限，分别覆盖四站拒绝与五站接纳。
 
     @Test
     void 不足五站的路会被静默剔除_这是当前契约() {
