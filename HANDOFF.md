@@ -4,27 +4,35 @@
 
 ## 当前结果
 
-0.9.320本轮代码与本地验证完成。代码提交为320c32fb4ced03aabc460df184c41b271bd1abf1，完整任务与各项完成范围见[TASKS.md](TASKS.md)。本轮处理Antigravity报告中的高程覆盖、端点接坡、主次路依赖、运行期原子发布、取消传播、缓存竞态及延迟补建问题，同时完成职责拆分和项目自有注释中文化。
+0.9.321独立审核修复与本地验证完成。代码提交为ccc3f2314b4c6ba8d57e7bf580c86a9e4f434135，完整任务与各项完成范围见[TASKS.md](TASKS.md)。本轮处理Antigravity报告中的高程覆盖、端点接坡、主次路依赖、运行期原子发布、取消传播、缓存竞态及延迟补建问题，同时完成职责拆分和项目自有注释中文化。
 
-2570项离线回归、89项GameTest及Fabric构建通过，跳过、中止、失败均为零。另有26项Python测试、25份独立API文件和82份资源契约检查通过。最终JAR通过独立API验包，最终源码在空白排版修正后重新构建通过。
+2573项离线回归、89项GameTest及Fabric构建通过，跳过、中止、失败均为零。另有26项Python测试、25份独立API文件和82份资源契约检查通过。最终JAR通过独立API验包，最终源码已通过完整回归、GameTest与构建。
 
 真实高山整路平缓贯通尚未复测，隔离服保持用户指定的暂停状态。F1至F4的整路、性能、客户端及整包组合任务保留在TASKS。
 
 ## 成品与证据
 
-- 当前成品为fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.320.jar。
-- JAR大小为7869133字节，SHA256为bc64e8712d9191dc4f37f1dc6dab75f2ebcb16e7b9fb3c0dbc8b687432237ccb。
-- 冻结副本位于D:\云游四海-Mod源码\_audit\roadweaver-harness-retest\_fresh_route_09284\frozen\roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.320.jar，对应.release.json记录源提交、源文件摘要、测试结果和日志摘要。
-- 当前发布清单为build/validation320/release.json。完整回归与GameTest日志为build/verification-09320.log，最终打包日志为build/verification-09320-package.log，Python及旧版契约检查为build/verification-09320-python.log。
-- 中文正文检查覆盖777份生产Java中的3425份附着Javadoc，全部含中文。独立英文说明扫描已覆盖生产、测试、脚本和OpenCL内核，必要类型名称、技术标识及测试输入保持其语义。
-- 生产有效代码从112044行降到110835行，净减1209行，其中导入净减1401行，其余有效代码净增192行。纯注释行净减3817行，物理行净减5204行。统计见build/source-metrics-09320.json，起点为8810bdfb07ef438b54f901ad1fa91eb5a353a8eb。
+- 当前成品为fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar。
+- JAR大小为7863566字节，SHA256为f463b5517a82ce6a9e32b8ee74d3867cf071d7089b533fa8a09600b4407356f9。
+- 冻结副本位于D:\云游四海-Mod源码\_audit\roadweaver-harness-retest\_fresh_route_09284\frozen\roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar，对应.release.json记录源提交、源文件摘要、测试结果和日志摘要。
+- 当前发布清单为build/validation321/release.json。完整回归与GameTest日志为build/verification-09321.log，Python及旧版契约检查为build/verification-09321-python.log。
+- 中文正文检查覆盖775份生产Java中的3421份附着Javadoc，全部含中文。独立英文说明扫描已覆盖生产、测试、脚本和OpenCL内核，必要类型名称、技术标识及测试输入保持其语义。
+- 本轮独立审核在0.9.320基础上，生产有效代码净减163行，其中导入净减14行，纯注释行净减152行。统计见build/source-metrics-09321.json，起点为d3ace5aff9319d78bc99fd3da7b7e36deb623a2a。
+
+## 独立审核结果与适用范围
+
+本轮分别审查结构、注释和正确性，再由主代理按正式调用复核。已修复借道中段漏查、显式DP及沿路工序吞取消、旧档降主洞缺自身快照、旧式坡限开关失效，删除无调用动态规划死链及专用占位。
+
+止水、桥隧DP回写、拓扑、剖面整理和规格诊断的注释已按实现修订，独立回查后再次收准数据所有权与包职责。中文检查通过只说明机器检查范围，尚未逐条完成全仓注释语义复核。
+
+三项DP异常回归与借道、坡限反例均在对应旧代码上失败。旧档主路快照准备按源码契约复核，真实旧档接驳仍待实机。具体问题、排除理由与修改记录见TASKS的独立审核补充。
 
 ## 当前代码入口
 
 - InitialGenManager负责开局生命周期，InitialRoadGenerationCoordinator负责预热、逐路生成、修复与发布顺序，InitialPlanWaiter保留原兼容入口。
 - Road负责单路生成编排。ConstructionRepairFinalizer保留施工修复后的高程并重整跨度，RoadStructureFinalizer处理最终结构碰撞、局部绕行和原走廊恢复。
 - RuntimeRoadJunction持有单次合并候选，NetworkJunctionDependencies按实际几何核对主次路依赖，RoadChunkStore.commitJunction在主路未被并发改写时原子发布主次路。
-- PlanningWorkState按世界与任务实例管理动态规划占位及保护缺口提示，UnknownEndpointApproaches汇总完整端点接近样本。失败采样不以零高度参与协商。
+- PlanningWorkState按世界保存实际修复使用的保护缺口提示，UnknownEndpointApproaches汇总完整端点接近样本。失败采样不以零高度参与协商。
 - RoadPlanConsistencyService为开局和运行期共用高程整理入口。默认仍使用LEGACY连续求坡，DP和AB由显式模式及观测开关进入。
 - BridgeSegmentPlanner与BridgeSegmentPlannerNew分别参与程序化桥和模板桥路径，保留现有名称与调用契约。
 
@@ -44,7 +52,11 @@
 
 恢复时核对现场活动进程、测试助手与实际冻结成品，再检查E17、E1、E18、1056及岩浆线。旧助手额外反射requireFinalFootprint的行为与默认旧式发布路径有差异，应按实际生产入口判断道路。
 
-Q1已有真实寻路正反例，Q4按手绘入口调用契约排除。Q2保留未发布借道的原边补救资格，Q3清理提前返回及跨任务占位。Q5继续保留极端山地整路未确认范围。
+Q1已有真实寻路正反例，Q4按手绘入口调用契约排除。Q2保留未发布借道的原边补救资格，Q3清理提前返回的占位，独立审核另删除无调用旧动态入口的占位。Q5继续保留极端山地整路未确认范围。
+
+## 求解层职责
+
+metric提供地形与障碍度量，topology在测地距离矩阵上选择连接，band处理曲率平滑，pipeline编排并比较候选。各层的实际启用由配置和生产调用决定。
 
 ## 本地验证入口
 
