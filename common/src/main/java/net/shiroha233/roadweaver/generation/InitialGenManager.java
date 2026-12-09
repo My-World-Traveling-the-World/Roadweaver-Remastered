@@ -44,7 +44,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** 管理开局道路批次及其进度、预热和重入生命周期。 */
 public final class InitialGenManager {
     static final int INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS = 4096;
-    /** 禁用拓扑替代候选以保留原边失败原因，不默默改换连接。 */
     private InitialGenManager() {}
 
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
@@ -265,10 +264,7 @@ public final class InitialGenManager {
         return downgraded.size();
     }
 
-    /**
-     * 0.8.355：把当前阶段与进度写进 checkpoint。每条连接完成/失败后调用，
-     * 使崩溃最多只丢失「最后一条连接」的进度。
-     */
+    /** 保存当前阶段与已处理数量供诊断，重进时按实际道路存储重新确认未完成工作。 */
     static void recordCheckpoint(ServerLevel level, InitialGenerationStage stage, int done, int total) {
         if (level == null || stage == null) return;
         InitialGenerationCheckpointStore.recordProgress(level, stage.name(), done, total);
@@ -475,14 +471,7 @@ public final class InitialGenManager {
         return future.get();
     }
 
-    /**
-     * 第一波缺口少于这个"断口数"的路不再移交局部修复，直接保留。
-     *
-     * <p>真机数据（2026-09-08 新存档，16 条路）：第一波只有 1 个断口的两条路，局部修复后
-     * 变成 4 个和 7 个断口（更差）；而第一波 6/12/17/24 个断口的四条路都显著改善
-     * （其中三条修到 0）。所以 1 个断口不值得再花一次 step=2 局部修复。
-     * 设为 0 可恢复"所有缺口路都移交"的旧行为。</p>
-     */
+    /** 启用保护缺口局修时，首轮至少两个缺口区间才移交，较少区间按现行策略保留。 */
     static final int MIN_LOCAL_REPAIR_GAP_RUNS = 2;
 
     /** 携带最终待验证道路及原连接键，避免改线后丢失任务归属。 */

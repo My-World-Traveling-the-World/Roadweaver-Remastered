@@ -12,6 +12,8 @@ import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
+import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationResult;
+import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
 import net.shiroha233.roadweaver.planning.ConflictWindowOps;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 
@@ -22,7 +24,6 @@ final class InitialRouteBatch {
     final int configuredStep;
     final int localRepairStep;
     final int[] bounds;
-    final List<Integer> tiers;
     final Map<PlannedPathKey, GenResult> resolved = new HashMap<>();
     final Map<PlannedPathKey, GenResult> protectedGapFallbacks = new HashMap<>();
     final Map<PlannedPathKey, ProfileConflict> profileFailures = new HashMap<>();
@@ -33,10 +34,47 @@ final class InitialRouteBatch {
         this.tasks = List.copyOf(tasks);
         this.prewarmedPositions = prewarmedPositions;
         var pathfinding = ConfigService.get().pathfindingCost();
-        configuredStep = pathfinding.effectivePathGridStep();
+        configuredStep = RoutePrecisionRetryPolicy.initialBatchSteps(pathfinding.effectivePathGridStep()).getFirst();
         localRepairStep = pathfinding.localRepairGridStep();
         bounds = ConflictWindowOps.initialSamplingBounds(level, tasks);
-        tiers = RoutePrecisionRetryPolicy.initialBatchSteps(configuredStep);
         remaining = new ArrayList<>(tasks);
+    }
+
+    /** 同一原路线保留最早的实测剖面拒绝，后续尝试和补边不能覆盖。 */
+    void rememberProfileConflict(GenResult result) {
+        if (result != null && result.profileConflict() != null) {
+            profileFailures.putIfAbsent(result.originalKey(), result.profileConflict());
+        }
+    }
+
+    /** 已结案失败与可用道路分别计数，仍待补边的连接继续保留待办身份。 */
+    void updateResolvedProgress() {
+        int failures = 0;
+        for (GenResult result : resolved.values()) {
+            if (result.result() == RoadGenerationService.InitialTaskResult.FAILED) failures++;
+        }
+        InitialGenManager.done.set(resolved.size() - failures);
+        InitialGenManager.failed.set(failures);
+        InitialGenerationProgressTracker.updateConnections(
+                tasks.size(), 0, InitialGenManager.done.get(), failures);
+    }
+
+    /** 所有补救结束后结案原边，保留可用原稿和最早拒绝原因，再冻结供批次发布使用。 */
+    BatchGenerationResult finish() {
+        for (StructureConnection unresolved : remaining) {
+            PlannedPathKey key = PlannedPathKey.of(unresolved);
+            GenResult fallback = protectedGapFallbacks.get(key);
+            if (fallback != null) {
+                resolved.putIfAbsent(key, fallback);
+                generatedRoads.add(fallback.road());
+                InitialGenManager.LOGGER.warn("【局部修复耗尽，保留原保护缺口路线】 connection={}->{}", unresolved.from(), unresolved.to());
+            } else {
+                resolved.putIfAbsent(key, new GenResult(key, unresolved,
+                        RoadGenerationService.InitialTaskResult.FAILED, null, profileFailures.get(key)));
+            }
+        }
+        InitialGenerationProgressTracker.updateRetryStates(0, 0);
+        updateResolvedProgress();
+        return new BatchGenerationResult(Map.copyOf(resolved), List.copyOf(generatedRoads));
     }
 }

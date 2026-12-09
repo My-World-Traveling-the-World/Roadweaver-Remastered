@@ -1,0 +1,56 @@
+/* 文件职责：验证开局批量提交失败的取消收尾，以及精采预取的致命异常传播。 */
+package net.shiroha233.roadweaver.generation;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class InitialTaskSubmissionsTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void partialSubmissionFailureCancelsPendingButPreservesCompletedTasks(boolean fatal) {
+        var completed = CompletableFuture.completedFuture("已完成");
+        var pending = new CompletableFuture<String>();
+        Throwable failure = fatal ? new AssertionError("提交失败") : new RejectedExecutionException("线程池拒绝");
+        Throwable thrown = assertThrows(failure.getClass(), () -> InitialTaskSubmissions.submit(3, index -> {
+            if (index == 0) return completed;
+            if (index == 1) return pending;
+            if (failure instanceof Error error) throw error;
+            throw (RuntimeException) failure;
+        }));
+        assertSame(failure, thrown);
+        assertTrue(pending.isCancelled(), "提交中途失败不能留下无人收集的已提交任务");
+        assertEquals("已完成", completed.join());
+    }
+
+    @Test
+    void successfulSubmissionKeepsOrderAndLeavesPendingTasksForTheCollector() {
+        var first = new CompletableFuture<String>();
+        var second = new CompletableFuture<String>();
+        var result = InitialTaskSubmissions.submit(2, index -> index == 0 ? first : second);
+        assertEquals(List.of(first, second), result);
+        assertFalse(first.isCancelled());
+        assertFalse(second.isCancelled());
+    }
+
+    @Test
+    void wrappedFatalPrefetchFailureStopsTheBatchAndCancelsRemainingWork() {
+        var fatal = new AssertionError("精采内核致命失败");
+        Future<?> failed = CompletableFuture.failedFuture(new CompletionException(fatal));
+        var pending = new CompletableFuture<Void>();
+        assertSame(fatal, assertThrows(AssertionError.class, () -> InitialRouteSubmitOps.awaitHeightPrefetch(
+                List.of(failed, pending), future -> {
+                    if (future == failed) throw new ExecutionException(new CompletionException(fatal));
+                    fail("致命错误后不得继续等待其余预取任务");
+                }, () -> false, "8")));
+        assertTrue(pending.isCancelled());
+    }
+}

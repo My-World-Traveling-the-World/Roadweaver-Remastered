@@ -39,8 +39,8 @@ decoration -> persistence                  2
 features -> RoadWeaver                     1
 features -> config                         1
 generation -> compat                       5
-generation -> config                       23
-generation -> core                         72
+generation -> config                       24
+generation -> core                         73
 generation -> map                          6
 generation -> pathfinding                  9
 generation -> pathlogic                    26

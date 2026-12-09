@@ -51,9 +51,9 @@ public final class InitialRouteSubmitOps {
                 ThreadPoolManager.initialGenerationThreadCapacity()));
         try {
             prefetchInitialRoadHeights(level, tasks, step, prefetchedRoutePositions);
-            List<Future<GenResult>> futures = new ArrayList<>();
-            for (StructureConnection task : tasks) {
-                futures.add(ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
+            List<Future<GenResult>> futures = InitialTaskSubmissions.submit(tasks.size(), index -> {
+                StructureConnection task = tasks.get(index);
+                return ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
                     InitialGenManager.generating.incrementAndGet();
                     InitialGenerationProgressTracker.routePhaseWorkerStarted();
                     InitialGenerationProgressTracker.beginRoadTask("road_step_" + step, task, step);
@@ -91,8 +91,8 @@ public final class InitialRouteSubmitOps {
                         InitialGenerationProgressTracker.updateConnections(
                                 InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
                     }
-                }));
-            }
+                });
+            });
 
             return collectInitialRouteBatch(level, tasks, step, futures);
         } finally {
@@ -151,13 +151,12 @@ public final class InitialRouteSubmitOps {
                 prefetchStep, routeCount, prefetchPositions.size(), batchCount,
                 InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS, reusePrewarm,
                 sampler.backendName(), sampler.deviceName());
-        List<Future<?>> prefetchFutures = new ArrayList<>(batchCount);
-        for (int offset = 0, batch = 1; offset < prefetchPositions.size();
-             offset += InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS, batch++) {
-            final int batchNumber = batch;
+        List<Future<?>> prefetchFutures = InitialTaskSubmissions.submit(batchCount, batch -> {
+            int offset = batch * InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS;
+            int batchNumber = batch + 1;
             int end = Math.min(prefetchPositions.size(), offset + InitialGenManager.INITIAL_HEIGHT_PREFETCH_BATCH_COLUMNS);
             List<BlockPos> slice = prefetchPositions.subList(offset, end);
-            prefetchFutures.add(ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
+            return ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
                 long batchStarted = System.nanoTime();
                 sampler.samplePositions(slice, progress -> InitialGenManager.LOGGER.info(
                         "【初始精确高度预取批次进度】 " + "RoadWeaver initial precise height prefetch batch progress: step={} batch={}/{} columns={} "
@@ -170,8 +169,8 @@ public final class InitialRouteSubmitOps {
                         prefetchStep, batchNumber, batchCount, slice.size(),
                         (System.nanoTime() - batchStarted) / 1_000_000L,
                         sampler.backendName(), sampler.deviceName());
-            }));
-        }
+            });
+        });
         int missed = awaitHeightPrefetch(prefetchFutures, future -> InitialGenManager.awaitInitialFuture(level, future),
                 cancelled, prefetchStep);
         InitialGenManager.LOGGER.info("【初始精确高度预取结束】 " + "RoadWeaver initial precise height prefetch complete: step={} routes={} uniqueColumns={} elapsedMs={} backend={} device={} missedBatches={}",
@@ -197,7 +196,7 @@ public final class InitialRouteSubmitOps {
                     wait.await(futures.get(i));
                 } catch (ExecutionException | CancellationException failed) {
                     if (cancelled.getAsBoolean()) throw new CancellationException("开局精采预取已取消");
-                    Throwable cause = failed instanceof ExecutionException ? failed.getCause() : failed;
+                    Throwable cause = TaskFailures.unwrap(failed);
                     if (cause instanceof Error fatal) throw fatal;
                     missed++;
                     InitialGenManager.LOGGER.warn("【初始精确高度预取批次失败，逐路补采】 step={} batch={}/{}",

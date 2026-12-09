@@ -255,6 +255,16 @@ T1优先处理，其中独立的小修可提前交付。T2至T4中的文件拆�
 - 生产Java有效代码105950至105946行，本批净减4行，纯注释17216至17193行，净减23行，build/source-metrics-t4s.tsv。结构存储主文件776至670有效行，编解码78行，扫描策略26行，接驳几何服务618至581行。1296份维护代码均不超过1000有效行，最大979行，build/verification-t4s-sizes.log。全量Java英文说明注释扫描为零，build/english-comments-t4s.jsonl。
 - 本轮两批相对独立审查基线累计净减4726有效行。后续继续InitialRoadGenerationCoordinator的逐波生成与局部修复，以及RoadChunkStore快照读取、分片写入和相关中文注释语义。真实整路、客户端、旧档与完整性能仍归T5，隔离服暂停。
 
+### T4.3开局逐波生成与提交收尾执行记录
+
+- InitialRoadGenerationCoordinator按任务准备、关联模组预热、逐波生成、借道备选和实际发布组织主流程，原157行协调入口拆为17行静态生命周期入口与18行实例主流程，生产有效代码412至144行。InitialRouteWaves持有本批世界和结果，首轮、局修、可重生成筛选、单路选择及较差修复稿回退各有实际入口。
+- 初始精度策略固定只交付玩家选择的一档，删除旧tiers字段、多档循环和不可达后续精度分支。初始批次仍读取既有公开精度策略，局部修复保持独立精度及已有配置语义，保护缺口移交阈值未更改。借道保持备选，局修与最终结案不覆盖已选择的有效借道结果。
+- 局修建筑冲突结案原先丢掉最早的ProfileConflict，又以resolved.size把失败计入成路。两个反例在原错误分支失败，build/verification-t4t-waves-negative.log。现在结案携带最早实测拒绝，InitialRouteBatch统一统计可用与失败，局修阶段把明确失败结案，最终批次冻结真实道路和连接结果。
+- 首轮道路生成和高度预取原先在收集清理范围之外逐项提交，中途拒绝会留下已提交任务。InitialTaskSubmissions统一提交边界，普通拒绝或致命错误均取消未完成前序任务，保留原异常及已完成结果。预取异常展开完整ExecutionException与CompletionException链，包装致命错误结束批次。三项提交及预取反例在原错误分支失败，build/verification-t4t-submission-negative.log。
+- 新增十六项真实结果收集与提交边界检查，涵盖较差修复回退、无缺口修复、失败原稿保留、补边资格、配置移交、失败原因、阶段计数、借道结果保留、冻结结果、部分提交取消和预取致命失败。134项定向检查通过，build/verification-t4t-focused.log。
+- 最终2716项离线回归、102项本地GameTest、Fabric测试及构建通过，跳过、中止、失败均为零，build/verification-t4t-complete.log。26项Python及25份独立API、82份资源契约通过。1300份维护代码均不超过1000有效行，最大979行，build/verification-t4t-sizes.log。全量Java英文说明注释扫描为零。
+- 生产Java有效代码105946至105952行，本批净增6行，纯注释17193至17169行，净减24行，build/source-metrics-t4t.tsv。相对独立审查基线累计净减4720有效行。剔除过时检查点恢复承诺和错位构造器注释，各阶段按当前实际职责说明。下一批继续RoadChunkStore快照读取、分片写入及中文注释语义，T5真实整路与客户端等项目仍保留，隔离服暂停。
+
 ### 需要专门整理的文件与归属
 
 | 文件或代码组 | 拆分或分类方向 | 必须保留的实际契约 |
