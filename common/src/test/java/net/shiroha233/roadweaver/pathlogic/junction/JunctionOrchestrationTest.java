@@ -31,7 +31,7 @@ class JunctionOrchestrationTest {
         assertEquals(1, site.runtimeRefines.get());
     }
     @Test
-    void overlapRerouteRunsAfterMergeCommitAndItsProductSurvives() {
+    void acceptedMergeIsValidatedBeforeOverlapAndKeepsItsSharedCorridor() {
         var primary = line(0, 1, 2);
         var secondary = line(8, 3, 4);
         var site = new Site(List.of(primary), true);
@@ -39,7 +39,9 @@ class JunctionOrchestrationTest {
         var result = ExistingRoadJunctionService.connectPlannedBatchWithAccess(site, List.of(secondary));
         assertEquals(1, site.validated.size());
         assertSame(site.validated.getFirst(), site.overlapInputs.getFirst());
-        assertSame(site.overlapReplacement, result.roads().getFirst());
+        assertTrue(site.overlapSkip[0], "已通过精修和终验的合并路不能再次拆开改线");
+        assertSame(site.validated.getFirst(), result.roads().getFirst());
+        assertReused(secondary, result.roads().getFirst());
     }
 
     @Test
@@ -48,6 +50,7 @@ class JunctionOrchestrationTest {
         var secondary = line(8, 3, 4);
         var site = new Site(List.of(primary), false);
         var result = ExistingRoadJunctionService.connectPlannedBatchWithAccess(site, List.of(secondary));
+        assertFalse(site.overlapSkip[0], "撤销合并后的独立原路仍需参与并排检查");
         assertSame(secondary, site.overlapInputs.getFirst());
         assertSame(secondary, result.roads().getFirst());
         assertTrue(result.refinedRoadFingerprints().isEmpty());
@@ -208,6 +211,7 @@ class JunctionOrchestrationTest {
         private boolean closed;
         private RoadData overlapReplacement;
         private List<RoadData> overlapInputs;
+        private boolean[] overlapSkip;
         private RuntimeException runtimeFailure;
 
         private Site(List<RoadData> persisted, boolean safe) {
@@ -225,7 +229,10 @@ class JunctionOrchestrationTest {
         public ExistingRoadJunctionService.BraidPrecheck resolveOverlaps(
                 List<RoadData> current, List<RoadData> persisted, boolean[] skip) {
             overlapInputs = List.copyOf(current);
-            if (overlapReplacement != null) current.set(current.size() - 1, overlapReplacement);
+            overlapSkip = skip.clone();
+            if (overlapReplacement != null && !skip[current.size() - 1]) {
+                current.set(current.size() - 1, overlapReplacement);
+            }
             return ExistingRoadJunctionService.BraidPrecheck.none();
         }
 

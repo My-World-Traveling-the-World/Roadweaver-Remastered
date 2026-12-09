@@ -119,6 +119,8 @@ final class JunctionBatchCoordinator {
             }
             long refineMs = elapsedMs(refineStartedAt);
             long commitStartedAt = System.nanoTime();
+            boolean[] mergedIndices = new boolean[current.size()];
+            int braidSkipAbsorbed = 0;
             results.sort(Comparator.comparingInt(MergeResult::index));
             for (MergeResult result : results) {
                 RoadData best = result.candidate();
@@ -157,23 +159,15 @@ final class JunctionBatchCoordinator {
                     }
                 }
                 if (best != secondary) {
+                    mergedIndices[result.index()] = true;
+                    braidSkipAbsorbed++;
                     refinedRoadFingerprints.add(RoadShardStorage.computeFingerprint(best));
                     if (result.donor() != null) dependencies.add(
                             new NetworkJunctionDependencies.Dependency(secondary, result.donor()));
                 }
                 current.set(result.index(), best);
             }
-            // 先提交已精修的合并结果，再改道，避免旧任务覆盖新走廊。
-            boolean[] mergedIndices = new boolean[current.size()];
-            int braidSkipAbsorbed = 0;
-            for (MergeWork item : work) {
-                if (item.index() < 0 || item.index() >= mergedIndices.length) continue;
-                JunctionSelection selection = item.selection();
-                if (selection != null && selection.donor() != null && selection.road() == selection.donor()) {
-                    mergedIndices[item.index()] = true;
-                    braidSkipAbsorbed++;
-                }
-            }
+            // 实际通过精修和终验的合并路保留共用走廊，回退原路仍参加并排改线。
             BraidPrecheck braid = access == null ? BraidPrecheck.none() : access.resolveOverlaps(current, persisted, mergedIndices);
             NetworkJunctionDependencies.restoreIndependentRoads(current, dependencies, original -> {
                 refinedRoadFingerprints.clear();

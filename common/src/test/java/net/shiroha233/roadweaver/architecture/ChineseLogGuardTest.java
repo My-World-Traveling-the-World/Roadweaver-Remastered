@@ -101,12 +101,6 @@ final class ChineseLogGuardTest {
     }
 
     @Test
-    void protectedGapDiagnosticKeepsCoordinatesDeltaAndOwnersAligned() throws IOException {
-        assertDiagnosticArguments("pathlogic/validation/RoadDataValidator.java",
-                "RoadWeaver protected-gap height step", 11);
-    }
-
-    @Test
     void continuityDiagnosticKeepsRangeWidthAndOwnersAligned() throws IOException {
         assertDiagnosticArguments("pathlogic/pathcalc/ConstructionHeightRepairer.java",
                 "RoadWeaver continuity preflight:", 12);

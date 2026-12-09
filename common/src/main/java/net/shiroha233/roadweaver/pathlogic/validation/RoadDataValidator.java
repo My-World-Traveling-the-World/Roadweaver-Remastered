@@ -1,8 +1,4 @@
-/* 文件职责：合并之后、落盘之前的**最后一道结构校验** —— 含高度台阶修复与重复路口归一。
- *
- * 它是「信任边界」：通过之后的数据会被写入存档并影响后续施工，
- * 所以这里的修复宁可保守（拒绝）也不要猜。
- */
+/* 文件职责：校验最终道路的站序、跨度与高程，协调末次接坡和重复路口归一。 */
 package net.shiroha233.roadweaver.pathlogic.validation;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 
@@ -43,11 +39,6 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 /** 合流后、落盘前检查最终结构约束，不能拿合流前结果替代。 */
 public final class RoadDataValidator {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    private static final int FINAL_HEIGHT_REPAIR_LOOKBEHIND = 16;
-    private static final int FINAL_HEIGHT_REPAIR_LOOKAHEAD = 32;
-    private static final int FINAL_HEIGHT_REPAIR_MAX_WINDOW = 128;
-    private static final int MAX_PROTECTED_HEIGHT_GAP_DELTA = 3;
-    private static final int MAX_GLOBAL_HEIGHT_SMOOTH_PASSES = 4096;
     /** 模型冻结后按实例复用，避免热命中仍扫描整路内容；弱键不延长道路生命周期。 */
     private static final WeakIdentityCache<RoadData, ValidationResult> VALIDATION_RESULTS = new WeakIdentityCache<>(4096);
 
@@ -498,165 +489,15 @@ public final class RoadDataValidator {
                         + " targetY=" + targetY.get(index) + " heightStep=" + heightStep);
     }
 
-    /** 只修路口连接带来的局部坡差，不重新搜索整条路线。 */
+    /** 在固定端点与既有跨度之间修复普通路坡差，计时覆盖完整修复与验收。 */
     public static RoadData repairFinalHeightSteps(RoadData road) {
-        // 0.9.013：planningRepair 段的另一个子项计时（见 DetailedRoadGenerationStats）。
         long startedAt = System.nanoTime();
         try {
-            return repairFinalHeightStepsImpl(road);
+            return FinalRoadHeightRepair.repair(road);
         } finally {
             net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats
                     .recordHeightStepRepair(System.nanoTime() - startedAt);
         }
-    }
-
-    private static RoadData repairFinalHeightStepsImpl(RoadData road) {
-        ValidationResult validation = validateFinalRoad(road);
-        if (validation.index() <= 0 || road == null || road.targetY() == null) {
-            return road;
-        }
-        if ("height-step-over-hard-limit".equals(validation.reason())) {
-            // 普通路仍可尝试调平，前提是保住两端标高。带跨度的断层须交回规划，不能靠抹平桥隧或加假缺口通过。
-            if (!road.spans().isEmpty()) return road;
-            RoadData smoothed = smoothAllOrdinaryHeightSteps(road);
-            return smoothed.targetY().getFirst().equals(road.targetY().getFirst())
-                    && smoothed.targetY().getLast().equals(road.targetY().getLast())
-                    && validateFinalRoad(smoothed).valid() ? smoothed : road;
-        }
-        if (!"invalid-height-step".equals(validation.reason())) return road;
-
-        int last = road.targetY().size() - 1;
-        for (int expansion = 0; expansion < 4; expansion++) {
-            int lookBehind = Math.min(FINAL_HEIGHT_REPAIR_MAX_WINDOW,
-                    FINAL_HEIGHT_REPAIR_LOOKBEHIND + expansion * 24);
-            int lookAhead = Math.min(FINAL_HEIGHT_REPAIR_MAX_WINDOW,
-                    FINAL_HEIGHT_REPAIR_LOOKAHEAD + expansion * 32);
-            int from = Math.max(0, validation.index() - lookBehind);
-            int to = Math.min(last, validation.index() + lookAhead);
-            List<Integer> heights = new ArrayList<>(road.targetY());
-
-            // 从前后安全点双向收敛剖面，让修复局部形成连续缓坡。
-
-            for (int index = Math.max(1, from + 1); index <= to; index++) {
-                int previous = heights.get(index - 1);
-                int current = heights.get(index);
-                if (Math.abs(current - previous) > RoadConstants.MAX_HEIGHT_STEP) {
-                    heights.set(index, previous + Integer.signum(current - previous));
-                }
-            }
-            for (int index = Math.min(last - 1, to - 1); index >= from; index--) {
-                int current = heights.get(index);
-                int next = heights.get(index + 1);
-                if (Math.abs(next - current) > RoadConstants.MAX_HEIGHT_STEP) {
-                    heights.set(index, next - Integer.signum(next - current));
-                }
-            }
-
-            RoadData repaired = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
-                    road.roadSegmentList(), road.spans(), List.copyOf(heights), road.ownerA2dKey(), road.ownerB2dKey());
-            if (validateFinalRoad(repaired).valid()) return repaired;
-        }
-
-        // 多轮双向处理所有普通坡边，避免仅修首个异常后其它落差继续使整路失败；物理跨度和保护缺口保留显式语义。
-
-        RoadData globallySmoothed = smoothAllOrdinaryHeightSteps(road);
-        if (globallySmoothed != road && validateFinalRoad(globallySmoothed).valid()) {
-            return globallySmoothed;
-        }
-
-        // 有界平滑仍无法满足时，将所有局部不超过三格的异常接缝保留为施工缺口，其余道路继续可用。
-
-        List<RoadSpan> spans = new ArrayList<>(road.spans() == null ? List.of() : road.spans());
-        List<RoadSegmentPlacement> segments = road.roadSegmentList();
-        for (int gapIndex = 1; gapIndex < segments.size(); gapIndex++) {
-            Integer previous = road.targetY().get(gapIndex - 1);
-            Integer current = road.targetY().get(gapIndex);
-            if (previous == null || current == null
-                    || Math.abs(current - previous) > MAX_PROTECTED_HEIGHT_GAP_DELTA) continue;
-            if (Math.abs(current - previous) <= RoadConstants.MAX_HEIGHT_STEP) continue;
-            BlockPos gapStart = segments.get(gapIndex - 1).middlePos();
-            BlockPos gapEnd = segments.get(gapIndex).middlePos();
-            if (gapStart == null || gapEnd == null) continue;
-            boolean alreadyMarked = spans.stream().anyMatch(span -> span != null
-                    && span.type() == net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP
-                    && ((gapStart.equals(span.start()) && gapEnd.equals(span.end()))
-                    || (gapStart.equals(span.end()) && gapEnd.equals(span.start()))));
-            if (!alreadyMarked) {
-                // 两端都输出完整三维坐标，避免遗漏z占位符后把高差和道路身份全部错位。
-                LOGGER.warn("【保护缺口内部存在高度突变】 " + "RoadWeaver protected-gap height step idx={}..{} from=({},y={},z={}) to=({},y={},z={}) delta={} owners={} -> {}",
-                        gapIndex - 1, gapIndex,
-                        gapStart.getX(), previous, gapStart.getZ(),
-                        gapEnd.getX(), current, gapEnd.getZ(),
-                        Math.abs(current - previous), road.ownerA2dKey(), road.ownerB2dKey());
-                spans.add(new RoadSpan(gapStart, gapEnd,
-                        net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP));
-            }
-        }
-        RoadData gapped = new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
-                road.roadSegmentList(), List.copyOf(spans), road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
-        return validateFinalRoad(gapped).valid() ? gapped : road;
-    }
-
-    private static RoadData smoothAllOrdinaryHeightSteps(RoadData road) {
-        if (road == null || road.roadSegmentList() == null || road.targetY() == null
-                || road.targetY().size() != road.roadSegmentList().size()) return road;
-        int size = road.targetY().size();
-        if (size < 2) return road;
-        boolean[] protectedEdges = new boolean[size];
-        if (road.spans() != null) {
-            Map<Long, Integer> indices = new HashMap<>();
-            for (int i = 0; i < size; i++) {
-                RoadSegmentPlacement segment = road.roadSegmentList().get(i);
-                if (segment != null && segment.middlePos() != null) {
-                    indices.putIfAbsent(CoordKeys.blockXz(segment.middlePos()), i);
-                }
-            }
-            for (RoadSpan span : road.spans()) {
-                if (span == null || span.start() == null || span.end() == null) continue;
-                if (span.type() != net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP
-                        && span.type() != net.shiroha233.roadweaver.core.model.SpanType.BRIDGE
-                        && span.type() != net.shiroha233.roadweaver.core.model.SpanType.ROAD_CROSSING
-                        && span.type() != net.shiroha233.roadweaver.core.model.SpanType.TUNNEL
-                        && span.type() != net.shiroha233.roadweaver.core.model.SpanType.TUNNEL_JUNCTION
-                        && span.type() != net.shiroha233.roadweaver.core.model.SpanType.NETWORK_REUSE) continue;
-                Integer start = indices.get(CoordKeys.blockXz(span.start()));
-                Integer end = indices.get(CoordKeys.blockXz(span.end()));
-                if (start == null || end == null) continue;
-                for (int i = Math.min(start, end); i < Math.max(start, end) && i + 1 < size; i++) {
-                    protectedEdges[i + 1] = true;
-                }
-            }
-        }
-
-        List<Integer> heights = new ArrayList<>(road.targetY());
-        boolean changed = false;
-        for (int pass = 0; pass < MAX_GLOBAL_HEIGHT_SMOOTH_PASSES; pass++) {
-            boolean passChanged = false;
-            for (int i = 1; i < size; i++) {
-                if (protectedEdges[i]) continue;
-                int previous = heights.get(i - 1);
-                int current = heights.get(i);
-                if (Math.abs(current - previous) > RoadConstants.MAX_HEIGHT_STEP) {
-                    heights.set(i, previous + Integer.signum(current - previous));
-                    passChanged = true;
-                }
-            }
-            for (int i = size - 1; i > 0; i--) {
-                if (protectedEdges[i]) continue;
-                int current = heights.get(i);
-                int next = heights.get(i - 1);
-                if (Math.abs(current - next) > RoadConstants.MAX_HEIGHT_STEP) {
-                    heights.set(i - 1, current - Integer.signum(current - next));
-                    passChanged = true;
-                }
-            }
-            changed |= passChanged;
-            if (!passChanged) break;
-        }
-        if (!changed) return road;
-        return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
-                road.roadSegmentList(), road.spans(), List.copyOf(heights),
-                road.ownerA2dKey(), road.ownerB2dKey());
     }
 
     /** 共用网络的重复XZ站显式标锚点，使重用与非法重复可区分。 */
