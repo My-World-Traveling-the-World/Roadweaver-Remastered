@@ -1,6 +1,7 @@
-/* 文件职责：用真实角色池复现停服时排队和前置闸门中的任务丢失，不能用取消标记代替终态。 */
+/* 文件职责：通过真实角色提交验证预算失败、任务换代、停服取消和前置闸门的终态。 */
 package net.shiroha233.roadweaver.runtime;
 
+import net.shiroha233.roadweaver.api.outgoing.LoadKind;
 import net.shiroha233.roadweaver.api.outgoing.RoadLoadSignals;
 import net.shiroha233.roadweaver.api.outgoing.RoadLoadSignalsRegistry;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -47,6 +48,55 @@ class TaskLifecycleTest {
         expirePause();
         RoadLoadSignalsRegistry.sources().forEach(s -> RoadLoadSignalsRegistry.unregister(s.ownerId()));
         signals.forEach(RoadLoadSignalsRegistry::register);
+    }
+
+    /** 局修建池要沿实际提交入口传播致命预算错误，不能按默认线程数继续派发。 */
+    @ParameterizedTest @ValueSource(ints = {0, 1})
+    void fatalBudgetFailureDoesNotCreateARepairPool(int kind) throws Exception {
+        var planning = ConfigService.get().planning();
+        int previous = planning.gradeRepairParallelism();
+        Error failure = kind == 0 ? new AssertionError("budget fixture") : new OutOfMemoryError("budget fixture");
+        planning.setGradeRepairParallelism(0);
+        RuntimePlayerActivity.reset();
+        RoadLoadSignalsRegistry.register(new RoadLoadSignals() {
+            @Override public String ownerId() { return "fatal-repair-budget"; }
+            @Override public LoadKind kind() { return LoadKind.OTHER; }
+            @Override public boolean busy() { return false; }
+            @Override public int recommendedRoadWorkerThreads(int current) { throw failure; }
+        });
+        try {
+            assertSame(failure, assertThrows(Error.class, () -> results.add(
+                    ThreadPoolManager.submit(ThreadPoolManager.TaskRole.GRADE_REPAIR, () -> {}))));
+            assertNull(pool("GRADE_REPAIR_WORKERS"), "预算失败时不得创建线程池或接收任务");
+        } finally {
+            planning.setGradeRepairParallelism(previous);
+        }
+    }
+
+    /** 可选提供方的普通故障由API边界隔离，局修仍能使用自己的自动预算。 */
+    @ParameterizedTest @ValueSource(ints = {0, 1})
+    void ordinaryBudgetFailureStillAllowsRepairWork(int kind) throws Exception {
+        var planning = ConfigService.get().planning();
+        int previous = planning.gradeRepairParallelism();
+        planning.setGradeRepairParallelism(0);
+        RuntimePlayerActivity.reset();
+        RoadLoadSignalsRegistry.register(new RoadLoadSignals() {
+            @Override public String ownerId() { return "unavailable-repair-budget"; }
+            @Override public LoadKind kind() { return LoadKind.OTHER; }
+            @Override public boolean busy() { return false; }
+            @Override public int recommendedRoadWorkerThreads(int current) {
+                if (kind == 0) throw new IllegalStateException("budget fixture");
+                throw new NoClassDefFoundError("budget fixture");
+            }
+        });
+        try {
+            var task = ThreadPoolManager.submit(ThreadPoolManager.TaskRole.GRADE_REPAIR, () -> 17);
+            results.add(task);
+            pools.add(pool("GRADE_REPAIR_WORKERS"));
+            assertEquals(17, task.get(3, TimeUnit.SECONDS));
+        } finally {
+            planning.setGradeRepairParallelism(previous);
+        }
     }
 
     @ParameterizedTest @ValueSource(ints = {0, 1, 2, 3})

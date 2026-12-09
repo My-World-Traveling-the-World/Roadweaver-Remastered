@@ -24,9 +24,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
-/**
- * 共享优先级工作池管理器。
- */
+/** 按角色分配工作池并管理容量、任务代次和停服回收。 */
 public final class ThreadPoolManager {
     private ThreadPoolManager() {}
 
@@ -36,7 +34,6 @@ public final class ThreadPoolManager {
         STRUCTURE(4),
         COORDINATOR(5),
         // 结构快照预测使用独立通道，防止道路工作占满共享线程后等待排在同池的子任务。
-
         SNAPSHOT(6),
         PLANNING(10),
         COARSE(10),
@@ -66,13 +63,7 @@ public final class ThreadPoolManager {
     private static final AtomicReference<ThreadPoolExecutor> SNAPSHOT_WORKERS = new AtomicReference<>();
     private static final AtomicReference<ThreadPoolExecutor> MAP_WORKERS = new AtomicReference<>();
     private static final AtomicReference<ThreadPoolExecutor> MAP_READ_WORKERS = new AtomicReference<>();
-    /**
-     * 0.8.357：这些线程池服务于**玩家主动打开的界面**（道路地图及其数据读取），
-     * 保持普通优先级，不参与后台线程的统一降级。详见 {@link #namedFactory}。
-     *
-     * <p>注意 {@code RW-TileLoader}（地图纹理）由 {@code ClientMapTileTextureCache}
-     * 自建、本就不设优先级，因此不在此列。</p>
-     */
+    /** 地图计算与数据读取服务前台交互，线程保持普通优先级。 */
     private static final java.util.Set<String> MAP_PRIORITY_PREFIXES =
             java.util.Set.of("RW-MapRead", "RW-Map");
     private static final AtomicLong EPOCH = new AtomicLong(0L);
@@ -114,7 +105,7 @@ public final class ThreadPoolManager {
                 rebuildSharedPool(runtimeAdaptiveThreads);
                 rebuildStructurePool(startupProfile.structureWorkers());
                 rebuildSnapshotPool();
-                rebuildMapPool(resolveMapWorkerThreads());
+                rebuildMapPool();
                 rebuildMapReadPool();
                 var performance = ConfigService.get().performance();
                 LOGGER.info("【按硬件资源生成的启动和游玩预算】 " + "RoadWeaver adaptive startup profile: processors={}, maxHeapMiB={}, roads={}, coarse={}, "
@@ -122,7 +113,7 @@ public final class ThreadPoolManager {
                                 + "idleConcurrency={}.",
                         startupProfile.processors(), startupProfile.maxHeapMiB(), startupProfile.roadWorkers(),
                         startupProfile.coarseWorkers(), startupProfile.structureWorkers(),
-                        startupProfile.nativeStructureWorkers(), configuredInitialGenerationLimit(),
+                        startupProfile.nativeStructureWorkers(), performance.initialGenerationThreads(),
                         performance.sharedWorkerThreads(), performance.maxConcurrentGenerations(),
                         performance.idleConcurrentGenerations());
             }
@@ -152,7 +143,7 @@ public final class ThreadPoolManager {
     public static void resizeInitialPool(int threads) {
         try {
             synchronized (ThreadPoolManager.class) {
-                int resolved = threads <= 0 ? resolveInitialGenerationThreads() : Math.max(1, threads);
+                int resolved = threads <= 0 ? initialGenerationThreadCapacity() : Math.max(1, threads);
                 rebuildInitialPool(resolved);
             }
         } finally { PoolRetirements.drain(); }
@@ -303,8 +294,7 @@ public final class ThreadPoolManager {
     }
 
     public static int initialGenerationThreadCapacity() {
-        StartupHardwareProfile profile = startupHardwareProfile();
-        return profile.roadWorkers();
+        return startupHardwareProfile().roadWorkers();
     }
 
     public static int startupCoarseThreadCapacity() {
@@ -318,7 +308,7 @@ public final class ThreadPoolManager {
     /** 普通工作预算预留服务端及系统余量；只约束该池，不保证全部池合计始终留出两核。 */
     public static int maxRuntimeRoadThreads() {
         int processors = Math.max(1, Runtime.getRuntime().availableProcessors());
-        return Math.max(1, Math.min(12, Math.max(1, processors - 2)));
+        return Math.max(1, Math.min(12, processors - 2));
     }
 
     public static int maxRuntimeStructureThreads() {
@@ -353,24 +343,10 @@ public final class ThreadPoolManager {
     }
 
     /**
-     * 取某个角色**应该用的执行器**（对外唯一入口）。
-     *
-     * <h2>★ 本方法 vs {@code executorFor}：两个方法职责不同，极易被误读</h2>
-     * 这里有两个名字很像、职责完全不同的方法。**2026-09-25 第三轮外部审计
-     * 把它们当成"映射表不一致"报了一条 P2，复核后是误报** —— 特此写清避免重蹈：
-     *
-     * <pre>
-     *   roleExecutor(role)   ← 对外门面：11 个角色**每个都有**一个 RoleExecutorService
-     *                          （它自己再决定落到哪个物理池）
-     *   executorFor(role)    ← 内部实现：这个角色该落到哪个**物理** ThreadPoolExecutor。
-     *                          只显式列出 6 个「有独立物理池」的角色，
-     *                          其余 default -&gt; sharedExecutor() 是**有意的**
-     * </pre>
-     *
-     * <p>Future 使用 submit/execute；CompletableFuture 使用本类 runAsync/supplyAsync，
-     * JDK 的不透明异步包装会明确拒收，避免停服时无法结束其关联结果。</p>
-     *
-     * <p>COARSE 专池供 INITIAL 父任务等待，避免同池互等，并隔开粗搜中断与公共池的精细采样。</p>
+     * 返回角色视图，实际提交时由executorFor选择物理池，共享池中的任务继续保留角色优先级。
+     * <p>Future经submit或execute提交。CompletableFuture经本类runAsync或supplyAsync提交，
+     * 其关联结果才能随任务代次失效或物理池退休结束。</p>
+     * <p>COARSE专池供INITIAL父任务等待，并隔开粗搜中断与共享池的精细采样。</p>
      */
     public static ExecutorService roleExecutor(TaskRole role) {
         return switch (role == null ? TaskRole.PLANNING : role) {
@@ -483,9 +459,7 @@ public final class ThreadPoolManager {
     }
 
     public static void throttle() {
-        try {
-            throttle(ConfigService.get().performance().threadDutyCycle());
-        } catch (Throwable ignored) {}
+        throttle(ConfigService.get().performance().threadDutyCycle());
     }
 
     public static void resetThrottle() {
@@ -521,7 +495,7 @@ public final class ThreadPoolManager {
                     if (e == null || e.isShutdown()) {
                         // 等管理锁期间可能已经停服；外层检查不能阻止旧调用重新创建线程池。
                         if (RoadLifecycle.isStopping()) throw new RejectedExecutionException("RoadWeaver is stopping");
-                        rebuildInitialPool(resolveInitialGenerationThreads());
+                        rebuildInitialPool(initialGenerationThreadCapacity());
                         e = INITIAL_WORKERS.get();
                     }
                 }
@@ -571,23 +545,13 @@ public final class ThreadPoolManager {
 
     private static int resolvedGradeRepairParallelism() {
         int processors = Math.max(1, Runtime.getRuntime().availableProcessors());
-        int configured;
-        try {
-            configured = ConfigService.get().planning().gradeRepairParallelism();
-        } catch (Throwable ignored) {
-            configured = 0;
-        }
+        int configured = ConfigService.get().planning().gradeRepairParallelism();
         if (configured > 0) {
             return Math.max(1, Math.min(processors, configured));
         }
         // 自动模式沿用至少4个局修窗口，按道路工作预算与处理器数量扩展。
 
-        int recommended;
-        try {
-            recommended = Math.max(4, RuntimeLoadPolicy.recommendedRoadWorkerThreads());
-        } catch (Throwable ignored) {
-            recommended = 4;
-        }
+        int recommended = Math.max(4, RuntimeLoadPolicy.recommendedRoadWorkerThreads());
         return Math.max(4, Math.min(processors, recommended));
     }
 
@@ -620,7 +584,7 @@ public final class ThreadPoolManager {
                     if (e == null || e.isShutdown()) {
                         // 等管理锁期间可能已经停服；外层检查不能阻止旧调用重新创建线程池。
                         if (RoadLifecycle.isStopping()) throw new RejectedExecutionException("RoadWeaver is stopping");
-                        rebuildMapPool(resolveMapWorkerThreads());
+                        rebuildMapPool();
                         e = MAP_WORKERS.get();
                     }
                 }
@@ -639,7 +603,7 @@ public final class ThreadPoolManager {
                     if (e == null || e.isShutdown()) {
                         // 等管理锁期间可能已经停服；外层检查不能阻止旧调用重新创建线程池。
                         if (RoadLifecycle.isStopping()) throw new RejectedExecutionException("RoadWeaver is stopping");
-                        rebuildStructurePool(resolveStructureWorkerThreads());
+                        rebuildStructurePool(startupHardwareProfile().structureWorkers());
                         e = STRUCTURE_WORKERS.get();
                     }
                 }
@@ -745,11 +709,11 @@ public final class ThreadPoolManager {
         ));
     }
 
-    private static void rebuildMapPool(int threads) {
+    private static void rebuildMapPool() {
         shutdownQuietly(MAP_WORKERS.get());
         MAP_WORKERS.set(new LifecycleWorkerPool(
-                threads,
-                threads,
+                1,
+                1,
                 0L,
                 TimeUnit.MILLISECONDS,
                 new PriorityBlockingQueue<>(),
@@ -759,9 +723,7 @@ public final class ThreadPoolManager {
 
     private static void rebuildMapReadPool() {
         shutdownQuietly(MAP_READ_WORKERS.get());
-        // 0.8.357：1 -> 2。地图一次要取 12 个瓦片，单线程串行时即便优先级正常
-        // 也偏慢；两个线程足以并行处理当前/相邻瓦片，且不会与生成任务争抢过多
-        // CPU（相比开局 22+ 线程可忽略）。
+        // 两个读取线程并行处理地图瓦片，独立于后台道路工作预算。
         MAP_READ_WORKERS.set(new LifecycleWorkerPool(
                 2,
                 2,
@@ -773,7 +735,7 @@ public final class ThreadPoolManager {
     }
 
     private static void shutdownQuietly(ExecutorService exec) {
-        // 已经 graceful shutdown 的池仍可能有队列；重建时先发布新池，再在锁外取消旧结果。
+        // 已经关闭接收的池仍可能有队列。重建时先发布新池，再在管理锁外取消旧结果。
         PoolRetirements.retire(exec);
     }
 
@@ -782,17 +744,7 @@ public final class ThreadPoolManager {
         return r -> {
             Thread t = new Thread(r, prefix + "-" + next.getAndIncrement());
             t.setDaemon(true);
-            // 0.8.357：地图/地图纹理线程保持**普通优先级**。
-            //
-            // 背景（真机）：1024 区块生成期间玩家打开道路地图，界面长期停在
-            // "地图加载 0/12" 且不推进。根因是地图读线程池只有 1 个线程、又被
-            // 统一降级到 NORM_PRIORITY-2，而同期 RoadWeaver/Chunky 有 22+ 个
-            // 普通优先级线程在跑 —— 低优先级的地图线程抢不到时间片，请求全部
-            // 滞留在 PriorityBlockingQueue 里。
-            //
-            // 判断依据：地图是**玩家主动打开**的交互操作（与 ESC/背包同类），
-            // 应当优先于后台批量生成；这与 0.8.348 起「打开界面时让后台让路」
-            // 的既定取舍一致。仅提升优先级，不改变生成并发上限。
+            // 地图响应玩家交互，其余后台工作按角色降低线程优先级。
             if (MAP_PRIORITY_PREFIXES.contains(prefix)) {
                 t.setPriority(Thread.NORM_PRIORITY);
             } else if (!"RW-Initial".equals(prefix) && !"RW-Coarse".equals(prefix)) {
@@ -802,21 +754,11 @@ public final class ThreadPoolManager {
         };
     }
 
-    private static int resolveInitialGenerationThreads() {
-        return startupHardwareProfile().roadWorkers();
-    }
-
     private static int resolveSharedWorkerThreads() {
-        try {
-            int configured = ConfigService.get().performance().sharedWorkerThreads();
-            if (configured > 0) return Math.max(1, configured);
-        } catch (Throwable ignored) {}
+        int configured = ConfigService.get().performance().sharedWorkerThreads();
+        if (configured > 0) return configured;
         int available = Runtime.getRuntime().availableProcessors();
         return Math.max(1, Math.min(4, available - 1));
-    }
-
-    private static int resolveStructureWorkerThreads() {
-        return startupHardwareProfile().structureWorkers();
     }
 
     private static StartupHardwareProfile startupHardwareProfile() {
@@ -825,19 +767,7 @@ public final class ThreadPoolManager {
     }
 
     private static StartupHardwareProfile resolveStartupHardwareProfile() {
-        return StartupHardwareProfile.current(configuredInitialGenerationLimit());
-    }
-
-    private static int configuredInitialGenerationLimit() {
-        try {
-            return ConfigService.get().performance().initialGenerationThreads();
-        } catch (Throwable ignored) {
-            return 0;
-        }
-    }
-
-    private static int resolveMapWorkerThreads() {
-        return 1;
+        return StartupHardwareProfile.current(ConfigService.get().performance().initialGenerationThreads());
     }
 
     private static final class RoleExecutorService extends AbstractExecutorService {
