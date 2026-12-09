@@ -108,7 +108,7 @@ persistence -> RoadWeaver                  1
 persistence -> config                      2
 persistence -> core                        26
 persistence -> map                         1
-persistence -> pathfinding                 6
+persistence -> pathfinding                 8
 persistence -> pathlogic                   4
 persistence -> runtime                     5
 persistence -> structures                  3
