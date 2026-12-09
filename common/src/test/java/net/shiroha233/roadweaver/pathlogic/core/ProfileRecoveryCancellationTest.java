@@ -8,7 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;

@@ -6,8 +6,8 @@ import java.util.Locale;
 import net.minecraft.network.chat.Component;
 
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot.RoutePhaseProgress;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 
 /**
  * 加载覆盖层的展示逻辑。

@@ -4,8 +4,8 @@ package net.shiroha233.roadweaver.pathlogic.structures;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.search.StructurePredictor;
@@ -13,7 +13,7 @@ import net.shiroha233.roadweaver.search.StructurePredictor;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
-// 大块编排整体迁移，保留代次检查和发布次序，避免拆散后让旧世界结果进入新缓存。
+// 预测与解析由本次调用独占，取消向当前阶段传播，旧世界结果不得发布。
 final class PlanningSnapshotPreparation {
     private PlanningSnapshotPreparation() {}
     static CompletableFuture<Void> preparePlanningSnapshotsOnServerThread(
@@ -43,7 +43,7 @@ final class PlanningSnapshotPreparation {
         // 开局补边仍用开局工作线程，只有首轮规划拥有全局扫描进度。
         boolean trackInitialProgress = startup && reportPlanningProgress;
         if (trackInitialProgress) {
-            InitialGenerationProgressTracker.enterStage(
+            SamplingTelemetry.enterStage(
                     InitialGenerationStage.PLANNING, "predicting_structure_obstacles");
         }
         StructureFileStorage.StructureSnapshot storageSnapshot = StructureFileStorage.getStructureSnapshot(level);
@@ -51,9 +51,9 @@ final class PlanningSnapshotPreparation {
         ThreadPoolManager.TaskRole predictionRole = startup
                 ? ThreadPoolManager.TaskRole.INITIAL
                 : ThreadPoolManager.TaskRole.STRUCTURE;
-        // 0.9.059（①）：服务器线程上的前缀段（取快照 + 取 epoch），不计入下面任何子段。
+        // 世界与存储快照在服务端线程取得，后续阶段只消费本次输入。
         if (timing != null) timing.addServerInit(System.nanoTime() - snapshotStartedAt);
-        return ThreadPoolManager.supplyAsync(predictionRole, () -> {
+        var prediction = ThreadPoolManager.supplyAsync(predictionRole, () -> {
             long predictionStartedAt = System.nanoTime();
             if (!ThreadPoolManager.isEpoch(epoch)) {
                 throw new java.util.concurrent.CancellationException("RoadWeaver world changed before structure prediction");
@@ -84,20 +84,22 @@ final class PlanningSnapshotPreparation {
                     level.dimension().location(), routePlans.size(), uniqueStarts.size(),
                     StructureAvoidanceService.elapsedMillis(predictionStartedAt));
             return preparation;
-        }).thenCompose(preparation -> {
+        });
+        return net.shiroha233.roadweaver.util.TaskFutures.compose(prediction, preparation -> {
             if (!ThreadPoolManager.isEpoch(epoch)) {
                 return CompletableFuture.failedFuture(new java.util.concurrent.CancellationException(
                         "RoadWeaver world changed before structure snapshot loading"));
             }
             if (trackInitialProgress) {
-                InitialGenerationProgressTracker.setPlanningStartPlan(
+                SamplingTelemetry.setPlanningStartPlan(
                         preparation.uniqueStarts().size(), "loading_exact_structure_starts");
             }
             long resolutionStartedAt = System.nanoTime();
-            return PreparedStartResolver.resolvePreparedStartsAsync(level, preparation.uniqueStarts(), trackInitialProgress, timing)
-                    .thenAccept(resolvedStarts -> {
-                if (!ThreadPoolManager.isEpoch(epoch)) return;
-                // 0.9.059（①）：结构占用叠加段 = 精确起点解析整段。
+            var resolution = PreparedStartResolver.resolvePreparedStartsAsync(
+                    level, preparation.uniqueStarts(), trackInitialProgress, timing);
+            return net.shiroha233.roadweaver.util.TaskFutures.compose(resolution, resolvedStarts -> {
+                ThreadPoolManager.requireCurrentEpoch(epoch);
+                // 精确起点解析结束后合并实际占用盒。
                 if (timing != null) timing.addStructureOverlay(System.nanoTime() - resolutionStartedAt);
                 long cacheWriteStartedAt = System.nanoTime();
                 for (Map.Entry<RouteKey, RouteStartPlan> entry : preparation.routePlans().entrySet()) {
@@ -116,9 +118,9 @@ final class PlanningSnapshotPreparation {
                             StructureAvoidanceService.PLANNING_SNAPSHOT_CACHE_CAPACITY);
                 }
                 if (trackInitialProgress) {
-                    InitialGenerationProgressTracker.completePlanningSnapshots("structure_snapshots_ready");
+                    SamplingTelemetry.completePlanningSnapshots("structure_snapshots_ready");
                 }
-                // 0.9.059（①）：写缓存段 = 合并进 StructureAvoidanceCache.PLANNING_SNAPSHOTS + 施工盒索引 + 有界淘汰。
+                // 缓存计时覆盖快照发布、施工盒索引与有界淘汰。
                 if (timing != null) {
                     timing.addCacheWrite(System.nanoTime() - cacheWriteStartedAt);
                     timing.observeWorkerThread();
@@ -152,12 +154,13 @@ final class PlanningSnapshotPreparation {
                         level.dimension().location(), preparation.routePlans().size(),
                         preparation.uniqueStarts().size(), StructureAvoidanceService.elapsedMillis(resolutionStartedAt),
                         StructureAvoidanceService.elapsedMillis(snapshotStartedAt));
-                // 0.9.034（R-07 计数模式）：累计值（进程内），不改任何结果。
+                // 进程内预筛计数仅用于观测。
                 // wouldRejectNonEmpty 就是「开群系预筛会丢掉的真实结构数」—— 必须是 0 才算可证明安全。
                 StructureAvoidanceService.LOGGER.info("【群系预筛仅计数探测，不改变结构结果】 " + "RoadWeaver structure biome-prefilter probe (count only, results unchanged): "
                                 + "probed={} wouldReject={} wouldRejectNonEmpty={} emptyResults={}",
                         StructureAvoidanceDiagnostics.BIOME_PROBE_PROBED.get(), StructureAvoidanceDiagnostics.BIOME_PROBE_REJECTED.get(),
                         StructureAvoidanceDiagnostics.BIOME_PROBE_REJECTED_NONEMPTY.get(), empty);
+                return CompletableFuture.completedFuture(null);
             });
         });
     }

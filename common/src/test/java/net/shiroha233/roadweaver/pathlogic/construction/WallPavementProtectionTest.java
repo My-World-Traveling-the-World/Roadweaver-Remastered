@@ -172,9 +172,9 @@ class WallPavementProtectionTest {
         var refusals = new HashMap<Integer, String>();
         var profile = new int[]{64, 64, 64, 64, 64};
         var grade = SegmentPaver.planGrade(site.world(), segment, 2, centers, profile, false);
-        assertFalse(SegmentPaver.paveSegment(site.world(), road, segment, 2, centers, profile,
-                grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), RandomSource.create(8),
-                new ModConfig(), refusals, false, ignored -> false), refusals::toString);
+        assertFalse(SegmentPaver.paveSegment(site.world(), new SegmentPaver.PaveRequest(road, segment, 2,
+                centers, profile, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(), RandomSource.create(8), new ModConfig(), refusals, false, false, null), ignored -> false), refusals::toString);
         assertEquals(Map.of(2, "protected-column:roadbed"), refusals);
         assertFalse(site.writes.containsKey(center));
         assertFalse(site.writes.containsKey(center.below()));
@@ -188,9 +188,9 @@ class WallPavementProtectionTest {
         var road = new RoadData(1, 0, List.of(), List.of(), segments, List.of(), List.of(), 1, 2);
         var grade = new SegmentPaver.SegmentGrade(new int[]{64}, new int[]{64}, false, false, false);
         var refusals = new HashMap<Integer, String>();
-        assertTrue(SegmentPaver.paveSegment(site.world(), road, segments.get(2), 2, centers, null,
-                grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
-                RandomSource.create(8), new ModConfig(), refusals, false, ignored -> false), refusals::toString);
+        assertTrue(SegmentPaver.paveSegment(site.world(), new SegmentPaver.PaveRequest(road, segments.get(2), 2,
+                centers, null, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), RandomSource.create(8), new ModConfig(), refusals, false, false, null), ignored -> false), refusals::toString);
         assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(centers.get(2).below()));
     }
 
@@ -258,11 +258,9 @@ class WallPavementProtectionTest {
         var site = new Site(false);
         site.initial.put(OPEN.below(), Blocks.BEDROCK.defaultBlockState());
         var refusals = new HashMap<Integer, String>();
-        assertTrue(SegmentPaver.paveSegment(site.world(), null, new RoadSegmentPlacement(OPEN, List.of(OPEN)),
-                0, List.of(OPEN), new int[]{64},
-                new SegmentPaver.SegmentGrade(new int[]{64}, new int[]{64}, false, true, true),
-                0, List.of(Blocks.BEDROCK.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
-                RandomSource.create(8), new ModConfig(), refusals, false, ignored -> false));
+        assertTrue(SegmentPaver.paveSegment(site.world(), new SegmentPaver.PaveRequest(null, new RoadSegmentPlacement(OPEN, List.of(OPEN)), 0,
+                List.of(OPEN), new int[]{64}, new SegmentPaver.SegmentGrade(new int[]{64}, new int[]{64}, false, true, true), 0, List.of(Blocks.BEDROCK.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), RandomSource.create(8), new ModConfig(), refusals, false, false, null), ignored -> false));
         assertTrue(refusals.isEmpty());
         assertFalse(site.writes.containsKey(OPEN.below()));
         assertTrue(site.state(OPEN.below()).is(Blocks.BEDROCK));
@@ -275,10 +273,9 @@ class WallPavementProtectionTest {
         var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
         var road = new RoadData(1, 0, List.of(), List.of(), segments, List.of(), List.of(), 1, 2);
         var refusals = new HashMap<Integer, String>();
-        assertFalse(SegmentPaver.paveSegment(site.world(), road, segments.get(2), 2, centers, null,
-                new SegmentPaver.SegmentGrade(new int[]{64}, new int[]{64}, false, true, false), 0,
-                List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), RandomSource.create(8),
-                new ModConfig(), refusals, false, ignored -> false));
+        assertFalse(SegmentPaver.paveSegment(site.world(), new SegmentPaver.PaveRequest(road, segments.get(2), 2,
+                centers, null, new SegmentPaver.SegmentGrade(new int[]{64}, new int[]{64}, false, true, false), 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(), RandomSource.create(8), new ModConfig(), refusals, false, false, null), ignored -> false));
         assertEquals(Map.of(2, "protected-column:roadbed"), refusals);
         assertTrue(site.writes.isEmpty());
     }
@@ -301,9 +298,9 @@ class WallPavementProtectionTest {
         int i = 4;
         var grade = SegmentPaver.planGrade(world, segments.get(i), i, centers, heights, false,
                 ConstructionSpanMasks.of(road, 8).preserveGradeAt(i));
-        assertTrue(SegmentPaver.paveSegment(world, road, segments.get(i), i, centers, heights, grade, 0,
-                List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
-                RandomSource.create(8), cfg, new HashMap<>(), false, ignored -> false));
+        assertTrue(SegmentPaver.paveSegment(world, new SegmentPaver.PaveRequest(road, segments.get(i), i,
+                centers, heights, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), RandomSource.create(8), cfg, new HashMap<>(), false, false, null), ignored -> false));
         // 桥头在回填时没有原生密度填土，路基必须由铺设直接补上。
         var surface = centers.get(i);
         assertTrue(site.state(surface.below(2)).is(Blocks.DIRT));
@@ -314,10 +311,9 @@ class WallPavementProtectionTest {
         int crossing = 6;
         var crossingGrade = SegmentPaver.planGrade(world, segments.get(crossing), crossing, centers, heights, false,
                 ConstructionSpanMasks.of(road, 8).preserveGradeAt(crossing));
-        assertTrue(SegmentPaver.paveSegment(world, road, segments.get(crossing), crossing, centers, heights,
-                crossingGrade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
-                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), RandomSource.create(8), cfg, new HashMap<>(),
-                false, ignored -> false));
+        assertTrue(SegmentPaver.paveSegment(world, new SegmentPaver.PaveRequest(road, segments.get(crossing), crossing,
+                centers, heights, crossingGrade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), RandomSource.create(8), cfg, new HashMap<>(), false, false, null), ignored -> false));
         var deck = centers.get(crossing);
         assertTrue(site.state(deck.below()).is(Blocks.STONE_BRICKS));
         assertTrue(site.state(deck.below(2)).isAir());
@@ -347,9 +343,9 @@ class WallPavementProtectionTest {
             var pos = centers.get(i);
             var seg = new RoadSegmentPlacement(pos, List.of(pos));
             var grade = SegmentPaver.planGrade(world, seg, i, centers, heights, false);
-            assertTrue(SegmentPaver.paveSegment(world, null, seg, i, centers, heights, grade, 0,
-                    List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
-                    RandomSource.create(8), new ModConfig(), new HashMap<>(), false, ignored -> false));
+            assertTrue(SegmentPaver.paveSegment(world, new SegmentPaver.PaveRequest(null, seg, i,
+                centers, heights, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), RandomSource.create(8), new ModConfig(), new HashMap<>(), false, false, null), ignored -> false));
         }
         var tops = centers.stream().map(pos -> {
             var placed = site.writes.get(pos);
@@ -383,9 +379,9 @@ class WallPavementProtectionTest {
         for (int i : new int[]{1, 2, 0}) {
             var seg = segments.get(i);
             var grade = SegmentPaver.planGrade(world, seg, i, centers, heights, false);
-            assertTrue(SegmentPaver.paveSegment(world, road, seg, i, centers, heights, grade, 0,
-                    List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()),
-                    RandomSource.create(8), new ModConfig(), new HashMap<>(), false, ignored -> false));
+            assertTrue(SegmentPaver.paveSegment(world, new SegmentPaver.PaveRequest(road, seg, i,
+                centers, heights, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), RandomSource.create(8), new ModConfig(), new HashMap<>(), false, false, null), ignored -> false));
         }
         assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(centers.get(0).below()));
         assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(clippedColumn));
@@ -411,15 +407,13 @@ class WallPavementProtectionTest {
                     return super.visitMethod(method, ignored);
                 }
             }.scan(unit, null);
-            // 原铺装入口和新洞口入口都须把实际长城 API 接到同一个落块循环。
-            for (String finalParam : List.of("openCutStation", "tunnelPavement")) {
-                var entry = methods.stream().filter(m -> m.getName().contentEquals("paveSegment")
-                        && m.getParameters().getLast().getName().contentEquals(finalParam)).findFirst().orElseThrow();
-                var returned = (com.sun.source.tree.ReturnTree) entry.getBody().getStatements().getFirst();
-                var call = (com.sun.source.tree.MethodInvocationTree) returned.getExpression();
-                assertEquals("paveSegment", call.getMethodSelect().toString());
-                assertEquals("SegmentPaver::isWallOwned", call.getArguments().getLast().toString());
-            }
+            // 统一请求入口须把实际长城API接到同一个落块循环。
+            var entry = methods.stream().filter(m -> m.getName().contentEquals("paveSegment")
+                    && m.getParameters().size() == 2).findFirst().orElseThrow();
+            var returned = (com.sun.source.tree.ReturnTree) entry.getBody().getStatements().getFirst();
+            var call = (com.sun.source.tree.MethodInvocationTree) returned.getExpression();
+            assertEquals("paveSegment", call.getMethodSelect().toString());
+            assertEquals("SegmentPaver::isWallOwned", call.getArguments().getLast().toString());
             var adapter = methods.stream().filter(m -> m.getName().contentEquals("isWallOwned")).findFirst().orElseThrow();
             var query = (com.sun.source.tree.MethodInvocationTree)
                     ((com.sun.source.tree.ReturnTree) adapter.getBody().getStatements().getFirst()).getExpression();
@@ -436,12 +430,9 @@ class WallPavementProtectionTest {
     private static boolean pave(Site site, List<BlockPos> columns, boolean protect, Map<Integer, String> refusals) {
         int[] heights = columns.stream().mapToInt(BlockPos::getY).toArray();
         // 采用桥头已确定纵断面，跳过地形预算，仍走正式的单列保护和全部铺材分支。
-        return SegmentPaver.paveSegment(site.world(), null, new RoadSegmentPlacement(OPEN, columns),
-                0, List.of(OPEN), new int[]{64},
-                new SegmentPaver.SegmentGrade(heights, heights.clone(), false, true, !site.containers),
-                0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
-                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), RandomSource.create(8),
-                new ModConfig(), refusals, false, pos -> {
+        return SegmentPaver.paveSegment(site.world(), new SegmentPaver.PaveRequest(null, new RoadSegmentPlacement(OPEN, columns), 0,
+                List.of(OPEN), new int[]{64}, new SegmentPaver.SegmentGrade(heights, heights.clone(), false, true, !site.containers), 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), RandomSource.create(8), new ModConfig(), refusals, false, false, null), pos -> {
                     site.queries.add(pos);
                     return protect && sameColumn(pos, WALL);
                 });

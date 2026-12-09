@@ -15,8 +15,8 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.pathlogic.structures.EndpointFilterOutcome;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
@@ -85,9 +85,9 @@ final class InitialRoadGenerationCoordinator {
         // 汇总持久数据复用情况，便于区分恢复已有成果和重新计算。
         InitialGenManager.logPersistedReuse(level, roadTasks.size());
 
-        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.ROAD_GENERATION, "generating_roads");
-        InitialGenerationProgressTracker.updateRetryStates(0, 0);
-        InitialGenerationProgressTracker.updateConnections(InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
+        SamplingTelemetry.enterStage(InitialGenerationStage.ROAD_GENERATION, "generating_roads");
+        SamplingTelemetry.updateRetryStates(0, 0);
+        SamplingTelemetry.updateConnections(InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
         // 检查点只记录阶段进展，已完成道路仍以存储实际结果为准。
         InitialGenManager.recordCheckpoint(level, InitialGenerationStage.ROAD_GENERATION, 0, roadTasks.size());
         InitialGenManager.LOGGER.info("【开始初始道路生成阶段，逐路记录检查点】 " + "RoadWeaver initial road generation phase starting: plannedRoutes={} (alreadyCompleted={} "
@@ -102,8 +102,8 @@ final class InitialRoadGenerationCoordinator {
     private InitialRouteBatch prepareRoutes(List<StructureConnection> roadTasks) throws Exception {
         // 河流和高度预热之前先发布原路线阶段，避免HUD只有汇总总数而阶段行仍为零。
 
-        InitialGenerationProgressTracker.beginRoutePhase(
-                InitialGenerationProgressTracker.RoutePhase.ORIGINAL, roadTasks.size(),
+        SamplingTelemetry.beginRoutePhase(
+                SamplingTelemetry.RoutePhase.ORIGINAL, roadTasks.size(),
                 "waiting_for_initial_routes");
         // 长城就绪等待先于道路自身预热，避免双方精采和结构加载同时争用资源。
 
@@ -112,8 +112,8 @@ final class InitialRoadGenerationCoordinator {
         // 河流预热完成后通过公开生命周期通知关联模组。
         net.shiroha233.roadweaver.apiimpl.ApiBackendImpl.fireRiversPrewarmed();
         DetailedRoadGenerationStats.reset();
-        InitialGenerationProgressTracker.setRoutePhaseOperation(
-                InitialGenerationProgressTracker.RoutePhase.ORIGINAL, "generating_original_routes");
+        SamplingTelemetry.setRoutePhaseOperation(
+                SamplingTelemetry.RoutePhase.ORIGINAL, "generating_original_routes");
 
         return new InitialRouteBatch(level, roadTasks, prewarmedRoutePositions);
     }
@@ -134,12 +134,13 @@ final class InitialRoadGenerationCoordinator {
         DetailedRoadGenerationStats.logSummary(System.nanoTime() - startedAt);
         PersistedBatch persisted = InitialRoutePersistOps.persistInitialRoadBatch(level, finalBatch, attachments.values());
         InitialPlanLifecycleOps.batchUpdateConnectionStatus(provider, level, finalBatch.results(), persisted, supplements, attachments);
+        for (var road : persisted.roads()) PublishedRoadsideContent.prepare(level, road);
         return new PublishedBatch(persisted.chunkKeys(), InitialNetworkAttachment.publishedJunctions(attachments.values(), persisted));
     }
 
     private void summarizeOriginal(InitialRouteBatch routes, long detailedGenerationStartedAt) {
-        InitialGenerationProgressTracker.settleRoutePhase(
-                InitialGenerationProgressTracker.RoutePhase.ORIGINAL,
+        SamplingTelemetry.settleRoutePhase(
+                SamplingTelemetry.RoutePhase.ORIGINAL,
                 routes.resolved.size(), 0, 0, routes.remaining.size(),
                 routes.remaining.isEmpty() ? "finished" : "handed_to_local");
         int waveClean = 0;

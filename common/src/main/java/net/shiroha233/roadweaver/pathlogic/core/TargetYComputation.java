@@ -169,19 +169,12 @@ public final class TargetYComputation {
             // 普通DP成功时仍登记可用旧链；真正恢复时才冻结本次已合入平台及复用约束的锚点。
             ProfileCandidateScope.registerLegacy(centers);
             try {
-                dpProfile = TargetProfileSolver.applyProfileSolver(level, centers, smoothed,
-                    terrainY, isBridge, tunnelMask, pinnedMask, startBoundary, endBoundary,
-                    cfg, gradeLimits, connection,
-                    // 留下实机重放需要的失败站与限制站，外层生成负责按连接汇总。
-                    (heights, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
-                             heights, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming, allowSteepApproach,
-                             plannedWholeStepPairs, isCrossing,
-                             LegacyTargetProfile.candidate(proposalInitial, proposalStations, spans, cfg,
-                                     proposalLocks, proposalPasses, constraints),
-                             tunnelSelector, centers),
-                            (station, clearance) -> TargetProfileSolver.deckFloorFromWater(
-                                    footprintWater.applyAsInt(station), clearance),
-                            shortDeckFloors);
+                dpProfile = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(level, centers, smoothed, terrainY, isBridge, tunnelMask, pinnedMask, startBoundary, endBoundary, cfg, gradeLimits, connection),
+                // 留下实机重放需要的失败站与限制站，外层生成负责按连接汇总。
+                    (heights, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(heights, crossing, cut, fill, step, two, constraints,
+                new TargetProfileRepair.Options(windowTiming, dpTiming, allowSteepApproach, plannedWholeStepPairs, isCrossing, LegacyTargetProfile.candidate(proposalInitial, proposalStations, spans, cfg,
+                                     proposalLocks, proposalPasses, constraints), tunnelSelector, centers)), (station, clearance) -> TargetProfileSolver.deckFloorFromWater(
+                                    footprintWater.applyAsInt(station), clearance), shortDeckFloors);
             } catch (IllegalArgumentException failure) {
                 // 高程数组来自本次精采；不能拿中心点携带的旧规划Y代替地形来判断锁高是否正确。
                 Road.LOGGER.warn("【纵断面拒绝输入】 connection={}->{} cause={} startXZ={} startTerrain={} startLocked={} "
@@ -234,12 +227,21 @@ public final class TargetYComputation {
         EndpointProfileOps.logEndpointProfile("computeTargetY-exit", connection, smoothed, terrainY, n, startBoundary, endBoundary);
         // 对照开关启用时使用真实旧剖面作为第一臂，挖填窗口与隔站坡限沿用本轮输入。
         // DP直接成功的分支记录缺少旧剖面对照臂。
-        if (legacySnapshot != null) {
+        if (legacySnapshot != null && ProfileAbObserver.enabled()) {
+            int[] sharedPins = legacySnapshot.clone();
+            int[] floors = shortDeckFloors == null ? new int[n] : shortDeckFloors.clone();
+            if (shortDeckFloors == null) java.util.Arrays.fill(floors, Integer.MIN_VALUE);
+            for (int i = 0; i < n; i++) {
+                if (isBridge[i]) floors[i] = Math.max(floors[i], TargetProfileSolver.deckFloorFromWater(
+                        footprintWater.applyAsInt(i), cfg.bridgeDeckClearance()));
+            }
+            var comparisonConstraints = new net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource.Constraints(
+                    sharedPins, tunnelMask, Math.max(1, gradeLimits.tunnelCoreOverburden()), floors, pinnedMask);
             ProfileAbObserver.observe(legacySnapshot, terrainY, isCrossing,
                     gradeLimits.plainCut(), gradeLimits.plainFill(),
                     Math.max(1, (cfg.maxSlopeStepPerTwoSegments() + 1) / 2),
                     cfg.maxSlopeStepPerTwoSegments(),
-                    connection == null ? "?" : connection.from() + "->" + connection.to());
+                    connection == null ? "?" : connection.from() + "->" + connection.to(), comparisonConstraints);
         } else if (ProfileAbObserver.enabled()) {
             Road.LOGGER.info("RoadWeaver profile AB skipped: DP 已跳过旧 pass，无 legacy 臂可对比"
                     + " stations={} connection={}->{}", n,
@@ -261,10 +263,7 @@ public final class TargetYComputation {
         GroundBanSources.Result groundBans = GroundBanSources.collect(
                 terrain, existingRoad, centers, n, Math.max(1, bridgeMinWaterDepth));
         if (legacySnapshot != null) {
-            ProfileAbObserver.observeModes(legacySnapshot, terrainY, groundBans.banned(), tunnelMask,
-                    Math.max(1, (cfg.maxSlopeStepPerTwoSegments() + 1) / 2),
-                    cfg.maxSlopeStepPerTwoSegments(),
-                    connection == null ? "?" : connection.from() + "->" + connection.to());
+            ProfileAbObserver.observeModes(legacySnapshot, terrainY, groundBans.banned(), tunnelMask, Math.max(1, (cfg.maxSlopeStepPerTwoSegments() + 1) / 2), connection == null ? "?" : connection.from() + "->" + connection.to());
         }
         // 独立开关控制跨度求解暂存与对照日志；spanWriteback启用时，Road消费暂存结果参与正式跨度定稿。
         ModeDpBridge.solveAndStash(terrainY, groundBans, gradeLimits, cfg, centers);

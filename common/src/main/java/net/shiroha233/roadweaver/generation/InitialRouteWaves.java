@@ -12,8 +12,8 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.planning.RoadPlanningService;
 import net.shiroha233.roadweaver.planning.RouteRefinementOps;
@@ -31,17 +31,17 @@ final class InitialRouteWaves {
 
     /** 首轮只用玩家选定精度，统一准备路径和入口高度后提交道路生成。 */
     void runOriginal() throws Exception {
-        InitialGenerationProgressTracker.updateRetryStates(0, 0);
-        InitialGenerationProgressTracker.beginRoutePhase(
-                InitialGenerationProgressTracker.RoutePhase.ORIGINAL, routes.remaining.size(), "sampling");
+        SamplingTelemetry.updateRetryStates(0, 0);
+        SamplingTelemetry.beginRoutePhase(
+                SamplingTelemetry.RoutePhase.ORIGINAL, routes.remaining.size(), "sampling");
         InitialPlanLifecycleOps.await(level, RouteRefinementOps.refineInitialBatchAsync(
                 level, routes.bounds, routes.remaining, routes.configuredStep));
-        InitialGenerationProgressTracker.setRoutePhaseOperation(
-                InitialGenerationProgressTracker.RoutePhase.ORIGINAL, "planning");
+        SamplingTelemetry.setRoutePhaseOperation(
+                SamplingTelemetry.RoutePhase.ORIGINAL, "planning");
         RoadPlanningService.preplanUnknownEndpointHeights(level, routes.remaining);
-        InitialGenerationProgressTracker.setRoutePhaseOperation(
-                InitialGenerationProgressTracker.RoutePhase.ORIGINAL, "generating");
-        InitialGenerationProgressTracker.setCurrentSamplingStep(routes.configuredStep);
+        SamplingTelemetry.setRoutePhaseOperation(
+                SamplingTelemetry.RoutePhase.ORIGINAL, "generating");
+        SamplingTelemetry.setCurrentSamplingStep(routes.configuredStep);
         var batch = InitialRouteSubmitOps.submitAndCollectAtStep(
                 level, routes.remaining, routes.configuredStep, false, routes.prewarmedPositions);
         collectOriginalResults(batch);
@@ -64,7 +64,7 @@ final class InitialRouteWaves {
         }
         routes.remaining = next;
         routes.updateResolvedProgress();
-        InitialGenerationProgressTracker.updateRetryStates(0, 0);
+        SamplingTelemetry.updateRetryStates(0, 0);
         InitialGenManager.LOGGER.info("【本轮初始道路请求和完成数量】 " + "RoadWeaver initial generation round: step={} requested={} completed={} remaining={}",
                 routes.configuredStep, batch.results().size(), routes.resolved.size(), routes.remaining.size());
     }
@@ -79,7 +79,7 @@ final class InitialRouteWaves {
             routes.resolved.put(result.originalKey(), result);
             return endpointOnly ? "COMPLETED(endpoint-only gap)" : "COMPLETED";
         }
-        InitialGenerationProgressTracker.routePhaseRetained();
+        SamplingTelemetry.routePhaseRetained();
         int gapRuns = InitialRoutePersistOps.protectedGapRuns(result.road());
         if (!ConfigService.get().planning().localRepairOnlyOnUnavoidable()
                 || gapRuns < InitialGenManager.MIN_LOCAL_REPAIR_GAP_RUNS) {
@@ -100,26 +100,26 @@ final class InitialRouteWaves {
     /** 对首轮未解决的边先做局部拼接，再重生成有实际绑定草稿的路线。 */
     void runLocalRepair() throws Exception {
         Set<PlannedPathKey> buildingConflictRoutes = buildingConflicts();
-        InitialGenerationProgressTracker.setRoutePhaseOperation(
-                InitialGenerationProgressTracker.RoutePhase.ORIGINAL, "finished");
-        InitialGenerationProgressTracker.beginRoutePhase(
-                InitialGenerationProgressTracker.RoutePhase.LOCAL_REPAIR, routes.remaining.size(),
+        SamplingTelemetry.setRoutePhaseOperation(
+                SamplingTelemetry.RoutePhase.ORIGINAL, "finished");
+        SamplingTelemetry.beginRoutePhase(
+                SamplingTelemetry.RoutePhase.LOCAL_REPAIR, routes.remaining.size(),
                 "sampling");
-        InitialGenerationProgressTracker.updateRetryStates(routes.remaining.size(), 0);
+        SamplingTelemetry.updateRetryStates(routes.remaining.size(), 0);
         long localRepairWaveStartedAt = System.nanoTime();
-        InitialGenerationProgressTracker.setCurrentSamplingStep(routes.localRepairStep);
+        SamplingTelemetry.setCurrentSamplingStep(routes.localRepairStep);
         // 分别记录局部拼接和重生成耗时，定位局修成本。
         long splicePhaseStartedAt = System.nanoTime();
         InitialPlanLifecycleOps.await(level, RouteRefinementOps.refineInitialRoutesAsync(
                 level, routes.remaining, routes.configuredStep, routes.localRepairStep, routes.profileFailures));
         long splicePhaseMs = InitialRoutePersistOps.elapsedMs(splicePhaseStartedAt);
-        InitialGenerationProgressTracker.setRoutePhaseOperation(
-                InitialGenerationProgressTracker.RoutePhase.LOCAL_REPAIR, "planning");
-        InitialGenerationProgressTracker.enterStage(
+        SamplingTelemetry.setRoutePhaseOperation(
+                SamplingTelemetry.RoutePhase.LOCAL_REPAIR, "planning");
+        SamplingTelemetry.enterStage(
                 InitialGenerationStage.ROAD_GENERATION,
                 "local_repair_step_" + routes.localRepairStep);
-        InitialGenerationProgressTracker.setRoutePhaseOperation(
-                InitialGenerationProgressTracker.RoutePhase.LOCAL_REPAIR, "generating");
+        SamplingTelemetry.setRoutePhaseOperation(
+                SamplingTelemetry.RoutePhase.LOCAL_REPAIR, "generating");
         BatchGenerationResult batch = regenerateLocal(splicePhaseMs);
         collectLocalResults(batch, buildingConflictRoutes);
         InitialGenManager.LOGGER.info("【局部修复波次结束】 " + "RoadWeaver local repair wave finished: completed={} remaining={} wallMs={}",
@@ -191,11 +191,11 @@ final class InitialRouteWaves {
                     routes.resolved.size(), routes.tasks.size());
         }
         routes.remaining = next;
-        InitialGenerationProgressTracker.setRoutePhaseOperation(
-                InitialGenerationProgressTracker.RoutePhase.LOCAL_REPAIR, "finished");
+        SamplingTelemetry.setRoutePhaseOperation(
+                SamplingTelemetry.RoutePhase.LOCAL_REPAIR, "finished");
         routes.updateResolvedProgress();
-        InitialGenerationProgressTracker.updateRetryStates(0, 0);
-        InitialGenerationProgressTracker.settleRoutePhase(InitialGenerationProgressTracker.RoutePhase.LOCAL_REPAIR,
+        SamplingTelemetry.updateRetryStates(0, 0);
+        SamplingTelemetry.settleRoutePhase(SamplingTelemetry.RoutePhase.LOCAL_REPAIR,
                 completed, failed, retained, 0, "finished");
     }
 
@@ -206,7 +206,7 @@ final class InitialRouteWaves {
             GenResult chosen = result.road().hasProtectedGap() ? preferOriginalGap(task, result) : result;
             routes.resolved.put(key, chosen);
             if (!chosen.road().hasProtectedGap()) return "COMPLETED";
-            InitialGenerationProgressTracker.routePhaseRetained();
+            SamplingTelemetry.routePhaseRetained();
             InitialGenManager.LOGGER.info("【局部修复已有可保留路线，停止候补替换】 connection={}->{}", task.from(), task.to());
             return "COMPLETED(protected gap retained)";
         }
@@ -214,7 +214,7 @@ final class InitialRouteWaves {
         if (fallback != null) {
             routes.generatedRoads.add(fallback.road());
             routes.resolved.put(key, fallback);
-            InitialGenerationProgressTracker.routePhaseRetained();
+            SamplingTelemetry.routePhaseRetained();
             InitialGenManager.LOGGER.warn("【局部修复失败，保留原保护缺口路线】 connection={}->{}", task.from(), task.to());
             return "COMPLETED(protected gap retained)";
         }

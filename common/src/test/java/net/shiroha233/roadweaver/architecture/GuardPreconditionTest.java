@@ -58,6 +58,7 @@ class GuardPreconditionTest {
         required.put("common/src/test/java/net/shiroha233/roadweaver", "回归登记守卫");
         required.put("common/src/test/resources/architecture/dead-code-baseline.txt", "DeadCodeGuardTest");
         required.put("common/src/test/resources/architecture/deps-baseline.txt", "ArchitectureGuardTest");
+        required.put("common/src/test/resources/architecture/qualified-deps-baseline.txt", "ArchitectureGuardTest全限定依赖");
         required.put("common/src/test/resources/architecture/bidirectional-baseline.txt", "ArchitectureGuardTest");
         required.put("common/src/test/resources/architecture/duty-header-baseline.txt", "DutyHeaderGuardTest");
         required.put("common/src/test/resources/architecture/recompute-sites-baseline.txt", "S5MethodMapTest");

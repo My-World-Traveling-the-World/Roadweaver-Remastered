@@ -210,6 +210,18 @@ class ConstructionStationWorkTest {
         assertFalse(fixture.state.completed());
     }
 
+    @Test void blockedTemplateShellWithoutALocalDeckStillRefusesTheStation() {
+        var fixture = new Fixture(0, new ChunkPos(1, 0));
+        fixture.allowSuccess = true;
+        fixture.blockTemplate = true;
+        fixture.work().accept(1);
+        assertTrue(fixture.events.stream().anyMatch(event -> event.startsWith("template:1:")));
+        assertEquals(Map.of(1, "protected-bridge-template"), fixture.refusals);
+        assertTrue(fixture.state.refused(1));
+        assertFalse(fixture.claimed.contains(1));
+        assertFalse(fixture.events.contains("procedural:1"));
+    }
+
     @Test void rejectedProceduralBridgeReportsItsGapAndKeepsLaterStationsBuilding() {
         var fixture = new Fixture(0);
         fixture.allowSuccess = true;
@@ -244,13 +256,16 @@ class ConstructionStationWorkTest {
         String deferOperation;
         final RoadChunkPlan.Deferred deferred = new RoadChunkPlan.Deferred();
         Fixture(int mode) {
+            this(mode, new ChunkPos(0, 0));
+        }
+        Fixture(int mode, ChunkPos chunk) {
             var segments=new ArrayList<RoadSegmentPlacement>();var ys=new ArrayList<Integer>();
             for(int i=0;i<24;i++){var p=new BlockPos(i,64,0);segments.add(new RoadSegmentPlacement(p,List.of(p,p.offset(0,0,1))));ys.add(64+i%3);}
             var spans=List.of(span(segments,5,SpanType.NETWORK_REUSE),span(segments,6,SpanType.PROTECTED_GAP),
                     span(segments,7,SpanType.TUNNEL),
                     span(segments,8,SpanType.TUNNEL),span(segments,9,SpanType.TUNNEL));
             var road=new RoadData(3,0,List.of(),List.of(),segments,spans,ys,1,2);
-            var cfg=new ModConfig();var chunk=new ChunkPos(0,0);
+            var cfg=new ModConfig();
             int[] indices=new int[24];for(int i=0;i<24;i++)indices[i]=i;
             var slice=new RoadChunkSlice(road,chunk,indices,new int[]{9});
             var frame=BuildFrame.of(506,segments,spans,cfg);

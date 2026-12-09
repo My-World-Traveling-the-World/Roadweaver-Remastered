@@ -369,7 +369,8 @@ public final class FileBackedAccurateSampleStore implements AccurateSampleStore 
             byte[] data = codec.encode(tile);
             FileStorageIO.writeBytesAtomic(path, data);
             cacheTile(tileCoord, tile);
-        } catch (IOException failure) {
+        } catch (IOException | RuntimeException failure) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
             // 写前会原地合并缓存瓦片；失败必须驱逐，否则本实例把未落盘更新冒充文件命中。
             // 保留磁盘旧版，后续访问重新读取；缓存可重采，不把磁盘失败升级成整路失败。
             evictTile(tileCoord);

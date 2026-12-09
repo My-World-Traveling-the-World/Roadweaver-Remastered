@@ -44,12 +44,12 @@ class ArchitectureGuardTest {
     );
 
     /** 超过800行的现有生产文件；1000行硬限由全源集规模守卫负责。 */
-    private static final Set<String> BASELINE_LONG_CLASSES = Set.of("client.map.RoadMapScreen");
+    private static final Set<String> BASELINE_LONG_CLASSES = Set.of();
 
     /** 超过60个显式方法的现有生产文件，清理后必须移出基线。 */
     private static final Set<String> BASELINE_WIDE_CLASSES = Set.of(
             "config.sub.PathfindingCostConfig", "config.sub.PerformanceConfig", "config.sub.PlanningConfig",
-            "generation.progress.InitialGenerationProgressTracker", "persistence.files.StructureFileStorage",
+            "runtime.progress.SamplingTelemetry", "persistence.files.StructureFileStorage",
             "runtime.ThreadPoolManager");
 
     private static final String INTERNAL = "net.shiroha233.roadweaver.";

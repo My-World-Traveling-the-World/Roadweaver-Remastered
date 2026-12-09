@@ -145,7 +145,7 @@ public final class SpanConflictResolver {
         List<RoadSpan> result = new ArrayList<>(spans.size());
         for (RoadSpan span : spans) {
             if (span == null || (span.type() != SpanType.BRIDGE
-                    && span.type() != SpanType.ROAD_CROSSING)) {
+                    && span.type() != SpanType.ROAD_CROSSING && span.type() != SpanType.CULVERT)) {
                 result.add(span);
                 continue;
             }
@@ -224,12 +224,13 @@ public final class SpanConflictResolver {
         }
 
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
-        Map<Long, AccurateHeightSample> samples = accurate.samplePositions(centers);
+        Map<Long, AccurateHeightSample> samples = accurate.samplePositions(
+                segments.stream().flatMap(segment -> segment.positions().stream()).toList());
         List<RoadSpan> retained = new ArrayList<>(existing.size());
         int clearHeight = Math.max(2, Math.min(16, tunnelClearHeight));
         for (RoadSpan span : existing) {
             if (span == null || (span.type() != SpanType.BRIDGE
-                    && span.type() != SpanType.ROAD_CROSSING)) {
+                    && span.type() != SpanType.ROAD_CROSSING && span.type() != SpanType.CULVERT)) {
                 retained.add(span);
                 continue;
             }
@@ -247,19 +248,21 @@ public final class SpanConflictResolver {
             int maximumTunnelCeiling = Integer.MIN_VALUE;
             int minimumBed = Integer.MAX_VALUE;
             for (int i = from; i <= to; i++) {
-                BlockPos center = centers.get(i);
-                BridgeWaterSample water = PathSpanExtractor.bridgeWaterSample(
-                        level, cache, terrain, accurate, samples, streams, center, bridgeMinWaterDepth);
-                if (!water.water()) continue;
-                foundWater = true;
-                int ceilingY = provisionalTargetY.get(i) + clearHeight - 1;
-                maximumTunnelCeiling = Math.max(maximumTunnelCeiling, ceilingY);
-                minimumBed = Math.min(minimumBed, water.bedY());
-                if (!tunnel[i] || !tunnelFitsBelowWaterBed(
-                        provisionalTargetY.get(i), clearHeight, water.bedY())) {
-                    safelyBelowEveryWaterColumn = false;
-                    break;
+                for (BlockPos center : segments.get(i).positions()) {
+                    BridgeWaterSample water = PathSpanExtractor.bridgeWaterSample(
+                            level, cache, terrain, accurate, samples, streams, center, bridgeMinWaterDepth);
+                    if (!water.water()) continue;
+                    foundWater = true;
+                    int ceilingY = provisionalTargetY.get(i) + clearHeight + 1;
+                    maximumTunnelCeiling = Math.max(maximumTunnelCeiling, ceilingY);
+                    minimumBed = Math.min(minimumBed, water.bedY());
+                    if (!tunnel[i] || !tunnelFitsBelowWaterBed(
+                            provisionalTargetY.get(i), clearHeight, water.bedY())) {
+                        safelyBelowEveryWaterColumn = false;
+                        break;
+                    }
                 }
+                if (!safelyBelowEveryWaterColumn) break;
             }
             if (foundWater && safelyBelowEveryWaterColumn) {
                 PathSpanExtractor.LOGGER.info("【水面下仍有足够覆土，保留地下隧道】 " + "RoadWeaver retained underground tunnel below surface water type={} range={}..{} "
@@ -275,7 +278,7 @@ public final class SpanConflictResolver {
     public static boolean tunnelFitsBelowWaterBed(int roadY, int clearHeight, int bedY) {
         if (bedY == Integer.MIN_VALUE) return false;
         int safeClearHeight = Math.max(2, Math.min(16, clearHeight));
-        long ceilingY = (long) roadY + safeClearHeight - 1L;
+        long ceilingY = (long) roadY + safeClearHeight + 1L;
         return ceilingY < bedY;
     }
 }

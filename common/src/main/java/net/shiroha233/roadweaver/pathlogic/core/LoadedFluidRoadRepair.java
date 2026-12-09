@@ -23,7 +23,7 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 
 public final class LoadedFluidRoadRepair {
     private static final int MAX_HAZARD_SPREAD = 32;

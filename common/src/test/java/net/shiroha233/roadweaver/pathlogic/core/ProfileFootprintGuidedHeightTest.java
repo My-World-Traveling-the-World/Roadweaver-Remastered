@@ -166,7 +166,7 @@ final class ProfileFootprintGuidedHeightTest {
             // 不可行时由真实恢复入口给LOCKED_HEIGHT见证，测试不手写142/141假拒绝。
             int[] solved = projected.isPresent() ? projected.get()
                     : TargetProfileRepair.solveForRoad(reference, null, 96, 96, 1, 1, constraints,
-                            ignored -> new boolean[n]).orElseThrow();
+                new TargetProfileRepair.Options(null, null, false, null, null, null, ignored -> new boolean[n], null)).orElseThrow();
             return new RoadProfileRecovery.Profile(line, before.spans(), Arrays.stream(solved).boxed().toList(),
                     before.pavementMode());
         }

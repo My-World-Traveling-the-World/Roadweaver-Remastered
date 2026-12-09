@@ -21,16 +21,21 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
  * Mixin 用于在创建世界界面初始化时获取 RegistryAccess 并发现结构
- * 
+ *
  * 这是解决 Forge/Fabric 版结构选择列表无法提取的关键 Mixin。
  * 通过在创建世界界面初始化时获取 RegistryAccess，可以提前发现所有可用的结构。
  */
 @Mixin(CreateWorldScreen.class)
-public abstract class CreateWorldScreenInitMixin extends Screen {
+public abstract class CreateWorldScreenInitMixin extends Screen implements net.shiroha233.roadweaver.config.structure.WorldCreationRegistryAccess {
 
     @Shadow
     @Final
     WorldCreationUiState uiState;
+
+    @Override
+    public RegistryAccess roadweaver$registries() {
+        return uiState == null ? null : uiState.getSettings().worldgenLoadContext();
+    }
 
     protected CreateWorldScreenInitMixin() {
         super(Component.empty());

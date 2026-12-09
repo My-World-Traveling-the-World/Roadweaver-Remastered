@@ -209,20 +209,11 @@ public final class StructureAvoidanceService {
         return StructureAvoidanceCache.shouldAvoidPlanning(pos, horizontalClearance);
     }
 
-    /*
-    * 规划期建筑障碍强度。
-    *
-    * <p>{@link #PENALTY} 是历史行为：已验证建筑在 A* 里只是高代价，可以穿过，
-    * 剩下的冲突交给局部绕行/保护缺口兜底。{@link #HARD_BUILDINGS} 下 A* 不允许
-    * 穿过已验证建筑；{@link #HARD_BUILDINGS_AND_CLUSTERS} 还会把"村庄群"
-    * （同一结构的多栋建筑聚合成一个包围盒）整片挡掉。</p>
-    *
-    * <p>硬障碍必须配合"搜索失败自动降级"使用，否则可能整条路无解。</p>
-    */
-    /** 已打过「端点 owner 重映射/推断」日志的端点（0.9.023 / N-01 同族去重）。 */
+    /** 已记录归属映射日志的端点，用于重复日志去重。 */
     static final java.util.Set<String> ENDPOINT_OWNER_LOGGED =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /** 规划搜索可将建筑作为代价、硬障碍，或连同村庄聚合范围一起避让。 */
     public enum BuildingObstacleMode { PENALTY, HARD_BUILDINGS, HARD_BUILDINGS_AND_CLUSTERS }
 
     static final ThreadLocal<BuildingObstacleMode> BUILDING_OBSTACLE_MODE =

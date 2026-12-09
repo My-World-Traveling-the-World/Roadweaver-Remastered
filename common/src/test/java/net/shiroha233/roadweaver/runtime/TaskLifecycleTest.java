@@ -481,8 +481,7 @@ class TaskLifecycleTest {
         Map<String, Map<String, Integer>> expected = Map.of(
                 "pathlogic/junction/ExistingRoadJunctionService.java", Map.of("refine:ThreadPoolManager.supplyAsync", 1),
                 "generation/InitialRoutePersistOps.java", Map.of("checkAttachmentApproaches:ThreadPoolManager.supplyAsync", 1),
-                "generation/InitialRoadBatchPublisher.java", Map.of("finalizeRoads:ThreadPoolManager.supplyAsync", 1,
-                        "prepareRoadside:ThreadPoolManager.supplyAsync", 1),
+                "generation/InitialRoadBatchPublisher.java", Map.of("finalizeRoads:ThreadPoolManager.supplyAsync", 1),
                 "generation/RoadTaskExecutor.java", Map.of("submitGeneration:ThreadPoolManager.runAsync", 1),
                 "generation/IdleRoadGenerationService.java", Map.of("submitPlannedConnection:ThreadPoolManager.runAsync", 1),
                 "pathlogic/junction/StoredRoadJunctionCoordinator.java", Map.of("snapAroundConnectionAsync:ThreadPoolManager.runAsync", 1),

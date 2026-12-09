@@ -29,7 +29,7 @@ public record WorldConstructionStationAccess(WorldGenLevel world, ServerLevel se
     @Override public void buoy(BlockPos middle, int sea, RandomSource random, ModConfig cfg) { BuoyBuilder.placeBuoy(world,middle,sea,random,cfg); }
     // 直接把拒建原因交回站点编排。
     @Override public PlacementResult templateBridge(ChunkPos chunk, RoadData data, Line line, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, int deck, boolean landing) { return BridgeSegmentPlannerNew.processSegment(world,chunk,data,line,seg,middle,prev,deck,landing); }
-    @Override public boolean proceduralBridge(RoadData data, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, BlockPos next, int width, int actual, int deck, int index, RandomSource random, ModConfig cfg, List<int[]> ranges, int[] profile, int station, BridgeSegmentPlanner.Context context, Line line) { return BridgeSegmentPlanner.processSegment(world,data,seg,middle,prev,next,width,actual,deck,index,random,cfg,ranges,profile,station,context,line); }
+    @Override public boolean proceduralBridge(RoadData data, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, BlockPos next, int width, int actual, int deck, int index, RandomSource random, ModConfig cfg, List<int[]> ranges, int[] profile, int station, BridgeSegmentPlanner.Context context, Line line) { return BridgeSegmentPlanner.processSegment(world, data, seg, middle, prev, next, width, actual, index, random, cfg, ranges, station, context, line); }
     @Override public void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, boolean junction, java.util.function.Consumer<net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan> consumer) { RoadTunnelBuilder.processSegment(world,data,seg,index,centers,profile,junction,consumer); }
     @Override public void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers,
             int[] profile, boolean junction, java.util.function.Consumer<net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan> consumer,
@@ -42,20 +42,24 @@ public record WorldConstructionStationAccess(WorldGenLevel world, ServerLevel se
             int[] profile, boolean tunnel, boolean crossing, ChunkPos chunk) {
         return SegmentPaver.planGrade(world, seg, index, centers, profile, tunnel, crossing, chunk);
     }
-    @Override public boolean pave(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, SegmentPaver.SegmentGrade grade, int type, List<BlockState> materials, List<BlockState> slabs, RandomSource random, ModConfig cfg, Map<Integer,String> refusals) { return SegmentPaver.paveSegment(world,data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals); }
+    @Override public boolean pave(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, SegmentPaver.SegmentGrade grade, int type, List<BlockState> materials, List<BlockState> slabs, RandomSource random, ModConfig cfg, Map<Integer,String> refusals) { return SegmentPaver.paveSegment(world, new SegmentPaver.PaveRequest(data, seg, index,
+                centers, profile, grade, type, materials,
+                slabs, random, cfg, refusals, false, false, null)); }
     @Override public boolean pave(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers,
             int[] profile, SegmentPaver.SegmentGrade grade, int type, List<BlockState> materials, List<BlockState> slabs,
             RandomSource random, ModConfig cfg, Map<Integer,String> refusals, boolean portal, boolean tunnelPavement) {
-        return SegmentPaver.paveSegment(world, data, seg, index, centers, profile, grade,
-                type, materials, slabs, random, cfg, refusals, portal, tunnelPavement);
+        return SegmentPaver.paveSegment(world, new SegmentPaver.PaveRequest(data, seg, index,
+                centers, profile, grade, type, materials,
+                slabs, random, cfg, refusals, portal, tunnelPavement, null));
     }
     @Override public void apply(net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan plan) { RoadTunnelBuilder.apply(world,plan); }
     @Override public boolean pave(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers,
             int[] profile, SegmentPaver.SegmentGrade grade, int type, List<BlockState> materials, List<BlockState> slabs,
             RandomSource random, ModConfig cfg, Map<Integer,String> refusals, boolean portal, boolean tunnelPavement,
             ChunkPos chunk) {
-        return SegmentPaver.paveSegment(world, data, seg, index, centers, profile, grade, type, materials, slabs,
-                random, cfg, refusals, portal, tunnelPavement, chunk);
+        return SegmentPaver.paveSegment(world, new SegmentPaver.PaveRequest(data, seg, index,
+                centers, profile, grade, type, materials,
+                slabs, random, cfg, refusals, portal, tunnelPavement, chunk));
     }
     @Override public void apply(net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan plan, ChunkPos chunk) {
         RoadTunnelBuilder.apply(world, plan, chunk);

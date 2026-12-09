@@ -10,14 +10,12 @@ public final class ConstructionSpanMasks {
     private static final WeakIdentityCache<RoadData,Cached> CACHE=new WeakIdentityCache<>(128);
     private static final int PRESERVE=1,DIRECT=2,REUSE=4,GAP=8,TUNNEL=16,JUNCTION=32;
     private static final int SPAN_MASK_FALLBACK_TOLERANCE=4;
-    private static final java.util.concurrent.atomic.AtomicLong SPAN_MASK_UNMATCHED=new java.util.concurrent.atomic.AtomicLong();
     private record Cached(int ramps,Masks masks) {}
     private ConstructionSpanMasks() {}
     /** 只留最近一个有效坡道宽度，热改往返不会为同一道路积累无界版本。 */
     public static Masks of(RoadData road,int rampSegments) {
         int ramps=Math.max(0,rampSegments);Cached cached=CACHE.get(road);
         if(cached!=null && cached.ramps()==ramps) {
-            if(cached.masks().unmatched!=0)SPAN_MASK_UNMATCHED.addAndGet(cached.masks().unmatched);
             return cached.masks();
         }
         // 冷计算放锁外；并发首次允许重复纯计算，不让长路阻塞其他道路的热读取。
@@ -38,6 +36,7 @@ public final class ConstructionSpanMasks {
                 Integer first = indices.find(span.start()), second = indices.find(span.end());
                 if(first!=null && second!=null)mark(flags,Math.max(0,Math.min(first,second)-ramps),
                         Math.min(flags.length-1,Math.max(first,second)+ramps),PRESERVE);
+                else if (span.type() == SpanType.BRIDGE) unmatched++;
             }
             int bit=(span.type()==SpanType.ROAD_CROSSING || span.type()==SpanType.CULVERT)?DIRECT:span.type()==SpanType.NETWORK_REUSE?REUSE:
                     span.type()==SpanType.PROTECTED_GAP?GAP:span.type()==SpanType.TUNNEL?TUNNEL:
@@ -50,7 +49,6 @@ public final class ConstructionSpanMasks {
             if(first==null || second==null){unmatched++;continue;}
             mark(flags,Math.max(0,Math.min(first,second)),Math.min(flags.length-1,Math.max(first,second)),bit);
         }
-        if(unmatched!=0)SPAN_MASK_UNMATCHED.addAndGet(unmatched);
         return new Masks(flags,unmatched);
     }
     private static void mark(byte[] flags,int start,int end,int bit) {

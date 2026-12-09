@@ -38,7 +38,6 @@
 	},
 	"suggests": {
 		"diorama": "0.11.0+1.21-1.21.1",
-		"another-mod": "*",
 		"sereneseasons": "*",
 		"glitchcore": "*"
 	}

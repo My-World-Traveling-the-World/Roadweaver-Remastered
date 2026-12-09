@@ -26,7 +26,7 @@ import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 
 public final class InitialAttachmentGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 400)

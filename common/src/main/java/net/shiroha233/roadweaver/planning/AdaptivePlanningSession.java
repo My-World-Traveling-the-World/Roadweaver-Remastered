@@ -9,7 +9,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathlogic.structures.PrepareTiming;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
@@ -60,8 +60,8 @@ final class AdaptivePlanningSession {
     CompletableFuture<AdaptiveRound> planRound() {
         final int[] candidateBounds = AdaptiveCandidateBounds.boundsWithMargin(coreBounds, state.margin()).toArray();
         if (startupProgress) {
-            InitialGenerationProgressTracker.beginPlanningRound(state.rounds());
-            InitialGenerationProgressTracker.setPlanningTilePlan(1, "discovering_structures");
+            SamplingTelemetry.beginPlanningRound(state.rounds());
+            SamplingTelemetry.setPlanningTilePlan(1, "discovering_structures");
         }
         return ComputeService.supplyAsync(taskRole, () -> discoverTopology(candidateBounds))
                 .thenCompose(this::planTerrain)
@@ -75,15 +75,16 @@ final class AdaptivePlanningSession {
                 level,
                 candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3],
                 points, seenPos);
+        var allowedEndpoints = RoadPlanningService.collectedEndpointKeys(level);
         for (StructureConnection c : existingSnapshot) {
             BlockPos f = new BlockPos(c.from().getX(), 0, c.from().getZ());
             BlockPos t = new BlockPos(c.to().getX(), 0, c.to().getZ());
-            if (RoadPlanningService.isPlanningEndpointAllowed(level, f)
+            if (allowedEndpoints.contains(PlanningUtils.pos2dKey(f))
                     && PlanningBoundsOps.inRect2d(f, candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
                 long kf = PlanningUtils.pos2dKey(f);
                 if (seenPos.add(kf)) points.add(f);
             }
-            if (RoadPlanningService.isPlanningEndpointAllowed(level, t)
+            if (allowedEndpoints.contains(PlanningUtils.pos2dKey(t))
                     && PlanningBoundsOps.inRect2d(t, candidateBounds[0], candidateBounds[1], candidateBounds[2], candidateBounds[3])) {
                 long kt = PlanningUtils.pos2dKey(t);
                 if (seenPos.add(kt)) points.add(t);
@@ -100,11 +101,11 @@ final class AdaptivePlanningSession {
             ArrayList<BlockPos> points = collectPoints(candidateBounds);
             timing.structureCount = points.size();
             if (startupProgress) {
-                InitialGenerationProgressTracker.beginCoarseTopology(points.size());
+                SamplingTelemetry.beginCoarseTopology(points.size());
             }
             if (points.size() < 2) {
                 if (startupProgress) {
-                    InitialGenerationProgressTracker.completePlanningSnapshots(
+                    SamplingTelemetry.completePlanningSnapshots(
                             "structure_topology_ready");
                 }
                 return new PlannedRegionResult(List.of());
@@ -162,7 +163,7 @@ final class AdaptivePlanningSession {
             incoming = new ArrayList<>(state.connectionsNeedingPaths(incoming));
             timing.connectionCount = incoming.size();
             if (startupProgress) {
-                InitialGenerationProgressTracker.completePlanningSnapshots(
+                SamplingTelemetry.completePlanningSnapshots(
                         "structure_topology_ready");
             }
             return new PlannedRegionResult(incoming);
@@ -239,7 +240,10 @@ final class AdaptivePlanningSession {
         // 越界草稿退回后重新规划，本轮范围内的已完成路线继续保留。
         for (Map.Entry<PlannedPathKey, AdaptiveCandidateBounds.PathBounds> entry
                 : round.pathBounds().entrySet()) {
-            if (!entry.getValue().within(bounds)) state.rewind(entry.getKey());
+            if (!entry.getValue().within(bounds)) {
+                state.rewind(entry.getKey());
+                PlannedPathCache.discard(level, entry.getKey());
+            }
         }
         state.roadsExpanded += Math.max(1, roadsOutside);
         int fromMargin = round.margin();

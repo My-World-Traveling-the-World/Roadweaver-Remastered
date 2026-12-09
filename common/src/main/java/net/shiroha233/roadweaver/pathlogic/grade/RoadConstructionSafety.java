@@ -1,12 +1,4 @@
-/* 文件职责：最终世界的施工规则 —— 只在**当前正在放置的 worldgen region** 上判定，不请求区块。
- *
- * 「不请求区块」是防卡死的核心约束：一旦在这里 getChunk 就会阻塞 C2ME worker，
- * 表现为服务器整体停顿。所有采样与保护判定都必须遵守这条。
-  *
- * ── 批 1（纵断面与坡度）范围声明 ─────────────────────────────
- * 本文件**不属于** 待删（批1）范围：地形采样 / 保护判定 / 施工安全门。批 1 的保留输入，**不删**。
- * 它给新内核提供输入（S5 台账分类 KEEP_INPUT），旧算法删完之后它继续存在。
- */
+/* 文件职责：在当前生成区域采样地形、检查施工保护并实施路基整坡，缺少邻列交回施工调度。 */
 
 package net.shiroha233.roadweaver.pathlogic.grade;
 import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
@@ -22,21 +14,13 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.WorldGenLevel;
 import net.shiroha233.roadweaver.compat.GreatWallRoadGuard;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
-import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
 import net.shiroha233.roadweaver.decoration.system.PlacementRules;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.Arrays;
-import java.util.concurrent.ConcurrentHashMap;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
-import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -75,10 +59,6 @@ public final class RoadConstructionSafety {
     public static final int MAX_FILL_DEPTH = 2;
     /** 横坡侧列可使用独立短挖填预算，避免中心可建却整站被侧坡否决。 */
     private static final int MAX_CROSS_SECTION_FILL_DEPTH = 5;
-    private static final int MAX_SHOULDER_DEPTH = 5;
-    private static final int RUNTIME_BRIDGE_CHUNK_RADIUS = 5;
-    private static final ConcurrentHashMap<RuntimeBridgeKey, List<RuntimeRange>> RUNTIME_BRIDGES =
-            new ConcurrentHashMap<>();
 
     private RoadConstructionSafety() {
     }
@@ -159,19 +139,8 @@ public final class RoadConstructionSafety {
         return result;
     }
 
-    /** 普通路面按可施工地形限幅；完整预检通过的隧道使用独立剖面。 */
-    public static int clampTargetHeight(WorldGenLevel world, int x, int z, int plannedY) {
-        int terrainY = terrainHeight(world, x, z);
-        return Math.max(terrainY - MAX_CUT_DEPTH, Math.min(terrainY + MAX_FILL_DEPTH, plannedY));
-    }
 
-    public static void clampProfileToTerrain(int[] profile, int[] terrain) {
-        if (profile == null || terrain == null || profile.length != terrain.length) return;
-        for (int i = 0; i < profile.length; i++) {
-            profile[i] = Math.max(terrain[i] - MAX_CUT_DEPTH,
-                    Math.min(terrain[i] + MAX_FILL_DEPTH, profile[i]));
-        }
-    }
+
 
     /** 沿路目标高度属于持久契约，区块不能逐段改写中心纵断面。 */
     public static void resolveRoadCrossSection(int[] profile, int[] terrain) {
@@ -356,10 +325,7 @@ public final class RoadConstructionSafety {
     }
 
     /** 中心决定普通地表或隧道归类，侧坡允许更深横向开挖，避免一侧残留泥墙。 */
-    static boolean isRoadFootprintCutPermitted(int centerCutDepth, int columnCutDepth) {
-        return centerCutDepth <= MAX_CUT_DEPTH
-                && columnCutDepth <= MAX_OPEN_CROSS_SECTION_CUT_DEPTH;
-    }
+
 
     static boolean isExtendedCenterGrade(int centerCutDepth, int centerFillDepth) {
         return (centerCutDepth > MAX_CUT_DEPTH && centerCutDepth <= MAX_LOCAL_CENTER_CUT_DEPTH)
@@ -406,131 +372,11 @@ public final class RoadConstructionSafety {
         return nearest;
     }
 
-    /** 构建紧凑一比一路肩时避免截流水道；保留实现不代表当前启用路肩。 */
-    public static void gradeShoulders(WorldGenLevel world, RoadData road,
-                                      List<BlockPos> roadPositions, int[] profile,
-                                      int segmentIndex, List<BlockPos> centers) {
-        if (roadPositions == null || profile == null || roadPositions.size() != profile.length || centers.size() < 2) {
-            return;
-        }
-        int index = Math.max(0, Math.min(segmentIndex, centers.size() - 1));
-        BlockPos before = centers.get(Math.max(0, index - 1));
-        BlockPos after = centers.get(Math.min(centers.size() - 1, index + 1));
-        if (before == null || after == null) return;
-        int dx = Integer.compare(after.getX(), before.getX());
-        int dz = Integer.compare(after.getZ(), before.getZ());
-        if (dx == 0 && dz == 0) return;
-        gradeShoulderSide(world, road, roadPositions, profile, -dz, dx);
-        gradeShoulderSide(world, road, roadPositions, profile, dz, -dx);
-    }
 
-    /** 最终河流可能晚于规划改变水列，先提升整个跨越再铺路，避免一边填河一边架桥。 */
-    public static BridgeRangeCalculator.RangeResult promoteRuntimeBridges(WorldGenLevel world,
-            ChunkPos processingChunk, RoadData road, List<BlockPos> centers,
-            BridgeRangeCalculator.RangeResult original) {
-        if (world == null || processingChunk == null || road == null
-                || centers == null || centers.isEmpty() || original == null) {
-            return original;
-        }
-        // Streams完整河流计划已在装饰前参与跨度落盘，避免按首个生成区块重新扩桥造成端点和模板坐标漂移。
 
-        if (StreamsReflowingCompat.isAvailable()) return original;
-        boolean[] bridge = copyMask(original.isBridge(), centers.size());
-        boolean[] skip = copyMask(original.skipSegments(), centers.size());
-        List<int[]> ranges = copyRanges(original.mergedRanges());
-        var planned = ConstructionSpanMasks.of(road, 0);
-        RuntimeBridgeKey key = runtimeBridgeKey(world, road, centers);
-        List<RuntimeRange> detectedNow = new ArrayList<>();
-        for (int i = 0; i < centers.size(); ) {
-            // 规划桥段保持固定，防止模板选择与桥长随区块生成顺序变化。
 
-            if (original.isBridge()[i] || planned.directCrossingAt(i)) {
-                i++;
-                continue;
-            }
-            if (!inWindow(processingChunk, centers.get(i)) || !hasWatercourseAcrossRoad(world, centers, i)) {
-                i++;
-                continue;
-            }
-            int start = i;
-            while (i + 1 < centers.size() && inWindow(processingChunk, centers.get(i + 1))
-                    && !planned.directCrossingAt(i + 1) && !original.isBridge()[i + 1]
-                    && hasWatercourseAcrossRoad(world, centers, i + 1)) i++;
-            int end = i;
-            if (isShallowCulvertCrossing(world, centers, start, end)) {
-                // 窄浅溪流从短抬高路面下通过，保留原河床。
 
-                i++;
-                continue;
-            }
-            int waterY = waterSurfaceY(world, centers.get((start + end) / 2));
-            RuntimeRange stable = expandRuntimeBridgeRange(centers, start, end, waterY);
-            // 没有 Streams 时仅允许把漏判的水段补成桥。落脚点扩张不能覆盖已有短跨。
-            int lo = stable.start(), hi = stable.end();
-            for (int index = lo; index < start; index++) if (planned.directCrossingAt(index)) lo = index + 1;
-            for (int index = end + 1; index <= hi; index++) if (planned.directCrossingAt(index)) { hi = index - 1; break; }
-            detectedNow.add(new RuntimeRange(lo, hi));
-            i++;
-        }
-        List<RuntimeRange> stableRanges = RUNTIME_BRIDGES.compute(key, (ignored, existing) -> {
-            List<RuntimeRange> combined = new ArrayList<>(existing == null ? List.of() : existing);
-            combined.addAll(detectedNow);
-            List<RuntimeRange> merged = mergeRuntimeRanges(combined);
-            return merged.isEmpty() ? null : merged;
-        });
-        // 原版中没有新增跨度时仍用同一份定稿，桥站才能按实际落列分派给相邻区块。
-        if (stableRanges == null) return original;
-        for (RuntimeRange range : stableRanges) ranges = mergeRange(ranges, range.start(), range.end());
-        for (int[] range : ranges) {
-            for (int i = Math.max(0, range[0]); i <= Math.min(centers.size() - 1, range[1]); i++) {
-                bridge[i] = true;
-                skip[i] = false;
-            }
-        }
-        return new BridgeRangeCalculator.RangeResult(bridge, ranges, skip);
-    }
 
-    static int[] expandRuntimeBridgeRangeForTest(List<BlockPos> centers, int start, int end, int waterY) {
-        RuntimeRange range = expandRuntimeBridgeRange(centers, start, end, waterY);
-        return new int[]{range.start(), range.end()};
-    }
-
-    private static RuntimeRange expandRuntimeBridgeRange(List<BlockPos> centers, int start, int end, int waterY) {
-        int safeStart = Math.max(0, Math.min(start, centers.size() - 1));
-        int safeEnd = Math.max(safeStart, Math.min(end, centers.size() - 1));
-        int[] terrain = centers.stream().mapToInt(BlockPos::getY).toArray();
-        int minimumBankY = waterY < Integer.MIN_VALUE / 2 ? Integer.MIN_VALUE : waterY + 1;
-        int[] stable = net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile
-                .findStableBankRange(terrain, safeStart, safeEnd, minimumBankY);
-        return new RuntimeRange(stable[0], stable[1]);
-    }
-
-    private static List<RuntimeRange> mergeRuntimeRanges(List<RuntimeRange> source) {
-        if (source == null || source.isEmpty()) return List.of();
-        List<RuntimeRange> sorted = new ArrayList<>(source);
-        sorted.sort(Comparator.comparingInt(RuntimeRange::start));
-        List<RuntimeRange> merged = new ArrayList<>();
-        for (RuntimeRange range : sorted) {
-            if (merged.isEmpty() || range.start() > merged.getLast().end() + 1) merged.add(range);
-            else {
-                RuntimeRange previous = merged.removeLast();
-                merged.add(new RuntimeRange(previous.start(), Math.max(previous.end(), range.end())));
-            }
-        }
-        return List.copyOf(merged);
-    }
-
-    private static RuntimeBridgeKey runtimeBridgeKey(WorldGenLevel world, RoadData road, List<BlockPos> centers) {
-        long first = road.hasOwnerPair() ? road.ownerA2dKey() : centers.getFirst().asLong();
-        long second = road.hasOwnerPair() ? road.ownerB2dKey() : centers.getLast().asLong();
-        if (first > second) { long swap = first; first = second; second = swap; }
-        return new RuntimeBridgeKey(world.getLevel().dimension().location().toString(), first, second,
-                centers.getFirst().asLong(), centers.getLast().asLong(), centers.size());
-    }
-
-    public static void clearRuntimeBridges() {
-        RUNTIME_BRIDGES.clear();
-    }
 
     /** 写入前尊重结构与巨树保护，不能凭规划时安全跳过最终检查。 */
     public static boolean isProtectedColumn(WorldGenLevel world, BlockPos pos) {
@@ -662,40 +508,6 @@ public final class RoadConstructionSafety {
         for (int i = 0; i < profile.length; i++) profile[i] = deck;
     }
 
-    private static void gradeShoulderSide(WorldGenLevel world, RoadData road,
-            List<BlockPos> positions, int[] profile, int nx, int nz) {
-        int minProjection = Integer.MAX_VALUE;
-        int maxProjection = Integer.MIN_VALUE;
-        for (BlockPos pos : positions) {
-            if (pos == null) continue;
-            int projection = pos.getX() * nx + pos.getZ() * nz;
-            minProjection = Math.min(minProjection, projection);
-            maxProjection = Math.max(maxProjection, projection);
-        }
-        if (maxProjection == Integer.MIN_VALUE) return;
-        Set<Long> visited = new HashSet<>();
-        for (int i = 0; i < positions.size(); i++) {
-            BlockPos edge = positions.get(i);
-            if (edge == null || edge.getX() * nx + edge.getZ() * nz != maxProjection) continue;
-            int roadY = profile[i];
-            for (int width = 1; width <= MAX_SHOULDER_DEPTH; width++) {
-                BlockPos shoulder = edge.offset(nx * width, 0, nz * width);
-                if (!visited.add(shoulder.asLong()) || hasWatercourseNearby(world, shoulder)) continue;
-                int terrain = terrainHeight(world, shoulder.getX(), shoulder.getZ());
-                if (terrain == roadY) continue;
-                int target = terrain < roadY ? Math.max(terrain, roadY - width) : Math.min(terrain, roadY + width);
-                if (isProtectedColumn(world,
-                        new BlockPos(shoulder.getX(), target, shoulder.getZ()))) continue;
-                if (terrain > target) {
-                    clearColumn(world, road, shoulder, target, terrain - 1, MAX_SHOULDER_DEPTH);
-                } else if (road == null || road.roadType() != 0) {
-                    // 人工路按既定铺面范围施工，外扩泥土会在陡坡形成孤立立柱。
-
-                    fillColumn(world, road, shoulder, terrain, target, MAX_SHOULDER_DEPTH, Blocks.DIRT.defaultBlockState());
-                }
-            }
-        }
-    }
 
     private static boolean matching(List<BlockPos> positions, int[] profile, int[] terrain) {
         return positions != null && profile != null && terrain != null
@@ -741,7 +553,7 @@ public final class RoadConstructionSafety {
         }
     }
 
-    private static boolean hasWatercourseAcrossRoad(WorldGenLevel world, List<BlockPos> centers, int index) {
+    static boolean hasWatercourseAcrossRoad(WorldGenLevel world, List<BlockPos> centers, int index) {
         BlockPos center = centers.get(index);
         if (center == null || hasWaterSurface(world, center)) return center != null;
         BlockPos before = centers.get(Math.max(0, index - 1));
@@ -781,7 +593,7 @@ public final class RoadConstructionSafety {
      * <p><b>成本</b>：原来 1 站 ×(1+2×3)=7 次世界读取，现在最多 6 站 ×7=42 次。
      * 只在施工期每段水道算一次，相对 {@code promoteRuntimeBridges} 的其它开销可忽略。</p>
      */
-    private static boolean isShallowCulvertCrossing(WorldGenLevel world, List<BlockPos> centers, int start, int end) {
+    static boolean isShallowCulvertCrossing(WorldGenLevel world, List<BlockPos> centers, int start, int end) {
         if (world == null || centers == null || start < 0 || end < start || end >= centers.size()) return false;
         int stations = end - start + 1;
         if (stations > CulvertJudge.maxSegments()) return false;
@@ -854,7 +666,7 @@ public final class RoadConstructionSafety {
         return waterSurfaceY(world, pos) >= world.getMinBuildHeight();
     }
 
-    private static int waterSurfaceY(WorldGenLevel world, BlockPos pos) {
+    static int waterSurfaceY(WorldGenLevel world, BlockPos pos) {
         return ConstructionWaterObservation.observe(world, pos).surfaceY();
     }
 
@@ -880,38 +692,5 @@ public final class RoadConstructionSafety {
                 .map(key -> "plaincraft_erdtree_sanctuary".equals(key.location().getNamespace())).orElse(false);
     }
 
-    private static boolean inWindow(ChunkPos current, BlockPos pos) {
-        return pos != null && Math.abs((pos.getX() >> 4) - current.x) <= RUNTIME_BRIDGE_CHUNK_RADIUS
-                && Math.abs((pos.getZ() >> 4) - current.z) <= RUNTIME_BRIDGE_CHUNK_RADIUS;
-    }
-
-    private static boolean[] copyMask(boolean[] source, int size) {
-        boolean[] result = new boolean[size];
-        if (source != null) System.arraycopy(source, 0, result, 0, Math.min(source.length, size));
-        return result;
-    }
-
-    private static List<int[]> copyRanges(List<int[]> source) {
-        List<int[]> result = new ArrayList<>();
-        if (source != null) for (int[] range : source) if (range != null && range.length >= 2) result.add(new int[]{range[0], range[1]});
-        return result;
-    }
-
-    private static List<int[]> mergeRange(List<int[]> ranges, int start, int end) {
-        List<int[]> all = copyRanges(ranges);
-        all.add(new int[]{start, end});
-        all.sort(Comparator.comparingInt(range -> range[0]));
-        List<int[]> result = new ArrayList<>();
-        for (int[] range : all) {
-            if (result.isEmpty() || range[0] > result.getLast()[1] + 1) result.add(range);
-            else result.getLast()[1] = Math.max(result.getLast()[1], range[1]);
-        }
-        return result;
-    }
-
-    private record RuntimeBridgeKey(String dimension, long first, long second,
-                                    long routeStart, long routeEnd, int routeSize) { }
-
-    private record RuntimeRange(int start, int end) { }
 
 }

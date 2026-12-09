@@ -6,7 +6,7 @@
 package net.shiroha233.roadweaver.pathlogic.junction;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 
-import net.shiroha233.roadweaver.postprocess.JunctionConnector;
+import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionConnector;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -16,7 +16,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.postprocess.RoadSnapService;
+import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
@@ -34,7 +34,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
-import net.shiroha233.roadweaver.postprocess.JunctionTrimOps;
+import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionTrimOps;
 
 /** 新路接入已完成路网时复用既有走廊，避免重复施工。 */
 public final class ExistingRoadJunctionService {
@@ -311,10 +311,7 @@ public final class ExistingRoadJunctionService {
         return true;
     }
 
-    /**
-     * 按主路包围盒与吸附距离预筛，保留剩余候选原有顺序。
-     */
-
+    /** 将次路裁至共用端点与主路的实际交汇站。 */
     static RoadData trimRoadDataToRoad(RoadData primary, RoadData secondary) {
         if (primary == null || secondary == null || primary.sharedOwnerWith(secondary) == RoadData.NO_OWNER_2D) {
             return null;

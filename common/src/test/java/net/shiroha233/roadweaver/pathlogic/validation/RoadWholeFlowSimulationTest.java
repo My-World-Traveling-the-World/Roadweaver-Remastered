@@ -1,6 +1,6 @@
 package net.shiroha233.roadweaver.pathlogic.validation;
 
-import net.shiroha233.roadweaver.postprocess.JunctionConnector;
+import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionConnector;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;

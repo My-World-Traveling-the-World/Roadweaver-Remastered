@@ -178,7 +178,7 @@ public final class CulvertPlanner {
                 continue;
             }
             int last = first, rise = required[first] - heights[first];
-            while (last + 1 < size - 1 && required[last + 1] > road.targetY().get(last + 1)) {
+            while (last + 1 < size - 1 && required[last + 1] > heights[last + 1]) {
                 last++;
                 rise = Math.max(rise, required[last] - heights[last]);
             }

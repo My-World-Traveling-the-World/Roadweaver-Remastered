@@ -126,7 +126,7 @@ class TunnelPipelineIntegrationTest {
     @Test void insertedHintDuplicatesKeepTheFutureWaterSpanInItsOwnStationRange() {
         var original=List.of(new BlockPos(0,150,0),new BlockPos(4,150,0),new BlockPos(4,150,4),
                 new BlockPos(2,150,4),new BlockPos(2,150,0));
-        var centers=net.shiroha233.roadweaver.postprocess.PathPostProcessor.densifyStationGaps(original,1);
+        var centers=net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.densifyStationGaps(original,1);
         var bridge=new RoadSpan(original.get(3),original.get(4),SpanType.BRIDGE);
         var mask=PathSpanExtractor.crossingMask(List.of(bridge),centers);
         for(int station=0;station<mask.length;station++) assertEquals(station>=10,mask[station],"站="+station);

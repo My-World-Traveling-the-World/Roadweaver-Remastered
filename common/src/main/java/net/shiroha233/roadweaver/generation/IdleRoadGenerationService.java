@@ -199,18 +199,17 @@ public final class IdleRoadGenerationService {
 
     public static void tick(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return;
-        if (runtimePausedForDimension) return;
+        if (runtimePausedForDimension || net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping()
+                || RuntimeLoadPolicy.pauseScheduling()) return;
 
         ModConfig cfg = ConfigService.get();
+        if (!cfg.roadAppearance().roadsEnabled()) return;
         cleanupWindows(level);
         ALL_RUNNING.removeIf(f -> f == null || f.isDone() || f.isCancelled());
         RoadPlanningReadinessIndex.tick(level);
 
         AtomicInteger running = RUNNING;
         int duty = cfg.performance().idleThreadDutyCycle();
-        if (running.get() < 1 && scheduleCoordinatedRegion(level, duty)) {
-            return;
-        }
 
         if (!cfg.performance().idleGenerationEnabled()) {
             IDLE_OWNED.clear();
@@ -228,16 +227,11 @@ public final class IdleRoadGenerationService {
             if (connection == null) break;
             var permit = RoadGenerationService.tryAcquireRuntimeSlot(RoadGenerationService.runtimeGenerationLimit());
             if (permit == null) break;
-            submitPlannedConnection(level, connection, duty, permit);
+            if (!submitPlannedConnection(level, connection, duty, permit)) break;
         }
     }
 
-    private static boolean scheduleCoordinatedRegion(ServerLevel level, int duty) {
-        StructureConnection connection = RoadPlanningReadinessIndex.nextPlannedConnection(level);
-        if (connection == null) return false;
-        var permit = RoadGenerationService.tryAcquireRuntimeSlot(RoadGenerationService.runtimeGenerationLimit());
-        return permit == null || submitPlannedConnection(level, connection, duty, permit);
-    }
+
 
     /** 两类闲时入口共用认领、状态接纳和提交，所有退出路径归还本次取得的额度。 */
     private static boolean submitPlannedConnection(ServerLevel level, StructureConnection connection,
@@ -335,8 +329,6 @@ public final class IdleRoadGenerationService {
             }
             ConnectionStatus status = attempt.result().finalStatus();
             RuntimeConnectionUpdates.publish(level, epoch, task, attempt, playerRoute -> {
-                if (attempt.supplementalConnection() != null)
-                    RoadGenerationService.addCompletedSupplementalConnection(level, attempt.supplementalConnection());
                 if (status == ConnectionStatus.COMPLETED || status == ConnectionStatus.PROTECTED_GAP)
                     RoadGenerationService.reconcileSavedRoadsAndBackfill(level, attempt, epoch, playerRoute);
             }, () -> removeOwnership(key, runningTask));

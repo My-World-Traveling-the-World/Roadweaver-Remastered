@@ -15,7 +15,7 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -270,7 +270,7 @@ final class LocalCandidateFootprintRepairTest {
         var centers = line.stream().map(RoadSegmentPlacement::middlePos).toList();
         var constraints = constraints(line, nativeAnchors);
         int[] heights = TargetProfileRepair.solveForRoad(terrain, null, 8, 8, 1, 1, constraints,
-                null, null, false, null, null, ignored -> constraints.mustBeCovered(), centers).orElseThrow();
+                new TargetProfileRepair.Options(null, null, false, null, null, null, ignored -> constraints.mustBeCovered(), centers)).orElseThrow();
         return new RoadProfileRecovery.Profile(line,
                 List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)),
                 Arrays.stream(heights).boxed().toList());

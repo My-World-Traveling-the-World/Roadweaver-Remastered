@@ -47,8 +47,8 @@ final class FinalBridgeClassificationTest {
     @Test void dryCrossingKeepsTheAcceptedGradeInsteadOfRelockingTheRawBanks() {
         int[] terrain = {104, 104, 106, 98, 108, 108, 108};
         var segments = line(terrain);
-        var solved = TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1,
-                ProfileDpSource.Constraints.none(), ignored -> new boolean[terrain.length]).orElseThrow();
+        var solved = TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, ProfileDpSource.Constraints.none(),
+                new TargetProfileRepair.Options(null, null, false, null, null, null, ignored -> new boolean[terrain.length], null)).orElseThrow();
         var heights = Arrays.stream(solved).boxed().toList();
         var input = new RoadProfileRecovery.Profile(segments, List.of(), heights);
         var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
@@ -57,8 +57,8 @@ final class FinalBridgeClassificationTest {
         lowest[3] = solved[3] - 6;
         var output = RoadProfileRecovery.finish(input, spans -> spans, spans -> {
             var crossing = FillBridgeExtender.specialSpanMask(spans, centers);
-            var next = TargetProfileRepair.solveForRoad(terrain, crossing, 5, 4, 1, 1,
-                    ProfileDpSource.Constraints.none(), ignored -> new boolean[terrain.length]).orElseThrow();
+            var next = TargetProfileRepair.solveForRoad(terrain, crossing, 5, 4, 1, 1, ProfileDpSource.Constraints.none(),
+                new TargetProfileRepair.Options(null, null, false, null, crossing, null, ignored -> new boolean[terrain.length], null)).orElseThrow();
             return new RoadProfileRecovery.Profile(segments, spans, Arrays.stream(next).boxed().toList());
         }, current -> FillBridgeExtender.refineFinalFillBridgeSpans(
                 current.spans(), centers, current.heights(), lowest));
@@ -66,9 +66,8 @@ final class FinalBridgeClassificationTest {
         assertSame(heights, output.heights(), "分类不能重新钉高已经合规的道路");
         assertEquals(0, ProfileFallback.violations(solved, 1, 1));
         // 负面对照：旧接线必定复现锁高矛盾，确保夹具真的区分新旧行为。
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(terrain,
-                FillBridgeExtender.specialSpanMask(output.spans(), centers), 5, 4, 1, 1,
-                ProfileDpSource.Constraints.none(), ignored -> new boolean[terrain.length]));
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(terrain, FillBridgeExtender.specialSpanMask(output.spans(), centers), 5, 4, 1, 1, ProfileDpSource.Constraints.none(),
+                new TargetProfileRepair.Options(null, null, false, null, FillBridgeExtender.specialSpanMask(output.spans(), centers), null, ignored -> new boolean[terrain.length], null)));
     }
 
     @Test void riverExtensionIsSolvedBeforeTheFinalDryClassification() {
@@ -109,7 +108,7 @@ final class FinalBridgeClassificationTest {
                 i -> i >= 6 && i <= 8 ? 56 : Integer.MIN_VALUE);
         var cfg = new ProfileDpSource.Constraints(null, null, 0, floors);
         var solved = TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, cfg,
-                ignored -> new boolean[terrain.length]).orElseThrow();
+                new TargetProfileRepair.Options(null, null, false, null, null, null, ignored -> new boolean[terrain.length], null)).orElseThrow();
         assertEquals(Integer.MIN_VALUE, floors[5], "低岸不钉成水面高程");
         assertArrayEquals(new int[]{81,82,82}, Arrays.copyOfRange(floors, 6, 9));
         assertTrue(solved[6] >= 81 && solved[8] >= 82);

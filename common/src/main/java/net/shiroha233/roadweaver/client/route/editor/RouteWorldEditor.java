@@ -59,7 +59,6 @@ public final class RouteWorldEditor {
      * 真要加需要先定「按什么计数」（物理按键次数 / 生效动作次数）并真机验证手感。</p>
      */
     @SuppressWarnings("unused")
-    private static final int MAX_ACTIONS_PER_TICK = 4;
 
     // 选中状态**只存在会话里**（审计 P3-4）。本类不再自己维护一份，
     // 避免两处不同步。所有读取都走 sel()。
@@ -408,16 +407,9 @@ public final class RouteWorldEditor {
 
     // ─────────────────── 施工提交反馈 ───────────────────
 
-    private static int lastSubmitResult = Integer.MIN_VALUE;
-    private static long lastSubmitAtMs;
 
     /** 上一次提交的结果（供 HUD 显示，-1 表示环境不支持，显示 6 秒后过期）。 */
-    public static int lastSubmitResult() {
-        if (System.currentTimeMillis() - lastSubmitAtMs > 6000L) {
-            return Integer.MIN_VALUE;
-        }
-        return lastSubmitResult;
-    }
+
 
     // ───────────────────── 滚轮：调高度 ─────────────────────
 

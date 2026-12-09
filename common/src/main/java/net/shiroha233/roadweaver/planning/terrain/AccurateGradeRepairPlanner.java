@@ -194,7 +194,7 @@ public final class AccurateGradeRepairPlanner {
         return List.copyOf(working);
     }
 
-    /** 每个独立修坡窗口使用一格搜索，不对全路重新细化。 */
+    /** 每个独立修坡窗口按两格步长搜索，不对全路重新细化。 */
     static GradePlan computeGradePlan(ServerLevel level,
                                               AccurateHeightSampler sampler,
                                               PathfindingCostConfig fine,
@@ -213,7 +213,7 @@ public final class AccurateGradeRepairPlanner {
                 List<BlockPos> searched;
                 try (StructureAvoidanceService.PlanningScope ignored =
                              StructureAvoidanceService.activatePlanningSnapshot(
-                                     level, connection, HEIGHT_ANOMALY_DETOUR_BLOCKS)) {
+                                     level, connection)) {
                     searched = LocalRouteSearch.findLocalRoute(original, sampler, fine,
                             new LocalRouteSearch.Window(HEIGHT_ANOMALY_DETOUR_BLOCKS, 2, null, null),
                             new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, 0, Integer.MIN_VALUE, false, 0, -1),
@@ -226,7 +226,7 @@ public final class AccurateGradeRepairPlanner {
                 List<BlockPos> searched;
                 try (StructureAvoidanceService.PlanningScope ignored =
                              StructureAvoidanceService.activatePlanningSnapshot(
-                                     level, connection, HEIGHT_ANOMALY_DETOUR_BLOCKS)) {
+                                     level, connection)) {
                     searched = LocalRouteSearch.findLocalRoute(original, sampler, fine,
                             new LocalRouteSearch.Window(HEIGHT_ANOMALY_DETOUR_BLOCKS, 2, null, null),
                             new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, 0, level.getMinBuildHeight(), false, 0, -1),
@@ -369,7 +369,7 @@ public final class AccurateGradeRepairPlanner {
             // 深填方先尝试具备隧道能力的三维绕行，避免先接受纵坡合格但仍需超深填方的地表候选。
 
             try (StructureAvoidanceService.PlanningScope ignored =
-                         StructureAvoidanceService.activatePlanningSnapshot(level, connection, margin)) {
+                         StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
                 candidate = LocalRouteSearch.findLocalRoute(original, sampler, fine,
                         new LocalRouteSearch.Window(margin, 2, null, conflictCenter),
                         new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, 0, level.getMinBuildHeight(), false, 0, -1),
@@ -379,7 +379,7 @@ public final class AccurateGradeRepairPlanner {
                     ? HeightDetourGeometry.splice(path, startIndex, endIndex, candidate, clearance) : null;
             if (replaced == null) {
                 try (StructureAvoidanceService.PlanningScope ignored =
-                             StructureAvoidanceService.activatePlanningSnapshot(level, connection, margin)) {
+                             StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
                     candidate = LocalRouteSearch.findLocalRoute(original, sampler, fine,
                             new LocalRouteSearch.Window(margin, 2, null, conflictCenter),
                             new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, 0, Integer.MIN_VALUE, false, 0, -1),
@@ -551,6 +551,7 @@ public final class AccurateGradeRepairPlanner {
             try {
                 surface = sampler.surfaceHeight(pos.getX(), pos.getZ());
             } catch (Throwable unavailable) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(unavailable);
                 surface = Integer.MIN_VALUE;
             }
             if (surface != Integer.MIN_VALUE) {
@@ -713,14 +714,9 @@ public final class AccurateGradeRepairPlanner {
         StateKey(int x, int y, int z, int direction) { this(x, y, z, direction, 0); }
     }
 
-    /*
-    * R7（0.9.003）：{@code length} = 从起点到本节点的**累计水平长度**（与
-    * {@code routeLength} 同口径：只累计水平分量，不含垂直），供长度上界剪枝使用。
-    */
     /**
-     * 0.9.009：{@code wetRun} = 到本节点为止**连续**踩在水里的步数（离开水立刻归零），
-     * 用于「过河代价按连续水站数递增」。只加 4 字节/节点，且【不进 StateKey】——
-     * 进 key 会让状态数最坏 ×7，不可接受；同状态以不同 wetRun 被去重属可接受近似。
+     * 搜索节点保存累计水平长度及连续涉水站数，分别用于长度剪枝和过河代价。
+     * 连续涉水站数不进入状态键，同一状态保留累计代价更低的路径，控制搜索规模。
      */
     record Node(int x, int y, int z, int direction, double cost, double length,
                         int wetRun, double score, Node parent, int incomingRise) {

@@ -20,7 +20,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
 import org.junit.jupiter.api.Test;

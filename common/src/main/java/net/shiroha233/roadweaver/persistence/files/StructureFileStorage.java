@@ -792,6 +792,13 @@ public final class StructureFileStorage {
         RETRY_AT.clear();
     }
 
+    /** 维度卸载后丢弃对应世界的状态和读取退避，不影响其他世界。 */
+    public static synchronized void clearForLevel(ServerLevel level) {
+        STATE_CACHE.remove(level);
+        RETRY_AT.remove(level);
+        SNAPSHOT_CACHE.reset();
+    }
+
     private static Path statePath(ServerLevel level) {
         return FileStoragePathResolver.categoryRoot(level, CATEGORY).resolve(STATE_FILE);
     }

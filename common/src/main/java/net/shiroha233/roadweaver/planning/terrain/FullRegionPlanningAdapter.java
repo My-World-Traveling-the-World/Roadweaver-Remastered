@@ -6,8 +6,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AcceleratedSamplingUnavailableException;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
@@ -58,9 +58,9 @@ final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
             // 逐条拼接是道路阶段的局部操作，不能覆盖开局整域精采的阶段与数量。
             boolean reportExactStage = !request.hasCircularSamplingMask();
             if (reportExactStage) {
-                InitialGenerationProgressTracker.enterStage(
+                SamplingTelemetry.enterStage(
                         InitialGenerationStage.EXACT_PATHING, "computing_accurate_paths");
-                InitialGenerationProgressTracker.setExactPathPlan(
+                SamplingTelemetry.setExactPathPlan(
                         request.connections().size(), "computing_accurate_paths");
             }
             LinkedHashMap<StructureConnection, List<BlockPos>> paths = new LinkedHashMap<>();
@@ -83,7 +83,7 @@ final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
                         firstPass.put(connection, draft);
                     }
                 } finally {
-                    if (reportExactStage) InitialGenerationProgressTracker.recordExactPathDone();
+                    if (reportExactStage) SamplingTelemetry.recordExactPathDone();
                 }
             }
             // ② 协商（纯函数）→ ③ 第二遍：只重算协商后拿到共享过河点的路。

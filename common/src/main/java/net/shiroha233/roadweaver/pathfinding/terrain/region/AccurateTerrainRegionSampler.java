@@ -6,8 +6,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.core.Holder;
 import net.minecraft.tags.BiomeTags;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightGrid;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightGridRequest;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
@@ -170,9 +170,9 @@ public final class AccurateTerrainRegionSampler {
         long sampleCount = bounds.sampleCount();
 
         if (publishInitialGenerationProgress) {
-            InitialGenerationProgressTracker.enterStage(InitialGenerationStage.EXACT_SAMPLING,
+            SamplingTelemetry.enterStage(InitialGenerationStage.EXACT_SAMPLING,
                     "sampling_accurate_region");
-            InitialGenerationProgressTracker.setExactSamplingPlan(sampleCount, "sampling_accurate_region");
+            SamplingTelemetry.setExactSamplingPlan(sampleCount, "sampling_accurate_region");
         }
 
         AccurateHeightGridRequest gridRequest = new AccurateHeightGridRequest(
@@ -185,7 +185,7 @@ public final class AccurateTerrainRegionSampler {
         AccurateSamplingProgress progressSink = batch -> {
             externalProgress.onBatch(batch);
             if (publishInitialGenerationProgress) {
-                InitialGenerationProgressTracker.recordExactSampleBatch(
+                SamplingTelemetry.recordExactSampleBatch(
                         batch.batchColumns(),
                         batch.batchNanos() / 1_000_000L,
                         sampler.backendName(),
@@ -193,7 +193,7 @@ public final class AccurateTerrainRegionSampler {
             }
         };
         if (publishInitialGenerationProgress) {
-            InitialGenerationProgressTracker.setBackend(sampler.backendName(), sampler.deviceName(), "");
+            SamplingTelemetry.setBackend(sampler.backendName(), sampler.deviceName(), "");
         }
         AccurateSamplingStats.BackendSnapshot statsBefore = AccurateSamplingStats.backendSnapshot();
         long heightSamplingStartedAt = System.nanoTime();
@@ -207,7 +207,7 @@ public final class AccurateTerrainRegionSampler {
         long metadataNanos = System.nanoTime() - metadataStartedAt;
 
         if (publishInitialGenerationProgress) {
-            InitialGenerationProgressTracker.completeExactSampling();
+            SamplingTelemetry.completeExactSampling();
         }
         LOGGER.info("精确量化地形区域已完成 dimension={} samples={} step={} backend={} columnsPerSec={} "
                         + "heightMs={} kernelMs={} latticeMs={} preliminaryMs={} aquiferMs={} scanMs={} queueMs={} "

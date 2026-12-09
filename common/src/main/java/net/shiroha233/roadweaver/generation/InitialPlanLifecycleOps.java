@@ -15,8 +15,8 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.ConnectionChange;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.RoadPositionQuery;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
@@ -179,7 +179,7 @@ public final class InitialPlanLifecycleOps {
     public static void flushAndFinish(ServerLevel level, List<StructureConnection> publishedJunctions) {
         long epoch = ThreadPoolManager.currentEpoch();
         ThreadPoolManager.requireCurrentEpoch(epoch);
-        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.POST_PROCESSING, "finalizing_network");
+        SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "finalizing_network");
         long startedAt = System.nanoTime();
         RoadShardStorage.flushAll(level);
         long flushMs = InitialRoutePersistOps.elapsedMs(startedAt);
@@ -194,8 +194,8 @@ public final class InitialPlanLifecycleOps {
         // 这是玩家判断「这次有没有白跑」的唯一依据。
         logCompletionSummary(level, publishedJunctions);
         InitialGenManager.active = false;
-        InitialGenerationProgressTracker.updateConnections(InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
-        InitialGenerationProgressTracker.finish();
+        SamplingTelemetry.updateConnections(InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
+        SamplingTelemetry.finish();
     }
 
     private static void logCompletionSummary(ServerLevel level, List<StructureConnection> publishedJunctions) {
@@ -235,9 +235,9 @@ public final class InitialPlanLifecycleOps {
         InitialGenManager.active = false;
         InitialGenManager.generating.set(0);
         InitialGenManager.failed.incrementAndGet();
-        InitialGenerationProgressTracker.updateRetryStates(0, 0);
-        InitialGenerationProgressTracker.updateConnections(InitialGenManager.total.get(), 0, InitialGenManager.done.get(), InitialGenManager.failed.get());
-        InitialGenerationProgressTracker.finish();
+        SamplingTelemetry.updateRetryStates(0, 0);
+        SamplingTelemetry.updateConnections(InitialGenManager.total.get(), 0, InitialGenManager.done.get(), InitialGenManager.failed.get());
+        SamplingTelemetry.finish();
     }
 
     public static void update(ServerLevel level) {

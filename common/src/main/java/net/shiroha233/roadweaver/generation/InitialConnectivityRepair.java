@@ -14,8 +14,8 @@ import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.planning.ConnectionFallbackService;
 import net.shiroha233.roadweaver.planning.RouteRefinementOps;
@@ -58,10 +58,10 @@ final class InitialConnectivityRepair {
         }
         if (candidates.isEmpty()) return List.of();
 
-        var phase = InitialGenerationProgressTracker.RoutePhase.CANDIDATE;
+        var phase = SamplingTelemetry.RoutePhase.CANDIDATE;
         int step = RoutePrecisionRetryPolicy.candidateBatchSteps(configuredStep).getFirst();
-        InitialGenerationProgressTracker.beginRoutePhase(phase, candidates.size(), "sampling");
-        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.ROAD_GENERATION, "candidate_refinement_step_" + step);
+        SamplingTelemetry.beginRoutePhase(phase, candidates.size(), "sampling");
+        SamplingTelemetry.enterStage(InitialGenerationStage.ROAD_GENERATION, "candidate_refinement_step_" + step);
         var retained = new ArrayList<StructureConnection>();
         int rejected = 0;
         try {
@@ -69,7 +69,7 @@ final class InitialConnectivityRepair {
             InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, candidates));
             // 重试已有草稿时继续允许只修冲突窗口。
             InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialRoutesAsync(level, candidates, step));
-            InitialGenerationProgressTracker.setRoutePhaseOperation(phase, "generating");
+            SamplingTelemetry.setRoutePhaseOperation(phase, "generating");
             var batch = InitialRouteSubmitOps.submitAndCollectAtStep(level, candidates, step);
             for (StructureConnection candidate : candidates) {
                 var key = PlannedPathKey.of(candidate);
@@ -96,7 +96,7 @@ final class InitialConnectivityRepair {
             rejected = candidates.size();
             InitialGenManager.LOGGER.warn("【开局补边未完成，保留既有道路计划】 [INITIAL-CONNECTIVITY-REPAIR-FAILED]", failure.getCause());
         } finally {
-            InitialGenerationProgressTracker.settleRoutePhase(phase, retained.size(), rejected, 0, 0, "finished");
+            SamplingTelemetry.settleRoutePhase(phase, retained.size(), rejected, 0, 0, "finished");
         }
         return List.copyOf(retained);
     }

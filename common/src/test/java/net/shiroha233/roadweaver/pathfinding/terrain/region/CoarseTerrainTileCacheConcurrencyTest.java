@@ -20,10 +20,46 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 通过可控加载器验证粗地形瓦片的在途协调，同键只加载一次，停滞任务可被接管，代次清理后旧结果不再发布。 */
 final class CoarseTerrainTileCacheConcurrencyTest {
+    @Test
+    void shutdownCompletesQueuedTileLoadsAndAllowsTheNextWorldToRestart() throws Exception {
+        var executorMethod = CoarseTerrainRegionSampler.class.getDeclaredMethod("tileExecutor", int.class);
+        executorMethod.setAccessible(true);
+        var submit = CoarseTerrainRegionSampler.class.getDeclaredMethod("submitLoad",
+                java.util.concurrent.BlockingQueue.class, java.util.concurrent.ThreadPoolExecutor.class,
+                net.minecraft.server.level.ServerLevel.class, CoarseTerrainTileKey.class, boolean.class);
+        submit.setAccessible(true);
+        var completion = new java.util.concurrent.LinkedBlockingQueue<Future<?>>();
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        net.shiroha233.roadweaver.runtime.RoadLifecycle.beginStarting();
+        var executor = (java.util.concurrent.ThreadPoolExecutor) executorMethod.invoke(null, 1);
+        try {
+            executor.execute(() -> {
+                started.countDown();
+                try { release.await(); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            });
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            var pending = (Future<?>) submit.invoke(null, completion, executor, null, key(50), false);
+            net.shiroha233.roadweaver.runtime.RoadLifecycle.beginStopping();
+            CoarseTerrainRegionSampler.shutdown();
+            assertSame(pending, completion.poll(5, TimeUnit.SECONDS), "取消也必须唤醒等待完成队列的父任务");
+            assertTrue(pending.isCancelled());
+            net.shiroha233.roadweaver.runtime.RoadLifecycle.beginStarting();
+            var restarted = (java.util.concurrent.ThreadPoolExecutor) executorMethod.invoke(null, 1);
+            assertNotSame(executor, restarted);
+            assertEquals(7, restarted.submit(() -> 7).get(5, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            CoarseTerrainRegionSampler.shutdown();
+            net.shiroha233.roadweaver.runtime.RoadLifecycle.beginStarting();
+        }
+    }
 
     private static final int TEST_TIMEOUT_MS = 200;
 

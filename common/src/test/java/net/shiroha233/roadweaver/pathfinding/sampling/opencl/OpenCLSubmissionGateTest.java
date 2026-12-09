@@ -48,4 +48,43 @@ class OpenCLSubmissionGateTest {
         }
         assertEquals(7, gate.submit(OpenCLSubmissionPriority.COARSE, () -> 7));
     }
+
+    @Test void maintenanceWaitsForTheDeviceAndPreservesAnExistingInterrupt() throws Exception {
+        var gate = new OpenCLSubmissionGate();
+        var ownerEntered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var maintenanceRan = new AtomicBoolean();
+        var preserved = new AtomicBoolean();
+        var failure = new AtomicReference<Throwable>();
+        var owner = new Thread(() -> gate.submit(OpenCLSubmissionPriority.COARSE, () -> {
+            ownerEntered.countDown();
+            try { release.await(3, TimeUnit.SECONDS); }
+            catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+            return null;
+        }));
+        var closer = new Thread(() -> {
+            Thread.currentThread().interrupt();
+            try {
+                gate.submit(OpenCLSubmissionPriority.MAINTENANCE, () -> {
+                    maintenanceRan.set(true);
+                    return null;
+                });
+                preserved.set(Thread.currentThread().isInterrupted());
+            } catch (Throwable error) { failure.set(error); }
+        });
+        try {
+            owner.start();
+            assertTrue(ownerEntered.await(3, TimeUnit.SECONDS));
+            closer.start();
+            release.countDown();
+            closer.join(3000);
+            assertFalse(closer.isAlive());
+            assertNull(failure.get());
+            assertTrue(maintenanceRan.get());
+            assertTrue(preserved.get());
+        } finally {
+            release.countDown(); owner.join(3000); closer.join(3000);
+        }
+    }
+
 }

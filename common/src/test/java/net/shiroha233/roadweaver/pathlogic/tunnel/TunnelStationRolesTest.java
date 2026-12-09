@@ -64,7 +64,7 @@ class TunnelStationRolesTest {
     private static RoadData cliffRoad() {
         var centers = java.util.stream.IntStream.range(0, 60).mapToObj(x -> new BlockPos(x, 64, 0)).toList();
         return new RoadData(5, 0, List.of(), List.of(),
-                net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5),
+                net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(centers, 5),
                 List.of(), java.util.Collections.nCopies(60, 64), 121L, 122L);
     }
 

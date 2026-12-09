@@ -19,7 +19,7 @@ import net.shiroha233.roadweaver.pathlogic.junction.AttachmentSeamProfile;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 
 import java.util.List;
 import java.util.stream.IntStream;

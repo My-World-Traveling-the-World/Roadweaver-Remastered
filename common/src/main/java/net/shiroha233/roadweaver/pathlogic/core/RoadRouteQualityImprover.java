@@ -13,7 +13,7 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
-import net.shiroha233.roadweaver.postprocess.SawtoothMetric;
+import net.shiroha233.roadweaver.pathlogic.postprocess.SawtoothMetric;
 
 /** 局部拉直只产生备选，坡长、全路幅、保护与流体继续由正式入口验收。 */
 final class RoadRouteQualityImprover {

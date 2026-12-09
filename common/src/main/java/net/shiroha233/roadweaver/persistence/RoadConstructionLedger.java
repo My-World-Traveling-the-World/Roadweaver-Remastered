@@ -268,10 +268,18 @@ public final class RoadConstructionLedger {
 
     static State load(Path path) {
         State state = new State();
+        List<String> lines;
         try {
             // notExists 为 false 还可能是权限未知，必须真实读取后才能决定是否降级。
             if (Files.notExists(path)) return state;
-            List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
+            lines = Files.readAllLines(path, StandardCharsets.UTF_8);
+        } catch (IOException failure) {
+            state.readFailure = true;
+            state.lastRetryAtNanos = System.nanoTime();
+            LOGGER.warn("【施工台账暂时无法读取，等待重试】 {}", path, failure);
+            return state;
+        }
+        try {
             int schema = 0;
             List<Entry> entries = new ArrayList<>();
             for (String line : lines) {
@@ -297,10 +305,13 @@ public final class RoadConstructionLedger {
                         entry.chunkKey(), ignored -> ConcurrentHashMap.newKeySet())
                         .add(entry.roadFingerprint());
             }
-        } catch (RuntimeException | IOException failure) {
-            state.readFailure = true;
+        } catch (RuntimeException failure) {
+            net.shiroha233.roadweaver.util.FileStorageIO.quarantineCorrupt(
+                    path, LOGGER, "施工台账内容损坏，已隔离并重新记录施工结果");
+            // 隔离本身失败时仍暂停写入，避免空台账覆盖尚未保存的坏文件。
+            state.readFailure = !Files.notExists(path);
             state.lastRetryAtNanos = System.nanoTime();
-            LOGGER.warn("【施工完工台账读取失败，暂停施工和写盘，等待完整重读】 " + "RoadWeaver could not read constructed chunk ledger {}.", path, failure);
+            return state;
         }
         return state;
     }

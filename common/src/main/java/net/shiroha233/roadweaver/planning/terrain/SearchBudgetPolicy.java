@@ -13,29 +13,7 @@ import java.util.Map;
 
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
 
-/**
- * 搜索预算与长度闸门。
- *
- * <h2>两道闸，管的是不同的事</h2>
- * <ul>
- *   <li><b>预算闸</b>（{@code expandedStateLimit} / {@code repairWindowBudgetNanos}）：
- *       局部 A* 最多展开多少状态、最多跑多久。防止一段难修的路把整局拖死。</li>
- *   <li><b>长度闸</b>（{@code lengthCapFor} / {@code withinLengthCap}）：
- *       修出来的路不能比原路长太多。防止「一修就绕远」。</li>
- * </ul>
- *
- * <h2>★ 长度闸为什么相对原长而不是绝对</h2>
- * <p>{@code landDetourCap} 那次的教训（0.9.012 的 P1 真 bug）：闸门上限原来只取
- * 「两点的直线距离」，但局部修复的输入本身就是一条可能已经很绕的路 ——
- * 用直连距离当上限，会判掉本来合格的修复，于是桥又冒出来。
- * 现在的口径是 **max(直连×系数, 原走廊长×1.05)** 两支取较松。</p>
- *
- * <h2>★ 弦采样为什么按弧长而不是按站数</h2>
- * <p>{@code chordProfile} 要判断「沿这条弦走，地形陡不陡」。按站数采样会让
- * 长短路段的采样密度完全不同 —— 长路漏掉陡坡。按弧长采样保证每 {@code chordSampleSpacing}
- * 格一个采样点，**与路长无关**。</p>
- *
- */
+/** 按展开数、时间与路径长度限制局部搜索。长度上限兼顾端点弦长和原走廊长度，弦采样沿实际弧长分布。 */
 final class SearchBudgetPolicy {
     static void recordLengthCapDiag(double cap, double factor, boolean steep,
                                             double chord, double originalLength,

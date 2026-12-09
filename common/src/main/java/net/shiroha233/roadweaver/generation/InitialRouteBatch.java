@@ -13,7 +13,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationResult;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.planning.ConflictWindowOps;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 
@@ -55,7 +55,7 @@ final class InitialRouteBatch {
         }
         InitialGenManager.done.set(resolved.size() - failures);
         InitialGenManager.failed.set(failures);
-        InitialGenerationProgressTracker.updateConnections(
+        SamplingTelemetry.updateConnections(
                 tasks.size(), 0, InitialGenManager.done.get(), failures);
     }
 
@@ -73,7 +73,7 @@ final class InitialRouteBatch {
                         RoadGenerationService.InitialTaskResult.FAILED, null, profileFailures.get(key)));
             }
         }
-        InitialGenerationProgressTracker.updateRetryStates(0, 0);
+        SamplingTelemetry.updateRetryStates(0, 0);
         updateResolvedProgress();
         return new BatchGenerationResult(Map.copyOf(resolved), List.copyOf(generatedRoads));
     }

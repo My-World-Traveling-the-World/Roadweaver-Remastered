@@ -450,20 +450,13 @@ public final class RoadConstructionVolumePlanner {
             if (column == null) continue;
             int target = heights[columnIndex];
             int original = terrain[columnIndex];
-            int minY = Math.min(original, target - 1);
+            int minY = Math.min(original, target - 2);
             int maxY = Math.max(original - 1, target + clearHeight - 1);
             if (!visitor.visit(new ColumnVolume(index, Kind.ROAD,
                     column.getX(), column.getZ(), minY, maxY))) return false;
             if (!visitFallingCap(visitor, index, Kind.ROAD_FALLING_CAP,
                     column.getX(), column.getZ(), target, clearHeight)) return false;
         }
-        // 2026-11-15：路肩（SHOULDER）产出已删除。
-        // 施工端已关闭路肩扩展，规划侧保持相同路幅。
-        // `RoadConstructionSafety.gradeShoulders` 全仓无调用方，
-        // 而本类唯一消费方 `FinalRoadStructureValidator` 也把它排除
-        // （`isRoadBodyVolume` 里 `case SHOULDER -> false`）。
-        // 也就是说：每站白算两侧各 5 列的「水系查询 + 地形采样 + 体积产出」，
-        // 拿到下游立刻被丢掉。删掉零行为变化，省掉这部分采样预算。
         return true;
     }
 
@@ -631,15 +624,40 @@ public final class RoadConstructionVolumePlanner {
             }
         }
 
+        if (context.config().roadAppearance().forcedClearProtected() && context.config().bridge().sideClear() > 0) {
+            int radius = context.config().bridge().sideClear();
+            var occupied = new LongOpenHashSet();
+            for (int station = 0; station < segments.size(); station++) {
+                var stationLine = bridgeSegment.getLine(station);
+                var original = segments.get(station).positions();
+                for (var column : stationLine == null ? original : stationLine.mapRoadPositions(original)) {
+                    occupied.add(CoordKeys.blockXz(column));
+                }
+            }
+            var visited = new LongOpenHashSet();
+            for (var column : nextPositions) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    for (int dx = -radius; dx <= radius; dx++) {
+                        var side = column.offset(dx, 0, dz);
+                        long key = CoordKeys.blockXz(side);
+                        if (occupied.contains(key) || !visited.add(key)) continue;
+                        int projection = BridgeCrossSection.projection(side, previous, next);
+                        if (projection >= edgeRange[0] && projection <= edgeRange[1]) continue;
+                        if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_HEADROOM,
+                                side.getX(), side.getZ(), deckBlockY + 1, deckBlockY + clearHeight))) return false;
+                    }
+                }
+            }
+        }
         int pierMaxHeight = Math.max(0, context.config().bridgePierMaxHeight());
         int interval = Math.max(3, context.config().bridgePierInterval());
         int segmentIndex = Math.max(0, Math.min(segments.size() - 2, index));
         // 程序桥墩沿用原来的中心站责任，宽墩可能探到甲板外的列。
         if (!centerUsesTemplate && pierMaxHeight > 0 && segmentIndex % interval == 0) {
-            int pierWidth = context.watercourse().isWatercourse(middle.getX(), middle.getZ())
+            BlockPos pierCenter = line == null ? middle : line.mapRoadPosition(middle);
+            int pierWidth = context.watercourse().isWatercourse(pierCenter.getX(), pierCenter.getZ())
                     ? 1 : Math.max(1, context.config().bridgePierWidth());
             int half = Math.max(0, pierWidth - 1);
-            BlockPos pierCenter = line == null ? middle : line.mapRoadPosition(middle);
             for (int dx = -half; dx <= half; dx++) {
                 for (int dz = -half; dz <= half; dz++) {
                     int x = pierCenter.getX() + dx;

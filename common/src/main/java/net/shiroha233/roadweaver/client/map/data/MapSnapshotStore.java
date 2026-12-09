@@ -262,40 +262,12 @@ public final class MapSnapshotStore {
      * 连接表的 from/to 是否与某条手绘路线的相邻控制点对重合（只比 XZ）。</p>
      */
     private static boolean isPlayerRouteEndpoint(BlockPos pos) {
-        try {
-            var level = currentLevelOrNull();
-            if (level == null) {
-                return false;
+        for (var route : net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.get().allRoutes()) {
+            for (var point : route.points()) {
+                if (point.pos().getX() == pos.getX() && point.pos().getZ() == pos.getZ()) return true;
             }
-            for (var conn : net.shiroha233.roadweaver.persistence.files.StructureFileStorage
-                    .getStructureConnections(level)) {
-                if (conn == null || conn.from() == null || conn.to() == null) continue;
-                if (!sameXZ(conn.from(), pos) && !sameXZ(conn.to(), pos)) continue;
-                // 端点命中这条连接 —— 再看它是不是手绘的
-                if (net.shiroha233.roadweaver.route.RouteBuildRegistry
-                        .isPlayerRoute(level, conn)) {
-                    return true;
-                }
-            }
-        } catch (RuntimeException | LinkageError e) {
-            // 判定失败按"非手绘"处理（保守：宁可多显示一个标记，也不要漏掉真实结构）
         }
         return false;
-    }
-
-    private static boolean sameXZ(BlockPos a, BlockPos b) {
-        return a != null && b != null && a.getX() == b.getX() && a.getZ() == b.getZ();
-    }
-
-    /** 取当前服务端主世界（拿不到返回 null）。 */
-    private static net.minecraft.server.level.ServerLevel currentLevelOrNull() {
-        try {
-            var mc = net.minecraft.client.Minecraft.getInstance();
-            var server = mc.getSingleplayerServer();
-            return server == null ? null : server.overworld();
-        } catch (RuntimeException | LinkageError e) {
-            return null;
-        }
     }
 
     private void mergeRoads(List<List<BlockPos>> roads) {

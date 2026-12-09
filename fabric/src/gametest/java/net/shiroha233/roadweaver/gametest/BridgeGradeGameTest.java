@@ -21,7 +21,7 @@ import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 
 public final class BridgeGradeGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
@@ -44,10 +44,7 @@ public final class BridgeGradeGameTest implements FabricGameTest {
         for (var chunk : List.of(firstChunk, secondChunk)) {
             var context = net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner.newContext(
                     chunk, List.of(station), geometry, 1, i -> 0);
-            helper.assertTrue(net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner.processSegment(
-                    level, road, station, middle, middle.north(), middle.south(), 1,
-                    middle.getY(), middle.getY(), 0, net.minecraft.util.RandomSource.create(1), config,
-                    List.of(), new int[]{middle.getY()}, 0, context), "本区块程序桥施工应完成");
+            helper.assertTrue(net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner.processSegment(level, road, station, middle, middle.north(), middle.south(), 1, middle.getY(), 0, net.minecraft.util.RandomSource.create(1), config, List.of(), 0, context), "本区块程序桥施工应完成");
             if (chunk.equals(firstChunk)) helper.assertTrue(level.getBlockState(middle.offset(1, -2, 0)).isAir(),
                     "中心区块不得提前写入邻块桥墩");
         }

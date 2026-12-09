@@ -10,8 +10,8 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
-import net.shiroha233.roadweaver.postprocess.PathWidthRasterizer;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathWidthRasterizer;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -63,7 +63,7 @@ final class HeightDetourGeometryTest {
                     new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 64, false, 3, 1),
                     candidate -> true);
             assertNotNull(route, "已留绕行空间的普通洞内接坡应有实际候选，step=" + step);
-            var dense = net.shiroha233.roadweaver.postprocess.PathPostProcessor.densifyStationGaps(route, 1);
+            var dense = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.densifyStationGaps(route, 1);
             for (int i = 1; i < dense.size(); i++) {
                 assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 1).getY()) <= 1);
                 if (i >= 2) assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 2).getY()) <= 1,
@@ -82,7 +82,7 @@ final class HeightDetourGeometryTest {
             assertNotNull(route, "水平16格升8格已有半格铺面能力，粗网格不应要求额外折返，step=" + step);
             assertEquals(path.getFirst(), route.getFirst());
             assertEquals(path.getLast(), route.getLast());
-            var dense = net.shiroha233.roadweaver.postprocess.PathPostProcessor.densifyStationGaps(route, 1);
+            var dense = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.densifyStationGaps(route, 1);
             assertEquals(17, dense.size());
             for (int i = 1; i < dense.size(); i++) {
                 assertEquals(1, dense.get(i).getX() - dense.get(i - 1).getX());
@@ -250,7 +250,7 @@ final class HeightDetourGeometryTest {
     }
 
     private static void assertOrdinaryUnitGrade(List<BlockPos> route) {
-        var dense = net.shiroha233.roadweaver.postprocess.PathPostProcessor.densifyStationGaps(route, 1);
+        var dense = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.densifyStationGaps(route, 1);
         for (int i = 1; i < dense.size(); i++) {
             assertTrue(Math.abs(dense.get(i).getY() - dense.get(i - 1).getY()) <= 1);
             if (i >= 2) {

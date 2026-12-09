@@ -188,7 +188,7 @@ class RoadConstructionLedgerTest {
         Path abandonedFile = directory.resolve("abandoned-chunks-v3.txt");
         byte[] before = Files.readAllBytes(completedFile);
         // 即使完工台账可读，也不能让未知的拒建记录掩盖替换后的道路。
-        Files.writeString(abandonedFile, "schema=3\nentry=bad,7,100\n");
+        Files.createDirectory(abandonedFile);
         var degraded = RoadConstructionLedger.openWorld(directory);
         var reopenedChunks = new HashSet<Long>();
         assertFalse(degraded.revokeForReplacement(Map.of(chunk.toLong(), Set.of(100L)), reopenedChunks));

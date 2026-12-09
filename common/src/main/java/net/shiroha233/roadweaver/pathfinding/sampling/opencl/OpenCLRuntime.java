@@ -259,17 +259,29 @@ public final class OpenCLRuntime implements AutoCloseable {
 
     public static void closeAll() {
         synchronized (RUNTIME_LOCK) {
-            OpenCLCoarseHeightBatchSampler.clearCoarseLanePool();
-            OpenCLCoarseHeightBatchSampler.clearProgramCache();
+            RuntimeException failure = null;
+            try {
+                OpenCLCoarseHeightBatchSampler.clearCoarseLanePool();
+                OpenCLCoarseHeightBatchSampler.clearProgramCache();
+            } catch (RuntimeException cleanupFailure) {
+                failure = cleanupFailure;
+            }
             Set<OpenCLRuntime> uniqueRuntimes = new LinkedHashSet<>(RUNTIMES.values());
-            for (OpenCLRuntime runtime : uniqueRuntimes) {
-                runtime.closeSession();
+            uniqueRuntimes.addAll(EXTRA_RUNTIMES);
+            try {
+                for (OpenCLRuntime runtime : uniqueRuntimes) {
+                    try {
+                        runtime.closeSession();
+                    } catch (RuntimeException closeFailure) {
+                        if (failure == null) failure = closeFailure;
+                        else failure.addSuppressed(closeFailure);
+                    }
+                }
+            } finally {
+                EXTRA_RUNTIMES.clear();
+                RUNTIMES.clear();
             }
-            for (OpenCLRuntime runtime : EXTRA_RUNTIMES) {
-                if (!uniqueRuntimes.contains(runtime)) runtime.closeSession();
-            }
-            EXTRA_RUNTIMES.clear();
-            RUNTIMES.clear();
+            if (failure != null) throw failure;
         }
     }
 
@@ -286,13 +298,16 @@ public final class OpenCLRuntime implements AutoCloseable {
     }
 
     private void closeSession() {
-        if (failed.compareAndSet(false, true)) {
-            submissionGate.submit(OpenCLSubmissionPriority.MAINTENANCE, () -> {
-                session.close();
-                return null;
-            });
+        try {
+            if (failed.compareAndSet(false, true)) {
+                submissionGate.submit(OpenCLSubmissionPriority.MAINTENANCE, () -> {
+                    session.close();
+                    return null;
+                });
+            }
+        } finally {
+            submissionGate.close();
         }
-        submissionGate.close();
     }
 
 }

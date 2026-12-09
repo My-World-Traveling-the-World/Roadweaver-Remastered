@@ -167,6 +167,7 @@ public final class StructureInjector {
                     injectedCount++;
                 }
             } catch (Exception e) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(e);
                 failure.accept(item, e);
             }
         }
@@ -180,7 +181,12 @@ public final class StructureInjector {
 
     // 只有区块标记成功后才算永久丢弃；两条注入路径共用结算顺序以免口径走散。
     static void finishInjection(Runnable mark, String kind, ChunkPos chunkPos, int injectedCount, int droppedCount) {
-        mark.run();
+        try {
+            mark.run();
+        } catch (java.io.UncheckedIOException failure) {
+            LOGGER.warn("【结构注入待办结算暂时失败，保留待办供重试】 kind={} chunk={}", kind, chunkPos, failure);
+            return;
+        }
         if (droppedCount > 0) {
             DROPPED_PENDING.addAndGet(droppedCount);
             LOGGER.warn("【待注入结构已丢弃并标记处理，本项不会再重试】 " + "RoadWeaver dropped {} pending {}(s) in chunk [{}, {}]"

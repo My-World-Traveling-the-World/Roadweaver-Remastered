@@ -200,6 +200,11 @@ public final class PlannedPathCache {
 
         RouteProfileTendency.clear(connection);
         PlannedPathKey key = PlannedPathKey.of(connection);
+        discard(level, key);
+    }
+
+    /** 扩域重算可直接按本轮路径身份失效，覆盖本轮新发现的连接。 */
+    public static void discard(ServerLevel level, PlannedPathKey key) {
         synchronized (BY_LEVEL) {
             ConcurrentHashMap<PlannedPathKey, List<ReuseRange>> reuse = REUSE_BY_LEVEL.get(level);
             if (reuse != null) reuse.remove(key);
@@ -238,6 +243,11 @@ public final class PlannedPathCache {
         // 清除内存前有界等待持久化写入，保存已经完成的规划成果。
 
         awaitPendingWrites(5, TimeUnit.SECONDS);
+        synchronized (PlannedPathCache.class) {
+            if (WRITE_EXECUTOR != null) WRITE_EXECUTOR.shutdown();
+            WRITE_EXECUTOR = null;
+            WRITE_EXECUTOR_CAPACITY = 0;
+        }
         RouteProfileTendency.clearAll();
         net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry.clearAll();
         synchronized (BY_LEVEL) {
@@ -349,8 +359,7 @@ public final class PlannedPathCache {
         return List.copyOf(result);
     }
 
-    /* 同时匹配水平距离与记录高程，避免立交仅因XZ接近被误认为共用地面走廊。 */
-    /** 包内匹配端口供回归直接验证，避免依赖世界对象间接覆盖。 */
+    /** 同时匹配水平距离与记录高程，避免把仅XZ接近的立交当作共用地面走廊。 */
     static boolean[] sharedStations(List<BlockPos> primary,
                                     List<RoadSegmentPlacement> segments) {
         boolean[] shared = new boolean[segments.size()];

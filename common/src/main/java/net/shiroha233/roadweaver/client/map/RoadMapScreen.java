@@ -384,8 +384,10 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
                     .buildButtonBounds(TOOLBAR_X, tbY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT);
             if (mouseX >= bb[0] && mouseX <= bb[2] && mouseY >= bb[1] && mouseY <= bb[3]) {
                 // ★ UX-7（用户 2026-09-25「弹确认框」）：先弹确认框，
-                //   显示点数/长度/分段/将加载区块数/未探索警告，确认后才真提交。
-                showBuildConfirm();
+                //   显示点数/长度/分段/将加载区块数/未加载区块提示，确认后才真提交。
+                net.shiroha233.roadweaver.client.map.ui.RouteBuildConfirmScreen.request(
+                        this.minecraft, this, () -> routeEditor.state().route(),
+                        () -> routeEditor.state().submitForBuild());
                 return true;
             }
             // ★ 审计 R3-P2-8：新建 / 删除 / 重新编辑 三个按钮
@@ -787,61 +789,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         ClientNetBridge.requestDeleteConnection(a.getX(), a.getZ(), b.getX(), b.getZ());
     }
 
-    /**
-     * 弹出施工确认框（★ UX-7 / UX-1 / UX-3，用户 2026-09-25 要求「弹确认框」）。
-     *
-     * <p>统计口径（都从玩家看得懂的角度，不深挖内部结构）：</p>
-     * <ul>
-     *   <li><b>控制点 / 长度</b>：路线自身</li>
-     *   <li><b>分段</b>：按每段的 kind 分类计数（路/桥/隧道）</li>
-     *   <li><b>将加载区块</b>：按控制点与相邻点连线覆盖的区块<b>近似</b>统计
-     *       （精确值由服务端 {@code RouteChunkPreloader} 在真正预加载时算）</li>
-     *   <li><b>未探索</b>：这些区块里当前不在内存中的数量 —— 会触发生成，慢</li>
-     * </ul>
-     */
-    private void showBuildConfirm() {
-        var route = routeEditor.state().route();
-        if (route == null || route.pointCount() < 2) {
-            // 点数不够时不弹框，直接走原逻辑（它会给出「无可施工分段」提示）
-            routeEditor.state().submitForBuild();
-            return;
-        }
-        var estimate = MapRoutePreloadEstimator.estimate(route.points());
-        int n = estimate.segments();
-        int road = estimate.roads();
-        int bridge = estimate.bridges();
-        int tunnel = estimate.tunnels();
-        double length = estimate.lengthBlocks();
-        java.util.Set<Long> expanded = estimate.chunkKeys();
-        // 未探索：当前不在内存里的数量（会触发生成，慢）
-        int unexplored = 0;
-        var server = this.minecraft == null ? null : this.minecraft.getSingleplayerServer();
-        var level = server == null ? null : server.overworld();
-        if (level != null) {
-            for (long key : expanded) {
-                try {
-                    if (level.getChunkSource().getChunkNow(
-                            net.minecraft.world.level.ChunkPos.getX(key),
-                            net.minecraft.world.level.ChunkPos.getZ(key)) == null) {
-                        unexplored++;
-                    }
-                } catch (RuntimeException | LinkageError ignored) {
-                    // 查不到就当已加载，避免警告误导
-                }
-            }
-        }
 
-        var lines = net.shiroha233.roadweaver.client.map.ui.RouteBuildConfirmScreen.describe(
-                n, road, bridge, tunnel, length, expanded.size(), unexplored);
-        // 传 null 作为 parent 也可以，但传自己更稳（取消后回到地图）
-        this.minecraft.setScreen(
-                new net.shiroha233.roadweaver.client.map.ui.RouteBuildConfirmScreen(
-                        this, lines, confirmed -> {
-                            if (confirmed) {
-                                routeEditor.state().submitForBuild();
-                            }
-                        }));
-    }
 
     /**
      * 重试预加载失败的区块（★ UX-5 的「重试铺设」按钮）。
@@ -855,7 +803,8 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     }
 
     @Override
-    public void onCenterToPlayer() {        if (this.minecraft == null || this.minecraft.player == null) return;
+    public void onCenterToPlayer() {
+        if (this.minecraft == null || this.minecraft.player == null) return;
         int contentW = mapW;
         int contentH = mapH;
         view.calibrateInitialToPlayer(this.minecraft, contentW, contentH, MapTheme.GRID_TARGET_PX);

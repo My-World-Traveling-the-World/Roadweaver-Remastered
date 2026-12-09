@@ -12,7 +12,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.generation.ConnectionDeletionService;
 import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
@@ -45,7 +45,7 @@ final class RoadStructureFinalizer {
         RoadData beforeStructureDetour = rd;
         for (int structureAttempt = 0; structureAttempt <= 3; structureAttempt++) {
             structureValidation = FinalRoadStructureValidator.validate(level, connection, rd, cache, streams);
-            InitialGenerationProgressTracker.advanceCurrentRoadTask(940, "road_structure_validation");
+            SamplingTelemetry.advanceCurrentRoadTask(940, "road_structure_validation");
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (structureValidation.safe()) break;
             FinalRoadStructureValidator.Collision collision = structureValidation.collision();

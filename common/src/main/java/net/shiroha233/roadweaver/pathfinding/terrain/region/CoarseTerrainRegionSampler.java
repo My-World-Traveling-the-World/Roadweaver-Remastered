@@ -18,7 +18,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
@@ -36,6 +35,7 @@ public final class CoarseTerrainRegionSampler {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final AtomicReference<ThreadPoolExecutor> TILE_EXECUTOR = new AtomicReference<>();
+    private static final java.util.Set<Future<?>> ACTIVE_LOADS = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final AtomicLong TILE_THREAD_SEQ = new AtomicLong(1L);
     private static final AtomicLong REGION_LOG_SEQ = new AtomicLong();
     private static final AtomicInteger LAST_PARALLELISM_LOGGED = new AtomicInteger(-1);
@@ -315,7 +315,8 @@ public final class CoarseTerrainRegionSampler {
                                                                                    int parallelism,
                                                                                    CoarseTerrainSamplingProgress progress) {
         HashMap<CoarseTerrainTileKey, CoarseTerrainTile> out = new HashMap<>();
-        ExecutorCompletionService<TileLoadResult> completion = new ExecutorCompletionService<>(tileExecutor(parallelism));
+        java.util.concurrent.BlockingQueue<Future<TileLoadResult>> completion = new LinkedBlockingQueue<>();
+        var workers = tileExecutor(parallelism);
 
         int submitted = 0;
         int completed = 0;
@@ -327,7 +328,7 @@ public final class CoarseTerrainRegionSampler {
             while (submitted < window) {
                 RuntimeLoadPolicy.beforeBackgroundUnit(initialGeneration);
                 TaskFailures.throwIfInterrupted();
-                pending.add(submitLoad(completion, level, keys.get(submitted++), initialGeneration));
+                pending.add(submitLoad(completion, workers, level, keys.get(submitted++), initialGeneration));
             }
             while (completed < keys.size()) {
                 TaskFailures.throwIfInterrupted();
@@ -341,7 +342,7 @@ public final class CoarseTerrainRegionSampler {
                 if (submitted < keys.size()) {
                     RuntimeLoadPolicy.beforeBackgroundUnit(initialGeneration);
                     TaskFailures.throwIfInterrupted();
-                    pending.add(submitLoad(completion, level, keys.get(submitted++), initialGeneration));
+                    pending.add(submitLoad(completion, workers, level, keys.get(submitted++), initialGeneration));
                 }
             }
             return out;
@@ -352,16 +353,24 @@ public final class CoarseTerrainRegionSampler {
             TaskFailures.rethrowIfCancelledOrFatal(failed);
             throw new IllegalStateException("粗采样区域中的瓦片加载失败", TaskFailures.unwrap(failed));
         } finally {
-            for (var future : pending) if (!future.isDone()) future.cancel(true);
+            for (var future : pending) {
+                if (!future.isDone()) future.cancel(true);
+                ACTIVE_LOADS.remove(future);
+            }
         }
     }
 
-    private static Future<TileLoadResult> submitLoad(ExecutorCompletionService<TileLoadResult> completion,
+    private static synchronized Future<TileLoadResult> submitLoad(java.util.concurrent.BlockingQueue<Future<TileLoadResult>> completion,
+                                   ThreadPoolExecutor workers,
                                    ServerLevel level,
                                    CoarseTerrainTileKey key,
                                    boolean initialGeneration) {
-        return completion.submit(() -> {
-            boolean acquired = RuntimeLoadPolicy.acquireCoarseUnit(initialGeneration);
+        if (net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping()) {
+            throw new java.util.concurrent.RejectedExecutionException("道路瓦片采样池正在停止");
+        }
+        var originRole = ThreadPoolManager.currentTaskRole();
+        var submitted = new java.util.concurrent.FutureTask<TileLoadResult>(() -> {
+            boolean acquired = RuntimeLoadPolicy.acquireCoarseUnit(initialGeneration, () -> false, originRole);
             if (!acquired) return new TileLoadResult(key, null);
             try {
                 TaskFailures.throwIfInterrupted();
@@ -369,7 +378,20 @@ public final class CoarseTerrainRegionSampler {
             } finally {
                 RuntimeLoadPolicy.releaseCoarseUnit(initialGeneration);
             }
-        });
+        }) {
+            @Override protected void done() {
+                ACTIVE_LOADS.remove(this);
+                completion.add(this);
+            }
+        };
+        ACTIVE_LOADS.add(submitted);
+        try {
+            workers.execute(submitted);
+        } catch (RuntimeException | Error rejected) {
+            submitted.cancel(false);
+            throw rejected;
+        }
+        return submitted;
     }
 
     private static int resolveTileLoadParallelism(int tileCount) {
@@ -408,7 +430,22 @@ public final class CoarseTerrainRegionSampler {
         return Math.max(1, Math.min(tileCount, capped));
     }
 
+    /** 停服时取消未执行瓦片并释放独立采样池，下次世界重新创建。 */
+    public static synchronized void shutdown() {
+        ACTIVE_LOADS.forEach(future -> future.cancel(true));
+        ACTIVE_LOADS.clear();
+        var previous = TILE_EXECUTOR.getAndSet(null);
+        if (previous != null) {
+            for (var task : previous.shutdownNow()) {
+                if (task instanceof Future<?> future) future.cancel(false);
+            }
+        }
+    }
+
     private static ThreadPoolExecutor tileExecutor(int parallelism) {
+        if (net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping()) {
+            throw new java.util.concurrent.RejectedExecutionException("道路瓦片采样池正在停止");
+        }
         int threads = Math.max(1, Math.min(RoadConstants.COARSE_REGION_PARALLEL_MAX_THREADS, parallelism));
         ThreadPoolExecutor current = TILE_EXECUTOR.get();
         if (current != null && !current.isShutdown()) {
@@ -416,6 +453,9 @@ public final class CoarseTerrainRegionSampler {
             return current;
         }
         synchronized (CoarseTerrainRegionSampler.class) {
+            if (net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping()) {
+                throw new java.util.concurrent.RejectedExecutionException("道路瓦片采样池正在停止");
+            }
             current = TILE_EXECUTOR.get();
             if (current != null && !current.isShutdown()) {
                 resizeExecutor(current, threads);

@@ -25,45 +25,13 @@ public final class ProfileDpSource {
     private ProfileDpSource() {
     }
 
-    /*
-     * 硬契约：DP 必须无条件遵守的三件事。
-     *
-     * <h2>为什么这三条必须是「约束」而不是「代价」</h2>
-     * <p>它们都来自旧版 {@code computeTargetY} 里已经存在的硬契约，
-     * 玩家能直接看到违反的后果：</p>
-     *
-     * <table>
-     *   <tr><th>契约</th><th>违反的后果</th></tr>
-     *   <tr><td>{@code pin} 结构边界锁定（村庄 / 出生点 / 命名结构端点）</td>
-     *       <td>路的入口悬在屋顶上方或埋进地里 —— 玩家一眼就看出来</td></tr>
-     *   <tr><td>{@code pin} 未知端点共享高度</td>
-     *       <td>从两个方向来的路在同一结构口落成两个不同高度，接缝处出现台阶</td></tr>
-     *   <tr><td>{@code mustBeCovered} 隧道覆土</td>
-     *       <td>隧道顶离地表太近，挖穿成露天沟</td></tr>
-     * </table>
-     *
-     * <p>把它们做成代价项是错的 —— 代价可以被"更划算的方案"打败，
-     * 而这三条没有"更划算"的余地。</p>
-     *
-     * 锁高是否存在由独立标记决定，地下道路的负高度与地表高度同样有效。
-     * @param mustBeCovered  每站是否必须保持覆土（隧道段）；{@code null} 表示没有
-     * @param minCover       覆土最小厚度（格）
-     */
     /**
-     * 求解约束。
-     *
-     * @param pin            每站强制高度，仅在对应标记为真时读取
-     * @param mustBeCovered  每站是否必须有覆土（隧道）
-     * @param minCover       覆土下限
-     * @param deckFloor      每站<b>桥面高度下界</b>（{@code Integer.MIN_VALUE} = 无下界）。
-     *                       <p>这是「重构」而不是「补丁」的关键：旧版是
-     *                       {@code computeTargetY} 算完之后再用 {@code applyFixedRange}
-     *                       把桥面抬到水位以上；新版把这个下界<b>作为 DP 的搜索约束</b>
-     *                       喂进去，DP 在满足坡度的前提下自己找最优。</p>
-     *                       <p>下界由 {@code RoadConstructionSafety.bridgeDeckSurfaceY}
-     *                       算出（逐站查最高水位，并向两侧 {@code WATERCOURSE_HALF_WIDTH}
-     *                       取样取最高，再加 {@code bridgeDeckClearance}）。</p>
-     * @param pinnedStations 每站锁高标记；负 Y（含 -1）也可锁定
+     * 求解必须同时满足端点锁高、隧道覆土和桥面下界，数组按施工站对齐。
+     * @param pin 每站强制高度，仅在对应锁高标记为真时读取
+     * @param mustBeCovered 每站是否必须保留覆土，空值表示没有覆土约束
+     * @param minCover 最小覆土厚度
+     * @param deckFloor 每站桥面高度下界，Integer.MIN_VALUE表示没有下界
+     * @param pinnedStations 每站锁高标记，支持负高度
      */
     public record Constraints(int[] pin, boolean[] mustBeCovered, int minCover, int[] deckFloor,
                               boolean[] pinnedStations) {

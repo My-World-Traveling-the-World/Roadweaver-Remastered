@@ -146,141 +146,70 @@ final class DensityGraphReflection {
         return null;
     }
 
-    private static String[] aliases(Object owner, String name) {
-        String ownerName = owner.getClass().getName();
-        return switch (ownerName) {
-            case "net.minecraft.world.level.levelgen.DensityFunctions$HolderHolder" -> switch (name) {
-                case "function" -> new String[]{"f_208636_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$Constant" -> switch (name) {
-                case "value" -> new String[]{"f_208607_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$BlendDensity" -> switch (name) {
-                case "input" -> new String[]{"f_208546_", "m_207189_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$Ap2" -> switch (name) {
-                case "type" -> new String[]{"f_208397_", "m_207119_"};
-                case "argument1" -> new String[]{"f_208398_", "m_207185_"};
-                case "argument2" -> new String[]{"f_208399_", "m_207190_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$MulOrAdd" -> switch (name) {
-                case "specificType" -> new String[]{"f_208746_"};
-                case "input" -> new String[]{"f_208747_", "m_207305_"};
-                case "argument" -> new String[]{"f_208750_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$Clamp" -> switch (name) {
-                case "input" -> new String[]{"f_208584_", "m_207305_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$Mapped" -> switch (name) {
-                case "type" -> new String[]{"f_208654_"};
-                case "input" -> new String[]{"f_208655_", "m_207305_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$YClampedGradient" -> switch (name) {
-                case "fromY" -> new String[]{"f_208481_"};
-                case "toY" -> new String[]{"f_208482_"};
-                case "fromValue" -> new String[]{"f_208483_"};
-                case "toValue" -> new String[]{"f_208484_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$RangeChoice" -> switch (name) {
-                case "input" -> new String[]{"f_208823_"};
-                case "minInclusive" -> new String[]{"f_208824_"};
-                case "maxExclusive" -> new String[]{"f_208825_"};
-                case "whenInRange" -> new String[]{"f_208826_"};
-                case "whenOutOfRange" -> new String[]{"f_208827_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$Marker" -> switch (name) {
-                case "wrapped" -> new String[]{"f_208706_", "m_207056_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$Noise" -> switch (name) {
-                case "noise" -> new String[]{"f_208787_"};
-                case "xzScale" -> new String[]{"f_208788_"};
-                case "yScale" -> new String[]{"f_208789_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$ShiftedNoise" -> switch (name) {
-                case "shiftX" -> new String[]{"f_208924_"};
-                case "shiftY" -> new String[]{"f_208925_"};
-                case "shiftZ" -> new String[]{"f_208926_"};
-                case "xzScale" -> new String[]{"f_208927_"};
-                case "yScale" -> new String[]{"f_208928_"};
-                case "noise" -> new String[]{"f_208930_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$ShiftA" -> switch (name) {
-                case "offsetNoise" -> new String[]{"f_208877_", "m_214040_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$ShiftB" -> switch (name) {
-                case "offsetNoise" -> new String[]{"f_208897_", "m_214040_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$Shift" -> switch (name) {
-                case "offsetNoise" -> new String[]{"f_208857_", "m_214040_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$WeirdScaledSampler" -> switch (name) {
-                case "input" -> new String[]{"f_208425_", "m_207189_"};
-                case "noise" -> new String[]{"f_208427_"};
-                case "rarityValueMapper" -> new String[]{"f_208428_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$Spline" -> switch (name) {
-                case "spline" -> new String[]{"f_211702_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunctions$Spline$Coordinate" -> switch (name) {
-                case "function" -> new String[]{"f_224122_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.DensityFunction$NoiseHolder" -> switch (name) {
-                case "noise" -> new String[]{"f_223998_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.synth.NormalNoise" -> switch (name) {
-                case "valueFactor" -> new String[]{"f_75373_"};
-                case "first" -> new String[]{"f_75374_"};
-                case "second" -> new String[]{"f_75375_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.synth.PerlinNoise" -> switch (name) {
-                case "noiseLevels" -> new String[]{"f_75390_"};
-                case "amplitudes" -> new String[]{"f_75391_"};
-                case "lowestFreqInputFactor" -> new String[]{"f_75393_"};
-                case "lowestFreqValueFactor" -> new String[]{"f_75392_"};
-                case "firstOctave" -> new String[]{"f_192867_"};
-                case "maxValue" -> new String[]{"f_210641_"};
-                default -> empty();
-            };
-            case "net.minecraft.world.level.levelgen.synth.ImprovedNoise" -> switch (name) {
-                case "p" -> new String[]{"f_75324_"};
-                default -> empty();
-            };
-            case "net.minecraft.util.CubicSpline$Constant" -> switch (name) {
-                case "value" -> new String[]{"f_184308_"};
-                default -> empty();
-            };
-            case "net.minecraft.util.CubicSpline$Multipoint" -> switch (name) {
-                case "coordinate" -> new String[]{"f_184319_"};
-                case "locations" -> new String[]{"f_184320_"};
-                case "values" -> new String[]{"f_184321_"};
-                case "derivatives" -> new String[]{"f_184322_"};
-                default -> empty();
-            };
-            default -> empty();
-        };
-    }
+    /** Minecraft 1.21.1 Loom official/intermediary/named映射中的字段与无参访问器。 */
+    private static final java.util.Map<String, String[]> FABRIC_ALIASES = java.util.Map.ofEntries(
+            java.util.Map.entry("net.minecraft.class_3537#amplitudes", new String[]{"field_26445","method_38478"}),
+            java.util.Map.entry("net.minecraft.class_3537#firstOctave", new String[]{"field_34758","method_38477"}),
+            java.util.Map.entry("net.minecraft.class_3537#lowestFreqInputFactor", new String[]{"field_20660"}),
+            java.util.Map.entry("net.minecraft.class_3537#lowestFreqValueFactor", new String[]{"field_20659"}),
+            java.util.Map.entry("net.minecraft.class_3537#maxValue", new String[]{"field_36632","method_40555"}),
+            java.util.Map.entry("net.minecraft.class_3537#noiseLevels", new String[]{"field_15744"}),
+            java.util.Map.entry("net.minecraft.class_3756#p", new String[]{"field_16590"}),
+            java.util.Map.entry("net.minecraft.class_5216#first", new String[]{"field_24176"}),
+            java.util.Map.entry("net.minecraft.class_5216#second", new String[]{"field_24177"}),
+            java.util.Map.entry("net.minecraft.class_5216#valueFactor", new String[]{"field_24175"}),
+            java.util.Map.entry("net.minecraft.class_6492$class_6494#value", new String[]{"comp_228"}),
+            java.util.Map.entry("net.minecraft.class_6492$class_6738#coordinate", new String[]{"comp_229"}),
+            java.util.Map.entry("net.minecraft.class_6492$class_6738#derivatives", new String[]{"comp_232"}),
+            java.util.Map.entry("net.minecraft.class_6492$class_6738#locations", new String[]{"comp_230"}),
+            java.util.Map.entry("net.minecraft.class_6492$class_6738#values", new String[]{"comp_231"}),
+            java.util.Map.entry("net.minecraft.class_6910$class_7270#noise", new String[]{"comp_663"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6917#argument1", new String[]{"comp_375"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6917#argument2", new String[]{"comp_376"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6917#type", new String[]{"comp_374"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6920#input", new String[]{"comp_379"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6922#input", new String[]{"comp_380"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6923#value", new String[]{"comp_381"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6924#islandNoise", new String[]{"field_36554"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6925#input", new String[]{"comp_380"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6925#type", new String[]{"comp_382"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6927#wrapped", new String[]{"comp_469"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6929#argument", new String[]{"comp_386"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6929#input", new String[]{"comp_380"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6929#specificType", new String[]{"comp_385"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6931#noise", new String[]{"comp_387"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6931#xzScale", new String[]{"comp_388"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6931#yScale", new String[]{"comp_389"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6933#input", new String[]{"comp_390"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6933#maxExclusive", new String[]{"comp_392"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6933#minInclusive", new String[]{"comp_391"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6933#whenInRange", new String[]{"comp_393"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6933#whenOutOfRange", new String[]{"comp_394"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6934#offsetNoise", new String[]{"comp_395"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6937#offsetNoise", new String[]{"comp_395"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6938#offsetNoise", new String[]{"comp_395"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6940#noise", new String[]{"comp_664"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6940#shiftX", new String[]{"comp_396"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6940#shiftY", new String[]{"comp_397"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6940#shiftZ", new String[]{"comp_398"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6940#xzScale", new String[]{"comp_399"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6940#yScale", new String[]{"comp_400"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6944#input", new String[]{"comp_379"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6944#noise", new String[]{"comp_665"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6944#rarityValueMapper", new String[]{"comp_408"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6945#fromValue", new String[]{"comp_412"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6945#fromY", new String[]{"comp_410"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6945#toValue", new String[]{"comp_413"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_6945#toY", new String[]{"comp_411"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_7051#function", new String[]{"comp_468"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_7076#spline", new String[]{"comp_526"}),
+            java.util.Map.entry("net.minecraft.class_6916$class_7076$class_7135#function", new String[]{"comp_536"}));
 
-    private static String[] empty() {
+    private static String[] aliases(Object owner, String name) {
+        for (Class<?> type = owner.getClass(); type != null; type = type.getSuperclass()) {
+            String[] names = FABRIC_ALIASES.get(type.getName() + "#" + name);
+            if (names != null) return names;
+        }
         return new String[0];
     }
 

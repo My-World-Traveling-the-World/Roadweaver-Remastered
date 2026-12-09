@@ -2,9 +2,6 @@
 package net.shiroha233.roadweaver.compat;
 
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -12,11 +9,6 @@ import java.util.function.Supplier;
 public final class RoadStartupGate {
     private static final java.util.Set<CompletableFuture<Void>> PENDING =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
-    private static final ScheduledExecutorService POLLER = Executors.newSingleThreadScheduledExecutor(task -> {
-        Thread thread = new Thread(task, "roadweaver-startup-gate");
-        thread.setDaemon(true);
-        return thread;
-    });
 
     @FunctionalInterface
     interface Scheduler { void schedule(Runnable task, long delayMillis); }
@@ -46,12 +38,13 @@ public final class RoadStartupGate {
     /** 停服撤销道路自己的等待，旧河流通知不能在退出后启动本次道路。 */
     public static void cancelPending() {
         for (CompletableFuture<Void> pending : PENDING) pending.cancel(false);
+        PrewarmPollScheduler.shutdown();
     }
 
     public static CompletableFuture<Void> await(BooleanSupplier riversReady, BooleanSupplier wallReady,
                                                  Supplier<CompletableFuture<Void>> awaitWall) {
         return await(riversReady, wallReady, awaitWall,
-                (task, delay) -> POLLER.schedule(task, delay, TimeUnit.MILLISECONDS));
+                PrewarmPollScheduler::schedule);
     }
 
     static CompletableFuture<Void> await(BooleanSupplier riversReady, BooleanSupplier wallReady,

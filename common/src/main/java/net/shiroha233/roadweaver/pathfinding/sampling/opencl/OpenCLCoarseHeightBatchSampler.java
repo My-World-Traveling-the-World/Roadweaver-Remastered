@@ -1,7 +1,7 @@
 /* 文件职责：使用 OpenCL 执行粗高度批量采样并提供逐程序校验与 CPU 回退。 */
 package net.shiroha233.roadweaver.pathfinding.sampling.opencl;
 
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
@@ -25,7 +25,6 @@ import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * OpenCL 粗高度批量采样器。
@@ -36,15 +35,11 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
     private static final AtomicBoolean KERNEL_LOGGED = new AtomicBoolean();
     private static final AtomicBoolean DISABLED_FALLBACK_LOGGED = new AtomicBoolean();
     private static final AtomicBoolean RETRYABLE_COMPILE_LOGGED = new AtomicBoolean();
-    private static final AtomicBoolean RUNTIME_SLICING_LOGGED = new AtomicBoolean();
     /** 0.8.340：单批 scratch 超预算转为 CPU 的日志闸（只详细记一次，避免刷屏）。 */
     private static final AtomicBoolean BUDGET_DIVERT_LOGGED = new AtomicBoolean();
     private static final Object COARSE_LANE_LOCK = new Object();
     private static final List<OpenCLRuntime> COARSE_LANE_RUNTIMES = new ArrayList<>();
     private static final AtomicInteger NEXT_COARSE_LANE = new AtomicInteger();
-    private static final AtomicLong INITIAL_GPU_REQUESTS = new AtomicLong();
-    private static final AtomicLong INITIAL_GPU_SAMPLES = new AtomicLong();
-    private static final int RUNTIME_MAX_OPENCL_SAMPLES = 128;
     private static volatile OpenCLSessionValidation sessionValidation = new OpenCLSessionValidation();
     private static final Object PROGRAM_CACHE_LOCK = new Object();
     private static final IdentityHashMap<Object, CachedDensityProgram> PROGRAM_CACHE = new IdentityHashMap<>();
@@ -97,7 +92,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
                     runtime,
                     graph.cachedProgram(),
                     getNoiseSettings(level));
-            InitialGenerationProgressTracker.setBackend("OPENCL", runtime.deviceName(), null);
+            SamplingTelemetry.setBackend("OPENCL", runtime.deviceName(), null);
             if (ENABLED_LOGGED.compareAndSet(false, true)) {
                 LOGGER.info("OpenCL 粗采样已启用 preference={} nodes={} normalNoises={} splines={}",
                         runtime.devicePreference(),
@@ -168,35 +163,29 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
             return null;
         }
         if (OpenCLWorldSupport.isUnsupported()) {
-            InitialGenerationProgressTracker.setBackend("CPU", "CPU",
+            SamplingTelemetry.setBackend("CPU", "CPU",
                     OpenCLWorldSupport.unsupportedReason());
-            return fallback().sampleHeights(request);
+            return sampleCpu(request);
         }
         if (program.isEmpty()) {
-            InitialGenerationProgressTracker.setBackend("CPU", "CPU", "opencl_program_empty");
-            return fallback().sampleHeights(request);
+            SamplingTelemetry.setBackend("CPU", "CPU", "opencl_program_empty");
+            return sampleCpu(request);
         }
         if (!OpenCLAvailability.isAvailable()) {
             if (DISABLED_FALLBACK_LOGGED.compareAndSet(false, true)) {
                 LOGGER.info("OpenCL 粗采样已禁用，当前请求直接使用 CPU: {}", OpenCLAvailability.disabledReason());
             }
-            InitialGenerationProgressTracker.setBackend("CPU", "CPU", OpenCLAvailability.disabledReason());
-            return fallback().sampleHeights(request);
-        }
-        boolean initialGeneration = InitialGenManager.isActive()
-                || RuntimeLoadPolicy.isChunkyPreflightActive();
-        if (initialGeneration) {
-            // 开局采样分布于独立OpenCL会话，保持各通道独立并发。
-
-            INITIAL_GPU_REQUESTS.incrementAndGet();
-            INITIAL_GPU_SAMPLES.addAndGet(request.sampleCount());
+            SamplingTelemetry.setBackend("CPU", "CPU", OpenCLAvailability.disabledReason());
+            return sampleCpu(request);
         }
         long startedAt = System.currentTimeMillis();
+        boolean[] cpuFallback = {false};
+        activeCpuFallback.set(cpuFallback);
         try {
             boolean fullValidation = shouldValidateSamples();
             int[] heights = sessionValidation.sample(fullValidation,
                     () -> OpenCLWorldSupport.isUnsupported()
-                            ? fallback().sampleHeights(request) : sampleHeightsOpenCL(request), actual -> {
+                            ? sampleCpu(request) : sampleHeightsOpenCL(request), actual -> {
                     ValidationResult validation = fullValidation
                             ? validateFullRequest(request, actual)
                             : validateSessionSpotCheck(request, actual);
@@ -206,8 +195,8 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
                         if (OpenCLWorldSupport.markUnsupported(reason)) {
                             LOGGER.info("【GPU粗采样校验失败，转用CPU】 " + "OpenCL coarse sampling validation failed; falling back to CPU: {}", mismatch);
                         }
-                        InitialGenerationProgressTracker.setBackend("CPU", "CPU", mismatch);
-                        return fallback().sampleHeights(request);
+                        SamplingTelemetry.setBackend("CPU", "CPU", mismatch);
+                        return sampleCpu(request);
                     }
                     if (!fullValidation) {
                         LOGGER.info("【GPU粗采样会话抽查通过】 " + "OpenCL coarse sampling session spot check passed: samples={} checked={}",
@@ -215,6 +204,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
                     }
                     return actual;
             });
+            if (cpuFallback[0]) return heights;
             if (KERNEL_LOGGED.compareAndSet(false, true)) {
                 long scratchBytes = Math.multiplyExact(
                         Math.multiplyExact((long) request.sampleCount(), (long) Math.max(1, program.nodes().size())),
@@ -224,14 +214,16 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
                         program.nodes().size(),
                         scratchBytes / (1024L * 1024L));
             }
-            InitialGenerationProgressTracker.recordSampleBatch("OPENCL", request.sampleCount(),
+            SamplingTelemetry.recordSampleBatch("OPENCL", request.sampleCount(),
                     System.currentTimeMillis() - startedAt, runtime.deviceName(), null);
             return heights;
         } catch (Throwable t) {
             TaskFailures.rethrowIfCancelledOrFatal(t);
             OpenCLAvailability.disable("OpenCL kernel 执行失败", t);
-            InitialGenerationProgressTracker.setBackend("CPU", "CPU", OpenCLAvailability.disabledReason());
-            return fallback().sampleHeights(request);
+            SamplingTelemetry.setBackend("CPU", "CPU", OpenCLAvailability.disabledReason());
+            return sampleCpu(request);
+        } finally {
+            activeCpuFallback.remove();
         }
     }
 
@@ -298,6 +290,14 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         }
     }
 
+    private final ThreadLocal<boolean[]> activeCpuFallback = new ThreadLocal<>();
+
+    private int[] sampleCpu(CoarseHeightBatchRequest request) {
+        var marker = activeCpuFallback.get();
+        if (marker != null) marker[0] = true;
+        return fallback().sampleHeights(request);
+    }
+
     private CpuCoarseHeightBatchSampler fallback() {
         if (fallback == null) {
             fallback = CpuCoarseHeightBatchSampler.create(level);
@@ -314,7 +314,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         if (runtimePhase && permit == null) {
             // 空许可表示会话已不可用；正常配额压力在上方等待可用资源。
 
-            return fallback().sampleHeights(request);
+            return sampleCpu(request);
         }
         try {
             return runtime.submit(OpenCLSubmissionPriority.COARSE,
@@ -358,8 +358,8 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
                         requiredScratchBytes / (1024L * 1024L), budget / (1024L * 1024L),
                         request.sampleCount());
             }
-            InitialGenerationProgressTracker.setBackend("CPU", "CPU", "gpu_budget_exceeded");
-            return fallback().sampleHeights(request);
+            SamplingTelemetry.setBackend("CPU", "CPU", "gpu_budget_exceeded");
+            return sampleCpu(request);
         }
         OpenCLDensityProgramBuffers staticBuffers = cachedProgram.buffers(runtime);
         OpenCLCoarseWorkspace.BatchBuffers batchBuffers = cachedProgram.workspace(runtime).prepare(
@@ -408,7 +408,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
     }
 
     private ValidationResult validateFullRequest(CoarseHeightBatchRequest request, int[] actual) {
-        int[] expected = fallback().sampleHeights(request);
+        int[] expected = fallback().sampleHeightsForValidation(request);
         if (expected == null || actual == null) {
             return ValidationResult.failed("cpu or gpu result was null", 0);
         }
@@ -462,22 +462,6 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         return "length cpu=" + expected.length + " gpu=" + actual.length;
     }
 
-    private static String heightSummary(int[] expected, int[] actual) {
-        return "cpuRange=" + range(expected) + " gpuRange=" + range(actual);
-    }
-
-    private static String range(int[] values) {
-        if (values == null || values.length == 0) {
-            return "empty";
-        }
-        int min = Integer.MAX_VALUE;
-        int max = Integer.MIN_VALUE;
-        for (int value : values) {
-            min = Math.min(min, value);
-            max = Math.max(max, value);
-        }
-        return min + ".." + max;
-    }
 
     private static NoiseSettings getNoiseSettings(ServerLevel level) {
         var generator = level.getChunkSource().getGenerator();

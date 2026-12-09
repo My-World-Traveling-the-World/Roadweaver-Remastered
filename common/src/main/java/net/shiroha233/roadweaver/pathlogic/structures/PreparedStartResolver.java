@@ -13,7 +13,7 @@ import net.minecraft.util.Unit;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.levelgen.structure.StructureSet;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.runtime.NonBlockingChunkFutureAccess;
@@ -80,7 +80,7 @@ public final class PreparedStartResolver {
             if (cached != null) {
                 StructureAvoidanceDiagnostics.PREPARED_CACHE_HITS.incrementAndGet();
                 resolvedStarts.put(start, cached);
-                if (trackInitialProgress) InitialGenerationProgressTracker.recordPlanningStartDone(cached.isEmpty());
+                if (trackInitialProgress) SamplingTelemetry.recordPlanningStartDone(cached.isEmpty());
             } else {
                 unresolved.add(start);
             }
@@ -97,7 +97,7 @@ public final class PreparedStartResolver {
                 level, unresolved, trackInitialProgress, resolvedStarts, resolutionRole, batchWindow, timing);
         var result = new CompletableFuture<Map<PreparedStartKey, List<OwnedStructureBox>>>();
         window.whenComplete((ignored, failure) -> {
-            if (trackInitialProgress) InitialGenerationProgressTracker.setPlanningActiveWorkers(0);
+            if (trackInitialProgress) SamplingTelemetry.setPlanningActiveWorkers(0);
             if (failure == null) result.complete(Map.copyOf(resolvedStarts));
             else result.completeExceptionally(failure);
         });
@@ -143,7 +143,7 @@ public final class PreparedStartResolver {
                             resolutionRole == ThreadPoolManager.TaskRole.INITIAL
                                     ? ThreadPoolManager.startupNativeStructureThreadCapacity()
                                     : ThreadPoolManager.maxRuntimeStructureThreads());
-                    InitialGenerationProgressTracker.setPlanningActiveWorkers(
+                    SamplingTelemetry.setPlanningActiveWorkers(
                             Math.min(starts.size(), estimatedActiveThreads));
                 }
             }
@@ -166,7 +166,7 @@ public final class PreparedStartResolver {
                                             resolutionRole == ThreadPoolManager.TaskRole.INITIAL
                                                     ? ThreadPoolManager.startupNativeStructureThreadCapacity()
                                                     : ThreadPoolManager.maxRuntimeStructureThreads());
-                                    InitialGenerationProgressTracker.setPlanningActiveWorkers(
+                                    SamplingTelemetry.setPlanningActiveWorkers(
                                             Math.min(starts.size(), estimatedActiveThreads));
                                 }
                                 if (failure != null) {
@@ -188,7 +188,9 @@ public final class PreparedStartResolver {
                                 }
                             }
                             if (!finished) {
-                                CompletableFuture.delayedExecutor(0L, TimeUnit.MILLISECONDS).execute(pump[0]);
+                                ThreadPoolManager.runAsync(resolutionRole, pump[0]).whenComplete((next, error) -> {
+                                    if (error != null) completed.completeExceptionally(error);
+                                });
                             }
                         });
             }
@@ -245,7 +247,12 @@ public final class PreparedStartResolver {
                 })
                 .thenCompose(failure -> {
                     Throwable cause = StructureAvoidanceService.unwrapCompletionFailure(failure);
-                    if (cause != null) return CompletableFuture.failedFuture(cause);
+                    if (cause != null) {
+                        for (int i = 0; i < batch.size(); i++) {
+                            StructureAvoidanceCache.IN_FLIGHT_STARTS.remove(batch.get(i), futures.get(i));
+                        }
+                        return CompletableFuture.failedFuture(cause);
+                    }
                     for (int i = 0; i < batch.size(); i++) {
                         PreparedStartKey start = batch.get(i);
                         List<OwnedStructureBox> accepted = storePreparedStart(
@@ -471,7 +478,7 @@ public final class PreparedStartResolver {
         }
         List<OwnedStructureBox> accepted = existing == null ? resolved : existing;
         StructureAvoidanceCache.IN_FLIGHT_STARTS.remove(startKey);
-        if (trackInitialProgress) InitialGenerationProgressTracker.recordPlanningStartDone(accepted.isEmpty());
+        if (trackInitialProgress) SamplingTelemetry.recordPlanningStartDone(accepted.isEmpty());
         return accepted;
     }
 
@@ -751,6 +758,11 @@ public final class PreparedStartResolver {
         long epoch = ThreadPoolManager.currentEpoch();
         ChunkPos chunkPos = new ChunkPos(cx, cz);
         var chunkSource = level.getChunkSource();
+        shared.whenCompleteAsync((ignored, failure) -> {
+            StructureAvoidanceCache.IN_FLIGHT_CHUNK_REQUESTS.remove(requestKey, shared);
+            chunkSource.removeRegionTicket(StructureAvoidanceService.STRUCTURE_SNAPSHOT_TICKET, chunkPos, 0, Unit.INSTANCE);
+        }, server);
+        try {
         chunkSource.addRegionTicket(StructureAvoidanceService.STRUCTURE_SNAPSHOT_TICKET, chunkPos, 0, Unit.INSTANCE);
         invoker.roadweaver$invokeGetChunkFutureMainThread(cx, cz, status, true)
                 .whenComplete((result, failure) -> {
@@ -766,9 +778,9 @@ public final class PreparedStartResolver {
                         StructureAvoidanceCache.IN_FLIGHT_CHUNK_REQUESTS.remove(requestKey, shared);
                     }
                 });
-        shared.whenCompleteAsync((ignored, failure) ->
-                chunkSource.removeRegionTicket(
-                        StructureAvoidanceService.STRUCTURE_SNAPSHOT_TICKET, chunkPos, 0, Unit.INSTANCE), server);
+        } catch (Throwable failure) {
+            shared.completeExceptionally(failure);
+        }
         return shared;
     }
 }

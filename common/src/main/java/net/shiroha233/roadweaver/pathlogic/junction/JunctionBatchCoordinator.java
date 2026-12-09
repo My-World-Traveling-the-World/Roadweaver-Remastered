@@ -18,12 +18,12 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import net.shiroha233.roadweaver.core.model.RoadData;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeShareService;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.postprocess.JunctionConnector;
+import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionConnector;
 
 import static net.shiroha233.roadweaver.pathlogic.junction.ParallelOverlapResolver.elapsedMs;
 
@@ -46,7 +46,7 @@ final class JunctionBatchCoordinator {
         }
         List<RoadData> persisted = access == null ? List.of() : ExistingRoadJunctionService.loadNearbyPersisted(access, current);
         BatchRefinement refinement = access == null ? null : access.openRefinement();
-        InitialGenerationProgressTracker.setConstructionChunkPlan(
+        SamplingTelemetry.setConstructionChunkPlan(
                 Math.max(1, current.size()), "merging_final_network");
         Set<Long> refinedRoadFingerprints = new HashSet<>();
         var dependencies = new ArrayList<NetworkJunctionDependencies.Dependency>();
@@ -148,7 +148,7 @@ final class JunctionBatchCoordinator {
                 } else if (result.donor() != null) {
                     for (int j = 0; j < result.index(); j++) {
                         RoadData donor = current.get(j);
-                        if (!donor.hasSameOwnerPair(result.donor())) continue;
+                        if (!NetworkJunctionDependencies.sameRoad(donor, result.donor())) continue;
                         RoadData lowered = JunctionConnector.lowerPrimaryTunnelGradeAtJunction(donor, best);
                         if (lowered != donor) {
                             if (RoadDataValidator.validateFinalRoad(lowered).valid() && refinement.validate(lowered).safe())
@@ -175,7 +175,7 @@ final class JunctionBatchCoordinator {
             }, donor -> persisted.stream().filter(saved -> saved.equals(donor)).findFirst().orElse(null));
 
             for (int secondaryIndex = 0; secondaryIndex < current.size(); secondaryIndex++) {
-                InitialGenerationProgressTracker.recordConstructionChunksDone(secondaryIndex + 1);
+                SamplingTelemetry.recordConstructionChunksDone(secondaryIndex + 1);
             }
             // 串完构造与终验再统计近桥。使用候选数观测选线，禁止把它当成已共享的施工证据。
             var bridgeShare = BridgeShareService.inspect(current,

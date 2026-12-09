@@ -8,7 +8,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -33,11 +33,12 @@ class GeometryProtectionProductTest {
         String road = java.nio.file.Files.readString(java.nio.file.Path.of(
                 "src/main/java/net/shiroha233/roadweaver/pathlogic/core/Road.java"));
         int roles = road.indexOf("rd = RoadPlanConsistencyService.finalizeTunnelRoles");
-        int repair = road.indexOf("rd = repairPostprocessedFootprint(rd, cache, terrain, streams);", roles);
+        int repair = road.indexOf("rd = repairPostprocessedFootprint(rd, cache, terrain, streams);");
         int publication = road.indexOf("junction.publish(level, rd", roles);
-        assertTrue(roles >= 0 && repair > roles && publication > repair,
-                "最后洞口角色和流体修复之后仍需规划旁路，不能仅在第一次后处理时检查");
+        assertTrue(repair >= 0 && roles > repair && publication > roles,
+                "流体与结构收尾后先修完整占地，再定稿洞口角色，角色候选也须通过完整占地检查");
         String finalGates = road.substring(repair, publication);
+        assertTrue(finalGates.contains("RoadDataValidator.findFootprintClash(candidate, List.of(), i -> false) == null"));
         assertTrue(finalGates.contains("FinalRoadWaterValidator.validate(level, rd, cache, streams).safe()"));
         assertTrue(finalGates.contains("FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe()"));
         assertTrue(finalGates.contains("RoadDataValidator.validateForPublication(rd).valid()"));

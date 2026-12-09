@@ -12,7 +12,7 @@ import net.minecraft.world.level.levelgen.structure.StructureSet;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.search.StructurePredictor;
 import java.util.ArrayList;
@@ -147,7 +147,7 @@ public final class PathCorridorBuilder {
         }
 
         if (trackInitialProgress) {
-            InitialGenerationProgressTracker.setPlanningTilePlan(
+            SamplingTelemetry.setPlanningTilePlan(
                     requiredTiles.size(), "predicting_road_corridor_structure_tiles");
         }
         // 全局缓存有上限。批次持有已读瓦片，否则较大的预热会逐出前面的保护候选。
@@ -180,7 +180,7 @@ public final class PathCorridorBuilder {
                 StructureAvoidanceDiagnostics.OBSTACLE_TILE_CACHE_HITS.incrementAndGet();
             }
             batchTiles.put(tileKey, tileCandidates);
-            if (trackInitialProgress) InitialGenerationProgressTracker.recordPlanningTileDone();
+            if (trackInitialProgress) SamplingTelemetry.recordPlanningTileDone();
         }
 
         for (Map.Entry<RouteKey, PathCorridorPlan> routeEntry : corridors.entrySet()) {
@@ -312,7 +312,7 @@ public final class PathCorridorBuilder {
         }
 
         if (trackInitialProgress) {
-            InitialGenerationProgressTracker.setPlanningTilePlan(
+            SamplingTelemetry.setPlanningTilePlan(
                     requiredTiles.size(), "predicting_structure_obstacle_tiles");
         }
         Map<ObstacleTileKey, List<StructurePredictor.AvoidanceStructureCandidate>> batchTiles = new HashMap<>();
@@ -342,7 +342,7 @@ public final class PathCorridorBuilder {
                 StructureAvoidanceDiagnostics.OBSTACLE_TILE_CACHE_HITS.incrementAndGet();
             }
             batchTiles.put(tileKey, tileCandidates);
-            if (trackInitialProgress) InitialGenerationProgressTracker.recordPlanningTileDone();
+            if (trackInitialProgress) SamplingTelemetry.recordPlanningTileDone();
         }
 
         for (Map.Entry<RouteKey, RoutePredictionBounds> routeEntry : routeBounds.entrySet()) {

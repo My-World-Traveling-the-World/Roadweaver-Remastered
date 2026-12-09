@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Optional;
 import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
 
-/** 约束先于求解构造，确保异常路径也带着端点钉高、覆土与桥面下界。 */
+/** 使用本轮冻结请求构建锁高、覆土及桥面下界，优化失败后仍以相同约束求解和记录拒绝原因。 */
 final class TargetProfileSolver {
     private TargetProfileSolver() {}
 
@@ -32,40 +32,29 @@ final class TargetProfileSolver {
                               int step, int perTwo, ProfileDpSource.Constraints constraints);
     }
 
-    /** 纯编排测试和无世界调用共用严格投影；实际路线另外注入物理隧道选择端口。 */
-    static Optional<int[]> applyProfileSolver(ServerLevel level, List<BlockPos> centers,
-            int[] smoothed, int[] terrainY, boolean[] isCrossing, boolean[] tunnelMask, boolean[] pinnedMask,
-            int startBoundary, int endBoundary, RoadGenerationConfig cfg,
-            SurfaceGradeLimits gradeLimits, StructureConnection connection) {
-        return applyProfileSolver(level, centers, smoothed, terrainY, isCrossing, tunnelMask, pinnedMask,
-                startBoundary, endBoundary, cfg, gradeLimits, connection,
-                (t, c, cut, fill, step, two, constraints) -> Optional.of(ProfileFallback.terrainFollowing(
-                        t, cut, fill, step, two, constraints)));
-    }
 
-    static Optional<int[]> applyProfileSolver(
-            ServerLevel level, List<BlockPos> centers,
-            int[] smoothed, int[] terrainY, boolean[] isCrossing,
-            boolean[] tunnelMask, boolean[] pinnedMask,
-            int startBoundary, int endBoundary, RoadGenerationConfig cfg,
-            SurfaceGradeLimits gradeLimits, StructureConnection connection, Solver repair) {
-        return applyProfileSolver(level, centers, smoothed, terrainY, isCrossing, tunnelMask, pinnedMask,
-                startBoundary, endBoundary, cfg, gradeLimits, connection, repair,
-                (station, clearance) -> Integer.MIN_VALUE, null);
-    }
 
-    /** 短跨给下界，长桥沿用固定桥面；二者共同参加同一次接坡。 */
-    static Optional<int[]> applyProfileSolver(ServerLevel level, List<BlockPos> centers, int[] smoothed,
-            int[] terrainY, boolean[] isBridge, boolean[] tunnelMask, boolean[] pinnedMask,
-            int startBoundary, int endBoundary, RoadGenerationConfig cfg, SurfaceGradeLimits gradeLimits,
-            StructureConnection connection, Solver repair, DeckFloorSampler deckSampler, int[] shortDeckFloors) {
-        // 长桥与短跨一样由本轮地形数据提供水位；求解阶段不能要求区块先生成。
-        return solve(level, centers, smoothed, terrainY, isBridge, tunnelMask, pinnedMask, startBoundary,
-                endBoundary, cfg, gradeLimits, connection, deckSampler,
+
+
+
+
+    /** 世界、冻结站位与坡限作为同一轮请求传递，数组在本轮求解中只读。 */
+    record Request(ServerLevel level, List<BlockPos> centers, int[] smoothed, int[] terrainY,
+                   boolean[] isCrossing, boolean[] tunnelMask, boolean[] pinnedMask,
+                   int startBoundary, int endBoundary, RoadGenerationConfig cfg,
+                   SurfaceGradeLimits gradeLimits, StructureConnection connection) {}
+
+    private static final Solver DEFAULT_REPAIR = (terrain, crossing, cut, fill, step, two, constraints) ->
+            Optional.of(ProfileFallback.terrainFollowing(terrain, cut, fill, step, two, constraints));
+
+    static Optional<int[]> applyProfileSolver(Request request, Solver repair,
+            DeckFloorSampler deckSampler, int[] shortDeckFloors) {
+        return solve(request, deckSampler,
                 (heights, crossing, cut, fill, step, two, constraints) -> ProfileDpSource.solve(
                         heights, crossing, cut, fill, step, two, constraints,
-                        tunnelReference(centers, heights.length, constraints)), repair,
-                level == null ? null : snapshot -> ProfileFailureFiles.record(level, snapshot), shortDeckFloors);
+                        tunnelReference(request.centers(), heights.length, constraints)),
+                repair, request.level() == null ? null : snapshot -> ProfileFailureFiles.record(request.level(), snapshot),
+                shortDeckFloors);
     }
 
     static int[] tunnelReference(List<BlockPos> centers, int size, ProfileDpSource.Constraints constraints) {
@@ -107,46 +96,32 @@ final class TargetProfileSolver {
         return c;
     }
 
-    /** DP 不适用时返回空；不可行或异常时用同一组硬约束产生新版回落剖面。 */
-    static java.util.Optional<int[]> solve(
-            ServerLevel level, List<BlockPos> centers,
-            int[] smoothed, int[] terrainY, boolean[] isCrossing,
-            boolean[] tunnelMask, boolean[] pinnedMask,
-            int startBoundary, int endBoundary,
-            RoadGenerationConfig cfg,
-            SurfaceGradeLimits gradeLimits,
-            StructureConnection connection, DeckFloorSampler deckSampler, Solver solver) {
-        return solve(level, centers, smoothed, terrainY, isCrossing, tunnelMask, pinnedMask,
-                startBoundary, endBoundary, cfg, gradeLimits, connection, deckSampler, solver,
-                (t, c, cut, fill, step, two, constraints) -> Optional.of(ProfileFallback.terrainFollowing(
-                        t, cut, fill, step, two, constraints)));
-    }
 
-    /** 世界边界只提供修复输入；优化器失败后仍须经过可行性判定，不能发布带跳变的数组。 */
-    static Optional<int[]> solve(ServerLevel level, List<BlockPos> centers,
-            int[] smoothed, int[] terrainY, boolean[] isCrossing, boolean[] tunnelMask, boolean[] pinnedMask,
-            int startBoundary, int endBoundary, RoadGenerationConfig cfg, SurfaceGradeLimits gradeLimits,
-            StructureConnection connection, DeckFloorSampler deckSampler, Solver solver, Solver repair) {
-        return solve(level,centers,smoothed,terrainY,isCrossing,tunnelMask,pinnedMask,startBoundary,endBoundary,cfg,
-                gradeLimits,connection,deckSampler,solver,repair,
-                level==null?null:snapshot->ProfileFailureFiles.record(level,snapshot));
-    }
+
+
+
+
 
     /** 诊断消费端可离线注入；成功路线不创建快照，不执行文件IO。 */
-    static Optional<int[]> solve(ServerLevel level,List<BlockPos> centers,
-            int[] smoothed,int[] terrainY,boolean[] isCrossing,boolean[] tunnelMask,boolean[] pinnedMask,
-            int startBoundary,int endBoundary,RoadGenerationConfig cfg,SurfaceGradeLimits gradeLimits,
-            StructureConnection connection,DeckFloorSampler deckSampler,Solver solver,Solver repair,
-            java.util.function.Consumer<ProfileFailureSnapshot> rejected) {
-        return solve(level, centers, smoothed, terrainY, isCrossing, tunnelMask, pinnedMask, startBoundary,
-                endBoundary, cfg, gradeLimits, connection, deckSampler, solver, repair, rejected, null);
-    }
 
-    private static Optional<int[]> solve(ServerLevel level, List<BlockPos> centers,
-            int[] smoothed, int[] terrainY, boolean[] isCrossing, boolean[] tunnelMask, boolean[] pinnedMask,
-            int startBoundary, int endBoundary, RoadGenerationConfig cfg, SurfaceGradeLimits gradeLimits,
-            StructureConnection connection, DeckFloorSampler deckSampler, Solver solver, Solver repair,
+
+    static Optional<int[]> solve(Request request, DeckFloorSampler deckSampler, Solver solver, Solver repair,
             java.util.function.Consumer<ProfileFailureSnapshot> rejected, int[] shortDeckFloors) {
+        var level = request.level();
+        var centers = request.centers();
+        var smoothed = request.smoothed();
+        var terrainY = request.terrainY();
+        var isCrossing = request.isCrossing();
+        var tunnelMask = request.tunnelMask();
+        var pinnedMask = request.pinnedMask();
+        int startBoundary = request.startBoundary();
+        int endBoundary = request.endBoundary();
+        var cfg = request.cfg();
+        var gradeLimits = request.gradeLimits();
+        var connection = request.connection();
+        if (repair == null) repair = DEFAULT_REPAIR;
+        if (deckSampler == null) deckSampler = (station, clearance) -> Integer.MIN_VALUE;
+
         if (ProfileSolverMode.fromProperty() != ProfileSolverMode.DP) {
             return java.util.Optional.empty();
         }
@@ -164,7 +139,13 @@ final class TargetProfileSolver {
         boolean[] fixed = new boolean[n];
         java.util.Arrays.fill(pin, -1);
         if (pinnedMask != null) {
-            // 端点有无锁高由调用方给定，不以高度符号推断。
+            // 共用接近段逐站锁高，端点另用调用方约定的交接高度。
+            for (int i = 0; i < Math.min(n, pinnedMask.length); i++) {
+                if (pinnedMask[i]) {
+                    pin[i] = smoothed[i];
+                    fixed[i] = true;
+                }
+            }
             if (pinnedMask.length > 0 && pinnedMask[0]) {
                 pin[0] = startBoundary;
                 fixed[0] = true;
@@ -269,6 +250,7 @@ final class TargetProfileSolver {
                     constraints.mustBeCovered()==null?new boolean[terrain.length]:constraints.mustBeCovered(),constraints.minCover(),
                     constraints.deckFloor(),cut,fill,step,two,conflict));
         } catch(RuntimeException diagnosticFailure) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(diagnosticFailure);
             // 诊断是观察者；包括目录解析、序列化和测试端口在内，均不能替换真正的施工拒绝。
             LOGGER.warn("【纵断面失败快照组装或交付失败】 conflict={} cause={}",conflict,diagnosticFailure.toString());
         }

@@ -44,7 +44,7 @@ public final class PostprocessLedgerTest {
 
     /** 受管目录（相对 {@code common/src/main/java/net/shiroha233/roadweaver}）。 */
     private static final String[] COVERED_DIRS = {
-            "postprocess",
+            "pathlogic/postprocess",
             "pathlogic/grade",
     };
 

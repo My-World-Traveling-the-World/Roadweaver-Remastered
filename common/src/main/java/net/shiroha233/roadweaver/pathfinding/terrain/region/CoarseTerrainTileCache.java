@@ -4,7 +4,7 @@ package net.shiroha233.roadweaver.pathfinding.terrain.region;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.persistence.files.CoarseTerrainTileFileStorage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -77,7 +77,7 @@ public final class CoarseTerrainTileCache {
         CoarseTerrainTile cached = getMemory(key);
         if (cached != null) {
             TIMING_MEMORY_HITS.incrementAndGet();
-            InitialGenerationProgressTracker.recordTileMemoryHit();
+            SamplingTelemetry.recordTileMemoryHit();
             return cached;
         }
         return coordinateInFlight(key, () -> loadOrSample(level, key));
@@ -174,7 +174,9 @@ public final class CoarseTerrainTileCache {
     public static void clearAll() {
         CACHE_GENERATION.incrementAndGet();
         MEMORY_SHARDS = createMemoryShards();
+        var previous = IN_FLIGHT;
         IN_FLIGHT = new ConcurrentHashMap<>();
+        previous.values().forEach(future -> future.cancel(false));
     }
 
     @SuppressWarnings("unchecked")
@@ -209,8 +211,8 @@ public final class CoarseTerrainTileCache {
         if (stored != null) {
             ensureCurrentGeneration(generation);
             TIMING_DISK_HITS.incrementAndGet();
-            InitialGenerationProgressTracker.recordTileDiskHit();
-            putMemory(key, stored);
+            SamplingTelemetry.recordTileDiskHit();
+            putMemory(key, stored, generation);
             return stored;
         }
 
@@ -220,11 +222,11 @@ public final class CoarseTerrainTileCache {
         if (sampled != null) {
             ensureCurrentGeneration(generation);
             TIMING_SAMPLED.incrementAndGet();
-            InitialGenerationProgressTracker.recordTileSampled();
+            SamplingTelemetry.recordTileSampled();
             long saveStartedAt = System.nanoTime();
             CoarseTerrainTileFileStorage.saveTile(level, sampled);
             TIMING_SAVE_NANOS.addAndGet(System.nanoTime() - saveStartedAt);
-            putMemory(key, sampled);
+            putMemory(key, sampled, generation);
         }
         return sampled;
     }
@@ -243,9 +245,10 @@ public final class CoarseTerrainTileCache {
         }
     }
 
-    private static void putMemory(CoarseTerrainTileKey key, CoarseTerrainTile tile) {
+    private static void putMemory(CoarseTerrainTileKey key, CoarseTerrainTile tile, long generation) {
         LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile> shard = shardFor(key);
         synchronized (shard) {
+            ensureCurrentGeneration(generation);
             shard.put(key, tile);
         }
     }

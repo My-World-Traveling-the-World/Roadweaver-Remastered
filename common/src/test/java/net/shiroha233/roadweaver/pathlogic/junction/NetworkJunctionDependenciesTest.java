@@ -123,4 +123,15 @@ class NetworkJunctionDependenciesTest {
                 SpanType.NETWORK_REUSE)) : List.<RoadSpan>of();
         return new RoadData(3, 0, List.of(), List.of(), stations, spans, Collections.nCopies(12, 64), a, b);
     }
+
+    @Test void ownerlessDonorsKeepTheirIdentityWhenTheirGradeIsFinalized() {
+        var original = road(0, RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D, false);
+        var adjusted = new RoadData(original.width(), original.roadType(), original.materials(), original.slabMaterials(),
+                original.roadSegmentList(), original.spans(), Collections.nCopies(12, 65),
+                RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        assertTrue(NetworkJunctionDependencies.sameRoad(original, adjusted));
+        assertFalse(NetworkJunctionDependencies.sameRoad(original,
+                road(3, RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D, false)));
+    }
+
 }

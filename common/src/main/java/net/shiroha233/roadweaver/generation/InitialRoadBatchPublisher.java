@@ -1,6 +1,5 @@
 /* 文件职责：开局道路批次的网络合并、终验收集、实际入库与沿路内容发布。 */
 package net.shiroha233.roadweaver.generation;
-import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -14,21 +13,17 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.generation.InitialGenManager.FinalRoadWork;
 import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
-import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService;
 import net.shiroha233.roadweaver.pathlogic.junction.NetworkJunctionDependencies;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.structures.precompute.RoadsideStructurePrecomputer;
-import net.shiroha233.roadweaver.structures.precompute.RoadsideVillagePrecomputer;
 import net.shiroha233.roadweaver.util.TaskFailures;
 
 import net.shiroha233.roadweaver.persistence.chunk.RoadChunkChanges;
@@ -52,8 +47,8 @@ final class InitialRoadBatchPublisher {
 
     PersistedBatch publish(List<RoadData> roads) {
         long startedAt = System.nanoTime();
-        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.POST_PROCESSING, "merging_final_network");
-        InitialGenerationProgressTracker.setConstructionChunkPlan(Math.max(1, roads.size()), "merging_final_network");
+        SamplingTelemetry.enterStage(InitialGenerationStage.POST_PROCESSING, "merging_final_network");
+        SamplingTelemetry.setConstructionChunkPlan(Math.max(1, roads.size()), "merging_final_network");
         for (RoadData road : roads) {
             if (road != null && road.hasOwnerPair()) originalsByEdge.put(InitialPlanLifecycleOps.ownerKey(road), road);
         }
@@ -69,7 +64,6 @@ final class InitialRoadBatchPublisher {
         long persistStartedAt = System.nanoTime();
         PersistedBatch persisted = commit(level, roadsToPersist);
         long persistMs = InitialRoutePersistOps.elapsedMs(persistStartedAt);
-        prepareRoadside(roadsToPersist);
         InitialGenManager.LOGGER.info("【初始道路后处理和持久化耗时】 " + "RoadWeaver initial post-processing timing: mergeMs={} finalRoadsMs={} persistMs={} "
                         + "totalMs={} persistedRoads={} constructionChunks={}",
                 mergeMs, finalRoadsMs, persistMs, InitialRoutePersistOps.elapsedMs(startedAt),
@@ -129,7 +123,7 @@ final class InitialRoadBatchPublisher {
     private List<RoadData> finalizeRoads(List<RoadData> connected,
             ExistingRoadJunctionService.MergeBatchResult mergeBatch) {
         long startedAt = System.nanoTime();
-        InitialGenerationProgressTracker.setConstructionChunkPlan(Math.max(1, connected.size()), "processing_final_roads");
+        SamplingTelemetry.setConstructionChunkPlan(Math.max(1, connected.size()), "processing_final_roads");
         List<RoadData> roadsToPersist = new ArrayList<>();
         var work = collectFinalRoads(connected, road -> ThreadPoolManager.supplyAsync(
                 ThreadPoolManager.TaskRole.POSTPROCESS, () -> processRoad(road, mergeBatch.refinedRoadFingerprints())),
@@ -153,7 +147,7 @@ final class InitialRoadBatchPublisher {
                 connected.size(), finalRoadChanged.get(), connected.size() - roadsToPersist.size(), InitialRoutePersistOps.elapsedMs(startedAt),
                 (finalRoadTotalNanos.get() / roadCount) / 1_000_000L,
                 finalRoadSlowestNanos.get() / 1_000_000L, ThreadPoolManager.currentSharedRuntimeThreads());
-        InitialGenerationProgressTracker.recordConstructionChunksDone(connected.size());
+        SamplingTelemetry.recordConstructionChunksDone(connected.size());
         return roadsToPersist;
     }
 
@@ -201,7 +195,7 @@ final class InitialRoadBatchPublisher {
                             road.ownerA2dKey(), road.ownerB2dKey(), cause);
                     results.add(new FinalRoadWork(InitialPlanLifecycleOps.ownerKey(road), null));
                 }
-                InitialGenerationProgressTracker.recordFinalRoadDone(index + 1);
+                SamplingTelemetry.recordFinalRoadDone(index + 1);
             }
             return List.copyOf(results);
         } finally {
@@ -223,46 +217,7 @@ final class InitialRoadBatchPublisher {
             persistedEdges.add(InitialPlanLifecycleOps.ownerKey(road));
             if (road.hasProtectedGap()) protectedEdges.add(InitialPlanLifecycleOps.ownerKey(road));
         }
-        return new PersistedBatch(Set.copyOf(persistedEdges), Set.copyOf(protectedEdges), committed.delivered());
-    }
-
-    private void prepareRoadside(List<RoadData> roads) {
-        List<CompletableFuture<Void>> futures = new ArrayList<>(roads.size());
-        try {
-            for (RoadData road : roads) {
-                futures.add(ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.POSTPROCESS, () -> {
-                    preparePublishedRoadside(road);
-                    return null;
-                }));
-            }
-            InitialRoadWait.forLevel(level).join(CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)));
-        } finally {
-            for (var future : futures) if (!future.isDone()) future.cancel(true);
-        }
-    }
-
-    /** 只对实际入库的最终道路生成沿路内容，候选回退和淘汰阶段保持只读。 */
-    private void preparePublishedRoadside(RoadData road) {
-        var cache = new TerrainSamplingCache();
-        try {
-            WorldgenAvoidance.markRoadCorridorPrepared(road.roadSegmentList());
-            RandomSource random = RandomSource.create(level.getSeed()
-                    ^ RoadShardStorage.computeFingerprint(road));
-            long roadsideStructuresStartedAt = System.nanoTime();
-            RoadsideStructurePrecomputer.precomputeStructures(level, road.roadSegmentList(), road.spans(),
-                    road.width(), cache, null, random, road.targetY());
-            DetailedRoadGenerationStats.recordRoadsideStructure(System.nanoTime() - roadsideStructuresStartedAt);
-            long roadsideVillagesStartedAt = System.nanoTime();
-            RoadsideVillagePrecomputer.precomputeVillages(level, road.roadSegmentList(), road.spans(),
-                    road.width(), cache, null, random, road.targetY());
-            DetailedRoadGenerationStats.recordRoadsideVillage(System.nanoTime() - roadsideVillagesStartedAt);
-        } catch (RuntimeException roadsideFailure) {
-            TaskFailures.rethrowIfCancelledOrFatal(roadsideFailure);
-            InitialGenManager.LOGGER.error("【道路已处理，失败的沿路内容已跳过】 " + "RoadWeaver finalized initial road but skipped failed roadside content owners={} -> {}",
-                    road.ownerA2dKey(), road.ownerB2dKey(), roadsideFailure);
-        } finally {
-            cache.clear();
-        }
+        return new PersistedBatch(Set.copyOf(persistedEdges), Set.copyOf(protectedEdges), committed.delivered(), List.copyOf(roads));
     }
 
 }

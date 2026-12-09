@@ -147,15 +147,16 @@ class ConstructionSpanMasksTest {
         } finally {pool.shutdownNow();assertTrue(pool.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS));}
     }
 
-    @Test void unmatchedSpanCounterCountsEveryChunkEvenOnCacheHits() throws Exception {
-        ConstructionSpanMasks.clear();var c=centers(16);var road=road(c,List.of(
-                new RoadSpan(new BlockPos(900,64,0),new BlockPos(950,64,0),SpanType.TUNNEL)));
-        var field=ConstructionSpanMasks.class.getDeclaredField("SPAN_MASK_UNMATCHED");field.setAccessible(true);
-        var count=(java.util.concurrent.atomic.AtomicLong)field.get(null);long before=count.get();
-        var first=ConstructionSpanMasks.of(road,2);assertEquals(before+1,count.get());
-        assertSame(first,ConstructionSpanMasks.of(road,2));assertEquals(before+2,count.get());
-        var equalButDistinct=road(c,road.spans());assertNotSame(first,ConstructionSpanMasks.of(equalButDistinct,2));
-        assertEquals(before+3,count.get(),"弱身份必须区分结构相等的不同道路实例");
+    @Test void unmatchedSpansRemainStableAcrossCacheHits() {
+        ConstructionSpanMasks.clear();
+        var c = centers(16);
+        for (var type : List.of(SpanType.BRIDGE, SpanType.TUNNEL, SpanType.NETWORK_REUSE)) {
+            var road = road(c, List.of(new RoadSpan(new BlockPos(900,64,0), new BlockPos(950,64,0), type)));
+            var first = ConstructionSpanMasks.of(road, 2);
+            assertEquals(1, first.unmatchedCount());
+            assertSame(first, ConstructionSpanMasks.of(road, 2));
+            assertEquals(1, first.unmatchedCount());
+        }
     }
     static void same(FrozenConstructionSpanMasks.Masks expected,ConstructionSpanMasks.Masks actual) {
         assertArrayEquals(expected.preserveGrade(),actual.preserveGrade());assertArrayEquals(expected.directCrossing(),actual.directCrossing());

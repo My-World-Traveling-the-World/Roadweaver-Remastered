@@ -1,7 +1,7 @@
 /* 文件职责：验证加载界面纯展示逻辑 —— 时长、ETA、速率、状态标签、设备名回退。 */
 package net.shiroha233.roadweaver.client.loading;
 
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 
 import org.junit.jupiter.api.Test;
 

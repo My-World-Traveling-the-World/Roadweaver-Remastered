@@ -1,6 +1,5 @@
 /* 文件职责：落盘前对每条路做结构层面的最终校验（借用体积规划遍历全部列）。 */
 package net.shiroha233.roadweaver.pathlogic.validation;
-import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
@@ -23,7 +22,6 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.BitSet;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
@@ -348,18 +346,13 @@ public final class FinalRoadStructureValidator {
         }
         List<RoadSegmentPlacement> segments = road.roadSegmentList();
         int n = segments.size();
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int i = 0; i < n; i++) {
-            RoadSegmentPlacement segment = segments.get(i);
-            if (segment != null && segment.middlePos() != null) {
-                indices.putIfAbsent(CoordKeys.blockXz(segment.middlePos()), i);
-            }
-        }
+        var indices = net.shiroha233.roadweaver.core.model.RoadSpanStationIndex.firstMatch(
+                segments.stream().map(RoadSegmentPlacement::middlePos).toList());
         List<int[]> ranges = new ArrayList<>();
         for (RoadSpan span : road.spans()) {
             if (span == null || span.type() != SpanType.PROTECTED_GAP) continue;
-            Integer start = indices.get(CoordKeys.blockXz(span.start()));
-            Integer end = indices.get(CoordKeys.blockXz(span.end()));
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
             if (start == null || end == null) continue;
             ranges.add(new int[]{Math.min(start, end), Math.max(start, end)});
         }
@@ -372,19 +365,25 @@ public final class FinalRoadStructureValidator {
         }
         // 接坡窗口内的桥、跨水和隧道保留工程高度，作为接坡锚点。
 
-        boolean[] frozen = gapMask.clone();
+        boolean[] frozen = new boolean[n];
+        frozen[0] = true;
+        frozen[n - 1] = true;
         for (RoadSpan span : road.spans()) {
             if (span == null || span.type() == null) continue;
             if (span.type() != SpanType.BRIDGE
                     && span.type() != SpanType.ROAD_CROSSING
                     && span.type() != SpanType.CULVERT
                     && span.type() != SpanType.TUNNEL
-                    && span.type() != SpanType.TUNNEL_JUNCTION) continue;
-            Integer start = indices.get(CoordKeys.blockXz(span.start()));
-            Integer end = indices.get(CoordKeys.blockXz(span.end()));
+                    && span.type() != SpanType.TUNNEL_JUNCTION
+                    && span.type() != SpanType.NETWORK_REUSE
+                    && span.type() != SpanType.JUNCTION_ANCHOR) continue;
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
             if (start == null || end == null) continue;
             for (int i = Math.min(start, end); i <= Math.max(start, end); i++) frozen[i] = true;
         }
+        boolean[] rampFixed = frozen.clone();
+        for (int i = 0; i < n; i++) rampFixed[i] |= gapMask[i];
         int stepsBefore = ordinaryHeightSteps(profile, gapMask, 0, n - 1);
         boolean changed = false;
         int affectedStart = Integer.MAX_VALUE;
@@ -404,11 +403,16 @@ public final class FinalRoadStructureValidator {
             int window = Math.max(8, Math.min(48, descent + 2));
             // 缺口及两侧铺面坐落到共同高度，邻接普通站按每站最多一格向下接坡。
 
+            boolean conflictsWithFixed = false;
+            for (int i = gapStart; i <= gapEnd; i++) {
+                if (frozen[i] && profile[i] != seat) conflictsWithFixed = true;
+            }
+            if (conflictsWithFixed) continue;
             for (int i = gapStart; i <= gapEnd; i++) profile[i] = seat;
             profile[left] = seat;
             profile[right] = seat;
-            profile = rampOntoSeat(profile, left - window, left, seat, frozen);
-            profile = rampOntoSeat(profile, right, right + window, seat, frozen);
+            profile = rampOntoSeat(profile, left - window, left, seat, rampFixed);
+            profile = rampOntoSeat(profile, right, right + window, seat, rampFixed);
             affectedStart = Math.min(affectedStart, left - window);
             affectedEnd = Math.max(affectedEnd, right + window);
             changed = true;
@@ -426,7 +430,11 @@ public final class FinalRoadStructureValidator {
                 break;
             }
         }
-        if (!allSeated || stepsAfter != 0) {
+        boolean fixedChanged = false;
+        for (int i = 0; i < n; i++) {
+            if (frozen[i] && profile[i] != road.targetY().get(i)) fixedChanged = true;
+        }
+        if (!allSeated || stepsAfter != 0 || fixedChanged) {
             LOGGER.warn("【坡道窗口不足以消除全部缺口高差，保留原纵断面】 " + "RoadWeaver protected-gap smoothing could not flatten every gap "
                             + "(descent does not fit the ramp window); keeping the original profile "
                             + "heightSteps={} -> affectedSteps={}",

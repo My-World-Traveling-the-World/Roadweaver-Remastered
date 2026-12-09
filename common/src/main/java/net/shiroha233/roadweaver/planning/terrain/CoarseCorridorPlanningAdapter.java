@@ -5,9 +5,9 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationCoarseSamplingProgress;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationCoarseSamplingProgress;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorAttract;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion;
@@ -64,8 +64,8 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         var coarseConfig = request.pathfinding().forCoarseDetourDisk();
         long samplingMillis = elapsedMillis(startedAt);
         checkActive(cancelled);
-        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.COARSE_PATHING, "computing_coarse_paths");
-        InitialGenerationProgressTracker.setCoarsePathPlan(connections.size(), "computing_coarse_paths");
+        SamplingTelemetry.enterStage(InitialGenerationStage.COARSE_PATHING, "computing_coarse_paths");
+        SamplingTelemetry.setCoarsePathPlan(connections.size(), "computing_coarse_paths");
 
         boolean replay = request.initialSolvePass() == InitialSolvePass.REPLAY;
         boolean opening = request.initialSolvePass() != InitialSolvePass.NONE;
@@ -81,7 +81,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             synchronized (pendingProgress) {
                 // 后提交但先完成的路线也及时推进进度。超时后退出的任务不会重复计数。
                 if (pendingProgress.remove(connection) && !cancelled.getAsBoolean()) {
-                    InitialGenerationProgressTracker.recordCoarsePathDone();
+                    SamplingTelemetry.recordCoarsePathDone();
                 }
             }
         };

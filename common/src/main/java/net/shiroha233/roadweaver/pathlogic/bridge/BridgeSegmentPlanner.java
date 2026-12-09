@@ -157,16 +157,14 @@ public final class BridgeSegmentPlanner {
             BlockPos next,
             int roadWidth,
             int baseYForThis,
-            int deckY,
             int segmentIndex,
             RandomSource random,
             ModConfig cfg,
             List<int[]> bridgeRanges,
-            int[] baseYArr,
             int i,
             Context ctx) {
-        return processSegment(world, road, seg, middle, prev, next, roadWidth, baseYForThis, deckY,
-                segmentIndex, random, cfg, bridgeRanges, baseYArr, i, ctx, null);
+        return processSegment(world, road, seg, middle, prev, next, roadWidth, baseYForThis,
+                segmentIndex, random, cfg, bridgeRanges, i, ctx, null);
     }
 
     public static boolean processSegment(WorldGenLevel world,
@@ -177,12 +175,10 @@ public final class BridgeSegmentPlanner {
             BlockPos next,
             int roadWidth,
             int baseYForThis,
-            int deckY,
             int segmentIndex,
             RandomSource random,
             ModConfig cfg,
             List<int[]> bridgeRanges,
-            int[] baseYArr,
             int i,
             Context ctx,
             Line geometryLine) {

@@ -10,9 +10,7 @@ import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 
-import net.shiroha233.roadweaver.band.ElasticBandSolver;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.metric.FastMarchingSolver;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
 import net.shiroha233.roadweaver.metric.ObstacleField;
 import net.shiroha233.roadweaver.metric.ObstaclePotential;
@@ -222,6 +220,7 @@ public final class BandPathfinder implements Pathfinder {
         // 沿用当前粗/精地形标记；关权重时不分配数组、不查水域。
         boolean[] wet = waterCost.active() ? new boolean[heights.length] : null;
         for (int iz = 0; iz < rows; iz++) {
+            net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
             for (int ix = 0; ix < columns; ix++) {
                 int x = minX + ix * step;
                 int z = minZ + iz * step;
@@ -253,6 +252,7 @@ public final class BandPathfinder implements Pathfinder {
         // 现在 PENALTY 下降级重搜仍能感知建筑：不硬禁，但软势非零、尽量绕开。
         boolean[] penalized = new boolean[columns * rows];
         for (int iz = 0; iz < rows; iz++) {
+            net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
             for (int ix = 0; ix < columns; ix++) {
                 int index = ix + iz * columns;
                 if (outOfTerrain[index]) continue;
@@ -282,6 +282,7 @@ public final class BandPathfinder implements Pathfinder {
         // 这条路就真的过不去 —— 不允许它「从缝里钻」。
         EdgeProbe probe = avoidanceProbe(clearance);
         for (int iz = 0; iz < rows; iz++) {
+            net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
             for (int ix = 0; ix < columns; ix++) {
                 int index = ix + iz * columns;
                 if (outOfTerrain[index]) continue;

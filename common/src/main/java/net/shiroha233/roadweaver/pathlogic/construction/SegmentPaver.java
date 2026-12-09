@@ -94,104 +94,25 @@ public final class SegmentPaver {
         return new SegmentGrade(heights, terrain, preserveTunnelGrade, preserveCrossingGrade, slabTransition);
     }
 
-    public static boolean paveSegment(WorldGenLevel world,
-            RoadData road,
-            RoadSegmentPlacement seg,
-            int segmentIndex,
-            List<BlockPos> centers,
-            int[] targetY,
-            SegmentGrade grade,
-            int roadType,
-            List<BlockState> materials,
-            List<BlockState> slabMaterials,
-            RandomSource random,
-            ModConfig cfg) {
-        return paveSegment(world, road, seg, segmentIndex, centers, targetY, grade, roadType,
-                materials, slabMaterials, random, cfg, null);
-    }
-
-    /** 拒建原因按站交回区块事务，供缺口结算与后续补建使用。 */
-    public static boolean paveSegment(WorldGenLevel world,
-            RoadData road,
-            RoadSegmentPlacement seg,
-            int segmentIndex,
-            List<BlockPos> centers,
-            int[] targetY,
-            SegmentGrade grade,
-            int roadType,
-            List<BlockState> materials,
-            List<BlockState> slabMaterials,
-            RandomSource random,
-            ModConfig cfg,
-            Map<Integer, String> refusalOut) {
-        return paveSegment(world, road, seg, segmentIndex, centers, targetY, grade, roadType,
-                materials, slabMaterials, random, cfg, refusalOut, false);
-    }
-
-    /** 明挖洞口采用开放净空清理，覆土洞身按计划高度保留洞顶。 */
-    public static boolean paveSegment(WorldGenLevel world,
-            RoadData road,
-            RoadSegmentPlacement seg,
-            int segmentIndex,
-            List<BlockPos> centers,
-            int[] targetY,
-            SegmentGrade grade,
-            int roadType,
-            List<BlockState> materials,
-            List<BlockState> slabMaterials,
-            RandomSource random,
-            ModConfig cfg,
-            Map<Integer, String> refusalOut,
-            boolean openCutStation) {
-        return paveSegment(world, road, seg, segmentIndex, centers, targetY, grade, roadType,
-                materials, slabMaterials, random, cfg, refusalOut, openCutStation,
-                openCutStation, SegmentPaver::isWallOwned);
-    }
-
-    /** 只替换跨模组列查询边界，离线测试仍执行真实铺设循环和写块分支。 */
-    static boolean paveSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement seg,
-            int segmentIndex, List<BlockPos> centers, int[] targetY, SegmentGrade grade, int roadType,
+    /** 本站同步铺装的完整输入，剖面数组沿用区块事务当前版本，调用结束后不留存。 */
+    public record PaveRequest(RoadData road, RoadSegmentPlacement segment, int station,
+            List<BlockPos> centers, int[] targetY, SegmentGrade grade, int roadType,
             List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
-            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation,
+            ModConfig config, Map<Integer, String> refusals, boolean openCut,
+            boolean tunnelPavement, ChunkPos chunk) {}
+
+    /** 按请求执行真实铺装，并把失败站交回事务结算。 */
+    public static boolean paveSegment(WorldGenLevel world, PaveRequest request) {
+        return paveSegment(world, request, SegmentPaver::isWallOwned);
+    }
+
+    /** 测试仅替换长城保护查询，仍运行同一份列规划和写块逻辑。 */
+    static boolean paveSegment(WorldGenLevel world, PaveRequest request,
             java.util.function.Predicate<BlockPos> wallProtection) {
-        return paveSegment(world, road, seg, segmentIndex, centers, targetY, grade, roadType,
-                materials, slabMaterials, random, cfg, refusalOut, openCutStation, openCutStation, wallProtection);
-    }
-
-    static boolean paveSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement seg,
-            int segmentIndex, List<BlockPos> centers, int[] targetY, SegmentGrade grade, int roadType,
-            List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
-            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean tunnelPavement) {
-        return paveSegment(world, road, seg, segmentIndex, centers, targetY, grade, roadType,
-                materials, slabMaterials, random, cfg, refusalOut, openCutStation, tunnelPavement, SegmentPaver::isWallOwned);
-    }
-
-    private static boolean paveSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement seg,
-            int segmentIndex, List<BlockPos> centers, int[] targetY, SegmentGrade grade, int roadType,
-            List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
-            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean tunnelPavement,
-            java.util.function.Predicate<BlockPos> wallProtection) {
-        return paveSegment(world, road, seg, segmentIndex, centers, targetY, grade, roadType, materials,
-                slabMaterials, random, cfg, refusalOut, openCutStation, tunnelPavement, wallProtection, null);
-    }
-
-    public static boolean paveSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement seg,
-            int segmentIndex, List<BlockPos> centers, int[] targetY, SegmentGrade grade, int roadType,
-            List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
-            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean tunnelPavement,
-            ChunkPos currentChunk) {
-        return paveSegment(world, road, seg, segmentIndex, centers, targetY, grade, roadType, materials,
-                slabMaterials, random, cfg, refusalOut, openCutStation, tunnelPavement, SegmentPaver::isWallOwned, currentChunk);
-    }
-
-    private static boolean paveSegment(WorldGenLevel world, RoadData road, RoadSegmentPlacement seg,
-            int segmentIndex, List<BlockPos> centers, int[] targetY, SegmentGrade grade, int roadType,
-            List<BlockState> materials, List<BlockState> slabMaterials, RandomSource random,
-            ModConfig cfg, Map<Integer, String> refusalOut, boolean openCutStation, boolean tunnelPavement,
-            java.util.function.Predicate<BlockPos> wallProtection, ChunkPos currentChunk) {
-        return new SegmentPavingWork(world, road, centers, targetY, cfg, random,
-                new PavingMaterials(roadType, materials, slabMaterials), wallProtection, currentChunk, refusalOut)
-                .pave(seg, segmentIndex, grade, openCutStation, tunnelPavement);
+        return new SegmentPavingWork(world, request.road(), request.centers(), request.targetY(),
+                request.config(), request.random(), new PavingMaterials(request.roadType(),
+                        request.materials(), request.slabMaterials()), wallProtection, request.chunk(), request.refusals())
+                .pave(request.segment(), request.station(), request.grade(), request.openCut(), request.tunnelPavement());
     }
 
     /** 只保留真实材质及半砖形状相符的既有底层，禁止用受保护实体方块冒充定稿铺面。 */

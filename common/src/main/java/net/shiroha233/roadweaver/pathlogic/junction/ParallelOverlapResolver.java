@@ -4,7 +4,7 @@ import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.
 import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.MergeResult;
 import net.shiroha233.roadweaver.pathlogic.junction.ExistingRoadJunctionService.MergeWork;
 
-import net.shiroha233.roadweaver.postprocess.JunctionConnector;
+import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionConnector;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshotUnavailableException;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
@@ -17,7 +17,7 @@ import net.shiroha233.roadweaver.generation.RoadGenerationService;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.postprocess.RoadSnapService;
+import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;

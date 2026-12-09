@@ -66,7 +66,7 @@ class ConstructionBudgetWiringTest {
         var chunkForwarding=Map.of(
             "tunnel","{RoadTunnelBuilder.processSegment(world,data,seg,index,centers,profile,junction,consumer,chunk);}",
             "grade","{return SegmentPaver.planGrade(world,seg,index,centers,profile,tunnel,crossing,chunk);}",
-            "pave","{return SegmentPaver.paveSegment(world,data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,portal,tunnelPavement,chunk);}",
+            "pave","{return SegmentPaver.paveSegment(world,new SegmentPaver.PaveRequest(data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,portal,tunnelPavement,chunk));}",
             "apply","{RoadTunnelBuilder.apply(world,plan,chunk);}"
         );
         // 区块重载只追加施工归属，先逐项锁定它的签名和转发，再核对全部旧重载。
@@ -92,11 +92,11 @@ class ConstructionBudgetWiringTest {
             Map.entry("height",List.of("{return world.getHeight(type,x,z);}")),
             Map.entry("buoy",List.of("{BuoyBuilder.placeBuoy(world,middle,sea,random,cfg);}")),
             Map.entry("templateBridge",List.of("{return BridgeSegmentPlannerNew.processSegment(world,chunk,data,line,seg,middle,prev,deck,landing);}")),
-            Map.entry("proceduralBridge",List.of("{return BridgeSegmentPlanner.processSegment(world,data,seg,middle,prev,next,width,actual,deck,index,random,cfg,ranges,profile,station,context,line);}")),
+            Map.entry("proceduralBridge",List.of("{return BridgeSegmentPlanner.processSegment(world,data,seg,middle,prev,next,width,actual,index,random,cfg,ranges,station,context,line);}")),
             Map.entry("tunnel",List.of("{RoadTunnelBuilder.processSegment(world,data,seg,index,centers,profile,junction,consumer);}")),
             Map.entry("terrain",List.of("{return RoadConstructionSafety.terrainHeight(world,x,z);}")),
             Map.entry("grade",List.of("{return SegmentPaver.planGrade(world,seg,index,centers,profile,tunnel,crossing);}")),
-            Map.entry("pave",List.of("{return SegmentPaver.paveSegment(world,data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals);}","{return SegmentPaver.paveSegment(world,data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,portal,tunnelPavement);}")),
+            Map.entry("pave",List.of("{return SegmentPaver.paveSegment(world,new SegmentPaver.PaveRequest(data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,false,false,null));}","{return SegmentPaver.paveSegment(world,new SegmentPaver.PaveRequest(data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,portal,tunnelPavement,null));}")),
             Map.entry("apply",List.of("{RoadTunnelBuilder.apply(world,plan);}")),
             Map.entry("bankSign",List.of("{SkippedBridgeBankSignPlanner.addIfSkippedBridgeBank(world,decorations,averaged,next,prev,width,skipped,index);}")),
             Map.entry("decorate",List.of("{DecorationPlanner.addDecoration(world,decorations,averaged,index,next,prev,centers,width,random,intervalStation,interval,mode);}"))

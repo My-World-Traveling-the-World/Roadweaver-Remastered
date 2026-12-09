@@ -248,8 +248,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                     long roadFingerprint = refusal.fingerprint();
                     // 同区块的道路独立结案，拒建记录不得连带终止未给出原因的其它道路。
                     // 超限填方或岩浆导致的断口仍记为未完工，免得重放后记成已通行。
-                    if (incompleteRoads.contains(roadFingerprint)
-                            && (!gapRepairApplied || refusal.stations().values().stream().anyMatch(PathFeature::mustRemainUnbuilt))) {
+                    if (incompleteRoads.contains(roadFingerprint)) {
                         markCurrentConstruction(roadFingerprint,
                                 () -> RoadConstructionLedger.markAbandoned(server, currentChunk, roadFingerprint));
                         abandoned.add(roadFingerprint);

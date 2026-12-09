@@ -16,7 +16,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
@@ -43,7 +43,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
-import net.shiroha233.roadweaver.postprocess.PathWidthRasterizer;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathWidthRasterizer;
 
 /**
  * 提供路径指纹、有界快照等待和单路精确规划入口。
@@ -196,7 +196,7 @@ public final class PathMetricsOps {
         return connection == null ? "?" : connection.from() + "->" + connection.to();
     }
 
-    /** 0.8.318：成段失败的细分原因（纯观测），见 {@link #consumeRebuildFailureReason()}。 */
+    /** 成段失败的细分原因，只供诊断，由 {@link RoadPathCalculator#consumeRebuildFailureReason()} 消费。 */
     public static final ThreadLocal<String> LAST_SEGMENT_FAILURE = new ThreadLocal<>();
 
     public static String consumeSegmentFailureReason() {
@@ -231,7 +231,7 @@ public final class PathMetricsOps {
                 cache,
                 terrain,
                 PathPostProcessor.configuredBridgeMinWaterDepth(),
-                net.shiroha233.roadweaver.postprocess.SplineHelper.CurveMode.CATMULL_ROM,
+                net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.CurveMode.CATMULL_ROM,
                 accurate,
                 observeRelax ? (base, shadow) -> reportLandRelax(geometryTag, level, connection, base, shadow) : null);
         if (observeDrift) {

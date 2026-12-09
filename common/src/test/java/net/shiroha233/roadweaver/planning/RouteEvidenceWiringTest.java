@@ -12,6 +12,36 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RouteEvidenceWiringTest {
     @Test
+    void successfulRoadReturnMarksThePublishedCandidateCompleteBeforeRollbackRuns() throws Exception {
+        var unit = parse("pathlogic/core/Road.java");
+        var methods = new ArrayList<MethodTree>();
+        new TreeScanner<Void, Void>() {
+            @Override public Void visitMethod(MethodTree node, Void ignored) {
+                if (node.getName().contentEquals("tryGenerateRoadCandidate")) methods.add(node);
+                return super.visitMethod(node, ignored);
+            }
+        }.scan(unit, null);
+        assertEquals(1, methods.size());
+        boolean[] complete = {false};
+        int[] deliveries = {0};
+        new TreeScanner<Void, Void>() {
+            @Override public Void visitAssignment(AssignmentTree node, Void ignored) {
+                if (node.getVariable().toString().equals("completed") && node.getExpression().toString().equals("true")) {
+                    complete[0] = true;
+                }
+                return super.visitAssignment(node, ignored);
+            }
+            @Override public Void visitReturn(ReturnTree node, Void ignored) {
+                if (node.getExpression() != null && node.getExpression().toString().equals("rd")) {
+                    deliveries[0]++;
+                    assertTrue(complete[0], "成功交付前必须解除finally中的未完成候选回滚");
+                }
+                return super.visitReturn(node, ignored);
+            }
+        }.scan(methods.getFirst(), null);
+        assertEquals(1, deliveries[0]);
+    }
+    @Test
     void realProfileRepairReceivesThePhysicalTunnelSelectorAndTheCurrentWorld() throws Exception {
         var road = parse("pathlogic/core/Road.java");
         var dispatch = (MethodInvocationTree)only(calls(road, "TargetYComputation.computeTargetY")).getLeaf();
@@ -34,7 +64,7 @@ class RouteEvidenceWiringTest {
         // 正式入口除了物理隧道选择还必须保留拒绝见证。
         assertEquals("TargetProfileRepair.solveForRoad", call.getMethodSelect().toString());
         // 中心站携带精采后确定的洞内高程，物理选择器仍负责确认洞身。
-        var arguments = call.getArguments();
+        var arguments = assertInstanceOf(NewClassTree.class, call.getArguments().getLast()).getArguments();
         assertEquals("plannedWholeStepPairs", arguments.get(arguments.size() - 5).toString(),
                 "新候选的具体整格许可必须进入真实纵断面回调");
         assertEquals("isCrossing", arguments.get(arguments.size() - 4).toString(),

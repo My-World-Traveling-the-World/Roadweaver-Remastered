@@ -51,7 +51,8 @@ final class OpenCLSubmissionGate {
     }
 
     private void acquire(OpenCLSubmissionPriority priority) {
-        if (Thread.currentThread().isInterrupted()) {
+        boolean maintenance = priority == OpenCLSubmissionPriority.MAINTENANCE;
+        if (!maintenance && Thread.currentThread().isInterrupted()) {
             throw new CancellationException("提交OpenCL任务前已被中断");
         }
         boolean accurate = priority == OpenCLSubmissionPriority.ACCURATE;
@@ -65,7 +66,8 @@ final class OpenCLSubmissionGate {
             }
             while (running || (priority == OpenCLSubmissionPriority.COARSE && waitingAccurate > 0)) {
                 try {
-                    available.await();
+                    if (maintenance) available.awaitUninterruptibly();
+                    else available.await();
                 } catch (InterruptedException interrupted) {
                     if (accurate) {
                         waitingAccurate--;

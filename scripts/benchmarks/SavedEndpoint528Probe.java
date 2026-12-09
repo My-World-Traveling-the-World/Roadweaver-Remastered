@@ -1,5 +1,5 @@
 /* 文件职责：按显式存档路径单独重放528端点的三条历史道路，不参与合成回归计数。 */
-package net.shiroha233.roadweaver.postprocess;
+package net.shiroha233.roadweaver.pathlogic.postprocess;
 
 import com.mojang.serialization.Dynamic;
 import net.minecraft.SharedConstants;

@@ -12,7 +12,7 @@ import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -263,7 +263,7 @@ final class LocalRouteSearch {
                     throw new java.util.concurrent.CancellationException(
                             "interrupted during local grade repair search");
                 }
-                InitialGenerationProgressTracker.advanceCurrentRoadTask(
+                SamplingTelemetry.advanceCurrentRoadTask(
                         240 + (int) Math.min(280L, expanded * 280L / expandedStateLimit),
                         "road_grade_search");
             }
@@ -282,7 +282,7 @@ final class LocalRouteSearch {
                 // 同一条边折回不能靠改变 Y 爬升。施工无法为折返点确定断面，搜相邻新列继续爬坡。
                 if (parent != null && nextX == parent.x() && nextZ == parent.z()) continue;
                 if (!bounds.contains(nextX, nextZ)) continue;
-                if (conflictCenter != null
+                if (conflictCenter != null && !(nextX == goalX && nextZ == goalZ)
                         && horizontalDistanceSquared(nextX, nextZ, conflictCenter.getX(), conflictCenter.getZ())
                         > (long) radius * radius) continue;
                 Integer terrainY = heights.get(key(nextX, nextZ));

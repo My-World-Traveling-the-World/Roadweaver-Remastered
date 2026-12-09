@@ -45,9 +45,17 @@ public final class NetworkJunctionDependencies {
 
     private static RoadData find(List<RoadData> roads, RoadData identity) {
         for (RoadData road : roads) {
-            if (road.hasSameOwnerPair(identity)) return road;
+            if (sameRoad(road, identity)) return road;
         }
         return null;
+    }
+
+    /** 有所有者时沿用连接身份，旧档无所有者道路按冻结内容匹配。 */
+    static boolean sameRoad(RoadData road, RoadData identity) {
+        return road.hasSameOwnerPair(identity) || road.equals(identity)
+                || !road.hasOwnerPair() && !identity.hasOwnerPair()
+                && road.width() == identity.width() && road.roadType() == identity.roadType()
+                && road.roadSegmentList().equals(identity.roadSegmentList());
     }
 
     /** 逐站核对借道中段，另确认各路口窗口实际接触主路，允许接坡外侧独立施工。 */

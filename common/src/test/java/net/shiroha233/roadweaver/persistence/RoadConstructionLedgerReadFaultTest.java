@@ -38,34 +38,37 @@ class RoadConstructionLedgerReadFaultTest {
     }
 
     @Test
-    void malformedRowBlocksWholeSnapshotUntilValidFileReturns() throws Exception {
+    void malformedRowIsQuarantinedWithoutAcceptingTheValidPrefix() throws Exception {
         Path path = prepared();
-        String valid = Files.readString(path);
-        Files.writeString(path, valid + "entry=bad,0,77\n");
+        Files.writeString(path, Files.readString(path) + "entry=bad,0,77\n");
         byte[] broken = Files.readAllBytes(path);
-        var failed = RoadConstructionLedger.load(path);
-        assertThrows(IllegalStateException.class, () -> failed.isComplete(second, 202));
-        assertThrows(IllegalStateException.class, () -> failed.markComplete(third, 303));
-        RoadConstructionLedger.flush(failed, () -> path);
-        assertArrayEquals(broken, Files.readAllBytes(path), "不能用已解析的合法前缀覆盖未知原文件");
-        assertFalse(RoadConstructionLedger.ensureAvailable(failed, () -> fail("五秒内不能热循环读盘"),
-                System.nanoTime()));
-        Files.writeString(path, valid);
-        assertTrue(RoadConstructionLedger.ensureAvailable(failed, () -> path,
-                System.nanoTime() + 10_000_000_000L));
-        assertRecoveredAndAppend(failed, path);
+        var rebuilt = RoadConstructionLedger.load(path);
+        assertFalse(rebuilt.isComplete(first, 101));
+        assertFalse(rebuilt.isComplete(second, 202));
+        assertFalse(Files.exists(path));
+        try (var files = Files.list(directory)) {
+            Path quarantined = files.filter(file -> file.getFileName().toString().contains("corrupt"))
+                    .findFirst().orElseThrow();
+            assertArrayEquals(broken, Files.readAllBytes(quarantined));
+        }
+        rebuilt.markComplete(third, 303);
+        RoadConstructionLedger.flush(rebuilt, () -> path);
+        var reopened = RoadConstructionLedger.load(path);
+        assertFalse(reopened.isComplete(first, 101));
+        assertTrue(reopened.isComplete(third, 303));
     }
 
     @Test
-    void incompleteRowAndUnreadablePathAreNotMissingLedger() throws Exception {
+    void incompleteContentCanRebuildWhileUnreadablePathsRemainUnavailable() throws Exception {
         Path path = prepared();
         Files.writeString(path, Files.readString(path) + "entry=1,2\n");
-        var failed = RoadConstructionLedger.load(path);
-        assertThrows(IllegalStateException.class, () -> failed.isComplete(first, 101));
+        var rebuilt = RoadConstructionLedger.load(path);
+        assertFalse(rebuilt.isComplete(first, 101));
+        assertFalse(Files.exists(path));
         var directoryInsteadOfFile = RoadConstructionLedger.load(directory);
         assertThrows(IllegalStateException.class, () -> directoryInsteadOfFile.markComplete(first, 101));
         var missing = RoadConstructionLedger.load(directory.resolve("missing.txt"));
-        assertFalse(missing.isComplete(first, 101), "只有确实不存在才是正常空台账");
+        assertFalse(missing.isComplete(first, 101));
     }
 
     @Test

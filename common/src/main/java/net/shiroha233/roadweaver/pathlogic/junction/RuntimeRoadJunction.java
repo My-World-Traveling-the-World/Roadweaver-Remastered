@@ -9,7 +9,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
-import net.shiroha233.roadweaver.postprocess.JunctionConnector;
+import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionConnector;
 
 /** 每次候选生成独占一份状态，失败时由道路入口重新定稿原路。 */
 public final class RuntimeRoadJunction {
@@ -32,6 +32,7 @@ public final class RuntimeRoadJunction {
                     .contains(RoadShardStorage.computeFingerprint(road));
         }
         RoadData lowered = JunctionConnector.lowerPrimaryTunnelGradeAtJunction(merge.donor(), road);
+        if (!NetworkJunctionDependencies.supports(lowered, road)) return false;
         if (lowered != merge.donor()) {
             var donorConnection = ParallelOverlapResolver.connectionOf(lowered);
             if (donorConnection == null) return false;

@@ -2,66 +2,66 @@ package net.shiroha233.roadweaver.client.loading;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import net.shiroha233.roadweaver.generation.progress.*;
+import net.shiroha233.roadweaver.runtime.progress.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 直接驱动正式进度发布器；另验真实入口接线，不把纯布局测试当客户端启动证明。 */
 class StartupProgressUiTest {
-    @AfterEach void clear() { InitialGenerationProgressTracker.reset(); }
+    @AfterEach void clear() { SamplingTelemetry.reset(); }
 
     @Test void corridorCheckKeepsPathStageAndPublishesItsOwnLabel() {
-        InitialGenerationProgressTracker.reset();
-        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.COARSE_PATHING, "pathing");
-        InitialGenerationProgressTracker.enterCorridorCheck();
-        var s = InitialGenerationProgressTracker.snapshot(true);
+        SamplingTelemetry.reset();
+        SamplingTelemetry.enterStage(InitialGenerationStage.COARSE_PATHING, "pathing");
+        SamplingTelemetry.enterCorridorCheck();
+        var s = SamplingTelemetry.snapshot(true);
         assertEquals(InitialGenerationStage.COARSE_PATHING, s.stage());
         assertEquals("gui.roadweaver.initgen.stage.corridor_check", s.stageLabel());
         assertEquals("predicting_road_corridor_structures", s.currentOperation());
-        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.ROAD_GENERATION, "roads");
-        InitialGenerationProgressTracker.enterCorridorCheck();
-        assertEquals("roads", InitialGenerationProgressTracker.snapshot(true).currentOperation());
+        SamplingTelemetry.enterStage(InitialGenerationStage.ROAD_GENERATION, "roads");
+        SamplingTelemetry.enterCorridorCheck();
+        assertEquals("roads", SamplingTelemetry.snapshot(true).currentOperation());
     }
 
     @Test void expansionStartsAnExplicitNewRoundAndDoesNotKeepOldChecks() {
-        InitialGenerationProgressTracker.reset();
-        InitialGenerationProgressTracker.beginPlanningRound(1);
-        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.EXACT_SAMPLING, "sampling");
-        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.EXACT_PATHING, "pathing");
-        assertEquals(3, InitialGenerationProgressTracker.snapshot(true).visitedStages().size());
-        InitialGenerationProgressTracker.beginPlanningRound(2);
-        var s = InitialGenerationProgressTracker.snapshot(true);
+        SamplingTelemetry.reset();
+        SamplingTelemetry.beginPlanningRound(1);
+        SamplingTelemetry.enterStage(InitialGenerationStage.EXACT_SAMPLING, "sampling");
+        SamplingTelemetry.enterStage(InitialGenerationStage.EXACT_PATHING, "pathing");
+        assertEquals(3, SamplingTelemetry.snapshot(true).visitedStages().size());
+        SamplingTelemetry.beginPlanningRound(2);
+        var s = SamplingTelemetry.snapshot(true);
         assertEquals(2, s.planningRound());
         assertEquals(java.util.List.of(InitialGenerationStage.PLANNING), s.visitedStages());
-        InitialGenerationProgressTracker.reset();
-        assertEquals(0, InitialGenerationProgressTracker.snapshot(true).planningRound());
+        SamplingTelemetry.reset();
+        assertEquals(0, SamplingTelemetry.snapshot(true).planningRound());
     }
 
     @Test void coarseTopologyShowsDiscoveredEndpointsWithoutPretendingToKnowItsProgress() {
-        InitialGenerationProgressTracker.reset();
-        InitialGenerationProgressTracker.beginPlanningRound(1);
-        InitialGenerationProgressTracker.setPlanningTilePlan(1, "discovering_structures");
-        InitialGenerationProgressTracker.beginCoarseTopology(35);
-        var topology = InitialGenerationProgressTracker.snapshot(true);
+        SamplingTelemetry.reset();
+        SamplingTelemetry.beginPlanningRound(1);
+        SamplingTelemetry.setPlanningTilePlan(1, "discovering_structures");
+        SamplingTelemetry.beginCoarseTopology(35);
+        var topology = SamplingTelemetry.snapshot(true);
         assertEquals(InitialGenerationStage.PLANNING, topology.stage());
         assertEquals("gui.roadweaver.initgen.stage.coarse_topology", topology.stageLabel());
         assertEquals("已收集端点 35", topology.subProgressLabel());
         assertEquals(1, topology.planningTilesDone());
         assertEquals(25, topology.stagePercent(), "已完成的是端点扫描，粗拓扑尚未结束");
-        InitialGenerationProgressTracker.completePlanningSnapshots("structure_topology_ready");
-        assertEquals(100, InitialGenerationProgressTracker.snapshot(true).stagePercent());
+        SamplingTelemetry.completePlanningSnapshots("structure_topology_ready");
+        assertEquals(100, SamplingTelemetry.snapshot(true).stagePercent());
         // 扩域和新世界都不应把上一轮端点或里程碑带进新一轮。
-        InitialGenerationProgressTracker.beginPlanningRound(2);
-        assertEquals(0, InitialGenerationProgressTracker.snapshot(true).planningStartsTotal());
-        assertEquals(0, InitialGenerationProgressTracker.snapshot(true).stagePercent());
+        SamplingTelemetry.beginPlanningRound(2);
+        assertEquals(0, SamplingTelemetry.snapshot(true).planningStartsTotal());
+        assertEquals(0, SamplingTelemetry.snapshot(true).stagePercent());
     }
 
     @Test void unexecutedExactBranchIsNeverCheckedByCoarsePathing() {
-        InitialGenerationProgressTracker.reset();
-        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.COARSE_SAMPLING, "sampling");
-        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.COARSE_PATHING, "pathing");
-        var display = LoadingOverlayText.displayStages(InitialGenerationProgressTracker.snapshot(true).visitedStages());
+        SamplingTelemetry.reset();
+        SamplingTelemetry.enterStage(InitialGenerationStage.COARSE_SAMPLING, "sampling");
+        SamplingTelemetry.enterStage(InitialGenerationStage.COARSE_PATHING, "pathing");
+        var display = LoadingOverlayText.displayStages(SamplingTelemetry.snapshot(true).visitedStages());
         assertEquals(java.util.List.of(InitialGenerationStage.PLANNING, InitialGenerationStage.COARSE_SAMPLING,
                 InitialGenerationStage.COARSE_PATHING, InitialGenerationStage.ROAD_GENERATION,
                 InitialGenerationStage.POST_PROCESSING, InitialGenerationStage.FINISHED), display);
@@ -89,11 +89,11 @@ class StartupProgressUiTest {
     @Test void productionUsesCorridorRoundAndResponsivePresentation() throws Exception {
         var root = Path.of("src/main/java/net/shiroha233/roadweaver");
         var corridor = Files.readString(root.resolve("pathlogic/structures/SnapshotOrchestrator.java"));
-        assertTrue(corridor.contains("InitialGenerationProgressTracker.enterCorridorCheck();"));
+        assertTrue(corridor.contains("SamplingTelemetry.enterCorridorCheck();"));
         assertFalse(corridor.contains("InitialGenerationStage.PLANNING, \"predicting_road_corridor_structures\""));
         var planning = Files.readString(root.resolve("planning/AdaptivePlanningSession.java"));
-        assertTrue(planning.contains("InitialGenerationProgressTracker.beginPlanningRound(state.rounds());"));
-        assertTrue(planning.contains("InitialGenerationProgressTracker.beginCoarseTopology(points.size());"));
+        assertTrue(planning.contains("SamplingTelemetry.beginPlanningRound(state.rounds());"));
+        assertTrue(planning.contains("SamplingTelemetry.beginCoarseTopology(points.size());"));
         var renderer = Files.readString(root.resolve("client/loading/LoadingGenerationOverlayRenderer.java"));
         assertTrue(renderer.contains("LoadingCardLayout.fit(sw, sh, 360, detailLines)"));
         assertTrue(renderer.contains("LoadingOverlayText.displayStages(snapshot.visitedStages())"));

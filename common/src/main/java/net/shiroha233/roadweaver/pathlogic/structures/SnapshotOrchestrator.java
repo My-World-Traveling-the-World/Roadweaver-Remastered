@@ -8,9 +8,10 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
+import net.shiroha233.roadweaver.util.TaskFutures;
 import net.shiroha233.roadweaver.search.StructurePredictor;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -55,10 +56,14 @@ public final class SnapshotOrchestrator {
         List<StructureConnection> connectionSnapshot = List.copyOf(connections);
         CompletableFuture<Void> result = new CompletableFuture<>();
         Runnable task = () -> {
+            if (result.isDone()) return;
             try {
-                PlanningSnapshotPreparation.preparePlanningSnapshotsOnServerThread(
-                                level, connectionSnapshot, timing, reportPlanningProgress)
-                        .whenComplete((ignored, failure) -> {
+                var source = PlanningSnapshotPreparation.preparePlanningSnapshotsOnServerThread(
+                                level, connectionSnapshot, timing, reportPlanningProgress);
+                result.whenComplete((ignored, failure) -> {
+                    if (result.isCancelled()) source.cancel(true);
+                });
+                source.whenComplete((ignored, failure) -> {
                             if (failure == null) result.complete(null);
                             else result.completeExceptionally(failure);
                         });
@@ -212,7 +217,7 @@ public final class SnapshotOrchestrator {
                 CompletableFuture<Void> predecessor = existing == null
                         ? CompletableFuture.completedFuture(null)
                         : existing.handle((completed, failure) -> null);
-                CompletableFuture<Void> created = predecessor.thenCompose(completed ->
+                CompletableFuture<Void> created = TaskFutures.compose(predecessor, completed ->
                         preparePathCorridorSnapshotWithPermit(
                                 level,
                                 Map.of(connection, List.copyOf(path)),
@@ -226,9 +231,11 @@ public final class SnapshotOrchestrator {
                     StructureAvoidanceCache.IN_FLIGHT_ROUTE_CORRIDORS.remove(routeKey, created));
             routeFutures.add(created);
         }
-        return routeFutures.isEmpty()
-                ? CompletableFuture.completedFuture(null)
-                : CompletableFuture.allOf(routeFutures.toArray(CompletableFuture[]::new));
+        var result = CompletableFuture.allOf(routeFutures.toArray(CompletableFuture[]::new));
+        result.whenComplete((ignored, failure) -> {
+            if (result.isCancelled()) routeFutures.forEach(future -> future.cancel(true));
+        });
+        return result;
     }
 
     static CompletableFuture<Void> preparePathCorridorSnapshotWithPermit(
@@ -256,10 +263,10 @@ public final class SnapshotOrchestrator {
                 : requestedRole == null ? ThreadPoolManager.TaskRole.STRUCTURE : requestedRole;
         if (trackInitialProgress) {
             // 此时已生成候选路径，走廊细查只更新子操作，保留真实路径阶段。
-            InitialGenerationProgressTracker.enterCorridorCheck();
+            SamplingTelemetry.enterCorridorCheck();
         }
 
-        return ThreadPoolManager.supplyAsync(predictionRole, () -> {
+        var prediction = ThreadPoolManager.supplyAsync(predictionRole, () -> {
             if (!ThreadPoolManager.isEpoch(epoch)) {
                 throw new CancellationException("RoadWeaver world changed before corridor prediction");
             }
@@ -294,13 +301,14 @@ public final class SnapshotOrchestrator {
                         routePlans.size(), reusedStarts, uniqueStarts.size());
             }
             return new SnapshotPreparation(routePlans, List.copyOf(uniqueStarts));
-        }).thenCompose(preparation -> {
+        });
+        return TaskFutures.compose(prediction, preparation -> {
             if (!ThreadPoolManager.isEpoch(epoch)) {
                 return CompletableFuture.failedFuture(
                         new CancellationException("RoadWeaver world changed before corridor start resolution"));
             }
             if (trackInitialProgress) {
-                InitialGenerationProgressTracker.setPlanningStartPlan(
+                SamplingTelemetry.setPlanningStartPlan(
                         preparation.uniqueStarts().size(), "loading_road_corridor_structure_starts");
             }
             ThreadPoolManager.TaskRole resolutionRole = trackInitialProgress
@@ -309,7 +317,7 @@ public final class SnapshotOrchestrator {
             return PreparedStartResolver.resolvePreparedStartsAsync(
                     level, preparation.uniqueStarts(), trackInitialProgress, resolutionRole)
                     .thenAccept(resolvedStarts -> {
-                        if (!ThreadPoolManager.isEpoch(epoch)) return;
+                        if (!ThreadPoolManager.isEpoch(epoch)) throw new java.util.concurrent.CancellationException("结构快照所属世界已停止");
                         int mergedBoxes = 0;
                         for (Map.Entry<RouteKey, RouteStartPlan> entry : preparation.routePlans().entrySet()) {
                             Set<OwnedStructureBox> boxes = new HashSet<>();
@@ -347,7 +355,7 @@ public final class SnapshotOrchestrator {
                             }
                         }
                         if (trackInitialProgress) {
-                            InitialGenerationProgressTracker.completePlanningSnapshots(
+                            SamplingTelemetry.completePlanningSnapshots(
                                     "road_corridor_structures_ready");
                         }
                         StructureAvoidanceService.LOGGER.info("【路径走廊快照合并耗时】 " + "RoadWeaver path corridor snapshots: dimension={} routes={} uniqueStarts={} newlyMergedBoxes={} totalMs={}",

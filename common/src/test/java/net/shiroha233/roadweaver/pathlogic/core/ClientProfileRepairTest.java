@@ -49,12 +49,10 @@ class ClientProfileRepairTest {
         var config = new ModConfig();
         config.roadAppearance().setSlopeLimitEnabled(true);
         config.roadAppearance().setMaxSlopeStepPerTwoSegments(1);
-        int[] result = TargetProfileSolver.applyProfileSolver(null, centers, terrain, terrain, null, covered, pinned,
-                64, 68, net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config),
-                new SurfaceGradeLimits(20, 4, 3, 3, 8, 3), null,
+        int[] result = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(null, centers, terrain, terrain, null, covered, pinned, 64, 68, net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config), new SurfaceGradeLimits(20, 4, 3, 3, 8, 3), null),
                 (t, c, cut, fill, step, two, constraints) -> {
                     throw new AssertionError("夹具须在生产主求解中通过");
-                }).orElseThrow();
+                }, null, null).orElseThrow();
         assertArrayEquals(planned, result);
         assertEquals(0, ProfileFallback.violations(result, 1, 1));
     }
@@ -90,15 +88,11 @@ class ClientProfileRepairTest {
         appearance.setSlopeLimitEnabled(true);
         appearance.setMaxSlopeStepPerTwoSegments(1);
         var runtime = net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config);
-        var output = assertDoesNotThrow(() -> TargetProfileSolver.solve(null, centers, terrain, terrain, null, null, null,
-                terrain[0], terrain[terrain.length - 1], runtime,
-                new SurfaceGradeLimits(5, 4, 3, 3, 8, 3), null,
-                (i, clearance) -> { throw new AssertionError("六条录制都没有桥，不应读水位"); },
-                ProfileDpSource::solve,
-                (t, c, cut, fill, step, two, constraints) -> TargetProfileRepair.solve(
+        var output = assertDoesNotThrow(() -> TargetProfileSolver.solve(new TargetProfileSolver.Request(null, centers, terrain, terrain, null, null, null, terrain[0], terrain[terrain.length - 1], runtime, new SurfaceGradeLimits(5, 4, 3, 3, 8, 3), null),
+                (i, clearance) -> { throw new AssertionError("六条录制都没有桥，不应读水位"); }, ProfileDpSource::solve, (t, c, cut, fill, step, two, constraints) -> TargetProfileRepair.solve(
                         t, c, cut, fill, step, two, constraints,
                         preview -> RoadSpanProfileOps.excavationMask(centers,
-                                PathSpanExtractor.refineTunnelSpans(List.of(), segments, preview, null, null)))));
+                                PathSpanExtractor.refineTunnelSpans(List.of(), segments, preview, null, null))), null, null));
         var profile = output.orElseThrow();
         assertEquals(terrain.length, profile.length);
         assertEquals(0, ProfileFallback.violations(profile, 1, 1));
@@ -149,9 +143,8 @@ class ClientProfileRepairTest {
         int[] terrain = {-9, -9, -1};
         var locks = new ProfileDpSource.Constraints(new int[]{-9, 0, -1}, null, 3,
                 null, new boolean[]{true, false, true});
-        var rejected = assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                terrain, null, 1, 1, 1, 1, locks,
-                preview -> { throw new AssertionError("端点已不能连通，不应开始选择隧道"); }));
+        var rejected = assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(terrain, null, 1, 1, 1, 1, locks,
+                new TargetProfileRepair.Options(null, null, false, null, null, null, preview -> { throw new AssertionError("端点已不能连通，不应开始选择隧道"); }, null)));
         // 两站合计只允许升一格；确定冲突端、限制端和实际不等式。
         assertEquals(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 2, 0, -1, -8),
                 rejected.conflict());
@@ -161,12 +154,10 @@ class ClientProfileRepairTest {
         var cover = new ProfileDpSource.Constraints(new int[]{-1, 0, 0}, new boolean[]{true, false, false},
                 4, null, new boolean[]{true, false, false});
         assertEquals(new ProfileConflict(ProfileConflict.Reason.COVER, 0, 0, -1, -4),
-                assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                        new int[]{0, 0, 0}, null, 5, 4, 1, 1, cover,
-                        preview -> { throw new AssertionError("覆土冲突应先于洞身重分类"); })).conflict());
-        var cut = assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                new int[]{64, 200, 64}, null, 5, 4, 1, 1, ProfileDpSource.Constraints.none(),
-                preview -> new boolean[3])).conflict();
+                assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(new int[]{0, 0, 0}, null, 5, 4, 1, 1, cover,
+                new TargetProfileRepair.Options(null, null, false, null, null, null, preview -> { throw new AssertionError("覆土冲突应先于洞身重分类"); }, null))).conflict());
+        var cut = assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(new int[]{64, 200, 64}, null, 5, 4, 1, 1, ProfileDpSource.Constraints.none(),
+                new TargetProfileRepair.Options(null, null, false, null, null, null, preview -> new boolean[3], null))).conflict();
         assertEquals(new ProfileConflict(ProfileConflict.Reason.CUT_BUDGET, 1, 0, 168, 69), cut);
     }
 

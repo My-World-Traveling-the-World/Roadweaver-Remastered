@@ -164,7 +164,7 @@ final class RetainedPlatformContinuationTest {
         var centers = line.stream().map(RoadSegmentPlacement::middlePos).toList();
         var merged = RoadProfileRecovery.retainHeightConstraints(centers, endpoints(terrain), 1, 1);
         int[] heights = TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, merged,
-                null, null, false, ignored -> new boolean[terrain.length], centers).orElseThrow();
+                new TargetProfileRepair.Options(null, null, false, null, null, null, ignored -> new boolean[terrain.length], centers)).orElseThrow();
         return new RoadProfileRecovery.Profile(line, List.of(), Arrays.stream(heights).boxed().toList());
     }
 

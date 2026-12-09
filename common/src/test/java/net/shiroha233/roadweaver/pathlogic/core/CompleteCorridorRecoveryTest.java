@@ -203,12 +203,10 @@ class CompleteCorridorRecoveryTest {
         var excavation = RoadSpanProfileOps.excavationMask(centers, road.spans());
         boolean[] pairs = new boolean[reference.length - 2];
         Arrays.fill(pairs, 1062, 1084, true);
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(input.terrain(),
-                input.crossing(), input.cut(), input.fill(), input.step(), input.perTwo(), constraints,
-                null, null, false, null, input.crossing(), ignored -> excavation.clone(), centers));
-        int[] qualified = TargetProfileRepair.solveForRoad(input.terrain(), input.crossing(), input.cut(), input.fill(),
-                input.step(), input.perTwo(), constraints, null, null, true, pairs, input.crossing(),
-                ignored -> excavation.clone(), centers).orElseThrow();
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(input.terrain(), input.crossing(), input.cut(), input.fill(), input.step(), input.perTwo(), constraints,
+                new TargetProfileRepair.Options(null, null, false, null, input.crossing(), null, ignored -> excavation.clone(), centers)));
+        int[] qualified = TargetProfileRepair.solveForRoad(input.terrain(), input.crossing(), input.cut(), input.fill(), input.step(), input.perTwo(), constraints,
+                new TargetProfileRepair.Options(null, null, true, pairs, input.crossing(), null, ignored -> excavation.clone(), centers)).orElseThrow();
         var candidate = java.util.stream.IntStream.range(0, qualified.length)
                 .mapToObj(i -> centers.get(i).atY(qualified[i])).toList();
         var source = java.util.stream.IntStream.range(0, reference.length)
@@ -226,9 +224,8 @@ class CompleteCorridorRecoveryTest {
             }
             verticalCalls.incrementAndGet();
             var retained = RoadProfileRecovery.retainHeightConstraints(nextCenters, constraints, input.step(), input.perTwo());
-            var solved = TargetProfileRepair.solveForRoad(input.terrain(), input.crossing(), input.cut(), input.fill(),
-                    input.step(), input.perTwo(), retained, null, null, true,
-                    TargetYComputation.plannedWholeStepPairs(line), input.crossing(), ignored -> excavation.clone(), nextCenters).orElseThrow();
+            var solved = TargetProfileRepair.solveForRoad(input.terrain(), input.crossing(), input.cut(), input.fill(), input.step(), input.perTwo(), retained,
+                new TargetProfileRepair.Options(null, null, true, TargetYComputation.plannedWholeStepPairs(line), input.crossing(), null, ignored -> excavation.clone(), nextCenters)).orElseThrow();
             solvedVertical.incrementAndGet();
             assertEquals(244, solved[1062]);
             assertEquals(254, solved[1078]);
@@ -314,12 +311,12 @@ class CompleteCorridorRecoveryTest {
         var bridge = new ProfileDpSource.Constraints(pin, covered, 8, deck, fixed);
         assertThrows(ProfileConflict.Rejected.class, () -> ProfileCandidateScope.vertical(centers, reference,
                 () -> TargetProfileRepair.solveForRoad(terrain, null, 8, 8, 1, 1, bridge,
-                        null, null, false, null, null, () -> reference, ignored -> covered.clone(), centers)));
+                new TargetProfileRepair.Options(null, null, false, null, null, () -> reference, ignored -> covered.clone(), centers))));
         terrain[0] = 85;
         var shallow = new ProfileDpSource.Constraints(pin, covered, 8, null, fixed);
         assertThrows(ProfileConflict.Rejected.class, () -> ProfileCandidateScope.vertical(centers, reference,
                 () -> TargetProfileRepair.solveForRoad(terrain, null, 8, 8, 1, 1, shallow,
-                        null, null, false, null, null, () -> reference, ignored -> covered.clone(), centers)));
+                new TargetProfileRepair.Options(null, null, false, null, null, () -> reference, ignored -> covered.clone(), centers))));
     }
 
     private static RoadProfileRecovery.Profile formalProfile(List<RoadSegmentPlacement> line,
@@ -334,13 +331,11 @@ class CompleteCorridorRecoveryTest {
             ordinaryDp.incrementAndGet();
             return ProfileDpSource.solve(t, c, cut, fill, step, two, constraints, reference);
         };
-        TargetProfileSolver.Solver repair = (t, c, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
-                t, c, cut, fill, step, two, constraints, null, null, steep,
-                TargetYComputation.plannedWholeStepPairs(line), crossing, proposal, tunnels, centers);
+        TargetProfileSolver.Solver repair = (t, c, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(t, c, cut, fill, step, two, constraints,
+                new TargetProfileRepair.Options(null, null, steep, TargetYComputation.plannedWholeStepPairs(line), crossing, proposal, tunnels, centers));
         var limits = new SurfaceGradeLimits(cutBudget, fillBudget, cutBudget, fillBudget, 8, 3);
-        var solved = TargetProfileSolver.solve(null, centers, reference, terrain, crossing, covered, pinned,
-                before.heights().getFirst(), before.heights().getLast(), config, limits, null,
-                (station, clearance) -> deck == null ? Integer.MIN_VALUE : deck[station], optimizer, repair).orElseThrow();
+        var solved = TargetProfileSolver.solve(new TargetProfileSolver.Request(null, centers, reference, terrain, crossing, covered, pinned, before.heights().getFirst(), before.heights().getLast(), config, limits, null),
+                (station, clearance) -> deck == null ? Integer.MIN_VALUE : deck[station], optimizer, repair, null, null).orElseThrow();
         return new RoadProfileRecovery.Profile(line, before.spans(), Arrays.stream(solved).boxed().toList(), before.pavementMode());
     }
 

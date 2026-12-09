@@ -6,8 +6,8 @@
       "reason": "独立前置迁仓并改显示名，保留模组 ID、适用版本与依赖契约"
     },
     "fabric/src/main/resources/fabric.mod.json": {
-      "sha256": "eae600365335f10ddd9219677e4fed26e8f5177fba92c8c61c5ea7da1f1f7464",
-      "reason": "独立前置由 Gradle 验包，Diorama 作为可选底图依赖，依据 490598a、3b06e37"
+      "sha256": "88d69b66b2517308d887a327625e0549d2695eafb5fc84c5a5f27ecdc8bf2121",
+      "reason": "删除模板遗留的another-mod可选依赖，保留模组标识和现有依赖契约。"
     },
     "common/src/main/resources/data/roadweaver/worldgen/structure/bridge_bridge_0.json": {
       "sha256": "88d3476c1fe602856e39d950856b026a4066024f59dc9823257f118ddfcab08b",

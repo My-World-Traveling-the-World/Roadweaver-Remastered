@@ -24,19 +24,17 @@ import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileCache;
 import net.shiroha233.roadweaver.pathlogic.core.Road;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.planning.ConnectionTopologyReconciler;
 import net.shiroha233.roadweaver.planning.PlanningBoundsOps;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
-import net.shiroha233.roadweaver.postprocess.RoadSnapService;
+import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
@@ -222,7 +220,7 @@ public final class RoadGenerationService {
         return generateRuntimeAttempt(level, conn).result();
     }
 
-    /** 自动运行期和闲时共用完整结果，保留实际接入连接及候补边。 */
+    /** 自动运行期和闲时共用完整结果，保留实际接入连接及道路。 */
     static GenerationAttempt generateRuntimeAttempt(ServerLevel level, StructureConnection conn) {
         try (var ignored = ConnectionDeletionService.beginTask(level, conn)) {
             GenerationAttempt attempt = RoadTaskExecutor.generateConfiguredAttempt(level, conn, true);
@@ -256,12 +254,7 @@ public final class RoadGenerationService {
         }
     }
 
-    record GenerationAttempt(StructureConnection connection,
-                                     GenerationOutcome outcome,
-                                     StructureConnection supplementalConnection) {
-        GenerationAttempt(StructureConnection connection, GenerationOutcome outcome) {
-            this(connection, outcome, null);
-        }
+    record GenerationAttempt(StructureConnection connection, GenerationOutcome outcome) {
 
         GenerationResult result() {
             return new GenerationResult(outcome.success(), connection, outcome.road());
@@ -295,17 +288,13 @@ public final class RoadGenerationService {
         }
     }
 
-    /* 初始任务由协调器负责重试及结案；本入口优先消费已有粗走廊，不能把无路径误报为已建。 */
-    /** 以指定采样步长生成开局单路候选，由批次调用方负责最终发布。 */
+    /** 以指定采样步长生成开局候选，优先消费已有粗走廊，重试、结案及发布由批次协调器负责。 */
     public static InitialGenerationResult generateInitialRoadAtStep(
             ServerLevel level, StructureConnection conn, int step) {
         return generateInitialRoadAtStep(level, conn, step, false);
     }
 
-    /**
-     * 0.8.325：局部修复重生成是否有可用的 rebound 路径（= 局部 splice 是否真的产出过结果）。
-     * 没有的话重生成会立刻失败，调用方应在提交前就跳过，而不是白排一次任务。
-     */
+    /** 只在局部拼接已写入路径缓存时提交重生成，避免缺稿任务重新扩大为整路采样。 */
     public static boolean hasLocalRepairReboundPath(ServerLevel level, StructureConnection conn, int step) {
         if (level == null || conn == null) return false;
         try {
@@ -315,6 +304,7 @@ public final class RoadGenerationService {
                     TerrainSamplingSessions.forLevel(level).effectiveMode(),
                     cfg.pathfindingCost().withPathGridStep(safeStep)).isPresent();
         } catch (Throwable ignored) {
+            TaskFailures.rethrowIfCancelledOrFatal(ignored);
             return false;
         }
     }
@@ -402,12 +392,7 @@ public final class RoadGenerationService {
         RuntimeLoadPolicy.noteRoadCompletion();
         CompletableFuture<Void> reconciliation = RoadSnapService.snapAroundConnectionAsync(
                 level, attempt.connection().from(), attempt.connection().to());
-        if (attempt.supplementalConnection() != null) {
-            StructureConnection supplemental = attempt.supplementalConnection();
-            reconciliation = reconciliation.thenCompose(ignored ->
-                    RoadSnapService.snapAroundConnectionAsync(
-                            level, supplemental.from(), supplemental.to()));
-        }
+
         reconciliation.whenComplete((ignored, failure) -> executeOnMainThread(level, epoch, () -> {
             if (failure != null) {
                 LOGGER.warn("【已存道路协调失败，保留持久化原路线】 " + "RoadWeaver saved-road reconciliation failed; retaining persisted routes", failure);
@@ -421,51 +406,10 @@ public final class RoadGenerationService {
                     LoadedChunkRoadBackfill.placeLoadedRoad(level, attempt.outcome().road());
                 }
             }
-            if (attempt.supplementalConnection() != null) {
-                StructureConnection supplemental = attempt.supplementalConnection();
-                LoadedChunkRoadBackfill.placeLoadedConnection(level,
-                        supplemental.from(), supplemental.to());
-            }
+
         }));
     }
 
-    static void addCompletedSupplementalConnection(ServerLevel level,
-                                                           StructureConnection supplemental) {
-        if (level == null || supplemental == null) return;
-        WorldDataProvider provider = WorldDataProvider.getInstance();
-        List<StructureConnection> current = provider.getStructureConnections(level);
-        ArrayList<StructureConnection> updated = current != null ? new ArrayList<>(current) : new ArrayList<>();
-        for (StructureConnection existing : updated) {
-            if (PlanningUtils.sameEdge(existing, supplemental)) return;
-        }
-        StructureConnection completed = new StructureConnection(
-                supplemental.from(), supplemental.to(), ConnectionStatus.COMPLETED);
-        updated.add(completed);
-        provider.setStructureConnections(level, updated);
-        MapPatchService.publishConnection(level, completed);
-        MapPatchService.publishRoadForConnectionAsync(level, completed);
-        LOGGER.info("【原路保留，另加入未连通的游玩期候补边】 " + "RoadWeaver added disconnected runtime candidate edge {} -> {} while retaining original route",
-                completed.from(), completed.to());
-    }
-
-    static boolean roadsGeometricallyConnected(RoadData first, RoadData second) {
-        if (first == null || second == null) return false;
-        int horizontal = Math.max(8, (first.width() + second.width()) / 2 + 4);
-        long maxHorizontalSq = (long) horizontal * horizontal;
-        for (var a : first.roadSegmentList()) {
-            if (a == null || a.middlePos() == null) continue;
-            BlockPos ap = a.middlePos();
-            for (var b : second.roadSegmentList()) {
-                if (b == null || b.middlePos() == null) continue;
-                BlockPos bp = b.middlePos();
-                long dx = (long) ap.getX() - bp.getX();
-                long dz = (long) ap.getZ() - bp.getZ();
-                if (dx * dx + dz * dz <= maxHorizontalSq
-                        && Math.abs(ap.getY() - bp.getY()) <= 8) return true;
-            }
-        }
-        return false;
-    }
 
     static void removeProcessed(ServerLevel level, StructureConnection conn) {
         PROCESSED.remove(PlannedPathKey.of(conn));

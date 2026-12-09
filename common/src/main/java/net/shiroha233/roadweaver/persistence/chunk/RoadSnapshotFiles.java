@@ -80,11 +80,11 @@ final class RoadSnapshotFiles {
         try {
             document = GSON.fromJson(contents, IndexDocument.class);
         } catch (RuntimeException malformed) {
-            FileStorageIO.quarantineCorrupt(indexPath, LOGGER, "道路聚合索引损坏，已隔离");
+            quarantineRequired(indexPath, "道路聚合索引损坏，已隔离");
             return null;
         }
         if (document == null || document.roads == null) {
-            FileStorageIO.quarantineCorrupt(indexPath, LOGGER, "道路聚合索引缺少 roads，已隔离");
+            quarantineRequired(indexPath, "道路聚合索引缺少 roads，已隔离");
             return null;
         }
         return document;
@@ -293,27 +293,25 @@ final class RoadSnapshotFiles {
         FileStorageIO.writeBytesAtomic(file, output.toByteArray());
     }
 
+    /** 隔离失败按读盘失败传播，存储事务继续保留原索引与原文件。 */
+    private static void quarantineRequired(Path file, String message) throws IOException {
+        FileStorageIO.quarantineCorrupt(file, LOGGER, message);
+        if (!Files.notExists(file)) throw new IOException("无法隔离损坏的道路文件: " + file);
+    }
+
     private static RoadData readRoadFile(Path file) throws IOException {
-        // 索引已经引用这个文件。暂时缺失也必须保留索引，恢复后才能找回原路。
         byte[] bytes = Files.readAllBytes(file);
-        if (bytes.length == 0) {
-            FileStorageIO.quarantineCorrupt(file, LOGGER, "道路 NBT 文件为空，已隔离");
-            return null;
-        }
+        RoadData road = null;
         try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes))) {
             CompoundTag compound = NbtIo.read(input);
-            if (compound == null || !compound.contains("road")) {
-                FileStorageIO.quarantineCorrupt(file, LOGGER, "道路 NBT 缺少聚合根，已隔离");
-                return null;
+            if (compound != null && compound.contains("road")) {
+                road = RoadData.CODEC.parse(new Dynamic<>(NbtOps.INSTANCE, compound.get("road"))).result().orElse(null);
             }
-            Tag tag = compound.get("road");
-            RoadData road = RoadData.CODEC.parse(new Dynamic<>(NbtOps.INSTANCE, tag)).result().orElse(null);
-            if (road == null) FileStorageIO.quarantineCorrupt(file, LOGGER, "道路 NBT 解码失败，已隔离");
-            return road;
-        } catch (RuntimeException e) {
-            FileStorageIO.quarantineCorrupt(file, LOGGER, "道路 NBT 损坏，已隔离");
-            return null;
+        } catch (RuntimeException | IOException malformed) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(malformed);
         }
+        if (road == null) quarantineRequired(file, "道路 NBT 损坏或缺少聚合根，已隔离");
+        return road;
     }
 
     /** 读取结果分别携带修复需要与暂时读失败，后者限制整个存储事务写入。 */

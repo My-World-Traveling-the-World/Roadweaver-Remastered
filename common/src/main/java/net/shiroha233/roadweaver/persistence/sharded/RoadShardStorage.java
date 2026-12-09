@@ -222,6 +222,7 @@ public final class RoadShardStorage {
     }
 
     public static void shutdown() {
+        ROAD_MAP_REVISION.clear();
         RoadFileStorage.shutdown();
         RoadWorldgenPlanCache.clearAll();
     }

@@ -74,4 +74,18 @@ class StructureInjectorDropCountTest {
         assertEquals(before, StructureInjector.droppedPendingCount());
     }
 
+
+    @Test void temporaryPendingWriteFailureKeepsTheBatchAvailableForRetry() {
+        long before = StructureInjector.droppedPendingCount();
+        var attempts = new AtomicInteger();
+        Runnable mark = () -> {
+            if (attempts.incrementAndGet() == 1) throw new java.io.UncheckedIOException(new java.io.IOException("文件暂时占用"));
+        };
+        assertDoesNotThrow(() -> StructureInjector.finishInjection(mark, "structure", CHUNK, 1, 2));
+        assertEquals(before, StructureInjector.droppedPendingCount());
+        StructureInjector.finishInjection(mark, "structure", CHUNK, 1, 2);
+        assertEquals(before + 2, StructureInjector.droppedPendingCount());
+        assertEquals(2, attempts.get());
+    }
+
 }

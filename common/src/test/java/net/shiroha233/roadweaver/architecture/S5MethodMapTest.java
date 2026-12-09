@@ -78,7 +78,7 @@ public final class S5MethodMapTest {
 
     private static List<Path> mainJava() {
         List<Path> out = new ArrayList<>();
-        for (String m : new String[]{"common", "fabric", "api", "api-fabric"}) {
+        for (String m : new String[]{"common", "fabric"}) {
             Path d = repoRoot.resolve(m).resolve("src").resolve("main").resolve("java");
             if (!Files.isDirectory(d)) continue;
             try (Stream<Path> s = Files.walk(d)) {

@@ -1,8 +1,4 @@
-/* 文件职责：规划期预计算路边村庄的位置，供后续避让与接驳使用。
- *
- * 放在规划期是因为村庄位置会改变路线走向；等到施工期才发现村庄，
- * 就只能挖穿或绕道，代价大得多。
- */
+/* 文件职责：道路正式落盘后，在安全普通路段的两侧预计算待注入的小型村庄。 */
 package net.shiroha233.roadweaver.structures.precompute;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 
@@ -167,7 +163,8 @@ public final class RoadsideVillagePrecomputer {
         for (RoadSpan span : spans) {
             if (span.type() != SpanType.BRIDGE && span.type() != SpanType.ROAD_CROSSING
                     && span.type() != SpanType.TUNNEL && span.type() != SpanType.JUNCTION_ANCHOR
-                    && span.type() != SpanType.TUNNEL_JUNCTION && span.type() != SpanType.NETWORK_REUSE) {
+                    && span.type() != SpanType.TUNNEL_JUNCTION && span.type() != SpanType.NETWORK_REUSE
+                    && span.type() != SpanType.PROTECTED_GAP) {
                 continue;
             }
             Integer start = spanIndices.get(xzKey(span.start()));
@@ -446,12 +443,7 @@ public final class RoadsideVillagePrecomputer {
         return Math.abs(currentHeight - lastHeight) <= maxStepHeight;
     }
 
-    private static int footprintRadius(PendingRoadsideVillageSlot.SlotKind kind) {
-        return switch (kind) {
-            case HOUSE -> 12;
-            case DECOR, VILLAGER -> 6;
-        };
-    }
+
 
     private static BoundingBox slotBounds(BlockPos anchor, int radius) {
         return new BoundingBox(

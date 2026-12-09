@@ -36,12 +36,10 @@ public final class MapStructureCollector {
         StructureFileStorage.StructureSnapshot storageSnapshot = StructureFileStorage.getStructureSnapshot(level);
         List<StructureInfo> cached = new ArrayList<>();
         HashMap<Long, StructureInfo> bestInfoByPos = new HashMap<>();
-        HashMap<Long, StructureInfo> identityByPos = new HashMap<>();
         HashSet<BlockPos> structuresSet = new HashSet<>();
         LinkedHashMap<BlockPos, Integer> sourcesByPos = new LinkedHashMap<>();
         for (StructureInfo info : storageSnapshot.locations().structureInfos()) {
             if (!inside(info, minBlockX, minBlockZ, maxBlockX, maxBlockZ)) continue;
-            mergeBestStructureInfo(identityByPos, info);
             if (containsSource(sources, storageSnapshot.sourceAt(info.pos()))) cached.add(info);
         }
         for (StructureInfo info : cached) {

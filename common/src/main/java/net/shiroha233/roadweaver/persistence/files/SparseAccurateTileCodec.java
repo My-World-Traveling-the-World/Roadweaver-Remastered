@@ -88,8 +88,11 @@ final class SparseAccurateTileCodec {
                 return null;
             }
             byte[] body;
+            // 正文由覆盖位图和每列三个int组成，只解压该份文件声明的实际长度。
+            int bodyLength = SparseAccurateTile.TILE_COLUMN_COUNT / Byte.SIZE + sampleCount * 3 * Integer.BYTES;
             try (InflaterInputStream inflater = new InflaterInputStream(new ByteArrayInputStream(compressedBody))) {
-                body = inflater.readAllBytes();
+                body = inflater.readNBytes(bodyLength + 1);
+                if (body.length != bodyLength) return null;
             }
             if (checksum(body) != checksum) {
                 return null;

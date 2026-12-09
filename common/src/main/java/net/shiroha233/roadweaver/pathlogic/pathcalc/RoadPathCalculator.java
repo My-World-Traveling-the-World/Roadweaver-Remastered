@@ -11,7 +11,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
@@ -509,7 +509,7 @@ public final class RoadPathCalculator {
                     sideCaps = profile.clone();
                 }
                 sideCaps[index] = targetY - (unsafe.depth() - unsafe.limit());
-                minimumTerrain[index] = Math.min(terrainY, sideCaps[index]);
+
                 if (reliefLift == 0 && unsafe.reliefLift() > 0 && targetY + unsafe.reliefLift() < level.getMaxBuildHeight()) {
                     reliefStation = index;
                     reliefLift = unsafe.reliefLift();

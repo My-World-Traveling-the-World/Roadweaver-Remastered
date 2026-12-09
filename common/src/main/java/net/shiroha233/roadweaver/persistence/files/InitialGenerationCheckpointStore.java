@@ -17,9 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
-/**
- * 保存轻量开局阶段与连接进度，昂贵地形缓存独立落盘。兼容schema=1文件，其空阶段由调用方按旧格式恢复。
- */
+/** 持久化开局阶段与进度，缓存可读快照。暂时读失败时保留原文件，并在重试期限后重新读取。 */
 public final class InitialGenerationCheckpointStore {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final String FILE_NAME = "checkpoint.txt";
@@ -43,6 +41,11 @@ public final class InitialGenerationCheckpointStore {
         public boolean hasPhase() {
             return phaseName != null && !phaseName.isBlank();
         }
+    }
+
+    /** 暂时读失败时保持原文件，调用方稍后重试开局判断。 */
+    public static boolean isAvailable(ServerLevel level) {
+        return isOverworld(level) && cachedState(level).readable;
     }
 
     public static boolean isActive(ServerLevel level) {
@@ -121,44 +124,22 @@ public final class InitialGenerationCheckpointStore {
         }
     }
 
-    // ═══════════════ 内存缓存（★ 0.8.401：消除每 tick 上万次读盘）═══════════════
-    //
-    // 【为什么必须缓存】
-    // 真机 3× jstack 取证（2026-09-27，Chunky 预热期，游戏已跑 10 小时仍未完成）：
-    // 三次采样服务端线程**全部**卡在同一处：
-    //
-    //   at Files.newBufferedReader / WindowsNativeDispatcher.CreateFile0   ← 磁盘 IO
-
-    //
-    // 调用规模：Chunky 每 tick 遍历 3190 个 region，每个 region 走
-
-    // 而后者**连续读两次盘**（hasCompleted + isActive）。且
-    // adoptCompletedInitialCoverage 的 `isActive() || shouldRunInitialGeneration()`
-    // 短路顺序把读盘排在前面，于是**每个 region 都必然读盘**后才 return false。
-    // 又因存在**两个独立 mixin** 注入同一 tick 钩子，整批扫描每 tick 跑两遍：
-    //
-    //   2754 region × 2 遍 × 2 次读盘 ≈ 1.1 万次文件打开/tick ≈ 22 万次/秒
-    //
-    // 这解释了全部现象：tick ≈ 0.8s、critical=true、lanes 被压到 1、
-    // 「Can't keep up 230s」——而 lane 限速完全无效，因为瓶颈是 IO 不是 CPU。
-    //
-    // 【为什么可以安全缓存】
-    // checkpoint.txt 只由本类的 4 个写入口修改（begin / recordProgress /
-    // markCompleted / clear），没有任何外部写入者。因此「进程内在写入口失效缓存」
-    // 与「每次读盘」语义等价，但把 IO 降到 0。
-    //
-    // 【与既有 IO 降级策略的关系】
-    // 读失败时返回的默认值（active=false / completed=false / empty）与原实现一致，
-    // 只是把「每次读都失败」变成「失效后读一次失败」。不影响
-    // FileStorageIO 的只读降级语义。
-
+    // 写入口统一失效快照。失败快照仅缓存五秒，重读成功后恢复真实完成状态。
     /** 一个 level 的检查点快照（包私有：供离线测试直接断言）。 */
     static final class State {
+        final long retryAfterNanos;
+        final boolean readable;
         final boolean active;
         final boolean completed;
         final Optional<ResumePoint> resumePoint;
 
         State(boolean active, boolean completed, Optional<ResumePoint> resumePoint) {
+            this(active, completed, resumePoint, true);
+        }
+
+        State(boolean active, boolean completed, Optional<ResumePoint> resumePoint, boolean readable) {
+            this.readable = readable;
+            this.retryAfterNanos = readable ? Long.MAX_VALUE : System.nanoTime() + 5_000_000_000L;
             this.active = active;
             this.completed = completed;
             this.resumePoint = resumePoint;
@@ -197,8 +178,12 @@ public final class InitialGenerationCheckpointStore {
      * @param path 检查点文件路径
      */
     static State cachedState(Object key, Path path) {
+        return cachedState(key, path, System.nanoTime());
+    }
+
+    static State cachedState(Object key, Path path, long now) {
         State cached = CACHE.get(key);
-        if (cached != null) {
+        if (cached != null && (cached.readable || now < cached.retryAfterNanos)) {
             HITS.incrementAndGet();
             return cached;
         }
@@ -215,7 +200,7 @@ public final class InitialGenerationCheckpointStore {
 
     /** 真正的磁盘读取（测试可调用）。 */
     static State load(Path path) {
-        if (!Files.isRegularFile(path)) {
+        if (Files.notExists(path)) {
             return new State(false, false, Optional.empty());
         }
         List<String> lines;
@@ -223,8 +208,7 @@ public final class InitialGenerationCheckpointStore {
             lines = Files.readAllLines(path, StandardCharsets.UTF_8);
         } catch (IOException failure) {
             LOGGER.warn("读取开局道路预热检查点失败: {}", path, failure);
-            // 与原实现一致：读失败时按「未激活 / 未完成 / 无断点」处理。
-            return new State(false, false, Optional.empty());
+            return new State(false, false, Optional.empty(), false);
         }
         boolean active = lines.stream().anyMatch(ACTIVE::equals);
         boolean completed = lines.stream().anyMatch(COMPLETED::equals);

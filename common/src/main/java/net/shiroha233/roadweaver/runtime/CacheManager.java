@@ -1,5 +1,6 @@
 /* 文件职责：统一管理服务端、维度与地形采样相关缓存的生命周期。 */
 package net.shiroha233.roadweaver.runtime;
+import net.shiroha233.roadweaver.pathlogic.grade.RuntimeBridgeRegistry;
 
 import net.minecraft.world.level.Level;
 import net.shiroha233.roadweaver.planning.PlanningBoundsOps;
@@ -9,7 +10,6 @@ import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.decoration.text.SignTextService;
 import net.shiroha233.roadweaver.decoration.system.DecorationPlanner;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
-import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingStats;
@@ -60,7 +60,7 @@ public final class CacheManager {
         TerrainSamplingSessions.clearAll();
 
         RoadTunnelBuilder.clearAll();
-        RoadConstructionSafety.clearRuntimeBridges();
+        RuntimeBridgeRegistry.clearRuntimeBridges();
         HugeTreeReservation.clearAll();
         StructureFileStorage.resetSnapshotCache();
         LOGGER.debug("CacheManager: 缓存已初始化");
@@ -124,6 +124,7 @@ public final class CacheManager {
         try {
             StreamsReflowingCompat.clearPrewarmState();
         } catch (Throwable e) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(e);
             LOGGER.warn("Chunky 让位：清理 Streams 预热状态失败: {}", e.getMessage());
         }
 
@@ -160,6 +161,13 @@ public final class CacheManager {
             }
         }
 
+        for (ServerLevel level : levels) {
+            net.shiroha233.roadweaver.route.RouteBuildRegistry.onWorldLeave(level);
+            net.shiroha233.roadweaver.route.PlayerRoutePriority.clearRuntimeFor(level);
+        }
+        net.shiroha233.roadweaver.generation.LoadedChunkRoadBackfill.clearRuntime();
+        net.shiroha233.roadweaver.pathlogic.construction.BuildFrame.clear();
+        net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegionSampler.shutdown();
         RoadShardStorage.shutdown();
         RoadConstructionLedger.clearAll();
         net.shiroha233.roadweaver.compat.GreatWallRoadGuard.resetDiagnostics();
@@ -167,7 +175,7 @@ public final class CacheManager {
         DecorationPlanner.clearPlacedLamps();
         RoadWorldgenPlanCache.clearAll();
         RoadTunnelBuilder.clearAll();
-        RoadConstructionSafety.clearRuntimeBridges();
+        RuntimeBridgeRegistry.clearRuntimeBridges();
         HugeTreeReservation.clearAll();
 
         RoadsideStructureRegistry.clearCache();
@@ -195,6 +203,9 @@ public final class CacheManager {
     public static void onDimensionUnload(ServerLevel level) {
         if (level == null) return;
 
+        net.shiroha233.roadweaver.route.RouteBuildRegistry.onWorldLeave(level);
+        net.shiroha233.roadweaver.route.PlayerRoutePriority.clearRuntimeFor(level);
+        StructureFileStorage.clearForLevel(level);
         TerrainSamplingSessions.clear(level);
 
         SamplerStatics.clearForLevel(level);
@@ -204,7 +215,7 @@ public final class CacheManager {
         RoadTunnelBuilder.clearForLevel(level);
         HugeTreeReservation.clearForLevel(level);
         if (!Level.OVERWORLD.equals(level.dimension())) return;
-        RoadConstructionSafety.clearRuntimeBridges();
+        RuntimeBridgeRegistry.clearRuntimeBridges();
 
         try {
             SignTextService.flushPersistentFallback(level);

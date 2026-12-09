@@ -4,7 +4,6 @@ package net.shiroha233.roadweaver.config.structure;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import dev.architectury.platform.Platform;
-import dev.architectury.utils.Env;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -153,18 +152,16 @@ public final class StructureDiscoveryService {
         return cachedResult;
     }
 
-    public static void tryDiscoverFromCurrentContext() {
-        if (Platform.getEnvironment() != Env.CLIENT) {
-            return;
-        }
+    private static java.util.function.Supplier<RegistryAccess> clientRegistries = () -> null;
 
-        try {
-            RegistryAccess access = ClientRegistryAccessHelper.tryGetClientRegistryAccess();
-            if (access != null) {
-                discoverFromRegistryAccess(access);
-            }
-        } catch (Exception ignored) {
-        }
+    /** 客户端入口安装类型化注册表桥，专用服务端保留空供应方。 */
+    public static void registerClientRegistries(java.util.function.Supplier<RegistryAccess> supplier) {
+        clientRegistries = java.util.Objects.requireNonNull(supplier);
+    }
+
+    public static void tryDiscoverFromCurrentContext() {
+        RegistryAccess access = clientRegistries.get();
+        if (access != null) discoverFromRegistryAccess(access);
     }
 
     public static boolean hasResult() { return getResult() != null; }
@@ -172,57 +169,6 @@ public final class StructureDiscoveryService {
     public static void clearCache() {
         cachedResult = null;
         hasDiscovered = false;
-    }
-
-    private static class ClientRegistryAccessHelper {
-        static RegistryAccess tryGetClientRegistryAccess() {
-            try {
-                Class<?> minecraftClass = Class.forName("net.minecraft.client.Minecraft");
-                Object mc = minecraftClass.getMethod("getInstance").invoke(null);
-                if (mc == null) {
-                    return null;
-                }
-
-                var levelField = minecraftClass.getDeclaredField("level");
-                levelField.setAccessible(true);
-                Object level = levelField.get(mc);
-                if (level != null) {
-                    var registryAccessMethod = level.getClass().getMethod("registryAccess");
-                    return (RegistryAccess) registryAccessMethod.invoke(level);
-                }
-
-                var screenField = minecraftClass.getDeclaredField("screen");
-                screenField.setAccessible(true);
-                Object screen = screenField.get(mc);
-                if (screen == null) {
-                    return null;
-                }
-
-                Class<?> createWorldScreenClass = Class.forName("net.minecraft.client.gui.screens.worldselection.CreateWorldScreen");
-                if (!createWorldScreenClass.isInstance(screen)) {
-                    return null;
-                }
-
-                var uiStateField = createWorldScreenClass.getDeclaredField("uiState");
-                uiStateField.setAccessible(true);
-                Object uiState = uiStateField.get(screen);
-                if (uiState == null) {
-                    return null;
-                }
-
-                var getSettingsMethod = uiState.getClass().getMethod("getSettings");
-                Object context = getSettingsMethod.invoke(uiState);
-                if (context == null) {
-                    return null;
-                }
-
-                var worldgenLoadContextMethod = context.getClass().getMethod("worldgenLoadContext");
-                return (RegistryAccess) worldgenLoadContextMethod.invoke(context);
-            } catch (Exception e) {
-                LOGGER.debug("客户端注册表发现失败: {}", e.getMessage());
-                return null;
-            }
-        }
     }
 
     // ==================== 内部工具方法 ====================

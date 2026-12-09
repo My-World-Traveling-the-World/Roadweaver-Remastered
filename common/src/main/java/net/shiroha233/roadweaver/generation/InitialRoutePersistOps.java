@@ -19,7 +19,7 @@ import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationRes
 import net.shiroha233.roadweaver.generation.InitialGenManager.FinalRoadWork;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
@@ -41,12 +41,12 @@ public final class InitialRoutePersistOps {
         results.putIfAbsent(key, new GenResult(key, task,
                 RoadGenerationService.InitialTaskResult.FAILED, null));
         if (step != -1) {
-            if (InitialGenerationProgressTracker.currentRoutePhase()
-                    == InitialGenerationProgressTracker.RoutePhase.ORIGINAL) {
+            if (SamplingTelemetry.currentRoutePhase()
+                    == SamplingTelemetry.RoutePhase.ORIGINAL) {
                 InitialGenManager.failed.incrementAndGet();
             }
-            InitialGenerationProgressTracker.routePhaseAttemptCompleted(false);
-            InitialGenerationProgressTracker.updateConnections(
+            SamplingTelemetry.routePhaseAttemptCompleted(false);
+            SamplingTelemetry.updateConnections(
                     Math.max(0, InitialGenManager.total.get()), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
         }
         if (failure == null) {

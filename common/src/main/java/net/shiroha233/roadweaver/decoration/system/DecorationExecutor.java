@@ -24,7 +24,7 @@ public final class DecorationExecutor {
             Decoration dec = it.next();
             if (dec == null) { it.remove(); continue; }
                 if (dec.getPos() != null
-                        && net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksWithinFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.DECO, 
+                        && net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksWithinFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.DECO,
                                 dec.getPos().getX(), dec.getPos().getY(), dec.getPos().getZ(), 3)) {
                     it.remove();
                     continue;
@@ -35,6 +35,7 @@ public final class DecorationExecutor {
                 }
                 dec.place();
             } catch (Throwable t) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
                 LOGGER.warn("【道路装饰放置失败】 " + "Decoration placement failed: {}", dec.getClass().getSimpleName(), t);
             } finally {
                 it.remove();

@@ -106,6 +106,8 @@ final class ConstructionHeightRepairer {
                         RoadPathCalculator.LOGGER.info("【施工前高度绕行已接受】 " + "RoadWeaver accepted pre-construction height reroute "
                                         + "maxFillDepth={} maxCutDepth={} conflictSegment={}",
                                 continuity.maxFillDepth(), continuity.maxCutDepth(), continuity.conflictSegment());
+                        PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                                reroutedRoad.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
                         return reroutedRoad;
                     }
                     RoadPathCalculator.LOGGER.warn("【施工前高度绕行仍不安全】 " + "RoadWeaver pre-construction height reroute still unsafe "
@@ -205,6 +207,8 @@ final class ConstructionHeightRepairer {
                     road.ownerA2dKey(), road.ownerB2dKey(), candidateValidation.detail());
             return null;
         }
+        PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
         ConstructionContinuity repairedContinuity = RoadPathCalculator.inspectConstructionContinuity(candidate, level, cache);
         if (repairedContinuity.unsafeSideFill()) {
             // 通用修坡或改线可能改变对角铺面和侧填预算，给新出现的冲突一次定稿前修复机会。
@@ -219,7 +223,7 @@ final class ConstructionHeightRepairer {
             if (acceptable(candidate, repairedContinuity)) {
                 RoadPathCalculator.CONSTRUCTION_CONFLICT_HINTS.remove(
                         PlannedPathKey.of(connection));
-                BlockPos bConflict = RoadPathCalculator.conflictPosition(road, repairedContinuity.conflictSegment());
+                BlockPos bConflict = RoadPathCalculator.conflictPosition(candidate, repairedContinuity.conflictSegment());
                 RoadPathCalculator.LOGGER.info("【剩余局部中心纵坡可施工，接受该修复】 " + "RoadWeaver accepted buildable residual local centre grade owners={} -> {} "
                                 + "maxCutDepth={} maxFillDepth={} conflictSegment={} conflictPos=({},{}) nodes={} -> {}",
                         road.ownerA2dKey(), road.ownerB2dKey(),
@@ -230,7 +234,7 @@ final class ConstructionHeightRepairer {
                         road.roadSegmentList().size(), rebuilt.size());
                 return candidate;
             }
-            BlockPos conflict = RoadPathCalculator.conflictPosition(road, repairedContinuity.conflictSegment());
+            BlockPos conflict = RoadPathCalculator.conflictPosition(candidate, repairedContinuity.conflictSegment());
             // 同时记录挖方与填方，便于区分实际超限原因。
             RoadPathCalculator.LOGGER.warn("【连续性修复不完整且仍超挖填限制，拒绝路线】 " + "RoadWeaver rejected route after incomplete construction continuity repair "
                             + "owners={} -> {} maxCutDepth={} (limit={}) maxFillDepth={} (limit={}) "

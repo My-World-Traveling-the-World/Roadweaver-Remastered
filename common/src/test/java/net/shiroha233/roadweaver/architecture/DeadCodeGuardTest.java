@@ -57,7 +57,7 @@ public final class DeadCodeGuardTest {
 
     private static final Pattern LINE_COMMENT = Pattern.compile("//[^\\n]*");
 
-    private static final String[] MODULES = {"common", "fabric", "api", "api-fabric"};
+    private static final String[] MODULES = {"common", "fabric"};
 
     private static Path repoRoot;
 

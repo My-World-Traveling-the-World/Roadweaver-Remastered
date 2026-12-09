@@ -1,5 +1,6 @@
-# 2026-12-08：公共与Fabric源码，合并导入及全限定名的双向关系。
+# 2026-12-09 实际双向依赖，已消除的关系不得重新加入。
 apiimpl <-> generation
+compat <-> runtime
 config <-> pathfinding
 decoration <-> pathlogic
 generation <-> pathfinding
@@ -17,7 +18,6 @@ pathfinding <-> runtime
 pathfinding <-> solverbridge
 pathlogic <-> persistence
 pathlogic <-> planning
-pathlogic <-> postprocess
 pathlogic <-> runtime
 pathlogic <-> worldgen
 persistence <-> runtime

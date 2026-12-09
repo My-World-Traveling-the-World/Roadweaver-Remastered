@@ -18,7 +18,7 @@ import net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
 
-/** 隧道分类仍由原物理判据提供；不启用联合模式回写，也不改变桥掩码来源。 */
+/** 在固定走廊内先检验可行性，再依据真实隧道许可修复地形窗口，必要时使用已登记的接坡候选。 */
 final class TargetProfileRepair {
     private static final int MIN_STEEP_GRADE_DEFICIT = 12;
 
@@ -47,45 +47,32 @@ final class TargetProfileRepair {
         return solve(terrain, crossing, cut, fill, step, two, constraints, tunnels, ignored -> {}, null, null);
     }
 
-    /** 真实道路保留拒绝见证，调度器才能区分约束冲突与缺粗路线等失败。 */
-    static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
-            ProfileDpSource.Constraints constraints, Function<List<Integer>, boolean[]> tunnels) {
-        return solveForRoad(terrain, crossing, cut, fill, step, two, constraints, null, null, tunnels);
-    }
+
+
+
+
+
+
+
+
+
+
+
+    /** 本次求解的可选策略整体传递，避免重载隐式修改隧道与接坡默认值。 */
+    record Options(LongConsumer windowTiming, LongConsumer dpTiming, boolean allowSteepApproach,
+                   boolean[] plannedWholeStepPairs, boolean[] gradeCrossing, Supplier<int[]> fixedCorridor,
+                   Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {}
 
     static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
-            ProfileDpSource.Constraints constraints, LongConsumer windowTiming, LongConsumer dpTiming,
-            Function<List<Integer>, boolean[]> tunnels) {
-        return solveForRoad(terrain, crossing, cut, fill, step, two, constraints,
-                windowTiming, dpTiming, tunnels, null);
-    }
-
-    static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
-            ProfileDpSource.Constraints constraints, LongConsumer windowTiming, LongConsumer dpTiming,
-            Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {
-        return solveForRoad(terrain, crossing, cut, fill, step, two, constraints,
-                windowTiming, dpTiming, false, tunnels, centers);
-    }
-
-    static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
-            ProfileDpSource.Constraints constraints, LongConsumer windowTiming, LongConsumer dpTiming,
-            boolean allowSteepApproach, Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {
-        return solveForRoad(terrain, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming,
-                allowSteepApproach, null, crossing, tunnels, centers);
-    }
-
-    static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
-            ProfileDpSource.Constraints constraints, LongConsumer windowTiming, LongConsumer dpTiming,
-            boolean allowSteepApproach, boolean[] plannedWholeStepPairs, boolean[] gradeCrossing,
-            Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {
-        return solveForRoad(terrain, crossing, cut, fill, step, two, constraints, windowTiming, dpTiming,
-                allowSteepApproach, plannedWholeStepPairs, gradeCrossing, null, tunnels, centers);
-    }
-
-    static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
-            ProfileDpSource.Constraints constraints, LongConsumer windowTiming, LongConsumer dpTiming,
-            boolean allowSteepApproach, boolean[] plannedWholeStepPairs, boolean[] gradeCrossing,
-            Supplier<int[]> fixedCorridor, Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {
+            ProfileDpSource.Constraints constraints, Options options) {
+        var windowTiming = options.windowTiming();
+        var dpTiming = options.dpTiming();
+        boolean allowSteepApproach = options.allowSteepApproach();
+        var plannedWholeStepPairs = options.plannedWholeStepPairs();
+        var gradeCrossing = options.gradeCrossing();
+        var fixedCorridor = options.fixedCorridor();
+        var tunnels = options.tunnels();
+        var centers = options.centers();
         long started = windowTiming == null ? 0L : System.nanoTime();
         try {
             Function<List<Integer>, boolean[]> physicalTunnels = preview -> {
@@ -167,6 +154,7 @@ final class TargetProfileRepair {
             } catch (java.util.concurrent.CancellationException cancelled) {
                 throw cancelled;
             } catch (RuntimeException failure) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
                 LOGGER.info("【固定走廊调坡候选未通过】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_legacy stations={} changedStations={} result=profile_rejected elapsedMs={} conflict={}",
                         terrain.length, changed, (System.nanoTime() - started) / 1_000_000L, failure.toString());
             }

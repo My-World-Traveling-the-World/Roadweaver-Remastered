@@ -1,4 +1,4 @@
-/* 文件职责：落盘前的涉水校验：路面不得泡在水里、桥下必须真的有水。 */
+/* 文件职责：校验最终道路与地表水、实测流体及岩浆的施工净空，保留干谷跨越语义。 */
 package net.shiroha233.roadweaver.pathlogic.validation;
 
 import net.minecraft.core.BlockPos;
@@ -315,9 +315,10 @@ public final class FinalRoadWaterValidator {
                         ? column.waterSurfaceY() + CulvertPlanner.DECK_ABOVE_WATER : column.waterSurfaceY();
                 if (targetY >= requiredY) continue;
                 wetColumns++;
-                // 洞顶恰好贴合采样河床时仍位于水下，允许等高以容纳整格量化边界。
+                // 高度图河床是首个水格，实体顶板必须严格位于其下方。
 
-                if (tunnel[index] && targetY + Math.max(1, tunnelClearHeight) + 1 <= column.bedY()) continue;
+                if (tunnel[index] && net.shiroha233.roadweaver.pathfinding.SpanConflictResolver.tunnelFitsBelowWaterBed(
+                        targetY, tunnelClearHeight, column.bedY())) continue;
                 SpanType active = bridge[index] ? SpanType.BRIDGE : tunnel[index] ? SpanType.TUNNEL
                         : culvert[index] ? SpanType.CULVERT : crossing[index] ? SpanType.ROAD_CROSSING : null;
                 String spanAt = bridge[index] ? "BRIDGE"

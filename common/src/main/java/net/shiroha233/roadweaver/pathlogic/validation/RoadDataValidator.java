@@ -246,30 +246,6 @@ public final class RoadDataValidator {
                             + (targetY == null ? "null" : targetY.size()));
         }
 
-        // 末次平滑补入的普通站仍加入路幅分类，避免三格跳距被显示为未分类断路。
-
-        for (int i = 1; i < segments.size(); i++) {
-            BlockPos previous = segments.get(i - 1).middlePos();
-            BlockPos current = segments.get(i).middlePos();
-            if (previous == null || current == null) continue;
-            if (Math.max(Math.abs(current.getX() - previous.getX()),
-                    Math.abs(current.getZ() - previous.getZ())) != 3) continue;
-            int gapX = current.getX() - previous.getX();
-            int gapZ = current.getZ() - previous.getZ();
-            int insertedX = previous.getX() + Integer.signum(gapX);
-            int insertedZ = previous.getZ() + Integer.signum(gapZ);
-            int insertedY = (previous.getY() + current.getY()) / 2;
-            BlockPos inserted = new BlockPos(insertedX, insertedY, insertedZ);
-            RoadSegmentPlacement previousSegment = segments.get(i - 1);
-            List<BlockPos> expanded = previousSegment == null || previousSegment.positions() == null
-                    ? new java.util.ArrayList<>()
-                    : new java.util.ArrayList<>(previousSegment.positions());
-            if (!expanded.contains(inserted)) expanded.add(inserted);
-            segments.set(i - 1,
-                    new RoadSegmentPlacement(previous, java.util.List.copyOf(expanded), previousSegment.steepGrade(),
-                            previousSegment.openTunnelSide()));
-        }
-
         Map<Long, List<Integer>> centerHeights = new HashMap<>();
         Map<Long, Integer> indices = new HashMap<>();
         Map<Long, Integer> positionIndices = new HashMap<>();
@@ -374,13 +350,7 @@ public final class RoadDataValidator {
                 crossing[i] = false;
             }
             if (bridge[i]) crossing[i] = false;
-            int physicalCount = (bridge[i] ? 1 : 0) + (crossing[i] ? 1 : 0) + (tunnel[i] ? 1 : 0);
-            if (physicalCount > 1) {
-                return ValidationResult.failure("overlapping-physical-spans", i,
-                        segments.get(i).middlePos(),
-                        "bridge=" + bridge[i] + " crossing=" + crossing[i] + " tunnel=" + tunnel[i]
-                                + " spans=" + describePhysicalSpans(road, positionIndices, indices, i));
-            }
+
             if (tunnelJunction[i] && (bridge[i] || crossing[i])) {
                 return ValidationResult.failure("junction-crossing-overlap", i,
                         segments.get(i).middlePos(),

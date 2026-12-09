@@ -33,6 +33,9 @@ final class RuntimeConnectionUpdates {
                     return;
                 }
                 accepted.accept(playerRoute);
+                var road = attempt.outcome().road();
+                if (road != null) ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.POSTPROCESS,
+                        () -> PublishedRoadsideContent.prepare(level, road));
             } finally {
                 released.run();
             }

@@ -43,10 +43,10 @@ class TargetProfileSolverTest {
             }
             return selected;
         };
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                terrain, null, 5, 4, 1, 1, constraints, tunnels));
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, constraints,
+                new TargetProfileRepair.Options(null, null, false, null, null, null, tunnels, null)));
         var result = TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, constraints,
-                null, null, false, null, null, proposal, tunnels, centers).orElseThrow();
+                new TargetProfileRepair.Options(null, null, false, null, null, proposal, tunnels, centers)).orElseThrow();
         assertEquals(1, proposals.get(), "普通严格修复失败后只生成一次固定走廊候选");
         assertEquals(80, result[0]);
         assertEquals(80, result[4]);
@@ -54,13 +54,12 @@ class TargetProfileSolverTest {
         assertEquals(0, ProfileFallback.violations(result, 1, 1));
         assertArrayEquals(new int[]{80, 88, 120, 88, 80}, terrain, "候选不能代替真实地形输入");
         assertArrayEquals(new int[]{80, 80, 80, 80, 80}, seed);
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                terrain, null, 5, 4, 1, 1, constraints, null, null, false, null, null, proposal,
-                ignored -> new boolean[terrain.length], centers), "没有物理洞身许可时不能直接交付旧数组");
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, constraints,
+                new TargetProfileRepair.Options(null, null, false, null, null, proposal, ignored -> new boolean[terrain.length], centers)), "没有物理洞身许可时不能直接交付旧数组");
         var flat = new int[]{80, 80, 80, 80, 80};
         int previousCalls = proposals.get();
         assertTrue(TargetProfileRepair.solveForRoad(flat, null, 5, 4, 1, 1, constraints,
-                null, null, false, null, null, proposal, tunnels, centers).isPresent());
+                new TargetProfileRepair.Options(null, null, false, null, null, proposal, tunnels, centers)).isPresent());
         assertEquals(previousCalls, proposals.get(), "普通方案已通过时无需重复整段调坡");
     }
 
@@ -74,22 +73,19 @@ class TargetProfileSolverTest {
                 ? new boolean[]{false, true, true, true, false} : new boolean[terrain.length];
         var constraints = new ProfileDpSource.Constraints(pin, null, 8, null, pinned);
         var shortCrossing = new boolean[]{false, false, true, false, false};
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                terrain, null, 5, 4, 1, 1, constraints, null, null, false, null, shortCrossing,
-                () -> seed, tunnels, null), "短干跨没有水位下界也不能被深洞候选取代");
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, constraints,
+                new TargetProfileRepair.Options(null, null, false, null, shortCrossing, () -> seed, tunnels, null)), "短干跨没有水位下界也不能被深洞候选取代");
         int[] deckFloor = {Integer.MIN_VALUE, Integer.MIN_VALUE, 100, Integer.MIN_VALUE, Integer.MIN_VALUE};
         var deck = new ProfileDpSource.Constraints(pin, null, 8, deckFloor, pinned);
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                terrain, null, 5, 4, 1, 1, deck, null, null, false, null, null,
-                () -> seed, tunnels, null), "固定走廊候选仍须服从桥面净空下界");
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, deck,
+                new TargetProfileRepair.Options(null, null, false, null, null, () -> seed, tunnels, null)), "固定走廊候选仍须服从桥面净空下界");
         var innerPin = pin.clone();
         var innerFixed = pinned.clone();
         innerPin[1] = 81;
         innerFixed[1] = true;
         var coveredPin = new ProfileDpSource.Constraints(innerPin, null, 8, null, innerFixed);
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                terrain, null, 5, 4, 1, 1, coveredPin, null, null, false, null, null,
-                () -> seed, tunnels, null), "候选覆土与真实主路锁高互斥时必须拒绝");
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, coveredPin,
+                new TargetProfileRepair.Options(null, null, false, null, null, () -> seed, tunnels, null)), "候选覆土与真实主路锁高互斥时必须拒绝");
     }
 
     @Test
@@ -101,35 +97,30 @@ class TargetProfileSolverTest {
                 .mapToObj(i -> new RoadSegmentPlacement(centers.get(i), List.of(centers.get(i)), i >= 2 && i <= 5)).toList();
         var constraints = new ProfileDpSource.Constraints(new int[ground.length], null, 8, null, new boolean[ground.length]);
         var tunnels = (java.util.function.Function<List<Integer>, boolean[]>) ignored -> new boolean[ground.length];
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                ground, null, 0, 0, 1, 1, constraints, null, null, false,
-                TargetYComputation.plannedWholeStepPairs(segments), null, tunnels, centers));
-        assertArrayEquals(ground, TargetProfileRepair.solveForRoad(
-                ground, null, 0, 0, 1, 1, constraints, null, null, true,
-                TargetYComputation.plannedWholeStepPairs(segments), null, tunnels, centers).orElseThrow());
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(ground, null, 0, 0, 1, 1, constraints,
+                new TargetProfileRepair.Options(null, null, false, TargetYComputation.plannedWholeStepPairs(segments), null, null, tunnels, centers)));
+        assertArrayEquals(ground, TargetProfileRepair.solveForRoad(ground, null, 0, 0, 1, 1, constraints,
+                new TargetProfileRepair.Options(null, null, true, TargetYComputation.plannedWholeStepPairs(segments), null, null, tunnels, centers)).orElseThrow());
 
         int[] anotherClimb = {64, 65, 66, 66, 66, 67, 68, 68, 68};
         var firstOnly = java.util.stream.IntStream.range(0, ground.length)
                 .mapToObj(i -> new RoadSegmentPlacement(centers.get(i), List.of(centers.get(i)), i <= 2)).toList();
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                anotherClimb, null, 0, 0, 1, 1, constraints, null, null, true,
-                TargetYComputation.plannedWholeStepPairs(firstOnly), null, tunnels, centers),
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(anotherClimb, null, 0, 0, 1, 1, constraints,
+                new TargetProfileRepair.Options(null, null, true, TargetYComputation.plannedWholeStepPairs(firstOnly), null, null, tunnels, centers)),
                 "一处高山许可不能放宽其它未标记普通坡段");
         boolean[] crossing = new boolean[ground.length];
         crossing[4] = true;
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                ground, crossing, 0, 0, 1, 1, constraints, null, null, true,
-                TargetYComputation.plannedWholeStepPairs(segments), crossing, tunnels, centers),
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(ground, crossing, 0, 0, 1, 1, constraints,
+                new TargetProfileRepair.Options(null, null, true, TargetYComputation.plannedWholeStepPairs(segments), crossing, null, tunnels, centers)),
                 "标记过的高山段也不能从跨越本体取得整格坡许可");
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                ground, null, 0, 0, 1, 1, constraints, null, null, true,
-                TargetYComputation.plannedWholeStepPairs(segments), crossing, tunnels, centers),
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(ground, null, 0, 0, 1, 1, constraints,
+                new TargetProfileRepair.Options(null, null, true, TargetYComputation.plannedWholeStepPairs(segments), crossing, null, tunnels, centers)),
                 "没有桥掩码和水位下界的短干跨也必须排除整格许可");
         var previous = new RoadProfileRecovery.Profile(segments, List.of(), Arrays.stream(ground).boxed().toList());
         assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solveRetainingExterior(
                 segments, previous, segments, retained -> {
-                    var profile = TargetProfileRepair.solveForRoad(ground, crossing, 0, 0, 1, 1,
-                            constraints, null, null, false, tunnels, centers).orElseThrow();
+                    var profile = TargetProfileRepair.solveForRoad(ground, crossing, 0, 0, 1, 1, constraints,
+                new TargetProfileRepair.Options(null, null, false, null, crossing, null, tunnels, centers)).orElseThrow();
                     return new RoadProfileRecovery.Profile(retained, List.of(), Arrays.stream(profile).boxed().toList());
                 }), "继承的旧整格许可同样需要排除本次已确认的跨越站");
     }
@@ -145,14 +136,14 @@ class TargetProfileSolverTest {
         fixed[0] = fixed[ground.length - 1] = true;
         var constraints = new ProfileDpSource.Constraints(pin, null, 8, null, fixed);
         var flatModes = (java.util.function.Function<List<Integer>, boolean[]>) ignored -> new boolean[ground.length];
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                ground, null, 0, 0, 1, 1, constraints, null, null, false, flatModes, null));
-        assertArrayEquals(ground, TargetProfileRepair.solveForRoad(
-                ground, null, 0, 0, 1, 1, constraints, null, null, true, flatModes, null).orElseThrow());
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(ground, null, 0, 0, 1, 1, constraints,
+                new TargetProfileRepair.Options(null, null, false, null, null, null, flatModes, null)));
+        assertArrayEquals(ground, TargetProfileRepair.solveForRoad(ground, null, 0, 0, 1, 1, constraints,
+                new TargetProfileRepair.Options(null, null, true, null, null, null, flatModes, null)).orElseThrow());
         boolean[] crossing = new boolean[ground.length];
         crossing[17] = true;
-        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(
-                ground, crossing, 0, 0, 1, 1, constraints, null, null, true, flatModes, null));
+        assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(ground, crossing, 0, 0, 1, 1, constraints,
+                new TargetProfileRepair.Options(null, null, true, null, crossing, null, flatModes, null)));
     }
 
     private String oldMode;
@@ -192,8 +183,8 @@ class TargetProfileSolverTest {
         // 旧平滑值故意与地形分离，防止编排误把旧产物作为 DP 的地形证据。
         var old = new int[TERRAIN.length];
         Arrays.fill(old, 99);
-        return TargetProfileSolver.solve(null, centers(), old, TERRAIN.clone(), CROSSING.clone(),
-                TUNNEL.clone(), PINNED.clone(), 71, 71, config(true), LIMITS, null, sampler, solver);
+        return TargetProfileSolver.solve(new TargetProfileSolver.Request(null, centers(), old, TERRAIN.clone(), CROSSING.clone(), TUNNEL.clone(), PINNED.clone(), 71, 71, config(true), LIMITS, null),
+                sampler, solver, null, null, null);
     }
 
     private record Call(int[] terrain, boolean[] crossing, int cut, int fill, int step, int perTwo,
@@ -207,9 +198,8 @@ class TargetProfileSolverTest {
             Arrays.fill(terrain, requested + 2);
             for (TargetProfileSolver.Solver solver : List.<TargetProfileSolver.Solver>of(
                     ProfileDpSource::solve, (t, c, cut, fill, step, two, constraints) -> Optional.empty())) {
-                var profile = TargetProfileSolver.solve(null, centers(), terrain, terrain, null, null, PINNED,
-                        requested, requested, config(true), LIMITS, null, (i, c) -> Integer.MIN_VALUE,
-                        solver).orElseThrow();
+                var profile = TargetProfileSolver.solve(new TargetProfileSolver.Request(null, centers(), terrain, terrain, null, null, PINNED, requested, requested, config(true), LIMITS, null),
+                (i, c) -> Integer.MIN_VALUE, solver, null, null, null).orElseThrow();
                 assertEquals(requested, profile[0]);
                 assertEquals(requested, profile[profile.length - 1]);
                 assertEquals(0, ProfileFallback.violations(profile, 2, 4));
@@ -229,12 +219,11 @@ class TargetProfileSolverTest {
             var runtime = RoadGenerationConfig.from(config);
             assertEquals(expected, runtime.snapshot().maxSlopeStepPerTwoSegments());
             var called = new AtomicReference<Call>();
-            var result = TargetProfileSolver.solve(null, centers(), TERRAIN, TERRAIN, CROSSING,
-                    TUNNEL, PINNED, 71, 71, runtime, LIMITS, null, (i, c) -> 72,
-                    (t, c, cut, fill, step, two, constraints) -> {
+            var result = TargetProfileSolver.solve(new TargetProfileSolver.Request(null, centers(), TERRAIN, TERRAIN, CROSSING, TUNNEL, PINNED, 71, 71, runtime, LIMITS, null),
+                (i, c) -> 72, (t, c, cut, fill, step, two, constraints) -> {
                         called.set(new Call(t, c, cut, fill, step, two, constraints));
                         return Optional.of(t);
-                    });
+                    }, null, null, null);
             assertTrue(result.isPresent());
             assertNotNull(called.get());
             assertEquals(expected, called.get().perTwo());
@@ -242,10 +231,8 @@ class TargetProfileSolverTest {
         var config = new ModConfig();
         config.roadAppearance().setMaxSlopeStepPerTwoSegments(0);
         config.roadAppearance().setSlopeLimitEnabled(false);
-        var result = TargetProfileSolver.solve(null, centers(), TERRAIN, TERRAIN, CROSSING,
-                TUNNEL, PINNED, 71, 71, RoadGenerationConfig.from(config), LIMITS, null,
-                (i, c) -> { throw new AssertionError("关闭后不应采样"); },
-                (t, c, cut, fill, step, two, constraints) -> { throw new AssertionError("关闭后不应求解"); });
+        var result = TargetProfileSolver.solve(new TargetProfileSolver.Request(null, centers(), TERRAIN, TERRAIN, CROSSING, TUNNEL, PINNED, 71, 71, RoadGenerationConfig.from(config), LIMITS, null),
+                (i, c) -> { throw new AssertionError("关闭后不应采样"); }, (t, c, cut, fill, step, two, constraints) -> { throw new AssertionError("关闭后不应求解"); }, null, null, null);
         assertTrue(result.isEmpty());
     }
 
@@ -326,14 +313,11 @@ class TargetProfileSolverTest {
         var cancelled = new java.util.concurrent.CancellationException("取消高程求解");
         var recovered = new java.util.concurrent.atomic.AtomicInteger();
         var actual = assertThrows(java.util.concurrent.CancellationException.class,
-                () -> TargetProfileSolver.solve(null, centers(), TERRAIN, TERRAIN, CROSSING,
-                        TUNNEL, PINNED, 71, 71, config(true), LIMITS, null,
-                        (station, clearance) -> 72,
-                        (terrain, crossing, cut, fill, step, two, constraints) -> { throw cancelled; },
-                        (terrain, crossing, cut, fill, step, two, constraints) -> {
+                () -> TargetProfileSolver.solve(new TargetProfileSolver.Request(null, centers(), TERRAIN, TERRAIN, CROSSING, TUNNEL, PINNED, 71, 71, config(true), LIMITS, null),
+                (station, clearance) -> 72, (terrain, crossing, cut, fill, step, two, constraints) -> { throw cancelled; }, (terrain, crossing, cut, fill, step, two, constraints) -> {
                             recovered.incrementAndGet();
                             return Optional.of(terrain);
-                        }));
+                        }, null, null));
         assertSame(cancelled, actual);
         assertEquals(0, recovered.get(), "取消后不能重新启动施工恢复");
     }
@@ -385,8 +369,8 @@ class TargetProfileSolverTest {
         System.setProperty(ProfileSolverMode.PROPERTY, "legacy");
         assertTrue(solve(sampler, solver).isEmpty());
         System.setProperty(ProfileSolverMode.PROPERTY, "dp");
-        assertTrue(TargetProfileSolver.solve(null, centers(), TERRAIN, TERRAIN, CROSSING,
-                TUNNEL, PINNED, 71, 71, config(false), LIMITS, null, sampler, solver).isEmpty());
+        assertTrue(TargetProfileSolver.solve(new TargetProfileSolver.Request(null, centers(), TERRAIN, TERRAIN, CROSSING, TUNNEL, PINNED, 71, 71, config(false), LIMITS, null),
+                sampler, solver, null, null, null).isEmpty());
         assertEquals(0, calls[0]);
     }
 
@@ -397,13 +381,10 @@ class TargetProfileSolverTest {
         boolean[] bridge = new boolean[ground.length];
         bridge[3] = bridge[4] = bridge[5] = true;
         var cfg = config(true);
-        int[] profile = TargetProfileSolver.applyProfileSolver(null, centers(), ground, ground,
-                bridge, null, PINNED, 70, 70, cfg, LIMITS, null,
-                (t, c, cut, fill, step, two, constraints) -> fail("采样桥面应由正常 DP 求出"),
-                // 水只占桥身中间站；桥台根据引坡求解，不凭空增加水位约束。
+        int[] profile = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(null, centers(), ground, ground, bridge, null, PINNED, 70, 70, cfg, LIMITS, null),
+                (t, c, cut, fill, step, two, constraints) -> fail("采样桥面应由正常 DP 求出"), // 水只占桥身中间站；桥台根据引坡求解，不凭空增加水位约束。
                 (i, clearance) -> TargetProfileSolver.deckFloorFromWater(
-                        i == 4 ? 72 - cfg.bridgeDeckClearance() : Integer.MIN_VALUE, clearance),
-                null).orElseThrow();
+                        i == 4 ? 72 - cfg.bridgeDeckClearance() : Integer.MIN_VALUE, clearance), null).orElseThrow();
         assertEquals(70, profile[0]);
         assertEquals(70, profile[8]);
         assertEquals(72, profile[4], "已采样水面和净空必须约束实际纵断面");
@@ -429,10 +410,33 @@ class TargetProfileSolverTest {
             if (Arrays.equals(expected.get(), fallback)) continue;
             // 平地上 DP 与回落完全相同，无法分辨错误接线；只选两者产物不同的有效夹具。
             discriminatingCases++;
-            var result = TargetProfileSolver.applyProfileSolver(null, centers(), ignoredOld, terrain,
-                    new boolean[terrain.length], null, PINNED, 70, 70, config(true), LIMITS, null);
+            var result = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(null, centers(), ignoredOld, terrain, new boolean[terrain.length], null, PINNED, 70, 70, config(true), LIMITS, null),
+                null, null, null);
             assertArrayEquals(expected.get(), result.orElseThrow());
         }
         assertTrue(discriminatingCases > 0, "必须实际遇到能分辨 DP 与回落的夹具，禁止空转");
     }
+
+    @Test void sharedApproachStationsRemainPinnedThroughTheActualSolver() {
+        int[] terrain = {80, 80, 80, 80, 80, 80, 80};
+        int[] preferred = {80, 81, 81, 80, 80, 80, 80};
+        boolean[] fixed = {true, true, true, false, false, false, true};
+        var centers = java.util.stream.IntStream.range(0, terrain.length)
+                .mapToObj(i -> new BlockPos(i, 80, 0)).toList();
+        var config = RoadGenerationConfig.from(new ModConfig());
+        var request = new TargetProfileSolver.Request(null, centers, preferred, terrain, null, null,
+                fixed, 80, 80, config, LIMITS, null);
+        var result = TargetProfileSolver.applyProfileSolver(request, null, null, null).orElseThrow();
+        assertEquals(81, result[1]);
+        assertEquals(81, result[2]);
+        assertEquals(80, result[0]);
+        assertEquals(80, result[result.length - 1]);
+    }
+
+    @Test void sharedBoundaryMaskIncludesBothCompleteApproachProfiles() {
+        var locks = new LegacyTargetProfile.BoundaryLocks(true, false, false, true, true,
+                new int[]{80, 81, 81}, new int[]{80, 80}, 80, 80);
+        assertArrayEquals(new boolean[]{true, true, true, false, false, true, true}, locks.pinnedMask(7));
+    }
+
 }

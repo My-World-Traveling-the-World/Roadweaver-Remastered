@@ -165,7 +165,7 @@ final class RetainedProfileSlopeEnvelopeTest {
             ProfileDpSource.Constraints constraints, AtomicInteger calls) {
         calls.incrementAndGet();
         int[] solved = TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, constraints,
-                ignored -> new boolean[terrain.length]).orElseThrow();
+                new TargetProfileRepair.Options(null, null, false, null, null, null, ignored -> new boolean[terrain.length], null)).orElseThrow();
         return new RoadProfileRecovery.Profile(line, List.of(), Arrays.stream(solved).boxed().toList());
     }
 

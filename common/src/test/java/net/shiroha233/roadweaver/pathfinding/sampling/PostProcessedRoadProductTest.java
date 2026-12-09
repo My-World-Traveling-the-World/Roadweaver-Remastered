@@ -17,8 +17,8 @@ import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
-import net.shiroha233.roadweaver.postprocess.SplineHelper.CurveMode;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.CurveMode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -41,7 +41,7 @@ class PostProcessedRoadProductTest {
             var expectedSampler = new AccurateHeightSampler(null, new FlatHeight(), AccurateSampleStore.noop());
             var sampler = new AccurateHeightSampler(null, new FlatHeight(), AccurateSampleStore.noop());
             // 仅世界读口使用原平地Backend，生产四阶段入口真实执行；后半段与冻结算法独立对拍。
-            var expected = net.shiroha233.roadweaver.postprocess.LegacyCurveRasterReference.process(
+            var expected = net.shiroha233.roadweaver.pathlogic.postprocess.LegacyCurveRasterReference.process(
                     input, width, new Terrain(wet), expectedSampler, mode);
             var actual = PathPostProcessor.process(input, width, null, null, new Terrain(wet), 1, mode, sampler);
             assertTrue(expected.size() > 2);

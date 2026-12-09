@@ -1,4 +1,4 @@
-// 文件职责：定义多加载器 Gradle 工程的仓库与按任务裁剪的子项目装配规则。
+// Gradle工程装配，声明common与fabric模块及本地插件和依赖仓库。
 pluginManagement {
 	repositories {
 		gradlePluginPortal()

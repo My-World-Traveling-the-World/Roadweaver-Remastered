@@ -2,9 +2,6 @@
 package net.shiroha233.roadweaver.compat;
 
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.api.incoming.GreatWallReadinessApi;
 import org.slf4j.Logger;
@@ -25,11 +22,6 @@ public final class GreatWallPrewarmCompat {
             Long.getLong("roadweaver.greatwallStallWindowMillis", 600_000L);
     private static final long ABSOLUTE_CAP_MILLIS =
             Long.getLong("roadweaver.greatwallAbsoluteCapMillis", 1_800_000L);
-    private static final ScheduledExecutorService POLLER = Executors.newSingleThreadScheduledExecutor(task -> {
-        Thread thread = new Thread(task, "roadweaver-greatwall-gate");
-        thread.setDaemon(true);
-        return thread;
-    });
 
     private GreatWallPrewarmCompat() {}
 
@@ -61,10 +53,10 @@ public final class GreatWallPrewarmCompat {
 
     /** 没装长城直接通过，已安装仍保留原先的宽限和退出策略。 */
     public static CompletableFuture<Void> awaitPrewarmAsync(long timeoutMillis) {
-        return awaitPrewarmAsync(timeoutMillis, PROBE, (task, delay) -> {
-            POLLER.schedule(task, delay, TimeUnit.MILLISECONDS);
+        return PrewarmPollScheduler.track(awaitPrewarmAsync(timeoutMillis, PROBE, (task, delay) -> {
+            PrewarmPollScheduler.schedule(task, delay);
             return true;
-        }, System::nanoTime, GreatWallPrewarmCompat::logResolution);
+        }, System::nanoTime, GreatWallPrewarmCompat::logResolution));
     }
 
     private static final PrewarmGateWork.Probe PROBE = new PrewarmGateWork.Probe() {

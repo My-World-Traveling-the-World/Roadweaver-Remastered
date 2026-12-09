@@ -6,6 +6,7 @@ import java.util.Set;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -23,6 +24,7 @@ import net.shiroha233.roadweaver.planning.PlanningUtils;
 /** 一次单路终验持有自己的采样缓存和检查入口，批次存储及结果回写由调用方处理。 */
 final class InitialFinalRoadProcessor {
     private final ServerLevel level;
+    private final ModConfig appearanceSnapshot = ConfigService.get().snapshot();
     private final StreamsReflowingCompat.SamplingSession streams;
     private final TerrainSamplingCache roadsideCache;
     private final FinalChecks checks;
@@ -216,7 +218,7 @@ final class InitialFinalRoadProcessor {
     private RoadData finalizeRoles(RoadData road, RoadData original,
             RoadDataValidator.ValidationResult originalValidation, RoadData connectedRoad) {
         // 开局合并可能重写跨度，自动改写等终态路口通过验收后进行。
-        var appearance = ConfigService.get().roadAppearance();
+        var appearance = appearanceSnapshot.roadAppearance();
         var beforeRoles = road;
         road = RoadPlanConsistencyService.finalizeTunnelRoles(
                 level, road, roadsideCache, streams,

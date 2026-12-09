@@ -250,7 +250,7 @@ class ProfileRecoveryGeometryScopeTest {
         var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
                 new ProfileDpSource.Constraints(pin, null, 0, null, fixed), 1, 1);
         int[] heights = TargetProfileRepair.solveForRoad(terrain, null, 5, 4, 1, 1, constraints,
-                ignored -> new boolean[n]).orElseThrow();
+                new TargetProfileRepair.Options(null, null, false, null, null, null, ignored -> new boolean[n], null)).orElseThrow();
         return new RoadProfileRecovery.Profile(line, List.of(), Arrays.stream(heights).boxed().toList());
     }
 
@@ -259,7 +259,7 @@ class ProfileRecoveryGeometryScopeTest {
         for (int z = -20; z <= 20; z++) points.add(new BlockPos(0, 244, z));
         for (int x = 1; x <= 3; x++) points.add(new BlockPos(x, 244, 20));
         for (int z = 19; z >= -20; z--) points.add(new BlockPos(3, 244 + Math.min(4, Math.min(20-z, z+20)/2), z));
-        var segments = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(points, 5);
+        var segments = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(points, 5);
         return new RoadProfileRecovery.Profile(segments, List.of(), points.stream().map(BlockPos::getY).toList());
     }
 

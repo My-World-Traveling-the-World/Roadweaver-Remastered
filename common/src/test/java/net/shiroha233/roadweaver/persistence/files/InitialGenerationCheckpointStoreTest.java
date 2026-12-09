@@ -102,4 +102,20 @@ final class InitialGenerationCheckpointStoreTest {
         assertTrue(InitialGenerationCheckpointStore.parseResumePoint(List.of()).isEmpty());
         assertTrue(InitialGenerationCheckpointStore.parseResumePoint(null).isEmpty());
     }
+
+    @Test void aTransientReadFailureExpiresAndReloadsTheCompletedCheckpoint(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var path = directory.resolve("checkpoint.txt");
+        java.nio.file.Files.createDirectory(path);
+        Object world = new Object();
+        var unavailable = InitialGenerationCheckpointStore.cachedState(world, path);
+        assertFalse(unavailable.readable);
+        java.nio.file.Files.delete(path);
+        java.nio.file.Files.writeString(path, "schema=2\nstate=COMPLETED\n");
+        var recovered = InitialGenerationCheckpointStore.cachedState(world, path, unavailable.retryAfterNanos + 1);
+        assertTrue(recovered.readable);
+        assertTrue(recovered.completed);
+        assertFalse(recovered.active);
+    }
+
 }

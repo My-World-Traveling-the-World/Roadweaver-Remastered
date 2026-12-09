@@ -143,6 +143,7 @@ public final class ThreadPoolManager {
     public static void resizeInitialPool(int threads) {
         try {
             synchronized (ThreadPoolManager.class) {
+                if (RoadLifecycle.isStopping()) return;
                 int resolved = threads <= 0 ? initialGenerationThreadCapacity() : Math.max(1, threads);
                 rebuildInitialPool(resolved);
             }
@@ -152,6 +153,7 @@ public final class ThreadPoolManager {
     public static void resizeSharedPool(int threads) {
         try {
             synchronized (ThreadPoolManager.class) {
+                if (RoadLifecycle.isStopping()) return;
                 int resolved = threads <= 0 ? resolveSharedWorkerThreads() : Math.max(1, threads);
                 rebuildSharedPool(resolved);
             }
@@ -174,8 +176,8 @@ public final class ThreadPoolManager {
                         || structure.getCorePoolSize() != profile.structureWorkers()) {
                     rebuildStructurePool(profile.structureWorkers());
                 }
-                setSharedRuntimeThreads(Math.max(
-                        configuredSharedWorkerThreads(), profile.roadWorkers()));
+                runtimeAdaptiveThreads = Math.max(configuredSharedWorkerThreads(), profile.roadWorkers());
+                setSharedRuntimeThreads(runtimeAdaptiveThreads);
                 LOGGER.info("【初始生成的道路、结构和共享通道已准备】 " + "RoadWeaver initial generation hardware lanes prepared: roads={} structures={} shared={}",
                         profile.roadWorkers(), profile.structureWorkers(), currentSharedRuntimeThreads());
             }
@@ -319,6 +321,7 @@ public final class ThreadPoolManager {
     public static void resizeGenerationPool(int threads) {
         try {
             synchronized (ThreadPoolManager.class) {
+                if (RoadLifecycle.isStopping()) return;
                 resizeSharedPool(threads);
             }
         } finally { PoolRetirements.drain(); }
@@ -327,6 +330,7 @@ public final class ThreadPoolManager {
     public static void resizeComputePool(int threads) {
         try {
             synchronized (ThreadPoolManager.class) {
+                if (RoadLifecycle.isStopping()) return;
                 resizeSharedPool(threads);
             }
         } finally { PoolRetirements.drain(); }
@@ -525,14 +529,18 @@ public final class ThreadPoolManager {
 
     /** 局修可能等待结构快照，使用独立受控工作池，避免与调用者或快照任务互相占满线程。 */
     private static ThreadPoolExecutor gradeRepairExecutor() {
-        synchronized (ThreadPoolManager.class) {
-            if (RoadLifecycle.isStopping()) throw new RejectedExecutionException("RoadWeaver is stopping");
-            var pool = GRADE_REPAIR_WORKERS.get();
-            if (pool == null || pool.isShutdown()) {
-                rebuildGradeRepairPool();
-                pool = GRADE_REPAIR_WORKERS.get();
+        try {
+            synchronized (ThreadPoolManager.class) {
+                if (RoadLifecycle.isStopping()) throw new RejectedExecutionException("道路执行器正在停止");
+                var pool = GRADE_REPAIR_WORKERS.get();
+                if (pool == null || pool.isShutdown()) {
+                    rebuildGradeRepairPool();
+                    pool = GRADE_REPAIR_WORKERS.get();
+                }
+                return pool;
             }
-            return pool;
+        } finally {
+            PoolRetirements.drain();
         }
     }
 

@@ -3,7 +3,7 @@ package net.shiroha233.roadweaver.pathfinding.sampling;
 
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 
 /**
@@ -22,6 +22,15 @@ public final class CpuCoarseHeightBatchSampler implements CoarseHeightBatchSampl
 
     @Override
     public int[] sampleHeights(CoarseHeightBatchRequest request) {
+        return sample(request, true);
+    }
+
+    /** GPU结果对照只读取CPU参照，不重复登记交付样本。 */
+    public int[] sampleHeightsForValidation(CoarseHeightBatchRequest request) {
+        return sample(request, false);
+    }
+
+    private int[] sample(CoarseHeightBatchRequest request, boolean reportBatch) {
         long startedAt = System.currentTimeMillis();
         int[] heights = new int[request.sampleCount()];
         boolean initialGeneration = InitialGenManager.isActive()
@@ -36,7 +45,7 @@ public final class CpuCoarseHeightBatchSampler implements CoarseHeightBatchSampl
                 heights[z * request.sampleWidth() + x] = sampler.sampleHeight(blockX, blockZ);
             }
         }
-        InitialGenerationProgressTracker.recordSampleBatch("CPU", request.sampleCount(),
+        if (reportBatch) SamplingTelemetry.recordSampleBatch("CPU", request.sampleCount(),
                 System.currentTimeMillis() - startedAt, "CPU", null);
         return heights;
     }

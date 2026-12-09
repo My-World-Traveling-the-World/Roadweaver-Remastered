@@ -39,6 +39,12 @@ public class ClientInit implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        net.shiroha233.roadweaver.config.structure.StructureDiscoveryService.registerClientRegistries(() -> {
+            var client = Minecraft.getInstance();
+            if (client.level != null) return client.level.registryAccess();
+            return client.screen instanceof net.shiroha233.roadweaver.config.structure.WorldCreationRegistryAccess creation
+                    ? creation.roadweaver$registries() : null;
+        });
         // ── 跨 mod 信号注册表：标题界面出现时打一行解析结果 ─────────────────
         //
         // 为什么放在 CLIENT_STARTED 而不是本方法里：

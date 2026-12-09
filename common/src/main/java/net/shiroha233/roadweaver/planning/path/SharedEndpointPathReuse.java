@@ -364,7 +364,7 @@ public final class SharedEndpointPathReuse {
                                                    int reuseDistance) {
         // 至少一段稳定近邻站才能改写为共用主干，孤立接近点不足以确定分叉。
 
-        return findSpatialJoin(primary, secondary, reuseDistance, false);
+        return findSpatialJoin(primary, secondary, reuseDistance, true);
     }
 
     private static List<BlockPos> orientedTowardEndpoint(List<BlockPos> path, BlockPos endpoint) {
@@ -402,7 +402,7 @@ public final class SharedEndpointPathReuse {
             double fraction = (double) step / increments;
             out.add(new BlockPos(
                     (int) Math.round(from.getX() + (to.getX() - from.getX()) * fraction),
-                    from.getY(),
+                    (int) Math.round(from.getY() + (to.getY() - from.getY()) * fraction),
                     (int) Math.round(from.getZ() + (to.getZ() - from.getZ()) * fraction)));
         }
     }

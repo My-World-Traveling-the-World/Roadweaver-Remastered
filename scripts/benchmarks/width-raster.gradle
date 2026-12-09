@@ -12,7 +12,7 @@ gradle.projectsEvaluated {
     p.tasks.register('widthRasterProbe', JavaExec) {
         dependsOn compile
         classpath = p.sourceSets.test.runtimeClasspath + p.files(out)
-        mainClass = 'net.shiroha233.roadweaver.postprocess.WidthRasterProbe'
+        mainClass = 'net.shiroha233.roadweaver.pathlogic.postprocess.WidthRasterProbe'
         jvmArgs '-Xms512m', '-Xmx512m'
     }
 }

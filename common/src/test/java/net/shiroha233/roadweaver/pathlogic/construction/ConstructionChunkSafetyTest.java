@@ -184,10 +184,9 @@ class ConstructionChunkSafetyTest {
     private static boolean pave(Site site, RoadData road) {
         var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         var station = road.roadSegmentList().get(2);
-        return SegmentPaver.paveSegment(site.world(), road, station, 2, centers, new int[]{64, 64, 64, 64, 64},
-                new SegmentPaver.SegmentGrade(new int[]{64, 64}, new int[]{64, 64}, false, true, false),
-                0, road.materials(), road.slabMaterials(), RandomSource.create(309), new ModConfig(),
-                new HashMap<>(), false, false, site.current);
+        return SegmentPaver.paveSegment(site.world(), new SegmentPaver.PaveRequest(road, station, 2,
+                centers, new int[]{64, 64, 64, 64, 64}, new SegmentPaver.SegmentGrade(new int[]{64, 64}, new int[]{64, 64}, false, true, false), 0, road.materials(),
+                road.slabMaterials(), RandomSource.create(309), new ModConfig(), new HashMap<>(), false, false, site.current));
     }
 
     private static long columnKey(BlockPos position) {

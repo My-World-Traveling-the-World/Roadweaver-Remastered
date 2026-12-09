@@ -380,26 +380,6 @@ public final class RoadTunnelBuilder {
                     world.setBlock(roof, plan.scenic() ? glass : stone, 3);
                     roofedColumns++;
                 }
-            } else if (enclosed && overburden >= 1 && clearTop >= roofOffset() - 1) {
-                // 浅覆土不足标准顶板高度时将顶板嵌入表层实块，支撑松散方块并贴合地表。
-
-                // 取最上层实块高度，避免海底顶板误铺到水面。
-
-                //
-                // ★ 0.9.027（N-11 真凶）：这里的封顶位置原来是裸的 `rock - 1`。
-                //   当覆土比洞身净空还浅（1 <= overburden < roofOffset()）时，
-                //   `rock - 1` 落在**洞身净空之内** —— 覆土 2 就是贴着地板放一块石砖
-                //   （地面上直接长出一根 1 格砖柱），覆土 3 就是 2 格高处浮一块。
-                //   这就是用户截图里「隧道地板上好多未清理的竖直砖柱」。
-                //   规范：封顶永远不得低于洞顶线，只往上让不让往下塞。
-                int roofLineY = interior.getY() + roofOffset();
-                BlockPos shallowRoof = new BlockPos(interior.getX(), Math.max(rock - 1, roofLineY), interior.getZ());
-                if (!bore.contains(shallowRoof) && !PortalSafetyRules.isWallOwned(shallowRoof)
-                        && !RoadConstructionSafety.isProtectedTunnelVolume(world, shallowRoof, plan.road(),
-                        TunnelReadTiming.block(world, shallowRoof), terrain)) {
-                    world.setBlock(shallowRoof, plan.scenic() ? glass : stone, 3);
-                    roofedColumns++;
-                }
             }
             builtColumns++;
         }

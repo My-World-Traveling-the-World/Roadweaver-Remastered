@@ -64,8 +64,8 @@ public final class RoadPlanningReadinessIndex {
     private static final ConcurrentLinkedQueue<RegionKey> QUEUE = new ConcurrentLinkedQueue<>();
     private static final Set<RegionKey> ACTIVE = ConcurrentHashMap.newKeySet();
     private static volatile boolean runtimePausedForDimension;
-    private static volatile int currentSupplyLanes = 1;
-    private static volatile int currentStreamsThreads = 1;
+    private static volatile int currentSupplyLanes = 0;
+    private static volatile int currentStreamsThreads = 0;
 
     // 仅用于周期诊断；准入必须立即观察同一 tick 内的转换，不能按 tick 缓存旧计数。
     private static final java.util.concurrent.atomic.AtomicLong CURRENT_TICK =
@@ -269,9 +269,7 @@ public final class RoadPlanningReadinessIndex {
     }
 
     /** 规划持久后区块预生成不再等待实体道路施工，避免两阶段互相等待。 */
-    public static StructureConnection nextPlannedConnection(ServerLevel level) {
-        return null;
-    }
+
 
     public static boolean shouldReserveForCoordinator(ServerLevel level, StructureConnection connection) {
         if (level == null || connection == null) return false;
@@ -299,8 +297,10 @@ public final class RoadPlanningReadinessIndex {
         PLANNED_PATHS.clear();
         RuntimeLoadPolicy.setChunkyPreflightActive(false);
         RuntimeLoadPolicy.setChunkyExclusiveActive(false);
-        currentSupplyLanes = 1;
-        currentStreamsThreads = 1;
+        currentSupplyLanes = 0;
+        currentStreamsThreads = 0;
+        currentSupplyLanes = 0;
+        currentStreamsThreads = 0;
         ThreadPoolManager.setChunkySupplyThreads(0);
         RuntimeLoadPolicy.setStreamsSupplyThreads(0);
         runtimePausedForDimension = false;
@@ -488,7 +488,7 @@ public final class RoadPlanningReadinessIndex {
                 ConfigService.get().pathfindingCost()).orElse(null);
         if (path != null && path.isEmpty()) path = null;
         if (path != null) path = List.copyOf(path);
-        cache.put(key, new CachedPath(path, path == null ? now + MISSING_PATH_RETRY_MILLIS : Long.MAX_VALUE));
+        cache.put(key, new CachedPath(path, now + MISSING_PATH_RETRY_MILLIS));
         return path;
     }
 

@@ -13,7 +13,6 @@ import net.shiroha233.roadweaver.runtime.RuntimeSignalMethods.OptionalVoidIntMet
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.sub.PerformanceConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -298,17 +297,7 @@ public final class RuntimeLoadPolicy {
                 active ? "CHUNKY_EXCLUSIVE" : "POST_CHUNKY_RECOVERY");
     }
 
-    // ─────────────────── chunkyExclusiveActive 看门狗（审计 P1-3）───────────────────
-    //
-    // 问题：chunkyExclusiveActive 由外部反射设置
-    // 就绪索引向Chunky自动生成模块传递独占预生成状态。
-    // 但**清除路径只有停服/重载世界**（RoadGenerationService:106/153）。
-    // Chunky 异常退出而未回调 → 标志永久残留 true。
-    //
-    // 后果：pauseReason() 每 50ms 重算返回 CHUNKY，所有非 INITIAL/MAP_READ 任务
-    // 在 awaitRuntimePermit() 里 25ms 自旋 park —— 线程没真挂死，
-    // 但 RoadWeaver 运行时规划**无限期停摆**（玩家观感：路再也不生成了）。
-
+    // 外部生命周期API更新独占标志。探针连续否认独占状态超过宽限后复位，避免异常退出后停摆。
     /** 标志为真但 Chunky 探针为假时，连续多久才判定为泄漏（毫秒）。 */
     private static final long EXCLUSIVE_LEAK_GRACE_MS = 120_000L;
 
@@ -375,6 +364,7 @@ public final class RuntimeLoadPolicy {
         try {
             CacheManager.onChunkyBegin(level);
         } catch (Throwable failure) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
             LOGGER.warn("Chunky 让位释放缓存失败（不影响生成）: {}", failure.toString());
         }
     }
@@ -476,129 +466,37 @@ public final class RuntimeLoadPolicy {
         ACTIVE_COARSE_UNITS.updateAndGet(value -> Math.max(0, value - 1));
     }
 
+    /**
+     * 按开局、预检、巡航、独占生成与普通游玩的次序计算共享池预算。
+     * 开局与预检直接使用高并发额度，堆占用达到阈值时收缩。普通游玩按用户配置夹取。
+     * 父任务等待的结构与粗搜位于独立物理池，默认两线程用于吞吐，用户可降至一线程。
+     */
     public static int recommendedRoadWorkerThreads() {
-        // ★ 0.8.401：**Chunky 预热期完全豁免**（用户明确要求：「预热阶段加豁免，
-        //   不要考虑任何压力，直接全力加载」，且经确认**连玩家活动也豁免**）。
-        //
-        // 【为什么必须放在所有分支（含配置读取）之前】
-        // 本方法原先**没有任何预热分支** —— 预热期会一路落到下面的
-        // CRUISE / 界面 / 交互 / 移动 分支，或被末尾的
-        // clampGameplayThreadCap 钳到 gameplayThreadCap（默认 2）。
-        // 真机取证：预热期 worker capacity 只在 1↔2 之间振荡，**从未到过 3+**。
-        //
-        // 而方法上方的注释曾声称「Chunky 预热会在更早的分支返回」——该注释
-        // 与实际代码不符（预热分支根本不存在），本次一并更正。
-        //
-        // 【为什么这些守卫在预热期必须被绕过】
-        // 预热期的语义是「Chunky 已把整批 region 押给 RoadWeaver，等它规划完才开工」。
-        // 此时「有压力」是**必然且预期**的（CPU 与 IO 都在满负荷干活），
-        // 用压力反向压制劳动者会造成负反馈自杀：
-        //   越努力 → tick 越慢 → 被判 critical → 压到 1 → 更慢。
-        // 玩家移动/交互同理：预热是玩家主动发起的等待，理应全力完成。
-        //
-        // 【唯一的例外：堆 >88%】
-        // 只保留堆这一条保险丝 —— 它不是「主观压力」而是会**崩掉存档**的硬约束
-        // （真机事故：905 region 一次性入队 → 堆贴顶 12GB → 11 处 OutOfMemoryError）。
-        // 堆正常时（如真机 41.6%）本分支返回 8，即「全力」。
-        //
-        // 刻意不读 ConfigService：预热豁免应当自成一体，配置读取失败也不能
-        // 让它退化（放在最前面同时保证离线测试可覆盖）。
-        if (chunkyPreflightActive && !chunkyExclusiveActive) {
-            return currentHeapUsageRatio() >= 0.88D
-                    ? 2
+        if (InitialGenManager.isActive() || (chunkyPreflightActive && !chunkyExclusiveActive)) {
+            if (currentHeapUsageRatio() >= 0.88D) return 2;
+            return InitialGenManager.isActive() ? ThreadPoolManager.maxRuntimeRoadThreads()
                     : Math.min(8, ThreadPoolManager.maxRuntimeRoadThreads());
         }
-
         int maximum = ThreadPoolManager.maxRuntimeRoadThreads();
-        PerformanceConfig performance = ConfigService.get().performance();
+        var performance = ConfigService.get().performance();
         int normalCap = cap(performance.sharedWorkerThreads(), maximum);
-        if (CRUISE_ACTIVE.invoke()) {
-            // ★ 审计 P2-1：由 `return 1` 改为 `return 2`（沿用本类的"死锁下限"约定）。
-            //
-            // 这是**第一个分支**，会绕过后面所有「至少 2」的兜底，且能覆盖 Chunky 路径
-            // （HyperSpeed 巡航保护与 Chunky 预热同时成立时走这里）。原先返回 1。
-            //
-            // 当前并不构成死锁 —— 因为所有「父任务同步等待的子任务」都已经挪到独立池
-            // （结构快照 → RW-Snapshot 固定 2 线程；粗路径搜索 → INITIAL 独立池）。
-            // 但**这条不变量很脆**：一旦将来有人在共享池里加回任何嵌套子任务，
-            // 「1 个线程 + 等待同池子任务」立刻变成永久挂起。
-            //
-            // 回到 2 的代价只是巡航期多一个线程（相对 8~12 的常态可忽略），
-            // 换来的是对上述回归免疫。取舍：稳定性 > 那一点点 CPU。
-            return clampGameplayThreadCap(2);
-        }
+        if (CRUISE_ACTIVE.invoke()) return clampGameplayThreadCap(2);
         if (chunkyExclusiveActive || CHUNKY_ACTIVE.invoke()) {
-            // 0.8.372：Chunky 期不再无条件返回 maximum。
-            //
-            // 真机取证（20260919 08:38~08:53 会话）：玩家跑图时 14 个 c2me-worker
-            // 全部 WAITING(parking) 在同一把 Semaphore 上、游戏总 CPU 仅 27%
-            // （434%/1600%），而 RoadWeaver 同期开着 12 lanes + 8 个 RW-NativeStructure
-            // + 7 个 RW-Initial ≈ 27 个线程。即"Chunky 期无限开线程"把区块生成
-            // 的 worker 全抢空了 —— 与"让路给生成"的初衷相反。
-            //
-            // 因此这里改为：Chunky 期仍给足并发（优先完成 readiness，不能饿死），
-            // 但不得超过 gameplayThreadCap 的 4 倍，避免把机器占满。
-            // 默认 gameplayThreadCap=2 ⇒ 上限 8，足以跑完 readiness 又不抢空生成。
             int chunkyCeiling = Math.max(2, clampGameplayThreadCap(2) * 4);
             return Math.min(maximum, chunkyCeiling);
         }
-        // 0.8.350：界面打开时压到最小并发（与"让路"配套）。
-        //
-        // 真机取证（20260913 01:19 会话，0.8.349 已生效）：开背包后仍卡 2~3s。
-        // 日志显示 GUI 期间 RW-NativeStructure-1..8 **八个线程同时活跃**
-        // （每线程各 8~12 条日志），即"让路"只让 worker 在**单元之间**停一下，
-        // 却没有把**并发上限**压下来 —— 8 个结构解析线程仍在抢 CPU。
-        //
-        // 根因：玩家站着不动开背包时，INTERACTION_ACTIVE 与 RuntimePlayerActivity
-        // 都不亮（前者只认服务端交互包，后者只认位移），于是跳过下面的
-        // GAMEPLAY_ACTIVE 分支（那才会 clampGameplayThreadCap(2)），
-        // 直接落到 normalCap —— 结构线程全开。
-        //
-        // 因此这里补一个显式的界面分支，压到与 GAMEPLAY_ACTIVE 相同的死锁下限 2
-        // （1 个跑路任务 + 1 个嵌套子任务；压到 1 会自锁）。
-        // 与 isScreenPauseActive() 同源，故排除开局/Chunky 期的语义一致。
-        if (isScreenPauseActive()) {
-            return clampGameplayThreadCap(2);
-        }
-        // 玩家移动或交互期间保证道路工作与其嵌套规划各有一个执行位，避免单线程等待自身排队的子任务。
-
-        // 四态 · GAMEPLAY_ACTIVE:道路 worker 默认 2(死锁下限);更高压力
-        // (HyperSpeed CPU 保护)已在上方降为 1。
-        if (INTERACTION_ACTIVE.invoke() || RuntimePlayerActivity.isActive()) {
-            // 0.8.344：游玩期总线程上限（用户要求"别让他跑满"）。
-            // 真机取证：游玩期 RW-NativeStructure 8 线程累计 1735s CPU（占 RoadWeaver 总量 70%），
-            // 叠加 Render/c2me/Server 后把 CPU 打满导致卡顿。
-            // 默认 2 = 保持既有的"死锁下限"语义（1 个跑路任务 + 1 个嵌套子任务），
-            // 故本键默认与旧行为一致；用户可调小到 1（更安静、更慢）。
-            // 注意：本上限同时经 acquireNativeDirectLane 作用于结构解析，
-            // 即"结构解析 + 采样"共用同一个游玩期预算。
+        if (isScreenPauseActive() || INTERACTION_ACTIVE.invoke() || RuntimePlayerActivity.isActive()) {
             return clampGameplayThreadCap(2);
         }
         Integer recommendation = ROAD_WORKER_THREADS.invoke(maximum);
-        if (recommendation != null) {
-            return clampGameplayThreadCap(Math.max(1, Math.min(normalCap, recommendation)));
-        }
-        if (CHUNKY_ACTIVE.invoke()) return Math.min(normalCap, 4);
-        return clampGameplayThreadCap(normalCap);
+        return clampGameplayThreadCap(recommendation == null ? normalCap
+                : Math.max(1, Math.min(normalCap, recommendation)));
     }
 
-    /**
-     * 0.8.344：游玩期总线程上限（{@code performance.gameplayThreadCap}）。
-     *
-     * <p>只作用于<b>普通游玩</b>路径：Chunky 运行/预热与开局生成都会在更早的分支返回，
-     * 不经此处 —— 即"游玩时限流、别的时候放开"，符合用户要求
-     * 「别的时候打满打满没事」。</p>
-     *
-     * <p>0 或负数 = 不限（保持旧行为）。</p>
-     */
+    /** 普通游玩、巡航和受控Chunky分支使用用户线程上限，开局与预检已在前面返回。 */
     private static int clampGameplayThreadCap(int value) {
-        try {
-            int cap = ConfigService.get().performance().gameplayThreadCap();
-            if (cap > 0) return Math.max(1, Math.min(value, cap));
-        } catch (Throwable ignored) {
-            // 配置不可用时不干预。
-        }
-        return value;
+        int configured = ConfigService.get().performance().gameplayThreadCap();
+        return configured > 0 ? Math.max(1, Math.min(value, configured)) : value;
     }
 
     private static int cap(int configured, int maximum) {
@@ -607,18 +505,7 @@ public final class RuntimeLoadPolicy {
                 : Math.max(1, Math.min(maximum, configured));
     }
 
-    // ─────────────────── 堆压力护栏（审计 P1-2）───────────────────
-    //
-    // 真机 2026-09-24-1.log：905 个 region（≈92.7 万 chunk）一次性进入
-    // Chunky readiness 预检队列，Chunky 一个都没消费（completed=0、active=false），
-    // readyAhead 一路涨到 751，堆在崩溃前 1 小时就贴顶 12 GB（99.1%），
-    // 最终 11 处 OutOfMemoryError 崩服。
-    //
-    // 关键对照：同一批日志里，Chunky 真在跑（active=true）的那次堆只有 8.4–9.4 GB、0 次 OOM。
-    // ⇒ 崩溃不是 Chunky 造成的，是 **RoadWeaver 自己的预检积压在 Chunky 启动前就把堆吃满**。
-    //
-    // 这里加一道按堆占用率的护栏：占用越高，允许的规划 lane 越少。
-
+    // 预检积压按堆占用收缩供给，保持至少一个工作通道继续推进。
     /**
      * 按堆占用率返回 lane 的**最大**允许值。
      *
@@ -701,7 +588,7 @@ public final class RuntimeLoadPolicy {
                         target > 0 ? Integer.toString(target) : "player-configured", reason);
             }
             gameplayStreamsTarget = target;
-            gameplayStreamsLimited = target == 1;
+            gameplayStreamsLimited = target > 0;
         }
     }
 
@@ -711,9 +598,6 @@ public final class RuntimeLoadPolicy {
         }
     }
 
-    private static void awaitCoordinatorPermit() {
-        awaitCoordinatorPermit(() -> false);
-    }
 
     private static void awaitCoordinatorPermit(java.util.function.BooleanSupplier cancelled) {
         PauseReason current = coordinatorPauseReason();
@@ -728,9 +612,6 @@ public final class RuntimeLoadPolicy {
         }
     }
 
-    private static void awaitRuntimePermit() {
-        awaitRuntimePermit(() -> false);
-    }
 
     private static void awaitRuntimePermit(java.util.function.BooleanSupplier cancelled) {
         awaitRuntimePermit(cancelled, ThreadPoolManager.currentTaskRole());
@@ -758,9 +639,6 @@ public final class RuntimeLoadPolicy {
         }
     }
 
-    private static void beforeMapUnit() {
-        beforeMapUnit(() -> false);
-    }
 
     private static void beforeMapUnit(java.util.function.BooleanSupplier cancelled) {
         // Chunky仍依赖道路向前补充就绪区域，此处短暂让出执行，避免双方互相等待。

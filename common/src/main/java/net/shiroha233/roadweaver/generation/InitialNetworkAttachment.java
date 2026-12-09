@@ -22,7 +22,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.PersistedBatch;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.junction.AttachmentSeamProfile;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
@@ -91,8 +91,8 @@ final class InitialNetworkAttachment {
         if (proposed.isEmpty()) return Map.of();
         var branches = proposed.stream().map(Candidate::branch).toList();
         long started = System.nanoTime();
-        var phase = InitialGenerationProgressTracker.RoutePhase.CANDIDATE;
-        InitialGenerationProgressTracker.beginRoutePhase(phase, branches.size(), "planning");
+        var phase = SamplingTelemetry.RoutePhase.CANDIDATE;
+        SamplingTelemetry.beginRoutePhase(phase, branches.size(), "planning");
         var pins = new HashMap<PlannedPathKey, BlockPos>();
         for (var candidate : proposed) pins.put(PlannedPathKey.of(candidate.branch()), candidate.anchor());
         BatchGenerationResult drafts;
@@ -100,7 +100,7 @@ final class InitialNetworkAttachment {
             InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.prepareConnectivityCandidates(level, branches));
             var bounds = branchBounds(branches);
             InitialGenManager.awaitInitialFuture(level, RouteRefinementOps.refineInitialAttachmentBatchAsync(level, bounds, branches, step));
-            InitialGenerationProgressTracker.setRoutePhaseOperation(phase, "generating");
+            SamplingTelemetry.setRoutePhaseOperation(phase, "generating");
             drafts = InitialRouteSubmitOps.submitAndCollectAtStep(level, branches, step);
         }
         var checked = InitialGenManager.awaitInitialFuture(level, InitialRoutePersistOps.checkAttachmentApproaches(level, proposed, drafts.results()));
@@ -115,7 +115,7 @@ final class InitialNetworkAttachment {
         }
         LOGGER.info("【开局规划借道批次结束】 [ROAD-ATTACH-SUMMARY] attempted={} selected={} elapsedMs={}",
                 proposed.size(), accepted.size(), (System.nanoTime() - started) / 1_000_000L);
-        InitialGenerationProgressTracker.settleRoutePhase(phase, accepted.size(), proposed.size() - accepted.size(),
+        SamplingTelemetry.settleRoutePhase(phase, accepted.size(), proposed.size() - accepted.size(),
                 0, 0, "finished");
         return accepted;
     }

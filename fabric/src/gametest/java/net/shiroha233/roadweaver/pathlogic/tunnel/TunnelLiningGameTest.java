@@ -243,10 +243,9 @@ public final class TunnelLiningGameTest implements FabricGameTest {
             var grade = net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.planGrade(
                     helper.getLevel(), segment, index, centers, profile, true, false);
             var refusals = new java.util.HashMap<Integer, String>();
-            helper.assertTrue(net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.paveSegment(
-                            helper.getLevel(), road, segment, index, centers, profile, grade, road.roadType(),
-                            road.materials(), road.slabMaterials(), net.minecraft.util.RandomSource.create(31),
-                            new net.shiroha233.roadweaver.config.ModConfig(), refusals, plan.portal()),
+            helper.assertTrue(net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.paveSegment(helper.getLevel(), new net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PaveRequest(road, segment, index,
+                centers, profile, grade, road.roadType(), road.materials(),
+                road.slabMaterials(), net.minecraft.util.RandomSource.create(31), new net.shiroha233.roadweaver.config.ModConfig(), refusals, plan.portal(), plan.portal(), null)),
                     "真实铺面分支必须成功 " + refusals);
             RoadTunnelBuilder.apply(helper.getLevel(), plan);
         });
@@ -299,7 +298,7 @@ public final class TunnelLiningGameTest implements FabricGameTest {
         for (var position : BlockPos.betweenClosed(origin.offset(-4,-3,-5), origin.offset(16,14,5))) {
             level.setBlock(position, Blocks.STONE.defaultBlockState(), 2);
         }
-        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var stations = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
         var heights = java.util.Collections.nCopies(centers.size(), origin.getY());
         var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
                 List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, 2321, 2322);
@@ -441,7 +440,7 @@ public final class TunnelLiningGameTest implements FabricGameTest {
             level.setBlock(position, Blocks.STONE.defaultBlockState(), 2);
         }
         var centers = java.util.stream.IntStream.rangeClosed(0, 12).mapToObj(origin::east).toList();
-        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var stations = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
         var heights = java.util.Collections.nCopies(centers.size(), origin.getY());
         var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
                 List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL),
@@ -478,7 +477,7 @@ public final class TunnelLiningGameTest implements FabricGameTest {
         for (var position : BlockPos.betweenClosed(origin.offset(-4,-3,-8), origin.offset(16,14,8))) {
             level.setBlock(position, Blocks.STONE.defaultBlockState(), 2);
         }
-        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var stations = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
         var heights = java.util.Collections.nCopies(centers.size(), origin.getY());
         var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
                 List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, 2341, 2342);
@@ -533,7 +532,7 @@ public final class TunnelLiningGameTest implements FabricGameTest {
                 level.setBlock(position, Blocks.STONE.defaultBlockState(), 2);
             }
             var centers = java.util.stream.IntStream.rangeClosed(0, 12).mapToObj(origin::east).toList();
-            var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+            var stations = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
             var heights = java.util.Collections.nCopies(centers.size(), origin.getY());
             var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(), stations,
                     List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.TUNNEL)), heights, 2331, 2332);
@@ -587,7 +586,7 @@ public final class TunnelLiningGameTest implements FabricGameTest {
             for (int y = -3; y <= 16; y++) level.setBlock(origin.offset(x,y,z),
                     (wet && y >= 0 && z >= 2 && z <= 5 ? Blocks.WATER : Blocks.STONE).defaultBlockState(), 2);
         }
-        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5).stream()
+        var stations = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(centers, 5).stream()
                 .map(s -> new RoadSegmentPlacement(s.middlePos(), s.positions(), wholeSteps)).toList();
         var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
                 List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations,
@@ -669,7 +668,7 @@ public final class TunnelLiningGameTest implements FabricGameTest {
                 level.setBlock(origin.offset(x, y, z), Blocks.STONE.defaultBlockState(), 2);
             }
         }
-        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var stations = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
         var road = new RoadData(5, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
                 List.of(Blocks.STONE_BRICK_SLAB.defaultBlockState()), stations,
                 List.of(new RoadSpan(stations.getFirst().middlePos(), stations.getLast().middlePos(), SpanType.TUNNEL)),
@@ -721,7 +720,7 @@ public final class TunnelLiningGameTest implements FabricGameTest {
                         (dy < height ? Blocks.STONE : Blocks.AIR).defaultBlockState(), 2);
             }
         }
-        var placements = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var placements = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
         var road = new RoadData(5, 0, List.of(Blocks.POLISHED_ANDESITE.defaultBlockState()), List.of(), placements,
                 List.of(), java.util.Collections.nCopies(60, y), 127L, 128L);
         var selected = DryRoadCutFinalizer.repairSideFill(road, 20, 40, 30, 4,
@@ -740,9 +739,9 @@ public final class TunnelLiningGameTest implements FabricGameTest {
                 var grade = net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.planGrade(
                         level, segment, station, moved, profile, true, false);
                 var refusals = new java.util.HashMap<Integer, String>();
-                helper.assertTrue(net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.paveSegment(
-                        level, selected, segment, station, moved, profile, grade, 0, selected.materials(), List.of(),
-                        net.minecraft.util.RandomSource.create(5), cfg, refusals, false), "路幅必须实际落块 " + refusals);
+                helper.assertTrue(net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.paveSegment(level, new net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PaveRequest(selected, segment, station,
+                moved, profile, grade, 0, selected.materials(),
+                List.of(), net.minecraft.util.RandomSource.create(5), cfg, refusals, false, false, null)), "路幅必须实际落块 " + refusals);
                 RoadTunnelBuilder.apply(level, plan);
             });
             for (var column : segment.positions()) {

@@ -22,7 +22,7 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
@@ -240,12 +240,9 @@ final class RoadProfileRecoveryTest {
         var centers = line.stream().map(RoadSegmentPlacement::middlePos).toList();
         var config = new net.shiroha233.roadweaver.config.ModConfig();
         config.roadAppearance().setMaxSlopeStepPerTwoSegments(1);
-        var solved = TargetProfileSolver.applyProfileSolver(null, centers, terrain, terrain, null, covered, fixed,
-                80, lastBoundary, net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config),
-                new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(8, 8, 8, 8, 4, 3), null,
-                (ground, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
-                        ground, crossing, cut, fill, step, two, constraints, null, null, false,
-                        ignored -> new boolean[n], centers), (station, clearance) -> Integer.MIN_VALUE, deckFloor)
+        var solved = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(null, centers, terrain, terrain, null, covered, fixed, 80, lastBoundary, net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config), new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(8, 8, 8, 8, 4, 3), null),
+                (ground, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(ground, crossing, cut, fill, step, two, constraints,
+                new TargetProfileRepair.Options(null, null, false, null, crossing, null, ignored -> new boolean[n], centers)), (station, clearance) -> Integer.MIN_VALUE, deckFloor)
                 .orElseThrow();
         return new RoadProfileRecovery.Profile(line, List.of(), Arrays.stream(solved).boxed().toList());
     }
@@ -261,12 +258,9 @@ final class RoadProfileRecoveryTest {
         var rejected = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.solveRetainingExterior(
                 stations, before, stations, next -> {
                     int[] terrain = {10, 10, 10, 10, 10};
-                    TargetProfileSolver.applyProfileSolver(null, centers, terrain, terrain, null, null, new boolean[5],
-                            10, 10, net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config),
-                            new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(10, 10, 8, 8, 4, 3), null,
-                            (ground, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
-                                    ground, crossing, cut, fill, step, two, constraints, null, null, false,
-                                    ignored -> new boolean[5], centers));
+                    TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(null, centers, terrain, terrain, null, null, new boolean[5], 10, 10, net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config), new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(10, 10, 8, 8, 4, 3), null),
+                (ground, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(ground, crossing, cut, fill, step, two, constraints,
+                new TargetProfileRepair.Options(null, null, false, null, crossing, null, ignored -> new boolean[5], centers)), null, null);
                     throw new AssertionError("原高程有真实坡限冲突，不能发布");
                 }));
         assertEquals(0, rejected.conflict().station());
@@ -296,12 +290,9 @@ final class RoadProfileRecoveryTest {
             var centers = next.stream().map(RoadSegmentPlacement::middlePos).toList();
             int[] terrain = new int[next.size()];
             Arrays.fill(terrain, 88);
-            var solved = TargetProfileSolver.applyProfileSolver(null, centers, terrain, terrain, null, null,
-                    new boolean[terrain.length], 88, 88, net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config),
-                    new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(8, 8, 8, 8, 4, 3), null,
-                    (ground, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
-                            ground, crossing, cut, fill, step, two, constraints, null, null, false,
-                            ignored -> new boolean[terrain.length], centers)).orElseThrow();
+            var solved = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(null, centers, terrain, terrain, null, null, new boolean[terrain.length], 88, 88, net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config), new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(8, 8, 8, 8, 4, 3), null),
+                (ground, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(ground, crossing, cut, fill, step, two, constraints,
+                new TargetProfileRepair.Options(null, null, false, null, crossing, null, ignored -> new boolean[terrain.length], centers)), null, null).orElseThrow();
             assertArrayEquals(IntStream.range(0, 9).map(i -> 80 + i).toArray(), Arrays.copyOf(solved, 9));
             var allowed = RoadProfileRecovery.retainedWholeStepPairs(centers);
             assertTrue(allowed[0]);
@@ -325,10 +316,8 @@ final class RoadProfileRecoveryTest {
             int[] terrain = centers.stream().mapToInt(p -> p.getY() + 2).toArray();
             var config = new net.shiroha233.roadweaver.config.ModConfig();
             config.roadAppearance().setMaxSlopeStepPerTwoSegments(2);
-            var heights = TargetProfileSolver.applyProfileSolver(null, centers, terrain, terrain, null, null,
-                    new boolean[terrain.length], terrain[0], terrain[terrain.length - 1],
-                    net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config),
-                    new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(8, 8, 8, 8, 4, 3), null).orElseThrow();
+            var heights = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(null, centers, terrain, terrain, null, null, new boolean[terrain.length], terrain[0], terrain[terrain.length - 1], net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(config), new net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits(8, 8, 8, 8, 4, 3), null),
+                null, null, null).orElseThrow();
             return new RoadProfileRecovery.Profile(candidate, List.of(), Arrays.stream(heights).boxed().toList());
         };
         // 本例专验几何恢复后的外段锁高；同走廊调坡也可合法修复，故直接交接原实际改线候选。
@@ -943,7 +932,8 @@ final class RoadProfileRecoveryTest {
         pin[n - 1] = terrain[n - 1];
         fixed[0] = fixed[n - 1] = true;
         var cfg = new ProfileDpSource.Constraints(pin, null, 8, deck, fixed);
-        var solution = TargetProfileRepair.solveForRoad(terrain, crossing, 5, 4, 1, 1, cfg, ignored -> new boolean[n]);
+        var solution = TargetProfileRepair.solveForRoad(terrain, crossing, 5, 4, 1, 1, cfg,
+                new TargetProfileRepair.Options(null, null, false, null, crossing, null, ignored -> new boolean[n], null));
         return new RoadProfileRecovery.Profile(segments, List.of(), Arrays.stream(solution.orElseThrow()).boxed().toList());
     }
 
@@ -1047,7 +1037,8 @@ final class RoadProfileRecoveryTest {
         pin[0] = pin[n - 1] = 64;
         fixed[0] = fixed[n - 1] = true;
         var cfg = new ProfileDpSource.Constraints(pin, null, 8, null, fixed);
-        var solution = TargetProfileRepair.solveForRoad(y, new boolean[n], 5, 4, 1, 1, cfg, ignored -> new boolean[n]);
+        var solution = TargetProfileRepair.solveForRoad(y, new boolean[n], 5, 4, 1, 1, cfg,
+                new TargetProfileRepair.Options(null, null, false, null, new boolean[n], null, ignored -> new boolean[n], null));
         return new RoadProfileRecovery.Profile(segments, List.of(), java.util.Arrays.stream(solution.orElseThrow()).boxed().toList());
     }
 }

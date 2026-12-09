@@ -20,7 +20,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.RoadGenerationService.GenerationAttempt;
 import net.shiroha233.roadweaver.generation.RoadGenerationService.GenerationOutcome;
 import net.shiroha233.roadweaver.generation.RoadGenerationService.RunningTask;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathlogic.core.Road;
 import net.shiroha233.roadweaver.planning.ExistingRoadAttachment;
 import net.shiroha233.roadweaver.planning.ExistingRoadEndpointReuse;
@@ -253,9 +253,6 @@ public final class RoadTaskExecutor {
             DetailedRoadGenerationStats.logSummaryIfDue();
 
             RuntimeConnectionUpdates.publish(level, epoch, conn, attempt, playerRoute -> {
-                if (attempt.supplementalConnection() != null) {
-                    RoadGenerationService.addCompletedSupplementalConnection(level, attempt.supplementalConnection());
-                }
                 if (st == ConnectionStatus.COMPLETED || st == ConnectionStatus.PROTECTED_GAP) {
                     RoadGenerationService.reconcileSavedRoadsAndBackfill(level, attempt, epoch, playerRoute);
                 }
@@ -281,7 +278,7 @@ public final class RoadTaskExecutor {
         int effectiveSamplingStep = precisionStep == null
                 ? ConfigService.get().pathfindingCost().effectivePathGridStep()
                 : precisionStep;
-        InitialGenerationProgressTracker.setCurrentSamplingStep(effectiveSamplingStep);
+        SamplingTelemetry.setCurrentSamplingStep(effectiveSamplingStep);
         if (level == null || conn == null || !Level.OVERWORLD.equals(level.dimension())) {
             return GenerationOutcome.failed();
         }

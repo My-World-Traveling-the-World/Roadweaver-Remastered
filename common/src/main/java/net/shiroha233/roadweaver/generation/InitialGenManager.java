@@ -14,9 +14,9 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressSnapshot;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationProgressSnapshot;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
@@ -82,7 +82,7 @@ public final class InitialGenManager {
         done.set(0);
         generating.set(0);
         failed.set(0);
-        InitialGenerationProgressTracker.reset();
+        SamplingTelemetry.reset();
     }
 
     public static boolean isRoadGenerationWorkersActive() { return roadGenerationWorkersActive; }
@@ -91,7 +91,7 @@ public final class InitialGenManager {
     public static int getGenerating() { return generating.get(); }
     public static int getFailed() { return failed.get(); }
     public static InitialGenerationProgressSnapshot getProgressSnapshot() {
-        return InitialGenerationProgressTracker.snapshot(active);
+        return SamplingTelemetry.snapshot(active);
     }
 
     public static void begin(ServerLevel level) {
@@ -110,8 +110,8 @@ public final class InitialGenManager {
         done.set(0);
         generating.set(0);
         failed.set(0);
-        InitialGenerationProgressTracker.reset();
-        InitialGenerationProgressTracker.updateConnections(0, 0, 0, 0);
+        SamplingTelemetry.reset();
+        SamplingTelemetry.updateConnections(0, 0, 0, 0);
         ThreadPoolManager.prepareInitialGeneration();
 
         // 记录本次实际生效的开关，便于比较不同运行中的道路行为。
@@ -182,7 +182,7 @@ public final class InitialGenManager {
             total.set(conns == null ? 0 : conns.size());
             // 路线阶段总数在村庄、出生点及状态过滤后再发布，避免把原始拓扑边数误当施工任务数。
 
-            InitialGenerationProgressTracker.updateConnections(
+            SamplingTelemetry.updateConnections(
                     total.get(), generating.get(), done.get(), failed.get());
             InitialPlanLifecycleOps.update(level);
         } catch (Throwable failure) {
@@ -194,6 +194,7 @@ public final class InitialGenManager {
 
     public static boolean shouldRunInitialGeneration(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return false;
+        if (!InitialGenerationCheckpointStore.isAvailable(level)) return false;
         if (InitialGenerationCheckpointStore.hasCompleted(level)) return false;
         if (InitialGenerationCheckpointStore.isActive(level)) return true;
         WorldDataProvider provider = WorldDataProvider.getInstance();
@@ -399,7 +400,7 @@ public final class InitialGenManager {
         // ⑤ 2026-10-15：把等待说清楚。长城预热期间道路什么都不做，卡面若还写着
         // "generating_roads"，玩家看到的就是「进度条卡住了」。enterStage 只改阶段与
         // operation 文本（不动任何计数器），等待结束后立刻恢复。
-        InitialGenerationProgressTracker.enterStage(
+        SamplingTelemetry.enterStage(
                 InitialGenerationStage.ROAD_GENERATION, "waiting_for_wall_prewarm");
         try {
             GreatWallPrewarmCompat.awaitPrewarmForInitialGeneration(level).join();
@@ -411,7 +412,7 @@ public final class InitialGenManager {
             }
             LOGGER.warn("【长城兼容等待失败，恢复当前流程；本条未确认长城就绪】 " + "RoadWeaver Great Wall compatibility wait failed; resuming this flow without confirming wall readiness.", failure);
         } finally {
-            InitialGenerationProgressTracker.enterStage(
+            SamplingTelemetry.enterStage(
                     InitialGenerationStage.ROAD_GENERATION, "generating_roads");
         }
     }
@@ -458,7 +459,12 @@ public final class InitialGenManager {
             List<RoadData> roads) {}
 
     /** 取最终准备落盘的跨度，合并前的原路不能决定状态是否有缺口。 */
-    record PersistedBatch(Set<PlannedPathKey> edges, Set<PlannedPathKey> protectedEdges, Set<Long> chunkKeys) {}
+    record PersistedBatch(Set<PlannedPathKey> edges, Set<PlannedPathKey> protectedEdges, Set<Long> chunkKeys,
+                          List<RoadData> roads) {
+        PersistedBatch(Set<PlannedPathKey> edges, Set<PlannedPathKey> protectedEdges, Set<Long> chunkKeys) {
+            this(edges, protectedEdges, chunkKeys, List.of());
+        }
+    }
 
     /** 服务端主线程等待时继续处理受管理任务，避免区块请求与等待形成死锁。 */
     static <T> T awaitInitialFuture(ServerLevel level, Future<T> future)

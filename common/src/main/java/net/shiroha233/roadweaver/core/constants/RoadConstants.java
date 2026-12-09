@@ -5,12 +5,7 @@ public final class RoadConstants {
 
     private RoadConstants() {}
 
-    // ── 纵断面高度步进校验上限（RoadDataValidator 与 RoadSnapService 共用同一口径）──
-    //
-    // 这三条原本在 RoadDataValidator 与 RoadSnapService 里各写一份（同值同义）。
-    // 同值同义的常量复制两份，只要有人改了其中一份，「校验通过」与「吸附后校验通过」
-    // 就会用不同尺子，而两边都不会报错。2026-11-12 结构重构时收成单一来源。
-    /** 相邻两站中心点允许的高度差（格）。 */
+    /** 相邻两站中心点允许的最大水平切比雪夫间距，单位为格。 */
     public static final int MAX_CENTER_STEP = 2;
     /** 相邻两站允许的高度差（格）。注意：站距约 1.0 格/站，所以 1 实义是 100% 坡度。 */
     public static final int MAX_HEIGHT_STEP = 1;

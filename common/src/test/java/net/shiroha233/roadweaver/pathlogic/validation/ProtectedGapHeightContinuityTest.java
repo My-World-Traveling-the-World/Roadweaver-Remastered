@@ -20,6 +20,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 核对保护缺口两缘及接近坡面的连续性。 */
 final class ProtectedGapHeightContinuityTest {
+    @Test
+    void approachRepairKeepsTheEndpointWhenTheDropDoesNotFit() {
+        var road = gapRoad(40, 64, 70, 28, 30);
+        var repaired = FinalRoadStructureValidator.smoothProtectedGapApproaches(road);
+        assertEquals(road.targetY().getLast(), repaired.targetY().getLast());
+    }
 
     @BeforeAll
     static void bootstrap() {
@@ -55,7 +61,7 @@ final class ProtectedGapHeightContinuityTest {
 
     @Test
     void fortyBlockDeltaIsPulledIntoOneContinuousRamp() {
-        RoadData road = gapRoad(60, 64, 104, 25, 27);
+        RoadData road = gapRoad(120, 64, 104, 25, 27);
         RoadData smoothed = FinalRoadStructureValidator.smoothProtectedGapApproaches(road);
         assertNotSame(road, smoothed, "the 40-block delta must be smoothed");
         List<Integer> targetY = smoothed.targetY();

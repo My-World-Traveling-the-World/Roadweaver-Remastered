@@ -89,6 +89,12 @@ final class LegacyTargetProfile {
                 if (startVillage || startUnknown || startSharedProfile != null) mask[0] = true;
                 if (endVillage || endUnknown || endSharedProfile != null) mask[stations - 1] = true;
             }
+            if (structureGradesLocked && startSharedProfile != null) {
+                java.util.Arrays.fill(mask, 0, Math.min(stations, startSharedProfile.length), true);
+            }
+            if (structureGradesLocked && endSharedProfile != null) {
+                java.util.Arrays.fill(mask, Math.max(0, stations - endSharedProfile.length), stations, true);
+            }
             return mask;
         }
     }

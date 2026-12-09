@@ -1,7 +1,4 @@
-/* 文件职责：客户端**跨界面存活**的手绘路线会话（单例）—— 界面只是它的视图。
- *
- * 详情见下方类注释：为什么不能放在 Screen 字段里、为什么不做成 WorldDataAttachment。
- */
+/* 文件职责：持有客户端跨界面的手绘草稿、撤销栈与异步保存状态。 */
 package net.shiroha233.roadweaver.client.route.editor;
 
 import java.util.ArrayList;
@@ -17,27 +14,9 @@ import net.shiroha233.roadweaver.route.RouteUndoStack;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * 客户端**跨界面存活**的手绘路线会话。
- *
- * <h2>为什么需要它</h2>
- * 第一版把 {@link RouteEditorBridge} 放在 {@code RoadMapScreen} 的实例字段里，
- * 于是**关掉地图再打开，画的路线就没了** —— 因为 Screen 被重建、字段跟着重建。
- *
- * <p>但用户要的流程是「地图上粗画 → 关地图 → 走进世界看 → 回来接着调」，
- * 路线必须活得比界面久。所以这里放一个静态会话，界面只是**视图**。</p>
- *
- * <h2>职责划分</h2>
- * <pre>
- *   RouteEditorSession   ← 单例，持有「当前编辑中的路线」与撤销栈
- *   RouteEditorBridge    ← 每个 Screen 一个，负责坐标换算与输入分发，
- *                          内部读写 Session（而不是自己持有路线）
- *   RouteStorage         ← 落盘
- * </pre>
- *
- * <h2>为什么不做成 Minecraft 的 WorldDataAttachment</h2>
- * 那是**服务端**数据。手绘路线在编辑期间是客户端草稿，
- * 玩家点「确定施工」才需要同步给服务端。用客户端单例最简单，
- * 也避免编辑中途每改一个点就发包。
+ * 客户端会话持有草稿、当前选择和地图撤销栈，界面重建后继续使用同一份编辑状态。
+ * 服务端施工接收不可变快照，保存任务只写文件，完成回调返回客户端线程更新状态。
+ * 世界会话号隔离迟到保存结果，路线修订号决定保存后是否清除脏标记或继续排队。
  */
 public final class RouteEditorSession {
 
@@ -46,23 +25,14 @@ public final class RouteEditorSession {
     /** 客户端持有路线与编辑状态，服务端只接收不可变的提交快照。 */
     private final Map<UUID, PlayerRoute> routes = new java.util.concurrent.ConcurrentHashMap<>();
 
-    /**
-     * 地图界面的撤销栈（★ 审计 R3-P2-9）。
-     *
-     * <p>原先它是 {@code RouteEditorState} 的实例字段，而那个对象挂在
-     * {@code RoadMapScreen} 上 —— **关掉地图再打开就是新对象、空栈**，
-     * 玩家画的十几步撤销全部丢失（而用户明确要求「必须能撤销」）。</p>
-     *
-     * <p>挪到这里之后跨界面存活。与世界内编辑器的撤销栈**各自独立** ——
-     * 两者操作的是不同输入方式，混在一起会让「按一下 Z 退掉哪个」变得不可预期。</p>
-     */
+    /** 跨地图界面保留的撤销栈，与世界内编辑器的撤销记录分别管理。 */
     private final RouteUndoStack mapUndo = new RouteUndoStack();
 
     public RouteUndoStack mapUndoStack() {
         return mapUndo;
     }
 
-    /** 取当前服务端 level（拿不到返回 null）——供施工进度统计等使用。 */
+    /** 当前编辑的路线标识，空值表示未选择。 */
     @Nullable
     private volatile UUID editingId;
 
@@ -72,12 +42,7 @@ public final class RouteEditorSession {
 
     private volatile boolean active;
 
-    /**
-     * 当前选中的控制点下标，-1 表示没选。
-     *
-     * <p>放在会话里而不是各个界面里 —— 因为玩家会「在地图上选一个点 →
-     * 关地图进世界看 → 回来还是这个点被选中」。放在界面里就会丢。</p>
-     */
+    /** 跨界面保留的控制点下标，-1表示未选择。 */
     private volatile int selectedPointIndex = -1;
 
     private RouteEditorSession() {
@@ -169,7 +134,7 @@ public final class RouteEditorSession {
      * 比逐条比较路线对象更便宜。</p>
      */
     public List<PlayerRoute> pendingRoutes() {
-        long rev = routesRevision;
+        long rev = routesRevision.get();
         List<PlayerRoute> cached = pendingCache;
         if (cached != null && pendingCacheRevision == rev) {
             return cached;
@@ -191,13 +156,16 @@ public final class RouteEditorSession {
     }
 
     /** 路线表版本号：任何编辑操作都会 +1（见 {@link #bumpRevision()}）。 */
-    private volatile long routesRevision;
+    private final java.util.concurrent.atomic.AtomicLong routesRevision = new java.util.concurrent.atomic.AtomicLong();
+    private long worldSession;
+    private boolean saving;
+    private long queuedSaveRevision = -1L;
     private volatile List<PlayerRoute> pendingCache;
     private volatile long pendingCacheRevision = -1L;
 
     /** 标记路线表已变化，使缓存失效。 */
     private void bumpRevision() {
-        routesRevision++;
+        routesRevision.incrementAndGet();
     }
 
     public int routeCount() {
@@ -218,6 +186,9 @@ public final class RouteEditorSession {
     }
 
     public void clearAll() {
+        worldSession++;
+        saving = false;
+        queuedSaveRevision = -1L;
         routes.clear();
         editingId = null;
         active = false;
@@ -371,7 +342,7 @@ public final class RouteEditorSession {
         if (ok && level != null) {
             // saveAll 写的就是「删掉之后」的完整集合，不需要再单独 remove
             // （RouteStorage.remove 会再 loadAll 一次，是多余的往返）。
-            RouteStorage.saveAll(level, routes);
+            saveToWorld(mc);
             net.shiroha233.roadweaver.route.RouteBuildProgress.invalidateCache();
         }
         return ok;
@@ -677,13 +648,7 @@ public final class RouteEditorSession {
             if (target.id().equals(editingId)) autoSwitchToNewRouteAfterSubmit();
             markDirty();
             bumpRevision();
-            if (RouteStorage.saveAll(level, Map.copyOf(routes))) {
-                dirty = false;
-                lastAutoSaveAtMs = System.currentTimeMillis();
-                saveFailed = false;
-            } else {
-                saveFailed = true;
-            }
+            saveToWorld(Minecraft.getInstance());
         }
         pendingSubmitResult = added;
     }
@@ -720,7 +685,7 @@ public final class RouteEditorSession {
      *
      * <p>读取即消费（清空），避免同一条结果被界面反复显示。</p>
      *
-     * <p>★ 2026-09-26 修 R-9：返回值有三种语义，消费者必须分开判：</p>
+     * <p>返回值区分等待、失败、空提交和成功提交段数。</p>
      * <pre>
      *   NOT_READY (Integer.MIN_VALUE)  还没算完 → 继续等，别当成失败
      *   -1                             提交时抛异常 → 明确的失败
@@ -734,21 +699,10 @@ public final class RouteEditorSession {
         return v;
     }
 
-    /**
-     * 从服务端存档载入路线（进世界时调用一次）。
-     *
-     * <p>只在**单人游戏**下直接读；多人下由服务端下发（后续接网络层）。
-     * 拿不到 ServerLevel 就静默跳过 —— 编辑功能在没有持久化时仍可当次使用。</p>
-     */
+    /** 进入单人世界时先清理旧会话，再载入当前存档，缺少本地世界时保留空会话。 */
     public void loadFromWorld(Minecraft mc) {
         ServerLevel level = resolveServerLevel(mc);
-        // ★ 审计 R3-P2-7：拿不到 level（多人游戏）也必须**先清空**。
-        //
-        // 原实现在 level == null 时直接 return，于是「单人画线 → 退出 →
-        // 进多人服务器」会保留上个世界/存档的路线并照样显示、照样可编辑 ——
-        // 玩家在服务器上看到的是别的存档的线，改了半天又不会落盘（退出即丢）。
-        //
-        // 先清空再判断，保证「进任何世界都从干净状态开始」。
+        // 进入任何世界都先清理上一会话，避免跨档显示草稿。
         clearAll();
         if (level == null) {
             // 多人：手绘路线需要走网络同步，属于后续工作。
@@ -757,15 +711,7 @@ public final class RouteEditorSession {
         }
         try {
             Map<UUID, PlayerRoute> loaded = RouteStorage.loadAll(level);
-            // ★ 审计 R3-P3-7：整体替换而不是 clear + putAll。
-            //
-            // clearAll() 已清空，这里逐个 put 就行了 —— 渲染线程不会看到
-            // 「已被清空但还没填回来」的中间态（clear + putAll 之间渲染
-            // 正好跑一帧的话，玩家会看到路线闪一下全部消失）。
-            //
-            // editingId 取**最近编辑过**的那条（createdAt 最大），
-            // 而不是 keySet().iterator().next() —— ConcurrentHashMap 的
-            // 迭代顺序不确定，原来每次进世界编辑对象都可能不一样。
+            // 客户端线程载入清空后的会话，默认选择创建时间最新的路线。
             PlayerRoute newest = null;
             for (PlayerRoute r : loaded.values()) {
                 if (r != null && r.id() != null) {
@@ -782,69 +728,43 @@ public final class RouteEditorSession {
         }
     }
 
-    /**
-     * 多人游戏下是否禁用编辑（★ 审计 R3-P2-7）。
-     *
-     * <p>{@link #resolveServerLevel} 只对单人返回非 null，所以这个判断
-     * 等价于「当前是不是单人」。界面据此给出明确提示，
-     * 而不是让玩家画完才发现存不下来。</p>
-     */
+    /** 没有单人服务端时禁用本地草稿编辑，由界面提示当前支持范围。 */
     public boolean isMultiplayerDisabled() {
         return resolveServerLevel(Minecraft.getInstance()) == null;
     }
 
-    /**
-     * 把当前所有路线写回存档。
-     *
-     * <h2>★ 审计 P1-8：只有真正写成功才清 dirty</h2>
-     * 原实现在 {@code saveAll} 返回后**无条件** {@code dirty = false}。
-     * 而 {@code saveAll} 现在会返回写盘是否成功 —— 失败时保持 dirty，
-     * 下一轮 autosave 会重试，不会静默丢数据。
-     */
+    /** 排队保存最新快照，仅由当前世界会话及对应修订的成功回调清除脏标记。 */
     public void saveToWorld(Minecraft mc) {
         ServerLevel level = resolveServerLevel(mc);
         if (level == null) {
             return;
         }
-        try {
-            if (RouteStorage.saveAll(level, routes)) {
+        long revision = routesRevision.get();
+        if (saving && queuedSaveRevision == revision) return;
+        saving = true;
+        queuedSaveRevision = revision;
+        long session = worldSession;
+        // 显式保存会把最新编辑排进写队列，退出世界无需等待旧快照的客户端回调。
+        RouteStorage.saveAllAsync(level, routes).whenComplete((saved, failure) -> mc.execute(() -> {
+            if (session != worldSession || queuedSaveRevision != revision) return;
+            saving = false;
+            saveFailed = failure != null || !Boolean.TRUE.equals(saved);
+            if (!saveFailed) {
                 lastAutoSaveAtMs = System.currentTimeMillis();
-                dirty = false;
-                // ★ 审计 R3-P2-15：成功后清掉失败标志
-                saveFailed = false;
-            } else {
-                // ★ 审计 R3-P2-15：失败必须让玩家看见。
-                // 原先只在日志里记 error，玩家以为已保存，退出后全丢。
-                // 这里置标志，HUD 显示「保存失败，正在重试」。
-                saveFailed = true;
+                if (routesRevision.get() == revision) dirty = false;
+                else saveToWorld(mc);
             }
-            // 写失败：保持 dirty，等下一次 autosave 重试
-        } catch (RuntimeException e) {
-            // 写失败已在 RouteStorage 内记日志，这里不额外处理
-            saveFailed = true;
-        }
+        }));
     }
 
-    /**
-     * 上一次保存是否失败（★ 审计 R3-P2-15）。
-     *
-     * <p>磁盘满 / 文件被占用 / 权限拒绝时 {@link RouteStorage#saveAll} 返回 false，
-     * 但玩家界面原先毫无提示。HUD 现在读这个标志显示「保存失败，正在重试」。
-     * 自动保存会持续重试，成功一次即自动清除。</p>
-     */
+    /** 最近一次异步保存失败时供界面提示，自动保存成功后清除。 */
     public boolean isSaveFailed() {
         return saveFailed;
     }
 
     private volatile boolean saveFailed;
 
-    // ─────────────────── 自动保存 ───────────────────
-    //
-    // 只在「离开世界」时保存是有风险的：玩家画一小时线、游戏崩溃或强退，
-    // 全部白画。而用户要的流程是「画完跑图看一遍再调」，中途本来就不会退出世界。
-    //
-    // 所以做脏标记 + 定时落盘：编辑动作置 dirty，每 AUTOSAVE_INTERVAL_MS
-    // 且确实有改动时才写一次。这样既不丢数据，也不会每帧写盘。
+    // 编辑动作置脏，按固定间隔保存，失败后继续保留待保存状态。
 
     /** 自动保存间隔。 */
     private static final long AUTOSAVE_INTERVAL_MS = 15_000L;
@@ -868,7 +788,7 @@ public final class RouteEditorSession {
      * 所以中途崩也不会写出半个文件。</p>
      */
     public void tickAutoSave(Minecraft mc) {
-        if (!dirty) {
+        if (!dirty || saving) {
             return;
         }
         long now = System.currentTimeMillis();

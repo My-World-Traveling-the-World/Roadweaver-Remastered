@@ -462,31 +462,12 @@ public final class RoadGradePlanner {
         return result;
     }
 
-    /*
-    * 精采样阶段的纵向坡度规划（"陡壁在规划期就规划好"）。
-    *
-    * <p>准确高度解析原先把整条路的 Y 直接换成逐列精确地表高度，于是粗采样
-    * 阶段算好的坡度约束被丢掉：陡壁变成"路贴着 40° 坡爬"，只能靠
-    * {@code AccurateGradeRepairPlanner} 局部修复兜底，修不动就反复触发。
-    * 这里对精确高度重跑一次 prefer-cut 纵向坡度约束，把陡壁在规划期直接变成
-    * 路堑或隧道：</p>
-    * <ul>
-    *   <li>坡度约束内可切方的段落 → 路堑（剖面低于地表，但不超过切方预算）；</li>
-    *   <li>连续 ≥{@link #TUNNEL_MIN_RUN} 站需要下挖超过隧道判据的段落 → 直接采用
-    *       坡度弦，后续按 overburden 认成 TUNNEL，不再走"先切方再修复"的弯路。</li>
-    * </ul>
-    *
-    * @param exactHeights          逐站精确地表高度
-    * @param protectedMask         桥/水面/已判定隧道的站点（不参与坡度约束），可为 null
-    * @param maxStepPerTwoSegments 每两段允许的高差（0 表示不启用）
-    * @param slopeLimitEnabled     是否启用坡度限制
-    */
     /**
      * 以精采目标高度求坡，保留桥水边界及洞身期望高程。
-     *
-     * @param targetY     每站的期望高度：地表站是精确地表高度，已判定隧道的站是洞身弦高度。
-     *                    求解器会贴着期望高度走，并在两者之间用合法坡度过渡（洞口坡道）。
-     * @param splitMask   分段边界（水面/桥面），这些站被钉在 {@code targetY} 上且各自断开求解。
+     * @param targetY 每站期望高度，地表站取精采地面，洞身站取已确定的洞内高度
+     * @param splitMask 求解分段边界，对应站固定为目标高度
+     * @param maxStepPerTwoSegments 每两段允许的高差，零表示关闭对应坡限
+     * @param slopeLimitEnabled 是否启用坡度限制
      */
     public static int[] planAccurateGradeProfile(int[] targetY,
                                                  boolean[] splitMask,

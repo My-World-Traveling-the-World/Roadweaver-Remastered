@@ -1,11 +1,11 @@
 /* 文件职责：在同一JVM交替测冻结落列与当前实现，避免把拆类误报成提速。 */
-package net.shiroha233.roadweaver.postprocess;
+package net.shiroha233.roadweaver.pathlogic.postprocess;
 
 import java.lang.management.ManagementFactory;
 import java.util.*;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
-import net.shiroha233.roadweaver.postprocess.SplineHelper.Vec2d;
+import net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.Vec2d;
 
 public final class WidthRasterProbe {
     private static volatile long sink;

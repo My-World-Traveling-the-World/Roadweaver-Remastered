@@ -18,6 +18,7 @@ import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.util.TaskFailures;
@@ -450,7 +451,8 @@ final class RoadProfileRecovery {
     static List<RoadSpan> retainConstructionMetadata(List<RoadSpan> physical, List<RoadSpan> previous) {
         var retained = new ArrayList<>(physical);
         for (RoadSpan span : previous) {
-            if (RoadCrossingOps.isConstructionRepairMetadata(span)) retained.add(span);
+            if (RoadCrossingOps.isConstructionRepairMetadata(span)
+                    || span.type() == SpanType.TUNNEL_JUNCTION) retained.add(span);
         }
         return retained;
     }

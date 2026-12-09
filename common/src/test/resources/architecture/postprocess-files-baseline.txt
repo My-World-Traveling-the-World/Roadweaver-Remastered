@@ -1,21 +1,22 @@
 <!-- S5:BEGIN -->
-S5|postprocess/BridgeMaskTool.java|KEEP_INPUT|桥掩码工具，供样条与栅格化判断哪些站不许松弛|—
-S5|postprocess/EndpointApproachConnector.java|KEEP_SEAM|端点引道连接：把路的端点接到结构或既有网络上|—
-S5|postprocess/EndpointConnectOps.java|KEEP_SEAM|端点连接的具体操作|—
-S5|postprocess/JunctionConnector.java|KEEP_SEAM|路口连接与共享走廊|—
-S5|postprocess/JunctionTrimOps.java|KEEP_SEAM|路口裁剪，避免两条路重叠铺装|—
-S5|postprocess/NetworkReuseMerger.java|KEEP_SEAM|复用既有路网，避免重复开路|—
-S5|postprocess/PathPostProcessor.java|KEEP_INPUT|raw path → 站点 → 栅格化的几何流水线|—
-S5|postprocess/PathControlSimplifier.java|KEEP_INPUT|控制点简化与原始点密度补点；从门面等价迁出，不改变容差或顺序|—
-S5|postprocess/PathControlRelaxer.java|KEEP_INPUT|控制点限幅松弛，统一保留桥头及急弯冻结约束；未移除第二次松弛|—
-S5|postprocess/PathSplineSampler.java|KEEP_INPUT|控制点样条与按站序投影目标高度；等价迁出以独立守住桥头、急弯和交叉高程，不取代DP|—
-S5|postprocess/PathWidthRasterizer.java|KEEP_INPUT|共享宽度落列与站点归属；曲线和剖面重建共用同一实现，保留闭区间边界和空站锚点|—
-S5|postprocess/RoadIndex.java|KEEP_SEAM|既有路的空间索引|—
-S5|postprocess/RoadSnapService.java|KEEP_SEAM|把新路端点吸附到既有路|—
-S5|postprocess/SawtoothMetric.java|KEEP_INPUT|锯齿度量，仅用于诊断|—
-S5|postprocess/SegmentGrid.java|KEEP_INPUT|栅格索引工具|—
-S5|postprocess/SnapInternals.java|KEEP_SEAM|吸附的内部工具|—
-S5|postprocess/SplineHelper.java|KEEP_INPUT|样条几何工具|—
+S5|pathlogic/postprocess/package-info.java|KEEP_INPUT|几何后处理包的坐标、输入输出和失败契约|—
+S5|pathlogic/postprocess/BridgeMaskTool.java|KEEP_INPUT|桥掩码工具，供样条与栅格化判断哪些站不许松弛|—
+S5|pathlogic/postprocess/EndpointApproachConnector.java|KEEP_SEAM|端点引道连接：把路的端点接到结构或既有网络上|—
+S5|pathlogic/postprocess/EndpointConnectOps.java|KEEP_SEAM|端点连接的具体操作|—
+S5|pathlogic/postprocess/JunctionConnector.java|KEEP_SEAM|路口连接与共享走廊|—
+S5|pathlogic/postprocess/JunctionTrimOps.java|KEEP_SEAM|路口裁剪，避免两条路重叠铺装|—
+S5|pathlogic/postprocess/NetworkReuseMerger.java|KEEP_SEAM|复用既有路网，避免重复开路|—
+S5|pathlogic/postprocess/PathPostProcessor.java|KEEP_INPUT|raw path → 站点 → 栅格化的几何流水线|—
+S5|pathlogic/postprocess/PathControlSimplifier.java|KEEP_INPUT|控制点简化与原始点密度补点；从门面等价迁出，不改变容差或顺序|—
+S5|pathlogic/postprocess/PathControlRelaxer.java|KEEP_INPUT|控制点限幅松弛，统一保留桥头及急弯冻结约束；未移除第二次松弛|—
+S5|pathlogic/postprocess/PathSplineSampler.java|KEEP_INPUT|控制点样条与按站序投影目标高度；等价迁出以独立守住桥头、急弯和交叉高程，不取代DP|—
+S5|pathlogic/postprocess/PathWidthRasterizer.java|KEEP_INPUT|共享宽度落列与站点归属；曲线和剖面重建共用同一实现，保留闭区间边界和空站锚点|—
+S5|pathlogic/postprocess/RoadIndex.java|KEEP_SEAM|既有路的空间索引|—
+S5|pathlogic/postprocess/RoadSnapService.java|KEEP_SEAM|把新路端点吸附到既有路|—
+S5|pathlogic/postprocess/SawtoothMetric.java|KEEP_INPUT|锯齿度量，仅用于诊断|—
+S5|pathlogic/postprocess/SegmentGrid.java|KEEP_INPUT|栅格索引工具|—
+S5|pathlogic/postprocess/SnapInternals.java|KEEP_SEAM|吸附的内部工具|—
+S5|pathlogic/postprocess/SplineHelper.java|KEEP_INPUT|样条几何工具|—
 S5|pathlogic/grade/GradeOptimizer.java|REPLACE_BY_DP|剖面的局部启发式优化，与全局 DP 的目标函数重叠|pathlogic/profile/ProfileDpSolver
 S5|pathlogic/grade/SurfaceGradeLimits.java|KEEP_INPUT|配置上限快照（挖/填/覆土/最短隧道段）。2026-11-14 从 RoadGradePlanner 抽成顶层类型：被 4 个文件引用，其中 TunnelFootprintSampler 与 UnknownEndpointHeightRegistry 不在旧链路里|—
 S5|pathlogic/grade/RoadConstructionSafety.java|KEEP_INPUT|地形采样、保护判定、施工安全门。注意 promoteRuntimeBridges 属 S2 范围|—
@@ -26,4 +27,5 @@ S5|pathlogic/grade/SlopeContinuityEnforcer.java|REPLACE_BY_DP|事后强制坡率
 S5|pathlogic/grade/UnknownEndpointHeightRegistry.java|KEEP_INPUT|未知结构端点的共享高度注册表，是跨路一致性契约，DP 无法单独产生|—
 S5|planning/terrain/AccurateGradeRepairPlanner.java|DELETE_LATER|精确高度修复，必要时整条改线。DP 切默认后不再需要|pathlogic/profile/ModeDpSolver
 S5|pathlogic/pathcalc/RoadPathCalculator.java|DELETE_LATER|repairFinalHeightConflict / repairAfterNetworkMerge 是「跑完再补救」的典型|pathlogic/profile/ProfileDpSolver
+S5|pathlogic/grade/RuntimeBridgeRegistry.java|KEEP_INPUT|独占运行期补桥范围及停服清理，保留当前生成区域读取边界|—
 <!-- S5:END -->

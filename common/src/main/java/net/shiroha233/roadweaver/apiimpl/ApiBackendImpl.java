@@ -1,5 +1,7 @@
 /* 文件职责：api 模块的后端实现：把各能力接口接到 common 的真实实现上。 */
 package net.shiroha233.roadweaver.apiimpl;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 
 import java.util.ArrayList;
 import net.shiroha233.roadweaver.planning.AsyncPlanningOps;
@@ -27,7 +29,7 @@ import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
-import net.shiroha233.roadweaver.postprocess.RoadSnapService;
+import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -257,6 +259,9 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
         if (autoConnect) {
             locations.stream()
                     .filter(other -> other.getX() != pos.getX() || other.getZ() != pos.getZ())
+                    .filter(other -> other.distSqr(pos.atY(other.getY())) <=
+                            Math.pow(ConfigService.get().planning().planMaxEdgeLenBlocks(), 2))
+                    .filter(other -> !StructureFileStorage.isConnectionSuppressed(level, pos, other))
                     .min(java.util.Comparator.comparingDouble(other -> {
                         double dx = (double) other.getX() - pos.getX();
                         double dz = (double) other.getZ() - pos.getZ();
@@ -275,6 +280,11 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
             return;
         }
 
+        var server = level.getServer();
+        if (server != null && !server.isSameThread()) {
+            server.executeBlocking(() -> ensureConnection(level, from, to, generateImmediately));
+            return;
+        }
         ConnectionDeletionService.allow(level, from, to);
 
         WorldDataProvider provider = WorldDataProvider.getInstance();
@@ -313,6 +323,8 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
         boolean exists = false;
         for (StructureConnection c : list) {
             if (sameEdge(c, from, to)) {
+                if (c.status() == ConnectionStatus.COMPLETED || c.status() == ConnectionStatus.PROTECTED_GAP
+                        || c.status() == ConnectionStatus.GENERATING) return;
                 exists = true;
                 break;
             }
@@ -352,14 +364,17 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
             all = currentList != null ? new ArrayList<>(currentList) : new ArrayList<>();
             found = false;
             for (int i = 0; i < all.size(); i++) {
-                if (sameEdge(all.get(i), from, to)) {
+                if (sameEdge(all.get(i), from, to) && all.get(i).status() == ConnectionStatus.GENERATING) {
                     all.set(i, finalConn);
                     found = true;
                     break;
                 }
             }
-            if (!found) {
-                all.add(finalConn);
+            if (!found || ConnectionDeletionService.shouldAbort(level, conn)) {
+                boolean acceptedElsewhere = all.stream().anyMatch(current -> sameEdge(current, effective.from(), effective.to())
+                        && (current.status() == ConnectionStatus.COMPLETED || current.status() == ConnectionStatus.PROTECTED_GAP));
+                if (!acceptedElsewhere && result.road() != null) RoadShardStorage.deleteRoad(level, result.road());
+                return;
             }
             provider.setStructureConnections(level, all);
             if (sameEdge(finalConn, from, to)) {
@@ -368,6 +383,7 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
                 MapPatchService.publishConnectionReplacement(level, conn, finalConn);
             }
             if (finalStatus == ConnectionStatus.COMPLETED || finalStatus == ConnectionStatus.PROTECTED_GAP) {
+                if (result.road() != null) net.shiroha233.roadweaver.generation.PublishedRoadsideContent.prepare(level, result.road());
                 RoadSnapService.snapAroundConnection(level, finalConn.from(), finalConn.to());
                 MapPatchService.publishRoadForConnectionAsync(level, finalConn);
                 if (result.road() != null) {

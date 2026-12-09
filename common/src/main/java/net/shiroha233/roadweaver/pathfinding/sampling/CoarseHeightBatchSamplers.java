@@ -5,7 +5,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PerformanceConfig;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLAvailability;
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLCoarseHeightBatchSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLDevicePreference;
@@ -35,7 +35,7 @@ public final class CoarseHeightBatchSamplers {
             return opencl;
         }
         String reason = OpenCLAvailability.disabledReason();
-        InitialGenerationProgressTracker.setBackend("CPU", "CPU", reason);
+        SamplingTelemetry.setBackend("CPU", "CPU", reason);
         if (FALLBACK_LOGGED.compareAndSet(false, true)) {
             LOGGER.info("粗高度采样使用 CPU{}", reason == null ? "" : ": " + reason);
         }

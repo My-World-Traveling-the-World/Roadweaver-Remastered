@@ -27,7 +27,7 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 
 public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
     @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 200)
@@ -97,9 +97,9 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
                         var segment = candidate.roadSegmentList().get(13);
                         var grade = SegmentPaver.planGrade(level, segment, 13, centers, profile, false, true);
                         var refusals = new java.util.HashMap<Integer, String>();
-                        helper.assertTrue(SegmentPaver.paveSegment(level, candidate, segment, 13, centers, profile, grade, 0,
-                                candidate.materials(), List.of(), net.minecraft.util.RandomSource.create(7), new ModConfig(),
-                                refusals, false), "按新定稿铺装应成功 " + refusals);
+                        helper.assertTrue(SegmentPaver.paveSegment(level, new SegmentPaver.PaveRequest(candidate, segment, 13,
+                centers, profile, grade, 0, candidate.materials(),
+                List.of(), net.minecraft.util.RandomSource.create(7), new ModConfig(), refusals, false, false, null)), "按新定稿铺装应成功 " + refusals);
                         helper.assertTrue(level.getBlockState(column).is(Blocks.STONE_BRICKS)
                                 && level.getBlockState(column.below()).is(Blocks.WATER), "路底抬高一格且保留原水槽");
                     } finally {
@@ -168,9 +168,9 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
                 helper.assertTrue(!plan.blocked() && !plan.portal(), "两层交错处应为可施工洞身");
                 var grade = SegmentPaver.planGrade(level, segment, station, centers, profile, true, false);
                 var refusals = new java.util.HashMap<Integer, String>();
-                helper.assertTrue(SegmentPaver.paveSegment(level, road, segment, station, centers, profile, grade,
-                        0, road.materials(), List.of(), net.minecraft.util.RandomSource.create(6), new ModConfig(),
-                        refusals, false), "两层实际路面均需铺出 " + refusals);
+                helper.assertTrue(SegmentPaver.paveSegment(level, new SegmentPaver.PaveRequest(road, segment, station,
+                centers, profile, grade, 0, road.materials(),
+                List.of(), net.minecraft.util.RandomSource.create(6), new ModConfig(), refusals, false, false, null)), "两层实际路面均需铺出 " + refusals);
                 RoadTunnelBuilder.apply(level, plan);
             });
         }
@@ -241,9 +241,9 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
         helper.assertTrue(java.util.Arrays.stream(grade.heights()).allMatch(height -> height == y),
                 "施工不能逐站抬高已发布剖面");
         var refusals = new java.util.HashMap<Integer, String>();
-        var built = SegmentPaver.paveSegment(level, road, segment, 4, centers, profile, grade, 0,
-                List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(),
-                net.minecraft.util.RandomSource.create(4), new ModConfig(), refusals, false);
+        var built = SegmentPaver.paveSegment(level, new SegmentPaver.PaveRequest(road, segment, 4,
+                centers, profile, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(), net.minecraft.util.RandomSource.create(4), new ModConfig(), refusals, false, false, null));
         helper.assertTrue(!built && RoadFluidClearance.WATER_REFUSAL.equals(refusals.get(4)),
                 "现场新增水体须记录拒建原因");
         helper.assertTrue(level.getBlockState(water).is(Blocks.WATER)

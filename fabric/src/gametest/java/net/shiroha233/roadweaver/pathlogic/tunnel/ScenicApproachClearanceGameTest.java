@@ -35,8 +35,9 @@ public final class ScenicApproachClearanceGameTest implements FabricGameTest {
         for (int round = 0; round < 2; round++) {
             var approach = road.roadSegmentList().get(2);
             var grade = SegmentPaver.planGrade(level, approach, 2, centers, profile, false, false);
-            helper.assertTrue(SegmentPaver.paveSegment(level, road, approach, 2, centers, profile, grade,
-                    0, road.materials(), road.slabMaterials(), RandomSource.create(305), ConfigService.get()),
+            helper.assertTrue(SegmentPaver.paveSegment(level, new SegmentPaver.PaveRequest(road, approach, 2,
+                centers, profile, grade, 0, road.materials(),
+                road.slabMaterials(), RandomSource.create(305), ConfigService.get(), null, false, false, null)),
                     "第238站普通接入段必须实际铺成");
             level.setBlock(wall.above(), Blocks.WATER.defaultBlockState(), 2);
             RoadTunnelBuilder.processSegment(level, road, road.roadSegmentList().get(10), 10, centers, profile, plan -> {

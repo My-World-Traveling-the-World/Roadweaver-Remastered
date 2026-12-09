@@ -1,5 +1,6 @@
 /* 文件职责：初始路线批次的提交与收集 —— 分步提交、增量收集、预取高度。 */
 package net.shiroha233.roadweaver.generation;
+import net.shiroha233.roadweaver.runtime.progress.InitialRouteTaskDiagnostics;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,7 +22,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
@@ -55,10 +56,10 @@ public final class InitialRouteSubmitOps {
                 StructureConnection task = tasks.get(index);
                 return ThreadPoolManager.submit(ThreadPoolManager.TaskRole.INITIAL, () -> {
                     InitialGenManager.generating.incrementAndGet();
-                    InitialGenerationProgressTracker.routePhaseWorkerStarted();
-                    InitialGenerationProgressTracker.beginRoadTask("road_step_" + step, task, step);
-                    InitialGenerationProgressTracker.setCurrentSamplingStep(step);
-                    InitialGenerationProgressTracker.updateConnections(
+                    SamplingTelemetry.routePhaseWorkerStarted();
+                    SamplingTelemetry.beginRoadTask("road_step_" + step, task, step);
+                    SamplingTelemetry.setCurrentSamplingStep(step);
+                    SamplingTelemetry.updateConnections(
                             InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
                     try {
                         long taskStartedAt = System.nanoTime();
@@ -77,7 +78,7 @@ public final class InitialRouteSubmitOps {
                                             : generated.road().roadSegmentList().size(),
                                     task.from(), task.to());
                         }
-                        InitialGenerationProgressTracker.updateConnections(
+                        SamplingTelemetry.updateConnections(
                                 InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
                         StructureConnection effective = generated.connection() != null
                                 ? generated.connection() : task;
@@ -85,10 +86,10 @@ public final class InitialRouteSubmitOps {
                         return new GenResult(PlannedPathKey.of(task), effective, result, generated.road(),
                                 generated.profileConflict());
                     } finally {
-                        InitialGenerationProgressTracker.finishRoadTask();
-                        InitialGenerationProgressTracker.routePhaseWorkerFinished();
+                        SamplingTelemetry.finishRoadTask();
+                        SamplingTelemetry.routePhaseWorkerFinished();
                         InitialGenManager.generating.decrementAndGet();
-                        InitialGenerationProgressTracker.updateConnections(
+                        SamplingTelemetry.updateConnections(
                                 InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
                     }
                 });
@@ -246,8 +247,8 @@ public final class InitialRouteSubmitOps {
                             // 按精度提交的工作线程不更新汇总计数，在收集每个完成结果时立即发布进度。
 
                             if (step != -1) {
-                                boolean retryPhase = InitialGenerationProgressTracker.currentRoutePhase()
-                                        != InitialGenerationProgressTracker.RoutePhase.ORIGINAL;
+                                boolean retryPhase = SamplingTelemetry.currentRoutePhase()
+                                        != SamplingTelemetry.RoutePhase.ORIGINAL;
                                 boolean protectedGapNeedsRetry = result.result()
                                         == RoadGenerationService.InitialTaskResult.COMPLETED
                                         && result.road() != null
@@ -269,19 +270,19 @@ public final class InitialRouteSubmitOps {
                                         // 精确覆盖，实时近似值不会污染终值。
                                         if (retryPhase) {
                                             InitialGenManager.done.incrementAndGet();
-                                            InitialGenerationProgressTracker.routePhaseRetained();
+                                            SamplingTelemetry.routePhaseRetained();
                                         }
                                     } else {
                                         InitialGenManager.done.incrementAndGet();
-                                        InitialGenerationProgressTracker.routePhaseAttemptCompleted(true);
+                                        SamplingTelemetry.routePhaseAttemptCompleted(true);
                                     }
                                 } else {
                                     // 局修或候补未得到路线时仍可重试，所有候补耗尽后再计入最终失败。
 
                                     if (!retryPhase) InitialGenManager.failed.incrementAndGet();
-                                    InitialGenerationProgressTracker.routePhaseAttemptCompleted(false);
+                                    SamplingTelemetry.routePhaseAttemptCompleted(false);
                                 }
-                                InitialGenerationProgressTracker.updateConnections(
+                                SamplingTelemetry.updateConnections(
                                         InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
                             }
                         }

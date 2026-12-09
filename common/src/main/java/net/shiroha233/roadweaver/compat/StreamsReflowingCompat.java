@@ -59,8 +59,18 @@ public final class StreamsReflowingCompat {
      */
     private static final long STREAMS_QUERY_TIMEOUT_MS = 15_000L;
 
-    private static final ExecutorService PREWARM_EXECUTOR = Executors.newFixedThreadPool(
-            PREWARM_WORKERS, new PrewarmThreadFactory());
+    private static ExecutorService prewarmExecutor;
+
+    /** 世界重新启动后按需建池，停服中的迟到任务不得重建执行器。 */
+    private static synchronized ExecutorService prewarmExecutor() {
+        if (net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping()) {
+            throw new java.util.concurrent.RejectedExecutionException("河流预热正在停止");
+        }
+        if (prewarmExecutor == null) {
+            prewarmExecutor = Executors.newFixedThreadPool(PREWARM_WORKERS, new PrewarmThreadFactory());
+        }
+        return prewarmExecutor;
+    }
     private static final ConcurrentHashMap<Object, PrewarmCoordinator> PREWARM_COORDINATORS =
             new ConcurrentHashMap<>();
     private static volatile boolean prewarmPausedForDimension;
@@ -115,15 +125,21 @@ public final class StreamsReflowingCompat {
                 || positions == null || positions.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
-        return CompletableFuture.runAsync(
-                () -> openSession(level).prewarmStrict(positions,
-                        scope == null ? "route" : scope));
+        return net.shiroha233.roadweaver.runtime.ThreadPoolManager.runAsync(
+                net.shiroha233.roadweaver.runtime.ThreadPoolManager.TaskRole.MAP,
+                () -> openSession(level).prewarmStrict(positions, scope == null ? "route" : scope));
     }
 
-    public static void clearPrewarmState() {
+    public static synchronized void clearPrewarmState() {
         PREWARM_GENERATION.incrementAndGet();
         PREWARM_COORDINATORS.values().forEach(PrewarmCoordinator::clear);
         PREWARM_COORDINATORS.clear();
+        if (prewarmExecutor != null) {
+            for (Runnable queued : prewarmExecutor.shutdownNow()) {
+                if (queued instanceof Future<?> future) future.cancel(false);
+            }
+            prewarmExecutor = null;
+        }
         prewarmPausedForDimension = false;
     }
 
@@ -361,7 +377,7 @@ public final class StreamsReflowingCompat {
         /** 校验已备好地形时才占查询lane；缓存命中不提交任务，也不提前查询后续列。 */
         public <T> T withQueryBatch(java.util.function.Supplier<T> validation) {
             if (!isAvailable() || failed || degraded) return validation.get();
-            return StreamsQueryBatch.run(PREWARM_EXECUTOR, STREAMS_QUERY_TIMEOUT_MS, validation);
+            return StreamsQueryBatch.run(prewarmExecutor(), STREAMS_QUERY_TIMEOUT_MS, validation);
         }
 
         public void prewarm(List<BlockPos> positions) {
@@ -426,7 +442,7 @@ public final class StreamsReflowingCompat {
                     return BOUNDED_TIMED_OUT;
                 }
             }
-            Future<Object> future = PREWARM_EXECUTOR.submit(call);
+            Future<Object> future = prewarmExecutor().submit(call);
             try {
                 return future.get(STREAMS_QUERY_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             } catch (TimeoutException slow) {
@@ -487,7 +503,7 @@ public final class StreamsReflowingCompat {
                 new ConcurrentHashMap<>();
 
         private PrewarmCoordinator(StreamsPlanAccess access, Object engine, long generation) {
-            this(access, engine, generation, PREWARM_EXECUTOR);
+            this(access, engine, generation, prewarmExecutor());
         }
 
         /** 执行器端口允许复现任务在入表前完成，生产仍使用原有后台池。 */

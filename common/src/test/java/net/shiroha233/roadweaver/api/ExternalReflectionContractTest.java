@@ -9,44 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/**
- * 外部 mod 对 RoadWeaver 的<b>反射契约</b>守卫测试。
- *
- * <h2>为什么必须有这个测试</h2>
- * <p>工作区内有 3 个 mod 通过<b>纯反射 + 硬编码全限定名</b>调 RoadWeaver
- * （它们刻意不建立编译期依赖）：</p>
- *
- * <table border="1">
- *   <caption>外部反射契约清单</caption>
- *   <tr><th>外部 mod</th><th>调用点</th><th>目标</th></tr>
- *   <tr><td>tanshugetrees</td>
- *       <td>{@code bridge/PlainCraftRoadReservation.java:34}</td>
- *       <td>{@code features.path.pathlogic.core.HugeTreeReservation.reserve(...)}</td></tr>
- *   <tr><td>plaincraft-great-wall</td>
- *       <td>{@code mixin/RiversPrewarmedMixin.java:49}</td>
- *       <td>{@code generation.InitialGenManager}（{@code @Mixin targets}）</td></tr>
- *   <tr><td>streams-reflowing</td>
- *       <td>{@code mixin/RoadWeaverInitialGenerationStreamsBoostMixin.java:11}</td>
- *       <td>{@code generation.InitialGenManager}（{@code @Mixin targets}）</td></tr>
- *   <tr><td>plaincraft-chunky-autogen</td>
- *       <td>{@code ChunkyRoadAwareCoordinator.java:723}</td>
- *       <td>{@code planning.RoadPlanningReadinessIndex}（{@code Class.forName}）</td></tr>
- * </table>
- *
- * <h2>这些失效是静默的</h2>
- * <ul>
- *   <li>tanshugetrees 那侧是 {@code catch (Throwable)} + 只打一次 debug：
- *       类名对不上不报错，只是「巨树占地预留」失效，道路重新穿树。</li>
- *   <li>mixin 的 {@code targets} 找不到类时按 {@code require} 语义决定：
- *       {@code require = 0} 静默跳过，等于注入从未发生。</li>
- *   <li>{@code Class.forName} 失败通常被 {@code catch} 成「mod 不存在」。</li>
- * </ul>
- *
- * <p>所以任何包重构都必须先跑这个测试。0.9.087 结构重构就真的踩了一次：
- * {@code HugeTreeReservation} 被移到 {@code pathlogic.construction}，
- * 已通过保留 {@code features.path.pathlogic.core.HugeTreeReservation} 兼容壳修复，
- * 本测试即为那次事故留下的钉子。</p>
- */
+/** 保留历史兼容入口的形状。关联模组现已使用独立API，当前接线由API契约测试核对。 */
 class ExternalReflectionContractTest {
 
     /**

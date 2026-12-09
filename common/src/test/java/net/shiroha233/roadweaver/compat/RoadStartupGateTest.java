@@ -9,6 +9,21 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RoadStartupGateTest {
+    @Test void stoppingCancelsTrackedPollsAndTheNextWorldGetsANewScheduler() throws Exception {
+        var pending = PrewarmPollScheduler.track(new CompletableFuture<>());
+        net.shiroha233.roadweaver.runtime.RoadLifecycle.beginStopping();
+        try {
+            RoadStartupGate.cancelPending();
+            assertTrue(pending.isCancelled());
+            assertThrows(java.util.concurrent.RejectedExecutionException.class,
+                    () -> PrewarmPollScheduler.schedule(() -> fail("停服后不能调度"), 0));
+        } finally {
+            net.shiroha233.roadweaver.runtime.RoadLifecycle.beginStarting();
+        }
+        var restarted = new CompletableFuture<Void>();
+        PrewarmPollScheduler.schedule(() -> restarted.complete(null), 0);
+        restarted.get(5, java.util.concurrent.TimeUnit.SECONDS);
+    }
     @AfterEach void reset() {
         RoadStartupGate.cancelPending();
         RiverReadinessApi.reset();

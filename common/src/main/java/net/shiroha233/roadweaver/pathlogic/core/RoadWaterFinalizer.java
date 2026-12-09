@@ -7,7 +7,7 @@ import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.generation.ConnectionDeletionService;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
@@ -32,7 +32,7 @@ final class RoadWaterFinalizer {
         var rawEnd = connection.to();
         FinalRoadWaterValidator.ValidationResult waterValidation =
                 FinalRoadWaterValidator.validate(level, rd, cache, streams);
-        InitialGenerationProgressTracker.advanceCurrentRoadTask(900, "road_water_validation");
+        SamplingTelemetry.advanceCurrentRoadTask(900, "road_water_validation");
         FinalRoadWaterValidator.Collision waterCollision = waterValidation.collision();
         if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
         if (!waterValidation.safe()) {
@@ -70,7 +70,7 @@ final class RoadWaterFinalizer {
                     }
                 }
             }
-            if ("ordinary_construction_in_water".equals(waterValidation.reason())) {
+            if (automatic && "ordinary_construction_in_water".equals(waterValidation.reason())) {
                 RoadData rerouted = owner.tryRiverRepair(rd, cache, terrain, streams);
                 if (rerouted != rd) {
                     // 绕河重新求解了高度和跨度，须对新中心线重新施加此分段的手绘意图。
@@ -134,6 +134,7 @@ final class RoadWaterFinalizer {
             if ("ordinary_construction_in_water".equals(waterValidation.reason())
                     && waterCollision != null) {
                 // 同一条路可能碰到多个独立水洼，按实际碰撞逐个保留缺口。
+                var originalCollision = waterCollision;
                 RoadData gapped = FinalRoadWaterValidator.retainProtectedGaps(
                         rd, FinalRoadWaterValidator.MAX_PROTECTED_GAP_FALLBACK,
                         candidate -> FinalRoadWaterValidator.validate(level, candidate, cache, streams));
@@ -144,9 +145,8 @@ final class RoadWaterFinalizer {
                     waterCollision = waterValidation.collision();
                     LOGGER.warn("【保留河流保护缺口和剩余可用路线】 " + "RoadWeaver retained river protection gaps and preserved remaining route "
                                     + "connection={}->{} firstSegment={} pos={} source={}",
-                            rawStart, rawEnd, waterCollision == null ? -1 : waterCollision.segmentIndex(),
-                            waterCollision == null ? null : waterCollision.position(),
-                            waterCollision == null ? null : waterCollision.source());
+                            rawStart, rawEnd, originalCollision.segmentIndex(),
+                            originalCollision.position(), originalCollision.source());
                 }
             }
         }

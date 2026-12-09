@@ -45,14 +45,12 @@ class ProfileFailureSnapshotTest {
         config.roadAppearance().setSlopeLimitEnabled(true);
         config.roadAppearance().setMaxSlopeStepPerTwoSegments(1);
         var fixed=new boolean[terrain.length];fixed[0]=true;fixed[fixed.length-1]=true;
-        return assertThrows(ProfileConflict.Rejected.class,()->TargetProfileSolver.solve(null,centers,terrain,terrain,
-                crossing,null,fixed,terrain[0],terrain[terrain.length-1],RoadGenerationConfig.from(config),
-                new SurfaceGradeLimits(1,1,1,1,3,1),null,(i,c)->-7,
-                (t,c,cut,fill,step,two,constraints)->{
+        return assertThrows(ProfileConflict.Rejected.class,()->TargetProfileSolver.solve(new TargetProfileSolver.Request(null, centers, terrain, terrain, crossing, null, fixed, terrain[0], terrain[terrain.length-1], RoadGenerationConfig.from(config), new SurfaceGradeLimits(1,1,1,1,3,1), null),
+                (i,c)->-7, (t,c,cut,fill,step,two,constraints)->{
                     if(brokenSolver)throw new IllegalStateException("solver-error-before-repair");
                     return ProfileDpSource.solve(t,c,cut,fill,step,two,constraints);
-                },(t,c,cut,fill,step,two,constraints)->TargetProfileRepair.solveForRoad(t,c,cut,fill,step,two,constraints,
-                        preview->{throw new AssertionError("锁高已互斥，不应触碰物理隧道分类");}),output));
+                }, (t,c,cut,fill,step,two,constraints)->TargetProfileRepair.solveForRoad(t, c, cut, fill, step, two, constraints,
+                new TargetProfileRepair.Options(null, null, false, null, c, null, preview->{throw new AssertionError("锁高已互斥，不应触碰物理隧道分类");}, null)), output, null));
     }
 
     static ProfileFailureSnapshot capture(int[] terrain,boolean[] crossing,boolean brokenSolver) {
@@ -75,9 +73,8 @@ class ProfileFailureSnapshotTest {
         assertTrue(reopened.beforePhysicalSelection());
         var expected=new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT,2,0,-1,-8);
         assertEquals(expected,witness(reopened));
-        var replay=assertThrows(ProfileConflict.Rejected.class,()->TargetProfileRepair.solveForRoad(
-                reopened.terrain(),reopened.crossing(),reopened.cut(),reopened.fill(),reopened.step(),reopened.perTwo(),
-                reopened.constraints(),preview->{throw new AssertionError("重放也不应借助真实世界");}));
+        var replay=assertThrows(ProfileConflict.Rejected.class,()->TargetProfileRepair.solveForRoad(reopened.terrain(), reopened.crossing(), reopened.cut(), reopened.fill(), reopened.step(), reopened.perTwo(), reopened.constraints(),
+                new TargetProfileRepair.Options(null, null, false, null, reopened.crossing(), null, preview->{throw new AssertionError("重放也不应借助真实世界");}, null)));
         assertEquals(expected,replay.conflict());
     }
 
@@ -105,18 +102,14 @@ class ProfileFailureSnapshotTest {
     @Test void coveredNegativePinIsRecordedAndReplayedBeforePhysicalSelection() throws Exception {
         int[] terrain={0,0,0};var snapshots=new ArrayList<ProfileFailureSnapshot>();
         var cfg=new ModConfig();cfg.roadAppearance().setSlopeLimitEnabled(true);
-        assertThrows(ProfileConflict.Rejected.class,()->TargetProfileSolver.solve(null,
-                List.of(new BlockPos(0,0,0),new BlockPos(1,0,0),new BlockPos(2,0,0)),terrain,terrain,null,
-                new boolean[]{true,false,false},new boolean[]{true,false,false},-1,0,RoadGenerationConfig.from(cfg),
-                new SurfaceGradeLimits(1,1,1,1,3,1),null,(i,c)->Integer.MIN_VALUE,ProfileDpSource::solve,
-                (t,c,cut,fill,step,two,constraints)->TargetProfileRepair.solveForRoad(t,c,cut,fill,step,two,constraints,
-                        preview->{throw new AssertionError("覆土冲突先于物理分类");}),snapshots::add));
+        assertThrows(ProfileConflict.Rejected.class,()->TargetProfileSolver.solve(new TargetProfileSolver.Request(null, List.of(new BlockPos(0,0,0),new BlockPos(1,0,0),new BlockPos(2,0,0)), terrain, terrain, null, new boolean[]{true,false,false}, new boolean[]{true,false,false}, -1, 0, RoadGenerationConfig.from(cfg), new SurfaceGradeLimits(1,1,1,1,3,1), null),
+                (i,c)->Integer.MIN_VALUE, ProfileDpSource::solve, (t,c,cut,fill,step,two,constraints)->TargetProfileRepair.solveForRoad(t, c, cut, fill, step, two, constraints,
+                new TargetProfileRepair.Options(null, null, false, null, c, null, preview->{throw new AssertionError("覆土冲突先于物理分类");}, null)), snapshots::add, null));
         assertEquals(1,snapshots.size());
         var loaded=ProfileFailureFiles.read(ProfileFailureFiles.write(directory,snapshots.getFirst()));
         assertTrue(loaded.beforePhysicalSelection());assertTrue(loaded.mustBeCovered()[0]);assertEquals(-1,loaded.pin()[0]);
-        var replay=assertThrows(ProfileConflict.Rejected.class,()->TargetProfileRepair.solveForRoad(loaded.terrain(),loaded.crossing(),
-                loaded.cut(),loaded.fill(),loaded.step(),loaded.perTwo(),loaded.constraints(),
-                preview->{throw new AssertionError("重放不应访问世界");}));
+        var replay=assertThrows(ProfileConflict.Rejected.class,()->TargetProfileRepair.solveForRoad(loaded.terrain(), loaded.crossing(), loaded.cut(), loaded.fill(), loaded.step(), loaded.perTwo(), loaded.constraints(),
+                new TargetProfileRepair.Options(null, null, false, null, loaded.crossing(), null, preview->{throw new AssertionError("重放不应访问世界");}, null)));
         assertEquals(new ProfileConflict(ProfileConflict.Reason.COVER,0,0,-1,-3),replay.conflict());
         assertEquals(replay.conflict(),witness(loaded));
     }
@@ -125,10 +118,8 @@ class ProfileFailureSnapshotTest {
         int[] terrain={64,64,64,64};
         var centers=java.util.stream.IntStream.range(0,4).mapToObj(i->new BlockPos(i,64,0)).toList();
         var cfg=new ModConfig();cfg.roadAppearance().setSlopeLimitEnabled(true);
-        var result=TargetProfileSolver.solve(null,centers,terrain,terrain,null,null,null,64,64,RoadGenerationConfig.from(cfg),
-                new SurfaceGradeLimits(1,1,1,1,3,1),null,(i,c)->Integer.MIN_VALUE,ProfileDpSource::solve,
-                (t,c,cut,fill,step,two,constraints)->{throw new AssertionError("平地应直接求解");},
-                snapshot->{throw new AssertionError("成功路线不能录失败快照");});
+        var result=TargetProfileSolver.solve(new TargetProfileSolver.Request(null, centers, terrain, terrain, null, null, null, 64, 64, RoadGenerationConfig.from(cfg), new SurfaceGradeLimits(1,1,1,1,3,1), null),
+                (i,c)->Integer.MIN_VALUE, ProfileDpSource::solve, (t,c,cut,fill,step,two,constraints)->{throw new AssertionError("平地应直接求解");}, snapshot->{throw new AssertionError("成功路线不能录失败快照");}, null);
         assertArrayEquals(terrain,result.orElseThrow());
     }
 

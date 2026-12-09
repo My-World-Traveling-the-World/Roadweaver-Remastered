@@ -157,6 +157,7 @@ public final class ModeDpBridge {
             STASH.set(new Stash(solved.get(), centers, n, terrainY));
             STASH_SOLVED.incrementAndGet();
         } catch (Throwable t) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             // 求解失败绝不能影响生产：咽掉并记一条，快照保持为空。
             LOGGER.warn("[SPAN-WB] solve failed (不影响生产，按旧判定走): {}", t.toString());
         }
@@ -289,6 +290,7 @@ public final class ModeDpBridge {
                     dp.bridgeStations, dp.bridgeRuns, dp.tunnelStations, dp.tunnelRuns,
                     differingStations, String.format("%.1f", solution.totalCost()));
         } catch (Throwable t) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             // 观测绝不能影响生产：任何异常都咽掉并记一条，绝不向上抛。
             LOGGER.warn("[SPAN-AB] tag={} observation failed (不影响生产): {}", tag, t.toString());
         }

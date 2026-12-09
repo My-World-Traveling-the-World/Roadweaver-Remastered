@@ -55,6 +55,9 @@ public final class PlayerRoutePriority {
 
     public static void clearAll() {
         ACTIVE.clear();
+        STARTED_AT.clear();
+        LAST_LONG_WARN.clear();
+        HARD_LIMIT_WARNED.clear();
     }
 
     /** 优先阶段首次开始的墙钟时间，活动连接归零后由调度器结束本轮计时。 */

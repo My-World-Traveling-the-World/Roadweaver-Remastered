@@ -17,7 +17,7 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.BatchGenerationResult;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,7 +34,7 @@ class InitialRouteWavesTest {
     @BeforeEach
     void resetProgress() {
         InitialGenManager.resetForServerStop();
-        InitialGenerationProgressTracker.beginRoutePhase(InitialGenerationProgressTracker.RoutePhase.LOCAL_REPAIR, 1, "generating");
+        SamplingTelemetry.beginRoutePhase(SamplingTelemetry.RoutePhase.LOCAL_REPAIR, 1, "generating");
     }
 
     @AfterEach
@@ -60,7 +60,7 @@ class InitialRouteWavesTest {
         assertEquals(RoadGenerationService.InitialTaskResult.FAILED, routes.resolved.get(KEY).result());
         assertEquals(0, InitialGenManager.done.get(), "已结案失败不能计入成路数量");
         assertEquals(1, InitialGenManager.failed.get());
-        var phase = InitialGenerationProgressTracker.snapshot(true).localRepairRoutes();
+        var phase = SamplingTelemetry.snapshot(true).localRepairRoutes();
         assertEquals(1, phase.failed());
         assertEquals(0, phase.pending(), "已明确失败的连接不能在已结束阶段里继续显示待处理");
     }
@@ -89,7 +89,7 @@ class InitialRouteWavesTest {
         assertSame(original, routes.resolved.get(KEY));
         assertEquals(List.of(original.road()), routes.generatedRoads);
         assertTrue(routes.remaining.isEmpty());
-        assertEquals(1, InitialGenerationProgressTracker.snapshot(true).localRepairRoutes().retained());
+        assertEquals(1, SamplingTelemetry.snapshot(true).localRepairRoutes().retained());
     }
 
     @Test

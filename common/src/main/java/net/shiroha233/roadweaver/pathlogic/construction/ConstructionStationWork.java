@@ -180,13 +180,11 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                 : access.templateBridge(inputs.currentChunk(), data, line, seg, middle, prev, actualDeckY,
                         bridgeSegment.isLanding(i));
         if (template == PlacementResult.BLOCKED) {
-            if (ownsDeck) {
-                refusals.putIfAbsent(i, "protected-bridge-template");
-                state.refuse(i);
-                releaseClaim.accept(i);
-                LOGGER.warn("【模板桥遇到保护方块或净空受阻，站点暂未完工】 road={} segment={} pos={}",
-                        inputs.roadFingerprint(), i, middle);
-            }
+            refusals.putIfAbsent(i, "protected-bridge-template");
+            state.refuse(i);
+            releaseClaim.accept(i);
+            LOGGER.warn("【模板桥遇到保护方块或净空受阻，站点暂未完工】 road={} segment={} pos={}",
+                    inputs.roadFingerprint(), i, middle);
             return;
         }
         if (template == PlacementResult.NO_DECK) {

@@ -270,21 +270,16 @@ public final class AccurateHeightSampler {
             if (entry.getValue().size() >= 2) wholeChunks.add(entry.getKey());
             else sparse.addAll(entry.getValue());
         }
-        if (!wholeChunks.isEmpty()) sampleChunks(wholeChunks);
-        if (!sparse.isEmpty()) samplePositionsInternal(sparse, AccurateSamplingProgress.NONE, true, false);
+        var chunks = wholeChunks.isEmpty() ? Map.<Long, AccurateHeightChunk>of() : sampleChunks(wholeChunks);
+        var columns = sparse.isEmpty() ? Map.<Long, AccurateHeightSample>of()
+                : samplePositionsInternal(sparse, AccurateSamplingProgress.NONE, true, false);
         if (!wholeChunks.isEmpty() || !sparse.isEmpty()) {
             // 放大诊断：请求列 → 实际计算列（整块 256 列/块 + 稀疏列）。
             // 与最终校验需求比较，衡量整块预取的有效复用。
             AccurateSamplingStats.recordChunkBatch(unique.size(), wholeChunks.size(),
                     wholeChunks.size() * AccurateHeightChunk.COLUMN_COUNT + sparse.size());
         }
-        LinkedHashMap<Long, AccurateHeightSample> result = new LinkedHashMap<>(unique.size());
-        for (Map.Entry<Long, BlockPos> entry : unique.entrySet()) {
-            AccurateHeightSample sample = cachedSample(entry.getKey(),
-                    entry.getValue().getX(), entry.getValue().getZ());
-            if (sample != null) result.put(entry.getKey(), sample);
-        }
-        return result;
+        return retainPrefetchedSamples(Map.of(), new ArrayList<>(unique.values()), chunks, columns);
     }
 
     /** 只读查询仅复用内存或磁盘已有样本，不触发世界生成。 */

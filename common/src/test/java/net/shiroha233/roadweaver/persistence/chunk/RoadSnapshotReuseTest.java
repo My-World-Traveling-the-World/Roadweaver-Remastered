@@ -32,4 +32,27 @@ class RoadSnapshotReuseTest {
         var frozen=RoadSnapshot.freezeForStorage(source);
         assertNull(station.positions());assertEquals(List.of(),frozen.roadSegmentList().getFirst().positions());
     }
+
+    @Test void truncatedNbtHeaderIsQuarantinedWithoutAffectingFilesystemReadFailures(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        var read = RoadSnapshotFiles.class.getDeclaredMethod("readRoadFile", java.nio.file.Path.class);
+        read.setAccessible(true);
+        for (byte[] bytes : List.of(new byte[]{10}, new byte[]{10, 0})) {
+            var file = root.resolve("road-" + bytes.length + ".nbt");
+            java.nio.file.Files.write(file, bytes);
+            assertNull(read.invoke(null, file));
+            assertFalse(java.nio.file.Files.exists(file));
+            try (var files = java.nio.file.Files.list(root)) {
+                var quarantined = files.filter(path -> path.getFileName().toString().startsWith(file.getFileName()+".corrupt"))
+                        .findFirst().orElseThrow();
+                assertArrayEquals(bytes, java.nio.file.Files.readAllBytes(quarantined));
+            }
+        }
+        var unreadable = root.resolve("directory.nbt");
+        java.nio.file.Files.createDirectory(unreadable);
+        var failure = assertThrows(java.lang.reflect.InvocationTargetException.class, () -> read.invoke(null, unreadable));
+        assertInstanceOf(java.io.IOException.class, failure.getCause());
+        assertTrue(java.nio.file.Files.isDirectory(unreadable));
+    }
+
 }

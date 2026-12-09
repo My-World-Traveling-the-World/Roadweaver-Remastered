@@ -254,13 +254,14 @@ public final class BridgeSegmentPlannerNew {
         return PlacementResult.PLACED;
     }
 
-    /** 检查列顶是否为开放流体，避免把水上桥口当作普通陆基。 */
+    /** 查询长城墙体归属，命中时保留受保护方块。 */
     private static boolean isWallOwned(BlockPos pos) {
         return pos != null && net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
                 net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.SURFACE,
                 pos.getX(), pos.getY(), pos.getZ());
     }
 
+    /** 检查列顶开放流体，供桥口工法选择。 */
     private static boolean isOpenWaterColumn(WorldGenLevel world, BlockPos pos) {
         if (world == null || pos == null) return false;
         int top = world.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG,

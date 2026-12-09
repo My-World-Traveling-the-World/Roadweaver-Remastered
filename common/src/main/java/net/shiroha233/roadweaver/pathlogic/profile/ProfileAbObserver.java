@@ -67,11 +67,18 @@ public final class ProfileAbObserver {
      */
     public static void observe(int[] legacyProfile, int[] terrainY, boolean[] crossing,
                                int maxCut, int maxFill, int maxStep, int maxStepPerTwo, String tag) {
+        observe(legacyProfile, terrainY, crossing, maxCut, maxFill, maxStep, maxStepPerTwo, tag,
+                ProfileDpSource.Constraints.none());
+    }
+
+    public static void observe(int[] legacyProfile, int[] terrainY, boolean[] crossing,
+            int maxCut, int maxFill, int maxStep, int maxStepPerTwo, String tag,
+            ProfileDpSource.Constraints constraints) {
         if (!enabled()) return;
         if (legacyProfile == null || terrainY == null || legacyProfile.length != terrainY.length) return;
         try {
             Optional<int[]> dp = ProfileDpSource.solve(terrainY, crossing, maxCut, maxFill,
-                    maxStep, maxStepPerTwo, ProfileDpSource.Constraints.none());
+                    maxStep, maxStepPerTwo, constraints);
             int call = CALLS.incrementAndGet();
             if (dp.isEmpty()) {
                 int bad = INFEASIBLE.incrementAndGet();
@@ -126,18 +133,12 @@ public final class ProfileAbObserver {
     private static final AtomicInteger MODE_FAILED = new AtomicInteger();
 
     /**
-     * 以固定实验成本、一阶坡限和独立禁地面掩码比较桥隧站数。
+     * 以固定实验成本、一阶坡限和独立禁地面掩码比较桥隧站数，失败不回写正式剖面。
      * @param groundBanned 来自GroundBanSources的独立物理约束
      * @param legacyTunnel 现行隧道站，仅作统计展示
      */
     public static void observeModes(int[] legacyProfile, int[] terrainY, boolean[] groundBanned,
                                     boolean[] legacyTunnel, int maxStep, String tag) {
-        observeModes(legacyProfile, terrainY, groundBanned, legacyTunnel, maxStep, -1, tag);
-    }
-
-    /** 历史重载保留参数兼容；模式观测内核只使用相邻站的一阶坡限。 */
-    public static void observeModes(int[] legacyProfile, int[] terrainY, boolean[] groundBanned,
-                                    boolean[] legacyTunnel, int maxStep, int maxStepPerTwo, String tag) {
         if (!enabled()) return;
         if (terrainY == null || legacyProfile == null || legacyProfile.length != terrainY.length) return;
         try {
@@ -221,6 +222,9 @@ public final class ProfileAbObserver {
         LEGACY_WINS.set(0);
         TIES.set(0);
         WORST.clear();
+        MODE_CALLS.set(0);
+        MODE_INFEASIBLE.set(0);
+        MODE_FAILED.set(0);
     }
 
     /** 累计调用次数（诊断/测试用）。 */

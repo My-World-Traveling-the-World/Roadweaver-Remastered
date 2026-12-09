@@ -39,7 +39,7 @@ class VolumePlannerVisitTest {
         var centers = java.util.stream.IntStream.rangeClosed(0, 112)
                 .mapToObj(i -> new BlockPos(i, 0, Math.round(i * 0.4F))).toList();
         var heights = java.util.stream.IntStream.rangeClosed(0, 112).map(i -> 80 + Math.min(i, 112 - i) / 2).boxed().toList();
-        var stations = net.shiroha233.roadweaver.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
+        var stations = net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor.rasterizeStations(centers, 5);
         var spans = List.of(new net.shiroha233.roadweaver.core.model.RoadSpan(centers.getFirst(), centers.getLast(),
                 net.shiroha233.roadweaver.core.model.SpanType.BRIDGE));
         var road = new RoadData(5, 0, List.of(), List.of(), stations, spans, heights, 1L, 2L);
@@ -332,4 +332,27 @@ class VolumePlannerVisitTest {
         assertFalse(RoadConstructionVolumePlanner.visit(straightRoad(2, 64), context, null),
                 "visitor 为 null 应返回 false");
     }
+
+    @Test void ordinaryFoundationIncludesTheSecondSupportingBlockBelowTheWalkingHeight() {
+        var volumes = collect(straightRoad(5, 64), flatContext(64));
+        assertTrue(volumes.stream().anyMatch(volume -> volume.kind() == Kind.ROAD && volume.minY() == 62));
+    }
+
+    @Test void forcedBridgeSideClearanceUsesTheSameOuterColumnsAsConstruction() {
+        var ordinary = straightRoad(5, 64);
+        var spans = List.of(new net.shiroha233.roadweaver.core.model.RoadSpan(
+                ordinary.roadSegmentList().getFirst().middlePos(), ordinary.roadSegmentList().getLast().middlePos(),
+                net.shiroha233.roadweaver.core.model.SpanType.BRIDGE));
+        var road = new RoadData(3, 0, List.of(), List.of(), ordinary.roadSegmentList(), spans, ordinary.targetY(), 1, 2);
+        var config = ConfigService.get().snapshot();
+        config.roadAppearance().setForcedClearProtected(true);
+        config.bridge().setSideClear(2);
+        var context = new Context(config, (x, z) -> 64, (x, z) -> 64, (x, z) -> false,
+                station -> TemplateBridgePlan.none());
+        var volumes = collect(road, context);
+        assertTrue(volumes.stream().anyMatch(volume -> volume.kind() == Kind.BRIDGE_HEADROOM && Math.abs(volume.z()) >= 2));
+        config.bridge().setSideClear(0);
+        assertFalse(collect(road, context).stream().anyMatch(volume -> volume.kind() == Kind.BRIDGE_HEADROOM));
+    }
+
 }

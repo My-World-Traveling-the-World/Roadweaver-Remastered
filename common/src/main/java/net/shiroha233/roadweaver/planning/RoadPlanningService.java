@@ -15,10 +15,7 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.generation.IdleRoadGenerationService;
-import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
@@ -186,124 +183,13 @@ public final class RoadPlanningService {
     }
     static final RoadTerrainPlanningPipeline TERRAIN_PLANNING = new RoadTerrainPlanningPipeline();
 
-    public static void initialPlan(ServerLevel level) {
-        if (level == null || !Level.OVERWORLD.equals(level.dimension())) return;
-        InitialGenerationProgressTracker.enterStage(InitialGenerationStage.PLANNING, "discovering_structures");
-        ModConfig cfg = ConfigService.get();
-        int radiusChunks = Math.max(1, cfg.planning().initialPlanRadiusChunks());
-        BlockPos spawn = level.getSharedSpawnPos();
-        int cx = spawn.getX() >> 4;
-        int cz = spawn.getZ() >> 4;
-        int minX = (cx - radiusChunks) * 16;
-        int maxX = (cx + radiusChunks) * 16;
-        int minZ = (cz - radiusChunks) * 16;
-        int maxZ = (cz + radiusChunks) * 16;
-        planRect(level, minX, minZ, maxX, maxZ);
-    }
+
 
     public static void planAroundPlayer(ServerPlayer player) {
         IdleRoadGenerationService.tickPlayer(player);
     }
 
-    static void planRect(ServerLevel level,
-                                 int minBlockX,
-                                 int minBlockZ,
-                                 int maxBlockX,
-                                 int maxBlockZ) {
-        long startedAt = System.nanoTime();
-        StructureFileStorage.pruneUnknownNonSpawnEndpoints(level);
-        List<BlockPos> points = new ArrayList<>();
-        HashSet<Long> seenPos = new HashSet<>();
-        collectStructurePointsInto(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ, points, seenPos);
-        long structureIndexMillis = elapsedMillis(startedAt);
-        if (points.size() < 2) {
-            LOGGER.info("【结构索引阶段耗时，本次没有地形规划】 " + "RoadWeaver planning timing: dimension={} structures={} structureIndexMs={} terrainPlanningMs=0 totalMs={}",
-                    level.dimension().location(), points.size(), structureIndexMillis, elapsedMillis(startedAt));
-            return;
-        }
 
-        ModConfig cfg0 = ConfigService.get();
-        List<StructureConnection> primaryEdges = planPrimaryEdges(level, points, cfg0);
-        if (primaryEdges.isEmpty()) return;
-
-        WorldDataProvider provider = WorldDataProvider.getInstance();
-        List<StructureConnection> current = provider.getStructureConnections(level);
-        ConnectionTopologyReconciler.Result existingTopology =
-                ConnectionTopologyReconciler.reconcile(level, current, List.of());
-        List<StructureConnection> existing = existingTopology.connections();
-
-        ArrayList<StructureConnection> existingInRect = new ArrayList<>();
-        if (existing != null) {
-            for (StructureConnection c : existing) {
-                if (PlanningBoundsOps.inRect2d(c.from(), minBlockX, minBlockZ, maxBlockX, maxBlockZ)
-                        && PlanningBoundsOps.inRect2d(c.to(), minBlockX, minBlockZ, maxBlockX, maxBlockZ)) {
-                    existingInRect.add(c);
-                }
-            }
-        }
-
-        List<StructureConnection> filteredPrimary =
-                ConnectionTopologyReconciler.filterNewConnections(existing, primaryEdges);
-        ArrayList<StructureConnection> base = new ArrayList<>(existingInRect);
-        base.addAll(filteredPrimary);
-        ArrayList<BlockPos> componentPoints = PlanningBoundsOps.collectComponentPoints(points, existingInRect, filteredPrimary);
-
-        List<StructureConnection> bridges = ComponentConnector.connectComponents(
-                componentPoints, base,
-                cfg0.planning().bridgeJoinLenBlocks(),
-                cfg0.planning().componentMinAngleDeg(),
-                cfg0.planning().componentDegreeCap()
-        );
-
-        ArrayList<StructureConnection> incoming = new ArrayList<>(filteredPrimary);
-        incoming.addAll(bridges);
-        incoming = new ArrayList<>(StructureFileStorage.filterSuppressedConnections(level, incoming));
-        ConnectionTopologyReconciler.Result reconciled =
-                ConnectionTopologyReconciler.reconcile(level, current, incoming);
-        if (reconciled.changed()) {
-            provider.setStructureConnections(level, reconciled.connections());
-            PlanningBoundsOps.publishTopologyChanges(level, reconciled);
-        }
-        long terrainStartedAt = System.nanoTime();
-        PlanningBoundsOps.planRoadTerrain(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ, incoming);
-
-        // 0.9.083：路径全算完了，趁进入生成之前把「末尾并行」的重复路截断成接入主干。
-        //
-        // 真机取证（存档 20261111 1704）：三条连接汇聚到同一村庄 (1936,-400)，
-        // 其中 (1936,-400)->(2464,-672) 1570 站与 (2880,-1152)->(1936,-400) 2441 站
-        // 足迹范围几乎完全重叠、却各自曲折穿插 —— 这就是地图上那片乱网。
-        // 规划期改写拓扑最省事：不用碰已生成的方块，也不用重跑整轮规划。
-        Map<StructureConnection, StructureConnection> truncatedEdges =
-                RoadOverlapTruncator.findReplacements(level, incoming);
-        if (!truncatedEdges.isEmpty()) {
-            for (int i = 0; i < incoming.size(); i++) {
-                StructureConnection replacement = truncatedEdges.get(incoming.get(i));
-                if (replacement != null) incoming.set(i, replacement);
-            }
-            // 已持久化拓扑必须「删旧加新」——只走 reconcile 会把旧连接留着，
-            // 结果 A→C 与 A→Q 同时存在，生成时又变成两条路。
-            List<StructureConnection> persisted = provider.getStructureConnections(level);
-            var replacedTopology = truncatedEdges.keySet().stream().map(PlanningUtils::topologyKey)
-                    .collect(java.util.stream.Collectors.toSet());
-            var playerEdges = StructureFileStorage.submittedPlayerEdges(level);
-            ArrayList<StructureConnection> rebuilt = new ArrayList<>();
-            if (persisted != null) {
-                for (StructureConnection connection : persisted) {
-                    if (replacedTopology.contains(PlanningUtils.topologyKey(connection))
-                            && !playerEdges.contains(StructureFileStorage.playerEdge(connection))
-                            && !net.shiroha233.roadweaver.route.RouteBuildRegistry.isPlayerRoute(level, connection)) continue;
-                    rebuilt.add(connection);
-                }
-            }
-            rebuilt.addAll(truncatedEdges.values());
-            provider.setStructureConnections(level, rebuilt);
-            LOGGER.info("【道路重叠裁切已提交】 " + "RoadWeaver overlap truncation committed: replaced={} topologySize={}",
-                    truncatedEdges.size(), rebuilt.size());
-        }
-        LOGGER.info("【道路规划各阶段耗时】 " + "RoadWeaver planning timing: dimension={} structures={} connections={} structureIndexMs={} terrainPlanningMs={} totalMs={}",
-                level.dimension().location(), points.size(), incoming.size(), structureIndexMillis,
-                elapsedMillis(terrainStartedAt), elapsedMillis(startedAt));
-    }
 
     static long elapsedMillis(long startedAt) {
         return (System.nanoTime() - startedAt) / 1_000_000L;
@@ -365,19 +251,7 @@ public final class RoadPlanningService {
     }
 
     /** 筛选包含村庄或出生点的有效连接。 */
-    public static List<StructureConnection> filterVillageAndSpawnConnections(
-            ServerLevel level, List<StructureConnection> connections) {
-        Set<Long> keep = collectedEndpointKeys(level);
-        if (connections == null || connections.isEmpty() || keep.isEmpty()) return List.of();
-        List<StructureConnection> result = new ArrayList<>();
-        for (StructureConnection connection : connections) {
-            if (connection == null || connection.from() == null || connection.to() == null) continue;
-            long fromKey = PlanningUtils.pos2dKey(new BlockPos(connection.from().getX(), 0, connection.from().getZ()));
-            long toKey = PlanningUtils.pos2dKey(new BlockPos(connection.to().getX(), 0, connection.to().getZ()));
-            if (keep.contains(fromKey) && keep.contains(toKey)) result.add(connection);
-        }
-        return List.copyOf(result);
-    }
+
 
     static Set<Long> collectedEndpointKeys(ServerLevel level) {
         Set<Long> keep = new HashSet<>();
@@ -397,41 +271,9 @@ public final class RoadPlanningService {
         }
         return keep;
     }
-    public static List<StructureConnection> filterConnectionsToSelectedEndpoints(
-            ServerLevel level, List<StructureConnection> connections) {
-        Set<Long> keep = selectedEndpointKeys(level);
-        if (connections == null || connections.isEmpty()) return List.of();
-        if (keep.isEmpty()) return List.of();
-        List<StructureConnection> result = new ArrayList<>();
-        for (StructureConnection connection : connections) {
-            if (connection == null || connection.from() == null || connection.to() == null) continue;
-            long fromKey = PlanningUtils.pos2dKey(new BlockPos(connection.from().getX(), 0, connection.from().getZ()));
-            long toKey = PlanningUtils.pos2dKey(new BlockPos(connection.to().getX(), 0, connection.to().getZ()));
-            if (keep.contains(fromKey) && keep.contains(toKey)) {
-                result.add(connection);
-            }
-        }
-        return List.copyOf(result);
-    }
 
-    static Set<Long> selectedEndpointKeys(ServerLevel level) {
-        Set<Long> keep = new HashSet<>();
-        if (level == null) return keep;
-        BlockPos spawn = level.getSharedSpawnPos();
-        if (spawn != null) {
-            keep.add(PlanningUtils.pos2dKey(new BlockPos(spawn.getX(), 0, spawn.getZ())));
-        }
-        StructureFileStorage.StructureSnapshot snapshot =
-                StructureFileStorage.getStructureSnapshot(level);
-        if (snapshot != null && snapshot.locations() != null
-                && snapshot.locations().structureInfos() != null) {
-            for (StructureInfo info : snapshot.locations().structureInfos()) {
-                if (info == null || info.pos() == null) continue;
-                keep.add(PlanningUtils.pos2dKey(new BlockPos(info.pos().getX(), 0, info.pos().getZ())));
-            }
-        }
-        return keep;
-    }
+
+
 
     public static CompletableFuture<Void> initialPlanAsync(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return CompletableFuture.completedFuture(null);

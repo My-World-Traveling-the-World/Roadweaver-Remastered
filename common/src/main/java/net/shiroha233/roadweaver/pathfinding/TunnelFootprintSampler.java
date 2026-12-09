@@ -18,20 +18,7 @@ import java.util.Map;
 
 // 仍留在其它同包类里的常量与工具（包内可见）。
 
-/**
- * 隧道洞口与覆盖层采样。
- *
- * <h2>为什么洞口要单独算</h2>
- * <p>隧道不能凭空出现在山体中间 —— 两端必须有<b>露天的洞口</b>，
- * 否则施工时那段路会埋在山里、玩家看不到入口。
- * {@code appendTunnelWithSurfaceMouths} 就是把跨度两端各加一段露天段。</p>
- *
- * <h2>覆盖层为什么要按 footprint 采</h2>
- * <p>只看中心线的覆土量会偏乐观：路有宽度，中心线上面有 7 格岩体时,
- * 路边缘可能已经削穿了山顶。所以按 {@code tunnelFootprintRadius} 逐列采样，
- * 取<b>最小</b>覆土（{@code maximumFootprintOverburden} 取的是需要的最严值）。</p>
- *
- */
+/** 采样隧道完整路幅的地表与岩面高程，分别计算最小和最大覆土，并将洞身延伸至可通行的地表洞口。 */
 public final class TunnelFootprintSampler {
     public static void appendTunnelWithSurfaceMouths(List<RoadSpan> result,
             List<RoadSegmentPlacement> segments,

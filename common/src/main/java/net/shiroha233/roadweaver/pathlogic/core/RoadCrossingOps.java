@@ -1,34 +1,18 @@
-/* 文件职责：过水交叉与中心索引 —— 交叉类型判定、随机宽度、中心站反查。 */
+/* 文件职责：过水交叉与中心索引 —— 交叉类型判定与中心站反查。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
-import net.shiroha233.roadweaver.config.PathFeatureConfig;
 import net.minecraft.core.BlockPos;
-import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import java.util.*;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 
-/**
- * 过水交叉与中心索引。
- *
- * <h2>它在判什么</h2>
- * <p>路碰到水时，先判**交叉类型**（涵洞 / 窄水桥 / 宽水桥），再按类型决定宽度与施工方式。
- * 类型判据同时看水深与连续湿列的长度。</p>
- *
- * <h2>★ 宽度为什么带随机量</h2>
- * <p>所有桥都同宽会看出「批量生产」的痕迹。{@code getRandomWidth} 用站点坐标
- * 做<b>确定性</b>抖色（同一坐标永远同一宽度）—— 既避免观感重复，
- * 又不破坏「同一存档重跑结果一致」。</p>
- *
- */
+/** 根据实测水域重建交叉跨度，并保留固定施工元数据。 */
 public final class RoadCrossingOps {
-    public static int getRandomWidth(RandomSource rnd, PathFeatureConfig cfg) {
-        return 0;
-    }
+
 
     public static RoadData forceCrossingAtWaterCollision(RoadData road, int collisionIndex) {
         if (road == null || road.roadSegmentList() == null || road.roadSegmentList().size() < 2
@@ -102,7 +86,7 @@ public final class RoadCrossingOps {
         return -1;
     }
 
-    /** 这三种跨度由保护和路网交付，重算水域和覆土时仍要保留对应的施工约束。 */
+    /** 保护缺口、借道与路口元数据在重算水域和覆土时继续保留。 */
     static boolean isConstructionRepairMetadata(RoadSpan span) {
         return span.type() == SpanType.PROTECTED_GAP || span.type() == SpanType.NETWORK_REUSE
                 || span.type() == SpanType.JUNCTION_ANCHOR;

@@ -155,6 +155,8 @@ public final class ServerPlanningHooks {
         });
 
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            tick = 0;
+            chunkyCacheReleased = false;
             RoadLifecycle.beginStopping();
             ThreadPoolManager.onServerStopping();
             // 等待只属于当前服务端，退出后不再消费旧河流或长城的迟到完成。

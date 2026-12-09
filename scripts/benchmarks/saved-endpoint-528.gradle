@@ -12,7 +12,7 @@ gradle.projectsEvaluated {
         tasks.register('savedEndpoint528Probe', JavaExec) {
             dependsOn tasks.named('compileSavedEndpoint528Probe')
             classpath = files(output) + sourceSets.test.runtimeClasspath
-            mainClass = 'net.shiroha233.roadweaver.postprocess.SavedEndpoint528Probe'
+            mainClass = 'net.shiroha233.roadweaver.pathlogic.postprocess.SavedEndpoint528Probe'
             systemProperty 'road.audit.root', providers.gradleProperty('roadAuditRoot').getOrElse('')
         }
     }

@@ -116,9 +116,9 @@ public final class RoadQualityGameTests implements FabricGameTest {
             helper.fail("连续山体仍应认山顶，实际=" + hillGrade.terrain()[0]
                     + " 预期=" + (cliffTop.getY() + 1) + " 位置=" + contiguousHill);
         }
-        var paved = SegmentPaver.paveSegment(level, null, station, 0, centers,
-                new int[]{roadbed.getY(), roadbed.getY()}, grade, 0,
-                List.of(Blocks.POLISHED_ANDESITE.defaultBlockState()), List.of(), RandomSource.create(1), new ModConfig());
+        var paved = SegmentPaver.paveSegment(level, new SegmentPaver.PaveRequest(null, station, 0,
+                centers, new int[]{roadbed.getY(), roadbed.getY()}, grade, 0, List.of(Blocks.POLISHED_ANDESITE.defaultBlockState()),
+                List.of(), RandomSource.create(1), new ModConfig(), null, false, false, null));
         if (!paved || !level.getBlockState(roadbed.below()).is(Blocks.POLISHED_ANDESITE)
                 || !level.getBlockState(sky).is(Blocks.DEEPSLATE)) helper.fail("下方应实际铺路并保留悬空岩层");
         helper.succeed();
@@ -861,10 +861,7 @@ public final class RoadQualityGameTests implements FabricGameTest {
         var station = stations.get(index);
         int feet = station.middlePos().getY();
         var context = BridgeSegmentPlanner.newContext(chunk, stations, geometry, stations.size(), i -> i);
-        if (!BridgeSegmentPlanner.processSegment(helper.getLevel(), road, station, station.middlePos(),
-                stations.get(index - 1).middlePos(), stations.get(index + 1).middlePos(), 3, feet, feet, index,
-                RandomSource.create(1), cfg, List.of(new int[]{0, 4}), null,
-                index, context, geometry.getLine(index))) {
+        if (!BridgeSegmentPlanner.processSegment(helper.getLevel(), road, station, station.middlePos(), stations.get(index - 1).middlePos(), stations.get(index + 1).middlePos(), 3, feet, index, RandomSource.create(1), cfg, List.of(new int[]{0, 4}), index, context, geometry.getLine(index))) {
             throw new AssertionError("程序桥未进入真实施工，站点 " + index + "，区块 " + chunk);
         }
     }

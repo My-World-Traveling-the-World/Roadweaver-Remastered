@@ -3,7 +3,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
-import net.shiroha233.roadweaver.generation.progress.InitialGenerationProgressTracker;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 
 import java.util.Objects;
 
@@ -36,7 +36,7 @@ public final class RoadTerrainPlanningPipeline {
         }
         AccurateHeightSampler sampler = AccurateHeightSampler.create(request.level());
         session.recordBackend(sampler.backendName(), sampler.deviceName());
-        InitialGenerationProgressTracker.setBackend(sampler.backendName(), sampler.deviceName(), "");
+        SamplingTelemetry.setBackend(sampler.backendName(), sampler.deviceName(), "");
 
         if (request.hasCircularSamplingMask()) {
             try {
@@ -44,7 +44,7 @@ public final class RoadTerrainPlanningPipeline {
             } catch (FullRegionUnavailableException unavailable) {
                 // 局部修复保持以冲突为中心的圆域；广域走廊候选交由调用方的后续阶段处理。
 
-                InitialGenerationProgressTracker.setBackend(
+                SamplingTelemetry.setBackend(
                         sampler.backendName(), sampler.deviceName(), fallbackReason(unavailable));
                 throw unavailable;
             }
@@ -62,7 +62,7 @@ public final class RoadTerrainPlanningPipeline {
         } catch (FullRegionUnavailableException unavailable) {
             String reason = fallbackReason(unavailable);
             session.downgrade(reason, sampler.backendName(), sampler.deviceName());
-            InitialGenerationProgressTracker.setBackend(sampler.backendName(), sampler.deviceName(), reason);
+            SamplingTelemetry.setBackend(sampler.backendName(), sampler.deviceName(), reason);
             return planCorridor(request, session, sampler);
         }
     }
