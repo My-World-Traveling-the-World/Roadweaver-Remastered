@@ -23,35 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * P0-1 回归：<b>一次短暂的文件读失败，不许把道路永久从索引里剔除。</b>
- *
- * <h2>缺陷（2026-11-15 外部独立审计抓出，已修）</h2>
- * <p>{@code RoadChunkStore} 的单条读失败路径原本是：</p>
- * <pre>
- *   catch (IOException) { skippedEntry = true; continue; }   // 读失败 = 当成「这条没了」
- *   … skippedEntry ⇒ rewriteMetadata = true
- *   if (rewriteMetadata &amp;&amp; !readOnlyDegraded) persistSnapshot(...)   // 写索引
- *   … 用的还是剔掉失败条目的那份部分快照
- * </pre>
- * <p>后果：磁盘抖动 / 文件被占用 / 权限问题导致某份 {@code .nbt} 这一刻读不到，
- * {@code index.json} 就被改写成「少一条」，而 <b>那份 .nbt 一直好好躺在磁盘上</b>
- * —— 道路从此不再被查询、不再显示、不再参与施工，只能人工恢复。</p>
- *
- * <h2>为什么保护是不对称的（根因）</h2>
- * <p>{@code readOnlyDegraded} 只保护「<b>整个索引</b>读失败」，源码里那段注释写得很好：
- * 「IO 失败不代表数据不存在，恰恰最不该把它当成空库」。
- * 但「<b>单条</b> NBT 读失败」只是循环里一个 {@code continue}，没走这条保护。</p>
- *
- * <h2>修法与本节守的东西</h2>
- * <p>把「读失败」从 {@code skippedEntry} 里拆出来单独标记，让上层进只读降级（拒绝一切写入）。
- * 读路径不变（查询继续用部分视图，不崩），索引保持原样，等下一次能完整读出时自然恢复。</p>
- * <p>⇒ 本类断言三件事：<b>①故障期间索引一个字节都不许改；②故障期间读视图允许少一条
- * （只读降级不是读挂）；③解锁后重新打开必须重新看到两条。</b></p>
- *
- * <h2>平台限制（如实标注）</h2>
- * <p>故障注入用的是 Windows 的 {@code NOSHARE_READ}（独占共享模式）。
- * 非 Windows 上该 API 抛 {@code UnsupportedOperationException}，
- * 本用例会 {@code assumeTrue} 跳过 —— <b>所以非 Windows 环境这一条不提供保护</b>。</p>
+ * 暂时缺失或被锁住的聚合文件应触发只读降级，故障期间保留原索引。
+ * 文件恢复后分别验证同实例重试与重新打开，两条路都应重新可见。
+ * 独占读锁使用Windows文件共享选项，临时移走文件的用例不依赖该选项。
  */
 class RoadChunkStoreReadFaultTest {
 

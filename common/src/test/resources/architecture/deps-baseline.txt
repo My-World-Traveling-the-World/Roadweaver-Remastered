@@ -106,13 +106,13 @@ pathlogic -> util                          18
 pathlogic -> worldgen                      4
 persistence -> RoadWeaver                  1
 persistence -> config                      2
-persistence -> core                        25
+persistence -> core                        26
 persistence -> map                         1
 persistence -> pathfinding                 6
-persistence -> pathlogic                   3
+persistence -> pathlogic                   4
 persistence -> runtime                     5
 persistence -> structures                  3
-persistence -> util                        8
+persistence -> util                        9
 persistence -> worldgen                    4
 pipeline -> band                           2
 pipeline -> metric                         5

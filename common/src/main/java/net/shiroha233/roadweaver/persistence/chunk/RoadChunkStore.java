@@ -1,14 +1,8 @@
 /* 文件职责：按世界目录持久化道路聚合根和 ChunkPos 分片，并原子发布内存快照。 */
 package net.shiroha233.roadweaver.persistence.chunk;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.mojang.serialization.Dynamic;
+import net.shiroha233.roadweaver.persistence.chunk.RoadSnapshotFiles.LoadedSnapshot;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.NbtIo;
-import net.minecraft.nbt.NbtOps;
-import net.minecraft.nbt.Tag;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
@@ -16,18 +10,10 @@ import net.shiroha233.roadweaver.util.FileStorageIO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.Reader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -51,15 +37,8 @@ public final class RoadChunkStore implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final boolean CONSTRUCTION_SHADOW =
             "on".equalsIgnoreCase(System.getProperty("roadweaver.constructionContentShadow"));
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final String ROOT_SCHEMA = "roadweaver.roads";
-    private static final String INDEX_SCHEMA = "roadweaver.roads.index";
-    private static final String CHUNK_SCHEMA = "roadweaver.roads.chunk";
-    private static final String SCHEMA_FILE = "schema.json";
-    private static final String INDEX_FILE = "index.json";
-    private static final String ROAD_DIRECTORY = "roads";
-    private static final String CHUNK_DIRECTORY = "chunks";
     private final Path root;
+    private final RoadSnapshotFiles files;
     private final ConstructionLedger constructionLedger;
     private final ReentrantLock mutationLock = new ReentrantLock();
     private final AtomicReference<RoadSnapshot> snapshot = new AtomicReference<>(RoadSnapshot.empty());
@@ -80,6 +59,7 @@ public final class RoadChunkStore implements AutoCloseable {
 
     public RoadChunkStore(Path root, ConstructionLedger constructionLedger) {
         this.root = Objects.requireNonNull(root, "root").toAbsolutePath().normalize();
+        this.files = new RoadSnapshotFiles(this.root);
         this.constructionLedger = Objects.requireNonNull(constructionLedger, "constructionLedger");
     }
 
@@ -97,7 +77,9 @@ public final class RoadChunkStore implements AutoCloseable {
     }
 
     /** 已发布的不可变内存视图；远景只能观察，不能借查询触发恢复读盘。 */
-    public RoadSnapshot peekSnapshot() {return loaded&&!readOnlyDegraded?snapshot.get():null;}
+    public RoadSnapshot peekSnapshot() {
+        return loaded && !readOnlyDegraded ? snapshot.get() : null;
+    }
 
     public List<RoadData> queryRect(int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ) {
         ensureLoaded();
@@ -419,10 +401,6 @@ public final class RoadChunkStore implements AutoCloseable {
         // 释放路径注册表的实例即可；仍被旧调用持有的部分视图不可解开写保护。
     }
 
-    Path chunkPath(int chunkX, int chunkZ) {
-        return root.resolve(CHUNK_DIRECTORY).resolve(new RoadChunkKey(chunkX, chunkZ).fileName());
-    }
-
     private void ensureLoaded() {
         if (loaded) return;
         mutationLock.lock();
@@ -442,7 +420,7 @@ public final class RoadChunkStore implements AutoCloseable {
     private void loadSnapshotLocked() {
         LoadedSnapshot loadedSnapshot;
         try {
-            loadedSnapshot = readSnapshot();
+            loadedSnapshot = files.read();
             if (loadedSnapshot.readFailure()) LOGGER.warn("道路数据尚未读全，保留原索引并等待重读：{}", root);
         } catch (IOException e) {
             LOGGER.error("道路索引暂时无法读取，保留原文件并等待重读：{}", root, e);
@@ -455,7 +433,7 @@ public final class RoadChunkStore implements AutoCloseable {
             metadataRepairPending = true;
             pendingShardRepair = loadedSnapshot.shards();
             try {
-                persistSnapshot(RoadSnapshot.empty(), loadedSnapshot.snapshot(), repairGeneration, true);
+                files.persist(RoadSnapshot.empty(), loadedSnapshot.snapshot(), repairGeneration, true, null, pendingShardRepair);
                 generation = repairGeneration;
                 metadataRepairPending = false;
                 pendingShardRepair = null;
@@ -473,26 +451,17 @@ public final class RoadChunkStore implements AutoCloseable {
     /**
      * 校验写入生命周期后持久化并发布新快照，失败保留旧快照。
      *
-     * @param affectedChunks A3：已知引用发生变化的区块集合；{@code null} 表示未知，
-     *                       退化为 previous ∪ next 全量遍历（保持旧行为）。
+     * @param affectedChunks 引用发生变化的完整区块集合，未提供时比较前后全部占地。
      */
     private boolean publish(RoadSnapshot previous, RoadSnapshot next, long nextGeneration,
                             Set<Long> affectedChunks, Set<Long> rewrittenRoads,
                             Set<Long> replacementTargets, Set<Long> reopened) {
-        // 0.8.345：**补上写入闸门**。
-        // 此前这里既不校验 RoadLifecycle.allowsWrites() 也不校验 epoch，
-        // 而同类的 StructureFileStorage 在每一处写操作前都校验（共 19 处）。
-        // 后果：关服瞬间处于"已过入口校验、落盘中途"的任务会把旧世界道路写进存档。
-        // 与 StructureFileStorage 保持同一口径：停服即拒绝写入。
+        // 提交前核对停服写闸，工作线程取消本身不能阻止磁盘写入。
         if (!allowsWrites()) {
             LOGGER.warn("【服务端正在停止，跳过当前代次道路发布】 " + "RoadWeaver road chunk publish skipped: server is stopping (generation {} dropped)", nextGeneration);
             return false;
         }
-        // ★ 2026-09-26 修 WorkBuddy R-5：只读降级期间**拒绝一切写入**。
-        //   否则会把"首载失败得到的空快照"全量写回 index.json，
-        //   覆盖磁盘上可能完好的真实索引 ⇒ 玩家全部道路不可见（不可恢复）。
-        //   抛异常而不是静默 return：让调用方（生成任务）知道失败并重试，
-        //   而不是"看起来写成功了但其实没写"。
+        // 读取尚不完整时拒绝写回，等待恢复入口取得完整快照。
         if (readOnlyDegraded) {
             throw new IllegalStateException(
                     "road chunk store is in read-only degraded mode "
@@ -508,7 +477,7 @@ public final class RoadChunkStore implements AutoCloseable {
             reopened.removeIf(worldKey -> !next.chunkReferences().containsKey(Long.rotateLeft(worldKey, 32)));
         }
         try {
-            persistSnapshot(previous, next, nextGeneration, metadataRepairPending, affectedChunks);
+            files.persist(previous, next, nextGeneration, metadataRepairPending, affectedChunks, pendingShardRepair);
         } catch (IOException e) {
             throw new IllegalStateException("failed to persist road ChunkPos snapshot", e);
         }
@@ -588,338 +557,12 @@ public final class RoadChunkStore implements AutoCloseable {
                 constructionVersion);
     }
 
-    private LoadedSnapshot readSnapshot() throws IOException {
-        Path indexPath = root.resolve(INDEX_FILE);
-        // 文件读取在JSON解析之外：Gson会把Reader的IOException包装成RuntimeException，不能因此误隔离。
-        String indexContents;
-        try {
-            indexContents = Files.readString(indexPath, StandardCharsets.UTF_8);
-        } catch (NoSuchFileException newWorld) {
-            // 新存档尚无索引。权限错误、目录占位等故障必须走上层的只读降级。
-            return new LoadedSnapshot(RoadSnapshot.empty(), 0L, false, false, null);
-        }
-        IndexDocument document;
-        try {
-            document = GSON.fromJson(indexContents, IndexDocument.class);
-        } catch (RuntimeException e) {
-            FileStorageIO.quarantineCorrupt(indexPath, LOGGER, "道路聚合索引损坏，已隔离");
-            return new LoadedSnapshot(RoadSnapshot.empty(), 0L, false, false, null);
-        }
-        if (document == null || document.roads == null) {
-            FileStorageIO.quarantineCorrupt(indexPath, LOGGER, "道路聚合索引缺少 roads，已隔离");
-            return new LoadedSnapshot(RoadSnapshot.empty(), 0L, false, false, null);
-        }
-
-        LinkedHashMap<Long, RoadSnapshot.Entry> entries = new LinkedHashMap<>();
-        boolean skippedEntry = false;
-        // ★ 与 skippedEntry 分开：只有「这一刻读不到」才置真。
-        //   skippedEntry 里的其余 6 种都是「已知这条不可用」（索引项残缺、越界引用、
-        //   数据结构性无效、指纹退化、指纹不符…）—— 那些拿部分快照修元数据是安全的；
-        //   惟独 IO 读失败不能用部分快照去改写索引。
-        boolean readFailure = false;
-        for (IndexEntry indexEntry : document.roads) {
-            if (indexEntry == null || indexEntry.file == null) {
-                skippedEntry = true;
-                continue;
-            }
-            Path roadPath = safeRoadPath(indexEntry.file);
-            if (roadPath == null) {
-                skippedEntry = true;
-                LOGGER.warn("忽略越界道路文件引用: {}", indexEntry.file);
-                continue;
-            }
-            RoadData road;
-            try {
-                road = readRoadFile(roadPath);
-            } catch (IOException failure) {
-                // ★ P0（2026-11-15 外部独立审计）：这里**不能只**记 skippedEntry。
-                //   读失败 ≠ 数据不存在。标上 readFailure 让上层进只读降级，
-                //   否则稍后的「修元数据」会用剔掉这一条的部分快照覆盖 index.json，
-                //   那条路就永久从索引消失（而它的 .nbt 还好端端在磁盘上）。
-                skippedEntry = true;
-                readFailure = true;
-                LOGGER.warn("读取道路聚合文件失败（本条**不代表数据丢失**，本次载入将禁止改写索引）: {}",
-                        roadPath, failure);
-                continue;
-            }
-            if (road == null) {
-                skippedEntry = true;
-                continue;
-            }
-            try {
-                RoadData normalized = RoadDataValidator.normalizeLegacyRoad(road);
-                if (normalized == null) {
-                    skippedEntry = true;
-                    LOGGER.warn("【旧道路数据结构不可用，忽略该项】 " + "RoadWeaver ignored structurally unusable legacy road: {}", roadPath);
-                    continue;
-                }
-                RoadData frozen = RoadSnapshot.freezeForStorage(normalized);
-                long fingerprint = RoadFingerprint.compute(frozen);
-                if (fingerprint == 0L) {
-                    skippedEntry = true;
-                    continue;
-                }
-                if (fingerprint != indexEntry.fingerprint || entries.containsKey(fingerprint)) {
-                    skippedEntry = true;
-                }
-                entries.put(fingerprint,
-                        new RoadSnapshot.Entry(fingerprint, frozen, RoadFootprint.forConstruction(frozen), indexEntry.file));
-            } catch (RuntimeException malformedRoad) {
-                skippedEntry = true;
-                LOGGER.warn("道路聚合数据结构无效，已跳过: {}", roadPath, malformedRoad);
-            }
-        }
-        RoadSnapshot loadedSnapshot = RoadSnapshot.fromEntryMap(entries);
-        boolean currentIndex = INDEX_SCHEMA.equals(document.schema) && document.version == SCHEMA_VERSION;
-        boolean currentRootSchema = hasCurrentRootSchema();
-        // 聚合根读失败时不再校验/修复部分快照的派生分片，完整读取是任何磁盘修改的前提。
-        RoadShardVerifier.Result shards = readFailure ? null : new RoadShardVerifier(root).verify(loadedSnapshot);
-        long loadedGeneration = Math.max(0L, document.generation);
-        return new LoadedSnapshot(
-                loadedSnapshot,
-                loadedGeneration,
-                skippedEntry || !currentIndex || !currentRootSchema || (shards != null && !shards.matches()),
-                readFailure || (shards != null && shards.readFailure()), shards);
-    }
-
-    private boolean hasCurrentRootSchema() {
-        Path schemaPath = root.resolve(SCHEMA_FILE);
-        if (!Files.isRegularFile(schemaPath)) return false;
-        try (Reader reader = Files.newBufferedReader(schemaPath, StandardCharsets.UTF_8)) {
-            SchemaDocument schema = GSON.fromJson(reader, SchemaDocument.class);
-            return schema != null && ROOT_SCHEMA.equals(schema.schema) && schema.version == SCHEMA_VERSION;
-        } catch (RuntimeException | IOException e) {
-            return false;
-        }
-    }
-
-    private void persistSnapshot(RoadSnapshot previous,
-                                 RoadSnapshot next,
-                                 long targetGeneration,
-                                 boolean forceMetadata) throws IOException {
-        persistSnapshot(previous, next, targetGeneration, forceMetadata, null);
-    }
-
-    /**
-     * 将聚合根及变化分片写入目标代次，元数据修复时重写完整分片。
-     *
-     * @param affectedChunks A3 优化：调用方已知引用发生变化的区块集合。
-     *                       <p>为 {@code null} 时退化为 {@code previous ∪ next} 全量遍历（旧行为）。
-     *                       非 null 时只遍历该集合——其完备性由调用方保证：只有 entry 增删
-     *                       才会改变某区块的引用数组，而集合已包含所有被增删 entry 的 footprint
-     *                       覆盖区块。**注意**：当 {@code forceMetadata} 为 true（元数据修复）
-     *                       时忽略该参数，因为此时必须重写全部分片。</p>
-     */
-    private void persistSnapshot(RoadSnapshot previous,
-                                 RoadSnapshot next,
-                                 long targetGeneration,
-                                 boolean forceMetadata,
-                                 Set<Long> affectedChunks) throws IOException {
-        Files.createDirectories(root);
-        if (forceMetadata && pendingShardRepair != null) {
-            // 只有完整读取且无IO故障的验证结果能进入此处；失败时保留列表供下次提交重试。
-            for (Path corrupt : pendingShardRepair.corrupt()) FileStorageIO.quarantineCorrupt(corrupt, LOGGER, "道路派生分片解析损坏，按完整聚合根重建");
-            for (Path unexpected : pendingShardRepair.unexpected()) Files.deleteIfExists(unexpected);
-        }
-        writeSchema();
-
-        for (RoadSnapshot.Entry entry : next.entries().values()) {
-            RoadSnapshot.Entry old = previous.entries().get(entry.fingerprint());
-            Path existingPath = safeRoadPath(entry.fileName());
-            if (forceMetadata && old == null && existingPath != null && Files.isRegularFile(existingPath)) continue;
-            if (old == null
-                    || !old.road().equals(entry.road())
-                    || !old.fileName().equals(entry.fileName())) {
-                writeRoadFile(requireSafeRoadPath(entry.fileName()), entry.road());
-            }
-        }
-
-        Set<Long> chunksToScan;
-        if (forceMetadata || affectedChunks == null) {
-            // 全量路径：首载修复、clear、以及未提供 affected 的旧调用方。
-            chunksToScan = new LinkedHashSet<>(previous.chunkReferences().keySet());
-            chunksToScan.addAll(next.chunkReferences().keySet());
-        } else {
-            // A3 收窄路径：只处理引用真正变化的区块。
-            // 未列入集合的分片：其引用数组与旧值相同，无需重写也不必删除
-            // （newReferences 非空且等于 oldReferences），因此跳过是安全的。
-            chunksToScan = affectedChunks;
-        }
-        for (long packedChunk : chunksToScan) {
-            long[] oldReferences = previous.chunkReferences().get(packedChunk);
-            long[] newReferences = next.chunkReferences().get(packedChunk);
-            if (!forceMetadata && Arrays.equals(oldReferences, newReferences)) continue;
-            RoadChunkKey key = RoadChunkKey.fromPacked(packedChunk);
-            Path shardPath = chunkPath(key.x(), key.z());
-            if (newReferences == null || newReferences.length == 0) {
-                Files.deleteIfExists(shardPath);
-            } else {
-                writeChunkShard(key, newReferences, targetGeneration);
-            }
-        }
-
-        // index.json 是提交点：它只会引用前面已经成功写入的不可变道路文件。
-        writeIndex(next, targetGeneration);
-
-        for (RoadSnapshot.Entry old : previous.entries().values()) {
-            RoadSnapshot.Entry current = next.entries().get(old.fingerprint());
-            if (current != null && old.fileName().equals(current.fileName())) continue;
-            Path oldPath = safeRoadPath(old.fileName());
-            if (oldPath == null) continue;
-            try {
-                Files.deleteIfExists(oldPath);
-            } catch (IOException e) {
-                LOGGER.warn("清理旧道路聚合文件失败: {}", oldPath, e);
-            }
-        }
-    }
-
-    private void writeSchema() throws IOException {
-        SchemaDocument document = new SchemaDocument();
-        document.schema = ROOT_SCHEMA;
-        document.version = SCHEMA_VERSION;
-        document.index = INDEX_FILE;
-        document.roadDirectory = ROAD_DIRECTORY;
-        document.chunkDirectory = CHUNK_DIRECTORY;
-        FileStorageIO.writeStringAtomic(root.resolve(SCHEMA_FILE), GSON.toJson(document));
-    }
-
-    private void writeIndex(RoadSnapshot next, long targetGeneration) throws IOException {
-        IndexDocument document = new IndexDocument();
-        document.schema = INDEX_SCHEMA;
-        document.version = SCHEMA_VERSION;
-        document.generation = targetGeneration;
-        document.roads = new ArrayList<>(next.entries().size());
-        for (RoadSnapshot.Entry entry : next.entries().values()) {
-            RoadFootprint footprint = entry.footprint();
-            IndexEntry indexEntry = new IndexEntry();
-            indexEntry.fingerprint = entry.fingerprint();
-            indexEntry.width = entry.road().width();
-            indexEntry.roadType = entry.road().roadType();
-            indexEntry.minX = footprint.isEmpty() ? 0 : footprint.minX();
-            indexEntry.minZ = footprint.isEmpty() ? 0 : footprint.minZ();
-            indexEntry.maxX = footprint.isEmpty() ? 0 : footprint.maxX();
-            indexEntry.maxZ = footprint.isEmpty() ? 0 : footprint.maxZ();
-            indexEntry.file = entry.fileName();
-            document.roads.add(indexEntry);
-        }
-        FileStorageIO.writeStringAtomic(root.resolve(INDEX_FILE), GSON.toJson(document));
-    }
-
-    private void writeChunkShard(RoadChunkKey key, long[] references, long targetGeneration) throws IOException {
-        RoadShardVerifier.ChunkDocument document = new RoadShardVerifier.ChunkDocument();
-        document.schema = CHUNK_SCHEMA;
-        document.version = SCHEMA_VERSION;
-        document.generation = targetGeneration;
-        document.chunkX = key.x();
-        document.chunkZ = key.z();
-        document.roads = new ArrayList<>(references.length);
-        for (long fingerprint : references) document.roads.add(fingerprint);
-        FileStorageIO.writeStringAtomic(chunkPath(key.x(), key.z()), GSON.toJson(document));
-    }
-
-    private Path safeRoadPath(String fileName) {
-        if (fileName == null || fileName.isBlank()) return null;
-        Path roadDirectory = root.resolve(ROAD_DIRECTORY).normalize();
-        Path candidate = roadDirectory.resolve(fileName).normalize();
-        if (!candidate.getParent().equals(roadDirectory)
-                || !candidate.getFileName().toString().equals(fileName)
-                || !fileName.endsWith(".nbt")) {
-            return null;
-        }
-        return candidate;
-    }
-
-    private Path requireSafeRoadPath(String fileName) {
-        Path path = safeRoadPath(fileName);
-        if (path == null) throw new IllegalArgumentException("invalid road file name: " + fileName);
-        return path;
-    }
-
-    private static void writeRoadFile(Path file, RoadData road) throws IOException {
-        CompoundTag compound = new CompoundTag();
-        Tag encoded = RoadData.CODEC.encodeStart(NbtOps.INSTANCE, road)
-                .result()
-                .orElseThrow(() -> new IllegalStateException("road codec encode failed"));
-        compound.put("road", encoded);
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        try (DataOutputStream data = new DataOutputStream(output)) {
-            NbtIo.write(compound, data);
-        }
-        FileStorageIO.writeBytesAtomic(file, output.toByteArray());
-    }
-
-    private static RoadData readRoadFile(Path file) throws IOException {
-        // 索引已经引用这个文件。暂时缺失也必须保留索引，恢复后才能找回原路。
-        byte[] bytes = Files.readAllBytes(file);
-        if (bytes.length == 0) {
-            FileStorageIO.quarantineCorrupt(file, LOGGER, "道路 NBT 文件为空，已隔离");
-            return null;
-        }
-        try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            CompoundTag compound = NbtIo.read(input);
-            if (compound == null || !compound.contains("road")) {
-                FileStorageIO.quarantineCorrupt(file, LOGGER, "道路 NBT 缺少聚合根，已隔离");
-                return null;
-            }
-            Tag tag = compound.get("road");
-            RoadData road = RoadData.CODEC.parse(new Dynamic<>(NbtOps.INSTANCE, tag)).result().orElse(null);
-            if (road == null) FileStorageIO.quarantineCorrupt(file, LOGGER, "道路 NBT 解码失败，已隔离");
-            return road;
-        } catch (RuntimeException e) {
-            FileStorageIO.quarantineCorrupt(file, LOGGER, "道路 NBT 损坏，已隔离");
-            return null;
-        }
-    }
-
     private static boolean isValidRoad(RoadData road) {
         var result = RoadDataValidator.validateForPublication(road);
         if (!result.valid()) LOGGER.warn("【定稿写入被拒绝，原有道路保留】 [ROAD-PUBLISH-FOOTPRINT] owners={}->{} reason={} station={} pos={} detail={}",
                 road == null ? null : road.ownerA2dKey(), road == null ? null : road.ownerB2dKey(),
                 result.reason(), result.index(), result.position(), result.detail());
         return result.valid();
-    }
-
-    /**
-     * 载入结果。
-     *
-     * <p>{@code readFailure} 是 2026-11-15 外部独立审计抓出的 P0 修复点：
-     * 单条道路 NBT 的 <b>IO 读失败</b>与「这条索引确实指向一个不存在的文件」是两件事 ——
-     * 前者只说明「这一刻读不到」，<b>不代表数据没了</b>（磁盘抖动 / 文件被占用 / 权限）。
-     * 旧实现把两者都算成 {@code skippedEntry}，于是拿「剔掉失败条目」的部分快照
-     * 去 {@code persistSnapshot} <b>改写 index.json</b> ⇒ 那份 NBT 永久从索引消失，
-     * 而文件本身还在磁盘上。</p>
-     *
-     * <p>所以这里必须把「读失败」单独带出来，让上层进入只读降级（拒绝写），
-     * 而不是把它混进「元数据需要修」那个标志里。</p>
-     */
-    private record LoadedSnapshot(RoadSnapshot snapshot, long generation,
-                                  boolean rewriteMetadata, boolean readFailure, RoadShardVerifier.Result shards) {}
-
-    private static final class SchemaDocument {
-        String schema;
-        int version;
-        String index;
-        String roadDirectory;
-        String chunkDirectory;
-    }
-
-    private static final class IndexDocument {
-        String schema;
-        int version;
-        long generation;
-        List<IndexEntry> roads = new ArrayList<>();
-    }
-
-    private static final class IndexEntry {
-        long fingerprint;
-        int width;
-        int roadType;
-        int minX;
-        int minZ;
-        int maxX;
-        int maxZ;
-        String file;
     }
 
 }
