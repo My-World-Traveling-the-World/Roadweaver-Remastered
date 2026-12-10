@@ -1,4 +1,5 @@
-/* 文件职责：冻结33e9583的列表落列实现，独立对拍下一轮去重复分配，禁止随生产改写。 */
+/* 文件职责：冻结从PathPostProcessor拆出的列表落列实现，独立对拍后续去重复分配。 */
+/* 参照来源为新仓拆分前生产代码片段，用于验证迁出行为，不作为旧仓兼容性基准。 */
 package net.shiroha233.roadweaver.pathlogic.postprocess;
 
 import net.minecraft.core.BlockPos;

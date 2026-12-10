@@ -15,7 +15,7 @@ import java.util.List;
 /**
  * 涵洞（C1-①）：窄水道的路不填成坝、也不留缺口，而是把路面抬到水面之上，让水从路下继续流。
  *
- * <p>现状（0.8.434 之前）：施工期已经有一段「浅窄水道抬成涵洞」的代码
+ * <p>现状：施工期已经有一段「浅窄水道抬成涵洞」的代码
  * （{@code RoadConstructionSafety.prepareCulvertDeck}，条件 ≤2 站、水深 ≤2、净空 ≤6），
  * 但它在**施工排坡**阶段才跑，而 {@code FinalRoadWaterValidator} 在**收尾校验**阶段就已经把
  * 「路面低于水面」的路整条拒掉或打成保护缺口 —— 于是规划期根本活不到施工期。真机看到的就是
@@ -29,17 +29,17 @@ import java.util.List;
  */
 public final class CulvertPlanner {
     /** 路面高出水面的格数：1 格过水 + 1 格路面本体。 */
-    public static final int DECK_ABOVE_WATER = 2;
+    public static final int DECK_ABOVE_WATER = net.shiroha233.roadweaver.core.constants.RoadConstants.SHALLOW_WATER_DECK_CLEARANCE;
 
     private CulvertPlanner() {
     }
 
-    /** 一根水柱：是否可用、是否有水、水面与河床高度。 */
+    /** 水面取首个空气格，河床取首个水格，水深等于两者之差。 */
     public record Water(boolean available, boolean water, int surfaceY, int bedY) {
         public static Water unavailable() { return new Water(false, false, Integer.MIN_VALUE, Integer.MIN_VALUE); }
         public static Water dry() { return new Water(true, false, Integer.MIN_VALUE, Integer.MIN_VALUE); }
         public static Water wet(int surfaceY, int bedY) { return new Water(true, true, surfaceY, bedY); }
-        public int depth() { return water ? Math.max(0, surfaceY - bedY + 1) : 0; }
+        public int depth() { return water ? Math.max(0, surfaceY - bedY) : 0; }
     }
 
     /** 按列取水柱信息。 */
@@ -150,6 +150,13 @@ public final class CulvertPlanner {
 
     /** 将确认淹没的连续路幅作为一段规划。宽水面用桥，窄水面用按两岸接坡的短跨。 */
     public static Result crossObserved(RoadData road, int maxShortWidth, int perTwo, int bridgeRamp, Probe probe) {
+        return crossObserved(road, maxShortWidth, perTwo, bridgeRamp,
+                net.shiroha233.roadweaver.core.constants.RoadConstants.DEFAULT_BRIDGE_DECK_CLEARANCE, probe);
+    }
+
+    /** 长水段遵守本轮桥面配置，短跨继续使用过水断面的固定净空。 */
+    public static Result crossObserved(RoadData road, int maxShortWidth, int perTwo, int bridgeRamp,
+                                       int bridgeClearance, Probe probe) {
         if (road == null || probe == null || road.targetY() == null || road.roadSegmentList() == null
                 || road.targetY().size() != road.roadSegmentList().size() || road.targetY().size() < 3) {
             return new Result(road, 0, 0);
@@ -157,6 +164,17 @@ public final class CulvertPlanner {
         int size = road.targetY().size();
         int[] heights = road.targetY().stream().mapToInt(Integer::intValue).toArray();
         int[] required = new int[size];
+        int[] waterSurface = new int[size];
+        java.util.Arrays.fill(waterSurface, Integer.MIN_VALUE);
+        boolean[] bridge = new boolean[size];
+        var indices = net.shiroha233.roadweaver.core.model.RoadSpanStationIndex.firstMatch(
+                road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+        for (var span : road.spans()) {
+            if (span.type() != SpanType.BRIDGE) continue;
+            Integer start = indices.find(span.start()), end = indices.find(span.end());
+            if (start != null && end != null)
+                java.util.Arrays.fill(bridge, Math.min(start, end), Math.max(start, end) + 1, true);
+        }
         boolean[] hardLocked = new boolean[size];
         var masks = ConstructionSpanMasks.of(road, bridgeRamp);
         for (int i = 0; i < size; i++) {
@@ -166,8 +184,11 @@ public final class CulvertPlanner {
             if (hardLocked[i]) continue;
             for (var column : road.roadSegmentList().get(i).positions()) {
                 var water = probe.at(column.getX(), heights[i], column.getZ());
-                if (water.water()) required[i] = Math.max(required[i], water.surfaceY() + DECK_ABOVE_WATER);
+                if (water.water()) waterSurface[i] = Math.max(waterSurface[i], water.surfaceY());
             }
+            if (waterSurface[i] != Integer.MIN_VALUE)
+                required[i] = Math.max(required[i], waterSurface[i]
+                        + (bridge[i] ? Math.max(1, bridgeClearance) : DECK_ABOVE_WATER));
         }
         var spans = new ArrayList<>(road.spans());
         int runs = 0, stations = 0;
@@ -189,6 +210,20 @@ public final class CulvertPlanner {
                 else if (!hardLocked[start - 1]) start--;
                 else continue;
             }
+            var a = road.roadSegmentList().get(start).middlePos();
+            var b = road.roadSegmentList().get(end).middlePos();
+            boolean existingBridge = false;
+            for (int i = start; i <= end; i++) existingBridge |= bridge[i];
+            var type = existingBridge || a.distSqr(b.atY(a.getY())) > (long) maxShortWidth * maxShortWidth
+                    ? SpanType.BRIDGE : SpanType.ROAD_CROSSING;
+            if (type == SpanType.BRIDGE) {
+                rise = 0;
+                for (int i = start; i <= end; i++) {
+                    required[i] = waterSurface[i] == Integer.MIN_VALUE ? heights[i]
+                            : Math.max(heights[i], waterSurface[i] + Math.max(1, bridgeClearance));
+                    rise = Math.max(rise, required[i] - heights[i]);
+                }
+            }
             // 山溪水面沿坡变化，逐站设下界，避免把整条斜向水带压成最高处的水平桥。
             int padding = Math.max(16, bridgeRamp + rise * 2 + 2);
             int from = Math.max(0, start - padding), to = Math.min(size - 1, end + padding);
@@ -209,10 +244,6 @@ public final class CulvertPlanner {
                 continue;
             }
             System.arraycopy(solved.get(), 0, heights, from, preferred.length);
-            var a = road.roadSegmentList().get(start).middlePos();
-            var b = road.roadSegmentList().get(end).middlePos();
-            var type = a.distSqr(b.atY(a.getY())) <= (long) maxShortWidth * maxShortWidth
-                    ? SpanType.ROAD_CROSSING : SpanType.BRIDGE;
             spans.add(new RoadSpan(a, b, type));
             runs++;
             stations += end - start + 1;
@@ -229,13 +260,13 @@ public final class CulvertPlanner {
         return water.available() && water.water();
     }
 
-    /** 仅自身列为水且计划路面位于水体中的站点才候选涵洞。 */
+    /** 路幅内的浅水净空不足时尝试涵洞，包含贴水及仅高出水面一格的路面。 */
     private static boolean isCulvertStation(RoadSegmentPlacement segment, int plannedY,
                                             int maxWaterDepth, Probe probe) {
         var water = stationWater(segment, probe);
         return water.available() && water.water()
                 && water.depth() <= maxWaterDepth
-                && plannedY < water.surfaceY();
+                && plannedY < water.surfaceY() + DECK_ABOVE_WATER;
     }
 
     private static int deckAt(RoadSegmentPlacement segment, int plannedY, Probe probe) {

@@ -8,6 +8,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelBuildSettings;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
@@ -23,18 +25,24 @@ import net.shiroha233.roadweaver.util.Line;
 import java.util.*;
 
 /** 当前仅同步使用，不能把持有的世界引用当作跨tick加载或代次许可。 */
-public record WorldConstructionStationAccess(WorldGenLevel world, ServerLevel server) implements ConstructionStationAccess {
+public record WorldConstructionStationAccess(WorldGenLevel world, ServerLevel server,
+        TunnelBuildSettings tunnelSettings) implements ConstructionStationAccess {
+    public WorldConstructionStationAccess(WorldGenLevel world, ServerLevel server) {
+        this(world, server, TunnelBuildSettings.from(ConfigService.get()));
+    }
+
     @Override public int seaLevel() { return server.getSeaLevel(); }
     @Override public int height(Heightmap.Types type, int x, int z) { return world.getHeight(type,x,z); }
     @Override public void buoy(BlockPos middle, int sea, RandomSource random, ModConfig cfg) { BuoyBuilder.placeBuoy(world,middle,sea,random,cfg); }
     // 直接把拒建原因交回站点编排。
     @Override public PlacementResult templateBridge(ChunkPos chunk, RoadData data, Line line, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, int deck, boolean landing) { return BridgeSegmentPlannerNew.processSegment(world,chunk,data,line,seg,middle,prev,deck,landing); }
-    @Override public boolean proceduralBridge(RoadData data, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, BlockPos next, int width, int actual, int deck, int index, RandomSource random, ModConfig cfg, List<int[]> ranges, int[] profile, int station, BridgeSegmentPlanner.Context context, Line line) { return BridgeSegmentPlanner.processSegment(world, data, seg, middle, prev, next, width, actual, index, random, cfg, ranges, station, context, line); }
-    @Override public void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, boolean junction, java.util.function.Consumer<net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan> consumer) { RoadTunnelBuilder.processSegment(world,data,seg,index,centers,profile,junction,consumer); }
+    @Override public boolean proceduralBridge(RoadData data, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, BlockPos next, int width, int actual, int index, RandomSource random, ModConfig cfg, List<int[]> ranges, int station, BridgeSegmentPlanner.Context context, Line line) { return BridgeSegmentPlanner.processSegment(world, data, seg, middle, prev, next, width, actual, index, random, cfg, ranges, station, context, line); }
+    @Override public void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, boolean junction, java.util.function.Consumer<net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan> consumer) { RoadTunnelBuilder.processSegment(world, new RoadTunnelBuilder.SegmentRequest(data, seg, index, centers, profile, junction, null, tunnelSettings), consumer); }
     @Override public void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers,
             int[] profile, boolean junction, java.util.function.Consumer<net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan> consumer,
             ChunkPos chunk) {
-        RoadTunnelBuilder.processSegment(world, data, seg, index, centers, profile, junction, consumer, chunk);
+        RoadTunnelBuilder.processSegment(world, new RoadTunnelBuilder.SegmentRequest(data, seg, index,
+                centers, profile, junction, chunk, tunnelSettings), consumer);
     }
     @Override public int terrain(int x, int z) { return RoadConstructionSafety.terrainHeight(world,x,z); }
     @Override public SegmentPaver.SegmentGrade grade(RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, boolean tunnel, boolean crossing) { return SegmentPaver.planGrade(world,seg,index,centers,profile,tunnel,crossing); }

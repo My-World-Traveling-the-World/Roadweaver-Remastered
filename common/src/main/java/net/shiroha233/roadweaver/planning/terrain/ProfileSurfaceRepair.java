@@ -98,7 +98,7 @@ public final class ProfileSurfaceRepair {
                 try (var scope = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
                     replacement = LocalRouteSearch.findLocalRoute(original, sampler, repairConfig,
                             new LocalRouteSearch.Window(radius, step, null, center),
-                            new LocalRouteSearch.Constraints(exterior, tunnel, 0, tunnel ? Math.max(level.getMinBuildHeight(), Math.min(original.getFirst().getY(),
+                            new LocalRouteSearch.Constraints(exterior, tunnel, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), tunnel ? Math.max(level.getMinBuildHeight(), Math.min(original.getFirst().getY(),
                                     original.getLast().getY()) - CoarseHeightAwarePlanner.foldClearance()) : Integer.MIN_VALUE, false, width, perTwo),
                             candidateRoute -> scope.testInParent(() -> {
                                 attempts[0]++;

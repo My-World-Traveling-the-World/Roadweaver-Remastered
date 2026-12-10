@@ -91,11 +91,14 @@ public final class PendingRoadsideContentFileStorage {
         if (Files.notExists(path)) return null;
         try {
             return GSON.fromJson(Files.readString(path, StandardCharsets.UTF_8), type);
+        } catch (java.nio.charset.CharacterCodingException | com.google.gson.JsonParseException failure) {
+            FileStorageIO.quarantineCorrupt(path, LOGGER, "路边待办内容损坏");
+            if (!Files.notExists(path)) {
+                throw new java.io.UncheckedIOException("损坏的路边待办尚未隔离 " + path, new IOException(failure));
+            }
+            return null;
         } catch (IOException failure) {
             throw new java.io.UncheckedIOException("路边待办暂时读取失败，保留文件等待重试 " + path, failure);
-        } catch (com.google.gson.JsonParseException failure) {
-            FileStorageIO.quarantineCorrupt(path, LOGGER, "Quarantined corrupt pending roadside content");
-            return null;
         }
     }
 

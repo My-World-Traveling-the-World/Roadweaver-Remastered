@@ -24,10 +24,10 @@ public final class RoadShardStorage {
     /** 平台初始化时接入施工调度，存储层只发布已经提交的变化。 */
     @FunctionalInterface
     public interface ChangeListener {
-        void changed(ServerLevel level, Set<Long> changed, Set<Long> reopened);
+        void changed(ServerLevel level, Set<Long> changed, Set<Long> reopened, List<RoadData> invalidated);
     }
 
-    private static volatile ChangeListener changeListener = (level, changed, reopened) -> {};
+    private static volatile ChangeListener changeListener = (level, changed, reopened, invalidated) -> {};
 
     public static void setChangeListener(ChangeListener listener) {
         changeListener = java.util.Objects.requireNonNull(listener);
@@ -74,7 +74,7 @@ public final class RoadShardStorage {
     private static void refreshConstruction(ServerLevel level, Set<Long> changed, Set<Long> reopened) {
         if (changed.isEmpty() && reopened.isEmpty()) return;
         RoadWorldgenPlanCache.invalidate(level, changed);
-        changeListener.changed(level, changed, reopened);
+        changeListener.changed(level, changed, reopened, List.of());
     }
 
     public static Collection<RoadSnapshot.Entry> storedEntries(ServerLevel level) {
@@ -153,14 +153,19 @@ public final class RoadShardStorage {
     public static void deleteRoad(ServerLevel level, long fingerprint) {
         if (!RoadLifecycle.allowsWrites()) return;
         if (!isOverworld(level)) return;
-        // 删除只需刷新旧占地；没有新增路面需要唤醒。
-        RoadWorldgenPlanCache.invalidate(level, RoadFileStorage.deleteRoad(level, fingerprint));
+        notifyDeletion(level, RoadFileStorage.deleteRoadDetailed(level, fingerprint, null));
     }
 
     /** 撤销未被连接表接纳的生成结果，同时保留其他任务已修改的道路。 */
     public static void deleteRoad(ServerLevel level, RoadData expected) {
         if (!RoadLifecycle.allowsWrites() || !isOverworld(level) || expected == null) return;
-        RoadWorldgenPlanCache.invalidate(level, RoadFileStorage.deleteRoad(level, expected));
+        notifyDeletion(level, RoadFileStorage.deleteRoadDetailed(level, computeFingerprint(expected), expected));
+    }
+
+    private static void notifyDeletion(ServerLevel level, RoadChunkStore.Deletion deletion) {
+        if (deletion.changed().isEmpty()) return;
+        RoadWorldgenPlanCache.invalidate(level, deletion.changed());
+        changeListener.changed(level, deletion.changed(), deletion.reopened(), deletion.invalidated());
     }
 
     public static void replaceRoad(ServerLevel level, long oldFingerprint, RoadData newRoad) {

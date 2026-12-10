@@ -45,7 +45,7 @@ public final class RouteWorldRendererBridgeImpl {
             if (!RouteEditorSession.get().isActive()) {
                 return;
             }
-            // ★ 审计 R3-P2-5：有界面打开时**不画**世界 HUD。
+            // 有界面打开时**不画**世界 HUD。
             //
             // 原先只判断「是否处于编辑模式」，于是开着背包 / 聊天 / 地图时
             // 提示文字照样画在那些界面之上，直接盖住原版内容；

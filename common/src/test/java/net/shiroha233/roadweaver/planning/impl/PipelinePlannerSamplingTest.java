@@ -49,8 +49,22 @@ class PipelinePlannerSamplingTest {
         var bounds = net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseRegionBounds.aligned(
                 net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("minecraft", "overworld"), -16, 0, 0, 0, 8);
         // 第二列仅有河流群系、地面却在海平面上；这不等于实际有水。
-        var region = new net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion(
-                bounds, 63, new short[]{41, 70, 65}, new short[]{41, 70, 65}, new byte[]{3, 2, 0}, new int[3]);
+        var tiles = new java.util.HashMap<net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey,
+                net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTile>();
+        for (int tileX = -1; tileX <= 0; tileX++) {
+            var key = net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTileKey.forBlock(
+                    bounds.dimensionId(), tileX * 16, 0, 8, 1);
+            short[] heights = new short[9];
+            byte[] flags = new byte[9];
+            for (int i = 0; i < 9; i++) {
+                int x = key.blockXAt(i % 3);
+                heights[i] = (short) (x == -16 ? 41 : x == -8 ? 70 : 65);
+                flags[i] = (byte) (x == -16 ? 3 : x == -8 ? 2 : 0);
+            }
+            tiles.put(key, new net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainTile(
+                    key, 63, 3, 3, heights, heights.clone(), flags));
+        }
+        var region = new net.shiroha233.roadweaver.pathfinding.terrain.region.CoarseTerrainRegion(bounds, 63, tiles);
         var request = new net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightGridRequest(-16, 0, 3, 1, 8);
         var grid = CoarseTopologyGrid.project(request, region);
         assertArrayEquals(new int[]{63, 70, 65}, grid.motionBlocking());

@@ -11,7 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 几何漂移观测器（2026-11-15 新增，为批 5「谁负责平滑」提供数据）。
+ * 几何漂移观测器。
  *
  * <h2>它要回答的问题</h2>
  * <p>单路选线现在有<b>两层平滑</b>叠加：</p>

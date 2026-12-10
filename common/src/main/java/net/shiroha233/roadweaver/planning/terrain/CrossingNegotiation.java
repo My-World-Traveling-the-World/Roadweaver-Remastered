@@ -47,7 +47,7 @@ final class CrossingNegotiation {
      * 协商结果。
      *
      * @param byRoad       每条路自己的点吸引（不在任何簇里的路<b>不在这个表里</b>）
-     * @param clusterByRoad 每条路所属的簇（0.9.058：第二遍要按 {@code sharedDeckY} 压纵断面）
+     * @param clusterByRoad 每条路所属的簇
      * @param clusters     协商出的簇数
      * @param sharedPoints 被并进共享过河点的过河点总数（Σ 簇成员）
      */
@@ -64,7 +64,7 @@ final class CrossingNegotiation {
             return connection == null ? null : byRoad.get(connection);
         }
 
-        /** 0.9.058：这条路要压到的共享甲板簇；没有则为 {@code null}（保持第一遍剖面）。 */
+        /** 这条路要压到的共享甲板簇；没有则为 {@code null}（保持第一遍剖面）。 */
         CrossingNegotiator.Cluster clusterFor(StructureConnection connection) {
             return connection == null ? null : clusterByRoad.get(connection);
         }
@@ -115,7 +115,7 @@ final class CrossingNegotiation {
 
         Map<String, StructureConnection> ownerToConnection = new LinkedHashMap<>();
         List<CrossingNegotiator.CrossingPoint> points = new ArrayList<>(firstPass.size());
-        // 0.9.058（缺陷 B）：一条路**交出全部连续湿段**，不再只留最长的一段。
+        // 一条路**交出全部连续湿段**，不再只留最长的一段。
         //
         // 改前每条路只交一个点（最长的那段水）。一条路多次过水、而冲突那次不是最长
         // 段时，该路在协商里**静默缺席** —— 真机「两条并行桥甲板 48/65」里就有一条
@@ -253,7 +253,7 @@ final class CrossingNegotiation {
     static final int DECK_PRESS_MAX_FLAT_STATIONS = 8;
 
     /**
-     * 0.9.058（缺陷 B）：按簇的 {@code sharedDeckY} 压一条路的纵断面。
+     * 按簇的 {@code sharedDeckY} 压一条路的纵断面。
      *
      * <p>平整核半径由「簇内最优成员的湿段宽度 ÷ 地形步长 ÷ 2」推出来 —— 湿段有多宽，
      * 甲板就得平多宽；两侧再用每站 1 格的喇叭形引道汇入原剖面。簇没有甲板
@@ -277,7 +277,7 @@ final class CrossingNegotiation {
     }
 
     /**
-     * 从一条路的原始路径里抽出**全部**连续湿段（0.9.058，缺陷 B）。
+     * 从一条路的原始路径里抽出**全部**连续湿段。
      *
      * <p>规划阶段还没有 {@code RoadSpan}（那些是生成阶段才落盘的），所以按<b>湿地采样</b>自己数：
      * 沿路径找连续的 {@code isBridgeWater} 节点段，<b>每一段都交出一个过河点</b>，
@@ -404,7 +404,7 @@ final class CrossingNegotiation {
     }
 
     /**
-     * 与 {@code RawPathSearch#globalBridgeMinDepth()} 同口径的水深门槛：
+     * 跨越协商使用全局桥模式的水深门槛。
      * 全局 {@code BRIDGE_FIRST} 模式下水深门槛是 1，否则读配置 {@code bridge.minWaterDepth}。
      * 读配置失败时退回 1（宁可多认出一次跨越，也不要因为配置异常把整条机制静默关掉）。
      */

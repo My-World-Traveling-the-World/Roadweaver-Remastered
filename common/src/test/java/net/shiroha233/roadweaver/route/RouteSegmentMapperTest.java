@@ -40,8 +40,32 @@ public final class RouteSegmentMapperTest {
         testBridgeInterpolation();
         testKindPickedByNearestControl();
         testEmptyInputs();
+        testNearestPointIndexMatchesLinearSearch();
 
         System.out.println("\n全部通过（" + checks + " 项）");
+    }
+
+    /** 固定随机样本包含重访和等距点，独立线性对照检查索引没有改变原站序选择。 */
+    private static void testNearestPointIndexMatchesLinearSearch() {
+        var random = new java.util.Random(42371);
+        var path = new ArrayList<BlockPos>();
+        for (int i = 0; i < 300; i++) path.add(new BlockPos(random.nextInt(100) - 50, i, random.nextInt(100) - 50));
+        path.add(path.getFirst().above(10));
+        var index = new RoutePathPointIndex(path);
+        for (int query = 0; query < 500; query++) {
+            var at = new BlockPos(random.nextInt(120) - 60, 0, random.nextInt(120) - 60);
+            int expected = 0;
+            double best = Double.POSITIVE_INFINITY;
+            for (int i = 0; i < path.size(); i++) {
+                double dx = (double) path.get(i).getX() - at.getX();
+                double dz = (double) path.get(i).getZ() - at.getZ();
+                double distance = dx * dx + dz * dz;
+                if (distance < best) { best = distance; expected = i; }
+            }
+            if (index.nearest(at) != expected) throw new AssertionError("最近点索引须保留距离与等距站序");
+        }
+        require(index.nearest(path.getFirst()) == 0, "同列上下层重访仍选择最早站点");
+        require(new RoutePathPointIndex(List.of()).nearest(BlockPos.ZERO) == -1, "空路径没有最近站");
     }
 
     /** 路：高度不应由玩家决定（要贴地面）。 */

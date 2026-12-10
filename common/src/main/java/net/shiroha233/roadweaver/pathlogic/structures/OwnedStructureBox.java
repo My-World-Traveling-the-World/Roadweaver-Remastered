@@ -28,7 +28,7 @@ public record OwnedStructureBox(StructureOwnerKey owner, BoundingBox box, PieceO
         // 回退包围盒仅用于元数据，规划与最终校验对它采用一致的非实物语义。
 
         if (occupancy == null) {
-            // 2026-11-15：返回值语义不变（仍 false），只是让「因为没有精确占用数据
+            // 返回值语义不变（仍 false），只是让「因为没有精确占用数据
             // 而放弃判定」这件事可计数 —— 它与「这里真的没撞上」同形，
             // 而后者是正常的、前者可能意味着模板解析失败。见
             // StructureAvoidanceDiagnostics#FALLBACK_BOX_ONLY_QUERIES 的 javadoc。

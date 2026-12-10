@@ -147,7 +147,7 @@ public final class OpenCLRuntime implements AutoCloseable {
         if (message.startsWith("clCreateKernel")) {
             return "OpenCL kernel 创建失败";
         }
-        // 0.8.371：Linux 上最常见的 OpenCL 不可用原因，单独给出可操作的提示。
+        // Linux 上最常见的 OpenCL 不可用原因，单独给出可操作的提示。
         // 发行版通常只装运行时库 libOpenCL.so.1（由 ocl-icd 提供），而 LWJGL 按
         // SONAME 之外的名字 libOpenCL.so 查找，于是加载失败。装 ocl-icd-opencl-dev
         // （或手工建一个指向 libOpenCL.so.1 的软链接）即可解决。

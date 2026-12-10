@@ -21,8 +21,21 @@ class DirectionalUpwindCandidateTest {
         assertEquals(1.0625, up, .035);
         assertEquals(1, contour, .035);
         assertTrue(up > contour + .04, "旋转后仍须区分上坡与等高线方向");
-        if (degrees == 45) assertEquals(production.at(ux, uz), production.at(cx, cz), 1e-9);
-        assertFalse(candidate.pathTo(ux, uz).isEmpty());
+        double productionUphill = production.at(ux, uz) / Math.hypot(ux, uz);
+        double productionContour = production.at(cx, cz) / Math.hypot(cx, cz);
+        assertTrue(productionUphill > productionContour + .04,
+                "生产传播也须保留 45 度坡向的交叉项");
+        var path = production.pathTo(ux, uz);
+        assertFalse(path.isEmpty());
+        assertArrayEquals(new int[]{0, 0}, path.getFirst());
+        assertArrayEquals(new int[]{ux, uz}, path.getLast());
+        double pathCost = 0.0;
+        for (int i = 1; i < path.size(); i++) {
+            int[] from = path.get(i - 1), to = path.get(i);
+            pathCost += metric.edgeCost(from[0], from[1], to[0], to[1]);
+        }
+        assertEquals(production.at(ux, uz), pathCost, 1e-8,
+                "回溯的离散边路径必须重建到达时间场中的代价");
     }
 
     @ParameterizedTest
@@ -37,7 +50,7 @@ class DirectionalUpwindCandidateTest {
         var production = new FastMarchingSolver(metric).solve(-12, -4);
         assertEquals(gap, candidate.reachable(12, 4));
         assertEquals(production.reachable(12, 4), candidate.reachable(12, 4));
-        var path = candidate.pathTo(12, 4);
+        var path = production.pathTo(12, 4);
         if (!gap) { assertTrue(path.isEmpty()); return; }
         assertTrue(path.size() > 2, "窄通道夹具必须实际回溯出整路");
         assertTrue(path.stream().anyMatch(p -> p[0] == 0 && p[1] == 0));

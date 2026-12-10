@@ -25,6 +25,50 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class CulvertPlannerTest {
     @Test
+    void observedLongWaterUsesConfiguredBridgeClearance() {
+        for (int clearance : new int[]{1, 4}) {
+            var result = CulvertPlanner.crossObserved(straightRoad(80, 64), 12, 1, 8,
+                    clearance, waterBetween(30, 48, 64, 60));
+            assertTrue(result.changed());
+            assertEquals(SpanType.BRIDGE, result.road().spans().getFirst().type());
+            assertEquals(64 + clearance, result.road().targetY().get(39));
+        }
+    }
+
+    @Test
+    void observedShortWaterKeepsOpenWaterSpaceUnderTheDeck() {
+        var result = CulvertPlanner.crossObserved(straightRoad(40, 64), 12, 1, 8,
+                8, waterBetween(18, 20, 64, 63));
+        assertTrue(result.changed());
+        assertEquals(SpanType.ROAD_CROSSING, result.road().spans().getFirst().type());
+        assertEquals(66, result.road().targetY().get(19));
+    }
+
+    @Test
+    void observedWaterOnAnExistingBridgeRetainsItsConfiguredClearance() {
+        var base = straightRoad(80, 64);
+        var bridge = new RoadSpan(base.roadSegmentList().get(25).middlePos(),
+                base.roadSegmentList().get(55).middlePos(), SpanType.BRIDGE);
+        var road = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                base.roadSegmentList(), List.of(bridge), base.targetY(), 1, 2);
+        var result = CulvertPlanner.crossObserved(road, 12, 1, 8, 4, waterBetween(38, 40, 64, 60));
+        assertTrue(result.changed());
+        assertEquals(68, result.road().targetY().get(39));
+    }
+
+    @Test
+    void aDeckAtOrOneBlockAboveWaterStillNeedsCulvertClearance() {
+        for (int roadY : new int[]{64, 65}) {
+            var road = straightRoad(40, roadY);
+            var result = CulvertPlanner.cross(road, 6, 2, waterBetween(18, 20, 64, 63));
+            assertTrue(result.changed(), "净空不足的贴水路面也应接入涵洞修复");
+            assertEquals(66, result.road().targetY().get(19));
+            assertEquals(roadY, result.road().targetY().getFirst());
+            assertEquals(roadY, result.road().targetY().getLast());
+        }
+    }
+
+    @Test
     void reuseAndJunctionAnchorsCannotBeRaisedByACulvert() {
         for (var type : List.of(SpanType.NETWORK_REUSE, SpanType.JUNCTION_ANCHOR, SpanType.TUNNEL_JUNCTION)) {
             var base = straightRoad(32, GROUND);

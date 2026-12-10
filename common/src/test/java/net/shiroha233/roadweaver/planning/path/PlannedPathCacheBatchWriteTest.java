@@ -54,6 +54,28 @@ final class PlannedPathCacheBatchWriteTest {
     }
 
     @Test
+    void stoppingDoesNotRecreateAReleasedWriter() throws Exception {
+        boolean wasStopping = net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping();
+        PlannedPathCache.clearAll();
+        var writerField = PlannedPathCache.class.getDeclaredField("WRITE_EXECUTOR");
+        writerField.setAccessible(true);
+        assertEquals(null, writerField.get(null));
+        try {
+            net.shiroha233.roadweaver.runtime.RoadLifecycle.beginStopping();
+            var memory = new ConcurrentHashMap<PlannedPathKey, PlannedPathCache.Entry>();
+            assertThrows(java.util.concurrent.RejectedExecutionException.class, () ->
+                    PlannedPathCache.registerInternal(memory, new RecordingStore(0, false, null), "fp",
+                            Map.of(connection(9100), path(9100)), null));
+            assertEquals(null, writerField.get(null));
+            var pending = PlannedPathCache.class.getDeclaredField("PENDING_WRITES");
+            pending.setAccessible(true);
+            assertEquals(0, ((AtomicInteger) pending.get(null)).get());
+        } finally {
+            if (!wasStopping) net.shiroha233.roadweaver.runtime.RoadLifecycle.beginStarting();
+        }
+    }
+
+    @Test
     void publishingANewVersionDoesNotWaitForTheOldFileWrite() throws Exception {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);

@@ -127,7 +127,7 @@ public final class RouteEditorSession {
      *
      * <p>按创建时间升序 —— 保证配色分配稳定（不会每帧换色）。</p>
      *
-     * <h2>★ 审计 R3-P3-6：结果按「路线表版本号」缓存</h2>
+     * <h2>结果按「路线表版本号」缓存</h2>
      * 本方法由渲染线程**每帧**调用，而原实现每帧都 new ArrayList +
      * new Comparator + 排序。路线数量是个位数、且绝大多数帧内没有变化，
      * 所以缓存到「有编辑发生时」即可 —— 用一个单调递增的 revision 判断，
@@ -193,7 +193,7 @@ public final class RouteEditorSession {
         editingId = null;
         active = false;
         selectedPointIndex = -1;
-        // ★ 审计 R3-P3-8：跨世界切换必须连撤销栈一起清。
+        // 跨世界切换必须连撤销栈一起清。
         // 否则「编辑模式中退出世界 → 进另一世界」后按 Z，
         // 旧世界的快照会被 pop 出来，把旧世界的路线复活到新世界。
         mapUndo.clear();
@@ -210,7 +210,7 @@ public final class RouteEditorSession {
     // 路线生命周期由工具栏、地图和提交回调调用。
 
     /**
-     * 施工成功后：把编辑对象切到一条**新的空路线**（用户 2026-09-25 要求）。
+     * 施工成功后：把编辑对象切到一条**新的空路线**。
      *
      * <h2>为什么不是「删掉刚提交的那条」</h2>
      * 已提交（READY）的路线必须**留在 {@code routes} 表里** —— 重进世界时
@@ -240,13 +240,7 @@ public final class RouteEditorSession {
         bumpRevision();
     }
 
-    /**
-     * **仅测试用**：从测试代码驱动「施工成功后自动切换编辑对象」这一行为。
-     *
-     * <p>真实的触发点是 {@code submitForBuild} 投递到服务端线程的 lambda，
-     * 而那个 lambda 需要 {@code ServerLevel}（跑不了单元测试）。
-     * 这里把同一段逻辑暴露出来，让回归测试能钉住「READY 留下、编辑对象换新」。</p>
-     */
+    /** 测试入口沿用客户端提交结算后的切换逻辑，成功路线保留为只读施工对象。 */
     public void autoSwitchAfterSubmitForTest() {
         autoSwitchToNewRouteAfterSubmit();
     }
@@ -453,7 +447,7 @@ public final class RouteEditorSession {
         if (r == null || index < 0 || index >= r.pointCount()) {
             return;
         }
-        // ★ 审计 R3-P2-12：x/z 必须钳到世界边界（原先只钳 Y）
+        // x/z 必须钳到世界边界（原先只钳 Y）
         update(r.replacePoint(index, r.point(index).withXZ(clampXZ(x), clampXZ(z))));
     }
 
@@ -475,7 +469,7 @@ public final class RouteEditorSession {
                 lastMoveUndoAtMs = now;
             }
         }
-        // ★ 审计 R3-P2-12：x/z 钳到世界边界
+        // x/z 钳到世界边界
         update(r.replacePoint(index, r.point(index).withXZ(clampXZ(x), clampXZ(z))));
     }
 
@@ -495,7 +489,7 @@ public final class RouteEditorSession {
     /**
      * 改高度。
      *
-     * <h2>★ 审计 P2-11：必须钳制到世界高度范围</h2>
+     * <h2>必须钳制到世界高度范围</h2>
      * 滚轮是**每帧可触发**的（按住/连滚），加 Shift 还有 ×8 加速 ——
      * 不钳制的话能把 Y 滚到 ±2000+。注入后 {@code targetY} 越界，
      * 施工时要么静默失败，要么在世界上下限附近做无意义的大工程。
@@ -517,7 +511,7 @@ public final class RouteEditorSession {
     private static final int Y_MAX = 320;
 
     /**
-     * 水平坐标的绝对值上限（★ 审计 R3-P2-12）。
+     * 水平坐标的绝对值上限。
      *
      * <p>原实现**只钳 Y**，x/z 没有任何边界检查。玩家用方向键把点推出
      * 世界边界（±30,000,000）后，地形采样与施工都会按越界坐标走 ——
@@ -526,7 +520,7 @@ public final class RouteEditorSession {
      */
     public static final int XZ_LIMIT = 29_999_984;
 
-    /** 把坐标钳制到世界边界内（★ 审计 R3-P2-12）。 */
+    /** 把坐标钳制到世界边界内。 */
     public static int clampXZ(int v) {
         return Math.max(-XZ_LIMIT, Math.min(XZ_LIMIT, v));
     }
@@ -584,20 +578,8 @@ public final class RouteEditorSession {
     // ─────────────────── 落盘 / 读盘 ───────────────────
 
     /**
-     * 提交当前路线进入施工（玩家点「确定」）。
-     *
-     * <h2>★ 线程安全：必须切到服务端线程执行</h2>
-     * 本方法由**客户端渲染/输入线程**调用（点按钮、按 Enter 都在那一侧），
-     * 但它要改的是服务端数据（{@code WorldDataProvider.setStructureConnections}
-     * 会写文件）。虽然那个方法带 {@code synchronized}，但
-     * {@code RoadGenerationService.tick()} 也在服务端线程读写同一份状态，
-     * 跨线程直接改会与 tick 的「读-改-写」序列竞争（可能丢掉刚加进的连接）。
-     *
-     * <p>所以这里用 {@code server.execute(...)} 把真正的工作投递到服务端主线程，
-     * 与 {@code tick} 串行执行。单人游戏下这是同一个进程内的集成服务器，
-     * 延迟只有 1 tick，玩家感知不到。</p>
-     *
-     * @return 实际加入施工的连接数；-1 表示当前环境不支持（多人或投递失败）
+     * 提交当前路线，服务端主线程修改连接，结果经客户端主线程交给 finishSubmission。
+     * @return 立即返回预估分段数，真实结果由 consumeSubmitResult 读取，环境不支持或投递失败返回负一
      */
     public int submitForBuild(Minecraft mc) {
         PlayerRoute route = current();
@@ -749,8 +731,8 @@ public final class RouteEditorSession {
             if (session != worldSession || queuedSaveRevision != revision) return;
             saving = false;
             saveFailed = failure != null || !Boolean.TRUE.equals(saved);
+            lastAutoSaveAtMs = System.currentTimeMillis();
             if (!saveFailed) {
-                lastAutoSaveAtMs = System.currentTimeMillis();
                 if (routesRevision.get() == revision) dirty = false;
                 else saveToWorld(mc);
             }
@@ -807,7 +789,7 @@ public final class RouteEditorSession {
     /**
      * 取用于手绘路线的服务端 level。
      *
-     * <h2>★ 审计 P1-5：固定取主世界，不跟随当前维度</h2>
+     * <h2>固定取主世界，不跟随当前维度</h2>
      * 原实现返回 {@code server.getLevel(mc.level.dimension())}（**当前**维度），
      * 而 {@code saveToWorld} 会把**整个 session 的 routes** 写进那个维度的
      * {@code routes.json}。但 {@code PlayerRoute} 没有维度字段 —— 于是：

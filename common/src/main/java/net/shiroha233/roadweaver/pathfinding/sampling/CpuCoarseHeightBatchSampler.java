@@ -5,6 +5,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
+import java.util.concurrent.CancellationException;
 
 /**
  * CPU 粗高度批量采样器。
@@ -36,9 +37,9 @@ public final class CpuCoarseHeightBatchSampler implements CoarseHeightBatchSampl
         boolean initialGeneration = InitialGenManager.isActive()
                 || RuntimeLoadPolicy.isChunkyPreflightActive();
         for (int z = 0; z < request.sampleHeight(); z++) {
-            if (Thread.currentThread().isInterrupted()) return null;
+            if (Thread.currentThread().isInterrupted()) throw new CancellationException("CPU 粗采样已中断");
             RuntimeLoadPolicy.beforeBackgroundUnit(initialGeneration);
-            if (Thread.currentThread().isInterrupted()) return null;
+            if (Thread.currentThread().isInterrupted()) throw new CancellationException("CPU 粗采样已中断");
             int blockZ = request.blockZAt(z);
             for (int x = 0; x < request.sampleWidth(); x++) {
                 int blockX = request.blockXAt(x);

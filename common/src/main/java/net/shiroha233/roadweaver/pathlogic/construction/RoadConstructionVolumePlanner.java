@@ -161,7 +161,7 @@ public final class RoadConstructionVolumePlanner {
         }
 
         public Context {
-            // 0.8.345：**不要对传进来的 config 调 sanitize()**。
+            // **不要对传进来的 config 调 sanitize()**。
             // 此前 forWorld 传的是 ConfigService.get()（全局单例），而紧凑构造器里的
             // config.sanitize() 会**在 worker 线程上改写全局配置**，并与菜单 setter
             // 存在丢失更新窗口。调用方现在传副本（snapshot），这里只做 null 兜底。
@@ -199,7 +199,7 @@ public final class RoadConstructionVolumePlanner {
                 }
                 return samples.predictedOpenWater(x, z, plannedWater);
             };
-            // 0.8.345：传**副本**而非全局单例 —— 见紧凑构造器上的说明。
+            // 传**副本**而非全局单例 —— 见紧凑构造器上的说明。
             return new Context(
                     ConfigService.get().snapshot(),
                     (x, z) -> cachedSurfaceHeight(level, sampler, samples, x, z),
@@ -507,7 +507,7 @@ public final class RoadConstructionVolumePlanner {
                 clearTo = clearHeight;
             } else if (portal) {
                 int terrain = context.terrain().sample(column.getX(), column.getZ());
-                clearTo = Math.min(RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT, Math.max(clearHeight, terrain - column.getY() + 1));
+                clearTo = RoadTunnelBuilder.portalClearHeight(terrain, column.getY(), clearHeight);
             } else {
                 clearTo = roof;
             }
@@ -815,7 +815,7 @@ public final class RoadConstructionVolumePlanner {
                         case NETWORK_REUSE -> masks.networkReuse[index] = true;
                         case PROTECTED_GAP -> masks.protectedGap[index] = true;
                         case ROAD_CROSSING -> {
-                            // 2026-11-15：路口站不再需要体积侧特判。
+                            // 路口站不再需要体积侧特判。
                             // 施工侧 SegmentPaver 对所有非隧道站都压平横截面，
                             // 没有 roadCrossing 分支；这里跟着取消特判，
                             // 记录型字段 roadCrossing 也随之删除（它已无读取者）。

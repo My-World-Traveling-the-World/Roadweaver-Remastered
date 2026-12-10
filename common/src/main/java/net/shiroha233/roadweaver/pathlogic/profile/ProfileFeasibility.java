@@ -42,19 +42,25 @@ public final class ProfileFeasibility {
 
     public static Optional<int[]> project(int[] terrain, int[] lower, int[] upper, int step, int perTwo,
                                           boolean[] wholeStepPairs) {
+        return project(terrain, lower, upper, values -> upperEnvelope(values, step, perTwo, wholeStepPairs));
+    }
+
+    /** 相邻链与长坡图共用上下界投影，传播方式由本次坡限提供。 */
+    static Optional<int[]> project(int[] terrain, int[] lower, int[] upper,
+                                   java.util.function.UnaryOperator<int[]> envelope) {
         if (terrain.length != lower.length || terrain.length != upper.length) {
             throw new IllegalArgumentException("站数必须一致");
         }
         var negated = new int[lower.length];
         for (int i = 0; i < lower.length; i++) negated[i] = Math.negateExact(lower[i]);
-        var propagated = upperEnvelope(negated, step, perTwo, wholeStepPairs);
+        var propagated = envelope.apply(negated);
         var preferred = new int[terrain.length];
         for (int i = 0; i < preferred.length; i++) {
             int floor = Math.negateExact(propagated[i]);
             if (floor > upper[i]) return Optional.empty();
             preferred[i] = Math.max(floor, Math.min(upper[i], terrain[i]));
         }
-        var profile = upperEnvelope(preferred, step, perTwo, wholeStepPairs);
+        var profile = envelope.apply(preferred);
         for (int i = 0; i < profile.length; i++) {
             if (profile[i] < lower[i] || profile[i] > upper[i]) return Optional.empty();
         }

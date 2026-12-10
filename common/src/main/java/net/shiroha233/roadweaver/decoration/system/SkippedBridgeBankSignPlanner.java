@@ -42,7 +42,7 @@ public final class SkippedBridgeBankSignPlanner {
         Vec3i ortho = new Vec3i(-dir.getZ(), 0, dir.getX());
 
         int halfWidth = Math.max(1, roadWidth / 2);
-        int sideOffset = Math.max(SIDE_OFFSET, halfWidth + 1);
+        int sideOffset = Math.max(SIDE_OFFSET, halfWidth + 3);
 
         boolean isStart = afterSkip;
         BlockPos shifted = isStart

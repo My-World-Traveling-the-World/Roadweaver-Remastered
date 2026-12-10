@@ -68,7 +68,7 @@ public final class ConnectionDeletionService {
             if (!sameEdge2d(connection, target.from(), target.to())) retained.add(connection);
         }
         provider.setStructureConnections(level, retained);
-        PlannedPathCache.discard(level, target);
+        PlannedPathCache.discard(level, PlannedPathKey.of(target));
         WorldgenAvoidance.discardPlanningSnapshot(level, target);
         // 同步撤销手绘登记，后续进度统计只计算仍存在的连接。
         net.shiroha233.roadweaver.route.RouteBuildRegistry.clear(level, target);

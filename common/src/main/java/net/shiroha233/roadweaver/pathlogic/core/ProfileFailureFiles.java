@@ -108,11 +108,20 @@ final class ProfileFailureFiles {
         // Gson会把缺失的int变成0；重放预算不能被损坏文件静默改写。
         requireFields(value,ProfileFailureSnapshot.class);
         requireFields(value.getAsJsonObject("conflict"),ProfileFailureSnapshot.Conflict.class);
+        if (value.has("gradeWindow") && !value.get("gradeWindow").isJsonNull()) {
+            requireFields(value.getAsJsonObject("gradeWindow"),
+                    net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow.class);
+        }
         return JSON.fromJson(value,ProfileFailureSnapshot.class);
     }
 
     private static void requireFields(com.google.gson.JsonObject value,Class<?> type) {
-        for(var field:type.getRecordComponents())if(!value.has(field.getName())||value.get(field.getName()).isJsonNull())
-            throw new IllegalArgumentException("纵断面诊断缺字段: "+field.getName());
+        for (var field : type.getRecordComponents()) {
+            // 兼容长坡接入前写出的完整快照，其他输入仍必须齐全。
+            if (type == ProfileFailureSnapshot.class && field.getName().equals("gradeWindow")) continue;
+            if (!value.has(field.getName()) || value.get(field.getName()).isJsonNull()) {
+                throw new IllegalArgumentException("纵断面诊断缺字段: " + field.getName());
+            }
+        }
     }
 }

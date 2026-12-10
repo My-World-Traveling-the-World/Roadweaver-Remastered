@@ -1,4 +1,4 @@
-/* 文件职责：在网格上解 Eikonal 方程 |∇T| = 1/c，得到从源点出发的到达时间场。 */
+/* 文件职责：按方向边代价在八邻格传播到达时间，复用成本缓存和最小堆。 */
 package net.shiroha233.roadweaver.metric;
 
 import java.util.Arrays;
@@ -7,25 +7,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 快速行进法（Fast Marching）求解器。
+ * 地形代价场求解器，保留原快速行进入口以兼容现有调用。
  *
- * <h2>为什么不用 A*</h2>
- * <p>旧实现为 23 条连接<b>各自独立</b>跑 A*，实测 <b>215 秒</b>；而它们共享同一张地形。
- * Fast Marching 一次求解得到<b>整张到达时间场</b>，任意终点沿负梯度回溯即得路径 ——
- * 24 个结构节点各跑一次即可得到完整的两两距离矩阵，拓扑优化变成免费。</p>
+ * <p>同一源点的到达时间可供多个目标读取。实例复用堆和地形成本缓存，
+ * 调用方必须串行使用同一实例。</p>
  *
- * <p>更重要的一点：A* 在 8 邻域上只能走 8 个方向（45° 量化），<b>锯齿是结构性内生</b>的；
- * Fast Marching 的方向由连续的 {@code ∇T} 决定，<b>没有 45° 量化</b>。</p>
+ * <p>传播和回溯使用同一方向边代价。八方向的几何偏差由后续弹性带平滑。</p>
  *
- * <h2>离散格式（Godunov upwind）</h2>
- * <p>把 {@code |∇T| = s}（{@code s = 1/c} 是局部慢度）用迎风差分离散。
- * 取四个邻居中的两个最小者 {@code a}、{@code b}，解
- * {@code max(T−a,0)² + max(T−b,0)² = s²}：</p>
- * <pre>
- * 若 |a − b| ≥ s :   T = min(a, b) + s
- * 否则           :   T = ( a + b + √(2s² − (a−b)²) ) / 2
- * </pre>
- * <p>这个格式保证单调、迎风、且解唯一。</p>
+ * <h2>离散格式</h2>
+ * <p>每条八邻边以两端局部方向代价的均值乘实际边长作为权重，最小堆按累计代价冻结节点。
+ * 斜向边保留地形梯度交叉项，硬禁格、禁行边与对角穿角在扩展时阻断。</p>
  *
  * <h2>复杂度</h2>
  * <p>{@code O(n log n)}，{@code n} 是网格点数。堆按 T 递增弹出（Dijkstra 结构）。</p>
@@ -45,9 +36,8 @@ public final class FastMarchingSolver {
     // 同一求解器的多源传播是串行的，和慢度数组一样复用存储，避免每个入队项新建对象。
     private final Frontier queue = new Frontier();
 
-    // 密集访问探针确认查页有额外 CPU 成本，约四百万格以下保留顺序数组；
-    // 更大网格避免先支付约百 MiB 的固定载荷。阈值只选存储，绝不裁剪传播范围。
-    static final int PAGED_THRESHOLD = 1 << 22;
+    // 三项方向代价系数使用密集数组时降低分页阈值，避免大网格承担过高的固定载荷。
+    static final int PAGED_THRESHOLD = 1 << 21;
     private final int pagedThreshold;
     private GridLayout cachedGrid;
     private FmmCostCache cachedCosts;
@@ -81,7 +71,7 @@ public final class FastMarchingSolver {
     }
 
     /**
-     * 只求解到「目标格被冻结」为止（2026-11-14，审计「目标早停」）。
+     * 只求解到「目标格被冻结」为止。
      *
      * <h2>为什么结果与全场求解逐位相同</h2>
      * <p>FMM 按 T 递增弹出并冻结，被冻结的格子其 T 即为最终值。目标格被弹出的那一刻，
@@ -103,7 +93,7 @@ public final class FastMarchingSolver {
     }
 
     /**
-     * 求解到「给定的全部目标格都冻结」为止（2026-11-14）。
+     * 求解到「给定的全部目标格都冻结」为止。
      *
      * <p>给测地距离矩阵用：它只需要矩阵节点位置上的最终 T，不需要把整张场铺完。
      * 若某个目标不可达，它会一直留在未冻结状态，于是队列自然跑空、该目标保持 ∞ ——
@@ -165,17 +155,13 @@ public final class FastMarchingSolver {
         // 外部场也必须先过布局检查，不能先调用世界查询或分配缓存再发现溢出。
         int size = layout(terrain).arrayLength();
         if (!terrain.contains(sourceX, sourceZ)) {
-            // 2026-11-14 修复（审计 NEW-1）：源点在区域外时**不抛异常** ——
-            // 整条调用链（BandRouteSolver → BandPathfinder → RawPathSearch →
-            // CoarseCorridorPlanningAdapter）没有任何一层捕获它，一个落在边界外的
-            // 源点会把整批 16 条道路任务全部腰斩。改为返回「全不可达」的时间场：
-            // 上层看到 at() 全是 ∞，按既有的不可达路径优雅降级。
+            // 区域外源点返回全不可达场，由单路调用方沿现有失败流程处理。
             LOGGER.warn("RoadWeaver FMM: 源点 ({},{}) 不在采样区域内 [{},{}]~[{},{}]，返回不可达场",
                     sourceX, sourceZ, minX, minZ, minX + (w - 1) * step, minZ + (d - 1) * step);
             return ArrivalTimeField.unreachable(minX, minZ, w, d, step, metric);
         }
         if (!metric.isPassable(sourceX, sourceZ)) {
-            // 2026-11-14 修复（审计 NEW-1）：源点落在硬障碍格时**不抛异常**。
+            // 2026-11-14 修复：源点落在硬障碍格时**不抛异常**。
             // 结构与目标点完全对称：目标点不可通行时 FMM 正常输出不可达时间场，
             // BandRouteSolver 返回 unreachable()，RawPathSearch 走降级重搜；
             // 源点也必须走同一条路 —— 否则一个村庄边缘的端点会瘫痪整片区域的规划。
@@ -189,7 +175,7 @@ public final class FastMarchingSolver {
         FmmCostCache costs = costs(layout(terrain), paged);
         long prepared = TRACE ? System.nanoTime() : 0;
 
-        // 2026-11-14 修复（审计 NEW-2）：源点下标原来用向下取整 `(x - minX) / step`，
+        // 2026-11-14 修复：源点下标原来用向下取整 `(x - minX) / step`，
         // 与障碍场/地形场的 Math.round（就近吸附）口径冲突 —— step=8 时错位最多 7 格，
         // 源点被注入到与它实际位置差一个路宽的格子里。统一为就近吸附 + clamp 兜底。
         GridLayout grid = layout(terrain);
@@ -227,7 +213,7 @@ public final class FastMarchingSolver {
 
         int iterations = 0;
         while (!queue.isEmpty()) {
-            if ((iterations++ & 1023) == 0) net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
+            if ((iterations++ & 1023) == 0) net.shiroha233.roadweaver.util.ComputeService.checkpoint();
             int index = queue.poll();
             if (workspace.frozen(index)) continue;          // 过期条目
             workspace.freeze(index);
@@ -241,9 +227,7 @@ public final class FastMarchingSolver {
             int ix = index % w;
             int iz = index / w;
 
-            int blockedFrom = costs.blockedEdges(index);
-            for (int dir = 0; dir < 4; dir++) {
-                if ((blockedFrom & (1 << dir)) != 0) continue;
+            for (int dir = 0; dir < DX.length; dir++) {
                 int nix = ix + DX[dir];
                 int niz = iz + DZ[dir];
                 if (nix < 0 || nix >= w || niz < 0 || niz >= d) continue;
@@ -258,35 +242,11 @@ public final class FastMarchingSolver {
                 // 漏乘了 step —— 网格下标被当成方块坐标，step=8 时硬障碍检查
                 // 落在离目标 8 倍近的错误位置，等价于硬约束大面积失明。
                 // 同口径缓存通行性；大网格只查询实际遇到的格，不扫描搜索域外的页。
-                if (!costs.passable(nIndex)) continue;
+                if (!costs.passable(nIndex) || costs.edgeBlocked(index, nIndex)) continue;
+                if (DX[dir] != 0 && DZ[dir] != 0
+                        && (!costs.passable(nix + iz * w) || !costs.passable(ix + niz * w))) continue;
 
-                // **慢度必须取「正在求解的那一格」的，不能取「已冻结的那一格」的。**
-                //
-                // 这是迎风格式的要求，也是两个真实 bug 的坟场：
-                //
-                // 1) 方向反了：FinslerMetric.isotropicCost 返回的是「每单位长度的代价」
-                //    （1 = 基础代价，越大越难走），而 Eikonal 是 |∇T| = c，c 是
-                //    「每单位长度花的时间」。所以慢度**就是**代价本身，不是倒数。
-                //    早期写成 1/cost ⇒ 高代价格子变成「走得快」⇒ 路径直接穿障碍。
-                //
-                // 2) 取错格：如果用在冻结格 (x,z) 的慢度去更新邻居，那么「墙后」
-                //    那些便宜格子会把值倒灌回墙格 —— 因为从便宜格走到墙格时用的是
-                //    便宜格的代价，墙的代价根本没被收。实测表现为「一道 9 倍代价的
-                //    墙完全透明，T(30,20) 恰好等于直线 10」。
-                //    正确写法是求 (nix,niz) 自己那一格的慢度。
-                //
-                // ★ 2026-11-13：各向异性化 —— 慢度从「每格一个标量」换成
-                // 「每格每轴一个」：x 轴用 cost(·, 1, 0)、z 轴用 cost(·, 0, 1)。
-                // 这正是 Finsler 度量 c(x,θ̂) 的轴对齐特例（沿 x 走只付 gx² 的坡罚，
-                // 沿 z 走只付 gz²）—— 沿等高线走（∇h·θ̂≈0）天然比直冲坡顶便宜。
-                // 数值上用对角各向异性 fast marching（每轴一个慢度的 Godunov 格式），
-                // 是各向异性 Eikonal 里已验证稳定的离散，不需要 Ordered Upwind。
-                // 平地（∇h=0、无障碍）严格退化为原各向同性解。
-                costs.prepare(nIndex);
-                double hx = costs.costX(nIndex);
-                double hz = costs.costZ(nIndex);
-                int blockedAt = costs.blockedEdges(nIndex);
-                double candidate = solveEikonalAnisotropic(t, w, d, nix, niz, hx, hz, blockedAt);
+                double candidate = t.get(index) + costs.edgeCost(index, nIndex);
                 if (candidate < t.get(nIndex)) {
                     t.set(nIndex, candidate);
                     queue.offer(candidate, nIndex);
@@ -306,53 +266,15 @@ public final class FastMarchingSolver {
                     sourceX, sourceZ, w, d, step, targets == null ? "all" : stopCount, remainingStops,
                     frozenCount, offers, peak, (prepared - began) / 1000, totalMicros);
         }
-        return ArrivalTimeField.snapshot(t, minX, minZ, w, d, step, metric);
+        return ArrivalTimeField.snapshot(t, minX, minZ, w, d, step, metric, costs);
     }
 
     private static GridLayout layout(TerrainField terrain) {
         return new GridLayout(terrain.minX(), terrain.minZ(), terrain.columns(), terrain.rows(), terrain.step());
     }
 
-    private static final int[] DX = {1, -1, 0, 0};
-    private static final int[] DZ = {0, 0, 1, -1};
-
-    /**
-     * 各向异性 Godunov 迎风（网格步长各轴分别为 hx/hz）。
-     *
-     * <p>解 {@code max(T−a,0)²/hx² + max(T−b,0)²/hz² = 1}，
-     * 其中 {@code a} 是 x 方向最近邻、{@code b} 是 z 方向最近邻的到达时间，
-     * {@code hx/hz} 是「沿该轴走一格的代价」。
-     * 平地且 hx=hz 时严格退化为各向同性解。</p>
-     */
-    private static double solveEikonalAnisotropic(FmmValues t, int w, int d,
-                                                  int ix, int iz, double hx, double hz, int blocked) {
-        // 即使当前格是从另一方向到达，也不能从隔着禁行边的邻格偷取更小的到达时间。
-        double a = Math.min(
-                ix > 0 && (blocked & 2) == 0 ? t.get(ix - 1 + iz * w) : UNREACHABLE,
-                ix < w - 1 && (blocked & 1) == 0 ? t.get(ix + 1 + iz * w) : UNREACHABLE);
-        double b = Math.min(
-                iz > 0 && (blocked & 8) == 0 ? t.get(ix + (iz - 1) * w) : UNREACHABLE,
-                iz < d - 1 && (blocked & 4) == 0 ? t.get(ix + (iz + 1) * w) : UNREACHABLE);
-
-        if (a == UNREACHABLE && b == UNREACHABLE) return UNREACHABLE;
-        if (a == UNREACHABLE) return b + hz;
-        if (b == UNREACHABLE) return a + hx;
-
-        // 双轴联合解（T−a）²/hx² + (T−b)²/hz² = 1 的较大根
-        double ix2 = 1.0 / (hx * hx);
-        double iz2 = 1.0 / (hz * hz);
-        double A = ix2 + iz2;
-        double B = -2.0 * (a * ix2 + b * iz2);
-        double C = a * a * ix2 + b * b * iz2 - 1.0;
-        double disc = B * B - 4.0 * A * C;
-        if (disc >= 0) {
-            double root = (-B + Math.sqrt(disc)) / (2.0 * A);
-            // 迎风电验：根必须不小于两个邻居（否则信息不是从邻居流过来的）
-            if (root >= a && root >= b) return root;
-        }
-        // 退化：单轴推进
-        return Math.min(a + hx, b + hz);
-    }
+    private static final int[] DX = {1, -1, 0, 0, 1, 1, -1, -1};
+    private static final int[] DZ = {0, 0, 1, -1, 1, -1, 1, -1};
 
     // 两个原始数组保存 (到达时间, 格下标)，沿用旧堆的过期条目与相同权重的出队顺序。
     static final class Frontier {

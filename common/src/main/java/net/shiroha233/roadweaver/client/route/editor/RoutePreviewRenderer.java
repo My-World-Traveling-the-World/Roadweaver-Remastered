@@ -45,17 +45,6 @@ import org.joml.Matrix4f;
  */
 public final class RoutePreviewRenderer {
 
-    /**
-     * 虚线：实线段长度与间隔（世界单位）。
-     *
-     * <p>⚠️ 2026-11-15 核对：**全仓零引用**，这两个常量没有被任何绘制代码读取 ⇒
-     * <b>预览线实际是实线，不是虚线</b>。原意是按 DASH/GAP 切段绘制，未实现。</p>
-     */
-    @SuppressWarnings("unused")
-    private static final float DASH = 1.6F;
-    @SuppressWarnings("unused")
-    private static final float GAP = 1.1F;
-
     /** 路面横线的半宽（格）。取 2 ≈ 5 格宽的路，与默认配置接近。 */
     private static final float HALF_WIDTH = 2.0F;
 
@@ -105,7 +94,7 @@ public final class RoutePreviewRenderer {
             return;
         }
 
-        // ★ 审计 P2-4：平滑结果与逐段类型都带缓存。
+        // 平滑结果与逐段类型都带缓存。
         //
         // 原实现对每帧都跑一次 RouteSmoother.smooth，而且 kindBetween 对
         // 每个路径点做 O(控制点数) 的全表扫描 → 整体 O(8N²) 外加每帧约 8N 个
@@ -130,7 +119,7 @@ public final class RoutePreviewRenderer {
         poseStack.popPose();
     }
 
-    // ─────────────────── 缓存（审计 P2-4）───────────────────
+    // ─────────────────── 缓存───────────────────
     //
     // 缓存键用 PlayerRoute 的**对象引用**：PlayerRoute 是不可变的，
     // 任何编辑都会产生新实例（见 PlayerRoute 的 withXxx 方法），
@@ -158,7 +147,7 @@ public final class RoutePreviewRenderer {
     /**
      * 为路径上每一点算出应显示的类型。
      *
-     * <h2>★ 审计 R3-P1-5：统一走 {@link RouteKindResolver}</h2>
+     * <h2>统一走 {@link RouteKindResolver}</h2>
      * 原实现自己写了一套「单调游标 + 最近控制点」（规则 C），虽然与
      * {@code RouteSegmentMapper} 的规则 B 接近，但两者都不等于
      * {@code RouteSmoother} 的规则 A（段起点）—— 三份实现各自"对"，

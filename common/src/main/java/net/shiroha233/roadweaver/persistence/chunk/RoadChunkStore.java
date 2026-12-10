@@ -5,6 +5,7 @@ import net.shiroha233.roadweaver.persistence.chunk.RoadSnapshotFiles.LoadedSnaps
 import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
+import net.shiroha233.roadweaver.pathlogic.junction.NetworkJunctionDependencies;
 import net.shiroha233.roadweaver.persistence.RoadReplacement;
 import net.shiroha233.roadweaver.util.FileStorageIO;
 import org.slf4j.Logger;
@@ -241,6 +242,10 @@ public final class RoadChunkStore implements AutoCloseable {
                 var currentSecondary = snapshot.get().entries().get(previousSecondaryKey);
                 if (currentSecondary == null || !currentSecondary.road().equals(expectedSecondary)) return RoadChunkChanges.EMPTY;
             }
+            var otherRoads = snapshot.get().entries().values().stream().map(RoadSnapshot.Entry::road)
+                    .filter(road -> expectedSecondary == null || !road.equals(expectedSecondary)).toList();
+            if (!NetworkJunctionDependencies.dependentsLosingSupport(current.road(), donor, otherRoads).isEmpty())
+                return RoadChunkChanges.EMPTY;
             var changes = replaceRoads(List.of(new RoadReplacement(donorKey, donor),
                     new RoadReplacement(previousSecondaryKey, secondary)));
             var published = snapshot.get().entries().get(secondaryKey);
@@ -353,21 +358,44 @@ public final class RoadChunkStore implements AutoCloseable {
         return deleteRoad(fingerprint, null);
     }
 
-    /** 取消生成仅撤销本次结果，其他任务已更新的同指纹道路继续保留。 */
     public Set<Long> deleteRoad(long fingerprint, RoadData expected) {
+        return deleteRoadDetailed(fingerprint, expected).changed();
+    }
+
+    /** 删除与失去支撑的支路一次提交，调用方用原支路所有者安排重新规划。 */
+    public record Deletion(Set<Long> changed, Set<Long> reopened, List<RoadData> invalidated) {
+        public static final Deletion EMPTY = new Deletion(Set.of(), Set.of(), List.of());
+    }
+
+    /** 取消生成只撤销预期版本，借道依赖按实际路面逐级失效。 */
+    public Deletion deleteRoadDetailed(long fingerprint, RoadData expected) {
         mutationLock.lock();
         try {
             ensureLoadedLocked();
             RoadSnapshot previous = snapshot.get();
             var old = previous.entries().get(fingerprint);
-            if (old == null) return Set.of();
-            if (expected != null && !old.road().equals(expected)) return Set.of();
-            long nextGeneration = nextGeneration();
-            LinkedHashMap<Long, RoadSnapshot.Entry> entries = new LinkedHashMap<>(previous.entries());
-            entries.remove(fingerprint);
-            return publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration, old.footprint().chunkKeys(),
-                    Set.of(fingerprint), Set.of(), new LinkedHashSet<>())
-                    ? old.footprint().worldChunkKeys() : Set.of();
+            if (old == null || expected != null && !old.road().equals(expected)) return Deletion.EMPTY;
+            var entries = new LinkedHashMap<>(previous.entries());
+            var removed = new ArrayList<RoadData>();
+            var affected = new LinkedHashSet<Long>();
+            var rewritten = new LinkedHashSet<Long>();
+            removed.add(old.road());
+            for (int i = 0; i < removed.size(); i++) {
+                var road = removed.get(i);
+                var entry = entries.remove(RoadFingerprint.compute(road));
+                if (entry == null) continue;
+                rewritten.add(entry.fingerprint());
+                affected.addAll(entry.footprint().chunkKeys());
+                var remaining = entries.values().stream().map(RoadSnapshot.Entry::road).toList();
+                for (var dependent : NetworkJunctionDependencies.dependentsLosingSupport(road, null, remaining)) {
+                    if (!removed.contains(dependent)) removed.add(dependent);
+                }
+            }
+            var reopened = new LinkedHashSet<Long>();
+            if (!publish(previous, RoadSnapshot.fromEntryMap(entries), nextGeneration(), affected,
+                    rewritten, Set.of(), reopened)) return Deletion.EMPTY;
+            return new Deletion(RoadFootprint.toWorldKeys(affected), Set.copyOf(reopened),
+                    List.copyOf(removed.subList(1, removed.size())));
         } finally {
             mutationLock.unlock();
         }

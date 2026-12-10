@@ -37,12 +37,11 @@ final class FinalConstructionFootprintTest {
             new RoadConstructionVolumePlanner.Context(null, (x, z) -> 64, (x, z) -> false, null);
 
     @Test
-    void defaultLegacyPublishesTheOldContinuousCenterProfile() {
+    void legacyAndDpBothRejectAFullWidthConstructionConflict() {
         System.clearProperty("roadweaver.profileSolver");
         var road = sharedWholeStepApproach(List.of());
         assertTrue(RoadDataValidator.validateFinalRoad(road).valid());
-        assertTrue(RoadDataValidator.validateForPublication(road).valid(),
-                "默认旧流程须能交付原连续坡道，发布和存储入口不能再次用新增路幅规则整路退回");
+        assertEquals("full-width-clearance-conflict", RoadDataValidator.validateForPublication(road).reason());
         System.setProperty("roadweaver.profileSolver", "dp");
         assertEquals("full-width-clearance-conflict", RoadDataValidator.validateForPublication(road).reason());
     }

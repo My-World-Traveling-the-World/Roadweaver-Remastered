@@ -1,42 +1,37 @@
-/* 文件职责：把长度、坡度、障碍折成一个与参数化无关的路段代价（Finsler 度量）。 */
+/* 文件职责：把水平长度、方向坡度与障碍势折成路径搜索使用的方向边代价。 */
 package net.shiroha233.roadweaver.metric;
 
 /**
- * Finsler 度量：路段代价只依赖「位置 + 方向」。
+ * 为地形路径搜索计算方向相关的局部移动代价。
  *
- * <h2>公式</h2>
+ * <p>沿位置 {@code (x, z)} 的单位方向 {@code d} 行进时，局部代价倍率为
+ * {@code 1 + gradeWeight * (gradient · d)^2 + obstacleWeight * max(0, potential)}，
+ * 再乘可选的位置倍率。梯度单位是每个方块的高度变化率。</p>
+ *
+ * <p>离散边代价取边两端的方向代价平均值，再乘水平边长。{@link FastMarchingSolver}
+ * 在八邻接网格上用这些边代价运行最短路传播；该网格解是方向代价模型的离散近似，
+ * 不等同于连续空间测地线的精确解。</p>
+ *
+ * <p>软障碍通过势值增加代价。硬禁行点和边由 {@link #isPassable(int, int)} 与
+ * {@link #blocksEdge(int, int, int, int)} 单独表达，求解器不会把它们当作高代价路线。</p>
+ *
+ * <h2>方向代价</h2>
  * <pre>
- * c(x, θ̂) = 1 + λ_grade·(∇h(x)·θ̂)² + λ_obs·V(x)
+ * c(x, d) = (1 + λ_grade·(∇h(x)·d)² + λ_obs·max(0, V(x))) · S(x)
  * </pre>
  * <ul>
- *   <li>{@code 1} —— 基础代价，等于 1 单位长度</li>
- *   <li>{@code ∇h·θ̂} —— <b>沿该方向</b>的地形坡度（点积，不是梯度模长）</li>
- *   <li>{@code V(x)} —— 障碍势</li>
+ *   <li>{@code d} 是单位水平行进方向；坡度惩罚取方向分量，不取梯度模长；</li>
+ *   <li>{@code V(x)} 是软障碍势，负值不提供通行优惠；</li>
+ *   <li>{@code S(x)} 是可选的位置倍率，未提供时为 {@code 1}。</li>
  * </ul>
- *
- * <h2>为什么这个写法能根治锯齿</h2>
- * <p>旧实现的坡度罚是<b>按步收</b>而基础代价<b>按长度收</b>：同样爬 1 格，
- * 正交步总代价 8008.5、对角步 210.9 —— <b>38 倍不对称</b>（2026-11-07 用线上
- * 47 个默认值复算）。结果是「南北向直、对角线不走」的 ±8 幅锯齿，
- * 而且是<b>全局唯一最优解</b>，不是 tie-break 问题。</p>
- *
- * <p>这里坡度乘的是<b>方向分量</b>而不是「步数」，且整个代价按弧长积分，所以
- * 正交步与对角步的坡度罚天然一致 —— 那个 38 倍的不对称在这个形式里**不存在**。</p>
- *
- * <h2>与参数化无关</h2>
- * <p>{@code c} 只吃位置与单位方向，不知道曲线是怎么参数化的 ⇒ 这是 Finsler 度量
- * ⇒ 测地线有确定解，可以用 Eikonal 类方法精确求解（不需要初值、不会掉局部极小）。</p>
  *
  * <h2>两个权重</h2>
  * <ul>
- *   <li>{@code gradeWeight} 越大越不愿意爬坡（平原上会绕着缓坡走）</li>
- *   <li>{@code obstacleWeight} 越大越远离障碍（等价于加宽安全距离）</li>
+ *   <li>{@code gradeWeight} 越大越倾向避开方向坡度较大的路段；平方项对上坡与下坡对称计罚；</li>
+ *   <li>{@code obstacleWeight} 越大越不愿经过正势值区域，但不会改变硬净空边界。</li>
  * </ul>
- * <p>两者都是软约束。硬约束（一定不能穿结构）由 {@code band} 层的投影负责
- * <b>（2026-11-14 起真的做了：{@code ElasticBandSolver.smooth(input, BlockedCheck)}，
- * 接收本类 {@code isPassable} 的适配端口；此前这句话是空头承诺，审计缺陷 B）</b>，
- * 不在度量里叠加 —— 把一个硬约束写成「很大的软代价」是旧实现
- * {@code PROTECTED_GAP} 缺 fail-safe 的成因。</p>
+ * <p>权重控制软代价，不替代硬禁行点和边。硬约束由本类的可通行查询及求解器的边检查处理；
+ * 路线后续的平滑与施工验收还会按各自输入执行约束检查。</p>
  *
  * @see FastMarchingSolver
  * @see TerrainField
@@ -68,8 +63,8 @@ public final class FinslerMetric {
         boolean blocks(int x0, int z0, int x1, int z1);
     }
 
-    /** 地形与障碍权重共同定义有向移动代价，不能将缺省障碍误作已验证无障碍。
- *
+    /** 地形与障碍权重共同定义方向代价，障碍势和硬禁行仍由调用方提供。
+     *
      * @param terrain        地形场
      * @param obstacles      障碍势场（可用 {@link ObstacleField#NONE}）
      * @param gradeWeight    坡罚权重（&gt;= 0）
@@ -101,7 +96,7 @@ public final class FinslerMetric {
     public TerrainField terrain() { return terrain; }
 
     /**
-     * 各向异性代价：沿方向 {@code (dirX, dirZ)} 走单位长度的相对代价。
+     * 方向代价：沿 {@code (dirX, dirZ)} 走单位长度的相对代价。
      *
      * @return 正代价（启用优惠时允许小于 1）；方向为零向量时返回 1
      */
@@ -111,17 +106,36 @@ public final class FinslerMetric {
         double ux = dirX / len;
         double uz = dirZ / len;
         double[] g = terrain.gradient(x, z);
-        double along = g[0] * ux + g[1] * uz;      // 沿方向的坡度
-        return (1.0 + gradeWeight * along * along + obstacleCost(x, z)) * scaleAt(x, z);
+        double along = g[0] * ux + g[1] * uz;
+        return Math.max(1e-9, (1.0 + gradeWeight * along * along + obstacleCost(x, z))
+                * Math.max(1e-9, scaleAt(x, z)));
     }
 
-    /** FMM 同时需要两轴，不重复读取坡度、障碍势与优惠走廊。 */
-    void writeAxialCosts(int x, int z, int step, int index, double[] costX, double[] costZ) {
+    /** 两端方向代价取均值，沿实际边长计算离散路线代价。 */
+    public double edgeCost(int x0, int z0, int x1, int z1) {
+        double dx = (double) x1 - x0, dz = (double) z1 - z0;
+        double length = Math.hypot(dx, dz);
+        if (length < 1e-12) return 0.0;
+        double from = cost(x0, z0, dx, dz);
+        double to = cost(x1, z1, dx, dz);
+        return length * (from + to) * 0.5;
+    }
+
+    /** 将方向代价写为二次型系数，供八邻格传播按需计算任意边方向。 */
+    void writeDirectionalCosts(int x, int z, int index, double[] costXX, double[] costZZ, double[] costXZ) {
         double[] g = terrain.gradient(x, z);
-        double obstacle = obstacleCost(x, z), scale = scaleAt(x, z);
-        // 保留旧计算顺序：先算单位代价，再乘格距；避免改变平局和回溯选线。
-        costX[index] = Math.max(1e-9, step * ((1.0 + gradeWeight * g[0] * g[0] + obstacle) * scale));
-        costZ[index] = Math.max(1e-9, step * ((1.0 + gradeWeight * g[1] * g[1] + obstacle) * scale));
+        double scale = Math.max(1e-9, scaleAt(x, z));
+        double base = (1.0 + obstacleCost(x, z)) * scale;
+        double grade = gradeWeight * scale;
+        costXX[index] = Math.max(1e-9, base + grade * g[0] * g[0]);
+        costZZ[index] = Math.max(1e-9, base + grade * g[1] * g[1]);
+        costXZ[index] = grade * g[0] * g[1];
+    }
+
+    static double directionalCost(double ux, double uz, int index,
+                                  double[] costXX, double[] costZZ, double[] costXZ) {
+        return costXX[index] * ux * ux + costZZ[index] * uz * uz
+                + 2.0 * costXZ[index] * ux * uz;
     }
 
     private double obstacleCost(int x, int z) {
@@ -132,18 +146,7 @@ public final class FinslerMetric {
         return costScale == null ? 1.0 : costScale.at(x, z);
     }
 
-    /**
-     * 各向同性代价：用梯度模长代替方向分量。
-     *
-     * <h2>什么时候用它</h2>
-     * <p>完整的各向异性快速行进（每个方向一个 upwind stencil）实现复杂，
-     * 而且在强各向异性下有数值不稳定的已知问题。第一版先用各向同性版本：
-     * 它仍然保留「坡度越大越贵」「障碍附近越贵」两条真实约束，只是不区分
-     * 朝上坡还是下坡。方向性的精确约束留给 {@code band} 层。</p>
-     *
-     * <p>这是<b>有意的取舍</b>，不是遗漏 —— 各向异性求解器在 V2 里替换本方法即可，
-     * 接口不变。</p>
-     */
+    /** 各向同性基线代价，用于测试对照；生产传播使用方向边代价。 */
     public double isotropicCost(int x, int z) {
         double[] g = terrain.gradient(x, z);
         double slope2 = g[0] * g[0] + g[1] * g[1];

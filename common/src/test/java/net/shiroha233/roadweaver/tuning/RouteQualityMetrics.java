@@ -1,4 +1,4 @@
-/* 文件职责：从原始路径计算离线质量指标（贴地度/突兀度/涉水/回头弯/直线效率）。 */
+/* 文件职责：对原始路线做离线后验评价，不参与寻路和施工判定。 */
 package net.shiroha233.roadweaver.tuning;
 
 import net.minecraft.core.BlockPos;
@@ -6,15 +6,15 @@ import net.minecraft.core.BlockPos;
 import java.util.List;
 
 /**
- * 一条原始路径（势场法 {@code findRawPath} 的输出）相对合成地形的质量画像。
+ * 不同寻路器 {@code findRawPath} 输出的原始路线相对同一地形的质量画像。
  *
- * <p>五项核心指标对应调参主指标：
+ * <p>五项核心指标用于横向观察路线质量，不构成搜索目标或通过条件：
  * <ul>
  *   <li>贴地度 → {@link #avgGrade} / {@link #maxGrade}（越小越平顺）；</li>
  *   <li>突兀度 → {@link #steepEdgeCount}（陡坡段数）+ {@link #sharpTurnCount}（急转弯数）；</li>
  *   <li>涉水不当 → {@link #waterNodeCount}（路径上落入水柱的节点数）；</li>
  *   <li>回头弯 → {@link #hairpinCount}（方向反转 &gt;150° 的拐点）；</li>
- *   <li>直线效率 → {@link #straightness}（直线距离/路径长度，越接近 1 越好，硬约束）。</li>
+ *   <li>直线效率 → {@link #straightness}（直线距离/路径长度，越接近 1 越直接）。</li>
  * </ul>
  *
  * <p>全部为纯函数：同一路径 + 同一地形必然得到同一结果。
@@ -25,6 +25,7 @@ public final class RouteQualityMetrics {
     public final double pathLength;
     public final double straightLine;
     public final double straightness;
+    /** 历史字段名；实际累计每段的绝对高差，不区分上坡与下坡。 */
     public final double totalClimb;
     public final double avgGrade;
     public final double maxGrade;

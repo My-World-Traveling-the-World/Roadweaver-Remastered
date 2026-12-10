@@ -120,7 +120,7 @@ public final class RouteWorldRenderer {
             return;
         }
 
-        // ★ 任务 B（2026-09-26）：**双 pass 渲染**，让地下的点与线能透视看到。
+        // **双 pass 渲染**，让地下的点与线能透视看到。
         //
         //   用户反馈：「如果点还有线进了地下还是看不到的啊。能做成可以透视的么」
         //   根因：RenderType.lines() 开着深度测试 ⇒ 地下的线被地表挡住。
@@ -171,7 +171,7 @@ public final class RouteWorldRenderer {
     }
 
     /**
-     * 这一段是否**低于地表**（★ 2026-09-26 修 W-12/I-7）。
+     * 这一段是否**低于地表**。
      *
      * <p>穿透层的意义是"让被地面挡住的部分可见"—— 所以只有**真的在地下**
      * 的段才需要进穿透层。地上的段在 pass 2 已经画过，再进穿透层只会：
@@ -347,7 +347,7 @@ public final class RouteWorldRenderer {
      * 且远处会被地形遮挡关系搞乱。用世界内的线段画数字，
      * 天然跟随深度、跟随缩放、跟随遮挡，观感一致。</p>
      *
-     * <h2>★ 审计 R3-P2-14：上限改为「按距离取最近的 20 个」</h2>
+     * <h2>上限改为「按距离取最近的 20 个」</h2>
      * 原实现是 {@code Math.min(n, 20)} —— **按索引取前 20 个**，
      * 所以第 21 个控制点之后**永远没有编号**，玩家没法口头指认
      * 「第 25 个点往左挪」。
@@ -378,7 +378,7 @@ public final class RouteWorldRenderer {
     }
 
     /**
-     * 决定要标哪些点的编号（★ 审计 R3-P2-14）。
+     * 决定要标哪些点的编号。
      *
      * <p>点数不超过 {@value #MAX_LABELS} 时全部返回（保持原有顺序）；
      * 否则按到相机的距离取最近的 {@value #MAX_LABELS} 个
@@ -449,13 +449,13 @@ public final class RouteWorldRenderer {
         }
     }
 
-    /** 最多标多少个控制点序号（★ 审计 R3-P2-14）。 */
+    /** 最多标多少个控制点序号。 */
     private static final int MAX_LABELS = 20;
 
     /** 用七段线段画一个正整数（十进制逐位）。 */
     private static void drawNumber(VertexConsumer vc, Matrix4f m,
                                    double x, double y, double z, int value) {
-        // ★ 审计 R3-P3-6：不再每次 new ArrayList + Collections.reverse。
+        // 不再每次 new ArrayList + Collections.reverse。
         // 数字最多 4 位（控制点数量上限远小于 10000），用栈上的定长数组
         // 逆序写入即可 —— 这个方法每帧会对每个标号调用一次。
         int v = Math.max(0, value);
@@ -528,7 +528,7 @@ public final class RouteWorldRenderer {
     }
 
     /**
-     * 取类型颜色（★ 审计 R3-P3-6：改为静态常量表，不再每次 new float[4]）。
+     * 取类型颜色。
      *
      * <p>原先每帧对每个控制点都 new 一个 float[4] —— 一条 100 点的路线
      * 每秒就要分配 6000 个短命数组。{@link RouteKind} 只有三个取值，

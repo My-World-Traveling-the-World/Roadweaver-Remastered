@@ -8,8 +8,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -24,10 +22,6 @@ public final class RegressionRegistrationTest {
             "net", "shiroha233", "roadweaver", "RoadJUnitRegressionSuite.java");
 
     private static final Path TEST_ROOT = Paths.get("src", "test", "java");
-
-    /** 匹配 selectClass("全限定名") —— 允许换行与缩进。 */
-    private static final Pattern SELECT_CLASS = Pattern.compile(
-            "selectClass\\(\\s*\"([^\"]+)\"", Pattern.DOTALL);
 
     private static final java.util.Set<String> TEST_ANNOTATIONS = java.util.Set.of(
             "Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate");
@@ -46,8 +40,21 @@ public final class RegressionRegistrationTest {
 
     private static java.util.Set<String> registered() throws IOException {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
-        Matcher m = SELECT_CLASS.matcher(Files.readString(SUITE, StandardCharsets.UTF_8));
-        while (m.find()) out.add(m.group(1));
+        var compiler = java.util.Objects.requireNonNull(javax.tools.ToolProvider.getSystemJavaCompiler());
+        try (var manager = compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
+            var task = (com.sun.source.util.JavacTask) compiler.getTask(null, manager, null,
+                    List.of("-proc:none"), null, manager.getJavaFileObjects(SUITE));
+            for (var unit : task.parse()) new com.sun.source.util.TreeScanner<Void, Void>() {
+                @Override public Void visitMethodInvocation(com.sun.source.tree.MethodInvocationTree call, Void unused) {
+                    if ((call.getMethodSelect().toString().equals("DiscoverySelectors.selectClass")
+                            || call.getMethodSelect().toString().equals("org.junit.platform.engine.discovery.DiscoverySelectors.selectClass"))
+                            && call.getArguments().size() == 1
+                            && call.getArguments().getFirst() instanceof com.sun.source.tree.LiteralTree literal
+                            && literal.getValue() instanceof String name) out.add(name);
+                    return super.visitMethodInvocation(call, unused);
+                }
+            }.scan(unit, null);
+        }
         return out;
     }
 
@@ -58,6 +65,7 @@ public final class RegressionRegistrationTest {
                 "回归套件只登记了 " + registered.size() + " 个类，清单可能被清空了");
 
         List<String> missing = new ArrayList<>();
+        var selfTests = SelfTestRunnerTest.registeredClasses();
         var compiler = javax.tools.ToolProvider.getSystemJavaCompiler();
         org.junit.jupiter.api.Assertions.assertNotNull(compiler, "登记守卫需要JDK");
         try (var files = Files.walk(TEST_ROOT);
@@ -69,8 +77,13 @@ public final class RegressionRegistrationTest {
                 for (var declaration : unit.getTypeDecls()) {
                     if (!(declaration instanceof com.sun.source.tree.ClassTree type)) continue;
                     boolean[] hasTests = {false};
+                    boolean[] hasMain = {false};
                     new com.sun.source.util.TreeScanner<Void, Void>() {
                         @Override public Void visitMethod(com.sun.source.tree.MethodTree node, Void ignored) {
+                            if (node.getName().contentEquals("main") && node.getModifiers().getFlags()
+                                    .contains(javax.lang.model.element.Modifier.STATIC)
+                                    && node.getParameters().size() == 1
+                                    && node.getParameters().getFirst().getType().toString().equals("String[]")) hasMain[0] = true;
                             for (var annotation : node.getModifiers().getAnnotations()) {
                                 String name = annotation.getAnnotationType().toString();
                                 if (TEST_ANNOTATIONS.contains(name.substring(name.lastIndexOf('.') + 1))) hasTests[0] = true;
@@ -80,6 +93,8 @@ public final class RegressionRegistrationTest {
                     }.scan(type, null);
                     String name = unit.getPackageName() + "." + type.getSimpleName();
                     if (hasTests[0] && !registered.contains(name)) missing.add(name);
+                    if (!hasTests[0] && hasMain[0] && type.getSimpleName().toString().endsWith("Test")
+                            && !selfTests.contains(name)) missing.add(name + " 缺少自测登记");
                 }
             }
         }

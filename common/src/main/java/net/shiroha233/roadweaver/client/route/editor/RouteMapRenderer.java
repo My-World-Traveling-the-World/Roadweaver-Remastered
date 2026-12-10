@@ -421,7 +421,7 @@ public final class RouteMapRenderer {
                 hudOn ? "HUD 开" : "HUD 关",
                 hudOn ? "roadweaver.route.btn.hud_on" : "roadweaver.route.btn.hud_off",
                 hudOn ? 0xFF66FF88 : 0xFF888888, true);
-        // ★ 任务 A（2026-09-26 修订）：端点标记开关**已移到地图底部 Dock 的独立按钮** ——
+        // 端点标记开关**已移到地图底部 Dock 的独立按钮** ——
         //   用户明确「这里下方不是有一排按钮么加个格外的按钮就行，不用绑定键盘了」，
         //   所以手绘工具条上**不再**重复放这个按钮（避免同一开关多个入口）。
         // ★ UX-5：只有存在"有失败区块"的路线时才出现「重试」按钮 ——
@@ -453,7 +453,7 @@ public final class RouteMapRenderer {
         }
     }
 
-    /** 画一个工具条按钮并返回下一个按钮的左边界（★ 审计 R3-P2-8）。 */
+    /** 画一个工具条按钮并返回下一个按钮的左边界。 */
     private static int drawToolButton(GuiGraphics g, net.minecraft.client.gui.Font font,
                                       int x, int y, int width, int height,
                                       String fallback, String key, int color, boolean enabled) {
@@ -473,7 +473,7 @@ public final class RouteMapRenderer {
     }
 
     /**
-     * 「新建路线」按钮的屏幕矩形（★ 审计 R3-P2-8）。返回 {x1,y1,x2,y2}。
+     * 「新建路线」按钮的屏幕矩形。返回 {x1,y1,x2,y2}。
      */
     public static int[] newButtonBounds(int x, int y, int width, int height) {
         int bx = x + RouteKind.values().length * (width + 4) + 12
@@ -481,14 +481,14 @@ public final class RouteMapRenderer {
         return new int[]{bx, y, bx + width + 18, y + height};
     }
 
-    /** 「删除路线」按钮的屏幕矩形（★ 审计 R3-P2-8）。 */
+    /** 「删除路线」按钮的屏幕矩形。 */
     public static int[] deleteButtonBounds(int x, int y, int width, int height) {
         int[] n = newButtonBounds(x, y, width, height);
         int bx = n[2] + 4;
         return new int[]{bx, y, bx + width + 18, y + height};
     }
 
-    /** 「重新编辑」按钮的屏幕矩形（★ 审计 R3-P2-8）。 */
+    /** 「重新编辑」按钮的屏幕矩形。 */
     public static int[] reopenButtonBounds(int x, int y, int width, int height) {
         int[] d = deleteButtonBounds(x, y, width, height);
         int bx = d[2] + 4;
@@ -496,7 +496,7 @@ public final class RouteMapRenderer {
     }
 
     /**
-     * 「HUD 开关」按钮的屏幕矩形（★ 用户 2026-09-25 要求）。
+     * 「HUD 开关」按钮的屏幕矩形。
      *
      * <p>位置紧跟在「↺ 重新编辑」右边 —— 与 {@code renderToolbar} 里
      * {@code drawToolButton} 的调用顺序一致，改一处必须改另一处。</p>
@@ -609,7 +609,7 @@ public final class RouteMapRenderer {
     }
 
     /**
-     * 世界内编辑模式的 HUD（★ 2026-09-25 改为**左侧竖排**，可用按键/按钮开关）。
+     * 世界内编辑模式的 HUD。
      *
      * <h2>用户要求</h2>
      * <blockquote>
@@ -713,7 +713,7 @@ public final class RouteMapRenderer {
                     : (progress.failed() > 0 ? 0xFFFFAA33 : 0xFFFFEE88));
         }
 
-        // ── ③ 保存失败（审计 R3-P2-15）──
+        // ── ③ 保存失败──
         if (session.isSaveFailed()) {
             lines.add(RouteText.get("roadweaver.route.hud.save_failed",
                     "⚠ 保存失败，正在重试（请检查磁盘空间 / 文件是否被占用）"));
@@ -726,7 +726,7 @@ public final class RouteMapRenderer {
         // 这个过程可能持续十几秒到几分钟，**必须让玩家看到在干什么**，
         // 否则会以为游戏卡死。同时若有未探索区块要明确警告（会更慢）。
         if (route != null && srvLevel != null) {
-            // ★ 2026-09-26 修 I-12：优先模式明示（原先只有日志，玩家在 UI 上看不到）。
+            // 优先模式明示（原先只有日志，玩家在 UI 上看不到）。
             //
             //   背景：0.8.397 起「手绘施工优先」会为玩家的路线**豁免让路暂停**，
             //   但玩家毫无察觉；超限恢复后台时更不知道为什么突然变慢。

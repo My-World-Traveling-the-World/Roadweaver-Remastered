@@ -29,7 +29,7 @@ public final class CostModel {
     /**
      * 代价参数。
      *
-     * <p><b>默认值（2026-11-14 修正，审计 NEW-7）</b>：{@code cutWeight=0.7}、
+     * <p><b>默认值</b>：{@code cutWeight=0.7}、
      * {@code fillWeight=1.0} —— <b>填方严格比挖方贵</b>，也就是 prefer-cut。</p>
      *
      * <p>原来这里是 {@code (1.0, 0.7)}，即填方比挖方便宜 30%，语义正好写反了：

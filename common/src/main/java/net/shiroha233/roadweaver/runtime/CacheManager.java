@@ -1,6 +1,5 @@
 /* 文件职责：统一管理服务端、维度与地形采样相关缓存的生命周期。 */
 package net.shiroha233.roadweaver.runtime;
-import net.shiroha233.roadweaver.pathlogic.grade.RuntimeBridgeRegistry;
 
 import net.minecraft.world.level.Level;
 import net.shiroha233.roadweaver.planning.PlanningBoundsOps;
@@ -60,7 +59,6 @@ public final class CacheManager {
         TerrainSamplingSessions.clearAll();
 
         RoadTunnelBuilder.clearAll();
-        RuntimeBridgeRegistry.clearRuntimeBridges();
         HugeTreeReservation.clearAll();
         StructureFileStorage.resetSnapshotCache();
         LOGGER.debug("CacheManager: 缓存已初始化");
@@ -69,7 +67,7 @@ public final class CacheManager {
     /**
      * Chunky 独占世界生成开始时，释放「可重建」的缓存，把内存与 CPU 让给 Chunky。
      *
-     * <p>背景（2026-09-12 真机事故）：Chunky 启动时堆已达 78%（6664/8500 MiB），
+     * <p>背景：Chunky 启动时堆已达 78%（6664/8500 MiB），
      * 4 分钟后贴顶并触发硬内存闸门，cps 由 300+ 衰减到 0.9，卡死 29 分钟后 OOM。
      * 此前 Chunky 期只做了「暂停计算」，但暂停不等于释放 —— 已算出的缓存仍常驻。</p>
      *
@@ -136,6 +134,7 @@ public final class CacheManager {
      * 服务端停止时清理所有缓存。
      */
     public static void onServerStopping(Iterable<ServerLevel> levels) {
+        net.shiroha233.roadweaver.route.RouteStorage.flushQueuedWrites();
         ServerLevel overworld = null;
         for (ServerLevel level : levels) {
             if (level != null && Level.OVERWORLD.equals(level.dimension())) {
@@ -175,7 +174,6 @@ public final class CacheManager {
         DecorationPlanner.clearPlacedLamps();
         RoadWorldgenPlanCache.clearAll();
         RoadTunnelBuilder.clearAll();
-        RuntimeBridgeRegistry.clearRuntimeBridges();
         HugeTreeReservation.clearAll();
 
         RoadsideStructureRegistry.clearCache();
@@ -215,7 +213,6 @@ public final class CacheManager {
         RoadTunnelBuilder.clearForLevel(level);
         HugeTreeReservation.clearForLevel(level);
         if (!Level.OVERWORLD.equals(level.dimension())) return;
-        RuntimeBridgeRegistry.clearRuntimeBridges();
 
         try {
             SignTextService.flushPersistentFallback(level);

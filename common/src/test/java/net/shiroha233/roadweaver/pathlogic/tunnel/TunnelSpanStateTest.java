@@ -10,6 +10,23 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TunnelSpanStateTest {
     @Test
+    void clippedTunnelSpanRecognizesTheLanternStationsUsedByConstruction() {
+        var centers = java.util.stream.IntStream.range(0, 25)
+                .mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+        var segments = centers.stream().map(center -> new RoadSegmentPlacement(center, List.of(center))).toList();
+        var road = new RoadData(3, 0, List.of(), List.of(), segments, List.of(),
+                centers.stream().map(BlockPos::getY).toList(), 1, 2);
+        var state = new SpanState();
+        state.prepareLanterns(road, centers, road.targetY().stream().mapToInt(Integer::intValue).toArray(),
+                new Span(5, 23), 2);
+        var lantern = net.minecraft.world.level.block.Blocks.LANTERN.defaultBlockState();
+        assertTrue(PortalSafetyRules.isOwnedTunnelLantern(lantern, centers.get(10).above(2), state.plannedLanterns),
+                "施工按全路站号挂灯，裁切后的跨度仍须识别原灯位");
+        assertTrue(PortalSafetyRules.isOwnedTunnelLantern(lantern, centers.get(20).above(2), state.plannedLanterns));
+        assertFalse(PortalSafetyRules.isOwnedTunnelLantern(lantern, centers.get(5).above(2), state.plannedLanterns));
+    }
+
+    @Test
     void aChangedProfileOrClearanceGetsItsOwnLanternPreparationAndDomeHeight() {
         var center = new BlockPos(0, 64, 0);
         var road = new RoadData(3, 0, List.of(), List.of(),

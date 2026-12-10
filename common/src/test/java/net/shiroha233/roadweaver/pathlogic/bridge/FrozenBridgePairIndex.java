@@ -1,4 +1,5 @@
 /* 文件职责：用静态包围盒层次树筛选桥对，查询输出仍按原桥序。 */
+/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import java.util.ArrayList;

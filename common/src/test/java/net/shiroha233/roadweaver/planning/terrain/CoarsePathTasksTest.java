@@ -353,7 +353,29 @@ class CoarsePathTasksTest {
                 ignored -> fail("本例没有超时"));
         assertEquals(Map.of("sibling", PATH), batch.finished());
         assertTrue(batch.timedOut().isEmpty());
+        assertEquals(Set.of("first"), batch.failed());
         assertFalse(sibling.isCancelled());
+    }
+
+    @Test void ordinarySearchFailureRestoresItsAcceptedCheckpoint() {
+        var edge = new StructureConnection(PATH.getFirst(), PATH.getLast());
+        var failure = CompletableFuture.<RouteProfileTendency.Draft<RawPathSearch.Draft>>failedFuture(
+                new IllegalStateException("optional coarse retry failed"));
+        var batch = CoarsePathTasks.collect(Map.of(edge, failure), 180_000L, true, false, ignored -> {});
+        var checkpoint = new CoarseCorridorPlanningAdapter.DraftCheckpoint();
+        var draft = new RawPathSearch.Draft(PATH, 6.0D);
+        checkpoint.offer(draft, RouteProfileTendency.Tendency.TUNNEL_FIRST);
+        var paths = new LinkedHashMap<StructureConnection, List<BlockPos>>();
+        var drafts = new LinkedHashMap<StructureConnection, RawPathSearch.Draft>();
+        var tendencies = new LinkedHashMap<StructureConnection, RouteProfileTendency.Tendency>();
+
+        CoarseCorridorPlanningAdapter.restoreFailedDrafts(paths, drafts, tendencies, batch.failed(),
+                Map.of(edge, checkpoint));
+
+        assertEquals(Set.of(edge), batch.failed());
+        assertEquals(Map.of(edge, PATH), paths);
+        assertSame(draft, drafts.get(edge));
+        assertEquals(Map.of(edge, RouteProfileTendency.Tendency.TUNNEL_FIRST), tendencies);
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})

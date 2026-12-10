@@ -102,6 +102,16 @@ public final class RoadPlanConsistencyService {
                                      PathTerrainField terrain,
                                      StreamsReflowingCompat.SamplingSession streams,
                                      int bridgeMinWaterDepth) {
+        return reconcile(level, road, cache, terrain, streams, bridgeMinWaterDepth, null);
+    }
+
+    public static RoadData reconcile(ServerLevel level,
+                                     RoadData road,
+                                     TerrainSamplingCache cache,
+                                     PathTerrainField terrain,
+                                     StreamsReflowingCompat.SamplingSession streams,
+                                     int bridgeMinWaterDepth,
+                                     PathSpanExtractor.ReuseCache spanExtractionCache) {
         if (level == null || road == null || cache == null
                 || road.roadSegmentList() == null
                 || road.targetY() == null
@@ -113,12 +123,13 @@ public final class RoadPlanConsistencyService {
         }
 
         List<RoadSpan> physical = PathSpanExtractor.extractSpans(
-                road.roadSegmentList(), level, cache, terrain, streams, bridgeMinWaterDepth);
+                road.roadSegmentList(), level, cache, terrain, streams, bridgeMinWaterDepth,
+                spanExtractionCache);
         physical = PathSpanExtractor.refineTunnelSpans(
                 physical, road.roadSegmentList(), road.targetY(), level, cache);
         physical = FillBridgeExtender.refineFinalFillBridgeSpans(
                 physical, road.roadSegmentList(), road.targetY(), level, cache);
-        return mergeRecomputedSpans(road, physical);
+        return RoadDataValidator.repairFinalHeightSteps(mergeRecomputedSpans(road, physical), level, cache);
     }
 
     static RoadData mergeRecomputedSpans(RoadData road, List<RoadSpan> physical) {
@@ -135,7 +146,8 @@ public final class RoadPlanConsistencyService {
                         || span.type() == SpanType.TUNNEL_JUNCTION
                         || span.type() == SpanType.BRIDGE
                         || span.type() == SpanType.ROAD_CROSSING
-                        || keepsHalfOpenSpan(road, span, stationIndex)) {
+                        || span.type() == SpanType.CULVERT
+                        || span.type() == SpanType.TUNNEL) {
                     metadata.add(span);
                 }
             }
@@ -150,15 +162,10 @@ public final class RoadPlanConsistencyService {
             // 同类跨度只要与已保留跨度重叠就视为重复，完全分离时才作为新增跨度。
 
             boolean physicalType = span.type() == SpanType.BRIDGE
-                    || span.type() == SpanType.ROAD_CROSSING;
+                    || span.type() == SpanType.ROAD_CROSSING
+                    || span.type() == SpanType.CULVERT || span.type() == SpanType.TUNNEL;
             if (physicalType) {
-                // 0.9.039（R3）：端点已经不在站序列里的 BRIDGE/ROAD_CROSSING 是**陈旧跨度** ——
-                // 合并/改道重建过 centerline 之后，旧 spans() 里的 start/end 再也对不上任何一站。
-                // 下面那段 `overlaps()` 只要任一端点解析不到就直接 return false，于是这种跨度
-                // 每一轮都被当成「真新增」追加回来，同一个过水点越积越多（真机实测同一条路
-                // 2123..2249 与 2214..2317 并存）。而 normalizeTunnelSpans 对解析不到端点的
-                // BRIDGE 也只做 passthrough、不参与合并 ⇒ 后续任何归一都清不掉它。
-                // 正确做法是在追加这一步就丢弃：端点解析不到 ⇒ 该跨度描述的是已经不存在的站点。
+                // 改线后失去端点的旧物理跨度已经失效，不能再次追加到新站序。
                 boolean startKnown = stationIndex.find(span.start()) != null;
                 boolean endKnown = stationIndex.find(span.end()) != null;
                 if (!startKnown || !endKnown) {
@@ -184,19 +191,7 @@ public final class RoadPlanConsistencyService {
             }
             if (!duplicate) merged.add(span);
         }
-        // 0.9.039（R3）：上面这段追加循环的 `overlaps()` 只要**任一**端点解析不到站点就
-        // `return false`（见本类 `overlaps`），于是陈旧跨度会被当成「真新增」放行 ——
-        // 同一个过水点又留下第二段 BRIDGE。建造期 `RoadSpanProfileOps.applyCrossingProfiles` 按 ranges
-        // 顺序逐段插值、后写覆盖前写，游戏里就是「甲板一块块错开的双层桥」。
-        //
-        // 追加之后再做最后一次 physical 归一。**实际行为**（勿按名字想象）：
-        // ① 只把 TUNNEL 与 BRIDGE 拿去合并，ROAD_CROSSING 一律 passthrough（从不合并）；
-        // ② 对已经是单条、且与隧道无重叠的跨度是恒等；
-        // ③ 但会做三件注释里不再声称"恒等"的事 —— 相邻(1站)合并、
-        //    把与 TUNNEL 重叠的 BRIDGE 裁短或整段丢弃、以及把 BRIDGE 挪到列表末尾
-        //    （passthrough 先入、再 TUNNEL、再 BRIDGE），而顺序会影响
-        //    RoadSpanProfileOps.applyCrossingProfiles 的"后写覆盖前写"。
-        // 本次跨度归一沿用输入高程，方法末尾再局部修复普通路面异常台阶。
+        // 合并同类桥隧并消解隧道、涵洞与桥面重叠，高程交由持有地形样本的调用方修复。
         int spanCountBeforeFinalNormalize = merged.size();
         merged = new ArrayList<>(SpanConflictResolver.resolvePhysicalSpanOverlaps(merged, centers));
         if (merged.size() != spanCountBeforeFinalNormalize) {
@@ -215,18 +210,7 @@ public final class RoadPlanConsistencyService {
                 road.roadSegmentList(), merged, road.targetY(),
                 road.ownerA2dKey(), road.ownerB2dKey());
         reconciled = RoadDataValidator.normalizeDuplicateJunctions(reconciled);
-        return RoadDataValidator.repairFinalHeightSteps(reconciled);
-    }
-
-    private static boolean keepsHalfOpenSpan(RoadData road, RoadSpan span, RoadSpanStationIndex index) {
-        if (span.type() != SpanType.TUNNEL) return false;
-        var first = index.find(span.start());
-        var last = index.find(span.end());
-        if (first == null || last == null) return false;
-        for (int i = Math.min(first, last); i <= Math.max(first, last); i++) {
-            if (road.roadSegmentList().get(i).openTunnelSide() != 0) return true;
-        }
-        return false;
+        return reconciled;
     }
 
     /** 检查各站点是否具备实际施工足迹。 */

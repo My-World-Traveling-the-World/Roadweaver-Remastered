@@ -540,7 +540,7 @@ public final class PreparedStartResolver {
     }
 
     /**
-     * 0.9.010：prepared-start 命中诊断。**默认关闭**，用 {@code -Droadweaver.preparedStartDiag=true} 打开。
+     * prepared-start 命中诊断。**默认关闭**，用 {@code -Droadweaver.preparedStartDiag=true} 打开。
      *
      * <p>为什么默认关：旧实现只要 dimension/seed/chunkKey/source 四个稳定字段相同就计入"泄漏"，
      * 但同一 chunk 里本来就有多个不同 start、不同 structureSet 的 key ⇒ 大量误计（真机日志刷屏），
@@ -563,7 +563,7 @@ public final class PreparedStartResolver {
             if (cached.seed() != missKey.seed()) continue;
             if (cached.chunkKey() != missKey.chunkKey()) continue;
             if (cached.source() != missKey.source()) {
-                // 0.9.013：只差 source。原来这里直接 continue，于是这一类 miss 完全不可见 ——
+                // 只差 source。原来这里直接 continue，于是这一类 miss 完全不可见 ——
                 // 而真机那 0.1% 的命中率最可能就来自它。
                 sourceDiffers++;
                 continue;
@@ -599,18 +599,18 @@ public final class PreparedStartResolver {
     /** 每 64 次 miss 扫描一次缓存（控制开销）。 */
     static final long DIAG_PROBE_INTERVAL = 64L;
 
-    /** 诊断计数器（0.8.402，验证 Holder identity 假设）。 */
+    /** 诊断计数器。 */
     static final AtomicLong DIAG_PINNED_HITS = new AtomicLong();
     static final AtomicLong DIAG_MAIN_HITS = new AtomicLong();
     static final AtomicLong DIAG_MAIN_MISSES = new AtomicLong();
     static final AtomicLong DIAG_IDENTITY_LEAKS = new AtomicLong();
-    /** 0.9.010：prepared-start 诊断开关，默认关（纯诊断，误报只会污染日志）。 */
+    /** prepared-start 诊断开关，默认关（纯诊断，误报只会污染日志）。 */
     static final boolean PREPARED_START_DIAG =
             Boolean.getBoolean("roadweaver.preparedStartDiag");
-    /** 0.9.010：同 chunk 但 structureSet 不同（正常 miss）的累计数，与真泄漏分开计。 */
+    /** 同 chunk 但 structureSet 不同（正常 miss）的累计数，与真泄漏分开计。 */
     static final AtomicLong DIAG_SAME_CHUNK_MISSES = new AtomicLong();
     /**
-     * 0.9.013：同 (dim, seed, chunkKey) 但 **source 不同** 的累计数。
+     * 同 (dim, seed, chunkKey) 但 **source 不同** 的累计数。
      *
      * <p>为什么单列：原来的探针在 {@code cached.source() != missKey.source()} 时直接 continue，
      * 于是「只差 source」这一类 miss 完全不可见。真机一局 {@code size=7668 / hits=18 /
@@ -650,13 +650,13 @@ public final class PreparedStartResolver {
         StructureAvoidanceService.trimBounded(StructureAvoidanceCache.PREPARED_START_BOXES, StructureAvoidanceCache.PREPARED_START_ORDER, StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY);
         StructureAvoidanceService.LOGGER.info("【初始生成结束后精确结构缓存已压缩】 " + "RoadWeaver exact structure cache compacted after initial generation: before={} pinned={} after={} capacity={}",
                 before, pinned, StructureAvoidanceCache.PREPARED_START_BOXES.size(), StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY);
-        // ★ 2026-09-26：把"是否有重复解析"的实测一并打出来。
+        // 把"是否有重复解析"的实测一并打出来。
         //   WorkBuddy §6 的 O-1/O-2（加大缓存 / 持久化解析结果）只有在这条
         //   显示"淘汰数显著"时才值得做 —— 否则纯属改动红线却零收益。
         StructureAvoidanceService.LOGGER.info("【结构起点缓存命中与驱逐统计】 " + "RoadWeaver prepared-start cache stats: hits={} evictions={} capacity={} size={}",
                 StructureAvoidanceDiagnostics.PREPARED_CACHE_HITS.get(), StructureAvoidanceService.PREPARED_CACHE_EVICTIONS.get(),
                 StructureAvoidanceService.PREPARED_START_CACHE_CAPACITY, StructureAvoidanceCache.PREPARED_START_BOXES.size());
-        // ★ 0.8.402：同时输出诊断汇总（Holder identity 漏命中探测结果）。
+        // 同时输出诊断汇总（Holder identity 漏命中探测结果）。
         logPreparedStartDiagnostics();
     }
 

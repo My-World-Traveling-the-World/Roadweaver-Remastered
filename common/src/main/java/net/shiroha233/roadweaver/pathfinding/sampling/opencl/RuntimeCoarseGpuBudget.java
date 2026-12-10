@@ -52,12 +52,12 @@ public final class RuntimeCoarseGpuBudget {
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(25));
                 continue;
             }
-            // 0.8.344：RoadWeaver 地图界面打开时让路（地图优先）。
+            // RoadWeaver 地图界面打开时让路（地图优先）。
             // 真机取证：粗采样连续占满 GPU 25 分钟（nvidia-smi 100%），
             // 玩家开地图时两者抢同一块 GPU → 地图明显卡顿。
             // 仅靠提交间隔挡不住（187 万样本的区域分约 100 批 ≈ 150 秒持续占用），
             // 因此在源头上等待：地图一关立即恢复采样。
-            // 0.8.348：闸门由"仅地图"推广为"地图或任意 GUI"（背包/ESC/熔炉/工作台/设置）。
+            // 闸门由"仅地图"推广为"地图或任意 GUI"（背包/ESC/熔炉/工作台/设置）。
             // 真机取证（20260912 夜）：开背包/ESC 时玩家不移动、也不发服务端交互包，
             // INTERACTION_ACTIVE 与 RuntimePlayerActivity 都不亮，且当时预算**已经是**
             // budget=1/1 pressure=HIGH（节流已完全生效却仍卡），故必须走暂停而非再调预算。
@@ -86,7 +86,7 @@ public final class RuntimeCoarseGpuBudget {
             if (RuntimeLoadPolicy.isGameplayIdle()) {
                 minimum = gpuMinIntervalMs();
             } else if (RuntimeLoadPolicy.isGameplayForegroundProtected()) {
-                // 0.8.341：游玩**活跃**态（玩家移动/交互/巡航）的提交间隔闸。
+                // 游玩**活跃**态（玩家移动/交互/巡航）的提交间隔闸。
                 // 原来只有挂机态有闸；本版起游玩期也开放 GPU 粗采样，
                 // 若活跃态不设闸就会"背靠背连续提交"，比挂机态更抖。
                 // 活跃态玩家正在操作、对延迟更敏感，因此单独用更保守的键。
@@ -120,7 +120,7 @@ public final class RuntimeCoarseGpuBudget {
         }
     }
 
-    /** 0.8.341：游玩活跃态的提交间隔（与挂机态分开设键，活跃态通常更保守）。 */
+    /** 游玩活跃态的提交间隔（与挂机态分开设键，活跃态通常更保守）。 */
     private static long gpuActiveMinIntervalMs() {
         try {
             return ConfigService.get().performance().runtimeCoarseGpuActiveMinIntervalMs();
@@ -130,7 +130,7 @@ public final class RuntimeCoarseGpuBudget {
     }
 
     /**
-     * 0.8.344：是否在 RoadWeaver 地图打开时暂停 GPU 粗采样（默认开启）。
+     * 是否在 RoadWeaver 地图打开时暂停 GPU 粗采样（默认开启）。
      * 读不到配置时按 true 处理 —— 让路是更安全的一侧（宁可慢，不要卡）。
      */
     private static boolean mapOpenPauseEnabled() {
@@ -142,7 +142,7 @@ public final class RuntimeCoarseGpuBudget {
     }
 
     /**
-     * 0.8.348：是否在**任意客户端界面**（背包/ESC/熔炉/工作台/设置）打开时暂停 GPU 粗采样。
+     * 是否在**任意客户端界面**（背包/ESC/熔炉/工作台/设置）打开时暂停 GPU 粗采样。
      * 默认开启。读不到配置时按 true 处理。
      */
     private static boolean guiOpenPauseEnabled() {
@@ -154,9 +154,9 @@ public final class RuntimeCoarseGpuBudget {
     }
 
     /**
-     * 0.8.348：界面让路闸是否应暂停 —— **两个闸独立判定**。
+     * 界面让路闸是否应暂停 —— **两个闸独立判定**。
      *
-     * <p>地图闸（0.8.344）与 GUI 闸（0.8.348）各自可由用户单独关闭，
+     * <p>地图闸与 GUI 闸各自可由用户单独关闭，
      * 因此不能把两者 OR 成一个开关（那样关掉 GUI 闸仍会被地图闸拦住）。</p>
      */
     private static boolean shouldPauseForScreen() {
@@ -174,7 +174,7 @@ public final class RuntimeCoarseGpuBudget {
             return;
         }
         int hardwareMaximumValue = hardwareMaximum(runtime.deviceInfo());
-        // 四态状态机:
+        // 五态状态机:
         // STARTUP / CHUNKY_PREFLIGHT → 硬件上限(开满,不加间隔);
         // CHUNKY_RUNNING → 压到 runtimeCoarseMinThreads(默认 1),不与 Chunky 抢 GPU;
         // GAMEPLAY_ACTIVE → 前台保护,压到 runtimeCoarseMinThreads(默认 1);
@@ -238,7 +238,7 @@ public final class RuntimeCoarseGpuBudget {
         }
     }
 
-    /** 四态 · GAMEPLAY_IDLE 的 GPU 并发上限:runtimeCoarseMaxThreads(默认 2),0 = 旧自动逻辑。 */
+    /** 五态 · GAMEPLAY_IDLE 的 GPU 并发上限:runtimeCoarseMaxThreads(默认 2),0 = 旧自动逻辑。 */
     private static int applyIdleCap(int hardwareMaximumValue) {
         try {
             int idleCap = ConfigService.get().performance().runtimeCoarseMaxThreads();

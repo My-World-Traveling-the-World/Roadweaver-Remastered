@@ -263,6 +263,7 @@ public final class RoadQualityGameTests implements FabricGameTest {
         var config = new ModConfig();
         config.bridge().setClearHeight(4);
         config.roadAppearance().setForcedClearProtected(false);
+        config.roadAppearance().setBumpCutEnabled(false);
         level.setBlockAndUpdate(floor, Blocks.STONE.defaultBlockState());
         level.setBlockAndUpdate(natural, Blocks.STONE.defaultBlockState());
         level.setBlockAndUpdate(natural.above(4), Blocks.STONE.defaultBlockState());
@@ -275,6 +276,13 @@ public final class RoadQualityGameTests implements FabricGameTest {
         if (!AboveColumnClearer.clearTemplateBridgeHeadroom(level, List.of(natural), null, config)
                 || !level.isEmptyBlock(natural) || !level.getBlockState(natural.above(4)).is(Blocks.STONE)) {
             helper.fail("必需净空应清除，净空之外的土方应保留");
+        }
+        // 削平开关独立于保护块开关，开启后可以清理安全的自然凸起。
+        config.roadAppearance().setBumpCutEnabled(true);
+        if (!AboveColumnClearer.clearTemplateBridgeHeadroom(level, List.of(natural), null, config)
+                || !level.isEmptyBlock(natural.above(4))
+                || !level.getBlockState(protectedColumn.above(2)).is(Blocks.BEDROCK)) {
+            helper.fail("削平应遵守独立配置并保留保护块");
         }
         helper.succeed();
     }
@@ -842,7 +850,7 @@ public final class RoadQualityGameTests implements FabricGameTest {
         var inputs = new ConstructionStationWork.Inputs(road, 1, chunk, slice, config, true, road.roadType(),
                 road.width(), road.materials(), road.slabMaterials(), stations, frame.middlePositions(), ranges.isBridge(),
                 ranges.mergedRanges(), ranges.skipSegments(), ConstructionSpanMasks.of(road, config.bridgeRampSegments()),
-                false, false, null, null, geometry, profile[0], context, frame);
+                false, false, null, null, geometry, context, frame);
         var world = new WorldConstructionStationAccess(helper.getLevel(), helper.getLevel());
         var access = (ConstructionStationAccess) Proxy.newProxyInstance(ConstructionStationAccess.class.getClassLoader(),
                 new Class<?>[]{ConstructionStationAccess.class}, (proxy, method, args) ->

@@ -4,7 +4,9 @@ package net.shiroha233.roadweaver.architecture;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.util.JavacTask;
-import com.sun.source.util.TreeScanner;
+import com.sun.source.util.TreePath;
+import com.sun.source.util.TreePathScanner;
+import com.sun.source.util.Trees;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -41,12 +43,23 @@ final class ConfigStatusHonestyTest {
         var compiler = ToolProvider.getSystemJavaCompiler();
         assertNotNull(compiler, "配置守卫需要JDK");
         try (var files = compiler.getStandardFileManager(null, null, java.nio.charset.StandardCharsets.UTF_8)) {
-            var task = (JavacTask) compiler.getTask(null, files, null, List.of("-proc:none"), null,
+            var diagnostics = new javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>();
+            var task = (JavacTask) compiler.getTask(null, files, diagnostics,
+                    List.of("-proc:none", "-implicit:none", "-classpath", System.getProperty("java.class.path")), null,
                     files.getJavaFileObjectsFromPaths(paths));
-            for (var unit : task.parse()) new TreeScanner<Void, Void>() {
+            var units = new ArrayList<com.sun.source.tree.CompilationUnitTree>();
+            task.parse().forEach(units::add);
+            task.analyze();
+            var trees = Trees.instance(task);
+            for (var unit : units) new TreePathScanner<Void, Void>() {
                 @Override public Void visitMethodInvocation(MethodInvocationTree node, Void ignored) {
                     if (node.getMethodSelect() instanceof MemberSelectTree member) {
-                        called.add(member.getIdentifier().toString());
+                        // 按已解析方法的声明类型认领消费，无关对象的同名方法不计入配置。
+                        var method = trees.getElement(new TreePath(getCurrentPath(), member));
+                        if (method != null && method.getEnclosingElement().toString()
+                                .startsWith("net.shiroha233.roadweaver.config.")) {
+                            called.add(member.getIdentifier().toString());
+                        }
                     }
                     return super.visitMethodInvocation(node, ignored);
                 }
@@ -54,7 +67,10 @@ final class ConfigStatusHonestyTest {
         }
         // ModConfig给桥参数加前缀，显存上限在PerformanceConfig中换算为字节后消费。
         Map<String, String> forwarded = Map.of("deckClearance", "bridgeDeckClearance",
-                "pierWidth", "bridgePierWidth", "gpuBudgetHardCapMiB", "gpuBudgetHardCapBytes");
+                "pierWidth", "bridgePierWidth", "gpuBudgetHardCapMiB", "gpuBudgetHardCapBytes",
+                "maxLengthBlocks", "bridgeMaxLengthBlocks", "useBuoysInstead", "bridgeUseBuoysInstead",
+                "useBuoysWhenSkipped", "bridgeUseBuoysWhenSkipped", "rampSegments", "bridgeRampSegments",
+                "mergeGap", "bridgeMergeGap");
         assertTrue(ConfigKeyTable.all().size() > 100, "配置元数据意外为空");
         var missing = new ArrayList<String>();
         for (var key : ConfigKeyTable.all()) {

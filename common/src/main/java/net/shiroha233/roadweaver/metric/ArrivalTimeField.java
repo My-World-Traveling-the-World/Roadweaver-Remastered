@@ -1,4 +1,4 @@
-/* 文件职责：到达时间场的只读快照，以及沿负梯度回溯出路径。 */
+/* 文件职责：到达时间场的只读快照，以及沿一致的八邻边代价回溯路径。 */
 package net.shiroha233.roadweaver.metric;
 
 import java.util.ArrayList;
@@ -11,7 +11,7 @@ import java.util.List;
  * <h2>它能回答什么</h2>
  * <ul>
  *   <li>{@link #at} —— 到某点的最小代价（＝测地距离）</li>
- *   <li>{@link #pathTo} —— 到某点最近采样格的路径（沿 {@code -∇T} 回溯）</li>
+ *   <li>{@link #pathTo} —— 到某点最近采样格的最短边路径</li>
  * </ul>
  *
  * <h2>一次求解，多个终点</h2>
@@ -37,14 +37,15 @@ public final class ArrivalTimeField {
     private final int depth;
     private final int step;
     private final FinslerMetric metric;
+    private final FmmCostCache costs;
 
     ArrivalTimeField(double[] times, int minX, int minZ,
                      int width, int depth, int step, FinslerMetric metric) {
-        this(times == null ? null : new FmmValues(times), minX, minZ, width, depth, step, metric);
+        this(times == null ? null : new FmmValues(times), minX, minZ, width, depth, step, metric, null);
     }
 
     private ArrivalTimeField(FmmValues times, int minX, int minZ,
-                             int width, int depth, int step, FinslerMetric metric) {
+                             int width, int depth, int step, FinslerMetric metric, FmmCostCache costs) {
         this.times = times;
         this.minX = minX;
         this.minZ = minZ;
@@ -52,16 +53,17 @@ public final class ArrivalTimeField {
         this.depth = depth;
         this.step = Math.max(1, step);
         this.metric = metric;
+        this.costs = costs;
     }
 
     /** 每次求解独占 values；后续源点新建工作区，不能清空已返回快照的页。 */
     static ArrivalTimeField snapshot(FmmValues times, int minX, int minZ,
-                                     int width, int depth, int step, FinslerMetric metric) {
-        return new ArrivalTimeField(times, minX, minZ, width, depth, step, metric);
+                                     int width, int depth, int step, FinslerMetric metric, FmmCostCache costs) {
+        return new ArrivalTimeField(times, minX, minZ, width, depth, step, metric, costs);
     }
 
     /**
-     * 全不可达的时间场（2026-11-14，审计 NEW-1）。
+     * 全不可达的时间场。
      *
      * <p>源点落在硬障碍格或采样区域外时，{@link FastMarchingSolver#solve} 不抛异常，
      * 而是返回这个场：每格 at() 都是 ∞，上层按既有「不可达」路径优雅降级。</p>
@@ -70,7 +72,7 @@ public final class ArrivalTimeField {
                                                int step, FinslerMetric metric) {
         // 即使源点不可达，也必须先验证布局，不能靠数组长度溢出返回伪快照。
         new GridLayout(minX, minZ, width, depth, Math.max(1, step)).arrayLength();
-        return new ArrivalTimeField((double[]) null, minX, minZ, width, depth, step, metric);
+        return new ArrivalTimeField((FmmValues) null, minX, minZ, width, depth, step, metric, null);
     }
 
     /** 到该点的最小代价；不可达返回 {@link Double#POSITIVE_INFINITY}。 */
@@ -109,11 +111,10 @@ public final class ArrivalTimeField {
     /**
      * 回溯到指定点的路径。
      *
-     * <p>每步在 8 邻域里选<b>单位弧长下降量最大</b>的方向
-     * （{@code (T_cur − T_nb) / 邻接弧长}，见 {@link #bestDescentDirection}）——
-     * 不是「T 最小」，后者会系统性偏爱对角方向（最大偏差 41.4%，审计 NEW-5）。</p>
+     * <p>每步选择满足 {@code T前驱 + 边代价 = T当前} 的邻格，传播与回溯共享
+     * 同一个方向代价，避免用欧氏梯度重构出另一条路线。</p>
      *
-     * <p><b>为什么不查 {@code isPassable}</b>（2026-11-14 核实，审计 E）：
+     * <p><b>为什么不查 {@code isPassable}</b>：
      * 硬不可通行的格子在 {@code FastMarchingSolver} 里<b>根本不入队</b>，
      * 因此它们的 T 恒为 +∞，永远不会被选中。再加一次判定是冗余的 ——
      * 原审计条目这一半不成立（Claude 复核时已推翻）。</p>
@@ -130,7 +131,6 @@ public final class ArrivalTimeField {
 
         // 世界坐标只参与一次吸附；用网格索引走，禁行边和场值便不会检查不同的线。
         List<int[]> reversed = new ArrayList<>();
-        double[] neighbors = new double[DX.length];
         int ix = index % width, iz = index / width;
         for (int guard = times.size(); guard > 0; guard--) {
             int x = minX + ix * step, z = minZ + iz * step;
@@ -140,22 +140,41 @@ public final class ArrivalTimeField {
                 Collections.reverse(reversed);
                 return reversed;
             }
+            int bestDirection = -1;
+            double bestDifference = Double.POSITIVE_INFINITY;
             for (int dir = 0; dir < DX.length; dir++) {
                 int nx = ix + DX[dir], nz = iz + DZ[dir];
-                neighbors[dir] = Double.POSITIVE_INFINITY;
                 if (nx < 0 || nx >= width || nz < 0 || nz >= depth) continue;
                 double next = times.get(nx + nz * width);
-                if (next < current && !metric.blocksEdge(x, z, minX + nx * step, minZ + nz * step)) {
-                    neighbors[dir] = next;
+                if (!(next < current)) continue;
+                int nextX = minX + nx * step, nextZ = minZ + nz * step;
+                if (blockedEdge(nextX, nextZ, x, z)) continue;
+                if (DX[dir] != 0 && DZ[dir] != 0
+                        && (!metric.isPassable(nextX, z) || !metric.isPassable(x, nextZ))) continue;
+                double arrival = next + edgeCost(nx + nz * width, ix + iz * width, nextX, nextZ, x, z);
+                double difference = Math.abs(arrival - current);
+                if (difference < bestDifference) {
+                    bestDifference = difference;
+                    bestDirection = dir;
                 }
             }
-            int direction = bestDescentDirection(current, neighbors);
-            // 上层会把首格当源格接线，不能把只回溯到半途的路径冒充完整路线。
-            if (direction < 0) break;
-            ix += DX[direction];
-            iz += DZ[direction];
+            double tolerance = 1e-9 * Math.max(1.0, current);
+            // 早停场中更远的格可能仍是暂定值；仅沿能重构当前冻结代价的边回溯。
+            if (bestDirection < 0 || bestDifference > tolerance) break;
+            ix += DX[bestDirection];
+            iz += DZ[bestDirection];
         }
         return List.of();
+    }
+
+    private boolean blockedEdge(int x0, int z0, int x1, int z1) {
+        return x1 > x0 || (x1 == x0 && z1 > z0)
+                ? metric.blocksEdge(x0, z0, x1, z1)
+                : metric.blocksEdge(x1, z1, x0, z0);
+    }
+
+    private double edgeCost(int from, int to, int x0, int z0, int x1, int z1) {
+        return costs == null ? metric.edgeCost(x0, z0, x1, z1) : costs.edgeCost(from, to);
     }
 
     /**
@@ -189,7 +208,7 @@ public final class ArrivalTimeField {
 
     /** 方块坐标 → 场下标（按步长就近吸附到最近的采样点）。 */
     private int indexOf(int x, int z) {
-        // 2026-11-14 修复（审计 NEW-2）：这里原来是向下取整 `(x - minX) / step`，
+        // 2026-11-14 修复：这里原来是向下取整 `(x - minX) / step`，
         // 而 GridTerrainField/BandPathfinder/StridedTerrainField 用的是 Math.round
         // （就近吸附）—— 两套口径并存时，step=8 的网格会错位最多 7 格
         // （恰好一个路宽），障碍场与到达时间场在世界坐标上系统性平移。

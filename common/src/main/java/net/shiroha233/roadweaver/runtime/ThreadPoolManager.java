@@ -466,6 +466,13 @@ public final class ThreadPoolManager {
         throttle(ConfigService.get().performance().threadDutyCycle());
     }
 
+    /** 寻路热循环按工作池角色让渡占空比，休眠中收到取消后立即退出。 */
+    public static void throttleSearch() {
+        net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
+        if (currentTaskRole() != null) throttle();
+        net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
+    }
+
     public static void resetThrottle() {
         WORK_START.set(System.currentTimeMillis());
     }

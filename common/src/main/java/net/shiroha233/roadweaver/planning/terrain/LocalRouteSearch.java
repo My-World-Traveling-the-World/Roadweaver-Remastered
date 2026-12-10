@@ -35,14 +35,28 @@ final class LocalRouteSearch {
     /** 搜索区域和网格。冲突中心存在时只展开圆域，端点保留其采样请求。 */
     record Window(int margin, int step, BoundingBox conflictBox, BlockPos conflictCenter) {}
 
-    /** 路体约束。正路宽固定原端点，非负隔站坡限按逐格施工站检查。 */
+    /** 路体约束。正路宽固定原端点；负隔站坡限只关闭搜索剪枝，不免除候选的最终坡度验收。 */
     record Constraints(EdgeObstacle obstacle, boolean allowTunnel, int structureClearance, int tunnelFloorY,
             boolean localStructureDetour, int roadWidth, int profilePerTwo) {}
+
+    /** 同一窗口的陆路比选与含水搜索共用状态和墙钟额度。 */
+    private static final class SearchBudget {
+        final long duration = SearchBudgetPolicy.repairWindowBudgetNanos();
+        final long deadline = System.nanoTime() + duration;
+        int stateLimit;
+        int expanded;
+
+        int remainingStates(int requestedLimit) {
+            if (stateLimit == 0) stateLimit = requestedLimit;
+            return Math.max(0, stateLimit - expanded);
+        }
+    }
 
     static List<BlockPos> findLocalRoute(List<BlockPos> original, AccurateHeightSampler sampler,
             PathfindingCostConfig config, Window window, Constraints constraints,
             Predicate<List<BlockPos>> accept) {
         TaskFailures.throwIfInterrupted();
+        var budget = new SearchBudget();
         // 走廊附近有水时先比较受长度预算约束的陆路，再开放含水候选。
         double gateFactor = Math.max(0.0D, Math.min(10.0D,
                 ConfigService.get().planning().landDetourFactor()));
@@ -55,18 +69,15 @@ final class LocalRouteSearch {
             Predicate<List<BlockPos>> landAccept = accept == null ? null
                     : route -> AccurateGradeRepairPlanner.routeLength(route) + AccurateGradeRepairPlanner.routeClimb(route) * AccurateGradeRepairPlanner.VERTICAL_EQUIV_BLOCKS <= landCapMetric
                             && accept.test(route);
-            List<BlockPos> land = searchLocalRoute(original, sampler, config, window, constraints, true, landAccept);
+            List<BlockPos> land = searchLocalRoute(original, sampler, config, window, constraints, true, landAccept, budget);
             // 绕行上限同时容纳直连倍数和原走廊长度，已绕远的局部窗口仍可修复。
             long gateNanos = System.nanoTime() - gateStartedAt;
             String verdict;
             double landLength = -1.0D;
             if (land == null) {
                 if (Boolean.TRUE.equals(AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get())) {
-                    // 陆路未搜完时交回调用方处理，保留预算中断与确实无候选的区别。
-                    WaterCostModel.recordWaterGateDiag("budget-exhausted", -1.0D, direct, gateFactor, gateNanos);
-                    return null;
-                }
-                verdict = "no-land-route";
+                    verdict = "land-budget-exhausted";
+                } else verdict = "no-land-route";
             } else {
                 landLength = AccurateGradeRepairPlanner.routeLength(land);
                 // 两侧都将爬升折算为等效长度，避免用更陡的陆路交换少量水平距离。
@@ -79,7 +90,7 @@ final class LocalRouteSearch {
             }
             WaterCostModel.recordWaterGateDiag(verdict, landLength, direct, gateFactor, gateNanos);
         }
-        return searchLocalRoute(original, sampler, config, window, constraints, false, accept);
+        return searchLocalRoute(original, sampler, config, window, constraints, false, accept, budget);
     }
 
     /** 走廊水深大于一格时启用前置陆路比选，无可检查路径时仍尝试。 */
@@ -100,7 +111,22 @@ final class LocalRouteSearch {
     static List<BlockPos> searchLocalRoute(List<BlockPos> original, AccurateHeightSampler sampler,
             PathfindingCostConfig config, Window window, Constraints constraints, boolean wetBlocked,
             Predicate<List<BlockPos>> accept) {
+        return searchLocalRoute(original, sampler, config, window, constraints, wetBlocked, accept, new SearchBudget());
+    }
+
+    private static List<BlockPos> searchLocalRoute(List<BlockPos> original, AccurateHeightSampler sampler,
+            PathfindingCostConfig config, Window window, Constraints constraints, boolean wetBlocked,
+            Predicate<List<BlockPos>> accept, SearchBudget budget) {
         TaskFailures.throwIfInterrupted();
+        AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
+        SearchBudgetPolicy.LAST_LOCAL_SEARCH_DIAG.remove();
+        if (System.nanoTime() >= budget.deadline) {
+            AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
+            SearchBudgetPolicy.recordLocalSearchDiag(0, Math.max(0, budget.stateLimit - budget.expanded),
+                    constraints.allowTunnel(), constraints.localStructureDetour(), budget.deadline - budget.duration,
+                    false, true, 0, "wall_timeout");
+            return null;
+        }
         int step = Math.max(1, window.step());
         var obstacle = constraints.obstacle();
         boolean allowTunnel = constraints.allowTunnel();
@@ -111,7 +137,6 @@ final class LocalRouteSearch {
         int profilePerTwo = constraints.profilePerTwo();
         var conflictBox = window.conflictBox();
         var conflictCenter = window.conflictCenter();
-        SearchBudgetPolicy.LAST_LOCAL_SEARCH_DIAG.remove();
         BlockPos start = original.get(0);
         BlockPos goal = original.get(original.size() - 1);
         boolean pinnedEndpoints = roadWidth > 0;
@@ -122,13 +147,14 @@ final class LocalRouteSearch {
         var requests = bounds.positionsForRoute(step, conflictCenter, radius, start, goal, pinnedEndpoints);
         if (requests.isEmpty()) return null;
         int expandedStateLimit = SearchBudgetPolicy.expandedStateLimit(requests.size(), allowTunnel, step, localStructureDetour);
+        expandedStateLimit = budget.remainingStates(expandedStateLimit);
         long searchStartedAt = System.nanoTime();
-        // 状态额度与墙钟额度共同约束本轮，墙钟包含后续窗口采样时间。
-        long searchDeadlineNanos = searchStartedAt + SearchBudgetPolicy.repairWindowBudgetNanos();
+        // 墙钟从整个窗口入口计时，包含水域检查和两趟采样。
+        long searchDeadlineNanos = budget.deadline;
         if (wetBlocked) {
-            // 前置陆路只使用四分之一状态和时长额度，耗尽时保留未完成原因。
-            expandedStateLimit = expandedStateLimit / 4;
-            searchDeadlineNanos = searchStartedAt + SearchBudgetPolicy.repairWindowBudgetNanos() / 4L;
+            // 陆路比选最多使用四分之一总额度，其余留给允许过水的候选。
+            expandedStateLimit = Math.min(expandedStateLimit, budget.stateLimit / 4);
+            searchDeadlineNanos = Math.min(searchDeadlineNanos, searchStartedAt + budget.duration / 4L);
         }
         if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【完整路幅局部搜索实际预算】 [ROAD-LOCAL-BUDGET] configuredStates={} effectiveStates={} budgetMs={} step={} tunnel={} building={} landGate={} sampledColumns={}",
                 SearchBudgetPolicy.repairWindowStateLimit(), expandedStateLimit, (searchDeadlineNanos - searchStartedAt) / 1_000_000L,
@@ -137,8 +163,8 @@ final class LocalRouteSearch {
         // 长度下界超过可接纳上界时，提前跳过保护查询与障碍代价。
         double chord = SearchBudgetPolicy.chordLength(original);
         double originalLength = AccurateGradeRepairPlanner.routeLength(original);
-        // 长度上限需等窗口高度采齐后再按直连陡度确定。
-        double lengthBound;
+        // 搜索必须容纳纵坡、建筑和水域接纳层允许的最长候选。
+        double lengthBound = RepairAcceptance.lengthLimit(originalLength, RepairAcceptance.WATER_DETOUR_EXTRA_BLOCKS);
         // 两端偏差各 <= step*sqrt(2)，取 4*step (> 2.83*step) 做安全余量。
         double lengthSlack = 4.0D * step;
         boolean lengthBoundPrune = SearchBudgetPolicy.lengthBoundPruneEnabled();
@@ -152,12 +178,6 @@ final class LocalRouteSearch {
                 heights.put(key(request.getX(), request.getZ()), sampler.surfaceHeight(sample));
             }
         }
-        // 陡度只读本轮已采高度，直连缺样时沿用普通绕行系数。
-        boolean steepChord = SearchBudgetPolicy.steepLengthCapEnabled()
-                && SearchBudgetPolicy.chordIsSteep(SearchBudgetPolicy.chordProfile(heights, start, goal, bounds.minX(), bounds.minZ(), step),
-                SearchBudgetPolicy.chordSampleSpacing(start, goal, step));
-        double lengthFactor = SearchBudgetPolicy.detourFactorFor(steepChord);
-        lengthBound = SearchBudgetPolicy.lengthCapFor(chord, originalLength, steepChord);
         // 湿列距离场仅建一次，邻居展开直接读取，避免重复查询世界。
         int[] riverDistanceField = waterCosts.riverPenalty() > 0.0D && waterCosts.riverRadius() > 0
                 ? WaterCostModel.buildRiverDistanceField(bounds, step, samples) : null;
@@ -246,16 +266,18 @@ final class LocalRouteSearch {
                 SearchBudgetPolicy.recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
                         localStructureDetour, searchStartedAt, true, false, prunedByLength);
                 // 同时记录本轮长度上限、实际路长与直连距离。
-                // 0.9.062（①）：steep/factor 是这一趟真正用的那两个数。
-                SearchBudgetPolicy.recordLengthCapDiag(lengthBound, lengthFactor, steepChord, chord, originalLength,
+                // steep/factor 是这一趟真正用的那两个数。
+                SearchBudgetPolicy.recordLengthCapDiag(lengthBound, chord, originalLength,
                         AccurateGradeRepairPlanner.routeLength(route), prunedByLength, expanded, true);
                 if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=found",
                         roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded, foldTriggers[0], footprintDeferred, roadWidth / 2.0D);
                 return route;
             }
             expanded++;
+            budget.expanded++;
             frontiers.expanded();
             if ((expanded & 2047) == 0) {
+                net.shiroha233.roadweaver.runtime.ThreadPoolManager.throttleSearch();
                 // 定期响应任务中断，保留中断位并向上层传播取消。
                 if (Thread.currentThread().isInterrupted()) {
                     SearchBudgetPolicy.recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
@@ -386,7 +408,7 @@ final class LocalRouteSearch {
         AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(budgetExhausted);
         SearchBudgetPolicy.recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
                 localStructureDetour, searchStartedAt, false, budgetExhausted, prunedByLength);
-        SearchBudgetPolicy.recordLengthCapDiag(lengthBound, lengthFactor, steepChord, chord, originalLength, -1.0D,
+        SearchBudgetPolicy.recordLengthCapDiag(lengthBound, chord, originalLength, -1.0D,
                 prunedByLength, expanded, false);
         if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=no_path",
                 roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded, foldTriggers[0], footprintDeferred, roadWidth / 2.0D);

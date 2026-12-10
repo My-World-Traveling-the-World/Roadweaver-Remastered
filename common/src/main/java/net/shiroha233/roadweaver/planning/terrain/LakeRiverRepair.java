@@ -70,7 +70,7 @@ public final class LakeRiverRepair {
                          StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
                 candidate = LocalRouteSearch.findLocalRoute(original, sampler, config,
                         new LocalRouteSearch.Window(Math.max(config.effectivePathGridStep(), localDetourBlocks), Math.max(1, config.effectivePathGridStep()), null, null),
-                        new LocalRouteSearch.Constraints((from, to) -> ConflictDetector.edgeIntersectsMask(from, to, lakeClearance), false, 0, Integer.MIN_VALUE, false, 0, -1),
+                        new LocalRouteSearch.Constraints((from, to) -> ConflictDetector.edgeIntersectsMask(from, to, lakeClearance), false, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), Integer.MIN_VALUE, false, 0, -1),
                         null);
                 accepted = RepairAcceptance.isLakeRepairAccepted(
                         original, candidate, width, lakes, terrain, lakeClearance);
@@ -127,7 +127,7 @@ public final class LakeRiverRepair {
                          StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
                 return LocalRouteSearch.findLocalRoute(original, sampler, fine,
                         new LocalRouteSearch.Window(margin, 1, null, null),
-                        new LocalRouteSearch.Constraints((from, to) -> ConflictDetector.edgeIntersectsRiver(from, to, width, channels), false, 0, Integer.MIN_VALUE, false, 0, -1),
+                        new LocalRouteSearch.Constraints((from, to) -> ConflictDetector.edgeIntersectsRiver(from, to, width, channels), false, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), Integer.MIN_VALUE, false, 0, -1),
                         null);
             }
         });

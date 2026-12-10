@@ -33,7 +33,7 @@ public final class RouteKeysBridgeImpl {
         KeyBindingHelper.registerKeyBinding(RouteKeys.ABORT_PRELOAD);
         // 加速键（修饰键也做成可绑定 —— 用户要求「修饰键一样可以自定义」）
         KeyBindingHelper.registerKeyBinding(RouteKeys.SPEED_BOOST);
-        // ★ 审计 R3-P3-5：编辑修饰符同样做成可绑定（默认左 Ctrl）
+        // 编辑修饰符同样做成可绑定（默认左 Ctrl）
         KeyBindingHelper.registerKeyBinding(RouteKeys.EDIT_MODIFIER);
     }
 }

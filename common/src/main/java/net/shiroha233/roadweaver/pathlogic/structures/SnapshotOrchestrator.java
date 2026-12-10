@@ -314,9 +314,8 @@ public final class SnapshotOrchestrator {
             ThreadPoolManager.TaskRole resolutionRole = trackInitialProgress
                     ? ThreadPoolManager.TaskRole.INITIAL
                     : requestedRole == null ? ThreadPoolManager.TaskRole.STRUCTURE : requestedRole;
-            return PreparedStartResolver.resolvePreparedStartsAsync(
-                    level, preparation.uniqueStarts(), trackInitialProgress, resolutionRole)
-                    .thenAccept(resolvedStarts -> {
+            return TaskFutures.compose(PreparedStartResolver.resolvePreparedStartsAsync(
+                    level, preparation.uniqueStarts(), trackInitialProgress, resolutionRole), resolvedStarts -> {
                         if (!ThreadPoolManager.isEpoch(epoch)) throw new java.util.concurrent.CancellationException("结构快照所属世界已停止");
                         int mergedBoxes = 0;
                         for (Map.Entry<RouteKey, RouteStartPlan> entry : preparation.routePlans().entrySet()) {
@@ -361,6 +360,7 @@ public final class SnapshotOrchestrator {
                         StructureAvoidanceService.LOGGER.info("【路径走廊快照合并耗时】 " + "RoadWeaver path corridor snapshots: dimension={} routes={} uniqueStarts={} newlyMergedBoxes={} totalMs={}",
                                 level.dimension().location(), preparation.routePlans().size(),
                                 preparation.uniqueStarts().size(), mergedBoxes, StructureAvoidanceService.elapsedMillis(startedAt));
+                        return CompletableFuture.completedFuture(null);
                     });
         });
     }

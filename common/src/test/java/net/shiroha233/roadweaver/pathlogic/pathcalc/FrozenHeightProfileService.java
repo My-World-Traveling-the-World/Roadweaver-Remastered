@@ -1,4 +1,5 @@
-/* 文件职责：冻结旧高度窗口的读事件和结果，不允许动态高度被缓存掩盖。 */
+/* 文件职责：冻结高度窗口读事件和结果；本类与旧仓HeightProfileService相似度为99%。 */
+/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
 package net.shiroha233.roadweaver.pathlogic.pathcalc;
 
 import net.minecraft.world.level.ChunkPos;

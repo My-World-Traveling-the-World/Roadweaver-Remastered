@@ -15,13 +15,9 @@ import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
-import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
-import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
-import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import java.util.*;
 import java.util.concurrent.CancellationException;
@@ -47,16 +43,9 @@ public final class RoadSpanProfileOps {
     /**
      * 把 DP 判出的桥隧合并进 spans —— <b>跨度回写的唯一入口</b>。
      *
-     * <h2>为什么抽成一个方法</h2>
-     * <p>整条路上有<b>两个</b>必须回写的时机，而且它们必须共用同一套语义：</p>
-     * <ol>
-     *   <li>{@code generateRoad} 主路径：spans 首次定稿（{@code phase="main"}）；</li>
-     *   <li>{@code repairFinalHeightConflict} 改写了走廊之后（{@code phase="post-repair"}）——
-     *       那一支会用 {@code extractPhysicalSpans} 重建物理跨度，把上面写回的
-     *       BRIDGE/TUNNEL 丢掉；而 {@code settleProfile} 内部又跑了一次
-     *       {@code computeTargetY}，快照已被更新成「修复后地形」的新解。
-     *       所以必须在那里<b>再合并一次</b>，否则开启回写后 repair 一触发就等于白做。</li>
-     * </ol>
+     * <p>首次定稿（{@code main}）、施工修复改线后（{@code post-repair}）及
+     * 末尾路幅旁路后（{@code post-footprint}）共用此入口。
+     * 走廊变化会重建物理跨度，必须合并本轮求解暂存的桥隧角色。</p>
      *
      * <h2>三条不可动摇的语义</h2>
      * <ul>
@@ -69,7 +58,7 @@ public final class RoadSpanProfileOps {
      * </ul>
      *
      * @param current  当前 spans
-     * @param phase    日志用阶段名（{@code main} / {@code post-repair}）
+     * @param phase    日志用阶段名（{@code main} / {@code post-repair} / {@code post-footprint}）
      * @return 合并后的 spans；任何「不该动手」的情形都返回 {@code current} 本身
      */
     static List<RoadSpan> applySpanWriteback(List<RoadSpan> current, long ownerA2d, long ownerB2d, String phase) {
@@ -204,7 +193,7 @@ public final class RoadSpanProfileOps {
         int maxBuffer = 2;
         for (RoadSpan span : spans) {
             if (span == null || span.start() == null || span.end() == null) continue;
-            if (span.type() != SpanType.BRIDGE && span.type() != SpanType.ROAD_CROSSING) continue;
+            if (span.type() != SpanType.BRIDGE && span.type() != SpanType.ROAD_CROSSING && span.type() != SpanType.CULVERT) continue;
             Integer start = stationIndex.findExact(span.start());
             Integer end = stationIndex.findExact(span.end());
             if (start == null || end == null) continue;
@@ -239,18 +228,14 @@ public final class RoadSpanProfileOps {
         }
     }
 
-    public static void applyCrossingProfiles(ServerLevel level,
-                                              TerrainSamplingCache cache,
-                                              PathTerrainField terrain,
-                                              List<RoadSegmentPlacement> segments,
-                                              List<BlockPos> centers,
+    public static void applyCrossingProfiles(List<BlockPos> centers,
                                               int[] profile,
                                               List<SpanRange> ranges,
                                               RoadGenerationConfig cfg,
-                                              StreamsReflowingCompat.SamplingSession streams,
-                                              int bridgeMinWaterDepth) {
+                                              java.util.function.IntUnaryOperator waterY,
+                                              int[] shortDeckFloors) {
         int deckClearance = Math.max(1, cfg.bridgeDeckClearance());
-        // 0.9.066（B2）：同一连接上相邻 BRIDGE 跨度甲板连续性。
+        // 同一连接上相邻 BRIDGE 跨度甲板连续性。
         // crossingRanges 按 spans 顺序添加、不一定按站号排序；先按 start 排序算出每个跨度的
         // 水面/甲板基准，再把 gap <= BRIDGE_SPAN_CONTINUITY_GAP 的相邻 BRIDGE 跨度视为
         // 「同一片水被切成两段」，后跨甲板不得低于前跨 —— 消除两段桥之间的台阶
@@ -263,14 +248,15 @@ public final class RoadSpanProfileOps {
         int[] deckByRange = new int[nRanges];
         for (int ri : order) {
             SpanRange range = ranges.get(ri);
-            hwByRange[ri] = PathSpanExtractor.waterSurfaceYForRange(
-                    segments, level, cache, terrain, streams, bridgeMinWaterDepth,
-                    range.start(), range.end());
+            hwByRange[ri] = Integer.MIN_VALUE;
+            for (int i = range.start(); i <= range.end(); i++)
+                hwByRange[ri] = Math.max(hwByRange[ri], waterY.applyAsInt(i));
             deckByRange[ri] = BridgeDeckProfile.minimumDeckY(
                     hwByRange[ri],
                     centers.get(range.start()).getY(),
                     centers.get(range.end()).getY(),
-                    deckClearance);
+                    range.type() == SpanType.BRIDGE ? deckClearance
+                            : net.shiroha233.roadweaver.core.constants.RoadConstants.SHALLOW_WATER_DECK_CLEARANCE);
         }
         SpanType[] spanTypes = new SpanType[nRanges];
         int[] spanStarts = new int[nRanges];
@@ -284,7 +270,7 @@ public final class RoadSpanProfileOps {
         for (int ri = 0; ri < nRanges; ri++) {
             SpanRange range = ranges.get(ri);
             throwIfInterrupted();
-            // 0.9.058（缺陷 A）：水面 Y 改由**掩码侧同一套逐列采样**给出。注释保留，语义不变。
+            // 水面 Y 改由**掩码侧同一套逐列采样**给出。注释保留，语义不变。
             int highestWater = hwByRange[ri];
             int minimumDeck = deckByRange[ri];
             org.slf4j.LoggerFactory.getLogger(Road.class).info(
@@ -298,9 +284,9 @@ public final class RoadSpanProfileOps {
                 BridgeDeckProfile.applyStableBankRanges(
                         profile, centers.stream().mapToInt(BlockPos::getY).toArray(),
                         List.of(new int[]{range.start(), range.end()}), Integer.MIN_VALUE);
-            } else if (range.type() == SpanType.ROAD_CROSSING) {
-                // 跨度已包含接岸站。复量整个跨度会把合格短跨误当长桥。
-                applyShortFordClearance(profile, range, highestWater, minimumDeck, cfg);
+            } else if (range.type() != SpanType.BRIDGE) {
+                // 短跨和涵洞复用求解前的逐站水位及岸线下界，配置桥面余量只用于长桥。
+                applyShortFordClearance(profile, range, shortDeckFloors, cfg);
             } else {
                 BridgeDeckProfile.applyFixedRange(profile, range.start(), range.end(), minimumDeck,
                         cfg.bridgeRampSegments());
@@ -315,30 +301,15 @@ public final class RoadSpanProfileOps {
     /** 为短涉水段整理连续净空与岸边接坡。 */
     public static void applyShortFordClearance(int[] profile,
                                                 SpanRange range,
-                                                int highestWater,
-                                                int minimumDeck,
+                                                int[] floors,
                                                 RoadGenerationConfig cfg) {
-        if (highestWater == Integer.MIN_VALUE) return;
-        // T-21: 浅滩甲板 = 水位 + FORD_DECK_CLEARANCE(可涉水)。
-        int required = highestWater + Road.FORD_DECK_CLEARANCE;
+        if (floors == null) return;
         boolean lifted = false;
         for (int i = range.start(); i <= range.end(); i++) {
-            if (profile[i] < required) {
-                profile[i] = required;
+            if (floors[i] != Integer.MIN_VALUE && profile[i] < floors[i]) {
+                profile[i] = floors[i];
                 lifted = true;
             }
-        }
-        // 高岸直接切到甲板(prefer-cut:只降不升)。岸站由后续
-        // enforceContinuousSlopePreferCut 以 1 格/站继续向下收口。
-        int left = range.start() - 1;
-        int right = range.end() + 1;
-        if (left >= 0 && profile[left] > required) {
-            profile[left] = required;
-            lifted = true;
-        }
-        if (right < profile.length && profile[right] > required) {
-            profile[right] = required;
-            lifted = true;
         }
         if (!lifted) return;
         int ramp = Math.max(0, cfg.bridgeRampSegments());

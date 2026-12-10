@@ -35,10 +35,10 @@ class ArchitectureGuardTest {
      */
     private static final List<String[]> LAYER_RULES = List.of(
             // 包名（相对 roadweaver），允许依赖的内部包
-            new String[]{"metric",   "foundation-core,api,util"},
-            new String[]{"topology", "metric,foundation-core,api,util"},
-            new String[]{"band",     "topology,foundation-core,api,util"},
-            new String[]{"pipeline", "metric,topology,band,foundation-core,api,util"},
+            new String[]{"metric",   "core,api,util"},
+            new String[]{"topology", "metric,core,api,util"},
+            new String[]{"band",     "topology,core,api,util"},
+            new String[]{"pipeline", "metric,topology,band,core,api,util"},
             // 求解适配层允许读取道路与配置，纯求解包不能反向引用适配器。
             new String[]{"solverbridge", "metric,topology,band,pipeline,core,util,api,pathfinding,pathlogic,config"}
     );
@@ -94,6 +94,7 @@ class ArchitectureGuardTest {
     @Test
     void 层依赖必须单向() throws IOException {
         List<String> violations = new ArrayList<>();
+        Set<String> rootTypes = rootTypeNames(allJavaFiles());
         for (String[] rule : LAYER_RULES) {
             String pkg = rule[0];
             Set<String> allowed = new LinkedHashSet<>(List.of(rule[1].split(",")));
@@ -104,7 +105,7 @@ class ArchitectureGuardTest {
                     var refs = dependencies(f);
                     for (String fqn : Stream.concat(refs.imports().stream(), refs.qualified().stream()).toList()) {
                         if (!fqn.startsWith(INTERNAL)) continue;
-                        String target = topPackage(fqn);
+                        String target = topPackage(fqn, rootTypes);
                         if (target.equals(pkg)) continue;
                         if (!allowed.contains(target)) {
                             violations.add(pkg + " -> " + fqn
@@ -135,22 +136,46 @@ class ArchitectureGuardTest {
         return crossPackageEdges(false);
     }
 
-    private static String topPackage(String fqn) {
+    private static String topPackage(String fqn, Set<String> rootTypes) {
         String rest = fqn.substring(INTERNAL.length());
         int end = rest.indexOf('.');
-        return end < 0 ? rest : rest.substring(0, end);
+        String first = end < 0 ? rest : rest.substring(0, end);
+        return end < 0 || rootTypes.contains(first) ? "(root)" : first;
+    }
+
+    /** 根包类型的导入、静态成员和嵌套类型必须与源端使用同一包名。 */
+    private static Set<String> rootTypeNames(List<Path> files) {
+        Set<String> names = new java.util.HashSet<>();
+        for (Path file : files) {
+            String source = qualifiedClassName(file);
+            if (!source.startsWith(INTERNAL)) continue;
+            String relative = source.substring(INTERNAL.length());
+            if (!relative.contains(".")) names.add(relative);
+        }
+        return names;
+    }
+
+    @Test
+    void 根包类型和静态成员使用相同归属() {
+        var roots = Set.of("RoadWeaver", "RoadWeaverFabric");
+        org.junit.jupiter.api.Assertions.assertEquals("(root)", topPackage(INTERNAL + "RoadWeaver", roots));
+        org.junit.jupiter.api.Assertions.assertEquals("(root)", topPackage(INTERNAL + "RoadWeaver.LOGGER", roots));
+        org.junit.jupiter.api.Assertions.assertEquals("(root)", topPackage(INTERNAL + "RoadWeaverFabric.Entry", roots));
+        org.junit.jupiter.api.Assertions.assertEquals("pathlogic", topPackage(INTERNAL + "pathlogic.core.Road", roots));
     }
 
     private static java.util.Map<String, Integer> crossPackageEdges(boolean qualified) throws IOException {
         java.util.Map<String, Integer> edges = new java.util.TreeMap<>();
-        for (Path f : allJavaFiles()) {
+        List<Path> files = allJavaFiles();
+        Set<String> rootTypes = rootTypeNames(files);
+        for (Path f : files) {
             String source = qualifiedClassName(f);
             if (!source.startsWith(INTERNAL)) continue;
-            String srcPkg = source.substring(INTERNAL.length()).contains(".") ? topPackage(source) : "(root)";
+            String srcPkg = topPackage(source, rootTypes);
             var refs = dependencies(f);
             for (String fqn : qualified ? refs.qualified() : refs.imports()) {
                 if (!fqn.startsWith(INTERNAL)) continue;
-                String dstPkg = topPackage(fqn);
+                String dstPkg = topPackage(fqn, rootTypes);
                 if (dstPkg.isEmpty() || dstPkg.equals(srcPkg)) continue;
                 edges.merge(srcPkg + " -> " + dstPkg, 1, Integer::sum);
             }

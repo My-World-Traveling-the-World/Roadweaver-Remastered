@@ -21,7 +21,6 @@ import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
-import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.util.TaskFailures;
@@ -74,16 +73,7 @@ final class RawPathSearch {
                                PathfindingCostConfig config,
                                TerrainSamplingCache cache,
                                PathTerrainField terrain) {
-        return find(level, connection, config, cache, terrain, 0);
-    }
-
-    static List<BlockPos> find(ServerLevel level,
-                               StructureConnection connection,
-                               PathfindingCostConfig config,
-                               TerrainSamplingCache cache,
-                               PathTerrainField terrain,
-                               int additionalRoadRadius) {
-        return find(level, connection, config, cache, terrain, additionalRoadRadius, null);
+        return find(level, connection, config, cache, terrain, 0, null, null);
     }
 
     static List<BlockPos> find(ServerLevel level, StructureConnection connection,
@@ -203,8 +193,7 @@ final class RawPathSearch {
         List<BlockPos> route = keepAllowedReplacement(config, result.rawPath(),
                 MountainSwitchbackPlanner.replaceIfSafer(
                         result.rawPath(), start, end, terrain, config, true));
-        // 旧版先交付平面走廊，再由精采后的连续调坡、桥面和隧道处理真实高差。
-        if (ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY) return route;
+        // 粗地形分类和三维改线服务全部纵断面模式，求坡模式只决定后续高程算法。
         var routeProfile = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(route, terrain, config, streams);
         List<BlockPos> modeRoute = routeProfile.stations();
         var routeChoices = new CoarseRouteChoices(routeProfile);

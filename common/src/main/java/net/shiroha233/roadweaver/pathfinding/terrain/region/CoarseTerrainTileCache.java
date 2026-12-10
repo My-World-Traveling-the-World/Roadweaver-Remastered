@@ -29,17 +29,19 @@ public final class CoarseTerrainTileCache {
     private static final int MEMORY_CAPACITY = RoadConstants.COARSE_TERRAIN_TILE_CACHE_MAX_ENTRIES;
     private static final int MEMORY_SHARD_COUNT = 16;
     private static final int DEFAULT_IN_FLIGHT_TIMEOUT_MS = 3_000;
-    private static volatile ConcurrentHashMap<CoarseTerrainTileKey, CompletableFuture<CoarseTerrainTile>> IN_FLIGHT =
-            new ConcurrentHashMap<>();
-    private static volatile LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile>[] MEMORY_SHARDS =
-            createMemoryShards();
+    /** 在途表与内存瓦片一起换代，请求从入口到发布始终持有同一世界会话。 */
+    private static final class CacheState {
+        final ConcurrentHashMap<CoarseTerrainTileKey, CompletableFuture<CoarseTerrainTile>> inFlight =
+                new ConcurrentHashMap<>();
+        final LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile>[] shards = createMemoryShards();
+    }
+    private static volatile CacheState state = new CacheState();
     private static final AtomicLong TIMING_MEMORY_HITS = new AtomicLong();
     private static final AtomicLong TIMING_DISK_HITS = new AtomicLong();
     private static final AtomicLong TIMING_SAMPLED = new AtomicLong();
     private static final AtomicLong TIMING_DISK_LOAD_NANOS = new AtomicLong();
     private static final AtomicLong TIMING_SAMPLE_NANOS = new AtomicLong();
     private static final AtomicLong TIMING_SAVE_NANOS = new AtomicLong();
-    private static final AtomicLong CACHE_GENERATION = new AtomicLong();
     private static final ThreadLocal<java.util.Set<CoarseTerrainTileKey>> OWNED_KEYS =
             ThreadLocal.withInitial(java.util.HashSet::new);
 
@@ -74,27 +76,34 @@ public final class CoarseTerrainTileCache {
     public static CoarseTerrainTile getOrLoad(ServerLevel level, CoarseTerrainTileKey key) {
         if (level == null || key == null) return null;
 
-        CoarseTerrainTile cached = getMemory(key);
+        CacheState request = state;
+        CoarseTerrainTile cached = getMemory(request, key);
         if (cached != null) {
             TIMING_MEMORY_HITS.incrementAndGet();
             SamplingTelemetry.recordTileMemoryHit();
             return cached;
         }
-        return coordinateInFlight(key, () -> loadOrSample(level, key));
+        return coordinateInFlight(request, key, () -> loadOrSample(request, level, key));
     }
 
     /** 同键请求复用在途瓦片加载，加载停滞时按有界等待契约接管。 */
     static CoarseTerrainTile coordinateInFlight(CoarseTerrainTileKey key,
                                                 Supplier<CoarseTerrainTile> loader) {
+        return coordinateInFlight(state, key, loader);
+    }
+
+    private static CoarseTerrainTile coordinateInFlight(CacheState request, CoarseTerrainTileKey key,
+                                                       Supplier<CoarseTerrainTile> loader) {
+        ensureCurrentGeneration(request);
         CompletableFuture<CoarseTerrainTile> future = new CompletableFuture<>();
-        CompletableFuture<CoarseTerrainTile> existing = IN_FLIGHT.putIfAbsent(key, future);
+        CompletableFuture<CoarseTerrainTile> existing = request.inFlight.putIfAbsent(key, future);
         if (existing != null) {
             if (OWNED_KEYS.get().contains(key)) {
                 // 同线程递归会等待自己的future，应立即失败。
 
                 throw new IllegalStateException("recursive coarse tile request on the same thread: " + key);
             }
-            AwaitResult awaited = awaitExisting(key, existing);
+            AwaitResult awaited = awaitExisting(request, key, existing);
             switch (awaited.outcome()) {
                 case COMPLETED:
                     return awaited.tile();
@@ -103,9 +112,9 @@ public final class CoarseTerrainTileCache {
                 case TAKE_OVER:
                     // 成功移除停滞项后由当前线程接管加载；另一线程先接管时对其结果再做一次有界等待。
 
-                    CompletableFuture<CoarseTerrainTile> raced = IN_FLIGHT.putIfAbsent(key, future);
+                    CompletableFuture<CoarseTerrainTile> raced = request.inFlight.putIfAbsent(key, future);
                     if (raced != null) {
-                        AwaitResult second = awaitExisting(key, raced);
+                        AwaitResult second = awaitExisting(request, key, raced);
                         if (second.outcome() == AwaitOutcome.COMPLETED) return second.tile();
                         return null;
                     }
@@ -113,11 +122,11 @@ public final class CoarseTerrainTileCache {
             }
         }
 
-        long generation = CACHE_GENERATION.get();
         OWNED_KEYS.get().add(key);
         try {
+            ensureCurrentGeneration(request);
             CoarseTerrainTile loaded = loader.get();
-            ensureCurrentGeneration(generation);
+            ensureCurrentGeneration(request);
             future.complete(loaded);
             return loaded;
         } catch (CancellationException cancelled) {
@@ -130,20 +139,21 @@ public final class CoarseTerrainTileCache {
             return null;
         } finally {
             OWNED_KEYS.get().remove(key);
-            IN_FLIGHT.remove(key, future);
+            request.inFlight.remove(key, future);
         }
     }
 
-    private static AwaitResult awaitExisting(CoarseTerrainTileKey key,
+    private static AwaitResult awaitExisting(CacheState request, CoarseTerrainTileKey key,
                                              CompletableFuture<CoarseTerrainTile> existing) {
         long timeoutMs = inFlightTimeoutMs();
         try {
-            return new AwaitResult(AwaitOutcome.COMPLETED,
-                    existing.get(timeoutMs, TimeUnit.MILLISECONDS));
+            CoarseTerrainTile tile = existing.get(timeoutMs, TimeUnit.MILLISECONDS);
+            ensureCurrentGeneration(request);
+            return new AwaitResult(AwaitOutcome.COMPLETED, tile);
         } catch (TimeoutException timedOut) {
             // 加载者长期停滞时尝试移除并接管；原加载者已完成导致移除失败时返回缓存未命中。
 
-            if (IN_FLIGHT.remove(key, existing)) {
+            if (request.inFlight.remove(key, existing)) {
                 return new AwaitResult(AwaitOutcome.TAKE_OVER, null);
             }
             return new AwaitResult(AwaitOutcome.FAILED, null);
@@ -172,11 +182,9 @@ public final class CoarseTerrainTileCache {
      * 换代后旧代任务通过 ensureCurrentGeneration 直接取消。
      */
     public static void clearAll() {
-        CACHE_GENERATION.incrementAndGet();
-        MEMORY_SHARDS = createMemoryShards();
-        var previous = IN_FLIGHT;
-        IN_FLIGHT = new ConcurrentHashMap<>();
-        previous.values().forEach(future -> future.cancel(false));
+        CacheState previous = state;
+        state = new CacheState();
+        previous.inFlight.values().forEach(future -> future.cancel(false));
     }
 
     @SuppressWarnings("unchecked")
@@ -195,24 +203,24 @@ public final class CoarseTerrainTileCache {
         return shards;
     }
 
-    private static LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile> shardFor(CoarseTerrainTileKey key) {
-        LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile>[] shards = MEMORY_SHARDS;
+    private static LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile> shardFor(CacheState request, CoarseTerrainTileKey key) {
+        LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile>[] shards = request.shards;
         return shards[Math.floorMod(key.hashCode(), shards.length)];
     }
 
-    private static CoarseTerrainTile loadOrSample(ServerLevel level, CoarseTerrainTileKey key) {
-        CoarseTerrainTile cached = getMemory(key);
+    private static CoarseTerrainTile loadOrSample(CacheState request, ServerLevel level, CoarseTerrainTileKey key) {
+        ensureCurrentGeneration(request);
+        CoarseTerrainTile cached = getMemory(request, key);
         if (cached != null) return cached;
 
-        long generation = CACHE_GENERATION.get();
         long diskStartedAt = System.nanoTime();
         CoarseTerrainTile stored = CoarseTerrainTileFileStorage.loadTile(level, key);
         TIMING_DISK_LOAD_NANOS.addAndGet(System.nanoTime() - diskStartedAt);
         if (stored != null) {
-            ensureCurrentGeneration(generation);
+            ensureCurrentGeneration(request);
             TIMING_DISK_HITS.incrementAndGet();
             SamplingTelemetry.recordTileDiskHit();
-            putMemory(key, stored, generation);
+            putMemory(request, key, stored);
             return stored;
         }
 
@@ -220,35 +228,35 @@ public final class CoarseTerrainTileCache {
         CoarseTerrainTile sampled = CoarseTerrainTileSampler.sample(level, key);
         TIMING_SAMPLE_NANOS.addAndGet(System.nanoTime() - sampleStartedAt);
         if (sampled != null) {
-            ensureCurrentGeneration(generation);
+            ensureCurrentGeneration(request);
             TIMING_SAMPLED.incrementAndGet();
             SamplingTelemetry.recordTileSampled();
             long saveStartedAt = System.nanoTime();
             CoarseTerrainTileFileStorage.saveTile(level, sampled);
             TIMING_SAVE_NANOS.addAndGet(System.nanoTime() - saveStartedAt);
-            putMemory(key, sampled, generation);
+            putMemory(request, key, sampled);
         }
         return sampled;
     }
 
-    private static void ensureCurrentGeneration(long generation) {
+    private static void ensureCurrentGeneration(CacheState request) {
         net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
-        if (CACHE_GENERATION.get() != generation) {
+        if (state != request) {
             throw new CancellationException("Coarse terrain cache generation changed");
         }
     }
 
-    private static CoarseTerrainTile getMemory(CoarseTerrainTileKey key) {
-        LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile> shard = shardFor(key);
+    private static CoarseTerrainTile getMemory(CacheState request, CoarseTerrainTileKey key) {
+        LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile> shard = shardFor(request, key);
         synchronized (shard) {
             return shard.get(key);
         }
     }
 
-    private static void putMemory(CoarseTerrainTileKey key, CoarseTerrainTile tile, long generation) {
-        LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile> shard = shardFor(key);
+    private static void putMemory(CacheState request, CoarseTerrainTileKey key, CoarseTerrainTile tile) {
+        LinkedHashMap<CoarseTerrainTileKey, CoarseTerrainTile> shard = shardFor(request, key);
         synchronized (shard) {
-            ensureCurrentGeneration(generation);
+            ensureCurrentGeneration(request);
             shard.put(key, tile);
         }
     }

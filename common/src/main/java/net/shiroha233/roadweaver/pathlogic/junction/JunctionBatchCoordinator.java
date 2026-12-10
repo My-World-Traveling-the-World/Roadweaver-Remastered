@@ -54,7 +54,7 @@ final class JunctionBatchCoordinator {
         int mergedCount = 0;
         List<CompletableFuture<MergeResult>> futures = new ArrayList<>();
         try {
-            // 0.9.020（R-09）：改道的顺序改成「**先让它合并，合并不成的才改道**」。
+            // 改道的顺序改成「**先让它合并，合并不成的才改道**」。
             //
             // 0.9.018 把预检放在贪心选主之前 —— 那是反的：改道先把「能合并」的前提
             // 拆掉了（本来可以并到走廊上的路被推远），于是能合并的机会被自己损失掉。
@@ -86,7 +86,7 @@ final class JunctionBatchCoordinator {
             for (int i = 0; i < futures.size(); i++) {
                 MergeWork item = work.get(i);
                 try {
-                    // ★ 审计 P2-3：改为有界等待。
+                    // 改为有界等待。
                     //
                     // 这里的子任务提交到 TaskRole.POSTPROCESS，而 POSTPROCESS 在
                     // executorFor() 里落到 `default -> sharedExecutor()` ——

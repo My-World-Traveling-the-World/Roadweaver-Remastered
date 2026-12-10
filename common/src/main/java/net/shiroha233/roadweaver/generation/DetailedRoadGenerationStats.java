@@ -33,7 +33,7 @@ public final class DetailedRoadGenerationStats {
     /** 单独计入目标高度之后、最终校验之前的冲突修复与一致性耗时。 */
     private static final LongAdder PLANNING_REPAIR_NANOS = new LongAdder();
     /**
-     * 0.9.013：{@code planningRepairMs} 内部的两个大子项。
+     * {@code planningRepairMs} 内部的两个大子项。
      *
      * <p>背景：真机一局 {@code planningRepairMs=50,059}，而该段是「修坡→水面验收→台阶修复→
      * 体积校验」一整块未拆分的代码。已计量合计只有 122,665 ms / wallMs 233,558，
@@ -123,9 +123,9 @@ public final class DetailedRoadGenerationStats {
     public static void recordSpanExtraction(long nanos) { add(SPAN_EXTRACTION_NANOS, nanos); }
     public static void recordTargetHeight(long nanos) { add(TARGET_HEIGHT_NANOS, nanos); }
     public static void recordPlanningRepair(long nanos) { add(PLANNING_REPAIR_NANOS, nanos); }
-    /** 0.9.013：planningRepair 的子项 —— 水面验收（一次修复最多 5 次调用，累计）。 */
+    /** planningRepair 的子项 —— 水面验收（一次修复最多 5 次调用，累计）。 */
     public static void recordWaterValidation(long nanos) { add(WATER_VALIDATION_NANOS, nanos); }
-    /** 0.9.013：planningRepair 的子项 —— 路面台阶修复。 */
+    /** planningRepair 的子项 —— 路面台阶修复。 */
     public static void recordHeightStepRepair(long nanos) { add(HEIGHT_STEP_REPAIR_NANOS, nanos); }
     public static void recordFinalValidation(long nanos) { add(FINAL_VALIDATION_NANOS, nanos); }
     public static void recordRoadsideStructure(long nanos) { add(ROADSIDE_STRUCTURE_NANOS, nanos); }

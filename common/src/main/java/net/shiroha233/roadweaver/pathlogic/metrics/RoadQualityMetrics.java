@@ -153,11 +153,11 @@ public final class RoadQualityMetrics {
      * @param spacingRegularity  站间距 p95 / 最小间距（1.0 = 完全均匀）
      * @param culvertRuns        CULVERT 跨度数量
      * @param tunnelShare        被 TUNNEL 覆盖的站占比
-     * @param seamSteps          台阶正好落在**特殊跨度接缝**上的次数（0.9.027 / R-10）。
+     * @param seamSteps          台阶正好落在**特殊跨度接缝**上的次数。
      *                           判据是「相邻两站里有一站在桥上/洞里/路口上、另一站不在」且 |ΔY|&gt;1。
      *                           这类台阶以前既不算进 {@code breaks}（特殊跨度被排除），
      *                           也因为两端都被掩码盖住而看不见 —— 正是「桥口/洞口的接缝台阶」。
-     * @param gradeP95Land       只统计**两端都不是特殊跨度**的相邻对的坡度 p95（0.9.027 / R-10）。
+     * @param gradeP95Land       只统计**两端都不是特殊跨度**的相邻对的坡度 p95。
      *                           注意 {@code gradeP95} 本来就不排除特殊跨度，也就是说它**已经是
      *                           台账里说的 "gradeP95All"**；缺的是「陆地路面本身有多陡」这一半。
      */
@@ -239,7 +239,7 @@ public final class RoadQualityMetrics {
             if (previous == null || current == null) continue;
             int deltaY = Math.abs(road.targetY().get(i) - road.targetY().get(i - 1));
             double horizontal = horizontal(previous, current);
-            // R-10（0.9.027）：接缝台阶专门核一次 —— 相邻两站里「一站在特殊跨度上、另一站不在」，
+            // R-10：接缝台阶专门核一次 —— 相邻两站里「一站在特殊跨度上、另一站不在」，
             // 且高差 > 1。这类台阶原来既不算 breaks（特殊跨度被排除）又两边都被掩码盖住，看不见。
             boolean specialHere = bridge[i] || tunnel[i] || crossing[i];
             boolean specialPrev = bridge[i - 1] || tunnel[i - 1] || crossing[i - 1];

@@ -68,6 +68,12 @@ public final class PlannedReuseMatchTest {
                 "a grade-separated crossing 20 blocks lower must not match, matched run="
                         + runLength(underpassShared));
 
+        var quantized = segments(corridor(LENGTH, 0, 68));
+        require(runLength(PlannedPathCache.sharedStations(planned, quantized, 7)) >= LENGTH - 1,
+                "粗采量化窗口内四格高差仍保留共用规划");
+        require(runLength(PlannedPathCache.sharedStations(planned, underpass, 7)) < 3,
+                "量化窗口不能把二十格高差的另一层当作同一路面");
+
         System.out.printf("planned reuse match: near=%d  displaced(%d blocks)=%d  far=%d  underpass=%d  (stations=%d)%n",
                 runLength(nearShared), SNAP_REACH * 2, displacedRun,
                 runLength(farShared), runLength(underpassShared), LENGTH);

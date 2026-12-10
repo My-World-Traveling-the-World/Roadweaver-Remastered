@@ -65,8 +65,7 @@ final class InitialRouteBatch {
             PlannedPathKey key = PlannedPathKey.of(unresolved);
             GenResult fallback = protectedGapFallbacks.get(key);
             if (fallback != null) {
-                resolved.putIfAbsent(key, fallback);
-                generatedRoads.add(fallback.road());
+                if (resolved.putIfAbsent(key, fallback) == null) generatedRoads.add(fallback.road());
                 InitialGenManager.LOGGER.warn("【局部修复耗尽，保留原保护缺口路线】 connection={}->{}", unresolved.from(), unresolved.to());
             } else {
                 resolved.putIfAbsent(key, new GenResult(key, unresolved,

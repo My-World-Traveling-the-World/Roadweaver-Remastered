@@ -77,7 +77,7 @@ public final class GeodesicMatrix {
         double[][] d = new double[n][];
         FastMarchingSolver solver = new FastMarchingSolver(metric);
 
-        // 2026-11-14（审计「目标早停」）：本矩阵只读**节点位置**上的 T，
+        // 本矩阵只读**节点位置**上的 T，
         // 不需要把整张场铺完。预先收集全部节点坐标，每个源求解到
         // 「所有节点格都冻结」即停 —— 被冻结的格子 T 就是最终值，
         // 所以矩阵每一项与全场求解**逐位相同**，只是少铺了无关的格子。

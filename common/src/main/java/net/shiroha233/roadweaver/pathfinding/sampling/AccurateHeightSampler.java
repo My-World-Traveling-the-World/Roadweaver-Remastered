@@ -28,7 +28,7 @@ public final class AccurateHeightSampler {
     // 容量同时考虑相邻道路复用需求。
     // 影响重用,不影响采样值本身,道路结果不变。
     //
-    // C 阶段（0.8.308）：按 shard 看容量才是真实上限。旧值 1024/16=64 chunk、
+    // C 阶段：按 shard 看容量才是真实上限。旧值 1024/16=64 chunk、
     // 32768/16=2048 列，单条路 200+ chunk 就超过一个 shard 的容量，于是"刚预取
     // 完整块、走到 volume walk 就被别的 shard 访问挤掉"，missingColumns 反复出现
     // （真机 totalColumns=29333 missingColumns=6439）。容量按"一条路足迹 + 若干
@@ -365,16 +365,6 @@ public final class AccurateHeightSampler {
 
     public void prefetchPositions(Collection<BlockPos> positions) {
         samplePositions(positions);
-    }
-
-    /** 加速专用入口仅在后端支持时等待其通道；生产精确采样仍为CPU-only，不由此恢复废弃GPU开关。 */
-    public Map<Long, AccurateHeightSample> prefetchAcceleratedPositions(
-            Collection<BlockPos> positions, AccurateSamplingProgress progress) {
-        if (!supportsAcceleratedSampling()) {
-            throw new AcceleratedSamplingUnavailableException(
-                    "OpenCL accurate sampling is unavailable for this level");
-        }
-        return samplePositionsInternal(positions, progress, true, true);
     }
 
     public String backendName() {

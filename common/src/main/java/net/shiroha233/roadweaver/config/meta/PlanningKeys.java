@@ -34,7 +34,7 @@ public final class PlanningKeys {
                     "每次动态波次覆盖的区块半径。太小会切碎路网、多出断头路",
                     "区块", ""),
 
-            ConfigKey.integer("dynamicPlanStrideChunks", RoadConstants.DEFAULT_DYNAMIC_PLAN_STRIDE_CHUNKS, 1, RoadConstants.PLAN_TILE_MAX,
+            ConfigKey.integer("dynamicPlanStrideChunks", RoadConstants.DEFAULT_DYNAMIC_PLAN_STRIDE_CHUNKS, RoadConstants.PLAN_TILE_MIN, RoadConstants.PLAN_TILE_MAX,
                     ConfigCategory.PATHFIND, ConfigTier.EXPERT, ConfigStatus.ACTIVE,
                     "动态规划步进",
                     "Dynamic plan stride",

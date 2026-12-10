@@ -10,6 +10,7 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
@@ -38,7 +39,7 @@ public final class FinalRoadWaterValidator {
     }
 
     /**
-     * 0.9.013：全量水面验收。外面包一层计时，把耗时记进
+     * 全量水面验收。外面包一层计时，把耗时记进
      * {@code DetailedRoadGenerationStats} 的 {@code waterValidationMs}。
      *
      * <p>为什么在这里计时而不是在调用点：{@code Road.java} 的 planningRepair 段一次修复里
@@ -74,7 +75,7 @@ public final class FinalRoadWaterValidator {
         }
         var positions = roadColumns(road);
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
-        var config = ConfigService.get();
+        var config = ConfigService.get().snapshot();
         var fluids = captureFluids(level, road, positions.values(), true);
         var boreFluid = TunnelStationRoles.findLoadedBoreFluid(road, fluids, hit -> true);
         if (boreFluid != null) {
@@ -130,7 +131,7 @@ public final class FinalRoadWaterValidator {
                 return terrainWater(sample, cache.isWaterLike(level, x, z), seaLevel);
             }
         };
-        return riverSession.withQueryBatch(() -> validate(road, config.tunnelClearHeight(), columns,
+        return riverSession.withQueryBatch(() -> validate(road, config.tunnelClearHeight(), config.bridgeDeckClearance(), columns,
                 (surface, inTunnel) -> fluids.isEmpty() ? null : RoadFluidClearance.firstHazard(
                 fluids, surface, inTunnel ? config.tunnelClearHeight() : config.roadClearHeight())));
     }
@@ -262,10 +263,14 @@ public final class FinalRoadWaterValidator {
     }
 
     static ValidationResult validate(RoadData road, int tunnelClearHeight, ColumnSource columns) {
-        return validate(road, tunnelClearHeight, columns, (surface, tunnel) -> null);
+        return validate(road, tunnelClearHeight, ConfigService.get().bridgeDeckClearance(), columns);
     }
 
-    private static ValidationResult validate(RoadData road, int tunnelClearHeight, ColumnSource columns,
+    static ValidationResult validate(RoadData road, int tunnelClearHeight, int bridgeClearance, ColumnSource columns) {
+        return validate(road, tunnelClearHeight, bridgeClearance, columns, (surface, tunnel) -> null);
+    }
+
+    private static ValidationResult validate(RoadData road, int tunnelClearHeight, int bridgeClearance, ColumnSource columns,
             java.util.function.BiFunction<BlockPos, Boolean, BlockPos> hazards) {
         if (road == null || columns == null || road.roadSegmentList() == null || road.targetY() == null
                 || road.roadSegmentList().size() != road.targetY().size()) {
@@ -309,10 +314,13 @@ public final class FinalRoadWaterValidator {
                 }
                 if (!column.water()) continue;
                 boolean observed = LOADED_SURFACE_WATER.equals(column.source());
-                if (bridge[index] && !observed) continue;
+                // 水中桥廊可交给玻璃封护，埋在河床下的路面必须保留为隧道。
+                if (bridge[index] && !observed && targetY > column.bedY()) continue;
                 // 短跨用目标路面直接铺；只有跨度标签而甲板仍贴水，会在施工时盖住过水口。
-                int requiredY = (crossing[index] || culvert[index] || observed || column.source().startsWith("streams_"))
-                        ? column.waterSurfaceY() + CulvertPlanner.DECK_ABOVE_WATER : column.waterSurfaceY();
+                int clearance = bridge[index] ? Math.max(1, bridgeClearance)
+                        : crossing[index] || culvert[index] || observed || column.source().startsWith("streams_")
+                        ? RoadConstants.SHALLOW_WATER_DECK_CLEARANCE : 0;
+                int requiredY = column.waterSurfaceY() + clearance;
                 if (targetY >= requiredY) continue;
                 wetColumns++;
                 // 高度图河床是首个水格，实体顶板必须严格位于其下方。
@@ -363,7 +371,7 @@ public final class FinalRoadWaterValidator {
     }
 
     /**
-     * 0.8.322：一轮兜底最多补几个保护缺口。
+     * 一轮兜底最多补几个保护缺口。
      *
      * <p>真机 20260909 15.21：一条 2000+ 站的路因为**两个** 1 格宽水洼（segment 617 与 619，
      * 路面比河床低 1 格、且没有 span 覆盖）被整条拒收。旧兜底只标第一个碰撞点，标完第二次
@@ -378,7 +386,7 @@ public final class FinalRoadWaterValidator {
     }
 
     /**
-     * 0.8.322：把"标保护缺口"的兜底改成可迭代——循环标记碰撞站，直到水校验通过
+     * 把"标保护缺口"的兜底改成可迭代——循环标记碰撞站，直到水校验通过
      * （最多 {@value #MAX_PROTECTED_GAP_FALLBACK} 格）。任何一步不满足（原因不是
      * {@code ordinary_construction_in_water}、没有碰撞点、标记后结构校验不过、
      * 循环结束仍不安全）就返回 {@code null}，调用方照旧拒收整条路。

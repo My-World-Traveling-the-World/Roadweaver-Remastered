@@ -9,7 +9,7 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * 道路横向「锯齿」判据（0.9.019，O-01）。
+ * 道路横向「锯齿」判据。
  *
  * <h2>为什么必须新写一把尺子</h2>
  * <p>真机缺陷 D1（沿河路段明显波浪状）现有所有度量都抓不到，而且不是「阈值调得不够低」，
@@ -152,7 +152,7 @@ public final class SawtoothMetric {
         if (chord < 1.0D) {
             return Result.none("chord-degenerate", 0, arc, chord);
         }
-        // 0.9.022：横向坐标改用**局部弦**基准，翻转改用**极值 + 双门槛**。
+        // 横向坐标改用**局部弦**基准，翻转改用**极值 + 双门槛**。
         //
         // 老实现有两处结构性缺陷，被真机数据当场证伪（43 条路 100% 报
         // amplitude-too-large、zigzag 恒 false、final 侧 legP50 恒 1.0）：

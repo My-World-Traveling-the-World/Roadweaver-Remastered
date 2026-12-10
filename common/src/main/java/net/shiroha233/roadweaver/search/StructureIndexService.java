@@ -27,7 +27,7 @@ public final class StructureIndexService {
     private static final boolean CACHE_DEBUG = Boolean.getBoolean("roadweaver.structureCacheDebug");
 
     /**
-     * 「整批预测项全部通过验证」的批次数（2026-11-15 新增，纯读取证）。
+     * 「整批预测项全部通过验证」的批次数。
      *
      * <p><b>为什么需要它：</b>{@code verifyPredictedStructures} 在拿不到
      * {@code ServerChunkCache} / {@code chunkScanner} 时会<b>原样返回全部预测项</b>，
@@ -137,7 +137,7 @@ public final class StructureIndexService {
             }
         }
 
-        // 2026-11-15：无论 CACHE_DEBUG 开关如何，都把「整批一个都没被过滤」记下来并首次告警。
+        // 无论 CACHE_DEBUG 开关如何，都把「整批一个都没被过滤」记下来并首次告警。
         // 验证失效与「预测本来就准」同形，日志里必须能看出端倪。
         if (predictedTotal > 0 && verifiedTotal >= predictedTotal) {
             long n = FULL_PASS_BATCHES.incrementAndGet();

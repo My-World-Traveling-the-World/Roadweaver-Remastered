@@ -78,7 +78,7 @@ public final class PlannedSectionBuilder {
     }
 
     /**
-     * 0.9.065：这一站所在的 TUNNEL span 站区间（闭区间 {@code [first, last]}）；
+     * 这一站所在的 TUNNEL span 站区间（闭区间 {@code [first, last]}）；
      * 不是隧道站返回 {@code null}。给 [TUNNEL-CLEAR] 台账按段记账用 —— 只读查询，不改任何判定。
      */
     public static int[] tunnelScope(RoadData road, List<BlockPos> centers, int segmentIndex) {
@@ -169,6 +169,11 @@ public final class PlannedSectionBuilder {
 
     public static SpanState spanState(net.minecraft.server.level.ServerLevel level, RoadData road,
             Span span, List<BlockPos> centers) {
+        return spanState(level, road, span, RoadTunnelBuilder.clearHeight());
+    }
+
+    static SpanState spanState(net.minecraft.server.level.ServerLevel level, RoadData road,
+            Span span, int clearHeight) {
         WeakIdentityCache<RoadData, ConcurrentHashMap<SpanKey, SpanState>> roads;
         synchronized (RoadTunnelBuilder.SPAN_STATES) {
             roads = RoadTunnelBuilder.SPAN_STATES.computeIfAbsent(level, ignored -> new WeakIdentityCache<>(128));
@@ -182,6 +187,6 @@ public final class PlannedSectionBuilder {
             }
         }
         // 高程或占地变化会产生新的不可变道路；净空变化也须重新准备洞内灯位。
-        return states.computeIfAbsent(new SpanKey(span.start(), span.end(), RoadTunnelBuilder.clearHeight()), ignored -> new SpanState());
+        return states.computeIfAbsent(new SpanKey(span.start(), span.end(), clearHeight), ignored -> new SpanState());
     }
 }

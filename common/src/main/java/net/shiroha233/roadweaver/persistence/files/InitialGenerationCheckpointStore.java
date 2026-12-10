@@ -138,8 +138,12 @@ public final class InitialGenerationCheckpointStore {
         }
 
         State(boolean active, boolean completed, Optional<ResumePoint> resumePoint, boolean readable) {
+            this(active, completed, resumePoint, readable, System.nanoTime());
+        }
+
+        State(boolean active, boolean completed, Optional<ResumePoint> resumePoint, boolean readable, long now) {
             this.readable = readable;
-            this.retryAfterNanos = readable ? Long.MAX_VALUE : System.nanoTime() + 5_000_000_000L;
+            this.retryAfterNanos = now + 5_000_000_000L;
             this.active = active;
             this.completed = completed;
             this.resumePoint = resumePoint;
@@ -183,11 +187,11 @@ public final class InitialGenerationCheckpointStore {
 
     static State cachedState(Object key, Path path, long now) {
         State cached = CACHE.get(key);
-        if (cached != null && (cached.readable || now < cached.retryAfterNanos)) {
+        if (cached != null && (cached.readable || now - cached.retryAfterNanos < 0)) {
             HITS.incrementAndGet();
             return cached;
         }
-        State loaded = load(path);
+        State loaded = load(path, now);
         CACHE.put(key, loaded);
         long misses = MISSES.incrementAndGet();
         // 只在前几次未命中时打日志，避免刷屏；命中数由诊断 API 查询。
@@ -200,15 +204,22 @@ public final class InitialGenerationCheckpointStore {
 
     /** 真正的磁盘读取（测试可调用）。 */
     static State load(Path path) {
+        return load(path, System.nanoTime());
+    }
+
+    private static State load(Path path, long now) {
         if (Files.notExists(path)) {
             return new State(false, false, Optional.empty());
         }
         List<String> lines;
         try {
             lines = Files.readAllLines(path, StandardCharsets.UTF_8);
+        } catch (java.nio.charset.CharacterCodingException malformed) {
+            net.shiroha233.roadweaver.util.FileStorageIO.quarantineCorrupt(path, LOGGER, "开局检查点含损坏的 UTF-8 字节");
+            return new State(false, false, Optional.empty(), Files.notExists(path), now);
         } catch (IOException failure) {
             LOGGER.warn("读取开局道路预热检查点失败: {}", path, failure);
-            return new State(false, false, Optional.empty(), false);
+            return new State(false, false, Optional.empty(), false, now);
         }
         boolean active = lines.stream().anyMatch(ACTIVE::equals);
         boolean completed = lines.stream().anyMatch(COMPLETED::equals);
@@ -280,7 +291,7 @@ public final class InitialGenerationCheckpointStore {
             // 检查点故障记录告警，保留开局继续启动的机会。
             LOGGER.warn("写入开局道路预热检查点失败: {}", path(level), failure);
         } finally {
-            // ★ 0.8.401：所有写入口（begin / recordProgress / markCompleted）都经此处，
+            // 所有写入口（begin / recordProgress / markCompleted）都经此处，
             //   因此在这里统一失效缓存即可覆盖全部写入路径 —— 不会出现
             //   「已写入但缓存仍是旧值」的不一致。写在 finally 里是刻意的：
             //   即使写失败也要失效，让下一次读重新取磁盘真值。

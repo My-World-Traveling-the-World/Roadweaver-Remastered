@@ -160,9 +160,17 @@ public final class UnderseaTunnelPlanner {
             if (segment == null || segment.middlePos() == null) return List.copyOf(targetY);
             centers.add(segment.middlePos());
         }
-        Map<Long, AccurateHeightSample> samples = sampledCenters == null ? Map.of() : sampledCenters;
+        Map<Long, AccurateHeightSample> samples = new java.util.HashMap<>(sampledCenters == null ? Map.of() : sampledCenters);
+        int[] heights = targetY.stream().mapToInt(Integer::intValue).toArray();
+        var shells = new ArrayList<List<BlockPos>>(segments.size());
+        for (int i = 0; i < segments.size(); i++) {
+            var section = net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.plannedSection(
+                    segments.get(i), i, centers, heights, 0);
+            shells.add(section == null ? segments.get(i).positions() : section.shell());
+        }
+        samples.putAll(cache.getAccurateSampler(level).samplePositions(shells.stream().flatMap(List::stream).toList()));
         ArrayList<Integer> result = new ArrayList<>(targetY);
-        int safeClear = Math.max(2, Math.min(16, clearHeight));
+        int safeClear = Math.clamp(clearHeight, 1, 16);
         RoadSpanStationIndex centerIndex = null;
         for (RoadSpan span : spans) {
             if (span == null || span.type() != SpanType.TUNNEL) continue;
@@ -180,16 +188,21 @@ public final class UnderseaTunnelPlanner {
             int waterCount = 0;
             Map<Integer, Integer> underwaterTargets = new java.util.LinkedHashMap<>();
             for (int index = from; index <= to; index++) {
-                BlockPos center = centers.get(index);
-                AccurateHeightSample sample = samples.get(
-                        AccurateHeightSample.key(center.getX(), center.getZ()));
-                if (sample == null || !cache.getBiome(level, center.getX(), center.getZ()).is(BiomeTags.IS_OCEAN)
-                        || !SurfaceWaterClassifier.isWaterColumn(
-                        sample.worldSurfaceWg(), sample.oceanFloorWg(), true, level.getSeaLevel())) continue;
+                int stationTarget = Integer.MAX_VALUE;
+                for (BlockPos column : shells.get(index)) {
+                    AccurateHeightSample sample = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
+                    if (sample == null || !cache.getBiome(level, column.getX(), column.getZ()).is(BiomeTags.IS_OCEAN)
+                            || !SurfaceWaterClassifier.isWaterColumn(
+                            sample.worldSurfaceWg(), sample.oceanFloorWg(), true, level.getSeaLevel())) continue;
+                    // 斜向断面的列高与中心不同，先换算成该站路面的上界。
+                    int limit = underseaRoadY(sample.oceanFloorWg(), safeClear) - (column.getY() - heights[index]);
+                    stationTarget = Math.min(stationTarget, limit);
+                }
+                if (stationTarget == Integer.MAX_VALUE) continue;
                 if (firstWater < 0) firstWater = index;
                 lastWater = index;
                 waterCount++;
-                underwaterTargets.put(index, underseaRoadY(sample.oceanFloorWg()));
+                underwaterTargets.put(index, stationTarget);
             }
             if (firstWater < 0 || waterCount < Math.max(3, Math.ceilDiv(to - from + 1, 2))) continue;
 
@@ -208,7 +221,11 @@ public final class UnderseaTunnelPlanner {
 
     /** 海床高度图给出首个水格；扣除顶板偏移和岩层覆土后求路面上界，避免顶板浮在海床水中。 */
     public static int underseaRoadY(int oceanFloorWg) {
-        return oceanFloorWg - 1 - RoadTunnelBuilder.roofOffset() - RoadTunnelBuilder.ROCKS_ABOVE_ROOF;
+        return underseaRoadY(oceanFloorWg, RoadTunnelBuilder.clearHeight());
+    }
+
+    public static int underseaRoadY(int oceanFloorWg, int clearHeight) {
+        return oceanFloorWg - 1 - (Math.clamp(clearHeight, 1, 16) + 1) - RoadTunnelBuilder.ROCKS_ABOVE_ROOF;
     }
 
     public static void smoothUnderseaApproach(List<Integer> result, List<Integer> original,

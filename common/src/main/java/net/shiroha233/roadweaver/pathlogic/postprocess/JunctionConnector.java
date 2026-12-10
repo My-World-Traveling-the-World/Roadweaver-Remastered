@@ -72,15 +72,15 @@ public final class JunctionConnector {
         return extendSecondaryReuseAtJunction(primary, best);
     }
 
-    /** 0.8.324：交汇锚点之后仍贴在 primary 走廊上的站点，允许的最大切比雪夫距离。 */
+    /** 交汇锚点之后仍贴在 primary 走廊上的站点，允许的最大切比雪夫距离。 */
     public static final int REUSE_EXTEND_TOLERANCE = 2;
-    /** 0.8.324：至少这么多连续站才算"一整段重复走廊"，避免误吞单站擦边。 */
-    public static final int REUSE_EXTEND_MIN_RUN = 3;
-    /** 0.8.324：只复用同一路面高度（targetY 差）的走廊，立交/隧道（高差大）自动排除。 */
+    /** 至少这么多连续站才算"一整段重复走廊"，避免误吞单站擦边。 */
+    public static final int REUSE_EXTEND_MIN_RUN = 4;
+    /** 只复用同一路面高度（targetY 差）的走廊，立交/隧道（高差大）自动排除。 */
     public static final int REUSE_EXTEND_MAX_HEIGHT_DELTA = 1;
 
     /**
-     * 0.8.324：交汇锚点<b>之后</b> secondary 仍有一整段贴在 primary 走廊上的复用扩展。
+     * 交汇锚点<b>之后</b> secondary 仍有一整段贴在 primary 走廊上的复用扩展。
      *
      * <p>真机 20260909 16.15 存档村口那对路：A=(992,-1024)↔(1425,-1179) 的第 44~66 站
      * 与 B=(1280,-352)↔(992,-1024) 的第 1392~1413 站水平只差 1~2 格、targetY 差 ≤1、
@@ -105,13 +105,13 @@ public final class JunctionConnector {
             return candidate;
         }
 
-        Map<Long, Integer> primaryHeights = new HashMap<>();
+        Map<Long, Set<Integer>> primaryHeights = new HashMap<>();
         var primaryMasks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(primary, 0);
         for (int i = 0; i < priSegs.size(); i++) {
             if (primaryMasks.networkReuseAt(i) || primaryMasks.protectedGapAt(i)) continue;
             RoadSegmentPlacement segment = priSegs.get(i);
             if (segment == null || segment.middlePos() == null) continue;
-            primaryHeights.putIfAbsent(RoadSnapService.xzKey(segment.middlePos()), priY.get(i));
+            primaryHeights.computeIfAbsent(RoadSnapService.xzKey(segment.middlePos()), ignored -> new HashSet<>()).add(priY.get(i));
         }
         if (primaryHeights.isEmpty()) return candidate;
 
@@ -194,14 +194,14 @@ public final class JunctionConnector {
     }
 
     /** 该站是否落在 primary 走廊内（切比雪夫 ≤ 容差）且路面高度一致。 */
-    public static boolean matchesPrimaryCorridor(Map<Long, Integer> primaryHeights,
+    private static boolean matchesPrimaryCorridor(Map<Long, Set<Integer>> primaryHeights,
                                                   BlockPos pos, int targetY) {
         for (int dx = -REUSE_EXTEND_TOLERANCE; dx <= REUSE_EXTEND_TOLERANCE; dx++) {
             for (int dz = -REUSE_EXTEND_TOLERANCE; dz <= REUSE_EXTEND_TOLERANCE; dz++) {
-                Integer donorY = primaryHeights.get(
+                Set<Integer> heights = primaryHeights.get(
                         RoadSnapService.xzKey(new BlockPos(pos.getX() + dx, 0, pos.getZ() + dz)));
-                if (donorY != null && Math.abs(donorY - targetY) <= REUSE_EXTEND_MAX_HEIGHT_DELTA) {
-                    return true;
+                if (heights != null) {
+                    for (int donorY : heights) if (Math.abs(donorY - targetY) <= REUSE_EXTEND_MAX_HEIGHT_DELTA) return true;
                 }
             }
         }
@@ -209,7 +209,7 @@ public final class JunctionConnector {
     }
 
     /**
-     * 0.8.328：secondary 完全没有 NETWORK_REUSE 段时，从"最长的连续贴走廊段"新建一条。
+     * secondary 完全没有 NETWORK_REUSE 段时，从"最长的连续贴走廊段"新建一条。
      *
      * <p>真机 20260909 21.06 存档：两条通往同一村庄的路（owners 0→416611827993 与
      * -2061584301600→416611827993）共用 94 站走廊、最近 0 格。合并逻辑算出了正确结果
@@ -238,13 +238,13 @@ public final class JunctionConnector {
             return extendSecondaryReuseAtJunction(primary, candidate);
         }
 
-        Map<Long, Integer> primaryHeights = new HashMap<>();
+        Map<Long, Set<Integer>> primaryHeights = new HashMap<>();
         var primaryMasks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(primary, 0);
         for (int i = 0; i < priSegs.size(); i++) {
             if (primaryMasks.networkReuseAt(i) || primaryMasks.protectedGapAt(i)) continue;
             RoadSegmentPlacement segment = priSegs.get(i);
             if (segment == null || segment.middlePos() == null) continue;
-            primaryHeights.putIfAbsent(RoadSnapService.xzKey(segment.middlePos()), priY.get(i));
+            primaryHeights.computeIfAbsent(RoadSnapService.xzKey(segment.middlePos()), ignored -> new HashSet<>()).add(priY.get(i));
         }
         if (primaryHeights.isEmpty()) return candidate;
 

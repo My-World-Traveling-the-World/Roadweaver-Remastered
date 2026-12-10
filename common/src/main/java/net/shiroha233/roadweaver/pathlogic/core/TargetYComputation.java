@@ -111,8 +111,14 @@ public final class TargetYComputation {
         int[] terrainY = inputs.terrainY(), footprintSupport = inputs.footprintSupport(), base = inputs.base();
         Map<Long, AccurateHeightSample> footprintSamples = inputs.footprintSamples();
         // 以路宽内同一批精确水样为准，桥面不等待未加载区块提供实地方块。
-        java.util.function.IntUnaryOperator footprintWater = i -> PathSpanExtractor.footprintWaterSurfaceY(
-                segments.get(i), level, cache, terrain, accurate, footprintSamples, streams);
+        int[] waterSurface = new int[n];
+        java.util.Arrays.fill(waterSurface, Integer.MIN_VALUE);
+        for (int i = 0; i < n; i++) if (isCrossing[i]) {
+            RoadSpanProfileOps.throwIfInterrupted();
+            waterSurface[i] = PathSpanExtractor.footprintWaterSurfaceY(
+                    segments.get(i), level, cache, terrain, accurate, footprintSamples, streams);
+        }
+        java.util.function.IntUnaryOperator footprintWater = i -> waterSurface[i];
         int[] shortDeckFloors = ShortCrossingFloors.calculate(crossingRanges, terrainY, isBridge, footprintWater);
 
         int[] smoothed = RoadGradePlanner.stabilizeSurfaceProfile(
@@ -154,8 +160,8 @@ public final class TargetYComputation {
             var proposalPasses = new LegacyTargetProfile.CandidatePasses() {
                         @Override
                         public void crossing(int[] profile, LegacyTargetProfile.Stations inputs) {
-                            RoadSpanProfileOps.applyCrossingProfiles(level, cache, terrain, proposalSegments, inputs.centers(), profile,
-                                    inputs.crossingRanges(), proposalConfig, streams, bridgeMinWaterDepth);
+                            RoadSpanProfileOps.applyCrossingProfiles(inputs.centers(), profile,
+                                    inputs.crossingRanges(), proposalConfig, footprintWater, shortDeckFloors);
                         }
 
                         @Override
@@ -169,7 +175,7 @@ public final class TargetYComputation {
             // 普通DP成功时仍登记可用旧链；真正恢复时才冻结本次已合入平台及复用约束的锚点。
             ProfileCandidateScope.registerLegacy(centers);
             try {
-                dpProfile = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(level, centers, smoothed, terrainY, isBridge, tunnelMask, pinnedMask, startBoundary, endBoundary, cfg, gradeLimits, connection),
+                dpProfile = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(level, centers, smoothed, terrainY, isBridge, tunnelMask, pinnedMask, startBoundary, endBoundary, cfg, gradeLimits, connection, isCrossing),
                 // 留下实机重放需要的失败站与限制站，外层生成负责按连接汇总。
                     (heights, crossing, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(heights, crossing, cut, fill, step, two, constraints,
                 new TargetProfileRepair.Options(windowTiming, dpTiming, allowSteepApproach, plannedWholeStepPairs, isCrossing, LegacyTargetProfile.candidate(proposalInitial, proposalStations, spans, cfg,
@@ -198,8 +204,8 @@ public final class TargetYComputation {
                     new LegacyTargetProfile.WorldPasses() {
                         @Override
                         public void crossing(int[] profile) {
-                            RoadSpanProfileOps.applyCrossingProfiles(level, cache, terrain, segments, centers, profile, crossingRanges,
-                                    cfg, streams, bridgeMinWaterDepth);
+                            RoadSpanProfileOps.applyCrossingProfiles(centers, profile, crossingRanges,
+                                    cfg, footprintWater, shortDeckFloors);
                         }
                         @Override
                         public int[] undersea(int[] profile) {

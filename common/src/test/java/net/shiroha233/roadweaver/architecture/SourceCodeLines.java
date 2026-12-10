@@ -13,6 +13,21 @@ import java.util.BitSet;
 
 /** 使用JDK21真实词法器统计代码所在行，注释不计，字符串/文本块及孤立CR不漏算。 */
 public final class SourceCodeLines {
+    /** 保留真实字面量和代码，仅将词法注释及其余空白替换为空格。 */
+    public static String withoutComments(String source) {
+        char[] result = source.toCharArray();
+        for (int i = 0; i < result.length; i++) {
+            if (result[i] != '\r' && result[i] != '\n') result[i] = ' ';
+        }
+        var scanner = ScannerFactory.instance(new Context()).newScanner(source, false);
+        scanner.nextToken();
+        while (scanner.token().kind != TokenKind.EOF) {
+            var token = scanner.token();
+            source.getChars(token.pos, token.endPos, result, token.pos);
+            scanner.nextToken();
+        }
+        return new String(result);
+    }
     /** OpenCL的字符串与字符先整体识别，只有字面量外的注释被替换为空白。 */
     public static int openClLines(String text) {
         var tokens = java.util.regex.Pattern.compile(

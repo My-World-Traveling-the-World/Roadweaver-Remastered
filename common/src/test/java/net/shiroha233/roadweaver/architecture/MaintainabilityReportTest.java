@@ -1,260 +1,191 @@
-/* 文件职责：维护性指标报告 —— 把「可维护性」变成每轮都能看的数字。 */
+/* 文件职责：汇总全仓生产Java的词法规模、语法结构和真实方法文档，检查既有规模与职责头约束。 */
 package net.shiroha233.roadweaver.architecture;
 
+import com.sun.source.tree.ClassTree;
+import com.sun.source.tree.CompilationUnitTree;
+import com.sun.source.tree.MethodTree;
+import com.sun.source.tree.Tree;
+import com.sun.source.util.DocTrees;
+import com.sun.source.util.JavacTask;
+import com.sun.source.util.TreePathScanner;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import java.util.stream.Stream;
-
-import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.BeforeAll;
+import javax.lang.model.element.Modifier;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaFileObject;
+import javax.tools.ToolProvider;
 import org.junit.jupiter.api.Test;
-
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 维护性指标报告。
- *
- * <h2>为什么需要它</h2>
- * <p>「可维护性」如果只是口头判断，每一轮都会退化成凭感觉排期。
- * 这里把它压成几个可计算、可回归的数字，每轮跑一遍、写进
- * {@code build/maintainability-report.md}，谁都能自己验证进度。</p>
- *
- * <h2>指标与阈值</h2>
- * <table>
- *   <tr><th>指标</th><th>阈值</th><th>为什么</th></tr>
- *   <tr><td>有效代码行 &gt; 800 的文件数</td><td>≤ 3</td>
- *       <td>千行硬约束之外再加一档，逼着别把文件堆到 900+</td></tr>
- *   <tr><td>有效代码行 &gt; 400 的文件数</td><td>只报告不卡</td>
- *       <td>这是「偏长」信号，不是红线</td></tr>
- *   <tr><td>有「文件职责」头的文件数</td><td>≥ 298</td>
- *       <td>ratchet：只许升不许降</td></tr>
- *   <tr><td>长参数表方法数</td><td>只报告</td>
- *       <td>参数对象化的靶点，先看见再改</td></tr>
- *   <tr><td>分支密度</td><td>只报告</td>
- *       <td>难测难改的地方，优先抽状态机 / 表驱动</td></tr>
- * </table>
- *
- * <p><b>只报告不卡的指标是故意的</b>：一上来就设硬阈值只会逼人绕过守卫。
- * 先把数字晒出来，等某条明显恶化时再收紧。</p>
+ * 覆盖common和Fabric的全部生产源码，包括兼容包内的外部命名空间。
+ * 有效行共用JDK词法器，方法和分支由语法树统计，字符串与注释不会伪造结构。
+ * 方法文档使用实际附着的Javadoc，只报告覆盖数量，允许删除已无用途的方法。
  */
 public final class MaintainabilityReportTest {
-
-    /** 「偏长」信号档（有效代码行）。 */
     private static final int LONG_FILE = 400;
-    /** 接近千行硬约束的预警档。 */
     private static final int VERY_LONG_FILE = 800;
-    /** 职责头 ratchet 底线（2026-11-13 实测 320）。 */
+    private static final int LONG_PARAMETER_COUNT = 8;
 
-    // ── 方法级注释的 ratchet 底线（2026-11-13 实测）──────────────
-    // 这三层是 depth-D 的剩余部分，规模远大于文件头（合计 4,887 个元素），
-    // 短期做不完。先锁成「只许升不许降」，让进度可见、不许倒退；
-    // 具体推进节奏与取舍见 HANDOFF.md。
-    /** 有注释的 public 方法数（实测 906 / 3,338）。 */
-    private static final int PUBLIC_METHOD_DOC_FLOOR = 906;
-    /** 有注释的 private 方法数（实测 271 / 1,549）。 */
-    // 2026-11-13：271 -> 268（删旧 A* 寻路器）-> 266（删旧规划器）。
-    // 删除旧实现带走了有注释的 private 方法，这是 ratchet 地板随删除的正常下调。
-    private static final int PRIVATE_METHOD_DOC_FLOOR = 266;
-    /** 长参数表判定：括号内超过 120 个字符。 */
-    private static final Pattern LONG_PARAMS = Pattern.compile("\\w+\\s*\\([^)]{120,}\\)");
-    private static final Pattern METHOD = Pattern.compile(
-            "^\\s+(?:public|private|protected)\\s+(?:static\\s+)?[\\w<>\\[\\],.?\\s]+\\s+\\w+\\s*\\(",
-            Pattern.MULTILINE);
-    private static final Pattern BRANCH = Pattern.compile("\\b(if|for|while|case|catch)\\b|&&|\\|\\|");
-
-    private static Path srcRoot;
-    private static Path reportFile;
-
-    @BeforeAll
-    static void locate() {
-        Path dir = Paths.get(System.getProperty("user.dir")).toAbsolutePath();
-        for (int i = 0; i < 6 && dir != null; i++) {
-            Path cand = dir.resolve("common").resolve("src").resolve("main").resolve("java")
-                    .resolve("net").resolve("shiroha233").resolve("roadweaver");
-            if (Files.isDirectory(cand)) {
-                srcRoot = cand;
-                reportFile = dir.resolve("common").resolve("build").resolve("maintainability-report.md");
-                return;
-            }
-            dir = dir.getParent();
-        }
-    }
-
+    /** 单文件度量保留源码和语法树的对应关系，便于报告定位。 */
     private static final class Row {
-        String rel;
-        int physical;
+        String path;
         int code;
         int methods;
         int branches;
-        int longParams;
+        int longParameters;
+        int publicMethods;
+        int publicDocs;
+        int privateMethods;
+        int privateDocs;
         boolean hasHeader;
-    }
-
-    private static int effectiveCodeLines(String text) {
-        int count = 0;
-        boolean inBlock = false;
-        for (String raw : text.replace("\r\n", "\n").split("\n")) {
-            String s = raw.trim();
-            if (inBlock) {
-                if (s.contains("*/")) inBlock = false;
-                continue;
-            }
-            if (s.startsWith("/*")) {
-                if (!s.contains("*/")) inBlock = true;
-                continue;
-            }
-            if (s.isEmpty() || s.startsWith("//") || s.startsWith("*")) continue;
-            count++;
-        }
-        return count;
     }
 
     @Test
     void 维护性指标不得退化() throws IOException {
-        Assumptions.assumeTrue(srcRoot != null, "找不到源码根，跳过");
-
-        List<Row> rows = new ArrayList<>();
-        try (Stream<Path> s = Files.walk(srcRoot)) {
-            for (Path p : s.filter(x -> x.toString().endsWith(".java")).toList()) {
-                String text = Files.readString(p, StandardCharsets.UTF_8);
-                Row r = new Row();
-                r.rel = srcRoot.relativize(p).toString();
-                r.physical = text.replace("\r\n", "\n").split("\n").length;
-                r.code = effectiveCodeLines(text);
-                r.hasHeader = text.lines().findFirst().orElse("").contains("文件职责");
-                int methods = 0;
-                Matcher mm = METHOD.matcher(text);
-                while (mm.find()) methods++;
-                r.methods = methods;
-                int branches = 0;
-                Matcher bm = BRANCH.matcher(text);
-                while (bm.find()) branches++;
-                r.branches = branches;
-                int lp = 0;
-                Matcher lm = LONG_PARAMS.matcher(text);
-                while (lm.find()) lp++;
-                r.longParams = lp;
-                rows.add(r);
-            }
-        }
-
-        int total = rows.size();
-        int duty = (int) rows.stream().filter(r -> r.hasHeader).count();
-        int longFiles = (int) rows.stream().filter(r -> r.code > LONG_FILE).count();
-        int veryLong = (int) rows.stream().filter(r -> r.code > VERY_LONG_FILE).count();
-        int totalCode = rows.stream().mapToInt(r -> r.code).sum();
-        int longParams = rows.stream().mapToInt(r -> r.longParams).sum();
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("# 维护性指标报告\n\n");
-        sb.append("| 指标 | 当前值 | 阈值 |\n|---|---|---|\n");
-        sb.append("| 文件数 | ").append(total).append(" | — |\n");
-        sb.append("| 有效代码行合计 | ").append(totalCode).append(" | — |\n");
-        sb.append("| 有效代码行 > ").append(LONG_FILE).append(" 的文件 | ").append(longFiles)
-                .append(" | 只报告 |\n");
-        sb.append("| 有效代码行 > ").append(VERY_LONG_FILE).append(" 的文件 | ").append(veryLong)
-                .append(" | ≤ 3 |\n");
-        sb.append("| 有「文件职责」头 | ").append(duty)
-                .append(" | = ").append(total).append("（100% 覆盖，硬要求） |\n");
-        sb.append("| 长参数表方法 | ").append(longParams).append(" | 只报告 |\n\n");
-
-        sb.append("## 分支密度 Top 10（if/for/case/&& 每百有效行）\n\n");
-        rows.stream().filter(r -> r.code >= 80)
-                .sorted(Comparator.comparingDouble((Row r) -> -(100.0 * r.branches / r.code)))
-                .limit(10).forEach(r -> sb.append(String.format("- %.1f  %s（%d 行 / %d 分支）%n",
-                        100.0 * r.branches / r.code, r.rel, r.code, r.branches)));
-
-        sb.append("\n## 长参数表 Top 10\n\n");
-        rows.stream().filter(r -> r.longParams > 0)
-                .sorted(Comparator.comparingInt((Row r) -> -r.longParams))
-                .limit(10).forEach(r -> sb.append(String.format("- %d 处  %s%n", r.longParams, r.rel)));
-
-        sb.append("\n## 方法数 Top 10\n\n");
-        rows.stream().sorted(Comparator.comparingInt((Row r) -> -r.methods))
-                .limit(10).forEach(r -> sb.append(String.format("- %d 个方法  %s（%d 行）%n",
-                        r.methods, r.rel, r.code)));
-
-        Files.createDirectories(reportFile.getParent());
-        Files.writeString(reportFile, sb.toString(), StandardCharsets.UTF_8);
-        System.out.println("MaintainabilityReport: " + total + " 文件 / " + totalCode
-                + " 有效代码行 / 职责头 " + duty + " / >" + VERY_LONG_FILE + " 行 " + veryLong
-                + " / 长参数表 " + longParams + " → " + reportFile);
-
-        // 2026-11-13：注释债已清零，ratchet 升级为硬要求 —— 新文件必须带「文件职责」头。
-        //
-        // 同一天还删掉了原来那条 `duty >= DUTY_HEADER_FLOOR`（绝对数量下限）。
-        // 理由：它**完全被下面这条覆盖** —— 若 duty == total 成立，则
-        // duty == total >= 任何历史下限，那条断言永不可能单独触发。
-        // 而它的副作用是真实的：**删死代码（好事）会让绝对数量下降，于是守卫红**。
-        // 100% 覆盖既更严，又不会误伤删除。
-        assertTrue(duty == total,
-                "有 " + (total - duty) + " 个文件缺「文件职责」头注（现在要求 100% 覆盖）："
-                        + "新增 .java 文件请在第一行写 /* 文件职责：<做什么、不做什么> */");
-        assertTrue(veryLong <= 3,
-                "有效代码行超过 " + VERY_LONG_FILE + " 的文件有 " + veryLong + " 个（上限 3）—— 请拆分");
-        int over1000 = (int) rows.stream().filter(r -> r.code > 1000).count();
-        assertTrue(over1000 == 0, "有 " + over1000 + " 个文件有效代码行超过 1000（硬约束）");
-
-        // ── 方法级注释覆盖率（depth-D 剩余三层）────────────────────
-        int[] docStats = countMethodDocs(rows);
-        System.out.println("MaintainabilityReport 方法级注释：public " + docStats[1] + "/" + docStats[0]
-                + "，private " + docStats[3] + "/" + docStats[2]);
-        assertTrue(docStats[1] >= PUBLIC_METHOD_DOC_FLOOR,
-                "有注释的 public 方法从 " + PUBLIC_METHOD_DOC_FLOOR + " 掉到 " + docStats[1] + " —— 注释不许倒退");
-        assertTrue(docStats[3] >= PRIVATE_METHOD_DOC_FLOOR,
-                "有注释的 private 方法从 " + PRIVATE_METHOD_DOC_FLOOR + " 掉到 " + docStats[3] + " —— 注释不许倒退");
+        Path root = locateRoot();
+        assertNotNull(root, "未找到common与Fabric源码根，无法生成维护性报告");
+        var rows = collectRows(root);
+        assertFalse(rows.isEmpty(), "生产源码清单不能为空");
+        int duty = (int) rows.stream().filter(row -> row.hasHeader).count();
+        int veryLong = (int) rows.stream().filter(row -> row.code > VERY_LONG_FILE).count();
+        int overLimit = (int) rows.stream().filter(row -> row.code > 1000).count();
+        Path report = root.resolve("common/build/maintainability-report.md");
+        Files.createDirectories(report.getParent());
+        Files.writeString(report, render(rows), StandardCharsets.UTF_8);
+        System.out.println("MaintainabilityReport 文件=" + rows.size()
+                + " 有效行=" + rows.stream().mapToInt(row -> row.code).sum()
+                + " 职责头=" + duty + " 超过800行=" + veryLong + " 报告=" + report);
+        assertAll(
+                () -> assertEquals(rows.size(), duty, "每份生产Java的第一行应说明文件职责"),
+                () -> assertTrue(veryLong <= 3, "超过800有效行的文件上限为3，当前为" + veryLong),
+                () -> assertEquals(0, overLimit, "维护代码不得超过1000有效行"));
     }
 
-    /**
-     * 统计「紧邻上方有注释」的方法数。
-     *
-     * <p>口径刻意宽松：上方有 javadoc 或 {@code //} 就算有注释 ——
-     * 衡量的是「读代码时能否立刻知道它干什么」，不是格式是否规范。</p>
-     *
-     * @return {@code [public总数, 有注释public, private总数, 有注释private]}
-     */
-    private static int[] countMethodDocs(List<Row> rows) throws IOException {
-        java.util.regex.Pattern pub = java.util.regex.Pattern.compile(
-                "^    (?:public|protected)\\s+(?:static\\s+|final\\s+|synchronized\\s+|default\\s+)*"
-                        + "[\\w<>\\[\\],.?\\s]+\\s+\\w+\\s*\\(");
-        java.util.regex.Pattern priv = java.util.regex.Pattern.compile(
-                "^    private\\s+(?:static\\s+|final\\s+|synchronized\\s+)*"
-                        + "[\\w<>\\[\\],.?\\s]+\\s+\\w+\\s*\\(");
-        int pubTotal = 0;
-        int pubDoc = 0;
-        int privTotal = 0;
-        int privDoc = 0;
-        for (Row row : rows) {
-            List<String> lines = Files.readAllLines(srcRoot.resolve(row.rel), StandardCharsets.UTF_8);
-            for (int i = 0; i < lines.size(); i++) {
-                String line = lines.get(i);
-                boolean isPub = pub.matcher(line).find();
-                boolean isPriv = !isPub && priv.matcher(line).find();
-                if (!isPub && !isPriv) continue;
-                boolean doc = false;
-                for (int j = i - 1; j >= 0 && j >= i - 6; j--) {
-                    String s = lines.get(j).trim();
-                    if (s.startsWith("@")) continue;
-                    if (s.endsWith("*/") || s.startsWith("//")) doc = true;
-                    break;
-                }
-                if (isPub) {
-                    pubTotal++;
-                    if (doc) pubDoc++;
-                } else {
-                    privTotal++;
-                    if (doc) privDoc++;
-                }
+    private static Path locateRoot() {
+        Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        for (int depth = 0; depth < 6 && dir != null; depth++, dir = dir.getParent()) {
+            if (Files.isDirectory(dir.resolve("common/src/main/java"))
+                    && Files.isDirectory(dir.resolve("fabric/src/main/java"))) return dir;
+        }
+        return null;
+    }
+
+    private static List<Row> collectRows(Path root) throws IOException {
+        var paths = new ArrayList<Path>();
+        for (String module : List.of("common", "fabric")) {
+            try (var files = Files.walk(root.resolve(module).resolve("src/main/java"))) {
+                paths.addAll(files.filter(path -> path.toString().endsWith(".java")).sorted().toList());
             }
         }
-        return new int[]{pubTotal, pubDoc, privTotal, privDoc};
+        var rows = new ArrayList<Row>();
+        var byPath = new HashMap<Path, Row>();
+        for (Path path : paths) {
+            String source = Files.readString(path, StandardCharsets.UTF_8);
+            var row = new Row();
+            row.path = root.relativize(path).toString();
+            row.code = SourceCodeLines.counts(source)[1];
+            row.hasHeader = source.lines().findFirst().orElse("").contains("文件职责");
+            rows.add(row);
+            byPath.put(path.toAbsolutePath().normalize(), row);
+        }
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        assertNotNull(compiler, "统计方法与分支需要JDK21编译器");
+        var diagnostics = new DiagnosticCollector<JavaFileObject>();
+        try (var manager = compiler.getStandardFileManager(diagnostics, null, StandardCharsets.UTF_8)) {
+            var task = (JavacTask) compiler.getTask(null, manager, diagnostics,
+                    List.of("-proc:none"), null, manager.getJavaFileObjectsFromPaths(paths));
+            DocTrees docs = DocTrees.instance(task);
+            for (CompilationUnitTree unit : task.parse()) {
+                Row row = byPath.get(Path.of(unit.getSourceFile().toUri()).toAbsolutePath().normalize());
+                assertNotNull(row, "语法树应对应生产源码");
+                new Metrics(row, docs).scan(unit, null);
+            }
+        }
+        assertTrue(diagnostics.getDiagnostics().stream()
+                .noneMatch(diagnostic -> diagnostic.getKind() == javax.tools.Diagnostic.Kind.ERROR),
+                () -> "生产源码语法解析失败 " + diagnostics.getDiagnostics());
+        return rows;
+    }
+
+    /** 只扫描声明与控制流节点，不进行符号绑定或执行生产代码。 */
+    private static final class Metrics extends TreePathScanner<Void, Void> {
+        private final Row row;
+        private final DocTrees docs;
+
+        Metrics(Row row, DocTrees docs) {
+            this.row = row;
+            this.docs = docs;
+        }
+
+        @Override
+        public Void scan(Tree tree, Void unused) {
+            if (tree != null && switch (tree.getKind()) {
+                case IF, FOR_LOOP, ENHANCED_FOR_LOOP, WHILE_LOOP, DO_WHILE_LOOP, CASE, CATCH,
+                        CONDITIONAL_EXPRESSION, CONDITIONAL_AND, CONDITIONAL_OR -> true;
+                default -> false;
+            }) row.branches++;
+            return super.scan(tree, unused);
+        }
+
+        @Override
+        public Void visitMethod(MethodTree method, Void unused) {
+            // 构造器单独承担初始化，不混入方法文档分母。
+            if (method.getReturnType() != null) {
+                row.methods++;
+                if (method.getParameters().size() > LONG_PARAMETER_COUNT) row.longParameters++;
+                var flags = method.getModifiers().getFlags();
+                boolean documented = docs.getDocCommentTree(getCurrentPath()) != null;
+                if (flags.contains(Modifier.PRIVATE)) {
+                    row.privateMethods++;
+                    if (documented) row.privateDocs++;
+                } else {
+                    Tree owner = getCurrentPath().getParentPath().getLeaf();
+                    boolean interfaceMethod = owner instanceof ClassTree type
+                            && (type.getKind() == Tree.Kind.INTERFACE || type.getKind() == Tree.Kind.ANNOTATION_TYPE);
+                    if (interfaceMethod || flags.contains(Modifier.PUBLIC) || flags.contains(Modifier.PROTECTED)) {
+                        row.publicMethods++;
+                        if (documented) row.publicDocs++;
+                    }
+                }
+            }
+            return super.visitMethod(method, unused);
+        }
+    }
+
+    private static String render(List<Row> rows) {
+        var report = new StringBuilder("# 维护性指标报告\n\n");
+        report.append("覆盖common与Fabric全部生产Java。有效行排除注释，结构指标来自语法树。\n\n");
+        report.append("| 指标 | 当前值 |\n| --- | --- |\n");
+        report.append("| 文件数 | ").append(rows.size()).append(" |\n");
+        report.append("| 有效代码行 | ").append(rows.stream().mapToInt(row -> row.code).sum()).append(" |\n");
+        report.append("| 超过400有效行 | ").append(rows.stream().filter(row -> row.code > LONG_FILE).count()).append(" |\n");
+        report.append("| 超过800有效行 | ").append(rows.stream().filter(row -> row.code > VERY_LONG_FILE).count()).append(" |\n");
+        report.append("| 超过8参数的方法 | ").append(rows.stream().mapToInt(row -> row.longParameters).sum()).append(" |\n");
+        report.append("| 公开及受保护方法附着Javadoc | ")
+                .append(rows.stream().mapToInt(row -> row.publicDocs).sum()).append(" / ")
+                .append(rows.stream().mapToInt(row -> row.publicMethods).sum()).append(" |\n");
+        report.append("| 私有方法附着Javadoc | ")
+                .append(rows.stream().mapToInt(row -> row.privateDocs).sum()).append(" / ")
+                .append(rows.stream().mapToInt(row -> row.privateMethods).sum()).append(" |\n");
+        report.append("\n## 分支密度最高的十个文件\n\n");
+        rows.stream().filter(row -> row.code >= 80)
+                .sorted(Comparator.comparingDouble((Row row) -> -(100.0 * row.branches / row.code)))
+                .limit(10).forEach(row -> report.append(String.format("- %.1f 每百行 %s（%d有效行，%d分支）%n",
+                        100.0 * row.branches / row.code, row.path, row.code, row.branches)));
+        report.append("\n## 长参数方法最多的十个文件\n\n");
+        rows.stream().filter(row -> row.longParameters > 0)
+                .sorted(Comparator.comparingInt((Row row) -> -row.longParameters)).limit(10)
+                .forEach(row -> report.append("- ").append(row.longParameters).append(" 个 ").append(row.path).append('\n'));
+        report.append("\n## 方法最多的十个文件\n\n");
+        rows.stream().sorted(Comparator.comparingInt((Row row) -> -row.methods)).limit(10)
+                .forEach(row -> report.append("- ").append(row.methods).append(" 个 ").append(row.path).append('\n'));
+        return report.toString();
     }
 }

@@ -16,7 +16,7 @@ public final class ClientConfig implements SubConfig {
     private boolean routeEditorHudEnabled = true;
 
     /**
-     * 地图上「连接端点标记」是否显示（★ 2026-09-26 任务 A）。
+     * 地图上「连接端点标记」是否显示。
      *
      * <p>那些 `?` 图标 = 连接端点被当成结构点。手绘路线一条 5 点拆成 4 条连接
      * ⇒ 最多 8 个 `?`，很乱。用户要求「**默认全部隐藏**，玩家开关控制」。</p>

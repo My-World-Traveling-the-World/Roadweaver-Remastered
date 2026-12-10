@@ -73,7 +73,8 @@ public final class ScenicApproachClearanceGameTest implements FabricGameTest {
         }
         helper.assertTrue(originalPavement.containsKey(origin.offset(-2, -2, -5)),
                 "冲突扩列的正式普通取高比中心低一格，夹具必须按实际铺面格预铺");
-        var overheadWater = origin.offset(-1, RoadTunnelBuilder.roofOffset() + 3, -9);
+        // 水格落在实际顶板外两格范围内，触发当前断面的观景封水规则。
+        var overheadWater = origin.offset(-1, RoadTunnelBuilder.roofOffset() + RoadTunnelBuilder.ROCKS_ABOVE_ROOF, -9);
         level.setBlock(overheadWater, Blocks.WATER.defaultBlockState(), 2);
         var fingerprint = RoadShardStorage.computeFingerprint(road);
         boolean signs = ConfigService.get().roadAppearance().roadSignsEnabled();

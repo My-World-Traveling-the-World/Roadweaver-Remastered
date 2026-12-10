@@ -71,7 +71,7 @@ public final class RouteEditorBridge {
     /**
      * 屏幕坐标 → 世界方块坐标。
      *
-     * <h2>★ 审计 P3-2：Y 不再硬编码 64</h2>
+     * <h2>Y 不再硬编码 64</h2>
      * 原实现一律返回 {@code Y=64}，问题是：
      * <ul>
      *   <li>对 {@link RouteKind#ROAD} 无所谓 —— 管线会重算贴地高度</li>
@@ -159,7 +159,7 @@ public final class RouteEditorBridge {
     private static final int MAX_PENDING_SNAP = 8;
 
     /**
-     * 异步把控制点的 Y 补正为**真实地表高度**（★ 用户 2026-09-25 要求）。
+     * 异步把控制点的 Y 补正为**真实地表高度**。
      *
      * <h2>要解决什么</h2>
      * 用户原话：
@@ -368,7 +368,7 @@ public final class RouteEditorBridge {
         }
         // ★ UX-13：新点若落在「已生成但未加载」的区块上，异步补正为真实地表高度
         snapNewPointToGround(newIndex);
-        // ★ 审计 P3-3：**保留选中**，不再 clearSelection()。
+        // **保留选中**，不再 clearSelection()。
         //
         // 原先这里清掉选中，导致玩家放完点必须**再点一次**那个点才能
         // 调高度/滚轮 —— 手感割裂。而 appendPoint/insertPointAfter 内部
@@ -419,7 +419,7 @@ public final class RouteEditorBridge {
             var route = state.route();
             if (route != null && idx >= 0 && idx < route.pointCount()) {
                 BlockPos cur = route.point(idx).pos();
-                // ★ 审计 P2-9：只有确实会改变位置时才惰性记录撤销点。
+                // 只有确实会改变位置时才惰性记录撤销点。
                 // 单纯点击选中（或拖动但鼠标没跨格）不污染撤销栈。
                 if (cur.getX() != world.getX() || cur.getZ() != world.getZ()) {
                     state.recordIfMoved();
@@ -526,7 +526,7 @@ public final class RouteEditorBridge {
 
         // ── 编辑动作键：走玩家配置的绑定 ──
 
-        // ★ 审计 P3-5：撤销**不再要求 Ctrl**。
+        // 撤销**不再要求 Ctrl**。
         //
         // 原先写的是「走绑定 && 必须按住 Ctrl」，于是玩家把 UNDO 绑到
         // 非字符键（如 F3）后仍需按 Ctrl+F3 —— 与「设置界面里绑什么就是什么」
@@ -567,10 +567,10 @@ public final class RouteEditorBridge {
             return false;
         }
         // ★ UX-11：中止预加载 —— **必须配合编辑修饰符**
-        //   （用户 2026-09-25：「必须按 ctrl + 按键才行」）。
+        //   。
         //
         //   用 isEditModifierHeld() 而不是硬编码 Ctrl —— 修饰键本身是
-        //   **可自定义绑定**（审计 R3-P3-5），这样玩家改了修饰键这里也跟着变，
+        //   **可自定义绑定**，这样玩家改了修饰键这里也跟着变，
         //   与世界内那条路径（在 Ctrl 闸之后执行）语义一致。
         if (RouteKeys.isEditModifierHeld()
                 && matches(RouteKeys.ABORT_PRELOAD, keyCode, scanCode)) {
@@ -582,7 +582,7 @@ public final class RouteEditorBridge {
             }
             return true;
         }
-        // ★ 任务 A（2026-09-26 修订）：端点标记开关**已改为地图底部 Dock 按钮** ——
+        // 端点标记开关**已改为地图底部 Dock 按钮** ——
         //   用户明确「这里下方不是有一排按钮么加个格外的按钮就行，不用绑定键盘了」。
         //   所以这里**不再**处理键盘（原 Ctrl+M 已移除），入口只在 Dock。
         return false;
@@ -610,7 +610,7 @@ public final class RouteEditorBridge {
     /** 进入编辑模式（若还没路线则新建）。 */
     public void enter() {
         state.activate();
-        // ★ 审计 P2-8：必须同时重置世界内编辑器的状态。
+        // 必须同时重置世界内编辑器的状态。
         //
         // 地图的 enter() 原只做 state.activate()（= session.setActive(true)），
         // 而 ClientInit 判断「是否编辑中」用的就是 session.isActive()，

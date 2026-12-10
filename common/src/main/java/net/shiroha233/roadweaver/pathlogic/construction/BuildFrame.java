@@ -165,11 +165,16 @@ public final class BuildFrame {
      */
     public static Frames of(long fingerprint, List<RoadSegmentPlacement> segments,
                             List<RoadSpan> spans, ModConfig cfg) {
+        return withSettings(fingerprint, segments, spans, BridgeRangeCalculator.Settings.from(cfg));
+    }
+
+    /** 已冻结配置的施工过程直接复用同一份桥范围参数。 */
+    public static Frames withSettings(long fingerprint, List<RoadSegmentPlacement> segments,
+                            List<RoadSpan> spans, BridgeRangeCalculator.Settings settings) {
         if (CACHE.size() > MAX_ENTRIES) CACHE.clear();
         // RoadData 已用 List.copyOf 冻结列表；常见命中不会复制站位或重扫中心线。
         List<RoadSegmentPlacement> stations = List.copyOf(segments);
         List<RoadSpan> spanSnapshot = spans == null ? List.of() : List.copyOf(spans);
-        var settings = BridgeRangeCalculator.Settings.from(cfg);
         Key key = new Key(fingerprint, stations.isEmpty() ? null : stations.getFirst().middlePos(),
                 stations.isEmpty() ? null : stations.getLast().middlePos(), settings, spanSnapshot);
         CachedFrame cached = CACHE.get(key);

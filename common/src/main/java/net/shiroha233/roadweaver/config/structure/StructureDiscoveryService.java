@@ -134,7 +134,7 @@ public final class StructureDiscoveryService {
         }
         try {
             Registry<Structure> structureRegistry = registryAccess.registryOrThrow(Registries.STRUCTURE);
-            Registry<LevelStem> levelStemRegistry = registryAccess.registryOrThrow(Registries.LEVEL_STEM);
+            Registry<LevelStem> levelStemRegistry = registryAccess.registry(Registries.LEVEL_STEM).orElse(null);
             discoverFromRegistries(structureRegistry, levelStemRegistry);
         } catch (Exception e) {
             LOGGER.error("结构发现失败", e);
@@ -152,7 +152,7 @@ public final class StructureDiscoveryService {
         return cachedResult;
     }
 
-    private static java.util.function.Supplier<RegistryAccess> clientRegistries = () -> null;
+    private static volatile java.util.function.Supplier<RegistryAccess> clientRegistries = () -> null;
 
     /** 客户端入口安装类型化注册表桥，专用服务端保留空供应方。 */
     public static void registerClientRegistries(java.util.function.Supplier<RegistryAccess> supplier) {

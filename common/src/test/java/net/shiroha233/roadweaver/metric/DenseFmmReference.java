@@ -1,5 +1,6 @@
 /* 第37轮对拍基准：冻结 af5cc72 的布尔数组实现，只供测试，避免新旧分支共用压缩状态。 */
 /* 文件职责：在网格上解 Eikonal 方程 |∇T| = 1/c，得到从源点出发的到达时间场。 */
+/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
 package net.shiroha233.roadweaver.metric;
 
 import java.util.Arrays;
@@ -56,8 +57,9 @@ final class DenseFmmReference {
     // 前提：FinslerMetric 与其 terrain/obstacles 在 solver 生命周期内不可变
     // （它们都是不可变 record / 纯函数式实现）。网格尺寸变化时自动失效重建。
     private int cachedSize = -1;
-    private double[] cachedCostX;
-    private double[] cachedCostZ;
+    private double[] cachedCostXX;
+    private double[] cachedCostZZ;
+    private double[] cachedCostXZ;
     private boolean[] cachedPassable;
     private byte[] cachedEdgeBlocks;
 
@@ -144,9 +146,10 @@ final class DenseFmmReference {
      */
     private void ensurePrecomputed(int minX, int minZ, int w, int d, int step) {
         int size = new GridLayout(minX, minZ, w, d, step).arrayLength();
-        if (cachedSize == size && cachedCostX != null) return;
-        double[] costX = new double[size];
-        double[] costZ = new double[size];
+        if (cachedSize == size && cachedCostXX != null) return;
+        double[] costXX = new double[size];
+        double[] costZZ = new double[size];
+        double[] costXZ = new double[size];
         boolean[] passable = new boolean[size];
         for (int iz = 0; iz < d; iz++) {
             for (int ix = 0; ix < w; ix++) {
@@ -155,11 +158,12 @@ final class DenseFmmReference {
                 int bz = minZ + iz * step;
                 passable[index] = metric.isPassable(bx, bz);
                 // 硬禁格从不入队，无需再读坡度、障碍势或代价优惠。
-                if (passable[index]) metric.writeAxialCosts(bx, bz, step, index, costX, costZ);
+                if (passable[index]) metric.writeDirectionalCosts(bx, bz, index, costXX, costZZ, costXZ);
             }
         }
-        cachedCostX = costX;
-        cachedCostZ = costZ;
+        cachedCostXX = costXX;
+        cachedCostZZ = costZZ;
+        cachedCostXZ = costXZ;
         cachedPassable = passable;
         cachedEdgeBlocks = metric.hasEdgeBlock()
                 ? precomputeBlockedEdges(minX, minZ, w, d, step, passable) : null;
@@ -174,17 +178,29 @@ final class DenseFmmReference {
                 if (!passable[i]) continue;
                 int x = minX + ix * step, z = minZ + iz * step;
                 // 只读每条无向边一次；推进和逆向取邻居使用同一份结果。
-                if (ix + 1 < w && passable[i + 1] && metric.blocksEdge(x, z, x + step, z)) {
+                if (ix + 1 < w && passable[i + 1] && blockedEdge(x, z, x + step, z)) {
                     edges[i] |= 1;
                     edges[i + 1] |= 2;
                 }
-                if (iz + 1 < d && passable[i + w] && metric.blocksEdge(x, z, x, z + step)) {
+                if (iz + 1 < d && passable[i + w] && blockedEdge(x, z, x, z + step)) {
                     edges[i] |= 4;
                     edges[i + w] |= 8;
+                }
+                if (iz + 1 < d) {
+                    if (ix + 1 < w && passable[i + w + 1]
+                            && blockedEdge(x, z, x + step, z + step)) edges[i] |= 16;
+                    if (ix > 0 && passable[i + w - 1]
+                            && blockedEdge(x, z, x - step, z + step)) edges[i] |= 32;
                 }
             }
         }
         return edges;
+    }
+
+    private boolean blockedEdge(int x0, int z0, int x1, int z1) {
+        return x1 > x0 || (x1 == x0 && z1 > z0)
+                ? metric.blocksEdge(x0, z0, x1, z1)
+                : metric.blocksEdge(x1, z1, x0, z0);
     }
 
     private ArrivalTimeField solveInternal(int sourceX, int sourceZ,
@@ -224,8 +240,9 @@ final class DenseFmmReference {
         // 预计算（与源点无关，多源共享；网格尺寸变了才重建）
         ensurePrecomputed(minX, minZ, w, d, step);
         long prepared = TRACE ? System.nanoTime() : 0;
-        double[] costX = cachedCostX;
-        double[] costZ = cachedCostZ;
+        double[] costXX = cachedCostXX;
+        double[] costZZ = cachedCostZZ;
+        double[] costXZ = cachedCostXZ;
         boolean[] passable = cachedPassable;
         byte[] edgeBlocks = cachedEdgeBlocks;
 
@@ -266,9 +283,7 @@ final class DenseFmmReference {
             int ix = index % w;
             int iz = index / w;
 
-            int blockedFrom = edgeBlocks == null ? 0 : edgeBlocks[index];
-            for (int dir = 0; dir < 4; dir++) {
-                if ((blockedFrom & (1 << dir)) != 0) continue;
+            for (int dir = 0; dir < DX.length; dir++) {
                 int nix = ix + DX[dir];
                 int niz = iz + DZ[dir];
                 if (nix < 0 || nix >= w || niz < 0 || niz >= d) continue;
@@ -283,34 +298,11 @@ final class DenseFmmReference {
                 // 漏乘了 step —— 网格下标被当成方块坐标，step=8 时硬障碍检查
                 // 落在离目标 8 倍近的错误位置，等价于硬约束大面积失明。
                 // 2026-11-14：改为读预计算表（同口径，只是不再每次重算）。
-                if (!passable[nIndex]) continue;
+                if (!passable[nIndex] || edgeBlocked(index, nIndex, w, minX, minZ, step, edgeBlocks)) continue;
+                if (DX[dir] != 0 && DZ[dir] != 0
+                        && (!passable[nix + iz * w] || !passable[ix + niz * w])) continue;
 
-                // **慢度必须取「正在求解的那一格」的，不能取「已冻结的那一格」的。**
-                //
-                // 这是迎风格式的要求，也是两个真实 bug 的坟场：
-                //
-                // 1) 方向反了：FinslerMetric.isotropicCost 返回的是「每单位长度的代价」
-                //    （1 = 基础代价，越大越难走），而 Eikonal 是 |∇T| = c，c 是
-                //    「每单位长度花的时间」。所以慢度**就是**代价本身，不是倒数。
-                //    早期写成 1/cost ⇒ 高代价格子变成「走得快」⇒ 路径直接穿障碍。
-                //
-                // 2) 取错格：如果用在冻结格 (x,z) 的慢度去更新邻居，那么「墙后」
-                //    那些便宜格子会把值倒灌回墙格 —— 因为从便宜格走到墙格时用的是
-                //    便宜格的代价，墙的代价根本没被收。实测表现为「一道 9 倍代价的
-                //    墙完全透明，T(30,20) 恰好等于直线 10」。
-                //    正确写法是求 (nix,niz) 自己那一格的慢度。
-                //
-                // ★ 2026-11-13：各向异性化 —— 慢度从「每格一个标量」换成
-                // 「每格每轴一个」：x 轴用 cost(·, 1, 0)、z 轴用 cost(·, 0, 1)。
-                // 这正是 Finsler 度量 c(x,θ̂) 的轴对齐特例（沿 x 走只付 gx² 的坡罚，
-                // 沿 z 走只付 gz²）—— 沿等高线走（∇h·θ̂≈0）天然比直冲坡顶便宜。
-                // 数值上用对角各向异性 fast marching（每轴一个慢度的 Godunov 格式），
-                // 是各向异性 Eikonal 里已验证稳定的离散，不需要 Ordered Upwind。
-                // 平地（∇h=0、无障碍）严格退化为原各向同性解。
-                double hx = costX[nIndex];
-                double hz = costZ[nIndex];
-                int blockedAt = edgeBlocks == null ? 0 : edgeBlocks[nIndex];
-                double candidate = solveEikonalAnisotropic(t, w, d, nix, niz, hx, hz, blockedAt);
+                double candidate = t[index] + edgeCost(index, nIndex, w, step, costXX, costZZ, costXZ);
                 if (candidate < t[nIndex]) {
                     t[nIndex] = candidate;
                     queue.offer(candidate, nIndex);
@@ -337,8 +329,36 @@ final class DenseFmmReference {
         return new GridLayout(terrain.minX(), terrain.minZ(), terrain.columns(), terrain.rows(), terrain.step());
     }
 
-    private static final int[] DX = {1, -1, 0, 0};
-    private static final int[] DZ = {0, 0, 1, -1};
+    private static final int[] DX = {1, -1, 0, 0, 1, 1, -1, -1};
+    private static final int[] DZ = {0, 0, 1, -1, 1, -1, 1, -1};
+
+    private double edgeCost(int from, int to, int width, int step,
+                            double[] costXX, double[] costZZ, double[] costXZ) {
+        double dx = (double) (to % width - from % width);
+        double dz = (double) (to / width - from / width);
+        double length = Math.hypot(dx, dz) * step;
+        double inverseLength = 1.0 / Math.hypot(dx, dz);
+        double ux = dx * inverseLength, uz = dz * inverseLength;
+        double first = FinslerMetric.directionalCost(ux, uz, from, costXX, costZZ, costXZ);
+        double second = FinslerMetric.directionalCost(ux, uz, to, costXX, costZZ, costXZ);
+        return length * (first + second) * 0.5;
+    }
+
+    private boolean edgeBlocked(int from, int to, int width, int minX, int minZ, int step, byte[] edges) {
+        int dx = to % width - from % width, dz = to / width - from / width;
+        if (dz == 0 && dx == 1) return edges != null && (edges[from] & 1) != 0;
+        if (dz == 0 && dx == -1) return edges != null && (edges[from] & 2) != 0;
+        if (dx == 0 && dz == 1) return edges != null && (edges[from] & 4) != 0;
+        if (dx == 0 && dz == -1) return edges != null && (edges[from] & 8) != 0;
+        if (Math.abs(dx) == 1 && Math.abs(dz) == 1) {
+            int owner = dz > 0 ? from : to;
+            int bit = dz > 0 ? dx > 0 ? 16 : 32 : dx > 0 ? 32 : 16;
+            return edges != null && (edges[owner] & bit) != 0;
+        }
+        int x0 = minX + from % width * step, z0 = minZ + from / width * step;
+        int x1 = minX + to % width * step, z1 = minZ + to / width * step;
+        return blockedEdge(x0, z0, x1, z1);
+    }
 
     /**
      * 各向异性 Godunov 迎风（网格步长各轴分别为 hx/hz）。

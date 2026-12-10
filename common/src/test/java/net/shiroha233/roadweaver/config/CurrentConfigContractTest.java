@@ -24,6 +24,29 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 清理必须落到真实序列化、指纹和界面，不能只隐藏仍能修改缓存身份的旧控件。 */
 final class CurrentConfigContractTest {
     private static final Gson GSON = new Gson();
+
+    @Test
+    void rawSavedConfigUsesTheSameCulvertAndPlanningBoundsAsTheSetters() {
+        var loaded = GSON.fromJson("""
+                {"roadAppearance":{"roadWidth":1,"culvertMaxStations":999,"culvertMaxWaterDepth":999},
+                 "planning":{"dynamicPlanStrideChunks":1,"localRepairWindowClusterRadiusBlocks":-8,
+                             "coarsePathWaitTimeoutMs":1}}
+                """, ModConfig.class);
+        loaded.sanitize();
+        assertEquals(1, loaded.roadAppearance().roadWidth());
+        assertEquals(16, loaded.roadAppearance().culvertMaxStations());
+        assertEquals(4, loaded.roadAppearance().culvertMaxWaterDepth());
+        assertEquals(8, loaded.planning().dynamicPlanStrideChunks());
+        assertEquals(0, loaded.planning().localRepairWindowClusterRadiusBlocks());
+        assertEquals(10_000, loaded.planning().coarsePathWaitTimeoutMs());
+        loaded.roadAppearance().setCulvertMaxStations(-3);
+        loaded.roadAppearance().setCulvertMaxWaterDepth(-3);
+        loaded.planning().setCoarsePathWaitTimeoutMs(0);
+        loaded.sanitize();
+        assertEquals(1, loaded.roadAppearance().culvertMaxStations());
+        assertEquals(1, loaded.roadAppearance().culvertMaxWaterDepth());
+        assertEquals(0, loaded.planning().coarsePathWaitTimeoutMs());
+    }
     private static final List<String> RETIRED_COST = List.of(
             "waterProximityCost", "contourDiscount", "gradientAlignPenalty", "pfWaterBasePenalty",
             "biomeCostPlains", "biomeCostForest", "biomeCostMountain", "biomeCostSwamp", "biomeCostDesert",

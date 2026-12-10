@@ -84,4 +84,21 @@ class StructureStateCompatibilityTest {
         assertEquals(loaded.connections, reopened.connections);
         assertEquals(loaded.scanTiles, reopened.scanTiles);
     }
+    @Test
+    void corruptUtf8StateIsQuarantinedBeforeParsing(@TempDir Path root) throws Exception {
+        Path source = root.resolve("state.json");
+        byte[] broken = {(byte) 0xc3, 0x28};
+        Files.write(source, broken);
+        var loaded = StructureFileStorage.readFileState(source, false);
+        assertFalse(loaded.readFailed);
+        assertFalse(Files.exists(source));
+        try (var files = Files.list(root)) {
+            var quarantined = files.filter(path -> path.getFileName().toString().startsWith("state.json.corrupt."))
+                    .findFirst().orElseThrow();
+            assertArrayEquals(broken, Files.readAllBytes(quarantined));
+        }
+        StructureFileStorage.writeFileState(source, loaded);
+        assertFalse(StructureFileStorage.readFileState(source, false).readFailed);
+    }
+
 }

@@ -271,7 +271,7 @@ final class MountainSwitchbackPlanner {
         double deviation = distanceFromLine(nextX, nextZ, start, goal)
                 * config.deviationWeight() / Math.max(1, step);
         double turn = current.direction() < 0 ? 0.0D : turnPenalty(current.direction(), direction);
-        // 0.9.030 / Z-2：在既有 turnPenalty 之上叠加「航向连续性」。
+        // 在既有 turnPenalty 之上叠加「航向连续性」。
         // 上一步方向 = current.direction()，本步方向 = direction；
         // 横向速度符号翻转（左-右-左）= 换向，同号 = 同侧续弯（盘山长弧）。
         if (current.direction() >= 0 && config.headingFlipCost() > 0.0D) {

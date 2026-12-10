@@ -13,7 +13,7 @@ import java.util.Arrays;
 /** 旧式连续求坡及显式DP模式共用的高程计算入口。 */
 public final class RoadGradePlanner {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    // 2026-11-14（S7 第 3 级前置 A）：配置上限快照已抽成顶层类型
+    // 配置上限快照已抽成顶层类型
     // pathlogic/grade/SurfaceGradeLimits.java —— 因为它被 4 个文件引用，其中
     // TunnelFootprintSampler 与 UnknownEndpointHeightRegistry 都不在旧链路里，
     // 直接删本类会砸掉两个与旧算法无关的调用方。常量随快照搬走，这里保留同名别名：
@@ -188,7 +188,7 @@ public final class RoadGradePlanner {
     }
 
     /**
-     * 0.9.061：把剖面压进「每 N 站抬 M 格」的档位（只降不升）。
+     * 把剖面压进「每 N 站抬 M 格」的档位（只降不升）。
      *
      * <p>与 {@link SlopeContinuityEnforcer#enforceContinuousSlopePreferCut(int[], boolean[], int)} 的关系：后者是旧的「每两站 step2 格」硬约束
      * （默认 step2=1 ⇒ 50%），本方法是在它之上再加一道更宽的窗口约束。两者都是 prefer-cut，
@@ -317,7 +317,7 @@ public final class RoadGradePlanner {
             boolean moved = false;
             for (int i = 1; i < n - 1; i++) {
                 if (frozen[i]) continue;
-                // 0.9.043（D-27）：整数除法向零截断，负坐标剖面会比正坐标偏一格。
+                // 整数除法向零截断，负坐标剖面会比正坐标偏一格。
                 // PathPostProcessor 的同款 1-2-1 平滑早已换成 Math.round，这里漏改了很久。
                 int smoothed = (int) Math.round((result[i - 1] + 2 * result[i] + result[i + 1]) / 4.0D);
                 smoothed = Math.min(maximum[i], Math.max(minimum[i], smoothed));
@@ -512,7 +512,7 @@ public final class RoadGradePlanner {
         }
         int[] result = GradeOptimizer.solveOptimalGradeProfile(targetY, splitMask, maxStepPerTwoSegments, flatCostMask,
                 stationSpacing);
-        // 0.9.061：坡度上限档位（每 N 站抬 1 格）。分层 DAG 的软坡度罚只看相邻站
+        // 坡度上限档位（每 N 站抬 1 格）。分层 DAG 的软坡度罚只看相邻站
         // （adjacentStep=(step2+1)/2），表达不了「8 站抬 1 格」这种窗口约束，
         // 所以这里再用一次硬窗口把它压进档位。只降不升，与 prefer-cut 的契约一致。
         result = enforceGradeCap(result, splitMask, null, stationSpacing, GradeCap.current(), sparsePath);

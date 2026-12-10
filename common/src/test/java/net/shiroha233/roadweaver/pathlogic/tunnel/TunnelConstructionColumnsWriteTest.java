@@ -9,6 +9,9 @@ import java.util.Map;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeGenerationSettings;
@@ -22,7 +25,9 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
+import net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -33,6 +38,116 @@ final class TunnelConstructionColumnsWriteTest {
             .specialEffects(new BiomeSpecialEffects.Builder().fogColor(0).waterColor(0)
                     .waterFogColor(0).skyColor(0).build())
             .generationSettings(BiomeGenerationSettings.EMPTY).mobSpawnSettings(MobSpawnSettings.EMPTY).build());
+
+    @Test
+    void changingGlobalClearanceAfterPlanningKeepsThePlannedRoofAndLantern() {
+        var appearance = ConfigService.get().roadAppearance();
+        int previous = appearance.tunnelClearHeight();
+        try {
+            for (int plannedHeight : List.of(2, 4)) {
+                appearance.setTunnelClearHeight(plannedHeight);
+                var road = road(false, 0);
+                var section = TunnelConstructionFootprint.of(road).section(4, false);
+                var plan = new TunnelPlan(section.interior(), section.walls(), section.lantern(), true,
+                        road, false, false, false, false, false);
+                appearance.setTunnelClearHeight(plannedHeight == 2 ? 4 : 2);
+                var site = new Site();
+                RoadTunnelBuilder.apply(site.world(), plan);
+
+                assertTrue(site.block(section.lantern().above(plannedHeight)).is(Blocks.LANTERN),
+                        "灯位必须使用预检时的净空高度");
+                assertEquals(64 + plannedHeight + 1,
+                        site.writes.stream().mapToInt(BlockPos::getY).max().orElseThrow(),
+                        "洞身和顶板必须遵守本次计划的高度");
+            }
+        } finally {
+            appearance.setTunnelClearHeight(previous);
+            RoadTunnelBuilder.clearAll();
+        }
+    }
+
+    @Test
+    void productionAdapterUsesItsSuppliedSettingsForPreflightAndConstruction() {
+        var appearance = ConfigService.get().roadAppearance();
+        int previous = appearance.tunnelClearHeight();
+        try {
+            var config = ConfigService.get().snapshot();
+            config.roadAppearance().setTunnelClearHeight(2);
+            var site = new Site();
+            var access = new WorldConstructionStationAccess(site.world(), null, TunnelBuildSettings.from(config));
+            appearance.setTunnelClearHeight(4);
+            var road = road(false, 0);
+            var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+            var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+            access.tunnel(road, road.roadSegmentList().get(4), 4, centers, profile, true, plan -> {
+                assertTrue(plan.active(), "预检应产出可施工的洞内路口");
+                access.apply(plan);
+            });
+            assertEquals(67, site.writes.stream().mapToInt(BlockPos::getY).max().orElseThrow(),
+                    "生产适配器必须把当前施工片段的净空传给预检和落块");
+        } finally {
+            appearance.setTunnelClearHeight(previous);
+            RoadTunnelBuilder.clearAll();
+        }
+    }
+
+    @Test
+    void changingGlobalClearanceKeepsThePlannedScenicArchHeight() {
+        var appearance = ConfigService.get().roadAppearance();
+        int previous = appearance.tunnelClearHeight();
+        try {
+            appearance.setTunnelClearHeight(2);
+            var road = road(false, 0);
+            var section = TunnelConstructionFootprint.of(road).section(4, false);
+            var plan = new TunnelPlan(section.interior(), section.walls(), null, false,
+                    road, false, false, true, false, false);
+            appearance.setTunnelClearHeight(6);
+            var site = new Site();
+            RoadTunnelBuilder.apply(site.world(), plan);
+            assertEquals(69, site.writes.stream().mapToInt(BlockPos::getY).max().orElseThrow(),
+                    "观景拱壳应沿用计划的起拱高度");
+        } finally {
+            appearance.setTunnelClearHeight(previous);
+            RoadTunnelBuilder.clearAll();
+        }
+    }
+
+    @Test
+    void changingGlobalDrySealKeepsThePlannedWaterBoundaryPolicy() {
+        var appearance = ConfigService.get().roadAppearance();
+        boolean previous = appearance.tunnelDrySeal();
+        // 离线引导未加载数据包，补齐真实封水入口使用的水标签，并在结束后恢复。
+        var fluidTags = BuiltInRegistries.FLUID.getTags().collect(java.util.stream.Collectors.toMap(
+                pair -> pair.getFirst(), pair -> pair.getSecond().stream().toList()));
+        fluidTags.putIfAbsent(FluidTags.WATER, List.of());
+        var waterTags = new HashMap<>(fluidTags);
+        waterTags.put(FluidTags.WATER, List.of(BuiltInRegistries.FLUID.wrapAsHolder(Fluids.WATER),
+                BuiltInRegistries.FLUID.wrapAsHolder(Fluids.FLOWING_WATER)));
+        try {
+            BuiltInRegistries.FLUID.bindTags(waterTags);
+            for (boolean plannedSeal : List.of(false, true)) {
+                appearance.setTunnelDrySeal(plannedSeal);
+                var column = new BlockPos(100, 64, 100);
+                var plan = new TunnelPlan(List.of(column), List.of(), null, false,
+                        road(false, 0), false, false, false, false, false);
+                appearance.setTunnelDrySeal(!plannedSeal);
+                var site = new Site();
+                var water = column.north().above();
+                site.blocks.put(water, Blocks.WATER.defaultBlockState());
+                assertTrue(site.block(water).getFluidState().is(FluidTags.WATER),
+                        "封水夹具必须提供真实含水状态");
+                RoadTunnelBuilder.apply(site.world(), plan);
+                assertEquals(plannedSeal, site.block(water).is(Blocks.STONE_BRICKS),
+                        "相邻水源的封护必须使用计划冻结的封水开关");
+                if (!plannedSeal) assertTrue(site.block(water).is(Blocks.WATER));
+            }
+        } finally {
+            appearance.setTunnelDrySeal(previous);
+            BuiltInRegistries.FLUID.resetTags();
+            BuiltInRegistries.FLUID.bindTags(fluidTags);
+            RoadTunnelBuilder.clearAll();
+        }
+    }
 
     @Test
     void bodyPortalJunctionAndHalfOpenWritersStayInsideSharedStationColumns() {

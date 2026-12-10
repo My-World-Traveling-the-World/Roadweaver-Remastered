@@ -6,7 +6,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.tags.FluidTags;
-import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.decoration.ScenicGlassShell;
 import java.util.List;
 import org.slf4j.Logger;
@@ -33,11 +32,11 @@ final class ScenicDomeBuilder {
                     && !RoadConstructionSafety.isProtectedExactConstructionBlock(world, floor, plan.road())) {
                 return new SealConflict(floor, floorStation);
             }
-            var roof = column.above(RoadTunnelBuilder.roofOffset());
+            var roof = column.above(plan.settings().roofOffset());
             int station = bore.ordinaryStationAt(roof);
             if (station >= 0 && !bore.contains(roof)) return new SealConflict(roof, station);
         }
-        int top = RoadTunnelBuilder.domeSpring() + RoadTunnelBuilder.DOME_RADIUS;
+        int top = plan.settings().domeSpring() + RoadTunnelBuilder.DOME_RADIUS;
         for (var wall : plan.walls()) {
             for (int dy = 0; dy <= top; dy++) {
                 var volume = wall.above(dy);
@@ -45,10 +44,10 @@ final class ScenicDomeBuilder {
                 if (station >= 0 && !bore.contains(volume)) return new SealConflict(volume, station);
             }
         }
-        if (ConfigService.get().tunnelDrySeal()) {
+        if (plan.settings().drySeal()) {
             // 凹面与纵向端缘也会由逐格封水器补墙，须在铺路和清洞之前拒绝真实的水墙冲突。
             for (var column : plan.interior()) {
-                for (int dy = 1; dy <= RoadTunnelBuilder.roofOffset(); dy++) {
+                for (int dy = 1; dy <= plan.settings().roofOffset(); dy++) {
                     var inside = column.above(dy);
                     for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
                         var shell = inside.relative(side);
@@ -65,11 +64,16 @@ final class ScenicDomeBuilder {
     }
 
     static boolean containsWater(WorldGenLevel world, List<BlockPos> positions) {
+        return containsWater(world, positions, RoadTunnelBuilder.roofOffset());
+    }
+
+    static boolean containsWater(WorldGenLevel world, List<BlockPos> positions, int roofOffset) {
         if (world == null || positions == null) return false;
         for (BlockPos position : positions) {
             if (position == null) continue;
             // 相邻站已经排干地板也可能仍承受顶板外水压，只检查脚底会把封水段重判成敞开洞口。
-            int top = Math.min(world.getMaxBuildHeight() - 1, position.getY() + RoadTunnelBuilder.roofOffset() + 3);
+            int top = Math.min(world.getMaxBuildHeight() - 1,
+                    position.getY() + roofOffset + RoadTunnelBuilder.ROCKS_ABOVE_ROOF);
             for (int y = position.getY(); y <= top; y++) {
                 if (TunnelReadTiming.block(world, position.atY(y)).getFluidState().is(FluidTags.WATER)) return true;
             }
@@ -77,10 +81,10 @@ final class ScenicDomeBuilder {
         return false;
     }
 
-    static boolean hasScenicShell(WorldGenLevel world, PlannedSection section) {
+    static boolean hasScenicShell(WorldGenLevel world, PlannedSection section, int roofOffset) {
         // 排干后的复建可能已看不到近处水，既有定稿玻璃壳仍须保留，不能重新挖成开放洞口。
         for (var column : section.interior()) {
-            if (TunnelReadTiming.block(world, column.above(RoadTunnelBuilder.roofOffset())).getBlock()
+            if (TunnelReadTiming.block(world, column.above(roofOffset)).getBlock()
                     instanceof net.minecraft.world.level.block.StainedGlassBlock) return true;
         }
         for (var column : section.walls()) {
@@ -161,7 +165,7 @@ final class ScenicDomeBuilder {
             for (int outward = 0; outward <= RoadTunnelBuilder.DOME_RADIUS; outward++) {
                 BlockPos column = wall.offset(dx * outward, 0, dz * outward);
                 if (!net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkBounds.contains(currentChunk, column)) continue;
-                int top = RoadTunnelBuilder.domeSpring() + ScenicGlassShell.archRise(outward);
+                int top = plan.settings().domeSpring() + ScenicGlassShell.archRise(outward);
                 for (int dy = 0; dy <= top; dy++) {
                     BlockPos glassPos = column.above(dy);
                     int roadStation = bore.ordinaryStationAt(glassPos);

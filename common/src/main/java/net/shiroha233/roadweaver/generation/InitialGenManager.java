@@ -61,7 +61,7 @@ public final class InitialGenManager {
     public static boolean isActive() { return active; }
 
     /**
-     * 0.8.345：**跨世界复位**（由 SERVER_STOPPING 调用）。
+     * **跨世界复位**（由 SERVER_STOPPING 调用）。
      *
      * <p>背景（审计 + 源码复核 2026-09-11）：{@code active} 此前**只在正常完成路径**被清
      * （{@code blockUntilDone} 的空列表分支与收尾、{@code update} 收尾），
@@ -99,7 +99,7 @@ public final class InitialGenManager {
         if (active) return;
         if (!shouldRunInitialGeneration(level)) return;
 
-        // 0.8.355：先取断点（必须在 begin() 覆写 checkpoint 之前读），
+        // 先取断点（必须在 begin() 覆写 checkpoint 之前读），
         // 再决定是「从头开始」还是「从断点续接」。
         java.util.Optional<InitialGenerationCheckpointStore.ResumePoint> resume = resolveResumePoint(level);
         InitialGenerationStage resumeStage = resume.map(point -> parseStage(point.phaseName())).orElse(null);
@@ -204,7 +204,7 @@ public final class InitialGenManager {
     }
 
     /**
-     * 0.8.355：解析崩溃断点。**只在上一个进程异常退出后才有意义** ——
+     * 解析崩溃断点。**只在上一个进程异常退出后才有意义** ——
      * 本进程正在跑时（{@link #active}）走的是正常流程，不能把内存里的进度
      * 误当断点，否则同一次会话内重入会错误跳阶段。
      *
@@ -235,7 +235,7 @@ public final class InitialGenManager {
     }
 
     /**
-     * 0.8.355：把崩溃瞬间残留的 {@code GENERATING} 连接降级为 {@code PLANNED}。
+     * 把崩溃瞬间残留的 {@code GENERATING} 连接降级为 {@code PLANNED}。
      *
      * <p>为什么必须做：{@code filterPlanned()} 只挑 {@code PLANNED}，而
      * {@code ConnectionTopologyReconciler.statusPriority} 给 {@code GENERATING}=3（高于
@@ -288,7 +288,7 @@ public final class InitialGenManager {
     }
 
     /**
-     * 0.8.355：把「哪些阶段的成果直接从磁盘复用了」明确写进日志。
+     * 把「哪些阶段的成果直接从磁盘复用了」明确写进日志。
      *
      * <p>背景：这条路原本只打 `memoryHits/diskHits` 的聚合数字，玩家看到
      * `diskHits=0` 会误以为「全部重算」。实际上结构扫描（{@code scanTiles}）、

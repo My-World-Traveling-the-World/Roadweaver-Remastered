@@ -101,6 +101,78 @@ class FinalRoadHeightRepairTest {
         return heights;
     }
 
+    @Test
+    void highFixedBridgeCannotRaiseOrdinaryApproachBeyondConstructionLimit() {
+        var heights = new ArrayList<>(java.util.Collections.nCopies(35, 64));
+        for (int i = 16; i <= 18; i++) heights.set(i, 76);
+        var original = road(heights, SpanType.BRIDGE, 16, 18);
+        var repaired = FinalRoadHeightRepair.repair(original, position -> 64);
+        assertSame(original, repaired, "桥头高差无法在填方上限内消解时应交回选线阶段");
+    }
+
+    @Test
+    void precomputedCenterHeightsCannotHideExcessiveFill() {
+        var heights = new ArrayList<>(java.util.Collections.nCopies(35, 64));
+        for (int i = 16; i <= 18; i++) heights.set(i, 76);
+        var base = road(heights, SpanType.BRIDGE, 16, 18);
+        var raisedCenters = base.roadSegmentList().stream().map(segment -> {
+            var center = segment.middlePos().atY(76);
+            return new RoadSegmentPlacement(center, List.of(center));
+        }).toList();
+        var span = new RoadSpan(raisedCenters.get(16).middlePos(), raisedCenters.get(18).middlePos(), SpanType.BRIDGE);
+        var original = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                raisedCenters, List.of(span), heights, base.ownerA2dKey(), base.ownerB2dKey());
+        assertSame(original, FinalRoadHeightRepair.repair(original, position -> 64));
+        assertFalse(RoadDataValidator.isValidFinalRoad(original));
+    }
+
+    @Test
+    void staleCenterHeightsDoNotRejectABuildableApproach() {
+        var heights = oscillating(40);
+        heights.set(39, 68);
+        var base = road(heights, null, 0, 0);
+        var lowCenters = base.roadSegmentList().stream().map(segment -> {
+            var center = segment.middlePos().atY(20);
+            return new RoadSegmentPlacement(center, List.of(center));
+        }).toList();
+        var original = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                lowCenters, List.of(), heights, base.ownerA2dKey(), base.ownerB2dKey());
+        var repaired = FinalRoadHeightRepair.repair(original, position -> 64);
+        assertNotSame(original, repaired);
+        assertTrue(RoadDataValidator.isValidFinalRoad(repaired));
+        assertTrue(repaired.targetY().stream().allMatch(y -> y >= 64 && y <= 72));
+    }
+
+    @Test
+    void ambiguousFoldedSpanKeepsCandidateForRouteRecovery() {
+        int[] xs = {0, 1, 2, 3, 4, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        var heights = new ArrayList<Integer>();
+        for (int i = 0; i < xs.length; i++) {
+            var center = new BlockPos(xs[i], 64, 0);
+            stations.add(new RoadSegmentPlacement(center, List.of(center)));
+            heights.add(i >= 8 && i < xs.length - 1 ? 64 + (i % 2) * 2 : 64);
+        }
+        var span = new RoadSpan(new BlockPos(3, 64, 0), new BlockPos(4, 64, 0), SpanType.BRIDGE);
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(span), heights, 1, 2);
+        assertSame(road, assertDoesNotThrow(() -> RoadDataValidator.repairFinalHeightSteps(road)));
+    }
+
+    @Test
+    void isolatedUnbuildableStationBetweenGapsReturnsToRouteRecovery() {
+        var heights = new ArrayList<>(java.util.Collections.nCopies(10, 76));
+        heights.set(9, 80);
+        var base = road(heights, SpanType.BRIDGE, 0, 3);
+        var centers = base.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var spans = new ArrayList<>(base.spans());
+        spans.add(new RoadSpan(centers.get(4), centers.get(4), SpanType.PROTECTED_GAP));
+        spans.add(new RoadSpan(centers.get(6), centers.get(6), SpanType.PROTECTED_GAP));
+        var original = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                base.roadSegmentList(), spans, heights, base.ownerA2dKey(), base.ownerB2dKey());
+        assertEquals("height-step-over-hard-limit", RoadDataValidator.validateFinalRoad(original).reason());
+        assertSame(original, assertDoesNotThrow(() -> FinalRoadHeightRepair.repair(original, position -> 64)));
+    }
+
     private static RoadData road(List<Integer> heights, SpanType type, int first, int last) {
         var stations = new ArrayList<RoadSegmentPlacement>();
         for (int i = 0; i < heights.size(); i++) {

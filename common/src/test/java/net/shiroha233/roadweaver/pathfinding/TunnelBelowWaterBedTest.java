@@ -167,7 +167,9 @@ class TunnelBelowWaterBedTest {
 
     @Test
     void actualRoofMustBeBelowTheFirstWaterCell() {
-        assertTrue(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 4, 56));
+        assertTrue(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 4, 58));
+        assertFalse(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 4, 57));
+        assertFalse(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 4, 56));
         assertFalse(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 4, 55));
         assertFalse(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 4, 54));
         assertFalse(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 4, Integer.MIN_VALUE));
@@ -175,14 +177,14 @@ class TunnelBelowWaterBedTest {
 
     @Test
     void roofBoundsAndExtremeHeightsKeepTheirMathematicalMeaning() {
-        assertTrue(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 0, 54));
-        assertFalse(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 1, 53));
-        assertTrue(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 100, 68));
-        assertFalse(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 100, 67));
+        assertTrue(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 0, 55));
+        assertFalse(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 1, 54));
+        assertTrue(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 100, 70));
+        assertFalse(SpanConflictResolver.tunnelFitsBelowWaterBed(50, 100, 69));
         assertFalse(SpanConflictResolver.tunnelFitsBelowWaterBed(Integer.MAX_VALUE - 2, 16, Integer.MAX_VALUE));
-        assertTrue(SpanConflictResolver.tunnelFitsBelowWaterBed(Integer.MAX_VALUE - 4, 2, Integer.MAX_VALUE));
-        assertTrue(SpanConflictResolver.tunnelFitsBelowWaterBed(-50, 4, -44));
-        assertFalse(SpanConflictResolver.tunnelFitsBelowWaterBed(-50, 4, -45));
-        assertTrue(SpanConflictResolver.tunnelFitsBelowWaterBed(Integer.MIN_VALUE, 2, Integer.MIN_VALUE + 4));
+        assertTrue(SpanConflictResolver.tunnelFitsBelowWaterBed(Integer.MAX_VALUE - 6, 2, Integer.MAX_VALUE));
+        assertTrue(SpanConflictResolver.tunnelFitsBelowWaterBed(-50, 4, -42));
+        assertFalse(SpanConflictResolver.tunnelFitsBelowWaterBed(-50, 4, -43));
+        assertTrue(SpanConflictResolver.tunnelFitsBelowWaterBed(Integer.MIN_VALUE, 2, Integer.MIN_VALUE + 6));
     }
 }

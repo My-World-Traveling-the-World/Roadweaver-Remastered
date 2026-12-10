@@ -146,6 +146,45 @@ class TargetProfileSolverTest {
                 new TargetProfileRepair.Options(null, null, true, null, crossing, null, flatModes, null)));
     }
 
+    @Test
+    void productionDpAndFallbackKeepTheConfiguredLongGradeWithLockedEndpoints() {
+        String property = net.shiroha233.roadweaver.core.constants.RoadConstants.GRADE_CAP_PROPERTY;
+        String previous = System.getProperty(property);
+        System.setProperty(property, "loose");
+        try {
+            int[] terrain = new int[36];
+            int[] preferred = new int[terrain.length];
+            Arrays.fill(preferred, 64);
+            for (int i = 0; i < terrain.length; i++) terrain[i] = 64 + i / 2;
+            var stations = java.util.stream.IntStream.range(0, terrain.length)
+                    .mapToObj(i -> new BlockPos(i, terrain[i], 0)).toList();
+            boolean[] fixed = new boolean[terrain.length];
+            fixed[0] = fixed[terrain.length - 1] = true;
+            var cfg = RoadGenerationConfig.from(new ModConfig());
+            var limits = new SurfaceGradeLimits(32, 8, 8, 9, 4, 3);
+            var request = new TargetProfileSolver.Request(null, stations, preferred, terrain, null, null,
+                    fixed, 64, 68, cfg, limits, null, new boolean[terrain.length]);
+            for (int strategy = 0; strategy < 3; strategy++) {
+                var result = TargetProfileSolver.solve(request, null,
+                        strategy > 0 ? (t, c, cut, fill, step, two, constraints) -> Optional.empty() : ProfileDpSource::solve,
+                        strategy == 2 ? (t, c, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
+                                t, c, cut, fill, step, two, constraints, new TargetProfileRepair.Options(
+                                        null, null, false, null, c, null, ignored -> new boolean[t.length], stations)) : null,
+                        null, null).orElseThrow();
+                assertEquals(64, result[0]);
+                assertEquals(68, result[result.length - 1]);
+                for (int i = 0; i < result.length; i++) {
+                    assertTrue(result[i] >= terrain[i] - 32 && result[i] <= terrain[i] + 8);
+                    if (i >= 7) assertTrue(Math.abs(result[i] - result[i - 7]) <= 1,
+                            "正常求解与回落都应保留七格一升的长坡约束，station=" + i + " strategy=" + strategy);
+                }
+            }
+        } finally {
+            if (previous == null) System.clearProperty(property);
+            else System.setProperty(property, previous);
+        }
+    }
+
     private String oldMode;
     private static final SurfaceGradeLimits LIMITS = new SurfaceGradeLimits(3, 5, 8, 9, 4, 3);
     private static final int[] TERRAIN = {70, 70, 70, 74, 74, 74, 70, 70, 70};
@@ -203,7 +242,8 @@ class TargetProfileSolverTest {
                 assertEquals(requested, profile[0]);
                 assertEquals(requested, profile[profile.length - 1]);
                 assertEquals(0, ProfileFallback.violations(profile, 2, 4));
-                assertEquals(requested + 2, profile[4], "没有锁高的中间站仍能贴地");
+                assertTrue(profile[4] >= requested && profile[4] <= requested + 2,
+                        "没有锁高的中间站仍能贴地，并受长坡窗口限制");
             }
         }
     }
@@ -403,14 +443,16 @@ class TargetProfileSolverTest {
             for (int i = 0; i < terrain.length; i++) terrain[i] = 70 + random.nextInt(7);
             terrain[0] = terrain[8] = 70;
             int[] pin = {70, -1, -1, -1, -1, -1, -1, -1, 70};
-            var expected = ProfileDpSource.solve(terrain, new boolean[terrain.length], 3, 5, 2, 4,
-                    new ProfileDpSource.Constraints(pin, null, 4, null));
+            var window = net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow.from(centers(), null, null,
+                    net.shiroha233.roadweaver.core.constants.GradeCap.current());
+            var constraints = new ProfileDpSource.Constraints(pin, null, 4, null, PINNED, window);
+            var expected = ProfileDpSource.solve(terrain, new boolean[terrain.length], 3, 5, 2, 4, constraints);
             if (expected.isEmpty()) continue;
-            var fallback = ProfileFallback.terrainFollowing(terrain, 3, 5, 2, 4, pin, null, 4, null);
+            var fallback = ProfileFallback.terrainFollowing(terrain, 3, 5, 2, 4, constraints);
             if (Arrays.equals(expected.get(), fallback)) continue;
             // 平地上 DP 与回落完全相同，无法分辨错误接线；只选两者产物不同的有效夹具。
             discriminatingCases++;
-            var result = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(null, centers(), ignoredOld, terrain, new boolean[terrain.length], null, PINNED, 70, 70, config(true), LIMITS, null),
+            var result = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(null, centers(), ignoredOld, terrain, new boolean[terrain.length], null, PINNED, 70, 70, config(true), LIMITS, null, new boolean[terrain.length]),
                 null, null, null);
             assertArrayEquals(expected.get(), result.orElseThrow());
         }

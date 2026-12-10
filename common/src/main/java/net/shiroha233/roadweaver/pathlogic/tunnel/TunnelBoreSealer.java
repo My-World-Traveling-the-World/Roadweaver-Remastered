@@ -25,12 +25,16 @@ final class TunnelBoreSealer {
     }
 
     static int[] seal(TunnelPlan plan, int roof, Port port) {
+        return seal(plan, roof, plan == null ? null : TunnelBoreFootprint.of(plan.road(), plan.settings()), port);
+    }
+
+    /** 使用调用方已经冻结的洞内体积，封水期间不重新读取全局配置。 */
+    static int[] seal(TunnelPlan plan, int roof, TunnelBoreFootprint bore, Port port) {
         if (plan == null || plan.interior().isEmpty()) return new int[]{0, 0};
         BlockState stone = plan.scenic() ? ScenicDomeBuilder.scenicGlassState(0) : Blocks.STONE_BRICKS.defaultBlockState();
         BlockState air = Blocks.AIR.defaultBlockState();
         // 观景洞口已有封闭玻璃壳，缺口侧或转弯凹面接触的水也须封护，洞内体积仍由 bore 排除。
         boolean sealShell = !plan.portal() || plan.scenic();
-        var bore = TunnelBoreFootprint.of(plan.road());
         int dried = 0;
         int sealed = 0;
         for (BlockPos interior : plan.interior()) {

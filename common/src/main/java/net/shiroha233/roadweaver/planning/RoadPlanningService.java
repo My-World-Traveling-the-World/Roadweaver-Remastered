@@ -196,14 +196,6 @@ public final class RoadPlanningService {
     }
 
     /**
-     * 无世界入口供离线调用；工厂统一使用新版PIPELINE，旧算法键仅用于读取旧配置。
-     * 长度上限仍取配置，但测地距离需要世界，生产应使用下面带世界的重载。
-     */
-    static List<StructureConnection> planPrimaryEdges(List<BlockPos> points, ModConfig cfg0) {
-        return planPrimaryEdges(null, points, cfg0);
-    }
-
-    /**
      * 带世界的版本 —— {@code planningAlgorithm = PIPELINE} 需要它。
      *
      * <p>2026-11-13 加：测地距离规划器必须先采地形，而地形来自世界。
@@ -214,7 +206,7 @@ public final class RoadPlanningService {
         NetworkPlanner planner = NetworkPlannerFactory.create(
                 cfg0.planning().planningAlgorithm(), level);
         int maxEdge = cfg0.planning().planMaxEdgeLenBlocks();
-        // 2026-11-13：旧 KNNPlanner 已删除（用户拍板「全用最新」）。
+        // 旧 KNNPlanner 已删除（用户拍板「全用最新」）。
         // 工厂只产出 PipelinePlanner，这里不再需要 instanceof 分支。
         return planner.plan(points, maxEdge);
     }
@@ -250,7 +242,7 @@ public final class RoadPlanningService {
         return spawn != null && spawn.getX() == pos.getX() && spawn.getZ() == pos.getZ();
     }
 
-    /** 筛选包含村庄或出生点的有效连接。 */
+    /** 汇总出生点与结构存储中允许参与规划的端点二维键。 */
 
 
     static Set<Long> collectedEndpointKeys(ServerLevel level) {
@@ -265,7 +257,7 @@ public final class RoadPlanningService {
         if (snapshot != null && snapshot.locations() != null
                 && snapshot.locations().structureInfos() != null) {
             for (StructureInfo info : snapshot.locations().structureInfos()) {
-                if (info == null || info.pos() == null) continue;
+                if (info == null || info.pos() == null || !isPlanningEndpointAllowed(level, info)) continue;
                 keep.add(PlanningUtils.pos2dKey(new BlockPos(info.pos().getX(), 0, info.pos().getZ())));
             }
         }

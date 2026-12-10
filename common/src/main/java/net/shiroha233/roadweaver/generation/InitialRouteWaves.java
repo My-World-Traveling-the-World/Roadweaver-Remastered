@@ -202,6 +202,12 @@ final class InitialRouteWaves {
     private String acceptLocal(StructureConnection task, GenResult result, boolean buildingConflict,
             List<StructureConnection> next) {
         PlannedPathKey key = PlannedPathKey.of(task);
+        GenResult previous = routes.resolved.get(key);
+        if (usable(previous)) {
+            if (result != null && result.road() != null && result.road() != previous.road())
+                InitialPlanLifecycleOps.removeGeneratedRoad(routes.generatedRoads, result.road());
+            return previous.road().hasProtectedGap() ? "COMPLETED(protected gap retained)" : "COMPLETED";
+        }
         if (usable(result)) {
             GenResult chosen = result.road().hasProtectedGap() ? preferOriginalGap(task, result) : result;
             routes.resolved.put(key, chosen);

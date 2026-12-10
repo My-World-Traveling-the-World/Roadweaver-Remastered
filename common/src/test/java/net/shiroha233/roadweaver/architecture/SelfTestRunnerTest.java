@@ -61,16 +61,11 @@ class SelfTestRunnerTest {
             "net.shiroha233.roadweaver.runtime.StartupHardwareProfileSmokeTest",
     };
 
-    /**
-     * 统一做一次 MC 引导。
-     *
-     * <p>32 个自测里大约一半的 {@code main} 自己做了
-     * {@code SharedConstants.tryDetectVersion()} + {@code Bootstrap.bootStrap()}，
-     * 另一半没做 —— 它们在手写环境里是「先跑别的自测顺带把引导做了」才能work。
-     * 这里统一引导一次，让两类都能独立跑；两步都是幂等的，重复调用无害。
-     * <b>顺序不能反</b>：只调 {@code bootStrap()} 会在 {@code Util.doFetchChoiceType} 抛
-     * {@code ExceptionInInitializerError}。</p>
-     */
+    static java.util.Set<String> registeredClasses() {
+        return java.util.Set.of(SELF_TESTS);
+    }
+
+    /** 自测统一初始化原版注册表，确保每个入口可独立读取方块和编解码器。 */
     @BeforeAll
     static void bootstrapRegistries() {
         SharedConstants.tryDetectVersion();

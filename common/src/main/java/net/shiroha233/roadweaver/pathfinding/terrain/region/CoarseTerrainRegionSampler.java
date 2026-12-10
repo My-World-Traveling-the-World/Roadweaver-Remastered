@@ -104,13 +104,13 @@ public final class CoarseTerrainRegionSampler {
                 CoarseTerrainTileCache.timingSnapshot().minus(timingBefore);
         CoarseTerrainTileSampler.TimingSnapshot samplerTiming =
                 CoarseTerrainTileSampler.timingSnapshot().minus(samplerTimingBefore);
-        LOGGER.info("【粗地形瓦片读取、计算和持久化耗时】 " + "RoadWeaver coarse terrain load timing: phase={} tiles={} resolved={} memoryHits={} diskHits={} sampled={} diskLoadWorkerMs={} sampleWorkerMs={} persistWorkerMs={} heightBatchWorkerMs={} biomeWorkerMs={} nearWaterWorkerMs={} colorWorkerMs={} wallMs={}",
+        LOGGER.info("【粗地形瓦片读取、计算和持久化耗时】 " + "RoadWeaver coarse terrain load timing: phase={} tiles={} resolved={} memoryHits={} diskHits={} sampled={} diskLoadWorkerMs={} sampleWorkerMs={} persistWorkerMs={} heightBatchWorkerMs={} biomeWorkerMs={} nearWaterWorkerMs={} wallMs={}",
                 initialGeneration ? "initial" : "runtime", keys.size(), tiles.size(),
                 timing.memoryHits(), timing.diskHits(), timing.sampled(),
                 nanosToMillis(timing.diskLoadNanos()), nanosToMillis(timing.sampleNanos()),
                 nanosToMillis(timing.saveNanos()), nanosToMillis(samplerTiming.heightBatchNanos()),
                 nanosToMillis(samplerTiming.biomeNanos()), nanosToMillis(samplerTiming.nearWaterNanos()),
-                nanosToMillis(samplerTiming.colorNanos()), nanosToMillis(loadNanos));
+                nanosToMillis(loadNanos));
         if (tiles.isEmpty()) {
             throw new IllegalArgumentException("coarse region has no terrain tiles");
         }
@@ -276,7 +276,7 @@ public final class CoarseTerrainRegionSampler {
         if (step == 12) {
             return RoadConstants.COARSE_TERRAIN_TILE_SIZE_CHUNKS * 3;
         }
-        // 0.8.339：恒定放大两倍。原 `initialGeneration` 分支是缓存键分裂的根因。
+        // 恒定放大两倍。原 `initialGeneration` 分支是缓存键分裂的根因。
         return RoadConstants.COARSE_TERRAIN_TILE_SIZE_CHUNKS * 2;
     }
 

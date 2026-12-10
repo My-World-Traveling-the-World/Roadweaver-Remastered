@@ -22,6 +22,17 @@ public final class PlayerRouteBuildIntent {
         return route == null ? null : generated -> apply(route, conn, generated);
     }
 
+    /** 直接交付接纳该分段时冻结的中心线，精度重试或配置变更不能把手绘改成自动寻路。 */
+    public static java.util.List<net.minecraft.core.BlockPos> pathForConnection(ServerLevel level, StructureConnection conn) {
+        var entry = RouteBuildRegistry.lookup(level, conn);
+        if (entry == null) return null;
+        var path = new java.util.ArrayList<>(entry.path());
+        if (!path.isEmpty() && path.getLast().equals(conn.from()) && !path.getFirst().equals(conn.from())) {
+            java.util.Collections.reverse(path);
+        }
+        return java.util.List.copyOf(path);
+    }
+
     private static RoadData apply(PlayerRoute route, StructureConnection conn, RoadData generated) {
         try {
             var centers = generated.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
@@ -50,6 +61,7 @@ public final class PlayerRouteBuildIntent {
                     conn.from(), conn.to(), route.id(), centers.size());
             return patched;
         } catch (RuntimeException t) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             // 覆盖失败不能让整条路建不出来 —— 退回管线结果并记日志
             LOGGER.warn("【手绘覆盖执行失败，保留当前规划链结果】 " + "RoadWeaver player-route override failed; keeping pipeline result connection={}->{}",
                     conn.from(), conn.to(), t);

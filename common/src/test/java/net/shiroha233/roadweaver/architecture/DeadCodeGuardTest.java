@@ -18,7 +18,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -76,8 +75,7 @@ public final class DeadCodeGuardTest {
 
     /** 排除注释中的类型名称，避免说明文本被统计为代码引用。 */
     static String stripComments(String source) {
-        String noBlock = BLOCK_COMMENT.matcher(source).replaceAll(" ");
-        return LINE_COMMENT.matcher(noBlock).replaceAll(" ");
+        return SourceCodeLines.withoutComments(source);
     }
 
     private static List<Path> javaFiles(String module, String phase) {
@@ -187,6 +185,9 @@ public final class DeadCodeGuardTest {
             for (Path p : javaFiles(m, "test")) {
                 testCode.append(stripComments(Files.readString(p, StandardCharsets.UTF_8))).append('\n');
             }
+            for (Path p : javaFiles(m, "gametest")) {
+                testCode.append(stripComments(Files.readString(p, StandardCharsets.UTF_8))).append('\n');
+            }
         }
         Map<String, Integer> testCounts = countWords(testCode.toString());
 
@@ -258,7 +259,7 @@ public final class DeadCodeGuardTest {
 
     @Test
     void 死代码五组都只许减少不许新增且不许换组() throws IOException {
-        Assumptions.assumeTrue(repoRoot != null, "找不到仓库根（settings.gradle），跳过");
+        org.junit.jupiter.api.Assertions.assertTrue(repoRoot != null, "未找到仓库根settings.gradle，无法执行守卫");
 
         Path baselineFile = repoRoot.resolve("common").resolve("src").resolve("test")
                 .resolve("resources").resolve("architecture").resolve("dead-code-baseline.txt");
@@ -332,15 +333,12 @@ public final class DeadCodeGuardTest {
                 "死代码守卫失败：\n\n" + String.join("\n\n", problems)
                         + "\n\n基线文件：common/src/test/resources/architecture/dead-code-baseline.txt");
 
-        // ④ 基线里已经不再是零引用的：提示可以删掉（不影响通过）
+        // 基线须与当前分类一致，已恢复消费或已删除的类型不得继续占用豁免。
         List<String> stale = new ArrayList<>();
         for (String name : baseline.keySet()) {
             if (!current.containsKey(name)) stale.add(name);
         }
-        if (!stale.isEmpty()) {
-            System.out.println("DeadCodeGuardTest: 基线里有 " + stale.size()
-                    + " 条已经不是零引用（可以删掉基线行）：" + stale);
-        }
+        assertTrue(stale.isEmpty(), "零引用基线必须移除已恢复消费或已删除的类型 " + stale);
 
         // 按**基线归属**统计 —— 这才是「有几笔债」的真实分布。
         // 早先这里是按实际分类统计，于是 [C] 会把 [E] 测试夹具也算进去，

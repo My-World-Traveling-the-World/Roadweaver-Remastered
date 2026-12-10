@@ -222,8 +222,8 @@ public final class RouteRoadDataPatcherTest {
      */
     private static void testShortBridgeNotFlattenedByConvergence() {
         System.out.println("[8] 短桥不被坡度收敛压平（★ B）");
-        // 9 站，地面 64；玩家把中间 3 站设成 68（高 4 格，属"短桥"）
-        List<BlockPos> centers = line(9, 64);
+        // 桥面高四格，两岸各保留足够站数接坡，桥段自身每站下降不超过一格。
+        List<BlockPos> centers = line(11, 64);
         RoadData road = makeRoad(centers, 64, null);
 
         // 桥段覆盖中间 3 站：控制点 0(ROAD,地面) → 1(BRIDGE,68) → 2(BRIDGE,68) → 3(ROAD,地面)
@@ -232,7 +232,7 @@ public final class RouteRoadDataPatcherTest {
                 .append(new BlockPos(0, 64, 0), RouteKind.ROAD)
                 .append(new BlockPos(12, 68, 0), RouteKind.BRIDGE)
                 .append(new BlockPos(20, 68, 0), RouteKind.BRIDGE)
-                .append(new BlockPos(32, 64, 0), RouteKind.ROAD);
+                .append(new BlockPos(40, 64, 0), RouteKind.ROAD);
 
         RoadData patched = RouteRoadDataPatcher.patch(road, r, centers);
         require(patched != null, "patch 返回了结果");

@@ -1,6 +1,8 @@
-# 2026-12-09 实际双向依赖，已消除的关系不得重新加入。
+# 公共与Fabric生产源码的实际双向依赖，包含导入和全限定名。
+(root) <-> features
+(root) <-> persistence
+(root) <-> structures
 apiimpl <-> generation
-compat <-> runtime
 config <-> pathfinding
 decoration <-> pathlogic
 generation <-> pathfinding

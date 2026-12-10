@@ -137,7 +137,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         computeMapRect();
         inputHandler.updateLayout(mapX, mapY, mapW, mapH, 0);
 
-        // 0.8.344：地图打开 → 让 GPU 粗采样让路（否则两者抢 GPU，地图明显卡顿）。
+        // 地图打开 → 让 GPU 粗采样让路（否则两者抢 GPU，地图明显卡顿）。
         // 由 performance.pauseCoarseGpuWhileMapOpen 控制（默认开启）。
         net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy.setMapScreenOpen(true);
 
@@ -154,7 +154,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     @Override
     public void removed() {
         super.removed();
-        // 0.8.344：地图关闭 → 立即恢复 GPU 粗采样。
+        // 地图关闭 → 立即恢复 GPU 粗采样。
         // 必须与 init() 成对，否则采样会被永久挂起。
         net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy.setMapScreenOpen(false);
         xaeroBackground.reset();
@@ -305,7 +305,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         if (state.isManualMode()) activeActions.add(MapDockAction.MANUAL_CONNECT);
         if (state.isDeleteConnectionMode()) activeActions.add(MapDockAction.DELETE_CONNECTION);
         if (routeEditor.isActive()) activeActions.add(MapDockAction.ROUTE_EDIT);
-        // ★ 任务 A（2026-09-26）：端点标记开关是**持续状态**，开着时图标高亮 ——
+        // 端点标记开关是**持续状态**，开着时图标高亮 ——
         //   与 SEARCH/FILTER 那种"当前标签页"高亮同一语义（一眼看出当前是开还是关）。
         if (net.shiroha233.roadweaver.client.map.data.MapMarkersVisible.enabled()) {
             activeActions.add(MapDockAction.TOGGLE_MARKERS);
@@ -383,14 +383,14 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
             int[] bb = net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer
                     .buildButtonBounds(TOOLBAR_X, tbY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT);
             if (mouseX >= bb[0] && mouseX <= bb[2] && mouseY >= bb[1] && mouseY <= bb[3]) {
-                // ★ UX-7（用户 2026-09-25「弹确认框」）：先弹确认框，
+                // 先弹确认框，
                 //   显示点数/长度/分段/将加载区块数/未加载区块提示，确认后才真提交。
                 net.shiroha233.roadweaver.client.map.ui.RouteBuildConfirmScreen.request(
                         this.minecraft, this, () -> routeEditor.state().route(),
                         () -> routeEditor.state().submitForBuild());
                 return true;
             }
-            // ★ 审计 R3-P2-8：新建 / 删除 / 重新编辑 三个按钮
+            // 新建 / 删除 / 重新编辑 三个按钮
             int[] nb = net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer
                     .newButtonBounds(TOOLBAR_X, tbY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT);
             if (mouseX >= nb[0] && mouseX <= nb[2] && mouseY >= nb[1] && mouseY <= nb[3]) {
@@ -409,14 +409,14 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
                 routeEditor.state().reopenForEdit();
                 return true;
             }
-            // ★ 2026-09-25：HUD 开关按钮（与世界内的 TOGGLE_HUD 键共用状态）
+            // HUD 开关按钮（与世界内的 TOGGLE_HUD 键共用状态）
             int[] hb = net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer
                     .hudButtonBounds(TOOLBAR_X, tbY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT);
             if (mouseX >= hb[0] && mouseX <= hb[2] && mouseY >= hb[1] && mouseY <= hb[3]) {
                 net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer.toggleHud();
                 return true;
             }
-            // ★ 任务 A（2026-09-26）：端点标记开关**移到地图底部 Dock 的独立按钮**
+            // 端点标记开关**移到地图底部 Dock 的独立按钮**
             //   （用户：「这里下方不是有一排按钮么加个格外的按钮就行，不用绑定键盘了」）。
             //   原来的 Ctrl+M 键位与手绘工具条按钮都已移除 —— 入口只保留 Dock 一个，
             //   避免同一个开关有三个入口反而难记。
@@ -489,7 +489,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         // 需要 scanCode —— 编辑动作键走 KeyMapping.matches(keyCode, scanCode)，
         // 这样玩家在设置里改过键之后，地图界面里也生效。
         //
-        // ★ 审计 R3-P2-11：**搜索框有焦点时必须让路**。
+        // **搜索框有焦点时必须让路**。
         //
         // 原先无条件把按键先给编辑器，而 RouteEditorBridge.onKey 不检查焦点，
         // 于是编辑模式下打开搜索面板打字时：输入 z 会撤销、g 会换类型、
@@ -576,7 +576,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
                 workspacePanel.close();
                 if (searchBox != null) searchBox.setFocused(false);
             }
-            // ★ 任务 A（2026-09-26）：开关地图端点标记（用户要求做成 Dock 按钮，不绑键盘）。
+            // 开关地图端点标记（用户要求做成 Dock 按钮，不绑键盘）。
             case TOGGLE_MARKERS -> {
                 net.shiroha233.roadweaver.client.map.data.MapMarkersVisible.toggle();
                 invalidateFilteredSnapshot();

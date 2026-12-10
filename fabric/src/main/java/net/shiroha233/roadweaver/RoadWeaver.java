@@ -41,7 +41,7 @@ public class RoadWeaver implements ModInitializer {
         LOGGER.info("【道路公共接口状态】 " + "RoadWeaver api: {}", RoadWeaverApi.describe());
 
         // 跨 mod 信号注册表的解析结果：进入世界（集成/专用服务端启动完成）后再打一行。
-        // 这里能看到的是**运行时真实读取路径** —— 走 API 还是退回反射。
+        // 记录当前运行期 API 接线状态，便于判断关联模组是否已注册。
         ServerLifecycleEvents.SERVER_STARTED.register(server ->
                 LOGGER.info("【服务端跨模组负载信号接入状态】 " + "RoadWeaver {}", LoadSignalBridge.describeResolution()));
 

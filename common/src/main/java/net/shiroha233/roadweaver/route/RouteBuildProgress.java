@@ -87,7 +87,7 @@ public final class RouteBuildProgress {
     }
 
     /**
-     * **统计所有手绘路线中「还没结论」的连接数**（★ 2026-09-26 修 WorkBuddy W-1/I-1）。
+     * **统计所有手绘路线中「还没结论」的连接数**。
      *
      * <h2>为什么需要它（而不是数 QUEUE）</h2>
      * 原先 {@code RoadGenerationService.countPendingPlayerRouteConnections}
@@ -117,30 +117,25 @@ public final class RouteBuildProgress {
         if (level == null) {
             return 0;
         }
-        int n = 0;
         try {
-            var all = WorldDataProvider.getInstance().getStructureConnections(level);
-            if (all == null) {
-                return 0;
-            }
-            for (StructureConnection c : all) {
-                if (c == null) {
-                    continue;
-                }
-                ConnectionStatus st = c.status();
-                // 只数"还没结论"的 —— PLANNED（排队中）/ GENERATING（在建）
-                if (st != ConnectionStatus.PLANNED && st != ConnectionStatus.GENERATING) {
-                    continue;
-                }
-                // 只数手绘路线的（自动规划的不算优先级）
-                if (RouteBuildRegistry.isPlayerRoute(level, c)) {
-                    n++;
-                }
-            }
-        } catch (RuntimeException | LinkageError e) {
+            return countActivePlayerRouteConnections(WorldDataProvider.getInstance().getStructureConnections(level),
+                    connection -> RouteBuildRegistry.isPlayerRoute(level, connection));
+        } catch (RuntimeException | LinkageError failure) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
             return 0;
         }
-        return n;
+    }
+
+    /** 与世界入口共用计数，登记来源由调用方提供，暂停和派发队列不参与判定。 */
+    static int countActivePlayerRouteConnections(java.util.List<StructureConnection> connections,
+            java.util.function.Predicate<StructureConnection> isPlayerRoute) {
+        if (connections == null) return 0;
+        int count = 0;
+        for (StructureConnection connection : connections) {
+            if (connection != null && (connection.status() == ConnectionStatus.PLANNED
+                    || connection.status() == ConnectionStatus.GENERATING) && isPlayerRoute.test(connection)) count++;
+        }
+        return count;
     }
 
     /**
@@ -186,7 +181,7 @@ public final class RouteBuildProgress {
     /**
      * 便捷：直接给会话里当前路线的进度。
      *
-     * <h2>★ 审计 R3-P3-10：这个便捷方法**已删除**</h2>
+     * <h2>这个便捷方法**已删除**</h2>
      * 它原先 import 了客户端类 {@code RouteEditorSession}（内含 {@code Minecraft}）——
      * 而本类位于 {@code route} 包、被服务端路径引用。一旦有人从服务端调用它，
      * 就是 {@code NoClassDefFoundError}。
@@ -207,7 +202,7 @@ public final class RouteBuildProgress {
      * </pre>
      */
 
-    // ─────────────────── 缓存（审计 P2-3）───────────────────
+    // ─────────────────── 缓存───────────────────
     //
     // HUD 由 HudRenderCallback 每帧调用，而 snapshot() 会走
     // 通过世界数据提供者读取持久结构连接。
@@ -226,7 +221,7 @@ public final class RouteBuildProgress {
     private static volatile Snapshot cache = Snapshot.EMPTY;
     private static volatile UUID cacheRouteId;
     /**
-     * ★ 审计 R3-P3-9：缓存必须**按 level 键控**。
+     * 缓存必须**按 level 键控**。
      *
      * <p>原先只按 routeId + 时间键控，而不同维度的 routeId 理论上是不同 UUID，
      * 所以实际很难撞上 —— 但「500ms 内切世界且 routeId 相同」（例如同一个

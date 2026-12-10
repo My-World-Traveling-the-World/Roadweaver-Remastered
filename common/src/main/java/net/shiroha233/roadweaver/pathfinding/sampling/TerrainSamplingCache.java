@@ -8,6 +8,7 @@ import net.minecraft.tags.BiomeTags;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 地形采样缓存
@@ -25,6 +26,12 @@ public final class TerrainSamplingCache {
 
     private volatile FastHeightSampler fastSampler;
     private volatile AccurateHeightSampler accurateSampler;
+    private final AtomicLong generation = new AtomicLong();
+
+    /** 缓存代际随 clear 增长，供依赖缓存内容的局部结果失效。 */
+    public long generation() {
+        return generation.get();
+    }
 
     private static long hashXZ(int x, int z) {
         return ((long) x << 32) | (z & 0xffffffffL);
@@ -157,6 +164,7 @@ public final class TerrainSamplingCache {
      * 释放所有缓存。用新实例替换而非 clear()，确保内部 table 数组被 GC 回收。
      */
     public void clear() {
+        generation.incrementAndGet();
         waterCache = new ConcurrentHashMap<>();
         nearWaterCacheByDistance = new ConcurrentHashMap<>();
         columnWaterCache = new ConcurrentHashMap<>();

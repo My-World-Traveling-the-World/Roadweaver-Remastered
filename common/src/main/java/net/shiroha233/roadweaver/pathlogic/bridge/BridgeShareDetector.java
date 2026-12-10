@@ -1,4 +1,4 @@
-/* 文件职责：跨路桥「共享跨越」判定（0.9.029 / R-03 核心）。 */
+/* 文件职责：跨路桥「共享跨越」判定。 */
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import net.minecraft.core.BlockPos;
@@ -7,7 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 跨路桥「共享跨越」判定（0.9.029 / R-03 核心）。
+ * 跨路桥「共享跨越」判定。
  *
  * <p>背景（真机 2026-11-08，坐标 `(279,66,-157)`）：**两条不同的路**在同一片水面上各架了一座桥 ——
  * `(32,-64)→(-624,-944)` span=6 deckY **65**，`(32,-64)→(992,544)` span=2 deckY **63**，
@@ -78,7 +78,7 @@ public final class BridgeShareDetector {
 
         boolean shares = minDistance <= limit
                 && overlap >= Math.max(1, minOverlapStations)
-                // 用户 2026-11-08：只抓「两条离得近的**并行**桥」——
+                // 只抓「两条离得近的**并行**桥」——
                 // 方向差别大的是两条路各自过河/立体交叉，不该并成一座。
                 && parallelDot(a, b) >= DEFAULT_MIN_PARALLEL_DOT;
         return new Report(shares, minDistance, overlap);
@@ -112,7 +112,7 @@ public final class BridgeShareDetector {
     }
 
     /**
-     * **廉价预筛**（用户 2026-11-08：「规划完成了后扫描只扫描桥梁离的近的，不要全部扫描」）。
+     * **廉价预筛**。
      *
      * <p>两盒在任一轴上的间隔大于半径时，精判必然不通过。独立调用计算两盒；
      * 批合并先按跨度计算，再对每对执行常数次比较。

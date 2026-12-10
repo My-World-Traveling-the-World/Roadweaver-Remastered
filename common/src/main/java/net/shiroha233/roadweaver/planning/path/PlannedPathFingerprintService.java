@@ -55,7 +55,7 @@ public final class PlannedPathFingerprintService {
             putDouble(digest, config.hardGradeLimit());
             putDouble(digest, config.softGradePenalty());
             putDouble(digest, config.hardGradePenalty());
-            // 0.9.062（②）：坡罚换了量纲 ⇒ 旧尺子下算出来的缓存路径不能复用。
+            // 坡罚换了量纲 ⇒ 旧尺子下算出来的缓存路径不能复用。
             // 蜿蜒/群系走向：改变路径形态（按群系避让/偏好 + 等高线跟随强度），必须纳入指纹。
             putDouble(digest, config.biomeCostWater());
             putDouble(digest, config.biomeCostOther());

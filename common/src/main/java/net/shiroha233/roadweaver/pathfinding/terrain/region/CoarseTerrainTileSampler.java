@@ -9,8 +9,6 @@ import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
-import net.shiroha233.roadweaver.map.tile.render.HeightShader;
-import net.shiroha233.roadweaver.map.tile.render.TerrainTilePalette;
 import net.shiroha233.roadweaver.pathfinding.sampling.CoarseHeightBatchRequest;
 import net.shiroha233.roadweaver.pathfinding.sampling.CoarseHeightBatchSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.CoarseHeightBatchSamplers;
@@ -31,28 +29,25 @@ public final class CoarseTerrainTileSampler {
     private static final AtomicLong TIMING_HEIGHT_BATCH_NANOS = new AtomicLong();
     private static final AtomicLong TIMING_BIOME_NANOS = new AtomicLong();
     private static final AtomicLong TIMING_NEAR_WATER_NANOS = new AtomicLong();
-    private static final AtomicLong TIMING_COLOR_NANOS = new AtomicLong();
 
     public record TimingSnapshot(long tiles,
                                  long heightBatchNanos,
                                  long biomeNanos,
-                                 long nearWaterNanos,
-                                 long colorNanos) {
+                                 long nearWaterNanos) {
         public TimingSnapshot minus(TimingSnapshot before) {
             if (before == null) return this;
             return new TimingSnapshot(
                     Math.max(0L, tiles - before.tiles),
                     Math.max(0L, heightBatchNanos - before.heightBatchNanos),
                     Math.max(0L, biomeNanos - before.biomeNanos),
-                    Math.max(0L, nearWaterNanos - before.nearWaterNanos),
-                    Math.max(0L, colorNanos - before.colorNanos));
+                    Math.max(0L, nearWaterNanos - before.nearWaterNanos));
         }
     }
 
     public static TimingSnapshot timingSnapshot() {
         return new TimingSnapshot(
                 TIMING_TILES.get(), TIMING_HEIGHT_BATCH_NANOS.get(), TIMING_BIOME_NANOS.get(),
-                TIMING_NEAR_WATER_NANOS.get(), TIMING_COLOR_NANOS.get());
+                TIMING_NEAR_WATER_NANOS.get());
     }
 
     /** 构造一个高度采样请求（分带时 minBlockZ / sampleHeight 会不同）。 */
@@ -65,7 +60,7 @@ public final class CoarseTerrainTileSampler {
     }
 
     /**
-     * 0.8.350（S1-A）：把一次高度采样按 Z 轴切成若干横带，**每条带之间**检查一次让路闸。
+     * 把一次高度采样按 Z 轴切成若干横带，**每条带之间**检查一次让路闸。
      *
      * <p><b>为什么需要</b>：真机实测单瓦片高度采样约 <b>8.97 秒</b>
      * （{@code heightBatchWorkerMs=278006} / {@code sampled=31}），
@@ -89,7 +84,7 @@ public final class CoarseTerrainTileSampler {
                                              int step,
                                              int expandedWidth,
                                              int expandedHeight) {
-        // 0.8.352：**开局预热与 Chunky 预热不分带**。
+        // **开局预热与 Chunky 预热不分带**。
         //
         // 分带的唯一目的是「让路给玩家操作」，而让路闸 beforeBackgroundUnit 对
         // initialGeneration=true 是**直接 return**（开局/Chunky 预热本来就不受游玩限制）。
@@ -123,7 +118,7 @@ public final class CoarseTerrainTileSampler {
             int firstRow = band * rowsPerBand;
             if (firstRow >= expandedHeight) break;
             int rowCount = Math.min(rowsPerBand, expandedHeight - firstRow);
-            // 带间让路：把一次较长的不可打断区间切成 N 段（0.8.350 S1-A）。
+            // 带间让路：把一次较长的不可打断区间切成 N 段。
             RuntimeLoadPolicy.beforeBackgroundUnit(false);
             TaskFailures.throwIfInterrupted();
             // 间隔闸在第一条带提交前计费一次；后续带背靠背提交、不再计费。
@@ -163,9 +158,6 @@ public final class CoarseTerrainTileSampler {
         short[] heights = new short[size];
         short[] oceanFloors = new short[size];
         byte[] flags = new byte[size];
-        int[] terrainArgb = new int[size];
-        @SuppressWarnings("unchecked")
-        Holder<Biome>[] sampledBiomes = (Holder<Biome>[]) new Holder<?>[size];
 
         int haloSamples = Math.max(1, ceilDiv(RoadConstants.COARSE_TERRAIN_TILE_HALO_BLOCKS, key.step()));
         int expandedWidth = sampleWidth + haloSamples * 2;
@@ -210,7 +202,6 @@ public final class CoarseTerrainTileSampler {
                         heights[index] = toShort(height);
                         oceanFloors[index] = toShort(oceanFloor);
                         flags[index] = rawFlags;
-                        sampledBiomes[index] = biome;
                     }
                 }
             }
@@ -221,13 +212,9 @@ public final class CoarseTerrainTileSampler {
             markNearWater(flags, sampleWidth, sampleHeight, expandedFlags,
                     expandedWidth, expandedHeight, haloSamples);
             TIMING_NEAR_WATER_NANOS.addAndGet(System.nanoTime() - nearWaterStartedAt);
-            long colorStartedAt = System.nanoTime();
-            refreshTerrainColors(level, key, seaLevel, heights, oceanFloors, flags,
-                    terrainArgb, sampledBiomes, sampleWidth, sampleHeight);
-            TIMING_COLOR_NANOS.addAndGet(System.nanoTime() - colorStartedAt);
             TaskFailures.throwIfInterrupted();
             TIMING_TILES.incrementAndGet();
-            return new CoarseTerrainTile(key, seaLevel, sampleWidth, sampleHeight, heights, oceanFloors, flags, terrainArgb);
+            return new CoarseTerrainTile(key, seaLevel, sampleWidth, sampleHeight, heights, oceanFloors, flags);
         }
     }
 
@@ -258,46 +245,6 @@ public final class CoarseTerrainTileSampler {
                         x + haloSamples, z + haloSamples, haloSamples)) {
                     flags[index] = CoarseTerrainTile.withNearWater(flags[index]);
                 }
-            }
-        }
-    }
-
-    private static void refreshTerrainColors(ServerLevel level,
-                                             CoarseTerrainTileKey key,
-                                             int seaLevel,
-                                             short[] heights,
-                                             short[] oceanFloors,
-                                             byte[] flags,
-                                             int[] terrainArgb,
-                                             Holder<Biome>[] sampledBiomes,
-                                             int sampleWidth,
-                                             int sampleHeight) {
-        int step = key.step();
-        for (int z = 0; z < sampleHeight; z++) {
-            TaskFailures.throwIfInterrupted();
-            int sampleZ = key.blockZAt(z);
-            for (int x = 0; x < sampleWidth; x++) {
-                int sampleX = key.blockXAt(x);
-                int index = z * sampleWidth + x;
-                Holder<Biome> biome = sampledBiomes[index];
-                boolean columnWater = hasColumnWater(flags[index]);
-                boolean nearWater = (flags[index] & 4) != 0;
-                int baseColor = TerrainTilePalette.colorFor(biome, heights[index], seaLevel, oceanFloors[index], columnWater, nearWater);
-
-                double shade = 1.0;
-                if (x > 0 && x < sampleWidth - 1 && z > 0 && z < sampleHeight - 1) {
-                    int previousRow = (z - 1) * sampleWidth;
-                    int currentRow = z * sampleWidth;
-                    int nextRow = (z + 1) * sampleWidth;
-                    shade = HeightShader.computeShade(
-                            heights[previousRow + x - 1], heights[previousRow + x], heights[previousRow + x + 1],
-                            heights[currentRow + x - 1], heights[index], heights[currentRow + x + 1],
-                            heights[nextRow + x - 1], heights[nextRow + x], heights[nextRow + x + 1]);
-                } else if (x > 0) {
-                    shade = HeightShader.simpleShade(heights[index], heights[z * sampleWidth + x - 1], step);
-                }
-
-                terrainArgb[index] = HeightShader.multiplyRgb(baseColor, shade);
             }
         }
     }

@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.BiPredicate;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.LOGGER;
 import static net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.UNKNOWN_ENDPOINT_FILTER_MAX_PER_ROUND;
 
@@ -24,9 +25,16 @@ final class VillageEndpointFilter {
     static EndpointFilterOutcome filter(List<StructureConnection> connections,
                                        List<StructureInfo> knownInfos,
                                        Function<StructureConnection, PlanningSnapshot> snapshots) {
+        return filter(connections, knownInfos, snapshots, (endpoint, owner) ->
+                new ChunkPos(endpoint).toLong() == owner.startChunkKey());
+    }
+
+    static EndpointFilterOutcome filter(List<StructureConnection> connections, List<StructureInfo> knownInfos,
+                                       Function<StructureConnection, PlanningSnapshot> snapshots,
+                                       BiPredicate<BlockPos, StructureOwnerKey> matchesStart) {
         List<StructureConnection> kept = new ArrayList<>(connections.size());
         List<StructureConnection> filtered = new ArrayList<>();
-        // 0.8.331：两端点都在同一个村庄盒内的"村内连接"（真机 village_iberian
+        // 两端点都在同一个村庄盒内的"村内连接"（真机 village_iberian
         // (-864,752)↔(-813,716)，14 格）不算"这个村庄的路"，因此不参与安全阀二。
         // 否则阀门会把它保下来，而它必然规划失败 → 每局固定 failed=1。
         Set<StructureConnection> villageInternal = new HashSet<>();
@@ -39,16 +47,16 @@ final class VillageEndpointFilter {
                 kept.add(connection);
                 continue;
             }
-            if (verified == null) verified = new VerifiedEndpoints(knownInfos);
+            if (verified == null) verified = new VerifiedEndpoints(knownInfos, matchesStart);
             boolean fromUnknown = verified.isUnknown(connection.from());
             boolean toUnknown = verified.isUnknown(connection.to());
             StructureConnection matched = null;
-            // 0.8.315：不再要求两端点距离 ≤ ENDPOINT_REPLACEMENT_MATCH_BLOCKS(24)。
+            // 不再要求两端点距离 ≤ ENDPOINT_REPLACEMENT_MATCH_BLOCKS(24)。
             // villageOwnerAt(unknown) 已经证明未知端点落在该村庄的建筑聚合盒内；距离不提供
             // 额外信息，而大村庄的盒子动辄 60+ 格（真机 village_iberian：(-864,752)↔(-813,716)
             // 相距 62.4 格），24 格闸门会让这条过滤对大村庄永远失效。
             //
-            // 0.8.317：另一端必须**确实就是那个村庄**。旧代码用 ownsEndpoint(village)，
+            // 另一端必须**确实就是那个村庄**。旧代码用 ownsEndpoint(village)，
             // 而 endpointOwners 是两个端点 owner 的并集——未知端点自己也会被
             // 仅从附近唯一已确认建筑推断端点所有者。
             // owner=village_iberian）而进入该集合。于是**别的村庄**通往这个未知点的正常路
@@ -112,8 +120,14 @@ final class VillageEndpointFilter {
     /** 每轮独占的位点索引；只存第一条已核验 ID，保持旧线性扫描遇首个匹配即返回的语义。 */
     static final class VerifiedEndpoints {
         private final Map<Long, String> firstIdByPosition = new HashMap<>();
+        private final BiPredicate<BlockPos, StructureOwnerKey> matchesStart;
 
         VerifiedEndpoints(List<StructureInfo> infos) {
+            this(infos, (endpoint, owner) -> new ChunkPos(endpoint).toLong() == owner.startChunkKey());
+        }
+
+        VerifiedEndpoints(List<StructureInfo> infos, BiPredicate<BlockPos, StructureOwnerKey> matchesStart) {
+            this.matchesStart = matchesStart;
             if (infos == null) return;
             for (StructureInfo info : infos) {
                 if (info == null || info.pos() == null || !StructureInfo.isKnownId(info.structureId())) continue;
@@ -127,8 +141,8 @@ final class VillageEndpointFilter {
 
         boolean matches(BlockPos endpoint, StructureOwnerKey owner) {
             if (endpoint == null || owner == null) return false;
-            if (ChunkPos.asLong(endpoint.getX() >> 4, endpoint.getZ() >> 4) != owner.startChunkKey()) return false;
-            return owner.structureId().equals(firstIdByPosition.get(PlanningUtils.pos2dKey(endpoint)));
+            return owner.structureId().equals(firstIdByPosition.get(PlanningUtils.pos2dKey(endpoint)))
+                    && matchesStart.test(endpoint, owner);
         }
     }
 

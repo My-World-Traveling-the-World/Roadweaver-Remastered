@@ -173,7 +173,9 @@ public final class StructureAvoidanceService {
         List<StructureInfo> knownInfos = storageSnapshot == null || storageSnapshot.locations() == null
                 ? List.of() : storageSnapshot.locations().structureInfos();
         return VillageEndpointFilter.filter(connections, knownInfos,
-                connection -> StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(routeKey(level, connection)));
+                connection -> StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(routeKey(level, connection)),
+                (endpoint, owner) -> net.shiroha233.roadweaver.search.StructureVerificationService.matchesStart(
+                        level, endpoint, owner.structureId(), owner.startChunkKey()));
     }
 
     static CompletableFuture<Void> preparePlanningSnapshotsOnServerThread(
@@ -522,7 +524,7 @@ public final class StructureAvoidanceService {
             K eldest = order.poll();
             if (eldest == null) return;
             map.remove(eldest);
-            // ★ 2026-09-26（WorkBuddy 报告 §6 的建议：先拿实测再定优化）：
+            //
             //   记录淘汰次数。**这是判断"是否需要更大缓存/持久化"的唯一直接依据** ——
             //   若淘汰数远小于解析数，说明容量充足、没有"反复重解析"，
             //   任何"加大缓存/持久化"的改动都不会有收益（反而有红线风险）。

@@ -73,6 +73,9 @@ final class RoadSnapshotFiles {
         String contents;
         try {
             contents = Files.readString(indexPath, StandardCharsets.UTF_8);
+        } catch (java.nio.charset.CharacterCodingException malformed) {
+            quarantineRequired(indexPath, "道路聚合索引含损坏的 UTF-8 字节，已隔离");
+            return null;
         } catch (NoSuchFileException newWorld) {
             return null;
         }

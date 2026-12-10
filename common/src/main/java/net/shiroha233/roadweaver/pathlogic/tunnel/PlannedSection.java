@@ -1,4 +1,4 @@
-/* 文件职责：隧道分段的规划结果 —— 从 RoadTunnelBuilder 抽出以控制单文件规模。 */
+/* 文件职责：承载隧道分段的路面列、洞身、洞壁、完整断面及灯位。 */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
 import java.util.List;
@@ -6,13 +6,9 @@ import java.util.List;
 import net.minecraft.core.BlockPos;
 
 /**
- * 一个隧道分段的规划结果（2026-11-15 从 {@link RoadTunnelBuilder} 抽出）。
+ * 一个隧道分段的规划结果。
  *
- * <p><b>为什么搬到独立文件：</b>{@code RoadTunnelBuilder} 已到 1002 行，
- * 超出「单文件不超过 1000 行」的约束。本 record 是纯数据载体，
- * 与建造流程职责不同。**跨包引用有 3 处，需要各自补 import。**</p>
- *
- * <h2>五个列表的分工（不要混用）</h2>
+ * <h2>断面成员的分工</h2>
  * <ul>
  *   <li>{@code road} —— 这一段的路面列。判定「某列是不是路面」用
  *       {@link #isRoadColumn(BlockPos)}，不要拿 {@code interior} 顶替 ——

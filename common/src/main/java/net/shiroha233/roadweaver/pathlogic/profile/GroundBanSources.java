@@ -9,7 +9,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceCache;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 
 /**
- * 禁地面来源收集器（2026-11-15 新增，用于解除批 2 的循环论证）。
+ * 禁地面来源收集器。
  *
  * <h2>它解决的问题</h2>
  * <p>桥隧联合 DP 需要一个 {@code groundBanned} 掩码，告诉它「这些站不能铺地面」。
@@ -31,7 +31,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
  * 这与 {@code ElasticBandSolver.BlockedCheck}、{@code BandPathfinder.EdgeProbe}
  * 是同一套「端口 + 适配」写法 —— 纯逻辑可测，适配点只有一处。</p>
  *
- * <h2>三条来源都接了（2026-11-15 更正：此前这里写「已有公路没接」，已过时）</h2>
+ * <h2>三条来源都接了</h2>
  * <p><b>水面</b> / <b>保护区</b> / <b>已有公路</b> 三条全部已接入。</p>
  * <p>「已有公路」这条曾经的顾虑是：{@code RoadPositionQuery.isOnRoad} 的实际语义是
  * 「防止树木长在路上」，且被 {@code roadAppearance.preventTreesOnRoad} 配置门控 ——

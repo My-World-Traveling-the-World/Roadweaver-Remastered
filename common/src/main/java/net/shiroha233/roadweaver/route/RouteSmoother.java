@@ -42,7 +42,7 @@ public final class RouteSmoother {
     /**
      * 相邻控制点之间**至少**插入多少个采样点（越大越圆滑、点越多）。
      *
-     * <h2>★ 审计 R3-P2-3：从「固定值」改成「下限」</h2>
+     * <h2>从「固定值」改成「下限」</h2>
      * 原先这是固定值，与段长无关：一段 500 格的直线只会得到 9 个采样点，
      * 且因为首段 p0==p1 的钳制，间距还不均匀（两端约 42 格、中间约 77 格）。
      * 曲线段由此变成「77 格一根弦」的折线，后续管线正是按这些点铺路面 ——
@@ -90,7 +90,7 @@ public final class RouteSmoother {
             return out;
         }
 
-        // ── ① 算采样密度（审计 R3-P2-3）──
+        // ── ① 算采样密度──
         //
         // 先算「不限预算时每段想要多少采样点」，再按全局上限整体缩放。
         // 缩放系数 >= 1.0 时按各自期望值，< 1.0 时统一降采样。
@@ -113,7 +113,7 @@ public final class RouteSmoother {
     }
 
     /**
-     * 全局点预算的缩放系数（审计 R3-P2-3）。
+     * 全局点预算的缩放系数。
      *
      * @return {@code <= 1.0} 表示需要整体降采样；{@code 1.0} 表示按各段期望值即可
      */
@@ -158,7 +158,7 @@ public final class RouteSmoother {
         for (int i = from; i < to; i++) {
             BlockPos p0 = pts.get(i).pos();
             BlockPos p1 = pts.get(i + 1).pos();
-            // ★ 每段自己的采样数：按段长自适应 + 全局预算缩放（审计 R3-P2-3）。
+            // ★ 每段自己的采样数：按段长自适应 + 全局预算缩放。
             // 至少 1，避免预算缩放把某段压成 0（会丢掉该段的曲线）。
             int samples = Math.max(1,
                     (int) Math.round(samplesFor(p0, p1) * budgetScale));
@@ -193,7 +193,7 @@ public final class RouteSmoother {
 
                 BlockPos candidate = new BlockPos(bx, by, bz);
                 // 去重：相邻重复点只保留一个。
-                // 审计 P3-1：原先这里还有个 `else if (first && out.isEmpty())` ——
+                // 原先这里还有个 `else if (first && out.isEmpty())` ——
                 // 那是死代码，能走到 else 就说明 out.isEmpty() 已是 false。已删。
                 if (out.isEmpty() || !out.get(out.size() - 1).equals(candidate)) {
                     out.add(candidate);

@@ -1,9 +1,8 @@
-/* 文件职责：生成单条道路并协调精确地形路径、跨度与附属结构。 */
+/* 文件职责：编排单路路径、精采、求坡、跨度与施工修复，协调路口合并、发布落盘及失败重试。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
 import net.shiroha233.roadweaver.pathlogic.metrics.RoadQualityMetrics;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
-import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 
 import java.util.*;
 
@@ -63,8 +62,6 @@ import org.slf4j.LoggerFactory;
 public final class Road {
 
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    /** T-21: 短浅滩(ROAD_CROSSING)甲板在水位之上的可涉水余量。 */
-    static final int FORD_DECK_CLEARANCE = 2;
     final ServerLevel level;
     final StructureConnection connection;
     final PathFeatureConfig featureConfig;
@@ -72,6 +69,8 @@ public final class Road {
 
     private final java.util.function.UnaryOperator<RoadData> buildIntent;
     private final boolean automatic;
+    private final List<BlockPos> submittedPath;
+    private final PathSpanExtractor.ReuseCache spanExtractionCache = new PathSpanExtractor.ReuseCache();
 
     public Road(ServerLevel level, StructureConnection connection,
                 PathFeatureConfig featureConfig, RoadGenerationConfig genConfig) {
@@ -81,6 +80,13 @@ public final class Road {
     /** 施工入口交付玩家意图；几何层不依赖编辑器，自动道路使用原结果。 */
     public Road(ServerLevel level, StructureConnection connection, PathFeatureConfig featureConfig,
                 RoadGenerationConfig genConfig, java.util.function.UnaryOperator<RoadData> buildIntent) {
+        this(level, connection, featureConfig, genConfig, buildIntent, null);
+    }
+
+    public Road(ServerLevel level, StructureConnection connection, PathFeatureConfig featureConfig,
+                RoadGenerationConfig genConfig, java.util.function.UnaryOperator<RoadData> buildIntent,
+                List<BlockPos> submittedPath) {
+        this.submittedPath = submittedPath == null ? null : List.copyOf(submittedPath);
         this.automatic = buildIntent == null;
         this.buildIntent = automatic ? java.util.function.UnaryOperator.identity() : buildIntent;
         this.level = level;
@@ -98,7 +104,8 @@ public final class Road {
         // 运行期禁令必须重搜，缓存草图无法兑现本轮新增的结构避让。
         long lookupStarted = System.nanoTime();
         var corridorBan = genConfig.pathfinding().corridorBan();
-        var primary = corridorBan != null && !corridorBan.isEmpty() ? null
+        var primary = submittedPath != null ? submittedPath
+                : corridorBan != null && !corridorBan.isEmpty() ? null
                 : PlannedPathCache.find(level, connection, TerrainSamplingSessions.forLevel(level).effectiveMode(),
                         genConfig.pathfinding()).orElse(null);
         var choices = PlannedPathCache.planningAlternatives(primary);
@@ -196,10 +203,10 @@ public final class Road {
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (rawSegments == null || rawSegments.size() < 5) return null;
 
-            List<RoadSegmentPlacement> segments = StructureRoadOffsetService.trimPathNearStructure(
+            List<RoadSegmentPlacement> segments = automatic ? StructureRoadOffsetService.trimPathNearStructure(
                     level, rawSegments, rawStart, rawEnd,
                     TargetYComputation.plannedJunctionEnd(level, connection) != null,
-                    StructureAvoidanceService.requirePlanningSnapshot(level, connection));
+                    StructureAvoidanceService.requirePlanningSnapshot(level, connection)) : rawSegments;
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (segments == null || segments.size() < 5) return null;
             var unitSegments = RoadUnitStations.normalize(segments, width);
@@ -267,17 +274,8 @@ public final class Road {
             DetailedRoadGenerationStats.recordTargetHeight(System.nanoTime() - targetHeightStartedAt);
             // 收尾计时覆盖冲突修复、连续性整理及施工体积检查。
 
-            // ── 跨度回写（批 2 收尾，用户 2026-11-15 拍板方案 A）──────────────
-            // 把 computeTargetY 内部那次联合 DP 判出的桥隧**合并**进 spans。
-            //
-            // 三个必须说清的点：
-            //   ① **merge 不是 replace**：`mergeByModes` 只替换桥隧段，`PROTECTED_GAP`
-            //      （穿建筑的路）与 `NETWORK_REUSE`（防双铺）以及 `ROAD_CROSSING`
-            //      （跨另一条路，走路口逻辑不是水上桥）全部原样保留。
-            //   ② **DP 无解时保持原样**：`consumeStash()` 返回 null ⇒ 什么都不做，
-            //      旧判定继续生效 —— 绝不能因为「DP 没算出来」就把桥删掉。
-            //   ③ **默认关闭**：`-Droadweaver.spanWriteback=on` 才进来；
-            //      关闭时本块零执行、零行为变化，可直接当回退开关用。
+            // 启用跨度回写时合并联合求坡的桥隧结果，保留保护缺口、借道及短浅滩涉水路面。
+            // 求坡未提供可用跨度时沿用当前分类。
             spans = RoadSpanProfileOps.applySpanWriteback(spans, ownerA2d, ownerB2d, "main");
             long planningRepairStartedAt = System.nanoTime();
             RoadData rd = new RoadData(width, type, materials, slabMaterials, segments, spans, targetY, ownerA2d, ownerB2d);
@@ -327,7 +325,7 @@ public final class Road {
             }
             RoadData consistencyInput = rd;
             rd = RoadPlanConsistencyService.reconcile(
-                    level, rd, cache, terrain, streams, routeBridgeMinWaterDepth());
+                    level, rd, cache, terrain, streams, routeBridgeMinWaterDepth(), spanExtractionCache);
             if (rd == null) {
                 LOGGER.warn("【最终计划一致性协调失败，拒绝路线】 " + "RoadWeaver rejected route because final plan consistency reconciliation failed connection={}->{}",
                         rawStart, rawEnd);
@@ -339,10 +337,20 @@ public final class Road {
             }
             // 跨度整理可能暴露洞口、桥面或锁高接缝，再次收敛连续坡度后执行最终校验。
 
-            rd = RoadDataValidator.repairFinalHeightSteps(rd);
+            rd = RoadDataValidator.repairFinalHeightSteps(rd, level, cache);
             // 水域、结构、路边建筑和存档都必须看到同一条最终道路，包括玩家指定的桥高与隧道。
             rd = buildIntent.apply(rd);
-            rd = repairPostprocessedFootprint(rd, cache, terrain, streams);
+            if (!legacyProfile) rd = repairPostprocessedFootprint(rd, cache, terrain, streams);
+            // 接坡与手绘高程都可能改变挖填量，发布前以实际地形复检并使用原施工修复入口。
+            if (!RoadPathCalculator.hasBuildableConstructionHeight(rd, level, cache)) {
+                rd = RoadPathCalculator.repairFinalHeightConflict(rd, level, cache, connection);
+                if (rd == null) return null;
+                rd = buildIntent.apply(rd);
+                if (!RoadPathCalculator.hasBuildableConstructionHeight(rd, level, cache)) {
+                    RoadPlanningService.rebindGeneratedRouteForRetry(level, connection, rd, localRetryStep());
+                    return null;
+                }
+            }
             segments = rd.roadSegmentList();
             spans = rd.spans();
             targetY = rd.targetY();
@@ -393,25 +401,23 @@ public final class Road {
                         });
             }
             // 流体、结构和洞口修复可能改动首稿，最终返回与发布前再验完整路幅的三维争用。
-            if (!legacyProfile) {
-                RoadData beforeFinalFootprint = rd;
-                rd = repairPostprocessedFootprint(rd, cache, terrain, streams);
-                if (rd != beforeFinalFootprint && (!RoadDataValidator.validateForPublication(rd).valid()
-                        || !FinalRoadWaterValidator.validate(level, rd, cache, streams).safe()
-                        || !FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe())) {
-                    LOGGER.warn("【末尾路幅旁路未通过发布前复验】 [ROAD-PROFILE-FOOTPRINT] phase=final-recheck result=rejected connection={}->{}",
-                            rawStart, rawEnd);
-                    RoadPlanningService.rebindGeneratedRouteForRetry(level, connection, rd, localRetryStep());
-                    return null;
-                }
-                RoadProfileRecovery.requireFinalFootprint(rd, ProfileFailureFiles.footprintSink(this, rd));
+            RoadData beforeFinalFootprint = rd;
+            rd = repairPostprocessedFootprint(rd, cache, terrain, streams);
+            if (rd != beforeFinalFootprint && (!RoadDataValidator.validateForPublication(rd).valid()
+                    || !FinalRoadWaterValidator.validate(level, rd, cache, streams).safe()
+                    || !FinalRoadStructureValidator.validate(level, connection, rd, cache, streams).safe())) {
+                LOGGER.warn("【末尾路幅旁路未通过发布前复验】 [ROAD-PROFILE-FOOTPRINT] phase=final-recheck result=rejected connection={}->{}",
+                        rawStart, rawEnd);
+                RoadPlanningService.rebindGeneratedRouteForRetry(level, connection, rd, localRetryStep());
+                return null;
             }
+            RoadProfileRecovery.requireFinalFootprint(rd, ProfileFailureFiles.footprintSink(this, rd));
             // 自动路线在定稿时才比较海底方案，避免之后的桥隧重分类擦掉选中的洞身。
             if (persistImmediately) {
                 // 只有自动道路按配置调整半砖平台，手绘路线仍以玩家的目标标高为准。
                 rd = RoadPlanConsistencyService.finalizeTunnelRoles(level, rd, cache, streams,
                         automatic ? candidate -> FinalRoadStructureValidator.validate(level, connection, candidate, cache, streams).safe()
-                                && (legacyProfile || RoadDataValidator.findFootprintClash(candidate, List.of(), i -> false) == null)
+                                && RoadDataValidator.findFootprintClash(candidate, List.of(), i -> false) == null
                                 : null, genConfig.slopeLimitEnabled() ? genConfig.maxSlopeStepPerTwoSegments() : -1);
                 spans = rd.spans();
                 targetY = rd.targetY();
@@ -430,7 +436,6 @@ public final class Road {
                         : RoadShardStorage.addRoadsDetailed(level, List.of(rd)).acceptedRoads().contains(persistedFingerprint);
                 if (!published) return null;
                 publishedRoad = rd;
-                WorldgenAvoidance.markRoadCorridorPrepared(segments);
                 if (ConnectionDeletionService.shouldAbort(level, connection)) {
                     return null;
                 }
@@ -463,7 +468,7 @@ public final class Road {
 
     private RoadData repairPostprocessedFootprint(RoadData road, TerrainSamplingCache cache,
             PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams) {
-        if (!automatic || ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY) return road;
+        if (!automatic) return road;
         boolean steep = road.roadSegmentList().stream().anyMatch(RoadSegmentPlacement::steepGrade);
         var pavementMode = SegmentPaver.pavementMode(road);
         var unitPreparation = RoadUnitStations.prepare(road);
@@ -526,8 +531,9 @@ public final class Road {
                     road.slabMaterials(), rebuilt, newSpans, newTargetY,
                     road.ownerA2dKey(), road.ownerB2dKey());
             candidate = RoadDataValidator.repairFinalHeightSteps(
-                    RoadDataValidator.normalizeDuplicateJunctions(candidate));
-            accepted = RoadDataValidator.validateFinalRoad(candidate).valid();
+                    RoadDataValidator.normalizeDuplicateJunctions(candidate), level, cache);
+            accepted = RoadDataValidator.validateFinalRoad(candidate).valid()
+                    && RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache);
             return accepted ? candidate : road;
         } finally {
             if (!accepted) PathFinalizeOps.refreshPlanningSnapshot(level, connection,
@@ -544,7 +550,7 @@ public final class Road {
                                                 TerrainSamplingCache cache, PathTerrainField terrain,
                                                 StreamsReflowingCompat.SamplingSession streams) {
         return PathSpanExtractor.extractSpans(segments, level, cache, terrain, streams,
-                routeBridgeMinWaterDepth());
+                routeBridgeMinWaterDepth(), spanExtractionCache);
     }
 
     /** 初稿和局部改线重新提取水域与隧道许可，不能把旧线的跨度直接贴到新线。 */
@@ -556,7 +562,8 @@ public final class Road {
                 && (allowSteepApproach || segments.stream().anyMatch(RoadSegmentPlacement::steepGrade));
         return EarlyTunnelProfileRecovery.solve(this, segments, level, cache, terrain, streams,
                 allowSteepApproach, pavementMode, template,
-                automatic && ProfileSolverMode.fromProperty() == ProfileSolverMode.DP);
+                automatic && ProfileSolverMode.fromProperty() == ProfileSolverMode.DP,
+                spanExtractionCache);
     }
 
     /** 初稿与桥头共用结算口径；两阶段输入跨度不同，仍须各自求坡并细化洞段。 */

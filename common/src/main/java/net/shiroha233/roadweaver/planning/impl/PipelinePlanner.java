@@ -1,4 +1,4 @@
-/* 文件职责：把新三层内核（度量→拓扑）接成路网规划器 —— 第六种 planningAlgorithm。 */
+/* 文件职责：将粗地形、测地距离与生成森林接成路网拓扑规划器。 */
 package net.shiroha233.roadweaver.planning.impl;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 
@@ -30,24 +30,8 @@ import net.shiroha233.roadweaver.topology.RoadNode;
 import net.shiroha233.roadweaver.topology.TopologyPlan;
 
 /**
- * 用新三层内核做<b>路网拓扑</b>的规划器 —— 第六种 {@code planningAlgorithm}。
- *
- * <h2>它替换的是什么（以及不替换什么）</h2>
- * <p>现有六种规划器（KNN / Delaunay / RNG / MST / SNAP_BRANCH / ALPHA_MODEL）都用
- * <b>直线距离</b>决定「哪两个结构该连一条路」。本类改用<b>测地距离</b> ——
- * 也就是「绕开山和水，实际要走多远」。两座结构直线 200 格、中间隔着一道山脊，
- * 直线距离看不出问题，测地距离会说实话。</p>
- *
- * <p><b>它不替换单条路线的几何</b>：这里只输出拓扑（端点对），
- * 具体走线仍由后续 {@code Pathfinder} 算。理由见下面「为什么丢掉曲线」。</p>
- *
- * <h2>★ 为什么只取拓扑（2026-11-15 更正旧说法）</h2>
- * <p>本类现在调用的是 {@code RoadPipeline.planTopology}，<b>不会先跑完整 run()
- * 再丢掉曲线</b>；完整 run() 也没有 main 调用。单路几何由后续 BAND 链现算。</p>
- *
- * <p>早期版本确实曾先算曲线再丢弃；那段已经由「只跑拓扑轮」修掉。
- * 若将来要让全网预计算曲线接管单路几何，属于另一项会改变路网形状的改动，
- * 仍需真机 A/B，不能靠注释默认它已发生。</p>
+ * 按粗地形的测地距离选择结构连接，单路实际走线由后续带状寻路负责。
+ * <p>使用 RoadPipeline.planTopology 只计算拓扑，避免生成后续不会消费的平滑曲线。</p>
  *
  * <h2>★ 为什么不用避让势场</h2>
  * <p>{@code FinslerMetric} 接受 {@link ObstacleField#NONE}。网络级规划用它是<b>有意的</b>：</p>
@@ -61,21 +45,20 @@ import net.shiroha233.roadweaver.topology.TopologyPlan;
  * <p>代价是：结构密集区里测地距离可能略乐观。这属于「已知近似」，不是遗漏。</p>
  *
  * <h2>采样步长与规模</h2>
- * <p>规划区域动辄 1500×1500。逐格采样是 225 万列，采不完也存不下 ——
- * 所以用 {@link #DEFAULT_STEP} = 8（与旧 A* 的 {@code pathGridStep} 同量级）。
- * 625×625 ≈ 39 万列，拓扑决策不需要方格精度；方格精度由单条路线自己的
- * 包围盒负责。</p>
+ * <p>1500×1500 格区域逐格采样约 225 万列，使用 {@link #DEFAULT_STEP} = 8
+ * 时约 188×188，即 3.5 万列；5000×5000 格区域约 625×625，即 39 万列。
+ * 单条路线在各自包围盒内继续采样。</p>
  *
  * @see RoadPipeline
  * @see net.shiroha233.roadweaver.pipeline.QualityGate
  */
 public final class PipelinePlanner implements NetworkPlanner {
 
-    /** 拓扑决策的采样步长（格）。8 与旧 A* 的 {@code effectivePathGridStep()} 同量级。 */
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver");
     private static final boolean BUILDABILITY_SHADOW =
             "on".equalsIgnoreCase(System.getProperty("roadweaver.buildabilityShadow"));
 
+    /** 拓扑决策的采样步长（格）。 */
     public static final int DEFAULT_STEP = 8;
 
     /** 包围盒在结构点外侧额外留的余量（格）—— 给绕行留空间。 */
@@ -192,7 +175,7 @@ public final class PipelinePlanner implements NetworkPlanner {
 
         // ④ 跑拓扑层（测地矩阵 + MST）
         //
-        // 2026-11-14 修复（审计 NEW-3）：这里原来调 RoadPipeline.run，它会先在拓扑层
+        // 2026-11-14 修复：这里原来调 RoadPipeline.run，它会先在拓扑层
         // 跑 N 次场求解得到距离矩阵、求出 MST，然后再对 MST 用到的每个源**重新求解一次**
         // 场、回溯曲线、跑弹性带平滑 —— 但本类只用端点对，全部曲线算完即弃。
         // 而下游的单条路线又会自己重建局部网格、自己跑场求解。

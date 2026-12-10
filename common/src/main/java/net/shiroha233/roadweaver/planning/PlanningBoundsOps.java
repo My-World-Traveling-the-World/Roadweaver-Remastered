@@ -1,6 +1,5 @@
 /* 文件职责：规划范围计算 —— 候选边界扩展、边长上限、矩形相交判定。 */
 package net.shiroha233.roadweaver.planning;
-import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -11,13 +10,11 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
-import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.path.SharedEndpointPathReuse;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
-import net.shiroha233.roadweaver.util.ComputeService;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
@@ -55,16 +52,9 @@ public final class PlanningBoundsOps {
         };
     }
 
-    /**
-     * 0.8.421：候选矩形外扩量跟随「主连边长度上限」。读不到配置（离线/测试环境）时
-     * 回落到出厂常量，保证任何调用时机都不会因配置缺失而抛异常。
-     */
+    /** 候选矩形外扩量使用当前主连边长度上限。 */
     public static int configuredPlanMaxEdgeLenBlocks() {
-        try {
-            return ConfigService.get().planning().planMaxEdgeLenBlocks();
-        } catch (Throwable ignored) {
-            return RoadConstants.DEFAULT_PLAN_MAX_EDGE_LEN_BLOCKS;
-        }
+        return ConfigService.get().planning().planMaxEdgeLenBlocks();
     }
 
     public static boolean edgeTouchesRect(
@@ -164,34 +154,6 @@ public final class PlanningBoundsOps {
         }
     }
 
-    public static void planRoadTerrain(ServerLevel level,
-                                        int minBlockX,
-                                        int minBlockZ,
-                                        int maxBlockX,
-                                        int maxBlockZ,
-                                        List<StructureConnection> connections) {
-        if (level == null || connections == null || connections.isEmpty()) return;
-        ModConfig config = ConfigService.get();
-        TerrainSamplingMode mode = config.planning().terrainSamplingMode();
-        if (mode == null || mode == TerrainSamplingMode.LEGACY_DIRECT) {
-            return;
-        }
-        long epoch = ThreadPoolManager.currentEpoch();
-        ComputeService.supplyAsync(() -> planRoadTerrainWithPreparedSnapshots(
-                        level, minBlockX, minBlockZ, maxBlockX, maxBlockZ, connections, epoch))
-                .thenCompose(result -> result == null || result.paths().isEmpty()
-                                || !ThreadPoolManager.isEpoch(epoch)
-                        ? CompletableFuture.completedFuture(null)
-                        : SnapshotOrchestrator.preparePlanningSnapshotsForPathsAsync(
-                                level, result.paths()))
-                .exceptionally(failure -> {
-                    if (ThreadPoolManager.isEpoch(epoch)) {
-                        RoadPlanningService.LOGGER.error("【地形或路径走廊结构准备失败】 " + "RoadWeaver terrain or path-corridor structure preparation failed", failure);
-                    }
-                    return null;
-                });
-    }
-
     public static RoadTerrainPlanningPort.Result planRoadTerrainWithPreparedSnapshots(
                                                               ServerLevel level,
                                                               int minBlockX,
@@ -223,8 +185,6 @@ public final class PlanningBoundsOps {
         ThreadPoolManager.requireCurrentEpoch(epoch);
         if (level == null || connections == null || connections.isEmpty()) return null;
         ModConfig config = ConfigService.get();
-        TerrainSamplingMode mode = config.planning().terrainSamplingMode();
-        if (mode == null || mode == TerrainSamplingMode.LEGACY_DIRECT) return null;
         RoadTerrainPlanningPort.Request request = new RoadTerrainPlanningPort.Request(
                 level,
                 new RoadTerrainPlanningPort.Bounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ),

@@ -32,9 +32,15 @@ public final class ProfileDpSource {
      * @param minCover 最小覆土厚度
      * @param deckFloor 每站桥面高度下界，Integer.MIN_VALUE表示没有下界
      * @param pinnedStations 每站锁高标记，支持负高度
+     * @param gradeWindow 按本次站序冻结的长坡窗口，空值保留纯数学调用的原坡限
      */
     public record Constraints(int[] pin, boolean[] mustBeCovered, int minCover, int[] deckFloor,
-                              boolean[] pinnedStations) {
+                              boolean[] pinnedStations, ProfileGradeWindow gradeWindow) {
+
+        public Constraints(int[] pin, boolean[] mustBeCovered, int minCover, int[] deckFloor,
+                           boolean[] pinnedStations) {
+            this(pin, mustBeCovered, minCover, deckFloor, pinnedStations, null);
+        }
 
         /** 无约束。 */
         public static Constraints none() {
@@ -237,8 +243,11 @@ public final class ProfileDpSource {
 
     public static Optional<int[]> solve(int[] terrainY, boolean[] crossing, int maxCut, int maxFill, int maxStep,
             int maxStepPerTwo, Constraints constraints, int[] tunnelReference) {
-        // 偏好单独进代价矩阵，端点、覆土、桥面和两种坡限仍由既有窗口限定。
+        // 先优化土方偏好，再在同一施工上下界内传播长坡；投影产物只保证可行性。
         var prepared = prepare(terrainY, crossing, maxCut, maxFill, maxStep, maxStepPerTwo, constraints, tunnelReference);
-        return ProfileDpSolver.solve(prepared.problem()).map(ProfileDpSolver.Solution::profile);
+        var optimized = ProfileDpSolver.solve(prepared.problem()).map(ProfileDpSolver.Solution::profile);
+        if (constraints == null || constraints.gradeWindow() == null) return optimized;
+        var slopes = new ProfileSlopeLimits(terrainY.length, maxStep, maxStepPerTwo, null, constraints.gradeWindow());
+        return optimized.flatMap(profile -> slopes.project(profile, prepared.problem().lo(), prepared.problem().hi()));
     }
 }

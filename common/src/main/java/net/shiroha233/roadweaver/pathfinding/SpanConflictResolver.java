@@ -30,8 +30,8 @@ import java.util.function.Function;
  *
  * <h2>消解顺序（很重要）</h2>
  * <ol>
- *   <li>{@code normalizeTunnelSpans} —— 先把隧道跨度规整（合并相邻、去掉过短）；</li>
- *   <li>{@code resolveOverlappingWaterSpans} —— 再处理水跨重叠；</li>
+ *   <li>{@code normalizeTunnelSpans}合并相邻隧道与桥，保留合法单站洞身；</li>
+ *   <li>{@code resolveOverlappingWaterSpans}让水跨让出洞身，重采的桥让出已定稿涵洞；</li>
  *   <li>{@code retainVerticallyRelevantCrossings} —— 最后按<b>垂直相关性</b>保留：
  *       水下还有地面的才留桥，否则让隧道赢。</li>
  * </ol>
@@ -70,9 +70,6 @@ public final class SpanConflictResolver {
                 if (span.type() == SpanType.BRIDGE) passthrough.add(span);
                 continue;
             }
-            // 单站隧道沿用删除规则，单站桥仍进入后续合并。
-
-            if (start.equals(end) && span.type() == SpanType.TUNNEL) continue;
             int from = Math.min(start, end);
             int to = Math.max(start, end);
             if (span.type() == SpanType.TUNNEL) ranges.add(new int[]{from, to});
@@ -108,7 +105,7 @@ public final class SpanConflictResolver {
         if (start >= 0) result.add(new RoadSpan(centers.get(start), centers.get(end), type));
     }
 
-    /** 桥、短跨越与隧道按站序互斥；隧道优先后保留水跨度的非重叠部分。 */
+    /** 按真实站序消解物理角色，水跨让出洞身，桥让出涵洞，其余区间继续保留。 */
     public static List<RoadSpan> resolveOverlappingWaterSpans(List<RoadSpan> spans,
                                                                List<BlockPos> centers) {
         return resolveOverlappingWaterSpans(spans, centers, RoadSpanStationIndex.firstMatch(centers)::find);
@@ -130,18 +127,20 @@ public final class SpanConflictResolver {
                                                                Function<BlockPos, Integer> centerIndex) {
         int n = centers.size();
         boolean[] tunnel = new boolean[n];
-        boolean anyTunnel = false;
+        boolean[] culvert = new boolean[n];
+        boolean anyExclusiveSpan = false;
         for (RoadSpan span : spans) {
-            if (span == null || span.type() != SpanType.TUNNEL) continue;
+            if (span == null || (span.type() != SpanType.TUNNEL && span.type() != SpanType.CULVERT)) continue;
             Integer start = centerIndex.apply(span.start());
             Integer end = centerIndex.apply(span.end());
             if (start == null || end == null) continue;
+            boolean[] mask = span.type() == SpanType.TUNNEL ? tunnel : culvert;
             for (int i = Math.min(start, end); i <= Math.max(start, end); i++) {
-                tunnel[i] = true;
-                anyTunnel = true;
+                mask[i] = true;
+                anyExclusiveSpan = true;
             }
         }
-        if (!anyTunnel) return spans;
+        if (!anyExclusiveSpan) return spans;
         List<RoadSpan> result = new ArrayList<>(spans.size());
         for (RoadSpan span : spans) {
             if (span == null || (span.type() != SpanType.BRIDGE
@@ -160,7 +159,7 @@ public final class SpanConflictResolver {
             List<int[]> freeRuns = new ArrayList<>();
             int runStart = -1;
             for (int i = from; i <= to; i++) {
-                if (!tunnel[i]) {
+                if (!tunnel[i] && !(span.type() == SpanType.BRIDGE && culvert[i])) {
                     if (runStart < 0) runStart = i;
                 } else if (runStart >= 0) {
                     freeRuns.add(new int[]{runStart, i - 1});
@@ -173,18 +172,14 @@ public final class SpanConflictResolver {
                 result.add(span);
                 continue;
             }
-            PathSpanExtractor.LOGGER.info("【物理跨度重叠已消解，隧道优先并保留其余片段】 " + "RoadWeaver resolved physical span overlap: tunnel wins, {} range={}..{} "
+            PathSpanExtractor.LOGGER.info("【物理跨度重叠已消解，保留其余片段】 " + "RoadWeaver resolved physical span overlap: {} range={}..{} "
                             + "kept as {} remainder run(s)",
                     span.type(), from, to, freeRuns.size());
             for (int[] run : freeRuns) {
-                // 裁切后只剩一站的桥由重叠隧道覆盖，单站过路跨度仍可保留。
-
-                if (span.type() == SpanType.BRIDGE && run[0] == run[1]) {
-                    PathSpanExtractor.LOGGER.info("【隧道内部的单站桥余段已移除】 " + "RoadWeaver dropped one-station bridge remainder inside tunnel range={}..{}",
-                            from, to);
-                    continue;
-                }
-                result.add(new RoadSpan(centers.get(run[0]), centers.get(run[1]), span.type()));
+                // 单站桥或涵洞余段仍是水跨，转为短跨继续铺设，避免退回普通填方。
+                SpanType remainderType = run[0] == run[1]
+                        ? SpanType.ROAD_CROSSING : span.type();
+                result.add(new RoadSpan(centers.get(run[0]), centers.get(run[1]), remainderType));
             }
         }
         return result;
@@ -223,9 +218,16 @@ public final class SpanConflictResolver {
             }
         }
 
+        int[] profile = provisionalTargetY.stream().mapToInt(Integer::intValue).toArray();
+        List<List<BlockPos>> shellColumns = new ArrayList<>(segments.size());
+        for (int i = 0; i < segments.size(); i++) {
+            var section = net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.plannedSection(
+                    segments.get(i), i, centers, profile, 0);
+            shellColumns.add(section == null ? segments.get(i).positions() : section.shell());
+        }
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
         Map<Long, AccurateHeightSample> samples = accurate.samplePositions(
-                segments.stream().flatMap(segment -> segment.positions().stream()).toList());
+                shellColumns.stream().flatMap(List::stream).toList());
         List<RoadSpan> retained = new ArrayList<>(existing.size());
         int clearHeight = Math.max(2, Math.min(16, tunnelClearHeight));
         for (RoadSpan span : existing) {
@@ -248,16 +250,16 @@ public final class SpanConflictResolver {
             int maximumTunnelCeiling = Integer.MIN_VALUE;
             int minimumBed = Integer.MAX_VALUE;
             for (int i = from; i <= to; i++) {
-                for (BlockPos center : segments.get(i).positions()) {
+                for (BlockPos center : shellColumns.get(i)) {
                     BridgeWaterSample water = PathSpanExtractor.bridgeWaterSample(
-                            level, cache, terrain, accurate, samples, streams, center, bridgeMinWaterDepth);
+                            level, cache, terrain, accurate, samples, streams, center, 1);
                     if (!water.water()) continue;
                     foundWater = true;
-                    int ceilingY = provisionalTargetY.get(i) + clearHeight + 1;
+                    int ceilingY = center.getY() + clearHeight + 1;
                     maximumTunnelCeiling = Math.max(maximumTunnelCeiling, ceilingY);
                     minimumBed = Math.min(minimumBed, water.bedY());
                     if (!tunnel[i] || !tunnelFitsBelowWaterBed(
-                            provisionalTargetY.get(i), clearHeight, water.bedY())) {
+                            center.getY(), clearHeight, water.bedY())) {
                         safelyBelowEveryWaterColumn = false;
                         break;
                     }
@@ -277,8 +279,9 @@ public final class SpanConflictResolver {
 
     public static boolean tunnelFitsBelowWaterBed(int roadY, int clearHeight, int bedY) {
         if (bedY == Integer.MIN_VALUE) return false;
-        int safeClearHeight = Math.max(2, Math.min(16, clearHeight));
-        long ceilingY = (long) roadY + safeClearHeight + 1L;
+        int safeClearHeight = Math.clamp(clearHeight, 1, 16);
+        long ceilingY = (long) roadY + safeClearHeight + 1L
+                + net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder.ROCKS_ABOVE_ROOF;
         return ceilingY < bedY;
     }
 }

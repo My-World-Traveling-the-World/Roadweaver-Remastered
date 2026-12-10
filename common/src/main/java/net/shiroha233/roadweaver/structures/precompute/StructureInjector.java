@@ -34,7 +34,7 @@ import java.util.function.Function;
  */
 public final class StructureInjector {
     /**
-     * 被丢弃的待注入项累计数（2026-11-15 新增，纯取证）。
+     * 被丢弃的待注入项累计数。
      *
      * <p><b>为什么需要它：</b>本类每次扫完一个区块都会调用
      * {@code markAsInjected(level, chunkPos)}，而该标记是<b>按区块</b>的、

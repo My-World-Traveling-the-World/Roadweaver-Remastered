@@ -206,7 +206,7 @@ public final class MapSnapshotStore {
         for (StructureConnection connection : connections) {
             if (connection == null || connection.from() == null || connection.to() == null) continue;
             StructureConnection normalized = normalize(connection);
-            // ★ 2026-09-26（任务 A）：端点登记改由开关控制（默认关）。
+            // 端点登记改由开关控制（默认关）。
             //   见 ensureStructurePresent 的说明 —— 连接线本身照常绘制，
             //   这里只是不再凭空造出 `?` 结构图标。
             ensureStructurePresent(normalized.from());
@@ -256,7 +256,7 @@ public final class MapSnapshotStore {
     }
 
     /**
-     * 该位置是否是**手绘路线**的连接端点（★ 2026-09-26 修 W-7）。
+     * 该位置是否是**手绘路线**的连接端点。
      *
      * <p>复用 {@code MapStructureCollector} 的判定口径 ——
      * 连接表的 from/to 是否与某条手绘路线的相邻控制点对重合（只比 XZ）。</p>

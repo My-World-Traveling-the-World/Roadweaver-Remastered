@@ -126,9 +126,9 @@ final class RoadStructureFinalizer {
             if (rebuilt == null) break;
             rebuilt = buildIntent.apply(rebuilt);
             var rebuiltGeometry = net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.validateFinalRoad(rebuilt);
-            if (!rebuiltGeometry.valid()) {
-                LOGGER.warn("【结构绕行后的最终几何不可用，保留原候选】 connection={}->{} reason={}",
-                        rawStart, rawEnd, rebuiltGeometry.reason());
+            if (!rebuiltGeometry.valid() || !RoadPathCalculator.hasBuildableConstructionHeight(rebuilt, level, cache)) {
+                LOGGER.warn("【结构绕行后的几何或施工高程不可用，保留原候选】 connection={}->{} reason={}",
+                        rawStart, rawEnd, rebuiltGeometry.valid() ? "construction-height" : rebuiltGeometry.reason());
                 break;
             }
             FinalRoadWaterValidator.ValidationResult rebuiltWater =
@@ -163,15 +163,22 @@ final class RoadStructureFinalizer {
                             + "attempt={} connection={}->{}",
                     structureAttempt + 1, rawStart, rawEnd);
         }
-        if (structureValidation.collision() != null) {
+        if (!structureValidation.safe() && rd != beforeStructureDetour) {
+            // 后续绕行失败时回到初始走廊，缺口定位与水域复验均重新使用这份站序。
+            rd = beforeStructureDetour;
             PathFinalizeOps.refreshPlanningSnapshot(level, connection,
-                    beforeStructureDetour.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+                    rd.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+            structureValidation = FinalRoadStructureValidator.validate(level, connection, rd, cache, streams);
+        }
+        if (!structureValidation.safe() && structureValidation.collision() != null) {
+            PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                    rd.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
             RoadData gapped = FinalRoadStructureValidator.retainLocalizedSurfaceGaps(
-                    level, connection, beforeStructureDetour, cache, streams);
+                    level, connection, rd, cache, streams);
             if (gapped == null) {
                 // 保留原本已支持的实物建筑缺口；新分支只处理中间普通路面。
                 gapped = FinalRoadStructureValidator.retainVerifiedBuildingGaps(
-                        level, connection, beforeStructureDetour, cache, streams);
+                        level, connection, rd, cache, streams);
             }
             if (gapped != null && FinalRoadWaterValidator.validate(level, gapped, cache, streams).safe()) {
                 rd = gapped;

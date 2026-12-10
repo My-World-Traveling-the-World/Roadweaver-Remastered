@@ -15,6 +15,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** 给已加载区块补施工；预生成区可以没有玩家，因此不能只靠玩家附近的回填。 */
@@ -201,7 +202,7 @@ public final class DeferredInitialRoadConstructionService {
     }
 
     /**
-     * **解除「无需施工」终态标记**（★ 2026-09-26 修 WorkBuddy R-2）。
+     * **解除「无需施工」终态标记**。
      *
      * <h2>为什么必须有</h2>
      * {@link #markNoConstructionRequired} 的语义是「**永久**移出 pending」——
@@ -250,6 +251,13 @@ public final class DeferredInitialRoadConstructionService {
         affected.addAll(reopened);
         unmarkNoConstructionRequired(level, affected);
         enqueue(level, affected);
+    }
+
+    /** 支撑丢失的支路交回原连接重算，旧空块和待施工块使用同一存储通知。 */
+    public static void onRoadStorageChanged(ServerLevel level, Set<Long> changed, Set<Long> reopened,
+                                            List<net.shiroha233.roadweaver.core.model.RoadData> invalidated) {
+        onRoadStorageChanged(level, changed, reopened);
+        RoadDependencyReplanner.replan(level, invalidated);
     }
 
     /** 覆盖该区块的所有道路分片都须台账完成，不能只检查第一条路。 */

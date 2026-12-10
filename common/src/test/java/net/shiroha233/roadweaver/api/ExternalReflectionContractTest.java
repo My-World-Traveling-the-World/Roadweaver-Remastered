@@ -27,18 +27,18 @@ class ExternalReflectionContractTest {
     private static final String RETIRED_TANSHUGETREES_TARGET =
             "net.shiroha233.roadweaver.features.path.pathlogic.core.HugeTreeReservation";
 
-    /** great-wall 与 streams-reflowing 的 mixin 目标。 */
+    /** 历史内部目标保留形状，当前关联模组经标准 API 订阅生命周期。 */
     private static final String INITIAL_GEN_TARGET =
             "net.shiroha233.roadweaver.generation.InitialGenManager";
 
-    /** chunky-autogen 的 Class.forName 目标。 */
+    /** 历史就绪查询入口，当前 chunky-autogen 经 PlanningReadinessApi 调用后端。 */
     private static final String READINESS_INDEX_TARGET =
             "net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex";
 
     @Test
     void tanshugetreesReflectionTargetStillExists() {
         Class<?> type = assertDoesNotThrow(() -> Class.forName(TANSHUGETREES_TARGET),
-                "tanshugetrees 反射的类名必须仍然存在，否则巨树预留会静默失效");
+                "巨树预留的标准API入口必须可加载");
         assertNotNull(type);
     }
 
@@ -71,13 +71,28 @@ class ExternalReflectionContractTest {
 
     @Test
     void mixinTargetsStillExist() {
-        assertDoesNotThrow(() -> Class.forName(INITIAL_GEN_TARGET),
-                "great-wall 与 streams-reflowing 的 @Mixin targets 必须仍然存在");
+        assertDoesNotThrow(() -> {
+            var method = Class.forName(INITIAL_GEN_TARGET).getMethod("isActive");
+            assertEquals(boolean.class, method.getReturnType());
+            org.junit.jupiter.api.Assertions.assertTrue(java.lang.reflect.Modifier.isStatic(method.getModifiers()));
+        });
     }
 
     @Test
     void chunkyAutogenReflectionTargetStillExists() {
-        assertDoesNotThrow(() -> Class.forName(READINESS_INDEX_TARGET),
-                "chunky-autogen 的 Class.forName 目标必须仍然存在");
+        assertDoesNotThrow(() -> {
+            var type = Class.forName(READINESS_INDEX_TARGET);
+            for (String name : java.util.List.of("requestRegion", "regionState")) {
+                var method = type.getMethod(name, Object.class, int.class, int.class);
+                assertEquals(String.class, method.getReturnType());
+                org.junit.jupiter.api.Assertions.assertTrue(java.lang.reflect.Modifier.isStatic(method.getModifiers()));
+            }
+            var api = net.shiroha233.roadweaver.api.incoming.PlanningReadinessApi.class;
+            assertEquals(net.shiroha233.roadweaver.api.incoming.ReadinessState.class,
+                    api.getMethod("requestRegion", ServerLevel.class, int.class, int.class).getReturnType());
+            assertEquals(void.class, api.getMethod("setChunkyPreflightActive", boolean.class).getReturnType());
+            assertEquals(boolean.class, net.shiroha233.roadweaver.api.incoming.PlanningLifecycleApi.class
+                    .getMethod("addListener", net.shiroha233.roadweaver.api.incoming.PlanningLifecycleListener.class).getReturnType());
+        });
     }
 }

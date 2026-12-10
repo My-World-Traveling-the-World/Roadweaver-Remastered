@@ -56,7 +56,7 @@ final class CoarsePathTasks {
         return timeoutMs <= 0 ? future.get() : future.get(timeoutMs, TimeUnit.MILLISECONDS);
     }
 
-    record Batch<K, T>(Map<K, T> finished, Set<K> timedOut) {}
+    record Batch<K, T>(Map<K, T> finished, Set<K> timedOut, Set<K> failed) {}
 
     /** 首轮保留已完成草稿，复核也可以接着算首轮没完成的拓扑边。 */
     static <K, T> Batch<K, T> collectInitialPass(Map<K, Future<T>> futures, long timeoutMs,
@@ -70,6 +70,7 @@ final class CoarsePathTasks {
                                      boolean keepCompletedOnTimeout, boolean parallelWait, Consumer<K> onTimeout) {
         var finished = new LinkedHashMap<K, T>();
         var timedOut = new LinkedHashSet<K>();
+        var failed = new LinkedHashSet<K>();
         try {
             for (var entry : futures.entrySet()) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -88,6 +89,7 @@ final class CoarsePathTasks {
                     throw cancelled;
                 } catch (ExecutionException failure) {
                     TaskFailures.rethrowIfCancelledOrFatal(failure);
+                    failed.add(entry.getKey());
                     org.slf4j.LoggerFactory.getLogger("roadweaver").warn(
                             "【单条粗路径搜索失败，继续收集其它路线】 connection={}",
                             entry.getKey(), TaskFailures.unwrap(failure));
@@ -101,7 +103,7 @@ final class CoarsePathTasks {
             cancelAll(futures);
             throw cancelled;
         }
-        return new Batch<>(finished, timedOut);
+        return new Batch<>(finished, timedOut, failed);
     }
 
     static void cancelAll(Map<?, ? extends Future<?>> futures) {

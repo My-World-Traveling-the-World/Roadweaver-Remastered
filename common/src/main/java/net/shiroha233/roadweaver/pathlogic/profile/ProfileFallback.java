@@ -66,7 +66,8 @@ public final class ProfileFallback {
                 hi[i] = pin[i];
             }
         }
-        return ProfileFeasibility.project(terrainY, lo, hi, step, two)
+        var slopes = new ProfileSlopeLimits(n, step, two, null, constraints.gradeWindow());
+        return slopes.project(terrainY, lo, hi)
                 .orElseThrow(() -> new IllegalArgumentException("纵断面窗口与坡度约束互斥，不能发布坏剖面"));
     }
 

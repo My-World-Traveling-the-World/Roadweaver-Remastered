@@ -85,7 +85,7 @@ class GuardPreconditionTest {
         StringBuilder corpus = new StringBuilder();
         try (Stream<Path> s = Files.walk(guards)) {
             for (Path p : s.filter(x -> x.toString().endsWith(".java")).toList()) {
-                corpus.append(Files.readString(p, java.nio.charset.StandardCharsets.UTF_8)).append('\n');
+                corpus.append(SourceCodeLines.withoutComments(Files.readString(p, java.nio.charset.StandardCharsets.UTF_8))).append('\n');
             }
         }
         List<String> orphans = new ArrayList<>();
@@ -108,7 +108,7 @@ class GuardPreconditionTest {
         assertTrue(root != null, "根解析失败");
         Path suite = root.resolve("common/src/test/java/net/shiroha233/roadweaver/RoadJUnitRegressionSuite.java");
         assertTrue(Files.isRegularFile(suite), "找不到回归套件: " + suite);
-        String suiteText = Files.readString(suite, java.nio.charset.StandardCharsets.UTF_8);
+        String suiteText = SourceCodeLines.withoutComments(Files.readString(suite, java.nio.charset.StandardCharsets.UTF_8));
 
         Path guards = root.resolve("common/src/test/java/net/shiroha233/roadweaver/architecture");
         List<String> unregistered = new ArrayList<>();

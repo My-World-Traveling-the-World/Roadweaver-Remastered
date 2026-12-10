@@ -55,4 +55,19 @@ class RoadSnapshotReuseTest {
         assertTrue(java.nio.file.Files.isDirectory(unreadable));
     }
 
+    @Test void malformedUtf8IndexIsQuarantinedBeforeLoadingRoads(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        var path = root.resolve("index.json");
+        byte[] broken = {(byte) 0xc3, 0x28};
+        java.nio.file.Files.write(path, broken);
+        var loaded = new RoadSnapshotFiles(root).read();
+        assertTrue(loaded.snapshot().isEmpty());
+        assertFalse(java.nio.file.Files.exists(path));
+        try (var files = java.nio.file.Files.list(root)) {
+            var quarantined = files.filter(file -> file.getFileName().toString().startsWith("index.json.corrupt."))
+                    .findFirst().orElseThrow();
+            assertArrayEquals(broken, java.nio.file.Files.readAllBytes(quarantined));
+        }
+    }
+
 }

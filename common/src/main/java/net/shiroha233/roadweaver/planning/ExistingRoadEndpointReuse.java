@@ -58,7 +58,7 @@ public final class ExistingRoadEndpointReuse {
         for (StructureConnection existing : connections) {
             if (existing == null || !isReusableStatus(existing.status())
                     || PlanningUtils.sameEdge(existing, original)) continue;
-            // 0.9.082：existing 还没建完时，必须确认它确实有规划路径 ——
+            // existing 还没建完时，必须确认它确实有规划路径 ——
             // 否则它一旦最终失败，被改接的 original 就会变成断头路。
             if (!isSettled(existing.status()) && !hasPlannedPath(level, existing, config)) continue;
 

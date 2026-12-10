@@ -1,4 +1,4 @@
-/* 文件职责：原边确有高程失败且隔断可用分量时，只跑一轮有上限的开局补边。 */
+/* 文件职责：开局道路仍有断连时，按有限预算补充候选连接。 */
 package net.shiroha233.roadweaver.generation;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -10,7 +10,6 @@ import java.util.concurrent.ExecutionException;
 
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
-import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager.GenResult;
@@ -29,9 +28,9 @@ final class InitialConnectivityRepair {
 
     static List<StructureConnection> run(ServerLevel level, List<StructureConnection> current,
             List<StructureConnection> unresolved, Map<PlannedPathKey, GenResult> resolved,
-            Map<PlannedPathKey, ProfileConflict> profileFailures, int configuredStep, int edgeLengthLimit,
+            int configuredStep, int edgeLengthLimit,
             List<RoadData> generated) throws InterruptedException {
-        if (unresolved.isEmpty() || profileFailures.isEmpty()) return List.of();
+        if (unresolved.isEmpty()) return List.of();
         var settled = knownConnections(current, unresolved, resolved);
         var topology = InitialNetworkConnectivity.from(settled);
         var candidates = new ArrayList<StructureConnection>();
@@ -39,8 +38,7 @@ final class InitialConnectivityRepair {
         var reservedEndpoints = new HashSet<Long>();
         int inspected = 0;
         for (StructureConnection failed : unresolved) {
-            if (!profileFailures.containsKey(PlannedPathKey.of(failed))
-                    || topology.connected(failed.from(), failed.to())) continue;
+            if (!needsSupplement(failed, topology)) continue;
             // 预热最多检查八条和生成四条，失败多时也不能重新精修整张网。
             if (inspected++ >= MAX_FAILURES_INSPECTED || candidates.size() >= MAX_CANDIDATES) break;
             for (StructureConnection candidate : ConnectionFallbackService.startupCandidates(
@@ -101,6 +99,11 @@ final class InitialConnectivityRepair {
         return List.copyOf(retained);
     }
 
+    static boolean needsSupplement(StructureConnection failed, InitialNetworkConnectivity topology) {
+        return failed != null && failed.from() != null && failed.to() != null
+                && !topology.connected(failed.from(), failed.to());
+    }
+
     /** 只有求解器给出冲突或本候选成品确有保护缺口，才影响以后选边。 */
     static boolean provenRejection(StructureConnection candidate, GenResult result) {
         return result != null && (result.profileConflict() != null || (result.road() != null
@@ -125,7 +128,9 @@ final class InitialConnectivityRepair {
         for (StructureConnection edge : current) {
             if (edge == null) continue;
             var key = PlannedPathKey.of(edge);
-            if (failed.contains(key)) {
+            if (failed.contains(key) && (resolved.get(key) == null
+                    || resolved.get(key).result() != RoadGenerationService.InitialTaskResult.COMPLETED
+                    || resolved.get(key).road() == null)) {
                 settled.add(new StructureConnection(edge.from(), edge.to(), ConnectionStatus.FAILED));
                 continue;
             }

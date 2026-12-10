@@ -69,9 +69,16 @@ public final class BridgeBuilder {
     /** 桥口与桥身的定稿接坡在本块模板全部写完后统一铺，避免后落模板盖住半砖。 */
     public static boolean finishLandingPavement(WorldGenLevel world, ChunkPos chunk, RoadData road, ModConfig config,
             BridgeSegment geometry, java.util.BitSet built) {
+        return finishLandingPavement(world, chunk, road, config, geometry, built, (station, reason) -> {});
+    }
+
+    /** 收尾拒建回传实际站号与原因，由区块事务统一保存缺口和重试状态。 */
+    public static boolean finishLandingPavement(WorldGenLevel world, ChunkPos chunk, RoadData road, ModConfig config,
+            BridgeSegment geometry, java.util.BitSet built, java.util.function.BiConsumer<Integer, String> refusal) {
         var palette = BridgeMaterialPalette.forRange(road, 0, 0);
         var placements = new java.util.LinkedHashMap<BlockPos, BlockState>();
         var surfaces = new java.util.ArrayList<BlockPos>();
+        var surfaceStations = new java.util.LinkedHashMap<BlockPos, Integer>();
         int firstStation = Integer.MAX_VALUE, lastStation = -1, halfSteps = 0;
         for (var entry : geometry.landingPavements().entrySet()) {
             if (!built.get(entry.getKey())) continue;
@@ -82,13 +89,19 @@ public final class BridgeBuilder {
                 // 水廊保留原桥面和玻璃。模板桥口可能在桥板下有水，不能用河床是否湿来筛选。
                 if (world.getFluidState(deck).is(FluidTags.WATER) || world.getFluidState(surface).is(FluidTags.WATER)) continue;
                 if (world.isOutsideBuildHeight(deck) || isWallOwned(deck)
-                        || RoadConstructionSafety.isProtectedExactConstructionBlock(world, deck, road)) return false;
+                        || RoadConstructionSafety.isProtectedExactConstructionBlock(world, deck, road)) {
+                    refusal.accept(entry.getKey(), "protected-bridge-landing");
+                    return false;
+                }
                 if (pavement.halfStep()) {
                     BlockPos support = deck.below();
                     // 半砖下需要完整铺面。原模板没有盖到这列时补同一桥板材质。
                     if (!world.getBlockState(support).isCollisionShapeFullBlock(world, support)) {
                         if (world.isOutsideBuildHeight(support) || isWallOwned(support)
-                                || RoadConstructionSafety.isProtectedExactConstructionBlock(world, support, road)) return false;
+                                || RoadConstructionSafety.isProtectedExactConstructionBlock(world, support, road)) {
+                            refusal.accept(entry.getKey(), "protected-bridge-landing-support");
+                            return false;
+                        }
                         placements.put(support, palette.deck());
                     }
                     placements.put(deck, palette.edgeDeck().setValue(SlabBlock.TYPE, SlabType.BOTTOM));
@@ -97,6 +110,7 @@ public final class BridgeBuilder {
                     placements.put(deck, existing.isCollisionShapeFullBlock(world, deck) ? existing : palette.deck());
                 }
                 surfaces.add(surface);
+                surfaceStations.put(surface, entry.getKey());
                 firstStation = Math.min(firstStation, entry.getKey());
                 lastStation = Math.max(lastStation, entry.getKey());
                 if (pavement.halfStep()) halfSteps++;
@@ -104,11 +118,14 @@ public final class BridgeBuilder {
         }
         if (placements.isEmpty()) return true;
         // 栏杆、箱子和其它受保护净空仍交给正常桥梁预检。先全部验收，再写本区块的半格。
-        if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaces, road,
-                AboveColumnClearer.bridgeHeadroom(config), false)) {
-            LOGGER.warn("【桥口定稿铺面净空受阻】 [ROAD-BRIDGE-LANDING] chunk={} first={} columns={} result=headroom_blocked",
-                    chunk, surfaces.getFirst(), surfaces.size());
-            return false;
+        for (var entry : surfaceStations.entrySet()) {
+            if (!AboveColumnClearer.clearBridgeHeadroom(world, List.of(entry.getKey()), road,
+                    AboveColumnClearer.bridgeHeadroom(config), config.roadAppearance().bumpCutEnabled())) {
+                refusal.accept(entry.getValue(), "protected-bridge-landing-headroom");
+                LOGGER.warn("【桥口定稿铺面净空受阻】 [ROAD-BRIDGE-LANDING] chunk={} first={} columns={} result=headroom_blocked",
+                        chunk, surfaces.getFirst(), surfaces.size());
+                return false;
+            }
         }
         placements.forEach((pos, block) -> world.setBlock(pos, block, 3));
         LOGGER.info("【桥梁定稿半格铺面已落实】 [ROAD-BRIDGE-LANDING] chunk={} stations={}..{} first={} columns={} halfSteps={} result=placed",
@@ -165,9 +182,8 @@ public final class BridgeBuilder {
         }
         int[] edgeRange = BridgeCrossSection.projectionRange(seg, prev, next);
 
-        // 0.9.005：桥面净空按「隧道净空」取（默认 5，可用 bridge.clearHeight 覆盖）。
+        // 桥面净空按「隧道净空」取（默认 5，可用 bridge.clearHeight 覆盖）。
         int headroom = AboveColumnClearer.bridgeHeadroom(cfg);
-        boolean forced = cfg == null || cfg.roadAppearance().forcedClearProtected();
         int sideClear = cfg == null ? 0 : cfg.bridge().sideClear();
 
         // 有定稿水体时，下一块即使只有玻璃也沿用相同的水廊判定。
@@ -197,7 +213,7 @@ public final class BridgeBuilder {
             }
             return true;
         }
-        if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, headroom, forced)) {
+        if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, headroom, cfg.roadAppearance().bumpCutEnabled())) {
             if (!localJoins.isEmpty()) {
                 var first = localJoins.getFirst().atY(deckBlockY);
                 LOGGER.warn("【弯桥接缝净空拒建】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} first={} columns={} result=headroom_blocked",
@@ -228,7 +244,7 @@ public final class BridgeBuilder {
             placeCorridorLights(world, road, deckBlockY, middle, geometryLine, ScenicBridgeShell.roofRise(headroom), glass, context);
             return true;
         }
-        if (forced && sideClear > 0) {
+        if (sideClear > 0) {
             clearBridgeSides(world, road, seg, prev, next, deckBlockY, headroom, sideClear, edgeRange, context);
         }
 

@@ -168,6 +168,20 @@ class InitialRouteWavesTest {
         return new InitialRouteBatch(null, List.of(CONNECTION), List.of());
     }
 
+    @Test
+    void failedLocalRetryKeepsThePreviouslyAcceptedAttachment() {
+        var routes = routes();
+        var branch = new StructureConnection(CONNECTION.from(), CONNECTION.to().south(20));
+        var accepted = new GenResult(KEY, branch, RoadGenerationService.InitialTaskResult.COMPLETED, road(0));
+        routes.resolved.put(KEY, accepted);
+        routes.generatedRoads.add(accepted.road());
+        routes.protectedGapFallbacks.put(KEY, completed(road(2)));
+        new InitialRouteWaves(null, routes).collectLocalResults(new BatchGenerationResult(Map.of(), List.of()), Set.of());
+        assertSame(accepted, routes.resolved.get(KEY));
+        assertEquals(List.of(accepted.road()), routes.generatedRoads);
+        assertTrue(routes.remaining.isEmpty());
+    }
+
     private static GenResult completed(RoadData road) {
         return new GenResult(KEY, CONNECTION, RoadGenerationService.InitialTaskResult.COMPLETED, road);
     }

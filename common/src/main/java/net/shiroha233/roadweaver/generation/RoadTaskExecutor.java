@@ -294,7 +294,7 @@ public final class RoadTaskExecutor {
             ModConfig modCfg = ConfigService.get();
             if (!modCfg.roadAppearance().roadsEnabled()) {
                 PlannedPathCache.discard(level, conn);
-                return GenerationOutcome.completedWithoutRoad();
+                return GenerationOutcome.failed();
             }
 
             RoadGenerationConfig genCfg = RoadGenerationConfig.from(modCfg);
@@ -303,7 +303,8 @@ public final class RoadTaskExecutor {
                 genCfg.pathfinding().sanitize();
             }
             RoadData generated = new Road(level, conn, cfg, genCfg,
-                    net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.forConnection(level, conn))
+                    net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.forConnection(level, conn),
+                    net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.pathForConnection(level, conn))
                     .generateRoad(persistImmediately);
 
             return generated == null ? GenerationOutcome.failed() : GenerationOutcome.completed(generated);

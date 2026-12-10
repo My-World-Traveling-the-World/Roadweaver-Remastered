@@ -163,12 +163,12 @@ final class PieceOccupancy {
             }
         }
         String className = piece.getClass().getName();
-        // 0.9.023（O-09 / N-01）：同一种 piece 类型只打一次，其余降到 DEBUG。
+        // 同一种 piece 类型只打一次，其余降到 DEBUG。
         // 真机实测这一行会按 piece 类型反复刷（一局几十上百行：vanilla class_3353$*、
         // class_3421$*、bettermineshafts 9 种、biomeswevegone GourPlateauPiece 等），
         // 功能完全正常、纯噪音。
         //
-        // 0.9.033：外层 StructureAvoidanceCache.UNSUPPORTED_PIECE_CLASSES 已经是「每种类型只进一次 + 总数上限
+        // 外层 StructureAvoidanceCache.UNSUPPORTED_PIECE_CLASSES 已经是「每种类型只进一次 + 总数上限
         // MAX_LOGGED_UNSUPPORTED_CLASSES」去重，所以 0.9.023 又加的内层
         // OCCUPANCY_FALLBACK_TYPES 永远只会 add 成功、它的 else-DEBUG 分支是死代码；
         // 而且内层是个**无上限**的静态集合（外层有上限），长跑会缓慢膨胀。删掉内层，

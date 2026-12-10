@@ -59,12 +59,14 @@ public final class LoadedChunkRoadBackfill {
     }
 
     public static int placeLoadedChunks(ServerLevel level, Collection<Long> candidateChunkKeys) {
-        return placeLoadedChunks(level, candidateChunkKeys, true);
+        return placeLoadedChunks(level, candidateChunkKeys, true, MAX_BACKFILL_CHUNKS_PER_INVOCATION,
+                null, null, null);
     }
 
     /** 只考虑给出的键，仍然必须确认已有 FULL 区块。 */
     public static int placeLoadedChunksExact(ServerLevel level, Collection<Long> candidateChunkKeys) {
-        return placeLoadedChunks(level, candidateChunkKeys, false);
+        return placeLoadedChunks(level, candidateChunkKeys, false, MAX_BACKFILL_CHUNKS_PER_INVOCATION,
+                null, null, null);
     }
 
     // 只接受当前同步 drain 的结果，不能跨 tick 保留作为已加载证明。
@@ -127,50 +129,7 @@ public final class LoadedChunkRoadBackfill {
         chunks.add(ChunkPos.asLong(position.getX() >> 4, position.getZ() >> 4));
     }
 
-    private static int placeLoadedChunks(ServerLevel level,
-                                         Collection<Long> candidateChunkKeys,
-                                         boolean expandNeighbors) {
-        if (level == null || !Level.OVERWORLD.equals(level.dimension())
-                || candidateChunkKeys == null || candidateChunkKeys.isEmpty()) return 0;
-        // 台账未知期间不消耗施工重试，也不把区块结案成无施工。
-        if (!RoadConstructionLedger.isAvailable(level)) return 0;
-        if (!level.getServer().isSameThread()) {
-            throw new IllegalStateException("loaded road backfill must run on the server thread");
-        }
-
-        return placeLoadedChunks(level, candidateChunkKeys, expandNeighbors, MAX_BACKFILL_CHUNKS_PER_INVOCATION);
-    }
-
-    /**
-     * ★ 2026-09-25：允许调用方指定**本次预算**。
-     *
-     * <h2>为什么需要这个重载</h2>
-     * 原实现硬编码 {@code MAX_BACKFILL_CHUNKS_PER_INVOCATION = 8}，
-     * 而 {@link net.shiroha233.roadweaver.route.RouteChunkPreloader} 是
-     * **先把区块强制加载好再调本方法**的 —— 此时区块已经全部在内存里，
-     * 再按 8 个一批切就纯属浪费（等于白分批，361 个还是要走 46 轮）。
-     *
-     * <p>所以让调用方传预算：预加载路径传与它自己分批一致的批次大小
-     * （用户要求 32），被动回填路径保持 8 不变。</p>
-     */
-    public static int placeLoadedChunks(ServerLevel level,
-                                         Collection<Long> candidateChunkKeys,
-                                         boolean expandNeighbors,
-                                         int budget) {
-        return placeLoadedChunks(level, candidateChunkKeys, expandNeighbors, budget, null);
-    }
-
-    private static int placeLoadedChunks(ServerLevel level, Collection<Long> candidateChunkKeys,
-                                         boolean expandNeighbors, int budget, Map<Long, LevelChunk> knownLoaded) {
-        return placeLoadedChunks(level, candidateChunkKeys, expandNeighbors, budget, knownLoaded, null);
-    }
-
-    private static int placeLoadedChunks(ServerLevel level, Collection<Long> candidateChunkKeys,
-                                         boolean expandNeighbors, int budget, Map<Long, LevelChunk> knownLoaded,
-                                         Set<Long> verified) {
-        return placeLoadedChunks(level, candidateChunkKeys, expandNeighbors, budget, knownLoaded, verified, null);
-    }
-
+    /** 普通回填与已持票预加载共用预算、台账检查及结案流程。 */
     private static int placeLoadedChunks(ServerLevel level, Collection<Long> candidateChunkKeys,
                                          boolean expandNeighbors, int budget, Map<Long, LevelChunk> knownLoaded,
                                          Set<Long> verified, Set<Long> attempted) {
@@ -245,7 +204,7 @@ public final class LoadedChunkRoadBackfill {
 
     static <T> BackfillPass runBackfill(Collection<Long> keys, int budget, Map<Long, T> knownLoaded,
                                          LongFunction<T> loadedNow, LongPredicate settled, Replay<T> replay) {
-        return runBackfill(keys, budget, knownLoaded, loadedNow, settled, replay, null);
+        return runBackfill(keys, budget, knownLoaded, loadedNow, settled, replay, null, null, null);
     }
 
     static <T> BackfillPass runBackfill(Collection<Long> keys, int budget, Map<Long, T> knownLoaded,

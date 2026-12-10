@@ -63,7 +63,7 @@ public final class FinalOceanTunnelPlanner {
                 var sample = water.at(center.getX(), center.getZ());
                 if (sample.water() && ocean.test(center)) {
                     oceanStations++;
-                    maxDepth = Math.max(maxDepth, sample.surfaceY() - sample.bedY() + 1);
+                    maxDepth = Math.max(maxDepth, sample.depth());
                 }
             }
             if (oceanStations < Math.ceilDiv((last - first + 1) * 3, 4)

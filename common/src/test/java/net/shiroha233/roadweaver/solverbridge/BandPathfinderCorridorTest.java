@@ -14,6 +14,10 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorAttract;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
+import net.shiroha233.roadweaver.metric.FinslerMetric;
+import net.shiroha233.roadweaver.metric.FastMarchingSolver;
+import net.shiroha233.roadweaver.metric.GridTerrainField;
+import net.shiroha233.roadweaver.metric.ObstacleField;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -53,12 +57,24 @@ final class BandPathfinderCorridorTest {
         PathfindingCostConfig config = config();
         CorridorBan ban = ban(List.of(new BlockPos(-4, 64, 0)));
         config.setCorridorBan(ban);
+        var terrain = new GridTerrainField(-192, -128, 49, 33, 8, new int[49 * 33]);
+        var obstacles = new ObstacleField() {
+            public double potential(int x, int z) { return 0; }
+            public boolean impassable(int x, int z) { return ban.blocks(x, z); }
+        };
+        var metric = new FinslerMetric(terrain, obstacles, 0, 0, null, ban::intersectsSegment);
+        var field = new FastMarchingSolver(metric).solve(-64, 0, 64, 0);
+        assertTrue(field.reachable(64, 0), "同一粗网格的禁区边搜索必须仍有绕行路线");
+        assertFalse(field.pathTo(64, 0).isEmpty(), "目标已冻结时必须回溯出绕行路线");
         PathResult result = find(config, 32);
         assertTrue(result.success(), "绕开单个禁行格后仍有解");
         List<BlockPos> path = result.rawPath();
         assertEquals(START, path.getFirst());
         assertEquals(END, path.getLast());
         assertTrue(path.stream().anyMatch(p -> p.getZ() != 0));
+        assertTrue(path.stream().anyMatch(p -> Math.floorMod(p.getX(), 8) != 0
+                        || Math.floorMod(p.getZ(), 8) != 0),
+                "障碍投影应在真实坐标局部绕开禁区，不能退回整条粗网格路径");
         // 验证输出边的中间点，避免只检查路点而漏掉光滑后掠过禁区的情况。
         for (int i = 1; i < path.size(); i++) {
             BlockPos a = path.get(i - 1), b = path.get(i);
@@ -191,6 +207,20 @@ final class BandPathfinderCorridorTest {
         RoadData road = new RoadData(4, 1, List.of(), List.of(), stations, List.of(),
                 line.stream().map(BlockPos::getY).toList(), 1L, 2L);
         return CorridorBan.aroundRoadRun(road, 0, stations.size() - 1, 0);
+    }
+
+    @Test
+    void blockedOutgoingEdgeDoesNotCloseTheOtherExitsOfTheStart() {
+        var snapshot = net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture
+                .snapshot(START.east(4));
+        try (var ignored = net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.withBuildingObstacleMode(
+                net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode.HARD_BUILDINGS)) {
+        var result = net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture.withSnapshot(snapshot,
+                () -> find(config(), 32));
+        assertTrue(result.success(), "起点东侧的建筑只封闭相交边，南北出口仍能绕行");
+        assertEquals(START, result.rawPath().getFirst());
+        assertEquals(END, result.rawPath().getLast());
+        }
     }
 
     private static PathfindingCostConfig config() {

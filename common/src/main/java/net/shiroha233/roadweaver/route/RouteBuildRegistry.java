@@ -40,7 +40,8 @@ import org.jetbrains.annotations.Nullable;
 public final class RouteBuildRegistry {
 
     /** 分段绑定接纳它的控制点版本，否则同一条路线重提会让旧分段读错索引。 */
-    public record Entry(PlayerRoute submitted, int controlPointIndex) {
+    public record Entry(PlayerRoute submitted, int controlPointIndex, List<BlockPos> path) {
+        public Entry { path = List.copyOf(path); }
         public UUID routeId() {
             return submitted.id();
         }
@@ -89,7 +90,7 @@ public final class RouteBuildRegistry {
     /**
      * 连接 → 登记键。
      *
-     * <h2>★ 审计 P2-13：改用 {@code PlannedPathKey}，与管线同一套键空间</h2>
+     * <h2>改用 {@code PlannedPathKey}，与管线同一套键空间</h2>
      * 原实现是自己压一个 long：
      * <pre>
      *   long a = (from.x << 32) ^ (from.z & 0xFFFFFFFF);
@@ -123,7 +124,7 @@ public final class RouteBuildRegistry {
      * 重复登记不会重复计数。</p>
      */
     private static void register(ServerLevel level, StructureConnection connection,
-                                 PlayerRoute submitted, int controlPointIndex) {
+                                 PlayerRoute submitted, int controlPointIndex, List<BlockPos> path) {
         if (level == null || connection == null) {
             return;
         }
@@ -132,8 +133,8 @@ public final class RouteBuildRegistry {
             return;
         }
         UUID routeId = submitted.id();
-        Entry previous = map(level).put(k, new Entry(submitted, controlPointIndex));
-        // ★ 审计 R3-P2-10：**换了一条路线**用同一个键，也必须为该路线计数。
+        Entry previous = map(level).put(k, new Entry(submitted, controlPointIndex, path));
+        // **换了一条路线**用同一个键，也必须为该路线计数。
         //
         // 原判据是 `previous == null` —— 于是「先建 A→B，再画一条 A→B 并提交」
         // 时，第二条路线的 register 发现键已存在就完全不计数，
@@ -191,7 +192,7 @@ public final class RouteBuildRegistry {
     /**
      * 清空该维度的**全部**登记（离开世界 / 重置时调用）。
      *
-     * <h2>★ Codex 审查 D-1（2026-09-25）：原先漏了路线本体表</h2>
+     * <h2>★ Codex 审查 D-1：原先漏了路线本体表</h2>
      * 原实现只清了 {@link #BY_LEVEL} / {@link #ROUTE_TOTALS_BY_LEVEL} /
      * {@link #TOTAL_BY_LEVEL} 三个，**漏了 {@link #ROUTES_BY_LEVEL}** ——
      * 于是离开世界后，那一维度的 {@code PlayerRoute} 对象仍被持有。
@@ -299,7 +300,7 @@ public final class RouteBuildRegistry {
     public static int registerPlan(ServerLevel level, PlayerRoute submitted, RouteInjector.InjectionPlan plan) {
         var chunks = new LinkedHashSet<Long>();
         for (RouteInjector.InjectionSegment seg : plan.segments()) {
-            register(level, seg.connection(), submitted, seg.controlPointIndex());
+            register(level, seg.connection(), submitted, seg.controlPointIndex(), seg.path());
             // 把控制点区块也保留，防止路径降采样时两端所在的边界块被遗漏。
             chunks.add(chunkKey(seg.connection().from()));
             chunks.add(chunkKey(seg.connection().to()));
@@ -338,7 +339,7 @@ public final class RouteBuildRegistry {
     /**
      * 某条路线**历史登记过**多少条连接。
      *
-     * <h2>★ 审计 P2-2：原来数的是当前表，假设不成立</h2>
+     * <h2>原来数的是当前表，假设不成立</h2>
      * 原实现的 Javadoc 声称「不会因为 reconcile 移除而减少」，
      * 但它只是**遍历当前 map 计数** —— 之所以"看起来"对，
      * 仅仅是因为当时没有任何地方在完工时调 {@code clear()}。

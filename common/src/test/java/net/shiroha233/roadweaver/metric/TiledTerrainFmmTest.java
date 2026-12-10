@@ -121,10 +121,10 @@ class TiledTerrainFmmTest {
         var reverse = solver.solve(layout.maxX(), layout.minZ(), layout.minX(), layout.minZ());
         assertEquals(131064.0, reverse.at(layout.minX(), layout.minZ()));
         // 首轮源格无需准备自身代价；反向把它作为目标时才补算，恰好重读第一块。
-        assertEquals(257, requests.get(), "已准备的代价复用，只允许补读原源格所需的一块");
+        assertEquals(256, requests.get(), "已准备的边权包含反向求解源格，不应重读高度瓦片");
         assertEquals(131064.0, forward.at(layout.maxX(), layout.minZ()));
         assertEquals(7, surface.waterProxy(layout.minX() + 64 * 8, layout.minZ()));
-        assertEquals(258, requests.get(), "被驱逐的影子水代理仍能正确重读");
+        assertEquals(257, requests.get(), "被驱逐的影子水代理仍能正确重读");
     }
 
     private static ArrivalTimeField nearby(AtomicInteger calls) {

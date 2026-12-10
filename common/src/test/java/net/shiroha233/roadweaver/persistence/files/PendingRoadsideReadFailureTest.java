@@ -30,4 +30,18 @@ class PendingRoadsideReadFailureTest {
             assertTrue(files.anyMatch(file -> file.getFileName().toString().startsWith("pending.json.corrupt.")));
         }
     }
+    @Test
+    void invalidUtf8IsQuarantinedWithTheOriginalBytes(@TempDir Path root) throws Exception {
+        var path = root.resolve("pending.json");
+        byte[] broken = {(byte) 0xc3, 0x28};
+        Files.write(path, broken);
+        assertNull(PendingRoadsideContentFileStorage.read(path, String[].class));
+        assertFalse(Files.exists(path));
+        try (var files = Files.list(root)) {
+            var quarantined = files.filter(file -> file.getFileName().toString().startsWith("pending.json.corrupt."))
+                    .findFirst().orElseThrow();
+            assertArrayEquals(broken, Files.readAllBytes(quarantined));
+        }
+    }
+
 }

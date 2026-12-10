@@ -52,7 +52,7 @@ public final class BandRouteSolver implements RouteSolver {
             return RouteSolution.unreachable();
         }
 
-        // 2026-11-14（审计「目标早停」）：单条路线只需源点→终点的 T 与回溯，
+        // 单条路线只需源点→终点的 T 与回溯，
         // 求解到终点格冻结即停。冻结值即最终值，回溯只走更小的 T（必然已冻结），
         // 所以路径与全场求解逐位相同，只是不铺无关格子。
         var marcher = new FastMarchingSolver(metric);
@@ -166,7 +166,10 @@ public final class BandRouteSolver implements RouteSolver {
             return UNREACHABLE_BAND;
         }
 
-        BandResult band = bandSolver.smooth(grid, (x, z) -> !metric.isPassable(x, z));
+        // 投影同时检查粗格占用、真实边判据和生产入口传入的方块占用。
+        ElasticBandSolver.BlockedCheck projectionBlock = (x, z) -> !metric.isPassable(x, z)
+                || metric.blocksEdge(x, z, x, z) || exactBlock != null && exactBlock.blocked(x, z);
+        BandResult band = bandSolver.smooth(grid, projectionBlock);
         if (metric.hasEdgeBlock() && crossesBlockedEdge(band.points(), metric)) {
             // 平滑可切过窄禁带；用同一次 FMM 已核过禁行边的网格路径，诊断也反映保留的线。
             double rawCurvature = ElasticBandSolver.discreteCurvature(grid);

@@ -180,7 +180,7 @@ public final class LoadedRoadFluids {
             // 露天水柱的最高含水方块由实块确认，避免把水下隧道的山体当成开放水面。
             if (!state.getFluidState().is(FluidTags.WATER) || state.blocksMotion()) continue;
             int bed = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR, x, z) + 1;
-            water.put(index, new SurfaceWater(top, Math.min(top, bed)));
+            water.put(index, new SurfaceWater(top + 1, Math.min(top, bed)));
         }
         return Map.copyOf(water);
     }
@@ -198,7 +198,7 @@ public final class LoadedRoadFluids {
                 // 只沿命中的同一水体求上下界，不把上层岩体或另一层水面混进来。
                 while (top + 1 < chunk.getMaxBuildHeight() && openWater(chunk.getBlockState(cursor.setY(top + 1)))) top++;
                 while (bed > chunk.getMinBuildHeight() && openWater(chunk.getBlockState(cursor.setY(bed - 1)))) bed--;
-                water.put(probe.asLong(), new SurfaceWater(top, bed));
+                water.put(probe.asLong(), new SurfaceWater(top + 1, bed));
                 break;
             }
         }

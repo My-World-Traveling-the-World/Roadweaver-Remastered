@@ -3,6 +3,9 @@ package net.shiroha233.roadweaver.pathlogic.validation;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -49,10 +52,16 @@ public final class RoadDataValidator {
         return validateFinalRoad(road).valid();
     }
 
-    /** 默认按旧版道路数据规则发布，显式 DP 模式继续检查完整路幅。 */
+    /** 普通台阶和超过硬限的台阶均交给末次接坡使用同一组约束修复。 */
+    public static boolean isRepairableHeightStep(ValidationResult validation) {
+        return "invalid-height-step".equals(validation.reason())
+                || "height-step-over-hard-limit".equals(validation.reason());
+    }
+
+    /** 所有求坡模式发布前均检查完整路幅净空。 */
     public static ValidationResult validateForPublication(RoadData road) {
         var data = validateFinalRoad(road);
-        if (!data.valid() || ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY) return data;
+        if (!data.valid()) return data;
         var clash = findFootprintClash(road, List.of(), i -> false);
         return clash == null ? data : ValidationResult.failure("full-width-clearance-conflict", clash.later(),
                 clash.column(), "stations=" + clash.earlier() + "/" + clash.later()
@@ -233,12 +242,7 @@ public final class RoadDataValidator {
     }
 
     private static ValidationResult validateFinalRoadUncached(RoadData road) {
-        // 0.8.321：RoadData 的 roadSegmentList 是 List.copyOf（不可变），而下面在遇到
-        // "相邻中心恰好相隔 3 格"时要往上一站的 footprint 里补一个合成站点。旧代码直接在
-        // 不可变列表上 set → UnsupportedOperationException，整条路直接判失败
-        // （真机 20260909 15.21 存档：(-1104,304)->(-813,716) 与 (0,0)->(97,281) 两条
-        // 因此 ERROR 失败）。改为在可变副本上操作：校验语义不变，调用方的 road 依旧不被修改。
-        List<RoadSegmentPlacement> segments = new ArrayList<>(road.roadSegmentList());
+        List<RoadSegmentPlacement> segments = road.roadSegmentList();
         List<Integer> targetY = road.targetY();
         if (targetY == null || targetY.size() != segments.size()) {
             return ValidationResult.failure("target-height-size", -1, null,
@@ -246,7 +250,6 @@ public final class RoadDataValidator {
                             + (targetY == null ? "null" : targetY.size()));
         }
 
-        Map<Long, List<Integer>> centerHeights = new HashMap<>();
         Map<Long, Integer> indices = new HashMap<>();
         Map<Long, Integer> positionIndices = new HashMap<>();
         for (int i = 0; i < segments.size(); i++) {
@@ -259,16 +262,6 @@ public final class RoadDataValidator {
                         "missing center, footprint, or target height");
             }
             BlockPos center = segment.middlePos();
-            long key = CoordKeys.blockXz(center);
-            List<Integer> existingHeights = centerHeights.computeIfAbsent(key, ignored -> new java.util.ArrayList<>());
-            for (int existingY : existingHeights) {
-                if (Math.abs(existingY - targetY.get(i)) <= 1) {
-                    // 借道可使两条接近段共享同一平面位置，存档前通过显式交汇元数据记录。
-
-                    break;
-                }
-            }
-            existingHeights.add(targetY.get(i));
             indices.put(CoordKeys.blockXz(center), i);
             positionIndices.putIfAbsent(positionKey(center), i);
             if (i == 0) continue;
@@ -306,6 +299,7 @@ public final class RoadDataValidator {
                     || (start.equals(end)
                     && span.type() != net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP
                     && span.type() != net.shiroha233.roadweaver.core.model.SpanType.JUNCTION_ANCHOR
+                    && span.type() != net.shiroha233.roadweaver.core.model.SpanType.TUNNEL
                     && !isSingleStationCrossing(span))) {
                 return ValidationResult.failure("invalid-span-endpoint", -1, span.start(),
                         "type=" + span.type() + " startIndex=" + start + " endIndex=" + end
@@ -339,7 +333,7 @@ public final class RoadDataValidator {
             // 桥是实际跨水结构，同站区间的窄水域标记仅作描述。
 
             //
-            // 0.9.001：tunnel 覆盖的站同样吃掉 bridge / crossing。
+            // tunnel 覆盖的站同样吃掉 bridge / crossing。
             // PathSpanExtractor 在解析重叠物理 span 时早已按「tunnel wins」裁剪
             // 校验器沿用跨度重叠解析的隧道优先级。
             // 认同同一语义；否则每条被裁剪过的路都会在这里被判成
@@ -459,11 +453,23 @@ public final class RoadDataValidator {
                         + " targetY=" + targetY.get(index) + " heightStep=" + heightStep);
     }
 
-    /** 在固定端点与既有跨度之间修复普通路坡差，计时覆盖完整修复与验收。 */
+    /** 无地形输入时只修复固定端点与跨度之间的几何坡差，施工条件由持有世界的入口复验。 */
     public static RoadData repairFinalHeightSteps(RoadData road) {
+        return repairFinalHeightSteps(road, null, null);
+    }
+
+    /** 复用施工预检的精确地形与挖填硬限，计时覆盖采样、修坡和几何验收。 */
+    public static RoadData repairFinalHeightSteps(RoadData road, ServerLevel level, TerrainSamplingCache cache) {
         long startedAt = System.nanoTime();
         try {
-            return FinalRoadHeightRepair.repair(road);
+            if (level == null || cache == null || !isRepairableHeightStep(validateFinalRoad(road))) {
+                return FinalRoadHeightRepair.repair(road, null);
+            }
+            var sampler = cache.getAccurateSampler(level);
+            var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+            var samples = sampler.samplePositions(centers);
+            return FinalRoadHeightRepair.repair(road, position -> sampler.surfaceHeight(samples.get(
+                    AccurateHeightSample.key(position.getX(), position.getZ()))));
         } finally {
             net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats
                     .recordHeightStepRepair(System.nanoTime() - startedAt);
@@ -547,6 +553,7 @@ public final class RoadDataValidator {
                 if (span.start().equals(span.end())
                         && span.type() != net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP
                         && span.type() != net.shiroha233.roadweaver.core.model.SpanType.JUNCTION_ANCHOR
+                        && span.type() != net.shiroha233.roadweaver.core.model.SpanType.TUNNEL
                         && !isSingleStationCrossing(span)) continue;
                 // 同一段可能以相反方向写入两次。按恢复出的站号去重，保留同投影的另一层。
                 var key = new StationSpanKey(span.type(), Math.min(start, end), Math.max(start, end));
@@ -568,7 +575,7 @@ public final class RoadDataValidator {
         };
     }
 
-    /** 0.8.327：含高度的站点键，(x,z,y) 三元组位打包。 */
+    /** 含高度的站点键，(x,z,y) 三元组位打包。 */
     private static long positionKey(BlockPos pos) {
         return ((long) (pos.getX() & 0x3FFFFFFL) << 38)
                 | ((long) (pos.getZ() & 0x3FFFFFFL) << 12)
@@ -576,7 +583,7 @@ public final class RoadDataValidator {
     }
 
     /**
-     * 0.9.001：列出覆盖该站的物理 span（含 type 与 from..to 站号），只用于失败 detail。
+     * 列出覆盖该站的物理 span（含 type 与 from..to 站号），只用于失败 detail。
      *
      * <p>三个布尔只能说明"有两个物理 span 同时为真"，看不出是哪两个、各自覆盖
      * 哪些站，也无法判断是桥/隧道重叠还是 junction 与桥重叠。这里按与主循环
@@ -610,7 +617,7 @@ public final class RoadDataValidator {
     }
 
     /**
-     * 0.8.327：span 端点定位优先按 (x,z,y) 精确匹配，匹配不到才退回 xz。
+     * span 端点定位优先按 (x,z,y) 精确匹配，匹配不到才退回 xz。
      *
      * <p>同一个 xz 上可能存在两站（垂直落差、网络复用两端），只用 xz 定位会把
      * span 的两端映到同一个索引，被 {@code invalid-span-endpoint} 误判成

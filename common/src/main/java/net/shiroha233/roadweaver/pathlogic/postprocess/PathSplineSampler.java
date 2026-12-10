@@ -27,7 +27,7 @@ final class PathSplineSampler {
         ext.addAll(controlPoints);
         ext.add(controlPoints.get(controlPoints.size() - 1));
 
-        // 0.9.068（C3）：急弯段用直线代替 Catmull-Rom，避免锐角（发卡弯）外冲。
+        // 急弯段用直线代替 Catmull-Rom，避免锐角（发卡弯）外冲。
         // C2 只保护了 relax 阶段；这里在样条阶段对转向角 >= 阈值的控制点两端改用 lerp，
         // 发卡弯顶点不再被 CR 的切线 (P_{i+1}-P_{i-1})/2 甩出去。
         int nCtrl = controlPoints.size();
@@ -44,7 +44,7 @@ final class PathSplineSampler {
             double dist = Math.sqrt(p1.distSqr(p2));
             int steps = Math.max(1, (int) Math.ceil(dist * 4.0));
             boolean bridgeSeg = bridgeTouching(bridgeMask, i);
-            // 0.9.019（O-04）：桥头切线对齐。
+            // 桥头切线对齐。
             //
             // 桥段用 lerp（直线）、桥外仍用 Catmull-Rom，于是桥界两侧的**切向不连续**：
             // CR 在结点处的切向取 (P_{i+1} − P_{i-1})/2，桥面离开结点时沿
@@ -55,7 +55,7 @@ final class PathSplineSampler {
             boolean tangentAligned = bridgeSeg
                     || bridgeTouching(bridgeMask, i - 1)
                     || bridgeTouching(bridgeMask, i + 1);
-            // 0.9.068（C3）：急弯段（任一端点转向角超阈值）用直线，不跑 CR。
+            // 急弯段（任一端点转向角超阈值）用直线，不跑 CR。
             boolean sharpSeg = sharpAt[i] || sharpAt[i + 1];
 
             for (int s = 0; s < steps; s++) {

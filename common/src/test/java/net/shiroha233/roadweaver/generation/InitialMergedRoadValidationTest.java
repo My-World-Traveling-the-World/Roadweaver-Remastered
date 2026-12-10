@@ -43,15 +43,16 @@ class InitialMergedRoadValidationTest {
     }
 
     @Test
-    void defaultLegacyCanPersistAndReopenTheContinuousRoute(@TempDir Path root) throws Exception {
+    void defaultLegacyCannotPersistAFullWidthConflict(@TempDir Path root) throws Exception {
         System.clearProperty("roadweaver.profileSolver");
         var road = tightReturn(false);
+        assertEquals("full-width-clearance-conflict", RoadDataValidator.validateForPublication(road).reason());
         try (var store = new RoadChunkStore(root)) {
-            store.addRoad(road);
-            assertEquals(List.of(road), store.loadAll());
+            assertTrue(store.addRoads(List.of(road)).changed().isEmpty());
+            assertTrue(store.loadAll().isEmpty());
         }
         try (var reopened = new RoadChunkStore(root)) {
-            assertEquals(List.of(road), reopened.loadAll(), "默认成路结果须能落盘并重新读取");
+            assertTrue(reopened.loadAll().isEmpty(), "默认 LEGACY 不得将整幅冲突道路写入存档");
         }
     }
 

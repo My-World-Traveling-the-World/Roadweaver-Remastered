@@ -82,7 +82,7 @@ public final class PathPostProcessor {
         List<BlockPos> controlPoints = relaxPathSkippingBridge(straightened, bridgeMask);
         if (controlPoints.size() < 2) return new ArrayList<>();
 
-        // 0.9.019（O-03）：样条之前把控制点按 ≤ 步距密化。
+        // 样条之前把控制点按 ≤ 步距密化。
         //
         // 0.9.016 把 simplifyPath 换成 Douglas-Peucker 之后，控制点变成**非均匀**
         // 疏密（长直段只剩两端两点、弯道处密集），而 Catmull-Rom 是按「每段参数
@@ -174,7 +174,7 @@ public final class PathPostProcessor {
     }
 
     /**
-     * 玩家配置的「桥 / 涵洞最小水深」（0.9.024 / O-11）。
+     * 玩家配置的「桥 / 涵洞最小水深」。
      *
      * <p>真机症状：**在配置里改 `bridge.minWaterDepth` 完全无效**。原因是
      * {@code PathPostProcessor.process(...)} 的 {@code bridgeMinWaterDepth} 参数在
@@ -281,7 +281,7 @@ public final class PathPostProcessor {
     }
 
     /**
-     * 0.8.320：按给定站点序列直接成段，**不做简化/平滑/重采样**，保证"一个站点一段"。
+     * 按给定站点序列直接成段，**不做简化/平滑/重采样**，保证"一个站点一段"。
      *
      * <p>供 {@code rebuildRoadDataFromProfile} 使用：重建时的输入 profile 已经是这条路
      * 现有的站点序列（本身已经平滑过），再跑一遍平滑只会改变段数，导致
@@ -297,7 +297,7 @@ public final class PathPostProcessor {
     }
 
     /**
-     * 0.8.323：把相邻站点横向间距大于 {@code maxStep} 的缺口补插中间站。
+     * 把相邻站点横向间距大于 {@code maxStep} 的缺口补插中间站。
      *
      * <p>重建路径改用 {@link #rasterizeStations} 保持"一个站点一段"的 1:1 身份后，
      * profile 里原本会被重采样抹平的 3 格跳变原样保留了下来，撞上

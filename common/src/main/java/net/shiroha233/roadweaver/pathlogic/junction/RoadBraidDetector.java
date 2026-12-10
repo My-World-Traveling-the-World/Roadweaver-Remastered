@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 全批次两两「并排重叠」预检（0.9.018，真机缺陷 D2 平行双桥）。
+ * 全批次两两「并排重叠」预检。
  *
  * <h2>为什么需要这个独立判定</h2>
  * <p>已有的麻花判定 {@code RoadSnapService.detectsBraid} 只在 {@code tryConnect}
@@ -130,7 +130,7 @@ public final class RoadBraidDetector {
     }
 
     /**
-     * 0.9.083：规划期重载 —— 直接吃路径点序列（那时还没有 RoadData）。
+     * 规划期重载 —— 直接吃路径点序列（那时还没有 RoadData）。
      *
      * <p>把每个 {@code BlockPos} 包成一个只带 middlePos 的
      * {@link RoadSegmentPlacement} 再交给同一份判定代码。这样「规划期判」与

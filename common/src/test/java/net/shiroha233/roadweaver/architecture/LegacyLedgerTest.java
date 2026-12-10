@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -39,8 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>台账里的行数是<b>快照</b>（用来估工作量），重制期间旧代码会被少量改动，
  * 逐行比对会天天红。真正的删除判据是「零外部引用 + 测试全绿」，不是行数。</p>
  *
- * <p>找不到台账时整类<b>跳过</b>（{@link Assumptions}）—— 测试可能在只拷了
- * 子目录的环境里跑，那种环境下不该报假失败。</p>
+ * <p>源码或台账缺失时必须失败，避免检查未执行却被记为通过。</p>
  */
 final class LegacyLedgerTest {
 
@@ -78,7 +76,7 @@ final class LegacyLedgerTest {
     }
 
     private static List<Row> rows() throws IOException {
-        Assumptions.assumeTrue(repoRoot != null, "找不到道路工程根目录");
+        org.junit.jupiter.api.Assertions.assertTrue(repoRoot != null, "找不到道路工程根目录");
         List<String> lines = Files.readAllLines(repoRoot.resolve("common/src/test/resources/architecture/legacy-replacement-baseline.txt"), StandardCharsets.UTF_8);
         List<Row> out = new ArrayList<>();
         boolean inside = false;

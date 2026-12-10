@@ -5,11 +5,13 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFallback;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import java.util.List;
 import java.util.Optional;
@@ -42,7 +44,15 @@ final class TargetProfileSolver {
     record Request(ServerLevel level, List<BlockPos> centers, int[] smoothed, int[] terrainY,
                    boolean[] isCrossing, boolean[] tunnelMask, boolean[] pinnedMask,
                    int startBoundary, int endBoundary, RoadGenerationConfig cfg,
-                   SurfaceGradeLimits gradeLimits, StructureConnection connection) {}
+                   SurfaceGradeLimits gradeLimits, StructureConnection connection, boolean[] gradeCrossing) {
+        Request(ServerLevel level, List<BlockPos> centers, int[] smoothed, int[] terrainY,
+                boolean[] isCrossing, boolean[] tunnelMask, boolean[] pinnedMask,
+                int startBoundary, int endBoundary, RoadGenerationConfig cfg,
+                SurfaceGradeLimits gradeLimits, StructureConnection connection) {
+            this(level, centers, smoothed, terrainY, isCrossing, tunnelMask, pinnedMask, startBoundary,
+                    endBoundary, cfg, gradeLimits, connection, null);
+        }
+    }
 
     private static final Solver DEFAULT_REPAIR = (terrain, crossing, cut, fill, step, two, constraints) ->
             Optional.of(ProfileFallback.terrainFollowing(terrain, cut, fill, step, two, constraints));
@@ -130,7 +140,7 @@ final class TargetProfileSolver {
             return java.util.Optional.empty();
         }
         int n = smoothed.length;
-        // ★ 2026-11-15（独立复核修复）：三条硬约束在 try **之前**构造。
+        // 三条硬约束在 try **之前**构造。
         //
         // 原来 pin / minCover / deckFloor 全在 try 内，DP 一旦抛异常，catch 只能传
         // null ⇒ 回落解丢掉「结构端点钉高」和「桥面水位下界」这两条硬契约，
@@ -185,14 +195,18 @@ final class TargetProfileSolver {
             }
         } catch (RuntimeException deckFailure) {
             TaskFailures.rethrowIfCancelledOrFatal(deckFailure);
-            for (int i = 0; i < n; i++) if (isCrossing[i]) deckFloor[i] = Integer.MIN_VALUE;
+            for (int i = 0; i < Math.min(n, isCrossing == null ? 0 : isCrossing.length); i++) {
+                if (isCrossing[i]) deckFloor[i] = Integer.MIN_VALUE;
+            }
             LOGGER.warn("【桥面下界采样失败，本次不施加该下界】 " + "RoadWeaver profile deckFloor sampling failed, using no lower bound: {}",
                     deckFailure.toString());
         }
         int perTwo = Math.max(1, cfg.maxSlopeStepPerTwoSegments());
         int maxStep = Math.max(1, (perTwo + 1) / 2);
+        var gradeWindow = request.gradeCrossing() == null ? null
+                : ProfileGradeWindow.from(centers, request.gradeCrossing(), deckFloor, GradeCap.current());
         var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
-                new ProfileDpSource.Constraints(pin, tunnelMask, minCover, deckFloor, fixed), maxStep, perTwo);
+                new ProfileDpSource.Constraints(pin, tunnelMask, minCover, deckFloor, fixed, gradeWindow), maxStep, perTwo);
         int maxCut = Math.max(0, gradeLimits.plainCut());
         int maxFill = Math.max(0, gradeLimits.plainFill());
         Optional<int[]> solved;
@@ -248,7 +262,7 @@ final class TargetProfileSolver {
                     connection==null?"unidentified":connection.from()+"->"+connection.to(),coordinates,terrain,
                     crossing==null?new boolean[terrain.length]:crossing,constraints.pin(),constraints.pinnedStations(),
                     constraints.mustBeCovered()==null?new boolean[terrain.length]:constraints.mustBeCovered(),constraints.minCover(),
-                    constraints.deckFloor(),cut,fill,step,two,conflict));
+                    constraints.deckFloor(),cut,fill,step,two,conflict,constraints.gradeWindow()));
         } catch(RuntimeException diagnosticFailure) {
                 net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(diagnosticFailure);
             // 诊断是观察者；包括目录解析、序列化和测试端口在内，均不能替换真正的施工拒绝。

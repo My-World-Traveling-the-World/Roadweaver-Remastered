@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 规划期过河点协商（0.9.057，「并行 → 协商 → 并行」三段式的中间那一段）。
+ * 规划期过河点协商。
  *
  * <h2>为什么需要它</h2>
  * <p>真机 {@code (236,-170)}：出生点 {@code (32,-64)} 分出两条连接各去一个村庄，规划阶段
@@ -38,7 +38,7 @@ import java.util.Map;
  *       把它当成「共享点」会平白给它加一条优惠带（见 {@link #negotiate}）。
  *       0.9.058 起一条路可以交<b>多个</b>湿段，所以这条判据落在「至少两条<b>不同的路</b>」
  *       上（{@code distinctOwners}），而不是「至少两个点」。</li>
- *   <li><b>甲板也协商</b>（0.9.058）：{@code sharedDeckY} 取簇内成员 {@code deckY} 的最大值 ——
+ *   <li><b>甲板也协商</b>：{@code sharedDeckY} 取簇内成员 {@code deckY} 的最大值 ——
  *       max 天然与输入顺序无关，且是唯一既不会泡水、也不会在低侧留台阶的选择。</li>
  * </ul>
  *
@@ -158,14 +158,14 @@ public final class CrossingNegotiator {
         List<Cluster> clusters = new ArrayList<>(grouped.size());
         for (List<CrossingPoint> members : grouped.values()) {
             if (members.size() < 2) continue;
-            // 0.9.058：一条路现在会交出**多个**湿段，于是「两个成员」不再等于「两条路」。
+            // 一条路现在会交出**多个**湿段，于是「两个成员」不再等于「两条路」。
             // 判据必须收回到「至少两条**不同的路**」：只含同一个 ownerKey 的簇是自
             // 己跟自己重合（同一条路两段水正好靠得近），不构成共享，必须丢弃。
             // 这一条同时保住了 0.9.057 的既有契约：单条路绝不因为自己有两个点就
             // 凭空多出一条优惠带、被第二遍重算一遍。
             if (distinctOwners(members) < 2) continue;
             CrossingPoint shared = members.get(0);
-            // 0.9.058（缺陷 B）：甲板也要协商，不能只统一 XZ。
+            // 甲板也要协商，不能只统一 XZ。
             // 成员按 BEST_FIRST 排过序，但 max 与顺序无关 —— 打乱输入仍得到同一个值。
             int sharedDeckY = Integer.MIN_VALUE;
             for (CrossingPoint member : members) {
@@ -186,7 +186,7 @@ public final class CrossingNegotiator {
     }
 
     /**
-     * 0.9.058（缺陷 B）：把一条路的纵断面**压到共享甲板**上。
+     * 把一条路的纵断面**压到共享甲板**上。
      *
      * <p>缺陷：0.9.057 的协商只统一了 XZ（{@code sharedX/sharedZ}），两条路被拉到同一个
      * 过河点，甲板却各算各的 —— 真机同一条河上两座并行桥甲板 48 与 65，差 17 格，

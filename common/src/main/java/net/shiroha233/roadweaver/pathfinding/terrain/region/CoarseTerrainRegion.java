@@ -4,7 +4,6 @@ package net.shiroha233.roadweaver.pathfinding.terrain.region;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.core.Holder;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
-import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
 
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -15,16 +14,9 @@ import java.util.Map;
  * 区域级粗采样结果。
  */
 public final class CoarseTerrainRegion implements PathTerrainField {
-    private static final byte FLAG_COLUMN_WATER = 1;
-    private static final byte FLAG_WATER_BIOME = 1 << 1;
-    private static final byte FLAG_NEAR_WATER = 1 << 2;
 
     private final CoarseRegionBounds bounds;
     private final int seaLevel;
-    private short[] heights;
-    private short[] oceanFloors;
-    private byte[] flags;
-    private int[] terrainArgb;
     private Map<CoarseTerrainTileKey, CoarseTerrainTile> tiles;
     private final int tileSizeChunks;
     private final int verticalSampleStep;
@@ -42,35 +34,9 @@ public final class CoarseTerrainRegion implements PathTerrainField {
         }
         this.bounds = bounds;
         this.seaLevel = seaLevel;
-        this.heights = null;
-        this.oceanFloors = null;
-        this.flags = null;
-        this.terrainArgb = null;
         this.tiles = Map.copyOf(tiles);
         this.tileSizeChunks = resolveTileSizeChunks(this.tiles);
         this.verticalSampleStep = verticalSampleStep;
-    }
-
-    public CoarseTerrainRegion(CoarseRegionBounds bounds,
-                               int seaLevel,
-                               short[] heights,
-                               short[] oceanFloors,
-                               byte[] flags,
-                               int[] terrainArgb) {
-        this.bounds = bounds;
-        this.seaLevel = seaLevel;
-        this.heights = heights;
-        this.oceanFloors = oceanFloors;
-        this.flags = flags;
-        this.terrainArgb = terrainArgb;
-        this.tiles = null;
-        this.tileSizeChunks = 0;
-        this.verticalSampleStep = 1;
-        int expected = Math.toIntExact(bounds.sampleCount());
-        if (heights.length != expected || oceanFloors.length != expected
-                || flags.length != expected || terrainArgb.length != expected) {
-            throw new IllegalArgumentException("coarse region arrays do not match bounds");
-        }
     }
 
     public CoarseRegionBounds bounds() {
@@ -123,16 +89,6 @@ public final class CoarseTerrainRegion implements PathTerrainField {
 
     public record SolveTerrain(CoarseRegionBounds bounds, int seaLevel, Map<CoarseTerrainTileKey, Long> tileRevisions) {}
 
-    public int terrainArgbAtIndex(int index) {
-        if (tiles == null) return terrainArgb[index];
-        int ix = index % bounds.width();
-        int iz = index / bounds.width();
-        int x = bounds.blockXAt(ix);
-        int z = bounds.blockZAt(iz);
-        CoarseTerrainTile tile = tileAt(x, z);
-        return tile != null ? tile.terrainArgb(x, z) : 0x00000000;
-    }
-
     @Override
     public int seaLevel() {
         return seaLevel;
@@ -140,54 +96,33 @@ public final class CoarseTerrainRegion implements PathTerrainField {
 
     @Override
     public int height(int x, int z) {
-        if (!contains(x, z)) return seaLevel;
-        if (tiles != null) {
-            CoarseTerrainTile tile = tileAt(x, z);
-            return tile != null ? tile.height(x, z) : seaLevel;
-        }
-        return heights[bounds.indexOfNearest(x, z)];
+        CoarseTerrainTile tile = contains(x, z) ? tileAt(x, z) : null;
+        return tile != null ? tile.height(x, z) : seaLevel;
     }
 
     @Override
     public int oceanFloor(int x, int z) {
-        if (!contains(x, z)) return seaLevel;
-        if (tiles != null) {
-            CoarseTerrainTile tile = tileAt(x, z);
-            return tile != null ? tile.oceanFloor(x, z) : seaLevel;
-        }
-        return oceanFloors[bounds.indexOfNearest(x, z)];
+        CoarseTerrainTile tile = contains(x, z) ? tileAt(x, z) : null;
+        return tile != null ? tile.oceanFloor(x, z) : seaLevel;
     }
 
     @Override
     public boolean isColumnWater(int x, int z) {
-        if (!contains(x, z)) return false;
-        if (tiles != null) {
-            CoarseTerrainTile tile = tileAt(x, z);
-            return tile != null && tile.isColumnWater(x, z);
-        }
-        return hasFlag(bounds.indexOfNearest(x, z), FLAG_COLUMN_WATER);
+        CoarseTerrainTile tile = contains(x, z) ? tileAt(x, z) : null;
+        return tile != null && tile.isColumnWater(x, z);
     }
 
     @Override
     public boolean isRoutingWater(int x, int z) {
-        if (!contains(x, z)) return false;
-        if (tiles != null) {
-            CoarseTerrainTile tile = tileAt(x, z);
-            // 两类标记来自同一瓦片，不为河海标记再查一遍瓦片表。
-            return tile != null && tile.isRoutingWater(x, z);
-        }
-        return hasFlag(bounds.indexOfNearest(x, z), (byte) (FLAG_COLUMN_WATER | FLAG_WATER_BIOME));
+        CoarseTerrainTile tile = contains(x, z) ? tileAt(x, z) : null;
+        return tile != null && tile.isRoutingWater(x, z);
     }
 
     @Override
     public boolean isNearWater(int x, int z, int neighborDistance) {
         if (!contains(x, z)) return false;
-        if (tiles != null) {
-            CoarseTerrainTile tile = tileAt(x, z);
-            if (tile != null && tile.isNearWater(x, z)) return true;
-        } else if (hasFlag(bounds.indexOfNearest(x, z), FLAG_NEAR_WATER)) {
-            return true;
-        }
+        CoarseTerrainTile tile = tileAt(x, z);
+        if (tile != null && tile.isNearWater(x, z)) return true;
         int steps = Math.max(1, ceilDiv(Math.max(0, neighborDistance), bounds.step()));
         for (int dz = -steps; dz <= steps; dz++) {
             for (int dx = -steps; dx <= steps; dx++) {
@@ -210,7 +145,7 @@ public final class CoarseTerrainRegion implements PathTerrainField {
     @Override
     public boolean contains(int x, int z) {
         // 稀疏视图的空白不可参与寻路，否则缺瓦片会返回海平面而形成虚假捷径。
-        return bounds.contains(x, z) && (tiles == null || tileAt(x, z) != null);
+        return bounds.contains(x, z) && tileAt(x, z) != null;
     }
 
     @Override
@@ -228,47 +163,19 @@ public final class CoarseTerrainRegion implements PathTerrainField {
      */
     @Override
     public void dispose() {
-        heights = null;
-        oceanFloors = null;
-        flags = null;
-        terrainArgb = null;
         tiles = null;
     }
 
     @Override
     public boolean isWaterBiome(int x, int z) {
-        if (!contains(x, z)) return false;
-        if (tiles != null) {
-            CoarseTerrainTile tile = tileAt(x, z);
-            return tile != null && tile.isWaterBiome(x, z);
-        }
-        return hasFlag(bounds.indexOfNearest(x, z), FLAG_WATER_BIOME);
+        CoarseTerrainTile tile = contains(x, z) ? tileAt(x, z) : null;
+        return tile != null && tile.isWaterBiome(x, z);
     }
 
     @Override
     public SampleBundle sampleBundle(int x, int z) {
-        if (!contains(x, z)) {
-            return new SampleBundle(seaLevel, seaLevel, false, false, 0);
-        }
-        if (tiles != null) {
-            CoarseTerrainTile tile = tileAt(x, z);
-            return tile != null ? tile.sampleBundle(x, z) : new SampleBundle(seaLevel, seaLevel, false, false, 0);
-        }
-        int index = bounds.indexOfNearest(x, z);
-        int ocean = oceanFloors[index];
-        boolean columnWater = hasFlag(index, FLAG_COLUMN_WATER);
-        boolean waterBiome = hasFlag(index, FLAG_WATER_BIOME);
-        int height = heights[index];
-        int depth = SurfaceWaterClassifier.waterDepth(height, ocean, waterBiome, seaLevel, columnWater);
-        return new SampleBundle(height, ocean, columnWater, waterBiome, depth);
-    }
-
-    static byte flags(boolean columnWater, boolean waterBiome, boolean nearWater) {
-        int value = 0;
-        if (columnWater) value |= FLAG_COLUMN_WATER;
-        if (waterBiome) value |= FLAG_WATER_BIOME;
-        if (nearWater) value |= FLAG_NEAR_WATER;
-        return (byte) value;
+        CoarseTerrainTile tile = contains(x, z) ? tileAt(x, z) : null;
+        return tile != null ? tile.sampleBundle(x, z) : new SampleBundle(seaLevel, seaLevel, false, false, 0);
     }
 
     private CoarseTerrainTile tileAt(int x, int z) {
@@ -291,10 +198,6 @@ public final class CoarseTerrainRegion implements PathTerrainField {
             throw new IllegalArgumentException("coarse region tile size must be positive");
         }
         return resolved;
-    }
-
-    private boolean hasFlag(int index, byte flag) {
-        return (flags[index] & flag) != 0;
     }
 
     private static int ceilDiv(int value, int divisor) {

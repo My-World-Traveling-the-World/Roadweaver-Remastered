@@ -41,29 +41,17 @@ public final class StreamsReflowingCompat {
     private static final int PREWARM_WORKERS = resolvePrewarmWorkers();
     private static final double PREWARM_RADIUS = 64.0D;
 
-    /**
-     * 河流 plate 预热的等待上限（毫秒）。
-     *
-     * <p>审计 P2-2：原来是无参 {@code join()}，等的是**外部 Streams mod** ——
-     * 真机转储里 RW-Initial-7 在 {@code CountDownLatch} 上卡了 ≥2 分钟。
-     * 取 60 秒：河流预热正常是秒级，60 秒足够区分「慢」与「卡死」，
-     * 又不会误伤大范围的正当预热。</p>
-     */
+    /** 严格河网预热单次等待上限，超时向调用方回报失败。 */
     private static final long STREAMS_PREWARM_TIMEOUT_MS = 60_000L;
 
-    /**
-     * 单列查询的上限。正常情况下 Streams 的 plan(x,z) 是毫秒级的;实测出现过一次卡 186 秒,
-     * 把整条路的关键路径一起拖住。给一个有界等待不是为了省时间,是为了"卡住时不把整局拖死":
-     * 超时这一条连接就降级成只用原版河道识别(等于没装 Streams),路会扭一下,但不会卡死,
-     * 也不会崩——RiverColumn.UNKNOWN 本来就是"查不到"的既有表达,消费方按未知处理。
-     */
+    /** 单列河流查询的等待上限，超时返回未知列，由消费方按未知水域处理。 */
     private static final long STREAMS_QUERY_TIMEOUT_MS = 15_000L;
 
     private static ExecutorService prewarmExecutor;
 
     /** 世界重新启动后按需建池，停服中的迟到任务不得重建执行器。 */
     private static synchronized ExecutorService prewarmExecutor() {
-        if (net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping()) {
+        if (net.shiroha233.roadweaver.util.ComputeService.isStopping()) {
             throw new java.util.concurrent.RejectedExecutionException("河流预热正在停止");
         }
         if (prewarmExecutor == null) {
@@ -125,8 +113,7 @@ public final class StreamsReflowingCompat {
                 || positions == null || positions.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
-        return net.shiroha233.roadweaver.runtime.ThreadPoolManager.runAsync(
-                net.shiroha233.roadweaver.runtime.ThreadPoolManager.TaskRole.MAP,
+        return net.shiroha233.roadweaver.util.ComputeService.runMapAsync(
                 () -> openSession(level).prewarmStrict(positions, scope == null ? "route" : scope));
     }
 
@@ -344,11 +331,11 @@ public final class StreamsReflowingCompat {
             if (!isAvailable()) return null;
             LakeColumn lake = sampleLake(x, z);
             if (lake.present() && !lake.isUnknown()) {
-                return new SurfaceWater(lake.surfaceY(), lake.bedY(), true);
+                return new SurfaceWater(lake.surfaceY() + 1, lake.bedY() + 1, true);
             }
             RiverColumn river = sample(x, z);
             return river.isConfirmedChannel()
-                    ? new SurfaceWater(river.waterSurfaceY(), river.bedY(), false) : null;
+                    ? new SurfaceWater(river.waterSurfaceY() + 1, river.bedY() + 1, false) : null;
         }
 
         /** 只复查首轮实际读取过的列。一旦有错误或水文变化，这条线就重新规划。 */
@@ -558,6 +545,7 @@ public final class StreamsReflowingCompat {
     }
 
     /** 尚未落块的河湖水位，供需要真实水位约束的调用方使用。 */
+    /** 与高度图统一，水面为首个空气格，河床为首个水格。提供方原始坐标在此转换。 */
     public record SurfaceWater(int surfaceY, int bedY, boolean lake) {}
 
     public record RiverColumn(boolean inChannel,

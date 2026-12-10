@@ -242,7 +242,7 @@ public final class WaterOnlyBridgePolicyTest {
             if (x == 1 || x == 2) {
                 assertFalse(sample.water());
             } else if (x == 8) {
-                assertEquals(new PathSpanExtractor.BridgeWaterSample(true, 72, 71, true), sample,
+                assertEquals(new PathSpanExtractor.BridgeWaterSample(true, 73, 72, true), sample,
                         "已确认的浅河即使不够桥深也必须纳入跨越");
             } else {
                 assertEquals(new PathSpanExtractor.BridgeWaterSample(true, 64, 40), sample);

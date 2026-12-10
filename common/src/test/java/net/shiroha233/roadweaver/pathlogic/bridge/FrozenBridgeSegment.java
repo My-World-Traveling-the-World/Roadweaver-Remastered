@@ -1,4 +1,5 @@
-/* 文件职责：冻结3e2af6a桥段算法以对拍直接索引，避免新算法自证。 */
+/* 文件职责：冻结新版桥段算法以对拍直接索引；本类与旧仓BridgeSegment相似度为98.6%。 */
+/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import net.minecraft.world.phys.Vec3;

@@ -7,7 +7,15 @@ import java.util.Objects;
 public record ProfileFailureSnapshot(int format, String dimension, String connection,
         long[] stationXZ, int[] terrain, boolean[] crossing, int[] pin, boolean[] pinnedStations,
         boolean[] mustBeCovered, int minCover, int[] deckFloor,
-        int cut, int fill, int step, int perTwo, Conflict conflict) {
+        int cut, int fill, int step, int perTwo, Conflict conflict, ProfileGradeWindow gradeWindow) {
+    /** 旧诊断没有长坡字段，重放沿用当时仅相邻与隔站的约束。 */
+    public ProfileFailureSnapshot(int format, String dimension, String connection,
+            long[] stationXZ, int[] terrain, boolean[] crossing, int[] pin, boolean[] pinnedStations,
+            boolean[] mustBeCovered, int minCover, int[] deckFloor,
+            int cut, int fill, int step, int perTwo, Conflict conflict) {
+        this(format, dimension, connection, stationXZ, terrain, crossing, pin, pinnedStations,
+                mustBeCovered, minCover, deckFloor, cut, fill, step, perTwo, conflict, null);
+    }
     /** 文件只携带拒绝见证的值，避免诊断格式把数学输入层反向绑定到施工异常类。 */
     public record Conflict(String reason,int station,int limitingStation,int requiredMinY,int reachableMaxY) {}
     public ProfileFailureSnapshot {
@@ -29,7 +37,7 @@ public record ProfileFailureSnapshot(int format, String dimension, String connec
     @Override public boolean[] mustBeCovered(){return mustBeCovered.clone();}
     @Override public int[] deckFloor(){return deckFloor.clone();}
     public ProfileDpSource.Constraints constraints(){
-        return new ProfileDpSource.Constraints(pin(),mustBeCovered(),minCover,deckFloor(),pinnedStations());
+        return new ProfileDpSource.Constraints(pin(),mustBeCovered(),minCover,deckFloor(),pinnedStations(),gradeWindow);
     }
     /** 这两种拒绝先于物理隧道选取；其他原因还需要现场隧道掩码，不能冒充纯数学重放。 */
     public boolean beforePhysicalSelection(){

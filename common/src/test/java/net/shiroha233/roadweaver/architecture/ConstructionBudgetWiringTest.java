@@ -51,20 +51,23 @@ class ConstructionBudgetWiringTest {
         String slice=methods("worldgen/road/PathFeature.java").get("processRoadSlice").getFirst();
         assertTrue(slice.contains("new net.shiroha233.roadweaver.pathlogic.construction.ConstructionSliceState"));
         assertTrue(slice.contains("state.cursor().runAll(work)"));
-        assertTrue(slice.contains("new net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess(world, server)"));
+        assertTrue(compact(slice).contains(compact(
+                "new net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess(world, server,"
+                        + "net.shiroha233.roadweaver.pathlogic.tunnel.TunnelBuildSettings.from(cfg))")),
+                "隧道适配器须使用当前施工片段的配置快照");
         assertTrue(compact(slice).contains(compact("boolean completed=state.completed()"
                 +"&&refusalSink.stations().values().stream().noneMatch(PathFeature::mustRemainUnbuilt);")));
         assertTrue(slice.contains("return completed"));
         assertFalse(slice.contains("markComplete("));assertFalse(slice.contains("releaseChunk("));
         var all=methods("worldgen/road/PathFeature.java").get("placeChunk");
-        assertTrue(all.stream().anyMatch(body->body.contains("DecorationExecutor.tryPlaceDecorations(decorations)")
+        assertTrue(all.stream().anyMatch(body->body.contains("DecorationExecutor.tryPlaceDecorations(decorations, currentChunk)")
                 && body.contains("RoadConstructionLedger.markComplete(") && body.contains("ConstructionChunkTransaction") && body.contains("HugeTreeReservation.releaseChunk(")));
     }
     @Test void worldStationAdapterOnlyForwardsOriginalOperationsInOriginalArgumentOrder() throws Exception {
         var adapter=methods("pathlogic/construction/WorldConstructionStationAccess.java");
         var parsedAdapter=parsedMethods(Path.of("src/main/java/net/shiroha233/roadweaver/pathlogic/construction/WorldConstructionStationAccess.java"));
         var chunkForwarding=Map.of(
-            "tunnel","{RoadTunnelBuilder.processSegment(world,data,seg,index,centers,profile,junction,consumer,chunk);}",
+            "tunnel","{RoadTunnelBuilder.processSegment(world,new RoadTunnelBuilder.SegmentRequest(data,seg,index,centers,profile,junction,chunk,tunnelSettings),consumer);}",
             "grade","{return SegmentPaver.planGrade(world,seg,index,centers,profile,tunnel,crossing,chunk);}",
             "pave","{return SegmentPaver.paveSegment(world,new SegmentPaver.PaveRequest(data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,portal,tunnelPavement,chunk));}",
             "apply","{RoadTunnelBuilder.apply(world,plan,chunk);}"
@@ -87,13 +90,16 @@ class ConstructionBudgetWiringTest {
                 "施工区块必须按末位原样转发，且不夹带其他操作 "+entry.getKey());
             assertTrue(adapter.get(entry.getKey()).remove(overload.getBody().toString()));
         }
+        assertEquals(List.of(compact("{this(world,server,TunnelBuildSettings.from(ConfigService.get()));}")),
+                adapter.remove("<init>").stream().map(ConstructionBudgetWiringTest::compact).toList(),
+                "兼容入口应在适配器创建时冻结隧道参数");
         var expected=Map.ofEntries(
             Map.entry("seaLevel",List.of("{return server.getSeaLevel();}")),
             Map.entry("height",List.of("{return world.getHeight(type,x,z);}")),
             Map.entry("buoy",List.of("{BuoyBuilder.placeBuoy(world,middle,sea,random,cfg);}")),
             Map.entry("templateBridge",List.of("{return BridgeSegmentPlannerNew.processSegment(world,chunk,data,line,seg,middle,prev,deck,landing);}")),
             Map.entry("proceduralBridge",List.of("{return BridgeSegmentPlanner.processSegment(world,data,seg,middle,prev,next,width,actual,index,random,cfg,ranges,station,context,line);}")),
-            Map.entry("tunnel",List.of("{RoadTunnelBuilder.processSegment(world,data,seg,index,centers,profile,junction,consumer);}")),
+            Map.entry("tunnel",List.of("{RoadTunnelBuilder.processSegment(world,new RoadTunnelBuilder.SegmentRequest(data,seg,index,centers,profile,junction,null,tunnelSettings),consumer);}")),
             Map.entry("terrain",List.of("{return RoadConstructionSafety.terrainHeight(world,x,z);}")),
             Map.entry("grade",List.of("{return SegmentPaver.planGrade(world,seg,index,centers,profile,tunnel,crossing);}")),
             Map.entry("pave",List.of("{return SegmentPaver.paveSegment(world,new SegmentPaver.PaveRequest(data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,false,false,null));}","{return SegmentPaver.paveSegment(world,new SegmentPaver.PaveRequest(data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,portal,tunnelPavement,null));}")),
@@ -109,7 +115,7 @@ class ConstructionBudgetWiringTest {
         }
     }
     @Test void chunkWorldAdapterRetainsFrozenTransactionOperations() throws Exception {
-        // 行为测试只替换端口；再对冻结旧入口核对边界正文，防止真实适配器成为空壳。
+        // 冻结样本来自新版中间提交，逐项核对沿用操作，并单独检查本轮有意调整的边界。
         var frozen=parsedMethods(Path.of("src/test/resources/construction/chunk-transaction-5b399d5.java.txt"));
         var old=frozen.get("placeChunk").stream().filter(m->m.getParameters().size()==6).toList();
         assertEquals(1,old.size());
@@ -151,16 +157,16 @@ class ConstructionBudgetWiringTest {
         same.accept("resetRefusals","{for(RefusalAccumulator refusal:refusals.values()){"
                 +"refusal.stations().values().removeIf((reason)->!mustRemainUnbuilt(reason));}"
                 +"refusals.values().removeIf((refusal)->refusal.stations().isEmpty());}");
-        same.accept("decorate","{"+statements.get(14)+"}");
+        same.accept("decorate","{DecorationExecutor.tryPlaceDecorations(decorations,currentChunk);}");
         same.accept("commitCompleted","{for(long roadFingerprint : completedRoads){"
                 +"markCurrentConstruction(roadFingerprint,()->RoadConstructionLedger.markComplete(server,currentChunk,roadFingerprint));}}");
         assertTrue(compact(live.get("markCurrentConstruction").getFirst()).contains(
                 compact("if(!RoadShardStorage.commitConstruction(server,roadFingerprint,constructionVersions.get(roadFingerprint),mark))"
                         +"throw new RoadChunkPlan.Deferred();")));
-        String notify="if(!completedRoads.isEmpty()&&incompleteRoads.isEmpty())net.shiroha233.roadweaver.api.outgoing.WorldgenPreviewApi.completed(server,currentChunk.x,currentChunk.z);";
+        String notify="if(!completedRoads.isEmpty())net.shiroha233.roadweaver.api.outgoing.WorldgenPreviewApi.completed(server,currentChunk.x,currentChunk.z);";
         // 结案行为有意改变：只有该路的拒建才能停止重试，且施工返回值仍表示真实落块。
         var finish = compact(live.get("finish").getFirst());
-        assertTrue(finish.contains(compact(notify)));
+        assertFalse(finish.contains("WorldgenPreviewApi.completed("));
         // 结案须受写盘结果与本道路是否完成约束。拒建分类由正式回填的落块测试验收。
         assertTrue(finish.contains(compact("if(!refusalWriteFailed&&!refusals.isEmpty())")));
         assertTrue(finish.contains(compact("incompleteRoads.contains(roadFingerprint)")));
@@ -168,7 +174,10 @@ class ConstructionBudgetWiringTest {
                 +"()->RoadConstructionLedger.markAbandoned(server,currentChunk,roadFingerprint));")));
         assertTrue(finish.endsWith(compact("return !completedRoads.isEmpty();}")));
         assertFalse(finish.contains("RoadConstructionLedger.markComplete("));
-        same.accept("release",original.getFinallyBlock().toString());
+        var release = compact(live.get("release").getFirst());
+        assertTrue(release.contains(compact(notify)), "后续片段延后时也须刷新已落块的道路");
+        assertTrue(release.contains(compact("finally { HugeTreeReservation.releaseChunk(server,currentChunk); }")),
+                "刷新通知异常仍须释放本块树木预留");
     }
     @Test void realChunkEntryUsesPhaseObservedTransaction() throws Exception {
         // 计时组件行为测试不能替代真实入口；同时守住世界入口和事务包装两段接线。

@@ -33,7 +33,6 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.DryRoadCutFinalizer;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
-import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathlogic.validation.DryRoadCutStampSafety;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
@@ -49,18 +48,20 @@ final class EarlyTunnelProfileRecovery {
 
     static RoadProfileRecovery.Profile solve(Road owner, List<RoadSegmentPlacement> segments, ServerLevel level,
             TerrainSamplingCache cache, PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams,
-            boolean steep, PavementMode mode, RoadData template, boolean automatic) {
+            boolean steep, PavementMode mode, RoadData template, boolean automatic,
+            PathSpanExtractor.ReuseCache spanExtractionCache) {
         var context = new Context(owner, level, cache, terrain, streams, steep, mode, template);
         long started = System.nanoTime();
-        var spans = PathSpanExtractor.extractSpans(segments, level, cache, terrain, streams, owner.routeBridgeMinWaterDepth());
+        var spans = PathSpanExtractor.extractSpans(segments, level, cache, terrain, streams,
+                owner.routeBridgeMinWaterDepth(), spanExtractionCache);
         long elapsed = System.nanoTime() - started;
         DetailedRoadGenerationStats.recordSpanExtraction(elapsed);
         var timing = DetailedRoadGenerationStats.routeTiming();
         if (timing != null) timing.addSpanExtraction(elapsed);
         Road.LOGGER.info("【路线跨度提取阶段结果】 RoadWeaver route stage=span_extraction connection={}->{} spans={} {}",
                 owner.connection.from(), owner.connection.to(), spans.size(), RoadSpanProfileOps.summarizeSpans(spans));
-        // 旧流程直接携带物理桥段调坡；去桥试算只服务于显式 DP 的断面候选比较。
-        boolean previewBridges = ProfileSolverMode.fromProperty() == ProfileSolverMode.DP;
+        // 所有求坡模式都先比较水下穿行，再按实际覆土保留地上跨越。
+        boolean previewBridges = true;
         Supplier<RoadProfileRecovery.Profile> initial = () -> finish(context, segments, spans, UnaryOperator.identity(), previewBridges);
         if (!automatic) return initial.get();
         var raw = data(template, segments, spans, segments.stream().map(station -> station.middlePos().getY()).toList());
@@ -172,15 +173,15 @@ final class EarlyTunnelProfileRecovery {
             List<RoadSpan> selected, UnaryOperator<List<RoadSpan>> filter, boolean previewBridges) {
         var owner = context.owner();
         var spans = selected;
-        if (previewBridges && spans.stream().anyMatch(span -> span.type() == SpanType.BRIDGE)) {
+        if (previewBridges && spans.stream().anyMatch(EarlyTunnelProfileRecovery::isWaterCrossing)) {
             try {
-                var shortSpans = spans.stream().filter(span -> span.type() != SpanType.BRIDGE).toList();
+                var shortSpans = spans.stream().filter(span -> !isWaterCrossing(span)).toList();
                 var preview = owner.computeTargetY(context.level(), segments, new ArrayList<>(shortSpans), context.cache(),
                         context.terrain(), owner.genConfig, context.streams(), false, filter);
                 var tunnels = filter.apply(PathSpanExtractor.refineTunnelSpans(shortSpans, segments, preview, context.level(), context.cache()));
                 var retained = new ArrayList<>(shortSpans);
                 retained.addAll(SpanConflictResolver.retainVerticallyRelevantCrossings(spans.stream()
-                        .filter(span -> span.type() == SpanType.BRIDGE).toList(), tunnels, segments, preview,
+                        .filter(EarlyTunnelProfileRecovery::isWaterCrossing).toList(), tunnels, segments, preview,
                         context.level(), context.cache(), context.terrain(), context.streams(),
                         owner.genConfig.tunnelClearHeight(), owner.routeBridgeMinWaterDepth()));
                 spans = retained;
@@ -210,6 +211,11 @@ final class EarlyTunnelProfileRecovery {
         if (canonical != finished) Road.LOGGER.info("【定稿高程消除同列路层端点歧义】 [ROAD-PROFILE-UNIT] stage=profile stations={}",
                 canonical.segments().size());
         return canonical;
+    }
+
+    private static boolean isWaterCrossing(RoadSpan span) {
+        return span.type() == SpanType.BRIDGE || span.type() == SpanType.ROAD_CROSSING
+                || span.type() == SpanType.CULVERT;
     }
 
     private static List<Integer> compute(Context context, List<RoadSegmentPlacement> segments, List<RoadSpan> spans,

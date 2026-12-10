@@ -44,29 +44,13 @@ public final class RouteWorldEditor {
     /** 射线选中距离上限。 */
     private static final double SELECT_MAX_DISTANCE = 96.0;
 
-    /** 选中容差角（视线与目标方向的夹角余弦阈值；越大越宽松）。 */
+    /** 选中容差角（视线与目标方向的夹角余弦阈值；越大越严格）。 */
     private static final double SELECT_COS_THRESHOLD = 0.985;
 
     /** 方向键挪点的步长（格）。按住 Shift 加速。 */
     private static final float MOVE_STEP = 1.0F;
 
-    /**
-     * 每 tick 最多执行几次按键动作（防止连按过快）。
-     *
-     * <p>⚠️ 2026-11-15 核对：**全仓零引用**，这条保护**实际不存在**。
-     * 声明在这里，但 `tick(Minecraft)` 里没有任何「计数达上限就丢弃」的逻辑。
-     * 保留是因为它记录了原始设计意图；<b>不要以为连按已经被限流</b>。
-     * 真要加需要先定「按什么计数」（物理按键次数 / 生效动作次数）并真机验证手感。</p>
-     */
-    @SuppressWarnings("unused")
-
-    // 选中状态**只存在会话里**（审计 P3-4）。本类不再自己维护一份，
-    // 避免两处不同步。所有读取都走 sel()。
-
-    // 第一版这里有 prevTab / prevDelete / ... 六个「上一 tick 按键状态」字段，
-    // 用于自己做边沿检测（避免按住狂触发）。
-    // 改用真正的 KeyMapping 后，原版已经在维护按下/重复状态，
-    // consumeClick() 本身就保证「按一次只算一次」—— 这些字段全部删除。
+    // 选中项由会话统一持有，动作键使用 KeyMapping 消费点击。
 
     /**
      * 世界内编辑自己的撤销栈。
@@ -121,7 +105,7 @@ public final class RouteWorldEditor {
      *
      * <p>每帧都跑，保证高亮跟随视线；计算量是「点数 × 一次点积」，可以忽略。</p>
      *
-     * <h2>★ 审计 P3-4：选中状态只存一份</h2>
+     * <h2>选中状态只存一份</h2>
      * 原来这里同时维护两个字段：本类的 static {@code selected} 与
      * {@code RouteEditorSession.selectedPointIndex}。两处都写、任何一处漏写
      * 就会不同步（HUD 显示 A、实际操作 B）。
@@ -229,7 +213,7 @@ public final class RouteWorldEditor {
         // 而滚轮被吞掉后玩家连快捷栏都切不了 —— 世界内体验会明显被破坏。
         boolean editing = RouteKeys.isEditModifierHeld();
         if (!editing) {
-            // ★ 审计 R3-P1-1：必须把一次性动作键**消费掉**，不能只是 return。
+            // 必须把一次性动作键**消费掉**，不能只是 return。
             //
             // 原实现只做「不进入编辑逻辑」，假设「不消费 = 交给原版」。
             // 但原版对这些键的处理是**另一条路**（KeyMapping.click 早已把
@@ -330,7 +314,7 @@ public final class RouteWorldEditor {
             }
         }
 
-        // ── 施工：**3D 世界内不提供**（用户 2026-09-25 明确）──
+        // ── 施工：**3D 世界内不提供**──
         //
         // 用户原话：「3d世界里只允许进行编辑。施工由 2D 地图那个控制。」
         //
@@ -354,7 +338,7 @@ public final class RouteWorldEditor {
     /**
      * 丢弃所有累积的「一次性动作键」点击。
      *
-     * <h2>为什么必须存在（审计 R3-P1-1）</h2>
+     * <h2>为什么必须存在</h2>
      * 见 {@link #tick(Minecraft)} 里 Ctrl 闸处的详细字节码说明。
      * 简言之：{@code KeyMapping} 的 {@code clickCount} 只在
      * {@code Minecraft.setScreen} 时被 {@code releaseAll()} 清空，
@@ -378,7 +362,7 @@ public final class RouteWorldEditor {
         consume(RouteKeys.UNDO);
         consume(RouteKeys.CONFIRM_BUILD);
         consume(RouteKeys.TOGGLE_PREVIEW);
-        // ★ 2026-09-25：HUD 开关也要 drain（否则攒到进编辑模式时集中触发）
+        // HUD 开关也要 drain（否则攒到进编辑模式时集中触发）
         consume(RouteKeys.TOGGLE_HUD);
         // ★ UX-11：中止预加载键同样要 drain（理由同上）
         consume(RouteKeys.ABORT_PRELOAD);

@@ -302,7 +302,7 @@ public final class PathMetricsOps {
         }
         if (curved != null && connection != null
                 && protection.gapCount().applyAsInt(curved) > 0) {
-            // 0.8.316：平滑（Catmull-Rom）会把已经绕开建筑的折线推进建筑里——真机
+            // 平滑（Catmull-Rom）会把已经绕开建筑的折线推进建筑里——真机
             // 平滑可能将已避开的折线推回建筑，须比较未平滑候选。
             // 旧代码在这里直接保留带缺口的平滑路径，连"不做平滑的直线版本"都没算过。
             // 这里补算一次未平滑版本：只要它的保护缺口更少就换用它（缺口 = 路面被建筑
@@ -313,7 +313,7 @@ public final class PathMetricsOps {
                 if (unsmoothed != null && unsmoothed.size() >= 3) {
                     int unsmoothedGaps = protection.gapCount().applyAsInt(unsmoothed);
                     if (unsmoothedGaps < curvedGaps) {
-                        // 0.8.324：未平滑版是原始 A* 走廊，可能明显更长、更折。真机
+                        // 未平滑版是原始 A* 走廊，可能明显更长、更折。真机
                         // 20260909 16.15 存档 (288,-256)->(880,208)：缺口 5->0，但站点
                         // 从 1217 涨到 2067（+70%），8 次局部 splice 的成果全被丢弃，
                         // 路面上留下 61 处来回折角。只有长度增幅不超过阈值才换用它。
@@ -359,7 +359,7 @@ public final class PathMetricsOps {
         return null;
     }
 
-    /** 0.8.316：平滑路径出现保护缺口时，是否先试未平滑版本并择优。 */
+    /** 平滑路径出现保护缺口时，是否先试未平滑版本并择优。 */
     public static boolean preferUnsmoothedOnProtectionGap() {
         try {
             return ConfigService.get().planning().preferUnsmoothedOnProtectionGap();
@@ -374,7 +374,7 @@ public final class PathMetricsOps {
     }
 
     /**
-     * 0.8.421：搜索外扩上限跟随「主连边长度上限」配置（默认 2048，与出厂常量一致）。
+     * 搜索外扩上限跟随「主连边长度上限」配置（默认 2048，与出厂常量一致）。
      * 读不到配置（离线/测试环境）时回落到常量，不抛异常。
      */
     public static int configuredPlanMaxEdgeLenBlocks() {

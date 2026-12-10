@@ -265,7 +265,7 @@ public final class PathFinalizeOps {
         // 局部绕行使用用户所选精度；首轮半径搜索会准备当前路径快照。
 
         List<BlockPos> working = List.copyOf(path);
-        // 0.8.340：长度闸门的基准 —— 进入修复那一刻的原长。后续每一轮都用它比对，
+        // 长度闸门的基准 —— 进入修复那一刻的原长。后续每一轮都用它比对，
         // 避免「以上一轮绕行结果为基准」导致闸门本身也被逐级放大而失效。
         final int detourBaselineStations = Math.max(1, working.size());
         try {

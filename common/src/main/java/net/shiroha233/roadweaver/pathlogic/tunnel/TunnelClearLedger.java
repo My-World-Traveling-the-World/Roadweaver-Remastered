@@ -8,7 +8,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 0.9.065：[TUNNEL-CLEAR] 每段（span）一行的清空台账。
+ * [TUNNEL-CLEAR] 每段（span）一行的清空台账。
  *
  * <p>要回答的问题只有一个：隧道 span 的<b>洞身站</b>到底有没有走「向上清空」那条路。三个计数：</p>
  * <ul>

@@ -28,12 +28,12 @@ import org.slf4j.LoggerFactory;
 
 /** 清理道路净空时检查上方落块，避免挖开后落块重新堵路。 */
 public final class AboveColumnClearer {
-    /** 0.9.005：保底强行净空时被强清的受保护方块要留日志，但带上限避免刷屏。 */
+    /** 按配置清理受保护凸起时限制日志数量，避免每格重复刷屏。 */
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final java.util.concurrent.atomic.AtomicInteger FORCED_CLEAR_LOGGED =
             new java.util.concurrent.atomic.AtomicInteger();
     private static final int MAX_FORCED_CLEAR_LOGS = 64;
-    /** 0.9.005：桥段凸起削平的最大削除高度（格），防止在山体里削成通天井。 */
+    /** 桥段凸起削平的最大高度，限制向山体上方扩挖。 */
     private static final int MAX_BUMP_CUT = 12;
     public static final int MAX_FALLING_SCAN = 128;
     static final int MAX_SURFACE_CLUTTER_SCAN = 16;
@@ -71,7 +71,7 @@ public final class AboveColumnClearer {
 
     public static void clearAboveColumn(WorldGenLevel world, BlockPos surfacePos, ModConfig cfg) {
         boolean tunnel = cfg != null && cfg.tunnelEnabled();
-        // 0.9.005：地表路面也按「隧道净空」取 max —— 玩家在路面和桥面之间不该一会儿顶头一会儿不顶。
+        // 地表路面也按「隧道净空」取 max —— 玩家在路面和桥面之间不该一会儿顶头一会儿不顶。
         int defaultClear = cfg != null
                 ? Math.max(cfg.roadClearHeight(), cfg.tunnelClearHeight())
                 : 3;
@@ -79,7 +79,7 @@ public final class AboveColumnClearer {
                 ? Math.max(2, Math.min(16, cfg.tunnelClearHeight()))
                 : Math.max(1, Math.min(16, defaultClear));
         clearAboveColumn(world, surfacePos, cfg, null, maxH);
-        // 0.9.005-A：地表段「凸起削平」—— 台地/小突起比净空高时，净空清不透（10 格台地只能清 5 格），
+        // 地表段「凸起削平」—— 台地/小突起比净空高时，净空清不透（10 格台地只能清 5 格），
         // 会在两侧留下断头路。这里把高于路面的那一段直接削到与路面齐平（留 0 格），上限 MAX_BUMP_CUT。
         // 隧道不走这里：RoadTunnelBuilder 只用 checkAboveColumnExact / stabilizeFallingCap，
         // 从不调用本重载，所以不会把隧道打穿成天窗。
@@ -87,7 +87,7 @@ public final class AboveColumnClearer {
     }
 
     /**
-     * 0.9.005-A：把某一列「高于给定高度」的地形整段削平（只向上削，绝不向下挖）。
+     * 把某一列「高于给定高度」的地形整段削平（只向上削，绝不向下挖）。
      * {@code groundTop <= surfaceY} 时循环不执行 ⇒ 平地/水面/谷底完全不受影响。
      *
      * @return 实际削掉的方块数
@@ -95,7 +95,7 @@ public final class AboveColumnClearer {
     private static int flattenBumpsAboveSurface(WorldGenLevel world, BlockPos surfacePos,
                                                 ModConfig cfg, String tag) {
         if (world == null || surfacePos == null) return 0;
-        // 0.9.005-A 安全闸门（用户明确要求：宁可留着突起不削，也不能削出山谷）
+        // 凸起削平受独立配置控制。
         if (!bumpCutEnabled(cfg)) return 0;
         if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
                 net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.CLEAR,
@@ -103,7 +103,7 @@ public final class AboveColumnClearer {
         int maxCut = bumpCutMaxBlocks(cfg);
         if (maxCut <= 0) return 0;
         boolean allowProtected = cfg != null && cfg.roadAppearance().forcedClearProtected();
-        // 0.9.005-C（方案 C）：只用非 _WG 的 MOTION_BLOCKING_NO_LEAVES。
+        // 只用非 _WG 的 MOTION_BLOCKING_NO_LEAVES。
         // ① 正确性：_WG 是 worldgen 专用"粗"高度图，它在 TOP_LAYER_MODIFICATION 阶段是否已随
         //    setBlock 刷新，无法在本仓内取证；MOTION_BLOCKING_NO_LEAVES 从 FEATURES 起就随每次
         //    setBlock 更新，是"当前时刻"的高度图 ⇒ 不依赖未验证的假设。
@@ -150,29 +150,17 @@ public final class AboveColumnClearer {
         return cleared;
     }
 
-    /** 0.9.005-A：凸起削平三个旋钮（读配置失败时退回安全默认：开、12 格、0.5）。 */
+    /** 缺少配置时使用既有默认值，正常配置由对应分组提供。 */
     private static boolean bumpCutEnabled(ModConfig cfg) {
-        try {
-            return cfg == null || cfg.roadAppearance().bumpCutEnabled();
-        } catch (Throwable ignored) {
-            return true;
-        }
+        return cfg == null || cfg.roadAppearance().bumpCutEnabled();
     }
 
     private static int bumpCutMaxBlocks(ModConfig cfg) {
-        try {
-            return cfg == null ? MAX_BUMP_CUT : Math.max(0, Math.min(24, cfg.roadAppearance().bumpCutMaxBlocks()));
-        } catch (Throwable ignored) {
-            return MAX_BUMP_CUT;
-        }
+        return cfg == null ? MAX_BUMP_CUT : Math.max(0, Math.min(24, cfg.roadAppearance().bumpCutMaxBlocks()));
     }
 
     private static double bumpCutMaxColumnRatio(ModConfig cfg) {
-        try {
-            return cfg == null ? 0.5D : Math.max(0.0D, Math.min(1.0D, cfg.roadAppearance().bumpCutMaxColumnRatio()));
-        } catch (Throwable ignored) {
-            return 0.5D;
-        }
+        return cfg == null ? 0.5D : Math.max(0.0D, Math.min(1.0D, cfg.roadAppearance().bumpCutMaxColumnRatio()));
     }
 
     public static void clearAboveColumn(WorldGenLevel world, BlockPos surfacePos, ModConfig cfg,
@@ -186,7 +174,7 @@ public final class AboveColumnClearer {
     }
 
     /**
-     * 0.9.005-C：与 6 参版本相同，但可显式要求「凸起削平」。
+     * 与 6 参版本相同，但可显式要求「凸起削平」。
      *
      * <p>为什么要参数化：这个重载同时被 <b>地表铺路</b>（{@code RoadBlockPlacer}，需要削平台地）
      * 和 <b>桥面</b>（{@code BridgeBuilder}，桥段自己已经做过凸起削平）调用。桥那段再削一次既
@@ -206,7 +194,7 @@ public final class AboveColumnClearer {
     }
 
     /**
-     * 0.9.065：一列净空的「可清范围」契约。
+     * 一列净空的「可清范围」契约。
      *
      * @param topDy           允许清到 {@code surfacePos.above(topDy)}（含）；0..topDy 才是净空本身
      * @param clearsAboveBore 是否允许<b>越过净空顶部</b>继续向上清（凸起削平 / 落方块封顶 /
@@ -220,7 +208,7 @@ public final class AboveColumnClearer {
     }
 
     /**
-     * 0.9.065：净空可清范围的唯一判定点。{@code tunnelBody=true} ⇒ 只清洞身净空、禁止任何
+     * 净空可清范围的唯一判定点。{@code tunnelBody=true} ⇒ 只清洞身净空、禁止任何
      * 越过洞顶的动作；否则与 0.9.064 完全一致（普通路段 / 洞口明挖段）。
      *
      * @param requestedHeight 请求净空（格），夹到 [1,16]
@@ -231,7 +219,7 @@ public final class AboveColumnClearer {
     }
 
     /**
-     * 0.9.065：隧道<b>洞身段</b>专用 —— 只清洞身净空 {@code [surfacePos, surfacePos + clearHeight)}，
+     * 隧道<b>洞身段</b>专用 —— 只清洞身净空 {@code [surfacePos, surfacePos + clearHeight)}，
      * 一格都不向上多清。
      *
      * <p>为什么必须和地表路径分开：洞身站的岩体本身就是顶。7 参
@@ -272,7 +260,7 @@ public final class AboveColumnClearer {
     }
 
     /**
-     * 0.9.005：桥面净空高度（格）。{@code bridge.clearHeight} 为 0 时跟随
+     * 桥面净空高度（格）。{@code bridge.clearHeight} 为 0 时跟随
      * {@code roadAppearance.tunnelClearHeight}（默认 5），夹到 [1,16]。
      */
     public static int bridgeHeadroom(ModConfig cfg) {
@@ -294,8 +282,7 @@ public final class AboveColumnClearer {
     /** 关闭额外整坡仍需清理必需净空，否则桥头可能铺成却无法走过。 */
     public static boolean clearTemplateBridgeHeadroom(WorldGenLevel world, List<BlockPos> surfaceColumns,
                                                        RoadData road, ModConfig cfg) {
-        return clearBridgeHeadroom(world, surfaceColumns, road, bridgeHeadroom(cfg),
-                cfg.roadAppearance().forcedClearProtected());
+        return clearBridgeHeadroom(world, surfaceColumns, road, bridgeHeadroom(cfg), bumpCutEnabled(cfg));
     }
 
     /**
@@ -387,7 +374,7 @@ public final class AboveColumnClearer {
             BlockPos position = surfacePos.above(i);
             if (!world.getBlockState(position).isAir() && isProtected(world, position, road)
                     && !allowedExistingBlock.test(position)) {
-                // 0.9.027：把「挡住净空的那个方块」带进 reason。
+                // 把「挡住净空的那个方块」带进 reason。
                 // 起因是 N-10：整局只有 2 站报 protected-headroom，但日志只给坐标不给方块 id，
                 // 于是「这洞是石头堵的还是别的 mod 的结构挡的」只能靠猜。
                 // 这里用 `protected-headroom:<blockId>`，让隧道的 PROTECTED_GAP 行直接多出一段可 grep 的方块名。

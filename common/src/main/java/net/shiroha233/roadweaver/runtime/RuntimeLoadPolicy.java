@@ -72,19 +72,7 @@ public final class RuntimeLoadPolicy {
     private static volatile PauseReason cached = PauseReason.NONE;
     private static volatile PauseReason cachedCoordinator = PauseReason.NONE;
 
-    /**
-     * 0.8.344：RoadWeaver 地图界面是否打开。
-     *
-     * <p>真机取证（20260911 19:58~20:23）：游玩活跃态 GPU 粗采样连续占满 GPU 达 25 分钟
-     * （{@code nvidia-smi} 显示 utilization 持续 100%，活跃态记录 148 条），
-     * 期间玩家按 H 打开地图会**明显卡顿** —— 因为地图要渲染 Xaero 地形，
-     * 而粗采样正把 GPU 占满，两者抢同一块 GPU。仅靠"提交间隔"（默认 1500ms）挡不住：
-     * 一个 187 万样本的区域要分约 100 批，即使每批间隔 1.5 秒，也有约 150 秒持续占用。</p>
-     *
-     * <p>因此本版新增"地图优先"闸：地图打开时暂停 GPU 粗采样（转 CPU 或等待），
-     * 让地图渲染独享 GPU；关闭地图立即恢复。由 {@code performance.pauseCoarseGpuWhileMapOpen}
-     * 控制（默认开启）。</p>
-     */
+    /** 地图打开时按配置让出粗采样 GPU，减少与 Diorama 地形底图渲染争用。 */
     private static volatile boolean mapScreenOpen = false;
 
     /**
@@ -117,7 +105,7 @@ public final class RuntimeLoadPolicy {
     }
 
     /**
-     * 0.8.348：界面让路闸是否生效 —— 地图**或**任意 GUI 打开。
+     * 界面让路闸是否生效 —— 地图**或**任意 GUI 打开。
      *
      * <p>**刻意排除开局生成与 Chunky 独占期**：这两个阶段客户端同样会持有界面
      * （加载界面 / 预生成覆盖层），若一并暂停会把预生成拖慢，违背"别的时候打满打满没事"
@@ -137,7 +125,7 @@ public final class RuntimeLoadPolicy {
     }
 
     /**
-     * 当前暂停原因（★ 2026-09-26 公开，供「手绘施工优先」按**原因**豁免）。
+     * 当前暂停原因。
      *
      * <h2>为什么把它公开</h2>
      * WorkBuddy 复查（W-2）指出：0.8.397 的优先模式**一刀切地推翻了暂停语义**，
@@ -164,7 +152,7 @@ public final class RuntimeLoadPolicy {
     }
 
     /**
-     * 暂停原因的外部可见分类（★ 2026-09-26）。
+     * 暂停原因的外部可见分类。
      *
      * <p>与内部 {@code PauseReason} 一一对应，但作为**稳定契约**对外，
      * 让配置层可以按名字指定"豁免哪些原因"而不依赖内部枚举。</p>
@@ -196,12 +184,12 @@ public final class RuntimeLoadPolicy {
         return chunkyPreflightActive || chunkyExclusiveActive || CHUNKY_ACTIVE.invoke();
     }
 
-    /** 四态 · CHUNKY_RUNNING:Chunky 正式生成中(非 preflight 预热)。 */
+    /** 五态 · CHUNKY_RUNNING:Chunky 正式生成中(非 preflight 预热)。 */
     public static boolean isChunkyRunning() {
         return !chunkyPreflightActive && (chunkyExclusiveActive || CHUNKY_ACTIVE.invoke());
     }
 
-    /** 四态生命周期,供采样后端选择、线程预算与日志归因。 */
+    /** 五态生命周期,供采样后端选择、线程预算与日志归因。 */
     public enum RuntimePhase {
         /** 开局预热:一切开满,不受游玩限制。 */
         STARTUP,
@@ -224,7 +212,7 @@ public final class RuntimeLoadPolicy {
                 : RuntimePhase.GAMEPLAY_IDLE;
     }
 
-    /** 四态 · GAMEPLAY_IDLE:普通游玩且玩家长时间静止(不在开局/Chunky)。 */
+    /** 五态 · GAMEPLAY_IDLE:普通游玩且玩家长时间静止(不在开局/Chunky)。 */
     public static boolean isGameplayIdle() {
         return currentPhase() == RuntimePhase.GAMEPLAY_IDLE;
     }
@@ -237,7 +225,7 @@ public final class RuntimeLoadPolicy {
     }
 
     /**
-     * 四态 · GAMEPLAY_IDLE 节流闸:一条道路完成后,下一次低优先级区域规划
+     * 五态 · GAMEPLAY_IDLE 节流闸:一条道路完成后,下一次低优先级区域规划
      * 必须至少间隔 {@code runtimeRoadCompletionMinIntervalMs}。非挂机态直接放行;
      * 阈值为 0 表示不限。调用方在闸关闭时应保持待命(不丢弃、不推进)。
      */
@@ -516,8 +504,8 @@ public final class RuntimeLoadPolicy {
      *   ≥ 88%          → 最多 1（保命档：只留最低限度前进，避免完全停摆）
      * </pre>
      *
-     * <p>为什么用「降速」而不是「直接停」：直接停会让 Chunky 永远等不到 READY
-     * （它要求整批 68 个 region 就绪），变成另一种死锁。降到 1 是「慢但仍在推进」。</p>
+     * <p>预检仍有待处理区域时至少保留一个供给通道，避免堆压力策略把活动队列的
+     * 并发压到零。预检没有待处理区域时由调用方直接返回，不申请通道。</p>
      *
      * <p>堆信息取不到时返回上限常量（不干预）—— 宁可不管，也不能因为读不到
      * 内存就误把规划压死。</p>
@@ -567,7 +555,7 @@ public final class RuntimeLoadPolicy {
             gameplayStreamsTarget = -1;
             return;
         }
-        // 四态 · GAMEPLAY_ACTIVE 的河流辅助线程三态:压力(HyperSpeed/交互)
+        // 五态 · GAMEPLAY_ACTIVE 的河流辅助线程三态:压力(HyperSpeed/交互)
         // → 1;移动 → 2;静止挂机 → 0(交外部 Streams 控制)。
         int target;
         String reason;
@@ -620,7 +608,7 @@ public final class RuntimeLoadPolicy {
     private static void awaitRuntimePermit(java.util.function.BooleanSupplier cancelled,
                                            ThreadPoolManager.TaskRole originRole) {
         PauseReason current = pauseReason();
-        // 0.8.360：地图读取（MAP_READ）豁免「界面让路」暂停。
+        // 地图读取（MAP_READ）豁免「界面让路」暂停。
         // 打开地图界面本身就会让 isScreenPauseActive() 为真，若不豁免，
         // 界面要读的 12 个瓦片会被自己触发的暂停永久挡住（实测卡在 0/12 三分钟）。
         // 只放行 PLAYER_INTERACTION；Chunky / 跑动 / 系统压力等仍照常让路。
@@ -667,7 +655,7 @@ public final class RuntimeLoadPolicy {
         long now = System.nanoTime();
         long refresh = NEXT_REFRESH.get();
         if (now >= refresh && NEXT_REFRESH.compareAndSet(refresh, now + REFRESH_NANOS)) {
-            // 0.8.349：界面打开也算前台压力。0.8.348 只让 GPU 粗采样让路，
+            // 界面打开也算前台压力。0.8.348 只让 GPU 粗采样让路，
             // CPU 侧后台 worker（结构解析 / 粗采样 CPU 兜底 / 回填）仍照跑 ——
             // 真机实测开背包后仍有 4s 卡顿，且日志显示那时 GPU 已是 active=0，
             // 说明残留压力来自 CPU 侧。这里补上，让 CPU worker 也在界面期间停手。
@@ -679,6 +667,8 @@ public final class RuntimeLoadPolicy {
                     ? PauseReason.PLAYER_TRAVEL
                     : isScreenPauseActive()
                     ? PauseReason.PLAYER_INTERACTION
+                    : AUXILIARY_PAUSE.invoke()
+                    ? PauseReason.SYSTEM_PRESSURE
                     : PauseReason.NONE;
             if (observed != PauseReason.NONE) {
                 RECOVERY_UNTIL.set(now + RECOVERY_NANOS);
@@ -696,24 +686,7 @@ public final class RuntimeLoadPolicy {
             int currentLanes) {
         if (pendingRegions <= 0) return 0;
         if (chunkyPreflightActive) {
-            // ★ 0.8.401：预热期**自决**，不再咨询 chunky-autogen。
-            //
-            // 【为什么删掉 ROAD_COORDINATOR_LANES 咨询】
-            // 它的 recommendedRoadPlanningLanes 无条件把 critical/pressured 映射为 1，
-            // 且**完全不引用 roadReadinessPreflightActive**：
-
-            // 而预热期「有压力」是必然的（全体满负荷干活），于是
-
-            // ⇒ 派发循环每 tick 只推 1 个 region ⇒ 3190 个 region 永远做不完。
-            // 真机日志印证：ready 每次都只涨 1~5 个，queued 长期钉在 511。
-            //
-            // 【为什么这是安全的】
-            // 1) 预热期 Chunky 自己 active=false、不生成区块，不存在「抢空生成 worker」
-            //    的对象（那正是 0.8.372 的事故场景，发生在**正式生成期**）；
-            // 2) 上限仍取 8（不是 maxRuntimeRoadThreads 的无限制），
-            //    符合 0.8.372 的教训「不要开满」；
-            // 3) heapPressureLaneCap 保留 —— 删掉压力咨询后，它是预热期唯一的
-            //    内存保险丝；堆正常时返回 MAX_VALUE（不构成限速）。
+            // 预检独立采用至多八通道，堆压力可继续收缩，已有供给不阻挡剩余区域。
             int lanes = Math.max(1, Math.min(heapPressureLaneCap(), 8));
             logPreflightLanesOnce(pendingRegions, lanes);
             return lanes;
@@ -732,16 +705,11 @@ public final class RuntimeLoadPolicy {
     }
 
     public static void setStreamsSupplyThreads(int threads) {
+        if (threads <= 0) gameplayStreamsTarget = -1;
         STREAMS_SUPPLY_THREADS.invoke(Math.max(0, threads));
     }
 
-    /**
-     * 预热期 lane 决策日志（★ 0.8.401，限频：每 5 秒最多一条）。
-     *
-     * <p>加这条的直接原因：本次排查中 <b>完全看不到</b> lane 是怎么算出来的 ——
-     * 只能从 chunky-autogen 的 QoS 行间接推断，导致三方分析出现分歧。
-     * 现在把「预热自决」的输入与输出明确打出来。</p>
-     */
+    /** 每五秒汇总一次预检通道预算与堆占用。 */
     private static final AtomicLong NEXT_PREFLIGHT_LANES_LOG = new AtomicLong();
     private static final long PREFLIGHT_LANES_LOG_NANOS = TimeUnit.SECONDS.toNanos(5);
 

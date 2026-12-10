@@ -25,7 +25,8 @@ import java.util.zip.InflaterInputStream;
 public final class CoarseTerrainTileFileStorage {
     private CoarseTerrainTileFileStorage() {}
 
-    private static final int PAYLOAD_MAGIC = 0x52575432;
+    private static final int LEGACY_PAYLOAD_MAGIC = 0x52575432;
+    private static final int PAYLOAD_MAGIC = 0x52575433;
     private static final String CATEGORY = "terrain";
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
 
@@ -91,8 +92,8 @@ public final class CoarseTerrainTileFileStorage {
                 .resolve(key.tileZ() + ".bin");
     }
 
-    private static byte[] encode(CoarseTerrainTile tile) throws IOException {
-        ByteArrayOutputStream raw = new ByteArrayOutputStream(tile.sampleCount() * 9 + 32);
+    static byte[] encode(CoarseTerrainTile tile) throws IOException {
+        ByteArrayOutputStream raw = new ByteArrayOutputStream(tile.sampleCount() * 5 + 32);
         try (DataOutputStream out = new DataOutputStream(new DeflaterOutputStream(raw))) {
             out.writeInt(PAYLOAD_MAGIC);
             out.writeInt(tile.sampleWidth());
@@ -101,15 +102,14 @@ public final class CoarseTerrainTileFileStorage {
             for (short value : tile.heights()) out.writeShort(value);
             for (short value : tile.oceanFloors()) out.writeShort(value);
             out.write(tile.flags());
-            for (int value : tile.terrainArgb()) out.writeInt(value);
         }
         return raw.toByteArray();
     }
 
-    private static CoarseTerrainTile decode(CoarseTerrainTileKey key, byte[] data) {
+    static CoarseTerrainTile decode(CoarseTerrainTileKey key, byte[] data) {
         try (DataInputStream in = new DataInputStream(new InflaterInputStream(new ByteArrayInputStream(data)))) {
             int magic = in.readInt();
-            if (magic != PAYLOAD_MAGIC) return null;
+            if (magic != PAYLOAD_MAGIC && magic != LEGACY_PAYLOAD_MAGIC) return null;
             int sampleWidth = in.readInt();
             int sampleHeight = in.readInt();
             int seaLevel = in.readInt();
@@ -119,12 +119,12 @@ public final class CoarseTerrainTileFileStorage {
             short[] heights = new short[expected];
             short[] oceanFloors = new short[expected];
             byte[] flags = new byte[expected];
-            int[] terrainArgb = new int[expected];
             for (int i = 0; i < expected; i++) heights[i] = in.readShort();
             for (int i = 0; i < expected; i++) oceanFloors[i] = in.readShort();
             in.readFully(flags);
-            for (int i = 0; i < expected; i++) terrainArgb[i] = in.readInt();
-            return new CoarseTerrainTile(key, seaLevel, sampleWidth, sampleHeight, heights, oceanFloors, flags, terrainArgb);
+            // 旧版尾部颜色无渲染消费方，完整跳过以继续检测截断损坏。
+            if (magic == LEGACY_PAYLOAD_MAGIC) in.skipNBytes((long) expected * Integer.BYTES);
+            return new CoarseTerrainTile(key, seaLevel, sampleWidth, sampleHeight, heights, oceanFloors, flags);
         } catch (IOException | RuntimeException e) {
             return null;
         }

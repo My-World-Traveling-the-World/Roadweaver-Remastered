@@ -66,7 +66,7 @@ final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
             LinkedHashMap<StructureConnection, List<BlockPos>> paths = new LinkedHashMap<>();
             var firstPass = new LinkedHashMap<StructureConnection, RawPathSearch.Draft>();
             final AccurateTerrainRegion finalRegion = region;
-            // 0.9.057：① 第一遍。本适配器本来就是串行的（精度来自 GPU 全区域精采，
+            // ① 第一遍。本适配器本来就是串行的（精度来自 GPU 全区域精采，
             // 并行度不在这里动），所以第一遍保持逐条算完只收路径 —— 不再像 0.9.056 那样
             // 把前面的路的中心线累积成优惠走廊（那样会引入「谁先算完谁影响后面」的顺序依赖）。
             for (StructureConnection connection : request.connections()) {

@@ -35,4 +35,30 @@ class RouteStorageQueueTest {
         assertTrue(RouteStorage.enqueueSnapshot(file, List.of(route), access).get(5, TimeUnit.SECONDS));
         assertEquals(route, RouteStorage.loadFromFile(file, access).get(route.id()));
     }
+    @Test void leavingWorldFlushesTheLatestQueuedSnapshot() throws Exception {
+        Path file = directory.resolve("routes.json");
+        var latest = PlayerRoute.create("离开世界前的草稿");
+        var queued = RouteStorage.enqueueSnapshot(file, List.of(latest), new RouteStorage.FileAccess());
+        RouteStorage.flushQueuedWrites();
+        assertTrue(queued.isDone());
+        assertTrue(queued.join());
+        assertEquals(latest, RouteStorage.loadFromFile(file, new RouteStorage.FileAccess()).get(latest.id()));
+    }
+
+    @Test void brokenUtf8IsQuarantinedAndAllowsTheNextSave() throws Exception {
+        Path file = directory.resolve("routes.json");
+        byte[] broken = {(byte) 0xc3, 0x28};
+        Files.write(file, broken);
+        var access = new RouteStorage.FileAccess();
+        assertTrue(RouteStorage.loadFromFile(file, access).isEmpty());
+        assertFalse(Files.exists(file));
+        try (var files = Files.list(directory)) {
+            var quarantined = files.filter(path -> path.getFileName().toString().startsWith("routes.json.corrupt-"))
+                    .findFirst().orElseThrow();
+            assertArrayEquals(broken, Files.readAllBytes(quarantined));
+        }
+        var latest = PlayerRoute.create("恢复后的草稿");
+        assertTrue(RouteStorage.enqueueSnapshot(file, List.of(latest), access).get(5, TimeUnit.SECONDS));
+    }
+
 }

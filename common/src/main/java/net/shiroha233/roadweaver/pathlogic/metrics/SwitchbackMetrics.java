@@ -1,4 +1,4 @@
-/* 文件职责：盘山路专用度量（0.9.061，纯几何、只读、无世界访问）。 */
+/* 文件职责：盘山路专用度量。 */
 package net.shiroha233.roadweaver.pathlogic.metrics;
 
 import net.minecraft.core.BlockPos;

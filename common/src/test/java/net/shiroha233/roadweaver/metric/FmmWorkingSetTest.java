@@ -31,7 +31,14 @@ class FmmWorkingSetTest {
         for (int i = 0; i < 3; i++) {
             int sx = x0 + (2 + i) * step, sz = z0 + 3 * step;
             assertSameField(expected.solve(sx, sz), actual.solve(sx, sz));
-            assertSameField(expected.solve(sx, sz, targetX, targetZ), actual.solve(sx, sz, targetX, targetZ));
+            var expectedTarget = expected.solve(sx, sz, targetX, targetZ);
+            var actualTarget = actual.solve(sx, sz, targetX, targetZ);
+            assertEquals(expectedTarget.reachable(targetX, targetZ), actualTarget.reachable(targetX, targetZ));
+            assertEquals(expectedTarget.reachable(targetX, targetZ),
+                    !expectedTarget.pathTo(targetX, targetZ).isEmpty());
+            assertEquals(actualTarget.reachable(targetX, targetZ),
+                    !actualTarget.pathTo(targetX, targetZ).isEmpty());
+            assertSameField(expectedTarget, actualTarget);
             int[] xs = {sx, targetX, targetX, targetX + step / 3, x0 - 10};
             int[] zs = {sz, targetZ, targetZ, targetZ + step / 3, z0 - 10};
             assertSameField(expected.solveReachingAll(sx, sz, xs, zs), actual.solveReachingAll(sx, sz, xs, zs));
@@ -294,10 +301,30 @@ class FmmWorkingSetTest {
         for (int iz = 0; iz < expected.depth(); iz++) for (int ix = 0; ix < expected.width(); ix++) {
             int x = expected.minX() + ix * expected.step(), z = expected.minZ() + iz * expected.step();
             assertEquals(Double.doubleToLongBits(expected.at(x, z)), Double.doubleToLongBits(actual.at(x, z)), x + ":" + z);
-            var a = expected.pathTo(x, z); var b = actual.pathTo(x, z);
-            assertEquals(a.size(), b.size(), x + ":" + z);
-            for (int i = 0; i < a.size(); i++) assertArrayEquals(a.get(i), b.get(i));
+            assertPathMatchesField(expected, x, z);
+            assertPathMatchesField(actual, x, z);
         }
         assertEquals(expected.reachable(expected.minX(), expected.minZ()), actual.reachable(actual.minX(), actual.minZ()));
+    }
+
+    private static void assertPathMatchesField(ArrivalTimeField field, int targetX, int targetZ) {
+        var path = field.pathTo(targetX, targetZ);
+        if (path.isEmpty()) return;
+        if (!field.reachable(targetX, targetZ)) {
+            fail("不可达目标不得有回溯路径");
+        }
+        assertEquals(0.0, field.at(path.getFirst()[0], path.getFirst()[1]));
+        int targetGridX = field.minX() + Math.clamp(Math.round(((long) targetX - field.minX()) / (float) field.step()),
+                0, field.width() - 1) * field.step();
+        int targetGridZ = field.minZ() + Math.clamp(Math.round(((long) targetZ - field.minZ()) / (float) field.step()),
+                0, field.depth() - 1) * field.step();
+        assertArrayEquals(new int[]{targetGridX, targetGridZ}, path.getLast());
+        double cost = 0.0;
+        for (int i = 1; i < path.size(); i++) {
+            int[] from = path.get(i - 1), to = path.get(i);
+            cost += field.metric().edgeCost(from[0], from[1], to[0], to[1]);
+        }
+        assertEquals(field.at(targetX, targetZ), cost,
+                1e-9 * Math.max(1.0, field.at(targetX, targetZ)), "回溯路径必须重建该目标的最短代价");
     }
 }

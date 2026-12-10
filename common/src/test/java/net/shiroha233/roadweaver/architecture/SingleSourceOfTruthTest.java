@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -57,7 +56,6 @@ public final class SingleSourceOfTruthTest {
             // PathFeature:406 每区块都调一次 BridgeRangeCalculator.compute，而它遍历整条中心线；
             // 这是「施工期自己再判一次」的典型，S2 要把它挪出施工路径。
             {"BridgeRangeCalculator.compute(", "BridgeRangeCalculator.java", "桥范围计算"},
-            {"promoteRuntimeBridges(", "RoadConstructionSafety.java", "运行期桥提升"},
             {"SegmentPaver.planGrade(", "SegmentPaver.java", "施工期坡度重插值"},
     };
 
@@ -99,7 +97,7 @@ public final class SingleSourceOfTruthTest {
 
     @Test
     void 重算热点只许减少不许新增() throws IOException {
-        Assumptions.assumeTrue(repoRoot != null, "找不到源码根，跳过");
+        org.junit.jupiter.api.Assertions.assertTrue(repoRoot != null, "未找到源码根，无法执行守卫");
 
         Path baseline = baselineFile();
         assertTrue(Files.isRegularFile(baseline), "缺重算热点基线: " + baseline);
@@ -155,19 +153,12 @@ public final class SingleSourceOfTruthTest {
      * <ul>
      *   <li>{@code BridgeRangeCalculator.compute(} —— <b>已迁出</b>，改走 {@code BuildFrame}
      *       （内容指纹缓存，每条路算一次）；</li>
-     *   <li>{@code promoteRuntimeBridges(} —— <b>仍在，且应当保留</b>。2026-11-13 复核
-     *       了它的真实成本，推翻了本文早先的判断：它并不是「每区块重扫全路」——
-     *       内部有 {@code inWindow(processingChunk, pos)} 只探测**当前区块附近**的站，
-     *       并把已探结果增量累积进 {@code RUNTIME_BRIDGES}（按路线身份去重）。
-     *       所以它是 O(窗口) 的增量探测，不是 O(路线×区块)。
-     *       它的存在理由是信息差：没有 Streams 时，规划期无法预知某些水体会在
-     *       区块生成时才出现；它是「别把半边河床填平」的安全网，不是技术债；</li>
      *   <li>{@code SegmentPaver.planGrade(} —— 仍在，属于 S3 切默认后才能移除的那批。</li>
      * </ul>
      */
     @Test
     void 施工热路径不许直接重算全路() throws IOException {
-        Assumptions.assumeTrue(repoRoot != null, "找不到源码根，跳过");
+        org.junit.jupiter.api.Assertions.assertTrue(repoRoot != null, "未找到源码根，无法执行守卫");
         Path feature = srcRoot.resolve("net/shiroha233/roadweaver/worldgen/road/PathFeature.java");
         assertTrue(Files.isRegularFile(feature), "找不到施工热路径文件：" + feature);
         String src = Files.readString(feature, StandardCharsets.UTF_8);

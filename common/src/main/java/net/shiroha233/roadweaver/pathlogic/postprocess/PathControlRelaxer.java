@@ -45,11 +45,11 @@ final class PathControlRelaxer {
     static final double RELAX_BRIDGE_HEAD_MAX_DISPLACEMENT = 1.0D;
 
     /**
-     * 桥头"引道带"的站数半径（0.9.027 / V-4 甲）。
+     * 桥头"引道带"的站数半径。
      *
      * <p>0.9.025 把全局上限 2.0 提到 3.0 时，桥段冻结、桥头 ±2/±3 仍是 1.0，但**4 站以外**
      * 的引道一下多挪了 1 格 —— 真机上就是桥头接缝处路面明显错位（V-4）。现在按距离分三档：
-     * ±2/±3 = 1.0、±4..±8 = 2.0（0.9.025 之前的值）、更远 = 3.0。
+     * ±2/±3 = 1.0、±4..±8 = 2.0、更远 = 3.0。
      */
     static final int RELAX_BRIDGE_APPROACH_STATIONS = 8;
 
@@ -57,7 +57,7 @@ final class PathControlRelaxer {
     static final double RELAX_BRIDGE_APPROACH_MAX_DISPLACEMENT = 2.0D;
 
     /**
-     * 0.9.067（C2）：急弯冻结阈值（度）。发卡弯顶点 / 90° 直角弯的转向角超过它就
+     * 急弯冻结阈值（度）。发卡弯顶点 / 90° 直角弯的转向角超过它就
      * 完全不参与 1-2-1 平滑 —— 否则会把弯心磨圆（盘山路的回头线被当成抖动拉直）。
      * 缓弯照常平滑。纯几何，与桥掩码正交。
      */
@@ -114,7 +114,7 @@ final class PathControlRelaxer {
                     smoothedX = (int) Math.round(originX[i] + dx * scale);
                     smoothedZ = (int) Math.round(originZ[i] + dz * scale);
                 }
-                // 0.9.019（O-05）：上面的 Math.round 每个轴都可能多走 0.5 格，
+                // 上面的 Math.round 每个轴都可能多走 0.5 格，
                 // 于是取整后的实际位移可以超出 cap（实测 2.24 / 1.24 格，而 cap 是
                 // 2.0 / 1.0）。这里把 cap 变成**严格不变量**：超了就沿位移较大的
                 // 那个轴一次退回一格，最多退 2 步就必进界（每步减少 ≥0.5 格）。
@@ -148,7 +148,7 @@ final class PathControlRelaxer {
     }
 
     /**
-     * 0.9.067（C2）：三点转向角（度）。0=直行、180=完全折返。
+     * 三点转向角（度）。0=直行、180=完全折返。
      * 纯几何，无世界访问；三点共线或相邻点重合时返回 0（不判急弯）。
      */
     static double turningAngleDeg(int ax, int az, int bx, int bz, int cx, int cz) {
@@ -177,7 +177,7 @@ final class PathControlRelaxer {
                 || isBridgeAt(bridgeMask, index - 3) || isBridgeAt(bridgeMask, index + 3)) {
             return RELAX_BRIDGE_HEAD_MAX_DISPLACEMENT;
         }
-        // V-4 甲（0.9.027）：桥头 ±4..±8 站的引道回到 0.9.025 之前的 2.0。
+        // V-4 甲：桥头 ±4..±8 站的引道回到 0.9.025 之前的 2.0。
         for (int d = 4; d <= RELAX_BRIDGE_APPROACH_STATIONS; d++) {
             if (isBridgeAt(bridgeMask, index - d) || isBridgeAt(bridgeMask, index + d)) {
                 return RELAX_BRIDGE_APPROACH_MAX_DISPLACEMENT;

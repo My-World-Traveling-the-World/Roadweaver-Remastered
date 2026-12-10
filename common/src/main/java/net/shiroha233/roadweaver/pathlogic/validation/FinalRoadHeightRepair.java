@@ -3,21 +3,24 @@ package net.shiroha233.roadweaver.pathlogic.validation;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.function.ToIntFunction;
+import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 
 /** 高度不足以接通固定站时保留原候选，由调用方继续选线或回退。 */
 final class FinalRoadHeightRepair {
     private FinalRoadHeightRepair() {}
 
-    static RoadData repair(RoadData road) {
+    static RoadData repair(RoadData road, ToIntFunction<BlockPos> terrainHeight) {
         var validation = RoadDataValidator.validateFinalRoad(road);
-        if (!"invalid-height-step".equals(validation.reason())
-                && !"height-step-over-hard-limit".equals(validation.reason())) return road;
+        if (!RoadDataValidator.isRepairableHeightStep(validation)) return road;
 
         int size = road.targetY().size();
         boolean[] fixed = new boolean[size];
@@ -26,13 +29,18 @@ final class FinalRoadHeightRepair {
         fixed[size - 1] = true;
         var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         var indices = RoadSpanStationIndex.firstMatch(centers);
-        for (var span : road.spans()) {
-            Integer first = indices.find(span.start());
-            Integer last = indices.find(span.end());
-            if (first == null || last == null) return road;
-            int from = Math.min(first, last), to = Math.max(first, last) + 1;
-            Arrays.fill(fixed, from, to, true);
-            if (span.type() == SpanType.PROTECTED_GAP) Arrays.fill(gaps, from, to, true);
+        try {
+            for (var span : road.spans()) {
+                Integer first = indices.find(span.start());
+                Integer last = indices.find(span.end());
+                if (first == null || last == null) return road;
+                int from = Math.min(first, last), to = Math.max(first, last) + 1;
+                Arrays.fill(fixed, from, to, true);
+                if (span.type() == SpanType.PROTECTED_GAP) Arrays.fill(gaps, from, to, true);
+            }
+        } catch (ProfileConflict.Rejected ambiguousSpan) {
+            // 折返端点无法唯一定位时交回选线恢复，不能冒用另一条路腿的固定高程。
+            return road;
         }
 
         int minimum = road.targetY().stream().mapToInt(Integer::intValue).min().orElseThrow();
@@ -52,10 +60,19 @@ final class FinalRoadHeightRepair {
                 preferred[i] = road.targetY().get(station);
                 lower[i] = fixed[station] ? preferred[i] : minimum;
                 upper[i] = fixed[station] ? preferred[i] : maximum;
+                if (!fixed[station] && terrainHeight != null) {
+                    // 中心点可能已改写为规划高程，挖填边界必须来自独立地形样本。
+                    int terrainY = terrainHeight.applyAsInt(centers.get(station));
+                    lower[i] = Math.max(lower[i], terrainY - RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH);
+                    upper[i] = Math.min(upper[i], terrainY + RoadConstructionSafety.MAX_LOCAL_CENTER_GRADE_DEPTH);
+                }
             }
             var repaired = ProfileFeasibility.project(preferred, lower, upper, RoadConstants.MAX_HEIGHT_STEP, -1);
             // 固定两端确需少量两格过渡时，线性分配最少跳变，仍由终验限制例外总数。
             int[] profile = repaired.orElseGet(() -> straightProfile(preferred));
+            for (int i = 0; i < length; i++) {
+                if (profile[i] < lower[i] || profile[i] > upper[i]) return road;
+            }
             for (int i = 0; i < length; i++) heights.set(start + i, profile[i]);
             from = to + 1;
         }
@@ -66,6 +83,8 @@ final class FinalRoadHeightRepair {
     }
 
     private static int[] straightProfile(int[] preferred) {
+        // 单站没有可插值的间隔，保留原值交回上下界检查。
+        if (preferred.length == 1) return preferred.clone();
         var profile = new int[preferred.length];
         long rise = (long) preferred[preferred.length - 1] - preferred[0];
         for (int i = 0; i < profile.length; i++) {

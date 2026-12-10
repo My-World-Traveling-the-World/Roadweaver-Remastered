@@ -11,7 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 跨路桥「共享跨越」的**规划后一次性检查处理**（0.9.029 / R-03）。
+ * 跨路桥「共享跨越」的**规划后一次性检查处理**。
  *
  * <p>量化近桥候选，供核对粗规划共桥的效果。实际共桥由施工端确认，
  * 因为空间距离与航向无法证明次路能从两岸走上同一块甲板。</p>
@@ -26,7 +26,7 @@ public final class BridgeShareService {
             new java.util.concurrent.atomic.AtomicLong();
 
     /**
-     * 0.9.036：端点精确匹配失败时，允许按「同 XZ 且 ΔY ≤ 该值」兜底认回站索引。
+     * 端点精确匹配失败时，允许按「同 XZ 且 ΔY ≤ 该值」兜底认回站索引。
      *
      * <p><b>为什么需要</b>：0.9.034 真机（存档 `202611090942`）初始那批只有 4 条路，
      * 其中 `(32,-64)->(-624,-944)` 的桥 `(205,65,-165)→(270,65,-175)` 与
@@ -49,7 +49,7 @@ public final class BridgeShareService {
      * @param roads                  参与本次合并的路数
      * @param bridges                收集到的 BRIDGE span 数（&lt; 2 会直接返回）
      * @param spanEndpointsMissing   span 端点在该路站序列里**怎么都找不到**的次数（被丢弃）
-     * @param spanEndpointsRecovered 精确匹配失败、但被「同 XZ + ΔY ≤ 4」兜底认回的次数（0.9.036）
+     * @param spanEndpointsRecovered 精确匹配失败、但被「同 XZ + ΔY ≤ 4」兜底认回的次数
      */
     public record Stats(int roads, int bridges, int spanEndpointsMissing, int spanEndpointsRecovered,
                         int candidates) {}
@@ -124,7 +124,7 @@ public final class BridgeShareService {
                 if (span == null || span.type() != SpanType.BRIDGE) continue;
                 int from = stationIndexOf(stations, span.start());
                 int to = stationIndexOf(stations, span.end());
-                // 0.9.036：精确匹配失败时走「同 XZ + ΔY ≤ 4 且同 XZ 只有唯一站」的收紧兜底。
+                // 精确匹配失败时走「同 XZ + ΔY ≤ 4 且同 XZ 只有唯一站」的收紧兜底。
                 boolean recovered = false;
                 if (from < 0) {
                     from = stationIndexNearXz(stations, span.start());
@@ -164,7 +164,7 @@ public final class BridgeShareService {
     }
 
     /**
-     * 0.9.036：诊断——端点连兜底都认不回来时，打前 3 例的实参，供离线判定。
+     * 诊断——端点连兜底都认不回来时，打前 3 例的实参，供离线判定。
      * 只打 3 例，其余交给计数。
      */
     private static void logMissingEndpoint(RoadData road, int spanIndex, RoadSpan span,

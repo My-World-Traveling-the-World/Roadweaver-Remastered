@@ -42,7 +42,7 @@ public final class BridgeSegmentPlannerNew {
     /** 诊断模板桥新增支撑列数量，不以计数决定建造行为。 */
     private static final java.util.concurrent.atomic.AtomicLong PIERS_PLACED =
             new java.util.concurrent.atomic.AtomicLong();
-    /** 0.9.033：陆侧桥口靠桥身映射补出甲板的次数（O-14「陆侧桥口缺甲板」的取证计数）。 */
+    /** 陆侧桥口靠桥身映射补出甲板的次数（O-14「陆侧桥口缺甲板」的取证计数）。 */
     private static final java.util.concurrent.atomic.AtomicLong LANDING_MOUTHS_FILLED =
             new java.util.concurrent.atomic.AtomicLong();
 
@@ -334,7 +334,7 @@ public final class BridgeSegmentPlannerNew {
             BlockState existing = access.getBlockState(lightPos);
             if (existing.isAir() || !existing.getFluidState().isEmpty()) continue;
             if (existing.is(Blocks.SEA_LANTERN)) continue;
-            // O-14（0.9.027）：「海晶灯抢栏杆」。
+            // O-14：「海晶灯抢栏杆」。
             // 这一格是**桥面中心列**上的模板体素，可能是桥板（整格实心），也可能是栏杆/栅栏/墙。
             // 原来只判「非空气且非流体」就把整块换成海晶灯 —— 撞上栏杆时等于把栏杆挖掉一段。
             // 栏杆类方块的碰撞体不是整格，用碰撞体是否填满整格来区分：只允许替换桥板。
@@ -545,7 +545,7 @@ public final class BridgeSegmentPlannerNew {
         // 模板桥台的桥面层可能为空；水上段延用桥身到桥口，由独立桥墩承担下方支撑。
 
         //
-        // 0.9.033：同一件事在**陆侧**桥口也是缺口，只是被「邻接 chunk 不拥有该站就 continue」
+        // 同一件事在**陆侧**桥口也是缺口，只是被「邻接 chunk 不拥有该站就 continue」
         // 藏住了（见 processSegment 里的说明）。所以 clampColumnToBody 现在有两个来源：
         // 水上桥口，以及陆侧桥口第一次拿不到甲板时的重试。
         double bodyLow = bridge.getStartLength();

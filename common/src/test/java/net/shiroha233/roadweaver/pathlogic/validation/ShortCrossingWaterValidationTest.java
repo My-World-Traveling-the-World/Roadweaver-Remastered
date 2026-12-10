@@ -93,12 +93,12 @@ final class ShortCrossingWaterValidationTest {
         var road = new RoadData(3, 0, List.of(), List.of(), placements, List.of(tunnel),
                 centers.stream().map(BlockPos::getY).toList(), 1, 2);
         FinalRoadWaterValidator.ColumnSource probe = (x, z) -> x == 0 && z == 0
-                ? FinalRoadWaterValidator.WaterColumn.wet(48, 45, "test") : FinalRoadWaterValidator.WaterColumn.dry();
+                ? FinalRoadWaterValidator.WaterColumn.wet(48, 47, "test") : FinalRoadWaterValidator.WaterColumn.dry();
         assertTrue(FinalRoadWaterValidator.validate(road, 3, probe).safe(),
                 "下层洞身在河床以下，上层路面本身高于水面");
         // 抬高水面后，只有上层路应拒绝，不能借到下层隧道的保护标签。
         var flooded = FinalRoadWaterValidator.validate(road, 3, (x, z) -> x == 0 && z == 0
-                ? FinalRoadWaterValidator.WaterColumn.wet(51, 45, "test") : FinalRoadWaterValidator.WaterColumn.dry());
+                ? FinalRoadWaterValidator.WaterColumn.wet(51, 47, "test") : FinalRoadWaterValidator.WaterColumn.dry());
         assertFalse(flooded.safe());
         assertEquals(centers.size() - 1, flooded.collision().segmentIndex());
         assertNull(flooded.collision().activeSpan());
@@ -151,6 +151,44 @@ final class ShortCrossingWaterValidationTest {
             var road = new RoadData(3, 0, List.of(), List.of(), placements, List.of(invalid),
                     Collections.nCopies(centers.size(), 70), 1, 2);
             assertEquals("invalid-span-endpoint", RoadDataValidator.validateFinalRoad(road).reason());
+        }
+    }
+
+    @Test void bridgeBelowRiverBedRequiresATunnelEvenBeforeChunksAreLoaded() {
+        var centers = IntStream.range(0, 7).mapToObj(i -> new BlockPos(i, 30, 0)).toList();
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var bridge = new RoadSpan(centers.get(1), centers.get(5), SpanType.BRIDGE);
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(bridge),
+                java.util.Collections.nCopies(7, 30), 1, 2);
+        assertFalse(FinalRoadWaterValidator.validate(road, 3, (x, z) ->
+                FinalRoadWaterValidator.WaterColumn.wet(63, 50, "terrain_heightmap")).safe());
+    }
+
+    @Test void generatedWaterDecksAndFinalValidationUseTheSameClearance() {
+        for (var type : List.of(SpanType.BRIDGE, SpanType.ROAD_CROSSING, SpanType.CULVERT)) {
+            for (int clearance : new int[]{1, 4}) {
+                int required = 64 + (type == SpanType.BRIDGE ? clearance : 2);
+                var centers = IntStream.range(0, 80).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+                var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+                var base = new RoadData(3, 0, List.of(), List.of(), segments, List.of(),
+                        Collections.nCopies(80, 64), 1, 2);
+                var probe = (net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Probe) (x, z) -> x >= 30 && x <= 48
+                        ? net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water.wet(64, 63)
+                        : net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water.dry();
+                var generated = type == SpanType.CULVERT
+                        ? net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.cross(base, 20, 2, probe).road()
+                        : net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.crossObserved(base,
+                                type == SpanType.BRIDGE ? 12 : 30, 1, 8, clearance, probe).road();
+                assertEquals(required, generated.targetY().get(39));
+                var columns = (FinalRoadWaterValidator.ColumnSource) (x, z) -> x >= 30 && x <= 48
+                        ? FinalRoadWaterValidator.WaterColumn.wet(64, 63, FinalRoadWaterValidator.LOADED_SURFACE_WATER)
+                        : FinalRoadWaterValidator.WaterColumn.dry();
+                assertTrue(FinalRoadWaterValidator.validate(generated, 3, clearance, columns).safe());
+                var low = new java.util.ArrayList<>(generated.targetY());
+                low.set(39, required - 1);
+                var unsafe = new RoadData(3, 0, List.of(), List.of(), segments, generated.spans(), low, 1, 2);
+                assertFalse(FinalRoadWaterValidator.validate(unsafe, 3, clearance, columns).safe());
+            }
         }
     }
 

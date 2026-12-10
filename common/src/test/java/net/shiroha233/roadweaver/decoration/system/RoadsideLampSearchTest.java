@@ -25,7 +25,11 @@ final class RoadsideLampSearchTest {
                 getClass().getClassLoader(), new Class<?>[]{net.minecraft.world.level.WorldGenLevel.class},
                 (proxy, method, arguments) -> switch (method.getName()) {
                     case "getHeight" -> throw new AssertionError("规划灯座不能再次查询地表高度");
-                    case "getBlockState" -> net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+                    case "isOutsideBuildHeight" -> false;
+                    case "getLevel" -> null;
+                    case "getBlockState" -> ((BlockPos) arguments[0]).getY() < 90
+                            ? net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()
+                            : net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
                     case "setBlock" -> {
                         writes.put(((BlockPos) arguments[0]).immutable(),
                                 (net.minecraft.world.level.block.state.BlockState) arguments[1]);

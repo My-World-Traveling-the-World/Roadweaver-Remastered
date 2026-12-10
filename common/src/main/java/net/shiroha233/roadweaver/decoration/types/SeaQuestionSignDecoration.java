@@ -4,9 +4,7 @@ package net.shiroha233.roadweaver.decoration.types;
 import net.shiroha233.roadweaver.decoration.base.OrientedDecoration;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.WorldGenLevel;
 import net.shiroha233.roadweaver.core.model.WoodAssets;
@@ -33,17 +31,18 @@ public class SeaQuestionSignDecoration extends OrientedDecoration implements Bio
     @Override
     public void place() {
         if (wood == null) wood = DEFAULT_WOOD;
-        if (!placeAllowed()) return;
+        if (!isPlaceAllowedAt(getPos())) return;
 
         int rotation = getCardinalRotationFromVector(getOrthogonalVector(), isStart);
         DirectionProperties props = getDirectionProperties(rotation);
 
         BlockPos basePos = this.getPos();
         WorldGenLevel world = this.getWorld();
-        ensureFoundation(basePos, world);
 
         BlockPos signPos = basePos.above(2).relative(props.offsetDirection.getOpposite());
         int signRotation = (rotation + 8) % 16;
+        if (!canPlaceVolume(basePos, basePos.above(), basePos.above(2), basePos.above(3),
+                signPos, signPos.above()) || !prepareFoundation(wood.planks().defaultBlockState())) return;
         world.setBlock(signPos,
                 wood.hangingSign().defaultBlockState()
                         .setValue(BlockStateProperties.ROTATION_16, signRotation)
@@ -76,13 +75,4 @@ public class SeaQuestionSignDecoration extends OrientedDecoration implements Bio
         this.wood = assets;
     }
 
-    private void ensureFoundation(BlockPos basePos, WorldGenLevel world) {
-        BlockPos belowPos = basePos.below();
-        BlockState below = world.getBlockState(belowPos);
-        if (!below.isFaceSturdy(world, belowPos, Direction.UP)
-                || below.is(Blocks.WATER)
-                || below.is(Blocks.LAVA)) {
-            world.setBlock(belowPos, wood.planks().defaultBlockState(), 3);
-        }
-    }
 }

@@ -50,7 +50,7 @@ final class InitialBandSolveReuseTest {
                 ? HugeTreeReservationTest.mask(a, b, c, d, radius)
                 : HugeTreeReservationTest.mask(a, b, c, d, radius, tree.get()), structures::get);
         var config = new PathfindingCostConfig();
-        BlockPos farStart = START.offset(0, 0, 80), farEnd = END.offset(0, 0, 80);
+        BlockPos farStart = START.offset(0, 0, 176), farEnd = END.offset(0, 0, 176);
         var open = run(routes, false, first, solver, START, END, config);
         var other = run(routes, false, first, solver, farStart, farEnd, config);
         assertTrue(open.success() && other.success());
@@ -145,7 +145,7 @@ final class InitialBandSolveReuseTest {
         short[] heights = new short[n];
         Arrays.fill(heights, (short) 64);
         return new CoarseTerrainTile(key, 63, key.sampleWidth(), key.sampleHeight(),
-                heights, heights.clone(), new byte[n], new int[n]);
+                heights, heights.clone(), new byte[n]);
     }
 
     private static CoarseTerrainRegion region(CoarseTerrainTile tile, int left) {

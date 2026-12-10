@@ -6,7 +6,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import net.shiroha233.roadweaver.runtime.RoadLifecycle;
+import net.shiroha233.roadweaver.util.ComputeService;
 
 /** 每个服务端生命周期按需创建，停服取消等待并释放轮询线程。 */
 final class PrewarmPollScheduler {
@@ -16,7 +16,7 @@ final class PrewarmPollScheduler {
     private PrewarmPollScheduler() {}
 
     static synchronized void schedule(Runnable task, long delayMillis) {
-        if (RoadLifecycle.isStopping()) throw new java.util.concurrent.RejectedExecutionException("预热轮询正在停止");
+        if (ComputeService.isStopping()) throw new java.util.concurrent.RejectedExecutionException("预热轮询正在停止");
         if (executor == null) {
             executor = new ScheduledThreadPoolExecutor(1, work -> {
                 Thread thread = new Thread(work, "RW-PrewarmPoll");
@@ -31,7 +31,7 @@ final class PrewarmPollScheduler {
     static synchronized CompletableFuture<Void> track(CompletableFuture<Void> future) {
         PENDING.add(future);
         future.whenComplete((ignored, failure) -> PENDING.remove(future));
-        if (RoadLifecycle.isStopping()) future.cancel(false);
+        if (ComputeService.isStopping()) future.cancel(false);
         return future;
     }
 

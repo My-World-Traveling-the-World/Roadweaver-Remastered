@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.junction;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -84,7 +85,7 @@ public final class NetworkJunctionDependencies {
                 for (int neighbor : new int[]{i - 1, i + 1}) {
                     if (neighbor < 0 || neighbor >= mask.size() || mask.networkReuseAt(neighbor)
                             || mask.protectedGapAt(neighbor)) continue;
-                    int adjacent = branch.targetY().get(neighbor);
+                    int adjacent = stationHeight(branch, neighbor);
                     minimum = Math.max(minimum, adjacent - 1);
                     maximum = Math.min(maximum, adjacent + 1);
                 }
@@ -99,6 +100,65 @@ public final class NetworkJunctionDependencies {
             }
         }
         return true;
+    }
+
+    /** 原主路失去支撑时仍核对其它实际路面，同高供体可接替，上下层道路按高程区分。 */
+    public static List<RoadData> dependentsLosingSupport(RoadData before, RoadData after,
+                                                        Collection<RoadData> roads) {
+        var previous = surface(before);
+        var replacement = after == null ? Map.<Long, Set<Integer>>of() : surface(after);
+        var otherSurfaces = new java.util.IdentityHashMap<RoadData, Map<Long, Set<Integer>>>();
+        var affected = new ArrayList<RoadData>();
+        for (RoadData branch : roads) {
+            if (branch == before || branch == after) continue;
+            var mask = ConstructionSpanMasks.of(branch, 0);
+            boolean oldJunction = false, newJunction = false;
+            for (int i = 0; i <= mask.size(); i++) {
+                boolean junction = i < mask.size() && mask.junctionAt(i);
+                if (!junction) {
+                    if (oldJunction && !newJunction) { affected.add(branch); break; }
+                    oldJunction = newJunction = false;
+                }
+                if (i == mask.size() || mask.protectedGapAt(i)) continue;
+                boolean reuse = mask.networkReuseAt(i);
+                if (!junction && !reuse) continue;
+                boolean supportedBefore = matches(previous, branch, mask, i);
+                boolean supportedAfter = matches(replacement, branch, mask, i);
+                if (!supportedAfter) {
+                    for (RoadData other : roads) {
+                        if (other == before || other == after || other == branch) continue;
+                        if (matches(otherSurfaces.computeIfAbsent(other, NetworkJunctionDependencies::surface), branch, mask, i)) {
+                            supportedAfter = true;
+                            break;
+                        }
+                    }
+                }
+                if (reuse && supportedBefore && !supportedAfter) { affected.add(branch); break; }
+                if (junction) {
+                    oldJunction |= supportedBefore;
+                    newJunction |= supportedAfter;
+                }
+            }
+        }
+        return List.copyOf(affected);
+    }
+
+    private static boolean matches(Map<Long, Set<Integer>> surface, RoadData branch,
+                                   ConstructionSpanMasks.Masks mask, int index) {
+        var station = branch.roadSegmentList().get(index);
+        int height = stationHeight(branch, index), minimum = height - 1, maximum = height + 1;
+        if (mask.networkReuseAt(index)) {
+            for (int neighbor : new int[]{index - 1, index + 1}) {
+                if (neighbor < 0 || neighbor >= mask.size() || mask.networkReuseAt(neighbor)
+                        || mask.protectedGapAt(neighbor)) continue;
+                int adjacent = stationHeight(branch, neighbor);
+                minimum = Math.max(minimum, adjacent - 1);
+                maximum = Math.min(maximum, adjacent + 1);
+            }
+        }
+        if (matches(surface, station.middlePos(), minimum, maximum)) return true;
+        for (BlockPos point : station.positions()) if (matches(surface, point, minimum, maximum)) return true;
+        return false;
     }
 
     private static Map<Long, Set<Integer>> surface(RoadData donor) {
@@ -121,6 +181,11 @@ public final class NetworkJunctionDependencies {
         if (heights == null) return false;
         for (int height : heights) if (height >= minimum && height <= maximum) return true;
         return false;
+    }
+
+    private static int stationHeight(RoadData road, int index) {
+        return index < road.targetY().size() ? road.targetY().get(index)
+                : road.roadSegmentList().get(index).middlePos().getY();
     }
 
     private static long key(BlockPos point) {

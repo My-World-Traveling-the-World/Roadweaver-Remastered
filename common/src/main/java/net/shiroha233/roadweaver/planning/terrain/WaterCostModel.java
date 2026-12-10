@@ -144,8 +144,8 @@ final class WaterCostModel {
             if (!isWetColumn(entry.getValue())) continue;
             int x = (int) (entry.getKey() >> 32);
             int z = (int) (long) entry.getKey();
-            int gx = (x - bounds.minX()) / step;
-            int gz = (z - bounds.minZ()) / step;
+            int gx = Math.floorDiv(x - bounds.minX(), step);
+            int gz = Math.floorDiv(z - bounds.minZ(), step);
             if (gx < 0 || gz < 0 || gx >= gridW || gz >= gridH) continue;
             dist[gx + gz * gridW] = 0;
         }
@@ -175,8 +175,8 @@ final class WaterCostModel {
     /** 距离场网格步换算为格数，越界、未建场或不可达时返回最大整数以免附加代价。 */
     static int riverDistanceBlocks(int[] field, int gridW, Bounds bounds, int step, int x, int z) {
         if (field == null || gridW <= 0) return Integer.MAX_VALUE;
-        int gx = (x - bounds.minX()) / step;
-        int gz = (z - bounds.minZ()) / step;
+        int gx = Math.floorDiv(x - bounds.minX(), step);
+        int gz = Math.floorDiv(z - bounds.minZ(), step);
         if (gx < 0 || gz < 0 || gx >= gridW) return Integer.MAX_VALUE;
         int index = gx + gz * gridW;
         if (index < 0 || index >= field.length) return Integer.MAX_VALUE;

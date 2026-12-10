@@ -34,7 +34,8 @@ public abstract class CreateWorldScreenInitMixin extends Screen implements net.s
 
     @Override
     public RegistryAccess roadweaver$registries() {
-        return uiState == null ? null : uiState.getSettings().worldgenLoadContext();
+        WorldCreationContext settings = uiState == null ? null : uiState.getSettings();
+        return settings == null ? null : settings.worldgenLoadContext();
     }
 
     protected CreateWorldScreenInitMixin() {
@@ -57,7 +58,7 @@ public abstract class CreateWorldScreenInitMixin extends Screen implements net.s
                 try {
                     levelStemRegistry = registryAccess.registryOrThrow(Registries.LEVEL_STEM);
                 } catch (Exception missingLevelStem) {
-                    // 0.8.314：创建世界界面的 worldgenLoadContext 只有静态注册表，没有
+                    // 创建世界界面的 worldgenLoadContext 只有静态注册表，没有
                     // dimension（LEVEL_STEM）动态注册表。旧代码在这里转调
                     // StructureDiscoveryService.discoverFromRegistryAccess，而它同样
                     // registryOrThrow(LEVEL_STEM)，于是每局必抛

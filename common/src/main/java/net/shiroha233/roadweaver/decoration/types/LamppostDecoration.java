@@ -42,6 +42,9 @@ public class LamppostDecoration extends OrientedDecoration implements BiomeWoodA
                 return;
             }
             BlockPos basePos = this.getPos();
+            BlockPos lamp = basePos.above(5);
+            if (!canPlaceVolume(basePos, basePos.above(), basePos.above(2), basePos.above(3),
+                    basePos.above(4), lamp, lamp.above(), lamp.north(), lamp.south(), lamp.east(), lamp.west())) return;
             placeLampStructure(basePos, world);
         } catch (RuntimeException t) {
             net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);

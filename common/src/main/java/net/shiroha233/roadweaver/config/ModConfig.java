@@ -23,7 +23,7 @@ public final class ModConfig {
     private ClientConfig client = new ClientConfig();
 
     /**
-     * 0.8.345：返回一份**深拷贝快照**，供只读消费方使用。
+     * 返回一份**深拷贝快照**，供只读消费方使用。
      *
      * <p>背景：{@code ConfigService.get()} 返回的是**全局单例本身**。
      * 有些消费方（如 {@code RoadConstructionVolumePlanner.Context}）会对拿到的配置
@@ -148,7 +148,7 @@ public final class ModConfig {
         return bridge.mergeGap();
     }
 
-    /** 0.9.029 / R-03：跨路并行桥共享半径（格），0 关闭。 */
+    /** 跨路并行桥共享半径（格），0 关闭。 */
     public int bridgeShareRadius() {
         return bridge.shareRadius();
     }

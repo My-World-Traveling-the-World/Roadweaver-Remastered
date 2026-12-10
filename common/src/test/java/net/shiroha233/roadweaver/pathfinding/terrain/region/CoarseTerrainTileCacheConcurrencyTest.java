@@ -78,7 +78,7 @@ final class CoarseTerrainTileCacheConcurrencyTest {
     private static CoarseTerrainTile tile(CoarseTerrainTileKey key, short surface) {
         return new CoarseTerrainTile(key, 63, 1, 1,
                 new short[]{surface}, new short[]{(short) (surface - 4)},
-                new byte[]{0}, new int[]{0xFF205050});
+                new byte[]{0});
     }
 
     @Test

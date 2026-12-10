@@ -139,14 +139,16 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     }
 
     private static Map<Long, List<OwnedStructureBox>> indexBoxes(Set<OwnedStructureBox> boxes, int roadRadius) {
+        // 结构局修会查询十格前方净空，建桶须覆盖该实际查询半径。
+        int indexedRadius = Math.max(10, roadRadius);
         Map<Long, List<OwnedStructureBox>> mutable = new HashMap<>();
         for (OwnedStructureBox owned : boxes) {
             if (owned == null || owned.box() == null) continue;
             BoundingBox box = owned.box();
-            for (int cx = (box.minX() - roadRadius) >> 4;
-                 cx <= (box.maxX() + roadRadius) >> 4; cx++) {
-                for (int cz = (box.minZ() - roadRadius) >> 4;
-                     cz <= (box.maxZ() + roadRadius) >> 4; cz++) {
+            for (int cx = (box.minX() - indexedRadius) >> 4;
+                 cx <= (box.maxX() + indexedRadius) >> 4; cx++) {
+                for (int cz = (box.minZ() - indexedRadius) >> 4;
+                     cz <= (box.maxZ() + indexedRadius) >> 4; cz++) {
                     mutable.computeIfAbsent(ChunkPos.asLong(cx, cz), ignored -> new ArrayList<>()).add(owned);
                 }
             }

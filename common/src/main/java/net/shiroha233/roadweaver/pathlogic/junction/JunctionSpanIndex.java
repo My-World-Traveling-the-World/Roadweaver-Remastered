@@ -45,7 +45,7 @@ final class JunctionSpanIndex {
             if (start == null || end == null) continue;
             int from = Math.min(start, end);
             int to = Math.max(start, end);
-            if (span.type() == SpanType.BRIDGE || span.type() == SpanType.ROAD_CROSSING
+            if (span.type() == SpanType.BRIDGE || span.type() == SpanType.ROAD_CROSSING || span.type() == SpanType.CULVERT
                     || span.type() == SpanType.PROTECTED_GAP) {
                 // 桥和过水只封闭内部站，保留两侧稳定桥头供相邻道路接入。
                 // 保护缺口包含端点，显式隧道路口也不能覆盖这种硬保护。
@@ -73,7 +73,7 @@ final class JunctionSpanIndex {
         if (spans == null || spans.isEmpty()) return blocked;
         for (RoadSpan span : spans) {
             if (span == null || span.type() == SpanType.TUNNEL || span.type() == SpanType.TUNNEL_JUNCTION) continue;
-            if (span.type() != SpanType.BRIDGE && span.type() != SpanType.ROAD_CROSSING) continue;
+            if (span.type() != SpanType.BRIDGE && span.type() != SpanType.ROAD_CROSSING && span.type() != SpanType.CULVERT) continue;
             Integer start = index.get(CoordKeys.blockXz(span.start()));
             Integer end = index.get(CoordKeys.blockXz(span.end()));
             if (start == null || end == null) continue;
@@ -90,7 +90,7 @@ final class JunctionSpanIndex {
         if (spans == null || spans.isEmpty()) return special;
         for (RoadSpan span : spans) {
             if (span == null || (span.type() != SpanType.BRIDGE
-                    && span.type() != SpanType.ROAD_CROSSING && span.type() != SpanType.TUNNEL
+                    && span.type() != SpanType.ROAD_CROSSING && span.type() != SpanType.CULVERT && span.type() != SpanType.TUNNEL
                     && span.type() != SpanType.PROTECTED_GAP)) continue;
             Integer start = index.get(CoordKeys.blockXz(span.start()));
             Integer end = index.get(CoordKeys.blockXz(span.end()));

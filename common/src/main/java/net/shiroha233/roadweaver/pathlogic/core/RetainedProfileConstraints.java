@@ -7,7 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
-import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
 
 final class RetainedProfileConstraints {
     private RetainedProfileConstraints() {}
@@ -114,8 +114,9 @@ final class RetainedProfileConstraints {
             hard++;
         }
         if (hard == 0) return 0;
-        upper = ProfileFeasibility.upperEnvelope(upper, step, perTwo, wholeStepPairs);
-        inverseLower = ProfileFeasibility.upperEnvelope(inverseLower, step, perTwo, wholeStepPairs);
+        var slopes = new ProfileSlopeLimits(heights.length, step, perTwo, wholeStepPairs, nativeConstraints.gradeWindow());
+        upper = slopes.upperEnvelope(upper);
+        inverseLower = slopes.upperEnvelope(inverseLower);
         int released = 0;
         for (int i = 0; i < heights.length; i++) {
             if (!fixed[i] || !soft[i] || heights[i] <= upper[i] && heights[i] >= ~inverseLower[i]) continue;

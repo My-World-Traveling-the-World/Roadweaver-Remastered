@@ -43,7 +43,7 @@ final class FinalTunnelConstructionVolumesTest {
         assertFalse(FinalRoadWaterValidator.validate(road, 5,
                 (x, z) -> FinalRoadWaterValidator.WaterColumn.wet(72, 69, "simulation")).safe());
         assertTrue(FinalRoadWaterValidator.validate(road, 5,
-                (x, z) -> FinalRoadWaterValidator.WaterColumn.wet(72, 71, "simulation")).safe());
+                (x, z) -> FinalRoadWaterValidator.WaterColumn.wet(76, 73, "simulation")).safe());
     }
 
     @Test

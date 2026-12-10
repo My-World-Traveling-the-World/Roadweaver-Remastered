@@ -21,16 +21,21 @@ final class SpanState {
     private boolean lanternsPrepared;
 
     void prepareLanterns(RoadData road, List<BlockPos> centers, int[] profile, Span span) {
+        prepareLanterns(road, centers, profile, span, clearHeight());
+    }
+
+    void prepareLanterns(RoadData road, List<BlockPos> centers, int[] profile, Span span, int clearHeight) {
         if (lanternsPrepared) return;
         if (road == null || centers == null || profile == null || span == null
                 || road.roadSegmentList().size() != centers.size()) return;
         var planned = new HashSet<Long>();
         for (int index = span.start(); index <= span.end(); index++) {
-            if ((index - span.start()) % LANTERN_INTERVAL != 0
+            // 与落块器共用全路站序，跨度裁切后不重新起算挂灯间隔。
+            if (index % LANTERN_INTERVAL != 0
                     || isInSpan(road.spans(), centers, index, SpanType.TUNNEL_JUNCTION)) continue;
             PlannedSection section = plannedSection(road.roadSegmentList().get(index), index, centers, profile, span.start());
             if (section != null && section.lantern() != null) {
-                planned.add(section.lantern().above(clearHeight()).asLong());
+                planned.add(section.lantern().above(clearHeight).asLong());
             }
         }
         // 整段计算成功后发布，采样或几何失败不留下半份已准备状态。

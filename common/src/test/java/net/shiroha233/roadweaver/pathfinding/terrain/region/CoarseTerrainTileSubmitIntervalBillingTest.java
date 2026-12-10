@@ -97,7 +97,7 @@ final class CoarseTerrainTileSubmitIntervalBillingTest {
         var heights = new short[samples];
         java.util.Arrays.fill(heights, (short) height);
         return new CoarseTerrainTile(key, 63, key.sampleWidth(), key.sampleHeight(), heights,
-                heights, new byte[samples], new int[samples]);
+                heights, new byte[samples]);
     }
 
     @Test

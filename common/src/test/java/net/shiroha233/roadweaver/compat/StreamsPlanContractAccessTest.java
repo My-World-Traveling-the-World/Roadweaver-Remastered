@@ -87,9 +87,9 @@ class StreamsPlanContractAccessTest {
         assertTrue(sampling.sample(99, 0).isUnknown());
         assertFalse(sampling.sample(-4, -9).isUnknown());
         // 湖泊优先。湖泊查询失败之后仍能读取确定的河道；无确证时必须交还给地形判据。
-        assertEquals(new StreamsReflowingCompat.SurfaceWater(80, 79, true), sampling.confirmedSurfaceWater(-4, -9));
+        assertEquals(new StreamsReflowingCompat.SurfaceWater(81, 80, true), sampling.confirmedSurfaceWater(-4, -9));
         assertTrue(sampling.sampleLake(96, 0).isUnknown());
-        assertEquals(new StreamsReflowingCompat.SurfaceWater(78, 72, false), sampling.confirmedSurfaceWater(96, 0));
+        assertEquals(new StreamsReflowingCompat.SurfaceWater(79, 73, false), sampling.confirmedSurfaceWater(96, 0));
         assertNull(sampling.confirmedSurfaceWater(98, 0), "失败的湖泊查询不提供水位");
         assertNull(sampling.confirmedSurfaceWater(99, 0), "失败的河道查询不提供水位");
         assertTrue(sampling.sample(97, 0).inCorridor());

@@ -35,7 +35,12 @@ class FmmPagedWorkspaceTest {
             int sx = x + Math.min(source, terrain.columns() - 1) * step;
             int sz = z + Math.min(source, terrain.rows() - 1) * step;
             assertSameField(reference.solve(sx, sz), actual.solve(sx, sz));
-            assertSameField(reference.solve(sx, sz, tx, tz), actual.solve(sx, sz, tx, tz));
+            var expectedTarget = reference.solve(sx, sz, tx, tz);
+            var actualTarget = actual.solve(sx, sz, tx, tz);
+            assertEquals(expectedTarget.reachable(tx, tz), actualTarget.reachable(tx, tz));
+            assertEquals(expectedTarget.reachable(tx, tz), !expectedTarget.pathTo(tx, tz).isEmpty());
+            assertEquals(actualTarget.reachable(tx, tz), !actualTarget.pathTo(tx, tz).isEmpty());
+            assertSameField(expectedTarget, actualTarget);
             int[] xs = {sx, tx, tx, tx + step / 3, x - 10};
             int[] zs = {sz, tz, tz, tz + step / 3, z - 10};
             assertSameField(reference.solveReachingAll(sx, sz, xs, zs), actual.solveReachingAll(sx, sz, xs, zs));
@@ -128,7 +133,8 @@ class FmmPagedWorkspaceTest {
         var field = solver.solveReachingAll(x, z, new int[]{x, x}, new int[]{z, z});
         assertEquals(0.0, field.at(x, z));
         assertEquals(Double.POSITIVE_INFINITY, field.at(x + terrain.step(), z));
-        assertPath(List.of(new int[]{x, z}), field.pathTo(x, z));
+        assertPathMatchesField(field, x, z);
+        assertFalse(field.pathTo(x, z).isEmpty());
         assertTrue(solver.solve(x, z).reachable(x + terrain.step(), z), "夹具必须真的能继续传播");
     }
 
@@ -153,7 +159,8 @@ class FmmPagedWorkspaceTest {
         var small = FinslerMetric.of(analytic(33, 33, (x, z) -> 64), ObstacleField.NONE);
         var expected = new DenseFmmReference(small).solve(0, 0, 3, 3);
         assertEquals(Double.doubleToLongBits(expected.at(3, 3)), Double.doubleToLongBits(result.at(3, 3)));
-        assertPath(expected.pathTo(3, 3), result.pathTo(3, 3));
+        assertPath(expected, result, 3, 3);
+        assertFalse(result.pathTo(3, 3).isEmpty());
         assertEquals(Double.POSITIVE_INFINITY, result.at(16383, 16383));
         assertEquals(16384, result.width()); assertEquals(16384, result.depth());
     }
@@ -370,12 +377,33 @@ class FmmPagedWorkspaceTest {
         int[] zs = {0, expected.depth() / 2, expected.depth() - 1};
         for (int ix : xs) for (int iz : zs) {
             int x = expected.minX() + ix * expected.step(), z = expected.minZ() + iz * expected.step();
-            assertPath(expected.pathTo(x, z), actual.pathTo(x, z));
+            assertPath(expected, actual, x, z);
         }
     }
 
-    private static void assertPath(List<int[]> expected, List<int[]> actual) {
-        assertEquals(expected.size(), actual.size());
-        for (int i = 0; i < expected.size(); i++) assertArrayEquals(expected.get(i), actual.get(i));
+    private static void assertPath(ArrivalTimeField expected, ArrivalTimeField actual, int x, int z) {
+        assertPathMatchesField(expected, x, z);
+        assertPathMatchesField(actual, x, z);
+    }
+
+    private static void assertPathMatchesField(ArrivalTimeField field, int targetX, int targetZ) {
+        var path = field.pathTo(targetX, targetZ);
+        if (path.isEmpty()) return;
+        if (!field.reachable(targetX, targetZ)) {
+            fail("不可达目标不得有回溯路径");
+        }
+        assertEquals(0.0, field.at(path.getFirst()[0], path.getFirst()[1]));
+        int targetGridX = field.minX() + Math.clamp(Math.round(((long) targetX - field.minX()) / (float) field.step()),
+                0, field.width() - 1) * field.step();
+        int targetGridZ = field.minZ() + Math.clamp(Math.round(((long) targetZ - field.minZ()) / (float) field.step()),
+                0, field.depth() - 1) * field.step();
+        assertArrayEquals(new int[]{targetGridX, targetGridZ}, path.getLast());
+        double cost = 0.0;
+        for (int i = 1; i < path.size(); i++) {
+            int[] from = path.get(i - 1), to = path.get(i);
+            cost += field.metric().edgeCost(from[0], from[1], to[0], to[1]);
+        }
+        assertEquals(field.at(targetX, targetZ), cost,
+                1e-9 * Math.max(1.0, field.at(targetX, targetZ)), "回溯路径必须重建该目标的最短代价");
     }
 }

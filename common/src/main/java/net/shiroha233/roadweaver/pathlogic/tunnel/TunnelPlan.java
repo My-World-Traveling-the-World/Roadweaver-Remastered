@@ -1,18 +1,26 @@
-/* 文件职责：隧道建造的输出数据类型 —— 从 RoadTunnelBuilder 抽出以控制单文件规模。 */
+/* 文件职责：冻结隧道断面、角色和施工配置，交接预检与落块结果。 */
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
 import java.util.List;
 import java.util.Map;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 
 import static net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.unique;
 
-/** 冻结本次隧道挖空、衬墙和灯具计划，拒建结果保留实际原因。 */
+/** 冻结本次隧道挖空、衬墙、灯具及其尺寸，拒建结果保留实际原因。 */
 public record TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos lantern, boolean placeLantern,
                          RoadData road, boolean portal, boolean junction, boolean scenic, boolean blocked,
-                         boolean protectedGap, boolean halfOpen, String refusalReason) {
+                         boolean protectedGap, boolean halfOpen, String refusalReason, TunnelBuildSettings settings) {
+    public TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos lantern, boolean placeLantern,
+                      RoadData road, boolean portal, boolean junction, boolean scenic, boolean blocked,
+                      boolean protectedGap, boolean halfOpen, String refusalReason) {
+        this(interior, walls, lantern, placeLantern, road, portal, junction, scenic, blocked,
+                protectedGap, halfOpen, refusalReason, TunnelBuildSettings.from(ConfigService.get()));
+    }
+
     public TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos lantern, boolean placeLantern,
                       RoadData road, boolean portal, boolean junction, boolean scenic, boolean blocked,
                       boolean protectedGap, boolean halfOpen) {

@@ -191,7 +191,7 @@ public final class ModeDpSolver {
         int[][] windowArg = new int[M][W];
 
         for (int i = 1; i < n; i++) {
-            net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
+            net.shiroha233.roadweaver.runtime.ThreadPoolManager.throttleSearch();
             // ① 每个前一模式，做一次滑动窗口最小
             for (int m = 0; m < M; m++) {
                 Arrays.fill(windowBest[m], INF);

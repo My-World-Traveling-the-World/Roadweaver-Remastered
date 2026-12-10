@@ -18,6 +18,50 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class TunnelProminencePureFunctionTest {
 
+    @Test
+    void portalGradeUsesDenseDiagonalAndSparseHorizontalDistances() {
+        for (int[] step : new int[][]{{1, 0}, {1, 1}, {8, 0}}) {
+            var centers = java.util.stream.IntStream.range(0, 41)
+                    .mapToObj(i -> new net.minecraft.core.BlockPos(i * step[0], i * 200, i * step[1])).toList();
+            double[] distance = LandTunnelSpanExtractor.horizontalDistances(centers);
+            assertEquals(40 * Math.hypot(step[0], step[1]), distance[40], 1e-9);
+            int[] prominence = new int[41];
+            for (int i = 0; i < prominence.length; i++) prominence[i] = 12 - Math.abs(i - 20) / 2;
+            var candidate = TunnelEnvelopeCriterion.evaluate(prominence, prominence, 0, 40,
+                    TunnelEnvelopeCriterion.Params.defaults(), TunnelEnvelopeCriterion.Costs.defaults(), distance);
+            assertNotNull(candidate);
+            assertEquals(step[0] == 1, candidate.elected(), "引道按水平距离判断，不能把一格站距当八格");
+        }
+    }
+
+    @Test
+    void distantSparseTailCannotLengthenTheShortMountainFlank() {
+        double[] distance = new double[41];
+        int[] prominence = new int[41];
+        for (int i = 0; i < distance.length; i++) {
+            distance[i] = i <= 20 ? i : 20 + (i - 20) * 100;
+            prominence[i] = 12 - Math.abs(i - 20) / 2;
+        }
+        var candidate = TunnelEnvelopeCriterion.evaluate(prominence, prominence, 0, 40,
+                TunnelEnvelopeCriterion.Params.defaults(), TunnelEnvelopeCriterion.Costs.defaults(), distance);
+        assertTrue(candidate.elected(), "一侧长边不能通过全段平均站距放宽另一侧引道");
+    }
+
+    @Test
+    void configuredPortalGradeChangesTheSurfaceClimbDecision() {
+        int[] prominence = new int[41];
+        double[] distance = new double[41];
+        for (int i = 0; i < prominence.length; i++) {
+            prominence[i] = 12 - Math.abs(i - 20) / 2;
+            distance[i] = i * 8;
+        }
+        var costs = TunnelEnvelopeCriterion.Costs.defaults();
+        assertFalse(TunnelEnvelopeCriterion.evaluate(prominence, prominence, 0, 40,
+                TunnelEnvelopeCriterion.Params.defaults(0.08), costs, distance).elected());
+        assertTrue(TunnelEnvelopeCriterion.evaluate(prominence, prominence, 0, 40,
+                TunnelEnvelopeCriterion.Params.defaults(0.04), costs, distance).elected());
+    }
+
     /**
      * 造一座「对称帐篷山」：{@code from} 起 {@code width} 站，峰高 {@code height}，其余为 {@code base}。
      * 用整数四舍五入（{@code Math.round}），山顶会天然出现一小段等高平台 —— 判据必须能处理它。

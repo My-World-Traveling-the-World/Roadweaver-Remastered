@@ -13,7 +13,7 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.profile.CostModel;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSolver;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
-import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import static net.shiroha233.roadweaver.pathlogic.core.Road.LOGGER;
@@ -244,13 +244,14 @@ final class TargetProfileRepair {
         }
         // 两次窗口检查只读边界；通过可行性证明后才为实际DP分配一次代价矩阵。
         var initial = ProfileDpSource.prepareBounds(terrain, crossing, cut, fill, step, two, constraints);
+        var slopes = new ProfileSlopeLimits(terrain.length, step, two, wholeStepPairs, constraints.gradeWindow());
         // 最高合规包络只是用于找山体与洞口的预览，未通过下界证明前绝不作为成品返回。
-        var preview = ProfileFeasibility.upperEnvelope(initial.hi(), step, two, wholeStepPairs);
+        var preview = slopes.upperEnvelope(initial.hi());
         for (int i = 0; i < terrain.length; i++) {
             // 检查的是锁高存在性，洞口在零点以下也不许移动。
             if (initial.pinned(i) && preview[i] != initial.pin()[i]) {
                 rejected.accept(conflictAt(ProfileConflict.Reason.LOCKED_HEIGHT, i, initial.pin()[i],
-                        initial.hi(), preview[i], step, two, wholeStepPairs));
+                        initial.hi(), preview[i], slopes));
                 return Optional.empty();
             }
         }
@@ -268,7 +269,7 @@ final class TargetProfileRepair {
                     || excavation[i] && (long) terrain[i] - tunnelPreview[i] >= constraints.minCover();
         }
         var adjusted = new ProfileDpSource.Constraints(constraints.pin(), covered, constraints.minCover(),
-                constraints.deckFloor(), constraints.pinnedStations());
+                constraints.deckFloor(), constraints.pinnedStations(), constraints.gradeWindow());
         if (rejectCoveredPin(terrain, adjusted, rejected)) return Optional.empty();
         var prepared = ProfileDpSource.prepareBounds(terrain, crossing, cut, fill, step, two, adjusted);
         var lower = prepared.lo().clone();
@@ -294,22 +295,22 @@ final class TargetProfileRepair {
                             i, terrain[i], preview[i], RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH);
                     int allowedCut = cut == 0 ? 0 : RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH;
                     rejected.accept(conflictAt(ProfileConflict.Reason.CUT_BUDGET, i, terrain[i] - allowedCut,
-                            initial.hi(), preview[i], step, two, wholeStepPairs));
+                            initial.hi(), preview[i], slopes));
                     return Optional.empty();
                 }
                 lower[i] = preview[i];
                 openRepairs++;
             }
         }
-        // 先以线性包络证明窗口有解，再付出 DP 成本；无解不调用旧平滑或提高填方。
+        // 先联合传播全部坡限证明窗口有解，再优化土方偏好。
         int[] reference = seed == null ? terrain : seed;
-        var feasible = ProfileFeasibility.project(reference, lower, upper, step, two, wholeStepPairs);
+        var feasible = slopes.project(reference, lower, upper);
         if (feasible.isEmpty()) {
-            var roof = ProfileFeasibility.upperEnvelope(upper, step, two, wholeStepPairs);
+            var roof = slopes.upperEnvelope(upper);
             for (int i = 0; i < lower.length; i++) {
                 if (lower[i] <= roof[i]) continue;
                 rejected.accept(conflictAt(ProfileConflict.Reason.SLOPE_WINDOW, i, lower[i],
-                        upper, roof[i], step, two, wholeStepPairs));
+                        upper, roof[i], slopes));
                 return Optional.empty();
             }
             // 理论上包络应给出见证；若实现异常，保留独立分类，不捏造站号。
@@ -326,13 +327,14 @@ final class TargetProfileRepair {
         long solveStarted = dpTiming == null ? 0L : System.nanoTime();
         Optional<int[]> optimized;
         try {
-            optimized = ProfileDpSolver.solve(problem).map(ProfileDpSolver.Solution::profile);
+            optimized = ProfileDpSolver.solve(problem).map(ProfileDpSolver.Solution::profile)
+                    .flatMap(profile -> slopes.project(profile, lower, upper));
         } finally {
             if (dpTiming != null) dpTiming.accept(System.nanoTime() - solveStarted);
         }
         LOGGER.info("【纵断面施工窗口复核通过】 stations={} tunnelStations={} localOpenRepairs={} optimized={}",
                 terrain.length, tunnelStations, openRepairs, optimized.isPresent());
-        // 数学投影已经逐站证明上下界和两种坡限；优化器未返回时可采用同一新版可行解。
+        // 投影已证明全部上下界与坡限；优化器未返回时采用已求出的可行剖面。
         return optimized.isPresent() ? optimized : feasible;
     }
 
@@ -349,39 +351,9 @@ final class TargetProfileRepair {
         return false;
     }
 
-    /**
-     * 从已传播的上界反查限制站；只在失败后做一趟线性扫描。
-     * 每两步可走一条隔站边，或走两条相邻边，取较严格的高差约束。
-     */
+    /** 从本次实际使用的坡限图反查限制站，供局部改线定位矛盾区间。 */
     private static ProfileConflict conflictAt(ProfileConflict.Reason reason, int station, int minY,
-                                              int[] upper, int maxY, int step, int perTwo, boolean[] wholeStepPairs) {
-        int adjacent = perTwo < 0 ? step : Math.min(step, perTwo);
-        // 优先站点本身；窗口自身冲突时，不应误称由远处同值上界导致。
-        int limiting = station;
-        if (upper[station] != maxY) {
-            // 整格许可只放宽部分隔站边，须沿同一带权链反查，统一坡限公式会虚报附近旧站。
-            long[] distance = new long[upper.length];
-            for (int i = station - 1; i >= 0; i--) {
-                distance[i] = distance[i + 1] + adjacent;
-                if (perTwo >= 0 && i + 2 <= station) {
-                    int pair = wholeStepPairs != null && wholeStepPairs[i] ? 2 : perTwo;
-                    distance[i] = Math.min(distance[i], distance[i + 2] + pair);
-                }
-            }
-            for (int i = station + 1; i < upper.length; i++) {
-                distance[i] = distance[i - 1] + adjacent;
-                if (perTwo >= 0 && i - 2 >= station) {
-                    int pair = wholeStepPairs != null && wholeStepPairs[i - 2] ? 2 : perTwo;
-                    distance[i] = Math.min(distance[i], distance[i - 2] + pair);
-                }
-            }
-            for (int i = 0; i < upper.length; i++) {
-                if ((long) upper[i] + distance[i] == maxY) {
-                    limiting = i;
-                    break;
-                }
-            }
-        }
-        return new ProfileConflict(reason, station, limiting, minY, maxY);
+                                              int[] upper, int maxY, ProfileSlopeLimits slopes) {
+        return new ProfileConflict(reason, station, slopes.limitingStation(station, upper, maxY), minY, maxY);
     }
 }

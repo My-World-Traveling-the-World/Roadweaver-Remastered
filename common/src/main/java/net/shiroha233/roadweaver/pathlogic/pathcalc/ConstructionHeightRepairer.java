@@ -97,7 +97,7 @@ final class ConstructionHeightRepairer {
                 RoadData reroutedRoad = RoadPathCalculator.rebuildRoadDataFromProfileInternal(road, rerouted, clearance);
                 if (reroutedRoad != null) {
                     reroutedRoad = RoadDataValidator.repairFinalHeightSteps(
-                            RoadDataValidator.normalizeDuplicateJunctions(reroutedRoad));
+                            RoadDataValidator.normalizeDuplicateJunctions(reroutedRoad), level, cache);
                     ConstructionContinuity reroutedContinuity = RoadPathCalculator.inspectConstructionContinuity(
                             reroutedRoad, level, cache);
                     if (acceptable(reroutedRoad, reroutedContinuity)) {
@@ -196,7 +196,7 @@ final class ConstructionHeightRepairer {
         }
         List<RoadSegmentPlacement> rebuilt = candidate.roadSegmentList();
         candidate = RoadDataValidator.repairFinalHeightSteps(
-                RoadDataValidator.normalizeDuplicateJunctions(candidate));
+                RoadDataValidator.normalizeDuplicateJunctions(candidate), level, cache);
         RoadDataValidator.ValidationResult candidateValidation =
                 RoadDataValidator.validateFinalRoad(candidate);
         if (!candidateValidation.valid()) {

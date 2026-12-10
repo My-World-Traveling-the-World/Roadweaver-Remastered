@@ -120,7 +120,9 @@ public final class PlannedPathCache {
         if (executor != null) return executor;
         synchronized (PlannedPathCache.class) {
             if (WRITE_EXECUTOR == null) {
-                int workers = Math.max(1, Math.min(4, initialGenerationThreads()));
+                if (net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping())
+                    throw new java.util.concurrent.RejectedExecutionException("道路路径写入器正在停止");
+                int workers = Math.max(1, Math.min(4, ThreadPoolManager.initialGenerationThreadCapacity()));
                 WRITE_EXECUTOR_CAPACITY = workers;
                 WRITE_EXECUTOR = Executors.newFixedThreadPool(workers, runnable -> {
                     Thread thread = new Thread(runnable, "RW-PlannedPathWriter");
@@ -136,14 +138,6 @@ public final class PlannedPathCache {
     static int writeExecutorCapacity() {
         writeExecutor();
         return WRITE_EXECUTOR_CAPACITY;
-    }
-
-    private static int initialGenerationThreads() {
-        try {
-            return ThreadPoolManager.initialGenerationThreadCapacity();
-        } catch (Throwable ignored) {
-            return 2;
-        }
     }
 
     private static void awaitPendingWrites(long timeout, TimeUnit unit) {
@@ -200,14 +194,22 @@ public final class PlannedPathCache {
 
         RouteProfileTendency.clear(connection);
         PlannedPathKey key = PlannedPathKey.of(connection);
-        discard(level, key);
+        discard(level, key, false);
     }
 
     /** 扩域重算可直接按本轮路径身份失效，覆盖本轮新发现的连接。 */
     public static void discard(ServerLevel level, PlannedPathKey key) {
+        discard(level, key, true);
+    }
+
+    private static void discard(ServerLevel level, PlannedPathKey key, boolean invalidateDonor) {
         synchronized (BY_LEVEL) {
             ConcurrentHashMap<PlannedPathKey, List<ReuseRange>> reuse = REUSE_BY_LEVEL.get(level);
-            if (reuse != null) reuse.remove(key);
+            if (reuse != null) {
+                reuse.remove(key);
+                if (invalidateDonor) reuse.replaceAll((branch, ranges) -> ranges.stream()
+                        .filter(range -> !range.primaryKey().equals(key)).toList());
+            }
         }
         discardInternal(memory(level), store(level), key);
     }
@@ -269,7 +271,7 @@ public final class PlannedPathCache {
     /** 共用站点匹配的最大高度差，避免误合并分层交叉。 */
     private static final int REUSE_MATCH_MAX_HEIGHT_DELTA = 1;
     /** 至少连续若干站才形成共用段，避免偶然交叉就让出路面。 */
-    private static final int REUSE_MATCH_MIN_RUN = 3;
+    private static final int REUSE_MATCH_MIN_RUN = 4;
 
     /** 记录主路身份而非主路坐标冒充次路站点；消费时按次路真实最终几何匹配。 */
     public static void recordReuse(ServerLevel level, StructureConnection connection,
@@ -292,7 +294,8 @@ public final class PlannedPathCache {
                                 break;
                             }
                         }
-                        if (!known) ranges.add(new ReuseRange(primaryKey, primaryPath));
+                        if (!known) ranges.add(new ReuseRange(primaryKey, primaryPath, Math.max(1,
+                                net.shiroha233.roadweaver.pathfinding.sampling.FastHeightSampler.verticalSampleStep(level) - 1)));
                         return List.copyOf(ranges);
                     });
         }
@@ -322,7 +325,7 @@ public final class PlannedPathCache {
                 droppedNoPrimary++;
                 continue;
             }
-            boolean[] shared = sharedStations(primaryPath, segments);
+            boolean[] shared = sharedStations(primaryPath, segments, range.heightTolerance());
             int runStart = -1;
             int runs = 0;
             int stations = 0;
@@ -362,14 +365,19 @@ public final class PlannedPathCache {
     /** 同时匹配水平距离与记录高程，避免把仅XZ接近的立交当作共用地面走廊。 */
     static boolean[] sharedStations(List<BlockPos> primary,
                                     List<RoadSegmentPlacement> segments) {
+        return sharedStations(primary, segments, REUSE_MATCH_MAX_HEIGHT_DELTA);
+    }
+
+    /** 规划粗稿保留其量化窗口，最终是否让出施工仍由实际主路路面确认。 */
+    static boolean[] sharedStations(List<BlockPos> primary, List<RoadSegmentPlacement> segments, int heightTolerance) {
         boolean[] shared = new boolean[segments.size()];
         if (primary == null || primary.isEmpty()) return shared;
         // 先用标准容差匹配，完全没有合格连续段时再用宽容差，适应后处理及村界裁切造成的偏移。
 
         int[] tolerances = {REUSE_MATCH_TOLERANCE, REUSE_MATCH_WIDE_TOLERANCE};
-        matchAtTolerance(primary, segments, shared, tolerances[0]);
+        matchAtTolerance(primary, segments, shared, tolerances[0], heightTolerance);
         if (hasRun(shared)) return shared;
-        matchAtTolerance(primary, segments, shared, tolerances[1]);
+        matchAtTolerance(primary, segments, shared, tolerances[1], heightTolerance);
         return shared;
     }
 
@@ -386,7 +394,7 @@ public final class PlannedPathCache {
     private static void matchAtTolerance(List<BlockPos> primary,
                                          List<RoadSegmentPlacement> segments,
                                          boolean[] shared,
-                                         int tolerance) {
+                                         int tolerance, int heightTolerance) {
         java.util.Arrays.fill(shared, false);
         int cell = Math.max(1, tolerance);
         // 按容差尺寸分桶主路，避免逐站与整条主路两两比较。
@@ -415,7 +423,7 @@ public final class PlannedPathCache {
                     for (BlockPos point : bucket) {
                         if (Math.max(Math.abs(point.getX() - middle.getX()),
                                 Math.abs(point.getZ() - middle.getZ())) > tolerance) continue;
-                        if (Math.abs(point.getY() - middle.getY()) > REUSE_MATCH_MAX_HEIGHT_DELTA) continue;
+                        if (Math.abs((long) point.getY() - middle.getY()) > Math.max(1, heightTolerance)) continue;
                         found = true;
                         break outer;
                     }
@@ -437,7 +445,7 @@ public final class PlannedPathCache {
     }
 
     /** 保留主路身份及其规划坐标快照，避免主路生成后缓存驱逐让次路丢失共用决策。 */
-    public record ReuseRange(PlannedPathKey primaryKey, List<BlockPos> primaryPath) {
+    public record ReuseRange(PlannedPathKey primaryKey, List<BlockPos> primaryPath, int heightTolerance) {
         public ReuseRange {
             primaryPath = primaryPath == null ? List.of() : List.copyOf(primaryPath);
         }

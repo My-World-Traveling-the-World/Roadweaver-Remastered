@@ -86,7 +86,7 @@ class FinslerMetricTest {
         double upSlope = metric.cost(20, 20, 1, 0);    // 沿 +x（上坡）
         double crossSlope = metric.cost(20, 20, 0, 1); // 沿 +z（等高线）
 
-        // c = 1 + λg·(∇h·θ̂)²。梯度 (1,0) ⇒ 上坡项 = 1，等高线项 = 0。
+        // c = 1 + λ(g·θ)²。梯度 (1,0) ⇒ 上坡项 = 1，等高线项 = 0。
         assertEquals(2.0, upSlope, 1e-9, "上坡代价应为 1 + 1·1² = 2");
         assertEquals(1.0, crossSlope, 1e-9, "沿等高线不该有坡度罚");
         assertTrue(upSlope > crossSlope * 1.5,
@@ -133,14 +133,11 @@ class FinslerMetricTest {
 
         ArrivalTimeField field = new FastMarchingSolver(metric).solve(20, 20);
 
-        // 到达时间必须反映「进入墙格要付 9」：
-        //   T(24,20)=4（墙前 4 格）  T(25,20)=4+9=13  T(26,20)=14  T(30,20)=18
+        // 边权按两端代价取梯形积分，墙格代价分摊到进出两条边：
+        //   T(24,20)=4，T(25,20)=9，T(26,20)=14，T(30,20)=18。
         assertEquals(4.0, field.at(24, 20), 1e-6, "墙前 4 格应为 4");
-        assertEquals(13.0, field.at(25, 20), 1e-6,
-                "进入墙格必须付 9 的代价（4 + 9 = 13）。"
-                        + "若这里等于 5，说明慢度取错格了 —— 用已冻结格的代价更新邻居"
-                        + "会让墙后的便宜格子把值倒灌回墙格，墙变成完全透明");
-        assertEquals(14.0, field.at(26, 20), 1e-6, "离开墙格后 13 + 1 = 14");
+        assertEquals(9.0, field.at(25, 20), 1e-6, "边的梯形积分须计入墙格代价");
+        assertEquals(14.0, field.at(26, 20), 1e-6, "墙格代价由进出两条边共同承担");
         assertEquals(18.0, field.at(30, 20), 1e-6, "终点 14 + 4 = 18");
 
         // 软势场的语义是「尽量少穿」而不是「绝不穿」：

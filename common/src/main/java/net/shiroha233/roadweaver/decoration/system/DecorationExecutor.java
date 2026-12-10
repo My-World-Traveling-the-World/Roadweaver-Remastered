@@ -17,7 +17,7 @@ public final class DecorationExecutor {
     private DecorationExecutor() {}
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
 
-    public static void tryPlaceDecorations(Set<Decoration> positions) {
+    public static void tryPlaceDecorations(Set<Decoration> positions, net.minecraft.world.level.ChunkPos chunk) {
         if (positions.isEmpty()) return;
         Iterator<Decoration> it = positions.iterator();
         while (it.hasNext()) {
@@ -30,6 +30,7 @@ public final class DecorationExecutor {
                     continue;
                 }
             try {
+                dec.restrictToChunk(chunk);
                 if (dec instanceof BiomeWoodAware aware) {
                     aware.setWoodType(WoodSelector.forBiome(dec.getWorld(), dec.getPos()));
                 }

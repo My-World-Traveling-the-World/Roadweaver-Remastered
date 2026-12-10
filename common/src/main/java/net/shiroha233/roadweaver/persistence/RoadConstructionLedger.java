@@ -273,6 +273,8 @@ public final class RoadConstructionLedger {
             // notExists 为 false 还可能是权限未知，必须真实读取后才能决定是否降级。
             if (Files.notExists(path)) return state;
             lines = Files.readAllLines(path, StandardCharsets.UTF_8);
+        } catch (java.nio.charset.CharacterCodingException malformed) {
+            return corruptState(path);
         } catch (IOException failure) {
             state.readFailure = true;
             state.lastRetryAtNanos = System.nanoTime();
@@ -296,6 +298,7 @@ public final class RoadConstructionLedger {
                     entries.add(new Entry(ChunkPos.asLong(chunkX, chunkZ), roadFingerprint));
                 }
             }
+            if (schema == 0) throw new IllegalArgumentException("施工台账缺少 schema");
             if (schema != SCHEMA) {
                 LOGGER.info("【施工完工台账版本过旧，未加载旧格式内容】 " + "RoadWeaver ignored stale constructed chunk ledger schema={}.", schema);
                 return state;
@@ -306,13 +309,17 @@ public final class RoadConstructionLedger {
                         .add(entry.roadFingerprint());
             }
         } catch (RuntimeException failure) {
-            net.shiroha233.roadweaver.util.FileStorageIO.quarantineCorrupt(
-                    path, LOGGER, "施工台账内容损坏，已隔离并重新记录施工结果");
-            // 隔离本身失败时仍暂停写入，避免空台账覆盖尚未保存的坏文件。
-            state.readFailure = !Files.notExists(path);
-            state.lastRetryAtNanos = System.nanoTime();
-            return state;
+            return corruptState(path);
         }
+        return state;
+    }
+
+    private static State corruptState(Path path) {
+        net.shiroha233.roadweaver.util.FileStorageIO.quarantineCorrupt(
+                path, LOGGER, "施工台账内容损坏，已隔离并重新记录施工结果");
+        State state = new State();
+        state.readFailure = !Files.notExists(path);
+        state.lastRetryAtNanos = System.nanoTime();
         return state;
     }
 

@@ -27,7 +27,7 @@ public final class ShortCrossingGeometry {
             int first = start == end ? Math.max(0, start - 1) : start;
             int last = first == end ? Math.min(centers.size() - 1, end + 1) : end;
             if (first < last) spans.add(new RoadSpan(centers.get(first), centers.get(last), type));
-        } else if (type == SpanType.ROAD_CROSSING || deepest - 1 >= bridgeMinDepth) {
+        } else if (type == SpanType.ROAD_CROSSING || deepest >= bridgeMinDepth) {
             int[] stable = BridgeDeckProfile.findStableBankRange(ground, start, end, waterY + 1);
             PathSpanExtractor.appendNormalizedWaterSpan(spans, centers, stable[0], stable[1], type);
         }

@@ -84,7 +84,7 @@ public final class RoadsideStructurePrecomputer {
             }
             for (RoadSpan span : spans) {
                 if (Thread.currentThread().isInterrupted()) return 0;
-                if (span.type() == SpanType.BRIDGE || span.type() == SpanType.ROAD_CROSSING
+                if (span.type() == SpanType.BRIDGE || span.type() == SpanType.ROAD_CROSSING || span.type() == SpanType.CULVERT
                         || span.type() == SpanType.TUNNEL || span.type() == SpanType.JUNCTION_ANCHOR
                         || span.type() == SpanType.TUNNEL_JUNCTION || span.type() == SpanType.NETWORK_REUSE
                         || span.type() == SpanType.PROTECTED_GAP) {

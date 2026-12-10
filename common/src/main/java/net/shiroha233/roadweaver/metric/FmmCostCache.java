@@ -1,12 +1,13 @@
 /* 文件职责：复用与源点无关的 FMM 代价；小网格整场缓存，大网格惰性准备。 */
 package net.shiroha233.roadweaver.metric;
 
-/** 度量在求解器寿命内不可变；分页仅改变读写时机，不改变 Godunov 或边的方向。 */
+/** 缓存每格方向二次型，密集与分页模式使用相同的八邻边权。 */
 final class FmmCostCache {
     private final FinslerMetric metric;
     private final GridLayout grid;
-    private final double[] cachedCostX;
-    private final double[] cachedCostZ;
+    private final double[] cachedCostXX;
+    private final double[] cachedCostZZ;
+    private final double[] cachedCostXZ;
     private final GridFlags cachedPassable;
     private final byte[] cachedEdgeBlocks;
     private final FmmPages<Page> pages;
@@ -16,15 +17,16 @@ final class FmmCostCache {
         this.grid = grid;
         int size = grid.arrayLength(), w = grid.columns(), d = grid.rows();
         if (paged) {
-            cachedCostX = cachedCostZ = null;
+            cachedCostXX = cachedCostZZ = cachedCostXZ = null;
             cachedPassable = null;
             cachedEdgeBlocks = null;
             pages = new FmmPages<>(size);
             return;
         }
         pages = null;
-        double[] costX = new double[size];
-        double[] costZ = new double[size];
+        double[] costXX = new double[size];
+        double[] costZZ = new double[size];
+        double[] costXZ = new double[size];
         // 通行与冻结都是一位状态，不必为每格各占一个字节。
         GridFlags passable = new GridFlags(size);
         for (int iz = 0; iz < d; iz++) {
@@ -34,11 +36,12 @@ final class FmmCostCache {
                 int bz = grid.minZ() + iz * grid.step();
                 if (metric.isPassable(bx, bz)) passable.set(index);
                 // 硬禁格从不入队，无需再读坡度、障碍势或代价优惠。
-                if (passable.get(index)) metric.writeAxialCosts(bx, bz, grid.step(), index, costX, costZ);
+                if (passable.get(index)) metric.writeDirectionalCosts(bx, bz, index, costXX, costZZ, costXZ);
             }
         }
-        cachedCostX = costX;
-        cachedCostZ = costZ;
+        cachedCostXX = costXX;
+        cachedCostZZ = costZZ;
+        cachedCostXZ = costXZ;
         cachedPassable = passable;
         cachedEdgeBlocks = metric.hasEdgeBlock()
                 ? precomputeBlockedEdges(grid.minX(), grid.minZ(), w, d, grid.step(), passable) : null;
@@ -52,13 +55,19 @@ final class FmmCostCache {
                 if (!passable.get(i)) continue;
                 int x = minX + ix * step, z = minZ + iz * step;
                 // 只读每条无向边一次；推进和逆向取邻居使用同一份结果。
-                if (ix + 1 < w && passable.get(i + 1) && metric.blocksEdge(x, z, x + step, z)) {
+                if (ix + 1 < w && passable.get(i + 1) && blocksEdge(x, z, x + step, z)) {
                     edges[i] |= 1;
                     edges[i + 1] |= 2;
                 }
-                if (iz + 1 < d && passable.get(i + w) && metric.blocksEdge(x, z, x, z + step)) {
+                if (iz + 1 < d && passable.get(i + w) && blocksEdge(x, z, x, z + step)) {
                     edges[i] |= 4;
                     edges[i + w] |= 8;
+                }
+                if (iz + 1 < d) {
+                    if (ix + 1 < w && passable.get(i + w + 1)
+                            && blocksEdge(x, z, x + step, z + step)) edges[i] |= 16;
+                    if (ix > 0 && passable.get(i + w - 1)
+                            && blocksEdge(x, z, x - step, z + step)) edges[i] |= 32;
                 }
             }
         }
@@ -85,16 +94,91 @@ final class FmmCostCache {
         if ((page.state[offset] & 64) != 0) return;
         int x = grid.minX() + (index % grid.columns()) * grid.step();
         int z = grid.minZ() + (index / grid.columns()) * grid.step();
-        metric.writeAxialCosts(x, z, grid.step(), offset, page.costX, page.costZ);
+        metric.writeDirectionalCosts(x, z, offset, page.costXX, page.costZZ, page.costXZ);
         page.state[offset] |= 64;
     }
 
+    double edgeCost(int from, int to) {
+        prepare(from);
+        prepare(to);
+        int width = grid.columns();
+        double dx = (double) ((to % width) - (from % width));
+        double dz = (double) ((to / width) - (from / width));
+        double length = Math.hypot(dx, dz) * grid.step();
+        double inverseLength = 1.0 / Math.hypot(dx, dz);
+        double ux = dx * inverseLength;
+        double uz = dz * inverseLength;
+        return length * (directionalCost(from, ux, uz) + directionalCost(to, ux, uz)) * 0.5;
+    }
+
+    private double directionalCost(int index, double ux, double uz) {
+        if (pages == null) {
+            return FinslerMetric.directionalCost(ux, uz, index, cachedCostXX, cachedCostZZ, cachedCostXZ);
+        }
+        int offset = index & FmmPages.PAGE_MASK;
+        Page page = pages.get(index);
+        return FinslerMetric.directionalCost(ux, uz, offset, page.costXX, page.costZZ, page.costXZ);
+    }
+
     double costX(int index) {
-        return pages == null ? cachedCostX[index] : pages.get(index).costX[index & FmmPages.PAGE_MASK];
+        prepare(index);
+        return directionalCost(index, 1.0, 0.0);
     }
 
     double costZ(int index) {
-        return pages == null ? cachedCostZ[index] : pages.get(index).costZ[index & FmmPages.PAGE_MASK];
+        prepare(index);
+        return directionalCost(index, 0.0, 1.0);
+    }
+
+    boolean edgeBlocked(int from, int to) {
+        if (!metric.hasEdgeBlock()) return false;
+        int width = grid.columns();
+        int dx = to % width - from % width;
+        int dz = to / width - from / width;
+        if (dz == 0 && dx == 1) return (blockedEdges(from) & 1) != 0;
+        if (dz == 0 && dx == -1) return (blockedEdges(from) & 2) != 0;
+        if (dx == 0 && dz == 1) return (blockedEdges(from) & 4) != 0;
+        if (dx == 0 && dz == -1) return (blockedEdges(from) & 8) != 0;
+        if (Math.abs(dx) == 1 && Math.abs(dz) == 1) {
+            int owner = dz > 0 ? from : to;
+            int ownerDx = dz > 0 ? dx : -dx;
+            return diagonalEdgeBlocked(owner, ownerDx);
+        }
+        int x0 = grid.minX() + from % width * grid.step();
+        int z0 = grid.minZ() + from / width * grid.step();
+        int x1 = grid.minX() + to % width * grid.step();
+        int z1 = grid.minZ() + to / width * grid.step();
+        return blocksEdge(x0, z0, x1, z1);
+    }
+
+    private boolean diagonalEdgeBlocked(int owner, int dx) {
+        int blockedBit = dx > 0 ? 16 : 32;
+        if (pages == null) return (cachedEdgeBlocks[owner] & blockedBit) != 0;
+
+        Page page = pages.get(owner);
+        int offset = owner & FmmPages.PAGE_MASK;
+        int knownBit = dx > 0 ? 1 : 2;
+        int cachedBlockBit = dx > 0 ? 4 : 8;
+        byte state = page.diagonalEdges[offset];
+        if ((state & knownBit) == 0) {
+            int xIndex = owner % grid.columns();
+            int zIndex = owner / grid.columns();
+            int neighbor = owner + grid.columns() + dx;
+            boolean blocked = zIndex + 1 < grid.rows() && xIndex + dx >= 0
+                    && xIndex + dx < grid.columns() && passable(owner) && passable(neighbor)
+                    && blocksEdge(grid.minX() + xIndex * grid.step(),
+                            grid.minZ() + zIndex * grid.step(),
+                            grid.minX() + (xIndex + dx) * grid.step(),
+                            grid.minZ() + (zIndex + 1) * grid.step());
+            page.diagonalEdges[offset] = (byte) (state | knownBit | (blocked ? cachedBlockBit : 0));
+        }
+        return (page.diagonalEdges[offset] & cachedBlockBit) != 0;
+    }
+
+    private boolean blocksEdge(int x0, int z0, int x1, int z1) {
+        return x1 > x0 || (x1 == x0 && z1 > z0)
+                ? metric.blocksEdge(x0, z0, x1, z1)
+                : metric.blocksEdge(x1, z1, x0, z0);
     }
 
     int blockedEdges(int index) {
@@ -120,7 +204,7 @@ final class FmmCostCache {
             int x = grid.minX() + (owner % grid.columns()) * grid.step();
             int z = grid.minZ() + (owner / grid.columns()) * grid.step();
             boolean result = passable(owner) && passable(owner + delta)
-                    && metric.blocksEdge(x, z, east ? x + grid.step() : x,
+                    && blocksEdge(x, z, east ? x + grid.step() : x,
                             east ? z : z + grid.step());
             page.state[offset] |= (byte) (known | (result ? blocked : 0));
         }
@@ -137,14 +221,18 @@ final class FmmCostCache {
     }
 
     private static final class Page {
-        final double[] costX, costZ;
-        // 位域依次为通行已知、可通行、东边已知/禁行、南边已知/禁行、代价已知。
+        final double[] costXX, costZZ, costXZ;
+        // 位域保存通行性、东西南北边状态及方向代价准备状态。
         final byte[] state;
+        // 位域依次保存东南边已知/禁行、西南边已知/禁行。
+        final byte[] diagonalEdges;
 
         Page(int length) {
-            costX = new double[length];
-            costZ = new double[length];
+            costXX = new double[length];
+            costZZ = new double[length];
+            costXZ = new double[length];
             state = new byte[length];
+            diagonalEdges = new byte[length];
         }
     }
 }

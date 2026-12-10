@@ -64,6 +64,17 @@ final class InitialNetworkConnectivityTest {
     }
 
     @Test
+    void exhaustedDisconnectedEdgeNeedsSupplementWithoutProfileConflict() {
+        var connected = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(16), ConnectionStatus.COMPLETED);
+        var failed = new StructureConnection(BlockPos.ZERO.east(32), BlockPos.ZERO.east(48), ConnectionStatus.FAILED);
+        var topology = InitialNetworkConnectivity.from(List.of(connected, failed));
+
+        assertTrue(InitialConnectivityRepair.needsSupplement(failed, topology));
+        topology.join(new StructureConnection(failed.from(), failed.to()));
+        assertFalse(InitialConnectivityRepair.needsSupplement(failed, topology));
+    }
+
+    @Test
     void repairWillOnlySubmitTheCandidateItActuallyGeneratedWithoutAGap() {
         var edge = new StructureConnection(new BlockPos(-4, 0, 0), new BlockPos(5, 0, 0));
         var key = PlannedPathKey.of(edge);

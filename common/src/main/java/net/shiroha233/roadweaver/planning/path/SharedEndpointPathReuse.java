@@ -97,7 +97,7 @@ public final class SharedEndpointPathReuse {
                 StructureConnection primaryConnection = ordered.get(primaryIndex);
                 List<BlockPos> primary = rewritten.get(primaryConnection);
                 if (sharesEndpoint(primaryConnection, secondaryConnection)) continue;
-                SpatialJoin join = findSpatialJoin(primary, secondary, reuseDistance, true);
+                SpatialJoin join = findSpatialJoin(primary, secondary, reuseDistance);
                 if (join == null) continue;
                 List<BlockPos> merged = mergeSpatialOverlap(primary, secondary, join, pathStep);
                 if (merged == null || merged.equals(secondary)) continue;
@@ -155,18 +155,10 @@ public final class SharedEndpointPathReuse {
         return result;
     }
 
-    /** 正向限制只用于空间复用，主干评分允许反向同廊，避免U形接入与合法反向道路混为一谈。
-*
-* @param requireForward 0.9.046（D-1）：是否只接受**正向**跑动。
-*       空间复用段传 {@code true}（掐死 U 型回头）；共享端点主干打分传 {@code false}
-*       —— 0.9.040 把这条约束写死在函数内部，连带改掉了 choosePrimary 的主干选择，
-*       还杀掉了「两条路反向经过同一走廊」这种合法去重（后处理侧 :3147/:2150 至今
-*       支持反向）。这里把两者分开，各自保持原语义。
-*/
+    /** 两处调用均要求沿主路正向推进，避免拼接出往返重复的走廊。 */
     private static SpatialJoin findSpatialJoin(List<BlockPos> primary,
                                                List<BlockPos> secondary,
-                                               int reuseDistance,
-                                               boolean requireForward) {
+                                               int reuseDistance) {
         if (primary == null || secondary == null
                 || primary.size() < MIN_REUSABLE_STATIONS
                 || secondary.size() < MIN_REUSABLE_STATIONS) return null;
@@ -200,7 +192,7 @@ public final class SharedEndpointPathReuse {
                 Match right = matches.get(index - 1);
                 int secondarySpan = right.secondaryIndex() - left.secondaryIndex();
                 int primarySpan = Math.abs(right.primaryIndex() - left.primaryIndex());
-                // 0.9.040（R4）：只接受**正向**跑动（primary 下标递增）的复用段。
+                // 只接受**正向**跑动（primary 下标递增）的复用段。
                 //
                 // 修复前这里没有方向约束：`compatibleSpatialMatch` 只在两段方向相互矛盾时才
                 // 拒绝，所以 primary 下标**递减**（反平行）的匹配段会被整段接受；而下面组 join
@@ -213,7 +205,7 @@ public final class SharedEndpointPathReuse {
                 //
                 // 反平行段本来就不是"可复用的走廊"，直接放弃这一段：
                 // 几何会退回到不复用（更差但不会出环），而不是拼出一条往返。
-                boolean forwardProgress = !requireForward || right.primaryIndex() > left.primaryIndex();
+                boolean forwardProgress = right.primaryIndex() > left.primaryIndex();
                 if (forwardProgress
                         && secondarySpan >= MIN_REUSABLE_STATIONS && primarySpan >= MIN_REUSABLE_STATIONS
                         && (best == null || Math.min(secondarySpan, primarySpan)
@@ -364,7 +356,7 @@ public final class SharedEndpointPathReuse {
                                                    int reuseDistance) {
         // 至少一段稳定近邻站才能改写为共用主干，孤立接近点不足以确定分叉。
 
-        return findSpatialJoin(primary, secondary, reuseDistance, true);
+        return findSpatialJoin(primary, secondary, reuseDistance);
     }
 
     private static List<BlockPos> orientedTowardEndpoint(List<BlockPos> path, BlockPos endpoint) {

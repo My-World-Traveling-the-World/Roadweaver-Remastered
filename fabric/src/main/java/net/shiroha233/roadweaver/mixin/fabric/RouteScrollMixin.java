@@ -26,7 +26,7 @@ public abstract class RouteScrollMixin {
     @Inject(method = "onScroll", at = @At("HEAD"), cancellable = true, require = 0)
     private void roadweaver$routeScrollHeight(long window, double xOffset, double yOffset,
                                                CallbackInfo ci) {
-        // ★ 审计 R3-P2-4：有界面打开时**必须直接放行**。
+        // 有界面打开时**必须直接放行**。
         //
         // MouseHandler.onScroll 在 Screen 存在时仍会被调用，而本 mixin 注入在
         // HEAD 且会 ci.cancel() —— 于是地图界面（RoadMapScreen）自己的

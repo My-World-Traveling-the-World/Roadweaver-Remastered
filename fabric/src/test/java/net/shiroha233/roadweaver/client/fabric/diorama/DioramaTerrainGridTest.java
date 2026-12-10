@@ -35,6 +35,9 @@ class DioramaTerrainGridTest {
 
     @Test void unsupportedOrMissingDioramaKeepsRoadMapIndependent() {
         assertTrue(DioramaBackgroundCompat.supports("0.11.0+1.21-1.21.1"));
+        assertTrue(DioramaBackgroundCompat.supports("0.11.1+1.21-1.21.1"));
+        assertTrue(DioramaBackgroundCompat.supports("0.11.12+1.21.1"));
+        assertTrue(DioramaBackgroundCompat.supports("0.11.2+1.21"));
         assertFalse(DioramaBackgroundCompat.supports("0.11.0+1.21.4"));
         assertFalse(DioramaBackgroundCompat.supports("0.12.0+1.21-1.21.1"));
         assertFalse(DioramaBackgroundCompat.supports(null));

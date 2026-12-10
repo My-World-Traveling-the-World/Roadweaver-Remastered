@@ -22,7 +22,7 @@ public final class StructureAvoidanceDiagnostics {
     static final AtomicLong PREPARED_EMPTY_RESULTS = new AtomicLong(0);
 
     /**
-     * 0.9.034（R-07 计数模式）：群系预筛的只读探针。三个计数器都不参与任何决策。
+     * 群系预筛的只读探针。三个计数器都不参与任何决策。
      *
      * <p>{@code BIOME_PROBE_REJECTED_NONEMPTY} 是判据核心：如果「群系预筛会挡掉」的起点里有
      * 一个真的产出了盒子，那么真的开预筛就会丢结构 ⇒ 必须为 0 才能开启。</p>
@@ -41,7 +41,7 @@ public final class StructureAvoidanceDiagnostics {
     static final AtomicLong DIRECT_STRUCTURE_FALLBACKS = new AtomicLong(0);
 
     /**
-     * occupancy 缺失（只剩 fallback 盒）时被问到「撞不撞」的次数（2026-11-15 新增）。
+     * occupancy 缺失（只剩 fallback 盒）时被问到「撞不撞」的次数。
      *
      * <p><b>为什么要单独计数：</b>{@code OwnedStructureBox.intersects} 在 occupancy 为 null 时
      * 直接返回 false，而 null 的两种原因完全同形 ——</p>

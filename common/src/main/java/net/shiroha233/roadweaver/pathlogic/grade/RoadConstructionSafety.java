@@ -32,28 +32,7 @@ public final class RoadConstructionSafety {
      * 普通路堤单站填方上限，允许短程山坡填筑；挖方另用MAX_LOCAL_CENTER_CUT_DEPTH。
      */
     public static final int MAX_LOCAL_CENTER_GRADE_DEPTH = 8;
-    /**
-     * 路堑（向下挖）的单站上限。**0.9.087 新增：8 → 32。**
-     *
-     * <p><b>为什么挖方要比填方宽得多</b>：这两种土方在观感和工程上是相反的。</p>
-     * <ul>
-     *   <li><b>填 8 格以上 = 高堤</b>：路面悬在填土堆上，两侧是陡坡，视觉上非常突兀，
-     *       而且一旦有一列没填实就是一个洞。所以填方必须守在 8 格。</li>
-     *   <li><b>挖 19~32 格 = 路堑</b>：山体上开一道槽，路面本身仍是平的、连续的，
-     *       两侧是岩壁 —— 这正是现实里山区公路的标准做法（垭口/明堑）。</li>
-     * </ul>
-     *
-     * <p><b>真机依据</b>（存档 2026-11-11，半径 128 那局）：5 条 initial connection 失败，
-     * 其中 2 条是真的「路要穿过比它高 19 / 25 格的山脊」——
-     * {@code seg=816 cut=19 targetY=388 terrainY=407}、
-     * {@code seg=2200 cut=25 targetY=71 terrainY=96}。
-     * 这两条既不是参数错，也不是修复失败，而是**旧上限 8 让它们不可能被建造**，
-     * 于是被当成「canyon」整条丢弃。放开到 32 后它们能作为路堑建出来。</p>
-     *
-     * <p>上界取 32 的依据：{@link #MAX_OPEN_CROSS_SECTION_CUT_DEPTH} 早就允许
-     * 侧列挖到 64 格，说明施工链路本身扛得住深挖；中心站限制一直是更严的那一条。
-     * 32 能覆盖真机观测到的 19/25，同时仍挡住真正的「把山挖穿」。</p>
-     */
+    /** 普通路堑中心列最多下挖32格，侧列另受MAX_OPEN_CROSS_SECTION_CUT_DEPTH约束。 */
     public static final int MAX_LOCAL_CENTER_CUT_DEPTH = 32;
     public static final int MAX_OPEN_CROSS_SECTION_CUT_DEPTH = 64;
     public static final int MAX_FILL_DEPTH = 2;
@@ -427,7 +406,7 @@ public final class RoadConstructionSafety {
     }
 
     /**
-     * 洞身清障专用：**不重复判结构避让**（0.9.080）。
+     * 洞身清障专用：**不重复判结构避让**。
      *
      * <p>隧道 span 是规划期的产物 —— `PathSpanExtractor` 判定隧道时路线本身已经过
      * `shouldAvoidPlanning` 的三维结构绕行，`Road` 构造阶段还会用 `protectedGapSpans`
@@ -464,50 +443,6 @@ public final class RoadConstructionSafety {
     public static boolean isWatercourse(WorldGenLevel world, BlockPos pos) {
         return pos != null && hasWatercourseNearby(world, pos);
     }
-
-    /** 桥面由当前路线段可见的最终水体确定，不随邻区块发现更长水域而重新定高。 */
-    public static int bridgeDeckSurfaceY(WorldGenLevel world, List<BlockPos> centers,
-                                         int index, int clearance, int fallback) {
-        if (world == null || centers == null || index < 0 || index >= centers.size()) return fallback;
-        BlockPos center = centers.get(index);
-        if (center == null) return fallback;
-
-        int highestWater = waterSurfaceY(world, center);
-        BlockPos before = centers.get(Math.max(0, index - 1));
-        BlockPos after = centers.get(Math.min(centers.size() - 1, index + 1));
-        if (before != null && after != null) {
-            int nx = -Integer.compare(after.getZ(), before.getZ());
-            int nz = Integer.compare(after.getX(), before.getX());
-            for (int offset = 1; offset <= CulvertJudge.WATERCOURSE_HALF_WIDTH; offset++) {
-                highestWater = Math.max(highestWater,
-                        waterSurfaceY(world, center.offset(nx * offset, 0, nz * offset)));
-                highestWater = Math.max(highestWater,
-                        waterSurfaceY(world, center.offset(-nx * offset, 0, -nz * offset)));
-            }
-        }
-        return highestWater >= world.getMinBuildHeight()
-                ? Math.max(fallback, highestWater + Math.max(1, clearance))
-                : fallback;
-    }
-
-    /** 浅窄跨越保留原水格形成涵洞，避免填土替换河流实际流向。 */
-    public static void prepareCulvertDeck(WorldGenLevel world, List<BlockPos> positions, int[] profile,
-                                          int segmentIndex, List<BlockPos> centers) {
-        if (world == null || positions == null || positions.isEmpty() || profile == null
-                || profile.length != positions.size() || !isShallowCulvertCrossing(world, centers, segmentIndex, segmentIndex)) {
-            return;
-        }
-        int deck = Integer.MIN_VALUE;
-        for (int i = 0; i < positions.size(); i++) {
-            BlockPos pos = positions.get(i);
-            deck = Math.max(deck, profile[i]);
-            int waterY = waterSurfaceY(world, pos);
-            if (waterY >= world.getMinBuildHeight()) deck = Math.max(deck, waterY + 2);
-        }
-        if (deck == Integer.MIN_VALUE) return;
-        for (int i = 0; i < profile.length; i++) profile[i] = deck;
-    }
-
 
     private static boolean matching(List<BlockPos> positions, int[] profile, int[] terrain) {
         return positions != null && profile != null && terrain != null
@@ -553,97 +488,6 @@ public final class RoadConstructionSafety {
         }
     }
 
-    static boolean hasWatercourseAcrossRoad(WorldGenLevel world, List<BlockPos> centers, int index) {
-        BlockPos center = centers.get(index);
-        if (center == null || hasWaterSurface(world, center)) return center != null;
-        BlockPos before = centers.get(Math.max(0, index - 1));
-        BlockPos after = centers.get(Math.min(centers.size() - 1, index + 1));
-        if (before == null || after == null) return false;
-        int dx = Integer.compare(after.getX(), before.getX());
-        int dz = Integer.compare(after.getZ(), before.getZ());
-        if (dx == 0 && dz == 0) return false;
-        int nx = -dz;
-        int nz = dx;
-        boolean left = false, right = false;
-        for (int offset = 1; offset <= CulvertJudge.WATERCOURSE_HALF_WIDTH; offset++) {
-            left |= hasWaterSurface(world, center.offset(nx * offset, 0, nz * offset));
-            right |= hasWaterSurface(world, center.offset(-nx * offset, 0, -nz * offset));
-        }
-        return left && right;
-    }
-
-    /**
-     * 一整段窄浅水是否够格做涵洞（<b>逐站采样，取整段最坏值</b>）。
-     *
-     * <h2>★ 2026-11-15 修：原实现只在首站采样，整段其余站全没看</h2>
-     * <p>原代码只取 {@code centers.get(start)} 做横截面采样，然后拿「首站的
-     * 水深与净空」去判「整段 3..6 站」。当时上限是 2，最多漏 1 站，影响有限；
-     * 但 2026-11-15 把上限从 2 提到 6 之后，<b>最多会漏 5 站</b> ——
-     * 等于修好了一个不一致，同时把另一个缺陷放大了 5 倍。</p>
-     *
-     * <p>真实后果（首站浅、中后段深的水道）：这里判成「浅涵洞」⇒
-     * {@code promoteRuntimeBridges} 不提升为桥 ⇒ 走
-     * {@code PathFeature} 的铺路分支 ⇒ 到 {@code prepareCulvertDeck} 逐站复检时
-     * 深的那几站直接返回 ⇒ <b>既不架桥也不抬甲板</b>，那段路就压在深水上。</p>
-     *
-     * <p>现在改为对 {@code start..end} 每一站都采样横截面，取<b>水深最大值</b>与
-     * <b>净空最大值</b>（两个判据都是「不得超过」，所以取最大才是保守方向），
-     * 交给纯函数 {@link CulvertJudge#isCulvertRun} 判定。</p>
-     *
-     * <p><b>成本</b>：原来 1 站 ×(1+2×3)=7 次世界读取，现在最多 6 站 ×7=42 次。
-     * 只在施工期每段水道算一次，相对 {@code promoteRuntimeBridges} 的其它开销可忽略。</p>
-     */
-    static boolean isShallowCulvertCrossing(WorldGenLevel world, List<BlockPos> centers, int start, int end) {
-        if (world == null || centers == null || start < 0 || end < start || end >= centers.size()) return false;
-        int stations = end - start + 1;
-        if (stations > CulvertJudge.maxSegments()) return false;
-        // 「水道横穿路面」是位置属性，取起点判一次即可（整段的水面已在
-        // promoteRuntimeBridges 里用 hasWatercourseAcrossRoad 逐站延伸确认过）。
-        if (!hasWatercourseAcrossRoad(world, centers, start)) return false;
-
-        int[] depthPerStation = new int[stations];
-        int[] overheadPerStation = new int[stations];
-        for (int k = 0; k < stations; k++) {
-            int index = start + k;
-            BlockPos center = centers.get(index);
-            if (center == null) return false;
-            CrossSection section = sampleCrossSection(world, centers, index, center);
-            depthPerStation[k] = section.depth();
-            overheadPerStation[k] = section.overhead();
-        }
-        return CulvertJudge.isCulvertRun(stations, depthPerStation, overheadPerStation);
-    }
-
-    /** 单站横截面采样结果：该站车道宽度范围内的最大水深与最大净空。 */
-    private record CrossSection(int depth, int overhead) {
-    }
-
-    /**
-     * 采样一站的横截面：沿「垂直于路线」的方向左右各取 {@link CulvertJudge#WATERCOURSE_HALF_WIDTH} 格。
-     *
-     * <p>垂直方向由前后站的位移差求得：{@code nx = -(after.z - before.z)}、
-     * {@code nz = (after.x - before.x)}。这是旧实现就有的写法，保持不变。</p>
-     */
-    private static CrossSection sampleCrossSection(WorldGenLevel world, List<BlockPos> centers,
-                                                   int index, BlockPos center) {
-        int deepest = waterDepth(world, center);
-        int largestOverhead = waterOverhead(world, center);
-        BlockPos before = centers.get(Math.max(0, index - 1));
-        BlockPos after = centers.get(Math.min(centers.size() - 1, index + 1));
-        if (before == null || after == null) return new CrossSection(deepest, largestOverhead);
-        int nx = -Integer.compare(after.getZ(), before.getZ());
-        int nz = Integer.compare(after.getX(), before.getX());
-        if (nx == 0 && nz == 0) return new CrossSection(deepest, largestOverhead);
-        for (int offset = 1; offset <= CulvertJudge.WATERCOURSE_HALF_WIDTH; offset++) {
-            for (int sign = -1; sign <= 1; sign += 2) {
-                BlockPos probe = center.offset(nx * offset * sign, 0, nz * offset * sign);
-                deepest = Math.max(deepest, waterDepth(world, probe));
-                largestOverhead = Math.max(largestOverhead, waterOverhead(world, probe));
-            }
-        }
-        return new CrossSection(deepest, largestOverhead);
-    }
-
     private static boolean hasWatercourseNearby(WorldGenLevel world, BlockPos pos) {
         return pos != null && hasSurfaceWaterNearby(pos.getX(), pos.getZ(),
                 (x, z) -> hasWaterSurface(world, new BlockPos(x, pos.getY(), z)));
@@ -668,17 +512,6 @@ public final class RoadConstructionSafety {
 
     static int waterSurfaceY(WorldGenLevel world, BlockPos pos) {
         return ConstructionWaterObservation.observe(world, pos).surfaceY();
-    }
-
-    private static int waterOverhead(WorldGenLevel world, BlockPos pos) {
-        var observation = ConstructionWaterObservation.observe(world, pos);
-        return observation.surfaceY() < world.getMinBuildHeight()
-                ? Integer.MAX_VALUE
-                : Math.max(0, observation.topY() - observation.surfaceY());
-    }
-
-    private static int waterDepth(WorldGenLevel world, BlockPos pos) {
-        return ConstructionWaterObservation.observe(world, pos).depth();
     }
 
     static boolean isProtectedState(BlockState state) {

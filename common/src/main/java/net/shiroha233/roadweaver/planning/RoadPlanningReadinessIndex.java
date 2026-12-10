@@ -1,4 +1,5 @@
-/* 文件职责：持久化 32×32 区块的规划覆盖状态，供外部预生成器查询。
+/* 文件职责：维护 32×32 区块的规划就绪台账、区域队列、在途集合及近期路径缓存，
+ * 按运行负载下发道路和河流供给车道，并处理维度暂停与外部预生成器查询。
  *
  * READY 的含义是「拓扑、地形路径、结构精确快照都已持久化」，
  * **不代表方块已铺完** —— 物理施工可以晚得多。这个区分是预生成器能否
@@ -92,7 +93,7 @@ public final class RoadPlanningReadinessIndex {
 
         RegionKey key = key(level, regionX, regionZ);
 
-        // ★ 0.8.401：**把已入项检查提到 adoption 之前**。
+        // **把已入项检查提到 adoption 之前**。
         //
         // 真机取证（3× jstack，2026-09-27）：预热期 Chunky 每 tick 遍历 3190 个
         // region，每个都走 `adoptCompletedInitialCoverage` → 该函数内部又要读
@@ -140,7 +141,7 @@ public final class RoadPlanningReadinessIndex {
         return entry.state().name();
     }
 
-    // ─────────────────── 入队侧护栏（审计 P1-2）───────────────────
+    // ─────────────────── 入队侧护栏───────────────────
     //
     // 真机 2026-09-24-1.log：905 个 region（≈92.7 万 chunk）一次性入队，
     // 而 Chunky 全程 active=false、completed=0 —— readyAhead 涨到 751 无人消费，
@@ -268,7 +269,7 @@ public final class RoadPlanningReadinessIndex {
                 marked, progressSummary(level));
     }
 
-    /** 规划持久后区块预生成不再等待实体道路施工，避免两阶段互相等待。 */
+    /** 当前连接触及正在规划的区域时，为协调器保留处理通道。 */
 
 
     public static boolean shouldReserveForCoordinator(ServerLevel level, StructureConnection connection) {
@@ -299,8 +300,6 @@ public final class RoadPlanningReadinessIndex {
         RuntimeLoadPolicy.setChunkyExclusiveActive(false);
         currentSupplyLanes = 0;
         currentStreamsThreads = 0;
-        currentSupplyLanes = 0;
-        currentStreamsThreads = 0;
         ThreadPoolManager.setChunkySupplyThreads(0);
         RuntimeLoadPolicy.setStreamsSupplyThreads(0);
         runtimePausedForDimension = false;
@@ -326,6 +325,8 @@ public final class RoadPlanningReadinessIndex {
         for (Map.Entry<RegionKey, Entry> queued : ENTRIES.entrySet()) {
             if (queued.getValue().state() == State.QUEUED) QUEUE.add(queued.getKey());
         }
+        currentSupplyLanes = 0;
+        currentStreamsThreads = 0;
         ThreadPoolManager.setChunkySupplyThreads(0);
         RuntimeLoadPolicy.setStreamsSupplyThreads(0);
         LOGGER.info("【离开主世界，暂停Chunky就绪规划】 " + "RoadWeaver Chunky readiness planning paused outside minecraft:overworld.");
@@ -391,9 +392,9 @@ public final class RoadPlanningReadinessIndex {
     }
 
     private static boolean adoptCompletedInitialCoverage(ServerLevel level, int regionX, int regionZ) {
-        // ★ 0.8.401：先判**纯内存态**，再判需要读盘/遍历的项。
+        // 先判**纯内存态**，再判需要读盘/遍历的项。
         //
-        // 真机 3× jstack（2026-09-27，预热期 10 小时未完成）显示服务端线程
+        // 真机 3× jstack显示服务端线程
         // 三次采样**全部**卡在 shouldRunInitialGeneration → Files.readAllLines。
         // 虽然 InitialGenerationCheckpointStore 已加内存缓存（消除读盘），
         // 这里仍保持「最便宜的先判」的顺序，避免无谓调用。
@@ -477,7 +478,7 @@ public final class RoadPlanningReadinessIndex {
                 world, ignored -> new ConcurrentHashMap<>());
         long now = System.currentTimeMillis();
         CachedPath cached = cache.get(key);
-        if (cached != null && (cached.path != null || now < cached.retryAfterMillis)) {
+        if (cached != null && now < cached.retryAfterMillis) {
             return cached.path;
         }
 
@@ -586,7 +587,7 @@ public final class RoadPlanningReadinessIndex {
 
     private static void applySupplyCapacity(int desiredLanes, Snapshot supply) {
         int roadThreads = Math.max(0, desiredLanes);
-        // ★ 0.8.401：预热期把 streams 供给**解耦**到 ≤4，不再紧贴 lanes。
+        // 预热期把 streams 供给**解耦**到 ≤4，不再紧贴 lanes。
         //
         // 原实现 `streamsThreads = min(maxThreads, lanes)` 会让 lanes=1 时
         // 河流供给也被压到 1 —— 而每 tick 的 readiness 推进恰好要等河流板块
@@ -596,7 +597,7 @@ public final class RoadPlanningReadinessIndex {
         //
         // 为什么上限 4 而不是与 lanes 同为 8：
         // 避免 8(road) + 8(streams) + 服务端线程 > 16 逻辑核 的超额订阅形状
-        // （0.8.372 的事故正是这一类）。
+        // 。
         int streamsThreads;
         if (RuntimeLoadPolicy.isChunkyPreflightActive()) {
             streamsThreads = desiredLanes <= 0 ? 0

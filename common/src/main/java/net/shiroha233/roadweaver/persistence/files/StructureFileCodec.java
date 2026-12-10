@@ -66,6 +66,9 @@ final class StructureFileCodec {
         try {
             // 分开读盘和解析：不得因为 Gson 包装了 IO 异常而隔离好文件。
             json = Files.readString(path, StandardCharsets.UTF_8);
+        } catch (java.nio.charset.CharacterCodingException malformed) {
+            FileStorageIO.quarantineCorrupt(path, LOGGER, "结构状态文件含损坏的 UTF-8 字节");
+            return Files.notExists(path) ? new StateData() : failedRead();
         } catch (java.nio.file.NoSuchFileException absent) {
             // 刚发生过读故障时，临时移走的文件不代表真正的新世界。
             return retrying ? failedRead() : new StateData();

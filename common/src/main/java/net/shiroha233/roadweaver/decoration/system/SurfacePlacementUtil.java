@@ -50,7 +50,7 @@ public final class SurfacePlacementUtil {
     }
 
     /**
-     * 0.9.065：{@code tunnelBody = true} 的这一列属于隧道洞身段，只清洞身净空、不做向上清空
+     * {@code tunnelBody = true} 的这一列属于隧道洞身段，只清洞身净空、不做向上清空
      * （口径见 {@link RoadBlockPlacer#placeRoadBlock}）。
      */
     public static void placeOnSurface(WorldGenLevel world, BlockPos placePos, List<BlockState> material,

@@ -19,7 +19,7 @@ import java.util.function.LongConsumer;
  */
 public final class AccuratePathHeightResolver {
     /**
-     * 0.8.318：删除 D 阶段的 {@code ResolveMemo} 记忆（已证从未命中）。
+     * 删除 D 阶段的 {@code ResolveMemo} 记忆（已证从未命中）。
      *
      * <p>它要求"同一线程 + 同一采样器 + 同一 terrain + 请求列表完全相同"才复用，
      * 但同一条路的第二次调用传的是 construction centers 子集且 {@code terrain=null}，

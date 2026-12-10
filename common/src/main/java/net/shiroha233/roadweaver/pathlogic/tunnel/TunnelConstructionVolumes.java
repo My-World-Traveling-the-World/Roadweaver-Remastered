@@ -32,7 +32,7 @@ public final class TunnelConstructionVolumes {
 
     private TunnelConstructionVolumes() {}
 
-    /** 与施工预检相同，顶板外三格水压和已排干的玻璃壳都保留观景角色。 */
+    /** 顶板覆土范围内的水与既有玻璃壳决定观景角色。完整岩盖外的水不改变洞体。 */
     public static boolean scenic(PlannedSection section, BlockLookup blocks) {
         return scenic(section, blocks, true);
     }
@@ -55,7 +55,7 @@ public final class TunnelConstructionVolumes {
 
     private static boolean containsWater(List<BlockPos> columns, BlockLookup blocks, int roof) {
         for (var column : columns) {
-            for (int dy = 0; dy <= roof + 3; dy++) {
+            for (int dy = 0; dy <= roof + RoadTunnelBuilder.ROCKS_ABOVE_ROOF; dy++) {
                 if (blocks.water(blocks.get(column.above(dy)))) return true;
             }
         }
@@ -74,10 +74,11 @@ public final class TunnelConstructionVolumes {
             boolean halfOpen, boolean scenic, boolean drySeal, BlockLookup blocks, Predicate<BlockPos> visitor,
             int roof, net.shiroha233.roadweaver.config.ModConfig config) {
         if (halfOpen && scenic) return false;
+        var settings = TunnelBuildSettings.from(config);
         var plan = new TunnelPlan(section.interior(), section.walls(), section.lantern(), false,
-                road, portal, junction, scenic, false, false, halfOpen);
+                road, portal, junction, scenic, false, false, halfOpen, null, settings);
         var bore = road == null || road.targetY().size() != road.roadSegmentList().size()
-                ? TunnelBoreFootprint.of(road) : TunnelStationRoles.bore(road, roof, config);
+                ? TunnelBoreFootprint.of(road, settings) : TunnelStationRoles.bore(road, roof, settings);
         var state = new VirtualSection(blocks, visitor);
         boolean enclosed = scenic || !portal && !junction;
         for (var interior : section.interior()) {
@@ -88,7 +89,7 @@ public final class TunnelConstructionVolumes {
         if (scenic && !visitScenic(road, section, bore, blocks, state, roof)) return false;
         // 普通洞口与洞内路口不补封边，挂壁保留开放侧；有观景壳的口部仍需封水。
         if (drySeal && (scenic || !portal && !junction && !halfOpen))
-            TunnelBoreSealer.seal(plan, roof, state);
+            TunnelBoreSealer.seal(plan, roof, bore, state);
         return state.accepted;
     }
 

@@ -160,6 +160,20 @@ public final class StructureVerificationService {
         return result;
     }
 
+    /** 核对村庄归属时沿用结构验证的定位偏移换算，支持自定义 placement。 */
+    public static boolean matchesStart(ServerLevel level, net.minecraft.core.BlockPos endpoint,
+                                       String structureId, long startChunkKey) {
+        var id = ResourceLocation.tryParse(structureId);
+        if (id == null) return false;
+        var holder = level.registryAccess().registryOrThrow(Registries.STRUCTURE).getHolder(id);
+        if (holder.isEmpty()) return false;
+        var placements = level.getChunkSource().getGeneratorState().getPlacementsForStructure(holder.get());
+        for (var placement : placements) {
+            if (startChunk(placement, endpoint).toLong() == startChunkKey) return true;
+        }
+        return false;
+    }
+
     /** 定位点含placement的平移偏移，验证需还原原结构起点区块。 */
     static ChunkPos startChunk(StructurePlacement placement, net.minecraft.core.BlockPos locatePos) {
         var offset = placement.getLocatePos(new ChunkPos(0, 0));

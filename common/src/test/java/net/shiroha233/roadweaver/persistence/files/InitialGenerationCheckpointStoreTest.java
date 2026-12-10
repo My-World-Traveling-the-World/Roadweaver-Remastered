@@ -10,11 +10,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 0.8.355：开局预热断点（{@code checkpoint.txt}）的解析契约。
- *
- * <p>这一版把断点从「两态标记」升级为「阶段 + 进度」，玩家崩溃/蓝屏后可以续接，
- * 而不是把几小时的预热全部重跑。旧存档的 {@code schema=1} 文件必须仍能读取
- * （解析为「无阶段」→ 调用方按从头开始处理），否则老世界会加载失败。</p>
+ * 开局断点的解析与读取重试契约。
+ * 旧存档的 {@code schema=1} 仍解析为无阶段断点，由调用方从头恢复。
+ * 读取故障的短期只读状态到期后重新读取，时钟可为负值或跨越长整型边界。
  */
 final class InitialGenerationCheckpointStoreTest {
 
@@ -116,6 +114,23 @@ final class InitialGenerationCheckpointStoreTest {
         assertTrue(recovered.readable);
         assertTrue(recovered.completed);
         assertFalse(recovered.active);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(longs = {-10_000_000_000L, Long.MAX_VALUE - 1_000_000_000L})
+    void retryDeadlineUsesElapsedTimeAcrossNegativeAndWrappedNanoTime(long now,
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        var path = directory.resolve("checkpoint.txt");
+        java.nio.file.Files.createDirectory(path);
+        Object world = new Object();
+        var unavailable = InitialGenerationCheckpointStore.cachedState(world, path, now);
+        assertFalse(unavailable.readable);
+        java.nio.file.Files.delete(path);
+        java.nio.file.Files.writeString(path, "schema=2\nstate=COMPLETED\n");
+        assertEquals(unavailable, InitialGenerationCheckpointStore.cachedState(world, path, now + 1));
+        var recovered = InitialGenerationCheckpointStore.cachedState(world, path, unavailable.retryAfterNanos + 1);
+        assertTrue(recovered.readable);
+        assertTrue(recovered.completed);
     }
 
 }

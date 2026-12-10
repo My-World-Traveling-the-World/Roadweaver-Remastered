@@ -4,18 +4,58 @@
 
 ## 当前交付状态
 
-基于1c1cd360继续完成第二份Antigravity审查的R1至R5代码任务。32个D类编号及DEL-01至DEL-07已逐项核对，确认问题已修复，保留设计及报告误判记录在下表。最新完整本地验证通过，开发版本仍为0.9.321。真实整路、客户端操作、旧档组合与完整性能验证继续归T5，隔离服按用户要求暂停。
+第三份报告以新版 e0ed5873 与冻结旧版 2c6547a6 为审查基线，此前修复及离线验证记录保留。2026年12月10日综合两份独立算法报告并复查当前源码后，确认跨度、末次修高、方向代价、回溯和完整路幅处理仍有缺口。此前“确认问题均已修复”的概括过早，当前剩余事项以本文联合审查任务为准。D-15 的失配锚点豁免和 D-25 的候补覆盖解释已更正，原先的反驳不成立。
 
-本轮报告原件位于C:/Users/18364/.gemini/antigravity/brain/43f37889-c9f6-4540-8a2b-b0fab320e216/roadweaver-next-f5fce816-audit-report.md，报告审查基线为f5fce816。下文更早批次保存各自实现与验证范围，当前状态以本节为准。
+联合复核基线为 e0ed58734df3120db3f346fef72d83f8ada6eca6。J3的水面、河床、短跨、涵洞净空及隧道配置和DP长坡窗口已完成离线代码闭环。本批继续推进J4方向代价与回溯，以及J5真实障碍投影和最终全路幅校验。工作区包含此前未提交改动，本轮保留原状增量推进。隔离服继续暂停。
 
-| 批次 | 已交付范围 | 状态 |
+报告原件位于 C:/Users/18364/.gemini/antigravity/brain/43f37889-c9f6-4540-8a2b-b0fab320e216/roadweaver-next-e0ed5873-vs-legacy-audit-report.md。
+
+| 批次 | 本轮结果 | 当前边界 |
 | --- | --- | --- |
-| R1 | 末次接坡锁高、借道合并、站号重绑、主次路依赖、旧档无归属道路匹配 | 代码与本地验证完成 |
-| R2 | 水下隧道全幅顶板判据、改线快照、施工体积、模板拒建、发布及沿路内容次序 | 代码与本地验证完成 |
-| R3 | 内容损坏隔离、瞬态读取重试、闲时调度、取消、线程池与缓存生命周期、客户端保存 | 代码与本地验证完成 |
-| R4 | 无消费者链路清理、职责与包归属、请求参数收敛、测试登记与架构守卫 | 本轮确认项完成，保留设计见下文 |
-| R5 | 对应中文注释语义、文件及包职责、线程与状态契约、历史叙述与错位注释整理 | 本轮确认项完成，全量语言检查通过 |
-| T5 | 真实长路平缓贯通、正式混淆包客户端、旧档与整包组合性能 | 隔离服暂停，尚未执行 |
+| Batch 1 | 已落地默认粗地形、地下穿行及生命周期修复 | 本轮已修跨度重叠和末次修高地形来源，整路实机仍归R7 |
+| Batch 2 | 已落地边级绕障、路幅查询、水深洞壳、借道及手绘相关修改 | J3水工净空和J5默认全幅终验已有离线代码闭环，真实整路效果仍归R7 |
+| Batch 3 | 修正取消、GPU 校验资格、损坏隔离、API 调度、配置、反射及装饰体积 | 离线验证通过，真实 GPU 与整包组合归 T5 |
+| Batch 4 | 删除死类和孤儿瓦片链，收敛内部重载，修正部分守卫及冻结参照来源 | 守卫已统一根包类型与成员归属，当前生产双向依赖29对，职责解环继续按J9处理 |
+| Batch 5 | 已修正部分注释硬伤，清理部分历史标签、悬空文档及旧职责说明，语言扫描补齐benchmark | 全量语言扫描通过，两份算法报告又列出语义矛盾，继续按J9逐项核读 |
+| T5 | 同种子新旧整路、正式混淆客户端、旧档、实卡及关联模组运行 | 隔离服继续暂停，本轮未执行 |
+
+## 第三份报告逐项处理结果
+
+| 条目 | 实际处理与取舍 |
+| --- | --- |
+| F-01 | 移除默认 LEGACY 绕过粗地形分类的早退，恢复 AUTO 倾向、三维重搜与村口亏损评估。纵断面求解模式继续由原开关选择。 |
+| F-02 | 各模式都可去桥试算，按最终高程保留相关跨越，补齐 ROAD_CROSSING 与 CULVERT。 |
+| F-03 | 裁切后仅余一站的涵洞转为合法短涉水跨度，避免输出必被终验拒收的单站 CULVERT。 |
+| F-04 | reconcile已保留涵洞与海底隧道，未加载水域的低位桥也检查水位条件。已修同区间CULVERT与BRIDGE重叠，裁切后合法短跨继续保留，新增输入顺序与规范化幂等回归，归J1。 |
+| F-05 | 已识别两种高差原因，捕获重复三维站冲突并补施工高度检查，修复两个缺口间单站线性回退除零。本轮末次修高改为实际地形精采，普通路沿用施工挖填界限，主生成与开局出口传入世界和缓存，末次修复后重新套用手绘意图并复核可施工性，归J2。 |
+| F-06 | 模板桥着陆传递真实拒建站和原因，空拒建累加器不再把无原因失败永久结案。 |
+| F-07 | 非空路径也服从短 TTL，暂停供给时复位并发缓存，返回主世界可重新下发线程数。 |
+| F-08 | 关闭道路生成时运行期任务返回失败，API 保留待规划状态，不再凭空写 COMPLETED。 |
+| F-09 | 障碍作用于真实边，覆盖对角和边内采样，搜索外扩随弦长在 128 至 1024 格间调整。 |
+| F-10 | 建筑索引已覆盖最大查询净空，修坡、修水与地表恢复传入规划路幅。最终接纳日志已改传collisionClearance。LEGACY与DP共享最终全幅施工验收和恢复入口，真实整路效果归R7。 |
+| F-11 | 本路失配路口计入未匹配数，借道、路口与沿路内容的跨度消费者补齐 CULVERT。 |
+| F-12 | 水面统一取首个空气格，河床取首个水格，深度按同列之差计算。已加载桥服从 bridgeDeckClearance。 |
+| F-13 | 已按完整洞壳与顶板偏移修正水下覆土和洞口净空。本批已将片段配置快照贯穿隧道预检、断面角色、灯位、洞壳避让、观景拱壳与封水落块，计划持有不可变施工参数。洞内路口补查实际开挖的顶层，跨度灯位缓存改用与施工相同的全路站序。地面、水面、河床、短跨与涵洞净空均有离线回归，整路实测归R7。 |
+| F-14 | CPU 降级不能完成 GPU 资格校验，CPU 中断抛取消，创建与校验边界继续传播取消和致命错误。 |
+| F-15 | 快照组合任务保留起点解析Future，取消沿实际上游传播。联合复核维持生产调用点已修结论。REPRO-5把upstream.thenAccept的派生Future传给compose，只证明派生Future不会反向取消其父任务，不能据此要求compose取消未传入的父任务。 |
+| F-16 | 自动保存成功与失败都更新时间戳，失败重试遵守间隔。 |
+| F-17 | 五类文本存储对无效 UTF-8 进入内容损坏隔离，账本缺失 schema 也隔离。普通读取失败保留重试，旧 schema 按已有版本契约处理。 |
+| F-18 | 端点注册投递服务端并去重，即时生成交给既有生成池，主线程受控等待处理回投任务，finally 只复位本次遗留状态。 |
+| F-19 | 删除主路会撤销台账、失效依赖并重开重规划。降高事务检查所有已有支路与替代支撑，跨路型复用及多层接点共用实际几何判据。 |
+| F-20 | 手绘路径已免自动裁头，提交携带不可变原路径，固定锚点参与求解，局部回退恢复相交跨度。本轮保留规范化与旧路加载中的合法单站TUNNEL，末次改高出口重新套用手绘意图并复核施工高度，归J1、J2。 |
+| F-21 | 已成功或入库结果优先于失败记录，局修只有胜出才替换既有成功结果，避免冗余补边与重复计数。 |
+| F-22 | 粗精复用已按XZ和采样步长对应的垂直容差匹配，合并候选拒绝改变XZ。本轮通过统一fixedGradeAt覆盖隧道、借道、固定锚点与保护缺口，路口接坡和借道降高同时保护这些角色，EXP-5a进入正式回归，归J1。 |
+| F-23 | 粗搜索、桥掩码和手绘采地高继续传播取消及致命错误，批量采样结果直接复用，海平面读取当前世界。 |
+| F-24 | 补齐宽度、涵洞、步距与聚簇配置范围。旧坡罚键由现有解码忽略并取当前 30/300 默认值，保留当前配置语义。 |
+| F-25 | 桥头额外削平已使用bumpCutEnabled，保护块开关不再控制自然凸起清理。坡限开关与可通行硬高差已有区分，但配置文案仍承诺关闭后直接硬爬，LEGACY的GradeCap窗口也未进入DP约束，语义统一尚未完成，归J3、J9。 |
+| F-26 | 瓦片状态及在途表绑定捕获的代际对象，旧请求不能写入新代缓存。Streams 归零复位目标，SYSTEM_PRESSURE 接入真实辅助暂停来源。 |
+| F-27 | BlendedNoise 八个字段补齐实际 Fabric 映射别名，独立 API 契约按真实返回类型验证。 |
+| F-28 | 起点归属使用真实跨块位置，沿用已配置的生成端点范围。丢弃草稿同时撤销供体复用数据，反向与已完成主路按实际身份处理。 |
+| F-29 | 道路接纳后才标记准备走廊，结构恢复按实际候选刷新准备状态，多建筑回退保留首轮已接纳修复。 |
+| F-30 | 路牌、灯柱与附属底座按完整体积检查保护、流体及区块边界，渡口牌移出路面。中途 Deferred 也发布本次已完成的预览变化。 |
+| F-31 | CulvertJudge曾被RoadConstructionSafety死子链引用，但整条上游链生产不可达，已连同专用孤立测试删除。其六格上限未作为现行施工规则补回。合并次路的原始几何仍进入后续并排检查。 |
+| F-32 | 求解热循环接回已有线程占空让渡入口。LEGACY_DIRECT 的跨越协商有真实消费者，继续保留，完整路径规划修正模式早退。 |
+| F-33 | 修正建世界空设置、注册表可见性、Diorama 补丁版本、路线写队列排空、负偏移取整、最近点索引、批采复用、重复采地高与 nanoTime 回绕。稀疏走廊与加密施工中心分别受限修复，两个阶段继续使用各自几何。 |
 
 ## 第二份审查逐项处理结果
 
@@ -35,7 +75,7 @@
 | D-12 | 运行期提交前复核实际主次路支撑，匹配排除主路缺口与借道段，裁头同时检查高差。 |
 | D-13 | 中心去重返回旧站到新站映射，借道、共用范围、锚点及端点走廊同步重绑。 |
 | D-14 | 涵洞扩段使用当前候选高程，隧道与涵洞冲突统一处理，恢复保留TUNNEL_JUNCTION元数据，合并掩码共用ConstructionSpanMasks。crossObserved仍允许抬高旧桥接岸，TUNNEL_JUNCTION仍可随草稿迁移。 |
-| D-15 | 失配桥端点计入当前道路掩码结果，删除无消费方全局重复计数。外部道路路口元数据允许失配，不能统一拒绝。 |
+| D-15 | 已更正此前豁免解释，本路失配 JUNCTION_ANCHOR 与 TUNNEL_JUNCTION 均计入未匹配数，外部路口仍由独立字段携带。 |
 | D-16 | 质量改线及完整占地修复后再确定隧道角色，道路和连接正式接纳后准备沿路内容及标记走廊。候选淘汰保持原有撤销语义。 |
 | D-17 | 只有实际执行且校验成功的GPU批次记录OPENCL，CPU对照采样不再计入生产样本数。 |
 | D-18 | 补齐服务端及维度卸载清理、手绘优先计时、分片地图修订与施工帧缓存。BuildFrame本身没有世界引用，报告的世界泄漏定性不成立。 |
@@ -45,10 +85,10 @@
 | D-22 | 对应异常边界传播取消与致命错误，规划快照自有子任务联动取消，过期纪元抛取消。共享任务使用独立等待视图，河流预热使用受控执行器。 |
 | D-23 | 局修执行器获取后排空退役池，四处调容入口遵守停服状态。 |
 | D-24 | 收集既有村庄和出生点，扩域重算直接废弃对应路径键，供给线程缓存暂停时复位，已规划路径就绪缓存使用短TTL。 |
-| D-25 | 开局终验使用配置快照，先回写实际入库连接再准备沿路内容，村庄候选排除保护缺口。借道候补保留在remaining是显式局修设计，后续接纳不会覆盖已成功候补。 |
+| D-25 | 已更正此前 remaining 解释，实际成功结果优先于失败记录，局修只在被接纳时替换原结果。开局终验继续使用配置快照，先入库再准备沿路内容。 |
 | D-26 | API连接表写回在服务端线程执行，保留已完成和生成中连接，迟到结果不能复活已删边，自动接线遵守跨距与屏蔽。手工连接继续使用三维身份契约。 |
 | D-27 | 开局检查点读取失败带退避重读，未知状态不误跑开局。跨度追加不改变当前指纹，报告的未来指纹变化NPE未按现存缺陷处理。 |
-| D-28 | 已拒建的空施工结果记入废弃账本，避免每次加载重复恢复。 |
+| D-28 | 只有带明确拒建站及原因的结果才进入拒建缺口和废弃结算，无原因失败保留恢复资格。 |
 | D-29 | 精采按块返回本次局部结果，避免再次查共享LRU丢列。密度图反射增加当前Fabric Intermediary别名并删除Forge SRG表。 |
 | D-30 | 保护缺口接坡固定首尾、借道及锚点，旧档无所有者主路按实际几何匹配改高前版本。 |
 | D-31 | 地图读客户端会话快照，施工确认统计在服务端执行后回到客户端，路线写盘进入串行后台队列。修订号与世界会话隔离保存回调，退出前最新编辑仍可排队。多人手绘继续遵守现有支持范围。 |
@@ -59,7 +99,7 @@
 | 条目 | 处理结果 |
 | --- | --- |
 | DEL-01 | 删除废弃同步规划、零调用截断器及专用孤立测试，保留异步规划和实际端点消费者。 |
-| DEL-02 | 删除RoadConstructionSafety零调用夹坡及路肩代码，运行期桥登记迁入RuntimeBridgeRegistry。 |
+| DEL-02 | 已删除 RoadConstructionSafety 的无调用逻辑，并撤销上一轮拆出的零调用 RuntimeBridgeRegistry。 |
 | DEL-03 | 删除恒空supplementalConnection和零调用几何连通方法，保留真实主连接发布。 |
 | DEL-04 | 删除未调用私有无参等待入口及重复分支，SYSTEM_PRESSURE有实际生产来源，继续保留。 |
 | DEL-05 | 删除步距三仅扩宽度后仍必拒的补丁和跨度计数恒假分支。 |
@@ -72,20 +112,158 @@
 - ThreadPoolManager继续统一持有物理池、角色与纪元。LocalRouteSearch已有Window、Constraints和前沿容器，BridgeBuilder已有分段规划及写入组件，本轮未继续新增只传参的包装层。仍存在低于千行的较长方法与长参数入口，后续变化依据实际职责拆分。
 - 默认LEGACY、显式DP及AB均有真实消费者，继续保留。两个配置菜单已共用OpenScreenEntry，未重复实现报告提出的合并方案。独立公开API按兼容保留。
 - 清理悬空和重复文档、过时历史叙述、无效@param说明及未使用导入。补齐手绘会话、文件写队列、共享锁高、涉水节点、精采求坡和桥隧角色的当前中文契约。
-- 全部1256份维护Java注释语言扫描无英文说明命中，PowerShell正式词法扫描无英文说明命中。其他脚本及内核仅保留机器替换标记，第三方Gradle包装器原说明保留。机器语言检查与人工语义核读分别记录，本轮不把扫描结果表述为全仓逐字语义审查完成。
+- 中文说明注释的扫描范围与实际语义覆盖见本文“本轮验证与统计”。脚本和内核保留必要机器标记，第三方 Gradle 包装器原说明保留。
 
-## 本轮验证与统计
+## 此前批次验证与统计
 
-- 2741项完整离线回归、102项本地GameTest、7项Fabric测试通过，跳过、中止、失败均为零，Fabric构建、独立API验包和三项反向验包检查通过。含GameTest完整日志build/verification-remaining-delivery.log，最后注释整理后的源码回归与构建日志build/verification-remaining-source-final.log。
-- 26项Python测试、25份独立API源码与82份资源契约通过，日志build/verification-remaining-python.log。56组反射别名逐项对照本机当前Loom映射，错误为零，日志build/verification-density-fabric-aliases.log。动态Intermediary形状回归进入完整套件，正式客户端操作仍待T5。
-- 生产Java从793份、105865有效行变为810份、105406有效行，净减459行。纯注释从17090变为16529行，净减561行。生产文件最大767有效行，RoadMapScreen已退出超过八百行名单，规模守卫基线同步收紧。
-- 全部1323份维护代码均不超过1000有效行，最大970行，为RoadProfileRecoveryTest。统计使用正式词法器，注释及空行排除，导入和声明计入。证据build/remaining-final-audit/metrics.json及build/verification-remaining-final-sizes.log。
-- 首批末次接坡与借道错误的11个反例在旧实现失败，本轮另加取消、准备队列关停、损坏存储、共享锁高、注入结算、异步保存及真实入口接线回归。其余修复采用定向及完整回归验证，未声称每条意见均已先红后绿。
-- 最后全量验证曾发现地图规模名单与铺装重载守卫未跟随结构收敛，已按新入口修正并重跑。依赖基线使用实际AST扫描更新，新增生产文件及迁移目录全部纳入检查。
+- 最终完整验证通过 2755 项离线回归、102 项本地 GameTest 与 7 项 Fabric 测试，跳过、中止和失败均为零。Fabric 构建、独立 API 验包及三项反向验包通过，日志为 build/verification-third-audit-delivery-complete.log。最后空注释空格整理后的成品构建记录为 build/verification-third-audit-final-artifact.log。
+- 两组 Python 检查共 26 项通过，25 份独立 API 源码与 82 份资源契约通过。证据为 build/verification-third-audit-python-parity.log、build/verification-third-audit-python-evidence.log 与 build/verification-third-audit-contract.log。该契约检查覆盖接口及资源保留范围。
+- 相对 e0ed5873，生产 Java 从 810 份、105406 有效行变为 796 份、104136 有效行，净减 1270 行。纯注释从 16529 行降至 15550 行，净减 979 行。生产文件最大 767 有效行，全部 1312 份维护代码最大 970 行，证据为 build/third-audit-metrics/final-summary.json 与 build/verification-third-audit-final-sizes.log。
+- 全部 1273 份维护 Java 的说明注释语言扫描无英文命中，包含 28 份 benchmark。历史标签整理使用真实注释词法范围，最后 79 份文件的业务令牌完全一致，证据为 build/verification-third-audit-comment-token-parity.log。另行人工修正悬空常量说明、过时职责和余弦阈值方向。
+- 维护性报告使用真实语法树和 Javadoc 附着关系，覆盖 common 与 Fabric 全部生产 Java。来源缺失与跳过改为失败，主套件同时检查测试及容器的跳过、中止。18 份 Frozen/Reference 参照明确来自新版重构中间提交。
+- 主链反例进入正式套件，新增单站接坡除零反例已先红后绿。GameTest 首轮发现三项旧水位断言、一项旧观景范围夹具和一项桥头削平配置遗漏，修正后重新通过全部 102 项。其余修复按对应实际入口及完整回归验证，各反例是否先红后绿按各自日志记录。
 
-## 当前剩余范围
+以上2755项回归和102项GameTest属于此前批次。联合复核阶段只复跑AlgorithmDynamicProbes、FmmPathShapeProbe及BandSmoothingProbe，日志为build/verification-joint-audit-ag-probes.log与build/verification-joint-audit-geometry-probes.log。随后代码修复及当前验证见下节。本轮未启动隔离服。
 
-代码阶段本轮确认项已完成。T5仍包含实际长路平缓贯通、客户端交互、正式混淆包与关联模组组合、旧档数据及完整性能测量。隔离服继续暂停，本地GameTest结果只覆盖其实际场景。当前开发构建更新build/libs内0.9.321同名JAR，发布目录、冻结发布件与推送仍依各自发布任务执行。
+## 联合审查首批代码执行记录
+
+- J1已修物理角色锁高、涵洞与桥重叠、裁切短跨、合法单站隧道及旧路加载。路口接坡固定既有物理跨度和对端，借道降高保护已固定站。跨度反例先红日志为build/verification-j1-red.log，针对性59项回归见build/verification-j1-focused.log。
+- J2末次修高接实际地形精采，限制普通路挖填，主要出口复核手绘意图和实际可施工高度。结构绕行失败恢复原稿及匹配快照后重判。世界入口显式传入世界和缓存，纯几何入口只按既有高程范围修复几何。
+- J3隧道爬坡与开洞比较使用实际累计XZ距离及本轮软坡限，覆盖轴向、对角、稀疏输入、不对称引道和配置坡限。与末次修高相关的38项回归见build/verification-j3-spacing-focused.log。当时DP长坡、水体净空和施工配置快照仍在待办，施工部分的后续修复见第二批记录。
+- J6陆路子额度耗尽后继续含水搜索，两个阶段共用总状态和墙钟额度。搜索长度剪枝覆盖各接纳入口允许的范围，通用、建筑、水域接纳共用长度换算。移除1.6/2.6陡坡分类及其调试属性，删除9项只固定旧剪枝策略的测试，将长度测试改为实际接纳入口并补平地绕墙的真实搜索反例。该反例先红后绿，39项针对性回归见build/verification-j6-length-red.log与build/verification-j6-length-green.log。
+- J9结构守卫统一根包类型和成员归属，生产实际双向依赖为29对。修正StructureRepair净空日志参数，14份文件的纯注释修订覆盖搜索步长、模式一阶近似、隔站约束、坡度单位、采样算术、复杂度及实际职责。业务令牌一致见build/verification-joint-audit-batch1-comments.log。
+- 首批全量离线回归2757项及7项Fabric测试通过，跳过、中止及失败均为零。Fabric构建、独立API验包及3项反向验包通过，日志为build/verification-joint-audit-batch1-complete.log。此前2755项、首轮2765项及当前2757项各对应不同源码，数量变化包括上述旧策略测试移除与实际行为回归新增。
+- 首批1311份维护代码全部低于1000有效行，最大970行。生产Java为796份、104126有效行，最大767行，证据为build/source-size-audit/results.json及build/verification-joint-audit-batch1-sizes.log。git diff --check通过。本批未运行GameTest，隔离服继续暂停。
+
+## 联合审查第二批代码执行记录
+
+- J3施工入口按区块取得配置副本，并向单站适配器传递TunnelBuildSettings。隧道预检与TunnelPlan共用该不可变参数，洞口、洞内路口、覆土角色、灯位、侧墙、观景拱壳、封水和洞体避让沿用同一份尺寸。已有公开入口保留，按调用开始时的配置构造计划。
+- 单站隧道预检改用SegmentRequest传递同轮输入，内部预检入口由11个参数收敛为5个参数。BuildFrame新增接收不可变桥范围参数的入口，避免洞体缓存为了计算桥范围重新读取全局配置。
+- 补齐两处实际缺陷。洞内路口预检少查了施工会挖掉的顶层，现按完整开挖高度检查流体与保护。灯位缓存原先从隧道跨度起点重算间隔，现与实际挂灯统一使用全路站号，裁切跨度后能够识别自己的灯。
+- 本批新增6项正式回归，覆盖增减全局净空后的顶板和灯位、独立传入的施工配置、观景拱壳高度、封水开关的两个方向、洞内路口顶层岩浆及体积外流体、裁切跨度的灯位归属。配置漂移、预检漏层和灯位错位分别先失败后修复，证据为build/verification-j3-config-red.log、build/verification-j3-junction-red.log和build/verification-j3-lantern-red.log。离线封水夹具临时绑定真实水标签并在结束后恢复。
+- 完整离线回归2770项和7项Fabric测试全部通过，跳过、中止和失败为零。Fabric构建、独立API验包和3项反向验包通过，见build/verification-j3-grade-complete4.log。已检查新增配置引用和参数传递的依赖变化，导入pathlogic到config由72增至74，全限定名pathlogic到config由9增至10、worldgen到pathlogic由10增至11，长坡模块使pathlogic到core由302增至304，相应基线按实际结果更新，生产双向依赖仍为29对。
+- 本批新增长坡窗口的真实水平距离、三档GradeCap、桥跨切分、独立最短路、穷举可行性、端点填方接坡和旧失败快照兼容回归。正常DP、施工回落、固定走廊恢复和失败记录共用同一长坡窗口，旧构造器和纯数学夹具保持原语义。本批未运行GameTest，隔离服继续暂停。
+- 当前1314份维护代码全部低于1000有效行，最大970行。797份生产Java共104212有效行，最大767行，当前维护性报告统计145个超8参数方法，不含构造器。证据为build/verification-j3-grade-sizes.log、build/source-size-audit/results.json及common/build/maintainability-report.md。
+- DP主链已接入按实际水平距离计算的GradeCap长坡窗口，正常DP、施工回落、固定走廊恢复和失败快照保持同一份窗口。J3离线代码与回归闭环完成，本批补齐J4方向一致传播、回溯缓存及J5真实障碍投影和跨模式全幅验收。权重同目标比较与真实整路效果仍按J8、R7推进。
+
+## 当前剩余任务与推进顺序
+
+2026年12月10日合并两份独立算法审查。AG报告位于C:/Users/18364/.gemini/antigravity/brain/43f37889-c9f6-4540-8a2b-b0fab320e216/roadweaver-next-algorithm-audit-report.md，以下使用其A-01至A-10、EXP编号。另一份报告位于../_audit/roadweaver-next-audit-20261210/roadweaver-next-20261210-算法审查报告.md，以下使用其R3子项编号。相同问题按源码消费者与失败行为合并，报告的25/26项修复和6/7项部分修复采用不同归类，不相加为缺陷总数。
+
+| 编号 | 顺序与范围 | 当前依据及交付内容 | 状态 |
+| --- | --- | --- | --- |
+| R1 | 贯通各阶段约束 | 两份报告已给出完整阶段与模式调用链。按J1至J7修复站距、跨度、路幅和失败恢复的具体断点，几何改变后更新相应输入。 | J1、J2主链修复及J3、J6部分断点已实施，其余见各项状态 |
+| R2 | 真正旧版的算法与参数对照 | 已有旧编译产物对若干纯纵断面函数的合成及地形夹具对照。六拓扑、四寻路的整路同输入比较、完整15-pass链及源码可重建来源仍需补强。18份Frozen/Reference来自新仓中间版本。 | 部分完成，见J8及R7 |
+| R3 | 混合算法与生成行为修正 | 采用现有分层流程增量修正的主方向，组合方向一致的寻路、受约束平滑、局部细网格及既有三维修复。具体算法与权重用同目标函数比较后决定。 | J4已补同一合成地形下独立坡权重和水倍率扫描，参数响应不能替代真实地图标定；J6负坡限搜索与最终接纳契约已核实，按需细网格、八方向实地偏差和R7整路效果仍待验证 |
+| R4 | 包依赖与编排职责 | 原守卫统计26对。审计AST数据复算为生产imports口径26对，imports加全限定名且根包统一后29对，含测试和benchmark为44对。修正守卫源端与目标端根包归一，再按状态所有权逐对整理。 | 根包归一守卫及实际基线已修，29对生产双向依赖仍需按职责整理 |
+| R5 | 长方法、长参数和重复决策 | 联合审查基线为147个超过8参数的非构造方法。最新`MaintainabilityReportTest`覆盖common与Fabric生产Java，记录799份文件、104704有效行及144个超过8参数的非构造方法，见`common/build/maintainability-report.md`。之后已拆分`TargetYComputation`、`LocalRouteSearch`和`SegmentPaver`的部分职责，`CoarseRouteSketch.build`也由15参收敛为6参。下一批按真实调用契约优先核对`Road`、`CoarseHeightAwarePlanner`、Readiness编排、`BridgeBuilder`与施工入口。每份维护代码继续不超过1000有效行。 | 当前指标已刷新，剩余职责拆分待做，见J9 |
+| R6 | 中文注释语义与组织 | 合并AG的21处和另一报告A1至A24，按文件与语义去重后逐项修订。优先模式、坡度和距离单位、实际线程、取消、配置来源、返回值与副作用。说明注释全量中文，语言扫描与语义核读分别记录覆盖范围。 | 本轮修订14份文件的单位、模式、职责及复杂度说明，其余语义继续按清单处理 |
+| R7 | T5整路、客户端、旧档、实卡与性能 | 按下表保留实机范围。真正旧版整路、正式混淆客户端、真实旧档与GPU组合使用各自运行证据确认。 | 隔离服保持用户指定的暂停状态，尚未执行 |
+| R8 | 当前源码与产物收口 | 本轮改动目前留在工作区，开发版本仍为0.9.321，同名开发JAR已更新。后续代码批次记录对应源码、必要回归与成品摘要，更新当前任务状态。发布目录、正式安装和推送按各自发布任务处理。 | 当前交付记录已更新，最终源码提交与发布对应待收口 |
+
+先完成J1至J3的跨度、高程和单位修复，再围绕J4至J6处理方向代价、整幅生成与局部搜索。J7随恢复调用链合并处理，J8为算法与参数取舍补同输入证据，J9随触及模块整理。R7保持暂停，R8在代码批次完成后收口。
+
+### 联合审查合并任务
+
+以下条目均为待实现或待进一步验证。已确认问题只在对应功能反例翻转后更新状态。
+
+| 编号 | 要达到的行为及具体工作 | 两份报告对应项 | 当前证据与状态 |
+| --- | --- | --- | --- |
+| J1 | 合路、裁切和跨度重算保持同一份物理角色。按实际语义保留隧道、借道、固定锚点等高度，补查ExistingRoadJunctionService和NetworkReuseMerger的改高出口。解决CULVERT与BRIDGE重叠，保留合法单站手绘TUNNEL并同步站序和端点。PROTECTED_GAP按不可施工角色处理。 | A-05、A-09，F-04/F-20/F-22 | 代码已修复，EXP-5a/b/c及涵洞裁切幂等、单站隧道旧路加载、路口和借道固定角色已入正式回归。整路效果归R7 |
+| J2 | 末次修高使用实际地形样本和对应配置，普通路的挖填上限与施工一致。检查Road、开局定稿、路口、发布等出口，修复后重新确认可施工性及手绘固定意图。候选失败时恢复已有可用成果与匹配的走廊快照。 | A-05、A-09，R3-8，verify R4 | 实际地形精采、挖填界限、主要出口意图与施工复核、结构绕行失败恢复原稿及匹配快照已实施。纯几何入口仅修几何，物理入口显式传世界和采样缓存。整路实机归R7 |
+| J3 | 统一真实水平距离、逐站高度、GradeCap窗口与两站坡限。TunnelEnvelopeCriterion读取调用阶段的实际站距，覆盖轴向、对角和稀疏输入。DP补齐与配置一致的长坡约束。统一地面、水面、河床、短跨及涵洞净空，并贯穿本轮施工配置快照。 | A-04，R3-2/R3-3/R3-9，F-13/F-25 | 隧道判据已接实际累计XZ距离与本轮软坡限，轴向、对角、稀疏站序及不对称引道回归通过。隧道施工配置快照已贯穿，顶层预检和裁切跨度灯位已补回归。新增 `ProfileGradeWindow` 与 `ProfileSlopeLimits`，按真实水平距离把GradeCap长坡边接入DP、回落、固定走廊和失败快照，桥面及跨越站切分长坡窗口。地面、水面、河床、短跨和涵洞净空已统一并由离线回归覆盖。整路施工效果归R7 |
+| J4 | 平面传播、路径回溯与实际评价使用一致方向代价。先确定代价模型和单位，再推导适合该模型的传播和回溯。消除45度坡向退化及平地长波偏折。对适合拉直的局部段复用LOS，并保留障碍、路幅和工程代价约束。 | A-01/A-02/A-03，R3-4/R3-5/R3-11 | 当前以八邻域方向代价图传播替代原轴向Godunov更新，边权取方向二次型端点均值并乘真实边长，传播与回溯共用同一缓存。正交及斜向禁行边均按无向边缓存。平地等高短摆动由既有局部LOS候选处理，每个候选重建并通过完整施工验收才接纳。同一合成山丘、端点与算法下独立扫描坡权重0/1/4/16和水倍率1/1.25/1.5/1.75/2，默认坡权重1时水倍率从1升至1.25即由湿地路线转为干地路线，坡权重升高则爬升与坡度代价分量下降、路线变长。测试只证明该夹具上的代价响应，不能替代真实地形标定。此前一批完整离线回归2785项通过，本轮扩展套件2790项通过。八方向离散误差、真实地形权重标定及整路效果仍归J8/R7 |
+| J5 | 把道路完整占地、垂直净空与施工条件用于生成、平滑和局部恢复。修补BandRouteSolver投影仅看粗网格点、纯边障碍导致整段退回的问题。默认LEGACY与显式DP使用同一物理可施工判据，并在冲突位置寻找可接续的局部解。 | A-07，R3-1/R3-6/R3-13，A-05 | 生产弹性带投影已复用真实边及方块障碍回调，粗步长单格禁区测试确认能在非粗格坐标局部绕开。LEGACY和DP均运行最终全幅修复和发布校验，物理冲突不会入库。此前一批完整离线回归2785项通过，本轮扩展套件2790项通过。实际结构、长路施工及种子效果仍归R7 |
+| J6 | 起点与窄口失败时按需接入局部细网格，覆盖格点相位、端点接边、边内障碍及稀疏通道。LocalRouteSearch干地阶段耗尽自己的额度后，在总预算允许时继续水域、隧道或绕行。搜索剪枝覆盖接纳层允许的绕行长度，核对profilePerTwo=-1和候选后续求坡的一致性。 | A-06/A-08，R3-7/R3-10 | 干地与含水搜索已共享总额度，干地子额度耗尽后继续含水候选。已移除1.6/2.6提前剪枝，搜索覆盖现有接纳层的长度范围，平地绕墙反例已先红后绿。调用链核实负profilePerTwo只关闭搜索阶段坡剪枝，修坡、建筑、湖河接纳器仍检查候选坡度，新增四类接纳器拒绝超限候选回归。粗网格无路且同精度全走廊重试仍失败时，生产端沿端点走廊以128格细采半径从当前配置步长逐级减半至1格，默认8→4→2→1，成功即停止；搜索窗口同步限制在细采半径内。生产BAND求解器窄口回归验证8格失败、4格连通。格点相位、端点接边及真实世界效果仍归R7 |
+| J7 | 保留各层已接纳候选，恢复失败、取消、缺采样和预算耗尽分别沿现有调用链处理。核对surface失败直接略过隧道、重复精采/求坡/重建跨度及拓扑近似造成的错误排除。仅在输入发生变化时重算依赖结果。 | A-08/A-09/A-10，R3-12/R3-13，F-33 | 地表候选未改善时仍继续接坡与隧道提示搜索，CoarseRouteChoices保留初稿。开局普通单路失败回传检查点草稿，有界拓扑补边不再因profileFailures提前跳过。接坡最多产出三条不同几何候选，粗地形查询复用采样会话。失败、取消及批次中断回放已覆盖。跨度提取由`EarlyTunnelProfileRecovery.solve`与最终`RoadPlanConsistencyService.reconcile`共用单路线复用上下文。输入版本包含站点中心与完整路幅、有效桥涵配置、维度海平面、地形场身份、地形缓存代际及河流会话可用/失败状态。仅匹配时复用，配置、几何或采样上下文变化时重算；提取期间发现缓存代际或河流会话状态变化时不发布该版本。失败计算不覆盖旧结果。命中、防误复用、会话降级、失败重试及采样期间输入变化回归通过。全量离线JUnit为2790项通过，0跳过、0中止、0失败，日志为`build/verification-j7-j9-regression.log` |
+| J8 | 固化真正旧版的函数来源与可重建对照，完善旧拓扑、旧寻路及参数消费清单。混合算法比较保持地形、端点、路幅、障碍、工程约束和目标函数相同，单独比较权重变化，再比较搜索策略、耗时、内存、连通、坡度和工程量。 | R2全部，A-03/A-10，方案A/B/C及R3-14 | 已直接核对旧版算法映射和旧参数去向，完成16种子同地形、同端点、同步长原始中心线对照及新版坡权重1/4/16扫描。新版测量台增加`--dump-seed`原始站点导出，并新增`sharedRouteObjectiveReplay`用统一地形坡度边代价后验评分两边原始路线。后验评分不代表两种搜索器共享该目标函数。整幅路宽、最终修高、施工量及同口径耗时/内存比较仍待完成 |
+| J9 | 修正结构守卫与基线，按职责处理包循环、长方法和长参数。合并两报告注释清单，修正StructureRepair日志净空参数、坡限配置文案与模式说明。核对反射死别名、Frozen来源banner、测试盲区及建世界错误栈等剩余疑点。 | R4/R5/R6，F-10/F-27/F-33，两报告结构与注释清单 | 根包归一、29对真实依赖基线及日志净空参数已修。`CoarseRouteSketch.build`由15参收敛为6参，地面、坡度、跨越规则使用领域分组记录；桥面净空由配置进入粗桥高程，浅水跨越沿用专用常量。更正隧道坡罚公式和Finsler用途注释，批次计数提取为`updateRouteBatchProgress`并移除未消费计时。本轮跨度复用上下文留在既有`PathSpanExtractor`，完整架构守卫通过，未新增跨包依赖或循环。更正`FinslerMetric`、`ObstacleField`与`ObstaclePotential`对离散传播、软代价和硬禁行边界的过时说明。长方法、其他注释疑点、反射别名与Frozen来源仍待继续 |
+
+### J7-J9 本轮记录
+
+- J8参数映射已按消费位置归类。`aStarStep`对应新版`pathGridStep`但新版只表示搜索网格间距，精细几何由弹性带处理。旧`aStarMaxSteps`、四个旧算法枚举、`braidAllowJunctionCross`以及旧势场专用的`contourDiscount`、`gradientAlignPenalty`、`pfWaterBasePenalty`、`waterProximityCost`、`contourFollowWeight`、`contourFactorFloor`、`contourBonus`、`elevationSegmentedCost`、`elevationGentleMax`、`elevationGentleWeight`、`elevationSteepWeight`、`elevationCliffThreshold`、`elevationCliffWeight`、`biomeCostPlains/Forest/Mountain/Swamp/Desert`、`deviationFreeRadius`、`deviationSquared`、`deviationHardCap`、`nearWaterDecayRadius`、`nearWaterDecayRate`、`accumulatedSlopeWindow`、`accumulatedSlopeWeight`及`slopePenaltyByLength`在新版主源码没有对应消费；旧JSON键由当前Gson解码忽略。`biomeCostWater/Other`与`biomeWeight`仍进入BAND水陆差价，细分群系代价已收敛为水与非水。软硬坡限与坡罚进入桥隧经济判据，不直接控制初始BAND的主要坡度代价。移动、稳定性、近水、启发和偏离参数主要被粗高程、局部寻路或盘山回退使用。方向曲率参数服务盘山回退，braid与corridor参数服务合路/走廊修复。新增`finslerGradeWeight`、`finslerObstacleWeight`和`elasticBandStiffness`分别控制BAND坡代价、软障碍代价及弹性带保形。
+- 新旧原始中心线基准使用相同的合成地形、端点(64,64)至(960,960)、步长4、种子0–15及同一`RouteQualityMetrics`。地形、地形场和指标源码SHA-256在两仓逐一相同。两边16/16连通。旧势场平均长度2076.0、直线度0.616、累计爬升48.1、平均坡度0.023、平均最大坡度0.202、陡边0.06；新版BAND默认权重平均长度1285.0、直线度0.986、累计爬升96.6、平均坡度0.075、平均最大坡度0.408、陡边4.75。新版较短较直，合成地形上原始路线更陡。该对照不含真实结构障碍、有效路幅碰撞、最终纵断面修高、施工量、运行时间及内存，也没有统一两种算法的目标函数，不能作为成品优劣结论。日志分别为新版`build/j8-band-grade-1-seed0-15.log`和旧版`../roadweaver/build/j8-legacy-pf-seed0-15.log`。
+- 新版仅改变`finslerGradeWeight`的16种子扫描显示，权重1/4/16的平均路径长度为1285.0/1293.2/1325.0，平均坡度为0.075/0.073/0.061，平均最大坡度为0.408/0.381/0.345，平均陡边数为4.75/3.62/0.69。权重16仍有种子出现0.707的最大单边坡度，故只证明参数有响应，不证明达到平缓标准。扫描日志为`build/j8-band-grade-{1,4,16}-seed0-15.log`。
+- 新旧原始路线可用`--dump-seed`逐点导出。种子0使用相同合成地形、端点和步长，旧PF输出469站，长度2258.047、直线度0.562、累计绝对高差87；新BAND权重1输出234站，长度1275.457、直线度0.993、累计绝对高差127。该样本仅用于复算路径及评价指标，不能代表多种子或真实施工表现。日志为`build/j8-band-grade-1-seed0-dump.log`和`../roadweaver/build/j8-legacy-pf-seed0-dump.log`。
+- `RouteQualityMetrics`的`totalClimb`实际累加每段`abs(ΔY)`，上文称“累计爬升”的数据应读作累计绝对高差。当前共同指标只做同口径后验评价，两种搜索器尚未使用同一搜索目标函数。
+- 新增`SharedRouteObjectiveReplay`，从两仓相同格式的原始路径导出中读取指定种子，按新版`FinslerMetric.edgeCost`与相同合成地形计算统一坡度边代价，并同时输出长度、直线度、绝对高差、最大坡度和涉水站数。种子0、坡权重1时，旧PF得2277.225，新BAND得1351.253；旧路469站，新路234站。该评分暂不含结构障碍、路幅及施工约束，也不反映原寻路器的搜索目标，只能说明两条现有路线在该代理代价下的相对分值。证据为`build/verification-j8-shared-objective-legacy-seed0.log`与`build/verification-j8-shared-objective-band-seed0.log`。
+- J8/J9本批据此修正`RouteQualityMetrics`的注释，明确指标不参与寻路或施工验收，并标明`totalClimb`为历史字段名；`RuntimeLoadPolicy.heapPressureLaneCap`注释改为当前预检队列保留至少一个通道的行为，不再引用历史68个region与死锁叙述。
+- 审计优先注释复核：A1、A9、A10、A11当前实现与说明一致；A3协商发生在`Road`创建前，使用全局桥模式水深阈值的说明准确；A2现注明一阶折算会放宽二阶坡限，回写后仍须正式纵断面验收。
+- J9注释A4/A5已将`BasicAStarPathfinder`限定为已删除的旧版实现，并指明当前BAND障碍调用入口；A7的`XXX`占位符已替换为真实静态访问方式。A8移除历史批次TODO，说明`planningSnapshotPresent`只表示作用域已安装、`EMPTY`仍按非空对象计，未改变其判断行为及`ModeDpBridge`日志口径。
+- `FinslerMetric`曾把方向代价描述为连续测地线精确解，并称硬禁行只由平滑投影处理。现已按实际八邻接边权传播、硬禁行点/边查询和后续施工验收重写说明，移除过期的线上数值与历史缺陷叙述。权重说明明确坡度平方对上/下坡对称计罚，障碍倍率只改变软代价、不扩张硬净空。
+- `ObstacleField`曾将零软势等同完全可通行，并把距离变换误写为接口统一实现。现说明零势只代表不增加软代价，硬禁行由独立查询决定；`ObstaclePotential`则明确只对输入离散掩码提供精确欧氏距离，采样遗漏与硬通行仍由调用方负责。
+- J9修正`FrozenProfileDpSolver`重复的文件职责注释，并把参照来源精确到roadweaver-next中间提交`326742d7880660cd829914a68307cd60a16682a8`的`ProfileDpSolver`。算法正文未改，其余Frozen/Reference仍需逐项核对来源和消费入口。
+- 用户要求当前J8/J9代码批次完成并经本地验证后，使用本机现有Git凭证同步到GitHub，并核对目标分支与远端状态。待本批收尾时执行，尚未操作远端。
+
+#### Frozen/Reference 文件名录
+
+下列前16项是被测试消费的冻结参照，后2项只是候选原型，不计入冻结参照数。参照均用于保护新版重构或迁移前行为，不替代对冻结旧仓的独立对照。
+
+| 类型 | 文件路径 |
+|---|---|
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/metric/DenseFmmReference.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/metric/FrozenDirectionalCandidate.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/pathlogic/bridge/FrozenBridgePairIndex.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/pathlogic/bridge/FrozenBridgeSegment.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/pathlogic/bridge/FrozenBridgeShareService.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/pathlogic/construction/FrozenConstructionSpanMasks.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/pathlogic/construction/FrozenConstructionTransaction.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/pathlogic/core/FrozenLegacyTargetProfile.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/pathlogic/pathcalc/FrozenHeightProfileService.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/pathlogic/postprocess/LegacyCurveRasterReference.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/pathlogic/postprocess/Round43WidthRasterReference.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/pathlogic/profile/FrozenProfileDpSolver.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/planning/FrozenReadinessCoverageStore.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/worldgen/road/FrozenConstructionStationWork.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/worldgen/road/FrozenRoadChunkPlanCompiler.java` |
+| 冻结参照 | `common/src/test/java/net/shiroha233/roadweaver/worldgen/road/FrozenRoadPhysicalReuseNormalizer.java` |
+| 候选原型 | `common/src/test/java/net/shiroha233/roadweaver/planning/terrain/CoarseSurfacePreferenceTest.java` |
+| 候选原型 | `common/src/test/java/net/shiroha233/roadweaver/metric/DirectionalUpwindCandidate.java` |
+
+- 来源修订：`FrozenBridgeShareService`指向内容来源`624110f`，`FrozenConstructionSpanMasks`指向`61eb191d`，`FrozenLegacyTargetProfile`指向`44d3583`；两个后处理参照改为描述拆分前生产代码片段。`FrozenBridgeSegment`和`FrozenHeightProfileService`注明与旧仓同名实现的高相似度。其余来源定位和逐段对应仍按J9复核。
+- 基准仅测原始中心线，不将“路宽1”或整幅净空计入约束。隔离服、GameTest及真实服务器均未启动。本轮全量离线回归为2790项通过，0跳过、0中止、0失败。J4/J5此前记载的2785项属于上一批套件计数。
+
+### 联合复核中的判断更正与证据边界
+
+- 修复前EXP-1复跑得到45度斜坡的爬坡/等高线到达代价比0.998793，方向评价比为1.945，模型差异成立。修复前EXP-2在默认权重1时回溯最大偏离39.6格，平地五端点探针最大偏离21.35格，弹性带后对应18.7格。真实种子成路率仍接R7。
+- AG的EXP-4在同地形上更换了搜索策略、坡罚函数和水体倍率，其“旧PF等价”也是手写近似模型。该实验说明路线有改善空间，算法优劣、参数贡献与正式旧版性能需要J8同口径验证。单轮耗时及4.8倍比例仅保留原实验上下文。
+- 默认LEGACY确实跳过整幅自侵检查。另一个报告的当前字节码对照使用0.9.284占地快照和历史日志，0.9.312原始失败快照已缺失。E17/E18/1056不能统一登记为当前完整生成链已重放验证。
+- REPRO-5未翻转不能作为F-15生产链仍故障的证据。当前SnapshotOrchestrator与PlanningSnapshotPreparation传入真实起点解析Future，TaskFutures按已传入的独占阶段传播取消。后续仅对实际调用链发现的取消缺口立修复项。
+- FastMarchingSolver热循环已调用ComputeService.checkpoint，后者进入ThreadPoolManager.throttleSearch，局部及粗地形搜索也已有让渡入口。R3-11中“缺少旧ThrottleHelper功能”的笼统判断更正为按具体热循环与测量核对。
+- F-03已在生产者将裁切后的单站CULVERT转换为ROAD_CROSSING。校验器拒绝不合法的单站物理跨度符合当前契约。其它生产者是否产出非法跨度按具体入口核对。合法单站TUNNEL被规范化删除另按J1修复。
+- 报告建议的DP默认切换、包循环降至12对、固定百分比性能收益及新增缓存或统一策略类型，均作为设计建议评估。现阶段先落实能解释失败的源码修正，各项性能与行为目标根据同输入基准确定。
+
+### R1现有算法与约束审查入口
+
+- 路网拓扑从NetworkPlannerFactory进入PipelinePlanner，使用粗地形度量、测地距离和Kruskal最小生成森林。核对拓扑选边近似与单路真实可施工条件，以及失败边的补边、重试和连通恢复。
+- 单路从RawPathSearch进入PathfinderFactory、BandPathfinder、BandRouteSolver，调用FastMarchingSolver、ArrivalTimeField和ElasticBandSolver。当前工厂统一创建BandPathfinder，历史算法名和模式名需要结合实际消费者解释。
+- 高程默认进入LEGACY连续求坡，RoadGradePlanner内部也使用局部动态规划。ProfileSolverMode.DP由显式属性选择。核对实际两条链的边界和共享规则。
+- 后续包含桥涵隧角色、高程修复、样条加密、借道接坡与施工落块。核对各阶段修改XZ、Y、站序和跨度后，后续使用的约束及快照是否同步。
+- 重点分析粗网格与端点接边、搜索外扩、窄通道、方向代价、单位换算、平滑后的完整路幅、固定高程和桥隧净空。区分实际无解、搜索未覆盖、预算耗尽、取消和采样失败，检查造成误拒的条件及已有恢复是否生效。
+- `FastMarchingSolver`保留兼容入口名，当前以方向代价一致的八邻域最短路传播计算到达场；`ArrivalTimeField`按同一边权回溯。Finsler方向二次型及禁行边缓存已接入生产，连续坡罚和权重对照仍按J8核验。
+
+### R3混合算法分析范围
+
+- 候选一为现有测地拓扑、FMM、弹性带与求坡流程，分析其代价及约束一致性和已有局修能力。
+- 候选二为分层或多分辨率全局搜索结合局部精细搜索，分析粗层漏通道、细层接边与按需采样成本。HPA*作为分层思想参考，评估世界及保护快照变化时的预计算与失效成本。
+- 候选三为局部A*、Theta*或Lazy Theta*结合现有求坡与平滑，分析路段方向、完整路幅碰撞、非均匀地形代价、桥隧模式和坡限如何进入搜索。Lazy Theta*原论文以欧氏线段长度和可见性为模型，本项目的施工代价需要单独核对。
+- 其余算法按图搜索、采样规划、局部控制、优化及学习等家族评估。缩写含义不明的变体先追溯原论文，逐项给出适用条件、代价和是否值得进一步比较的依据。
+- 两份独立分析已交付，具体选择见J1至J9。方案A所代表的方向一致寻路与受约束平滑作为主方向，按需吸收局部细分辨率和受限LOS。传播和回溯实现随确定的代价模型推导，默认求坡模式的取舍另由同输入行为决定。隔离服继续暂停。
+
+### R6已定位的剩余注释示例
+
+- BandPathfinder已按唯一生产实现及实际消费者重写职责说明，移除“第5个实现”和“AB开关真正生效”的错误描述。
+- PipelinePlanner已修1500×1500区域的采样算术，并将采样步长注释附着到实际常量。`FastMarchingSolver`当前使用八邻域方向边权传播，方向代价从端点缓存读取，回溯复用同一边权。
+
+### R7实机待办
+
+| 范围 | 待确认内容 |
+| --- | --- |
+| 实际整路 | E17、E1、E18、1056及岩浆线的首个实际断点、坡道、完整路幅、桥头、洞口与保护缺口。分别记录规划、落盘、分块施工和整路通行结果。 |
+| 新旧同输入 | 保留统一16路同种子对照，比较连通率、坡度、工程量、摆动及多余折返，核对极端山地折返和共列情况。 |
+| 客户端与旧档 | 正式混淆包、手绘恢复、H地图、多存档隔离、跨块倒序、重复补建和真实旧档重进。 |
+| 实卡与关联模组 | 真实GPU校验与并发，河流、长城、巨树保护等组合及既有缺少相关模组的场景。 |
+| 性能 | 同起点记录开局、采样、拓扑、走线、求坡、合并、补建、内存与完整tick，注明输入规模和真实采样成本。 |
 
 ## e23a1f4c全仓独立审查执行记录与待办
 

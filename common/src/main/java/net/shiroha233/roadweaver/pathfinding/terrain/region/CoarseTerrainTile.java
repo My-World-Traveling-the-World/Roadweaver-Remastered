@@ -23,7 +23,6 @@ public final class CoarseTerrainTile {
     private final short[] heights;
     private final short[] oceanFloors;
     private final byte[] flags;
-    private final int[] terrainArgb;
 
     public CoarseTerrainTile(CoarseTerrainTileKey key,
                              int seaLevel,
@@ -31,8 +30,7 @@ public final class CoarseTerrainTile {
                              int sampleHeight,
                              short[] heights,
                              short[] oceanFloors,
-                             byte[] flags,
-                             int[] terrainArgb) {
+                             byte[] flags) {
         if (key == null) {
             throw new IllegalArgumentException("key must not be null");
         }
@@ -43,13 +41,12 @@ public final class CoarseTerrainTile {
         this.heights = heights;
         this.oceanFloors = oceanFloors;
         this.flags = flags;
-        this.terrainArgb = terrainArgb;
 
         int expected = Math.multiplyExact(sampleWidth, sampleHeight);
         if (sampleWidth <= 0 || sampleHeight <= 0
-                || heights == null || oceanFloors == null || flags == null || terrainArgb == null
+                || heights == null || oceanFloors == null || flags == null
                 || heights.length != expected || oceanFloors.length != expected
-                || flags.length != expected || terrainArgb.length != expected) {
+                || flags.length != expected) {
             throw new IllegalArgumentException("coarse terrain tile arrays do not match dimensions");
         }
     }
@@ -84,18 +81,6 @@ public final class CoarseTerrainTile {
 
     public byte[] flags() {
         return flags;
-    }
-
-    public int[] terrainArgb() {
-        return terrainArgb;
-    }
-
-    public int terrainArgb(int x, int z) {
-        return terrainArgb[indexOfNearest(x, z)];
-    }
-
-    public int terrainArgbAtIndex(int index) {
-        return terrainArgb[index];
     }
 
     public int height(int x, int z) {

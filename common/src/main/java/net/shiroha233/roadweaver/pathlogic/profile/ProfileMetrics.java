@@ -7,8 +7,8 @@ import java.util.Arrays;
  * 剖面度量：把「这条剖面好不好」压成几个可比较的数字。
  *
  * <h2>为什么需要它</h2>
- * <p>AB 双跑最容易变成「GPU 里看一眼觉得还行」。要把「新解更好」变成可复核的判断，
- * 就必须先把「好」量化。这里选的四项各自对应一类真实抱怨：</p>
+ * <p>对照求解使用五项基础指标描述坡度、阶差和挖填量，
+ * 胜负统计再将挖方与填方合并为总土方。</p>
  *
  * <table>
  *   <tr><th>指标</th><th>对应的抱怨</th></tr>
@@ -16,11 +16,11 @@ import java.util.Arrays;
  *   <tr><td>{@code maxStep} 单站最大落差</td><td>「路面一格一格像楼梯」</td></tr>
  *   <tr><td>{@code cut} 挖方总格数</td><td>「路像被切进山体里」</td></tr>
  *   <tr><td>{@code fill} 填方总格数</td><td>「路像浮在空中」</td></tr>
- *   <tr><td>{@code steps} 超过 1 格的相邻落差处数</td><td>0.9.027「桥头逐列阶梯」</td></tr>
+ *   <tr><td>{@code steps} 超过 1 格的相邻落差处数</td><td>桥头逐列阶梯</td></tr>
  * </table>
  *
- * <p><b>单位约定</b>：坡度的「格/站」。旧版实测站距 = 1.0 格/站
- * （{@code RoadConstants.MEASURED_STATION_SPACING_BLOCKS}），所以格/站 ≈ 百分比坡度。</p>
+ * <p>坡度指标以格/站记录。仅在水平站距为一格时，百分比坡度等于该值乘 100。
+ * 本类未接收实际站距，对角或稀疏站序的该指标不能直接作为实际百分比坡度。</p>
  */
 public record ProfileMetrics(
         /** 坡度 95 分位（格/站）。 */

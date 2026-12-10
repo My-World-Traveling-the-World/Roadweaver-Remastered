@@ -15,7 +15,7 @@ public final class BridgeDeckProfile {
     private static final int MAX_ADAPTIVE_RAMP_SEGMENTS = 30;
 
     /**
-     * 0.9.066（B2）：相邻 BRIDGE 跨度之间的普通段小于等于这个站数时，视为「同一片水被切成
+     * 相邻 BRIDGE 跨度之间的普通段小于等于这个站数时，视为「同一片水被切成
      * 两段」，后跨甲板不得低于前跨，消除两段桥之间的台阶。超过则视为独立过水，互不约束。
      */
     public static final int BRIDGE_SPAN_CONTINUITY_GAP = 24;
@@ -66,7 +66,7 @@ public final class BridgeDeckProfile {
     }
 
     /**
-     * 0.9.058（缺陷 A）：一个跨度的**甲板基准**（{@code minimumDeck}）。
+     * 一个跨度的**甲板基准**（{@code minimumDeck}）。
      *
      * <p>两条分支都必须留着：</p>
      * <ul>
@@ -102,7 +102,7 @@ public final class BridgeDeckProfile {
 
     public static void applyMask(int[] heights, boolean[] bridge, int deckY, int rampSegments) {
         if (heights == null || bridge == null || heights.length == 0 || heights.length != bridge.length) return;
-        // 0.9.037（离线补测抓出的真 bug）：原来引道基准直接读 heights[left] / heights[right]，
+        // 原来引道基准直接读 heights[left] / heights[right]，
         // 也就是**已经被上一次调用改过**的数组。同一数组上应用两次，引道每站会再偏移 1 格
         // （实测 70→69→68），桥头被一点点啃出台阶。applyFixedRange 一直是先 clone 再读基准，
         // applyMask 漏了这一步，两者不一致。
@@ -177,7 +177,7 @@ public final class BridgeDeckProfile {
     }
 
     /**
-     * 0.9.066（B2）：同一连接上相邻 BRIDGE 跨度甲板连续性。
+     * 同一连接上相邻 BRIDGE 跨度甲板连续性。
      *
      * <p>{@code crossingRanges} 按 spans 顺序添加、不一定按站号排序。这里先按 {@code start}
      * 排序，再把 gap &lt;= {@link #BRIDGE_SPAN_CONTINUITY_GAP} 的相邻 BRIDGE 跨度视为「同一片水

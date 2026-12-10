@@ -200,7 +200,7 @@ public final class CorridorAttract {
     }
 
     /**
-     * 0.9.057：把<b>一个点</b>周围 {@code radius} 格内的量化格登记成优惠带。
+     * 把<b>一个点</b>周围 {@code radius} 格内的量化格登记成优惠带。
      *
      * <p>这是「并行 → 协商 → 并行」三段式里第三段（第二遍并行规划）用的入口：中间那段
      * （{@link net.shiroha233.roadweaver.pathlogic.junction.CrossingNegotiator}）
@@ -211,7 +211,7 @@ public final class CorridorAttract {
      * 得到的优惠带与「把一条只有一个节点的路径交给 {@link #withPath}」逐格相同。</p>
      *
      * <p>关掉的判定放在这里：{@code radius <= 0} 或 {@code factor >= 1.0} 直接返回
-     * {@link #NONE}，调用方据此整条新路径跳过 —— 与今天（0.9.055）逐位相同。</p>
+     * {@link #NONE}，调用方据此整条新路径跳过 —— 与今天逐位相同。</p>
      *
      * @param x      共享过河点 X
      * @param z      共享过河点 Z
@@ -257,7 +257,7 @@ public final class CorridorAttract {
         return sortedCells(unique);
     }
 
-    /** 单点版本（0.9.057 的共享过河点入口）——与 {@link #cellsAround} 同一个外扩语义。 */
+    /** 单点版本——与 {@link #cellsAround} 同一个外扩语义。 */
     private static long[] cellsAroundPoint(int x, int z, int reach) {
         int cellReach = (Math.max(0, reach) + PathfindingConstants.CORRIDOR_QUANT - 1) >> PathfindingConstants.CORRIDOR_QUANT_SHIFT;
         int side = cellReach * 2 + 1;

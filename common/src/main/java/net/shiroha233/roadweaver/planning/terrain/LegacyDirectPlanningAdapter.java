@@ -28,8 +28,8 @@ final class LegacyDirectPlanningAdapter implements RoadTerrainPlanningPort {
                 request.pathfinding().effectivePathGridStep());
         LinkedHashMap<StructureConnection, List<net.minecraft.core.BlockPos>> paths = new LinkedHashMap<>();
         var firstPass = new LinkedHashMap<StructureConnection, RawPathSearch.Draft>();
-        // 0.9.057：① 第一遍（本适配器本来就是逐条串行，保持原样）—— 只收路径，
-        // 不再把前面的路的中心线累积成优惠走廊（0.9.056 那样做会引入顺序依赖）。
+        // ① 第一遍（本适配器本来就是逐条串行，保持原样）—— 只收路径，
+        // 不再把前面的路的中心线累积成优惠走廊。
         try {
             for (StructureConnection connection : request.connections()) {
                 if (Thread.currentThread().isInterrupted()) {

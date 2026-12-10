@@ -66,7 +66,7 @@ public final class RoadBlockPlacer {
     }
 
     /**
-     * 0.9.065：{@code tunnelBody = true} 的这一列属于隧道<b>洞身段</b> —— 上方岩体本身就是顶板，
+     * {@code tunnelBody = true} 的这一列属于隧道<b>洞身段</b> —— 上方岩体本身就是顶板，
      * 所以只清洞身净空，禁止向上清空（见 {@link AboveColumnClearer#clearTunnelBoreHeadroom}）。
      * 洞口明挖段与普通路段一律 {@code tunnelBody = false}，行为与 0.9.064 完全相同。
      */
@@ -87,10 +87,10 @@ public final class RoadBlockPlacer {
             return;
         world.setBlock(below1, chosen, 3);
         if (tunnelBody) {
-            // 0.9.065：洞身段 —— 只清洞身净空，绝不把洞顶岩体往上削。
+            // 洞身段 —— 只清洞身净空，绝不把洞顶岩体往上削。
             AboveColumnClearer.clearTunnelBoreHeadroom(world, surfacePos, cfg, road, clearHeight);
         } else {
-            // 0.9.005-C：地表铺路要求凸起削平（台地断头路），显式传 true。
+            // 地表铺路要求凸起削平（台地断头路），显式传 true。
             AboveColumnClearer.clearAboveColumn(world, surfacePos, cfg, road, clearHeight,
                     stabilizeFallingCap, true);
         }

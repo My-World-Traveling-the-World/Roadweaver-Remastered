@@ -1,4 +1,4 @@
-/* 文件职责：把新三层内核接成旧链的 Pathfinder —— 这是 AB 开关真正生效的地方。 */
+/* 文件职责：将地形场、避让快照和方向代价接入场求解及弹性带，输出单路中心线。 */
 package net.shiroha233.roadweaver.solverbridge;
 import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 
@@ -26,13 +26,9 @@ import net.shiroha233.roadweaver.pipeline.ab.RouteSolver;
 import net.shiroha233.roadweaver.topology.RoadNode;
 
 /**
- * 新架构的寻路器实现 —— 旧链 {@link Pathfinder} 策略接口的第 5 个实现。
- *
- * <h2>为什么把它放在 bridge 层</h2>
- * <p>它必须<b>同时认识两边</b>：旧的 {@link Pathfinder} 契约与 {@link PathTerrainField}，
- * 以及新的 {@link FinslerMetric} / {@link FastMarchingSolver} / {@link ElasticBandSolver}。
- * 这正是 bridge 层的定义。旧链只通过 {@code PathfinderFactory} 拿到它，
- * 对求解层的内部结构一无所知。</p>
+ * {@link Pathfinder} 的唯一生产实现，由 {@code PathfinderFactory} 创建。
+ * <p>将 {@link PathTerrainField} 与避让快照适配为 {@link FinslerMetric}，
+ * 再委托 {@link BandRouteSolver} 求解中心线。</p>
  *
  * <h2>三个必须说清的实现决定</h2>
  * <ol>
@@ -47,11 +43,10 @@ import net.shiroha233.roadweaver.topology.RoadNode;
  *       本类直接复用那个 ThreadLocal 快照 —— <b>判据一字不改</b>。</li>
  * </ol>
  *
- * <h2>已知边界（第一版）</h2>
+ * <h2>后续处理</h2>
  * <ul>
- *   <li>不做纵断面：本类只出中心线，高度交给旧链的 {@code RoadGradePlanner}
- *       （它是被保留的模块，不在重构范围内）。</li>
- *   <li>不做桥隧判定：{@code PathSpanExtractor} 同样保留，吃本类输出的站序列。</li>
+ *   <li>纵断面由后续高度求解阶段处理。</li>
+ *   <li>桥隧角色由 {@code PathSpanExtractor} 和道路定稿阶段处理。</li>
  * </ul>
  *
  * @see net.shiroha233.roadweaver.metric.FinslerMetric
@@ -83,7 +78,8 @@ public final class BandPathfinder implements Pathfinder {
     }
 
     /** 包围盒在起终点外侧额外留的余量（格）—— 给绕行留空间。 */
-    private static final int BOUNDS_PADDING = 64;
+    private static final int MIN_BOUNDS_PADDING = 128;
+    private static final int MAX_BOUNDS_PADDING = 1024;
 
     /** 边级采样的结果位：中间点踩到硬障碍（受 BuildingObstacleMode 门控）。 */
     private static final int EDGE_HARD = 1;
@@ -91,7 +87,7 @@ public final class BandPathfinder implements Pathfinder {
     private static final int EDGE_SOFT = 2;
 
     /**
-     * 边级采样的判定端口（2026-11-14，审计 N1）。
+     * 边级采样的判定端口。
      *
      * <p>抽成接口是为了让「一条 step 长的边上到底采了哪几个点」这件事
      * 可以脱离 {@code PlanningSnapshot} 单独验证 —— 那套快照要解析结构，
@@ -108,7 +104,7 @@ public final class BandPathfinder implements Pathfinder {
     /**
      * 沿一条网格边采 3 个中间点（1/4、1/2、3/4），返回命中的障碍类型位。
      *
-     * <p>2026-11-14（审计 N1）：格点采样会漏掉「宽度小于 step − 2·clearance、
+     * <p>2026-11-14：格点采样会漏掉「宽度小于 step − 2·clearance、
      * 整体夹在两个格点之间」的建筑。相邻采样间隔 step/4 = 2 格（step=8），
      * 因此任何 ≥2 格宽的结构都必然被采到。</p>
      */
@@ -159,7 +155,9 @@ public final class BandPathfinder implements Pathfinder {
         }
 
         int step = Math.max(1, config.effectivePathGridStep());
-        int padding = Math.max(BOUNDS_PADDING, config.coarseSearchPadding());
+        long distance = Math.abs((long) end.getX() - start.getX()) + Math.abs((long) end.getZ() - start.getZ());
+        int padding = Math.max(config.coarseSearchPadding(),
+                (int) Math.clamp(distance / 3, MIN_BOUNDS_PADDING, MAX_BOUNDS_PADDING));
         // 改道的 ThreadLocal 与快照显式字段都要兼容；空令不启动边检查或优惠查询。
         var ban = config.corridorBan();
         var attract = config.corridorAttract();
@@ -238,9 +236,7 @@ public final class BandPathfinder implements Pathfinder {
 
         // ② 采避让（判据一字不改；调用方已在 PlanningScope 内）
         //
-        // ★ 2026-11-13 修复：生产链全部走 findRawPath ⇒ 接口 width 恒为 1，
-        // 若直接信任它则 clearance=0，硬避让半径归零（路直接穿过村庄建筑）。
-        // 这里改用 planningRoadRadius() —— 与四个旧寻路器完全同一口径。
+        // 原始寻路接口可能仅传中心线宽度，建筑查询使用规划路幅半径。
         boolean[] blocked = new boolean[columns * rows];
         // 2026-11-14 修复（审计缺陷 A）：硬掩码与软掩码必须分开。
         //   硬掩码 blocked：走 blocksPlanningObstacle，受 BuildingObstacleMode 门控 ——
@@ -268,18 +264,7 @@ public final class BandPathfinder implements Pathfinder {
             }
         }
 
-        // ②b 边级障碍采样（2026-11-14 修复，审计 N1）
-        //
-        // 上面的循环只测**格点**。FMM 的一条边跨 step(=8) 格，宽度小于
-        // step − 2·clearance 的建筑可以整个夹在两个格点之间而完全不被发现 ——
-        // 路会直接穿过去。旧链有 PathfindingHelper.edgeIntersectsPlanningObstacle
-        // 做沿边采样，新链漏了这一步。
-        //
-        // 这里对每个格点的 +x / +z 两条边各采 3 个中间点（1/4、1/2、3/4 处，
-        // 相邻采样间隔 2 格 ⇒ 任何 ≥2 格宽的结构都逃不掉），命中则把**两端格点**
-        // 一起标记（保守膨胀）：硬命中进 blocked，软命中只进 penalized。
-        // 膨胀方向是「宁可多禁一格」，因为一条 8 格长的边只要中间被挡，
-        // 这条路就真的过不去 —— 不允许它「从缝里钻」。
+        // 边上的软障碍形成邻接势，硬障碍由移动边判断，保留格点的其他出口。
         EdgeProbe probe = avoidanceProbe(clearance);
         for (int iz = 0; iz < rows; iz++) {
             net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
@@ -296,8 +281,6 @@ public final class BandPathfinder implements Pathfinder {
                     int ny = heights[index + 1];
                     int hits = sampleEdge(x, y, z, nx, ny, nz, probe);
                     if ((hits & EDGE_HARD) != 0) {
-                        blocked[index] = true;
-                        blocked[index + 1] = true;
                         penalized[index] = true;
                         penalized[index + 1] = true;
                     } else if ((hits & EDGE_SOFT) != 0) {
@@ -314,8 +297,6 @@ public final class BandPathfinder implements Pathfinder {
                         int ny = heights[nIndex];
                         int hits = sampleEdge(x, y, z, nx, ny, nz, probe);
                         if ((hits & EDGE_HARD) != 0) {
-                            blocked[index] = true;
-                            blocked[nIndex] = true;
                             penalized[index] = true;
                             penalized[nIndex] = true;
                         } else if ((hits & EDGE_SOFT) != 0) {
@@ -332,10 +313,16 @@ public final class BandPathfinder implements Pathfinder {
 
         // ③ 新内核：度量 → 场求解 → 回溯 → 曲率平滑
         // 树列可能恰好在两个粗格之间；让 FMM、回溯和弹性带共用精确跨边约束。
-        FinslerMetric.EdgeBlock edgeBlock = hasTrees
-                ? (hasBan ? (x0, z0, x1, z1) -> ban.intersectsSegment(x0, z0, x1, z1)
-                        || trees.intersects(x0, z0, x1, z1) : trees::intersects)
-                : (hasBan ? ban::intersectsSegment : null);
+        FinslerMetric.EdgeBlock edgeBlock = (x0, z0, x1, z1) -> {
+            if (hasBan && ban.intersectsSegment(x0, z0, x1, z1)) return true;
+            if (hasTrees && trees.intersects(x0, z0, x1, z1)) return true;
+            if (x0 < terrainField.minX() || x0 > terrainField.maxX()
+                    || x1 < terrainField.minX() || x1 > terrainField.maxX()
+                    || z0 < terrainField.minZ() || z0 > terrainField.maxZ()
+                    || z1 < terrainField.minZ() || z1 > terrainField.maxZ()) return true;
+            return (sampleEdge(x0, terrainField.height(x0, z0), z0,
+                    x1, terrainField.height(x1, z1), z1, probe) & EDGE_HARD) != 0;
+        };
         FinslerMetric.CostScale costScale = hasAttract ? attract::factorAt : null;
         if (wet != null) {
             // 共享桥位优惠仍生效，水域价只改变过水与陆地的相对吸引力。
@@ -347,7 +334,7 @@ public final class BandPathfinder implements Pathfinder {
 
         // 委托给 BandRouteSolver —— 它是「单条路线」的唯一实现。
         //
-        // 2026-11-13：这里原本自己写了一遍「场求解 → 回溯 → 弹性带平滑」，
+        // 这里原本自己写了一遍「场求解 → 回溯 → 弹性带平滑」，
         // 与 BandRouteSolver.solve 是两份独立实现。危险在于它们服务于不同目的：
         //   · 本类（生产路径）决定真机上的路画成什么样；
         //   · BandRouteSolver（AB 对比）决定「新链比旧链好还是差」的结论。
@@ -358,8 +345,9 @@ public final class BandPathfinder implements Pathfinder {
         RouteSolver.RouteSolution solution = routeSolver.solve(
                 new RoadNode("start", start.getX(), start.getZ()),
                 new RoadNode("end", end.getX(), end.getZ()),
-                // 端点短边可能落在粗障碍格之间，用原地形和实际保护列复检。
-                (x, z) -> !terrain.contains(x, z) || probe.hard(x, terrain.height(x, z), z));
+                // 端点短边按真实坐标复查，边约束同时包含建筑、禁行带与树掩码。
+                (x, z) -> !terrain.contains(x, z) || probe.hard(x, terrain.height(x, z), z)
+                        || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z)));
         if (!solution.reachable()) {
             return PathResult.failure();
         }

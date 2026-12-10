@@ -44,8 +44,7 @@ public final class ConstructionSpanMasks {
             if(bit==0)continue;
             Integer first = bit == JUNCTION ? indices.find(span.start()) : resolveStationIndex(indices, centers, span.start());
             Integer second = bit == JUNCTION ? indices.find(span.end()) : resolveStationIndex(indices, centers, span.end());
-            // 路口元数据可由其他道路持有，它不应改变原有施工跨度的未匹配计数。
-            if (bit == JUNCTION && (first == null || second == null)) continue;
+            // 此处只接收本道路自有跨度，外部洞口另由切片保存。失配锚点不能证明接驳连续。
             if(first==null || second==null){unmatched++;continue;}
             mark(flags,Math.max(0,Math.min(first,second)),Math.min(flags.length-1,Math.max(first,second)),bit);
         }
@@ -82,6 +81,10 @@ public final class ConstructionSpanMasks {
             return unmatched;
         }
         public boolean preserveGradeAt(int i){return (flags[i]&PRESERVE)!=0;}
+        /** 局部改高须保留既有物理跨度、借道和路口锚点；缺口的预留高程也不能被改写。 */
+        public boolean fixedGradeAt(int i) {
+            return (flags[i] & (PRESERVE | REUSE | GAP | TUNNEL | JUNCTION)) != 0;
+        }
         public boolean directCrossingAt(int i){return (flags[i]&DIRECT)!=0;}
         public boolean networkReuseAt(int i){return (flags[i]&REUSE)!=0;}
         public boolean protectedGapAt(int i){return (flags[i]&GAP)!=0;}

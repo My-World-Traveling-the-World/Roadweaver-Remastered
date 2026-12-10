@@ -43,6 +43,7 @@ final class LandTunnelSpanExtractor {
 
         List<BlockPos> centers = new ArrayList<>(segments.size());
         for (RoadSegmentPlacement segment : segments) centers.add(segment.middlePos());
+        double[] distance = horizontalDistances(centers);
         boolean[] bridge = PathSpanExtractor.crossingMask(result, centers);
         // 以独立地形包络识别山体，避免路面抬高后反过来缩小山体突起度。
         int[] terrainHeight = centerTerrainHeights(centers, footprintSamples, accurate);
@@ -54,8 +55,8 @@ final class LandTunnelSpanExtractor {
         boolean[] oldBuriedFlags = new boolean[centers.size()];
         // 包络先选连续候选，达到埋深门槛的站才参与洞身提取。
         boolean[] envelopeSealed = new boolean[centers.size()];
-        TunnelEnvelopeCriterion.Params tunnelParams = TunnelEnvelopeCriterion.Params.defaults();
         TunnelEnvelopeCriterion.Costs tunnelCosts = tunnelCosts();
+        TunnelEnvelopeCriterion.Params tunnelParams = TunnelEnvelopeCriterion.Params.defaults(tunnelCosts.softGradeLimit());
         // 复用纵断面限制和已经取到的列；显式要求隧道优先时，保留玩家的地形策略。
         var profileMode = ConfigService.get().planning().terrainProfileMode();
         SurfaceGradeLimits limits = SurfaceGradeLimits.capture(profileMode);
@@ -64,7 +65,7 @@ final class LandTunnelSpanExtractor {
         for (int envelopeRun = 0; envelopeRun + 1 < envelopeRuns.length; envelopeRun += 2) {
             TunnelEnvelopeCriterion.Candidate candidate = TunnelEnvelopeCriterion.evaluate(
                     terrainHeight, prominence, envelopeRuns[envelopeRun], envelopeRuns[envelopeRun + 1],
-                    tunnelParams, tunnelCosts);
+                    tunnelParams, tunnelCosts, distance);
             if (candidate == null) continue;
             // 只记录达到候选峰值门槛的地形，保留因其他判据被拒绝的原因。
             if (candidate.promMax() >= TunnelEnvelopeCriterion.MIN_PROMINENCE_BLOCKS) {
@@ -108,7 +109,7 @@ final class LandTunnelSpanExtractor {
             int centerOver = centerStationOverburden(centers, targetY, footprintSamples, accurate, i);
             boolean wet = isWetStation(centers, footprintSamples, i);
             boolean oldBuried = !bridge[i] && footprintOver >= limits.tunnelCoreOverburden();
-            // 0.9.063（任务二）：新判据 = 包络突起度达到埋深（且所属候选段被选中、且不是桥/水面段）。
+            // 新判据 = 包络突起度达到埋深（且所属候选段被选中、且不是桥/水面段）。
             // 「地形 − 规划路面 Y」口径的覆土只留给下面的取证日志（oldBuried / centerOver）。
             boolean envelopeBuried = envelopeSealed[i] && !bridge[i];
             boolean newBuried = envelopeBuried;
@@ -292,7 +293,7 @@ final class LandTunnelSpanExtractor {
     }
 
     /**
-     * 0.9.063（任务三）：隧道判据的代价权重快照 —— 从当前配置取坡罚单价与阈值，
+     * 隧道判据的代价权重快照 —— 从当前配置取坡罚单价与阈值，
      * 「洞身/明挖 vs 平路」的倍数取 {@link TunnelEnvelopeCriterion} 里的常量。
      *
      * <p>读不到配置时退回出厂默认（离线单测 / 初始化早期走的都是这条）。</p>
@@ -353,6 +354,18 @@ final class LandTunnelSpanExtractor {
         if (n == 0) return Integer.MIN_VALUE;
         java.util.Arrays.sort(copy, 0, n);
         return copy[Math.max(0, Math.min(n - 1, n / 4))];
+    }
+
+    /** 中心线累计水平里程不含高差，也不依赖粗网格的名义步长。 */
+    static double[] horizontalDistances(List<BlockPos> centers) {
+        double[] distance = new double[centers.size()];
+        for (int i = 1; i < centers.size(); i++) {
+            var previous = centers.get(i - 1);
+            var current = centers.get(i);
+            distance[i] = distance[i - 1] + Math.hypot(
+                    (double) current.getX() - previous.getX(), (double) current.getZ() - previous.getZ());
+        }
+        return distance;
     }
 
 }

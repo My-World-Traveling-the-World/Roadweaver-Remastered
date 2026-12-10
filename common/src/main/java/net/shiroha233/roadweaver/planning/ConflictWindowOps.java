@@ -144,7 +144,7 @@ public final class ConflictWindowOps {
         // 同一建筑的起止、中点及相邻保护列靠得很近，合并这些窗口中心，独立建筑仍分开处理。
 
         //
-        // 0.8.316：合并半径从 padding/4（=25）放大到 localRepairWindowClusterRadiusBlocks
+        // 合并半径从 padding/4（=25）放大到 localRepairWindowClusterRadiusBlocks
         // （默认 50）。同一条路的相邻冲突中心常相距 30~60 格，圆几乎完全重叠，却各自
         // 跑一遍完整的局部重规划（step=2 圆内 A* + 粗地形预检 + 隧道重路由 + 走廊快照）。
         // 圆内 A* 的节点数由半径决定、与圆里有几个冲突无关，所以合并成更少的圆是
@@ -196,18 +196,6 @@ public final class ConflictWindowOps {
         int minZ = (cz - radiusChunks) * 16;
         int maxZ = (cz + radiusChunks) * 16;
         return PlanningBoundsOps.boundsIncludingConnections(minX, minZ, maxX, maxZ, connections);
-    }
-
-    /** 候选及绕行的采样矩形有界合并，防止局部失败膨胀成全域扫描。 */
-    public static int[] samplingBoundsForConnections(
-            List<StructureConnection> connections, int paddingBlocks) {
-        int[] bounds = PlanningBoundsOps.boundsIncludingConnections(0, 0, 0, 0, connections);
-        int padding = Math.max(0, paddingBlocks);
-        return new int[]{
-                PlanningBoundsOps.saturatingAdd(bounds[0], -padding),
-                PlanningBoundsOps.saturatingAdd(bounds[1], -padding),
-                PlanningBoundsOps.saturatingAdd(bounds[2], padding),
-                PlanningBoundsOps.saturatingAdd(bounds[3], padding)};
     }
 
     /** 失败路线只提取端点走廊窗口，不无条件重采完整地图。 */

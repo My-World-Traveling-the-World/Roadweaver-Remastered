@@ -17,6 +17,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
@@ -95,6 +96,8 @@ public final class ExistingRoadJunctionService {
                 }
 
                 public FinalRoadStructureValidator.ValidationResult validate(RoadData road) {
+                    if (!RoadPathCalculator.hasBuildableConstructionHeight(road, level, cache))
+                        return new FinalRoadStructureValidator.ValidationResult(false, "construction-height", null);
                     return FinalRoadStructureValidator.validate(level, road, cache, StreamsReflowingCompat.openSession(level));
                 }
 
@@ -353,8 +356,13 @@ public final class ExistingRoadJunctionService {
         int retainedJunctionIndex = joinsEnd ? toExclusive - from - 1 : 0;
         int secondaryJunctionY = targetAt(secondary, joinsEnd ? toExclusive - 1 : from);
         int junctionY = Math.min(targetAt(primary, primaryIntersection), secondaryJunctionY);
+        var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(secondary, 0);
+        boolean[] fixed = new boolean[retained.size()];
+        for (int i = 0; i < fixed.length; i++) fixed[i] = masks.fixedGradeAt(from + i);
+        fixed[joinsEnd ? 0 : fixed.length - 1] = true;
         List<Integer> retainedTargetY = alignJunctionProfile(
-                retainTargetY(secondary, from, toExclusive), retainedJunctionIndex, junctionY);
+                retainTargetY(secondary, from, toExclusive), retainedJunctionIndex, junctionY, fixed);
+        if (retainedTargetY == null) return null;
         List<RoadSpan> retainedSpans = retainSpans(secondary, from, toExclusive, retained);
         retainedSpans = addJunctionMetadata(primary, primaryIntersection, retained, retainedSpans, joinsEnd);
         RoadData trimmed = new RoadData(
@@ -368,33 +376,28 @@ public final class ExistingRoadJunctionService {
         return trimmed;
     }
 
-    /** 将路口邻域接到指定高程并保留连续接坡。 */
-    static List<Integer> alignJunctionProfile(List<Integer> source, int junctionIndex, int junctionY) {
+    /** 固定路口及既有跨度高程后求连续接坡，无法同时满足时保留原路供其它接入方式使用。 */
+    static List<Integer> alignJunctionProfile(List<Integer> source, int junctionIndex, int junctionY,
+                                             boolean[] fixed) {
         if (source == null || source.isEmpty() || junctionIndex < 0 || junctionIndex >= source.size()) {
             return source == null ? List.of() : List.copyOf(source);
         }
-        int[] result = source.stream().mapToInt(Integer::intValue).toArray();
-        result[junctionIndex] = junctionY;
-        int direction = junctionIndex == 0 ? 1 : -1;
-        for (int distance = 1, index = junctionIndex + direction;
-             index >= 0 && index < result.length;
-             distance++, index += direction) {
-            int permittedDelta = (distance + 1) / 2;
-            result[index] = Math.max(junctionY - permittedDelta,
-                    Math.min(junctionY + permittedDelta, result[index]));
-
-            int previous = index - direction;
-            result[index] = Math.max(result[previous] - 1,
-                    Math.min(result[previous] + 1, result[index]));
-            int previousTwo = index - direction * 2;
-            if (previousTwo >= 0 && previousTwo < result.length) {
-                result[index] = Math.max(result[previousTwo] - 1,
-                        Math.min(result[previousTwo] + 1, result[index]));
+        int[] preferred = source.stream().mapToInt(Integer::intValue).toArray();
+        int[] lower = new int[preferred.length], upper = new int[preferred.length];
+        int min = Math.min(junctionY, java.util.Arrays.stream(preferred).min().orElse(junctionY));
+        int max = Math.max(junctionY, java.util.Arrays.stream(preferred).max().orElse(junctionY));
+        java.util.Arrays.fill(lower, min);
+        java.util.Arrays.fill(upper, max);
+        if (fixed != null) {
+            for (int i = 0; i < preferred.length; i++) {
+                if (fixed[i]) lower[i] = upper[i] = preferred[i];
             }
         }
-        List<Integer> aligned = new ArrayList<>(result.length);
-        for (int value : result) aligned.add(value);
-        return List.copyOf(aligned);
+        if (junctionY < lower[junctionIndex] || junctionY > upper[junctionIndex]) return null;
+        lower[junctionIndex] = upper[junctionIndex] = junctionY;
+        return net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility
+                .project(preferred, lower, upper, 1, 1)
+                .map(profile -> java.util.Arrays.stream(profile).boxed().toList()).orElse(null);
     }
 
     static void putFootprint(RoadSegmentPlacement segment,
@@ -444,7 +447,7 @@ public final class ExistingRoadJunctionService {
             int overlapFrom = Math.max(Math.min(start, end), from);
             int overlapTo = Math.min(Math.max(start, end), toExclusive - 1);
             if (overlapTo - overlapFrom + 1 < 2) continue;
-            if ((span.type() == SpanType.BRIDGE || span.type() == SpanType.ROAD_CROSSING)
+            if ((span.type() == SpanType.BRIDGE || span.type() == SpanType.ROAD_CROSSING || span.type() == SpanType.CULVERT)
                     && (overlapFrom != Math.min(start, end) || overlapTo != Math.max(start, end))) {
                 continue;
             }

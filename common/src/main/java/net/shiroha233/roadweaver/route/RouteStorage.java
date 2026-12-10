@@ -54,7 +54,7 @@ public final class RouteStorage {
         Path path = fileFor(level);
         var access = writeLock(level);
         // 写线程只持有文件快照；读前排空此前提交，重进存档不会读到旧版本。
-        java.util.concurrent.CompletableFuture.runAsync(() -> {}, WRITER).join();
+        flushQueuedWrites();
         synchronized (access) {
             return loadFromFile(path, access);
         }
@@ -69,6 +69,9 @@ public final class RouteStorage {
         String text;
         try {
             text = Files.readString(path, StandardCharsets.UTF_8);
+        } catch (java.nio.charset.CharacterCodingException malformed) {
+            access.readFailed = !quarantineCorrupt(path);
+            return out;
         } catch (java.nio.file.NoSuchFileException absent) {
             // 首次新建可写；已读失败的文件须看到完整内容才能解除只读。
             return out;
@@ -198,6 +201,11 @@ public final class RouteStorage {
         return java.util.concurrent.CompletableFuture.supplyAsync(() -> saveSnapshot(path, snapshot, access), WRITER);
     }
 
+    /** 离开世界和停服时等待此前提交的路线快照全部写完。 */
+    public static void flushQueuedWrites() {
+        java.util.concurrent.CompletableFuture.runAsync(() -> {}, WRITER).join();
+    }
+
     private static boolean saveSnapshot(Path path, List<PlayerRoute> snapshot, FileAccess access) {
         // 文件队列串行写入，维度锁同时隔离读取和只读状态更新。
         synchronized (access) {
@@ -220,6 +228,7 @@ public final class RouteStorage {
                 writeAtomic(path, GSON.toJson(root));
                 return true;
             } catch (IOException | RuntimeException e) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(e);
                 LOGGER.error("保存手绘路线失败: {}", path, e);
                 return false;
             }

@@ -85,6 +85,7 @@ final class RoadWaterFinalizer {
                 var observed = CulvertPlanner.crossObserved(rd, RoadSpanProfileOps.shortCrossingMaxWidth(),
                         genConfig.slopeLimitEnabled() ? genConfig.maxSlopeStepPerTwoSegments() : 2,
                         genConfig.bridgeRampSegments(),
+                        genConfig.bridgeDeckClearance(),
                         FinalRoadWaterValidator.loadedWaterProbe(level, rd));
                 if (observed.changed()) {
                     var candidate = observed.road();

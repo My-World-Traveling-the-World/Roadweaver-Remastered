@@ -57,6 +57,8 @@ public final class RoadConstants {
     public static final int COMPUTE_THREADS_MAX = 128;
 
     public static final int DEFAULT_BRIDGE_DECK_CLEARANCE = 2;
+    /** 短跨与涵洞的脚底高程高出首个空气水面两格，给路面本体下方保留一格过水空间。 */
+    public static final int SHALLOW_WATER_DECK_CLEARANCE = 2;
     /** 窄河和干沟共用同一个水平宽度门槛，三段规划都按此配置。 */
     public static final int DEFAULT_SHORT_CROSSING_MAX_WIDTH = 12;
     public static final int SHORT_CROSSING_MIN_WIDTH_LIMIT = 2;
@@ -124,7 +126,7 @@ public final class RoadConstants {
     public static final int GRADE_CAP_TIGHT_RISE_STATIONS = 10;
     /** 每 8 站抬 1 格：轴向 ≈ 12.5%。 */
     public static final int GRADE_CAP_NORMAL_RISE_STATIONS = 8;
-    /** 每 7 站抬 1 格：轴向 ≈ 14.29%（0.9.062 起的默认档）。 */
+    /** 每 7 站抬 1 格：轴向 ≈ 14.29%。 */
     public static final int GRADE_CAP_LOOSE_RISE_STATIONS = 7;
     /** 三档共用的「抬多少格」：恒为 1（12.5% 这种档位靠拉长窗口表达，不靠分数格）。 */
     public static final int GRADE_CAP_RISE_BLOCKS = 1;
@@ -133,31 +135,14 @@ public final class RoadConstants {
      *
      * <p>0.9.061 的默认是 normal(12.5%)。实测收紧剖面并不能逼出之字：它只会让每一站都更想
      * 「切深」去贴合地形，于是切深被施工端拒绝，冲突原样留着。所以先把默认放到 loose，
-     * 等坡罚量纲（0.9.062 ②）稳定下来再谈是否收紧。</p>
+     * 等坡罚量纲稳定下来再谈是否收紧。</p>
      */
     public static final int DEFAULT_GRADE_CAP_RISE_STATIONS = GRADE_CAP_LOOSE_RISE_STATIONS;
     /** 实测轴向站距（格/站），见上方注释与 PathPostProcessor.extractCenters。 */
     public static final double MEASURED_STATION_SPACING_BLOCKS = 1.0D;
-    /**
-     * 坡度档位的运行时调试开关：{@code -Droadweaver.gradeCap=tight|normal|loose}。
-     * 非法值一律回落 {@code GradeCap.DEFAULT_MODE}（0.9.062 起是 loose）。这是调试口，不进配置界面（配置界面里仍然是
-     * {@code max_slope_step_per_two_segments}，语义未变）。
-     */
+    /** 最大坡度调试属性，支持 tight、normal、loose，非法值回落默认档。 */
     public static final String GRADE_CAP_PROPERTY = "roadweaver.gradeCap";
-    /**
-     * 0.9.062（①）：长度上界「策略感知」的运行时开关。
-     *
-     * <p>{@code -Droadweaver.steepLengthCap=false}（也认 0/off）即回到 0.9.061 的唯一口径
-     * —— 无论地形陡不陡都只用 {@code LENGTH_CAP_DETOUR_FACTOR}(1.6)。默认开。</p>
-     */
-    public static final String STEEP_LENGTH_CAP_PROPERTY = "roadweaver.steepLengthCap";
-    /**
-     * 0.9.062（④）：局部搜索返回 null 时是否保留原候选的运行时开关。
-     *
-     * <p>{@code -Droadweaver.keepNullCandidate=false}（也认 0/off）即回到 0.9.061 的行为 ——
-     * 搜索结果（可能是 {@code null}）直接覆盖调用前的候选，也不打 {@code [REPAIR-NULL]}。
-     * 这是纯回退口：默认开，因为旧行为是"静默吞掉候选 + 无日志"的那个 bug。</p>
-     */
+    /** 局部修复返回空结果时是否保留调用前的候选，默认开启。 */
     public static final String KEEP_NULL_CANDIDATE_PROPERTY = "roadweaver.keepNullCandidate";
 
     public static final int DEFAULT_MAX_STRUCTURES_PER_ROAD = 3;
@@ -263,66 +248,21 @@ public final class RoadConstants {
      */
     public static final int DEFAULT_CROSSING_CLUSTER_RADIUS = 24;
 
-    /**
-     * 数据库锁超时（毫秒）。
-     *
-     * <p>⚠️ 2026-11-15 核对：**全仓零引用**，**既没有锁、也没有超时判断**。
-     * 本仓库的持久化走 RoadChunkStore / index.json 事务，全仓没有 tryLock / FileLock 调用；
-     * 这个常量是早期设计的遗留。保留是因为它是 public 的 ——
-     * 可能有外部 mod 引用，删掉会让下游编译失败。</p>
-     */
-    public static final int DB_LOCK_TIMEOUT_MS = 10_000;
+    /** 方块更新同时通知邻居与客户端。 */
 
     public static final int BLOCK_UPDATE_FLAG = 3;
     public static final int BELOW_DEPTH_1 = 1;
     public static final int BELOW_DEPTH_2 = 2;
 
-    // 2026-11-13：GRADIENT_DESCENT_* / POTENTIAL_FIELD_* 五个常量随旧 A* 寻路器一并删除。
+    /** 柔坡与陡坡的默认坡度阈值，按竖向变化除以水平弧长计算。 */
     public static final double DEFAULT_SOFT_GRADE_LIMIT = 0.08;
-    // 0.8.418：0.15 → 0.10。收紧硬坡闸门后道路更少硬爬（急转弯 −45%、贴地更好），
-    // 三套目标同时改善（见上方 0.8.418 新默认值说明）。
     public static final double DEFAULT_HARD_GRADE_LIMIT = 0.10;
-    /**
-     * 坡罚 soft 档单价：每超出免罚额度 1 格竖向爬升收多少。
-     *
-     * <p><b>0.9.063 重标定：600 → 780。</b>0.9.062 把计费基准从「按步收」改成「按长度收」
-     * 之后量纲对了，但绝对刻度比 0.9.061 松了 —— 默认参照（step=8、softLimit=0.08、
-     * hardLimit=0.10）下「正交爬 1 格」从 7837.5 掉到 6216.0、「对角爬 1 格」从 62.9126
-     * 掉到 56.9420。坡罚便宜 ⇒ A* 更愿意硬爬 ⇒ 离盘山路更远，所以本版只重标单价。</p>
-     *
-     * <p><b>推导。</b>按长度收的罚额 = 单价 × 超出格数，而两个参照点的「超出格数」只由
-     * step / limit 决定、与单价无关，因此整档乘一个系数 m 就能同时把两个参照点抬回去：</p>
-     * <pre>
-     *   正交 L=8：overSoft=1-0.08×8   =0.36      overHard=1-0.10×8    =0.20
-     *             每单位单价贡献 = 600×0.36+30000×0.20 = 6216.0
-     *   对角 L=8√2：overSoft=1-0.08×11.3137=0.0949033 overHard=0（0.10×11.3137&gt;1）
-     *             每单位单价贡献 = 600×0.0949033 = 56.9420
-     *   紧约束（正交）：6216.0·m ≥ 7837.5 ⇒ m ≥ 1.260876
-     *   松约束（对角）：56.9420·m ≥ 62.9126 ⇒ m ≥ 1.104833
-     * </pre>
-     * <p>取 <b>m = 1.30</b>：比紧约束再留 3.2% 余量，两个常量都停在两位有效数字
-     * （600→780、30000→39000），soft:hard 仍是 1:50 —— 只改绝对刻度，不改两档的相对权重。
-     * 正步 6216.0→8080.8（旧 7837.5 的 103.1%）、斜步 56.9420→74.0246（旧 62.9126 的 117.7%），
-     * 平路（每步 rise ≤ softLimit×L）罚额仍恒为 0。</p>
-     */
+    /** 柔坡额外爬升的单位代价，默认与陡坡保持一比十。 */
     public static final double DEFAULT_SOFT_GRADE_PENALTY = 30.0;
-    // 陡坡罚款（hard 档）。0.9.063：30000 → 39000，与 soft 用同一个系数 1.30（保持 1:50）。
-    // 历史注记：40000 种子离线搜索的最优值（原 6000）。仍是可配置旋钮，配置里可覆盖。
+    /** 超过硬坡阈值的单位代价，实际配置可覆盖。 */
     public static final double DEFAULT_HARD_GRADE_PENALTY = 300.0;
-    /**
-     * 0.9.061 在两个参照点上的实测总坡罚（默认 step=8 / softLimit=0.08 / hardLimit=0.10）。
-     *
-     * <p>这是 0.9.063「不得低于」的地板值，写死成常量供标定测试断言：</p>
-     * <pre>
-     *   正交：600×(0.125-0.08)/0.08 + 30000×(0.125-0.10)/0.10 = 337.5 + 7500 = 7837.5
-     *   对角：600×(0.0883883-0.08)/0.08 = 62.9126073624（hard 档不触发）
-     * </pre>
-     * <p>数值随 step/limit 变，随单价不变 —— 换 step 之后要重算这两个地板。</p>
-     */
-    public static final double LEGACY_ORTHO_REFERENCE_PENALTY = 7837.5;
-    public static final double LEGACY_DIAG_REFERENCE_PENALTY = 62.9126073624;
 
-    // ── 蜿蜒 / 群系走向（0.8.413 起）────────────────────────────────────────
+    // ── 蜿蜒 / 群系走向────────────────────────────────────────
     // BAND只使用水陆差价，细分陆地群系没有采样读口，不能保留看似有效的旋钮。
     public static final double DEFAULT_BIOME_COST_WATER = 36.0;
     public static final double DEFAULT_BIOME_COST_OTHER = 0.0;

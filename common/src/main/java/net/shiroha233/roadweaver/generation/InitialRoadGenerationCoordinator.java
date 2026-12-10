@@ -128,7 +128,7 @@ final class InitialRoadGenerationCoordinator {
         var attachments = attach(routes, connections);
         if (!routes.remaining.isEmpty()) waves.runLocalRepair();
         var supplements = InitialConnectivityRepair.run(level, provider.getStructureConnections(level),
-                routes.remaining, routes.resolved, routes.profileFailures, routes.configuredStep,
+                routes.remaining, routes.resolved, routes.configuredStep,
                 ConfigService.get().planning().planMaxEdgeLenBlocks(), routes.generatedRoads);
         BatchGenerationResult finalBatch = routes.finish();
         DetailedRoadGenerationStats.logSummary(System.nanoTime() - startedAt);

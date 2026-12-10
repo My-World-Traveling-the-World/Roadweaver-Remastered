@@ -3,6 +3,8 @@ package net.shiroha233.roadweaver.planning.terrain;
 import java.util.List;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.solverbridge.BandPathfinder;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -10,6 +12,7 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
+import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.planning.terrain.CoarseSurfacePreferenceTest.Field;
 import net.shiroha233.roadweaver.planning.terrain.CoarseSurfacePreferenceTest.QuantizedSlope;
@@ -32,6 +35,35 @@ final class CoarseRouteHandoffTest {
     void restoreProfileMode() {
         if (previousProfileMode == null) System.clearProperty("roadweaver.profileSolver");
         else System.setProperty("roadweaver.profileSolver", previousProfileMode);
+    }
+
+    @Test void finerGridRetryFindsAPassageMissedByTheConfiguredGrid() {
+        var start = new BlockPos(0, 64, 0);
+        var end = new BlockPos(64, 64, 0);
+        var ban = CorridorBan.villageBoxes(
+                new BoundingBox(24, 55, -16, 40, 90, 1),
+                new BoundingBox(24, 55, 7, 40, 90, 24));
+        var config = config();
+        config.setCorridorBan(ban);
+        var solver = new BandPathfinder();
+        assertFalse(solver.findPath(start, end, 1, null, null, new PassageTerrain(8), config).success(),
+                "8格网格的两侧节点都落在硬禁区内");
+
+        var steps = new java.util.ArrayList<Integer>();
+        int step = config.effectivePathGridStep();
+        while (step > 1) {
+            step = CoarseCorridorPlanningAdapter.nextFineStep(step);
+            steps.add(step);
+        }
+        assertEquals(List.of(4, 2, 1), steps);
+        var refined = solver.findPath(start, end, 1, null, null, new PassageTerrain(steps.getFirst()),
+                config.withPathGridStep(steps.getFirst()));
+        assertTrue(refined.success(), "4格细网格应找到唯一通道");
+        assertEquals(start, refined.rawPath().getFirst());
+        assertEquals(end, refined.rawPath().getLast());
+        assertFalse(ban.intersectsPath(refined.rawPath()));
+        assertTrue(refined.rawPath().stream().anyMatch(pos -> pos.getX() >= 24 && pos.getX() <= 40
+                        && pos.getZ() >= 2 && pos.getZ() <= 6));
     }
 
     @Test void mountainClimbUsesDynamicDepthAndTwoBlockVerticalQuantization() {
@@ -66,7 +98,9 @@ final class CoarseRouteHandoffTest {
         var line = IntStream.range(0, 5).mapToObj(i -> new BlockPos(i * 4, i < 3 ? 64 : 100, 0)).toList();
         var heights = line.stream().mapToInt(BlockPos::getY).toArray();
         var sketch = CoarseRouteSketch.build(line, heights, heights, new int[5], new int[5],
-                2, 2, 8, 0.5, 12, 6, 2, 10, false, null);
+                new CoarseRouteSketch.Rules(new CoarseRouteSketch.GroundRules(2, 2, 8, 10),
+                        new CoarseRouteSketch.GradeRules(0.5, false, null),
+                        new CoarseRouteSketch.CrossingRules(12, 6, 2, 2)));
         assertEquals(new CoarseRouteSketch.EndpointClimb(4, 2, 30), sketch.climb());
         // 低点之后需要额外路程，保留前缀。搜索端按低到高传递。
         var detour = List.of(line.get(2), new BlockPos(8, 67, 6), line.getLast());
@@ -381,6 +415,17 @@ final class CoarseRouteHandoffTest {
             planning.setTunnelDepthBlocks(oldDepth);
             RouteProfileTendency.clear(connection);
         }
+    }
+
+    private record PassageTerrain(int gridStep) implements PathTerrainField {
+        public int seaLevel() { return 63; }
+        public int height(int x, int z) { return 64; }
+        public int oceanFloor(int x, int z) { return 64; }
+        public boolean isColumnWater(int x, int z) { return false; }
+        public boolean isNearWater(int x, int z, int distance) { return false; }
+        public Holder<Biome> biome(int x, int z) { return null; }
+        public boolean contains(int x, int z) { return x >= 0 && x <= 64 && z >= -16 && z <= 24; }
+        public int step() { return gridStep; }
     }
 
 }

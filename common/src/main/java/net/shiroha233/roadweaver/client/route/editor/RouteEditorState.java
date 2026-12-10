@@ -58,7 +58,7 @@ public final class RouteEditorState {
     /**
      * 地图界面的撤销栈。
      *
-     * <h2>★ 审计 R3-P2-9：挪进会话，不再随 Screen 生死</h2>
+     * <h2>挪进会话，不再随 Screen 生死</h2>
      * 原先是本类的实例字段，而本类挂在 {@code RoadMapScreen} 上 ——
      * 关掉地图再打开就是**新对象、空栈**，玩家辛苦画的十几步撤销全没了。
      * 现在从会话取，跨界面存活（与世界内撤销栈各自独立，语义更清晰）。
@@ -97,7 +97,7 @@ public final class RouteEditorState {
         session.setActive(false);
         this.dragMode = DragMode.NONE;
         this.dragPointIndex = -1;
-        // ★ 审计 P2-10：编辑模式在拖动**中途**被关闭时，
+        // 编辑模式在拖动**中途**被关闭时，
         // 必须清掉连续编辑标志，否则下次拖动无法撤销。
         endContinuousEdit();
         session.setSelectedPointIndex(-1);
@@ -269,7 +269,7 @@ public final class RouteEditorState {
         if (r == null) {
             return;
         }
-        // ★ 审计 R3-P2-9：撤销必须检查状态。
+        // 撤销必须检查状态。
         //
         // 对 READY（已提交施工）路线撤销，会让路线点回退，但已入队的连接
         // 仍按**旧路径**在生成 ⇒ 路线与施工结果永久不一致，且没有任何
@@ -292,7 +292,7 @@ public final class RouteEditorState {
         if (r == null) {
             return;
         }
-        // ★ 审计 R3-P2-9：同上，已提交的路线不允许重做
+        // 同上，已提交的路线不允许重做
         if (!r.isEditable()) {
             return;
         }
@@ -360,7 +360,7 @@ public final class RouteEditorState {
     public void beginDrag(int hitPointIndex, double mouseX, double mouseY) {
         this.lastMouseX = mouseX;
         this.lastMouseY = mouseY;
-        // ★ 审计 P2-10：无条件先结束上一次连续编辑。
+        // 无条件先结束上一次连续编辑。
         //
         // 若上次拖动没收到 mouseReleased（鼠标在界面外松开、
         // 或编辑模式在拖动中途被关闭），continuousEditRecorded 会卡在 true，
@@ -371,7 +371,7 @@ public final class RouteEditorState {
             this.dragMode = DragMode.POINT;
             this.dragPointIndex = hitPointIndex;
             session.setSelectedPointIndex(hitPointIndex);
-            // ★ 审计 P2-9：这里**不再**立即记录快照。
+            // 这里**不再**立即记录快照。
             // 单纯点击（没有真实位移）不该污染撤销栈 ——
             // 否则玩家按 Ctrl+Z 看起来「没反应」（其实退掉的是一个空操作）。
             // 快照改由 recordIfMoved() 在首次产生真实位移时惰性记录。

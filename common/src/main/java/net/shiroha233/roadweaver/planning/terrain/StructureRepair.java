@@ -42,26 +42,6 @@ import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.descr
  *
  */
 public final class StructureRepair {
-    /** 对实物建筑碰撞逐个执行局部绕行。 */
-    public static List<BlockPos> repairStructureIntersections(List<BlockPos> accuratePath,
-                                                                ServerLevel level,
-                                                                AccurateHeightSampler sampler,
-                                                                PathfindingCostConfig config,
-                                                                StructureConnection connection) {
-        return repairStructureIntersections(
-                accuratePath, level, sampler, config, connection, AccurateGradeRepairPlanner.STRUCTURE_SEARCH_MARGIN_BLOCKS);
-    }
-
-    public static List<BlockPos> repairStructureIntersections(List<BlockPos> accuratePath,
-                                                                ServerLevel level,
-                                                                AccurateHeightSampler sampler,
-                                                                PathfindingCostConfig config,
-                                                                StructureConnection connection,
-                                                                int localDetourBlocks) {
-        return repairStructureIntersections(accuratePath, level, sampler, config, connection,
-                localDetourBlocks, AccurateGradeRepairPlanner.STRUCTURE_AHEAD_CLEARANCE_BLOCKS);
-    }
-
     /** 最终建筑精修允许贴近真实轮廓，路面本体仍不得进入解码建筑列。 */
     public static List<BlockPos> repairStructureIntersectionsAtExactClearance(
             List<BlockPos> accuratePath,
@@ -100,18 +80,7 @@ public final class StructureRepair {
                 rejectedCenter == null ? null : "unresolved");
     }
 
-    public static List<BlockPos> repairStructureIntersections(List<BlockPos> accuratePath,
-                                                                ServerLevel level,
-                                                                AccurateHeightSampler sampler,
-                                                                PathfindingCostConfig config,
-                                                                StructureConnection connection,
-                                                                int localDetourBlocks,
-                                                                int structureClearance) {
-        return repairStructureIntersections(accuratePath, level, sampler, config, connection,
-                localDetourBlocks, structureClearance, null, null);
-    }
-
-    public static List<BlockPos> repairStructureIntersections(List<BlockPos> accuratePath,
+    private static List<BlockPos> repairStructureIntersections(List<BlockPos> accuratePath,
                                                                 ServerLevel level,
                                                                 AccurateHeightSampler sampler,
                                                                 PathfindingCostConfig config,
@@ -221,7 +190,7 @@ public final class StructureRepair {
                             SearchBudgetPolicy.consumeLocalSearchDiag(),
                             connection.from(), connection.to());
 
-                    // 0.8.330：surface 搜索"根本没路"时跳过隧道搜索。真机 20260909 21_51
+                    // surface 搜索"根本没路"时跳过隧道搜索。真机 20260909 21_51
                     // 存档：18 次隧道尝试全部 no_path、平均 13.2 秒（最长 25.8 秒），
                     // 合计约 240 秒纯浪费；而同批 surface 搜索平均只要 0.7 秒，换一个
                     // slice 再试 surface 往往就成功了。隧道搜索只有在"surface 找得到路
@@ -317,7 +286,7 @@ public final class StructureRepair {
             repaired++;
             AccurateGradeRepairPlanner.LOGGER.info("【精确建筑局部绕行已接受】 " + "Accepted exact local RoadWeaver structure reroute: detour={} clearance={} "
                             + "tunnelSearch={} conflictEdge={}..{} nodes={} -> {}",
-                    localDetourBlocks, localDetourBlocks, tunnelSearchUsed,
+                    localDetourBlocks, collisionClearance, tunnelSearchUsed,
                     conflict.start(), conflict.end(),
                     original.size(), candidate.size());
         }
@@ -344,8 +313,7 @@ public final class StructureRepair {
         }
         double originalLength = AccurateGradeRepairPlanner.routeLength(original);
         double candidateLength = AccurateGradeRepairPlanner.routeLength(candidate);
-        if (candidateLength > Math.max(originalLength + 64.0D,
-                originalLength * AccurateGradeRepairPlanner.MAX_ROUTE_LENGTH_MULTIPLIER)) {
+        if (candidateLength > RepairAcceptance.lengthLimit(originalLength, 64)) {
             return "detour_too_long candidate=" + AccurateGradeRepairPlanner.format(candidateLength)
                     + " original=" + AccurateGradeRepairPlanner.format(originalLength);
         }

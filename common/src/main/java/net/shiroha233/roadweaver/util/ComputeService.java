@@ -14,6 +14,16 @@ public final class ComputeService {
 
     private ComputeService() {}
 
+    /** 计算热循环共用任务池的占空比与中断检查，普通调用线程只检查中断。 */
+    public static void checkpoint() {
+        ThreadPoolManager.throttleSearch();
+    }
+
+    /** 共享计算服务进入停服后，调用方不得创建新的异步等待或执行器。 */
+    public static boolean isStopping() {
+        return net.shiroha233.roadweaver.runtime.RoadLifecycle.isStopping();
+    }
+
     public static Executor executor() {
         return ThreadPoolManager.roleExecutor(ThreadPoolManager.TaskRole.PLANNING);
     }

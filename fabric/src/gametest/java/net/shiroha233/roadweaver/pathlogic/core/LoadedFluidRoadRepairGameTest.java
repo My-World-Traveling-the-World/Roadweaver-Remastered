@@ -76,9 +76,9 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
             }
             var probe = FinalRoadWaterValidator.loadedWaterProbe(level, road);
             var water = probe.at(column.getX(), y, column.getZ());
-            if (!water.water() || water.surfaceY() != y - 1) throw new AssertionError("须读取道路这一层的水 " + water);
+            if (!water.water() || water.surfaceY() != y) throw new AssertionError("须读取道路这一层的水 " + water);
             var candidate = CulvertPlanner.crossObserved(road, 6, 1, 4, probe);
-            if (!candidate.changed() || candidate.road().targetY().get(13) != y + 1
+            if (!candidate.changed() || candidate.road().targetY().get(13) != y + 2
                     || !FinalRoadWaterValidator.validate(level, candidate.road(), cache, null).safe()) {
                 throw new AssertionError("被覆盖的水体也须先定稿跨越 " + candidate.runs());
             }
@@ -100,8 +100,8 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
                         helper.assertTrue(SegmentPaver.paveSegment(level, new SegmentPaver.PaveRequest(candidate, segment, 13,
                 centers, profile, grade, 0, candidate.materials(),
                 List.of(), net.minecraft.util.RandomSource.create(7), new ModConfig(), refusals, false, false, null)), "按新定稿铺装应成功 " + refusals);
-                        helper.assertTrue(level.getBlockState(column).is(Blocks.STONE_BRICKS)
-                                && level.getBlockState(column.below()).is(Blocks.WATER), "路底抬高一格且保留原水槽");
+                        helper.assertTrue(level.getBlockState(column.above()).is(Blocks.STONE_BRICKS)
+                                && level.getBlockState(column.below()).is(Blocks.WATER), "路底保留过水净空且不填掉原水槽");
                     } finally {
                         level.setChunkForced(chunk.x, chunk.z, false);
                         level.setChunkForced(chunk.x + 1, chunk.z, false);
@@ -124,10 +124,11 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
         level.setBlock(column, Blocks.STONE.defaultBlockState(), 2);
         var probes = List.of(column, column.above(28), column.above(14));
         var snapshot = LoadedRoadFluids.capture(level, probes, probes.stream().map(BlockPos::getY).toList(), 4, false, true, 4);
+        // 水面统一取最高水格上方的首个空气格。
         var low = snapshot.surfaceWater(column.getX(), column.getY(), column.getZ());
         var high = snapshot.surfaceWater(column.getX(), column.getY() + 28, column.getZ());
-        helper.assertTrue(low != null && low.surfaceY() == column.getY() - 1, "下层读取被覆盖的局部水体");
-        helper.assertTrue(high != null && high.surfaceY() == column.getY() + 27, "上层读取自己的水体");
+        helper.assertTrue(low != null && low.surfaceY() == column.getY(), "下层读取被覆盖的局部水体");
+        helper.assertTrue(high != null && high.surfaceY() == column.getY() + 28, "上层读取自己的水体");
         helper.assertTrue(snapshot.surfaceWater(column.getX(), column.getY() + 14, column.getZ()) == null,
                 "有岩层隔开的上层水面不能压到中间旱路");
         helper.succeed();
@@ -279,14 +280,14 @@ public final class LoadedFluidRoadRepairGameTest implements FabricGameTest {
             var cache = new TerrainSamplingCache();
             var failure = FinalRoadWaterValidator.validate(level, road, cache, null);
             if (failure.safe() || !FinalRoadWaterValidator.LOADED_SURFACE_WATER.equals(failure.collision().source())
-                    || failure.collision().waterSurfaceY() != y + 1) {
+                    || failure.collision().waterSurfaceY() != y + 2) {
                 throw new AssertionError("后台终验必须以实际路肩水位拒绝淹没路面 " + failure);
             }
             var probe = FinalRoadWaterValidator.loadedWaterProbe(level, road);
             var originalWater = probe.at(column.getX(), column.getZ());
             if (!originalWater.water()) throw new AssertionError("夹具的原水柱在快照间被覆盖 " + column + " " + originalWater);
             var candidate = CulvertPlanner.crossObserved(road, 6, 1, 4, probe);
-            if (!candidate.changed() || candidate.road().targetY().get(13) != y + 3
+            if (!candidate.changed() || candidate.road().targetY().get(13) != y + 4
                     || candidate.road().targetY().getFirst() != y || candidate.road().targetY().getLast() != y
                     || !FinalRoadWaterValidator.validate(level, candidate.road(), cache, null).safe()) {
                 throw new AssertionError("短跨必须整幅出水、锁定两端并通过终验 " + candidate.runs());

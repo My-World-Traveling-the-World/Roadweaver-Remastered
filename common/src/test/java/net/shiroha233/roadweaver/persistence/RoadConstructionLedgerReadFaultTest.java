@@ -59,6 +59,31 @@ class RoadConstructionLedgerReadFaultTest {
     }
 
     @Test
+    void missingSchemaCannotGrantCompletedConstruction() throws Exception {
+        Path path = directory.resolve("completed-chunks-v3.txt");
+        String text = "entry=-3,7,101\n";
+        Files.writeString(path, text);
+        var rebuilt = RoadConstructionLedger.load(path);
+        assertFalse(rebuilt.isComplete(first, 101));
+        assertFalse(Files.exists(path));
+        try (var files = Files.list(directory)) {
+            var quarantined = files.filter(file -> file.getFileName().toString().contains("corrupt"))
+                    .findFirst().orElseThrow();
+            assertEquals(text, Files.readString(quarantined));
+        }
+    }
+
+    @Test
+    void staleSchemaKeepsTheOriginalFileAndDiscardsIncompatibleCompletions() throws Exception {
+        Path path = directory.resolve("completed-chunks-v3.txt");
+        String text = "schema=2\nentry=-3,7,101\n";
+        Files.writeString(path, text);
+        var rebuilt = RoadConstructionLedger.load(path);
+        assertFalse(rebuilt.isComplete(first, 101));
+        assertEquals(text, Files.readString(path));
+    }
+
+    @Test
     void incompleteContentCanRebuildWhileUnreadablePathsRemainUnavailable() throws Exception {
         Path path = prepared();
         Files.writeString(path, Files.readString(path) + "entry=1,2\n");

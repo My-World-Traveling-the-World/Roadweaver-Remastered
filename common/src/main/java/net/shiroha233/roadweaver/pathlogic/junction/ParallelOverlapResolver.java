@@ -50,26 +50,13 @@ public final class ParallelOverlapResolver {
         int pairs = 0;
         int rerouted = 0;
         int rejected = 0;
-        List<RoadData> originals = new ArrayList<>(
-                java.util.Collections.nCopies(batch.size(), (RoadData) null));
+        List<RoadData> originals = new ArrayList<>(batch);
         List<RoadData> owners = new ArrayList<>(persisted.size() + batch.size());
         owners.addAll(persisted);
         for (int index = 0; index < batch.size(); index++) {
-            // 0.9.049（D-23）：必须在 skip 之前就把"原件"快照下来。
-            //
-            // commit 阶段（:222）用 `braid.originalAt(result.index())` 取"改道**之前**那条
-            // 已经成功生成过的路"做兜底。但 `results` 里的 MergeResult 恰恰是**已合并/已改道**
-            // 的那批，而被 `skip[index]` 跳过的正是这批下标 —— 原来唯一写入 `originals`
-            // 的 :382 位于 skip 之后 ⇒ 对这批下标**永远不执行** ⇒ `originalAt()` 恒 null
-            // ⇒ 兜底永不生效，日志还恒打 `fallback=rerouted`（实际退的是 secondary）。
-            //
-            // 这里预先把 batch 原件填进去：对改道过的路，值与 :382 记录的完全相同
-            // （attempt 0 的 secondary 就是 batch.get(index)）；对被 skip 的路，这是第一次
-            // 有值，兜底终于可用。:382 之后自动变成 no-op，无需改动。
-            originals.set(index, batch.get(index));
-            if (skip != null && index < skip.length && skip[index]) continue;   // 已合并，不必改道
             RoadData secondary = batch.get(index);
             owners.add(secondary);
+            if (skip != null && index < skip.length && skip[index]) continue;
             if (owners.size() < 2) continue;
             for (int attempt = 0; attempt < ExistingRoadJunctionService.BRAID_REROUTE_ATTEMPTS; attempt++) {
                 RoadData braidedWith = null;
@@ -97,9 +84,6 @@ public final class ParallelOverlapResolver {
                         report.parallelVotes(), report.samples(),
                         String.format("%.3f", report.worstDot()), report.medianDistance());
                 long rerouteStartedAt = System.nanoTime();
-                // 只记第一次改道前的原件：第二次 attempt 的起点已经是改道产物，
-                // 兜底要的是「生成链原本产出的那条成功路」。
-                if (originals.get(index) == null) originals.set(index, secondary);
                 RoadData candidate = rerouteAvoiding(level, braidedWith, secondary, report,
                         radius, maxLengthRatio, minDot, maxDistance);
                 rerouteMs += elapsedMs(rerouteStartedAt);
@@ -122,18 +106,12 @@ public final class ParallelOverlapResolver {
                         report.secondaryFrom(), report.secondaryTo());
                 batch.set(index, candidate);
                 secondary = candidate;
-                // 修 B-1（0.9.019）：owners 里这一位还是改道**前**的旧引用。
-                // 不换掉的话，下一轮 attempt 会拿新路去比自己的旧版本 —— 两者在
-                // 共同端点附近必然贴得很近 ⇒ 必然再判一次并排 ⇒ braidPairs 虚高，
-                // 而且每次都要白跑一遍完整生成链（Road.generateRoad 全流程）。
+                // 下一次尝试应比较当前版本，不能把自身改线前的快照当成另一条路。
                 owners.set(owners.size() - 1, candidate);
                 rerouted++;
             }
         }
-        // 0.9.033：scanMs 原来是把「检测 + 改道 A*」整段包住的墙钟，而 rerouteMs 又单独报了
-        // 一次 ⇒ 两个数字重叠，读日志的人会以为「预检扫描很贵」。真机实测
-        // braidScanMs=7481 / braidRerouteMs=7468 ⇒ 扫描本身只有 13 ms，7.5 秒全在那次
-        // 返回 null 的改道 A* 上。这里把 reroute 从 scan 里扣掉，两个字段各自独立可加。
+        // 扫描与改线分别计时，统计值可以直接相加。
         long scanOnlyMs = Math.max(0L, elapsedMs(scanStartedAt) - rerouteMs);
         return new BraidPrecheck(pairs, rerouted, rejected, scanOnlyMs, rerouteMs,
                 java.util.Collections.unmodifiableList(originals));
@@ -194,7 +172,7 @@ public final class ParallelOverlapResolver {
         RoadData candidate = CorridorBan.withScoped(ban,
                 () -> RoadGenerationService.regenerateRoadWithoutPersist(level, connection));
         if (candidate == null || candidate.roadSegmentList() == null) {
-            // 0.9.028：这一支原来是**静默**返回 null，调用方只会打一句
+            // 这一支原来是**静默**返回 null，调用方只会打一句
             // 区分寻路无解与其它候选拒绝原因。
             ExistingRoadJunctionService.LOGGER.info("【并行道路改线未产生候选】 " + "RoadWeaver braid reroute null-candidate primary={} secondary={} "
                             + "banCells={} radius={} primaryRange={}..{}",
@@ -203,7 +181,7 @@ public final class ParallelOverlapResolver {
                     ban.cellCount(), radius, report.primaryFrom(), report.primaryTo());
             return null;
         }
-        // O-10（0.9.019）：原来只要求新路 ≥ MIN_RUN(6) 站 —— 一条千站的路理论上
+        // O-10：原来只要求新路 ≥ MIN_RUN(6) 站 —— 一条千站的路理论上
         // 可以被一个 6 站的短桩「替换掉」，那不是改道而是把路删了。下界取
         // max(12, 0.6×原站数)：既挡住短桩，也给山区绕行留 40% 的收缩余地。
         int minimumStations = Math.max(12,
@@ -240,7 +218,7 @@ public final class ParallelOverlapResolver {
         }
         RoadBraidDetector.Report afterReroute = RoadBraidDetector.compare(primary, candidate, minDot, maxDistance);
         if (afterReroute.braided()) {
-            // 0.9.028：这一支原本静默 —— 是「改道了但还是并排」这一档。
+            // 这一支原本静默 —— 是「改道了但还是并排」这一档。
             ExistingRoadJunctionService.LOGGER.info("【改线后仍存在并行缠绕，拒绝候选】 " + "RoadWeaver braid reroute still-parallel primary={} secondary={} stations={}..{} "
                             + "medianDistance={} worstDot={}",
                     RoadShardStorage.computeFingerprint(primary),
@@ -279,7 +257,7 @@ public final class ParallelOverlapResolver {
         }
         TerrainSamplingCache cache = new TerrainSamplingCache();
         try {
-            // 0.8.318：分段计时。真机 refineMs=118s（6 条路并行，后处理 134s 的 88%），
+            // 分段计时。真机 refineMs=118s（6 条路并行，后处理 134s 的 88%），
             // 但不知道 tunnel/dedup/repair 哪段贵。纯观测，不改行为。
             long tunnelStartedAt = System.nanoTime();
             best = PathSpanExtractor.refineRoadTunnels(best, level, cache);
@@ -304,12 +282,12 @@ public final class ParallelOverlapResolver {
             if (refinedHeight == null) {
                 ExistingRoadJunctionService.LOGGER.warn("【局部接口修复失败，撤销并行路口改写】 " + "RoadWeaver discarded parallel junction rewrite because local interface repair failed owners={} -> {}",
                         best.ownerA2dKey(), best.ownerB2dKey());
-                // 0.8.328：合并结果整体丢弃时，至少保留"共用走廊"的复用标记——否则
+                // 合并结果整体丢弃时，至少保留"共用走廊"的复用标记——否则
                 // secondary 会连同复用段一起退回合并前版本，两条路把同一段走廊各铺一遍
                 // （真机 20260909 21.06 存档村口那对路：repairMs=8705 失败后退回 1184 站，
                 // 94 站共用走廊上出现两条并排的路）。
                 //
-                // 0.8.338：兜底结果必须**再过一遍** enforceNetworkReuseConstructionOwnership。
+                // 兜底结果必须**再过一遍** enforceNetworkReuseConstructionOwnership。
                 // 上面的第 ② 步只在"合并后版本"(best) 上抑制了与复用段重叠的
                 // bridge/tunnel/road_crossing span；而这里兜底用的是 item.secondary()
                 // —— **合并前版本**，它从未经过第 ② 步，于是新补的 NETWORK_REUSE 段

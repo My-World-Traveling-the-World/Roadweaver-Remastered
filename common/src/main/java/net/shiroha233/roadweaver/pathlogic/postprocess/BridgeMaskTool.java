@@ -53,8 +53,12 @@ public final class BridgeMaskTool {
 
             int ground;
             try {
-                ground = sampler.worldSurfaceWg(p.getX(), p.getZ());
+                AccurateHeightSample sampled = samples.get(AccurateHeightSample.key(p.getX(), p.getZ()));
+                ground = terrain != null && terrain.hasAccurateSample(p.getX(), p.getZ())
+                        ? terrain.height(p.getX(), p.getZ())
+                        : sampled != null ? sampled.worldSurfaceWg() : sampler.worldSurfaceWg(p.getX(), p.getZ());
             } catch (RuntimeException missingHeight) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(missingHeight);
                 if (PathPostProcessor.MISSING_HEIGHTS.getAndIncrement() < 8L) {
                     PathPostProcessor.LOGGER.warn("【高度后端拒绝该列，按既有规则视作平地并保留路线】 " + "Height backend refused column {},{}; treating the ground as level and "
                             + "keeping the route", p.getX(), p.getZ(), missingHeight);

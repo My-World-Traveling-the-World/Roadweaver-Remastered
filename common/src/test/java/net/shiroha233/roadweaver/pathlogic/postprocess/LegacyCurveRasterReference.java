@@ -1,4 +1,5 @@
-/* 文件职责：冻结bc69e3b的样条/高度投影/宽度落列，防止拆分两侧调用同一实现而循环对拍。 */
+/* 文件职责：冻结从PathPostProcessor拆出的样条、高度投影与宽度落列片段，防止拆分两侧循环对拍。 */
+/* 参照来源为新仓拆分前生产代码片段，用于验证迁出行为，不作为旧仓兼容性基准。 */
 package net.shiroha233.roadweaver.pathlogic.postprocess;
 
 import net.minecraft.core.BlockPos;

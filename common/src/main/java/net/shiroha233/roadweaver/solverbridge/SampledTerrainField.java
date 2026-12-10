@@ -67,7 +67,7 @@ public final class SampledTerrainField {
     /**
      * 带采样步长地构造地形场。
      *
-     * <h3>为什么要这个重载（2026-11-13）</h3>
+     * <h3>为什么要这个重载</h3>
      * <p>{@link TerrainField#step()} 的注释写着：真实路线的包围盒动辄 1500×1500，
      * 逐格采样是 225 万列，<b>既采不完也存不下</b>。而本类此前硬编码 step=1，
      * 于是它只能用于小区域 —— 网络级规划（{@code RoadPipeline}）因此用不了它，

@@ -26,6 +26,61 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 final class HeightDetourGeometryTest {
+    @Test
+    void aFlatWallDetourAllowedByAcceptanceSurvivesSearchPruning() throws ReflectiveOperationException {
+        var original = List.of(new BlockPos(0, 64, 0), new BlockPos(20, 64, 0));
+        AccurateGradeRepairPlanner.EdgeObstacle wall = (from, to) -> {
+            int dx = to.getX() - from.getX();
+            if (dx == 0) return from.getX() == 10
+                    && Math.min(from.getZ(), to.getZ()) <= 20 && Math.max(from.getZ(), to.getZ()) >= -20;
+            double t = (10.0D - from.getX()) / dx;
+            double z = from.getZ() + t * (to.getZ() - from.getZ());
+            return t >= 0.0D && t <= 1.0D && Math.abs(z) <= 20.0D;
+        };
+        var route = LocalRouteSearch.searchLocalRoute(original, sampledTunnelTerrain((x, z) -> 64),
+                new PathfindingCostConfig(), new LocalRouteSearch.Window(24, 2, null, null),
+                new LocalRouteSearch.Constraints(wall, false, 0, Integer.MIN_VALUE, false, 0, -1),
+                false, candidate -> RepairAcceptance.isAccepted(original, candidate));
+        assertNotNull(route, "平地绕墙需要超过直连两倍的路程，不能被更窄的搜索长度上限提前排除");
+        assertTrue(RepairAcceptance.isAccepted(original, route));
+        assertTrue(AccurateGradeRepairPlanner.routeLength(route) > 40.0D);
+        for (int i = 1; i < route.size(); i++) assertFalse(wall.blocked(route.get(i - 1), route.get(i)));
+        SearchBudgetPolicy.consumeLocalSearchDiag();
+    }
+
+    @Test
+    void drySliceExhaustionStillAllowsAWaterCandidateWithinTheWindowBudget() throws ReflectiveOperationException {
+        var planning = ConfigService.get().planning();
+        int previousStates = planning.gradeRepairWindowStateLimit();
+        int previousMillis = planning.gradeRepairWindowBudgetMillis();
+        double previousFactor = planning.landDetourFactor();
+        try {
+            planning.setGradeRepairWindowStateLimit(20_000);
+            planning.setGradeRepairWindowBudgetMillis(60_000);
+            planning.setLandDetourFactor(1.6D);
+            var path = List.of(new BlockPos(0, 100, 0), new BlockPos(10, 100, 0), new BlockPos(20, 100, 0));
+            var sampler = sampledTunnelTerrain((x, z) -> 100, (x, z) -> x == 10);
+            var window = new LocalRouteSearch.Window(12, 2, null, null);
+            var constraints = new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 60, false, 0, -1);
+            assertNull(LocalRouteSearch.searchLocalRoute(path, sampler, new PathfindingCostConfig(),
+                    window, constraints, true, null));
+            assertEquals(Boolean.TRUE, AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get(),
+                    "封闭水带让陆路在尚有状态时耗尽自己的四分之一额度");
+            var route = LocalRouteSearch.findLocalRoute(path, sampler, new PathfindingCostConfig(), window, constraints, null);
+            assertNotNull(route, "陆路比选额度耗尽后，剩余总额度仍应能找到横跨水带的短路线");
+            assertTrue(route.stream().anyMatch(p -> p.getX() == 10));
+            assertEquals(Boolean.FALSE, AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.get());
+            String diagnostic = SearchBudgetPolicy.consumeLocalSearchDiag();
+            assertTrue(diagnostic.contains("limit=15000"), "含水搜索只使用陆路剩余的状态额度 " + diagnostic);
+        } finally {
+            planning.setGradeRepairWindowStateLimit(previousStates);
+            planning.setGradeRepairWindowBudgetMillis(previousMillis);
+            planning.setLandDetourFactor(previousFactor);
+            AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.remove();
+            SearchBudgetPolicy.consumeLocalSearchDiag();
+        }
+    }
+
     @Test void cancelledCandidateAcceptanceCannotReturnASuccessfulShortRoute() throws ReflectiveOperationException {
         var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 64, 0));
         try {
@@ -466,6 +521,11 @@ final class HeightDetourGeometryTest {
 
     private static AccurateHeightSampler sampledTunnelTerrain(java.util.function.ToIntBiFunction<Integer, Integer> height)
             throws ReflectiveOperationException {
+        return sampledTunnelTerrain(height, (x, z) -> false);
+    }
+
+    private static AccurateHeightSampler sampledTunnelTerrain(java.util.function.ToIntBiFunction<Integer, Integer> height,
+            java.util.function.BiPredicate<Integer, Integer> water) throws ReflectiveOperationException {
         var backend = new AccurateHeightBackend() {
             @Override public java.util.Map<Long, AccurateHeightChunk> sampleChunks(java.util.Collection<Long> keys) {
                 throw new AssertionError("该局部窗口应按请求列采样");
@@ -475,7 +535,7 @@ final class HeightDetourGeometryTest {
                 for (var pos : positions) {
                     int terrainY = height.applyAsInt(pos.getX(), pos.getZ());
                     result.put(AccurateHeightSample.key(pos.getX(), pos.getZ()),
-                            new AccurateHeightSample(terrainY, terrainY, terrainY));
+                            new AccurateHeightSample(terrainY + (water.test(pos.getX(), pos.getZ()) ? 4 : 0), terrainY, terrainY));
                 }
                 return result;
             }

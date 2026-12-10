@@ -28,6 +28,15 @@ import static net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.plann
  *
  */
 final class RepairAcceptance {
+    /** 水域绕行的最少预留长度，也是现有各接纳入口中最大的额外长度（格）。 */
+    static final int WATER_DETOUR_EXTRA_BLOCKS = 200;
+
+    /** 接纳层与搜索剪枝共用的长度换算，原走廊已绕远时仍以其实际长度为基准。 */
+    static double lengthLimit(double originalLength, int extraBlocks) {
+        return Math.max(originalLength + extraBlocks,
+                originalLength * AccurateGradeRepairPlanner.MAX_ROUTE_LENGTH_MULTIPLIER);
+    }
+
     static boolean isAccepted(List<BlockPos> original, List<BlockPos> candidate) {
         if (candidate == null || candidate.size() < 2 || AccurateGradeRepairPlanner.findFirstViolation(candidate) != null) return false;
         return withinDetourLength(original, candidate);
@@ -37,8 +46,7 @@ final class RepairAcceptance {
     static boolean withinDetourLength(List<BlockPos> original, List<BlockPos> candidate) {
         if (candidate == null || candidate.size() < 2) return false;
         double originalLength = AccurateGradeRepairPlanner.routeLength(original);
-        return AccurateGradeRepairPlanner.routeLength(candidate) <= Math.max(originalLength + 32.0D,
-                originalLength * AccurateGradeRepairPlanner.MAX_ROUTE_LENGTH_MULTIPLIER);
+        return AccurateGradeRepairPlanner.routeLength(candidate) <= lengthLimit(originalLength, 32);
     }
 
     static boolean isStructureRepairAccepted(List<BlockPos> original, List<BlockPos> candidate) {
@@ -54,8 +62,7 @@ final class RepairAcceptance {
 
         if (ConflictDetector.sameFullPath(original, candidate)) return false;
         double originalLength = AccurateGradeRepairPlanner.routeLength(original);
-        return AccurateGradeRepairPlanner.routeLength(candidate) <= Math.max(originalLength + 64.0D,
-                originalLength * AccurateGradeRepairPlanner.MAX_ROUTE_LENGTH_MULTIPLIER);
+        return AccurateGradeRepairPlanner.routeLength(candidate) <= lengthLimit(originalLength, 64);
     }
 
     static boolean isLakeRepairAccepted(List<BlockPos> original,
@@ -104,8 +111,7 @@ final class RepairAcceptance {
         }
         double originalLength = AccurateGradeRepairPlanner.routeLength(original);
         double candidateLength = AccurateGradeRepairPlanner.routeLength(candidate);
-        double maxLength = Math.max(originalLength + 200.0D,
-                originalLength * AccurateGradeRepairPlanner.MAX_ROUTE_LENGTH_MULTIPLIER);
+        double maxLength = lengthLimit(originalLength, WATER_DETOUR_EXTRA_BLOCKS);
         if (candidateLength > maxLength) {
             AccurateGradeRepairPlanner.LOGGER.debug("【湖泊修复候选绕行过长，拒绝该候选】 " + "RoadWeaver lake repair candidate rejected: reason=detour_too_long "
                             + "candidateLength={} maxLength={} originalLength={} nodes={}",

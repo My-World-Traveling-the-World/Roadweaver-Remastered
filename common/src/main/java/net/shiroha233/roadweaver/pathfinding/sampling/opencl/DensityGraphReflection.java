@@ -148,6 +148,14 @@ final class DensityGraphReflection {
 
     /** Minecraft 1.21.1 Loom official/intermediary/named映射中的字段与无参访问器。 */
     private static final java.util.Map<String, String[]> FABRIC_ALIASES = java.util.Map.ofEntries(
+            java.util.Map.entry("net.minecraft.class_5822#minLimitNoise", new String[]{"field_28774"}),
+            java.util.Map.entry("net.minecraft.class_5822#maxLimitNoise", new String[]{"field_28775"}),
+            java.util.Map.entry("net.minecraft.class_5822#mainNoise", new String[]{"field_28776"}),
+            java.util.Map.entry("net.minecraft.class_5822#xzMultiplier", new String[]{"field_38271"}),
+            java.util.Map.entry("net.minecraft.class_5822#yMultiplier", new String[]{"field_38272"}),
+            java.util.Map.entry("net.minecraft.class_5822#xzFactor", new String[]{"field_38273"}),
+            java.util.Map.entry("net.minecraft.class_5822#yFactor", new String[]{"field_38274"}),
+            java.util.Map.entry("net.minecraft.class_5822#smearScaleMultiplier", new String[]{"field_38275"}),
             java.util.Map.entry("net.minecraft.class_3537#amplitudes", new String[]{"field_26445","method_38478"}),
             java.util.Map.entry("net.minecraft.class_3537#firstOctave", new String[]{"field_34758","method_38477"}),
             java.util.Map.entry("net.minecraft.class_3537#lowestFreqInputFactor", new String[]{"field_20660"}),

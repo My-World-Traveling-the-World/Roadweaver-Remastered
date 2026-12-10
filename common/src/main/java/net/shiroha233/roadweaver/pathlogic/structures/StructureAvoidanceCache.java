@@ -23,34 +23,29 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * 结构避让的核心缓存（从 {@link StructureAvoidanceService} 拆出）。
  *
- * <p>集中管理规划快照 / 预备起点 / 障碍瓦片 / 在飞请求等并发状态，以及它们的
- * 淘汰队列。主类 {@link StructureAvoidanceService} 只负责避让逻辑，通过
- * {@code StructureAvoidanceCache.XXX} 访问这些状态。</p>
+ * <p>集中管理规划快照、预备起点、障碍瓦片、在飞请求及其淘汰队列。
+ * {@link StructureAvoidanceService} 通过本类的静态查询与作用域方法访问这些状态。</p>
  */
 public final class StructureAvoidanceCache {
     private StructureAvoidanceCache() {}
 
     /**
-     * 当前线程是否装有规划快照（2026-11-15 新增）。
+     * 当前线程是否安装了规划快照对象。
      *
      * <p><b>为什么需要这个查询：</b>{@code shouldAvoidPlanning} 在快照不存在时
      * 静默返回 {@code false} —— 与「这个位置确实没有结构」完全同形。
      * 桥隧观测需要区分这两件事：前者是<b>没有证据</b>，后者是<b>有证据说明没有</b>。
-     * 混为一谈会把「保护区来源没生效」误读成「保护区没有贡献」。</p>
+     * 此查询只表示快照对象已安装，不保证快照含有结构数据；空哨兵也会返回 {@code true}。</p>
      *
-     * @return {@code true} 表示本线程处于规划快照作用域内，查询结果可信
+     * @return {@code true} 表示本线程处于快照作用域内；不代表快照可用或含有结构数据
      */
     public static boolean planningSnapshotPresent() {
-        // TODO(批 2 B 方案，待真机数据)：这里目前仍用 `!= null`，因此 EMPTY 会被判成
-        //   「有快照」—— 与下面 isUsableSnapshot 的口径**不一致**。
-        //   改成 isUsableSnapshot(...) 会让 structureSnapshotAvailable 从 true 变 false，
-        //   进而把 ModeDpBridge 的 AB 日志从 snapshot=ok 改成 snapshot=absent（**变正确**），
-        //   但那会改变批 2 既往 AB 结论的解读口径，需要真机数据配合，故本轮只记录不切。
+        // EMPTY 仍算已安装，ModeDpBridge 的 snapshot 字段沿用此作用域口径。
         return ACTIVE_PLANNING_SNAPSHOT.get() != null;
     }
 
     /**
-     * 快照是否<b>真的可用</b>（2026-11-15 新增，修「静默降级只修了 null、没修 EMPTY」）。
+     * 快照是否<b>真的可用</b>。
      *
      * <h2>为什么 {@code != null} 不够</h2>
      * <p>{@code PlanningSnapshot.EMPTY} 是<b>非 null</b> 的空快照，它同样「什么都不挡」。
@@ -62,10 +57,8 @@ public final class StructureAvoidanceCache {
      * ⇒ 只看 {@code != null} 时，「路线快照没准备好」与「附近真没建筑」
      * 在观测上<b>完全同形</b>，正是病根 C 的原话。</p>
      *
-     * <h2>本轮改动范围（A 方案：只加观测）</h2>
-     * <p>本方法先把 {@code shouldAvoidPlanning} 的两个重载的「无证据」判据
-     * 从 {@code null} 放宽到「null 或 EMPTY」，<b>返回值不变</b>（仍然是 fail-open 的 false），
-     * 唯一变化是这种情况现在会记进 {@code blindQueryCount}。</p>
+     * <p>空哨兵不含结构数据，不可作为可用规划证据。此检查只读取快照引用，
+     * 不改变快照或任何规划判定结果。</p>
      *
      * @param snapshot 当前线程的规划快照，可为 null
      * @return 非 null 且不是 {@code PlanningSnapshot.EMPTY}
@@ -74,7 +67,7 @@ public final class StructureAvoidanceCache {
         return snapshot != null && snapshot != PlanningSnapshot.EMPTY;
     }
 
-    // ── 结构避让查询 + 静默降级观测（2026-11-15 从 Service 搬来，见下）──
+    // ── 结构避让查询 + 静默降级观测──
     //
     // 实现放在本类而不是 StructureAvoidanceService 的原因很实际：
     // Service 已经 998 行，贴着「单文件不超过 1000 行」的硬约束（守卫见
@@ -105,7 +98,7 @@ public final class StructureAvoidanceCache {
      */
     public static boolean shouldAvoidPlanning(BlockPos pos, int horizontalClearance) {
         PlanningSnapshot snapshot = ACTIVE_PLANNING_SNAPSHOT.get();
-        // 2026-11-15（A 方案）：判据从 `== null` 放宽到「null 或 EMPTY」。
+        // 判据从 `== null` 放宽到「null 或 EMPTY」。
         // 返回值不变（仍是 fail-open 的 false），但 EMPTY 这种情况现在也会记盲查 ——
         // 否则「路线快照没准备好」与「附近真没建筑」在计数上完全同形。
         if (!isUsableSnapshot(snapshot)) {

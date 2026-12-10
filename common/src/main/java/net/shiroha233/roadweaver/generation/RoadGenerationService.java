@@ -87,7 +87,8 @@ public final class RoadGenerationService {
                     ? rfc : new PathFeatureConfig();
             RoadGenerationConfig genConfig = RoadGenerationConfig.from(ConfigService.get());
             return new Road(level, conn, featureConfig, genConfig,
-                    net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.forConnection(level, conn))
+                    net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.forConnection(level, conn),
+                    net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.pathForConnection(level, conn))
                     .generateRoad(false);
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
@@ -218,6 +219,15 @@ public final class RoadGenerationService {
     /** 生成并持久化实际道路，返回最终采用的连接与道路；原连接失败时可尝试就近挂接。 */
     public static GenerationResult generateTaskResult(ServerLevel level, StructureConnection conn) {
         return generateRuntimeAttempt(level, conn).result();
+    }
+
+    /** 同步入口等待生成池结果，服务端主线程在等待期间继续处理世界取样请求。 */
+    public static GenerationResult generateTaskBlocking(ServerLevel level, StructureConnection conn) {
+        var pending = ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.GENERATION,
+                () -> generateTaskResult(level, conn));
+        var server = level.getServer();
+        if (server != null && server.isSameThread()) server.managedBlock(pending::isDone);
+        return pending.join();
     }
 
     /** 自动运行期和闲时共用完整结果，保留实际接入连接及道路。 */
@@ -387,7 +397,7 @@ public final class RoadGenerationService {
                                                        @org.jetbrains.annotations.Nullable
                                                        net.shiroha233.roadweaver.route.PlayerRoute playerRoute) {
         if (level == null || attempt == null || attempt.connection() == null) return;
-        // 四态 · GAMEPLAY_IDLE 节流信号:一条运行时道路完成持久化后记录,
+        // 五态 · GAMEPLAY_IDLE 节流信号:一条运行时道路完成持久化后记录,
         // Idle 规划的下一次 region 提交将至少间隔 runtimeRoadCompletionMinIntervalMs。
         RuntimeLoadPolicy.noteRoadCompletion();
         CompletableFuture<Void> reconciliation = RoadSnapService.snapAroundConnectionAsync(

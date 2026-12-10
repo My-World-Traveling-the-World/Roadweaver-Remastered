@@ -228,6 +228,11 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
         if (level == null || pos == null || !Level.OVERWORLD.equals(level.dimension())) {
             return;
         }
+        var server = level.getServer();
+        if (server != null && !server.isSameThread()) {
+            server.executeBlocking(() -> registerStructureEndpoint(level, pos, structureId, autoConnect));
+            return;
+        }
         WorldDataProvider provider = WorldDataProvider.getInstance();
         StructureLocationData existing = provider.getStructureLocations(level);
         List<BlockPos> locations = existing != null ? new ArrayList<>(existing.structureLocations())
@@ -237,7 +242,7 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
 
         if (structureId != null && !structureId.isEmpty()) {
             StructureInfo info = new StructureInfo(pos, structureId);
-            infos.add(info);
+            if (!infos.contains(info)) infos.add(info);
             if (!locations.contains(pos)) {
                 locations.add(pos);
             }
@@ -337,7 +342,7 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
             MapPatchService.publishConnection(level, connection);
         }
 
-        if (generateImmediately) {
+        if (generateImmediately && ConfigService.get().roadAppearance().roadsEnabled()) {
             StructureConnection conn = new StructureConnection(from, to, ConnectionStatus.GENERATING);
             List<StructureConnection> currentList = provider.getStructureConnections(level);
             List<StructureConnection> all = currentList != null ? new ArrayList<>(currentList)
@@ -354,40 +359,53 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
                 all.add(conn);
             }
             provider.setStructureConnections(level, all);
-            RoadGenerationService.GenerationResult result = RoadGenerationService.generateTaskResult(level, conn);
-            ConnectionStatus finalStatus = result.finalStatus();
-            StructureConnection effective = result.effectiveConnection() == null ? conn
-                    : result.effectiveConnection();
-            StructureConnection finalConn = new StructureConnection(effective.from(), effective.to(), finalStatus);
+            try {
+                RoadGenerationService.GenerationResult result = RoadGenerationService.generateTaskBlocking(level, conn);
+                ConnectionStatus finalStatus = result.finalStatus();
+                StructureConnection effective = result.effectiveConnection() == null ? conn
+                        : result.effectiveConnection();
+                StructureConnection finalConn = new StructureConnection(effective.from(), effective.to(), finalStatus);
 
-            currentList = provider.getStructureConnections(level);
-            all = currentList != null ? new ArrayList<>(currentList) : new ArrayList<>();
-            found = false;
-            for (int i = 0; i < all.size(); i++) {
-                if (sameEdge(all.get(i), from, to) && all.get(i).status() == ConnectionStatus.GENERATING) {
-                    all.set(i, finalConn);
-                    found = true;
-                    break;
+                currentList = provider.getStructureConnections(level);
+                all = currentList != null ? new ArrayList<>(currentList) : new ArrayList<>();
+                found = false;
+                for (int i = 0; i < all.size(); i++) {
+                    if (sameEdge(all.get(i), from, to) && all.get(i).status() == ConnectionStatus.GENERATING) {
+                        all.set(i, finalConn);
+                        found = true;
+                        break;
+                    }
                 }
-            }
-            if (!found || ConnectionDeletionService.shouldAbort(level, conn)) {
-                boolean acceptedElsewhere = all.stream().anyMatch(current -> sameEdge(current, effective.from(), effective.to())
-                        && (current.status() == ConnectionStatus.COMPLETED || current.status() == ConnectionStatus.PROTECTED_GAP));
-                if (!acceptedElsewhere && result.road() != null) RoadShardStorage.deleteRoad(level, result.road());
-                return;
-            }
-            provider.setStructureConnections(level, all);
-            if (sameEdge(finalConn, from, to)) {
-                MapPatchService.publishConnection(level, finalConn);
-            } else {
-                MapPatchService.publishConnectionReplacement(level, conn, finalConn);
-            }
-            if (finalStatus == ConnectionStatus.COMPLETED || finalStatus == ConnectionStatus.PROTECTED_GAP) {
-                if (result.road() != null) net.shiroha233.roadweaver.generation.PublishedRoadsideContent.prepare(level, result.road());
-                RoadSnapService.snapAroundConnection(level, finalConn.from(), finalConn.to());
-                MapPatchService.publishRoadForConnectionAsync(level, finalConn);
-                if (result.road() != null) {
-                    LoadedChunkRoadBackfill.placeLoadedRoad(level, result.road());
+                if (!found || ConnectionDeletionService.shouldAbort(level, conn)) {
+                    boolean acceptedElsewhere = all.stream().anyMatch(current -> sameEdge(current, effective.from(), effective.to())
+                            && (current.status() == ConnectionStatus.COMPLETED || current.status() == ConnectionStatus.PROTECTED_GAP));
+                    if (!acceptedElsewhere && result.road() != null) RoadShardStorage.deleteRoad(level, result.road());
+                    return;
+                }
+                provider.setStructureConnections(level, all);
+                if (sameEdge(finalConn, from, to)) {
+                    MapPatchService.publishConnection(level, finalConn);
+                } else {
+                    MapPatchService.publishConnectionReplacement(level, conn, finalConn);
+                }
+                if (finalStatus == ConnectionStatus.COMPLETED || finalStatus == ConnectionStatus.PROTECTED_GAP) {
+                    if (result.road() != null) net.shiroha233.roadweaver.generation.PublishedRoadsideContent.prepare(level, result.road());
+                    RoadSnapService.snapAroundConnection(level, finalConn.from(), finalConn.to());
+                    MapPatchService.publishRoadForConnectionAsync(level, finalConn);
+                    if (result.road() != null) {
+                        LoadedChunkRoadBackfill.placeLoadedRoad(level, result.road());
+                    }
+                }
+            } finally {
+                // 只有本次请求留下的生成中记录才回退，迟到异常不能覆盖其他任务的新状态。
+                var latest = provider.getStructureConnections(level);
+                if (latest != null && latest.stream().anyMatch(item -> item == conn)) {
+                    var reset = new ArrayList<>(latest);
+                    reset.replaceAll(item -> item == conn
+                            ? new StructureConnection(from, to, ConnectionStatus.FAILED) : item);
+                    provider.setStructureConnections(level, reset);
+                    MapPatchService.publishConnection(level,
+                            new StructureConnection(from, to, ConnectionStatus.FAILED));
                 }
             }
         }

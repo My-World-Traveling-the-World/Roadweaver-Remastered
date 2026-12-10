@@ -1,4 +1,6 @@
 /* 文件职责：冻结3e2af6a原站循环，仅替换世界边界，与新执行器完整事件对拍。 */
+/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
+/* 世界端口已移除未消费的甲板高度与剖面传参，冻结循环的分支和事件顺序继续用于对拍。 */
 package net.shiroha233.roadweaver.worldgen.road;
 import net.shiroha233.roadweaver.pathlogic.construction.*;
 import net.minecraft.world.level.ChunkPos;
@@ -48,7 +50,6 @@ final class FrozenConstructionStationWork {
         boolean[] buoyMarkersForBridge=inputs.buoyMarkersForBridge();
         boolean[] buoyMarkersForSkipped=inputs.buoyMarkersForSkipped();
         BridgeSegment bridgeSegment=inputs.bridgeSegment();
-        int deckY=inputs.deckY();
         BridgeSegmentPlanner.Context bridgeCtx=inputs.bridgeCtx();
         BuildFrame.Frames buildFrame=inputs.buildFrame();
         int[] baseYArr=state.profile();
@@ -116,7 +117,7 @@ final class FrozenConstructionStationWork {
                         continue;
                     }
                     boolean placedFallback = access.proceduralBridge( data, seg, middle, prev, next, roadWidth, actualDeckY,
-                            deckY, segmentIndex, random, cfg, bridgeRanges, baseYArr, i, bridgeCtx, line);
+                            segmentIndex, random, cfg, bridgeRanges, i, bridgeCtx, line);
                     if (!placedFallback) {
                         completed[0] = false;
                         LOGGER.warn("【桥梁站点施工失败】 " + "RoadWeaver bridge segment construction failed road={} segment={} pos={}",

@@ -67,9 +67,9 @@ public final class InitialRouteSubmitOps {
                                 RoadGenerationService.generateInitialRoadAtStep(level, task, step, localOnly);
                         RoadGenerationService.InitialTaskResult result = generated.result();
                         if (localOnly) {
-                            // 0.8.325：精细重算逐路计时（纯观测）。真机该阶段
+                            // 精细重算逐路计时（纯观测）。真机该阶段
                             // 91s/7 条，只有这里能看出每条实际花了多少、谁在拖。
-                            // 0.9.092：改名 fine regenerate —— 原 "local repair" 与
+                            // 改名 fine regenerate —— 原 "local repair" 与
                             // RoadPathCalculator 里真正的冲突窗口半径采样修复同名。
                             InitialGenManager.LOGGER.info("【精细重算耗时与产物站数】 " + "RoadWeaver fine regenerate timing: step={} wallMs={} result={} "
                                             + "stations={} connection={}->{}",
@@ -228,7 +228,6 @@ public final class InitialRouteSubmitOps {
         Map<PlannedPathKey, GenResult> results = new HashMap<>();
         List<RoadData> roads = new ArrayList<>();
         Set<Future<GenResult>> pending = new HashSet<>(futures);
-        long startedAt = System.nanoTime();
         long lastLogAt = 0L;
         try {
             while (!pending.isEmpty()) {
@@ -244,47 +243,7 @@ public final class InitialRouteSubmitOps {
                         if (result != null) {
                             results.put(result.originalKey(), result);
                             if (result.road() != null) roads.add(result.road());
-                            // 按精度提交的工作线程不更新汇总计数，在收集每个完成结果时立即发布进度。
-
-                            if (step != -1) {
-                                boolean retryPhase = SamplingTelemetry.currentRoutePhase()
-                                        != SamplingTelemetry.RoutePhase.ORIGINAL;
-                                boolean protectedGapNeedsRetry = result.result()
-                                        == RoadGenerationService.InitialTaskResult.COMPLETED
-                                        && result.road() != null
-                                        && result.road().hasProtectedGap()
-                                        && task != null
-                                        && !ProtectedGapEvaluator.hasOnlyEndpointProtectedGaps(
-                                        level, task, result.road());
-                                if (result.result() == RoadGenerationService.InitialTaskResult.COMPLETED
-                                        && result.road() != null) {
-                                    if (protectedGapNeedsRetry) {
-                                        // 可用保护缺口路线交给局部修复或留作回退，不能直接当作生成失败。
-
-                                        // 修复 HUD 冻结：ORIGINAL 波里带 gap 的路
-                                        // 保持"尚未完成"（要交给 local repair），
-                                        // 但 LOCAL_REPAIR 波里它已经处理完毕（
-                                        // 无论 retain 还是后续 handoff），实时
-                                        // 递增 done，让主进度条随逐条完成前进；
-                                        // 波末 settleRoutePhase 用 resolved.size()
-                                        // 精确覆盖，实时近似值不会污染终值。
-                                        if (retryPhase) {
-                                            InitialGenManager.done.incrementAndGet();
-                                            SamplingTelemetry.routePhaseRetained();
-                                        }
-                                    } else {
-                                        InitialGenManager.done.incrementAndGet();
-                                        SamplingTelemetry.routePhaseAttemptCompleted(true);
-                                    }
-                                } else {
-                                    // 局修或候补未得到路线时仍可重试，所有候补耗尽后再计入最终失败。
-
-                                    if (!retryPhase) InitialGenManager.failed.incrementAndGet();
-                                    SamplingTelemetry.routePhaseAttemptCompleted(false);
-                                }
-                                SamplingTelemetry.updateConnections(
-                                        InitialGenManager.total.get(), InitialGenManager.generating.get(), InitialGenManager.done.get(), InitialGenManager.failed.get());
-                            }
+                            if (step != -1) updateRouteBatchProgress(level, task, result);
                         }
                     } catch (CancellationException cancelled) {
                         throw cancelled;
@@ -321,5 +280,37 @@ public final class InitialRouteSubmitOps {
             for (var future : pending) future.cancel(true);
         }
         return new BatchGenerationResult(Map.copyOf(results), List.copyOf(roads));
+    }
+
+    private static void updateRouteBatchProgress(ServerLevel level,
+                                                 StructureConnection task,
+                                                 GenResult result) {
+        boolean retryPhase = SamplingTelemetry.currentRoutePhase()
+                != SamplingTelemetry.RoutePhase.ORIGINAL;
+        boolean protectedGapNeedsRetry = result.result()
+                == RoadGenerationService.InitialTaskResult.COMPLETED
+                && result.road() != null
+                && result.road().hasProtectedGap()
+                && task != null
+                && !ProtectedGapEvaluator.hasOnlyEndpointProtectedGaps(level, task, result.road());
+        if (result.result() == RoadGenerationService.InitialTaskResult.COMPLETED && result.road() != null) {
+            if (protectedGapNeedsRetry) {
+                // 可用保护缺口路线交给局部修复或留作回退，不能直接当作生成失败。
+                if (retryPhase) {
+                    InitialGenManager.done.incrementAndGet();
+                    SamplingTelemetry.routePhaseRetained();
+                }
+            } else {
+                InitialGenManager.done.incrementAndGet();
+                SamplingTelemetry.routePhaseAttemptCompleted(true);
+            }
+        } else {
+            // 局修或候补未得到路线时仍可重试，所有候补耗尽后再计入最终失败。
+            if (!retryPhase) InitialGenManager.failed.incrementAndGet();
+            SamplingTelemetry.routePhaseAttemptCompleted(false);
+        }
+        SamplingTelemetry.updateConnections(
+                InitialGenManager.total.get(), InitialGenManager.generating.get(),
+                InitialGenManager.done.get(), InitialGenManager.failed.get());
     }
 }

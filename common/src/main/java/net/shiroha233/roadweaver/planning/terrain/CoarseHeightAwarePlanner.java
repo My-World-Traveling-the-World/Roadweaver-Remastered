@@ -258,7 +258,7 @@ final class CoarseHeightAwarePlanner {
         var missingTerrain = RawPathSearch.missingTerrainProbe();
         while (!open.isEmpty()) {
             if ((count.expanded & 63) == 0 || count.expanded == maxExpandedStates) {
-                if (Thread.currentThread().isInterrupted()) return null;
+                net.shiroha233.roadweaver.runtime.ThreadPoolManager.throttleSearch();
                 if (dryApproach && System.nanoTime() - pinned.deadline() >= 0L) return null;
                 if (surfaceOnly && System.nanoTime() - started >= budget) {
                     // 壁钟耗尽不代表确定无解，下一遍仍应完整比较地表候选。

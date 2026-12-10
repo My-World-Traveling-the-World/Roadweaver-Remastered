@@ -40,10 +40,13 @@ final class TunnelBoreFootprint {
     }
 
     static TunnelBoreFootprint of(RoadData road) {
+        return of(road, TunnelBuildSettings.from(ConfigService.get()));
+    }
+
+    static TunnelBoreFootprint of(RoadData road, TunnelBuildSettings settings) {
         // 没有定稿纵断面的旧数据可能按区块采不同的高度，不能把某个区块的临时高度当成整条路的共识。
         if (road == null || road.targetY().size() != road.roadSegmentList().size()) return EMPTY;
-        int roof = RoadTunnelBuilder.roofOffset();
-        return TunnelStationRoles.bore(road, roof);
+        return TunnelStationRoles.bore(road, settings.roofOffset(), settings);
     }
 
     int roofOffset() {
@@ -59,8 +62,12 @@ final class TunnelBoreFootprint {
     }
 
     static TunnelBoreFootprint build(RoadData road, int roof, net.shiroha233.roadweaver.config.ModConfig config) {
-        var footprint = new TunnelBoreFootprint(roof, config.bridgeRampSegments(), Math.max(1, config.roadClearHeight()),
-                BridgeRangeCalculator.Settings.from(config));
+        return build(road, roof, TunnelBuildSettings.from(config));
+    }
+
+    static TunnelBoreFootprint build(RoadData road, int roof, TunnelBuildSettings settings) {
+        var footprint = new TunnelBoreFootprint(roof, settings.rampSegments(), settings.roadClearHeight(),
+                settings.bridgeSettings());
         var tunnel = new BitSet();
         var skipped = new BitSet();
         var segments = road.roadSegmentList();
@@ -79,7 +86,8 @@ final class TunnelBoreFootprint {
         int[] profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
         var masks = ConstructionSpanMasks.of(road, footprint.rampSegments);
         // 只在冷构建计算一次指纹，复用施工帧的桥范围，不在每个洞站重新扫全路或重跑桥分类。
-        var bridge = BuildFrame.of(RoadFingerprint.compute(road), segments, road.spans(), config).copyForUser().isBridge();
+        var bridge = BuildFrame.withSettings(RoadFingerprint.compute(road), segments, road.spans(), settings.bridgeSettings())
+                .copyForUser().isBridge();
         for (int index = 0; index < segments.size(); index++) {
             if (tunnel.get(index) || skipped.get(index) || bridge[index]) continue;
             for (var cell : SegmentPaver.plannedOrdinaryPavement(road, index, centers, profile, masks)) {

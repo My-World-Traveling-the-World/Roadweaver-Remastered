@@ -36,6 +36,7 @@ public class LanternPostDecoration extends OrientedDecoration implements BiomeWo
                 return;
             }
             BlockPos base = this.getPos();
+            if (!canPlaceVolume(base, base.above(), base.above(2), base.above(3))) return;
             world.setBlock(base, wood.fence().defaultBlockState(), 3);
             world.setBlock(base.above(1), wood.fence().defaultBlockState(), 3);
             world.setBlock(base.above(2), wood.fence().defaultBlockState(), 3);

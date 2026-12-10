@@ -5,11 +5,17 @@ import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.pathfinding.ShortCrossingGeometry;
 
 record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit, EndpointClimb climb) {
     static final byte ROAD = 0, CULVERT = 1, SHORT_CROSSING = 2, BRIDGE = 3, TUNNEL = 4;
     record EndpointClimb(int end, int limiting, double missingHeight) {}
+
+    record GroundRules(int cutBlocks, int fillBlocks, int tunnelCoverBlocks, int dryDropBlocks) {}
+    record GradeRules(double maxGrade, boolean byArcLength, int[] stationAllowances) {}
+    record CrossingRules(int maxShortWidth, int culvertWidth, int culvertDepth, int bridgeClearance) {}
+    record Rules(GroundRules ground, GradeRules grade, CrossingRules crossings) {}
 
     CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit) {
         this(modes, heights, gradeDeficit, null);
@@ -17,8 +23,21 @@ record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit, Endpo
 
     /** 跨水高程以两岸和水位为依据；覆土段允许从山下通过，不能用地表高度评价。 */
     static CoarseRouteSketch build(List<BlockPos> path, int[] ground, int[] tunnelY, int[] waterTop, int[] depth,
-            int cut, int fill, int cover, double grade, int maxShort, int culvertWidth, int culvertDepth, int dryDrop,
-            boolean arcGrade, int[] stationAllowances) {
+            Rules rules) {
+        GroundRules groundRules = rules.ground();
+        GradeRules gradeRules = rules.grade();
+        CrossingRules crossingRules = rules.crossings();
+        int cut = groundRules.cutBlocks();
+        int fill = groundRules.fillBlocks();
+        int cover = groundRules.tunnelCoverBlocks();
+        double grade = gradeRules.maxGrade();
+        int maxShort = crossingRules.maxShortWidth();
+        int culvertWidth = crossingRules.culvertWidth();
+        int culvertDepth = crossingRules.culvertDepth();
+        int dryDrop = groundRules.dryDropBlocks();
+        boolean arcGrade = gradeRules.byArcLength();
+        int[] stationAllowances = gradeRules.stationAllowances();
+        int bridgeClearance = crossingRules.bridgeClearance();
         int n = ground.length;
         byte[] modes = new byte[n];
         int[] planned = tunnelY.clone();
@@ -60,7 +79,8 @@ record CoarseRouteSketch(byte[] modes, int[] heights, double gradeDeficit, Endpo
             double wetWidth = distance[end] - distance[start] + (spacing(path, start) + spacing(path, end + 1)) * 0.5;
             byte mode = wetWidth <= culvertWidth && maxDepth <= culvertDepth ? CULVERT
                     : wetWidth <= maxShort ? SHORT_CROSSING : BRIDGE;
-            int floor = maxSurface + 2;
+            int floor = maxSurface + (mode == BRIDGE ? Math.max(1, bridgeClearance)
+                    : RoadConstants.SHALLOW_WATER_DECK_CLEARANCE);
             int bank = Math.max(ground[left], ground[right]);
             for (int i = start; i <= end; i++) {
                 modes[i] = mode;

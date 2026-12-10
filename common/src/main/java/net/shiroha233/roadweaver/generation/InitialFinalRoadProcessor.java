@@ -91,10 +91,11 @@ final class InitialFinalRoadProcessor {
 
     private PublicationCandidate publicationCandidate(RoadData road, RoadData original) {
         RoadDataValidator.ValidationResult validation = RoadDataValidator.validateForPublication(road);
-        if (!validation.valid() && "invalid-height-step".equals(validation.reason())) {
+        if (!validation.valid() && RoadDataValidator.isRepairableHeightStep(validation)) {
             int repairedIndex = validation.index();
-            RoadData smoothed = RoadDataValidator.repairFinalHeightSteps(road);
-            if (smoothed != road) {
+            RoadData smoothed = RoadDataValidator.repairFinalHeightSteps(road, level, roadsideCache);
+            if (smoothed != road && net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator
+                    .hasBuildableConstructionHeight(smoothed, level, roadsideCache)) {
                 road = smoothed;
                 validation = RoadDataValidator.validateForPublication(road);
                 InitialGenManager.LOGGER.info("【已修复最终道路的局部纵断面】 " + "RoadWeaver repaired finalized local height profile owners={} -> {} index={}",
@@ -239,6 +240,13 @@ final class InitialFinalRoadProcessor {
                 road = original;
             }
         }
+        if (road.spans().stream().noneMatch(span -> span.type() == net.shiroha233.roadweaver.core.model.SpanType.TUNNEL)) {
+            return road;
+        }
+        net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.prepare(level, road,
+                net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.withCachedSurface(
+                        roadsideCache.getAccurateSampler(level)::cachedWorldSurfaceWg,
+                        net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles.originalGround(level)));
         return road;
     }
 }

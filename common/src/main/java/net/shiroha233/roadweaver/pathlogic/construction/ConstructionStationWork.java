@@ -47,7 +47,6 @@ public final class ConstructionStationWork implements java.util.function.IntCons
             boolean[] buoyMarkersForBridge,
             boolean[] buoyMarkersForSkipped,
             BridgeSegment bridgeSegment,
-            int deckY,
             BridgeSegmentPlanner.Context bridgeCtx,
             BuildFrame.Frames buildFrame) {}
     private final Inputs inputs;
@@ -194,7 +193,7 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                     && bridgeCtx.hasLocalPier(pierCenter, cfg.bridgePierWidth());
             if (!ownsDeck && !waterCorridor && !localPier) return;
             boolean placed = access.proceduralBridge(data, seg, middle, prev, next, inputs.roadWidth(), actualDeckY,
-                    inputs.deckY(), segmentIndex, random, cfg, inputs.bridgeRanges(), state.profile(), i, bridgeCtx, line);
+                    segmentIndex, random, cfg, inputs.bridgeRanges(), i, bridgeCtx, line);
             if (!placed) {
                 refusals.putIfAbsent(i, "bridge-construction-refused");
                 state.refuse(i);

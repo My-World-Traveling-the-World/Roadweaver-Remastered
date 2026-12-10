@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -85,10 +86,29 @@ public final class PathSpanExtractor {
                                               PathTerrainField terrain,
                                               StreamsReflowingCompat.SamplingSession streams,
                                               int bridgeMinWaterDepth) {
+        return extractSpans(segments, level, cache, terrain, streams, bridgeMinWaterDepth, null);
+    }
+
+    public static List<RoadSpan> extractSpans(List<RoadSegmentPlacement> segments,
+                                              ServerLevel level,
+                                              TerrainSamplingCache cache,
+                                              PathTerrainField terrain,
+                                              StreamsReflowingCompat.SamplingSession streams,
+                                              int bridgeMinWaterDepth,
+                                              ReuseCache reuse) {
+        if (segments == null || segments.isEmpty()) return new ArrayList<>();
+        InputSettings settings = InputSettings.capture(bridgeMinWaterDepth);
+        ReuseCache.InputVersion version = reuse == null ? null
+                : ReuseCache.version(segments, settings, level, cache, terrain, streams);
+        if (version != null) return reuse.getOrExtract(version,
+                () -> extractSpansUncached(segments, level, cache, terrain, streams, settings));
+        return extractSpansUncached(segments, level, cache, terrain, streams, settings);
+    }
+
+    private static List<RoadSpan> extractSpansUncached(List<RoadSegmentPlacement> segments,
+            ServerLevel level, TerrainSamplingCache cache, PathTerrainField terrain,
+            StreamsReflowingCompat.SamplingSession streams, InputSettings settings) {
         List<RoadSpan> spans = new ArrayList<>();
-        if (segments == null || segments.isEmpty()) {
-            return spans;
-        }
 
         List<BlockPos> centers = new ArrayList<>(segments.size());
         for (RoadSegmentPlacement seg : segments) {
@@ -112,15 +132,38 @@ public final class PathSpanExtractor {
             }
         }
         Map<Long, AccurateHeightSample> samples = accurate.samplePositions(missing);
-        int effectiveBridgeMinDepth = effectiveBridgeMinDepth(
-                ConfigService.get().planning().terrainProfileMode(), bridgeMinWaterDepth);
         collectBridgeSpans(spans, segments, centers, level, cache, terrain, accurate, samples,
-                streams, effectiveBridgeMinDepth);
+                streams, settings.effectiveBridgeMinWaterDepth(), settings);
         return spans;
     }
 
+    record InputSettings(
+            int effectiveBridgeMinWaterDepth,
+            boolean culvertEnabled,
+            int culvertMaxStations,
+            int culvertMaxWaterDepth,
+            int shortCrossingMaxWidthBlocks,
+            int dryDepressionBridgeDepth) {
+        static InputSettings capture(int bridgeMinWaterDepth) {
+            var config = ConfigService.get();
+            var planning = config.planning();
+            var appearance = config.roadAppearance();
+            int effectiveBridgeMinDepth = effectiveBridgeMinDepth(
+                    planning.terrainProfileMode(), bridgeMinWaterDepth);
+            int dryDepth;
+            try {
+                dryDepth = Math.max(2, Math.min(16, planning.dryDepressionBridgeDepth()));
+            } catch (Throwable ignored) {
+                dryDepth = DEFAULT_DRY_DEPRESSION_BRIDGE_DEPTH;
+            }
+            return new InputSettings(effectiveBridgeMinDepth,
+                    appearance.culvertEnabled(), appearance.culvertMaxStations(),
+                    appearance.culvertMaxWaterDepth(), planning.shortCrossingMaxWidthBlocks(), dryDepth);
+        }
+    }
+
     /**
-     * 0.9.058（缺陷 A）：某段站点范围里的**最高水面 Y**—— 与 {@link #collectBridgeSpans}
+     * 某段站点范围里的**最高水面 Y**—— 与 {@link #collectBridgeSpans}
      * 的逐列水掩码**同一套采样**，整段无水返回 {@link Integer#MIN_VALUE}。
      *
      * <h2>为什么要有这个函数</h2>
@@ -243,11 +286,25 @@ public final class PathSpanExtractor {
                                            Map<Long, AccurateHeightSample> samples,
                                            StreamsReflowingCompat.SamplingSession streams,
                                            int bridgeMinWaterDepth) {
-        var appearance = ConfigService.get().roadAppearance();
-        int maxCulvert = appearance.culvertEnabled() ? appearance.culvertMaxStations() : 0;
-        int maxCulvertDepth = appearance.culvertMaxWaterDepth();
+        collectBridgeSpans(spans, segments, centers, level, cache, terrain, accurate, samples,
+                streams, bridgeMinWaterDepth, InputSettings.capture(bridgeMinWaterDepth));
+    }
+
+    private static void collectBridgeSpans(List<RoadSpan> spans,
+                                           List<RoadSegmentPlacement> segments,
+                                           List<BlockPos> centers,
+                                           ServerLevel level,
+                                           TerrainSamplingCache cache,
+                                           PathTerrainField terrain,
+                                           AccurateHeightSampler accurate,
+                                           Map<Long, AccurateHeightSample> samples,
+                                           StreamsReflowingCompat.SamplingSession streams,
+                                           int bridgeMinWaterDepth,
+                                           InputSettings settings) {
+        int maxCulvert = settings.culvertEnabled() ? settings.culvertMaxStations() : 0;
+        int maxCulvertDepth = settings.culvertMaxWaterDepth();
         // 同一批跨度使用同一个阈值，避免配置变动让不同湿段采用不同口径。
-        int maxShortWidth = ConfigService.get().planning().shortCrossingMaxWidthBlocks();
+        int maxShortWidth = settings.shortCrossingMaxWidthBlocks();
         // 即使水浅于桥梁阈值，也要看完整湿段，避免浅岸掩盖深水或遗漏涵洞。
         int minWaterDepth = 1;
         boolean[] waterMask = new boolean[centers.size()];
@@ -273,9 +330,7 @@ public final class PathSpanExtractor {
             waterMask[i] = water;
 
             if (water) {
-                int depth = waterSample.bedY() == Integer.MIN_VALUE ? Integer.MAX_VALUE
-                        : Math.max(1, waterSample.waterSurfaceY() - waterSample.bedY() + 1);
-                deepest = Math.max(deepest, depth);
+                deepest = Math.max(deepest, waterSample.depth());
                 authoritative |= waterSample.authoritative();
                 runStations++;
                 if (wetColumns[0] > 0) {
@@ -319,7 +374,8 @@ public final class PathSpanExtractor {
             boolean[] physical = FillBridgeExtender.specialSpanMask(spans, centers);
             for (int i = 0; i < waterMask.length; i++) waterMask[i] |= physical[i];
         }
-        for (var notch : ShortCrossingGeometry.dryNotches(centers, surfaceY, dryDepressionBridgeDepth(), waterMask, maxShortWidth)) {
+        for (var notch : ShortCrossingGeometry.dryNotches(centers, surfaceY,
+                settings.dryDepressionBridgeDepth(), waterMask, maxShortWidth)) {
             spans.add(new RoadSpan(centers.get(notch.left()), centers.get(notch.right()), SpanType.ROAD_CROSSING));
         }
     }
@@ -351,6 +407,7 @@ public final class PathSpanExtractor {
         int bed = Integer.MAX_VALUE;
         int columns = 0;
         int wetColumns = 0;
+        int deepest = 0;
         boolean authoritative = false;
         for (BlockPos position : footprint) {
             if (position == null) continue;
@@ -363,13 +420,14 @@ public final class PathSpanExtractor {
             authoritative |= sample.authoritative();
             surface = Math.max(surface, sample.waterSurfaceY());
             bed = Math.min(bed, sample.bedY());
+            deepest = Math.max(deepest, sample.depth());
         }
         if (wetColumnsOut != null && wetColumnsOut.length >= 2) {
             wetColumnsOut[0] = columns;
             wetColumnsOut[1] = wetColumns;
         }
         return found
-                ? new BridgeWaterSample(true, surface, bed == Integer.MAX_VALUE ? Integer.MIN_VALUE : bed, authoritative)
+                ? new BridgeWaterSample(true, surface, bed == Integer.MAX_VALUE ? Integer.MIN_VALUE : bed, authoritative, deepest)
                 : new BridgeWaterSample(false, Integer.MIN_VALUE, Integer.MIN_VALUE);
     }
 
@@ -397,12 +455,12 @@ public final class PathSpanExtractor {
                 : streams.sample(pos.getX(), pos.getZ());
         // 已确认的浅河也要保留跨越。河湖查询失败则继续用精采，既不凭空造水也不丢掉原生水面。
         if (stream.isConfirmedChannel()) {
-            return new BridgeWaterSample(true, stream.waterSurfaceY(), stream.bedY(), true);
+            return new BridgeWaterSample(true, stream.waterSurfaceY() + 1, stream.bedY() + 1, true);
         }
         if (streams != null) {
             StreamsReflowingCompat.LakeColumn lake = streams.sampleLake(pos.getX(), pos.getZ());
             if (lake.present() && !lake.isUnknown()) {
-                return new BridgeWaterSample(true, lake.surfaceY(), lake.bedY(), true);
+                return new BridgeWaterSample(true, lake.surfaceY() + 1, lake.bedY() + 1, true);
             }
         }
         if (terrain != null && terrain.hasAccurateSample(pos.getX(), pos.getZ())) {
@@ -558,7 +616,11 @@ public final class PathSpanExtractor {
         return result;
     }
 
-    record BridgeWaterSample(boolean water, int waterSurfaceY, int bedY, boolean authoritative) {
+    record BridgeWaterSample(boolean water, int waterSurfaceY, int bedY, boolean authoritative, int depth) {
+        BridgeWaterSample(boolean water, int waterSurfaceY, int bedY, boolean authoritative) {
+            this(water, waterSurfaceY, bedY, authoritative, !water ? 0 : bedY == Integer.MIN_VALUE
+                    ? Integer.MAX_VALUE : Math.max(0, waterSurfaceY - bedY));
+        }
         BridgeWaterSample(boolean water, int waterSurfaceY, int bedY) {
             this(water, waterSurfaceY, bedY, false);
         }
@@ -582,6 +644,93 @@ public final class PathSpanExtractor {
                     ConfigService.get().planning().dryDepressionBridgeDepth()));
         } catch (Throwable ignored) {
             return DEFAULT_DRY_DEPRESSION_BRIDGE_DEPTH;
+        }
+    }
+
+    /** 同一条道路生命周期内的跨度结果，仅接受完全匹配的输入版本。 */
+    public static final class ReuseCache {
+        private InputVersion version;
+        private List<RoadSpan> spans = List.of();
+
+        synchronized List<RoadSpan> getOrExtract(InputVersion requested, Supplier<List<RoadSpan>> extraction) {
+            if (version != null && version.matches(requested) && requested.isCurrent()) {
+                return new ArrayList<>(spans);
+            }
+            List<RoadSpan> extracted = List.copyOf(extraction.get());
+            if (requested.isCurrent()) {
+                version = requested;
+                spans = extracted;
+            }
+            return new ArrayList<>(extracted);
+        }
+
+        static InputVersion version(List<RoadSegmentPlacement> segments, InputSettings settings,
+                ServerLevel level, TerrainSamplingCache cache, PathTerrainField terrain,
+                StreamsReflowingCompat.SamplingSession streams) {
+            if (streams == null || level == null || cache == null) return null;
+            List<SegmentInput> geometry = new ArrayList<>(segments.size());
+            for (RoadSegmentPlacement segment : segments) {
+                BlockPos center = segment.middlePos().immutable();
+                List<BlockPos> footprint = segment.positions();
+                if (footprint == null || footprint.isEmpty()) footprint = List.of(center);
+                List<BlockPos> positions = new ArrayList<>(footprint.size());
+                for (BlockPos position : footprint) if (position != null) positions.add(position.immutable());
+                geometry.add(new SegmentInput(center, List.copyOf(positions)));
+            }
+            return new InputVersion(List.copyOf(geometry), settings, level, cache,
+                    cache.generation(), terrain, streams, level.getSeaLevel(),
+                    streams.isAvailable(), streams.isFailed());
+        }
+
+        record SegmentInput(BlockPos center, List<BlockPos> footprint) {}
+
+        static final class InputVersion {
+            private final List<SegmentInput> geometry;
+            private final InputSettings settings;
+            private final ServerLevel level;
+            private final TerrainSamplingCache cache;
+            private final long cacheGeneration;
+            private final PathTerrainField terrain;
+            private final StreamsReflowingCompat.SamplingSession streams;
+            private final int seaLevel;
+            private final boolean streamsAvailable;
+            private final boolean streamsFailed;
+
+            InputVersion(List<SegmentInput> geometry, InputSettings settings,
+                    ServerLevel level, TerrainSamplingCache cache, long cacheGeneration,
+                    PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams,
+                    int seaLevel, boolean streamsAvailable, boolean streamsFailed) {
+                this.geometry = geometry;
+                this.settings = settings;
+                this.level = level;
+                this.cache = cache;
+                this.cacheGeneration = cacheGeneration;
+                this.terrain = terrain;
+                this.streams = streams;
+                this.seaLevel = seaLevel;
+                this.streamsAvailable = streamsAvailable;
+                this.streamsFailed = streamsFailed;
+            }
+
+            boolean matches(InputVersion other) {
+                return other != null && geometry.equals(other.geometry)
+                        && settings.equals(other.settings)
+                        && level == other.level
+                        && cache == other.cache
+                        && cacheGeneration == other.cacheGeneration
+                        && terrain == other.terrain
+                        && streams == other.streams
+                        && seaLevel == other.seaLevel
+                        && streamsAvailable == other.streamsAvailable
+                        && streamsFailed == other.streamsFailed;
+            }
+
+            boolean isCurrent() {
+                return (cache == null || cache.generation() == cacheGeneration)
+                        && (level == null || level.getSeaLevel() == seaLevel)
+                        && (streams == null || streams.isAvailable() == streamsAvailable
+                        && streams.isFailed() == streamsFailed);
+            }
         }
     }
 }

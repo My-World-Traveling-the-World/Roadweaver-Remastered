@@ -56,7 +56,7 @@ public final class RouteChunkPreloader {
                 k -> java.util.concurrent.ConcurrentHashMap.newKeySet());
     }
 
-    // ═══════════════════ tick 驱动的预加载兜底（★ 0.8.400）═══════════════════
+    // ═══════════════════ tick 驱动的预加载兜底═══════════════════
     //
     // 【要解决什么】
     // 0.8.391 起，预加载的**唯一自动触发点**是 RoadGenerationService 里
@@ -69,7 +69,7 @@ public final class RouteChunkPreloader {
     // 完成回调切到对应代次的服务端线程。
     //
     // ④ 的 wrapper 会在 `ThreadPoolManager.isEpoch(epoch)` 为假时**静默丢弃**
-    // 整个动作 —— 不打任何日志。真机取证（2026-09-26）：
+    // 整个动作 —— 不打任何日志。真机取证：
     //
     //   21:06:18 手绘路线已提交施工 route=9a711f3c 分段=4 新增连接=4
     //   21:06:23~27 applied player-route overrides ×4（路确实建好了）
@@ -80,7 +80,7 @@ public final class RouteChunkPreloader {
     // 只能靠被动回填每次 8 块地慢慢补。
     //
     // 【为什么改成 tick 驱动】
-    // 这是同一处第三次翻车（0.8.391 过早预加载 / 0.8.392 上限不可达 / 现在触发链断裂），
+    // 这是同一处第三次翻车，
     // 根因始终是同一个：**让一条脆弱的异步链承担一个「必须完成」的责任**。
     //
     // 用户口径本来就是「不设超时、必须全部加载完成」。所以这里改成
@@ -118,7 +118,7 @@ public final class RouteChunkPreloader {
     private static final int MAX_PRELOAD_ATTEMPTS = 3;
 
     /**
-     * **检测间隔：10 tick = 0.5 秒**（★ 用户 2026-09-26 要求）。
+     * **检测间隔：10 tick = 0.5 秒**。
      *
      * <p>1 tick = 50ms（20 TPS），故 0.5 秒 = 10 tick。</p>
      *
@@ -145,7 +145,7 @@ public final class RouteChunkPreloader {
     }
 
     /**
-     * **登记一条「提交后待强制加载」的路线**（★ 0.8.400）。
+     * **登记一条「提交后待强制加载」的路线**。
      *
      * <p>由 {@code RouteBuildService.submit()} 在提交成功后调用。
      * 之所以不在这里直接加载：提交时 RoadData 还没生成（连接才刚写成
@@ -493,14 +493,14 @@ public final class RouteChunkPreloader {
         if (active != null) active.work().stop();
         RoutePreloadStatus.onWorldLeave(level);
         PRELOADED.remove(level);
-        // ★ 0.8.400：待办队列一并清掉 —— 否则重进世界后会拿旧 routeId
+        // 待办队列一并清掉 —— 否则重进世界后会拿旧 routeId
         //   反复尝试加载（路线登记已被 RouteBuildRegistry.onWorldLeave 清空）。
         PENDING.remove(level);
         NEXT_DRAIN.remove(level);
     }
 
     /**
-     * 忘掉某条路线的预加载标记（★ 2026-09-25 修 R-2）。     *
+     * 忘掉某条路线的预加载标记。     *
      * <h2>为什么需要</h2>
      * {@code RouteEditorSession.reopenForEdit()} 把路线退回 DRAFT 时
      * **UUID 不变**。玩家「施工 → 重新编辑 → 改路线 → 再提交」时，

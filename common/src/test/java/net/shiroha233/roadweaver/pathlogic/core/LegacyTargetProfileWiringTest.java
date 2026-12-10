@@ -57,8 +57,8 @@ class LegacyTargetProfileWiringTest {
                 }
             }.scan(ports.getClassBody(), null);
             assertEquals(1, crossing.size());
-            assertEquals(List.of("level", "cache", "terrain", "proposalSegments", "inputs.centers()", "profile",
-                            "inputs.crossingRanges()", "proposalConfig", "streams", "bridgeMinWaterDepth"),
+            assertEquals(List.of("inputs.centers()", "profile", "inputs.crossingRanges()", "proposalConfig",
+                            "footprintWater", "shortDeckFloors"),
                     crossing.getFirst().getArguments().stream().map(Object::toString).toList());
             assertEquals(1, undersea.size(), "候选内部不得转换桥隧类型而沿用旧掩码");
             assertEquals("UnderseaTunnelPlanner.applyUnderseaTunnelProfile", undersea.getFirst().getMethodSelect().toString());
@@ -121,8 +121,8 @@ class LegacyTargetProfileWiringTest {
                     var statement = assertInstanceOf(ExpressionStatementTree.class, statements.getFirst());
                     var direct = assertInstanceOf(MethodInvocationTree.class, statement.getExpression());
                     assertEquals("RoadSpanProfileOps.applyCrossingProfiles", direct.getMethodSelect().toString());
-                    assertEquals(List.of("level", "cache", "terrain", "segments", "centers", "profile",
-                            "crossingRanges", "cfg", "streams", "bridgeMinWaterDepth"),
+                    assertEquals(List.of("centers", "profile", "crossingRanges", "cfg",
+                            "footprintWater", "shortDeckFloors"),
                             direct.getArguments().stream().map(Object::toString).toList());
                 } else if (method.getName().contentEquals("undersea")) {
                     var converted = assertInstanceOf(VariableTree.class, statements.getFirst());

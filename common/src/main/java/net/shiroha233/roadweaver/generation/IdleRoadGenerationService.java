@@ -501,7 +501,7 @@ public final class IdleRoadGenerationService {
             String state = RoadPlanningReadinessIndex.regionState(level, region.x(), region.z());
             if ("READY".equals(state)) continue;
 
-            // 四态 · GAMEPLAY_IDLE 节流:一条道路完成后,下一次低优先级区域
+            // 五态 · GAMEPLAY_IDLE 节流:一条道路完成后,下一次低优先级区域
             // 规划至少间隔 runtimeRoadCompletionMinIntervalMs。闸关闭时把
             // region 放回队首并保持待命(不丢弃,region 状态机幂等)。
             if (!RuntimeLoadPolicy.idlePlanningGateOpen()) {
@@ -551,7 +551,7 @@ public final class IdleRoadGenerationService {
     }
 
     /**
-     * 0.8.361：移动触发的距离阈值（单位：区块）。
+     * 移动触发的距离阈值（单位：区块）。
      *
      * <p>原来直接复用 {@code dynamicPlanStrideChunks}（默认 32）—— 那个键的本意是
      * 「窗口扩张的步长」，被同时当成「跟随步长」后导致玩家每移动 32 区块（512 方块）

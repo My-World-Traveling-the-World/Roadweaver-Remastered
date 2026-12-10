@@ -11,5 +11,4 @@ computeTargetY(	2    # 剖面计算
 refineTunnelSpans(	3    # 隧道区间细化
 repairFinalHeightConflict(	2    # 高度冲突修复
 BridgeRangeCalculator.compute(	2    # 桥范围计算
-promoteRuntimeBridges(	1    # 运行期桥提升
 SegmentPaver.planGrade(	1    # 施工期坡度重插值

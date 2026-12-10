@@ -115,7 +115,7 @@ public final class RoadPathCalculator {
                                                     ServerLevel level,
                                                     TerrainSamplingCache cache,
                                                     StructureConnection connection) {
-        // 0.9.027（N-06）：真机上 merge refine 里单条路的 repairMs=74,563 ms（2292 站 → 2292 站，
+        // 真机上 merge refine 里单条路的 repairMs=74,563 ms（2292 站 → 2292 站，
         // 块数一格没变）吃掉了 refineMs 的 94%，但日志只有总数、说不出钱花在哪。
         // 这里把一条链的三段拆开：短路径判定 / 连续性扫描 / 真正的高度修复。
         // changed= 是最关键的一列 —— 为 0 就说明这 74 秒确实是白跑。
@@ -210,6 +210,7 @@ public final class RoadPathCalculator {
         List<Integer> ordered = new ArrayList<>(interfaces);
         ordered.sort(Integer::compareTo);
         List<Integer> workingHeights = new ArrayList<>(road.targetY());
+        var fixed = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(road, 0);
         boolean changed = false;
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
         for (int junctionIndex : ordered) {
@@ -228,9 +229,29 @@ public final class RoadPathCalculator {
                     local, level, accurate,
                     RoadGenerationConfig.from(ConfigService.get()).pathfinding().snapshot(), connection);
             if (repaired == null || repaired.size() != local.size()) continue;
+            boolean sameColumns = true;
+            for (int i = 0; i < local.size(); i++) {
+                if (repaired.get(i).getX() != local.get(i).getX() || repaired.get(i).getZ() != local.get(i).getZ()) {
+                    sameColumns = false;
+                    break;
+                }
+            }
+            if (!sameColumns) continue;
+            int[] preferred = repaired.stream().mapToInt(BlockPos::getY).toArray();
+            int[] lower = new int[preferred.length], upper = new int[preferred.length];
+            java.util.Arrays.fill(lower, level.getMinBuildHeight() + 1);
+            java.util.Arrays.fill(upper, level.getMaxBuildHeight() - 1);
+            for (int i = 0; i < preferred.length; i++) {
+                if (i == 0 || i == preferred.length - 1 || fixed.fixedGradeAt(from + i))
+                    lower[i] = upper[i] = workingHeights.get(from + i);
+            }
+            var projected = net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility.project(
+                    preferred, lower, upper, 1, -1);
+            if (projected.isEmpty()) continue;
+            int[] accepted = projected.get();
             for (int offset = 0; offset < repaired.size(); offset++) {
                 int index = from + offset;
-                int y = repaired.get(offset).getY();
+                int y = accepted[offset];
                 if (workingHeights.get(index) != y) {
                     workingHeights.set(index, y);
                     changed = true;
@@ -338,7 +359,7 @@ public final class RoadPathCalculator {
             LAST_REBUILD_FAILURE.set("null_input");
             return null;
         }
-        // 0.8.323：profile 里存在相邻 3 格的跳变（端点吸附 / 高度重路由造成），
+        // profile 里存在相邻 3 格的跳变（端点吸附 / 高度重路由造成），
         // 1:1 成段会把它原样带进 RoadData，被 RoadDataValidator 的 MAX_CENTER_STEP=2
         // 判成 invalid-center-step、整条路失败。先在重建前补插中间站再栅格化：
         // 段数依旧与（补点后的）站点序列 1:1，形状与两端位置不变。

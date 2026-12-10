@@ -1,4 +1,4 @@
-/* 文件职责：手绘路线 3D 渲染专用的 {@link RenderType}（★ 2026-09-26 任务 B）。 */
+/* 文件职责：手绘路线 3D 渲染专用的 {@link RenderType}。 */
 package net.shiroha233.roadweaver.client.route.editor;
 
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
@@ -7,7 +7,7 @@ import net.minecraft.client.renderer.RenderStateShard;
 import net.minecraft.client.renderer.RenderType;
 
 /**
- * 手绘路线 3D 渲染专用的 {@link RenderType}（★ 2026-09-26 任务 B）。
+ * 手绘路线 3D 渲染专用的 {@link RenderType}。
  *
  * <h2>要解决什么</h2>
  * 用户反馈：「如果点还有线进了地下还是看不到的啊。能做成可以透视的么」。
@@ -73,7 +73,7 @@ public final class RouteRenderTypes {
     }
 
     /**
-     * 渲染层名字（★ 2026-09-26 修 I-11 后的**诚实版本**）。
+     * 渲染层名字。
      *
      * <h2>为什么不在这里做"重名探测"</h2>
      * 我最初想先查 {@code RenderType.chunkBufferLayers()} 是否已有同名条目，

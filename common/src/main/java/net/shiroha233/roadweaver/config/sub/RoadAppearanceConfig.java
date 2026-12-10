@@ -52,13 +52,15 @@ public final class RoadAppearanceConfig implements SubConfig {
                 Math.min(RoadConstants.AVERAGING_RADIUS_MAX, averagingRadius));
         // 路幅采用中心线等距胶囊栅格，偶数宽度会覆盖多一列；向上取奇数使配置与实际宽度一致。
 
-        roadWidth = Math.max(0, Math.min(RoadConstants.ROAD_WIDTH_MAX, roadWidth));
+        roadWidth = Math.max(1, Math.min(RoadConstants.ROAD_WIDTH_MAX, roadWidth));
         if (roadWidth > 0 && (roadWidth & 1) == 0) {
             roadWidth = roadWidth + 1 <= RoadConstants.ROAD_WIDTH_MAX ? roadWidth + 1 : roadWidth - 1;
         }
         lampInterval = Math.max(RoadConstants.LAMP_INTERVAL_MIN, Math.min(RoadConstants.LAMP_INTERVAL_MAX, lampInterval));
         roadClearHeight = Math.max(RoadConstants.ROAD_CLEAR_HEIGHT_MIN, Math.min(RoadConstants.ROAD_CLEAR_HEIGHT_MAX, roadClearHeight));
         tunnelClearHeight = Math.max(RoadConstants.TUNNEL_CLEAR_HEIGHT_MIN, Math.min(RoadConstants.TUNNEL_CLEAR_HEIGHT_MAX, tunnelClearHeight));
+        setCulvertMaxStations(culvertMaxStations);
+        setCulvertMaxWaterDepth(culvertMaxWaterDepth);
         bumpCutMaxBlocks = Math.max(0, Math.min(24, bumpCutMaxBlocks));
         // JSON可绕过菜单校验，非有限占比必须恢复默认，避免削平比例判据失效。
         bumpCutMaxColumnRatio = Math.max(0.0D, Math.min(1.0D,

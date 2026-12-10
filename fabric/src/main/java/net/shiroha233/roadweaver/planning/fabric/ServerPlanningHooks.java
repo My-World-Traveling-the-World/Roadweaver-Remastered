@@ -103,10 +103,7 @@ public final class ServerPlanningHooks {
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             RuntimePlayerActivity.observe(server);
             RuntimeLoadPolicy.tickGameplayPolicy();
-            // ★ 审计 P1-3：Chunky 独占标志泄漏看门狗。
-            // 该标志只有停服/重载世界时才被清除（RoadGenerationService:106/153），
-            // Chunky 异常退出而未回调会让它永久残留 → 运行时规划无限期停摆。
-            // 放在 tick 最前面：一旦自愈，本 tick 后续的规划判断就能立刻用上正确状态。
+            // 在推进道路调度前清理失去外部任务支撑的Chunky独占标志。
             RuntimeLoadPolicy.watchChunkyExclusiveLeak();
             ServerLevel overworld = server.getLevel(Level.OVERWORLD);
             if (overworld != null) MapNetworkFabric.flushConstructionGapChanges(overworld);

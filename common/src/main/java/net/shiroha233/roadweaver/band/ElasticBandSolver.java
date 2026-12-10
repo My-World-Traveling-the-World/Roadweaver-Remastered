@@ -94,12 +94,12 @@ public final class ElasticBandSolver {
         double[] ap = new double[n];
 
         // r = b − A·x，其中 b = μ·g0（只在内点）
-        applyOperator(x, g0, ap, n);
+        applyOperator(x, ap, n);
         for (int i = 1; i <= last; i++) {
             r[i] = mu * g0[i] - ap[i];
         }
 
-        // Jacobi 预条件：M = diag(A) = 6 + μ（内点对角，虚点不影响对角）
+        // Jacobi 预条件统一近似为 6 + μ，镜像边界首尾内点的矩阵真实对角为 5 + μ。
         double invDiag = 1.0 / (6.0 + mu);
         for (int i = 1; i <= last; i++) {
             z[i] = r[i] * invDiag;
@@ -116,7 +116,7 @@ public final class ElasticBandSolver {
         double residual = 1.0;
         int iteration = 0;
         for (; iteration < maxIterations; iteration++) {
-            applyOperator(p, g0, ap, n);
+            applyOperator(p, ap, n);
             double pap = dot(p, ap, n);
             if (pap <= 1e-300) break;
 
@@ -151,7 +151,7 @@ public final class ElasticBandSolver {
      * <p>自然边界 {@code γ''=0} 用镜像虚点：{@code v_{−1} = 2v_0 − v_1}、
      * {@code v_n = 2v_{n−1} − v_{n−2}}。这一条是「直线输入保持直线」的关键。</p>
      */
-    private void applyOperator(double[] v, double[] g0, double[] out, int n) {
+    private void applyOperator(double[] v, double[] out, int n) {
         if (n >= 3) {
             for (int i = 1; i <= n - 2; i++) {
                 double vm2 = (i >= 2) ? v[i - 2] : (2.0 * v[0] - v[1]);
@@ -184,7 +184,7 @@ public final class ElasticBandSolver {
         return sum;
     }
 
-    // ── 障碍投影（2026-11-14 修复，审计 B）────────────────────────────
+    // ── 障碍投影────────────────────────────
 
     /**
      * 「这一格能不能走」的最小端口。

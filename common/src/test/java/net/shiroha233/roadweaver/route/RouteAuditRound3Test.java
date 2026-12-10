@@ -7,33 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.SharedConstants;
 
-/**
- * 第三轮审计（0.8.383-route-ctrl-edit）的**缺陷复现**测试。
- *
- * <h2>这个测试为什么是「红」的</h2>
- * 与其它 {@code *Test} 不同，本类**故意断言当前实现里的错误行为应当被修正** ——
- * 也就是说，在修复前它会失败（并打印出具体数值），修好后才会全绿。
- * 前两轮的教训是「修了但没测，下一版又回归」，所以每个结论都配一个可执行断言。
- *
- * <h2>覆盖的结论</h2>
- * <ol>
- *   <li><b>A-1 Catmull-Rom 的 p3 取错邻居</b>：{@code RouteSmoother:112-117} 把
- *       {@code pts[i+1]}（= p2）当成 p3，样条末端切线退化成弦方向 ⇒
- *       每个内部控制点处有折角；而三个渲染器用的是正确的 p3 ⇒
- *       「玩家看到的曲线」与「实际施工的曲线」不是同一条。</li>
- *   <li><b>A-2 段类型判定规则不一致</b>：{@link RouteSmoother} 按「段起点的 kind」
- *       硬切，{@link RouteSegmentMapper} 按「最近控制点」判定 —— 同一条段，
- *       两处给出不同的类型，桥/隧道在中点被截断。</li>
- *   <li><b>A-3 闭合回路最后一段丢平滑</b>：{@code RouteInjector.subPath} 用
- *       全局最近点定位，终点与起点重合时区间为空，退回「两点直线」。</li>
- *   <li><b>A-4 退化输入</b>：两点重合时平滑结果只剩 1 个点（注入计划为空）。</li>
- *   <li><b>A-5 长段采样过疏且不均</b>：{@code SAMPLES_PER_SEGMENT=8} 与段长无关，
- *       500 格的段采样间距两端 42、中间 77 格，路面被拉成折线。</li>
- * </ol>
- *
- * <p>风格与工程既有测试一致（{@code main} + {@code require}），不引入 JUnit。
- * 本类会**收集全部失败**再统一抛出，避免第一条断言就中断后续诊断。</p>
- */
+/** 验证手绘样条邻点、区间类型、闭环切片和退化输入，统一收集失败后报告。 */
 public final class RouteAuditRound3Test {
 
     private RouteAuditRound3Test() {
@@ -215,14 +189,17 @@ public final class RouteAuditRound3Test {
 
         List<BlockPos> smoothed = RouteSmoother.smooth(r, null);
         Method subPath = RouteInjector.class.getDeclaredMethod(
-                "subPath", List.class, BlockPos.class, BlockPos.class);
+                "subPathMonotonic", List.class, BlockPos.class, BlockPos.class, int.class);
         subPath.setAccessible(true);
 
         // 最后一段：(100,64,100) → (0,64,0)，终点与起点重合
         BlockPos from = r.point(2).pos();
         BlockPos to = r.point(3).pos();
+        var slice = subPath.invoke(null, smoothed, from, to, 0);
+        Method points = slice.getClass().getDeclaredMethod("points");
+        points.setAccessible(true);
         @SuppressWarnings("unchecked")
-        List<BlockPos> last = (List<BlockPos>) subPath.invoke(null, smoothed, from, to);
+        List<BlockPos> last = (List<BlockPos>) points.invoke(slice);
         info("最后一段取到 " + last.size() + " 个路径点（直线回退时为 2）");
 
         require(last.size() > 2,

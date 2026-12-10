@@ -18,7 +18,7 @@ public final class RoadFingerprint {
     /**
      * 计算道路指纹。
      *
-     * <h2>★ 端点只是「身份」，不是「内容」（2026-11-13 修正）</h2>
+     * <h2>★ 端点只是「身份」，不是「内容」</h2>
      * <p>旧实现里，只要 {@link RoadData#hasOwnerPair()} 为真就<b>直接返回</b>
      * 「两个端点坐标的哈希」，几何一概不看。后果：</p>
      * <ul>

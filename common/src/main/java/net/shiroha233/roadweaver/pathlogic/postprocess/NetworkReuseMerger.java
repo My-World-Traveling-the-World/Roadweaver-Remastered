@@ -310,13 +310,21 @@ final class NetworkReuseMerger {
             appendRange(secondary, sameEnd ? to + 1 : to, sec.size(), merged, mergedY);
             if (!validMergedSequence(merged, mergedY)) {
                 // 共用中段采用主路已定稿几何，次路按优先挖方接到主路高程，随后重新检查连接数据。
-
+                var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(secondary, 0);
+                boolean[] fixed = new boolean[merged.size()];
+                for (int i = 0; i < fixed.length; i++) {
+                    if (i >= mergedSharedStart && i <= mergedSharedEnd) fixed[i] = true;
+                    else {
+                        int source = i < mergedSharedStart ? i : sec.size() - merged.size() + i;
+                        fixed[i] = source == 0 || source == sec.size() - 1 || masks.fixedGradeAt(source);
+                    }
+                }
                 boolean lowered = false;
                 if (mergedSharedStart > 0 && mergedSharedStart < mergedY.size()) {
-                    lowered |= lowerToward(mergedY, mergedSharedStart, -1, mergedY.get(mergedSharedStart));
+                    lowered |= lowerToward(mergedY, mergedSharedStart, -1, mergedY.get(mergedSharedStart), fixed);
                 }
                 if (mergedSharedEnd >= 0 && mergedSharedEnd + 1 < mergedY.size()) {
-                    lowered |= lowerToward(mergedY, mergedSharedEnd, 1, mergedY.get(mergedSharedEnd));
+                    lowered |= lowerToward(mergedY, mergedSharedEnd, 1, mergedY.get(mergedSharedEnd), fixed);
                 }
                 if (!lowered || !validMergedSequence(merged, mergedY)) continue;
                 RoadSnapService.LOGGER.info("【并行走廊接入高度已对齐】 " + "RoadWeaver aligned parallel corridor join grades primary={} secondary={} "
@@ -384,7 +392,7 @@ final class NetworkReuseMerger {
         if (count < RoadSnapService.OVERLAP_MERGE_MIN_RUN) return false;
         int tolerance = Math.max(0, (int) Math.floor(count * RoadSnapService.PARALLEL_CORRIDOR_OUTLIER_FRACTION));
         int stride = Math.max(1, count / RoadSnapService.PARALLEL_CORRIDOR_HEADING_SAMPLES);
-        // 0.8.370：改走 targets（真实最近邻映射）。targets[secondaryIndex] 是
+        // 改走 targets（真实最近邻映射）。targets[secondaryIndex] 是
         // markSnapTargets 为每个 secondary 站点找出的空间最近 primary 站点，
         // 也是 extractRuns 划出本 run 的依据；用等比例公式配对照样是这两条路，
         // 但会把不同物理位置的站点比在一起（真机实测 91.9% 的点相距 12~22 格）。
@@ -446,7 +454,7 @@ final class NetworkReuseMerger {
     }
 
     /**
-     * 0.8.370：取 secondary 站点在 primary 上的映射索引。
+     * 取 secondary 站点在 primary 上的映射索引。
      * 优先用 markSnapTargets 的真实最近邻结果；缺失时退化为所在 run 内的等比例位置，
      * 保证边界站仍有定义（run 的两端来自 corridorBoundaryNear，本身就是合法的映射）。
      */
@@ -640,8 +648,8 @@ final class NetworkReuseMerger {
         }
     }
 
-    /** 从锚点向外只降高站形成逐站合法坡道；修后仍须校验，不能用局部变更保证整路有效。 */
-    static boolean lowerToward(List<Integer> targetY, int anchorIndex, int step, int seatY) {
+    /** 从锚点向外只降低普通路面，既有跨度及端点保持原高程，候选仍由整路接续检查决定。 */
+    static boolean lowerToward(List<Integer> targetY, int anchorIndex, int step, int seatY, boolean[] fixed) {
         if (targetY == null || step == 0) return false;
         boolean changed = false;
         for (int distance = 1, index = anchorIndex + step;
@@ -651,6 +659,7 @@ final class NetworkReuseMerger {
             if (current == null) break;
             int ceiling = seatY + distance;
             if (current > ceiling) {
+                if (fixed[index]) return false;
                 targetY.set(index, ceiling);
                 changed = true;
             }

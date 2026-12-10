@@ -346,17 +346,8 @@ final class EndpointApproachConnector {
                                                     int width,
                                                     RoadSegmentPlacement destination,
                                                     int destinationY) {
-        return appendApproachConnector(output, targetY, width, destination, destinationY, false);
-    }
-
-    static boolean appendApproachConnector(List<RoadSegmentPlacement> output,
-                                                    List<Integer> targetY,
-                                                    int width,
-                                                    RoadSegmentPlacement destination,
-                                                    int destinationY,
-                                                    boolean tunnelGradeTransition) {
         return appendApproachConnector(output, targetY, width, destination, destinationY,
-                tunnelGradeTransition, RoadSnapService.MAX_TUNNEL_JUNCTION_GRADE_DELTA);
+                false, RoadSnapService.MAX_TUNNEL_JUNCTION_GRADE_DELTA);
     }
 
     static boolean appendApproachConnector(List<RoadSegmentPlacement> output,
@@ -464,16 +455,6 @@ final class EndpointApproachConnector {
                                               boolean[] primarySpecial,
                                               int targetIndex,
                                               boolean increasingTargets,
-                                              boolean sharedAtStart) {
-        return buildAnchorPlan(primarySegments, primaryTargetY, primarySpecial,
-                targetIndex, increasingTargets, sharedAtStart, RoadSnapService.JUNCTION_ANCHOR_SEGMENTS);
-    }
-
-    static AnchorPlan buildAnchorPlan(List<RoadSegmentPlacement> primarySegments,
-                                              List<Integer> primaryTargetY,
-                                              boolean[] primarySpecial,
-                                              int targetIndex,
-                                              boolean increasingTargets,
                                               boolean sharedAtStart,
                                               int anchorSegments) {
         int preferredStep = increasingTargets ? 1 : -1;
@@ -484,16 +465,6 @@ final class EndpointApproachConnector {
         return buildAnchorPlan(
                 primarySegments, primaryTargetY, primarySpecial,
                 targetIndex, -preferredStep, sharedAtStart, anchorSegments);
-    }
-
-    static AnchorPlan buildAnchorPlan(List<RoadSegmentPlacement> primarySegments,
-                                              List<Integer> primaryTargetY,
-                                              boolean[] primarySpecial,
-                                              int targetIndex,
-                                              int outputStep,
-                                              boolean sharedAtStart) {
-        return buildAnchorPlan(primarySegments, primaryTargetY, primarySpecial,
-                targetIndex, outputStep, sharedAtStart, RoadSnapService.JUNCTION_ANCHOR_SEGMENTS);
     }
 
     static AnchorPlan buildAnchorPlan(List<RoadSegmentPlacement> primarySegments,

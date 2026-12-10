@@ -171,7 +171,24 @@ registerMainRegression('coarseLaneCountBoundary',
 // 按下方登记运行独立回归入口。
 registerMainRegression('roadCenterlineAudit',
         'net.shiroha233.roadweaver.tuning.RoadCenterlineAudit')
+registerMainRegression('bandRouteQualityHarness',
+        'net.shiroha233.roadweaver.tuning.BandRouteQualityHarness')
+registerMainRegression('sharedRouteObjectiveReplay',
+        'net.shiroha233.roadweaver.tuning.SharedRouteObjectiveReplay')
 tasks.named('roadCenterlineAudit', JavaExec).configure {
+    String rqArgs = (project.findProperty('rqArgs') ?: '').toString().trim()
+    if (!rqArgs.isEmpty()) {
+        args rqArgs.split('\\s+').toList()
+    }
+}
+tasks.named('bandRouteQualityHarness', JavaExec).configure {
+    String rqArgs = (project.findProperty('rqArgs') ?: '').toString().trim()
+    if (!rqArgs.isEmpty()) {
+        args rqArgs.split('\\s+').toList()
+    }
+}
+tasks.named('sharedRouteObjectiveReplay', JavaExec).configure {
+    workingDir rootProject.projectDir
     String rqArgs = (project.findProperty('rqArgs') ?: '').toString().trim()
     if (!rqArgs.isEmpty()) {
         args rqArgs.split('\\s+').toList()

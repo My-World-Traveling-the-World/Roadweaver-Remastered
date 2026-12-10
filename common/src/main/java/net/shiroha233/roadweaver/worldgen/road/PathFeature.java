@@ -1,4 +1,4 @@
-/* 文件职责：实现普通道路的世界生成入口。 */
+/* 文件职责：消费区块道路计划，驱动桥隧、铺面和装饰施工，记录拒建、保护缺口与结案结果。 */
 package net.shiroha233.roadweaver.worldgen.road;
 import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
 
@@ -86,7 +86,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         if (world == null || server == null || currentChunk == null || random == null
                 || !Level.OVERWORLD.equals(server.dimension())) return false;
 
-        ModConfig cfg = ConfigService.get();
+        ModConfig cfg = ConfigService.get().snapshot();
         if (!cfg.roadAppearance().roadsEnabled()) return false;
         try { return placeChunk(world, server, currentChunk, random, cfg, null); }
         catch (RoadChunkPlan.Deferred unavailable) { return false; }
@@ -97,7 +97,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
     /** 回填先看当前计划再直接消费同一版本，不在两层各查一次 LRU。 */
     public static LoadedPlacement replayLoadedChunk(ServerLevel server, ChunkPos chunk, long randomSeed) {
         if (!RoadConstructionLedger.isAvailable(server)) return LoadedPlacement.DEFERRED;
-        ModConfig cfg = ConfigService.get();
+        ModConfig cfg = ConfigService.get().snapshot();
         return replayPlan(() -> RoadWorldgenPlanCache.get(server, chunk, cfg),
                 plan -> placeChunk(server, server, chunk, RandomSource.create(randomSeed), cfg, plan));
     }
@@ -205,7 +205,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 }
                 refusals.values().removeIf(refusal -> refusal.stations().isEmpty());
             }
-            @Override public void decorate() { DecorationExecutor.tryPlaceDecorations(decorations); }
+            @Override public void decorate() { DecorationExecutor.tryPlaceDecorations(decorations, currentChunk); }
             @Override public void commitCompleted() {
                 for (long roadFingerprint : completedRoads) {
                     markCurrentConstruction(roadFingerprint,
@@ -219,28 +219,8 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                     throw new RoadChunkPlan.Deferred();
             }
             @Override public boolean finish(RoadChunkPlan evidencePlan, boolean gapRepairApplied) {
-            // T-25 终态:局部修复(PROTECTED_GAP 原位替换)没能救回来时不再重试。
-            //
-            // 2026-09-16 真机事故:某条路的隧道 span 因 fluid-in-wall-volume 被拒,
-            // 地表回退又因 fill-too-deep 失败,而失败站全部落在既有 TUNNEL span 的
-            // covered 掩码内 —— 于是 withConstructionRefusalGapSpans() 返回 null,
-            // 缺口一个都加不上,chunk 永远 incomplete。后果是每 60 秒重规划一次、
-            // 每次刷 168 行 WARN(单存档累计 13224 次 tunnel rejected),主线程被
-            // 日志 I/O 拖死;重启后 recover() 又按台账把这些 chunk 捞回队列,
-            // 形成跨会话死循环。
-            //
-            // 用户定的停止准则:「留个缺口,局部修复救不了就不救了」。
-            //
-            // 🔴 关键设计:终态必须写进 RoadConstructionLedger(有持久化),而不是
-            // DeferredInitialRoadConstructionService.NO_CONSTRUCTION_REQUIRED(纯
-            // 内存态)。因为「是否还需要施工」的三处判定全部只读 ledger:
-            //   ① DeferredInitialRoadConstructionService.recover()  —— 重启后重入队
-            //   ② LoadedChunkRoadBackfill.isConstructionComplete()   —— 每 60 秒回填
-            // 写进 ledger 后两处自动跳过,且重启不再复活;若只写内存态,①会复活死循环。
-            //
-            // （原列表还有第 ② 项 InitialRoadConstructionService.verifyConstruction()，
-            //   那个类 2026-11-15 已作为死代码物理删除 —— 它从来没被接线，所以
-            //   「开局校验会抛异常」这条风险现在不存在。① 的死循环风险仍然成立。）
+            // 有具体拒建原因且无法修复的道路片段持久记为未施工，防止重启后反复回填。
+            // 同区块各路独立结案，缺少拒建原因的失败片段继续等待重试。
             Set<Long> abandoned = Set.of();
             if (!refusalWriteFailed && !refusals.isEmpty()) {
                 abandoned = new HashSet<>();
@@ -248,7 +228,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                     long roadFingerprint = refusal.fingerprint();
                     // 同区块的道路独立结案，拒建记录不得连带终止未给出原因的其它道路。
                     // 超限填方或岩浆导致的断口仍记为未完工，免得重放后记成已通行。
-                    if (incompleteRoads.contains(roadFingerprint)) {
+                    if (!refusal.stations().isEmpty() && incompleteRoads.contains(roadFingerprint)) {
                         markCurrentConstruction(roadFingerprint,
                                 () -> RoadConstructionLedger.markAbandoned(server, currentChunk, roadFingerprint));
                         abandoned.add(roadFingerprint);
@@ -278,13 +258,16 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                             slice.segmentCount(), outcome, gapRepairApplied));
                 }
             }
-            // 远景只在真实切片完成后刷新；台账中的终态放弃不能冒充完整落块。
-            if(!completedRoads.isEmpty()&&incompleteRoads.isEmpty())
-                net.shiroha233.roadweaver.api.outgoing.WorldgenPreviewApi.completed(server,currentChunk.x,currentChunk.z);
             // 调度通过台账识别终态；返回值单独报告实际施工。
             return !completedRoads.isEmpty();
             }
-            @Override public void release() { HugeTreeReservation.releaseChunk(server, currentChunk); }
+            @Override public void release() {
+                try {
+                    // 后续切片延后时也刷新已经实际落块的部分，完成台账仍由提交阶段负责。
+                    if (!completedRoads.isEmpty()) net.shiroha233.roadweaver.api.outgoing.WorldgenPreviewApi
+                            .completed(server, currentChunk.x, currentChunk.z);
+                } finally { HugeTreeReservation.releaseChunk(server, currentChunk); }
+            }
         // 维度与区块一起标识样本，不能把多维度的同坐标耗时混在一组。
         }).run(server.dimension().location()+":"+currentChunk.x+","+currentChunk.z);
     }
@@ -383,7 +366,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
             int averagingRadius,
             Map<Long, RefusalAccumulator> refusals, SharedBridgeConstruction sharedBridges) {
         if (!cfg.roadAppearance().roadsEnabled()) {
-            return true;
+            return false;
         }
 
         // 正常旧NBT已由存储层归一；直接传入空target_y的兼容调用也须给各块同一整路剖面。
@@ -460,7 +443,6 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         }
         BridgeSegment bridgeSegment = new BridgeSegment(isBridge, segments, baseYArr,
                 BridgeApproachVolumes.forRoad(data, isBridge, baseYArr, cfg, buildFrame));
-        int deckY = server.getSeaLevel() + cfg.bridgeDeckClearance();
         // 只有直接消费定稿时，两侧才共享完整的桥梁跨度和高程，可按落列归属施工。
         BridgeSegmentPlanner.Context bridgeCtx = BridgeSegmentPlanner.newContext(
                 currentChunk, segments, bridgeSegment, slice.segmentCount(), slice::segmentIndexAt,
@@ -469,10 +451,11 @@ public class PathFeature extends Feature<PathFeatureConfig> {
 
         // 先接同序同步执行器，完整站之间可恢复；跨tick启用必须另验装饰、台账及巨树租约。
         var inputs = new net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork.Inputs(
-                data, roadFingerprint, currentChunk, slice, cfg, bridgeEnabled, roadType, roadWidth, materials, slabMaterials, segments, middlePositions, isBridge, bridgeRanges, skipSegments, spanMasks, useBuoysInstead, useBuoysWhenSkipped, buoyMarkersForBridge, buoyMarkersForSkipped, bridgeSegment, deckY, bridgeCtx, buildFrame);
+                data, roadFingerprint, currentChunk, slice, cfg, bridgeEnabled, roadType, roadWidth, materials, slabMaterials, segments, middlePositions, isBridge, bridgeRanges, skipSegments, spanMasks, useBuoysInstead, useBuoysWhenSkipped, buoyMarkersForBridge, buoyMarkersForSkipped, bridgeSegment, bridgeCtx, buildFrame);
         state.profile(baseYArr);
         var work = new net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork(inputs, state,
-                new net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess(world, server),
+                new net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess(world, server,
+                        net.shiroha233.roadweaver.pathlogic.tunnel.TunnelBuildSettings.from(cfg)),
                 i -> processedSegments.add(new ProcessedSegment(slice.source().version(), i)),
                 i -> processedSegments.remove(new ProcessedSegment(slice.source().version(), i)),
                 decorations, random, refusalSink.stations());
@@ -498,7 +481,8 @@ public class PathFeature extends Feature<PathFeatureConfig> {
         }
         // 坡道必须在模板重复投影结束后落块。共享桥段仍由首次成功建成的一侧负责。
         // 普通站拒建不能拦住本块已铺桥段的接坡，否则重试会跳过已认领的桥站并遗留整格断层。
-        if (finishLanding && !BridgeBuilder.finishLandingPavement(world, currentChunk, data, cfg, bridgeSegment, built)) {
+        if (finishLanding && !BridgeBuilder.finishLandingPavement(world, currentChunk, data, cfg, bridgeSegment, built,
+                (station, reason) -> refusalSink.stations().putIfAbsent(station, reason))) {
             state.fail();
             // 收尾本身失败时撤回桥站认领，避免同次缺口重试误把未完成的半格铺面当作已完成。
             for (int index = built.nextSetBit(0); index >= 0; index = built.nextSetBit(index + 1)) {
@@ -541,7 +525,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 segments, road.spans(), heights, road.ownerA2dKey(), road.ownerB2dKey());
     }
 
-    /** T-20C: 每 60 秒至多一条聚合 INFO,替代原先每 chunk 一条的 WARN 洪峰。 */
+    /** 空区块施工计划每 60 秒至多输出一条聚合摘要。 */
     private static void logEmptyWorldgenPlanSummary() {
         long now = System.currentTimeMillis();
         long last = EMPTY_WORLDGEN_PLAN_SUMMARY_AT.get();
@@ -551,7 +535,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 + "per-chunk detail at debug level)", EMPTY_WORLDGEN_PLAN_CHUNKS.get());
     }
 
-    /** T-25: 每 60 秒至多一条终态放弃的聚合 INFO，替代每 chunk 重复刷 WARN。 */
+    /** 终态放弃的区块每 60 秒至多输出一条聚合摘要。 */
     private static void logAbandonedSummary() {
         long now = System.currentTimeMillis();
         long last = ROAD_CHUNKS_ABANDONED_SUMMARY_AT.get();

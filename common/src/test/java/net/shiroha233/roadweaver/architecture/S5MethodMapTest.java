@@ -16,7 +16,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -112,7 +111,7 @@ public final class S5MethodMapTest {
 
     @Test
     void 台账必须覆盖受管文件的每个方法() throws IOException {
-        Assumptions.assumeTrue(srcRoot != null, "找不到源码根，跳过");
+        org.junit.jupiter.api.Assertions.assertTrue(srcRoot != null, "未找到源码根，无法执行守卫");
         Path map = repoRoot.resolve("common/src/test/resources/architecture/postprocess-methods-baseline.txt");
         assertTrue(Files.isRegularFile(map), "缺 S5 方法台账：" + map);
         Map<String, Map<String, String>> listed = readMap(map);
@@ -154,7 +153,7 @@ public final class S5MethodMapTest {
 
     @Test
     void 可删方法的外部引用必须恒为零() throws IOException {
-        Assumptions.assumeTrue(srcRoot != null, "跳过");
+        org.junit.jupiter.api.Assertions.assertTrue(srcRoot != null, "未找到源码根，无法执行守卫");
         Path map = repoRoot.resolve("common/src/test/resources/architecture/postprocess-methods-baseline.txt");
         assertTrue(Files.isRegularFile(map), "缺 S5 方法台账");
         Map<String, Map<String, String>> listed = readMap(map);

@@ -116,6 +116,23 @@ final class FinalBridgeClassificationTest {
         assertTrue(solved[0] <= 80 && solved[14] >= 83);
     }
 
+    @Test void risingShortWaterCrossingsKeepTheirLocalClearanceFloors() {
+        int[] ground = {64, 64, 63, 63, 63, 64, 64};
+        for (var type : List.of(SpanType.ROAD_CROSSING, SpanType.CULVERT)) {
+            int[] floors = ShortCrossingFloors.calculate(List.of(new Road.SpanRange(1, 5, type)),
+                    ground, new boolean[ground.length], i -> i >= 2 && i <= 4 ? 62 + i : Integer.MIN_VALUE);
+            assertArrayEquals(new int[]{66, 67, 68}, Arrays.copyOfRange(floors, 2, 5),
+                    "沿坡水道逐站保留净空，不能由最高水位把低端提前抬成平台");
+            assertEquals(Integer.MIN_VALUE, floors[1]);
+            assertEquals(Integer.MIN_VALUE, floors[5]);
+            int[] profile = ground.clone();
+            RoadSpanProfileOps.applyShortFordClearance(profile, new Road.SpanRange(1, 5, type), floors,
+                    net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(new net.shiroha233.roadweaver.config.ModConfig()));
+            assertArrayEquals(new int[]{66, 67, 68}, Arrays.copyOfRange(profile, 2, 5),
+                    "默认连续调坡和DP准备阶段必须消费同一份逐站净空");
+        }
+    }
+
     private static List<RoadSegmentPlacement> line(int[] terrain) {
         return IntStream.range(0, terrain.length).mapToObj(i -> new BlockPos(i, terrain[i], 0))
                 .map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();

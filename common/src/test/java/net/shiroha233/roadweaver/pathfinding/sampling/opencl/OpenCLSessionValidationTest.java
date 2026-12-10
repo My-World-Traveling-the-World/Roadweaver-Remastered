@@ -12,6 +12,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class OpenCLSessionValidationTest {
     @Test
+    void cpuFallbackDoesNotValidateOrUnlockLaterGpuRequests() {
+        var state = new OpenCLSessionValidation();
+        assertEquals(1, state.sample(false, () -> 1, value -> fail("CPU 结果不作 GPU 对照"), () -> false));
+        var validations = new AtomicInteger();
+        assertEquals(2, state.sample(false, () -> 2, value -> {
+            validations.incrementAndGet();
+            return value;
+        }, () -> true));
+        assertEquals(1, validations.get());
+        assertEquals(3, state.sample(true, () -> 3, value -> fail("全量模式也跳过 CPU 降级"), () -> false));
+    }
+
+    @Test
     void failedFirstSamplingReleasesTheWaiterAndRetriesValidation() throws Exception {
         var state = new OpenCLSessionValidation();
         var started = new CountDownLatch(1);

@@ -135,7 +135,7 @@ public final class AdaptiveCandidateBounds {
     }
 
     /**
-     * 0.9.060：一次余量解析 + 面积守卫判定的完整结果（纯值，可直接单测/直接打日志）。
+     * 一次余量解析 + 面积守卫判定的完整结果（纯值，可直接单测/直接打日志）。
      *
      * <p>字段口径（也是 {@code [PLAN-BOUNDS-GUARD]} 一行的口径）：</p>
      * <ul>
@@ -201,7 +201,7 @@ public final class AdaptiveCandidateBounds {
     }
 
     /**
-     * 0.9.060：按核心区尺度算出的余量 ——
+     * 按核心区尺度算出的余量 ——
      * {@code clamp(round(coreDiagonal × MARGIN_RATIO), MARGIN_FLOOR, MARGIN_CAP)}。
      *
      * <p>纯函数、常量全在本类，与 {@link #initial} / {@link #boundsWithMargin} 同一风格：
@@ -217,7 +217,7 @@ public final class AdaptiveCandidateBounds {
     }
 
     /**
-     * 0.9.060：面积守卫。{@code requestedMargin} 通常来自 {@link #marginFor}。
+     * 面积守卫。{@code requestedMargin} 通常来自 {@link #marginFor}。
      *
      * <p>入参先夹到 {@code [MARGIN_FLOOR, MARGIN_CAP]}（与 {@link #marginFor} 同域，防止
      * 调用方传进 0 或超上限）。返回值保证：{@code finalMargin} 恒在

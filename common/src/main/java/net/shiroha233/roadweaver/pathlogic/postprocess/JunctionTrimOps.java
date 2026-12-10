@@ -97,11 +97,11 @@ public final class JunctionTrimOps {
         return headTrimmed == null ? result : headTrimmed;
     }
 
-    /** 0.8.319：头部裁剪的重合容差（格）。真机共享端点那对相差 1~2 格。 */
+    /** 头部裁剪的重合容差（格）。真机共享端点那对相差 1~2 格。 */
     public static final int HEAD_TRIM_TOLERANCE = 2;
 
     /**
-     * 0.8.319：共享端点合并后，secondary 的<b>头部</b>仍可能有一整段贴在 primary
+     * 共享端点合并后，secondary 的<b>头部</b>仍可能有一整段贴在 primary
      * 走廊上，而合并只把"交汇锚点之后"标成 NETWORK_REUSE，于是地图把两段都画出来、
      * 施工也铺两遍（真机 (992,-1024)↔(1425,-1179) 与 (1280,-352)↔(992,-1024)：
      * A 的前 20 站与 B 的尾部只差 1 格，图上就是村口那处交叉扭曲）。

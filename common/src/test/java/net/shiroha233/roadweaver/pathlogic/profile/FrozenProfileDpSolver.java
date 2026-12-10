@@ -1,5 +1,5 @@
-/* 文件职责：冻结326742d纵断面求解器，以独立旧转移证明完整剖面与同价次序不变。 */
-/* 文件职责：纵断面的全局最优求解（DP）—— 只做数学，不采样、不判桥隧、不落盘。 */
+/* 文件职责：冻结纵断面DP状态转移，独立对拍完整剖面与同价排序；只处理高度计算，不采样地形、不判桥隧、不落盘。 */
+/* 参照来源：roadweaver-next中间提交326742d7880660cd829914a68307cd60a16682a8的ProfileDpSolver；不替代冻结旧仓2c6547a6的兼容性对照。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.util.Optional;

@@ -73,7 +73,7 @@ public final class RouteInjector {
 
         // 逐段拆：每个控制点区间一条连接，路径用该区间的平滑点子集
         List<RoutePoint> ctrl = route.points();
-        // ★ 审计 R3-P2-2：用**单调游标**定位每段的起止，而不是每次全局找最近点。
+        // 用**单调游标**定位每段的起止，而不是每次全局找最近点。
         //
         // 原实现对每段都独立调 nearestXZ(smoothed, from/to)，而最近点是
         // **全局**取的 —— 闭合回路（终点回到起点）时 to 与 from 坐标相同，
@@ -121,24 +121,6 @@ public final class RouteInjector {
             map.put(seg.connection(), seg.path());
         }
         PlannedPathCache.register(level, mode, config, map);
-    }
-
-    /**
-     * 从平滑路径里截出「从 from 到 to 之间」的那一段。
-     *
-     * <p>用 XZ 最近点定位，而不是精确相等 —— 因为平滑点会偏移原控制点所在的格子。</p>
-     *
-     * <h2>★ 审计 R3-P2-2：搜索 to 时必须从 startIdx 之后开始</h2>
-     * 原先 startIdx 与 endIdx 都是**全局**最近点。闭合回路（终点回到起点）时
-     * {@code to} 与 {@code from} 坐标相同，{@code nearestXZ(to)} 会命中
-     * **路径开头**（同坐标取首次出现），于是 {@code startIdx >= endIdx} ⇒ 空 ⇒
-     * 调用方退回两点直线，最后一段的平滑被丢掉。
-     *
-     * <p>现在 {@code to} 只在 {@code [startIdx, size)} 里找 —— 取的是
-     * 「从起点往前走遇到的最近点」，闭合回路因此能正确取到最后一段。</p>
-     */
-    private static List<BlockPos> subPath(List<BlockPos> smoothed, BlockPos from, BlockPos to) {
-        return subPathMonotonic(smoothed, from, to, 0).points();
     }
 
     /**

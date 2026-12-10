@@ -14,7 +14,6 @@ import net.shiroha233.roadweaver.client.map.RoadMapScreen;
 import net.shiroha233.roadweaver.client.map.data.ClientMapNotes;
 import net.shiroha233.roadweaver.client.map.data.MapDataStorage;
 import net.shiroha233.roadweaver.client.map.data.MapSnapshotCache;
-import net.shiroha233.roadweaver.client.map.tile.ClientMapTileTextureCache;
 import net.shiroha233.roadweaver.apiimpl.LoadSignalBridge;
 import net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy;
 import org.slf4j.Logger;
@@ -67,16 +66,15 @@ public class ClientInit implements ClientModInitializer {
             ClientMapAccessGuard.reset();
             MapSnapshotCache.setCurrentWorldId(MapDataStorage.getWorldId());
             MapSnapshotCache.clearNow();
-            ClientMapTileTextureCache.clear(client);
             ClientMapNotes.open(MapDataStorage.localNotesDirectory(client));
-            // ★ 审计 R3-P3-8：跨世界必须清掉世界内编辑器的撤销栈与选中项。
+            // 跨世界必须清掉世界内编辑器的撤销栈与选中项。
             // 原来只在「进出编辑模式」时 reset()，所以「编辑模式中退出世界 →
             // 进另一世界」（中间没切过编辑模式）时旧快照仍在，按一下 Z 就会
             // 把旧世界的路线复活到新世界。
             net.shiroha233.roadweaver.client.route.editor.RouteWorldEditor.reset();
             // 手绘路线：从存档载入（单人直接读；多人拿不到 ServerLevel 就跳过）
             net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.get().loadFromWorld(client);
-            // ★ 审计 R3-P1-4：用存档里的路线**重建服务端登记表**。
+            // 用存档里的路线**重建服务端登记表**。
             //
             // 登记表（连接 → kind/高度）纯内存且从不持久化，而路径是持久化的 ——
             // 于是「提交后没建完就退出/重进世界」时路的位置还对（缓存命中），
@@ -88,10 +86,11 @@ public class ClientInit implements ClientModInitializer {
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             // 离开世界前先把草稿落盘，否则「画完就退」的路线会丢
             net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.get().saveToWorld(client);
-            // ★ 审计 R3-P3-8：离开世界同样要清，避免下一世界继承旧撤销栈
+            net.shiroha233.roadweaver.route.RouteStorage.flushQueuedWrites();
+            // 离开世界同样要清，避免下一世界继承旧撤销栈
             net.shiroha233.roadweaver.client.route.editor.RouteWorldEditor.reset();
             net.shiroha233.roadweaver.client.route.editor.RouteEditorSession.get().clearAll();
-            // ★ Codex 审查 D-1（2026-09-25）：**服务端登记表也要清**。
+            // ★ Codex 审查 D-1：**服务端登记表也要清**。
             //
             // RouteEditorSession.clearAll() 只清「会话的路线表」，完全没碰
             // RouteBuildRegistry —— 于是它的四张按维度表（连接登记 / 按路线计数 /
@@ -106,7 +105,7 @@ public class ClientInit implements ClientModInitializer {
             //    WeakHashMap 自然回收。
             net.shiroha233.roadweaver.route.RouteBuildRegistry.onWorldLeave(
                     resolveOverworldForCleanup(client));
-            // ★ 2026-09-25 修 R-6：预加载去重标记也要清。
+            // 预加载去重标记也要清。
             //
             // 原先 RouteChunkPreloader.clearRuntime 只有定义、**没有调用点** ——
             // 断开时不清理，同一 level 对象被复用（或集成服务端未立刻回收）时，
@@ -114,7 +113,7 @@ public class ClientInit implements ClientModInitializer {
             // 与 RouteBuildRegistry.onWorldLeave 并列，保证"离开世界 = 全清"。
             net.shiroha233.roadweaver.route.RouteBuildService.clearPreloadState(
                     resolveOverworldForCleanup(client));
-            // ★ 任务 C（2026-09-26）：手绘施工优先模式的状态也要清。
+            // 手绘施工优先模式的状态也要清。
             //   否则同一 level 对象被复用时，"优先模式已开始"的时间戳会残留，
             //   下一轮的长时警告会算错时长。
             net.shiroha233.roadweaver.route.PlayerRoutePriority
@@ -122,7 +121,6 @@ public class ClientInit implements ClientModInitializer {
             ClientMapAccessGuard.reset();
             MapSnapshotCache.clearNow();
             MapSnapshotCache.setCurrentWorldId(null);
-            ClientMapTileTextureCache.clear(client);
             ClientMapNotes.onWorldLeave();
         });
 
@@ -167,7 +165,7 @@ public class ClientInit implements ClientModInitializer {
                 net.shiroha233.roadweaver.client.route.editor.RouteWorldEditor.updateSelection(client);
                 net.shiroha233.roadweaver.client.route.editor.RouteWorldEditor.tick(client);
             } else {
-                // ★ 审计 R3-P1-1：**没开编辑模式时也要 drain**。
+                // **没开编辑模式时也要 drain**。
                 //
                 // RouteWorldEditor.tick 只在编辑模式下被调用，所以「没进编辑模式
                 // 就按下的动作键」谁都不消费 —— 它们会在 KeyMapping.clickCount 里

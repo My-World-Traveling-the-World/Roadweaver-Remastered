@@ -102,14 +102,18 @@ public final class TunnelStationRoles {
     }
 
     static TunnelBoreFootprint bore(RoadData road, int roof, net.shiroha233.roadweaver.config.ModConfig config) {
+        return bore(road, roof, TunnelBuildSettings.from(config));
+    }
+
+    static TunnelBoreFootprint bore(RoadData road, int roof, TunnelBuildSettings settings) {
         var cached = BORES.get(road);
         // 半砖几何也受桥头保高范围影响，热改引道长度后不能沿用旧铺面格。
         if (cached != null && cached.roofOffset() == roof
-                && cached.rampSegments() == config.bridgeRampSegments()
-                && cached.roadClearHeight() == Math.max(1, config.roadClearHeight())
-                && cached.bridgeSettings().equals(net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator.Settings.from(config))) return cached;
+                && cached.rampSegments() == settings.rampSegments()
+                && cached.roadClearHeight() == settings.roadClearHeight()
+                && cached.bridgeSettings().equals(settings.bridgeSettings())) return cached;
         // 净空是纯几何，按定稿道路和配置高度复用。冷构建在缓存锁外执行，避免其他道路等待长洞计算。
-        var footprint = TunnelBoreFootprint.build(road, roof, config);
+        var footprint = TunnelBoreFootprint.build(road, roof, settings);
         BORES.put(road, footprint);
         return footprint;
     }

@@ -72,7 +72,7 @@ public final class RouteRefinementOps {
                         connection.from(), connection.to());
                 // 没有局部修复窗口时交给有界候补阶段，避免把局修变成整路重复生成。
 
-                PlannedPathCache.discard(level, connection);
+                PlannedPathCache.discard(level, PlannedPathKey.of(connection));
                 continue;
             }
             originalPaths.put(connection, PlannedRoute.freeze(originalPath));
@@ -112,7 +112,7 @@ public final class RouteRefinementOps {
 
             refinements.add(routeRefinement.exceptionally(failure -> {
                 TaskFailures.rethrowIfCancelledOrFatal(failure);
-                PlannedPathCache.discard(level, connection);
+                PlannedPathCache.discard(level, PlannedPathKey.of(connection));
                 RoadPlanningService.LOGGER.warn("【精确局部修复失败，拒绝扩大范围并交候补处理】 " + "RoadWeaver local exact repair failed; refusing broad fallback "
                                 + "and leaving route for candidate handling connection={}->{}",
                         connection.from(), connection.to(), failure);
@@ -143,7 +143,7 @@ public final class RouteRefinementOps {
             RoadPlanningService.LOGGER.warn("【冲突在当前半径内没有内部出入口，跳过局部拼接】 " + "RoadWeaver local route splice skipped: conflict has no interior entry/exit "
                             + "within radius={} connection={}->{}",
                     window.radius(), connection.from(), connection.to());
-            PlannedPathCache.discard(level, connection);
+            PlannedPathCache.discard(level, PlannedPathKey.of(connection));
             return CompletableFuture.failedFuture(
                     new IllegalStateException("no local interior entry/exit"));
         }

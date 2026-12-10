@@ -69,7 +69,7 @@ final class RoadPhysicalReuseNormalizer {
     private static final int PHYSICAL_REUSE_MAX_PRIMARY_INDEX_STEP = 8;
 
     static List<RoadData> normalizePhysicalOverlaps(List<RoadData> roads) {
-        // ★ 2026-10-15: 单条路也要走一遍 —— 原先 size() < 2 直接返回，会让「这条
+        // 单条路也要走一遍 —— 原先 size() < 2 直接返回，会让「这条
         // 路让出的那一段，编译集合里根本没有主人」这种最坏情况被跳过（孤儿让出
         // 恰恰常出现在主人已被删除、只剩它自己触到该区块的时候）。
         if (roads == null || roads.isEmpty()) return List.of();
@@ -107,7 +107,7 @@ final class RoadPhysicalReuseNormalizer {
     static volatile long lastReclaimLogNanos;
 
     /**
-     * ★ 2026-10-15：**让出必须有人接** —— 不可兑现的 NETWORK_REUSE 由本路自己铺。
+     * **让出必须有人接** —— 不可兑现的 NETWORK_REUSE 由本路自己铺。
      *
      * <h2>缺陷</h2>
      * NETWORK_REUSE 是规划期写在**后一条路**上的元数据，含义是「这段由主路铺」，
@@ -215,7 +215,7 @@ final class RoadPhysicalReuseNormalizer {
     }
 
     /**
-     * ★ 2026-10-15：同一个匹配过程，两种用途。
+     * 同一个匹配过程，两种用途。
      *
      * <p>{@code matchReuseStations == false}（原有语义）：次路的 NETWORK_REUSE 站点
      * 视作「已让出」，不参与匹配 —— 它已经不属于自己，不能被别的路再认领一次。</p>
@@ -236,8 +236,7 @@ final class RoadPhysicalReuseNormalizer {
     private static void markPhysicalReuse(RoadData primary, RoadData secondary, boolean[] reused,
             boolean matchReuseStations, Preparation preparation) {
         if (primary == null || secondary == null || reused == null
-                || primary.roadSegmentList() == null || primary.roadSegmentList().size() < 2
-                || primary.roadType() != secondary.roadType()) return;
+                || primary.roadSegmentList() == null || primary.roadSegmentList().size() < 2) return;
         // 主路的共用跨度仍可提供前路实际拥有的走廊，作为稳定所有者。
 
         // 次路已让出的共用跨度不再重复认领给后路。

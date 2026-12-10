@@ -4,7 +4,7 @@ package net.shiroha233.roadweaver.client.fabric.diorama;
 import net.fabricmc.loader.api.FabricLoader;
 import net.shiroha233.roadweaver.client.map.MapTerrainBackground;
 
-/** 只对已核对的 Diorama 发行版加载底图实现，独立运行的道路不需要地图类。 */
+/** 对接 Diorama 0.11 系列的 Minecraft 1.21/1.21.1 底图接口。 */
 public final class DioramaBackgroundCompat {
     private DioramaBackgroundCompat() {}
 
@@ -15,6 +15,6 @@ public final class DioramaBackgroundCompat {
     }
 
     static boolean supports(String version) {
-        return "0.11.0+1.21-1.21.1".equals(version);
+        return version != null && version.matches("0\\.11\\.\\d+\\+1\\.21(?:\\.1|-1\\.21\\.1)?");
     }
 }

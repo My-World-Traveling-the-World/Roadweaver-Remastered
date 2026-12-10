@@ -167,12 +167,8 @@ public final class AuditFixRegressionTest {
                 .append(new BlockPos(4, 80, 0), RouteKind.BRIDGE);
 
         RoadData patched = RouteRoadDataPatcher.patch(rdOne, rOne, one);
-        // 单点：start==end，修复前 end > start 为 false → 无 span
-        // 注意 patch 可能因为 centers 太少而直接返回原对象，这里只断言「要么有 span，
-        // 要么确实无法处理（返回原对象）」，不强制崩溃
-        boolean ok = patched == rdOne
-                || patched.spans().stream().anyMatch(s -> s.type() == SpanType.BRIDGE);
-        require(ok, "单点桥段：要么出了 span，要么安全返回原对象");
+        require(patched != rdOne && patched.spans().stream().anyMatch(s -> s.type() == SpanType.ROAD_CROSSING),
+                "单站桥段按直接跨越保留实际支撑");
     }
 
     /** ★ P2-13：登记键必须包含 Y（螺旋路/叠桥不能互相覆盖）。 */

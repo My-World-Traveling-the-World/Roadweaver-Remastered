@@ -118,7 +118,7 @@ public final class RoadAppearanceKeys {
                     "浅水且窄时用涵洞跨越，而不是架桥",
                     ""),
 
-            // ★ 2026-11-15：范围 0..64 → **1..16**。
+            // 范围 0..64 → **1..16**。
             //   原来声明 0..64，但下游三处各自更窄：
             //     · RoadAppearanceConfig.setCulvertMaxStations 实夹 1..16
             //     · LocalRouteSearch 规划期夹 0..16

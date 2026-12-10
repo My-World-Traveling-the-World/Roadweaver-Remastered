@@ -1,4 +1,5 @@
-/* 文件职责：冻结0b4b1dc的旧模式编排，仅世界三次调用经端口替代，独立于迁出后的编排。 */
+/* 文件职责：冻结新仓44d3583版本的旧模式编排，仅世界三次调用经端口替代。 */
+/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import net.minecraft.core.BlockPos;

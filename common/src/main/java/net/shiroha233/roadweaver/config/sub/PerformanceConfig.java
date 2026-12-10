@@ -45,13 +45,13 @@ public final class PerformanceConfig implements SubConfig {
     /** 普通游玩默认用CPU粗采样，避免GPU突发影响前台；开局和Chunky走各自预算。 */
     private boolean runtimeCoarseUseCpuInGameplay = true;
     /**
-     * 四态策略 · 挂机(idle)态 GPU 粗采样并发上限;0 = 沿用硬件/自动推导。
+     * 五态策略 · 挂机(idle)态 GPU 粗采样并发上限;0 = 沿用硬件/自动推导。
      * 仅在普通游玩且玩家长时间静止(非开局、非 Chunky)时生效。
      */
     private int runtimeCoarseMaxThreads = 2;
-    /** 四态策略 · 压力态(前台保护/Chunky 运行)GPU 粗采样并发下限。 */
+    /** 五态策略 · 压力态(前台保护/Chunky 运行)GPU 粗采样并发下限。 */
     private int runtimeCoarseMinThreads = 1;
-    /** 四态策略 · 挂机态两次 GPU 粗采样提交之间的最小间隔;0 = 不限。 */
+    /** 五态策略 · 挂机态两次 GPU 粗采样提交之间的最小间隔;0 = 不限。 */
     private int runtimeCoarseGpuMinIntervalMs = 1500;
     /** 普通游玩活跃期间GPU粗采样的最小提交间隔，单位毫秒，零值不限。 */
     private int runtimeCoarseGpuActiveMinIntervalMs = 1500;
@@ -67,7 +67,7 @@ public final class PerformanceConfig implements SubConfig {
      * 沿Z轴将高度采样拆为独立横带，在带间检查让路信号，缩短玩家交互等待。每个样本的坐标与临时缓冲独立，拆分保持采样结果。
      */
     private int coarseHeightBandCount = 4;
-    /** 四态策略 · 一条道路完成后,下一次低优先级道路/区域规划的最小间隔;0 = 不限。 */
+    /** 五态策略 · 一条道路完成后,下一次低优先级道路/区域规划的最小间隔;0 = 不限。 */
     private int runtimeRoadCompletionMinIntervalMs = 1500;
     /** 可用显存预算比例，优先按全卡空闲显存计算，读取失败时按设备总显存估计。 */
     private double gpuBudgetFreeFraction = 0.70;
@@ -226,7 +226,7 @@ public final class PerformanceConfig implements SubConfig {
         return Math.max(0, Math.min(16, value));
     }
 
-    /** 0.8.340：空闲显存占比必须落在 (0, 1]；越界或 NaN 回到默认 0.70。 */
+    /** 空闲显存占比必须落在 (0, 1]；越界或 NaN 回到默认 0.70。 */
     private static double sanitizeGpuBudgetFraction(double value) {
         if (Double.isNaN(value) || value <= 0.0D || value > 1.0D) return 0.70D;
         return value;

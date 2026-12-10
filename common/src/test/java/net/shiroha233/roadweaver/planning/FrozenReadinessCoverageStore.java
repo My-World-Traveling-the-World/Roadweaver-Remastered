@@ -1,5 +1,6 @@
 /* 冻结2b4d06e：独立保留每次全量排序的实现，仅替换类名，供产物和同JVM计时对照。 */
 /* 文件职责：隔离 READY 覆盖文件的同步读写，保证文件格式可在没有世界对象时直接验证。 */
+/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
 package net.shiroha233.roadweaver.planning;
 
 import net.shiroha233.roadweaver.util.FileStorageIO;

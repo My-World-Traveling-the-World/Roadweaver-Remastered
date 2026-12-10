@@ -180,7 +180,7 @@ class MinimumSpanningTreeTest {
         assertEquals(Double.POSITIVE_INFINITY, sparse.distance(0, 2), "同一水平范围不代表通过三维限长");
         assertEquals(List.of(2, 7), MinimumSpanningTree.solve(sparse).isolatedNodes());
 
-        boolean hasAsymmetry = false;
+        boolean hasSymmetricDirections = false;
         int checked = 0;
         for (int i = 0; i < nodes.size(); i++) {
             assertEquals(0.0, sparse.distance(i, i));
@@ -191,12 +191,12 @@ class MinimumSpanningTreeTest {
                 RoadNode a = nodes.get(i), b = nodes.get(j);
                 double forward = solver.solveReachingAll(a.x(), a.z(), new int[]{b.x()}, new int[]{b.z()}).at(b.x(), b.z());
                 double reverse = solver.solveReachingAll(b.x(), b.z(), new int[]{a.x()}, new int[]{a.z()}).at(a.x(), a.z());
-                hasAsymmetry |= forward > reverse;
+                hasSymmetricDirections |= forward == reverse;
                 assertEquals(Math.min(forward, reverse), sparse.distance(i, j));
                 checked++;
             }
         }
-        assertTrue(hasAsymmetry, "至少一条边只测正向会变重");
+        assertTrue(hasSymmetricDirections, "平方坡罚的对称边权正反向应一致");
         assertEquals(6, checked);
         TopologyPlan expected = MinimumSpanningTree.solve(dense);
         TopologyPlan actual = new RoadPipeline(metric).planTopologyWithin(nodes, radius, allowed);

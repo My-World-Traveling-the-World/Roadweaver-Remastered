@@ -21,17 +21,14 @@ import java.util.Optional;
  * <pre>
  *   minimize    Σ_i  cost(i, y_i)                       每站放 y 的代价（挖填方）
  *   subject to  |y_{i+1} − y_i| ≤ maxStep                相邻站坡度上限
+ *               |y_{i+2} − y_i| ≤ maxStepPerTwo         启用时的隔站坡度上限
  *               lo_i ≤ y_i ≤ hi_i                       允许高度窗口
  *               y_i = pin_i （若该站被钉住）             桥面/隧道/接缝锁定
  * </pre>
  *
- * <p>这是标准的<b>最短路径 DAG 问题</b>：站是时间维、高度是状态维、坡度是转移约束。
- * 用单调队列把转移从 {@code O(H·d)} 降到 {@code O(H)}，整体
- * 一次遍历就得到<b>全局最优</b>，而不是「每道 pass 局部最优」。</p>
- *
- * <p>二阶状态为(站、高度、前一高差)，D=2N+1。2026-11-21利用可行前驱
- * 必为前缀/后缀这一性质，将高差两两枚举的O(n·H·D²)降为O(n·H·D)；
- * 同价父节点和完整回溯顺序保持旧契约。</p>
+ * <p>这是分层有向无环图上的最短路问题。一阶状态为站和高度，
+ * 单调队列将每站转移降为 {@code O(H)}。启用隔站约束时，状态还包含前一高差，
+ * 使用可行前驱的前缀或后缀最小值，将高差两两枚举降为每站 {@code O(H·D)}。</p>
  *
  * <h2>为什么它比 15 道 pass 更可维护</h2>
  * <ul>
@@ -46,8 +43,7 @@ import java.util.Optional;
  * {@code D=2N+1} 是高差状态数。二阶状态是(站i、高度y、高差d)，
  * 每个前一高度用前缀/后缀最小值一次求出所有后继；不再两两枚举高差。</p>
  *
- * <p>本行在 2026-11-15 复核时更正：原来只写 {@code O(n · H)}，与本文件
- * 顶部的「时效性更正」及方法级说明自相矛盾。一阶约束下才退化为 {@code O(n · H)}。</p>
+ * <p>仅使用一阶约束时，复杂度为 {@code O(n · H)}。</p>
  *
  * <h2>★ 本类不做的事（刻意划清）</h2>
  * <ul>
@@ -187,7 +183,7 @@ public final class ProfileDpSolver {
 
         int[] deque = new int[width];
         for (int i = 1; i < n; i++) {
-            net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
+            net.shiroha233.roadweaver.runtime.ThreadPoolManager.throttleSearch();
             java.util.Arrays.fill(cur, INF);
             // 单调队列：在滑动窗口 [k-maxStep, k+maxStep] 上维护 prev 的最小值
             int head = 0;
@@ -301,7 +297,7 @@ public final class ProfileDpSolver {
         }
 
         for (int i = 1; i < n; i++) {
-            net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
+            net.shiroha233.roadweaver.runtime.ThreadPoolManager.throttleSearch();
             java.util.Arrays.fill(cur, INF);
             parent[i] = new ProfileParentRow((p.lo()[i] - minH) * dCount,
                     (p.hi()[i] - p.lo()[i] + 1) * dCount, dCount);

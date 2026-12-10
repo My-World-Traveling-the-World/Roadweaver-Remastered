@@ -2,8 +2,6 @@
 package net.shiroha233.roadweaver.pathfinding.terrain.region;
 
 import net.minecraft.resources.ResourceLocation;
-import net.shiroha233.roadweaver.map.tile.core.MapTileRect;
-import net.shiroha233.roadweaver.map.tile.core.MapTileScheme;
 
 /**
  * 区域级粗采样边界。
@@ -53,10 +51,6 @@ public record CoarseRegionBounds(ResourceLocation dimensionId,
 
     public long sampleCount() {
         return (long) width * (long) height;
-    }
-
-    public MapTileRect tileRect(int zoom) {
-        return MapTileScheme.tileRectForBlockRect(zoom, minX, minZ, maxX, maxZ);
     }
 
     int indexOfNearest(int x, int z) {

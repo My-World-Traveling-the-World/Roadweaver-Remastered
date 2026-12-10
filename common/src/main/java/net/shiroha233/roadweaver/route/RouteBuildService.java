@@ -55,7 +55,7 @@ public final class RouteBuildService {
      *
      * <p>幂等：同一条路线重复提交不会产生重复连接（按 {@code PlannedPathKey} 去重）。</p>
      *
-     * <h2>★ 审计 P1-6：非主世界直接拒绝</h2>
+     * <h2>非主世界直接拒绝</h2>
      * {@code RoadGenerationService.generateTaskInternal} 开头就检查
      * {@code Level.OVERWORLD.equals(level.dimension())}，非主世界一律返回失败。
      * 而 {@code RouteEditorSession.resolveServerLevel} 在下界/末地也能拿到 level
@@ -105,7 +105,7 @@ public final class RouteBuildService {
 
         LOGGER.info("手绘路线已提交施工 route={} 分段={} 新增连接={}", route.id(), plan.size(), added);
 
-        // ★ 2026-09-25 修 R-2：**每次提交都重新武装预加载**。
+        // **每次提交都重新武装预加载**。
         //
         // 背景：`reopenForEdit()` 只把状态改回 DRAFT，**UUID 不变**。
         // 玩家「施工 → 重新编辑 → 改路线 → 再提交」时，预加载去重标记
@@ -116,12 +116,12 @@ public final class RouteBuildService {
         RouteChunkPreloader.forgetPending(level, route.id());
         RouteChunkPreloader.forgetPreloaded(level, route.id());
 
-        // ★ 0.8.400：**同时登记 tick 兜底**（关键修复）。
+        // **同时登记 tick 兜底**（关键修复）。
         //
         // 原先预加载只依赖 RoadGenerationService 里那条 4 跳异步链
         // （worker → 主线程取 routeFor → snap future → whenComplete），
         // 而最后一跳会在 epoch 失效时**静默丢弃**整个动作。
-        // 真机取证（2026-09-26）：路建好了，但全日志 0 条「手绘路线预加载开始」
+        // 真机取证：路建好了，但全日志 0 条「手绘路线预加载开始」
         // ⇒ 区块强制加载一次都没跑，玩家走过去仍是空地。
         //
         // 现在提交即登记意图；由 RouteChunkPreloader.drainPending（服务端 tick 驱动）
@@ -132,7 +132,7 @@ public final class RouteBuildService {
         // ★ UX-11：同时清掉中止标志 —— 否则重新提交的路线一上来就被中止。
         RoutePreloadStatus.clearStop(level, route.id());
 
-        // ★ 2026-09-26 修 I-10：原先这里还调 `forgetWaitFor`（清「等待轮数」）——
+        // 原先这里还调 `forgetWaitFor`（清「等待轮数」）——
         //   但那套机制在 0.8.395 改用连接状态机判据后已成死代码，已整体删除。
 
         return added;
@@ -175,52 +175,11 @@ public final class RouteBuildService {
         }
         return queued;
     }
-    /**
-     * 预置平滑路径到 {@code PlannedPathCache}，使 {@code Road.generateRoad}
-     * 命中缓存、走 {@code calculateFromPlannedPath}（不跑 A*）。
-     *
-     * <h2>★ 为什么要循环注册多个 step 版本</h2>
-     * {@code PlannedPathCache} 的命中依赖**指纹匹配**，而指纹里包含
-     * {@code config.effectivePathGridStep()}（见 {@code PlannedPathFingerprintService} 行 48）。
-     *
-     * <p>问题是 {@code RoadGenerationService.generateTaskInternal} 在**精度重试**路径下会
-     * 改写这一个字段：</p>
-     * <pre>
-     *   genCfg.pathfinding().setPathGridStep(precisionStep);   // 重试时 step 可能不是默认值
-     * </pre>
-     *
-     * <p>如果只按默认 step 注册，重试时指纹就对不上 —— 缓存未命中，
-     * 管线**静默退回 A\* 搜索**，玩家画的线被算法路径悄悄替换掉。
-     * 这是最难发现的一类 bug（不报错、结果看起来"也能建成路"）。</p>
-     *
-     * <p>所以按「默认 step + 常见重试 step（1、2）」各注册一份。
-     * 同一连接只是多几个缓存条目，开销可忽略，换来的是任何 step 下都能命中。
-     * 这沿用了工程既有做法（{@code RoadPlanningService.rebindGeneratedRouteForRetry}
-     * 也是用 {@code withPathGridStep(...)} 造匹配 config 再注册）。</p>
-     */
+    /** 规划视图使用当前配置缓存，实际施工直接读取登记表内已接纳的手绘中心线。 */
     private static void primePlannedPaths(ServerLevel level, InjectionPlan plan) {
-        try {
-            var mode = net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions
-                    .forLevel(level).effectiveMode();
-            var base = net.shiroha233.roadweaver.config.ConfigService.get().pathfindingCost();
-            if (base == null) {
-                LOGGER.warn("无法取得 pathfinding 配置，跳过路径预置（将以 A* 搜索生成）");
-                return;
-            }
-            // 默认 step + 重试可能用到的 step，全部注册，保证任何精度下都命中
-            java.util.LinkedHashSet<Integer> steps = new java.util.LinkedHashSet<>();
-            steps.add(base.effectivePathGridStep());
-            steps.add(1);
-            steps.add(2);
-            for (int step : steps) {
-                var cfg = base.withPathGridStep(step);
-                RouteInjector.primeCache(level, plan, mode, cfg);
-            }
-            LOGGER.info("手绘路径已预置 steps={} 分段={}", steps, plan.size());
-        } catch (Throwable t) {
-            // 预置失败不致命：管线会退回 A* 搜索（路仍然会建，只是不完全按玩家画的）
-            LOGGER.warn("预置手绘路径失败，将退回 A* 搜索", t);
-        }
+        var mode = net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions.forLevel(level).effectiveMode();
+        var config = net.shiroha233.roadweaver.config.ConfigService.get().pathfindingCost();
+        RouteInjector.primeCache(level, plan, mode, config);
     }
 
     /**
@@ -231,12 +190,25 @@ public final class RouteBuildService {
      */
     public static RouteSmoother.HeightProvider groundProvider(ServerLevel level,
                                                               TerrainSamplingCache cache) {
+        var heights = new java.util.HashMap<Long, Integer>();
+        AccurateHeightSampler sampler;
+        try {
+            sampler = cache.getAccurateSampler(level);
+        } catch (Throwable failure) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
+            return (x, z) -> level.getSeaLevel();
+        }
         return (x, z) -> {
+            long key = ((long) x << 32) | (z & 0xffffffffL);
+            Integer known = heights.get(key);
+            if (known != null) return known;
             try {
-                AccurateHeightSampler sampler = cache.getAccurateSampler(level);
-                return sampler.surfaceHeight(x, z) + 1;
+                int height = sampler.surfaceHeight(x, z) + 1;
+                heights.put(key, height);
+                return height;
             } catch (Throwable t) {
-                return 63;
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
+                return level.getSeaLevel();
             }
         };
     }
@@ -280,7 +252,7 @@ public final class RouteBuildService {
     }
 
     /**
-     * 重进世界时**从持久化数据重建登记表**（★ 审计 R3-P1-4 的核心修复）。
+     * 重进世界时**从持久化数据重建登记表**。
      *
      * <h2>要解决什么问题</h2>
      * 这是本轮审计里唯一的**架构级**缺陷：玩家意图与路径**分居两处、
@@ -343,6 +315,7 @@ public final class RouteBuildService {
                     }
                 }
             } catch (RuntimeException invalid) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(invalid);
                 submissionsByRoute.remove(routeId);
                 LOGGER.warn("重建手绘路线的接纳清单失败，保留原记录 route={}", routeId, invalid);
             }
@@ -375,6 +348,7 @@ public final class RouteBuildService {
                         try {
                             total += restoreSubmission(level, routeId, edited, submission, existingEdges, heightProvider);
                         } catch (RuntimeException invalid) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(invalid);
                             LOGGER.warn("重建手绘路线的单批接纳记录失败，继续恢复其余批次 route={} batch={}",
                                     routeId, batch, invalid);
                         }
@@ -386,6 +360,7 @@ public final class RouteBuildService {
                     RouteChunkPreloader.enqueuePending(level, routeId);
                 }
             } catch (Throwable t) {
+                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
                 LOGGER.warn("重建手绘路线登记失败 route={}", routeId, t);
             }
         }

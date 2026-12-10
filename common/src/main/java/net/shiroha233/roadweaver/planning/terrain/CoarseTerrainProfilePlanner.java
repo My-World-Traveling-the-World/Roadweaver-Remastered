@@ -24,12 +24,7 @@ final class CoarseTerrainProfilePlanner {
                                                            PathTerrainField terrain,
                                                            PathfindingCostConfig config,
                                                            StreamsReflowingCompat.SamplingSession streams) {
-        return applyCoarseTerrainModes(path, terrain, config, streams, false);
-    }
-
-    static CoarseProfile applyCoarseTerrainModes(List<BlockPos> path, PathTerrainField terrain,
-            PathfindingCostConfig config, StreamsReflowingCompat.SamplingSession streams, boolean acceptedSurfaceWindow) {
-        return applyCoarseTerrainModes(path, terrain, config, streams, 0, acceptedSurfaceWindow ? path.size() : 0);
+        return applyCoarseTerrainModes(path, terrain, config, streams, 0, 0, false);
     }
 
     static CoarseProfile applyCoarseTerrainModes(List<BlockPos> path, PathTerrainField terrain,
@@ -73,8 +68,8 @@ final class CoarseTerrainProfilePlanner {
                 var river = streams == null || !streams.isAvailable() ? null
                         : streams.sample(point.getX(), point.getZ());
                 if (river != null && river.isConfirmedChannel()) {
-                    waterTop[i] = river.waterSurfaceY();
-                    depth[i] = Math.max(1, waterTop[i] - river.bedY() + 1);
+                    waterTop[i] = river.waterSurfaceY() + 1;
+                    depth[i] = Math.max(1, river.depth());
                 } else if (sample.columnWater()) {
                     depth[i] = Math.max(1, sample.waterDepth());
                     waterTop[i] = sample.oceanFloor() + depth[i];
@@ -137,11 +132,16 @@ final class CoarseTerrainProfilePlanner {
                         changed, size, config.effectivePathGridStep());
             }
             // 初筛看坡限和挖填窗口；精修仍以真实结构入口、占地与地形为准。
+            var rules = new CoarseRouteSketch.Rules(
+                    new CoarseRouteSketch.GroundRules(planning.surfaceCutMaxBlocks(),
+                            planning.surfaceFillMaxBlocks(), planning.mountainOverburdenBlocks(),
+                            planning.dryDepressionBridgeDepth()),
+                    new CoarseRouteSketch.GradeRules(draftGrade, byArc, stationAllowances),
+                    new CoarseRouteSketch.CrossingRules(planning.shortCrossingMaxWidthBlocks(),
+                            appearance.culvertEnabled() ? appearance.culvertMaxStations() : 0,
+                            appearance.culvertMaxWaterDepth(), Math.max(1, cfg.bridgeDeckClearance())));
             var sketch = CoarseRouteSketch.build(path, sampledTerrain, tunnelAwareProfile, waterTop, depth,
-                    planning.surfaceCutMaxBlocks(), planning.surfaceFillMaxBlocks(),
-                    planning.mountainOverburdenBlocks(), draftGrade, planning.shortCrossingMaxWidthBlocks(),
-                    appearance.culvertEnabled() ? appearance.culvertMaxStations() : 0, appearance.culvertMaxWaterDepth(),
-                    planning.dryDepressionBridgeDepth(), byArc, stationAllowances);
+                    rules);
             return new CoarseProfile(path, List.copyOf(result), changed > 0, hasWater, sketch);
         } catch (RuntimeException failure) {
             net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);

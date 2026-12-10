@@ -23,6 +23,10 @@ public final class RoadJUnitRegressionSuite {
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.route.RouteStorageQueueTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.DensityGraphReflectionTest"),
                                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.validation.FinalRoadHeightRepairTest"),
+                                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.validation.PhysicalSpanContinuityTest"),
+                                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.persistence.chunk.RoadDependencyTransactionTest"),
+                                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.RoadDependencyReplannerTest"),
+                                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.persistence.files.CoarseTerrainTileCodecTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.search.StructureVerificationServiceTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.structures.CorridorSnapshotQueueTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.PlanningCancellationTest"),
@@ -31,6 +35,7 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.persistence.files.StructureStateCompatibilityTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.InitialRouteWavesTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.InitialTaskSubmissionsTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.InitialRouteBatchReplayTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ComponentConnectorTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.planning.ConnectionTopologyReconcilerTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.ConstructionRepairFinalizerTest"),
@@ -42,6 +47,7 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.GenerationFailurePropagationTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.generation.RuntimeSlotAccountingTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLSessionValidationTest"),
+                        DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.SpanExtractionCacheTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathfinding.sampling.opencl.OpenCLKernelAssemblyTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.client.map.MapSnapshotBoundaryTest"),
                         DiscoverySelectors.selectClass("net.shiroha233.roadweaver.compat.StreamsPrewarmWaitTest"),
@@ -197,8 +203,6 @@ public final class RoadJUnitRegressionSuite {
                                 "net.shiroha233.roadweaver.pathlogic.structures.CorridorGeometryTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathlogic.structures.PredictedStartIdentityTest"),
-                        DiscoverySelectors.selectClass(
-                                "net.shiroha233.roadweaver.pathlogic.grade.CulvertGeometryTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathlogic.profile.SpanWritebackTest"),
                         DiscoverySelectors.selectClass(
@@ -368,6 +372,8 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.terrain.CoarseSurfacePreferenceTest"),
                         DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.planning.terrain.CoarseRouteSketchRulesTest"),
+                        DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.terrain.CoarseRouteHandoffTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.planning.terrain.PinnedApproachTest"),
@@ -531,10 +537,7 @@ public final class RoadJUnitRegressionSuite {
                         // 0.9.061：盘山路专用度量（发卡弯 / 半径 / 腿长 / 坡度分位 / 斜着硬爬长度）
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathlogic.metrics.SwitchbackMetricsTest"),
-                        // 0.9.062：①长度界策略感知（steep→2.6 / 缓地形 1.6）+ ②坡罚按长度收
-                        //        + ③默认档 loose + ④findLocalRoute 返回 null 时保留原候选
-                        DiscoverySelectors.selectClass(
-                                "net.shiroha233.roadweaver.planning.terrain.SteepLengthCapTest"),
+                        // 默认坡限档位与局部修复空结果的候选保留。
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.core.constants.GradeCapDefaultLooseTest"),
                         DiscoverySelectors.selectClass(
@@ -679,12 +682,11 @@ public final class RoadJUnitRegressionSuite {
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.grade.RoadbedHeightRecoveryTest"))
                 .build();
         SummaryGeneratingListener summary = new SummaryGeneratingListener();
-        // 独立列出跳过用例，架构守卫被跳过时判定整套验证失败。
+        // 独立列出跳过用例；跳过或中止任一回归均判定整套验证失败。
         List<String> skipped = new ArrayList<>();
         TestExecutionListener skipCollector = new TestExecutionListener() {
             @Override
             public void executionSkipped(TestIdentifier id, String reason) {
-                if (!id.isTest()) return;
                 String cls = id.getSource()
                         .map(src -> src.toString())
                         .orElse(id.getDisplayName());
@@ -700,22 +702,16 @@ public final class RoadJUnitRegressionSuite {
         }
         long succeeded = summary.getSummary().getTestsSucceededCount();
         long failed = summary.getSummary().getTestsFailedCount();
-        long aborted = summary.getSummary().getTestsAbortedCount();
+        long aborted = summary.getSummary().getTestsAbortedCount()
+                + summary.getSummary().getContainersAbortedCount();
+        long skippedCount = summary.getSummary().getTestsSkippedCount()
+                + summary.getSummary().getContainersSkippedCount();
+        if (aborted > 0 || skippedCount > 0) {
+            throw new AssertionError("回归存在未执行用例 aborted=" + aborted + " skipped=" + skipped);
+        }
         System.out.println("RoadJUnitRegressionSuite: PASS tests=" + succeeded
-                + " skipped=" + skipped.size()
+                + " skipped=" + skippedCount
                 + " aborted=" + aborted
                 + " failed=" + failed);
-        for (String line : skipped) {
-            System.out.println("  [SKIPPED] " + line);
-        }
-        // 根目录和基线由GuardPreconditionTest核对，这里检查禁用或条件跳过。
-        List<String> skippedGuards = new ArrayList<>();
-        for (String line : skipped) {
-            if (line.contains(".architecture.")) skippedGuards.add(line);
-        }
-        if (!skippedGuards.isEmpty()) {
-            throw new AssertionError("架构守卫被静默跳过（守卫必须永远真跑）：\n  "
-                    + String.join("\n  ", skippedGuards));
-        }
     }
 }

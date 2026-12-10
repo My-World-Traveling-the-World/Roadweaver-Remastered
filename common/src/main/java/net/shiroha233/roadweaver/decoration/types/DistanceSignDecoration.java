@@ -4,9 +4,7 @@ package net.shiroha233.roadweaver.decoration.types;
 import net.shiroha233.roadweaver.decoration.base.OrientedDecoration;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.WorldGenLevel;
 import net.shiroha233.roadweaver.core.model.WoodAssets;
@@ -43,16 +41,8 @@ public class DistanceSignDecoration extends OrientedDecoration implements BiomeW
         BlockPos basePos = this.getPos();
         WorldGenLevel world = this.getWorld();
         BlockPos signPos = basePos.above(2).relative(props.offsetDirection.getOpposite());
-        for (BlockPos pos : new BlockPos[]{basePos, basePos.above(), basePos.above(2), basePos.above(3),
-                signPos, signPos.above()}) {
-            BlockState current = world.getBlockState(pos);
-            if (!current.canBeReplaced() || !current.getFluidState().isEmpty()) {
-                LOGGER.debug("【路牌位置已有方块】 [ROAD-DECORATION-SITE] pos={} block={} reason=occupied", pos, current);
-                return;
-            }
-        }
-        ensureFoundation(basePos, world);
-
+        if (!canPlaceVolume(basePos, basePos.above(), basePos.above(2), basePos.above(3),
+                signPos, signPos.above()) || !prepareFoundation(wood.planks().defaultBlockState())) return;
         world.setBlock(signPos,
                 wood.hangingSign().defaultBlockState()
                         .setValue(BlockStateProperties.ROTATION_16, rotation)
@@ -85,13 +75,4 @@ public class DistanceSignDecoration extends OrientedDecoration implements BiomeW
         this.wood = assets;
     }
 
-    private void ensureFoundation(BlockPos basePos, WorldGenLevel world) {
-        BlockPos belowPos = basePos.below();
-        BlockState below = world.getBlockState(belowPos);
-        if (!below.isFaceSturdy(world, belowPos, Direction.UP)
-                || below.is(Blocks.WATER)
-                || below.is(Blocks.LAVA)) {
-            world.setBlock(belowPos, wood.planks().defaultBlockState(), 3);
-        }
-    }
 }

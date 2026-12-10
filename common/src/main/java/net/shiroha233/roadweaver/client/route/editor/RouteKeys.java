@@ -69,7 +69,7 @@ public final class RouteKeys {
     /** 开关施工预览。 */
     public static KeyMapping TOGGLE_PREVIEW;
     /**
-     * 开关**编辑 HUD**（★ 用户 2026-09-25 要求）。
+     * 开关**编辑 HUD**。
      *
      * <p>用户原话：「hud 就是改成左侧竖排，按某键才显示，地图里面加个按钮开关」——
      * 左侧竖排会占掉屏幕左边一块，所以必须能收起来。</p>
@@ -94,7 +94,7 @@ public final class RouteKeys {
      */
     public static KeyMapping ABORT_PRELOAD;
 
-    // ★ 任务 A（2026-09-26 修订）：原「端点标记开关」按键（默认 M）**已删除**。
+    // 原「端点标记开关」按键（默认 M）**已删除**。
     //   用户明确：「这里下方不是有一排按钮么加个格外的按钮就行，**不用绑定键盘了**」
     //   ⇒ 入口只做在地图底部 Dock 的独立按钮上（MapDockAction.TOGGLE_MARKERS），
     //     状态仍存 ClientConfig.mapEndpointMarkersEnabled（默认关）。
@@ -118,7 +118,7 @@ public final class RouteKeys {
     public static KeyMapping SPEED_BOOST;
 
     /**
-     * 「编辑修饰符」（★ 审计 R3-P3-5：现在是**可绑定**的 KeyMapping）。
+     * 「编辑修饰符」。
      *
      * <h2>为什么从硬编码改成绑定</h2>
      * 用户明确要求「修饰键一样可以自定义」（{@link #SPEED_BOOST} 已落实），
@@ -177,7 +177,7 @@ public final class RouteKeys {
                 InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_Z, CATEGORY);
         OPEN_HEIGHT = new KeyMapping("key.roadweaver.route.open_height",
                 InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_Y, CATEGORY);
-        // ★ 审计 R3-P1-1：确认施工默认 **B**（不是 F）。
+        // 确认施工默认 **B**（不是 F）。
         //
         // F 与**原版 key.swapOffhand（换副手）同键** —— 已用 javap 核对
         // 1.21.1 的 Options 字节码：`key.swapOffhand` 默认键码 70 = GLFW_KEY_F。
@@ -189,15 +189,15 @@ public final class RouteKeys {
                 InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_B, CATEGORY);
         TOGGLE_PREVIEW = new KeyMapping("key.roadweaver.route.toggle_preview",
                 InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_P, CATEGORY);
-        // ★ 2026-09-25：HUD 开关。左侧竖排会挡屏幕左边，所以做成可收起。
+        // HUD 开关。左侧竖排会挡屏幕左边，所以做成可收起。
         // K 未被本功能占用，且不与原版默认键冲突。
         TOGGLE_HUD = new KeyMapping("key.roadweaver.route.toggle_hud",
                 InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, CATEGORY);
-        // ★ UX-11（2026-09-25）：中止预加载。U 未被占用，且不与原版默认键冲突。
+        // 中止预加载。U 未被占用，且不与原版默认键冲突。
         // 触发要求按住编辑修饰符（默认 Ctrl）—— 见 RouteWorldEditor.tick。
         ABORT_PRELOAD = new KeyMapping("key.roadweaver.route.abort_preload",
                 InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_U, CATEGORY);
-        // ★ 任务 A（2026-09-26 修订）：原 TOGGLE_MAP_MARKERS（默认 M）已删除 ——
+        // 原 TOGGLE_MAP_MARKERS（默认 M）已删除 ——
         //   改为地图底部 Dock 按钮，不占键盘绑定（用户明确要求）。
         // 加速键：默认左 Shift，但独立于原版潜行 —— 玩家可单独改
         SPEED_BOOST = new KeyMapping("key.roadweaver.route.speed_boost",
@@ -244,7 +244,7 @@ public final class RouteKeys {
      * 与走路/快捷栏产生意外交互。加一层 Ctrl 闸后，
      * 编辑模式下的地图与世界都还是「正常的那张地图/那个世界」。</p>
      *
-     * <p><b>★ 现在是可绑定 KeyMapping（审计 R3-P3-5）</b>：默认左 Ctrl，
+     * <p><b>★ 现在是可绑定 KeyMapping</b>：默认左 Ctrl，
      * 玩家可在「选项 → 按键」里改。原先硬编码 GLFW 键的做法违背了
      * 「修饰键一样可以自定义」的既定要求，且 Ctrl 与原版疾跑同键、</p>
      */

@@ -22,17 +22,17 @@ public final class BridgeConfig implements SubConfig {
     private int rampSegments = RoadConstants.DEFAULT_BRIDGE_RAMP_SEGMENTS;
     private int minWaterDepth = RoadConstants.DEFAULT_BRIDGE_MIN_WATER_DEPTH;
     private int mergeGap = RoadConstants.DEFAULT_BRIDGE_MERGE_GAP;
-    /** 0.9.029 / R-03：跨路并行桥共享半径（格）。0 = 关闭；默认 24。 */
+    /** 跨路并行桥共享半径（格）。0 = 关闭；默认 24。 */
     private int shareRadius = 24;
     /**
-     * 0.9.005：桥面**上方**保底强行净空的高度（格）。0 = 跟随隧道净空
+     * 桥面**上方**保底强行净空的高度（格）。0 = 跟随隧道净空
      * （{@code roadAppearance.tunnelClearHeight}，默认 5）。范围 0~16。
      *
      * <p>只清 [桥面, 桥面 + 高度) 这一竖向带，**绝不向下挖**：桥面以下的路基、河床、
      * 桥墩支撑都不动，所以不会把地形挖成峡谷。</p>
      */
     private int clearHeight = 0;
-    /** 0.9.005：桥面两侧各清几格（横向），默认 2，范围 0~4。同样只清上方净空带，不下挖。 */
+    /** 桥面两侧各清几格（横向），默认 2，范围 0~4。同样只清上方净空带，不下挖。 */
     private int sideClear = 2;
 
     @Override
@@ -108,7 +108,7 @@ public final class BridgeConfig implements SubConfig {
     public void setMinWaterDepth(int v) { this.minWaterDepth = Math.max(RoadConstants.BRIDGE_MIN_WATER_DEPTH_MIN,
             Math.min(RoadConstants.BRIDGE_MIN_WATER_DEPTH_MAX, v)); }
     public int mergeGap() { return mergeGap; }
-    /** 0.9.029 / R-03：跨路并行桥共享半径（格），0 关闭。 */
+    /** 跨路并行桥共享半径（格），0 关闭。 */
     public int shareRadius() { return shareRadius; }
     public void setShareRadius(int v) { this.shareRadius = Math.max(0, Math.min(96, v)); }
     public void setMergeGap(int v) { this.mergeGap = Math.max(RoadConstants.BRIDGE_MERGE_GAP_MIN,

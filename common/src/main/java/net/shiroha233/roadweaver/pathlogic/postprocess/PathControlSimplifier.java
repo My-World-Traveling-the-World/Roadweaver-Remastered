@@ -55,7 +55,7 @@ final class PathControlSimplifier {
         double tolerance = toleranceForStep(gridStep);
         List<BlockPos> result = simplifyPath(nodes, tolerance);
         if (result.size() >= minPoints) return result;
-        // 0.9.019（O-02）：密度下限不满足时，**不再把容差对半砍**。
+        // 密度下限不满足时，**不再把容差对半砍**。
         //
         // 0.9.016 的写法是「收紧容差重试」，后果是把整个修复自我否决掉：一条
         // 22.5° 锯齿路在容差 4 下只剩 2 个控制点（< minPoints），重试到容差 2 又

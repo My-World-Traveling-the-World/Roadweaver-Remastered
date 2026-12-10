@@ -24,7 +24,7 @@ class OpenCLSubmissionGateTest {
             return 1;
         }));
         Thread waiter = new Thread(() -> {
-            try { gate.submit(OpenCLSubmissionPriority.ACCURATE, () -> fail("取消等待者不能占设备")); }
+            try { gate.submit(OpenCLSubmissionPriority.COARSE, () -> fail("取消等待者不能占设备")); }
             catch (Throwable failure) { observed.set(failure); interrupted.set(Thread.currentThread().isInterrupted()); }
         });
         try {
@@ -32,14 +32,14 @@ class OpenCLSubmissionGateTest {
             assertTrue(entered.await(3, TimeUnit.SECONDS));
             waiter.start();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            while (gate.waitingAccurateSubmissions() == 0 && System.nanoTime() < deadline) Thread.yield();
-            assertEquals(1, gate.waitingAccurateSubmissions());
+            while (gate.waitingSubmissions() == 0 && System.nanoTime() < deadline) Thread.yield();
+            assertEquals(1, gate.waitingSubmissions());
             waiter.interrupt();
             waiter.join(3000);
             assertFalse(waiter.isAlive());
             assertInstanceOf(CancellationException.class, observed.get());
             assertTrue(interrupted.get());
-            assertEquals(0, gate.waitingAccurateSubmissions());
+            assertEquals(0, gate.waitingSubmissions());
         } finally {
             release.countDown();
             waiter.interrupt();

@@ -163,7 +163,8 @@ public final class PlanningConfig implements SubConfig {
         if (dynamicPlanStrideChunks > dynamicPlanRadiusChunks) {
             dynamicPlanStrideChunks = dynamicPlanRadiusChunks;
         }
-        dynamicPlanStrideChunks = Math.min(RoadConstants.PLAN_TILE_MAX, dynamicPlanStrideChunks);
+        dynamicPlanStrideChunks = Math.max(RoadConstants.PLAN_TILE_MIN,
+                Math.min(RoadConstants.PLAN_TILE_MAX, dynamicPlanStrideChunks));
         if (terrainSamplingMode == null) terrainSamplingMode = TerrainSamplingMode.COARSE_CORRIDOR;
         localConflictRadiusBlocks = Math.max(16, Math.min(512, localConflictRadiusBlocks));
         structureDetourRadiusStartBlocks = Math.max(16, Math.min(512, structureDetourRadiusStartBlocks));
@@ -173,6 +174,7 @@ public final class PlanningConfig implements SubConfig {
         lakeDetourRadiusMaxBlocks = Math.max(16, Math.min(1024, lakeDetourRadiusMaxBlocks));
         heightTunnelThresholdBlocks = Math.max(2, Math.min(32, heightTunnelThresholdBlocks));
         heightRepairContextBlocks = Math.max(16, Math.min(256, heightRepairContextBlocks));
+        localRepairWindowClusterRadiusBlocks = Math.max(0, localRepairWindowClusterRadiusBlocks);
         if (localRepairWindowClusterRadiusBlocks > 0) {
             localRepairWindowClusterRadiusBlocks = Math.max(8,
                     Math.min(128, localRepairWindowClusterRadiusBlocks));

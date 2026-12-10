@@ -20,6 +20,7 @@ import net.shiroha233.roadweaver.compat.StreamsSamplingFixture;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccuratePathHeightResolver;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
@@ -47,7 +48,7 @@ final class CoarseSurfacePreferenceTest {
         else System.setProperty("roadweaver.profileSolver", previousProfileMode);
     }
 
-    @Test void defaultLegacyHandsTheFoundCorridorToExactGrading() {
+    @Test void defaultLegacyUsesCoarseTerrainProfileBeforeExactGrading() {
         System.clearProperty("roadweaver.profileSolver");
         var grid = config();
         grid.setPathGridStep(4);
@@ -61,8 +62,9 @@ final class CoarseSurfacePreferenceTest {
                     calls.incrementAndGet();
                     return PathResult.raw(corridor);
                 }, StreamsReflowingCompat.openSession(null));
-        assertEquals(corridor, draft, "粗稿交给旧版精采调坡处理，不能在附加比选中丢掉已有走廊");
-        assertEquals(1, calls.get());
+        assertEquals(List.of(64, 66, 68, 70, 72), draft.stream().map(BlockPos::getY).toList(),
+                "默认模式也应给精采交付粗地形规划的连续参考高程");
+        assertEquals(2, calls.get(), "高差初稿还需一次三维候选比较");
     }
 
     @Test void cliffShelfMovesToSupportedSideAndKeepsBothApproaches() {
@@ -713,7 +715,7 @@ final class CoarseSurfacePreferenceTest {
         assertEquals(CoarseRouteSketch.SHORT_CROSSING, profile.sketch().modes()[4]);
         assertEquals(65, profile.sketch().heights()[4]);
         assertEquals(CoarseRouteSketch.SHORT_CROSSING, profile.sketch().modes()[6]);
-        assertEquals(72, profile.sketch().heights()[6]);
+        assertEquals(73, profile.sketch().heights()[6]);
     }
 
     @Test void autoTerrainCountsOnlyConfirmedRiverChannels() {
@@ -800,7 +802,7 @@ final class CoarseSurfacePreferenceTest {
             assertTrue(station.getY() - gentle.height(station.getX(), 0) < 4);
             assertTrue(Math.abs(station.getY() - found.get(i - 1).getY()) <= 2);
         }
-        var result = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(found, gentle, config, null, true);
+        var result = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(found, gentle, config, null, 0, found.size());
         assertEquals(found, result.stations(), "重新生成模式草图不能抹掉可行的量化窗口");
         assertEquals(0.0, result.sketch().gradeDeficit());
         assertFalse(result.needsTunnel());
@@ -811,13 +813,23 @@ final class CoarseSurfacePreferenceTest {
     @Test void coarseDiagonalGradeUsesTheConfiguredMetricWithoutChangingCrossingWidth() {
         var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 69, 8), new BlockPos(16, 74, 16));
         int[] ground = {64, 69, 74}, dry = new int[3];
-        var byStation = CoarseRouteSketch.build(path, ground, ground, dry, dry, 5, 4, 8, 0.5, 12, 6, 2, 6, false, null);
-        var byArc = CoarseRouteSketch.build(path, ground, ground, dry, dry, 5, 4, 8, 0.5, 12, 6, 2, 6, true, null);
+        var groundRules = new CoarseRouteSketch.GroundRules(5, 4, 8, 6);
+        var byStation = CoarseRouteSketch.build(path, ground, ground, dry, dry,
+                new CoarseRouteSketch.Rules(groundRules,
+                        new CoarseRouteSketch.GradeRules(0.5, false, null),
+                        new CoarseRouteSketch.CrossingRules(12, 6, 2, 2)));
+        var byArc = CoarseRouteSketch.build(path, ground, ground, dry, dry,
+                new CoarseRouteSketch.Rules(groundRules,
+                        new CoarseRouteSketch.GradeRules(0.5, true, null),
+                        new CoarseRouteSketch.CrossingRules(12, 6, 2, 2)));
         assertEquals(2.0, byStation.gradeDeficit(), "十格高差超过十六站只能爬八格的预算");
         assertEquals(0.0, byArc.gradeDeficit(), "显式按弧长时允许斜向实际长度");
         int[] water = {0, 65, 0}, depth = {0, 1, 0};
         for (boolean arc : new boolean[]{true, false}) {
-            var sketch = CoarseRouteSketch.build(path, ground, ground, water, depth, 5, 4, 8, 0.5, 12, 9, 2, 6, arc, null);
+            var rules = new CoarseRouteSketch.Rules(groundRules,
+                    new CoarseRouteSketch.GradeRules(0.5, arc, null),
+                    new CoarseRouteSketch.CrossingRules(12, 9, 2, 2));
+            var sketch = CoarseRouteSketch.build(path, ground, ground, water, depth, rules);
             assertEquals(CoarseRouteSketch.SHORT_CROSSING, sketch.modes()[1],
                     "水段实际宽度超过九格，坡度口径不能把它误判成涵洞");
         }
@@ -996,10 +1008,12 @@ final class CoarseSurfacePreferenceTest {
             int[] ground = path.stream().mapToInt(p -> p.getX() >= 28 && p.getX() < 36 ? 10 : 100).toArray();
             int[] wet = ground.clone(), depth = new int[path.size()];
             for (int i = 0; i < depth.length; i++) if (ground[i] == 10) { wet[i] = 52; depth[i] = 42; }
-            var drySketch = CoarseRouteSketch.build(path, ground, ground, new int[path.size()], new int[depth.length],
-                    5, 4, 8, 0.5, 12, 6, 2, 6, false, null);
-            var wetSketch = CoarseRouteSketch.build(path, ground, ground, wet, depth,
-                    5, 4, 8, 0.5, 12, 6, 2, 6, false, null);
+            var rules = new CoarseRouteSketch.Rules(new CoarseRouteSketch.GroundRules(5, 4, 8, 6),
+                    new CoarseRouteSketch.GradeRules(0.5, false, null),
+                    new CoarseRouteSketch.CrossingRules(12, 6, 2, 2));
+            var drySketch = CoarseRouteSketch.build(path, ground, ground,
+                    new int[path.size()], new int[depth.length], rules);
+            var wetSketch = CoarseRouteSketch.build(path, ground, ground, wet, depth, rules);
             int at = 32 / step;
             assertEquals(CoarseRouteSketch.SHORT_CROSSING, drySketch.modes()[at]);
             assertEquals(CoarseRouteSketch.SHORT_CROSSING, wetSketch.modes()[at]);

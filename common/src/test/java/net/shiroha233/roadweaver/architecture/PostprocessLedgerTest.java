@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -77,8 +76,8 @@ public final class PostprocessLedgerTest {
 
     @Test
     void 台账必须与代码同步() throws IOException {
-        Assumptions.assumeTrue(srcRoot != null && Files.isRegularFile(ledger),
-                "找不到源码根或 S5 台账，跳过");
+        org.junit.jupiter.api.Assertions.assertTrue(srcRoot != null && Files.isRegularFile(ledger),
+                "未找到源码根或后处理台账，无法执行守卫");
 
         String text = Files.readString(ledger, StandardCharsets.UTF_8);
         int from = text.indexOf("<!-- S5:BEGIN -->");

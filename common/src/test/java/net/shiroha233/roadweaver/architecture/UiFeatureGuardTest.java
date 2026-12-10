@@ -13,7 +13,6 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -90,7 +89,7 @@ public final class UiFeatureGuardTest {
 
     @Test
     void dock动作一个都不能少() throws IOException {
-        Assumptions.assumeTrue(srcRoot != null, "找不到源码根，跳过");
+        org.junit.jupiter.api.Assertions.assertTrue(srcRoot != null, "未找到源码根，无法执行守卫");
         String src = read("client/map/render/MapDockAction.java");
         Set<String> actual = new LinkedHashSet<>();
         Matcher m = ENUM_CONSTANT.matcher(src);
@@ -114,7 +113,7 @@ public final class UiFeatureGuardTest {
 
     @Test
     void 每个dock动作都必须有分派分支() throws IOException {
-        Assumptions.assumeTrue(srcRoot != null, "跳过");
+        org.junit.jupiter.api.Assertions.assertTrue(srcRoot != null, "未找到源码根，无法执行守卫");
         String src = read("client/map/RoadMapScreen.java");
 
         int start = src.indexOf("switch (action) {");
@@ -151,7 +150,7 @@ public final class UiFeatureGuardTest {
 
     @Test
     void 手绘路线键位一个都不能少() throws IOException {
-        Assumptions.assumeTrue(srcRoot != null, "跳过");
+        org.junit.jupiter.api.Assertions.assertTrue(srcRoot != null, "未找到源码根，无法执行守卫");
         String src = read("client/route/editor/RouteKeys.java");
         Set<String> actual = new LinkedHashSet<>();
         Matcher m = Pattern.compile("new KeyMapping\\(\"([^\"]+)\"").matcher(src);
@@ -171,7 +170,7 @@ public final class UiFeatureGuardTest {
 
     @Test
     void 所有UI文案在中英文里都要有() throws IOException {
-        Assumptions.assumeTrue(srcRoot != null, "跳过");
+        org.junit.jupiter.api.Assertions.assertTrue(srcRoot != null, "未找到源码根，无法执行守卫");
 
         Set<String> en = langKeys("assets/roadweaver/lang/en_us.json");
         Set<String> zh = langKeys("assets/roadweaver/lang/zh_cn.json");
@@ -211,7 +210,7 @@ public final class UiFeatureGuardTest {
     /** 核对实际功能入口，文件移动或减少不会改变功能保全判定。 */
     @Test
     void 界面功能入口仍然存在() {
-        Assumptions.assumeTrue(srcRoot != null, "找不到源码根");
+        org.junit.jupiter.api.Assertions.assertTrue(srcRoot != null, "找不到源码根");
         for (String entry : List.of("client/map/RoadMapScreen.java",
                 "client/route/editor/RouteEditorSession.java",
                 "client/config/StructureSelectionScreen.java",
@@ -222,7 +221,7 @@ public final class UiFeatureGuardTest {
     }
     @Test
     void 配置界面必须仍然可达() throws IOException {
-        Assumptions.assumeTrue(srcRoot != null, "跳过");
+        org.junit.jupiter.api.Assertions.assertTrue(srcRoot != null, "未找到源码根，无法执行守卫");
         // CONFIG 按钮 → ConfigScreenFactory（common 侧接口）→ fabric 侧实现
         Path iface = srcRoot.resolve("client/ConfigScreenFactory.java");
         assertTrue(Files.isRegularFile(iface), "common 侧缺 ConfigScreenFactory 接口");

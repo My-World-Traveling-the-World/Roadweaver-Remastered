@@ -6,7 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 
-// 2026-11-15：key / horizontalDistanceSquared 已随 Bounds 搬到 Bounds.java，
+// key / horizontalDistanceSquared 已随 Bounds 搬到 Bounds.java，
 // 这里用静态导入保持原有调用点不变（同包跨文件不能直接用简单名）。
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -33,7 +33,7 @@ public final class AccurateGradeRepairPlanner {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
 
     /**
-     * 0.9.069（D-11a）：上一趟 searchLocalRoute 是否因**预算耗尽**（open 非空但状态数/墙钟
+     * 上一趟 searchLocalRoute 是否因**预算耗尽**（open 非空但状态数/墙钟
      * 到上限）退出，而不是 open 空（真无解）。ThreadLocal：搜索都在同一线程内同步完成。
      * 用于闸门区分「陆路真不通」与「陆路没搜完」——后者绝不能 fail-open 去架桥。
      */
@@ -67,7 +67,7 @@ public final class AccurateGradeRepairPlanner {
     /** 精确建筑修复有局部预算，避免一栋建筑拖住整路。 */
     static final int MAX_EXACT_BUILDING_EXPANDED_STATES = 24_000;
     /**
-     * 0.9.001：单个局部修坡窗口 A* 的墙钟预算兜底值（20 秒）。
+     * 单个局部修坡窗口 A* 的墙钟预算兜底值（20 秒）。
      *
      * <p>写法与同包的 {@code MountainSwitchbackPlanner.MAX_SEARCH_NANOS} /
      * {@code LOCAL_MAX_SEARCH_NANOS} 一致：只用一个纳秒 long 常量。正常取值由
@@ -120,7 +120,7 @@ public final class AccurateGradeRepairPlanner {
         List<BlockPos> working = new ArrayList<>(accuratePath);
         int repaired = 0;
         while (repaired < MAX_LOCAL_REPAIRS) {
-            // 收集互不重叠的有界高差窗口，各窗可独立按步长1并行修复。
+            // 收集互不重叠的有界高差窗口，各窗使用两格采样步长并行修复。
 
             List<Violation> batch = new ArrayList<>();
             int cursor = 0;
@@ -206,7 +206,7 @@ public final class AccurateGradeRepairPlanner {
         try {
             // 纯纵向修复优先：XZ 不动，只把窗口剖面换成最优坡度剖面（分层 DAG 最短路）。
             // 毫秒级，覆盖绝大多数坡度违反；只有它不成立时才升级到改 XZ 的 2D A*。
-            // 0.9.062（④）：局部搜索返回 null 时不许把已经算出来的候选盖掉（旧代码直接赋 null，
+            // 局部搜索返回 null 时不许把已经算出来的候选盖掉（旧代码直接赋 null，
             // 于是 solveGradeProfileWindow 的成果被吞，整窗失败时日志里也没有任何证据）。
             List<BlockPos> candidate = solveGradeProfileWindow(original, sampler);
             if (!RepairAcceptance.isAccepted(original, candidate)) {
@@ -216,7 +216,7 @@ public final class AccurateGradeRepairPlanner {
                                      level, connection)) {
                     searched = LocalRouteSearch.findLocalRoute(original, sampler, fine,
                             new LocalRouteSearch.Window(HEIGHT_ANOMALY_DETOUR_BLOCKS, 2, null, null),
-                            new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, 0, Integer.MIN_VALUE, false, 0, -1),
+                            new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), Integer.MIN_VALUE, false, 0, -1),
                             null);
                 }
                 candidate = keepCandidateOnNull(candidate, searched,
@@ -229,7 +229,7 @@ public final class AccurateGradeRepairPlanner {
                                      level, connection)) {
                     searched = LocalRouteSearch.findLocalRoute(original, sampler, fine,
                             new LocalRouteSearch.Window(HEIGHT_ANOMALY_DETOUR_BLOCKS, 2, null, null),
-                            new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, 0, level.getMinBuildHeight(), false, 0, -1),
+                            new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), level.getMinBuildHeight(), false, 0, -1),
                             null);
                 }
                 candidate = keepCandidateOnNull(candidate, searched,
@@ -293,7 +293,7 @@ public final class AccurateGradeRepairPlanner {
     }
 
     /**
-     * 0.9.062（④）：{@code -Droadweaver.keepNullCandidate=false}（也认 0/off）时回到 0.9.061 的旧行为
+     * {@code -Droadweaver.keepNullCandidate=false}（也认 0/off）时回到 0.9.061 的旧行为
      * —— 搜索返回什么就赋什么（可能是 {@code null}），不保留原候选、也不打 {@code [REPAIR-NULL]}。
      * 默认开。
      */
@@ -345,7 +345,7 @@ public final class AccurateGradeRepairPlanner {
                 || conflictSegment >= path.size() || level == null
                 || sampler == null || config == null || connection == null) return path;
 
-        // 0.8.316：窗口逐级放大。原实现只按 HEIGHT_ANOMALY_DETOUR_BLOCKS(50) 站试一次，
+        // 窗口逐级放大。原实现只按 HEIGHT_ANOMALY_DETOUR_BLOCKS(50) 站试一次，
         // 较高爬山段可能需要扩大局部改线窗口。
         // ±50 站窗口里确实没有旁路。这里按 50 → heightAnomalyDetourMaxBlocks 逐级重试，
         // 每级先试可打隧道的 3D 旁路、再试纯地表旁路；任何一级通过就返回。
@@ -372,7 +372,7 @@ public final class AccurateGradeRepairPlanner {
                          StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
                 candidate = LocalRouteSearch.findLocalRoute(original, sampler, fine,
                         new LocalRouteSearch.Window(margin, 2, null, conflictCenter),
-                        new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, 0, level.getMinBuildHeight(), false, 0, -1),
+                        new LocalRouteSearch.Constraints(EdgeObstacle.NONE, true, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), level.getMinBuildHeight(), false, 0, -1),
                         null);
             }
             var replaced = RepairAcceptance.isAccepted(original, candidate)
@@ -382,7 +382,7 @@ public final class AccurateGradeRepairPlanner {
                              StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
                     candidate = LocalRouteSearch.findLocalRoute(original, sampler, fine,
                             new LocalRouteSearch.Window(margin, 2, null, conflictCenter),
-                            new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, 0, Integer.MIN_VALUE, false, 0, -1),
+                            new LocalRouteSearch.Constraints(EdgeObstacle.NONE, false, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), Integer.MIN_VALUE, false, 0, -1),
                             null);
                 }
                 if (RepairAcceptance.isAccepted(original, candidate)) {
@@ -634,7 +634,7 @@ public final class AccurateGradeRepairPlanner {
     }
 
     /**
-     * 0.9.054（D-15）：路径的**总竖向爬升**（Σ|ΔY|）。
+     * 路径的**总竖向爬升**（Σ|ΔY|）。
      *
      * <p>陆路闸门原来只比**水平长度**，而生成这条陆路的 A* 代价函数里竖向是
      * {@code rise × 8 + grade² × 90 + tunnelPenalty}。两套口径不同 ⇒ 闸门可以接受

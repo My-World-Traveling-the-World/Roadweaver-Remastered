@@ -11,6 +11,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class NetworkReuseDirectionTest {
     @Test
+    void loweringAnApproachKeepsExistingSpecialStations() {
+        var heights = new java.util.ArrayList<>(List.of(68, 68, 68, 64));
+        var fixed = new boolean[]{true, true, false, true};
+        assertFalse(NetworkReuseMerger.lowerToward(heights, 3, -1, 64, fixed));
+        assertEquals(List.of(68, 68), heights.subList(0, 2));
+        assertEquals(65, heights.get(2));
+    }
+
+    @Test
     void approachReuseBoundariesFollowDeduplicatedStations() {
         var primary = line(false, 0, 1, 2);
         var base = line(false, 0, 3, 4);

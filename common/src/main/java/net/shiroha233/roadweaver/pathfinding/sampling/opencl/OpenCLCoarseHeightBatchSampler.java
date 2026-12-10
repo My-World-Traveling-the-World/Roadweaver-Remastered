@@ -35,7 +35,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
     private static final AtomicBoolean KERNEL_LOGGED = new AtomicBoolean();
     private static final AtomicBoolean DISABLED_FALLBACK_LOGGED = new AtomicBoolean();
     private static final AtomicBoolean RETRYABLE_COMPILE_LOGGED = new AtomicBoolean();
-    /** 0.8.340：单批 scratch 超预算转为 CPU 的日志闸（只详细记一次，避免刷屏）。 */
+    /** 单批 scratch 超预算转为 CPU 的日志闸（只详细记一次，避免刷屏）。 */
     private static final AtomicBoolean BUDGET_DIVERT_LOGGED = new AtomicBoolean();
     private static final Object COARSE_LANE_LOCK = new Object();
     private static final List<OpenCLRuntime> COARSE_LANE_RUNTIMES = new ArrayList<>();
@@ -203,7 +203,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
                                 request.sampleCount(), validation.checkedSamples());
                     }
                     return actual;
-            });
+            }, () -> !cpuFallback[0]);
             if (cpuFallback[0]) return heights;
             if (KERNEL_LOGGED.compareAndSet(false, true)) {
                 long scratchBytes = Math.multiplyExact(
@@ -256,10 +256,10 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         long memory = info.globalMemoryBytes();
         if (memory <= 0L) return 2;
         long fourGiB = 4L * 1024L * 1024L * 1024L;
-        // ★ 0.8.402：修整数截断导致的边界损失。
+        // 修整数截断导致的边界损失。
         //
         // 原实现 `(int) (memory / fourGiB)` 是**向下取整**，导致「刚好 2/3/4 倍」
-        // 的显存被砍掉一档。真机取证（2026-09-27，RTX 4060）：
+        // 的显存被砍掉一档。真机取证：
         //   OpenCL 上报 8188 MiB = 7.996 GiB（比 8 GiB 少 4 MiB，驱动保留）
         //   → 7.996 / 4 = 1.999 → (int) = 1     ← 只剩 1 条 lane
         //   若按四舍五入 → 2 条 lane            ← 并行度直接翻倍
@@ -331,7 +331,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
         long requiredScratchBytes = payload.scratchBytes();
         long budget = coarseScratchBudgetBytes();
         if (budget > 0L && requiredScratchBytes > budget) {
-            // 0.8.340：单批 scratch 超过显存预算时本批走 CPU 兜底（结果完全一致，只是慢），
+            // 单批 scratch 超过显存预算时本批走 CPU 兜底（结果完全一致，只是慢），
             // 而不是向驱动申请一块过大的缓冲区。
             //
             // ⚠️ 0.8.342 修正（独立审计 A3 已实测证伪，见 RoadWeaver-0.8.340-0.8.341-独立审计报告.md）：
@@ -377,7 +377,7 @@ public final class OpenCLCoarseHeightBatchSampler implements CoarseHeightBatchSa
     }
 
     /**
-     * 0.8.340：本批允许占用的 GPU 显存上限（字节）；&lt;=0 表示不限制。
+     * 本批允许占用的 GPU 显存上限（字节）；&lt;=0 表示不限制。
      *
      * <p>走 {@link GpuMemoryProbe#configBudgetBytes(long)} —— 优先用 PDH 实时空闲显存
      * （总显存 - 全卡已用，含游戏本体），读不到时退化为「总显存 x 配置占比」，

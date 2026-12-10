@@ -96,7 +96,7 @@ public final class SamplingTelemetry {
     private static final AtomicInteger CURRENT_SAMPLING_STEP = new AtomicInteger(-1);
 
     /**
-     * 0.8.355：总进度的历史峰值，用于保证进度条**只增不减**。
+     * 总进度的历史峰值，用于保证进度条**只增不减**。
      *
      * <p>为什么必须加：{@link InitialGenerationStage} 的 {@code basePercent} **不是单调递增**的
      * （PLANNING=0 / EXACT_SAMPLING=15 / EXACT_PATHING=45 / **COARSE_SAMPLING=15** /
@@ -110,7 +110,7 @@ public final class SamplingTelemetry {
     private static final AtomicInteger PEAK_OVERALL_PERCENT = new AtomicInteger();
 
     /**
-     * 0.8.422：记录每个阶段是否已经公布过它的工作量总数。
+     * 记录每个阶段是否已经公布过它的工作量总数。
      *
      * <p>{@link #percent} 在 {@code total<=0} 时返回 100，本意是「这个阶段没活干 = 已完成」，
      * 但阶段刚进入、统计尚未跑完时 total 同样是 0 —— 两者被混为一谈。配合
@@ -621,7 +621,7 @@ public final class SamplingTelemetry {
     public static InitialGenerationProgressSnapshot snapshot(boolean active) {
         InitialGenerationStage stage = STAGE.get();
         int stagePercent = computeStagePercent(stage);
-        // 0.8.355：改用单调版本，修「进度条回退」（阶段权重表 base 非单调 + total 未就绪返回 100）。
+        // 改用单调版本，修「进度条回退」（阶段权重表 base 非单调 + total 未就绪返回 100）。
         int overallPercent = monotonicOverallPercent(stage, stagePercent, active);
         long startedAt = STARTED_AT.get();
         long elapsed = startedAt == 0L ? 0L : Math.max(0L, System.currentTimeMillis() - startedAt);
@@ -748,7 +748,7 @@ public final class SamplingTelemetry {
     }
 
     /**
-     * 0.8.355：在 {@link #computeOverallPercent} 之上加「只增不减」保护。
+     * 在 {@link #computeOverallPercent} 之上加「只增不减」保护。
      *
      * <p>回退有两个独立来源，本方法同时处理：</p>
      * <ol>
@@ -825,7 +825,7 @@ public final class SamplingTelemetry {
     }
 
     /**
-     * 0.8.422：阶段内进度百分比，区分「总数还没统计出来」与「这个阶段确实没活干」。
+     * 阶段内进度百分比，区分「总数还没统计出来」与「这个阶段确实没活干」。
      *
      * <p>{@link #percent(long, long)} 把两者都当成 100，于是刚进入阶段时会先报满值；
      * {@link #monotonicOverallPercent} 的峰值锁存又把这个虚高值永久保留下来，

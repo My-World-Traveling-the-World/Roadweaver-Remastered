@@ -41,6 +41,26 @@ class TunnelPreflightTest {
         assertEquals("invalid-junction-height", PortalSafetyRules.junctionSafe(world, null, section, null, false).reason());
     }
 
+    @Test
+    void junctionChecksTheTopLayerItWillActuallyExcavate() {
+        var config = new net.shiroha233.roadweaver.config.ModConfig();
+        config.roadAppearance().setTunnelClearHeight(2);
+        var settings = TunnelBuildSettings.from(config);
+        var column = new BlockPos(0, 64, 0);
+        for (boolean roadColumn : List.of(false, true)) {
+            var section = new PlannedSection(roadColumn ? List.of(column) : List.of(),
+                    List.of(column), List.of(), List.of(column), column);
+            var lava = column.above(3);
+            var check = PortalSafetyRules.junctionSafe(world(lava, 320), null, section,
+                    new SpanState(), false, settings);
+            assertFalse(check.safe(), "洞内路口会清掉净空上方一层，预检须覆盖该层");
+            assertEquals("fluid-in-junction", check.reason());
+            assertEquals(lava, check.position());
+            assertTrue(PortalSafetyRules.junctionSafe(world(lava.above(), 320), null, section,
+                    new SpanState(), false, settings).safe(), "开挖体积外的流体不属于本次预检");
+        }
+    }
+
     private static WorldGenLevel world(BlockPos lava, int maxY) {
         var biome = net.minecraft.core.Holder.direct(new net.minecraft.world.level.biome.Biome.BiomeBuilder()
                 .hasPrecipitation(true).temperature(0.5F).downfall(0.5F)

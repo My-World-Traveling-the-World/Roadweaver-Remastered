@@ -6,7 +6,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
-import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
@@ -92,7 +91,7 @@ public final class InitialPlanLifecycleOps {
             updated.set(i, changedConnection);
             changedConnections.add(new ConnectionChange(original, changedConnection));
             changed = true;
-            // 0.8.355：每条连接的最终状态单独一行，便于玩家/我们按端点定位到具体哪条路失败。
+            // 每条连接的最终状态单独一行，便于玩家/我们按端点定位到具体哪条路失败。
             if (newStatus == ConnectionStatus.FAILED) {
                 if (result.road() == null) {
                     InitialGenManager.LOGGER.warn("【初始连接失败，精度层级和局部修复均未得到可用路线】 " + "RoadWeaver initial connection FAILED (no usable route): {} -> {} "
@@ -190,7 +189,7 @@ public final class InitialPlanLifecycleOps {
         InitialGenerationCheckpointStore.markCompleted(level);
         InitialGenManager.LOGGER.info("【初始生成收尾持久化耗时】 " + "RoadWeaver initial finalizing timing: flushAllMs={} totalMs={}",
                 flushMs, InitialRoutePersistOps.elapsedMs(startedAt));
-        // 0.8.355：收尾汇总 —— 明确写出「本轮一共做了什么、哪些是复用的」，
+        // 收尾汇总 —— 明确写出「本轮一共做了什么、哪些是复用的」，
         // 这是玩家判断「这次有没有白跑」的唯一依据。
         logCompletionSummary(level, publishedJunctions);
         InitialGenManager.active = false;
@@ -225,7 +224,7 @@ public final class InitialPlanLifecycleOps {
 
     public static void abort(String phase, Throwable failure) {
         InitialGenManager.LOGGER.error("【初始道路生成阶段异常中止】 " + "Initial RoadWeaver generation aborted during {}", phase, failure);
-        // 0.8.355：中止时保留 checkpoint（不 markCompleted），下一次世界加载会按
+        // 中止时保留 checkpoint（不 markCompleted），下一次世界加载会按
         // phase/done/total 续接，而不是从头重跑。
         InitialGenManager.LOGGER.warn("【保留最近检查点，下次加载继续未完成阶段】 " + "RoadWeaver initial generation aborted; checkpoint kept at the last recorded progress "
                 + "so the next world load can resume instead of restarting. phase={} done={}/{}",
@@ -273,45 +272,6 @@ public final class InitialPlanLifecycleOps {
                 && road.hasOwnerPair()
                 && road.ownerA2dKey() == target.ownerA2dKey()
                 && road.ownerB2dKey() == target.ownerB2dKey());
-    }
-
-    public static void addSupplementalConnection(List<StructureConnection> supplemental,
-                                                   StructureConnection candidate) {
-        if (supplemental == null || candidate == null) return;
-        PlannedPathKey key = PlannedPathKey.of(candidate);
-        for (StructureConnection existing : supplemental) {
-            if (existing != null && PlannedPathKey.of(existing).equals(key)) return;
-        }
-        supplemental.add(new StructureConnection(candidate.from(), candidate.to(), ConnectionStatus.COMPLETED));
-    }
-
-    public static boolean candidateConnectsToExistingNetwork(
-            RoadData candidateRoad, List<RoadData> generatedRoads) {
-        if (candidateRoad == null || candidateRoad.roadSegmentList().isEmpty()
-                || generatedRoads == null) return false;
-        for (RoadData existing : generatedRoads) {
-            if (existing != null && roadsGeometricallyConnected(existing, candidateRoad)) return true;
-        }
-        return false;
-    }
-
-    public static boolean roadsGeometricallyConnected(RoadData first, RoadData second) {
-        if (first == null || second == null) return false;
-        int horizontal = Math.max(8, (first.width() + second.width()) / 2 + 4);
-        long maxHorizontalSq = (long) horizontal * horizontal;
-        for (var a : first.roadSegmentList()) {
-            if (a == null || a.middlePos() == null) continue;
-            BlockPos ap = a.middlePos();
-            for (var b : second.roadSegmentList()) {
-                if (b == null || b.middlePos() == null) continue;
-                BlockPos bp = b.middlePos();
-                long dx = (long) ap.getX() - bp.getX();
-                long dz = (long) ap.getZ() - bp.getZ();
-                if (dx * dx + dz * dz <= maxHorizontalSq
-                        && Math.abs(ap.getY() - bp.getY()) <= 8) return true;
-            }
-        }
-        return false;
     }
 
     public static void await(ServerLevel level, CompletableFuture<?> future) {

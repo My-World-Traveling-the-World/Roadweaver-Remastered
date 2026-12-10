@@ -233,7 +233,7 @@ public final class ModeDpBridge {
         try {
             int n = terrainY.length;
 
-            // ★ 2026-11-15：禁地面掩码由调用方统一算好传入（水面 + 保护区两条独立来源），
+            // 禁地面掩码由调用方统一算好传入（水面 + 保护区两条独立来源），
             //   不再复制 isCrossing。两臂共用同一份掩码 ⇒ 口径可比。
             boolean[] groundBanned = bans == null ? new boolean[n] : bans.banned();
             // bans 为 null 时上面那行会造一个全 false 掩码，这里也必须跟着兜底 ——
@@ -248,7 +248,8 @@ public final class ModeDpBridge {
             }
 
             int perTwo = Math.max(1, cfg == null ? 2 : cfg.maxSlopeStepPerTwoSegments());
-            // 一阶上限与 DP 剖面求解同口径：把「每两站 N 格」折算成每站（向上取整）。
+            // 模式求解器只约束相邻站；ceil(perTwo / 2) 是隔站预算换算成一阶坡限的近似。
+            // 向上取整可能放宽正式二阶上限，模式比较或回写结果仍须经过正式纵断面验收。
             int maxStep = slopeStepPerStation(cfg);
 
             // ★ 回写若已经解过（`solveAndStash`），这里直接复用 ——

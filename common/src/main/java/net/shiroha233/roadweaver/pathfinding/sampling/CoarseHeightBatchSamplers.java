@@ -90,6 +90,7 @@ public final class CoarseHeightBatchSamplers {
                     level,
                     OpenCLDevicePreference.valueOf(performance.openclDevicePreference()));
         } catch (Throwable t) {
+            net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
             LOGGER.info("OpenCL 粗采样入口失败，使用 CPU: {}", t.getMessage(), t);
             return null;
         }
