@@ -30,6 +30,8 @@ J8/J9本批修正`RouteQualityMetrics`后验评价语义和`RuntimeLoadPolicy`�
 
 J9本批将`FrozenProfileDpSolver`的重复职责注释合并，并核准其参照来源为中间提交`326742d7880660cd829914a68307cd60a16682a8`中的`ProfileDpSolver`。算法正文未改。当前离线JUnit回归2790项通过，0跳过、0中止、0失败，最新日志为`build/verification-j7-j9-regression-final.log`。
 
+随后把`CoarseHeightAwarePlanner`中的平面路段相交与路幅距离计算拆到`CoarseRouteGeometry`，用`Segment`替换9参数距离查询，保留原判定并补充交叉、共端点及路幅边界测试。完整离线JUnit 2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-coarse-route-geometry.log`。维护报告为800份生产Java、104718有效行、143个超过8参数的非构造方法、0份超过800行。隔离服未启动。
+
 本轮继续校正A4/A5已删除旧寻路器的引用，并清除A7占位符和A8历史TODO。`FinslerMetric`说明现与八邻接离散传播及硬禁行查询一致，不再声称连续测地线精确求解；权重说明明确坡度项对上/下坡对称计罚，障碍倍率不会扩张硬净空。快照作用域判定及日志口径未改。
 
 `ObstacleField`及`ObstaclePotential`说明也已对齐实现。软势为零只表示不增加代价，硬禁行由独立判定提供；欧氏距离精确性只针对离散掩码，不代替真实障碍采样完整性。

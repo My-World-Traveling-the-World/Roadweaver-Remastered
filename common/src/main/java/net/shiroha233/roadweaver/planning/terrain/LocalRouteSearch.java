@@ -469,6 +469,7 @@ final class LocalRouteSearch {
         int lowZ = Math.min(current.z(), nextZ), highZ = Math.max(current.z(), nextZ);
         int lowY = Math.min(current.y(), nextY), highY = Math.max(current.y(), nextY);
         double length = current.length() + Math.hypot(nextX - current.x(), nextZ - current.z());
+        var candidate = new CoarseRouteGeometry.Segment(current.x(), current.z(), nextX, nextZ);
         for (Node node = current.parent(); node != null; node = node.parent()) {
             Node before = node.parent() == null ? node : node.parent();
             if (Math.max(node.x(), before.x()) + width < lowX || Math.min(node.x(), before.x()) - width > highX
@@ -478,8 +479,8 @@ final class LocalRouteSearch {
             if (tunnel && Math.max(lowY, oldLow) - Math.min(highY, oldHigh) >= CoarseHeightAwarePlanner.foldClearance()) continue;
             double chord = Math.hypot(nextX - node.x(), nextZ - node.z());
             if (length - node.length() <= chord + width) continue;
-            if (CoarseHeightAwarePlanner.withinRoadWidth(current.x(), current.z(), nextX, nextZ,
-                    before.x(), before.z(), node.x(), node.z(), width)) return true;
+            var previous = new CoarseRouteGeometry.Segment(before.x(), before.z(), node.x(), node.z());
+            if (CoarseRouteGeometry.withinWidth(candidate, previous, width)) return true;
         }
         return false;
     }

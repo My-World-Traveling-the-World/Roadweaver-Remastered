@@ -66,17 +66,21 @@ final class CoarseClimbSplice {
         if (!CoarseHeightAwarePlanner.overlappingFoldHeights(
                 Math.min(a.getY(), b.getY()), Math.max(a.getY(), b.getY()),
                 Math.min(c.getY(), d.getY()), Math.max(c.getY(), d.getY()), clearance)) return false;
+        var firstEdge = edge(a, b);
+        var secondEdge = edge(c, d);
         if (sameColumn(a, c) || sameColumn(a, d) && i != j + 1
                 || sameColumn(b, c) && i + 1 != j || sameColumn(b, d)
-                || CoarseHeightAwarePlanner.crossesEdge(a.getX(), a.getZ(), b.getX(), b.getZ(),
-                        c.getX(), c.getZ(), d.getX(), d.getZ())) return true;
+                || CoarseRouteGeometry.crosses(firstEdge, secondEdge)) return true;
         // 接合处的连续路面会重叠，只有绕出一个路幅后另一路腿才须完全错层。
         var earlier = i < j ? a : c;
         var later = i < j ? d : b;
         double run = distance[Math.max(i, j) + 1] - distance[Math.min(i, j)];
         return run > CoarseRouteSketch.gradeDistance(earlier, later, true) + 2.0 * width
-                && CoarseHeightAwarePlanner.withinRoadWidth(a.getX(), a.getZ(), b.getX(), b.getZ(),
-                        c.getX(), c.getZ(), d.getX(), d.getZ(), width);
+                && CoarseRouteGeometry.withinWidth(firstEdge, secondEdge, width);
+    }
+
+    private static CoarseRouteGeometry.Segment edge(BlockPos from, BlockPos to) {
+        return new CoarseRouteGeometry.Segment(from.getX(), from.getZ(), to.getX(), to.getZ());
     }
 
     private static boolean sameColumn(BlockPos a, BlockPos b) {

@@ -100,6 +100,18 @@ final class CoarseSurfacePreferenceTest {
         assertFalse(CoarseHeightAwarePlanner.overlappingFoldHeights(77, 79, 67, 69, 8));
     }
 
+    @Test void coarseRouteGeometryKeepsStrictCrossingsAndRoadWidthChecks() {
+        var horizontal = new CoarseRouteGeometry.Segment(0, 0, 10, 0);
+        var crossing = new CoarseRouteGeometry.Segment(5, -4, 5, 4);
+        var sharedEndpoint = new CoarseRouteGeometry.Segment(10, 0, 14, 4);
+        var separated = new CoarseRouteGeometry.Segment(0, 5, 10, 5);
+
+        assertTrue(CoarseRouteGeometry.crosses(horizontal, crossing));
+        assertFalse(CoarseRouteGeometry.crosses(horizontal, sharedEndpoint));
+        assertTrue(CoarseRouteGeometry.withinWidth(horizontal, separated, 5));
+        assertFalse(CoarseRouteGeometry.withinWidth(horizontal, separated, 4));
+    }
+
     @Test void fineSurfaceCanRiseOnAlternatingStationsButNotOnConsecutiveStations() {
         var grid = config();
         grid.setPathGridStep(1);
