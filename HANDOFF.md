@@ -26,7 +26,7 @@ J4的参数扫描仍只覆盖合成山丘和矩形水域，真实地形标定不
 
 J8/J9本批修正`RouteQualityMetrics`后验评价语义和`RuntimeLoadPolicy`预检通道说明。`TASKS.md`现列出16份冻结参照及2个候选原型，5个误指文档/工具提交的banner已改为代码来源，两份与旧版同名实现高度相似的参照已注明。其它参照来源逐段定位和J9结构清理仍在推进。
 
-用户要求当前J8/J9代码批次完成并验证后，使用本机现有Git凭证同步到GitHub并核对远端分支状态。该同步尚未执行，列为代码收尾后的待办。
+用户要求本批代码验证后使用本机凭证同步GitHub。已于2026-12-10推送`main`至`d4c8b084bfe000e5dfce3bf635a2bad0177c4714`，推送后本地与`origin/main`一致，领先/落后均为0。
 
 J9本批将`FrozenProfileDpSolver`的重复职责注释合并，并核准其参照来源为中间提交`326742d7880660cd829914a68307cd60a16682a8`中的`ProfileDpSolver`。算法正文未改。当前离线JUnit回归2790项通过，0跳过、0中止、0失败，最新日志为`build/verification-j7-j9-regression-final.log`。
 
