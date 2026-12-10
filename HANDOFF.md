@@ -24,19 +24,19 @@ J4合成山丘参数扫描显示坡权重0/1/4/16对应路线长度60.00/68.28/7
 
 J4的参数扫描仍只覆盖合成山丘和矩形水域，真实地形标定不能据此改默认值。J5的真实结构、长路施工及种子效果待R7。J6的按需细网格回退已完成离线代码闭环，生产窄口夹具验证8格无路、4格可通；格点相位、端点接边和真实世界效果仍待R7。J7跨度输入版本与按需复用已完成。版本覆盖路线站点与完整路幅、有效桥涵配置、维度海平面、采样缓存代际、地形场身份和河流会话状态，输入变化或会话降级时重提取。失败、取消和中断回放及复用回归通过离线套件。J8已完成16种子同地形同端点对照、新版坡权重扫描和新旧单种子原始路径导出，共同指标用于后验评分，并不代表两种搜索器采用同一目标函数。整幅碰撞、最终修高、施工量及同口径耗时/内存仍待继续。指标列`totalClimb`实际表示累计绝对高差。J9批次计数已提取，跨度复用上下文留在既有提取器，架构守卫通过且未增加包依赖。长方法、其他注释疑点、反射别名与Frozen来源继续按清单推进。隔离服继续暂停。T5的同种子新旧长路、正式混淆客户端、真实旧档、实卡和关联模组组合尚未执行。
 
-J8/J9本批修正`RouteQualityMetrics`后验评价语义和`RuntimeLoadPolicy`预检通道说明。`TASKS.md`现列出16份冻结参照及2个候选原型，5个误指文档/工具提交的banner已改为代码来源，两份与旧版同名实现高度相似的参照已注明。其它参照来源逐段定位和J9结构清理仍在推进。
+J8/J9本批修正`RouteQualityMetrics`后验评价语义和`RuntimeLoadPolicy`预检通道说明。`TASKS.md`现列出16份冻结参照及2个候选原型，5个误指文档/工具提交的banner已改为代码来源，两份与旧版同名实现高度相似的参照已注明。`FrozenBridgePairIndex`已逐行追溯到提交`8124a9344a71b2292bc1eb22e5c4cd63b040bfe2`的生产`BridgePairIndex`，不作为旧仓兼容依据。来源说明更新后的2791项离线回归全通过，日志为`build/verification-j9-frozen-bridge-source.log`。其它参照来源逐段对应和J9结构清理仍在推进。
 
 用户要求本批代码验证后使用本机凭证同步GitHub。2026-12-10已依次推送累积提交`d4c8b084`、同步记录`472031b0`及J9粗路径几何拆分`98fdf737`；末次推送成功，随后本地`HEAD`与`origin/main`均为`98fdf7377069366193a60640f5309fba569eae0b`，领先/落后均为0。
 
-J9本批将`FrozenProfileDpSolver`的重复职责注释合并，并核准其参照来源为中间提交`326742d7880660cd829914a68307cd60a16682a8`中的`ProfileDpSolver`。算法正文未改。当前离线JUnit回归2790项通过，0跳过、0中止、0失败，最新日志为`build/verification-j7-j9-regression-final.log`。
+J9前一批将`FrozenProfileDpSolver`的重复职责注释合并，并核准其参照来源为中间提交`326742d7880660cd829914a68307cd60a16682a8`中的`ProfileDpSolver`。算法正文未改。该批离线JUnit回归2790项通过，0跳过、0中止、0失败，日志为`build/verification-j7-j9-regression-final.log`。
 
-随后把`CoarseHeightAwarePlanner`中的平面路段相交与路幅距离计算拆到`CoarseRouteGeometry`，用`Segment`替换9参数距离查询，保留原判定并补充交叉、共端点及路幅边界测试。完整离线JUnit 2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-coarse-route-geometry.log`。维护报告为800份生产Java、104718有效行、143个超过8参数的非构造方法、0份超过800行。隔离服未启动。
+随后把`CoarseHeightAwarePlanner`中的平面路段相交与路幅距离计算拆到`CoarseRouteGeometry`，用`Segment`替换9参数距离查询，保留原判定并补充交叉、共端点及路幅边界测试。完整离线JUnit 2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-coarse-route-geometry.log`。维护报告为800份生产Java、104720有效行、143个超过8参数的非构造方法、0份超过800行。隔离服未启动。
 
 本轮继续校正A4/A5已删除旧寻路器的引用，并清除A7占位符和A8历史TODO。`FinslerMetric`说明现与八邻接离散传播及硬禁行查询一致，不再声称连续测地线精确求解；权重说明明确坡度项对上/下坡对称计罚，障碍倍率不会扩张硬净空。快照作用域判定及日志口径未改。
 
 `ObstacleField`及`ObstaclePotential`说明也已对齐实现。软势为零只表示不增加代价，硬禁行由独立判定提供；欧氏距离精确性只针对离散掩码，不代替真实障碍采样完整性。
 
-最新维护性报告由完整离线回归生成，覆盖799份生产Java文件及104704有效行，统计144个超过8参数的非构造方法。它将用于J9后续按当前工作区优先核查`Road`、`CoarseHeightAwarePlanner`、Readiness、`BridgeBuilder`和施工入口。
+最新维护性报告由完整离线回归生成，覆盖800份生产Java文件及104720有效行，统计143个超过8参数的非构造方法。它将用于J9后续按当前工作区优先核查`Road`、`CoarseHeightAwarePlanner`、Readiness、`BridgeBuilder`和施工入口。
 
 J8新增`sharedRouteObjectiveReplay`，可读取新旧原始路径导出并按同一地形坡度边代价后验计分。评分未纳入结构、路幅或施工约束，搜索器的实际目标函数仍未对齐。
 
