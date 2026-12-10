@@ -196,6 +196,7 @@
 - 粗路径纯平面路段相交和路幅距离算法从`CoarseHeightAwarePlanner`迁入`CoarseRouteGeometry`，两个端点封装为`Segment`后参与粗路径回折、爬坡拼接和局部改线检查，原判定公式保持一致。`withinRoadWidth`原9参数入口已删除，补充严格交叉、共端点及路幅边界测试。维护报告当时为800份生产Java、104718有效行、143个超过8参数的非构造方法。完整离线JUnit 2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-coarse-route-geometry.log`。
 - J9来源核对修正`FrozenBridgeSegment`和`FrozenHeightProfileService`注释，确认它们的类正文分别与旧仓对应类92行和116行一致。`FrozenBridgePairIndex`的真实来源锁定为新版提交`8124a9344a71b2292bc1eb22e5c4cd63b040bfe2`，仅作为优化前新版参照。`Road.SpanRange`迁入`RoadSpanProfileOps.SpanRange`，四个生产调用方及测试随之更新，未新增包依赖计数。随后从`Road.tryGenerateRoadCandidate`移除23行未再读取的`segments`、`spans`和`targetY`回写，删除未读取的`featureConfig`字段但保留现有构造器参数。全量回归2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-road-unused-config-field.log`。维护报告现为800份生产Java、104694有效行、143个超过8参数的方法、0份超过800行。
 - `Road.tryGenerateRoadCandidate`中的自动路线改良复验抽为`improveAutomaticRoute`，保持候选重建、施工验收、水体与结构验收及拒绝后恢复原走廊的顺序。`FrozenConstructionSpanMasks`的来源说明已精确到`9fa7b6e1b54f9d6a984ad185f0a55aa2edb01563`中的`PathFeature`内联实现。全量离线JUnit 2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-road-quality-stage.log`。维护报告为800份生产Java、104695有效行、143个超过8参数的方法、0份超过800行。
+- `FrozenRoadChunkPlanCompiler`原先调用生产`RoadPhysicalReuseNormalizer`，导致冻结编译器与被测代码共享归一逻辑。本批改用独立`FrozenRoadPhysicalReuseNormalizer`，区块边界和指纹仍复用共享工具。现有`RoadChunkDensityRasterTest.culvertKeepsItsConstructionSliceWithoutFillingTheChannel`已覆盖涵洞施工切片。全量离线JUnit 2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-frozen-compiler-isolation.log`，`git diff --check`通过。
 - 用户要求本批代码验证后使用本机凭证同步GitHub。2026-12-10已推送累积提交`d4c8b084`、同步记录`472031b0`、J9粗路径几何拆分`98fdf737`、同步基线`19d4cf9d`及参照整理`8d54d8a3`、`63daf520`。2026-12-11又推送`Road`候选状态清理`7d60d977`与未读取的`featureConfig`字段清理`c842a068`，远端`main`已核对一致。
 
 #### Frozen/Reference 文件名录
@@ -224,10 +225,12 @@
 | 候选原型 | `common/src/test/java/net/shiroha233/roadweaver/metric/DirectionalUpwindCandidate.java` |
 
 - 来源复核：`FrozenBridgeShareService`去注释并归一类名后，与`624110f34539b65f445385f9067a8924263f4d8f`的`BridgeShareService`代码一致；`FrozenConstructionSpanMasks`的73行掩码方法及`xzKey`与提交`9fa7b6e1b54f9d6a984ad185f0a55aa2edb01563`的`PathFeature`内联实现一致，`61eb191d`首次迁出并加入该快照；`FrozenLegacyTargetProfile`仅冻结`apply`方法，其方法体与`44d35834988bc779169ef62c7b6131fede926bf7`的生产实现一致，输入记录和世界回调复用当前生产契约；`Round43WidthRasterReference`整类去注释并归一类名后与`33e95836fcaa36ee3f7fb1cac58bfdeecbf8e5bb`的`PathWidthRasterizer`一致，但共用`SplineHelper.Vec2d`和`distToSegmentSq`。这些新版快照保护迁移或优化，不替代冻结旧仓对照。
+- 来源复核续：`FrozenConstructionTransaction`的`execute`正文与提交`4abfd3e0e3b140a01d3b8623262d1ac346a79dea`的`ConstructionChunkTransaction.run`正文一致，计时适配来自`c13b07f`，生产`Access`接口仍共享；`FrozenReadinessCoverageStore`归一类名后与提交`2b4d06e32215d6de6c9d40c2c7421894d1a24be9`的生产类一致。`FrozenRoadChunkPlanCompiler`基线来自`3e2af6afaba609dbbe738a22ce9cdf6b7aec2f8a`并纳入`2a196db`涵洞规则；`FrozenRoadPhysicalReuseNormalizer`同源并纳入`d6246a0`涵洞保护。编译器现调用冻结归一器，区块边界与指纹仍共享`RoadChunkIntersection`、`RoadShardStorage`工具。这些新版快照用于对拍迁移与优化，不代表冻结旧仓兼容性。
 - `FrozenBridgeSegment`复制自提交`3e2af6afaba609dbbe738a22ce9cdf6b7aec2f8a`的生产类。类名和可见性归一后，与旧仓冻结提交`2c6547a683f6219a5b7c9c4d9f871a77cf3751e0`中的`BridgeSegment`正文92行逐行一致，由`BridgeSegmentIndexTest`消费。该对照不覆盖外部依赖。
 - `FrozenHeightProfileService`复制自提交`8ed6c1f0789f73190278736d90c0968a06bfbfc5`的生产类。类名和可见性归一后，与旧仓`HeightProfileService`正文116行逐行一致，由`HeightProfileWindowTest`及`StableHeightWindowTest`消费。外部世界读取、配置及几何依赖不在本类逐行对照范围内。
 - `FrozenBridgePairIndex`复制自提交`8124a9344a71b2292bc1eb22e5c4cd63b040bfe2`的生产`BridgePairIndex`，类名归一后99行逐行一致，由`BridgePairIndexTest`消费，不代表旧仓兼容性。其余来源定位和逐段对应仍按J9复核。
-- 基准仅测原始中心线，不将“路宽1”或整幅净空计入约束。隔离服、GameTest及真实服务器均未启动。截至J9粗路径几何拆分后的最近一次全量离线回归为2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-coarse-route-geometry.log`。J4/J5此前记载的2785项属于上一批套件计数。
+- 冻结编译器独立性修复于2026-12-11以`de016afa`推送，`HEAD`与`origin/main`同为`de016afa103f1ad97a628206b38d701b8e8e272e`。最近全量离线JUnit回归2791项通过，日志为`build/verification-j9-frozen-compiler-isolation.log`；隔离服、GameTest和服务器仍保持暂停。
+- 基准仅测原始中心线，不将“路宽1”或整幅净空计入约束。隔离服、GameTest及真实服务器均未启动。当前最近一次全量离线回归为2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-frozen-compiler-isolation.log`。J4/J5此前记载的2785项属于上一批套件计数。
 
 ### 联合复核中的判断更正与证据边界
 
