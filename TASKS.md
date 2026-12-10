@@ -223,7 +223,7 @@
 | 候选原型 | `common/src/test/java/net/shiroha233/roadweaver/planning/terrain/CoarseSurfacePreferenceTest.java` |
 | 候选原型 | `common/src/test/java/net/shiroha233/roadweaver/metric/DirectionalUpwindCandidate.java` |
 
-- 来源修订：`FrozenBridgeShareService`指向内容来源`624110f`，`FrozenConstructionSpanMasks`的掩码方法及`xzKey`与提交`9fa7b6e1b54f9d6a984ad185f0a55aa2edb01563`的`PathFeature`内联实现逐字一致，`61eb191d`首次迁出并加入该快照；`FrozenLegacyTargetProfile`指向`44d3583`；两个后处理参照改为描述拆分前生产代码片段。上述新仓快照用于迁移或优化对拍，不代替冻结旧仓对照。
+- 来源复核：`FrozenBridgeShareService`去注释并归一类名后，与`624110f34539b65f445385f9067a8924263f4d8f`的`BridgeShareService`代码一致；`FrozenConstructionSpanMasks`的73行掩码方法及`xzKey`与提交`9fa7b6e1b54f9d6a984ad185f0a55aa2edb01563`的`PathFeature`内联实现一致，`61eb191d`首次迁出并加入该快照；`FrozenLegacyTargetProfile`仅冻结`apply`方法，其方法体与`44d35834988bc779169ef62c7b6131fede926bf7`的生产实现一致，输入记录和世界回调复用当前生产契约；`Round43WidthRasterReference`整类去注释并归一类名后与`33e95836fcaa36ee3f7fb1cac58bfdeecbf8e5bb`的`PathWidthRasterizer`一致，但共用`SplineHelper.Vec2d`和`distToSegmentSq`。这些新版快照保护迁移或优化，不替代冻结旧仓对照。
 - `FrozenBridgeSegment`复制自提交`3e2af6afaba609dbbe738a22ce9cdf6b7aec2f8a`的生产类。类名和可见性归一后，与旧仓冻结提交`2c6547a683f6219a5b7c9c4d9f871a77cf3751e0`中的`BridgeSegment`正文92行逐行一致，由`BridgeSegmentIndexTest`消费。该对照不覆盖外部依赖。
 - `FrozenHeightProfileService`复制自提交`8ed6c1f0789f73190278736d90c0968a06bfbfc5`的生产类。类名和可见性归一后，与旧仓`HeightProfileService`正文116行逐行一致，由`HeightProfileWindowTest`及`StableHeightWindowTest`消费。外部世界读取、配置及几何依赖不在本类逐行对照范围内。
 - `FrozenBridgePairIndex`复制自提交`8124a9344a71b2292bc1eb22e5c4cd63b040bfe2`的生产`BridgePairIndex`，类名归一后99行逐行一致，由`BridgePairIndexTest`消费，不代表旧仓兼容性。其余来源定位和逐段对应仍按J9复核。

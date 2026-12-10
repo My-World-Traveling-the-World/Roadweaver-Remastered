@@ -1,6 +1,5 @@
 /* 冻结624110f生产实现：对照候选裁剪不得改变统计、选主、吸收或最终道路。 */
 /* 文件职责：多条路共用一座桥时的归属与端点一致性处理。 */
-/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import net.minecraft.core.BlockPos;

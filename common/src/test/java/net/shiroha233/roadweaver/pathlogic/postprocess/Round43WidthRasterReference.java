@@ -1,5 +1,5 @@
-/* 文件职责：冻结从PathPostProcessor拆出的列表落列实现，独立对拍后续去重复分配。 */
-/* 参照来源为新仓拆分前生产代码片段，用于验证迁出行为，不作为旧仓兼容性基准。 */
+/* 文件职责：冻结提交33e95836中的PathWidthRasterizer列表落列实现，核对后续分配优化。 */
+/* 路点类型与线段距离仍复用SplineHelper；几何辅助函数不在此快照的独立对拍范围内。 */
 package net.shiroha233.roadweaver.pathlogic.postprocess;
 
 import net.minecraft.core.BlockPos;

@@ -1,5 +1,5 @@
-/* 文件职责：冻结新仓44d3583版本的旧模式编排，仅世界三次调用经端口替代。 */
-/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
+/* 文件职责：冻结提交44d35834988bc779169ef62c7b6131fede926bf7中的LegacyTargetProfile.apply算法正文。 */
+/* 输入记录与世界回调复用生产契约，不作为冻结旧仓2c6547a6的整类兼容基准。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import net.minecraft.core.BlockPos;
