@@ -623,10 +623,6 @@ public final class Road {
                 : genConfig.bridgeMinWaterDepth();
     }
 
-    /** 跨度索引区间，起止站号均包含在内，并保留原跨度类型。 */
-    record SpanRange(int start, int end, SpanType type) {
-    }
-
     /** 重绑时用局部修复精度保存走廊，后续窗口才能按同一键复用。 */
     int localRetryStep() {
         return genConfig.pathfinding().localRepairGridStep();

@@ -103,7 +103,7 @@ final class FinalBridgeClassificationTest {
 
     @Test void preciseShortDeckStaysAboveADeepBedWithUnequalBanks() {
         int[] terrain = {80,80,80,80,80,80,10,10,10,83,83,83,83,83,83};
-        var span = new Road.SpanRange(4, 10, SpanType.ROAD_CROSSING);
+        var span = new RoadSpanProfileOps.SpanRange(4, 10, SpanType.ROAD_CROSSING);
         int[] floors = ShortCrossingFloors.calculate(List.of(span), terrain, new boolean[terrain.length],
                 i -> i >= 6 && i <= 8 ? 56 : Integer.MIN_VALUE);
         var cfg = new ProfileDpSource.Constraints(null, null, 0, floors);
@@ -119,14 +119,14 @@ final class FinalBridgeClassificationTest {
     @Test void risingShortWaterCrossingsKeepTheirLocalClearanceFloors() {
         int[] ground = {64, 64, 63, 63, 63, 64, 64};
         for (var type : List.of(SpanType.ROAD_CROSSING, SpanType.CULVERT)) {
-            int[] floors = ShortCrossingFloors.calculate(List.of(new Road.SpanRange(1, 5, type)),
+            int[] floors = ShortCrossingFloors.calculate(List.of(new RoadSpanProfileOps.SpanRange(1, 5, type)),
                     ground, new boolean[ground.length], i -> i >= 2 && i <= 4 ? 62 + i : Integer.MIN_VALUE);
             assertArrayEquals(new int[]{66, 67, 68}, Arrays.copyOfRange(floors, 2, 5),
                     "沿坡水道逐站保留净空，不能由最高水位把低端提前抬成平台");
             assertEquals(Integer.MIN_VALUE, floors[1]);
             assertEquals(Integer.MIN_VALUE, floors[5]);
             int[] profile = ground.clone();
-            RoadSpanProfileOps.applyShortFordClearance(profile, new Road.SpanRange(1, 5, type), floors,
+            RoadSpanProfileOps.applyShortFordClearance(profile, new RoadSpanProfileOps.SpanRange(1, 5, type), floors,
                     net.shiroha233.roadweaver.config.sub.RoadGenerationConfig.from(new net.shiroha233.roadweaver.config.ModConfig()));
             assertArrayEquals(new int[]{66, 67, 68}, Arrays.copyOfRange(profile, 2, 5),
                     "默认连续调坡和DP准备阶段必须消费同一份逐站净空");

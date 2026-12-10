@@ -1,6 +1,6 @@
 /* 文件职责：保留旧模式编排，并为新版严格求解提供无世界副作用的整段调坡候选。 */
 package net.shiroha233.roadweaver.pathlogic.core;
-import net.shiroha233.roadweaver.pathlogic.core.Road.SpanRange;
+import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.SpanRange;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;

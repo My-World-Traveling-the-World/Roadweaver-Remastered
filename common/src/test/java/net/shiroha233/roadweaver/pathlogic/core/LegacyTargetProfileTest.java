@@ -196,7 +196,7 @@ class LegacyTargetProfileTest {
         for (int i = 0; i < proposed.length; i++) assertTrue(proposed[i] <= terrain[i]);
         f.stations().isCrossing()[4] = true;
         f.stations().isCrossing()[5] = true;
-        f.stations().crossingRanges().add(new Road.SpanRange(4, 5, SpanType.BRIDGE));
+        f.stations().crossingRanges().add(new RoadSpanProfileOps.SpanRange(4, 5, SpanType.BRIDGE));
         int[] crossing = LegacyTargetProfile.proposeMountainProfile(f.initial(), f.stations(), f.config(), f.locks());
         assertEquals(terrain[4], crossing[4]);
         assertEquals(terrain[5], crossing[5]);
@@ -530,7 +530,7 @@ class LegacyTargetProfileTest {
         int[] initial = {70, 72, 76, 82, 87, 90, 91, 90, 87, 82, 76, 72, 70};
         int[] terrain = initial.clone();
         boolean[] crossing = new boolean[13], tunnel = new boolean[13], pinned = new boolean[13];
-        List<Road.SpanRange> ranges = new ArrayList<>();
+        List<RoadSpanProfileOps.SpanRange> ranges = new ArrayList<>();
         List<RoadSpan> spans = new ArrayList<>();
         for (int i = 0; i < 13; i++) centers.add(new BlockPos(-12 + i * 2, 70, -6));
         if (scenario == 1 || scenario == 6) {
@@ -538,7 +538,7 @@ class LegacyTargetProfileTest {
             Arrays.fill(tunnel, 2, 11, true);
         }
         if (scenario == 2 || scenario == 6) {
-            ranges.add(new Road.SpanRange(4, 6, SpanType.BRIDGE));
+            ranges.add(new RoadSpanProfileOps.SpanRange(4, 6, SpanType.BRIDGE));
             spans.add(new RoadSpan(centers.get(4), centers.get(6), SpanType.BRIDGE));
             Arrays.fill(crossing, 4, 7, true);
         }
@@ -562,7 +562,7 @@ class LegacyTargetProfileTest {
         Passes(Fixture fixture, boolean replace) { this.fixture = fixture; this.replace = replace; }
         public void crossing(int[] profile) {
             order.add("crossing"); trace.add(Arrays.toString(profile));
-            for (Road.SpanRange range : fixture.stations().crossingRanges())
+            for (RoadSpanProfileOps.SpanRange range : fixture.stations().crossingRanges())
                 Arrays.fill(profile, range.start(), range.end() + 1, 69);
         }
         public int[] undersea(int[] profile) {

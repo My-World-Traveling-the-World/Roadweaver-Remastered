@@ -1,6 +1,5 @@
 /* 文件职责：协调地形采样、端点高度和跨度处理，产出逐站目标高程。 */
 package net.shiroha233.roadweaver.pathlogic.core;
-import net.shiroha233.roadweaver.pathlogic.core.Road.SpanRange;
 import java.util.*;
 
 import net.minecraft.core.BlockPos;
@@ -9,6 +8,7 @@ import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.SpanRange;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;

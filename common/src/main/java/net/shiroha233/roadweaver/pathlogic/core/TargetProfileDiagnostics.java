@@ -4,7 +4,7 @@ package net.shiroha233.roadweaver.pathlogic.core;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.pathlogic.core.Road.SpanRange;
+import net.shiroha233.roadweaver.pathlogic.core.RoadSpanProfileOps.SpanRange;
 
 /** 读取本轮最终高度，输出站点和跨水边界诊断。 */
 final class TargetProfileDiagnostics {

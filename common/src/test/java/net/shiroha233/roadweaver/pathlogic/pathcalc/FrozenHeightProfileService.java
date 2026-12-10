@@ -1,5 +1,7 @@
-/* 文件职责：冻结高度窗口读事件和结果；本类与旧仓HeightProfileService相似度为99%。 */
-/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
+/* 文件职责：冻结高度窗口逐次读取与双向坡限行为，供窗口优化回归对拍。 */
+/* 快照复制自roadweaver-next提交8ed6c1f0789f73190278736d90c0968a06bfbfc5的HeightProfileService。 */
+/* 归一类名和可见性后，正文116行与旧仓提交2c6547a683f6219a5b7c9c4d9f871a77cf3751e0同名类一致。 */
+/* 外部世界读取、配置及几何依赖不在本类逐行对照范围内。 */
 package net.shiroha233.roadweaver.pathlogic.pathcalc;
 
 import net.minecraft.world.level.ChunkPos;

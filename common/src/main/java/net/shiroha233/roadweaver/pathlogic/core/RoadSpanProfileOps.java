@@ -1,6 +1,5 @@
 /* 文件职责：路段跨度与纵断面观感 —— 交叉口剖面、隧道口水面闭合、端点坡道约束。 */
 package net.shiroha233.roadweaver.pathlogic.core;
-import net.shiroha233.roadweaver.pathlogic.core.Road.SpanRange;
 import net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver;
 
 // 诊断保留桥面判据字段，中文说明避免将最低桥面误读成实际落块高度。
@@ -40,6 +39,10 @@ import java.util.concurrent.CancellationException;
  *
  */
 public final class RoadSpanProfileOps {
+    /** 含首尾站号的物理跨度索引区间。 */
+    record SpanRange(int start, int end, SpanType type) {
+    }
+
     /**
      * 把 DP 判出的桥隧合并进 spans —— <b>跨度回写的唯一入口</b>。
      *

@@ -11,7 +11,7 @@ import net.shiroha233.roadweaver.pathlogic.bridge.BridgeDeckProfile;
 final class ShortCrossingFloors {
     private ShortCrossingFloors() {}
 
-    static int[] calculate(List<Road.SpanRange> ranges, int[] ground, boolean[] bridge, IntUnaryOperator waterY) {
+    static int[] calculate(List<RoadSpanProfileOps.SpanRange> ranges, int[] ground, boolean[] bridge, IntUnaryOperator waterY) {
         if (ranges.stream().noneMatch(range -> range.type() != SpanType.BRIDGE)) return null;
         int[] result = new int[ground.length];
         Arrays.fill(result, Integer.MIN_VALUE);
