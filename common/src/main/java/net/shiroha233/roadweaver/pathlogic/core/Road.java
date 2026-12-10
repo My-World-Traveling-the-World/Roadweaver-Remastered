@@ -291,18 +291,12 @@ public final class Road {
             if (constructionRepaired != rd) {
                 // 校验与落盘必须看到同一组站序、跨度和高度，否则重算结果只停留在局部变量。
                 rd = ConstructionRepairFinalizer.resettle(this, automatic, constructionRepaired, cache, terrain, streams);
-                segments = rd.roadSegmentList();
-                spans = rd.spans();
-                targetY = rd.targetY();
                 LOGGER.info("【已接受有界施工高度修复】 " + "RoadWeaver accepted bounded construction-feasibility height repair connection={}->{}",
                         rawStart, rawEnd);
             }
             if (persistImmediately && junction != null) {
                 rd = junction.connect(level, rd, cache);
                 if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-                segments = rd.roadSegmentList();
-                spans = rd.spans();
-                targetY = rd.targetY();
                 // 借道合并可能改写高程，提交前重新修复合并路的施工可行性，避免接缝产生过深挖填。
 
                 RoadData mergedConstructionRepaired = RoadPathCalculator.repairFinalHeightConflict(
@@ -316,9 +310,6 @@ public final class Road {
                 }
                 if (mergedConstructionRepaired != rd) {
                     rd = ConstructionRepairFinalizer.resettle(this, automatic, mergedConstructionRepaired, cache, terrain, streams);
-                    segments = rd.roadSegmentList();
-                    spans = rd.spans();
-                    targetY = rd.targetY();
                     LOGGER.info("【已接受路口合并后的施工高度修复】 " + "RoadWeaver accepted post-junction construction-feasibility height repair connection={}->{}",
                             rawStart, rawEnd);
                 }
@@ -351,9 +342,6 @@ public final class Road {
                     return null;
                 }
             }
-            segments = rd.roadSegmentList();
-            spans = rd.spans();
-            targetY = rd.targetY();
             RoadDataValidator.ValidationResult validation = RoadDataValidator.validateFinalRoad(rd);
             if (!validation.valid()) {
                 LOGGER.error("【最终道路数据无效，拒绝路线】 " + "RoadWeaver rejected invalid finalized road {} -> {} reason={} index={} pos={} detail={}",
@@ -367,16 +355,10 @@ public final class Road {
             }
             rd = RoadWaterFinalizer.finish(this, rd, cache, terrain, streams, automatic, buildIntent);
             if (rd == null) return null;
-            segments = rd.roadSegmentList();
-            spans = rd.spans();
-            targetY = rd.targetY();
             // 只在撞到真实保护体积后尝试局部绕行，继续使用已采的地形。
             DetailedRoadGenerationStats.recordPlanningRepair(System.nanoTime() - planningRepairStartedAt);
             rd = RoadStructureFinalizer.finish(this, rd, cache, terrain, streams, buildIntent);
             if (rd == null) return null;
-            segments = rd.roadSegmentList();
-            spans = rd.spans();
-            targetY = rd.targetY();
             long persistedFingerprint = 0L;
             // 去抖只比较局部备选，失败会交回原路，旧版调坡同样可以使用。
             if (automatic) {
@@ -419,12 +401,7 @@ public final class Road {
                         automatic ? candidate -> FinalRoadStructureValidator.validate(level, connection, candidate, cache, streams).safe()
                                 && RoadDataValidator.findFootprintClash(candidate, List.of(), i -> false) == null
                                 : null, genConfig.slopeLimitEnabled() ? genConfig.maxSlopeStepPerTwoSegments() : -1);
-                spans = rd.spans();
-                targetY = rd.targetY();
             }
-            segments = rd.roadSegmentList();
-            spans = rd.spans();
-            targetY = rd.targetY();
             if (!RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (persistImmediately) {
                 persistedFingerprint = RoadShardStorage.computeFingerprint(rd);
