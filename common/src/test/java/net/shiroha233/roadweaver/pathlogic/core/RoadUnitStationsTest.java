@@ -325,11 +325,13 @@ class RoadUnitStationsTest {
             var initial = calls(methods.stream().filter(m -> m.getName().contentEquals("tryGenerateRoadCandidate")).findFirst().orElseThrow());
             int trim = callIndex(initial, "StructureRoadOffsetService.trimPathNearStructure");
             int normalize = callIndex(initial, "RoadUnitStations.normalize");
-            int recovery = callIndex(initial, "RoadProfileRecovery.solve");
-            assertTrue(trim < normalize && normalize < recovery);
-            assertTrue(callIndex(initial, "SegmentPaver.pavementMode") < recovery,
+            int preparationCall = callIndex(initial, "prepareInitialRoadProfile");
+            assertTrue(trim < normalize && normalize < preparationCall);
+            assertTrue(callIndex(initial, "SegmentPaver.pavementMode") < preparationCall,
                     "真实选材后的铺面模式必须先于初稿求解进入恢复入口");
-            initial.stream().filter(call -> call.getMethodSelect().toString().equals("solveInitialProfile"))
+            var preparation = calls(methods.stream().filter(m -> m.getName().contentEquals("prepareInitialRoadProfile")).findFirst().orElseThrow());
+            callIndex(preparation, "RoadProfileRecovery.solve");
+            preparation.stream().filter(call -> call.getMethodSelect().toString().equals("solveInitialProfile"))
                     .forEach(call -> assertEquals("pavementMode", call.getArguments().get(6).toString(),
                             "普通与整格候选都要交接同一条路的真实铺面模式"));
             assertEquals(List.of("segments", "width"), initial.get(normalize).getArguments().stream().map(Object::toString).toList());

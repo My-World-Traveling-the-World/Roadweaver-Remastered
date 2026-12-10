@@ -222,54 +222,13 @@ public final class Road {
             if (InitialGenManager.isActive()) {
                 SamplingTelemetry.advanceCurrentRoadTask(420, "road_span_extraction");
             }
-            long targetHeightStartedAt = System.nanoTime();
-            // 这时已有正式宽度的站序。先复用它定位问题，不能等到存出 RoadData 才允许绕行。
-            var routeTerrain = terrain;
             var profileTemplate = new RoadData(width, type, materials, slabMaterials, List.of(), List.of(), List.of(), ownerA2d, ownerB2d);
-            var preparation = legacyProfile
-                    ? solveInitialProfile(segments, level, cache, routeTerrain, streams, false, pavementMode, profileTemplate)
-                    : RoadProfileRecovery.solve(segments, width,
-                    ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, false, pavementMode, profileTemplate)),
-                    (candidate, conflict, accept) -> EndpointProfileOps.tryVillageApproaches(this, automatic, candidate, width,
-                            FinalRoadWaterValidator.probe(level, cache, streams), cache.getAccurateSampler(level), conflict, accept),
-                    (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, width, level,
-                            connection, cache, genConfig.pathfinding(), accept),
-                    allowsSteepApproach(level)
-                            ? ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, routeTerrain, streams, true, pavementMode, profileTemplate)) : null,
-                    ProfileFailureFiles.footprintSink(this, width, type, materials, slabMaterials));
-            if (preparation.segments() != segments) {
-                boolean geometryChanged = !preparation.segments().stream().map(RoadSegmentPlacement::middlePos).toList()
-                        .equals(segments.stream().map(RoadSegmentPlacement::middlePos).toList());
-                segments = preparation.segments();
-                if (geometryChanged) {
-                    PathFinalizeOps.refreshPlanningSnapshot(level, connection,
-                            segments.stream().map(RoadSegmentPlacement::middlePos).toList());
-                    LOGGER.info("【纵断面地表绕行通过，进入原有施工校验】 connection={}->{} 站数={}",
-                            rawStart, rawEnd, segments.size());
-                }
-            }
+            var preparation = prepareInitialRoadProfile(
+                    segments, cache, terrain, streams, pavementMode, profileTemplate, legacyProfile);
+            if (preparation == null) return null;
+            segments = preparation.segments();
             List<RoadSpan> spans = preparation.spans();
             List<Integer> targetY = preparation.heights();
-            SamplingTelemetry.advanceCurrentRoadTask(680, "road_target_height_ready");
-            if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-            List<RoadSpan> protectedGaps = ProtectedGapEvaluator.protectedGapSpans(
-                    level, connection, segments);
-            if (!protectedGaps.isEmpty()) {
-                ArrayList<RoadSpan> withGaps = new ArrayList<>(spans);
-                withGaps.addAll(protectedGaps);
-                spans = List.copyOf(withGaps);
-                LOGGER.warn("【建筑保护缺口已持久化】 " + "RoadWeaver persisted protected building gaps connection={}->{} count={}",
-                        connection.from(), connection.to(), protectedGaps.size());
-            }
-            List<RoadSpan> plannedReuse = PlannedPathCache.plannedReuseSpans(level, connection, segments);
-            if (!plannedReuse.isEmpty()) {
-                ArrayList<RoadSpan> withReuse = new ArrayList<>(spans);
-                withReuse.addAll(plannedReuse);
-                spans = List.copyOf(withReuse);
-                LOGGER.info("【既有路网复用跨度已持久化】 " + "RoadWeaver persisted planned NETWORK_REUSE spans connection={}->{} count={}",
-                        connection.from(), connection.to(), plannedReuse.size());
-            }
-            DetailedRoadGenerationStats.recordTargetHeight(System.nanoTime() - targetHeightStartedAt);
             // 收尾计时覆盖冲突修复、连续性整理及施工体积检查。
 
             // 启用跨度回写时合并联合求坡的桥隧结果，保留保护缺口、借道及短浅滩涉水路面。
@@ -419,6 +378,63 @@ public final class Road {
                 DetailedRoadGenerationStats.logRouteTiming();
             }
         }
+    }
+
+    /** 在正式宽度站序上求初稿剖面，再补齐保护缺口与既有路网复用跨度。 */
+    private RoadProfileRecovery.Profile prepareInitialRoadProfile(
+            List<RoadSegmentPlacement> segments,
+            TerrainSamplingCache cache,
+            PathTerrainField terrain,
+            StreamsReflowingCompat.SamplingSession streams,
+            SegmentPaver.PavementMode pavementMode,
+            RoadData profileTemplate,
+            boolean legacyProfile) {
+        long targetHeightStartedAt = System.nanoTime();
+        int width = profileTemplate.width();
+        var preparation = legacyProfile
+                ? solveInitialProfile(segments, level, cache, terrain, streams, false, pavementMode, profileTemplate)
+                : RoadProfileRecovery.solve(segments, width,
+                ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, false, pavementMode, profileTemplate)),
+                (candidate, conflict, accept) -> EndpointProfileOps.tryVillageApproaches(this, automatic, candidate, width,
+                        FinalRoadWaterValidator.probe(level, cache, streams), cache.getAccurateSampler(level), conflict, accept),
+                (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, width, level,
+                        connection, cache, genConfig.pathfinding(), accept),
+                allowsSteepApproach(level)
+                        ? ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, true, pavementMode, profileTemplate)) : null,
+                ProfileFailureFiles.footprintSink(this, width, profileTemplate.roadType(),
+                        profileTemplate.materials(), profileTemplate.slabMaterials()));
+        if (preparation.segments() != segments) {
+            boolean geometryChanged = !preparation.segments().stream().map(RoadSegmentPlacement::middlePos).toList()
+                    .equals(segments.stream().map(RoadSegmentPlacement::middlePos).toList());
+            segments = preparation.segments();
+            if (geometryChanged) {
+                PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                        segments.stream().map(RoadSegmentPlacement::middlePos).toList());
+                LOGGER.info("【纵断面地表绕行通过，进入原有施工校验】 connection={}->{} 站数={}",
+                        connection.from(), connection.to(), segments.size());
+            }
+        }
+        SamplingTelemetry.advanceCurrentRoadTask(680, "road_target_height_ready");
+        if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
+        List<RoadSpan> spans = preparation.spans();
+        List<RoadSpan> protectedGaps = ProtectedGapEvaluator.protectedGapSpans(level, connection, segments);
+        if (!protectedGaps.isEmpty()) {
+            ArrayList<RoadSpan> withGaps = new ArrayList<>(spans);
+            withGaps.addAll(protectedGaps);
+            spans = List.copyOf(withGaps);
+            LOGGER.warn("【建筑保护缺口已持久化】 " + "RoadWeaver persisted protected building gaps connection={}->{} count={}",
+                    connection.from(), connection.to(), protectedGaps.size());
+        }
+        List<RoadSpan> plannedReuse = PlannedPathCache.plannedReuseSpans(level, connection, segments);
+        if (!plannedReuse.isEmpty()) {
+            ArrayList<RoadSpan> withReuse = new ArrayList<>(spans);
+            withReuse.addAll(plannedReuse);
+            spans = List.copyOf(withReuse);
+            LOGGER.info("【既有路网复用跨度已持久化】 " + "RoadWeaver persisted planned NETWORK_REUSE spans connection={}->{} count={}",
+                    connection.from(), connection.to(), plannedReuse.size());
+        }
+        DetailedRoadGenerationStats.recordTargetHeight(System.nanoTime() - targetHeightStartedAt);
+        return new RoadProfileRecovery.Profile(segments, spans, preparation.heights(), preparation.pavementMode());
     }
 
     /** 只接受通过施工、涉水和结构复验的自动路线改良候选。 */
