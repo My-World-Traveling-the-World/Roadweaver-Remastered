@@ -1,6 +1,6 @@
-/* 文件职责：冻结3e2af6a原站循环，仅替换世界边界，与新执行器完整事件对拍。 */
-/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
-/* 世界端口已移除未消费的甲板高度与剖面传参，冻结循环的分支和事件顺序继续用于对拍。 */
+/* 文件职责：以提交3e2af6a的PathFeature站循环为来源，比较新执行器的站点次序和动作事件。 */
+/* 可执行参照于1b6433a6改接ConstructionStationAccess，后续按桥梁结果与隧道端口契约同步适配。 */
+/* 对拍复用当前访问接口和下游施工构件，只验证循环分支与事件顺序，不作为旧仓兼容基准。 */
 package net.shiroha233.roadweaver.worldgen.road;
 import net.shiroha233.roadweaver.pathlogic.construction.*;
 import net.minecraft.world.level.ChunkPos;

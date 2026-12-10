@@ -1,5 +1,5 @@
-/* 文件职责：冻结从PathPostProcessor拆出的样条、高度投影与宽度落列片段，防止拆分两侧循环对拍。 */
-/* 参照来源为新仓拆分前生产代码片段，用于验证迁出行为，不作为旧仓兼容性基准。 */
+/* 文件职责：冻结提交2a6fc2d3中PathPostProcessor的样条生成、中心站抽取与宽度落列方法。 */
+/* 前置简化、桥掩码、松弛和密化仍走生产入口；本参照只覆盖已冻结的后处理阶段，不代表旧仓算法。 */
 package net.shiroha233.roadweaver.pathlogic.postprocess;
 
 import net.minecraft.core.BlockPos;

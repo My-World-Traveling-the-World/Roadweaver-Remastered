@@ -1,5 +1,5 @@
-/* 文件职责：冻结44d3583的方向原型，独立验证局部代价缓存前后的整个到达场。 */
-/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
+/* 文件职责：冻结提交e680bfb5的方向三角迎风原型，逐格对照e7de0fe7加入局部代价缓存后的实现。 */
+/* 来源已按归一类名与提交e680bfb5逐行核对；共享FinslerMetric等度量契约，不作为旧仓算法基准。 */
 package net.shiroha233.roadweaver.metric;
 
 import java.util.*;
