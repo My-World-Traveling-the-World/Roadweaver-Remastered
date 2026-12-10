@@ -4,7 +4,7 @@
 
 ## 当前结果
 
-第三份新旧仓对照报告以新版e0ed5873与冻结旧版2c6547a6为基线。2026年12月10日综合两份独立算法报告后，按J1至J9持续修复。开发版本仍为0.9.321，工作区含此前大批未提交改动，本轮在其上增量推进并保留原有状态。完整处理结果见[TASKS.md](TASKS.md)。
+第三份新旧仓对照报告以新版e0ed5873与冻结旧版2c6547a6为基线。2026年12月10日综合两份独立算法报告后，按J1至J9持续修复。开发版本仍为0.9.321，累积修复已分批提交并使用本机凭证同步GitHub。本轮先推送初始剖面阶段拆分`5dae7998`，远端main独立查询一致，然后继续J9施工与涉水收尾拆分。完整处理结果见[TASKS.md](TASKS.md)。
 
 本次按联合清单实施J1、J2及J3、J6、J9的首批修改。EXP-5a/b/c所示的合路漏锁、CULVERT与BRIDGE重叠、合法单站TUNNEL被删除已修，正式回归覆盖输入顺序、裁切幂等、旧路加载与固定角色。路口接坡通过已有约束投影固定物理跨度和对端，借道降高遇固定站停止接纳。隔离服继续暂停。
 
@@ -18,7 +18,7 @@ J6细网格回退、J7跨度输入版本化与复用回归、失败/取消/中�
 
 J4合成山丘参数扫描显示坡权重0/1/4/16对应路线长度60.00/68.28/71.60/73.25格，累计爬升16/7/4/3格，峰值离散坡度1.500/0.500/0.500/0.500。固定坡权重1时水倍率1得到湿地距离24.49格，倍率1.25及以上选择零湿地路线，说明此夹具的切换阈值在1至1.25之间。数据来自合成地形，只验证参数对当前离散目标的响应，不代表真实地图调参结论。
 
-当前开发JAR位于fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar，大小为7791598字节，SHA-256为81DE27817CC925312921CFF3BE3A3DC2B32F560173E072809F1FCD403F917AD2，未安装到正式游戏或隔离服。
+最近一次打包的开发JAR位于fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar，大小为7791598字节，SHA-256为81DE27817CC925312921CFF3BE3A3DC2B32F560173E072809F1FCD403F917AD2，未安装到正式游戏或隔离服。其后J9源码拆分已编译并通过离线JUnit，尚未重新打包JAR。
 
 ## 剩余工作
 
@@ -29,6 +29,8 @@ J8/J9本批修正`RouteQualityMetrics`后验评价语义和`RuntimeLoadPolicy`�
 本批将`FrozenRoadChunkPlanCompiler`对生产`RoadPhysicalReuseNormalizer`的五处调用改为独立冻结实现，涵洞施工切片已有定向回归覆盖。`FrozenConstructionTransaction`与`4abfd3e0`生产事务正文对应，`FrozenReadinessCoverageStore`与`2b4d06e`生产类对应；区块计划编译器与物理复用归一器以`3e2af6a`为基线，并记录后续涵洞规则提交。完整离线JUnit回归2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-frozen-compiler-isolation.log`。提交`de016afa`已推送并确认`HEAD`与`origin/main`一致。隔离服继续暂停，J9其余Frozen/Reference来源核对继续推进。
 本轮继续核对冻结参照边界。`FrozenDirectionalCandidate`已改正来源为`e680bfb5`，并验证其归一类名后的正文与提交完全一致。`DenseFmmReference`曾是`af5cc72`轴向FMM的稠密对照，后在`d4c8b084`与生产算法一同更新为八邻接边代价传播，当前用途是存储/工作集一致性，不代表旧FMM或旧仓基线。`LegacyCurveRasterReference`来源为`2a6fc2d3`的三个后处理方法；`FrozenConstructionStationWork`来自`PathFeature@3e2af6a`，运行版已换接当前施工访问端口，比较站点事件而不覆盖下游构件。`chunk-transaction-5b399d5.java.txt`仍由AST测试读取，当前分支没有站点循环文本快照。
 随后将`Road.tryGenerateRoadCandidate`的初始剖面恢复及保护/复用跨度补入阶段抽为`prepareInitialRoadProfile`，主方法约从272行减到231行。`RoadUnitStationsTest`改为验证单位站补齐先于新阶段，并继续检查铺面模式与恢复入口。使用本机JDK 21运行`:common:roadJUnitRegressionSuite --offline`，2791项通过，0跳过、0中止、0失败；维护报告为800份生产Java、104710有效行、143个超过8参数方法、0份超过800行。未运行GameTest或隔离服。
+
+本批再将跨度回写后的施工修高、路口合并复验、计划一致性、末次修高和涉水收尾抽为`prepareRoadForStructureFinalization`，与此前的自动改良、初始剖面准备一起缩短`tryGenerateRoadCandidate`。`RoadUnitStationsTest`新增AST顺序守卫，覆盖求坡准备、跨度回写、施工涉水阶段和结构定稿，并核对施工修复至涉水验收的内部顺序及求坡模式快照传递。主方法156物理行，新阶段84物理行，均从方法声明计至结束括号。JDK 21下完整离线JUnit 2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-road-finalization-stage.log`。维护报告为800份生产Java、104722有效行、143个超过8参数方法、0份超过800行，生产有效代码较上批104710行增加12行。未运行GameTest或隔离服。
 用户要求本批代码验证后使用本机凭证同步GitHub。2026-12-10已推送累积提交`d4c8b084`、同步记录`472031b0`、J9粗路径几何拆分`98fdf737`、同步基线`19d4cf9d`及参照整理`8d54d8a3`、`63daf520`。2026-12-11又推送`Road`候选状态清理`7d60d977`、未读取的`featureConfig`字段清理`c842a068`、自动路线质量阶段抽取`8cf15f12`和冻结编译器独立性修复`de016afa`，远端`main`已核对一致。
 
 J9前一批将`FrozenProfileDpSolver`的重复职责注释合并，并核准其参照来源为中间提交`326742d7880660cd829914a68307cd60a16682a8`中的`ProfileDpSolver`。算法正文未改。该批离线JUnit回归2790项通过，0跳过、0中止、0失败，日志为`build/verification-j7-j9-regression-final.log`。
@@ -39,7 +41,7 @@ J9前一批将`FrozenProfileDpSolver`的重复职责注释合并，并核准其�
 
 `ObstacleField`及`ObstaclePotential`说明也已对齐实现。软势为零只表示不增加代价，硬禁行由独立判定提供；欧氏距离精确性只针对离散掩码，不代替真实障碍采样完整性。
 
-最新维护性报告由完整离线回归生成，覆盖800份生产Java文件及104694有效行，统计143个超过8参数的非构造方法。有效代码行较前批减少2行，所有维护文件均不超过800有效行。J9继续核查`Road`剩余编排、Readiness、`BridgeBuilder`和施工入口。
+最新维护性报告由完整离线回归生成，覆盖800份生产Java文件及104722有效行，统计143个超过8参数的非构造方法，0份生产Java超过800有效行。全语言维护文件的上限仍为1000有效行。J9继续核查`Road`剩余编排、Readiness、`BridgeBuilder`和施工入口。
 
 J8新增`sharedRouteObjectiveReplay`，可读取新旧原始路径导出并按同一地形坡度边代价后验计分。评分未纳入结构、路幅或施工约束，搜索器的实际目标函数仍未对齐。
 

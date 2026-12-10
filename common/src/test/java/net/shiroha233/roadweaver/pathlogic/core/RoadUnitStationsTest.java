@@ -326,15 +326,33 @@ class RoadUnitStationsTest {
             int trim = callIndex(initial, "StructureRoadOffsetService.trimPathNearStructure");
             int normalize = callIndex(initial, "RoadUnitStations.normalize");
             int preparationCall = callIndex(initial, "prepareInitialRoadProfile");
+            int spanWriteback = callIndex(initial, "RoadSpanProfileOps.applySpanWriteback");
+            int finalizationCall = callIndex(initial, "prepareRoadForStructureFinalization");
+            int structureFinalizer = callIndex(initial, "RoadStructureFinalizer.finish");
             assertTrue(trim < normalize && normalize < preparationCall);
             assertTrue(callIndex(initial, "SegmentPaver.pavementMode") < preparationCall,
                     "真实选材后的铺面模式必须先于初稿求解进入恢复入口");
+            assertTrue(preparationCall < spanWriteback && spanWriteback < finalizationCall
+                            && finalizationCall < structureFinalizer,
+                    "初稿求解、跨度回写、施工涉水收尾与结构定稿必须保持阶段顺序");
+            assertEquals("legacyProfile", initial.get(finalizationCall).getArguments().get(6).toString(),
+                    "后续阶段必须沿用本次路线开始时读取的求坡模式");
             var preparation = calls(methods.stream().filter(m -> m.getName().contentEquals("prepareInitialRoadProfile")).findFirst().orElseThrow());
             callIndex(preparation, "RoadProfileRecovery.solve");
             preparation.stream().filter(call -> call.getMethodSelect().toString().equals("solveInitialProfile"))
                     .forEach(call -> assertEquals("pavementMode", call.getArguments().get(6).toString(),
                             "普通与整格候选都要交接同一条路的真实铺面模式"));
             assertEquals(List.of("segments", "width"), initial.get(normalize).getArguments().stream().map(Object::toString).toList());
+            var finalization = calls(methods.stream().filter(m -> m.getName().contentEquals("prepareRoadForStructureFinalization"))
+                    .findFirst().orElseThrow());
+            int constructionRepair = callIndex(finalization, "RoadPathCalculator.repairFinalHeightConflict");
+            int reconcile = callIndex(finalization, "RoadPlanConsistencyService.reconcile");
+            int finalHeightRepair = callIndex(finalization, "RoadDataValidator.repairFinalHeightSteps");
+            int finalValidation = callIndex(finalization, "RoadDataValidator.validateFinalRoad");
+            int waterFinalizer = callIndex(finalization, "RoadWaterFinalizer.finish");
+            assertTrue(constructionRepair < reconcile && reconcile < finalHeightRepair
+                            && finalHeightRepair < finalValidation && finalValidation < waterFinalizer,
+                    "施工回落、跨度一致性、末次修高、最终数据验证与涉水验收必须按原序执行");
 
             var post = calls(methods.stream().filter(m -> m.getName().contentEquals("repairPostprocessedFootprint")).findFirst().orElseThrow());
             int postNormalize = callIndex(post, "RoadUnitStations.prepare");
