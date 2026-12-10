@@ -1,5 +1,5 @@
-/* 文件职责：拥有同步区块施工的事务次序，拒绝半写重放，最终释放与成功结案分别守卫。 */
-/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
+/* 文件职责：冻结提交4abfd3e0e3b140a01d3b8623262d1ac346a79dea的施工事务run正文。 */
+/* 计时适配器来自提交c13b07f，execute正文与原run正文一致，Access接口复用生产契约。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
 
 /** 端口只搬世界边界；不把同步事务当作已具备跨tick租约、卸载或计划修订隔离。 */

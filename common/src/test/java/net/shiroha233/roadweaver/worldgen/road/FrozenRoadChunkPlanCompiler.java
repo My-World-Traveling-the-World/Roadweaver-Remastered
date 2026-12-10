@@ -1,5 +1,5 @@
-/* 文件职责：冻结3e2af6a完整编译产物，对拍调用内共用精确索引。 */
-/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
+/* 文件职责：冻结提交3e2af6afaba609dbbe738a22ce9cdf6b7aec2f8a的区块计划编译器基线。 */
+/* 同步提交2a196db的涵洞禁切填规则；物理归一化走冻结实现，区块边界与指纹仍复用共享工具。 */
 package net.shiroha233.roadweaver.worldgen.road;
 
 import net.minecraft.world.level.ChunkPos;
@@ -340,7 +340,7 @@ final class FrozenRoadChunkPlanCompiler {
     /** 地图复用施工物理归属归一，重开丢失规划内存后也不重复显示已让给主路的走廊。 */
     public static List<RoadData> normalizeForPhysicalOwnership(Collection<RoadData> roads) {
         List<RoadData> valid = validRoads(roads);
-        return RoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(valid);
+        return FrozenRoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(valid);
     }
 
 
@@ -375,7 +375,7 @@ final class FrozenRoadChunkPlanCompiler {
                 // 支洞与主洞有高差时仍须打开路口断面，使两个洞体连通。
 
                 if (marker.owner() == road) continue;
-                if (!RoadPhysicalReuseNormalizer.footprintsIntersect(placement, marker.placement())
+                if (!FrozenRoadPhysicalReuseNormalizer.footprintsIntersect(placement, marker.placement())
                         && horizontalDistance(placement.middlePos(), marker.placement().middlePos()) > 8) continue;
                 for (int delta = -1; delta <= 1; delta++) {
                     int candidate = i + delta;
@@ -454,15 +454,15 @@ final class FrozenRoadChunkPlanCompiler {
         for (int i = 0; i < segments.size(); i++) {
             RoadSegmentPlacement segment = segments.get(i);
             if (segment != null && segment.middlePos() != null) {
-                indexByPosition.put(RoadPhysicalReuseNormalizer.xzKey(segment.middlePos()), i);
+                indexByPosition.put(FrozenRoadPhysicalReuseNormalizer.xzKey(segment.middlePos()), i);
             }
         }
         boolean[] mask = new boolean[segments.size()];
         boolean found = false;
         for (RoadSpan span : spans) {
             if (span == null || span.type() != type || span.start() == null || span.end() == null) continue;
-            Integer start = indexByPosition.get(RoadPhysicalReuseNormalizer.xzKey(span.start()));
-            Integer end = indexByPosition.get(RoadPhysicalReuseNormalizer.xzKey(span.end()));
+            Integer start = indexByPosition.get(FrozenRoadPhysicalReuseNormalizer.xzKey(span.start()));
+            Integer end = indexByPosition.get(FrozenRoadPhysicalReuseNormalizer.xzKey(span.end()));
             if (start == null || end == null) continue;
             int from = Math.max(0, Math.min(start, end));
             int to = Math.min(mask.length - 1, Math.max(start, end));

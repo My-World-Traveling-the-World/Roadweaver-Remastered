@@ -1,5 +1,5 @@
-/* 文件职责：冻结3e2af6a原物理复用；把互相覆盖的道路归一化成「物理归属唯一」——重复段只留一条路的方块。 */
-/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
+/* 文件职责：冻结提交3e2af6afaba609dbbe738a22ce9cdf6b7aec2f8a的物理复用归一基线。 */
+/* 按提交d6246a0加入CULVERT保护规则；用于新版对拍，不作为冻结旧仓的兼容基准。 */
 package net.shiroha233.roadweaver.worldgen.road;
 
 import it.unimi.dsi.fastutil.ints.IntArrayList;
