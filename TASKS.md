@@ -194,7 +194,7 @@
 - `ObstacleField`曾将零软势等同完全可通行，并把距离变换误写为接口统一实现。现说明零势只代表不增加软代价，硬禁行由独立查询决定；`ObstaclePotential`则明确只对输入离散掩码提供精确欧氏距离，采样遗漏与硬通行仍由调用方负责。
 - J9修正`FrozenProfileDpSolver`重复的文件职责注释，并把参照来源精确到roadweaver-next中间提交`326742d7880660cd829914a68307cd60a16682a8`的`ProfileDpSolver`。算法正文未改，其余Frozen/Reference仍需逐项核对来源和消费入口。
 - 粗路径纯平面路段相交和路幅距离算法从`CoarseHeightAwarePlanner`迁入`CoarseRouteGeometry`，两个端点封装为`Segment`后参与粗路径回折、爬坡拼接和局部改线检查，原判定公式保持一致。`withinRoadWidth`原9参数入口已删除，补充严格交叉、共端点及路幅边界测试。维护报告为800份生产Java、104718有效行、143个超过8参数的非构造方法、0份超过800行，详见`common/build/maintainability-report.md`。完整离线JUnit 2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-coarse-route-geometry.log`。
-- 用户要求本批代码验证后使用本机凭证同步GitHub。已于2026-12-10推送`main`至`d4c8b084bfe000e5dfce3bf635a2bad0177c4714`，推送后本地与`origin/main`一致，领先/落后均为0。
+- 用户要求本批代码验证后使用本机凭证同步GitHub。2026-12-10已依次推送累积提交`d4c8b084`、同步记录`472031b0`及J9粗路径几何拆分`98fdf737`；末次推送成功，随后本地`HEAD`与`origin/main`均为`98fdf7377069366193a60640f5309fba569eae0b`，领先/落后均为0。
 
 #### Frozen/Reference 文件名录
 
