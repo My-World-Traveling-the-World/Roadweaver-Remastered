@@ -64,7 +64,6 @@ public final class Road {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     final ServerLevel level;
     final StructureConnection connection;
-    final PathFeatureConfig featureConfig;
     final RoadGenerationConfig genConfig;
 
     private final java.util.function.UnaryOperator<RoadData> buildIntent;
@@ -91,7 +90,6 @@ public final class Road {
         this.buildIntent = automatic ? java.util.function.UnaryOperator.identity() : buildIntent;
         this.level = level;
         this.connection = connection;
-        this.featureConfig = featureConfig;
         this.genConfig = genConfig;
     }
 

@@ -156,7 +156,7 @@
 | R2 | 真正旧版的算法与参数对照 | 已有旧编译产物对若干纯纵断面函数的合成及地形夹具对照。六拓扑、四寻路的整路同输入比较、完整15-pass链及源码可重建来源仍需补强。18份Frozen/Reference来自新仓中间版本。 | 部分完成，见J8及R7 |
 | R3 | 混合算法与生成行为修正 | 采用现有分层流程增量修正的主方向，组合方向一致的寻路、受约束平滑、局部细网格及既有三维修复。具体算法与权重用同目标函数比较后决定。 | J4已补同一合成地形下独立坡权重和水倍率扫描，参数响应不能替代真实地图标定；J6负坡限搜索与最终接纳契约已核实，按需细网格、八方向实地偏差和R7整路效果仍待验证 |
 | R4 | 包依赖与编排职责 | 原守卫统计26对。审计AST数据复算为生产imports口径26对，imports加全限定名且根包统一后29对，含测试和benchmark为44对。修正守卫源端与目标端根包归一，再按状态所有权逐对整理。 | 根包归一守卫及实际基线已修，29对生产双向依赖仍需按职责整理 |
-| R5 | 长方法、长参数和重复决策 | 联合审查基线为147个超过8参数的非构造方法。最新`MaintainabilityReportTest`覆盖common与Fabric生产Java，记录800份文件、104696有效行及143个超过8参数的非构造方法，见`common/build/maintainability-report.md`。之后已拆分`TargetYComputation`、`LocalRouteSearch`和`SegmentPaver`的部分职责，`CoarseRouteSketch.build`也由15参收敛为6参。`Road.SpanRange`已迁入`RoadSpanProfileOps`，不再由纵断面算法依赖道路编排器。`Road.tryGenerateRoadCandidate`删除23行后续不再读取的状态回写，主体阶段仍待按真实调用契约继续拆分。每份维护代码继续不超过1000有效行。 | 当前指标已刷新，剩余职责拆分待做，见J9 |
+| R5 | 长方法、长参数和重复决策 | 联合审查基线为147个超过8参数的非构造方法。最新`MaintainabilityReportTest`覆盖common与Fabric生产Java，记录800份文件、104694有效行及143个超过8参数的非构造方法，见`common/build/maintainability-report.md`。之后已拆分`TargetYComputation`、`LocalRouteSearch`和`SegmentPaver`的部分职责，`CoarseRouteSketch.build`也由15参收敛为6参。`Road.SpanRange`已迁入`RoadSpanProfileOps`，不再由纵断面算法依赖道路编排器。`Road.tryGenerateRoadCandidate`删除23行无效状态回写，`Road`不再保存未读取的`featureConfig`字段，主体阶段仍待按真实调用契约继续拆分。每份维护代码继续不超过1000有效行。 | 当前指标已刷新，剩余职责拆分待做，见J9 |
 | R6 | 中文注释语义与组织 | 合并AG的21处和另一报告A1至A24，按文件与语义去重后逐项修订。优先模式、坡度和距离单位、实际线程、取消、配置来源、返回值与副作用。说明注释全量中文，语言扫描与语义核读分别记录覆盖范围。 | 本轮修订14份文件的单位、模式、职责及复杂度说明，其余语义继续按清单处理 |
 | R7 | T5整路、客户端、旧档、实卡与性能 | 按下表保留实机范围。真正旧版整路、正式混淆客户端、真实旧档与GPU组合使用各自运行证据确认。 | 隔离服保持用户指定的暂停状态，尚未执行 |
 | R8 | 当前源码与产物收口 | 本轮改动目前留在工作区，开发版本仍为0.9.321，同名开发JAR已更新。后续代码批次记录对应源码、必要回归与成品摘要，更新当前任务状态。发布目录、正式安装和推送按各自发布任务处理。 | 当前交付记录已更新，最终源码提交与发布对应待收口 |
@@ -194,8 +194,8 @@
 - `ObstacleField`曾将零软势等同完全可通行，并把距离变换误写为接口统一实现。现说明零势只代表不增加软代价，硬禁行由独立查询决定；`ObstaclePotential`则明确只对输入离散掩码提供精确欧氏距离，采样遗漏与硬通行仍由调用方负责。
 - J9修正`FrozenProfileDpSolver`重复的文件职责注释，并把参照来源精确到roadweaver-next中间提交`326742d7880660cd829914a68307cd60a16682a8`的`ProfileDpSolver`。算法正文未改，其余Frozen/Reference仍需逐项核对来源和消费入口。
 - 粗路径纯平面路段相交和路幅距离算法从`CoarseHeightAwarePlanner`迁入`CoarseRouteGeometry`，两个端点封装为`Segment`后参与粗路径回折、爬坡拼接和局部改线检查，原判定公式保持一致。`withinRoadWidth`原9参数入口已删除，补充严格交叉、共端点及路幅边界测试。维护报告当时为800份生产Java、104718有效行、143个超过8参数的非构造方法。完整离线JUnit 2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-coarse-route-geometry.log`。
-- J9来源核对修正`FrozenBridgeSegment`和`FrozenHeightProfileService`注释，确认它们的类正文分别与旧仓对应类92行和116行一致。`FrozenBridgePairIndex`的真实来源锁定为新版提交`8124a9344a71b2292bc1eb22e5c4cd63b040bfe2`，仅作为优化前新版参照。`Road.SpanRange`迁入`RoadSpanProfileOps.SpanRange`，四个生产调用方及测试随之更新，未新增包依赖计数。随后从`Road.tryGenerateRoadCandidate`移除23行未再读取的`segments`、`spans`和`targetY`回写。全量回归2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-road-candidate-cleanup.log`。维护报告现为800份生产Java、104696有效行、143个超过8参数的方法、0份超过800行。
-- 用户要求本批代码验证后使用本机凭证同步GitHub。2026-12-10已推送累积提交`d4c8b084`、同步记录`472031b0`、J9粗路径几何拆分`98fdf737`、同步基线`19d4cf9d`及参照整理`8d54d8a3`、`63daf520`。推送结果成功，抓取核对时本地`HEAD`与`origin/main`均为`63daf520f40e5d911404ec7a3d87ced34d2ef1ee`，领先/落后均为0。
+- J9来源核对修正`FrozenBridgeSegment`和`FrozenHeightProfileService`注释，确认它们的类正文分别与旧仓对应类92行和116行一致。`FrozenBridgePairIndex`的真实来源锁定为新版提交`8124a9344a71b2292bc1eb22e5c4cd63b040bfe2`，仅作为优化前新版参照。`Road.SpanRange`迁入`RoadSpanProfileOps.SpanRange`，四个生产调用方及测试随之更新，未新增包依赖计数。随后从`Road.tryGenerateRoadCandidate`移除23行未再读取的`segments`、`spans`和`targetY`回写，删除未读取的`featureConfig`字段但保留现有构造器参数。全量回归2791项通过，0跳过、0中止、0失败，日志为`build/verification-j9-road-unused-config-field.log`。维护报告现为800份生产Java、104694有效行、143个超过8参数的方法、0份超过800行。
+- 用户要求本批代码验证后使用本机凭证同步GitHub。2026-12-10已推送累积提交`d4c8b084`、同步记录`472031b0`、J9粗路径几何拆分`98fdf737`、同步基线`19d4cf9d`及参照整理`8d54d8a3`、`63daf520`。2026-12-11又推送`Road`候选状态清理`7d60d977`，推送成功。
 
 #### Frozen/Reference 文件名录
 
