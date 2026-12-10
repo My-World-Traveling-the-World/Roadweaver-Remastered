@@ -1,5 +1,5 @@
-/* 文件职责：冻结新仓61eb191d提交中的施工跨度计算，独立对拍迁出及后续索引优化。 */
-/* 参照来源为roadweaver-next重构中间实现，用于验证算法搬迁及优化。冻结旧仓2c6547a6的兼容性需另行对照。 */
+/* 文件职责：冻结提交9fa7b6e1中PathFeature内联的施工跨度掩码实现。 */
+/* 用于核对61eb191d迁出及后续优化，不作为冻结旧仓2c6547a6的兼容基准。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
 import java.util.*;
 import net.minecraft.core.BlockPos;

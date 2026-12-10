@@ -359,27 +359,7 @@ public final class Road {
             if (rd == null) return null;
             long persistedFingerprint = 0L;
             // 去抖只比较局部备选，失败会交回原路，旧版调坡同样可以使用。
-            if (automatic) {
-                RoadData qualityInput = rd;
-                rd = RoadRouteQualityImprover.improve(qualityInput,
-                        candidate -> RoadPathCalculator.rebuildRoadDataFromProfile(qualityInput, candidate, level, cache, connection),
-                        candidate -> {
-                            if (!RoadDataValidator.validateForPublication(candidate).valid()
-                                    || !RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)) return false;
-                            boolean accepted = false;
-                            try {
-                                PathFinalizeOps.refreshPlanningSnapshot(level, connection,
-                                        candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
-                                accepted = FinalRoadWaterValidator.validate(level, candidate, cache, streams).safe()
-                                        && FinalRoadStructureValidator.validate(level, connection, candidate, cache, streams).safe();
-                                return accepted;
-                            } finally {
-                                // 候选的结构快照已切换；失败回退几何时同步恢复原路走廊。
-                                if (!accepted) PathFinalizeOps.refreshPlanningSnapshot(level, connection,
-                                        qualityInput.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
-                            }
-                        });
-            }
+            if (automatic) rd = improveAutomaticRoute(rd, cache, streams);
             // 流体、结构和洞口修复可能改动首稿，最终返回与发布前再验完整路幅的三维争用。
             RoadData beforeFinalFootprint = rd;
             rd = repairPostprocessedFootprint(rd, cache, terrain, streams);
@@ -439,6 +419,29 @@ public final class Road {
                 DetailedRoadGenerationStats.logRouteTiming();
             }
         }
+    }
+
+    /** 只接受通过施工、涉水和结构复验的自动路线改良候选。 */
+    private RoadData improveAutomaticRoute(RoadData road, TerrainSamplingCache cache,
+                                          StreamsReflowingCompat.SamplingSession streams) {
+        return RoadRouteQualityImprover.improve(road,
+                candidate -> RoadPathCalculator.rebuildRoadDataFromProfile(road, candidate, level, cache, connection),
+                candidate -> {
+                    if (!RoadDataValidator.validateForPublication(candidate).valid()
+                            || !RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)) return false;
+                    boolean accepted = false;
+                    try {
+                        PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                                candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+                        accepted = FinalRoadWaterValidator.validate(level, candidate, cache, streams).safe()
+                                && FinalRoadStructureValidator.validate(level, connection, candidate, cache, streams).safe();
+                        return accepted;
+                    } finally {
+                        // 候选快照切换后如被拒绝，恢复首稿走廊。
+                        if (!accepted) PathFinalizeOps.refreshPlanningSnapshot(level, connection,
+                                road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList());
+                    }
+                });
     }
 
     private RoadData repairPostprocessedFootprint(RoadData road, TerrainSamplingCache cache,
