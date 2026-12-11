@@ -28,8 +28,7 @@ import java.util.List;
  * <ul>
  *   <li>{@code tryReuseBetweenTwoApproaches} —— 两条路的<b>接近段</b>重合；</li>
  *   <li>{@code tryReuseBetweenTwoJunctions} —— 两条路<b>各自的路口</b>相邻；</li>
- *   <li>{@code tryMergeOverlappingRun} —— 已经确认重合，做实际合并，
- *       失败必须走 {@code logOverlapReject} 留证据。</li>
+ *   <li>{@code tryMergeOverlappingRun} —— 已经确认重合，按候选顺序筛选并构造可用合并路。</li>
  * </ul>
  *
  * <h2>★ 与 PROTECTED_GAP 的关键差别</h2>
@@ -226,130 +225,176 @@ final class NetworkReuseMerger {
                                                    int[] targets,
                                                    List<int[]> runs) {
         if (primary == null || secondary == null || targets == null || runs == null) return null;
-        List<RoadSegmentPlacement> pri = primary.roadSegmentList();
-        List<RoadSegmentPlacement> sec = secondary.roadSegmentList();
-        if (pri == null || sec == null || sec.size() < RoadSnapService.OVERLAP_MERGE_MIN_RUN * 2) {
-            logOverlapReject("size", primary, secondary, -1, -1, -1, -1);
+        return new OverlappingRunMerge(primary, secondary, targets, runs).merge();
+    }
+
+    private static final class OverlappingRunMerge {
+        private final RoadData primary;
+        private final RoadData secondary;
+        private final int[] targets;
+        private final List<int[]> runs;
+        private List<RoadSegmentPlacement> primarySegments;
+        private List<RoadSegmentPlacement> secondarySegments;
+        private boolean[] primaryBlocked;
+        private boolean[] secondaryBlocked;
+
+        private OverlappingRunMerge(RoadData primary, RoadData secondary, int[] targets, List<int[]> runs) {
+            this.primary = primary;
+            this.secondary = secondary;
+            this.targets = targets;
+            this.runs = runs;
+        }
+
+        private RoadData merge() {
+            primarySegments = primary.roadSegmentList();
+            secondarySegments = secondary.roadSegmentList();
+            if (primarySegments == null || secondarySegments == null
+                    || secondarySegments.size() < RoadSnapService.OVERLAP_MERGE_MIN_RUN * 2) {
+                logOverlapReject("size", primary, secondary, -1, -1, -1, -1);
+                return null;
+            }
+            primaryBlocked = mergeBlockedSpanMask(primary);
+            secondaryBlocked = mergeBlockedSpanMask(secondary);
+            for (int[] run : runs) {
+                if (run == null || run.length < 2) continue;
+                OverlapWindow window = resolveWindow(run);
+                if (window == null) continue;
+                MergedPath path = buildPath(window);
+                if (path == null) continue;
+                return createMergedRoad(window, path);
+            }
             return null;
         }
-        boolean[] priBlocked = mergeBlockedSpanMask(primary);
-        boolean[] secBlocked = mergeBlockedSpanMask(secondary);
-        boolean anyRun = false;
-        for (int[] run : runs) {
-            if (run == null || run.length < 2) continue;
-            anyRun = true;
+
+        private OverlapWindow resolveWindow(int[] run) {
             int from = Math.max(0, run[0]);
-            int to = Math.min(sec.size() - 1, run[1]);
+            int to = Math.min(secondarySegments.size() - 1, run[1]);
             while (from <= to && !corridorBoundaryNear(primary, secondary, targets, from)) from++;
             while (to >= from && !corridorBoundaryNear(primary, secondary, targets, to)) to--;
             if (to - from + 1 < RoadSnapService.OVERLAP_MERGE_MIN_RUN) {
                 logOverlapReject("corridor-boundary", primary, secondary, run[0], run[1], from, to);
-                continue;
+                return null;
             }
 
-            // 共用段触及端点保护边缘时先裁入安全区，再执行后续判定，避免整段重叠因少数边缘站被丢弃。
-
+            // 端点保护范围先裁入安全窗，再检查其余共用条件。
             int safeFrom = Math.max(from, RoadSnapService.ENDPOINT_RUN_MAX_OFFSET + 1);
-            int safeTo = Math.min(to, sec.size() - 2 - RoadSnapService.ENDPOINT_RUN_MAX_OFFSET);
+            int safeTo = Math.min(to, secondarySegments.size() - 2 - RoadSnapService.ENDPOINT_RUN_MAX_OFFSET);
             if (safeTo - safeFrom + 1 < RoadSnapService.OVERLAP_MERGE_MIN_RUN) {
                 logOverlapReject("endpoint-margin", primary, secondary, from, to, safeFrom, safeTo);
-                continue;
+                return null;
             }
-
-            Boolean increasing = EndpointApproachConnector.targetIndicesIncrease(targets, new int[]{safeFrom, safeTo});
-            if (increasing == null) {
+            if (EndpointApproachConnector.targetIndicesIncrease(targets, new int[]{safeFrom, safeTo}) == null) {
                 logOverlapReject("targets-not-monotonic", primary, secondary, safeFrom, safeTo, -1, -1);
-                continue;
+                return null;
             }
 
-            // 将共用段缩到最长的无冲突子区间，局部受阻不淘汰其它安全站。
-
-            int[] clean = longestUnblockedSubRun(safeFrom, safeTo, targets, priBlocked, secBlocked);
+            int[] clean = longestUnblockedSubRun(safeFrom, safeTo, targets, primaryBlocked, secondaryBlocked);
             if (clean == null) {
                 logOverlapReject("no-clean-subrun", primary, secondary, safeFrom, safeTo, -1, -1);
-                continue;
+                return null;
             }
-            int cleanFrom = clean[0];
-            int cleanTo = clean[1];
-
-            int primaryFrom = targets[cleanFrom];
-            int primaryTo = targets[cleanTo];
+            int primaryFrom = targets[clean[0]];
+            int primaryTo = targets[clean[1]];
             if (primaryFrom < 0 || primaryTo < 0) {
-                logOverlapReject("primary-map-missing", primary, secondary, cleanFrom, cleanTo, primaryFrom, primaryTo);
-                continue;
+                logOverlapReject("primary-map-missing", primary, secondary,
+                        clean[0], clean[1], primaryFrom, primaryTo);
+                return null;
             }
-            int pFrom = Math.min(primaryFrom, primaryTo);
-            int pTo = Math.max(primaryFrom, primaryTo);
-            // 映射后的主路区间也须可用，次路采样站可能没有覆盖主路的每个受阻站。
+            int primaryStart = Math.min(primaryFrom, primaryTo);
+            int primaryEnd = Math.max(primaryFrom, primaryTo);
+            if (primaryEnd - primaryStart + 1 < RoadSnapService.OVERLAP_MERGE_MIN_RUN) {
+                logOverlapReject("primary-range-short", primary, secondary,
+                        clean[0], clean[1], primaryStart, primaryEnd);
+                return null;
+            }
+            if (rangeHasSpecial(primaryBlocked, primaryStart, primaryEnd)) {
+                logOverlapReject("primary-range-engineered", primary, secondary,
+                        clean[0], clean[1], primaryStart, primaryEnd);
+                return null;
+            }
+            if (!parallelCorridor(secondary, clean[0], clean[1], primary,
+                    primaryStart, primaryEnd, targets)) {
+                logOverlapReject("not-parallel", primary, secondary,
+                        clean[0], clean[1], primaryStart, primaryEnd);
+                return null;
+            }
+            return new OverlapWindow(clean[0], clean[1], primaryFrom, primaryTo, primaryStart, primaryEnd);
+        }
 
-            if (pTo - pFrom + 1 < RoadSnapService.OVERLAP_MERGE_MIN_RUN) {
-                logOverlapReject("primary-range-short", primary, secondary, cleanFrom, cleanTo, pFrom, pTo);
-                continue;
-            }
-            if (rangeHasSpecial(priBlocked, pFrom, pTo)) {
-
-                logOverlapReject("primary-range-engineered", primary, secondary, cleanFrom, cleanTo, pFrom, pTo);
-                continue;
-            }
-            from = cleanFrom;
-            to = cleanTo;
-            if (!parallelCorridor(secondary, from, to, primary, pFrom, pTo, targets)) {
-                logOverlapReject("not-parallel", primary, secondary, from, to, pFrom, pTo);
-                continue;
-            }
-
-            List<RoadSegmentPlacement> merged = new ArrayList<>(sec.size() - (to - from + 1) + (pTo - pFrom + 1));
+        private MergedPath buildPath(OverlapWindow window) {
+            List<RoadSegmentPlacement> merged = new ArrayList<>(secondarySegments.size()
+                    - (window.to() - window.from() + 1) + (window.primaryEnd() - window.primaryStart() + 1));
             List<Integer> mergedY = new ArrayList<>(merged.size());
-            // 重合接缝由主路承担，保留主路高程且只放一个站；借道下标取实际拼接结果。
-            boolean sameStart = RoadSnapService.xzKey(sec.get(from).middlePos()) == RoadSnapService.xzKey(pri.get(primaryFrom).middlePos());
-            boolean sameEnd = RoadSnapService.xzKey(sec.get(to).middlePos()) == RoadSnapService.xzKey(pri.get(primaryTo).middlePos());
-            appendRange(secondary, 0, sameStart ? from : from + 1, merged, mergedY);
-            int mergedSharedStart = merged.size();
-            appendDirected(primary, primaryFrom, primaryTo, merged, mergedY);
-            int mergedSharedEnd = merged.size() - 1;
-            appendRange(secondary, sameEnd ? to + 1 : to, sec.size(), merged, mergedY);
+            // 共用接缝使用主路站形和高程，接缝下标以拼接结果为准。
+            boolean sameStart = RoadSnapService.xzKey(secondarySegments.get(window.from()).middlePos())
+                    == RoadSnapService.xzKey(primarySegments.get(window.primaryFrom()).middlePos());
+            boolean sameEnd = RoadSnapService.xzKey(secondarySegments.get(window.to()).middlePos())
+                    == RoadSnapService.xzKey(primarySegments.get(window.primaryTo()).middlePos());
+            appendRange(secondary, 0, sameStart ? window.from() : window.from() + 1, merged, mergedY);
+            int sharedStart = merged.size();
+            appendDirected(primary, window.primaryFrom(), window.primaryTo(), merged, mergedY);
+            int sharedEnd = merged.size() - 1;
+            appendRange(secondary, sameEnd ? window.to() + 1 : window.to(),
+                    secondarySegments.size(), merged, mergedY);
             if (!validMergedSequence(merged, mergedY)) {
-                // 共用中段采用主路已定稿几何，次路按优先挖方接到主路高程，随后重新检查连接数据。
-                var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(secondary, 0);
-                boolean[] fixed = new boolean[merged.size()];
-                for (int i = 0; i < fixed.length; i++) {
-                    if (i >= mergedSharedStart && i <= mergedSharedEnd) fixed[i] = true;
-                    else {
-                        int source = i < mergedSharedStart ? i : sec.size() - merged.size() + i;
-                        fixed[i] = source == 0 || source == sec.size() - 1 || masks.fixedGradeAt(source);
-                    }
-                }
-                boolean lowered = false;
-                if (mergedSharedStart > 0 && mergedSharedStart < mergedY.size()) {
-                    lowered |= lowerToward(mergedY, mergedSharedStart, -1, mergedY.get(mergedSharedStart), fixed);
-                }
-                if (mergedSharedEnd >= 0 && mergedSharedEnd + 1 < mergedY.size()) {
-                    lowered |= lowerToward(mergedY, mergedSharedEnd, 1, mergedY.get(mergedSharedEnd), fixed);
-                }
-                if (!lowered || !validMergedSequence(merged, mergedY)) continue;
-                RoadSnapService.LOGGER.info("【并行走廊接入高度已对齐】 " + "RoadWeaver aligned parallel corridor join grades primary={} secondary={} "
+                if (!alignApproaches(merged, mergedY, sharedStart, sharedEnd)) return null;
+                RoadSnapService.LOGGER.info("【并行走廊接入高度已对齐】 "
+                                + "RoadWeaver aligned parallel corridor join grades primary={} secondary={} "
                                 + "secondaryRun={}..{} primaryRun={}..{} segments={}",
-                        RoadShardStorage.computeFingerprint(primary),
-                        RoadShardStorage.computeFingerprint(secondary), from, to, pFrom, pTo, merged.size());
+                        RoadShardStorage.computeFingerprint(primary), RoadShardStorage.computeFingerprint(secondary),
+                        window.from(), window.to(), window.primaryStart(), window.primaryEnd(), merged.size());
             }
+            return new MergedPath(merged, mergedY, sharedStart, sharedEnd);
+        }
 
-            List<RoadSpan> spans = new ArrayList<>(RoadSnapService.filterSpansByRetainedSegments(secondary.spans(), merged));
-            RoadSnapService.addClippedOwnerSpans(spans, secondary, from, to, merged);
-            int sharedStart = mergedSharedStart;
-            int sharedEnd = mergedSharedEnd;
-            RoadSnapService.addClippedOwnerSpans(spans, primary, pFrom, pTo, merged);
-            addNetworkReuse(spans, merged, sharedStart, sharedEnd);
-            addJunctionAnchor(spans, merged, Math.max(0, sharedStart - 1), sharedStart);
-            addJunctionAnchor(spans, merged, sharedEnd, Math.min(merged.size() - 1, sharedEnd + 1));
-            RoadSnapService.LOGGER.info("【并行走廊合并完成】 " + "RoadWeaver merged parallel corridor primary={} secondary={} secondaryRun={}..{} primaryRun={}..{} segments={}",
+        private boolean alignApproaches(List<RoadSegmentPlacement> merged, List<Integer> mergedY,
+                                        int sharedStart, int sharedEnd) {
+            var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(secondary, 0);
+            boolean[] fixed = new boolean[merged.size()];
+            for (int i = 0; i < fixed.length; i++) {
+                if (i >= sharedStart && i <= sharedEnd) fixed[i] = true;
+                else {
+                    int source = i < sharedStart ? i : secondarySegments.size() - merged.size() + i;
+                    fixed[i] = source == 0 || source == secondarySegments.size() - 1 || masks.fixedGradeAt(source);
+                }
+            }
+            boolean lowered = false;
+            if (sharedStart > 0 && sharedStart < mergedY.size()) {
+                lowered |= lowerToward(mergedY, sharedStart, -1, mergedY.get(sharedStart), fixed);
+            }
+            if (sharedEnd >= 0 && sharedEnd + 1 < mergedY.size()) {
+                lowered |= lowerToward(mergedY, sharedEnd, 1, mergedY.get(sharedEnd), fixed);
+            }
+            return lowered && validMergedSequence(merged, mergedY);
+        }
+
+        private RoadData createMergedRoad(OverlapWindow window, MergedPath path) {
+            List<RoadSpan> spans = new ArrayList<>(
+                    RoadSnapService.filterSpansByRetainedSegments(secondary.spans(), path.segments()));
+            RoadSnapService.addClippedOwnerSpans(spans, secondary,
+                    window.from(), window.to(), path.segments());
+            RoadSnapService.addClippedOwnerSpans(spans, primary,
+                    window.primaryStart(), window.primaryEnd(), path.segments());
+            addNetworkReuse(spans, path.segments(), path.sharedStart(), path.sharedEnd());
+            addJunctionAnchor(spans, path.segments(), Math.max(0, path.sharedStart() - 1), path.sharedStart());
+            addJunctionAnchor(spans, path.segments(), path.sharedEnd(),
+                    Math.min(path.segments().size() - 1, path.sharedEnd() + 1));
+            RoadSnapService.LOGGER.info("【并行走廊合并完成】 "
+                            + "RoadWeaver merged parallel corridor primary={} secondary={} secondaryRun={}..{} "
+                            + "primaryRun={}..{} segments={}",
                     RoadShardStorage.computeFingerprint(primary), RoadShardStorage.computeFingerprint(secondary),
-                    from, to, pFrom, pTo, merged.size());
+                    window.from(), window.to(), window.primaryStart(), window.primaryEnd(), path.segments().size());
             return new RoadData(secondary.width(), secondary.roadType(), secondary.materials(),
-                    secondary.slabMaterials(), merged, spans, mergedY,
+                    secondary.slabMaterials(), path.segments(), spans, path.targetY(),
                     secondary.ownerA2dKey(), secondary.ownerB2dKey());
         }
-        return null;
     }
+
+    private record OverlapWindow(int from, int to, int primaryFrom, int primaryTo,
+                                 int primaryStart, int primaryEnd) {}
+
+    private record MergedPath(List<RoadSegmentPlacement> segments, List<Integer> targetY,
+                              int sharedStart, int sharedEnd) {}
 
     /** 并行段拒绝原因只作诊断，历史某存档未产生候选不代表当前代码必然不工作。 */
     static void logOverlapReject(String reason,

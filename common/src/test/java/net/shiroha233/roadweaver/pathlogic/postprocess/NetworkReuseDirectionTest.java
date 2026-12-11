@@ -88,6 +88,29 @@ class NetworkReuseDirectionTest {
     }
 
     @Test
+    void lowersApproachStepsWithoutChangingSourceOrEndpoints() {
+        var primary = line(false, 0, 1, 2);
+        var base = line(false, 1, 3, 4);
+        var heights = new java.util.ArrayList<>(Collections.nCopies(80, 64));
+        heights.set(12, 68);
+        heights.set(67, 68);
+        var secondary = new RoadData(3, 0, List.of(), List.of(), base.roadSegmentList(), List.of(),
+                heights, 3, 4);
+        int[] targets = IntStream.range(0, 80).toArray();
+
+        var joined = NetworkReuseMerger.tryMergeOverlappingRun(primary, secondary, targets,
+                List.of(new int[]{0, 79}));
+
+        assertNotNull(joined);
+        assertEquals(64, joined.targetY().getFirst());
+        assertEquals(64, joined.targetY().getLast());
+        assertTrue(NetworkReuseMerger.validMergedSequence(joined.roadSegmentList(),
+                new java.util.ArrayList<>(joined.targetY())));
+        assertEquals(68, secondary.targetY().get(12));
+        assertEquals(68, secondary.targetY().get(67));
+    }
+
+    @Test
     void nearbySplitStationCanBeFoundBeyondTheSnapRadius() {
         var index = new SegmentGrid();
         var station = new BlockPos(24, 64, -8);
