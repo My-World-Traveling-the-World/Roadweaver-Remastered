@@ -36,6 +36,7 @@ public final class MaintainabilityReportTest {
     /** 单文件度量保留源码和语法树的对应关系，便于报告定位。 */
     private static final class Row {
         String path;
+        final List<MethodRow> declarations = new ArrayList<>();
         int code;
         int methods;
         int branches;
@@ -46,6 +47,10 @@ public final class MaintainabilityReportTest {
         int privateDocs;
         boolean hasHeader;
     }
+
+    /** 保存真实声明位置与词法规模，逐文件整理可直接定位方法和构造器。 */
+    private record MethodRow(String owner, String name, long line, int parameters, int codeLines,
+                             boolean constructor, String access, boolean documented) {}
 
     @Test
     void 维护性指标不得退化() throws IOException {
@@ -59,6 +64,9 @@ public final class MaintainabilityReportTest {
         Path report = root.resolve("common/build/maintainability-report.md");
         Files.createDirectories(report.getParent());
         Files.writeString(report, render(rows), StandardCharsets.UTF_8);
+        Files.writeString(report.resolveSibling("maintainability-methods.json"),
+                new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(rows) + "\n",
+                StandardCharsets.UTF_8);
         System.out.println("MaintainabilityReport 文件=" + rows.size()
                 + " 有效行=" + rows.stream().mapToInt(row -> row.code).sum()
                 + " 职责头=" + duty + " 超过800行=" + veryLong + " 报告=" + report);
@@ -105,7 +113,7 @@ public final class MaintainabilityReportTest {
             for (CompilationUnitTree unit : task.parse()) {
                 Row row = byPath.get(Path.of(unit.getSourceFile().toUri()).toAbsolutePath().normalize());
                 assertNotNull(row, "语法树应对应生产源码");
-                new Metrics(row, docs).scan(unit, null);
+                new Metrics(row, docs, Files.readString(Path.of(unit.getSourceFile().toUri()))).scan(unit, null);
             }
         }
         assertTrue(diagnostics.getDiagnostics().stream()
@@ -118,10 +126,12 @@ public final class MaintainabilityReportTest {
     private static final class Metrics extends TreePathScanner<Void, Void> {
         private final Row row;
         private final DocTrees docs;
+        private final String source;
 
-        Metrics(Row row, DocTrees docs) {
+        Metrics(Row row, DocTrees docs, String source) {
             this.row = row;
             this.docs = docs;
+            this.source = source;
         }
 
         @Override
@@ -136,17 +146,25 @@ public final class MaintainabilityReportTest {
 
         @Override
         public Void visitMethod(MethodTree method, Void unused) {
+            var unit = getCurrentPath().getCompilationUnit();
+            var positions = docs.getSourcePositions();
+            long start = positions.getStartPosition(unit, method);
+            long end = positions.getEndPosition(unit, method);
+            Tree owner = getCurrentPath().getParentPath().getLeaf();
+            var flags = method.getModifiers().getFlags();
+            boolean documented = docs.getDocCommentTree(getCurrentPath()) != null;
+            row.declarations.add(new MethodRow(owner instanceof ClassTree type ? type.getSimpleName().toString() : "",
+                    method.getName().toString(), unit.getLineMap().getLineNumber(start), method.getParameters().size(),
+                    SourceCodeLines.counts(source.substring(Math.toIntExact(start), Math.toIntExact(end)))[1],
+                    method.getReturnType() == null, flags.toString(), documented));
             // 构造器单独承担初始化，不混入方法文档分母。
             if (method.getReturnType() != null) {
                 row.methods++;
                 if (method.getParameters().size() > LONG_PARAMETER_COUNT) row.longParameters++;
-                var flags = method.getModifiers().getFlags();
-                boolean documented = docs.getDocCommentTree(getCurrentPath()) != null;
                 if (flags.contains(Modifier.PRIVATE)) {
                     row.privateMethods++;
                     if (documented) row.privateDocs++;
                 } else {
-                    Tree owner = getCurrentPath().getParentPath().getLeaf();
                     boolean interfaceMethod = owner instanceof ClassTree type
                             && (type.getKind() == Tree.Kind.INTERFACE || type.getKind() == Tree.Kind.ANNOTATION_TYPE);
                     if (interfaceMethod || flags.contains(Modifier.PUBLIC) || flags.contains(Modifier.PROTECTED)) {

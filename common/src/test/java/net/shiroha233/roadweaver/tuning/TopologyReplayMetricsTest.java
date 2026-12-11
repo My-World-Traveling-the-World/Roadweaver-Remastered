@@ -69,4 +69,49 @@ class TopologyReplayMetricsTest {
         assertEquals("1", row[6]);
         assertEquals("0", row[10]);
     }
+
+    @Test
+    void supplementUsesItsOwnLengthLimitAndConnectsAnIsolatedInput() throws Exception {
+        Path cases = directory.resolve("supplement-points.json");
+        Path output = directory.resolve("supplement.csv");
+        Files.writeString(cases, """
+                {"format":1,"terrain":"flat-y0","cases":[
+                  {"name":"split","points":[[-8,0],[0,0],[64,64]]}
+                ]}
+                """);
+        SharedTopologyReplay.main(new String[]{"--cases-file", cases.toString(), "--out", output.toString(),
+                "--stage", "supplemented", "--max-edge", "16", "--step", "4",
+                "--join-max-edge", "128", "--join-min-angle", "35", "--join-degree-cap", "3"});
+        var row = Files.readAllLines(output).get(1).split(",");
+        assertEquals("2", row[4]);
+        assertEquals("1", row[5]);
+        assertEquals("0", row[6]);
+        assertEquals("0", row[10]);
+        assertEquals("supplemented", row[13]);
+        assertEquals("1", row[14]);
+        assertEquals("2", row[15]);
+        assertEquals("0", row[16]);
+        assertEquals("1", row[17]);
+        assertEquals("0", row[18]);
+    }
+
+    @Test
+    void emptyPrimaryKeepsTheProductionEarlyReturnWithNoExistingRoads() throws Exception {
+        Path cases = directory.resolve("empty-primary.json");
+        Path output = directory.resolve("empty-primary.csv");
+        Files.writeString(cases, """
+                {"format":1,"terrain":"flat-y0","cases":[
+                  {"name":"empty","points":[[0,0],[128,0],[256,0]]}
+                ]}
+                """);
+        SharedTopologyReplay.main(new String[]{"--cases-file", cases.toString(), "--out", output.toString(),
+                "--stage", "supplemented", "--max-edge", "16", "--step", "4",
+                "--join-max-edge", "256"});
+        var row = Files.readAllLines(output).get(1).split(",");
+        assertEquals("0", row[4]);
+        assertEquals("3", row[5]);
+        assertEquals("3", row[6]);
+        assertEquals("0", row[14]);
+        assertEquals("0", row[17]);
+    }
 }

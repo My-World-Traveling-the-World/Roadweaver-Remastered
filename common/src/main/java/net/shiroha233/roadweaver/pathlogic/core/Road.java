@@ -566,8 +566,9 @@ public final class Road {
         // 局部高山搜索交出的整格段也属于规划候选，许可随具体站点进入后续求解和终验。
         allowSteepApproach = allowsSteepApproach(level)
                 && (allowSteepApproach || segments.stream().anyMatch(RoadSegmentPlacement::steepGrade));
-        return EarlyTunnelProfileRecovery.solve(this, segments, level, cache, terrain, streams,
-                allowSteepApproach, pavementMode, template,
+        return EarlyTunnelProfileRecovery.solve(
+                new EarlyTunnelProfileRecovery.Context(this, level, cache, terrain, streams,
+                        allowSteepApproach, pavementMode, template), segments,
                 automatic && ProfileSolverMode.fromProperty() == ProfileSolverMode.DP,
                 spanExtractionCache);
     }
@@ -612,13 +613,15 @@ public final class Road {
                                  List<RoadSpan> spans, TerrainSamplingCache cache, PathTerrainField terrain,
                                  RoadGenerationConfig cfg, StreamsReflowingCompat.SamplingSession streams,
                                  boolean allowSteepApproach, java.util.function.UnaryOperator<List<RoadSpan>> sections) {
-        return TargetYComputation.computeTargetY(level, segments, spans, cache, terrain, cfg, streams,
-                connection, routeBridgeMinWaterDepth(),
-                DetailedRoadGenerationStats::recordProfileWindow, DetailedRoadGenerationStats::recordProfileDp, allowSteepApproach,
-                // 物理选址仍经原入口，剖面内核只消费逐站隧道权限，避免反向依赖采样与几何实现。
-                preview -> RoadSpanProfileOps.excavationMask(
-                        segments.stream().map(RoadSegmentPlacement::middlePos).toList(),
-                        sections.apply(PathSpanExtractor.refineTunnelSpans(spans, segments, preview, level, cache))));
+        return TargetYComputation.computeTargetY(
+                new TargetYComputation.Request(level, segments, spans, cache, terrain, cfg, streams,
+                        connection, routeBridgeMinWaterDepth()),
+                new TargetYComputation.Options(DetailedRoadGenerationStats::recordProfileWindow,
+                        DetailedRoadGenerationStats::recordProfileDp, allowSteepApproach,
+                        // 物理选址仍经原入口，剖面内核只消费逐站隧道权限。
+                        preview -> RoadSpanProfileOps.excavationMask(
+                                segments.stream().map(RoadSegmentPlacement::middlePos).toList(),
+                                sections.apply(PathSpanExtractor.refineTunnelSpans(spans, segments, preview, level, cache)))));
     }
 
     /** AUTO偏桥仅放宽本连接水深阈值，跨度提取继续使用全局桥模式。 */

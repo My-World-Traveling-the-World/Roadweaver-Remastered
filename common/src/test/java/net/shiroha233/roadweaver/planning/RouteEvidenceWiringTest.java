@@ -45,7 +45,8 @@ class RouteEvidenceWiringTest {
     void realProfileRepairReceivesThePhysicalTunnelSelectorAndTheCurrentWorld() throws Exception {
         var road = parse("pathlogic/core/Road.java");
         var dispatch = (MethodInvocationTree)only(calls(road, "TargetYComputation.computeTargetY")).getLeaf();
-        var selector = assertInstanceOf(LambdaExpressionTree.class, dispatch.getArguments().getLast());
+        var options = assertInstanceOf(NewClassTree.class, dispatch.getArguments().getLast());
+        var selector = assertInstanceOf(LambdaExpressionTree.class, options.getArguments().getLast());
         var mask = assertInstanceOf(MethodInvocationTree.class, selector.getBody());
         assertEquals("RoadSpanProfileOps.excavationMask", mask.getMethodSelect().toString());
         var selected = assertInstanceOf(MethodInvocationTree.class, mask.getArguments().get(1));

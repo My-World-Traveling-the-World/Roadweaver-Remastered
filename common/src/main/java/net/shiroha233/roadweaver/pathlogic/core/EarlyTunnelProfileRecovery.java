@@ -40,19 +40,19 @@ import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 
 final class EarlyTunnelProfileRecovery {
     record Variant(String source, RoadData before, RoadData selected, int[] reference) {}
-    private record Context(Road owner, ServerLevel level, TerrainSamplingCache cache, PathTerrainField terrain,
-                           StreamsReflowingCompat.SamplingSession streams, boolean steep, PavementMode mode,
-                           RoadData template) {}
+    /** 本轮恢复的道路所有者、采样会话和施工模式；每条候选继续沿用同一预算及模板。 */
+    record Context(Road owner, ServerLevel level, TerrainSamplingCache cache, PathTerrainField terrain,
+                   StreamsReflowingCompat.SamplingSession streams, boolean steep, PavementMode mode,
+                   RoadData template) {}
 
     private EarlyTunnelProfileRecovery() {}
 
-    static RoadProfileRecovery.Profile solve(Road owner, List<RoadSegmentPlacement> segments, ServerLevel level,
-            TerrainSamplingCache cache, PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams,
-            boolean steep, PavementMode mode, RoadData template, boolean automatic,
-            PathSpanExtractor.ReuseCache spanExtractionCache) {
-        var context = new Context(owner, level, cache, terrain, streams, steep, mode, template);
+    static RoadProfileRecovery.Profile solve(Context context, List<RoadSegmentPlacement> segments,
+            boolean automatic, PathSpanExtractor.ReuseCache spanExtractionCache) {
+        var owner = context.owner();
+        var template = context.template();
         long started = System.nanoTime();
-        var spans = PathSpanExtractor.extractSpans(segments, level, cache, terrain, streams,
+        var spans = PathSpanExtractor.extractSpans(segments, context.level(), context.cache(), context.terrain(), context.streams(),
                 owner.routeBridgeMinWaterDepth(), spanExtractionCache);
         long elapsed = System.nanoTime() - started;
         DetailedRoadGenerationStats.recordSpanExtraction(elapsed);

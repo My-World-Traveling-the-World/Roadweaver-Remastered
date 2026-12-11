@@ -1,9 +1,4 @@
-/* 文件职责：连通块补边 —— 把互不相连的路网碎片用尽可能短的边连起来。
- *
- * 从 KNNPlanner.connectComponents 抽出：
- * 旧 KNN 规划器已随「全用最新算法」退役，但「连通块补边」是生产链的独立功能，
- * 与「用 KNN 做拓扑」无关 —— 它只负责「这些点之间还没连通，补几条边」。
- */
+/* 文件职责：按长度、夹角和连接度约束，为不同路网连通块补边。 */
 package net.shiroha233.roadweaver.planning;
 
 import java.util.ArrayList;
@@ -15,17 +10,9 @@ import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 
 /**
- * 连通块补边：把互不相连的路网碎片用尽可能短的边连起来。
- *
- * <h2>它与拓扑规划算法的关系</h2>
- * <p>拓扑规划（KNN/Delaunay/RNG/MST/SnapBranch/AlphaModel/PIPELINE）决定
- * 「谁连谁」；本类负责「这些点之间还没连通，补几条边」。
- * 两者是不同阶段：前者是主拓扑，后者是修补。</p>
- *
- * <h2>为什么从 KNNPlanner 抽出来</h2>
- * <p>2026-11-13：旧 KNN 规划器随「全用最新算法」退役，
- * 但本方法被 {@code AsyncPlanningOps} 与 {@code RoadPlanningService} 调用，
- * 是生产链的独立功能，与「用 KNN 做拓扑」无关。</p>
+ * 区域规划在主拓扑之后调用，沿用现有有效连接并按距离从短到长尝试跨连通块的候选。
+ * 端点按二维坐标匹配，过滤、失败和保护缺口状态不作为连通依据。
+ * 每次补边仍受长度、与已有连接的最小夹角以及无向连接度上限约束。
  */
 public final class ComponentConnector {
 
@@ -34,11 +21,11 @@ public final class ComponentConnector {
     /**
      * 连通块补边。
      *
-     * @param points          所有结构点
+     * @param points          结构点及已有边和主拓扑插入的中间节点，按二维坐标去重
      * @param base            已有的边（这些边已经把一些点连起来了）
      * @param maxJoinLenBlocks 补边的最大长度（格）
      * @param minAngleDeg     补边与已有边的最小夹角（度）
-     * @param degreeCap       每个点的最大出度
+     * @param degreeCap       每个点的最大无向连接度
      * @return 新增的边（不含已有的）
      */
     public static List<StructureConnection> connectComponents(List<BlockPos> points,

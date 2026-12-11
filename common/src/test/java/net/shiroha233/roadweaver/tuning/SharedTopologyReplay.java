@@ -16,18 +16,25 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** 主拓扑阶段的共同回放。平坦零高地形、点位和主边限长固定，后续补连与施工另行比较。 */
+/** 固定平坦地形和点位，分别回放主拓扑及无既有道路时的生产补连阶段。 */
 public final class SharedTopologyReplay {
     private SharedTopologyReplay() {}
 
     public static void main(String[] args) throws Exception {
         String mode = "pipeline";
+        String stage = "primary";
         Path casesFile = null, output = null;
         boolean export = false;
         int count = 12, span = 2048, minimumPoints = 16, maxEdge = 2048, step = 8;
+        int joinMaxEdge = 1536, joinDegreeCap = 3;
+        double joinMinAngle = 35.0;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--mode" -> mode = args[++i];
+                case "--stage" -> stage = args[++i];
+                case "--join-max-edge" -> joinMaxEdge = Integer.parseInt(args[++i]);
+                case "--join-min-angle" -> joinMinAngle = Double.parseDouble(args[++i]);
+                case "--join-degree-cap" -> joinDegreeCap = Integer.parseInt(args[++i]);
                 case "--cases-file" -> casesFile = Path.of(args[++i]);
                 case "--out" -> output = Path.of(args[++i]);
                 case "--export-cases" -> export = true;
@@ -40,6 +47,9 @@ public final class SharedTopologyReplay {
             }
         }
         if (casesFile == null || output == null) throw new IllegalArgumentException("必须提供点位文件和输出文件");
+        if (!stage.equals("primary") && !stage.equals("supplemented")) {
+            throw new IllegalArgumentException("未知拓扑阶段 " + stage);
+        }
         if (export) exportLegacyCases(casesFile, count, span, minimumPoints);
         byte[] source = Files.readAllBytes(casesFile);
         List<TopologyCase> cases = readCases(source);
@@ -49,20 +59,38 @@ public final class SharedTopologyReplay {
             case "pipeline" -> List.of(pipelinePlanner(step));
             default -> throw new IllegalArgumentException("未知运行模式 " + mode);
         };
+        var limits = new JoinLimits(joinMaxEdge, joinMinAngle, joinDegreeCap);
+        var supplement = stage.equals("supplemented") ? supplement(mode) : null;
         System.out.printf(Locale.ROOT,
-                "[TOPOLOGY-REPLAY] inputSha256=%s cases=%d stage=primary terrain=flat-y0 maxEdge=%d step=%d%n",
-                TopologyReplayMetrics.hash(source), cases.size(), maxEdge, step);
+                "[TOPOLOGY-REPLAY] inputSha256=%s cases=%d stage=%s terrain=flat-y0 maxEdge=%d step=%d "
+                        + "joinMaxEdge=%d joinMinAngle=%.1f joinDegreeCap=%d existingEdges=0%n",
+                TopologyReplayMetrics.hash(source), cases.size(), stage, maxEdge, step,
+                limits.maxLength(), limits.minAngle(), limits.degreeCap());
         var csv = new StringBuilder("case,planner,inputPoints,vertices,edges,components,isolatedInput,maxDegree,"
-                + "cycles,duplicateEdges,overlongEdges,totalLength,edgeHash\n");
+                + "cycles,duplicateEdges,overlongEdges,totalLength,edgeHash,stage,primaryEdges,primaryComponents,"
+                + "primaryOverlongEdges,supplementalEdges,supplementalOverlongEdges,joinMaxEdge,joinMinAngle,joinDegreeCap\n");
         for (Planner planner : planners) {
             System.out.println("[TOPOLOGY-SOURCE] planner=" + planner.name() + " source=" + planner.source());
             for (TopologyCase sample : cases) {
-                var edges = planner.search().plan(sample.points(), maxEdge);
-                var metrics = TopologyReplayMetrics.measure(sample.points(), edges, maxEdge);
-                csv.append(String.format(Locale.ROOT, "%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.6f,%s%n",
+                var primary = planner.search().plan(sample.points(), maxEdge);
+                // 与无既有道路的正式入口一致，空主拓扑直接结束本轮规划。
+                var added = supplement == null || primary.isEmpty() ? List.<StructureConnection>of()
+                        : supplement.connect(sample.points(), primary, limits);
+                var edges = new ArrayList<>(primary);
+                edges.addAll(added);
+                var metrics = TopologyReplayMetrics.measure(sample.points(), edges, 0);
+                var primaryMetrics = TopologyReplayMetrics.measure(sample.points(), primary, maxEdge);
+                var addedMetrics = TopologyReplayMetrics.measure(List.of(), added, limits.maxLength());
+                // 主边与补连边分别按各自限长计数，避免把合法补边按主边上限误报。
+                int overlong = primaryMetrics.overlongEdges() + addedMetrics.overlongEdges();
+                csv.append(String.format(Locale.ROOT, "%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.6f,%s,"
+                                + "%s,%d,%d,%d,%d,%d,%d,%.1f,%d%n",
                         csvCell(sample.name()), planner.name(), metrics.inputPoints(), metrics.vertices(), metrics.edges(),
                         metrics.components(), metrics.isolatedInput(), metrics.maxDegree(), metrics.cycles(),
-                        metrics.duplicateEdges(), metrics.overlongEdges(), metrics.totalLength(), metrics.edgeHash()));
+                        metrics.duplicateEdges(), overlong, metrics.totalLength(), metrics.edgeHash(), stage,
+                        primaryMetrics.edges(), primaryMetrics.components(), primaryMetrics.overlongEdges(),
+                        addedMetrics.edges(), addedMetrics.overlongEdges(), limits.maxLength(), limits.minAngle(),
+                        limits.degreeCap()));
             }
         }
         write(output, csv.toString());
@@ -149,6 +177,24 @@ public final class SharedTopologyReplay {
         return new Planner("PIPELINE", source, (points, limit) -> connections(plan.invoke(null, points, limit, step)));
     }
 
+    /** 点位补全和补边均调用对应仓库的正式实现，保留旧主拓扑插入的中间节点。 */
+    private static Supplement supplement(String mode) throws Exception {
+        String collectorClass = mode.equals("legacy") ? "RoadPlanningService" : "PlanningBoundsOps";
+        String connectorClass = mode.equals("legacy") ? "impl.KNNPlanner" : "ComponentConnector";
+        Class<?> collector = Class.forName("net.shiroha233.roadweaver.planning." + collectorClass);
+        Class<?> connector = Class.forName("net.shiroha233.roadweaver.planning." + connectorClass);
+        Method collect = collector.getDeclaredMethod("collectComponentPoints", List.class, List.class, List.class);
+        collect.setAccessible(true);
+        Method connect = connector.getMethod("connectComponents", List.class, List.class,
+                int.class, double.class, int.class);
+        System.out.println("[TOPOLOGY-SUPPLEMENT-SOURCE] collector="
+                + collector.getProtectionDomain().getCodeSource().getLocation() + " connector="
+                + connector.getProtectionDomain().getCodeSource().getLocation());
+        return (points, primary, limits) -> connections(connect.invoke(null,
+                collect.invoke(null, points, List.of(), primary), primary,
+                limits.maxLength(), limits.minAngle(), limits.degreeCap()));
+    }
+
     @SuppressWarnings("unchecked")
     private static List<StructureConnection> connections(Object value) {
         return (List<StructureConnection>) value;
@@ -165,6 +211,12 @@ public final class SharedTopologyReplay {
 
     private record TopologyCase(String name, List<BlockPos> points) {}
     private record Planner(String name, String source, Search search) {}
+    private record JoinLimits(int maxLength, double minAngle, int degreeCap) {}
+    @FunctionalInterface
+    private interface Supplement {
+        List<StructureConnection> connect(List<BlockPos> points, List<StructureConnection> primary,
+                                          JoinLimits limits) throws Exception;
+    }
     @FunctionalInterface
     private interface Search {
         List<StructureConnection> plan(List<BlockPos> points, int limit) throws Exception;

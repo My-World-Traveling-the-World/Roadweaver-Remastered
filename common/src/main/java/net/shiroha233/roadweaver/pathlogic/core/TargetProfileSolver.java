@@ -34,12 +34,6 @@ final class TargetProfileSolver {
                               int step, int perTwo, ProfileDpSource.Constraints constraints);
     }
 
-
-
-
-
-
-
     /** 世界、冻结站位与坡限作为同一轮请求传递，数组在本轮求解中只读。 */
     record Request(ServerLevel level, List<BlockPos> centers, int[] smoothed, int[] terrainY,
                    boolean[] isCrossing, boolean[] tunnelMask, boolean[] pinnedMask,
@@ -81,13 +75,7 @@ final class TargetProfileSolver {
         return waterY == Integer.MIN_VALUE ? waterY : waterY + Math.max(1, clearance);
     }
 
-    /**
-     * 已钉住的站数按标记统计，不能把零高度以下的结构端点漏掉。
-     *
-     * <p>注意它与 {@link #countDeckFloors(int[])} 的哨兵值<b>不同</b>：
-     * 两个数组语义不一样，混用一个统计函数会把日志写错 —— 而说谎的日志
-     * 比没有日志更糟（本项目已因「静默降级 + 日志不实」吃过多次亏）。</p>
-     */
+    /** 按固定标记统计站数，包含零高度以下的锚点。 */
     private static int countPinned(boolean[] stations) {
         int c = 0;
         for (boolean pinned : stations) {
@@ -106,28 +94,13 @@ final class TargetProfileSolver {
         return c;
     }
 
-
-
-
-
-
-
     /** 诊断消费端可离线注入；成功路线不创建快照，不执行文件IO。 */
-
-
     static Optional<int[]> solve(Request request, DeckFloorSampler deckSampler, Solver solver, Solver repair,
             java.util.function.Consumer<ProfileFailureSnapshot> rejected, int[] shortDeckFloors) {
-        var level = request.level();
         var centers = request.centers();
-        var smoothed = request.smoothed();
         var terrainY = request.terrainY();
         var isCrossing = request.isCrossing();
-        var tunnelMask = request.tunnelMask();
-        var pinnedMask = request.pinnedMask();
-        int startBoundary = request.startBoundary();
-        int endBoundary = request.endBoundary();
         var cfg = request.cfg();
-        var gradeLimits = request.gradeLimits();
         var connection = request.connection();
         if (repair == null) repair = DEFAULT_REPAIR;
         if (deckSampler == null) deckSampler = (station, clearance) -> Integer.MIN_VALUE;
@@ -135,80 +108,17 @@ final class TargetProfileSolver {
         if (ProfileSolverMode.fromProperty() != ProfileSolverMode.DP) {
             return java.util.Optional.empty();
         }
-        // 用户关掉坡度限制时，旧流水线也不夹坡。DP 若仍强制 |Δ|≤N 就是两套语义打架。
+        // 坡限关闭时由调用方继续连续调坡，DP入口保持相同配置语义。
         if (!cfg.slopeLimitEnabled()) {
             return java.util.Optional.empty();
         }
-        int n = smoothed.length;
-        // 三条硬约束在 try **之前**构造。
-        //
-        // 原来 pin / minCover / deckFloor 全在 try 内，DP 一旦抛异常，catch 只能传
-        // null ⇒ 回落解丢掉「结构端点钉高」和「桥面水位下界」这两条硬契约，
-        // 而它们正是本方法最重要的保证。现在移出去，两条回落路径参数一致。
-        int[] pin = new int[n];
-        boolean[] fixed = new boolean[n];
-        java.util.Arrays.fill(pin, -1);
-        if (pinnedMask != null) {
-            // 共用接近段逐站锁高，端点另用调用方约定的交接高度。
-            for (int i = 0; i < Math.min(n, pinnedMask.length); i++) {
-                if (pinnedMask[i]) {
-                    pin[i] = smoothed[i];
-                    fixed[i] = true;
-                }
-            }
-            if (pinnedMask.length > 0 && pinnedMask[0]) {
-                pin[0] = startBoundary;
-                fixed[0] = true;
-            }
-            if (pinnedMask.length > n - 1 && pinnedMask[n - 1]) {
-                pin[n - 1] = endBoundary;
-                fixed[n - 1] = true;
-            }
-        }
-        int minCover = Math.max(1, gradeLimits.tunnelCoreOverburden());
-        // mustBeCovered 用隧道掩码（覆土是隧道的要求）；crossing 用桥掩码（桥面钉直线）。
-        // 这两个是不同的事实，曾经被同一个 tunnelMask 顶替 —— 后果是隧道被当成桥钉直、
-        // 而真正的桥面甲板高度被 DP 整条覆盖掉。
-        // ★ 桥面水位下界 —— 这是「重构」而不是「补丁」的关键点。
-        //
-        // 旧版：computeTargetY 算完剖面之后，由 applyFixedRange 把桥面整段抬到
-        //       「最高水位 + bridgeDeckClearance」。那是事后修正，抬完之后
-        //       坡度约束、1-2-1 平滑、相邻桥连续性全部失效，只能再贴一轮补丁。
-        //
-        // 新版：在求解**之前**就把这个下界算出来喂给 DP。DP 在满足坡度上限的
-        //       前提下自己找最优过渡 —— 桥面该平的段落自然平（同一水位下界相同），
-        //       过渡段由 DP 统一安排，不需要事后贴坡。
-        //
-        // 长桥取其铺装范围内的最高采样水位，再加净空；无水用最小整数表示没有水位下界。
-        int[] deckFloor = new int[n];
-        java.util.Arrays.fill(deckFloor, Integer.MIN_VALUE);
-        if (shortDeckFloors != null) System.arraycopy(shortDeckFloors, 0, deckFloor, 0, n);
-        // 精确水位采样仍可能失败；单独处理 ——
-        // 采样失败时退化成「无下界」，而不是让整条 DP 路径失败。
-        try {
-            if (isCrossing != null && centers != null && centers.size() == n) {
-                int clearance = Math.max(1, cfg.bridgeDeckClearance());
-                for (int i = 0; i < n; i++) {
-                    if (!isCrossing[i]) continue;
-                    deckFloor[i] = deckSampler.sample(i, clearance);
-                }
-            }
-        } catch (RuntimeException deckFailure) {
-            TaskFailures.rethrowIfCancelledOrFatal(deckFailure);
-            for (int i = 0; i < Math.min(n, isCrossing == null ? 0 : isCrossing.length); i++) {
-                if (isCrossing[i]) deckFloor[i] = Integer.MIN_VALUE;
-            }
-            LOGGER.warn("【桥面下界采样失败，本次不施加该下界】 " + "RoadWeaver profile deckFloor sampling failed, using no lower bound: {}",
-                    deckFailure.toString());
-        }
-        int perTwo = Math.max(1, cfg.maxSlopeStepPerTwoSegments());
-        int maxStep = Math.max(1, (perTwo + 1) / 2);
-        var gradeWindow = request.gradeCrossing() == null ? null
-                : ProfileGradeWindow.from(centers, request.gradeCrossing(), deckFloor, GradeCap.current());
-        var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
-                new ProfileDpSource.Constraints(pin, tunnelMask, minCover, deckFloor, fixed, gradeWindow), maxStep, perTwo);
-        int maxCut = Math.max(0, gradeLimits.plainCut());
-        int maxFill = Math.max(0, gradeLimits.plainFill());
+        int n = request.smoothed().length;
+        var window = profileWindow(request, deckSampler, shortDeckFloors);
+        var constraints = window.constraints();
+        int maxCut = window.cut(), maxFill = window.fill();
+        int maxStep = window.step(), perTwo = window.two();
+        int minCover = constraints.minCover();
+        int[] deckFloor = constraints.deckFloor();
         Optional<int[]> solved;
         try {
             // 统一二阶坡限的DP不能表示旧整格段的局部许可，交给同约束的逐段可行性求解。
@@ -237,36 +147,114 @@ final class TargetProfileSolver {
                     connection == null ? "?" : connection.from(), connection == null ? "?" : connection.to());
         }
         Optional<int[]> repaired;
-        try {repaired=repair.solve(terrainY,isCrossing,maxCut,maxFill,maxStep,perTwo,constraints);}
-        catch(RuntimeException failure) {
-            var witness=TargetProfileRepair.failureWitness(failure);
-            if(witness!=null)recordFailure(level,connection,centers,terrainY,isCrossing,constraints,maxCut,maxFill,maxStep,perTwo,witness,rejected);
+        try {
+            repaired = repair.solve(terrainY, isCrossing, maxCut, maxFill, maxStep, perTwo, constraints);
+        } catch (RuntimeException failure) {
+            var witness = TargetProfileRepair.failureWitness(failure);
+            if (witness != null) recordFailure(request, window, witness, rejected);
             throw failure;
         }
         if (repaired.isEmpty()) {
-            recordFailure(level,connection,centers,terrainY,isCrossing,constraints,maxCut,maxFill,maxStep,perTwo,
-                    new ProfileFailureSnapshot.Conflict("NO_FEASIBLE_PROFILE",-1,-1,0,0),rejected);
+            recordFailure(request, window,
+                    new ProfileFailureSnapshot.Conflict("NO_FEASIBLE_PROFILE", -1, -1, 0, 0), rejected);
             throw new IllegalArgumentException("纵断面在桥面锁高、已选隧道和施工预算下仍无解，拒绝发布，stations=" + n);
         }
         return repaired;
     }
 
-    private static void recordFailure(ServerLevel level,StructureConnection connection,List<BlockPos> centers,
-            int[] terrain,boolean[] crossing,ProfileDpSource.Constraints constraints,int cut,int fill,int step,int two,
-            ProfileFailureSnapshot.Conflict conflict,java.util.function.Consumer<ProfileFailureSnapshot> output) {
-        if(output==null)return;
+    /** 求解、修复和失败快照共用本轮固定高度、覆土、水位与挖填坡限。 */
+    private record ProfileWindow(ProfileDpSource.Constraints constraints, int cut, int fill, int step, int two) {}
+
+    /** 在优化前形成完整施工窗口，优化异常和无解回落均沿用同一份约束。 */
+    private static ProfileWindow profileWindow(Request request, DeckFloorSampler deckSampler, int[] shortDeckFloors) {
+        var centers = request.centers();
+        var smoothed = request.smoothed();
+        var isCrossing = request.isCrossing();
+        var tunnelMask = request.tunnelMask();
+        var pinnedMask = request.pinnedMask();
+        int startBoundary = request.startBoundary(), endBoundary = request.endBoundary();
+        var cfg = request.cfg();
+        var gradeLimits = request.gradeLimits();
+        int n = smoothed.length;
+        int[] pin = new int[n];
+        boolean[] fixed = new boolean[n];
+        java.util.Arrays.fill(pin, -1);
+        if (pinnedMask != null) {
+            // 共用接近段逐站锁高，端点另用调用方约定的交接高度。
+            for (int i = 0; i < Math.min(n, pinnedMask.length); i++) {
+                if (pinnedMask[i]) {
+                    pin[i] = smoothed[i];
+                    fixed[i] = true;
+                }
+            }
+            if (pinnedMask.length > 0 && pinnedMask[0]) {
+                pin[0] = startBoundary;
+                fixed[0] = true;
+            }
+            if (pinnedMask.length > n - 1 && pinnedMask[n - 1]) {
+                pin[n - 1] = endBoundary;
+                fixed[n - 1] = true;
+            }
+        }
+        int minCover = Math.max(1, gradeLimits.tunnelCoreOverburden());
+        // 覆土上界只约束洞身，甲板下界由桥面水位和短跨计算共同提供。
+        // 长桥取其铺装范围内的最高采样水位，再加净空；无水用最小整数表示没有水位下界。
+        int[] deckFloor = new int[n];
+        java.util.Arrays.fill(deckFloor, Integer.MIN_VALUE);
+        if (shortDeckFloors != null) System.arraycopy(shortDeckFloors, 0, deckFloor, 0, n);
+        // 采样异常只撤销本轮长桥水位下界，短跨已给定的窗口继续保留。
         try {
-            var coordinates=new long[centers.size()];
-            for(int i=0;i<coordinates.length;i++)coordinates[i]=(long)centers.get(i).getX()<<32|centers.get(i).getZ()&0xffffffffL;
-            output.accept(new ProfileFailureSnapshot(1,level==null?"offline":level.dimension().location().toString(),
-                    connection==null?"unidentified":connection.from()+"->"+connection.to(),coordinates,terrain,
-                    crossing==null?new boolean[terrain.length]:crossing,constraints.pin(),constraints.pinnedStations(),
-                    constraints.mustBeCovered()==null?new boolean[terrain.length]:constraints.mustBeCovered(),constraints.minCover(),
-                    constraints.deckFloor(),cut,fill,step,two,conflict,constraints.gradeWindow()));
-        } catch(RuntimeException diagnosticFailure) {
-                net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(diagnosticFailure);
-            // 诊断是观察者；包括目录解析、序列化和测试端口在内，均不能替换真正的施工拒绝。
-            LOGGER.warn("【纵断面失败快照组装或交付失败】 conflict={} cause={}",conflict,diagnosticFailure.toString());
+            if (isCrossing != null && centers != null && centers.size() == n) {
+                int clearance = Math.max(1, cfg.bridgeDeckClearance());
+                for (int i = 0; i < n; i++) {
+                    if (!isCrossing[i]) continue;
+                    deckFloor[i] = deckSampler.sample(i, clearance);
+                }
+            }
+        } catch (RuntimeException deckFailure) {
+            TaskFailures.rethrowIfCancelledOrFatal(deckFailure);
+            for (int i = 0; i < Math.min(n, isCrossing == null ? 0 : isCrossing.length); i++) {
+                if (isCrossing[i]) deckFloor[i] = Integer.MIN_VALUE;
+            }
+            LOGGER.warn("【桥面下界采样失败，本次不施加该下界】 " + "RoadWeaver profile deckFloor sampling failed, using no lower bound: {}",
+                    deckFailure.toString());
+        }
+        int perTwo = Math.max(1, cfg.maxSlopeStepPerTwoSegments());
+        int maxStep = Math.max(1, (perTwo + 1) / 2);
+        var gradeWindow = request.gradeCrossing() == null ? null
+                : ProfileGradeWindow.from(centers, request.gradeCrossing(), deckFloor, GradeCap.current());
+        var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
+                new ProfileDpSource.Constraints(pin, tunnelMask, minCover, deckFloor, fixed, gradeWindow), maxStep, perTwo);
+        int maxCut = Math.max(0, gradeLimits.plainCut());
+        int maxFill = Math.max(0, gradeLimits.plainFill());
+        return new ProfileWindow(constraints, maxCut, maxFill, maxStep, perTwo);
+    }
+
+    /** 快照只在拒绝时创建，观察端异常不会覆盖原始拒绝见证。 */
+    private static void recordFailure(Request request, ProfileWindow window, ProfileFailureSnapshot.Conflict conflict,
+            java.util.function.Consumer<ProfileFailureSnapshot> output) {
+        if (output == null) return;
+        try {
+            var centers = request.centers();
+            var terrain = request.terrainY();
+            var crossing = request.isCrossing();
+            var constraints = window.constraints();
+            var level = request.level();
+            var connection = request.connection();
+            var coordinates = new long[centers.size()];
+            for (int i = 0; i < coordinates.length; i++) {
+                coordinates[i] = (long) centers.get(i).getX() << 32 | centers.get(i).getZ() & 0xffffffffL;
+            }
+            output.accept(new ProfileFailureSnapshot(1, level == null ? "offline" : level.dimension().location().toString(),
+                    connection == null ? "unidentified" : connection.from() + "->" + connection.to(), coordinates, terrain,
+                    crossing == null ? new boolean[terrain.length] : crossing, constraints.pin(), constraints.pinnedStations(),
+                    constraints.mustBeCovered() == null ? new boolean[terrain.length] : constraints.mustBeCovered(),
+                    constraints.minCover(), constraints.deckFloor(), window.cut(), window.fill(), window.step(), window.two(),
+                    conflict, constraints.gradeWindow()));
+        } catch (RuntimeException diagnosticFailure) {
+            TaskFailures.rethrowIfCancelledOrFatal(diagnosticFailure);
+            // 目录解析、序列化和测试端口的异常均按诊断失败记录，继续抛出原始施工拒绝。
+            LOGGER.warn("【纵断面失败快照组装或交付失败】 conflict={} cause={}", conflict, diagnosticFailure.toString());
         }
     }
 }

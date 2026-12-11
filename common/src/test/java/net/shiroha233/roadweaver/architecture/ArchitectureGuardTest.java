@@ -271,6 +271,7 @@ class ArchitectureGuardTest {
                 current.add(a.compareTo(b) <= 0 ? a + " <-> " + b : b + " <-> " + a);
             }
         }
+        writeDependencyInventory(edges);
 
         List<String> added = new ArrayList<>();
         for (String pair : current) {
@@ -309,6 +310,34 @@ class ArchitectureGuardTest {
         var edges = new java.util.TreeMap<>(crossPackageEdges());
         crossPackageEdges(true).forEach((edge, count) -> edges.merge(edge, count, Integer::sum));
         return edges;
+    }
+
+    /** 循环整理需要定位实际引用文件，导入与全限定名沿用守卫同一份语法树。 */
+    private static void writeDependencyInventory(java.util.Map<String, Integer> edges) throws IOException {
+        List<Path> files = allJavaFiles();
+        Set<String> roots = rootTypeNames(files);
+        var owners = new ArrayList<java.util.Map<String, Object>>();
+        Path root = Path.of("..").toAbsolutePath().normalize();
+        for (Path file : files) {
+            String name = qualifiedClassName(file);
+            if (!name.startsWith(INTERNAL)) continue;
+            String from = topPackage(name, roots);
+            var refs = dependencies(file);
+            var targets = new java.util.TreeMap<String, List<String>>();
+            Stream.concat(refs.imports().stream(), refs.qualified().stream())
+                    .filter(ref -> ref.startsWith(INTERNAL)).distinct().forEach(ref -> {
+                        String to = topPackage(ref, roots);
+                        if (!from.equals(to) && edges.containsKey(to + " -> " + from)) {
+                            targets.computeIfAbsent(to, ignored -> new ArrayList<>()).add(ref);
+                        }
+                    });
+            targets.forEach((to, references) -> owners.add(java.util.Map.of("from", from, "to", to,
+                    "file", root.relativize(file.toAbsolutePath().normalize()).toString(), "references", references)));
+        }
+        Path output = root.resolve("common/build/architecture-dependency-owners.json");
+        Files.createDirectories(output.getParent());
+        Files.writeString(output, new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(owners)
+                + "\n", StandardCharsets.UTF_8);
     }
 
     @Test
