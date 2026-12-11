@@ -1,11 +1,14 @@
 /* 文件职责：粗规划阶段的 3D 高度感知候选寻路。 */
 package net.shiroha233.roadweaver.planning.terrain;
-import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
+import net.shiroha233.roadweaver.core.constants.PathfindingConstants;
+import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
+import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
@@ -18,7 +21,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.function.Predicate;
-import net.shiroha233.roadweaver.core.constants.PathfindingConstants;
 
 /** 在粗地形走廊内比较可施工高程候选。 */
 final class CoarseHeightAwarePlanner {
@@ -36,7 +38,7 @@ final class CoarseHeightAwarePlanner {
     /** 补充候选的预算独立封顶，避免长距离山脊拖慢开局所有路线。 */
     private static final int SURFACE_STATE_LIMIT = 24_000;
     private static final long SURFACE_TIME_LIMIT_NANOS = 300_000_000L;
-    /** 穿越预测建筑占地的边有独立代价，不可与硬保护终验混淆。 */
+    /** 保留固定邻格顺序，使等价代价下的候选可重复。 */
     private static final int[][] DIRECTIONS = {
             {1, 0}, {-1, 0}, {0, 1}, {0, -1},
             {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
@@ -57,8 +59,9 @@ final class CoarseHeightAwarePlanner {
         int depth = ConfigService.get().planning().tunnelDepthBlocks();
         // 困难路线只展开可达的逐格洞身，保留玩家设置的最大埋深。
         var layers = tunnelLayers(depth, extraClimb);
-        return find(start, goal, terrain, config, maxExpandedStates,
-                false, false, Double.POSITIVE_INFINITY, null, extraClimb, layers);
+        return find(new SearchRequest(start, goal, terrain, config, maxExpandedStates,
+                false, false, Double.POSITIVE_INFINITY, null, extraClimb, layers,
+                null, null, new ExpansionCount()));
     }
 
     /** 平面搜索无稿时，以端点高差估算缺少的行程，逐格试可达的洞深并严格绕开建筑。 */
@@ -71,8 +74,9 @@ final class CoarseHeightAwarePlanner {
         var planning = ConfigService.get().planning();
         // 平面已经无解时，即使端点间距足够，山脚也可能缺一小段填方来接上洞口。
         var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
-        return find(start, goal, terrain, config, maxExpandedStates,
-                false, true, Double.POSITIVE_INFINITY, level, extra, layers);
+        return find(new SearchRequest(start, goal, terrain, config, maxExpandedStates,
+                false, true, Double.POSITIVE_INFINITY, level, extra, layers,
+                null, null, new ExpansionCount()));
     }
 
     /** 有了桥面草图后仍要复查，接水时抬高的站也可能进入保护带。 */
@@ -102,11 +106,11 @@ final class CoarseHeightAwarePlanner {
             count.climbReserve = states * 2;
         }
         var candidates = new int[1];
-        var path = find(low, high, terrain, config, states,
+        var path = find(new SearchRequest(low, high, terrain, config, states,
                 false, true, Double.POSITIVE_INFINITY, level, extra, layers, null, route -> {
                     candidates[0]++;
                     return accept.test(route);
-                }, count);
+                }, count));
         // 没有产物时区分预算耗尽与用完队列，便于确定该调预算还是改候选。
         String outcome = path != null ? "found" : Thread.currentThread().isInterrupted() ? "cancelled"
                 : candidates[0] >= PINNED_APPROACH_CANDIDATES ? "candidate_limit"
@@ -122,12 +126,15 @@ final class CoarseHeightAwarePlanner {
     /** 地表只展开单层；没找到可验收的候选，仍可由多层分支规划隧道。 */
     static List<BlockPos> findSurface(ServerLevel level, BlockPos start, BlockPos goal, PathTerrainField terrain,
             PathfindingCostConfig config, int maxExpandedStates, List<BlockPos> baseline, double detourMultiplier) {
-        return findSurface(level, start, goal, terrain, config, maxExpandedStates, baseline, detourMultiplier, 0.0D);
+        return findSurface(level, start, goal, terrain, config, maxExpandedStates,
+                new SurfaceSearch(baseline, detourMultiplier, 0.0D));
     }
 
     static List<BlockPos> findSurface(ServerLevel level, BlockPos start, BlockPos goal, PathTerrainField terrain,
-            PathfindingCostConfig config, int maxExpandedStates, List<BlockPos> baseline, double detourMultiplier,
-            double slopeDeficit) {
+            PathfindingCostConfig config, int maxExpandedStates, SurfaceSearch request) {
+        var baseline = request.baseline();
+        double detourMultiplier = request.detourMultiplier();
+        double slopeDeficit = request.slopeDeficit();
         double maxLength = 0.0D;
         for (int i = 1; i < baseline.size(); i++) {
             BlockPos a = baseline.get(i - 1), b = baseline.get(i);
@@ -137,9 +144,10 @@ final class CoarseHeightAwarePlanner {
         double extra = slopeDeficit > 0.0 && Double.isFinite(slopeDeficit) ? slopeDeficit / grade : 0.0;
         // 明确缺接坡距离才给更多展开预算。平地连接仍用原来的搜索预算。
         int stateLimit = extra >= 64.0 ? SURFACE_STATE_LIMIT * 3 : SURFACE_STATE_LIMIT;
-        return find(start, goal, terrain, config, Math.min(maxExpandedStates, stateLimit),
-                true, true, surfaceLengthBudget(maxLength, detourMultiplier, slopeDeficit, grade), level, extra,
-                TunnelLayers.SURFACE);
+        return find(new SearchRequest(start, goal, terrain, config,
+                Math.min(maxExpandedStates, stateLimit), true, true,
+                surfaceLengthBudget(maxLength, detourMultiplier, slopeDeficit, grade), level, extra,
+                TunnelLayers.SURFACE, null, null, new ExpansionCount()));
     }
 
     static double surfaceLengthBudget(double baseline, double multiplier, double deficit, double grade) {
@@ -174,140 +182,209 @@ final class CoarseHeightAwarePlanner {
         var budget = new PinnedBudget(deadline, new ExpansionCount(), null);
         // 从山脚向村口展开，避免有限预算耗在高处的无效洞深。返回时保持原路线的连接方向。
         boolean reverse = start.getY() > goal.getY();
-        var path = find(reverse ? goal : start, reverse ? start : goal, terrain, config.withPathGridStep(1),
-                SearchBudgetPolicy.repairWindowStateLimit(),
-                false, true, maxLength, level, missingClimbDistance, layers, budget,
-                candidate -> accept.test(reverse ? candidate.reversed() : candidate), budget.count());
+        var path = find(new SearchRequest(reverse ? goal : start, reverse ? start : goal, terrain,
+                config.withPathGridStep(1), SearchBudgetPolicy.repairWindowStateLimit(), false, true,
+                maxLength, level, missingClimbDistance, layers, budget,
+                candidate -> accept.test(reverse ? candidate.reversed() : candidate), budget.count()));
         return reverse && path != null ? path.reversed() : path;
     }
 
-    private static List<BlockPos> find(BlockPos start, BlockPos goal, PathTerrainField terrain,
-            PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, boolean avoidBuildings, double maxLength,
-            ServerLevel level, double extraClimb, TunnelLayers layers) {
-        return find(start, goal, terrain, config, maxExpandedStates, surfaceOnly, avoidBuildings, maxLength,
-                level, extraClimb, layers, null, null, new ExpansionCount());
+    private static List<BlockPos> find(SearchRequest request) {
+        var start = request.start();
+        var goal = request.goal();
+        var terrain = request.terrain();
+        if (start == null || goal == null || terrain == null || request.config() == null
+                || !terrain.contains(start.getX(), start.getZ())
+                || !terrain.contains(goal.getX(), goal.getZ())) return null;
+        if ((request.surfaceOnly() || request.pinned() != null)
+                && (terrain.isColumnWater(start.getX(), start.getZ())
+                || terrain.isColumnWater(goal.getX(), goal.getZ()))) return null;
+        return new Search(request).run();
     }
 
-    private static List<BlockPos> find(BlockPos start, BlockPos goal, PathTerrainField terrain,
-            PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly, boolean avoidBuildings, double maxLength,
-            ServerLevel level, double extraClimb, TunnelLayers layers, PinnedBudget pinned,
-            Predicate<List<BlockPos>> acceptApproach, ExpansionCount count) {
-        if (start == null || goal == null || terrain == null || config == null
-                || !terrain.contains(start.getX(), start.getZ())
-                || !terrain.contains(goal.getX(), goal.getZ())) {
-            return null;
+    /** 单次搜索持有队列、高程状态和预算，备选搜索只共享请求中的累计计数。 */
+    private static final class Search {
+        private final SearchRequest request;
+        private final PathTerrainField terrain;
+        private final PathfindingCostConfig config;
+        private final boolean surfaceOnly, avoidBuildings, dryApproach;
+        private final double maxLength;
+        private final TunnelLayers layers;
+        private final PinnedBudget pinned;
+        private final Predicate<List<BlockPos>> acceptApproach;
+        private final ExpansionCount count;
+        private int maxExpandedStates;
+        private boolean candidateTimedOut;
+        private final int step, startX, startY, startZ, goalX, goalY, goalZ, startGridX, startGridZ;
+        private final boolean offGridStart, offGridGoal, byArc, singleBlockStations;
+        private final boolean needsDistinctCenterline, compareFoldVolumes;
+        private final Corridor corridor;
+        private final double maxRisePerBlock;
+        private final int axialAllowance, diagonalAllowance;
+        private final RemainingCost heuristic;
+        private final PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
+        private final Map<StateKey, Double> best = new HashMap<>();
+        private final List<List<BlockPos>> tried;
+        private final CorridorBan ban;
+        private final boolean hasBan, hasTrees;
+        private final int roadRadius, foldClearance;
+        private final HugeTreeReservation.PlanningMask trees;
+        private final Predicate<BlockPos> blocks;
+        private final long started, budget;
+        private final int quantization;
+        private final RawPathSearch.MissingTerrain missingTerrain;
+
+        private Search(SearchRequest request) {
+            this.request = request;
+            var start = request.start();
+            var goal = request.goal();
+            terrain = request.terrain();
+            config = request.config();
+            maxExpandedStates = request.maxExpandedStates();
+            surfaceOnly = request.surfaceOnly();
+            avoidBuildings = request.avoidBuildings();
+            maxLength = request.maxLength();
+            var level = request.level();
+            double extraClimb = request.extraClimb();
+            layers = request.layers();
+            pinned = request.pinned();
+            acceptApproach = request.acceptApproach();
+            count = request.count();
+            step = Math.max(1, config.effectivePathGridStep());
+            startX = start.getX();
+            startZ = start.getZ();
+            goalX = goal.getX();
+            goalZ = goal.getZ();
+            startY = start.getY();
+            goalY = goal.getY();
+            startGridX = PathfindingHelper.snapToGrid(startX, step);
+            startGridZ = PathfindingHelper.snapToGrid(startZ, step);
+            offGridStart = startX != startGridX || startZ != startGridZ;
+            offGridGoal = Math.floorMod(goalX, step) != 0 || Math.floorMod(goalZ, step) != 0;
+            dryApproach = pinned != null;
+            // 粗阶段扩搜时允许三维候选走到圆的两侧，实际范围仍受已采样瓦片限制。
+            corridor = Corridor.forRoute(startX, startZ, goalX, goalZ, step, extraClimb,
+                    !dryApproach && config.coarseDetourDisk());
+            maxRisePerBlock = surfaceGradeLimit();
+            var appearance = ConfigService.get().roadAppearance();
+            byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
+            singleBlockStations = step == 1;
+            int perTwo = appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : 0;
+            axialAllowance = singleBlockStations ? CoarseStationSlope.allowance(maxRisePerBlock, byArc, false, perTwo) : 0;
+            diagonalAllowance = singleBlockStations ? CoarseStationSlope.allowance(maxRisePerBlock, byArc, true, perTwo) : 0;
+            // 缺坡路线允许折返。先按还要爬多高估算剩余行程，避免预算都花在出口附近的短路径上。
+            double climbGrade = !surfaceOnly && extraClimb > 0.0D ? maxRisePerBlock : 0.0D;
+            needsDistinctCenterline = singleBlockStations || climbGrade > 0.0D || avoidBuildings && !surfaceOnly;
+            compareFoldVolumes = !surfaceOnly && !dryApproach && config.coarseDetourDisk() && needsDistinctCenterline;
+            // 接坡预算有限，优先展开已经贴近固定村口高度的候选，避免状态耗在绕低谷。
+            double heuristicWeight = Math.max(dryApproach ? PINNED_APPROACH_HEURISTIC_WEIGHT : 0.5D,
+                    config.heuristicWeight());
+            // 逐格搜索升降一格至少支付斜向一步的坡度代价（90 / √2²）。粗网格仍沿用原估价。
+            double riseUnitEstimate = dryApproach ? RISE_UNIT_COST + GRADE_COST / 2.0D
+                    : extraClimb * maxRisePerBlock >= 24.0D ? RISE_UNIT_COST + GRADE_COST * 0.22D : RISE_UNIT_COST;
+            heuristic = new RemainingCost(goalX, goalZ, goalY, climbGrade, heuristicWeight, riseUnitEstimate);
+            Node first = new Node(startX, startY, startZ, -1, 0.0D,
+                    heuristic.estimate(startX, startZ, startY),
+                    null, 0.0D);
+            open.add(first);
+            best.put(first.key(singleBlockStations), 0.0D);
+            tried = acceptApproach == null ? null : new ArrayList<List<BlockPos>>(PINNED_APPROACH_CANDIDATES);
+            ban = config.corridorBan();
+            hasBan = ban != null && !ban.isEmpty();
+            roadRadius = ObstacleJudge.planningRoadRadius();
+            // 洞身要容下净空、洞顶和上层铺面，粗搜也不能让两个路腿争用同一高度。
+            foldClearance = foldClearance();
+            // 快照覆盖整个候选走廊，不能让绕坡绕出 BAND 原始查询范围后漏掉巨树。
+            int margin = (int) Math.ceil(corridor.lateralLimit() + corridor.endpointPadding());
+            trees = avoidBuildings ? ObstacleJudge.planningTreeMask(level,
+                    Math.min(startX, goalX) - margin, Math.min(startZ, goalZ) - margin,
+                    Math.max(startX, goalX) + margin, Math.max(startZ, goalZ) + margin, roadRadius) : null;
+            hasTrees = trees != null && !trees.isEmpty();
+            // 搜索复用一次判据，避免每展开一个坡度状态都新建捕获对象。
+            blocks = avoidBuildings ? pos -> blocksBuilding(pos, roadRadius)
+                    : pos -> StructureAvoidanceService.shouldAvoidPlanning(pos, roadRadius);
+            started = surfaceOnly ? System.nanoTime() : 0L;
+            budget = extraClimb >= 64.0 ? SURFACE_TIME_LIMIT_NANOS * 3 : SURFACE_TIME_LIMIT_NANOS;
+            quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
+            missingTerrain = RawPathSearch.missingTerrainProbe();
         }
-        int step = Math.max(1, config.effectivePathGridStep());
-        int startX = start.getX(), startZ = start.getZ(), goalX = goal.getX(), goalZ = goal.getZ();
-        int startY = start.getY(), goalY = goal.getY();
-        int startGridX = PathfindingHelper.snapToGrid(startX, step);
-        int startGridZ = PathfindingHelper.snapToGrid(startZ, step);
-        boolean offGridStart = startX != startGridX || startZ != startGridZ;
-        boolean offGridGoal = Math.floorMod(goalX, step) != 0 || Math.floorMod(goalZ, step) != 0;
-        boolean dryApproach = pinned != null;
-        if ((surfaceOnly || dryApproach) && (terrain.isColumnWater(startX, startZ) || terrain.isColumnWater(goalX, goalZ))) {
+
+        private List<BlockPos> run() {
+            // 起点建筑保护在展开前判定，水端点已由入口排除。
+            if (avoidBuildings && !surfaceOnly && blocks.test(new BlockPos(startX, startY, startZ))) return null;
+            while (!open.isEmpty()) {
+                if (!canExpand()) return null;
+                Node current = open.poll();
+                Double known = best.get(current.key(singleBlockStations));
+                if (known == null || current.cost() > known + 0.0001D) continue;
+                if (current.x() == goalX && current.z() == goalZ) {
+                    var accepted = acceptCandidate(current);
+                    if (accepted != null) return accepted;
+                    if (candidateTimedOut) return null;
+                    if (tried != null && tried.size() == PINNED_APPROACH_CANDIDATES) return null;
+                    continue;
+                }
+                count.expanded++;
+                expandNeighbors(current);
+            }
             return null;
         }
 
-        // 粗阶段扩搜时允许三维候选走到圆的两侧，实际范围仍受已采样瓦片限制。
-        Corridor corridor = Corridor.forRoute(startX, startZ, goalX, goalZ, step, extraClimb,
-                !dryApproach && config.coarseDetourDisk());
-        double maxRisePerBlock = surfaceGradeLimit();
-        var appearance = ConfigService.get().roadAppearance();
-        boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
-        boolean singleBlockStations = step == 1;
-        int perTwo = appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : 0;
-        int axialAllowance = singleBlockStations ? CoarseStationSlope.allowance(maxRisePerBlock, byArc, false, perTwo) : 0;
-        int diagonalAllowance = singleBlockStations ? CoarseStationSlope.allowance(maxRisePerBlock, byArc, true, perTwo) : 0;
-        // 缺坡路线允许折返。先按还要爬多高估算剩余行程，避免预算都花在出口附近的短路径上。
-        double climbGrade = !surfaceOnly && extraClimb > 0.0D ? maxRisePerBlock : 0.0D;
-        boolean needsDistinctCenterline = singleBlockStations || climbGrade > 0.0D || avoidBuildings && !surfaceOnly;
-        boolean compareFoldVolumes = !surfaceOnly && !dryApproach && config.coarseDetourDisk() && needsDistinctCenterline;
-        // 接坡预算有限，优先展开已经贴近固定村口高度的候选，避免状态耗在绕低谷。
-        double heuristicWeight = Math.max(dryApproach ? PINNED_APPROACH_HEURISTIC_WEIGHT : 0.5D,
-                config.heuristicWeight());
-        // 逐格搜索升降一格至少支付斜向一步的坡度代价（90 / √2²）。粗网格仍沿用原估价。
-        double riseUnitEstimate = dryApproach ? RISE_UNIT_COST + GRADE_COST / 2.0D
-                : extraClimb * maxRisePerBlock >= 24.0D ? RISE_UNIT_COST + GRADE_COST * 0.22D : RISE_UNIT_COST;
-        PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
-        Map<StateKey, Double> best = new HashMap<>();
-        Node first = new Node(startX, startY, startZ, -1, 0.0D,
-                remainingCost(startX, startZ, startY, goalX, goalZ, goalY, climbGrade, heuristicWeight, riseUnitEstimate),
-                null, 0.0D);
-        open.add(first);
-        best.put(first.key(singleBlockStations), 0.0D);
-        var tried = acceptApproach == null ? null : new ArrayList<List<BlockPos>>(PINNED_APPROACH_CANDIDATES);
-        var ban = config.corridorBan();
-        boolean hasBan = ban != null && !ban.isEmpty();
-        int roadRadius = ObstacleJudge.planningRoadRadius();
-        // 洞身要容下净空、洞顶和上层铺面，粗搜也不能让两个路腿争用同一高度。
-        int foldClearance = foldClearance();
-        // 快照覆盖整个候选走廊，不能让绕坡绕出 BAND 原始查询范围后漏掉巨树。
-        int margin = (int) Math.ceil(corridor.lateralLimit() + corridor.endpointPadding());
-        var trees = avoidBuildings ? ObstacleJudge.planningTreeMask(level,
-                Math.min(startX, goalX) - margin, Math.min(startZ, goalZ) - margin,
-                Math.max(startX, goalX) + margin, Math.max(startZ, goalZ) + margin, roadRadius) : null;
-        boolean hasTrees = trees != null && !trees.isEmpty();
-        // 搜索复用一次判据，避免每展开一个坡度状态都新建捕获对象。
-        java.util.function.Predicate<BlockPos> blocks = avoidBuildings ? pos -> blocksBuilding(pos, roadRadius)
-                : pos -> StructureAvoidanceService.shouldAvoidPlanning(pos, roadRadius);
-        if (avoidBuildings && !surfaceOnly && blocks.test(new BlockPos(startX, startY, startZ))) return null;
-        long started = surfaceOnly ? System.nanoTime() : 0L;
-        long budget = extraClimb >= 64.0 ? SURFACE_TIME_LIMIT_NANOS * 3 : SURFACE_TIME_LIMIT_NANOS;
-        int quantization = surfaceOnly ? terrain.verticalSampleStep() - 1 : 0;
-        var missingTerrain = RawPathSearch.missingTerrainProbe();
-        while (!open.isEmpty()) {
+        /** 定期让渡执行时间，首轮无候选时才领取既有爬坡预留额度。 */
+        private boolean canExpand() {
             if ((count.expanded & 63) == 0 || count.expanded == maxExpandedStates) {
                 net.shiroha233.roadweaver.runtime.ThreadPoolManager.throttleSearch();
-                if (dryApproach && System.nanoTime() - pinned.deadline() >= 0L) return null;
+                if (dryApproach && System.nanoTime() - pinned.deadline() >= 0L) return false;
                 if (surfaceOnly && System.nanoTime() - started >= budget) {
                     // 壁钟耗尽不代表确定无解，下一遍仍应完整比较地表候选。
                     RawPathSearch.markIncompleteSearch();
-                    return null;
+                    return false;
                 }
             }
             if (count.expanded >= maxExpandedStates) {
                 // 首段预算耗光且尚无可送验的路线才加额度，继续用原队列与高程状态。
-                if (count.climbReserve == 0 || !tried.isEmpty()) break;
+                if (count.climbReserve == 0 || !tried.isEmpty()) return false;
                 count.addedStates = count.climbReserve;
                 count.climbReserve = 0;
                 maxExpandedStates += count.addedStates;
             }
-            Node current = open.poll();
-            Double known = best.get(current.key(singleBlockStations));
-            if (known == null || current.cost() > known + 0.0001D) continue;
-            if (current.x() == goalX && current.z() == goalZ) {
-                var path = reconstruct(current, goalX, goalY, goalZ);
-                // 回推的高度可能比粗格点高，发布候选前按真实草图高程重验同一保护。
-                if (quantization != 0 && !reconstructedIsClear(path, blocks, step)) continue;
-                if (tried == null) return path;
-                // 首个逐格候选的路幅可能自交。让未展开的队列继续工作，不重算地形或重启搜索。
-                if (tried.contains(path)) continue;
-                if (dryApproach && System.nanoTime() - pinned.deadline() >= 0L) return null;
-                if (acceptApproach.test(path)) return path;
-                tried.add(path);
-                if (dryApproach && tried.size() == 1 && pinned.excludedMiddle() == null) {
-                    // 路线汇合后，较贵的中段会被状态表合并掉。用一部分剩余预算绕开首稿中段，
-                    // 给另一条走法一次终验机会，回来还可以继续原队列。
-                    int alternateLimit = count.expanded + Math.min(PINNED_ALTERNATE_STATE_LIMIT,
-                            (maxExpandedStates - count.expanded) / 2);
-                    long now = System.nanoTime();
-                    long remaining = pinned.deadline() - now;
-                    if (alternateLimit > count.expanded && remaining > 0L) {
-                        var alternateBudget = new PinnedBudget(now + remaining / 2, count, path.get(path.size() / 2));
-                        var alternate = find(start, goal, terrain, config, alternateLimit, surfaceOnly, avoidBuildings,
-                                maxLength, level, extraClimb, layers, alternateBudget, candidate -> true, count);
-                        if (alternate != null && System.nanoTime() - pinned.deadline() < 0L) {
-                            if (acceptApproach.test(alternate)) return alternate;
-                            tried.add(alternate);
-                        }
+            return true;
+        }
+
+        /** 候选拒绝后保留原队列，固定村口首稿另试半份剩余预算。 */
+        private List<BlockPos> acceptCandidate(Node current) {
+            var path = reconstruct(current, goalX, goalY, goalZ);
+            // 回推的高度可能比粗格点高，发布候选前按真实草图高程重验同一保护。
+            if (quantization != 0 && !reconstructedIsClear(path, blocks, step)) return null;
+            if (tried == null) return path;
+            // 首个逐格候选的路幅可能自交。让未展开的队列继续工作，不重算地形或重启搜索。
+            if (tried.contains(path)) return null;
+            if (dryApproach && System.nanoTime() - pinned.deadline() >= 0L) {
+                candidateTimedOut = true;
+                return null;
+            }
+            if (acceptApproach.test(path)) return path;
+            tried.add(path);
+            if (dryApproach && tried.size() == 1 && pinned.excludedMiddle() == null) {
+                // 路线汇合后，较贵的中段会被状态表合并掉。用一部分剩余预算绕开首稿中段，
+                // 给另一条走法一次终验机会，回来还可以继续原队列。
+                int alternateLimit = count.expanded + Math.min(PINNED_ALTERNATE_STATE_LIMIT,
+                        (maxExpandedStates - count.expanded) / 2);
+                long now = System.nanoTime();
+                long remaining = pinned.deadline() - now;
+                if (alternateLimit > count.expanded && remaining > 0L) {
+                    var alternateBudget = new PinnedBudget(now + remaining / 2, count, path.get(path.size() / 2));
+                    var alternate = find(request.with(alternateLimit, alternateBudget, candidate -> true));
+                    if (alternate != null && System.nanoTime() - pinned.deadline() < 0L) {
+                        if (acceptApproach.test(alternate)) return alternate;
+                        tried.add(alternate);
                     }
                 }
-                if (tried.size() == PINNED_APPROACH_CANDIDATES) return null;
-                continue;
             }
-            count.expanded++;
+            return null;
+        }
 
+        private void expandNeighbors(Node current) {
             // 精采端点可在粗网格之间。从入口连到所在格四角，靠近出口时补最后一段。
             // 接入边和普通边共用坡度、禁区和建筑检查，不能靠吸附端点省去高差。
             boolean entryLink = offGridStart && current.parent() == null;
@@ -340,96 +417,99 @@ final class CoarseHeightAwarePlanner {
                 // 干地接坡依赖地形上界；遇水交回现有跨越与换岸流程。
                 if ((surfaceOnly || dryApproach) && (length + Math.hypot(goalX - nextX, goalZ - nextZ) > maxLength
                         || terrain.isColumnWater(nextX, nextZ))) continue;
-                int terrainY = terrain.height(nextX, nextZ);
-                boolean goalColumn = nextX == goalX && nextZ == goalZ;
-                boolean startColumn = nextX == startX && nextZ == startZ;
-                boolean fixed = goalColumn || startColumn;
-                int top = goalColumn ? goalY : startColumn ? startY : terrainY;
-                int firstDepth = 0, lastDepth = 0, depthStep = layers.step();
-                // 允许在旱地先垫坡再入洞。湿列仍使用后续跨越判定，不把填土当桥面。
-                int fill = !fixed && layers.maxFill() > 0 && !terrain.isRoutingWater(nextX, nextZ)
-                        ? layers.maxFill() : 0;
-                if (!fixed && singleBlockStations) {
-                    // 一格站具备真实整数高程，定深和量化地表都只枚举可达的三格范围。
-                    int bottom = surfaceOnly ? top : Math.max(COARSE_MIN_BUILD_Y, top - layers.maxDepth());
-                    firstDepth = Math.max(surfaceOnly ? -quantization : -fill, top - current.y() - riseBudget);
-                    lastDepth = top - Math.max(bottom, current.y() - riseBudget);
-                    depthStep = 1;
-                } else if (!fixed && !surfaceOnly) {
-                    firstDepth = layers.firstReachableDepth(top, current.high + riseBudget, fill);
-                    lastDepth = layers.lastReachableDepth(top, current.low - riseBudget);
-                }
-                // 平面和逐格短接坡仍拒绝回访。粗三维候选要等下一站的高程区间确定再比较施工体积。
-                if (firstDepth > lastDepth || !compareFoldVolumes && needsDistinctCenterline
-                        && current.revisitsCenterline(nextX, nextZ)) continue;
-                var fold = compareFoldVolumes ? current.foldLimits(nextX, nextZ, horizontal, roadRadius, foldClearance)
-                        : FoldLimits.UNBOUNDED;
-                if (fold.floor() > fold.ceiling()) continue;
-                // 同一列的各个洞身高程共用水文，只有保护体积随高度变化。
-                double waterPenalty = 0.0D;
-                boolean sampledWater = false;
-                for (int depth = firstDepth; depth <= lastDepth; depth += depthStep) {
-                    int nextY = top - depth;
-                    int surfaceTop = fixed || singleBlockStations ? nextY : nextY + quantization;
-                    // 传递前面整条路径的可达高程区间，不能每过一站就重新领取量化余量。
-                    int low = Math.max(nextY, current.low - riseBudget);
-                    int high = Math.min(surfaceTop, current.high + riseBudget);
-                    if (low > high || low < fold.floor() || high > fold.ceiling()) continue;
-                    int rise = Math.max(0, Math.max(nextY - current.high, current.low - surfaceTop));
-                    int slopeExcess = 0;
-                    if (singleBlockStations) {
-                        int allowance = nextX != current.x() && nextZ != current.z() ? diagonalAllowance : axialAllowance;
-                        slopeExcess = CoarseStationSlope.advance(current.slopeExcess,
-                                nextY - current.y(), allowance);
-                        if (!CoarseStationSlope.isReachable(slopeExcess)) continue;
-                    }
-
-                    BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
-                    BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
-                    // 已有粗稿的分支仍可交给精修留缺口，无粗稿补搜必须实际找到无建筑冲突的边。
-                    boolean obstacle = (avoidBuildings && blocks.test(nextPos))
-                            || PathfindingHelper.edgeIntersectsPlanningObstacle(currentPos, nextPos, step, blocks);
-                    if (avoidBuildings && obstacle) continue;
-                    double obstaclePenalty = obstacle ? PathfindingConstants.PLANNING_OBSTACLE_COST : 0.0D;
-
-                    if (!sampledWater) {
-                        PathTerrainField.SampleBundle sample = surfaceOnly ? null : terrain.sampleBundle(nextX, nextZ);
-                        waterPenalty = sample != null && sample.columnWater()
-                                ? 2400.0D + sample.waterDepth() * Math.max(1.0D, config.waterDepthWeight())
-                                : (terrain.isNearWater(nextX, nextZ, step)
-                                ? 120.0D + config.nearWaterCost() : 0.0D);
-                        sampledWater = true;
-                    }
-                    // 拟建路基也有造价，避免把可以贴地施工的道路无故抬高。
-                    double earthworkPenalty = Math.abs((double) terrainY - nextY) * 2.5D;
-                    double grade = rise / Math.max(1.0D, horizontal);
-                    double turnPenalty = current.direction() < 0 || current.direction() == direction
-                            ? 0.0D : 4.0D;
-                    double deviation = distanceFromLine(nextX, nextZ, startX, startZ, goalX, goalZ)
-                            * config.deviationWeight() / Math.max(1.0D, step);
-                    double nextCost = current.cost()
-                            + horizontal
-                            + rise * RISE_UNIT_COST
-                            + earthworkPenalty
-                            + grade * grade * GRADE_COST
-                            + waterPenalty
-                            + turnPenalty
-                            + deviation
-                            + obstaclePenalty;
-
-                    // 一格站的上界等于下界，状态键用空出的字段区分仍有不同接坡余量的路线。
-                    StateKey key = new StateKey(nextX, low, singleBlockStations ? slopeExcess : high, nextZ, direction);
-                    Double old = best.get(key);
-                    if (old != null && old <= nextCost) continue;
-                    Node next = new Node(nextX, nextY, nextZ, direction, nextCost,
-                            nextCost + remainingCost(nextX, nextZ, nextY, goalX, goalZ, goalY,
-                                    climbGrade, heuristicWeight, riseUnitEstimate), current, length, low, high, slopeExcess);
-                    best.put(key, nextCost);
-                    open.add(next);
-                }
+                expandColumn(current, direction, nextX, nextZ, horizontal, riseBudget, length);
             }
         }
-        return null;
+
+        private void expandColumn(Node current, int direction, int nextX, int nextZ,
+                                  double horizontal, int riseBudget, double length) {
+            int terrainY = terrain.height(nextX, nextZ);
+            boolean goalColumn = nextX == goalX && nextZ == goalZ;
+            boolean startColumn = nextX == startX && nextZ == startZ;
+            boolean fixed = goalColumn || startColumn;
+            int top = goalColumn ? goalY : startColumn ? startY : terrainY;
+            int firstDepth = 0, lastDepth = 0, depthStep = layers.step();
+            // 允许在旱地先垫坡再入洞。湿列仍使用后续跨越判定，不把填土当桥面。
+            int fill = !fixed && layers.maxFill() > 0 && !terrain.isRoutingWater(nextX, nextZ)
+                    ? layers.maxFill() : 0;
+            if (!fixed && singleBlockStations) {
+                // 一格站具备真实整数高程，定深和量化地表都只枚举可达的三格范围。
+                int bottom = surfaceOnly ? top : Math.max(COARSE_MIN_BUILD_Y, top - layers.maxDepth());
+                firstDepth = Math.max(surfaceOnly ? -quantization : -fill, top - current.y() - riseBudget);
+                lastDepth = top - Math.max(bottom, current.y() - riseBudget);
+                depthStep = 1;
+            } else if (!fixed && !surfaceOnly) {
+                firstDepth = layers.firstReachableDepth(top, current.high + riseBudget, fill);
+                lastDepth = layers.lastReachableDepth(top, current.low - riseBudget);
+            }
+            // 平面和逐格短接坡仍拒绝回访。粗三维候选要等下一站的高程区间确定再比较施工体积。
+            if (firstDepth > lastDepth || !compareFoldVolumes && needsDistinctCenterline
+                    && current.revisitsCenterline(nextX, nextZ)) return;
+            var fold = compareFoldVolumes ? current.foldLimits(nextX, nextZ, horizontal, roadRadius, foldClearance)
+                    : FoldLimits.UNBOUNDED;
+            if (fold.floor() > fold.ceiling()) return;
+            // 同一列的各个洞身高程共用水文，只有保护体积随高度变化。
+            double waterPenalty = 0.0D;
+            boolean sampledWater = false;
+            for (int depth = firstDepth; depth <= lastDepth; depth += depthStep) {
+                int nextY = top - depth;
+                int surfaceTop = fixed || singleBlockStations ? nextY : nextY + quantization;
+                // 传递前面整条路径的可达高程区间，不能每过一站就重新领取量化余量。
+                int low = Math.max(nextY, current.low - riseBudget);
+                int high = Math.min(surfaceTop, current.high + riseBudget);
+                if (low > high || low < fold.floor() || high > fold.ceiling()) continue;
+                int rise = Math.max(0, Math.max(nextY - current.high, current.low - surfaceTop));
+                int slopeExcess = 0;
+                if (singleBlockStations) {
+                    int allowance = nextX != current.x() && nextZ != current.z() ? diagonalAllowance : axialAllowance;
+                    slopeExcess = CoarseStationSlope.advance(current.slopeExcess,
+                            nextY - current.y(), allowance);
+                    if (!CoarseStationSlope.isReachable(slopeExcess)) continue;
+                }
+
+                BlockPos currentPos = new BlockPos(current.x(), current.y(), current.z());
+                BlockPos nextPos = new BlockPos(nextX, nextY, nextZ);
+                // 已有粗稿的分支仍可交给精修留缺口，无粗稿补搜必须实际找到无建筑冲突的边。
+                boolean obstacle = (avoidBuildings && blocks.test(nextPos))
+                        || PathfindingHelper.edgeIntersectsPlanningObstacle(currentPos, nextPos, step, blocks);
+                if (avoidBuildings && obstacle) continue;
+                double obstaclePenalty = obstacle ? PathfindingConstants.PLANNING_OBSTACLE_COST : 0.0D;
+
+                if (!sampledWater) {
+                    PathTerrainField.SampleBundle sample = surfaceOnly ? null : terrain.sampleBundle(nextX, nextZ);
+                    waterPenalty = sample != null && sample.columnWater()
+                            ? 2400.0D + sample.waterDepth() * Math.max(1.0D, config.waterDepthWeight())
+                            : (terrain.isNearWater(nextX, nextZ, step)
+                            ? 120.0D + config.nearWaterCost() : 0.0D);
+                    sampledWater = true;
+                }
+                // 拟建路基也有造价，避免把可以贴地施工的道路无故抬高。
+                double earthworkPenalty = Math.abs((double) terrainY - nextY) * 2.5D;
+                double grade = rise / Math.max(1.0D, horizontal);
+                double turnPenalty = current.direction() < 0 || current.direction() == direction
+                        ? 0.0D : 4.0D;
+                double deviation = distanceFromLine(nextX, nextZ, startX, startZ, goalX, goalZ)
+                        * config.deviationWeight() / Math.max(1.0D, step);
+                double nextCost = current.cost()
+                        + horizontal
+                        + rise * RISE_UNIT_COST
+                        + earthworkPenalty
+                        + grade * grade * GRADE_COST
+                        + waterPenalty
+                        + turnPenalty
+                        + deviation
+                        + obstaclePenalty;
+
+                // 一格站的上界等于下界，状态键用空出的字段区分仍有不同接坡余量的路线。
+                StateKey key = new StateKey(nextX, low, singleBlockStations ? slopeExcess : high, nextZ, direction);
+                Double old = best.get(key);
+                if (old != null && old <= nextCost) continue;
+                Node next = new Node(nextX, nextY, nextZ, direction, nextCost,
+                        nextCost + heuristic.estimate(nextX, nextZ, nextY), current, length, low, high, slopeExcess);
+                best.put(key, nextCost);
+                open.add(next);
+            }
+        }
     }
 
     private static boolean reconstructedIsClear(List<BlockPos> path,
@@ -441,14 +521,9 @@ final class CoarseHeightAwarePlanner {
         return true;
     }
 
-    /** 搜索和过渡共用坡度上限，配置不可取时使用同一默认比例。 */
+    /** 搜索和过渡共用配置坡度上限，并沿用0.1至0.9的限幅。 */
     static double maxGradeFraction() {
-        try {
-            return Math.max(0.1D, Math.min(0.9D,
-                    ConfigService.get().planning().maxGradeFraction()));
-        } catch (Throwable ignored) {
-            return 0.5D;
-        }
+        return Math.max(0.1D, Math.min(0.9D, ConfigService.get().planning().maxGradeFraction()));
     }
 
     private static TunnelLayers tunnelLayers(int depth, double extraClimb) {
@@ -496,16 +571,6 @@ final class CoarseHeightAwarePlanner {
         return List.copyOf(path);
     }
 
-    private static double remainingCost(int x, int z, int y, int goalX, int goalZ, int goalY,
-                                        double climbGrade, double weight, double riseUnitEstimate) {
-        double dx = (double) goalX - x, dz = (double) goalZ - z;
-        double direct = Math.sqrt(dx * dx + dz * dz);
-        if (climbGrade == 0.0D) return direct * weight;
-        // 到出口的净高差既约束剩余路程，也至少要支付这些格的抬升代价。
-        double rise = Math.abs((double) goalY - y);
-        return Math.max(direct, rise / climbGrade) * weight + rise * riseUnitEstimate;
-    }
-
     private static double distanceFromLine(int x, int z,
                                            int startX, int startZ,
                                            int goalX, int goalZ) {
@@ -525,6 +590,35 @@ final class CoarseHeightAwarePlanner {
         private int climbReserve;
         private int addedStates;
         private int missingEdges;
+    }
+
+    /** 地表绕行共用原稿长度、倍率和缺高，所有预算仍由正式搜索入口裁定。 */
+    record SurfaceSearch(List<BlockPos> baseline, double detourMultiplier, double slopeDeficit) {
+    }
+
+    /** 备选搜索共享地形、规则及累计展开计数，只替换本轮额度和接纳回调。 */
+    private record SearchRequest(BlockPos start, BlockPos goal, PathTerrainField terrain,
+                                 PathfindingCostConfig config, int maxExpandedStates, boolean surfaceOnly,
+                                 boolean avoidBuildings, double maxLength, ServerLevel level, double extraClimb,
+                                 TunnelLayers layers, PinnedBudget pinned,
+                                 Predicate<List<BlockPos>> acceptApproach, ExpansionCount count) {
+        private SearchRequest with(int stateLimit, PinnedBudget nextPinned,
+                                   Predicate<List<BlockPos>> nextAccept) {
+            return new SearchRequest(start, goal, terrain, config, stateLimit, surfaceOnly, avoidBuildings,
+                    maxLength, level, extraClimb, layers, nextPinned, nextAccept, count);
+        }
+    }
+
+    private record RemainingCost(int goalX, int goalZ, int goalY, double climbGrade,
+                                 double weight, double riseUnitEstimate) {
+        private double estimate(int x, int z, int y) {
+            double dx = (double) goalX - x, dz = (double) goalZ - z;
+            double direct = Math.sqrt(dx * dx + dz * dz);
+            if (climbGrade == 0.0D) return direct * weight;
+            // 到出口的净高差既约束剩余路程，也至少要支付这些格的抬升代价。
+            double rise = Math.abs((double) goalY - y);
+            return Math.max(direct, rise / climbGrade) * weight + rise * riseUnitEstimate;
+        }
     }
 
     private record PinnedBudget(long deadline, ExpansionCount count, BlockPos excludedMiddle) {

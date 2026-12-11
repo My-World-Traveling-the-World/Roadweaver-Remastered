@@ -684,7 +684,7 @@ final class CoarseSurfacePreferenceTest {
         assertNull(CoarseHeightAwarePlanner.findSurface(null, direct.getFirst(), direct.getLast(),
                 terrain, config(), 5_000, direct, 1.0D));
         var detour = CoarseHeightAwarePlanner.findSurface(null, direct.getFirst(), direct.getLast(),
-                terrain, config(), 5_000, direct, 1.0D, 20);
+                terrain, config(), 5_000, new CoarseHeightAwarePlanner.SurfaceSearch(direct, 1.0D, 20));
         assertNotNull(detour);
         assertEquals(direct.getLast(), detour.getLast());
         assertTrue(detour.stream().anyMatch(p -> p.getX() == 40 && p.getZ() >= 24));

@@ -372,7 +372,8 @@ final class RawPathSearch {
         boolean wholeRoad = !profile.hasWater() && waterFraction == 0.0D;
         var surface = wholeRoad
                 ? CoarseSurfaceDetour.whole(CoarseHeightAwarePlanner.findSurface(level, start, end, terrain, config,
-                        planning.heightAwareStateLimit(), profile.stations(), detour, profile.sketch().gradeDeficit()))
+                        planning.heightAwareStateLimit(), new CoarseHeightAwarePlanner.SurfaceSearch(
+                                profile.stations(), detour, profile.sketch().gradeDeficit())))
                 : findLandDetour(level, profile, terrain, config,
                         streams, planning.heightAwareStateLimit(), detour);
         if (surface != null && (!wholeRoad || !streams.isAvailable() || surface.path().stream().noneMatch(
@@ -631,7 +632,8 @@ final class RawPathSearch {
                 (x, z) -> !terrain.contains(x, z) || terrain.isRoutingWater(x, z)
                         || (rivers && (streams.sample(x, z).inChannel() || streams.sampleLake(x, z).present())),
                 slice -> CoarseHeightAwarePlanner.findSurface(level, slice.getFirst(), slice.getLast(),
-                        terrain, config, stateLimit, slice, detour, profile.sketch().gradeDeficit()));
+                        terrain, config, stateLimit, new CoarseHeightAwarePlanner.SurfaceSearch(
+                                slice, detour, profile.sketch().gradeDeficit())));
     }
 
     private static List<BlockPos> exportSketch(CoarseProfile profile) {

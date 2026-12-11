@@ -124,8 +124,8 @@ planning -> generation 8
 planning -> map 2
 planning -> metric 3
 planning -> network 1
-planning -> pathfinding 54
-planning -> pathlogic 36
+planning -> pathfinding 55
+planning -> pathlogic 37
 planning -> persistence 17
 planning -> pipeline 2
 planning -> route 1
