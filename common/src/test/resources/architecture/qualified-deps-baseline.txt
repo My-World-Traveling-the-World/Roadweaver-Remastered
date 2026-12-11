@@ -39,12 +39,12 @@ pathfinding -> runtime 3
 pathfinding -> util 7
 pathlogic -> compat 18
 pathlogic -> config 7
-pathlogic -> core 38
+pathlogic -> core 37
 pathlogic -> decoration 2
 pathlogic -> generation 2
 pathlogic -> pathfinding 3
 pathlogic -> persistence 2
-pathlogic -> planning 5
+pathlogic -> planning 3
 pathlogic -> runtime 5
 pathlogic -> search 1
 pathlogic -> util 17

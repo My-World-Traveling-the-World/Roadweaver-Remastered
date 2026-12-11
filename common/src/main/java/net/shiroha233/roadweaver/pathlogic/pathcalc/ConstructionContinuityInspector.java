@@ -1,0 +1,198 @@
+/* 文件职责：采样道路实际施工列并汇总中心挖填与整幅侧填约束。 */
+package net.shiroha233.roadweaver.pathlogic.pathcalc;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.OrdinaryFillPreflight;
+import net.shiroha233.roadweaver.pathlogic.construction.RoadConstructionVolumePlanner;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
+
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+final class ConstructionContinuityInspector {
+    private ConstructionContinuityInspector() {}
+
+    static RoadPathCalculator.ConstructionContinuity inspect(RoadData road, ServerLevel level,
+                                                               TerrainSamplingCache cache,
+                                                               boolean recordConflict) {
+        return new Scan(road, level, cache, recordConflict).run();
+    }
+
+    private static final class Scan {
+        private final RoadData road;
+        private final ServerLevel level;
+        private final TerrainSamplingCache cache;
+        private final boolean recordConflict;
+        private final int segmentCount;
+        private final int[] minimumTerrain;
+        private final LinkedHashMap<Long, BlockPos> uniqueColumns = new LinkedHashMap<>();
+        private boolean[] bypass;
+        private AccurateHeightSampler accurate;
+        private Map<Long, AccurateHeightSample> samples;
+        private List<BlockPos> centers;
+        private int[] profile;
+        private ConstructionSpanMasks.Masks masks;
+        private boolean canInterpolate;
+        private int maxFill;
+        private int maxCut;
+        private int conflictSegment = -1;
+        private int sideConflictStation = -1;
+        private int reliefStation = -1;
+        private int reliefLift;
+        private OrdinaryFillPreflight.Conflict sideConflict;
+        private int[] sideCaps;
+
+        private Scan(RoadData road, ServerLevel level, TerrainSamplingCache cache, boolean recordConflict) {
+            this.road = road;
+            this.level = level;
+            this.cache = cache;
+            this.recordConflict = recordConflict;
+            this.segmentCount = road == null || road.roadSegmentList() == null
+                    ? 0 : road.roadSegmentList().size();
+            this.minimumTerrain = new int[segmentCount];
+            Arrays.fill(minimumTerrain, Integer.MAX_VALUE);
+        }
+
+        private RoadPathCalculator.ConstructionContinuity run() {
+            if (segmentCount == 0 || level == null || cache == null) {
+                return result(false, 0);
+            }
+            bypass = RoadPathCalculator.physicalBypassMask(road);
+            collectSampleColumns();
+            accurate = cache.getAccurateSampler(level);
+            samples = accurate.samplePositions(uniqueColumns.values());
+            prepareInterpolation();
+            inspectStations();
+            recordSideConflict();
+            boolean requiresRepair = sideConflict != null
+                    || maxFill > RoadPathCalculator.MAX_CONSTRUCTION_FILL_BEFORE_REPAIR
+                    || maxCut > RoadConstructionSafety.MAX_CUT_DEPTH;
+            recordConflictHint(requiresRepair);
+            return result(requiresRepair, uniqueColumns.size());
+        }
+
+        private void collectSampleColumns() {
+            for (int index = 0; index < segmentCount; index++) {
+                RoadSegmentPlacement segment = road.roadSegmentList().get(index);
+                if (segment == null || segment.middlePos() == null) continue;
+                BlockPos center = segment.middlePos();
+                addColumn(center);
+                // 只补普通路实际落块的列，不扩到走廊或整片区块。
+                if (!bypass[index] && segment.positions() != null) {
+                    for (BlockPos column : segment.positions()) {
+                        if (column != null) addColumn(column);
+                    }
+                }
+            }
+        }
+
+        private void addColumn(BlockPos position) {
+            uniqueColumns.putIfAbsent(AccurateHeightSample.key(position.getX(), position.getZ()), position);
+        }
+
+        private void prepareInterpolation() {
+            centers = road.roadSegmentList().stream()
+                    .map(segment -> segment == null ? null : segment.middlePos()).toList();
+            canInterpolate = centers.stream().noneMatch(Objects::isNull)
+                    && road.targetY().stream().noneMatch(Objects::isNull);
+            profile = canInterpolate ? road.targetY().stream().mapToInt(Integer::intValue).toArray() : null;
+            masks = canInterpolate
+                    ? ConstructionSpanMasks.of(road, ConfigService.get().bridgeRampSegments()) : null;
+        }
+
+        private void inspectStations() {
+            for (int index = 0; index < segmentCount; index++) {
+                RoadSegmentPlacement segment = road.roadSegmentList().get(index);
+                Integer targetY = road.targetY().get(index);
+                if (segment == null || targetY == null || segment.middlePos() == null) continue;
+                inspectStation(index, segment, targetY);
+            }
+        }
+
+        private void inspectStation(int index, RoadSegmentPlacement segment, int targetY) {
+            BlockPos center = segment.middlePos();
+            AccurateHeightSample sample = samples.get(AccurateHeightSample.key(center.getX(), center.getZ()));
+            if (sample == null) return;
+            int terrainY = accurate.surfaceHeight(sample);
+            minimumTerrain[index] = Math.min(minimumTerrain[index], terrainY);
+            if (bypass[index]) return;
+
+            int fillDepth = Math.max(0, targetY - terrainY);
+            if (fillDepth > maxFill) {
+                maxFill = fillDepth;
+                conflictSegment = index;
+            }
+            int cutDepth = Math.max(0, terrainY - targetY);
+            if (cutDepth > maxCut) {
+                maxCut = cutDepth;
+                if (cutDepth > maxFill) conflictSegment = index;
+            }
+            if (canInterpolate && segment.positions() != null && segment.positions().size() > 1
+                    && segment.positions().stream().noneMatch(Objects::isNull)) {
+                inspectSideFill(index, segment, targetY);
+            }
+        }
+
+        private void inspectSideFill(int index, RoadSegmentPlacement segment, int targetY) {
+            var heights = RoadConstructionVolumePlanner.ordinaryRoadHeights(
+                    centers, profile, masks, segment, index);
+            var unsafe = OrdinaryFillPreflight.deepestConflict(segment.middlePos(), segment.positions(), heights, column -> {
+                AccurateHeightSample ground = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
+                return ground == null || ground.worldSurfaceWg() > ground.oceanFloorWg()
+                        ? Integer.MAX_VALUE : accurate.surfaceHeight(ground);
+            });
+            if (unsafe == null) return;
+            if (sideCaps == null) sideCaps = profile.clone();
+            sideCaps[index] = targetY - (unsafe.depth() - unsafe.limit());
+            if (reliefLift == 0 && unsafe.reliefLift() > 0
+                    && targetY + unsafe.reliefLift() < level.getMaxBuildHeight()) {
+                reliefStation = index;
+                reliefLift = unsafe.reliefLift();
+            }
+            if (sideConflict == null || unsafe.depth() - unsafe.limit()
+                    > sideConflict.depth() - sideConflict.limit()) {
+                sideConflictStation = index;
+                sideConflict = unsafe;
+            }
+        }
+
+        private void recordSideConflict() {
+            if (sideConflict == null) return;
+            conflictSegment = sideConflictStation;
+            maxFill = Math.max(maxFill, sideConflict.depth());
+            if (recordConflict) {
+                RoadPathCalculator.LOGGER.info("【普通道路侧列超出填方预算】 station={} pos={} terrainY={} depth={} limit={}",
+                        sideConflictStation, sideConflict.pavingColumn(), sideConflict.terrainY(),
+                        sideConflict.depth(), sideConflict.limit());
+            }
+        }
+
+        private void recordConflictHint(boolean requiresRepair) {
+            if (!recordConflict || !requiresRepair || !road.hasOwnerPair() || conflictSegment < 0
+                    || conflictSegment >= road.roadSegmentList().size()) return;
+            BlockPos conflict = road.roadSegmentList().get(conflictSegment).middlePos();
+            if (conflict == null) return;
+            RoadPathCalculator.CONSTRUCTION_CONFLICT_HINTS.put(
+                    PlannedPathKey.of(PlanningUtils.posFrom2dKey(road.ownerA2dKey()),
+                            PlanningUtils.posFrom2dKey(road.ownerB2dKey())), conflict);
+        }
+
+        private RoadPathCalculator.ConstructionContinuity result(boolean requiresRepair, int sampledColumns) {
+            return new RoadPathCalculator.ConstructionContinuity(requiresRepair, sideCaps, reliefStation,
+                    reliefLift, maxFill, maxCut, conflictSegment, sampledColumns, minimumTerrain);
+        }
+    }
+}

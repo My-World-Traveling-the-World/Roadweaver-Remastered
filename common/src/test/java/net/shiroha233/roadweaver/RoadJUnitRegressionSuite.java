@@ -271,6 +271,8 @@ public final class RoadJUnitRegressionSuite {
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathlogic.pathcalc.SideFillProfileRepairTest"),
                         DiscoverySelectors.selectClass(
+                                "net.shiroha233.roadweaver.pathlogic.pathcalc.ConstructionContinuityInspectorTest"),
+                        DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.decoration.system.RoadsideLampSearchTest"),
                         DiscoverySelectors.selectClass(
                                 "net.shiroha233.roadweaver.pathlogic.grade.CrossSectionFlattenTest"),
