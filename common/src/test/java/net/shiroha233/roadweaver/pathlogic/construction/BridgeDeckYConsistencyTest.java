@@ -35,19 +35,6 @@ class BridgeDeckYConsistencyTest {
     }
 
     @Test
-    void 程序化路径传入脚底高度() throws IOException {
-        String code = stripComments(read(PKG + "pathlogic/bridge/BridgeSegmentPlanner.java"));
-        assertTrue(compact(code).contains("intsegDeckY=request.deckY();"), "避免程序桥整体抬高一格");
-    }
-
-    @Test
-    void 建造路径的减一必须存在() throws IOException {
-        String code = stripComments(read(PKG + "pathlogic/bridge/BridgeBuilder.java"));
-        assertTrue(compact(code).contains("intdeckBlockY=deckSurfaceY-1;"),
-                "桥面实体在脚底下一层，正好和普通整砖面齐平");
-    }
-
-    @Test
     void 体积估算必须直接从profile起算() throws IOException {
         String code = stripComments(read(PKG + "pathlogic/construction/RoadConstructionVolumePlanner.java"));
         String c = compact(code);

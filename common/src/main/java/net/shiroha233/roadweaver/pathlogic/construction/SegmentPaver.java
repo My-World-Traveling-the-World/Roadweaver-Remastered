@@ -109,9 +109,7 @@ public final class SegmentPaver {
     /** 测试仅替换长城保护查询，仍运行同一份列规划和写块逻辑。 */
     static boolean paveSegment(WorldGenLevel world, PaveRequest request,
             java.util.function.Predicate<BlockPos> wallProtection) {
-        return new SegmentPavingWork(world, request.road(), request.centers(), request.targetY(),
-                request.config(), request.random(), new PavingMaterials(request.roadType(),
-                        request.materials(), request.slabMaterials()), wallProtection, request.chunk(), request.refusals())
+        return new SegmentPavingWork(world, request, wallProtection)
                 .pave(request.segment(), request.station(), request.grade(), request.openCut(), request.tunnelPavement());
     }
 

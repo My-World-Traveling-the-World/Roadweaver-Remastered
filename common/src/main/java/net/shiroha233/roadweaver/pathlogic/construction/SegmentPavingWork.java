@@ -48,19 +48,17 @@ final class SegmentPavingWork {
     private final ChunkPos currentChunk;
     private final Map<Integer, String> refusalOut;
 
-    SegmentPavingWork(WorldGenLevel world, RoadData road, List<BlockPos> centers, int[] targetY,
-            ModConfig cfg, RandomSource random, PavingMaterials materials, Predicate<BlockPos> wallProtection,
-            ChunkPos currentChunk, Map<Integer, String> refusalOut) {
+    SegmentPavingWork(WorldGenLevel world, SegmentPaver.PaveRequest request, Predicate<BlockPos> wallProtection) {
         this.world = world;
-        this.road = road;
-        this.centers = centers;
-        this.targetY = targetY;
-        this.cfg = cfg;
-        this.random = random;
-        this.materials = materials;
+        this.road = request.road();
+        this.centers = request.centers();
+        this.targetY = request.targetY();
+        this.cfg = request.config();
+        this.random = request.random();
+        this.materials = new PavingMaterials(request.roadType(), request.materials(), request.slabMaterials());
         this.wallProtection = wallProtection;
-        this.currentChunk = currentChunk;
-        this.refusalOut = refusalOut;
+        this.currentChunk = request.chunk();
+        this.refusalOut = request.refusals();
     }
 
     boolean pave(RoadSegmentPlacement seg, int segmentIndex, SegmentGrade grade,

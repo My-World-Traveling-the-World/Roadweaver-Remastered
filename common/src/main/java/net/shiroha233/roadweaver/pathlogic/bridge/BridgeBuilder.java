@@ -1,12 +1,8 @@
-/* 文件职责：铺设程序桥和模板桥接岸铺面，按区块写入甲板、支撑、护栏及水下玻璃廊道。 */
+/* 文件职责：提供程序桥共用铺面几何，并完成模板桥接岸铺面收尾。 */
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
-import net.minecraft.world.level.block.CrossCollisionBlock;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.ChunkPos;
@@ -16,20 +12,18 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
-import net.shiroha233.roadweaver.decoration.ScenicGlassShell;
 import net.minecraft.tags.FluidTags;
-import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.properties.SlabType;
 import net.shiroha233.roadweaver.util.Line;
 
 import java.util.List;
 
-/** 按既有路线和施工配置铺桥，整站必要体积通过检查后写入当前区块。 */
+/** 规划桥面单元、中心灯及接岸铺面，供施工与体积验收共用。 */
 public final class BridgeBuilder {
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("roadweaver");
-    private static final int BODY_PERIOD = 7;
-    private static final int SUPPORT_PHASE = 3;
+    static final int BODY_PERIOD = 7;
+    static final int SUPPORT_PHASE = 3;
 
     private BridgeBuilder() {
     }
@@ -49,7 +43,7 @@ public final class BridgeBuilder {
                 BridgeSegmentPlanner.phaseForSegment(roadStation), palette, joins);
     }
 
-    private static List<PlannedDeckCell> plannedMappedDeckCells(RoadSegmentPlacement segment, BlockPos previous,
+    static List<PlannedDeckCell> plannedMappedDeckCells(RoadSegmentPlacement segment, BlockPos previous,
             BlockPos next, int deckY, int phase, BridgeMaterialPalette palette, List<BlockPos> joins) {
         int[] range = BridgeCrossSection.projectionRange(segment, previous, next);
         var result = new java.util.ArrayList<PlannedDeckCell>(segment.positions().size());
@@ -128,307 +122,6 @@ public final class BridgeBuilder {
         return true;
     }
 
-    static boolean placeSegment(
-            WorldGenLevel world,
-            RoadData road,
-            RoadSegmentPlacement seg,
-            BlockPos middle,
-            BlockPos prev,
-            BlockPos next,
-            int deckSurfaceY,
-            int bridgePhase,
-            int segmentIndex,
-            ModConfig cfg,
-            boolean placePier,
-            boolean placeRail,
-            BridgeMaterialPalette palette,
-            Line geometryLine,
-            BridgeSegmentPlanner.Context context,
-            boolean plannedSubmerged
-    ) {
-        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.BRIDGE, middle.getX(), middle.getY(), middle.getZ()))
-            return refuseStation(road, segmentIndex, middle, "great-wall");
-        var joins = geometryLine == null ? List.<BlockPos>of() : geometryLine.roadDeckJoins(seg.positions());
-        var localJoins = joins.isEmpty() ? joins : joins.stream().filter(context::writes).toList();
-        if (geometryLine != null && geometryLine.isCurved()) {
-            seg = new RoadSegmentPlacement(
-                    geometryLine.mapRoadPosition(seg.middlePos()),
-                    geometryLine.mapRoadPositions(seg.positions()));
-            middle = geometryLine.mapRoadPosition(middle);
-            prev = geometryLine.mapRoadPosition(prev);
-            next = geometryLine.mapRoadPosition(next);
-        }
-        int deckBlockY = deckSurfaceY - 1;
-        boolean ownsPier = placePier && context.hasLocalPier(middle, cfg.bridgePierWidth());
-        if (!context.hasLocalDeck(seg, null) && !context.writes(middle) && !plannedSubmerged) {
-            if (ownsPier) placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette, context);
-            return true;
-        }
-        for (var join : localJoins) {
-            BlockPos deck = join.atY(deckBlockY);
-            if (world.isOutsideBuildHeight(deck) || isWallOwned(deck)
-                    || RoadConstructionSafety.isProtectedExactConstructionBlock(world, deck, road)) {
-                LOGGER.warn("【弯桥接缝补列被保护阻挡】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} pos={} result=protected",
-                        road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(deck), deck);
-                return refuseStation(road, segmentIndex, deck, "join-protected-or-height");
-            }
-        }
-        int[] edgeRange = BridgeCrossSection.projectionRange(seg, prev, next);
-
-        // 桥面净空按「隧道净空」取（默认 5，可用 bridge.clearHeight 覆盖）。
-        int headroom = AboveColumnClearer.bridgeHeadroom(cfg);
-        int sideClear = cfg == null ? 0 : cfg.bridge().sideClear();
-
-        // 有定稿水体时，下一块即使只有玻璃也沿用相同的水廊判定。
-        boolean submerged = plannedSubmerged || isSubmerged(world, seg, deckBlockY, context);
-        List<BlockPos> glassBlocks = submerged
-                ? scenicGlassBlocks(seg, prev, next, deckBlockY, headroom, context) : List.of();
-        for (BlockPos at : glassBlocks) {
-            if (world.isOutsideBuildHeight(at) || isWallOwned(at)
-                    || RoadConstructionSafety.isProtectedExactConstructionBlock(world, at, road))
-                return refuseStation(road, segmentIndex, at, "seal-protected-or-height");
-        }
-        var surfaceColumns = new java.util.ArrayList<BlockPos>(seg.positions().size());
-        for (BlockPos widthPos : seg.positions()) {
-            BlockPos deckPos = new BlockPos(widthPos.getX(), deckBlockY, widthPos.getZ());
-            if (!context.writes(deckPos)) continue;
-            if (RoadConstructionSafety.isProtectedExactConstructionBlock(world, deckPos, road)) {
-                return refuseStation(road, segmentIndex, deckPos, "deck-protected");
-            }
-            surfaceColumns.add(deckPos.above());
-        }
-        // 同一区块的整站净空一起验收。不读取邻块方块，也不把邻块的失败计为本块的失败。
-        if (surfaceColumns.isEmpty()) {
-            if (submerged) {
-                writeScenicGlass(world, glassBlocks, middle, geometryLine);
-            } else if (ownsPier) {
-                placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette, context);
-            }
-            return true;
-        }
-        if (!AboveColumnClearer.clearBridgeHeadroom(world, surfaceColumns, road, headroom, cfg.roadAppearance().bumpCutEnabled())) {
-            if (!localJoins.isEmpty()) {
-                var first = localJoins.getFirst().atY(deckBlockY);
-                LOGGER.warn("【弯桥接缝净空拒建】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} first={} columns={} result=headroom_blocked",
-                        road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(first), first, localJoins.size());
-            }
-            return refuseStation(road, segmentIndex, surfaceColumns.getFirst(), "headroom-blocked");
-        }
-
-        for (var cell : plannedMappedDeckCells(seg, prev, next, deckBlockY, bridgePhase, palette, joins)) {
-            BlockPos deckPos = cell.position();
-            // 材质仍用完整横断面计算。先裁列再计算会在中间造出额外的边栏。
-            if (!context.writes(deckPos) || isWallOwned(deckPos)) continue;
-            world.setBlock(deckPos, cell.state(), 3);
-            if (cell.join() && !world.getBlockState(deckPos).isFaceSturdy(world, deckPos, Direction.UP)) {
-                LOGGER.warn("【弯桥接缝桥板未落块】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} pos={} result=missing_deck",
-                        road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(deckPos), deckPos);
-                return refuseStation(road, segmentIndex, deckPos, "join-deck-missing");
-            }
-        }
-        if (!localJoins.isEmpty()) {
-            var first = localJoins.getFirst().atY(deckBlockY);
-            LOGGER.info("【弯桥接缝桥板已补齐】 [ROAD-BRIDGE-JOIN] owners={}->{} station={} chunk={} first={} columns={} result=placed",
-                    road.ownerA2dKey(), road.ownerB2dKey(), segmentIndex, new ChunkPos(first), first, localJoins.size());
-        }
-        // 水廊侧面要留出封水玻璃，不能沿用露天桥的削坡和支撑步骤。
-        if (submerged) {
-            BlockState glass = writeScenicGlass(world, glassBlocks, middle, geometryLine);
-            placeCorridorLights(world, road, deckBlockY, middle, geometryLine, cfg, glass, context);
-            return true;
-        }
-        if (sideClear > 0) {
-            clearBridgeSides(world, road, seg, prev, next, deckBlockY, headroom, sideClear, edgeRange, context);
-        }
-
-        placeCenterLightBlock(world, road, seg, middle, prev, next, deckBlockY, segmentIndex, geometryLine, context);
-
-        placeTemplateBodySupports(world, road, seg, prev, next, deckBlockY, bridgePhase, palette.support(), context);
-
-        if (placeRail) {
-            BlockState rail = Math.floorMod(bridgePhase, BODY_PERIOD) == SUPPORT_PHASE
-                    ? palette.accentRail()
-                    : palette.rail();
-            placeRails(world, road, seg, middle, prev, next, deckBlockY, rail, context, joins, geometryLine);
-        }
-
-        if (ownsPier) placeStationPier(world, road, middle, deckBlockY, segmentIndex, cfg, palette, context);
-        return true;
-    }
-
-    private static boolean refuseStation(RoadData road, int station, BlockPos position, String reason) {
-        LOGGER.warn("【程序桥必要体积拒建】 [ROAD-BRIDGE-REFUSAL] owners={}->{} station={} chunk={} pos={} reason={}",
-                road.ownerA2dKey(), road.ownerB2dKey(), station, new ChunkPos(position), position, reason);
-        return false;
-    }
-
-    private static void placeStationPier(WorldGenLevel world, RoadData road, BlockPos middle, int deckBlockY,
-                                         int segmentIndex, ModConfig cfg, BridgeMaterialPalette palette,
-                                         BridgeSegmentPlanner.Context context) {
-        if (BridgePierPolicy.isEnabled(cfg.bridgePierMaxHeight())) {
-            int interval = Math.max(3, cfg.bridgePierInterval());
-            if (segmentIndex % interval == 0) {
-                int pierWidth = RoadConstructionSafety.isWatercourse(world, middle) ? 1 : cfg.bridgePierWidth();
-                placePierUnder(
-                        world,
-                        road,
-                        middle.getX(),
-                        middle.getZ(),
-                        deckBlockY - 1,
-                        cfg.bridgePierMaxHeight(),
-                        pierWidth,
-                        withAxis(palette.support(), Direction.Axis.Y), context);
-            }
-        }
-    }
-
-    private static void clearBridgeSides(WorldGenLevel world, RoadData road, RoadSegmentPlacement segment,
-            BlockPos previous, BlockPos next, int deckY, int headroom, int radius, int[] width,
-            BridgeSegmentPlanner.Context context) {
-        context.visitSideColumns(segment.positions(), deckY, radius, position -> {
-            // 方形邻域只用来枚举。沿走向的前后列交给各自的桥站，削坡只发生在实际路幅外侧。
-            int projection = BridgeCrossSection.projection(position, previous, next);
-            if (projection < width[0] || projection > width[1]) {
-                AboveColumnClearer.clearForcedHeadroom(world, position, road, headroom);
-            }
-        });
-    }
-
-    /** 在桥面及其上方检查水体，识别淹没或排水空腔中的桥站，避免水下走廊两端开口。 */
-    private static boolean isSubmerged(WorldGenLevel world, RoadSegmentPlacement seg, int deckBlockY,
-                                      BridgeSegmentPlanner.Context context) {
-        for (BlockPos pos : seg.positions()) {
-            if (!context.writes(pos)) continue;
-            for (int dy = 0; dy <= ScenicBridgeShell.SIDE_REACH; dy++) {
-                BlockPos at = new BlockPos(pos.getX(), deckBlockY + dy, pos.getZ());
-                if (world.getBlockState(at).getFluidState().is(FluidTags.WATER)) return true;
-            }
-        }
-        return false;
-    }
-
-    /** 只列出本块玻璃，整站先验保护，避免缺一块玻璃仍将区块结案。 */
-    private static List<BlockPos> scenicGlassBlocks(RoadSegmentPlacement seg, BlockPos prev, BlockPos next,
-                                                    int deckBlockY, int clearHeight,
-                                                    BridgeSegmentPlanner.Context context) {
-        var blocks = new java.util.ArrayList<BlockPos>();
-        ScenicBridgeShell.visit(seg.positions(), prev, next, deckBlockY, clearHeight, (column, bottom, top) -> {
-            if (context.writes(column)) {
-                for (int y = bottom; y <= top; y++) blocks.add(column.atY(y));
-            }
-            return true;
-        });
-        return blocks;
-    }
-
-    private static BlockState writeScenicGlass(WorldGenLevel world, List<BlockPos> blocks, BlockPos middle, Line line) {
-        BlockState glass = ScenicGlassShell.glass(scenicProgress(line, middle));
-        for (BlockPos at : blocks) world.setBlock(at, glass, 3);
-        return glass;
-    }
-
-    /** 沿跨越进度计算共用玻璃渐变，避免各区块各自重新起色。 */
-    private static double scenicProgress(Line geometryLine, BlockPos middle) {
-        if (geometryLine == null || middle == null) return 0.0D;
-        double length = geometryLine.getTotalLength();
-        if (!(length > 0.0D)) return 0.0D;
-        Line.Frame frame = geometryLine.getFrame(new Vec3(middle.getX() + 0.5D,
-                middle.getY() + 0.5D, middle.getZ() + 0.5D));
-        return Math.max(0.0D, Math.min(1.0D, frame.globalT));
-    }
-
-    /** 沿持久道路里程按本次施工快照布置桥灯，灯距与玻璃顶板使用同一配置。 */
-    private static void placeCorridorLights(WorldGenLevel world,
-                                            RoadData road,
-                                            int deckBlockY,
-                                            BlockPos middle,
-                                            Line geometryLine,
-                                            ModConfig config,
-                                            BlockState glass,
-                                            BridgeSegmentPlanner.Context context) {
-        int interval = config.bridge().lightIntervalBlocks();
-        if (interval <= 0) return;
-        double distance;
-        if (geometryLine != null) {
-            double length = geometryLine.getTotalLength();
-            if (!(length > 0.0D)) return;
-            Line.Frame frame = geometryLine.getFrame(new Vec3(middle.getX() + 0.5D, deckBlockY,
-                    middle.getZ() + 0.5D));
-            distance = Math.max(0.0D, Math.min(length, frame.globalT * length));
-        } else {
-            distance = Math.abs(middle.getX()) + Math.abs(middle.getZ());
-        }
-        // 采用半开间隔，使每个周期位置仅归属一个站点。
-        if (Math.floor(distance / interval) == Math.floor((distance - 1.0D) / interval)) return;
-        int roofRise = ScenicBridgeShell.roofRise(AboveColumnClearer.bridgeHeadroom(config));
-        BlockPos lamp = new BlockPos(middle.getX(), deckBlockY + roofRise - 1, middle.getZ());
-        // 受保护的顶板可能没能落块。没有实际玻璃支撑时不要生成会掉下来的悬灯。
-        if (!context.writes(lamp) || !world.getBlockState(lamp.above()).is(glass.getBlock())
-                || RoadConstructionSafety.isProtectedExactConstructionBlock(world, lamp, road)
-                || isWallOwned(lamp)) return;
-        world.setBlock(lamp,
-                Blocks.LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true), 3);
-    }
-
-    private static void placeRails(
-            WorldGenLevel world,
-            RoadData road,
-            RoadSegmentPlacement seg,
-            BlockPos middle,
-            BlockPos prev,
-            BlockPos next,
-            int deckBlockY,
-            BlockState rail,
-            BridgeSegmentPlanner.Context context,
-            List<BlockPos> joins,
-            Line geometryLine
-    ) {
-        int[] range = BridgeCrossSection.projectionRange(seg, prev, next);
-        if (range[0] == range[1]) {
-            return;
-        }
-        BlockState connectedRail = withRailConnections(rail, middle, prev, next);
-        for (BlockPos pos : seg.positions()) {
-            if (joins.contains(pos)) continue;
-            int projection = BridgeCrossSection.projection(pos, prev, next);
-            if (projection != range[0] && projection != range[1]) {
-                continue;
-            }
-            BlockPos railPos = new BlockPos(pos.getX(), deckBlockY + 1, pos.getZ());
-            if (geometryLine != null && geometryLine.isRoadWalkway(railPos)) {
-                if (context.writes(railPos)) {
-                    LOGGER.debug("【程序桥护栏避让通行列】 [ROAD-BRIDGE-RAIL] pos={} result=walkway_reserved", railPos);
-                }
-                continue;
-            }
-            if (context.writes(railPos) && !RoadConstructionSafety.isProtectedExactConstructionBlock(world, railPos, road)
-                    && !isWallOwned(railPos)) {
-                world.setBlock(railPos, connectedRail, 3);
-            }
-        }
-    }
-
-    /** 按稳定路线里程替换桥面中心灯，避免区块顺序改变灯位。 */
-    private static void placeCenterLightBlock(
-            WorldGenLevel world,
-            RoadData road,
-            RoadSegmentPlacement seg,
-            BlockPos middle,
-            BlockPos prev,
-            BlockPos next,
-            int deckBlockY,
-            int segmentIndex,
-            Line geometryLine,
-            BridgeSegmentPlanner.Context context
-    ) {
-        BlockPos lightPos = mappedCenterLightPosition(seg, middle, prev, next, deckBlockY, segmentIndex, geometryLine);
-        if (lightPos == null || !context.writes(lightPos)
-                || RoadConstructionSafety.isProtectedExactConstructionBlock(world, lightPos, road)) return;
-        if (isWallOwned(lightPos)) return;
-        if (!world.getBlockState(lightPos).getFluidState().isEmpty()) return;
-        world.setBlock(lightPos, Blocks.SEA_LANTERN.defaultBlockState(), 3);
-    }
-
     public static BlockPos plannedCenterLightPosition(RoadSegmentPlacement segment, BlockPos middle,
             BlockPos previous, BlockPos next, int surfaceY, int segmentIndex, Line line) {
         if (line != null && line.isCurved()) {
@@ -440,7 +133,7 @@ public final class BridgeBuilder {
         return mappedCenterLightPosition(segment, middle, previous, next, surfaceY - 1, segmentIndex, line);
     }
 
-    private static BlockPos mappedCenterLightPosition(RoadSegmentPlacement seg, BlockPos middle, BlockPos prev,
+    static BlockPos mappedCenterLightPosition(RoadSegmentPlacement seg, BlockPos middle, BlockPos prev,
             BlockPos next, int deckBlockY, int segmentIndex, Line geometryLine) {
         int interval = RoadConstants.DEFAULT_BRIDGE_LIGHT_INTERVAL_BLOCKS;
         if (interval <= 0) return null;
@@ -508,130 +201,14 @@ public final class BridgeBuilder {
         return widthSlot == 3 ? palette.accentDeck() : palette.deck();
     }
 
-    private static void placeTemplateBodySupports(
-            WorldGenLevel world,
-            RoadData road,
-            RoadSegmentPlacement seg,
-            BlockPos prev,
-            BlockPos next,
-            int deckBlockY,
-            int bridgePhase,
-            BlockState support,
-            BridgeSegmentPlanner.Context context
-    ) {
-        if (Math.floorMod(bridgePhase, BODY_PERIOD) != SUPPORT_PHASE) {
-            return;
-        }
-        int[] range = BridgeCrossSection.projectionRange(seg, prev, next);
-        BlockState verticalSupport = withAxis(support, Direction.Axis.Y);
-        for (BlockPos pos : seg.positions()) {
-            if (!context.writes(pos)) continue;
-            int slot = widthSlot(BridgeCrossSection.projection(pos, prev, next), range);
-            if (slot != 1 && slot != 4) {
-                continue;
-            }
-            for (int depth = 1; depth <= 3; depth++) {
-                BlockPos supportPos = new BlockPos(pos.getX(), deckBlockY - depth, pos.getZ());
-                BlockState existing = world.getBlockState(supportPos);
-                if (!existing.isAir() && existing.getFluidState().isEmpty()) {
-                    break;
-                }
-                if (RoadConstructionSafety.isProtectedExactConstructionBlock(world, supportPos, road)
-                        || isWallOwned(supportPos)) {
-                    break;
-                }
-                world.setBlock(supportPos, verticalSupport, 3);
-            }
-        }
-    }
-
     static int widthSlot(int projection, int[] range) {
         return BridgeCrossSection.widthSlot(projection, range);
     }
 
-    private static boolean isWallOwned(BlockPos pos) {
+    static boolean isWallOwned(BlockPos pos) {
         return pos != null && net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
                 net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.SURFACE,
                 pos.getX(), pos.getY(), pos.getZ());
     }
 
-    private static BlockState withRailConnections(
-            BlockState rail,
-            BlockPos middle,
-            BlockPos prev,
-            BlockPos next
-    ) {
-        BlockState state = rail;
-        if (state.hasProperty(CrossCollisionBlock.NORTH)) state = state.setValue(CrossCollisionBlock.NORTH, false);
-        if (state.hasProperty(CrossCollisionBlock.EAST)) state = state.setValue(CrossCollisionBlock.EAST, false);
-        if (state.hasProperty(CrossCollisionBlock.SOUTH)) state = state.setValue(CrossCollisionBlock.SOUTH, false);
-        if (state.hasProperty(CrossCollisionBlock.WEST)) state = state.setValue(CrossCollisionBlock.WEST, false);
-        state = connectToward(state, middle, prev);
-        return connectToward(state, middle, next);
-    }
-
-    private static BlockState connectToward(BlockState state, BlockPos from, BlockPos toward) {
-        int dx = toward.getX() - from.getX();
-        int dz = toward.getZ() - from.getZ();
-        if (dx == 0 && dz == 0) {
-            return state;
-        }
-        if (Math.abs(dx) >= Math.abs(dz)) {
-            if (dx > 0 && state.hasProperty(CrossCollisionBlock.EAST)) {
-                return state.setValue(CrossCollisionBlock.EAST, true);
-            }
-            if (dx < 0 && state.hasProperty(CrossCollisionBlock.WEST)) {
-                return state.setValue(CrossCollisionBlock.WEST, true);
-            }
-        }
-        if (dz > 0 && state.hasProperty(CrossCollisionBlock.SOUTH)) {
-            return state.setValue(CrossCollisionBlock.SOUTH, true);
-        }
-        if (dz < 0 && state.hasProperty(CrossCollisionBlock.NORTH)) {
-            return state.setValue(CrossCollisionBlock.NORTH, true);
-        }
-        return state;
-    }
-
-    private static void placePierUnder(
-            WorldGenLevel world,
-            RoadData road,
-            int x,
-            int z,
-            int fromY,
-            int maxHeight,
-            int pierWidth,
-            BlockState pier,
-            BridgeSegmentPlanner.Context context
-    ) {
-        int minY = world.getMinBuildHeight();
-        int half = Math.max(0, pierWidth - 1);
-        for (int dx = -half; dx <= half; dx++) {
-            for (int dz = -half; dz <= half; dz++) {
-                if (!context.writes(new BlockPos(x + dx, fromY, z + dz))) continue;
-                int y = fromY;
-                int placed = 0;
-                while (y >= minY && placed < maxHeight) {
-                    BlockPos cur = new BlockPos(x + dx, y, z + dz);
-                    if (world.getBlockState(cur).isFaceSturdy(world, cur, Direction.UP)) {
-                        break;
-                    }
-                    if (RoadConstructionSafety.isProtectedExactConstructionBlock(world, cur, road)
-                            || isWallOwned(cur)) {
-                        break;
-                    }
-                    world.setBlock(cur, pier, 3);
-                    y--;
-                    placed++;
-                }
-            }
-        }
-    }
-
-    private static BlockState withAxis(BlockState state, Direction.Axis axis) {
-        if (state.hasProperty(RotatedPillarBlock.AXIS)) {
-            return state.setValue(RotatedPillarBlock.AXIS, axis);
-        }
-        return state;
-    }
 }

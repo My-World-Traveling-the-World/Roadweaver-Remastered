@@ -1,4 +1,4 @@
-/* 文件职责：通过程序桥实际施工入口验证水下灯距和净空使用同一配置快照。 */
+/* 文件职责：通过程序桥实际施工入口核对桥面、护栏、桥墩及水下廊道的落块。 */
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import net.minecraft.SharedConstants;
@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CrossCollisionBlock;
 import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.phys.Vec3;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -13,6 +14,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.util.Line;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -20,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -28,6 +31,106 @@ class BridgeProceduralPlacementTest {
     static void initializeRegistries() {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,0,8,false,true", "3,1,15,true,false", "7,1,8,false,false"})
+    void dryBridgeKeepsStationPhaseAndChunkOwnership(int stationIndex, int segmentIndex, int centerZ,
+            boolean bodySupport, boolean pier) {
+        var config = ConfigService.get().snapshot();
+        config.bridge().setSideClear(0);
+        config.bridge().setPierMaxHeight(2);
+        config.bridge().setPierWidth(1);
+        config.bridge().setPierInterval(3);
+        var middle = new BlockPos(4, 64, centerZ);
+        var columns = IntStream.rangeClosed(-3, 3).mapToObj(dz -> middle.offset(0, 0, dz)).toList();
+        var station = new RoadSegmentPlacement(middle, columns);
+        var road = new RoadData(7, 0, List.of(), List.of(), List.of(station), List.of(), List.of(64), 1, 2);
+        var chunk = new ChunkPos(middle);
+        var context = BridgeSegmentPlanner.newContext(chunk, List.of(station), null, 1, i -> 0);
+        var site = new BridgePlacementWorld(null);
+
+        assertTrue(BridgeSegmentPlanner.processSegment(site.world(), new BridgeSegmentPlanner.SegmentRequest(
+                road, station, middle, middle.west(), middle.east(), 64, segmentIndex, config,
+                List.of(), stationIndex, context, null)));
+
+        assertTrue(site.writes.keySet().stream().allMatch(pos -> new ChunkPos(pos).equals(chunk)),
+                "横断面跨块时，甲板、护栏和支撑都只写本站所属区块");
+        assertTrue(site.state(middle.offset(0, -1, -3)).is(Blocks.CHERRY_SLAB));
+        assertTrue(site.state(middle.offset(0, -1, -2)).is(Blocks.BIRCH_PLANKS));
+        assertTrue(site.state(middle.below()).is(segmentIndex == 0 ? Blocks.SEA_LANTERN
+                : bodySupport ? Blocks.BIRCH_PLANKS : Blocks.CHERRY_PLANKS),
+                "桥面实体在脚底下一格，中心灯保留接段索引相位");
+        var rail = site.state(middle.offset(0, 0, -3));
+        assertTrue(rail.is(bodySupport ? Blocks.BIRCH_FENCE : Blocks.CHERRY_FENCE));
+        assertTrue(rail.getValue(CrossCollisionBlock.EAST));
+        assertTrue(rail.getValue(CrossCollisionBlock.WEST));
+        assertFalse(rail.getValue(CrossCollisionBlock.NORTH));
+        assertFalse(rail.getValue(CrossCollisionBlock.SOUTH));
+        assertEquals(bodySupport, site.state(middle.offset(0, -4, -2)).is(Blocks.OAK_LOG),
+                "桥身支撑跟随全局站序，不能改用接段索引");
+        assertEquals(pier, site.state(middle.below(2)).is(Blocks.OAK_LOG),
+                "桥墩间隔跟随接段索引，不能改用全局站序");
+        assertTrue(site.state(middle.below(4)).isAir(), "桥墩必须遵守快照中的两格最大深度");
+    }
+
+    @Test
+    void curvedStationMapsDeckAndJoinColumnsOnce() {
+        var centers = List.of(new BlockPos(-2282, 65, 735), new BlockPos(-2277, 65, 780),
+                new BlockPos(-2277, 65, 781), new BlockPos(-1652, 65, 1091));
+        var stations = centers.stream().map(pos -> new RoadSegmentPlacement(pos, List.of(pos.atY(0)))).toList();
+        var geometry = new BridgeSegment(new boolean[]{true, true, true, true}, stations,
+                new int[]{65, 65, 65, 65});
+        var road = new RoadData(1, 0, List.of(), List.of(), stations, List.of(), List.of(65, 65, 65, 65), 1, 2);
+        var config = ConfigService.get().snapshot();
+        config.bridge().setSideClear(0);
+        config.bridge().setPierMaxHeight(0);
+        for (int index = 1; index <= 2; index++) {
+            var station = stations.get(index);
+            var line = geometry.getLine(index);
+            assertTrue(line.isCurved());
+            var mapped = line.mapRoadPositions(station.positions());
+            assertNotEquals(station.positions(), mapped, "夹具必须触发曲线偏移及接缝补列");
+            var chunk = new ChunkPos(line.mapRoadPosition(station.middlePos()));
+            int current = index;
+            var context = BridgeSegmentPlanner.newContext(chunk, stations, geometry, 1, i -> current);
+            var site = new BridgePlacementWorld(null);
+            assertTrue(BridgeSegmentPlanner.processSegment(site.world(), new BridgeSegmentPlanner.SegmentRequest(
+                    road, station, centers.get(index), centers.get(index - 1), centers.get(index + 1), 65,
+                    index, config, List.of(), index, context, line)));
+            var expected = mapped.stream().map(pos -> pos.atY(64)).filter(context::writes).collect(Collectors.toSet());
+            var actual = site.writes.entrySet().stream().filter(entry -> entry.getKey().getY() == 64
+                    && !entry.getValue().isAir()).map(Map.Entry::getKey).collect(Collectors.toSet());
+            assertFalse(expected.isEmpty());
+            assertEquals(expected, actual, "实际甲板必须与一次映射的完整接缝列一致");
+        }
+    }
+
+    @Test
+    void sideClearanceStartsAtTheEntityDeckHeight() {
+        var middle = new BlockPos(4, 64, 8);
+        var station = new RoadSegmentPlacement(middle, List.of(middle.north(), middle, middle.south()));
+        var stations = List.of(station);
+        var geometry = new BridgeSegment(new boolean[]{true}, stations, new int[]{64});
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(), List.of(64), 1, 2);
+        var context = BridgeSegmentPlanner.newContext(new ChunkPos(middle), stations, geometry, 1, i -> 0);
+        var config = ConfigService.get().snapshot();
+        config.bridge().setSideClear(1);
+        config.bridge().setClearHeight(2);
+        config.bridge().setPierMaxHeight(0);
+        var site = new BridgePlacementWorld(null);
+        BlockPos side = middle.north(2).below();
+        site.initial.put(side, Blocks.STONE.defaultBlockState());
+        site.initial.put(side.above(), Blocks.STONE.defaultBlockState());
+        site.initial.put(side.above(2), Blocks.STONE.defaultBlockState());
+
+        assertTrue(BridgeSegmentPlanner.processSegment(site.world(), new BridgeSegmentPlanner.SegmentRequest(
+                road, station, middle, middle.west(), middle.east(), 64, 1, config,
+                List.of(), 1, context, null)));
+        assertTrue(site.state(side).isAir());
+        assertTrue(site.state(side.above()).isAir());
+        assertTrue(site.state(side.above(2)).is(Blocks.STONE), "侧清高度必须从实体甲板层起算");
+        assertFalse(site.state(middle.below()).isAir(), "侧清不能把已铺甲板再次挖掉");
     }
 
     @ParameterizedTest

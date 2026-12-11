@@ -154,12 +154,8 @@ public final class BridgeSegmentPlanner {
             List<int[]> ranges, int station, Context context, Line geometryLine) {}
 
     public static boolean processSegment(WorldGenLevel world, SegmentRequest request) {
-        // 桥面与接坡高度已写入targetY，按区块重算会使桥面、路肩和普通铺面在边界错层。
-
-        // 纵断面是脚底高度；桥梁与普通整砖路都把实体块铺在它的下一层。
-        int segDeckY = request.deckY();
+        // 站序保留存档全局相位，桥段首尾开放护栏供普通路接入。
         int i = request.station();
-        boolean placePier = true;
         boolean placeRail = true;
         int rangeStart = i;
         int rangeEnd = i;
@@ -177,14 +173,7 @@ public final class BridgeSegmentPlanner {
         }
 
         BridgeMaterialPalette palette = BridgeMaterialPalette.forRange(request.road(), rangeStart, rangeEnd);
-        // 水域探测可随邻块可用而扩展桥段；重复桥体始终锚定存档站点索引，保持跨块一致。
-
-        int bridgePhase = phaseForSegment(i);
-
-        return BridgeBuilder.placeSegment(world, request.road(), request.segment(), request.middle(),
-                request.previous(), request.next(), segDeckY, bridgePhase, request.segmentIndex(),
-                request.config(), placePier, placeRail, palette, request.geometryLine(), request.context(),
-                request.context().plannedSubmerged(i, request.segment(), request.geometryLine(), segDeckY));
+        return ProceduralBridgeConstruction.place(world, request, palette, placeRail);
     }
 
     static int phaseForSegment(int segmentIndex) {
