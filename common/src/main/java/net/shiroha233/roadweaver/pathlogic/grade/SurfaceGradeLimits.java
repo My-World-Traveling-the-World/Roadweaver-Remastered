@@ -52,17 +52,16 @@ public record SurfaceGradeLimits(int plainCut,
         int effectivePlainFill = reducedFill && plainFill > 0 ? Math.max(1, plainFill - 1) : plainFill;
         int effectiveMountainCut = reducedCut ? Math.min(3, mountainCut) : mountainCut;
         int effectiveMountainFill = reducedFill && mountainFill > 0 ? Math.max(1, mountainFill - 1) : mountainFill;
+        int tunnelCoreOverburden = Math.max(2, Math.min(32, planning.mountainOverburdenBlocks()));
+        int tunnelMinRun = Math.max(2, Math.min(16, planning.tunnelMinRun()));
+        var limits = new SurfaceGradeLimits(effectivePlainCut, effectivePlainFill,
+                effectiveMountainCut, effectiveMountainFill, tunnelCoreOverburden, tunnelMinRun);
         if (reducedCut || reducedFill) {
-            logReducedLimits(mode, plainCut, plainFill, mountainCut, mountainFill,
-                    effectivePlainCut, effectivePlainFill, effectiveMountainCut, effectiveMountainFill);
+            var configured = new SurfaceGradeLimits(plainCut, plainFill, mountainCut, mountainFill,
+                    tunnelCoreOverburden, tunnelMinRun);
+            logReducedLimits(mode, configured, limits);
         }
-        return new SurfaceGradeLimits(
-                effectivePlainCut,
-                effectivePlainFill,
-                effectiveMountainCut,
-                effectiveMountainFill,
-                Math.max(2, Math.min(32, planning.mountainOverburdenBlocks())),
-                Math.max(2, Math.min(16, planning.tunnelMinRun())));
+        return limits;
     }
 
     public int cut(boolean mountain) {
@@ -75,16 +74,15 @@ public record SurfaceGradeLimits(int plainCut,
 
     /** 地形倾向收紧挖填时，每十秒至多记录一次配置值与实际值。 */
     private static void logReducedLimits(PlanningConfig.TerrainProfileMode mode,
-                                         int configuredPlainCut, int configuredPlainFill,
-                                         int configuredMountainCut, int configuredMountainFill,
-                                         int effectivePlainCut, int effectivePlainFill,
-                                         int effectiveMountainCut, int effectiveMountainFill) {
+                                         SurfaceGradeLimits configured, SurfaceGradeLimits effective) {
         long now = System.currentTimeMillis();
         if (now - LIMIT_LOG_AT < 10_000L) return;
         LIMIT_LOG_AT = now;
         LIMIT_LOGGER.info("【按纵断面地形倾向收紧挖填限制】 " + "RoadWeaver grade limits reduced by profile tendency: mode={} "
                         + "plainCut={}->{} plainFill={}->{} mountainCut={}->{} mountainFill={}->{}",
-                mode, configuredPlainCut, effectivePlainCut, configuredPlainFill, effectivePlainFill,
-                configuredMountainCut, effectiveMountainCut, configuredMountainFill, effectiveMountainFill);
+                mode, configured.plainCut(), effective.plainCut(),
+                configured.plainFill(), effective.plainFill(),
+                configured.mountainCut(), effective.mountainCut(),
+                configured.mountainFill(), effective.mountainFill());
     }
 }
