@@ -5,11 +5,14 @@ import com.sun.management.ThreadMXBean;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -17,6 +20,50 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SharedSearchBenchmarkTest {
+    @TempDir Path directory;
+
+    @Test
+    void packedHeightmapsRespectTheirBitWidthAndLongBoundaries() {
+        long[] normal = {73L | (91L << 9) | (319L << 54), 127L};
+        assertEquals(73, SavedTerrainExport.unpack(normal, 9, 0));
+        assertEquals(91, SavedTerrainExport.unpack(normal, 9, 1));
+        assertEquals(319, SavedTerrainExport.unpack(normal, 9, 6));
+        assertEquals(127, SavedTerrainExport.unpack(normal, 9, 7));
+        long[] tall = {983L | (1586L << 48), 2112L};
+        assertEquals(1586, SavedTerrainExport.unpack(tall, 12, 4));
+        assertEquals(2112, SavedTerrainExport.unpack(tall, 12, 5));
+    }
+
+    @Test
+    void csvTerrainAndExplicitEndpointsReachTheActualFinderAndRawExport() throws Exception {
+        Path terrain = directory.resolve("terrain.csv");
+        var csv = new StringBuilder("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
+        for (int z = 0; z <= 64; z++) {
+            for (int x = 0; x <= 64; x++) csv.append(x).append(',').append(z)
+                    .append(",92,92,false,0,minecraft:plains\n");
+        }
+        Files.writeString(terrain, csv);
+        Path output = directory.resolve("paths");
+        SharedSearchBenchmark.main(new String[]{"--terrain-file", terrain.toString(), "--start", "8,8",
+                "--end", "56,56", "--seed-from", "0", "--seed-to", "0", "--warmup", "0", "--repeats", "1",
+                "--dump-paths", output.toString()});
+        var path = SharedRouteObjectiveReplay.readPath(output.resolve("BAND-0-0.txt"), 0);
+        assertEquals(new net.minecraft.core.BlockPos(8, 92, 8), path.getFirst());
+        assertEquals(new net.minecraft.core.BlockPos(56, 92, 56), path.getLast());
+        assertTrue(path.stream().allMatch(position -> position.getY() == 92), "导出须保留CSV高程");
+        SharedRouteObjectiveReplay.main(new String[]{"--path-file", output.resolve("BAND-0-0.txt").toString(),
+                "--terrain-file", terrain.toString(), "--seed", "0", "--width", "5"});
+    }
+
+    @Test
+    void csvWithoutEndpointSamplesFailsBeforeAnySearch() throws Exception {
+        Path terrain = directory.resolve("partial.csv");
+        Files.writeString(terrain, "x,z,surfaceY,groundY,isWater,waterDepth,biome\n8,8,92,92,false,0,minecraft:plains\n");
+        var failure = assertThrows(IllegalArgumentException.class, () -> SharedSearchBenchmark.main(
+                new String[]{"--terrain-file", terrain.toString(), "--start", "8,8", "--end", "56,56"}));
+        assertTrue(failure.getMessage().contains("端点缺少CSV地形样本"));
+    }
+
     @Test
     void memoryObservationPreservesTheRouteAndReportsItsMeasurementScope() throws Exception {
         SharedConstants.tryDetectVersion();

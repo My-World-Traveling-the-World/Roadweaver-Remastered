@@ -1,0 +1,274 @@
+/* 文件职责：持有单次区块施工事务，协调计划刷新、拒建落盘、装饰及完成台账。 */
+package net.shiroha233.roadweaver.worldgen.road;
+
+import net.shiroha233.roadweaver.pathlogic.structures.WorldgenAvoidance;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.util.RandomSource;
+import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.pathlogic.metrics.RoadBuildEvidence;
+import net.shiroha233.roadweaver.pathlogic.bridge.SharedBridgeConstruction;
+import net.shiroha233.roadweaver.decoration.base.Decoration;
+import net.shiroha233.roadweaver.decoration.system.DecorationExecutor;
+import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
+import net.shiroha233.roadweaver.persistence.RoadConstructionLedger;
+import net.shiroha233.roadweaver.core.model.ConstructionGapReport;
+import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import java.util.*;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkTransaction;
+import net.shiroha233.roadweaver.worldgen.road.RoadSliceConstruction.RefusalAccumulator;
+
+final class RoadChunkConstruction implements ConstructionChunkTransaction.Access<RoadChunkPlan> {
+    private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
+    /** 空计划区块累计计数，每分钟至多输出一次摘要。 */
+    private static final java.util.concurrent.atomic.AtomicLong EMPTY_WORLDGEN_PLAN_CHUNKS =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong EMPTY_WORLDGEN_PLAN_SUMMARY_AT =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final long EMPTY_WORLDGEN_PLAN_SUMMARY_INTERVAL_MS = 60_000L;
+    /** 记录发生未施工结案的区块事务累计次数。 */
+    private static final java.util.concurrent.atomic.AtomicLong ROAD_CHUNKS_ABANDONED =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong ROAD_CHUNKS_ABANDONED_SUMMARY_AT =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final long ROAD_CHUNKS_ABANDONED_SUMMARY_INTERVAL_MS = 60_000L;
+
+    private final WorldGenLevel world;
+    private final ServerLevel server;
+    private final ChunkPos currentChunk;
+    private final ModConfig cfg;
+    private final RoadChunkPlan checkedPlan;
+    private final RoadSliceConstruction sliceConstruction;
+    private final Set<Decoration> decorations;
+    private final Map<Long, RefusalAccumulator> refusals;
+    private final Set<Long> completedRoads = new HashSet<>();
+    private final Set<Long> incompleteRoads = new HashSet<>();
+    private final Map<Long, Object> constructionVersions = new HashMap<>();
+    private boolean refusalWriteFailed;
+
+    RoadChunkConstruction(WorldGenLevel world, ServerLevel server, ChunkPos currentChunk,
+            RandomSource random, ModConfig cfg, RoadChunkPlan checkedPlan) {
+        this.world = world;
+        this.server = server;
+        this.currentChunk = currentChunk;
+        this.cfg = cfg;
+        this.checkedPlan = checkedPlan;
+        sliceConstruction = new RoadSliceConstruction(world, server, currentChunk, random, cfg);
+        decorations = sliceConstruction.decorations();
+        refusals = sliceConstruction.refusals();
+    }
+
+    /** 维度与区块共同标识耗时样本，事务统一负责单次修复、结案和预留释放。 */
+    boolean run() {
+        return new ConstructionChunkTransaction<>(this)
+                .run(server.dimension().location()+":"+currentChunk.x+","+currentChunk.z);
+    }
+
+    @Override public RoadChunkPlan loadInitial() {
+        return checkedPlan == null ? RoadWorldgenPlanCache.get(server, currentChunk, cfg) : checkedPlan;
+    }
+    @Override public boolean isEmpty(RoadChunkPlan plan) {
+        plan.requireAvailable();
+        return plan.slices().isEmpty();
+    }
+    @Override public void emptyPlan() {
+        // 分片仍有道路而计划为空时记录指纹和跨度供核对。占地圆盘擦边或改线后也可能合法为空，实际缺站还须对照编译器的本地索引和掩码命中记录。
+
+        var shards = RoadShardStorage.queryChunk(server, currentChunk);
+        if (shards != null && !shards.isEmpty()) {
+
+            // 仅在调试模式计算逐路指纹，常规日志每分钟汇总一次。
+            if (LOGGER.isDebugEnabled()) {
+                for (RoadData shardRoad : shards) {
+                    if (shardRoad == null) continue;
+                    LOGGER.debug("【区块编译计划为空的道路分片明细】 " + "RoadWeaver empty worldgen plan detail chunk={},{} shardRoadId={} "
+                                    + "stations={} spans={} compilerMaskHits=unavailable "
+                                    + "compilerChunkIntersects=unavailable compilerLocalIndices=unavailable",
+                            currentChunk.x, currentChunk.z,
+                            RoadShardStorage.computeFingerprint(shardRoad),
+                            shardRoad.roadSegmentList() == null ? 0 : shardRoad.roadSegmentList().size(),
+                            shardRoad.spans() == null ? 0 : shardRoad.spans().size());
+                }
+                LOGGER.debug("【区块有道路分片但无施工计划，可能仅擦边或路线已迁移】 " + "RoadWeaver chunk has {} road shard(s) but empty worldgen plan chunk={},{} "
+                                + "(benign when the road disc only grazes this chunk or the route moved; "
+                                + "cross-check the compiler 'produced 0 localIndices' diagnostic)",
+                        shards.size(), currentChunk.x, currentChunk.z);
+            }
+            EMPTY_WORLDGEN_PLAN_CHUNKS.incrementAndGet();
+            logEmptyWorldgenPlanSummary();
+        }
+
+    }
+    @Override public void prepare(RoadChunkPlan plan) {
+        if (LOGGER.isDebugEnabled()) {
+            LOGGER.debug("【当前区块施工计划版本与片段数】 " + "RoadWeaver chunk plan chunk={},{} slices={} revision={}",
+                    currentChunk.x, currentChunk.z, plan.slices().size(),
+                    plan.revision());
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                WorldgenAvoidance.prepareConstructionChunk(
+                        world, new ChunkPos(currentChunk.x + dx, currentChunk.z + dz));
+            }
+        }
+    }
+    @Override public void process(RoadChunkPlan plan) {
+        processRoadSlices(plan.slices());
+    }
+    @Override public boolean repairRefusals() {
+        RefusalRepair result = persistConstructionRefusalGaps(server, refusals);
+        // 写盘故障允许下一轮再试，不能把一次 I/O 失败记成永久缺口。
+        refusalWriteFailed = result == RefusalRepair.WRITE_FAILED;
+        return result == RefusalRepair.APPLIED;
+    }
+    @Override public RoadChunkPlan loadRefreshed() {
+        // 缺口提交改变版本，不能继续消费回填预检或第一轮计划。
+        return RoadWorldgenPlanCache.get(server, currentChunk, cfg);
+    }
+    @Override public void resetRefusals() {
+        // 缺口已经落盘仍须保留危险拒建原因，重放跳站不能把本块改记成实际完工。
+        for (RefusalAccumulator refusal : refusals.values()) {
+            refusal.stations().values().removeIf(reason -> !RoadSliceConstruction.mustRemainUnbuilt(reason));
+        }
+        refusals.values().removeIf(refusal -> refusal.stations().isEmpty());
+    }
+    @Override public void decorate() { DecorationExecutor.tryPlaceDecorations(decorations, currentChunk); }
+    @Override public void commitCompleted() {
+        for (long roadFingerprint : completedRoads) {
+            markCurrentConstruction(roadFingerprint,
+                    () -> RoadConstructionLedger.markComplete(server, currentChunk, roadFingerprint));
+        }
+    }
+    private void markCurrentConstruction(long roadFingerprint, Runnable mark) {
+        // 计划编译和落块期间可能已发布新路，旧任务不能抢回同指纹的完工或放弃记录。
+        if (!RoadShardStorage.commitConstruction(server, roadFingerprint,
+                constructionVersions.get(roadFingerprint), mark))
+            throw new RoadChunkPlan.Deferred();
+    }
+    @Override public boolean finish(RoadChunkPlan evidencePlan, boolean gapRepairApplied) {
+        // 有具体拒建原因且无法修复的道路片段持久记为未施工，防止重启后反复回填。
+        // 同区块各路独立结案，缺少拒建原因的失败片段继续等待重试。
+        Set<Long> abandoned = Set.of();
+        if (!refusalWriteFailed && !refusals.isEmpty()) {
+            abandoned = new HashSet<>();
+            for (var refusal : refusals.values()) {
+                long roadFingerprint = refusal.fingerprint();
+                // 同区块的道路独立结案，拒建记录不得连带终止未给出原因的其它道路。
+                // 超限填方或岩浆导致的断口仍记为未完工，免得重放后记成已通行。
+                if (!refusal.stations().isEmpty() && incompleteRoads.contains(roadFingerprint)) {
+                    markCurrentConstruction(roadFingerprint,
+                            () -> RoadConstructionLedger.markAbandoned(server, currentChunk, roadFingerprint));
+                    abandoned.add(roadFingerprint);
+                }
+            }
+        }
+        if (!abandoned.isEmpty()) {
+            ROAD_CHUNKS_ABANDONED.incrementAndGet();
+            LOGGER.warn("【道路真实断口已结案为未施工】 RoadWeaver chunk={},{} roads={} gapRepairApplied={} action=unbuilt_settled",
+                    currentChunk.x, currentChunk.z, abandoned.size(), gapRepairApplied);
+            logAbandonedSummary();
+        } else if (!incompleteRoads.isEmpty() && completedRoads.isEmpty() && !gapRepairApplied) {
+            LOGGER.warn("【区块道路片段均未结案，需检查隧道或体积拒绝原因】 " + "RoadWeaver chunk={},{} has road slice(s) but none completed; "
+                            + "likely tunnel/volume rejected",
+                    currentChunk.x, currentChunk.z);
+        }
+        if (RoadBuildEvidence.enabled()) {
+            // 仅用本次实际处理集合判状态；台账可能记录放弃，不能借此冒报成功落块。
+            Set<Long> reported = new HashSet<>();
+            for (var slice : evidencePlan.slices()) {
+                long fingerprint = slice.fingerprint();
+                if (!reported.add(fingerprint)) continue;
+                var outcome = RoadBuildEvidence.outcome(completedRoads.contains(fingerprint),
+                        incompleteRoads.contains(fingerprint), abandoned.contains(fingerprint));
+                LOGGER.info("【道路区块施工结案证据】 " + "{}", RoadBuildEvidence.chunk(server.dimension().location().toString(),
+                        server.getSeed(), slice.road(), fingerprint, currentChunk.x, currentChunk.z,
+                        slice.segmentCount(), outcome, gapRepairApplied));
+            }
+        }
+        // 调度通过台账识别终态；返回值单独报告实际施工。
+        return !completedRoads.isEmpty();
+    }
+    @Override public void release() {
+        try {
+            // 后续切片延后时也刷新已经实际落块的部分，完成台账仍由提交阶段负责。
+            if (!completedRoads.isEmpty()) net.shiroha233.roadweaver.api.outgoing.WorldgenPreviewApi
+                    .completed(server, currentChunk.x, currentChunk.z);
+        } finally { HugeTreeReservation.releaseChunk(server, currentChunk); }
+    }
+
+    /** 每轮仅复用本区块已经成功落块的共桥证据，缺口刷新后重新收集。 */
+    private void processRoadSlices(List<RoadChunkSlice> slices) {
+        // 共用证据仅在本次区块落块中有效，跨区块和跨重试绝不缓存。
+        var sharedBridges = slices.size() > 1 && cfg.bridgeShareRadius() > 0 ? new SharedBridgeConstruction() : null;
+        for (RoadChunkSlice slice : slices) {
+            long roadFingerprint = slice.fingerprint();
+            if (slice.source() == null || !RoadShardStorage.isCurrentConstruction(server, roadFingerprint,
+                    slice.source().version())) throw new RoadChunkPlan.Deferred();
+            if (RoadConstructionLedger.isSettled(server, currentChunk, roadFingerprint)) continue;
+            constructionVersions.put(roadFingerprint, slice.source().version());
+            boolean completed = sliceConstruction.processRoadSlice(slice, sharedBridges);
+            if (completed) {
+                completedRoads.add(roadFingerprint);
+                incompleteRoads.remove(roadFingerprint);
+            } else {
+                incompleteRoads.add(roadFingerprint);
+                completedRoads.remove(roadFingerprint);
+            }
+        }
+    }
+
+    /** 缺口写入发布的新版本由事务重新读取，危险原因仍保留到未施工结案。 */
+    private enum RefusalRepair { NO_REPLACEMENT, APPLIED, WRITE_FAILED }
+
+    private static RefusalRepair persistConstructionRefusalGaps(ServerLevel server,
+                                                          Map<Long, RefusalAccumulator> refusals) {
+        if (refusals.isEmpty()) return RefusalRepair.NO_REPLACEMENT;
+        var reports = new LinkedHashMap<Long, java.util.function.UnaryOperator<RoadData>>(refusals.size());
+        for (var accumulator : refusals.values()) {
+            if (accumulator.stations().isEmpty()) continue;
+            // 所有真实断口均写入道路，供地图与借道读取；未施工原因另由事务保留到结案。
+            var gapStations = List.copyOf(accumulator.stations().keySet());
+            if (!gapStations.isEmpty()) {
+                var report = new ConstructionGapReport(accumulator.road(), gapStations);
+                reports.put(accumulator.fingerprint(), report::mergeInto);
+            }
+        }
+        if (reports.isEmpty()) return RefusalRepair.NO_REPLACEMENT;
+        try {
+            return switch (RoadShardStorage.mergeConstructionGaps(server, reports)) {
+                case APPLIED -> RefusalRepair.APPLIED;
+                case UNCHANGED -> RefusalRepair.NO_REPLACEMENT;
+                case FAILED -> RefusalRepair.WRITE_FAILED;
+            };
+        } catch (RuntimeException failure) {
+            // 写入失败保留重试资格。版本冲突也不能把尚未保存的缺口按终态放弃。
+            LOGGER.warn("【施工拒绝缺口写入失败】 区块涉及道路={}", refusals.keySet(), failure);
+            return RefusalRepair.WRITE_FAILED;
+        }
+    }
+
+    /** 空区块施工计划每 60 秒至多输出一条聚合摘要。 */
+    private static void logEmptyWorldgenPlanSummary() {
+        long now = System.currentTimeMillis();
+        long last = EMPTY_WORLDGEN_PLAN_SUMMARY_AT.get();
+        if (now - last < EMPTY_WORLDGEN_PLAN_SUMMARY_INTERVAL_MS) return;
+        if (!EMPTY_WORLDGEN_PLAN_SUMMARY_AT.compareAndSet(last, now)) return;
+        LOGGER.info("【空区块施工计划累计统计，逐块细节见调试日志】 " + "RoadWeaver empty worldgen plan chunks observed: total={} (benign grazing discs or moved routes; "
+                + "per-chunk detail at debug level)", EMPTY_WORLDGEN_PLAN_CHUNKS.get());
+    }
+
+    /** 未施工结案的区块事务每60秒至多输出一条累计摘要。 */
+    private static void logAbandonedSummary() {
+        long now = System.currentTimeMillis();
+        long last = ROAD_CHUNKS_ABANDONED_SUMMARY_AT.get();
+        if (now - last < ROAD_CHUNKS_ABANDONED_SUMMARY_INTERVAL_MS) return;
+        if (!ROAD_CHUNKS_ABANDONED_SUMMARY_AT.compareAndSet(last, now)) return;
+        LOGGER.info("【道路区块未施工结案累计】 RoadWeaver unbuilt chunk transactions={} "
+                + "(已按拒建原因结案，逐块明细见对应拒建日志)", ROAD_CHUNKS_ABANDONED.get());
+    }
+
+}

@@ -8,9 +8,9 @@ import java.io.FileReader;
 import java.io.IOException;
 
 /**
- * 真实世界地形（由 extract_region.py 从 region 文件解码出的 CSV 加载），
+ * 从存档或已有采样导出的CSV加载高度与水体，可由{@link SavedTerrainExport}只读提取。
  * 提供与 {@link SyntheticTerrain} 同名的只读采样方法，供 {@link RealTerrainField}
- * 适配进 {@code PathTerrainField} 后离线跑势场法。
+ * 适配进 {@code PathTerrainField} 后供新旧寻路器共同回放。
  *
  * <p>CSV 列序：{@code x,z,surfaceY,groundY,isWater,waterDepth,biome}。
  * 无表头行也可（load 自动跳过含非数字首列的 header）。
@@ -103,7 +103,7 @@ public final class RealTerrain implements RouteQualityMetrics.WaterProbe {
                 }
                 int idx = (z - minZ) * width + (x - minX);
                 // 路由面 = 水柱取水面（groundY + waterDepth），陆地取地面（groundY）。
-                // 不用 CSV 的 surfaceY（首个非空气块，会混入树冠/结构），否则结构顶会被当成山。
+                // 输入CSV负责界定地面来源。存档高度图仍可能包含树干、既有道路和建筑。
                 surface[idx] = gr + wd;
                 floor[idx] = gr;
                 waterDepth[idx] = wd;

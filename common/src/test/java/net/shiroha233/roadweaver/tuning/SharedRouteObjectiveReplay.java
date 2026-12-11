@@ -160,7 +160,7 @@ public final class SharedRouteObjectiveReplay {
         return List.copyOf(obstacles);
     }
 
-    private static List<BlockPos> readPath(Path file, long seed) throws IOException {
+    static List<BlockPos> readPath(Path file, long seed) throws IOException {
         Pattern point = Pattern.compile("^" + Pattern.quote(Long.toString(seed))
                 + "\\s+(-?\\d+)\\s+(-?\\d+)\\s+(-?\\d+)(?:\\s+W)?$");
         List<BlockPos> path = new ArrayList<>();

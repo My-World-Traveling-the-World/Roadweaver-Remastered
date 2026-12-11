@@ -144,7 +144,7 @@ class RouteEvidenceWiringTest {
 
     @Test
     void chunkEvidenceUsesActualAttemptSetsAndCoarseObserverUsesRealCoordinates() throws Exception {
-        var chunk = parse("worldgen/road/PathFeature.java");
+        var chunk = parse("worldgen/road/RoadChunkConstruction.java");
         var event = only(calls(chunk, "RoadBuildEvidence.chunk"));
         assertDirectGate(event);
         var arguments = ((MethodInvocationTree)event.getLeaf()).getArguments();

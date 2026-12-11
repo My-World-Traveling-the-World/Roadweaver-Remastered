@@ -142,30 +142,18 @@ public final class SingleSourceOfTruthTest {
     // ── 施工热路径专项 ────────────────────────────────────────
 
     /**
-     * 施工热路径（{@code PathFeature}，每个区块都跑）不许<b>直接</b>重算全路。
-     *
-     * <h2>为什么单开一条，而不是靠上面的文件计数</h2>
-     * <p>上面按「触发文件数」统计，看不见「从每区块一次变成每条路一次」这种改进 ——
-     * 把调用挪进缓存类之后，文件数甚至不变（PathFeature 不调了，缓存类开始调）。
-     * 所以 S2 的验收必须单独钉：<b>热路径文件里不许出现这些全路扫描</b>。</p>
-     *
-     * <h2>当前状态</h2>
-     * <ul>
-     *   <li>{@code BridgeRangeCalculator.compute(} —— <b>已迁出</b>，改走 {@code BuildFrame}
-     *       （内容指纹缓存，每条路算一次）；</li>
-     *   <li>{@code SegmentPaver.planGrade(} —— 仍在，属于 S3 切默认后才能移除的那批。</li>
-     * </ul>
+     * 区块入口、事务和切片准备通过{@code BuildFrame}复用全路桥范围。
+     * 调用文件数不能说明每块执行次数，须同时覆盖拆分后的全部施工入口。
      */
     @Test
     void 施工热路径不许直接重算全路() throws IOException {
         org.junit.jupiter.api.Assertions.assertTrue(repoRoot != null, "未找到源码根，无法执行守卫");
-        Path feature = srcRoot.resolve("net/shiroha233/roadweaver/worldgen/road/PathFeature.java");
-        assertTrue(Files.isRegularFile(feature), "找不到施工热路径文件：" + feature);
-        String src = Files.readString(feature, StandardCharsets.UTF_8);
-
-        assertTrue(!src.contains("BridgeRangeCalculator.compute("),
-                "施工热路径又开始直接算全路桥范围了（每个区块 O(站数)）。"
-                        + "请改走 BuildFrame.of(...)，它是按内容指纹缓存的。");
+        for (String file : java.util.List.of("PathFeature.java", "RoadChunkConstruction.java", "RoadSliceConstruction.java")) {
+            Path source = srcRoot.resolve("net/shiroha233/roadweaver/worldgen/road").resolve(file);
+            assertTrue(Files.isRegularFile(source), "找不到施工热路径文件 " + source);
+            assertTrue(!Files.readString(source, StandardCharsets.UTF_8).contains("BridgeRangeCalculator.compute("),
+                    "区块与切片入口须通过BuildFrame复用全路桥范围 " + file);
+        }
 
         // 已迁出的调用应当真的存在于缓存类里（否则是「删了调用、功能也没了」）
         Path frame = srcRoot.resolve("net/shiroha233/roadweaver/pathlogic/construction/BuildFrame.java");

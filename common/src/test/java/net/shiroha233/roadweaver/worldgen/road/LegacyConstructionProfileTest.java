@@ -17,15 +17,15 @@ import static org.junit.jupiter.api.Assertions.*;
 class LegacyConstructionProfileTest {
     @Test void persistedRoadKeepsItsInstanceAndNeverReadsAnotherHeight() {
         var road = road(List.of(70, 70, 70, 70, 70));
-        assertSame(road, PathFeature.constructionProfile(road, new ModConfig(), 4,
+        assertSame(road, RoadSliceConstruction.constructionProfile(road, new ModConfig(), 4,
                 (x, z) -> { throw new AssertionError("定稿剖面不能再取高"); }));
     }
 
     @Test void missingTargetsBecomeOneCompleteProfileWithoutChangingOwnershipSpansOrFlags() {
         var road = road(List.of());
         var cfg = new ModConfig();
-        var first = PathFeature.constructionProfile(road, cfg, 1, (x, z) -> 70);
-        var reentered = PathFeature.constructionProfile(road, cfg, 1, (x, z) -> 70);
+        var first = RoadSliceConstruction.constructionProfile(road, cfg, 1, (x, z) -> 70);
+        var reentered = RoadSliceConstruction.constructionProfile(road, cfg, 1, (x, z) -> 70);
         assertEquals(List.of(70, 70, 70, 70, 70), first.targetY());
         assertEquals(first, reentered);
         assertEquals(road.roadSegmentList(), first.roadSegmentList());

@@ -173,9 +173,9 @@ structures -> persistence 4
 topology -> metric 3
 util -> runtime 1
 worldgen -> api 1
-worldgen -> config 5
-worldgen -> core 18
-worldgen -> decoration 2
-worldgen -> pathlogic 14
-worldgen -> persistence 7
+worldgen -> config 7
+worldgen -> core 19
+worldgen -> decoration 3
+worldgen -> pathlogic 22
+worldgen -> persistence 8
 worldgen -> util 1

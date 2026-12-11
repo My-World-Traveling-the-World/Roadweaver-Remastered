@@ -21,6 +21,29 @@ final class LoadedChunkReplayTest {
     private static final ChunkPos CHUNK = new ChunkPos(0, 0);
 
     @Test
+    void unavailableInitialPlanRetainsDeferredFailureDuringRelease() {
+        var plan = RoadChunkPlan.unavailable(CHUNK, 4, 3, RoadChunkPlan.Outcome.RETRYABLE_FAILURE);
+        var access = new RoadChunkConstruction(null, null, CHUNK, net.minecraft.util.RandomSource.create(1),
+                new net.shiroha233.roadweaver.config.ModConfig(), plan);
+        var transaction = new net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkTransaction<>(access);
+        assertThrows(RoadChunkPlan.Deferred.class, transaction::run,
+                "准备前释放不能用空指针覆盖原来的计划延后结果");
+        assertEquals(net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkTransaction.State.FAILED,
+                transaction.state());
+    }
+
+    @Test
+    void cancellationBeforePreparationReleasesWithoutWorldWrites() {
+        var access = new RoadChunkConstruction(null, null, CHUNK, net.minecraft.util.RandomSource.create(1),
+                new net.shiroha233.roadweaver.config.ModConfig(), RoadChunkPlan.empty(CHUNK, 4, 3));
+        var cursor = new net.shiroha233.roadweaver.pathlogic.construction.ConstructionTransactionCursor<>(access);
+        assertDoesNotThrow(cursor::cancel, "尚未加载计划也必须允许释放事务预留");
+        assertEquals(net.shiroha233.roadweaver.pathlogic.construction.ConstructionTransactionCursor.Stage.CANCELLED,
+                cursor.stage());
+        assertFalse(cursor.runAll());
+    }
+
+    @Test
     void precheckAndPlacementConsumeOneCompiledPlan() {
         var stations = new ArrayList<RoadSegmentPlacement>();
         for (int x = 2; x < 9; x++) {

@@ -177,6 +177,13 @@ registerMainRegression('bandRouteQualityHarness',
         'net.shiroha233.roadweaver.tuning.BandRouteQualityHarness')
 registerMainRegression('sharedRouteObjectiveReplay',
         'net.shiroha233.roadweaver.tuning.SharedRouteObjectiveReplay')
+registerMainRegression('savedTerrainExport',
+        'net.shiroha233.roadweaver.tuning.SavedTerrainExport')
+tasks.named('savedTerrainExport', JavaExec).configure {
+    workingDir rootProject.projectDir
+    String rqArgs = (project.findProperty('rqArgs') ?: '').toString().trim()
+    if (!rqArgs.isEmpty()) args rqArgs.split('\\s+').toList()
+}
 registerMainRegression('sharedTopologyReplay',
         'net.shiroha233.roadweaver.tuning.SharedTopologyReplay')
 tasks.named('sharedTopologyReplay', JavaExec).configure {
