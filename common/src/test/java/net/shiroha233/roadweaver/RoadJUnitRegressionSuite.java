@@ -687,6 +687,7 @@ public final class RoadJUnitRegressionSuite {
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.tuning.SharedSearchBenchmarkTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.tuning.TopologyReplayMetricsTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.tuning.SavedRouteProfileReplayTest"))
+                .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.tuning.LocalSurfaceProfilePrefilterTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.structures.StructureRepairCandidateTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RetainedProfileContinuationTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.LegacyFinalGradeTest"))

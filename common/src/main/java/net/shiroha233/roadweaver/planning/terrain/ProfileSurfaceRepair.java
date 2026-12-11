@@ -99,7 +99,7 @@ public final class ProfileSurfaceRepair {
                     replacement = LocalRouteSearch.findLocalRoute(original, sampler, repairConfig,
                             new LocalRouteSearch.Window(radius, step, null, center),
                             new LocalRouteSearch.Constraints(exterior, tunnel, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), tunnel ? Math.max(level.getMinBuildHeight(), Math.min(original.getFirst().getY(),
-                                    original.getLast().getY()) - CoarseHeightAwarePlanner.foldClearance()) : Integer.MIN_VALUE, false, width, perTwo),
+                                    original.getLast().getY()) - CoarseHeightAwarePlanner.foldClearance()) : Integer.MIN_VALUE, false, width, perTwo, !tunnel),
                             candidateRoute -> scope.testInParent(() -> {
                                 attempts[0]++;
                                 verdict[0] = "length_rejected";

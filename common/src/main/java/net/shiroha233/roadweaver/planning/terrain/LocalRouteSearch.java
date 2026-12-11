@@ -35,9 +35,15 @@ final class LocalRouteSearch {
     /** 搜索区域和网格。冲突中心存在时只展开圆域，端点保留其采样请求。 */
     record Window(int margin, int step, BoundingBox conflictBox, BlockPos conflictCenter) {}
 
-    /** 路体约束。正路宽固定原端点；负隔站坡限只关闭搜索剪枝，不免除候选的最终坡度验收。 */
+    /** 路体约束。正路宽固定原端点；地表待求坡标记仅供具备正式纵断面验收的入口使用。 */
     record Constraints(EdgeObstacle obstacle, boolean allowTunnel, int structureClearance, int tunnelFloorY,
-            boolean localStructureDetour, int roadWidth, int profilePerTwo) {}
+            boolean localStructureDetour, int roadWidth, int profilePerTwo, boolean surfaceProfilePending) {
+        Constraints(EdgeObstacle obstacle, boolean allowTunnel, int structureClearance, int tunnelFloorY,
+                boolean localStructureDetour, int roadWidth, int profilePerTwo) {
+            this(obstacle, allowTunnel, structureClearance, tunnelFloorY, localStructureDetour,
+                    roadWidth, profilePerTwo, false);
+        }
+    }
 
     /** 同一窗口的陆路比选与含水搜索共用状态和墙钟额度。 */
     private static final class SearchBudget {
@@ -141,7 +147,7 @@ final class LocalRouteSearch {
         private final SearchBudget budget;
         private final int step, structureClearance, tunnelFloorY, roadWidth, profilePerTwo, radius;
         private final EdgeObstacle obstacle;
-        private final boolean allowTunnel, localStructureDetour, pinnedEndpoints;
+        private final boolean allowTunnel, localStructureDetour, pinnedEndpoints, surfaceProfilePending;
         private final BlockPos conflictCenter, start, goal;
         private final Bounds bounds;
         private int expandedStateLimit, startX, startZ, goalX, goalZ, startGridX, startGridZ, startY, goalY;
@@ -175,6 +181,8 @@ final class LocalRouteSearch {
             localStructureDetour = constraints.localStructureDetour();
             roadWidth = constraints.roadWidth();
             profilePerTwo = constraints.profilePerTwo();
+            surfaceProfilePending = constraints.surfaceProfilePending() && !allowTunnel
+                    && roadWidth > 0 && profilePerTwo >= 0 && accept != null;
             var conflictBox = window.conflictBox();
             conflictCenter = window.conflictCenter();
             start = original.get(0);
@@ -409,10 +417,13 @@ final class LocalRouteSearch {
         private void offerHeight(Node current, int direction, int nextX, int nextY, int nextZ, int terrainY) {
             double horizontal = Math.hypot(nextX - current.x(), nextZ - current.z());
             int rise = Math.abs(nextY - current.y());
-            if (rise > Math.floor(horizontal)) return;
+            // 地表候选的内站高度是地形提示，正式剖面可以在施工预算内挖填并重新分配坡长。
+            // 只有明确承诺正式求坡的入口可推迟此判定；真实三维洞层仍按已搜索高度逐边约束。
+            if (!surfaceProfilePending && rise > Math.floor(horizontal)) return;
             // 搜索网格只决定一次走多远；正式新窗口逐格落站，不能按两格一站多要求一倍坡长。
             int stationParts = Math.max(1, Math.max(Math.abs(nextX - current.x()), Math.abs(nextZ - current.z())));
-            if (profilePerTwo >= 0 && !profileGradeAllowed(current, nextY, stationParts, profilePerTwo)) {
+            if (!surfaceProfilePending && profilePerTwo >= 0
+                    && !profileGradeAllowed(current, nextY, stationParts, profilePerTwo)) {
                 gradePruned++;
                 return;
             }

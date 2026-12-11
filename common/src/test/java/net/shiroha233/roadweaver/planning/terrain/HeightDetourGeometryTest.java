@@ -110,6 +110,24 @@ final class HeightDetourGeometryTest {
                 "两格边逐格落站后仍不能连续升两格");
     }
 
+    @Test void terrainProfileDeferralRequiresTheExplicitSurfaceContract() throws ReflectiveOperationException {
+        var path = List.of(new BlockPos(0, 74, 0), new BlockPos(16, 70, 0));
+        AccurateGradeRepairPlanner.EdgeObstacle corridor = (from, to) -> from.getZ() != 0 || to.getZ() != 0
+                || to.getX() <= from.getX() || to.getY() != (to.getX() < 8 ? 74 : 70);
+        var window = new LocalRouteSearch.Window(4, 2, null, null);
+        var ordinary = new LocalRouteSearch.Constraints(corridor, false, 0, Integer.MIN_VALUE, false, 3, 1);
+        var pending = new LocalRouteSearch.Constraints(corridor, false, 0, Integer.MIN_VALUE, false, 3, 1, true);
+        var tunnel = new LocalRouteSearch.Constraints(corridor, true, 0, 60, false, 3, 1, true);
+        var sampler = sampledTunnelTerrain((x, z) -> x < 8 ? 74 : 70);
+        assertNull(LocalRouteSearch.searchLocalRoute(path, sampler, new PathfindingCostConfig(), window,
+                ordinary, false, candidate -> true), "普通回调的存在不能宣告地表提示仍可重排纵坡");
+        assertNull(LocalRouteSearch.searchLocalRoute(path, sampler, new PathfindingCostConfig(), window,
+                pending, false, null), "没有正式验收回调时必须继续按搜索高程检查坡度");
+        assertNull(LocalRouteSearch.searchLocalRoute(path, sampler, new PathfindingCostConfig(), window,
+                tunnel, false, candidate -> true), "洞层搜索的候选高度是真实高程，地表标记不能放开洞层硬坡限");
+        SearchBudgetPolicy.consumeLocalSearchDiag();
+    }
+
     @Test void localTunnelCandidateAlreadyHasEnoughStationsForTheOrdinaryGrade() throws ReflectiveOperationException {
         for (int step : new int[]{2, 4}) {
             var path = List.of(new BlockPos(0, 68, 0), new BlockPos(0, 70, 10), new BlockPos(8, 72, 0));

@@ -42,7 +42,7 @@ final class ProfileRecoverySession {
         Function<List<RoadSegmentPlacement>, Profile> checkedProfiles = line -> RoadProfileRecovery.checkedProfile(profiles.apply(line), width);
         Profile initial = null;
         try {
-            // 继续下一处时交接刚验收的完整剖面，不能脱离局部锁高作用域再整路求解。
+            // 交接已经定高的候选剖面，下一轮仍在当前锁高作用域内处理剩余路幅冲突。
             initial = prepared == null ? profiles.apply(segments) : prepared;
             return RoadProfileRecovery.checkedProfile(initial, width);
         } catch (ProfileConflict.Rejected failure) {
@@ -236,8 +236,8 @@ final class ProfileRecoverySession {
             Function<List<RoadSegmentPlacement>, Profile> steepApproach) {
         TaskFailures.throwIfInterrupted();
         if (RoadProfileRecovery.clashAtNewFootprint(List.of(), next, width) == null) return next;
-        // 只交接刚通过局部验收的完整剖面，下一轮不能重新求解而丢掉已修复的高度。
-        Road.LOGGER.info("【当前路幅冲突已修复，继续规划其余冲突】 [ROAD-PROFILE-FOOTPRINT] remainingPasses={} stations={}",
+        // 保留当前候选和锁高作用域，下一轮不能重新整路求解而丢掉已有约束。
+        Road.LOGGER.info("【保留当前剖面约束，继续联立完整路幅冲突】 [ROAD-PROFILE-FOOTPRINT] remainingPasses={} stations={}",
                 repairsRemaining - 1, next.segments().size());
         return solve(next.segments(), repairsRemaining - 1, next, steepApproach);
     }

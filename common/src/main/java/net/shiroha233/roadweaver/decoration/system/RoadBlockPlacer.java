@@ -1,4 +1,4 @@
-/* 文件职责：道路方块放置器。 */
+/* 文件职责：铺设单列路面，按洞身或地表范围清理净空，并处理路面下方草方块。 */
 package net.shiroha233.roadweaver.decoration.system;
 
 import net.minecraft.world.level.block.Blocks;
@@ -11,12 +11,11 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 
 import java.util.List;
 
-/**
- * 道路方块放置器
- */
+/** 使用调用方提供的配置和随机源完成单列铺装，保护分流由上游施工入口执行。 */
 public final class RoadBlockPlacer {
     private RoadBlockPlacer() {}
 
+    /** 未传道路上下文时，净空与凸起清理由当前传入配置确定。 */
     public static void placeRoadBlock(WorldGenLevel world,
             BlockState blockBelow,
             BlockPos surfacePos,
@@ -66,9 +65,8 @@ public final class RoadBlockPlacer {
     }
 
     /**
-     * {@code tunnelBody = true} 的这一列属于隧道<b>洞身段</b> —— 上方岩体本身就是顶板，
-     * 所以只清洞身净空，禁止向上清空（见 {@link AboveColumnClearer#clearTunnelBoreHeadroom}）。
-     * 洞口明挖段与普通路段一律 {@code tunnelBody = false}，行为与 0.9.064 完全相同。
+     * 按实际施工角色清理。洞身只清指定净空，洞口明挖和普通路允许按配置削平凸起。
+     * 材料抽取发生在长城保护检查之前，调用方复用随机源时沿用这一消费顺序。
      */
     public static void placeRoadBlock(WorldGenLevel world,
             BlockState blockBelow,
@@ -87,10 +85,10 @@ public final class RoadBlockPlacer {
             return;
         world.setBlock(below1, chosen, 3);
         if (tunnelBody) {
-            // 洞身段 —— 只清洞身净空，绝不把洞顶岩体往上削。
+            // 洞身只清净空范围，保留上方覆土。
             AboveColumnClearer.clearTunnelBoreHeadroom(world, surfacePos, cfg, road, clearHeight);
         } else {
-            // 地表铺路要求凸起削平（台地断头路），显式传 true。
+            // 地表与洞口允许削平凸起，实际范围仍由传入配置和施工判据限制。
             AboveColumnClearer.clearAboveColumn(world, surfacePos, cfg, road, clearHeight,
                     stabilizeFallingCap, true);
         }

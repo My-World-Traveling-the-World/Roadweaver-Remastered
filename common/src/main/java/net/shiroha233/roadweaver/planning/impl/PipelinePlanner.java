@@ -31,26 +31,10 @@ import net.shiroha233.roadweaver.topology.TopologyPlan;
 
 /**
  * 按粗地形的测地距离选择结构连接，单路实际走线由后续带状寻路负责。
- * <p>使用 RoadPipeline.planTopology 只计算拓扑，避免生成后续不会消费的平滑曲线。</p>
- *
- * <h2>★ 为什么不用避让势场</h2>
- * <p>{@code FinslerMetric} 接受 {@link ObstacleField#NONE}。网络级规划用它是<b>有意的</b>：</p>
- * <ul>
- *   <li>拓扑决策问的是「这两个结构之间大致有多远」，避让是<b>走线</b>层面的事，</li>
- *   <li>真要按结构避让，需要 {@code StructureAvoidanceService} 的规划快照 ——
- *       而那套是<b>按连接</b>预算的（{@code routeKey(level, connection)}），
- *       网络级此刻还没有连接，根本取不到快照，</li>
- *   <li>后续 BAND 走线时照常应用结构避让。</li>
- * </ul>
- * <p>代价是：结构密集区里测地距离可能略乐观。这属于「已知近似」，不是遗漏。</p>
- *
- * <h2>采样步长与规模</h2>
- * <p>1500×1500 格区域逐格采样约 225 万列，使用 {@link #DEFAULT_STEP} = 8
- * 时约 188×188，即 3.5 万列；5000×5000 格区域约 625×625，即 39 万列。
- * 单条路线在各自包围盒内继续采样。</p>
- *
- * @see RoadPipeline
- * @see net.shiroha233.roadweaver.pipeline.QualityGate
+ * <p>网络阶段尚未建立逐连接的结构避让快照，度量使用 {@link ObstacleField#NONE}，
+ * 后续走线再应用实际避让。结构密集区域的网络距离因此可能偏乐观。</p>
+ * <p>采样按区域规模选择整场或按需瓦片，拓扑质量指标用于报告。
+ * 下发连接沿用最小生成森林的边集与端点代表坐标。</p>
  */
 public final class PipelinePlanner implements NetworkPlanner {
 
@@ -61,7 +45,7 @@ public final class PipelinePlanner implements NetworkPlanner {
     /** 拓扑决策的采样步长（格）。 */
     public static final int DEFAULT_STEP = 8;
 
-    /** 包围盒在结构点外侧额外留的余量（格）—— 给绕行留空间。 */
+    /** 结构点包围盒外侧预留的绕行空间，单位为格。 */
     private static final int BOUNDS_PADDING = 64;
 
     private final java.util.function.Supplier<TiledTerrainField.GridSampler> samplerFactory;
@@ -74,7 +58,7 @@ public final class PipelinePlanner implements NetworkPlanner {
     }
 
     public PipelinePlanner(ServerLevel level, int step) {
-        // 选边只用粗瓦片，避免先精采整域再丢掉；同一步长的走廊粗规划可复用瓦片。
+        // 选边读取粗瓦片，同一步长的走廊粗规划可复用其采样结果。
         this(step, level == null ? null : () -> request -> CoarseTopologyGrid.sample(level, request),
                 level == null ? "offline" : level.dimension().location().toString(), level == null ? 0 : level.getSeed());
     }
@@ -101,22 +85,8 @@ public final class PipelinePlanner implements NetworkPlanner {
         // 长采样开始前捕获偏好，玩家在菜单保存时不能让同一次拓扑中途换度量。
         var routeConfig = ConfigService.get().pathfindingCost().snapshot();
         routeConfig.sanitize();
-        // ① 去重并记录每点的代表坐标（节点只有 x/z，y 要从原 BlockPos 取回）
-        List<RoadNode> nodes = new ArrayList<>(points.size());
-        List<BlockPos> representatives = new ArrayList<>(points.size());
-        HashSet<Long> seen = new HashSet<>();
-        for (BlockPos p : points) {
-            if (p == null) {
-                continue;
-            }
-            long key = CoordKeys.blockXz(p.getX(), p.getZ());
-            if (!seen.add(key)) {
-                continue;
-            }
-            nodes.add(new RoadNode("s" + nodes.size(), p.getX(), p.getZ()));
-            representatives.add(p);
-        }
-        if (nodes.size() < 2) {
+        var sites = Sites.collect(points);
+        if (sites.nodes().size() < 2) {
             return List.of();
         }
         if (samplerFactory == null) {
@@ -124,28 +94,38 @@ public final class PipelinePlanner implements NetworkPlanner {
             throw new IllegalStateException("测地规划缺少世界读取器，未生成替代路网");
         }
 
-        // ② 包围盒
+        var surface = sampleSurface(sites, points.size());
+        checkInterrupted();
+        // 建树和逐路寻路读取同一组主算法权重。
+        FinslerMetric metric = ConfiguredRouteSolvers.metric(
+                routeConfig, surface.terrain(), ObstacleField.NONE, null, null);
+        var topology = selectTopology(sites, metric, BUILDABILITY_SHADOW ? surface : null, maxEdgeLenBlocks);
+        checkInterrupted();
+        reportTerrain(surface.terrain());
+        reportTopology(topology, sites.nodes());
+        var connections = sites.connections(topology);
+        checkInterrupted();
+        return connections;
+    }
+
+    /** 布局与载荷估计先于世界读取，密集读取和延迟瓦片读取沿用相同采样入口。 */
+    private SampledTerrainField.SurfaceGrid sampleSurface(Sites sites, int sourcePointCount) {
         int minX = Integer.MAX_VALUE;
         int maxX = Integer.MIN_VALUE;
         int minZ = Integer.MAX_VALUE;
         int maxZ = Integer.MIN_VALUE;
-        for (BlockPos p : representatives) {
+        for (BlockPos p : sites.representatives()) {
             minX = Math.min(minX, p.getX());
             maxX = Math.max(maxX, p.getX());
             minZ = Math.min(minZ, p.getZ());
             maxZ = Math.max(maxZ, p.getZ());
         }
-        // 原始边界先保留；加余量、算点数和估算载荷都在读世界之前完成。
         long width = (long) maxX - minX + 1;
         long depth = (long) maxZ - minZ + 1;
-
-        // ③ 地形场（带步长）+ 度量（无避让，理由见类注释）
-        TerrainField terrain;
-        SampledTerrainField.SurfaceGrid shadowSurface;
         try {
             var layout = SampledTerrainField.planningLayout(minX, minZ, maxX, maxZ, BOUNDS_PADDING, step);
-            var work = SampledTerrainField.estimate(layout, BUILDABILITY_SHADOW, nodes.size());
-            // 分页访问比例事前未知，同时给出稠密参考和全访问上界，不能冒充当前堆占用。
+            var work = SampledTerrainField.estimate(layout, BUILDABILITY_SHADOW, sites.nodes().size());
+            // 分页访问比例事前未知，分别报告稠密参考和全访问上界。
             LOGGER.info("【规划工作集估计，不包含其他任务及完整对象开销】 " + "[PLANNING-WORKSET] grid={}x{} step={} cells={} samplingDenseHeightBytes={} "
                             + "retainedDenseHeightBytes={} solverDenseReferenceBytes={} solverPagedFullVisitBytes={} "
                             + "targetBytesUpper={} heapMaxBytes={} excludes=pageDirectories,frontier,objects,samplerCaches,otherTasks",
@@ -154,42 +134,28 @@ public final class PipelinePlanner implements NetworkPlanner {
                     work.targetBytesUpperBound(),
                     Runtime.getRuntime().maxMemory());
             layout.arrayLength();
-            minX = layout.minX(); minZ = layout.minZ();
             width = layout.blockWidth(); depth = layout.blockDepth();
-            // 小域仍一次采完；大域复用按需三通道瓦片，真实采样继续走原预算和生命周期。
-            var surface = SampledTerrainField.planningSurface(layout, samplerFactory.get());
-            terrain = surface.terrain();
-            shadowSurface = BUILDABILITY_SHADOW ? surface : null;
+            return SampledTerrainField.planningSurface(layout, samplerFactory.get());
         } catch (RuntimeException samplingFailure) {
-            // 取消保留原类型和中断位；其他失败也向上游传播，交由区域规划原重试协议处理。
+            // 取消保留原类型和中断位，其他失败交由区域规划的原重试协议处理。
             if (samplingFailure instanceof java.util.concurrent.CancellationException) throw samplingFailure;
             LOGGER.warn("测地规划地形采样失败，保留原故障且未改用其他算法（区域 {}x{} step={} points={}）",
-                    width, depth, step, points.size(), samplingFailure);
+                    width, depth, step, sourcePointCount, samplingFailure);
             throw samplingFailure;
         }
-        checkInterrupted();
-        // 建树和逐路寻路读取同一组主算法权重，避免配置只影响其中一半。
-        FinslerMetric metric = ConfiguredRouteSolvers.metric(
-                routeConfig,
-                terrain, ObstacleField.NONE, null, null);
+    }
 
-        // ④ 跑拓扑层（测地矩阵 + MST）
-        //
-        // 2026-11-14 修复：这里原来调 RoadPipeline.run，它会先在拓扑层
-        // 跑 N 次场求解得到距离矩阵、求出 MST，然后再对 MST 用到的每个源**重新求解一次**
-        // 场、回溯曲线、跑弹性带平滑 —— 但本类只用端点对，全部曲线算完即弃。
-        // 而下游的单条路线又会自己重建局部网格、自己跑场求解。
-        // 现在改调 planTopology：边集与原来**完全相同**（同一个 GeodesicMatrix + MST），
-        // 避免白算第二轮几何；真实收益受采样等阶段影响，须按现场计时判断。
-        TopologyPlan topology;
+    /** 水域影子仅补充候选证据，边准入仍按原三维端点距离执行。 */
+    private TopologyPlan selectTopology(Sites sites, FinslerMetric metric,
+            SampledTerrainField.SurfaceGrid shadowSurface, int maxEdgeLenBlocks) {
         try {
-            // 空间桶只剪掉水平距离必然超限的对；高度仍由原端点判据决定。
+            // 空间桶先剪掉水平距离必然超限的对，高度继续参与端点准入。
             // 无上限时所有节点都合法，无需另外建候选掩码。
             var pipeline = new RoadPipeline(metric);
             if (shadowSurface != null) {
-                topology = pipeline.planTopologyWithShadow(nodes, maxEdgeLenBlocks,
+                return pipeline.planTopologyWithShadow(sites.nodes(), maxEdgeLenBlocks,
                         maxEdgeLenBlocks <= 0 ? null : (from, to) ->
-                                withinMaxEdge(representatives.get(from), representatives.get(to), maxEdgeLenBlocks),
+                                sites.withinMaxEdge(from, to, maxEdgeLenBlocks),
                         shadowSurface::waterProxy, evidence -> LOGGER.info(
                                 "【粗候选路网评分证据，尚未确认保护与可施工性】 " + "[ROUTE-EVIDENCE] id={} stage=coarse selected={} geodesic={} protection=unprepared detail={}",
                                 RouteEvidenceId.of(evidenceDimension, evidenceSeed,
@@ -197,35 +163,32 @@ public final class PipelinePlanner implements NetworkPlanner {
                                         RouteEvidenceId.endpoint(evidence.toX(), evidence.toZ())),
                                 evidence.selected(), evidence.geodesic(), evidence.detail()));
             } else if (maxEdgeLenBlocks <= 0) {
-                topology = pipeline.planTopology(nodes);
+                return pipeline.planTopology(sites.nodes());
             } else {
-                topology = pipeline.planTopologyWithin(nodes, maxEdgeLenBlocks, (from, to) ->
-                        withinMaxEdge(representatives.get(from), representatives.get(to), maxEdgeLenBlocks));
+                return pipeline.planTopologyWithin(sites.nodes(), maxEdgeLenBlocks, (from, to) ->
+                        sites.withinMaxEdge(from, to, maxEdgeLenBlocks));
             }
         } catch (RuntimeException pipelineFailure) {
-            // 大域按需采样在求解期间发生，不能只修上面的密集采样分支。
+            // 大域按需采样可能在求解期间失败，原故障与取消继续向上游传播。
             if (pipelineFailure instanceof java.util.concurrent.CancellationException) throw pipelineFailure;
-            LOGGER.warn("测地拓扑求解失败，保留原故障且未改用其他算法（nodes={}）", nodes.size(), pipelineFailure);
+            LOGGER.warn("测地拓扑求解失败，保留原故障且未改用其他算法（nodes={}）", sites.nodes().size(), pipelineFailure);
             throw pipelineFailure;
         }
-        checkInterrupted();
+    }
+
+    private static void reportTerrain(TerrainField terrain) {
         if (terrain instanceof TiledTerrainField tiled) {
-            // 统计实际请求与驱逐，不把 3 MiB 瓦片缓存冒充总内存上限。
+            // 统计实际瓦片请求、驱逐和保留高度载荷。
             var stats = tiled.stats();
             LOGGER.info("【规划高度瓦片读取、驱逐及保留载荷】 " + "[PLANNING-HEIGHT-TILES] attempts={} loaded={} columns={} evictions={} "
                             + "retainedTiles={} retainedHeightPayloadBytes={} excludes=samplerCaches,objects,temporaryWork",
                     stats.loadAttempts(), stats.loadedTiles(), stats.loadedColumns(), stats.evictions(),
                     stats.retainedTiles(), stats.retainedHeightPayloadBytes());
         }
+    }
 
-        // ⑤ 拓扑质量门 —— 只测不拦
-        //
-        // 原来是 QualityGate.evaluate(plan, lenient())，它需要每边的曲线来查端点与曲率；
-        // 拓扑轮没有曲线，硬套会得到一堆「曲线少于 2 点」的假失败。改为
-        // QualityGate.evaluateTopology：保留能判的两项（连通性 + 加权绕行比），
-        // 曲线两项显式标 skipped。阈值仍用 lenient()（绕行比 3.0、允许孤立）——
-        // 这套阈值来自旧链真机基线，而本规划器走测地距离，分布本来就不同，
-        // 直接拿 defaults()（1.5、不许孤立）去拦很可能把整张路网判成不合格。
+    /** 拓扑轮报告连通性与加权绕行比，阈值为宽松档，报告结果不参与删边。 */
+    private static void reportTopology(TopologyPlan topology, List<RoadNode> nodes) {
         QualityGate.Report report = QualityGate.evaluateTopology(
                 topology, nodes, QualityGate.Thresholds.lenient());
         if (report.passed()) {
@@ -234,30 +197,43 @@ public final class PipelinePlanner implements NetworkPlanner {
             LOGGER.warn("【实际路网低于质量门限，仅报告并仍采用】 " + "RoadWeaver network topology below gate (REPORT-ONLY, still adopted): {}",
                     report.describe());
         }
+    }
 
-        // ⑥ 原样下发已评估的森林；此处不再按长度删边。
-        // 与 RoadPipeline.run 的第二轮同序（按 from 升序），保证下游拿到的连接顺序不变。
-        List<TopologyPlan.Edge> ordered = new ArrayList<>(topology.edges());
-        ordered.sort((a, b) -> Integer.compare(a.from(), b.from()));
-        List<StructureConnection> out = new ArrayList<>(ordered.size());
-        for (TopologyPlan.Edge edge : ordered) {
-            if (edge.from() < 0 || edge.from() >= representatives.size()
-                    || edge.to() < 0 || edge.to() >= representatives.size()) {
-                continue;                                  // 防御：索引错位绝不能铺路
+    /** 节点下标、首个三维代表点和下发连接共用同一顺序。 */
+    private record Sites(List<RoadNode> nodes, List<BlockPos> representatives) {
+        static Sites collect(List<BlockPos> points) {
+            var nodes = new ArrayList<RoadNode>(points.size());
+            var representatives = new ArrayList<BlockPos>(points.size());
+            var seen = new HashSet<Long>();
+            for (BlockPos point : points) {
+                if (point == null || !seen.add(CoordKeys.blockXz(point.getX(), point.getZ()))) continue;
+                nodes.add(new RoadNode("s" + nodes.size(), point.getX(), point.getZ()));
+                representatives.add(point);
             }
-            BlockPos from = representatives.get(edge.from());
-            BlockPos to = representatives.get(edge.to());
-            out.add(new StructureConnection(from, to, ConnectionStatus.PLANNED));
+            return new Sites(nodes, representatives);
         }
-        checkInterrupted();
-        return out;
+
+        boolean withinMaxEdge(int from, int to, int maxEdgeLenBlocks) {
+            return maxEdgeLenBlocks <= 0 || representatives.get(from).distSqr(representatives.get(to))
+                    <= (long) maxEdgeLenBlocks * maxEdgeLenBlocks;
+        }
+
+        List<StructureConnection> connections(TopologyPlan topology) {
+            // 按源节点稳定排序，同源边沿用拓扑输出顺序。
+            var ordered = new ArrayList<>(topology.edges());
+            ordered.sort((a, b) -> Integer.compare(a.from(), b.from()));
+            var connections = new ArrayList<StructureConnection>(ordered.size());
+            for (var edge : ordered) {
+                if (edge.from() < 0 || edge.from() >= representatives.size()
+                        || edge.to() < 0 || edge.to() >= representatives.size()) continue;
+                connections.add(new StructureConnection(representatives.get(edge.from()), representatives.get(edge.to()),
+                        ConnectionStatus.PLANNED));
+            }
+            return connections;
+        }
     }
 
-    static boolean withinMaxEdge(BlockPos from, BlockPos to, int maxEdgeLenBlocks) {
-        return maxEdgeLenBlocks <= 0 || from.distSqr(to) <= (long) maxEdgeLenBlocks * maxEdgeLenBlocks;
-    }
-
-    /** 不清除中断位，调用方才能把终止与正常无候选区分；也不让已取消请求启动新采样。 */
+    /** 保留中断位，让调用方能识别取消，已取消请求在采样或发布前终止。 */
     private static void checkInterrupted() {
         if (Thread.currentThread().isInterrupted()) {
             throw new java.util.concurrent.CancellationException("测地规划已中断，未发布路网");

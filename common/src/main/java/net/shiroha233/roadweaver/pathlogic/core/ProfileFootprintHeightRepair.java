@@ -2,12 +2,21 @@
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.List;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Set;
 import java.util.function.Function;
+import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
+import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.FootprintClash;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 平台只是候选约束。真实接点、桥面、覆土、坡限和整幅净空仍经原入口重验。 */
 final class ProfileFootprintHeightRepair {
@@ -98,7 +107,9 @@ final class ProfileFootprintHeightRepair {
                                 if (clash != null) {
                                     long gap = Math.max(0L, (long) Math.max(platformFirst, clash.earlier())
                                             - Math.min(platformLast, clash.later()));
-                                    if (continueIndependentClashes && gap > context) {
+                                    if (continueIndependentClashes && (gap > context
+                                            || spatiallyIndependentClash(result, width, conflict, clash,
+                                                    platformFirst, platformLast, context))) {
                                         // 释放草稿可能显露另一处需不同高度的平台，保留本核心并交整路恢复联立。
                                         // 此入口只能返回已完成全幅验收的整路，不能把新占地的未修冲突当作局部成功。
                                         Road.LOGGER.info("【当前平台继续联立独立路幅冲突】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_footprint result=independent_clash_handoff platform={}..{} repairWindow={}..{} platformY={} pos={} stations={}/{} gap={} remainingTrials={} budget=shared",
@@ -168,14 +179,17 @@ final class ProfileFootprintHeightRepair {
                     long gap = Math.max(0L, (long) Math.max(first, clash.earlier()) - Math.min(last, clash.later()));
                     long growth = (long) expandedLast - expandedFirst - ((long) last - first);
                     // 实测平台会把争用传到相隔几站的下个弯道，不能把最初接坡窗口当作永久边界。
-                    // 此局部快路径只并入邻接见证，单次新增范围也受路幅限制；远处路腿仍交原几何/分层比选。
-                    if (growth > 0 && gap <= context && growth <= 2L * context) {
+                    // 常规小步直接延伸支撑；更长的新增站段须完整留在同一空间争用簇，不能跨过远行路腿。
+                    boolean spatialClosure = growth > 2L * context && gap <= context
+                            && sameSpatialCluster(result, width, first, last, expandedFirst, expandedLast,
+                                    conflict.repairCenter(), context);
+                    if (growth > 0 && gap <= context && (growth <= 2L * context || spatialClosure)) {
                         int nextRepairFirst = Math.max(0, expandedFirst - context);
                         int nextRepairLast = Math.min(n - 1, expandedLast + context);
-                        Road.LOGGER.info("【邻接路幅争用沿实际见证扩大平台核心并重留接坡】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_footprint result=core_expanded platform={}..{} nextPlatform={}..{} repairWindow={}..{} nextRepairWindow={}..{} gap={} addedStations={} supportEdge={}/{} supportOwner={}/{} platformY={} remainingTrials={} stations={}/{}",
+                        Road.LOGGER.info("【邻接路幅争用沿实际见证扩大平台核心并重留接坡】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_footprint result=core_expanded platform={}..{} nextPlatform={}..{} repairWindow={}..{} nextRepairWindow={}..{} gap={} addedStations={} supportEdge={}/{} supportOwner={}/{} platformY={} remainingTrials={} stations={}/{} spatialClosure={}",
                                 first, last, expandedFirst, expandedLast, repairFirst, repairLast,
                                 nextRepairFirst, nextRepairLast, gap, growth, earlierEdge, laterEdge, earlierOwner, laterOwner, height, budget.remaining,
-                                clash.earlier(), clash.later());
+                                clash.earlier(), clash.later(), spatialClosure);
                         first = expandedFirst;
                         last = expandedLast;
                         repairFirst = nextRepairFirst;
@@ -184,7 +198,7 @@ final class ProfileFootprintHeightRepair {
                     }
                     if (growth > 0) {
                         Road.LOGGER.info("【当前平台不合并远处或跨度过大的争用，保留其他候选】 [ROAD-FIXED-CORRIDOR] source=fixed_corridor_footprint result=expansion_deferred reason={} platform={}..{} proposedPlatform={}..{} repairWindow={}..{} gap={} addedStations={} context={} supportOwner={}/{} stations={}/{}",
-                                gap > context ? "independent_witness" : "large_expansion", first, last,
+                                gap > context ? "independent_witness" : "outside_spatial_cluster", first, last,
                                 expandedFirst, expandedLast, repairFirst, repairLast, gap, growth, context, earlierOwner, laterOwner,
                                 clash.earlier(), clash.later());
                     }
@@ -217,6 +231,98 @@ final class ProfileFootprintHeightRepair {
             }
         }
         return null;
+    }
+
+    /** 站序相接而无法并入原空间簇时，保留硬核心并交后续恢复联立，最终仍须验收整路。 */
+    private static boolean spatiallyIndependentClash(RoadProfileRecovery.Profile candidate, int width,
+            ProfileConflict conflict, FootprintClash clash,
+            int first, int last, int context) {
+        int expandedFirst = Math.min(first, clash.earlier());
+        int expandedLast = Math.max(last, clash.later());
+        long growth = (long) expandedLast - expandedFirst - ((long) last - first);
+        long gap = Math.max(0L, (long) Math.max(first, clash.earlier()) - Math.min(last, clash.later()));
+        if (growth <= 2L * context || gap > context || conflict.repairCenter() == null) return false;
+        var origin = conflict.repairCenter();
+        long radius = width + 4L;
+        if (Math.max(Math.abs((long) clash.column().getX() - origin.getX()),
+                Math.abs((long) clash.column().getZ() - origin.getZ())) <= radius) return false;
+        return !sameSpatialCluster(candidate, width, first, last, expandedFirst, expandedLast, origin, context);
+    }
+
+    /** 只扫描本次拟并入区间，以原见证所在的连续共列争用簇约束新增路段。 */
+    private static boolean sameSpatialCluster(RoadProfileRecovery.Profile profile, int width,
+            int first, int last, int expandedFirst, int expandedLast, BlockPos witness, int context) {
+        if (witness == null) return false;
+        var contested = contestedColumns(profile, width, expandedFirst, expandedLast);
+        var origin = witness.atY(0);
+        if (!contested.contains(origin)) return false;
+        var cluster = new HashSet<BlockPos>();
+        var pending = new ArrayDeque<BlockPos>();
+        cluster.add(origin);
+        pending.add(origin);
+        while (!pending.isEmpty()) {
+            TaskFailures.throwIfInterrupted();
+            var column = pending.remove();
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    var neighbor = column.offset(dx, 0, dz);
+                    if (contested.contains(neighbor) && cluster.add(neighbor)) pending.add(neighbor);
+                }
+            }
+        }
+        for (int station = expandedFirst; station <= expandedLast; station++) {
+            if (station >= first && station <= last) continue;
+            TaskFailures.throwIfInterrupted();
+            // 保留共列争用所需的路幅与插值支撑邻域，区间中途离开簇的远腿不能被一起压平。
+            if (!nearCluster(profile.segments().get(station).middlePos(), cluster, context)) return false;
+        }
+        return true;
+    }
+
+    /** 连续接坡沿用终验的同路腿判据，普通路幅与已选洞壳采用同一套横断面。 */
+    private static Set<BlockPos> contestedColumns(RoadProfileRecovery.Profile profile, int width, int first, int last) {
+        var centers = profile.segments().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] heights = profile.heights().stream().mapToInt(Integer::intValue).toArray();
+        boolean[] excavation = RoadSpanProfileOps.excavationMask(centers, profile.spans());
+        double[] distance = new double[centers.size()];
+        for (int i = first + 1; i <= last; i++) {
+            distance[i] = distance[i - 1] + PathMetricsOps.horizontalDistance(centers.get(i - 1), centers.get(i));
+        }
+        var visits = new HashMap<BlockPos, List<Integer>>();
+        var contested = new HashSet<BlockPos>();
+        for (int i = first; i <= last; i++) {
+            TaskFailures.throwIfInterrupted();
+            var station = profile.segments().get(i);
+            var section = excavation[i] ? PlannedSectionBuilder.plannedSection(station, i, centers, heights, i) : null;
+            var footprint = section == null ? station.positions() : section.shell();
+            var stationColumns = new HashSet<BlockPos>();
+            for (var position : footprint) {
+                var column = position.atY(0);
+                // 斜坡洞壳可在同列保留不同Y，一站只能占一次，不能把本身识别成另一条路腿。
+                if (!stationColumns.add(column)) continue;
+                var previous = visits.computeIfAbsent(column, ignored -> new ArrayList<>());
+                if (!contested.contains(column)) {
+                    for (int earlier : previous) {
+                        int sectionWidth = excavation[earlier] || excavation[i] ? width + 4 : width;
+                        if (!RoadDataValidator.sharesApproach(centers, distance, column, earlier, i, sectionWidth)) {
+                            contested.add(column);
+                            break;
+                        }
+                    }
+                }
+                previous.add(i);
+            }
+        }
+        return contested;
+    }
+
+    private static boolean nearCluster(BlockPos center, Set<BlockPos> cluster, int context) {
+        for (int dx = -context; dx <= context; dx++) {
+            for (int dz = -context; dz <= context; dz++) {
+                if (cluster.contains(new BlockPos(center.getX() + dx, 0, center.getZ() + dz))) return true;
+            }
+        }
+        return false;
     }
 
     private static long elapsedMillis(long started) {
