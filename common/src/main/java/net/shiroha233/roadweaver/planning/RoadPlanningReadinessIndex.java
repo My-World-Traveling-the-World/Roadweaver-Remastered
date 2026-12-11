@@ -1,9 +1,6 @@
-/* 文件职责：维护 32×32 区块的规划就绪台账、区域队列、在途集合及近期路径缓存，
+/* 文件职责：维护32×32区块的规划就绪台账、区域队列和在途集合，按世界管理近期路径缓存，
  * 按运行负载下发道路和河流供给车道，并处理维度暂停与外部预生成器查询。
- *
- * READY 的含义是「拓扑、地形路径、结构精确快照都已持久化」，
- * **不代表方块已铺完** —— 物理施工可以晚得多。这个区分是预生成器能否
- * 安全跳过某片区域的前提。
+ * READY表示区域所需规划数据已持久化，区块方块施工由后续生成流程推进。
  */
 package net.shiroha233.roadweaver.planning;
 
@@ -14,7 +11,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
-import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
@@ -54,13 +50,12 @@ public final class RoadPlanningReadinessIndex {
     private static final int PLAN_MARGIN_CHUNKS = REGION_CHUNKS;
     private static final int FALLBACK_CORRIDOR_CHUNKS = 12;
     private static final int MAX_PLAN_ATTEMPTS = 3;
-    private static final long MISSING_PATH_RETRY_MILLIS = 2_000L;
     private static final String READY_FILE = "chunky-ready-regions-v2.txt";
 
     private static final Map<WorldKey, ReadinessCoverageStore> WORLDS = new ConcurrentHashMap<>();
     private static final ReadinessRegionTable<RegionKey, WorldKey> ENTRIES =
             new ReadinessRegionTable<>(RegionKey::world);
-    private static final Map<WorldKey, Map<ConnectionKey, CachedPath>> PLANNED_PATHS =
+    private static final Map<WorldKey, ReadinessPathCache> PLANNED_PATHS =
             new ConcurrentHashMap<>();
     private static final ConcurrentLinkedQueue<RegionKey> QUEUE = new ConcurrentLinkedQueue<>();
     private static final Set<RegionKey> ACTIVE = ConcurrentHashMap.newKeySet();
@@ -93,24 +88,8 @@ public final class RoadPlanningReadinessIndex {
 
         RegionKey key = key(level, regionX, regionZ);
 
-        // **把已入项检查提到 adoption 之前**。
-        //
-        // 真机取证（3× jstack，2026-09-27）：预热期 Chunky 每 tick 遍历 3190 个
-        // region，每个都走 `adoptCompletedInitialCoverage` → 该函数内部又要读
-        // checkpoint 文件 + 遍历连接表。而这些 region **绝大多数早就 QUEUED 了**，
-        // 重算结果不会改变 —— 属于纯浪费。
-        //
-        // 现在的顺序（最便宜的先判）：
-        //   ① ready 集合（内存）
-        //   ② ENTRIES 已有项（内存）—— 已 QUEUED/PLANNING 直接返回状态
-        //   ③ 饱和短路（内存，即时计数）—— 饱和且未入项直接 QUEUED，
-        //      **跳过 adoption**（被拒的 region 永远进不了 ENTRIES，
-        //      让它们跑 adoption 是最大的那笔浪费）
-        //   ④ adoption（可能读盘 / 遍历连接表）
-        //   ⑤ 入队
-        //
-        // ⚠️ 必须保留 FAILED 且 attempts < MAX_PLAN_ATTEMPTS 的重排分支
-        //    （原逻辑在此处把失败项重新入队）。
+        // 先读已有运行态，再判断容量和复用初始覆盖，避免重复查询检查点与连接表。
+        // FAILED在重试额度内重新入队；其它已有状态直接返回。
         Entry existing = ENTRIES.get(key);
         if (existing != null) {
             if (existing.state() == State.FAILED && existing.attempts < MAX_PLAN_ATTEMPTS) {
@@ -120,8 +99,7 @@ public final class RoadPlanningReadinessIndex {
             return existing.state().name();
         }
 
-        // 饱和短路：队列已满且是**新** region ⇒ 不做 adoption（省掉最贵的一步），
-        // 直接回 QUEUED 让 Chunky 按自己节奏重试（对外 API 语义不变）。
+        // 满额时对外返回QUEUED，由Chunky重试；本次请求尚未写入队列或台账。
         if (backlogSaturated(worldKey(level))) {
             return State.QUEUED.name();
         }
@@ -141,24 +119,7 @@ public final class RoadPlanningReadinessIndex {
         return entry.state().name();
     }
 
-    // ─────────────────── 入队侧护栏───────────────────
-    //
-    // 真机 2026-09-24-1.log：905 个 region（≈92.7 万 chunk）一次性入队，
-    // 而 Chunky 全程 active=false、completed=0 —— readyAhead 涨到 751 无人消费，
-    // 堆在崩溃前 1 小时就贴顶 12 GB。对照：Chunky 真在跑那次只有 8.4–9.4 GB、0 OOM。
-    //
-    // 上面 recommendedCoordinatorLanes 已按堆占用率压 lane（降速），
-    // 这里再补一道**入队侧**护栏：backlog 本身也要有上界，
-    // 否则光是 ENTRIES 里的条目与排队 key 就会持续吃内存。
-
-    /**
-     * 队列内（QUEUED + PLANNING）region 数的上界。
-     *
-     * <p>取 512：真机那次是 905（≈92.7 万 chunk 的规划量），压到 512 仍能让
-     * Chunky 预检的整批需求顺畅推进，但把峰值内存与排队条目砍掉约一半。
-     * 超限时 {@code requestRegion} 返回 {@code QUEUED}（而不是拒绝），
-     * 由 Chunky 侧按自己的节奏重试 —— 对外 API 语义不变，不会让它判定失败。</p>
-     */
+    /** 单个世界中QUEUED与PLANNING区域的总数上限，饱和后等待调用方重试。 */
     private static final int MAX_BACKLOG_REGIONS = 512;
 
     /** 唯一区域的 QUEUED + PLANNING 为实际积压；历史 READY 和重复队列键不占名额。 */
@@ -270,8 +231,6 @@ public final class RoadPlanningReadinessIndex {
     }
 
     /** 当前连接触及正在规划的区域时，为协调器保留处理通道。 */
-
-
     public static boolean shouldReserveForCoordinator(ServerLevel level, StructureConnection connection) {
         if (level == null || connection == null) return false;
         WorldKey world = worldKey(level);
@@ -392,12 +351,7 @@ public final class RoadPlanningReadinessIndex {
     }
 
     private static boolean adoptCompletedInitialCoverage(ServerLevel level, int regionX, int regionZ) {
-        // 先判**纯内存态**，再判需要读盘/遍历的项。
-        //
-        // 真机 3× jstack显示服务端线程
-        // 三次采样**全部**卡在 shouldRunInitialGeneration → Files.readAllLines。
-        // 虽然 InitialGenerationCheckpointStore 已加内存缓存（消除读盘），
-        // 这里仍保持「最便宜的先判」的顺序，避免无谓调用。
+        // 开局仍在运行时直接返回，完成后再检查持久化覆盖与区域路径。
         if (InitialGenManager.isActive()) return false;
         if (InitialGenManager.shouldRunInitialGeneration(level)) return false;
         int radius = Math.max(1, ConfigService.get().planning().initialPlanRadiusChunks());
@@ -470,27 +424,14 @@ public final class RoadPlanningReadinessIndex {
         return true;
     }
 
-    /** 一次就绪扫描复用同一路持久路径；缺失短期重试而非永久当空，避免旧缓存误报完成。 */
+    /** 按世界复用近期路径，查询方式和实际持久路径缓存保持一致。 */
     private static List<BlockPos> plannedPath(ServerLevel level, StructureConnection connection) {
-        WorldKey world = worldKey(level);
-        ConnectionKey key = ConnectionKey.of(connection);
-        Map<ConnectionKey, CachedPath> cache = PLANNED_PATHS.computeIfAbsent(
-                world, ignored -> new ConcurrentHashMap<>());
-        long now = System.currentTimeMillis();
-        CachedPath cached = cache.get(key);
-        if (cached != null && now < cached.retryAfterMillis) {
-            return cached.path;
-        }
-
-        List<BlockPos> path = PlannedPathCache.find(
-                level,
-                connection,
-                TerrainSamplingSessions.forLevel(level).effectiveMode(),
-                ConfigService.get().pathfindingCost()).orElse(null);
-        if (path != null && path.isEmpty()) path = null;
-        if (path != null) path = List.copyOf(path);
-        cache.put(key, new CachedPath(path, now + MISSING_PATH_RETRY_MILLIS));
-        return path;
+        return PLANNED_PATHS.computeIfAbsent(worldKey(level), ignored -> new ReadinessPathCache())
+                .get(connection, () -> PlannedPathCache.find(
+                        level,
+                        connection,
+                        TerrainSamplingSessions.forLevel(level).effectiveMode(),
+                        ConfigService.get().pathfindingCost()).orElse(null));
     }
 
     private static boolean connectionTouchesRegion(
@@ -587,17 +528,7 @@ public final class RoadPlanningReadinessIndex {
 
     private static void applySupplyCapacity(int desiredLanes, Snapshot supply) {
         int roadThreads = Math.max(0, desiredLanes);
-        // 预热期把 streams 供给**解耦**到 ≤4，不再紧贴 lanes。
-        //
-        // 原实现 `streamsThreads = min(maxThreads, lanes)` 会让 lanes=1 时
-        // 河流供给也被压到 1 —— 而每 tick 的 readiness 推进恰好要等河流板块
-        // 预热（StreamsReflowingCompat 内 allOf(...).get(60s)），于是
-        // 「lane 低 → 河流更慢 → 单 region 更久 → tick 更慢 → lane 更低」
-        // 形成第二重正反馈。这是此前三方分析均未提及的隐藏乘数。
-        //
-        // 为什么上限 4 而不是与 lanes 同为 8：
-        // 避免 8(road) + 8(streams) + 服务端线程 > 16 逻辑核 的超额订阅形状
-        // 。
+        // 预检有供给时河流通道为1至4个，且不超过道路通道数。其它阶段受道路工人上限约束。
         int streamsThreads;
         if (RuntimeLoadPolicy.isChunkyPreflightActive()) {
             streamsThreads = desiredLanes <= 0 ? 0
@@ -641,31 +572,7 @@ public final class RoadPlanningReadinessIndex {
         return ReadinessCoverageStore.open(readyPath(level), readinessFingerprint(level));
     }
 
-    /**
-     * Chunky 预热复用指纹：**世界种子 + 算法标识**。
-     *
-     * <p>0.8.359 起大幅收窄。原实现把「7 段配置的完整 JSON」与「全部已注册
-     * STRUCTURE id」一并纳入，于是：</p>
-     * <ul>
-     *   <li>改一个纯运行参数（{@code initialPlanRadiusChunks} 只影响预热覆盖范围，
-     *       不改变任何道路形态）→ 千级区块的预热整份作废，玩家从头重跑；</li>
-     *   <li>一次 mod 升级（结构注册表增删）→ 同样整份作废。</li>
-     * </ul>
-     *
-     * <p>现在的输入只有三类，且都语义明确：</p>
-     * <ol>
-     *   <li><b>域分隔串</b> —— 防止与其它用途的哈希串味。</li>
-     *   <li><b>世界指纹</b>（{@code WorldgenFingerprintService}）—— 维度 + 种子 +
-     *       区块生成器 + 噪声设置。换种子/换维度/换生成器自然失效，这是必须的。</li>
-     *   <li><b>算法标识</b>（{@link ConfigService#planningAlgorithmFingerprintPayload()}）
-     *       —— 规划/寻路算法与其代价。算法变了旧规划确实不再适用（等于废弃重算，
-     *       符合预期），而这些项玩家几乎不会改动。</li>
-     * </ol>
-     *
-     * <p>刻意<b>不再</b>纳入结构注册表：预热数据描述的是「道路拓扑与地形路径」，
-     * 结构列表的增删由规划阶段的实时查询处理；把它写进指纹会让一次常规 mod 升级
-     * 摧毁玩家数小时的预热成果。</p>
-     */
+    /** 由用途标识、世界生成指纹及规划算法配置生成就绪文件的复用标识。 */
     private static String readinessFingerprint(ServerLevel level) {
         Hasher hasher = Hashing.sha256().newHasher();
         putString(hasher, "roadweaver:chunky_readiness");
@@ -698,16 +605,4 @@ public final class RoadPlanningReadinessIndex {
 
     private record WorldKey(String dimension, long seed) { }
     private record RegionKey(WorldKey world, int regionX, int regionZ) { }
-    private record ConnectionKey(
-            int fromX, int fromY, int fromZ,
-            int toX, int toY, int toZ,
-            ConnectionStatus status) {
-        static ConnectionKey of(StructureConnection connection) {
-            return new ConnectionKey(
-                    connection.from().getX(), connection.from().getY(), connection.from().getZ(),
-                    connection.to().getX(), connection.to().getY(), connection.to().getZ(),
-                    connection.status());
-        }
-    }
-    private record CachedPath(List<BlockPos> path, long retryAfterMillis) { }
 }

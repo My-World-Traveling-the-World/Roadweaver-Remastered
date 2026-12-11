@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -169,7 +171,42 @@ class ReadinessIndexStateTest {
         }
     }
 
-    // 只反射运行态边界，实际的饱和/供给/暂停/清理方法照常执行；无需伪造 ServerLevel。
+    @Test
+    void clearingWorldCachesDetachesLateQueriesFromTheNewSession() throws Exception {
+        Object world = world(1), other = world(2);
+        var connection = new net.shiroha233.roadweaver.core.model.StructureConnection(
+                net.minecraft.core.BlockPos.ZERO, net.minecraft.core.BlockPos.ZERO.east(32));
+        var old = new ReadinessPathCache(() -> 0L);
+        pathCaches().put(world, old);
+        var otherCache = new ReadinessPathCache(() -> 0L);
+        pathCaches().put(other, otherCache);
+        assertNull(otherCache.get(connection, () -> null));
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var late = executor.submit(() -> old.get(connection, () -> {
+                entered.countDown();
+                try { assertTrue(release.await(5, TimeUnit.SECONDS)); }
+                catch (InterruptedException e) { throw new AssertionError(e); }
+                return List.of(connection.from(), connection.to());
+            }));
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                RoadPlanningReadinessIndex.clearRuntime();
+                assertTrue(pathCaches().isEmpty());
+                var fresh = new ReadinessPathCache(() -> 0L);
+                pathCaches().put(world, fresh);
+                assertNull(fresh.get(connection, () -> null));
+                release.countDown();
+                assertEquals(List.of(connection.from(), connection.to()), late.get(5, TimeUnit.SECONDS));
+                assertSame(fresh, pathCaches().get(world));
+                assertNull(fresh.get(connection, () -> fail("旧会话结果不能覆盖新会话缺路径状态")));
+                assertFalse(pathCaches().containsKey(other));
+            } finally { release.countDown(); }
+        }
+    }
+
+    // 只反射运行态边界，实际的饱和、供给、暂停和清理方法照常执行。
     @SuppressWarnings("unchecked")
     private static ReadinessRegionTable<Object, Object> table() throws Exception {
         var field = RoadPlanningReadinessIndex.class.getDeclaredField("ENTRIES");
@@ -182,6 +219,13 @@ class ReadinessIndexStateTest {
         var field = RoadPlanningReadinessIndex.class.getDeclaredField(name);
         field.setAccessible(true);
         return (Collection<Object>) field.get(null);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<Object, ReadinessPathCache> pathCaches() throws Exception {
+        var field = RoadPlanningReadinessIndex.class.getDeclaredField("PLANNED_PATHS");
+        field.setAccessible(true);
+        return (Map<Object, ReadinessPathCache>) field.get(null);
     }
 
     private static Object world(long seed) throws Exception {

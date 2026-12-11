@@ -1,8 +1,4 @@
-/* 文件职责：沿路线造木桥 —— 不把模板地形向下投影，避免在桥下凭空造出一片地。
- *
- * 「模板地形不向下投影」是踩过的坑：桥模板自带地形块，
- * 无脑投影会在河床上堆出一根根柱子。
- */
+/* 文件职责：铺设程序桥和模板桥接岸铺面，按区块写入甲板、支撑、护栏及水下玻璃廊道。 */
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import net.minecraft.world.level.block.CrossCollisionBlock;
@@ -14,7 +10,6 @@ import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -30,7 +25,7 @@ import net.shiroha233.roadweaver.util.Line;
 
 import java.util.List;
 
-/** 沿既有路线程序化建木桥，不把模板外围地形向下投影成填土。 */
+/** 按既有路线和施工配置铺桥，整站必要体积通过检查后写入当前区块。 */
 public final class BridgeBuilder {
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger("roadweaver");
     private static final int BODY_PERIOD = 7;
@@ -140,11 +135,9 @@ public final class BridgeBuilder {
             BlockPos middle,
             BlockPos prev,
             BlockPos next,
-            int roadWidth,
             int deckSurfaceY,
             int bridgePhase,
             int segmentIndex,
-            RandomSource random,
             ModConfig cfg,
             boolean placePier,
             boolean placeRail,
@@ -241,7 +234,7 @@ public final class BridgeBuilder {
         // 水廊侧面要留出封水玻璃，不能沿用露天桥的削坡和支撑步骤。
         if (submerged) {
             BlockState glass = writeScenicGlass(world, glassBlocks, middle, geometryLine);
-            placeCorridorLights(world, road, deckBlockY, middle, geometryLine, ScenicBridgeShell.roofRise(headroom), glass, context);
+            placeCorridorLights(world, road, deckBlockY, middle, geometryLine, cfg, glass, context);
             return true;
         }
         if (sideClear > 0) {
@@ -344,16 +337,16 @@ public final class BridgeBuilder {
         return Math.max(0.0D, Math.min(1.0D, frame.globalT));
     }
 
-    /** 沿持久道路里程布置周期桥灯，保持跨块间距一致。 */
+    /** 沿持久道路里程按本次施工快照布置桥灯，灯距与玻璃顶板使用同一配置。 */
     private static void placeCorridorLights(WorldGenLevel world,
                                             RoadData road,
                                             int deckBlockY,
                                             BlockPos middle,
                                             Line geometryLine,
-                                            int roofRise,
+                                            ModConfig config,
                                             BlockState glass,
                                             BridgeSegmentPlanner.Context context) {
-        int interval = net.shiroha233.roadweaver.config.ConfigService.get().bridge().lightIntervalBlocks();
+        int interval = config.bridge().lightIntervalBlocks();
         if (interval <= 0) return;
         double distance;
         if (geometryLine != null) {
@@ -367,6 +360,7 @@ public final class BridgeBuilder {
         }
         // 采用半开间隔，使每个周期位置仅归属一个站点。
         if (Math.floor(distance / interval) == Math.floor((distance - 1.0D) / interval)) return;
+        int roofRise = ScenicBridgeShell.roofRise(AboveColumnClearer.bridgeHeadroom(config));
         BlockPos lamp = new BlockPos(middle.getX(), deckBlockY + roofRise - 1, middle.getZ());
         // 受保护的顶板可能没能落块。没有实际玻璃支撑时不要生成会掉下来的悬灯。
         if (!context.writes(lamp) || !world.getBlockState(lamp.above()).is(glass.getBlock())

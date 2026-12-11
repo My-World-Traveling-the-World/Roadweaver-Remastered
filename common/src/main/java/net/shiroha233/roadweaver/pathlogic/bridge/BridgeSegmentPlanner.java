@@ -209,8 +209,8 @@ public final class BridgeSegmentPlanner {
 
         int bridgePhase = phaseForSegment(i);
 
-        return BridgeBuilder.placeSegment(world, road, seg, middle, prev, next, roadWidth, segDeckY, bridgePhase,
-                segmentIndex, random, cfg, placePier, placeRail, palette, geometryLine, ctx,
+        return BridgeBuilder.placeSegment(world, road, seg, middle, prev, next, segDeckY, bridgePhase,
+                segmentIndex, cfg, placePier, placeRail, palette, geometryLine, ctx,
                 ctx.plannedSubmerged(i, seg, geometryLine, segDeckY));
     }
 
