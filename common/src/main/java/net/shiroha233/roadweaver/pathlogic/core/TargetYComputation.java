@@ -121,6 +121,9 @@ public final class TargetYComputation {
             legacySnapshot = null;
         } else {
             // 默认旧模式及关闭坡限的入口由连续调坡流程处理。
+            int[] lockedHeights = smoothed.clone();
+            int[] tunnelCeilings = new int[n];
+            Arrays.fill(tunnelCeilings, Integer.MAX_VALUE);
             smoothed = LegacyTargetProfile.apply(smoothed,
                     new LegacyTargetProfile.Stations(centers, terrainY, isCrossing, tunnelMask, pinnedMask, crossingRanges),
                     spans, cfg, boundaryLocks, connection,
@@ -142,16 +145,24 @@ public final class TargetYComputation {
                                     // 临时不可变列表不携带桥归属；生产列表可写，保持旧模式的容错语义。
                                 }
                             }
-                            return UnderseaTunnelPlanner.applyUnderseaTunnelProfile(
+                            int[] undersea = UnderseaTunnelPlanner.applyUnderseaTunnelProfile(
                                     RoadSpanProfileOps.toIntegerList(profile), spans, segments, level, cache, footprintSamples,
-                                    cfg.tunnelClearHeight()).stream().mapToInt(Integer::intValue).toArray();
+                                    cfg.tunnelClearHeight(), (station, maximumY) ->
+                                            tunnelCeilings[station] = Math.min(tunnelCeilings[station], maximumY))
+                                    .stream().mapToInt(Integer::intValue).toArray();
+                            return undersea;
                         }
                     });
+            if (cfg.slopeLimitEnabled()) {
+                smoothed = closeLegacyProfile(request, options, prepared, smoothed, tunnelCeilings,
+                        lockedHeights, plannedWholeStepPairs);
+            }
             legacySnapshot = smoothed.clone();
         }
 
         // 默认连续调坡，显式DP完成后在此统一转换返回值。
         List<Integer> out = RoadSpanProfileOps.toIntegerList(smoothed);
+        RoadSpanProfileOps.throwIfInterrupted();
         TargetProfileDiagnostics.logHeightSteps(centers, terrainY, smoothed, isCrossing, crossingRanges, connection);
         EndpointProfileOps.logEndpointProfile("computeTargetY-exit", connection, smoothed, terrainY, n, startBoundary, endBoundary);
         // 对照开关启用时使用真实旧剖面作为第一臂，挖填窗口与隔站坡限沿用本轮输入。
@@ -199,6 +210,7 @@ public final class TargetYComputation {
         ModeDpBridge.observe(terrainY, groundBans, isCrossing,
                 gradeLimits, cfg, centers, spans,
                 connection == null ? "?" : connection.from() + "->" + connection.to());
+        RoadSpanProfileOps.throwIfInterrupted();
         return out;
     }
 
@@ -220,27 +232,9 @@ public final class TargetYComputation {
             centers.add(s.middlePos());
         }
 
-        boolean[] isCrossing = new boolean[n];
-        boolean[] isBridge = new boolean[n];
-        List<SpanRange> crossingRanges = new ArrayList<>();
-        if (spans != null && !spans.isEmpty()) {
-            var indexMap = RoadSpanStationIndex.firstMatch(centers);
-            for (RoadSpan sp : spans) {
-                RoadSpanProfileOps.throwIfInterrupted();
-                if (sp.type() != SpanType.BRIDGE && sp.type() != SpanType.ROAD_CROSSING
-                        && sp.type() != SpanType.CULVERT) continue;
-                Integer si = indexMap.findExact(sp.start());
-                Integer ei = indexMap.findExact(sp.end());
-                if (si == null || ei == null) continue;
-                int a = Math.max(0, Math.min(si, ei));
-                int b = Math.min(n - 1, Math.max(si, ei));
-                for (int k = a; k <= b; k++) {
-                    isCrossing[k] = true;
-                    isBridge[k] |= sp.type() == SpanType.BRIDGE;
-                }
-                crossingRanges.add(new SpanRange(a, b, sp.type()));
-            }
-        }
+        var crossings = crossings(centers, spans);
+        boolean[] isCrossing = crossings.all(), isBridge = crossings.bridges();
+        var crossingRanges = crossings.ranges();
 
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
         // 中心地面、路幅支撑和平均高度来自同一批精确采样。
@@ -291,6 +285,67 @@ public final class TargetYComputation {
         return new PreparedProfile(new TargetProfileSolver.Request(level, centers, smoothed, terrainY, isBridge,
                 tunnelMask, pinnedMask, startBoundary, endBoundary, cfg, gradeLimits, connection, isCrossing),
                 crossingRanges, boundaryLocks, shortDeckFloors, waterSurface, footprintSamples);
+    }
+
+    /** 桥涵转换前后均按同一精确站身份重建权限，范围只描述本轮实际跨度。 */
+    private record Crossings(boolean[] all, boolean[] bridges, List<SpanRange> ranges) {}
+
+    private static Crossings crossings(List<BlockPos> centers, List<RoadSpan> spans) {
+        int n = centers.size();
+        boolean[] all = new boolean[n], bridges = new boolean[n];
+        var ranges = new ArrayList<SpanRange>();
+        if (spans == null || spans.isEmpty()) return new Crossings(all, bridges, ranges);
+        var indexMap = RoadSpanStationIndex.firstMatch(centers);
+        for (RoadSpan sp : spans) {
+            RoadSpanProfileOps.throwIfInterrupted();
+            if (sp.type() != SpanType.BRIDGE && sp.type() != SpanType.ROAD_CROSSING
+                    && sp.type() != SpanType.CULVERT) continue;
+            Integer si = indexMap.findExact(sp.start());
+            Integer ei = indexMap.findExact(sp.end());
+            if (si == null || ei == null) continue;
+            int a = Math.min(si, ei), b = Math.max(si, ei);
+            for (int k = a; k <= b; k++) {
+                all[k] = true;
+                bridges[k] |= sp.type() == SpanType.BRIDGE;
+            }
+            ranges.add(new SpanRange(a, b, sp.type()));
+        }
+        return new Crossings(all, bridges, ranges);
+    }
+
+    /** 末次世界处理可能改桥为洞，重新组装跨度权限后再联合修坡，避免恢复旧桥水位下界。 */
+    private static int[] closeLegacyProfile(Request request, Options options, PreparedProfile prepared,
+            int[] preferred, int[] tunnelCeilings, int[] lockedHeights, boolean[] plannedWholeStepPairs) {
+        RoadSpanProfileOps.throwIfInterrupted();
+        var profile = prepared.request();
+        var centers = profile.centers();
+        var crossings = crossings(centers, request.spans());
+        var excavation = RoadSpanProfileOps.excavationMask(centers,
+                request.spans() == null ? List.of() : request.spans());
+        int[] reference = preferred.clone();
+        for (int i = 0; i < reference.length; i++) {
+            if (excavation[i]) reference[i] = Math.min(reference[i], tunnelCeilings[i]);
+        }
+        var core = TargetProfileRepair.coveredCore(profile.terrainY(), reference, excavation,
+                Math.max(1, profile.gradeLimits().tunnelCoreOverburden()));
+        for (int i = 0; i < reference.length; i++) {
+            if (core[i]) tunnelCeilings[i] = Math.min(tunnelCeilings[i], reference[i]);
+        }
+        var finalRequest = new TargetProfileSolver.Request(profile.level(), centers, lockedHeights,
+                profile.terrainY(), crossings.bridges(), core, profile.pinnedMask(), profile.startBoundary(),
+                profile.endBoundary(), profile.cfg(), profile.gradeLimits(), profile.connection(), crossings.all(), tunnelCeilings);
+        java.util.function.IntUnaryOperator water = i -> prepared.waterSurface()[i];
+        int[] floors = ShortCrossingFloors.calculate(crossings.ranges(), profile.terrainY(), crossings.bridges(), water);
+        Function<List<Integer>, boolean[]> tunnels = options.tunnelSelector() == null
+                ? ignored -> excavation.clone() : options.tunnelSelector();
+        return TargetProfileSolver.closeLegacyProfile(finalRequest,
+                (heights, bridge, cut, fill, step, two, constraints) -> TargetProfileRepair.solveForRoad(
+                        heights, bridge, cut, fill, step, two, constraints,
+                        new TargetProfileRepair.Options(options.windowTiming(), options.dpTiming(),
+                                options.allowSteepApproach(), plannedWholeStepPairs, crossings.all(), null,
+                                tunnels, centers, reference)),
+                (station, clearance) -> TargetProfileSolver.deckFloorFromWater(water.applyAsInt(station), clearance),
+                floors);
     }
 
     /** 优化失败时，旧式候选在取得正式约束后生成，洞身权限继续经调用方的物理选址确认。 */

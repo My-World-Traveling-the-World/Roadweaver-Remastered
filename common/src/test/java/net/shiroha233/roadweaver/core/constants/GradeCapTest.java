@@ -1,6 +1,12 @@
 package net.shiroha233.roadweaver.core.constants;
 
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.IntStream;
+import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -120,6 +126,128 @@ final class GradeCapTest {
         for (int i = 0; i < gentle.length; i++) gentle[i] = 64 + i / 10;   // 每 10 站 1 格
         assertArrayEquals(gentle, RoadGradePlanner.enforceGradeCap(
                 gentle, null, null, null, GradeCap.Mode.TIGHT), "正好在 tight 档内的坡不该被压");
+    }
+
+    @Test
+    void flatMileageCannotAccumulateSeveralStepsInsideTheNextWindow() {
+        int[] rising = new int[]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2};
+        int[] falling = IntStream.range(0, rising.length).map(i -> rising[rising.length - 1 - i]).toArray();
+        for (int[] source : List.of(rising, falling)) {
+            int[] original = source.clone();
+            int[] capped = RoadGradePlanner.enforceGradeCap(source, null, null, null, GradeCap.Mode.LOOSE);
+            assertArrayEquals(original, source, "长窗修复保留调用方输入");
+            assertTrue(maximumWindowRise(capped, null, 7) <= 1.0D + 1e-9D,
+                    "先前平路不能给后续七格短坡积攒多级台阶");
+        }
+    }
+
+    @Test
+    void theWindowUsesHorizontalMileageInsteadOfTheNumberOfSamples() {
+        int[] source = new int[]{0, 0, 0, 0, 0, 0, 1, 1, 2};
+        double[] spacing = new double[source.length];
+        Arrays.fill(spacing, 2.0D);
+        int[] capped = RoadGradePlanner.enforceGradeCap(source, null, null, spacing, GradeCap.Mode.LOOSE);
+        assertTrue(maximumWindowRise(capped, spacing, 7) <= 1.0D + 1e-9D,
+                "七格真实里程内只能升降一格，采样站距不能积攒额外额度");
+    }
+
+    @Test
+    void sharedWindowsIncludeCrestsBeforeTheirFarBracket() {
+        int[] heights = new int[]{0, 1, 1, 2, 1, 1};
+        var centers = IntStream.range(0, heights.length).mapToObj(i -> new BlockPos(i * 2, 0, 0)).toList();
+        var window = ProfileGradeWindow.from(centers, null, null, GradeCap.Mode.LOOSE);
+        int[] projected = new ProfileSlopeLimits(heights.length, 1, 1, null, window).upperEnvelope(heights);
+        double[] spacing = new double[heights.length];
+        Arrays.fill(spacing, 2.0D);
+        assertTrue(maximumWindowRise(projected, spacing, 7) <= 1.0D + 1e-9D,
+                "七格边界落在回落边内部时，远括点低于峰顶仍须限制窗口升高");
+    }
+
+    @Test
+    void sharedWindowsIncludeInterpolatedDiagonalEdgesInBothDirections() {
+        int[] heights = new int[]{0, 1, 1, 1, 2, 1};
+        var centers = IntStream.range(0, heights.length).mapToObj(i -> new BlockPos(i, 0, i)).toList();
+        var window = ProfileGradeWindow.from(centers, null, null, GradeCap.Mode.LOOSE);
+        int[] projected = new ProfileSlopeLimits(heights.length, 1, 1, null, window).upperEnvelope(heights);
+        double[] spacing = new double[heights.length];
+        Arrays.fill(spacing, Math.sqrt(2.0D));
+        assertTrue(maximumWindowRise(projected, spacing, 7) <= 1.0D + 1e-9D,
+                "单位对角站的七格窗口按边内插值核对两个方向");
+    }
+
+    @Test
+    void protectedRunsAndFixedHeightsRetainTheirOriginalContract() {
+        int[] source = IntStream.range(0, 45).toArray();
+        boolean[] protectedStations = new boolean[source.length];
+        Arrays.fill(protectedStations, 15, 18, true);
+        int[] result = RoadGradePlanner.enforceGradeCap(
+                source, protectedStations, null, null, GradeCap.Mode.LOOSE);
+        for (int i = 15; i < 18; i++) assertEquals(source[i], result[i], "跨越本体保持原高程");
+        assertTrue(maximumWindowRise(Arrays.copyOfRange(result, 0, 15), null, 7) <= 1);
+        assertTrue(maximumWindowRise(Arrays.copyOfRange(result, 18, 45), null, 7) <= 1);
+        boolean[] fixed = new boolean[source.length];
+        fixed[7] = fixed[44] = true;
+        int[] pinned = RoadGradePlanner.enforceGradeCap(source, protectedStations, fixed, null, GradeCap.Mode.LOOSE);
+        assertEquals(source[7], pinned[7], "只降候选不能代替最终投影改写固定高程");
+        assertEquals(source[44], pinned[44]);
+        for (int i = 0; i < source.length; i++) assertTrue(pinned[i] <= source[i]);
+    }
+
+    @Test
+    void invalidOrMissingSpacingKeepsUnitFallbackAndIntegerBoundsStaySafe() {
+        int[] source = IntStream.range(0, 35).map(i -> i == 0 ? Integer.MIN_VALUE : Integer.MAX_VALUE).toArray();
+        double[] invalidSpacing = {0, Double.NaN, Double.POSITIVE_INFINITY, -1, 0};
+        int[] result = RoadGradePlanner.enforceGradeCap(source, null, null, invalidSpacing, GradeCap.Mode.LOOSE);
+        assertArrayEquals(RoadGradePlanner.enforceGradeCap(source, null, null, null, GradeCap.Mode.LOOSE), result);
+        for (int i = 0; i < result.length; i++) assertEquals((long) Integer.MIN_VALUE + i / 7, result[i]);
+        int[] shortInput = {9, -9};
+        assertArrayEquals(shortInput, RoadGradePlanner.enforceGradeCap(shortInput, null, null, null, GradeCap.Mode.LOOSE));
+        assertArrayEquals(new int[0], RoadGradePlanner.enforceGradeCap(null, null, null, null, GradeCap.Mode.LOOSE));
+    }
+
+    @Test
+    void randomDenseProfilesRespectInterpolatedWindowsInEveryTier() {
+        var random = new java.util.Random(20261211);
+        for (var mode : GradeCap.Mode.values()) {
+            double window = GradeCap.riseStations(mode) * GradeCap.stationSpacing(mode);
+            for (int trial = 0; trial < 100; trial++) {
+                int size = 3 + random.nextInt(45);
+                int[] source = random.ints(size, -15, 25).toArray();
+                double[] spacing = new double[size];
+                for (int i = 1; i < size; i++) spacing[i] = random.nextBoolean() ? 1 : Math.sqrt(2);
+                int[] original = source.clone();
+                int[] result = RoadGradePlanner.enforceGradeCap(source, null, null, spacing, mode);
+                assertArrayEquals(original, source);
+                assertTrue(maximumWindowRise(result, spacing, window) <= 1 + 1e-9,
+                        "真实里程双向窗 mode=" + mode + " trial=" + trial);
+                for (int i = 0; i < size; i++) {
+                    assertTrue(result[i] <= source[i]);
+                    if (i > 0) assertTrue(Math.abs((long) result[i] - result[i - 1]) <= 1);
+                }
+            }
+        }
+    }
+
+    /** 窗口任一边界落在站上时逐边插值，双向扫描覆盖两侧括点。 */
+    private static double maximumWindowRise(int[] profile, double[] spacing, double window) {
+        double maximum = 0.0D;
+        for (int first = 0; first < profile.length; first++) {
+            for (int direction : new int[]{1, -1}) {
+                double run = 0.0D;
+                for (int next = first + direction; next >= 0 && next < profile.length; next += direction) {
+                    int previous = next - direction;
+                    double edge = spacing == null ? 1.0D : spacing[Math.max(previous, next)];
+                    if (run + edge >= window) {
+                        double height = profile[previous]
+                                + ((double) profile[next] - profile[previous]) * (window - run) / edge;
+                        maximum = Math.max(maximum, Math.abs(height - profile[first]));
+                        break;
+                    }
+                    run += edge;
+                }
+            }
+        }
+        return maximum;
     }
 
     @Test

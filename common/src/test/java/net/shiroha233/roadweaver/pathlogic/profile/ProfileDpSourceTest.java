@@ -85,6 +85,70 @@ final class ProfileDpSourceTest {
                 ProfileDpSource.prepareBounds(new int[]{4}, null, 4, 3, 1, 1, constraints));
     }
 
+    @Test
+    void physicalCeilingsApplyAfterCoveredAndBridgeWindows() {
+        int[] terrain = {62, 62, 62, 62};
+        var constraints = new ProfileDpSource.Constraints(null, new boolean[]{true, true, true, true}, 8,
+                null, null, null, new int[]{40, 40, 40, 40});
+        var bounds = ProfileDpSource.prepareBounds(terrain, null, 4, 3, 1, 1, constraints);
+        assertArrayEquals(new int[]{40, 40, 40, 40}, bounds.lo(), "已选洞身允许深挖到真实海床下");
+        assertArrayEquals(new int[]{40, 40, 40, 40}, bounds.hi());
+        assertArrayEquals(new int[]{40, 40, 40, 40},
+                ProfileDpSource.solve(terrain, null, 4, 3, 1, 1, constraints).orElseThrow());
+        assertArrayEquals(new int[]{40, 40, 40, 40},
+                ProfileFallback.terrainFollowing(terrain, 4, 3, 1, 1, constraints));
+        var dryBridge = new ProfileDpSource.Constraints(null, null, 0, null, null, null,
+                new int[]{Integer.MAX_VALUE, 61, Integer.MAX_VALUE, Integer.MAX_VALUE});
+        var crossing = new boolean[]{false, true, true, false};
+        assertTrue(ProfileDpSource.solve(terrain, crossing, 4, 3, 1, 1, dryBridge).isEmpty(),
+                "无水桥的弦线固定值仍须服从物理上界");
+    }
+
+    @Test
+    void fixedHeightsAndDeckFloorsAboveThePhysicalCeilingRemainNormallyInfeasible() {
+        int[] terrain = {10, 10, 10};
+        int[] ceiling = {Integer.MAX_VALUE, 8, Integer.MAX_VALUE};
+        var fixed = new ProfileDpSource.Constraints(new int[]{-1, 10, -1}, null, 0, null,
+                new boolean[]{false, true, false}, null, ceiling);
+        var bounds = ProfileDpSource.prepareBounds(terrain, null, 4, 3, 1, 1, fixed);
+        assertEquals(10, bounds.pin()[1]);
+        assertEquals(8, bounds.lo()[1]);
+        assertEquals(8, bounds.hi()[1]);
+        assertTrue(ProfileDpSource.solve(terrain, null, 4, 3, 1, 1, fixed).isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> ProfileFallback.terrainFollowing(terrain, 4, 3, 1, 1, fixed));
+        var wet = new ProfileDpSource.Constraints(null, null, 0,
+                new int[]{Integer.MIN_VALUE, 11, Integer.MIN_VALUE}, null, null, ceiling);
+        for (boolean[] crossing : new boolean[][]{null, {false, true, false}}) {
+            var wetBounds = ProfileDpSource.prepareBounds(terrain, crossing, 4, 3, 1, 1, wet);
+            assertEquals(11, wetBounds.pin()[1], "桥面硬下界与洞壳互斥仍须保留无解证据");
+            assertTrue(ProfileDpSource.solve(terrain, crossing, 4, 3, 1, 1, wet).isEmpty());
+        }
+        assertThrows(IllegalArgumentException.class, () -> ProfileFallback.terrainFollowing(terrain, 4, 3, 1, 1, wet));
+    }
+
+    @Test
+    void physicalCeilingArraysAreFrozenAndMissingCeilingsKeepLegacyInputs() {
+        int[] ceiling = {Integer.MAX_VALUE, -4, Integer.MAX_VALUE};
+        var constraints = new ProfileDpSource.Constraints(null, null, 0, null, null, null, ceiling);
+        ceiling[1] = 99;
+        constraints.ceilingY()[1] = 100;
+        assertArrayEquals(new int[]{Integer.MAX_VALUE, -4, Integer.MAX_VALUE}, constraints.ceilingY());
+        int[] terrain = {-5, -5, -5};
+        assertArrayEquals(terrain, ProfileDpSource.solve(terrain, null, 4, 3, 1, 1, constraints).orElseThrow());
+        assertArrayEquals(terrain, ProfileFallback.terrainFollowing(terrain, 4, 3, 1, 1, constraints));
+        org.junit.jupiter.api.Assertions.assertNull(ProfileDpSource.Constraints.none().ceilingY());
+        var noCeiling = new ProfileDpSource.Constraints(null, null, 0, null, null, null,
+                new int[]{Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE});
+        assertArrayEquals(ProfileDpSource.solve(terrain, null, 4, 3, 1, 1, ProfileDpSource.Constraints.none()).orElseThrow(),
+                ProfileDpSource.solve(terrain, null, 4, 3, 1, 1, noCeiling).orElseThrow());
+        assertArrayEquals(ProfileFallback.terrainFollowing(terrain, 4, 3, 1, 1, ProfileDpSource.Constraints.none()),
+                ProfileFallback.terrainFollowing(terrain, 4, 3, 1, 1, noCeiling));
+        assertThrows(IllegalArgumentException.class, () -> new ProfileDpSource.Constraints(new int[3], null, 0,
+                null, new boolean[3], null, new int[2]));
+        var wrongSize = new ProfileDpSource.Constraints(null, null, 0, null, null, null, new int[2]);
+        assertThrows(IllegalArgumentException.class, () -> ProfileDpSource.prepareBounds(terrain, null, 4, 3, 1, 1, wrongSize));
+    }
+
     @AfterEach
     void clearProperty() {
         System.clearProperty("roadweaver.profileAb");

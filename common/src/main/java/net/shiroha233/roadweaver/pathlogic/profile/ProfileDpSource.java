@@ -33,9 +33,15 @@ public final class ProfileDpSource {
      * @param deckFloor 每站桥面高度下界，Integer.MIN_VALUE表示没有下界
      * @param pinnedStations 每站锁高标记，支持负高度
      * @param gradeWindow 按本次站序冻结的长坡窗口，空值保留纯数学调用的原坡限
+     * @param ceilingY 已选洞身的物理高程上界，空值或最大整数表示没有额外上界
      */
     public record Constraints(int[] pin, boolean[] mustBeCovered, int minCover, int[] deckFloor,
-                              boolean[] pinnedStations, ProfileGradeWindow gradeWindow) {
+                              boolean[] pinnedStations, ProfileGradeWindow gradeWindow, int[] ceilingY) {
+
+        public Constraints(int[] pin, boolean[] mustBeCovered, int minCover, int[] deckFloor,
+                           boolean[] pinnedStations, ProfileGradeWindow gradeWindow) {
+            this(pin, mustBeCovered, minCover, deckFloor, pinnedStations, gradeWindow, null);
+        }
 
         public Constraints(int[] pin, boolean[] mustBeCovered, int minCover, int[] deckFloor,
                            boolean[] pinnedStations) {
@@ -68,7 +74,17 @@ public final class ProfileDpSource {
             if (deckFloor != null && pin != null && deckFloor.length != pin.length) {
                 throw new IllegalArgumentException("deckFloor 与 pin 长度必须一致");
             }
+            if (ceilingY != null) {
+                if (pin != null && ceilingY.length != pin.length
+                        || mustBeCovered != null && ceilingY.length != mustBeCovered.length
+                        || deckFloor != null && ceilingY.length != deckFloor.length) {
+                    throw new IllegalArgumentException("物理高程上界与约束站数必须一致");
+                }
+                ceilingY = ceilingY.clone();
+            }
         }
+
+        @Override public int[] ceilingY() { return ceilingY == null ? null : ceilingY.clone(); }
 
         /** 某站是否被钉住。 */
         public boolean pinned(int i) {
@@ -196,6 +212,22 @@ public final class ProfileDpSource {
             }
         }
         BridgeProfileWindows.apply(terrainY, crossing, maxFill, constraints, lo, hi, pin, fixed);
+        int[] ceiling = constraints.ceilingY();
+        if (ceiling != null) {
+            if (ceiling.length != n) throw new IllegalArgumentException("物理高程上界与地形站数必须一致");
+            for (int i = 0; i < n; i++) {
+                if (ceiling[i] == Integer.MAX_VALUE) continue;
+                hi[i] = Math.min(hi[i], ceiling[i]);
+                // 已选洞身允许深挖，海床与洞壳上界不能被地表挖深下界顶回去。
+                lo[i] = Math.min(lo[i], hi[i]);
+                int[] deck = constraints.deckFloor();
+                if (deck != null && deck[i] != Integer.MIN_VALUE && deck[i] > hi[i] && !fixed[i]) {
+                    // 两个物理边界互斥时，用窗口外固定值保留正常无解，避免构造非法高度域。
+                    pin[i] = deck[i];
+                    fixed[i] = true;
+                }
+            }
+        }
         return new ProfileDpSolver.Problem(lo, hi, null, maxStep, pin, maxStepPerTwo, fixed);
     }
 

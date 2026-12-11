@@ -16,12 +16,24 @@ public final class ProfileSlopeLimits {
 
     public ProfileSlopeLimits(int size, int step, int perTwo, boolean[] wholeStepPairs,
                               ProfileGradeWindow gradeWindow) {
-        if (step < 0) throw new IllegalArgumentException("单站坡限不能为负");
+        this(uniformAdjacent(size, step, perTwo), perTwo, wholeStepPairs, gradeWindow);
+    }
+
+    /** 稀疏候选的相邻高差随真实边长变化，下标零不对应任何边。 */
+    public ProfileSlopeLimits(int[] adjacentRises, ProfileGradeWindow gradeWindow) {
+        this(adjacentRises, -1, null, gradeWindow);
+    }
+
+    private ProfileSlopeLimits(int[] adjacentRises, int perTwo, boolean[] wholeStepPairs,
+                               ProfileGradeWindow gradeWindow) {
+        int size = adjacentRises.length;
         neighbors = new ArrayList<>(size);
         for (int i = 0; i < size; i++) neighbors.add(new ArrayList<>());
-        int adjacent = perTwo < 0 ? step : Math.min(step, perTwo);
         for (int i = 0; i < size; i++) {
-            if (i > 0) connect(i - 1, i, adjacent);
+            if (i > 0) {
+                if (adjacentRises[i] < 0) throw new IllegalArgumentException("单站坡限不能为负");
+                connect(i - 1, i, adjacentRises[i]);
+            }
             if (i >= 2 && perTwo >= 0) {
                 int rise = wholeStepPairs != null && wholeStepPairs[i - 2] ? 2 : perTwo;
                 connect(i - 2, i, rise);
@@ -37,6 +49,18 @@ public final class ProfileSlopeLimits {
                 connect(i, end, rises[i]);
             }
         }
+        for (var edge : gradeWindow.extraEdges()) {
+            if (!intersectsWholeStepPermission(edge.start(), edge.end(), wholeStepPairs)) {
+                connect(edge.start(), edge.end(), edge.rise());
+            }
+        }
+    }
+
+    private static int[] uniformAdjacent(int size, int step, int perTwo) {
+        if (step < 0) throw new IllegalArgumentException("单站坡限不能为负");
+        int[] adjacent = new int[size];
+        Arrays.fill(adjacent, perTwo < 0 ? step : Math.min(step, perTwo));
+        return adjacent;
     }
 
     private static boolean intersectsWholeStepPermission(int start, int end, boolean[] wholeStepPairs) {

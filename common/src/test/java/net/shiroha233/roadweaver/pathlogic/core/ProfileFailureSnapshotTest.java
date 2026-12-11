@@ -144,6 +144,65 @@ class ProfileFailureSnapshotTest {
         assertEquals(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT,2,0,-1,-8),rejected.conflict());
     }
 
+    @Test void extraGradeWindowsRoundTripAndOlderJsonRetainsItsRecordedEdges() throws Exception {
+        var original = ProfileFailureFiles.write(directory.resolve("original"), capture(new int[]{-9,-9,-1}, null, false));
+        var json = JsonParser.parseString(Files.readString(original)).getAsJsonObject();
+        var window = JsonParser.parseString("{\"endStations\":[2,-1,-1],\"maxRises\":[1,0,0],"
+                + "\"extraEdges\":[{\"start\":0,\"end\":1,\"rise\":0}]}").getAsJsonObject();
+        json.add("gradeWindow", window);
+        var modernFile = directory.resolve("extra-window.json");
+        Files.writeString(modernFile, json.toString());
+        var modern = ProfileFailureFiles.read(modernFile);
+        var expected = List.of(new ProfileGradeWindow.Edge(0, 1, 0));
+        assertEquals(expected, modern.gradeWindow().extraEdges());
+        var reopened = ProfileFailureFiles.read(ProfileFailureFiles.write(directory.resolve("round-trip"), modern));
+        assertEquals(expected, reopened.gradeWindow().extraEdges());
+        assertArrayEquals(new int[]{2,-1,-1}, reopened.gradeWindow().endStations());
+        window.remove("extraEdges");
+        var oldFile = directory.resolve("old-window.json");
+        Files.writeString(oldFile, json.toString());
+        var old = ProfileFailureFiles.read(oldFile);
+        assertTrue(old.gradeWindow().extraEdges().isEmpty(), "缺新字段的旧快照只重放原有边");
+        assertArrayEquals(new int[]{2,-1,-1}, old.gradeWindow().endStations());
+        window.remove("maxRises");
+        Files.writeString(oldFile, json.toString());
+        assertThrows(RuntimeException.class, () -> ProfileFailureFiles.read(oldFile), "已有坡限字段仍须齐全");
+    }
+
+    @Test void physicalCeilingsRoundTripWithoutPollutingTheSnapshotAndOlderJsonStillLoads() throws Exception {
+        var original = capture(new int[]{-9,-9,-1}, null, false);
+        int[] ceiling = {Integer.MAX_VALUE, -7, Integer.MAX_VALUE};
+        var snapshot = new ProfileFailureSnapshot(original.format(), original.dimension(), original.connection(),
+                original.stationXZ(), original.terrain(), original.crossing(), original.pin(), original.pinnedStations(),
+                original.mustBeCovered(), original.minCover(), original.deckFloor(), original.cut(), original.fill(),
+                original.step(), original.perTwo(), original.conflict(), original.gradeWindow(), ceiling);
+        ceiling[1] = 20;
+        snapshot.ceilingY()[1] = 30;
+        snapshot.constraints().ceilingY()[1] = 40;
+        assertEquals(-7, snapshot.ceilingY()[1]);
+        var file = ProfileFailureFiles.write(directory.resolve("physical-ceiling"), snapshot);
+        var reopened = ProfileFailureFiles.read(file);
+        assertArrayEquals(new int[]{Integer.MAX_VALUE, -7, Integer.MAX_VALUE}, reopened.ceilingY());
+        assertArrayEquals(reopened.ceilingY(), reopened.constraints().ceilingY());
+        var json = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+        json.remove("ceilingY");
+        var oldFile = directory.resolve("before-physical-ceiling.json");
+        Files.writeString(oldFile, json.toString());
+        var old = ProfileFailureFiles.read(oldFile);
+        assertNull(old.ceilingY());
+        assertNull(old.constraints().ceilingY());
+        assertTrue(old.beforePhysicalSelection());
+        var replay = assertThrows(ProfileConflict.Rejected.class, () -> TargetProfileRepair.solveForRoad(old.terrain(),
+                old.crossing(), old.cut(), old.fill(), old.step(), old.perTwo(), old.constraints(),
+                new TargetProfileRepair.Options(null, null, false, null, old.crossing(), null,
+                        preview -> { throw new AssertionError("旧数学快照不依赖现场选洞"); }, null)));
+        assertEquals(witness(original), replay.conflict());
+        var malformed = JsonParser.parseString("[0,0]");
+        json.add("ceilingY", malformed);
+        Files.writeString(oldFile, json.toString());
+        assertThrows(RuntimeException.class, () -> ProfileFailureFiles.read(oldFile));
+    }
+
     @Test void failedDiagnosticSinkNeverReplacesTheOriginalProfileConflict() {
         var rejected=reject(new int[]{-9,-9,-1},null,false,snapshot->{throw new IllegalStateException("diagnostic-sink-failed");});
         assertEquals(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT,2,0,-1,-8),rejected.conflict());

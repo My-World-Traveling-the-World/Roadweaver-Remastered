@@ -24,6 +24,7 @@ import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
@@ -130,8 +131,17 @@ public final class SavedRouteProfileReplay {
             registry.preplan(PlanningUtils.pos2dKey(endpoints.start()), endpoints.start().getY());
             registry.preplan(PlanningUtils.pos2dKey(endpoints.end()), endpoints.end().getY());
         }
-        var heights = TargetYComputation.computeTargetY(access.level, segments, spans, access.cache,
-                field, config, streams, connection, 2, null, null, null);
+        List<Integer> heights;
+        try {
+            heights = TargetYComputation.computeTargetY(access.level, segments, spans, access.cache,
+                    field, config, streams, connection, 2, null, null, null);
+        } catch (ProfileConflict.Rejected failure) {
+            // 单路真实无解仍保留输入和拒绝见证，其余同输入候选继续完成回放。
+            report.put("result", "profile-rejected");
+            report.put("profileConflict", failure.conflict());
+            System.out.println(new GsonBuilder().create().toJson(report));
+            return report;
+        }
         RoadData road = new RoadData(width, 0, List.of(Blocks.STONE.defaultBlockState()), List.of(),
                 segments, spans, heights, PlanningUtils.pos2dKey(raw.getFirst()), PlanningUtils.pos2dKey(raw.getLast()));
         stage(stages, "target-profile", road, endpoints);

@@ -151,6 +151,15 @@ public final class UnderseaTunnelPlanner {
             TerrainSamplingCache cache,
             Map<Long, AccurateHeightSample> sampledCenters,
             int clearHeight) {
+        return applyUnderseaTunnelProfile(targetY, spans, segments, level, cache, sampledCenters, clearHeight,
+                (station, maximumY) -> {});
+    }
+
+    /** 海底洞壳的逐站上界随剖面一起交付，后续修坡继续使用同一次全幅海床判据。 */
+    public static List<Integer> applyUnderseaTunnelProfile(
+            List<Integer> targetY, List<RoadSpan> spans, List<RoadSegmentPlacement> segments,
+            ServerLevel level, TerrainSamplingCache cache, Map<Long, AccurateHeightSample> sampledCenters,
+            int clearHeight, java.util.function.ObjIntConsumer<Integer> ceilings) {
         if (targetY == null || spans == null || segments == null || level == null || cache == null
                 || targetY.size() != segments.size() || segments.size() < 3) {
             return targetY == null ? List.of() : List.copyOf(targetY);
@@ -208,6 +217,7 @@ public final class UnderseaTunnelPlanner {
 
             for (Map.Entry<Integer, Integer> target : underwaterTargets.entrySet()) {
                 int index = target.getKey();
+                ceilings.accept(index, target.getValue());
                 result.set(index, Math.min(result.get(index), target.getValue()));
             }
 

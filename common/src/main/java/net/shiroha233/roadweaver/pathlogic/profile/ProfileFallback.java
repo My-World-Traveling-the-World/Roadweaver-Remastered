@@ -42,6 +42,19 @@ public final class ProfileFallback {
         int fill = Math.max(0, maxFill);
         int step = Math.max(1, maxStep);
         int two = Math.max(1, perTwo);
+        int[] ceiling = constraints.ceilingY();
+        if (ceiling != null && Arrays.stream(ceiling).anyMatch(value -> value != Integer.MAX_VALUE)) {
+            // 物理洞壳与海床上界和正常优化共用窗口，回退不能重新放宽已冻结的壳面。
+            var bounds = ProfileDpSource.prepareBounds(terrainY, null, cut, fill, step, two, constraints);
+            for (int i = 0; i < n; i++) {
+                if (bounds.pinned(i) && (bounds.pin()[i] < bounds.lo()[i] || bounds.pin()[i] > bounds.hi()[i])) {
+                    throw new IllegalArgumentException("固定高度与物理高程上界互斥，站=" + i);
+                }
+            }
+            var slopes = new ProfileSlopeLimits(n, step, two, null, constraints.gradeWindow());
+            return slopes.project(terrainY, bounds.lo(), bounds.hi())
+                    .orElseThrow(() -> new IllegalArgumentException("物理高程上界与纵断面约束互斥，不能发布坏剖面"));
+        }
         int cover = constraints.minCover();
         int[] pin = constraints.pin();
         int[] deckFloor = constraints.deckFloor();

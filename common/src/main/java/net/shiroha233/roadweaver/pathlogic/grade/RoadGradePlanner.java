@@ -5,6 +5,8 @@ package net.shiroha233.roadweaver.pathlogic.grade;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -184,30 +186,18 @@ public final class RoadGradePlanner {
     }
 
     /**
-     * 把剖面压进「每 N 站抬 M 格」的档位（只降不升）。
+     * 只降低普通路候选，用真实里程窗口限制连续升降，既有跨越段原样保留。
      *
-     * <p>与 {@link SlopeContinuityEnforcer#enforceContinuousSlopePreferCut(int[], boolean[], int)} 的关系：后者是旧的「每两站 step2 格」硬约束
-     * （默认 step2=1 ⇒ 50%），本方法是在它之上再加一道更宽的窗口约束。两者都是 prefer-cut，
-     * 取交集即「更严的那个生效」。之所以不把旧约束删掉：相邻站 ≤1 格是<b>可走性</b>
-     * （玩家能走上 1 格台阶），不是坡度，删了会造出台阶；
-     * 而 {@code RoadDataValidator.MAX_HEIGHT_STEP=1} 与
-     * {@code RoadSnapService}/{@code RouteRoadDataPatcher} 的 1 格/站修复也依赖它。</p>
+     * <p>两端原高程先给出整数台阶的起步上界，再由所有长坡边共同传播。
+     * 单位施工站的各个窗口共同求解，前段平路不会给后段积攒连续抬高额度。
+     * 相邻边仍允许一格台阶，起步上界保留既有按档位开阶的相位。</p>
      *
-     * <p><b>为什么是「锚定锥」而不是「逐窗口取 min」。</b>剖面高度是整数，{@code maxRise(w)} 在
-     * {@code w < N} 时恒为 0；如果对每一个 {@code w = 1..N} 都做一次
-     * {@code y[i] <= y[i-w] + maxRise(w)}，等于禁止任何 1 格台阶 —— 整段会被压成一条平路，
-     * 连爬坡都没了。正确的整数语义是「<b>从某个低点出发，每走 N 站才允许抬 1 格</b>」：
-     * 锚点 {@code anchor} 在每次出现更低的站时下移，站 i 的上限是
-     * {@code y[anchor] + floor((i-anchor)/N)}，再叠加「单站最多 1 格」的可走性上限。
-     * 这正是 12.5% 在 1 格/站网格上的形态：每 8 站一级台阶，而不是被压平。</p>
+     * <p>稀疏长边按采样端距离折算，完整边内窗口在补齐单位施工站后约束。</p>
      *
-     * <p>反向那一遍处理<b>下坡</b>：从末尾的锚点往前，限制「下坡不许比档位更陡」
-     * （旧 {@code lowerRunToSlope} 也是靠反向那一遍压低高侧实现的）。两遍都只做 {@code min}，
-     * 所以仍然满足 prefer-cut 契约：只会把路压进山里，绝不会造出天桥。
-     * 收敛性：每轮只会把某站压得更低，一个 N 站窗的影响每轮至少前推一站，
-     * {@code 2N+4} 轮足够（N ≤ 10），且有 {@code changed} 早退。</p>
+     * <p>固定站始终保留调用方高度。本级候选仅能下切，固定站与坡限互斥时，
+     * 后续带完整挖填上下界的施工投影负责填方接坡或报告真实冲突。</p>
      *
-     * @param stationSpacing 相邻站真实水平距离（{@code null} = 按站号，1.0 格/站）
+     * @param stationSpacing 相邻站真实水平距离，空值按每站一格计算
      */
     public static int[] enforceGradeCap(int[] source,
                                         boolean[] protectedMask,
@@ -224,13 +214,10 @@ public final class RoadGradePlanner {
         int[] result = source.clone();
         int window = GradeCap.riseStations(mode);
         if (window <= 1 || GradeCap.riseBlocks(mode) <= 0 || result.length < 3) return result;
-        // 每站不再回扫至锚点；稀疏或弧长模式在长缓坡上也保持线性扫描。
-        double[] distance = stationSpacing == null ? null : new double[result.length];
-        if (distance != null) {
-            for (int i = 1; i < distance.length; i++) {
-                double step = i < stationSpacing.length ? stationSpacing[i] : 0.0D;
-                distance[i] = distance[i - 1] + (step > 0.0D && Double.isFinite(step) ? step : 1.0D);
-            }
+        double[] distance = new double[result.length];
+        for (int i = 1; i < distance.length; i++) {
+            double step = stationSpacing != null && i < stationSpacing.length ? stationSpacing[i] : 0.0D;
+            distance[i] = distance[i - 1] + (step > 0.0D && Double.isFinite(step) ? step : 1.0D);
         }
 
         int index = 0;
@@ -240,53 +227,30 @@ public final class RoadGradePlanner {
             while (index < result.length && !isBridge(protectedMask, index)) index++;
             int end = index - 1;
             if (start < end) {
-                lowerRunToGradeCap(result, start, end, window, mode, pinnedMask, distance, sparsePath);
+                lowerRunToGradeCap(result, start, end, mode, pinnedMask, distance, sparsePath);
             }
         }
         return result;
     }
 
-    static void lowerRunToGradeCap(int[] profile, int start, int end, int window,
-                                           GradeCap.Mode mode, boolean[] pinnedMask, double[] distance,
-                                           boolean sparsePath) {
-        int passes = Math.min(2 * window + 4, 32);
-        for (int pass = 0; pass < passes; pass++) {
-            boolean changed = false;
-            // 正向上坡：锚点 = 到当前为止最低的那一站。每走 N 站才允许抬 1 格。
-            int anchor = start;
-            for (int i = start + 1; i <= end; i++) {
-                if (!isPinned(pinnedMask, i)) {
-                    int allowedUp = GradeCap.maxRise(windowRun(distance, anchor, i), mode);
-                    int edge = sparsePath ? Math.max(1, GradeCap.maxRise(windowRun(distance, i - 1, i), mode)) : 1;
-                    int limit = Math.min(profile[anchor] + allowedUp, profile[i - 1] + edge);
-                    if (profile[i] > limit) {
-                        profile[i] = limit;
-                        changed = true;
-                    }
-                }
-                if (profile[i] < profile[anchor]) anchor = i;
-            }
-            // 反向下坡：锚点 = 从末尾往前看到的最低站；下坡同样不许比档位更陡。
-            int backAnchor = end;
-            for (int i = end - 1; i >= start; i--) {
-                if (!isPinned(pinnedMask, i)) {
-                    int allowedDown = GradeCap.maxRise(windowRun(distance, i, backAnchor), mode);
-                    int edge = sparsePath ? Math.max(1, GradeCap.maxRise(windowRun(distance, i, i + 1), mode)) : 1;
-                    int limit = Math.min(profile[backAnchor] + allowedDown, profile[i + 1] + edge);
-                    if (profile[i] > limit) {
-                        profile[i] = limit;
-                        changed = true;
-                    }
-                }
-                if (profile[i] < profile[backAnchor]) backAnchor = i;
-            }
-            if (!changed) break;
+    private static void lowerRunToGradeCap(int[] profile, int start, int end, GradeCap.Mode mode,
+                                           boolean[] pinnedMask, double[] distance, boolean sparsePath) {
+        int size = end - start + 1;
+        int[] upper = new int[size], adjacent = new int[size];
+        double[] runDistance = Arrays.copyOfRange(distance, start, end + 1);
+        for (int station = 0; station < size; station++) {
+            int i = start + station;
+            long fromStart = (long) profile[start] + GradeCap.maxRise(distance[i] - distance[start], mode);
+            long fromEnd = (long) profile[end] + GradeCap.maxRise(distance[end] - distance[i], mode);
+            upper[station] = (int) Math.min(profile[i], Math.min(fromStart, fromEnd));
+            adjacent[station] = station > 0 && sparsePath
+                    ? Math.max(1, GradeCap.maxRise(distance[i] - distance[i - 1], mode)) : 1;
         }
-    }
-
-    /** 通过里程差取窗长；逐站模型仍按每站一格计算。 */
-    static double windowRun(double[] distance, int from, int to) {
-        return distance == null ? to - from : distance[to] - distance[from];
+        var windows = ProfileGradeWindow.fromDistances(runDistance, null, null, mode);
+        int[] capped = new ProfileSlopeLimits(adjacent, windows).upperEnvelope(upper);
+        for (int station = 0; station < size; station++) {
+            if (!isPinned(pinnedMask, start + station)) profile[start + station] = capped[station];
+        }
     }
 
     /** 纵断面平滑轮数。 */

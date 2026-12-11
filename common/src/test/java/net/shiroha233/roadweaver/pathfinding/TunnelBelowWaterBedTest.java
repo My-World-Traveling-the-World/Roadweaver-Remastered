@@ -81,7 +81,9 @@ class TunnelBelowWaterBedTest {
                 }
             }.scan(task.parse().iterator().next(), null);
             for (var name : List.of("convertLongOceanBridgesToUnderseaTunnels", "applyUnderseaTunnelProfile")) {
-                var method = methods.stream().filter(value -> value.getName().contentEquals(name)).findFirst()
+                var method = methods.stream().filter(value -> value.getName().contentEquals(name))
+                        .filter(value -> !name.equals("applyUnderseaTunnelProfile") || value.getParameters().size() == 8)
+                        .findFirst()
                         .orElseThrow(() -> new AssertionError("缺少正式海底规划入口 " + name));
                 var statements = method.getBody().getStatements();
                 var index = statements.stream().filter(statement -> statement instanceof VariableTree variable

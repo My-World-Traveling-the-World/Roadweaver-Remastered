@@ -434,25 +434,34 @@ class TargetProfileSolverTest {
 
     @Test
     void productionAdapterUsesActualDpRatherThanUnconditionallyFallingBack() {
-        int[] ignoredOld = new int[TERRAIN.length];
+        int stations = 41;
+        var route = java.util.stream.IntStream.range(0, stations)
+                .mapToObj(i -> new BlockPos(i, 0, 0)).toList();
+        boolean[] pinned = new boolean[stations];
+        pinned[0] = pinned[stations - 1] = true;
+        int[] ignoredOld = new int[stations];
         Arrays.fill(ignoredOld, 99);
         var random = new Random(2402);
         int discriminatingCases = 0;
         for (int attempt = 0; attempt < 64; attempt++) {
-            int[] terrain = new int[TERRAIN.length];
-            for (int i = 0; i < terrain.length; i++) terrain[i] = 70 + random.nextInt(7);
-            terrain[0] = terrain[8] = 70;
-            int[] pin = {70, -1, -1, -1, -1, -1, -1, -1, 70};
-            var window = net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow.from(centers(), null, null,
+            int[] terrain = new int[stations];
+            for (int i = 0; i < terrain.length; i++) terrain[i] = 72 + random.nextInt(2);
+            terrain[0] = terrain[stations - 1] = 70;
+            // 长平台中的孤立浅坑让土方优化有机会填坑，确定性贴地投影会保留更低的偏好。
+            terrain[stations / 2] = 67 + attempt % 3;
+            int[] pin = new int[stations];
+            Arrays.fill(pin, -1);
+            pin[0] = pin[stations - 1] = 70;
+            var window = net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow.from(route, null, null,
                     net.shiroha233.roadweaver.core.constants.GradeCap.current());
-            var constraints = new ProfileDpSource.Constraints(pin, null, 4, null, PINNED, window);
+            var constraints = new ProfileDpSource.Constraints(pin, null, 4, null, pinned, window);
             var expected = ProfileDpSource.solve(terrain, new boolean[terrain.length], 3, 5, 2, 4, constraints);
             if (expected.isEmpty()) continue;
             var fallback = ProfileFallback.terrainFollowing(terrain, 3, 5, 2, 4, constraints);
             if (Arrays.equals(expected.get(), fallback)) continue;
             // 平地上 DP 与回落完全相同，无法分辨错误接线；只选两者产物不同的有效夹具。
             discriminatingCases++;
-            var result = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(null, centers(), ignoredOld, terrain, new boolean[terrain.length], null, PINNED, 70, 70, config(true), LIMITS, null, new boolean[terrain.length]),
+            var result = TargetProfileSolver.applyProfileSolver(new TargetProfileSolver.Request(null, route, ignoredOld, terrain, new boolean[terrain.length], null, pinned, 70, 70, config(true), LIMITS, null, new boolean[terrain.length]),
                 null, null, null);
             assertArrayEquals(expected.get(), result.orElseThrow());
         }
@@ -479,6 +488,36 @@ class TargetProfileSolverTest {
         var locks = new LegacyTargetProfile.BoundaryLocks(true, false, false, true, true,
                 new int[]{80, 81, 81}, new int[]{80, 80}, 80, 80);
         assertArrayEquals(new boolean[]{true, true, true, false, false, true, true}, locks.pinnedMask(7));
+    }
+
+    @Test
+    void physicalCeilingIsRecordedAndReplaysTheSameLimitingStation(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        int[] terrain = new int[15], ceiling = new int[15];
+        Arrays.fill(terrain, 64);
+        Arrays.fill(ceiling, Integer.MAX_VALUE);
+        ceiling[7] = 60;
+        boolean[] fixed = new boolean[15];
+        fixed[0] = fixed[14] = true;
+        var centers = java.util.stream.IntStream.range(0, 15).mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+        var snapshots = new ArrayList<net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot>();
+        TargetProfileSolver.Solver repair = (heights, crossing, cut, fill, step, two, constraints) ->
+                TargetProfileRepair.solveForRoad(heights, crossing, cut, fill, step, two, constraints,
+                        new TargetProfileRepair.Options(null, null, false, null, crossing, null,
+                                ignored -> { throw new AssertionError("硬上界已与固定端点冲突，无须访问世界"); }, centers));
+        var request = new TargetProfileSolver.Request(null, centers, terrain, terrain, null, null, fixed,
+                64, 64, RoadGenerationConfig.from(new ModConfig()), LIMITS, null, new boolean[15], ceiling);
+        var rejected = assertThrows(ProfileConflict.Rejected.class,
+                () -> TargetProfileSolver.solve(request, null, ProfileDpSource::solve, repair, snapshots::add, null));
+        assertEquals(1, snapshots.size());
+        var snapshot = ProfileFailureFiles.read(ProfileFailureFiles.write(directory, snapshots.getFirst()));
+        assertArrayEquals(ceiling, snapshot.ceilingY());
+        assertTrue(snapshot.beforePhysicalSelection());
+        var replay = assertThrows(ProfileConflict.Rejected.class, () -> repair.solve(snapshot.terrain(),
+                snapshot.crossing(), snapshot.cut(), snapshot.fill(), snapshot.step(), snapshot.perTwo(), snapshot.constraints()));
+        assertEquals(rejected.conflict(), replay.conflict());
+        assertEquals(7, replay.conflict().limitingStation());
+        assertEquals(61, replay.conflict().reachableMaxY());
     }
 
 }

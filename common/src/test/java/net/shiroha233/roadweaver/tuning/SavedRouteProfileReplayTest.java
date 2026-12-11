@@ -8,6 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.Blocks;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import org.junit.jupiter.api.Test;
@@ -59,6 +60,69 @@ class SavedRouteProfileReplayTest {
                 "石头整砖夹具不能把整数台阶解释成已铺半砖");
         assertTrue(report.getAsJsonArray("stages").asList().stream()
                 .anyMatch(stage -> stage.getAsJsonObject().get("stage").getAsString().equals("finalized-unit-profile")));
+    }
+
+    @Test
+    void sparseLongEdgeIsUnitizedAndRegradedBeforeTheStrictEndpointRoadIsSaved() throws Exception {
+        String previousCap = System.getProperty(RoadConstants.GRADE_CAP_PROPERTY);
+        String previousSolver = System.getProperty("roadweaver.profileSolver");
+        System.setProperty(RoadConstants.GRADE_CAP_PROPERTY, "loose");
+        System.setProperty("roadweaver.profileSolver", "LEGACY");
+        try {
+            var original = List.of(new BlockPos(8, 64, 16), new BlockPos(28, 66, 16),
+                    new BlockPos(29, 67, 16));
+            assertEquals(1.6 / 7.0, SavedRouteProfileReplay.maxWindowGrade(original), 1e-9,
+                    "二十格长边接一格短边时，反向七格窗口跨越两段插值");
+
+            // 全路幅使用同一份旱地列高，保证实际求高能取得新增施工站的地形。
+            java.util.function.IntUnaryOperator terrainHeight = x -> x <= 28
+                    ? 64 + (int) Math.round(Math.max(0, x - 8) / 10.0) : 67;
+            Path terrain = directory.resolve("sparse-terrain.csv");
+            var csv = new StringBuilder("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
+            for (int z = 0; z <= 32; z++) {
+                for (int x = 0; x <= 48; x++) {
+                    int height = terrainHeight.applyAsInt(x);
+                    csv.append(x).append(',').append(z).append(',').append(height).append(',').append(height)
+                            .append(",false,0,minecraft:plains\n");
+                }
+            }
+            Files.writeString(terrain, csv);
+            Path path = directory.resolve("sparse-route.txt");
+            Files.writeString(path, "0 8 16 64\n0 28 16 66\n0 29 16 67\n");
+            Path output = directory.resolve("sparse-strict");
+            SavedRouteProfileReplay.main(new String[]{terrain.toString(), output.toString(),
+                    "--strict-endpoints", "8,64,16", "29,67,16", path.toString()});
+
+            var report = report(output);
+            assertEquals("offline-candidate-valid", report.get("result").getAsString(), report.toString());
+            assertTrue(report.get("endpointValid").getAsBoolean(), report.toString());
+            assertTrue(report.get("constructionHeightValid").getAsBoolean(), report.toString());
+            var road = SharedRouteObjectiveReplay.readRoad(output.resolve("sparse-route.nbt"));
+            var profile = new ArrayList<BlockPos>();
+            for (int station = 0; station < road.targetY().size(); station++) {
+                profile.add(road.roadSegmentList().get(station).middlePos().atY(road.targetY().get(station)));
+            }
+            assertEquals(original.getFirst(), profile.getFirst());
+            assertEquals(original.getLast(), profile.getLast());
+            assertTrue(profile.size() >= 22, "二十一格原路线须补齐单位施工站");
+            for (int station = 1; station < profile.size(); station++) {
+                var previous = profile.get(station - 1);
+                var current = profile.get(station);
+                double run = Math.hypot(current.getX() - previous.getX(), current.getZ() - previous.getZ());
+                assertTrue(run > 0 && run <= Math.sqrt(2.0) + 1e-9,
+                        "最终存档仍有空站或稀疏边，站号 " + station + "，水平距离 " + run);
+            }
+            assertTrue(profile.stream().anyMatch(point -> point.getY() != terrainHeight.applyAsInt(point.getX())),
+                    "坏窗口须经过真实修高，原始插值地形不能直接成为最终剖面");
+            assertTrue(SavedRouteProfileReplay.maxWindowGrade(profile) <= 1.0 / 7.0 + 1e-9,
+                    "从最终NBT重建的剖面必须满足任意七格窗口，实际 "
+                            + SavedRouteProfileReplay.maxWindowGrade(profile));
+        } finally {
+            if (previousCap == null) System.clearProperty(RoadConstants.GRADE_CAP_PROPERTY);
+            else System.setProperty(RoadConstants.GRADE_CAP_PROPERTY, previousCap);
+            if (previousSolver == null) System.clearProperty("roadweaver.profileSolver");
+            else System.setProperty("roadweaver.profileSolver", previousSolver);
+        }
     }
 
     @Test

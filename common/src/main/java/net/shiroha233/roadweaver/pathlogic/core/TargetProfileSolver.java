@@ -38,7 +38,15 @@ final class TargetProfileSolver {
     record Request(ServerLevel level, List<BlockPos> centers, int[] smoothed, int[] terrainY,
                    boolean[] isCrossing, boolean[] tunnelMask, boolean[] pinnedMask,
                    int startBoundary, int endBoundary, RoadGenerationConfig cfg,
-                   SurfaceGradeLimits gradeLimits, StructureConnection connection, boolean[] gradeCrossing) {
+                   SurfaceGradeLimits gradeLimits, StructureConnection connection, boolean[] gradeCrossing,
+                   int[] ceilingY) {
+        Request(ServerLevel level, List<BlockPos> centers, int[] smoothed, int[] terrainY,
+                boolean[] isCrossing, boolean[] tunnelMask, boolean[] pinnedMask,
+                int startBoundary, int endBoundary, RoadGenerationConfig cfg,
+                SurfaceGradeLimits gradeLimits, StructureConnection connection, boolean[] gradeCrossing) {
+            this(level, centers, smoothed, terrainY, isCrossing, tunnelMask, pinnedMask, startBoundary,
+                    endBoundary, cfg, gradeLimits, connection, gradeCrossing, null);
+        }
         Request(ServerLevel level, List<BlockPos> centers, int[] smoothed, int[] terrainY,
                 boolean[] isCrossing, boolean[] tunnelMask, boolean[] pinnedMask,
                 int startBoundary, int endBoundary, RoadGenerationConfig cfg,
@@ -59,6 +67,14 @@ final class TargetProfileSolver {
                         tunnelReference(request.centers(), heights.length, constraints)),
                 repair, request.level() == null ? null : snapshot -> ProfileFailureFiles.record(request.level(), snapshot),
                 shortDeckFloors);
+    }
+
+    /** 旧式世界处理完成后，固定端点、水位、覆土与长坡共同进入正式施工窗口。 */
+    static int[] closeLegacyProfile(Request request, Solver repair,
+            DeckFloorSampler deckSampler, int[] shortDeckFloors) {
+        var window = profileWindow(request, deckSampler, shortDeckFloors);
+        return repair(request, window, repair,
+                request.level() == null ? null : snapshot -> ProfileFailureFiles.record(request.level(), snapshot));
     }
 
     static int[] tunnelReference(List<BlockPos> centers, int size, ProfileDpSource.Constraints constraints) {
@@ -146,9 +162,16 @@ final class TargetProfileSolver {
                     n, maxCut, maxFill, perTwo, countPinned(constraints.pinnedStations()), countDeckFloors(deckFloor),
                     connection == null ? "?" : connection.from(), connection == null ? "?" : connection.to());
         }
+        return Optional.of(repair(request, window, repair, rejected));
+    }
+
+    /** 优化回落和末次旧式投影共用拒绝见证及诊断交付。 */
+    private static int[] repair(Request request, ProfileWindow window, Solver repair,
+            java.util.function.Consumer<ProfileFailureSnapshot> rejected) {
         Optional<int[]> repaired;
         try {
-            repaired = repair.solve(terrainY, isCrossing, maxCut, maxFill, maxStep, perTwo, constraints);
+            repaired = repair.solve(request.terrainY(), request.isCrossing(), window.cut(), window.fill(),
+                    window.step(), window.two(), window.constraints());
         } catch (RuntimeException failure) {
             var witness = TargetProfileRepair.failureWitness(failure);
             if (witness != null) recordFailure(request, window, witness, rejected);
@@ -157,9 +180,9 @@ final class TargetProfileSolver {
         if (repaired.isEmpty()) {
             recordFailure(request, window,
                     new ProfileFailureSnapshot.Conflict("NO_FEASIBLE_PROFILE", -1, -1, 0, 0), rejected);
-            throw new IllegalArgumentException("纵断面在桥面锁高、已选隧道和施工预算下仍无解，拒绝发布，stations=" + n);
+            throw new IllegalArgumentException("纵断面在桥面锁高、已选隧道和施工预算下仍无解，拒绝发布，stations=" + request.terrainY().length);
         }
-        return repaired;
+        return repaired.get();
     }
 
     /** 求解、修复和失败快照共用本轮固定高度、覆土、水位与挖填坡限。 */
@@ -224,7 +247,8 @@ final class TargetProfileSolver {
         var gradeWindow = request.gradeCrossing() == null ? null
                 : ProfileGradeWindow.from(centers, request.gradeCrossing(), deckFloor, GradeCap.current());
         var constraints = RoadProfileRecovery.retainHeightConstraints(centers,
-                new ProfileDpSource.Constraints(pin, tunnelMask, minCover, deckFloor, fixed, gradeWindow), maxStep, perTwo);
+                new ProfileDpSource.Constraints(pin, tunnelMask, minCover, deckFloor, fixed, gradeWindow,
+                        request.ceilingY()), maxStep, perTwo);
         int maxCut = Math.max(0, gradeLimits.plainCut());
         int maxFill = Math.max(0, gradeLimits.plainFill());
         return new ProfileWindow(constraints, maxCut, maxFill, maxStep, perTwo);
@@ -250,7 +274,7 @@ final class TargetProfileSolver {
                     crossing == null ? new boolean[terrain.length] : crossing, constraints.pin(), constraints.pinnedStations(),
                     constraints.mustBeCovered() == null ? new boolean[terrain.length] : constraints.mustBeCovered(),
                     constraints.minCover(), constraints.deckFloor(), window.cut(), window.fill(), window.step(), window.two(),
-                    conflict, constraints.gradeWindow()));
+                    conflict, constraints.gradeWindow(), constraints.ceilingY()));
         } catch (RuntimeException diagnosticFailure) {
             TaskFailures.rethrowIfCancelledOrFatal(diagnosticFailure);
             // 目录解析、序列化和测试端口的异常均按诊断失败记录，继续抛出原始施工拒绝。

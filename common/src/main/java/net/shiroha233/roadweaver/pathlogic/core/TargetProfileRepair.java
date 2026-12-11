@@ -51,7 +51,14 @@ final class TargetProfileRepair {
     /** 本次求解的可选策略整体传递，避免重载隐式修改隧道与接坡默认值。 */
     record Options(LongConsumer windowTiming, LongConsumer dpTiming, boolean allowSteepApproach,
                    boolean[] plannedWholeStepPairs, boolean[] gradeCrossing, Supplier<int[]> fixedCorridor,
-                   Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {}
+                   Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers, int[] preferredProfile) {
+        Options(LongConsumer windowTiming, LongConsumer dpTiming, boolean allowSteepApproach,
+                boolean[] plannedWholeStepPairs, boolean[] gradeCrossing, Supplier<int[]> fixedCorridor,
+                Function<List<Integer>, boolean[]> tunnels, List<BlockPos> centers) {
+            this(windowTiming, dpTiming, allowSteepApproach, plannedWholeStepPairs, gradeCrossing,
+                    fixedCorridor, tunnels, centers, null);
+        }
+    }
 
     static Optional<int[]> solveForRoad(int[] terrain, boolean[] crossing, int cut, int fill, int step, int two,
             ProfileDpSource.Constraints constraints, Options options) {
@@ -68,6 +75,7 @@ final class TargetProfileRepair {
         try {
             Function<List<Integer>, boolean[]> physicalTunnels = preview -> {
                 var selected = tunnels.apply(preview).clone();
+                net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
                 if (gradeCrossing != null) {
                     for (int i = 0; i < selected.length; i++) {
                         if (gradeCrossing[i]) selected[i] = false;
@@ -80,6 +88,11 @@ final class TargetProfileRepair {
             boolean[] plannedPairs = step == 1 && two == 1
                     ? plannedWholeStepPairs(allowSteepApproach ? plannedWholeStepPairs : null,
                             gradeCrossing, constraints, retainedPairs) : null;
+            // 末次旧式剖面直接投影到同一施工窗口，沿用候选偏好且省去再次分配DP代价矩阵。
+            Supplier<Optional<int[]>> solve = () -> options.preferredProfile() == null
+                    ? window.solveWithFixedCorridor(physicalTunnels, dpTiming, plannedPairs, fixedCorridor)
+                    : window.solve(physicalTunnels, conflict -> { throw new ProfileConflict.Rejected(conflict); },
+                            null, plannedPairs, options.preferredProfile(), false);
             if (plannedPairs != null || hasPlannedGrade) {
                 // 新高山候选与已定稿旧路一样，按明确标记的三站范围重算，不能把整路普通坡一起放宽。
                 int permitted = 0;
@@ -90,16 +103,16 @@ final class TargetProfileRepair {
                 }
                 if (hasPlannedGrade) LOGGER.info("【高山候选按定稿标记重算】 [ROAD-STEEP-PLANNED] stations={} allowedPairs={}",
                         terrain.length, permitted);
-                return window.solveWithFixedCorridor(physicalTunnels, dpTiming, plannedPairs, fixedCorridor);
+                return solve.get();
             }
             if (allowSteepApproach && step == 1 && two == 1) {
                 try {
-                    return window.solveWithFixedCorridor(physicalTunnels, dpTiming, plannedPairs, fixedCorridor);
+                    return solve.get();
                 } catch (ProfileConflict.Rejected failure) {
-                    return window.solveSteepApproach(gradeCrossing, physicalTunnels, failure);
+                    return window.solveSteepApproach(gradeCrossing, physicalTunnels, failure, options.preferredProfile());
                 }
             }
-            return window.solveWithFixedCorridor(physicalTunnels, dpTiming, plannedPairs, fixedCorridor);
+            return solve.get();
         } finally {
             // 早退和冲突也占用纵断面预算，仍需计入总窗口。
             if (windowTiming != null) windowTiming.accept(System.nanoTime() - started);
@@ -171,7 +184,8 @@ final class TargetProfileRepair {
         }
 
         private Optional<int[]> solveSteepApproach(boolean[] gradeCrossing,
-                Function<List<Integer>, boolean[]> tunnels, ProfileConflict.Rejected failure) {
+                Function<List<Integer>, boolean[]> tunnels, ProfileConflict.Rejected failure,
+                int[] seed) {
             var conflict = failure.conflict();
             int entry = conflict.station(), limiter = conflict.limitingStation();
             if (conflict.reason() != ProfileConflict.Reason.LOCKED_HEIGHT
@@ -195,7 +209,7 @@ final class TargetProfileRepair {
             if (eligible == 0) throw failure;
             var rejected = new ProfileConflict[1];
             var result = new RepairWindow(terrain, crossing, cut, fill, 1, 1, constraints, centers).solve(tunnels,
-                    reason -> rejected[0] = reason, null, wholeStepPairs, null);
+                    reason -> rejected[0] = reason, null, wholeStepPairs, seed, seed == null);
             LOGGER.info("【高山整格接坡试算】 [ROAD-STEEP-APPROACH] entry={} fromStation={} toStation={} missingY={} allowedPairs={} result={} conflict={}",
                     centers == null ? entry : centers.get(entry), first, last,
                     conflict.requiredMinY() - conflict.reachableMaxY(), eligible,
@@ -207,7 +221,12 @@ final class TargetProfileRepair {
         /** 先证明施工窗口可行，再优化土方，沿用同一地形、固定高度和坡限。 */
         private Optional<int[]> solve(Function<List<Integer>, boolean[]> tunnels, Consumer<ProfileConflict> rejected,
                 LongConsumer dpTiming, boolean[] wholeStepPairs, int[] seed) {
-            if (rejectCoveredPin(terrain, constraints, rejected)) return Optional.empty();
+            return solve(tunnels, rejected, dpTiming, wholeStepPairs, seed, true);
+        }
+
+        private Optional<int[]> solve(Function<List<Integer>, boolean[]> tunnels, Consumer<ProfileConflict> rejected,
+                LongConsumer dpTiming, boolean[] wholeStepPairs, int[] seed, boolean optimize) {
+            if (rejectPinnedRoof(terrain, constraints, rejected)) return Optional.empty();
             if (constraints.deckFloor() != null) {
                 for (int i = 0; i < terrain.length; i++) {
                     if (constraints.pinned(i) && constraints.pin()[i] < constraints.deckFloor()[i]) {
@@ -245,11 +264,12 @@ final class TargetProfileRepair {
                         || excavation[i] && (long) terrain[i] - tunnelPreview[i] >= constraints.minCover();
             }
             var adjusted = new ProfileDpSource.Constraints(constraints.pin(), covered, constraints.minCover(),
-                    constraints.deckFloor(), constraints.pinnedStations(), constraints.gradeWindow());
-            if (rejectCoveredPin(terrain, adjusted, rejected)) return Optional.empty();
+                    constraints.deckFloor(), constraints.pinnedStations(), constraints.gradeWindow(), constraints.ceilingY());
+            if (rejectPinnedRoof(terrain, adjusted, rejected)) return Optional.empty();
             var prepared = ProfileDpSource.prepareBounds(terrain, crossing, cut, fill, step, two, adjusted);
             var lower = prepared.lo().clone();
             var upper = prepared.hi();
+            if (!optimize) preview = slopes.upperEnvelope(upper);
             int floor = Math.min(Arrays.stream(lower).min().orElseThrow(), Arrays.stream(preview).min().orElseThrow());
             if (seed != null) {
                 for (int i = 0; i < terrain.length; i++) {
@@ -271,7 +291,7 @@ final class TargetProfileRepair {
                                 i, terrain[i], preview[i], RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH);
                         int allowedCut = cut == 0 ? 0 : RoadConstructionSafety.MAX_LOCAL_CENTER_CUT_DEPTH;
                         rejected.accept(conflictAt(ProfileConflict.Reason.CUT_BUDGET, i, terrain[i] - allowedCut,
-                                initial.hi(), preview[i], slopes));
+                                upper, preview[i], slopes));
                         return Optional.empty();
                     }
                     lower[i] = preview[i];
@@ -294,7 +314,7 @@ final class TargetProfileRepair {
                 return Optional.empty();
             }
             // 局部坡限已经在上下界投影中逐站验证。统一坡限的优化器无法表示这份窗口。
-            if (wholeStepPairs != null) return feasible;
+            if (wholeStepPairs != null || !optimize) return feasible;
             var problem = new ProfileDpSolver.Problem(lower, upper,
                     CostModel.fromTerrain(reference, lower, upper, CostModel.Settings.defaults(),
                             seed == null ? adjusted : null,
@@ -315,9 +335,15 @@ final class TargetProfileRepair {
         }
     }
 
-    private static boolean rejectCoveredPin(int[] terrain, ProfileDpSource.Constraints constraints,
+    private static boolean rejectPinnedRoof(int[] terrain, ProfileDpSource.Constraints constraints,
                                             Consumer<ProfileConflict> rejected) {
+        int[] ceiling = constraints.ceilingY();
         for (int i = 0; i < terrain.length; i++) {
+            if (constraints.pinned(i) && ceiling != null && constraints.pin()[i] > ceiling[i]) {
+                rejected.accept(new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT,
+                        i, i, constraints.pin()[i], ceiling[i]));
+                return true;
+            }
             if (!constraints.pinned(i) || !constraints.covered(i)) continue;
             int limit = terrain[i] - constraints.minCover();
             if (constraints.pin()[i] <= limit) continue;

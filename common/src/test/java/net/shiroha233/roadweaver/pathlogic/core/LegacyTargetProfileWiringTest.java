@@ -131,15 +131,21 @@ class LegacyTargetProfileWiringTest {
                     assertEquals(List.of("spans", "segments", "level", "cache", "footprintSamples"),
                             conversion.getArguments().stream().map(Object::toString).toList());
                     var returned = assertInstanceOf(ReturnTree.class, statements.getLast());
+                    assertEquals("undersea", returned.getExpression().toString());
+                    var result = assertInstanceOf(VariableTree.class, statements.get(statements.size() - 2));
+                    assertEquals("undersea", result.getName().toString());
                     // 沿直接调用链向内检查，禁止条件表达式或只在不可达分支出现真正的世界操作。
-                    ExpressionTree expression = returned.getExpression();
+                    ExpressionTree expression = result.getInitializer();
                     while (expression instanceof MethodInvocationTree invocation
                             && invocation.getMethodSelect() instanceof MemberSelectTree selected
                             && selected.getExpression() instanceof MethodInvocationTree inner) expression = inner;
                     var applied = assertInstanceOf(MethodInvocationTree.class, expression);
                     assertEquals("UnderseaTunnelPlanner.applyUnderseaTunnelProfile", applied.getMethodSelect().toString());
                     assertEquals(List.of("RoadSpanProfileOps.toIntegerList(profile)", "spans", "segments", "level", "cache", "footprintSamples", "cfg.tunnelClearHeight()"),
-                            applied.getArguments().stream().map(Object::toString).toList());
+                            applied.getArguments().subList(0, 7).stream().map(Object::toString).toList());
+                    var capture = assertInstanceOf(LambdaExpressionTree.class, applied.getArguments().getLast());
+                    assertEquals("tunnelCeilings[station] = Math.min(tunnelCeilings[station], maximumY)",
+                            capture.getBody().toString(), "海床上界须作为独立硬约束交付末次修坡");
                 }
                 var names = new ArrayList<String>();
                 new TreeScanner<Void, Void>() {

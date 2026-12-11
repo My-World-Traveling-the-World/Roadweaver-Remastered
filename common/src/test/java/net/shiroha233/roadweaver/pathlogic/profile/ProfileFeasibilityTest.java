@@ -158,7 +158,7 @@ class ProfileFeasibilityTest {
             var upper = lower.clone();
             for (int i = 0; i < upper.length; i++) upper[i] += random.nextInt(3);
             var preferred = random.ints(6, -3, 6).toArray();
-            boolean expected = enumerate(lower, upper, new int[6], 0, window.endStations(), window.maxRises());
+            boolean expected = enumerate(lower, upper, new int[6], 0, window);
             var limits = new ProfileSlopeLimits(6, 1, 1, null, window);
             var actual = limits.project(preferred, lower, upper);
             assertEquals(expected, actual.isPresent(), "穷举可行性对拍 trial=" + trial);
@@ -171,8 +171,9 @@ class ProfileFeasibilityTest {
         assertTrue(feasible > 20 && infeasible > 20);
     }
 
-    private static boolean enumerate(int[] lower, int[] upper, int[] profile, int station, int[] ends, int[] rises) {
+    private static boolean enumerate(int[] lower, int[] upper, int[] profile, int station, ProfileGradeWindow window) {
         if (station == profile.length) return true;
+        int[] ends = window.endStations(), rises = window.maxRises();
         for (int height = lower[station]; height <= upper[station]; height++) {
             if (station > 0 && Math.abs(height - profile[station - 1]) > 1
                     || station > 1 && Math.abs(height - profile[station - 2]) > 1) continue;
@@ -180,9 +181,12 @@ class ProfileFeasibilityTest {
             for (int i = 0; i < station; i++) {
                 if (ends[i] == station && Math.abs(height - profile[i]) > rises[i]) valid = false;
             }
+            for (var edge : window.extraEdges()) {
+                if (edge.end() == station && Math.abs(height - profile[edge.start()]) > edge.rise()) valid = false;
+            }
             if (!valid) continue;
             profile[station] = height;
-            if (enumerate(lower, upper, profile, station + 1, ends, rises)) return true;
+            if (enumerate(lower, upper, profile, station + 1, window)) return true;
         }
         return false;
     }
@@ -221,5 +225,77 @@ class ProfileFeasibilityTest {
         assertArrayEquals(ground, limits.project(ground, ground, ground).orElseThrow());
         for (int i = 21; i < ground.length; i++) ground[i] += Math.min(3, i - 20);
         assertTrue(limits.project(ground, ground, ground).isEmpty(), "前段许可不能放开后段普通长坡");
+    }
+
+    @Test void variableAdjacentLimitsAndExtraWindowsMatchIndependentShortestPaths() {
+        var random = new Random(75221);
+        for (int trial = 0; trial < 200; trial++) {
+            int n = 2 + random.nextInt(14);
+            int[] adjacent = random.ints(n, 0, 15).toArray();
+            int[] upper = random.ints(n, -30, 50).toArray();
+            int[] ends = new int[n], rises = new int[n];
+            java.util.Arrays.fill(ends, -1);
+            var extra = new java.util.ArrayList<ProfileGradeWindow.Edge>();
+            int[][] distance = new int[n][n];
+            for (int i = 0; i < n; i++) {
+                java.util.Arrays.fill(distance[i], 10000);
+                distance[i][i] = 0;
+                if (i > 0) distance[i][i - 1] = distance[i - 1][i] = adjacent[i];
+            }
+            for (int start = 0; start + 1 < n; start++) {
+                int end = start + 1 + random.nextInt(n - start - 1), rise = random.nextInt(6);
+                extra.add(new ProfileGradeWindow.Edge(start, end, rise));
+                distance[start][end] = distance[end][start] = Math.min(distance[start][end], rise);
+            }
+            for (int k = 0; k < n; k++) for (int i = 0; i < n; i++) for (int j = 0; j < n; j++)
+                distance[i][j] = Math.min(distance[i][j], distance[i][k] + distance[k][j]);
+            int[] expected = upper.clone();
+            for (int i = 0; i < n; i++) for (int j = 0; j < n; j++)
+                expected[i] = Math.min(expected[i], upper[j] + distance[i][j]);
+            var limits = new ProfileSlopeLimits(adjacent, new ProfileGradeWindow(ends, rises, extra));
+            assertArrayEquals(expected, limits.upperEnvelope(upper), "可变边长对拍 trial=" + trial);
+        }
+    }
+
+    @Test void extraWindowsHonorWaterFloorsWholeStepPermissionsAndImmutableInputs() {
+        var centers = java.util.stream.IntStream.range(0, 22)
+                .mapToObj(i -> new net.minecraft.core.BlockPos(i * 2, 64, 0)).toList();
+        var crossing = new boolean[centers.size()];
+        crossing[5] = crossing[6] = true;
+        int[] floor = new int[centers.size()];
+        java.util.Arrays.fill(floor, Integer.MIN_VALUE);
+        floor[14] = -30;
+        var waterWindow = ProfileGradeWindow.from(centers, crossing, floor,
+                net.shiroha233.roadweaver.core.constants.GradeCap.Mode.LOOSE);
+        assertFalse(waterWindow.extraEdges().isEmpty());
+        for (var edge : waterWindow.extraEdges()) for (int i = edge.start(); i <= edge.end(); i++) {
+            assertFalse(crossing[i]);
+            assertEquals(Integer.MIN_VALUE, floor[i], "海底地板与跨越一样截断附加窗口");
+        }
+        int[] ends = {-1, -1, -1, -1, -1, -1, -1};
+        int[] rises = new int[ends.length];
+        var extra = new java.util.ArrayList<ProfileGradeWindow.Edge>();
+        extra.add(new ProfileGradeWindow.Edge(0, 4, 1));
+        var window = new ProfileGradeWindow(ends, rises, extra);
+        extra.clear();
+        assertEquals(1, window.extraEdges().size());
+        assertThrows(UnsupportedOperationException.class, () -> window.extraEdges().clear());
+        int[] source = {0, 0, 1, 1, 2, 2, 2};
+        assertEquals(1, new ProfileSlopeLimits(source.length, 1, 1, null, window).upperEnvelope(source)[4]);
+        boolean[] whole = {false, true, false, false, false};
+        assertArrayEquals(source, new ProfileSlopeLimits(source.length, 1, 1, whole, window).upperEnvelope(source),
+                "明确整格许可同样豁免相交的附加长坡边");
+        assertTrue(new ProfileGradeWindow(ends, rises).extraEdges().isEmpty());
+        assertTrue(new ProfileGradeWindow(ends, rises, null).extraEdges().isEmpty());
+    }
+
+    @Test void sparseLongEdgesKeepTheirActualDistanceAllowance() {
+        var mode = net.shiroha233.roadweaver.core.constants.GradeCap.Mode.LOOSE;
+        var window = ProfileGradeWindow.fromDistances(new double[]{0, 100, 200}, null, null, mode);
+        assertArrayEquals(new int[]{1, 2, -1}, window.endStations());
+        assertArrayEquals(new int[]{14, 14, 0}, window.maxRises());
+        assertTrue(window.extraEdges().isEmpty(), "百格稀疏边不能被施工单位站的括点约束压成一格");
+        int[] source = {0, 10, 20};
+        assertArrayEquals(source, new ProfileSlopeLimits(new int[]{0, 14, 14}, window).upperEnvelope(source));
     }
 }

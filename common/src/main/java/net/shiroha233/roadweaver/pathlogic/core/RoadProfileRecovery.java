@@ -324,7 +324,8 @@ final class RoadProfileRecovery {
             fixed[i] = true;
         }
         return new ProfileDpSource.Constraints(pin,
-                constraints.mustBeCovered(), constraints.minCover(), constraints.deckFloor(), fixed, constraints.gradeWindow());
+                constraints.mustBeCovered(), constraints.minCover(), constraints.deckFloor(), fixed, constraints.gradeWindow(),
+                constraints.ceilingY());
     }
 
     static void recordFootprintFailure(BiConsumer<Profile, ProfileConflict> output,
