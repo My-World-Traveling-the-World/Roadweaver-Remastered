@@ -38,29 +38,61 @@ final class JunctionBatchCoordinator {
         if (roads.size() < 2 && access == null) {
             return new MergeBatchResult(List.copyOf(roads), Set.of());
         }
-        List<RoadData> current = new ArrayList<>();
-        for (RoadData road : roads) {
-            if (road != null && road.roadSegmentList() != null && road.roadSegmentList().size() >= 5) {
-                current.add(road);
+        return new NetworkBatch(access, roads).run();
+    }
+
+    /** 单批状态由此上下文持有，按选主、精修、终验和改线顺序推进。 */
+    private static final class NetworkBatch {
+        private final BatchAccess access;
+        private final List<RoadData> current;
+        private final List<RoadData> persisted;
+        private final BatchRefinement refinement;
+        private final Set<Long> refinedRoadFingerprints;
+        private final List<NetworkJunctionDependencies.Dependency> dependencies;
+        private final List<CompletableFuture<MergeResult>> futures;
+        private final long mergeStartedAt;
+        private long donorSelectMs;
+        private long refineMs;
+        private long commitStartedAt;
+        private int mergedCount;
+        private int braidSkipAbsorbed;
+        private boolean[] mergedIndices;
+
+        private NetworkBatch(BatchAccess access, List<RoadData> roads) {
+            this.access = access;
+            this.current = new ArrayList<>();
+            for (RoadData road : roads) {
+                if (road != null && road.roadSegmentList() != null && road.roadSegmentList().size() >= 5) {
+                    current.add(road);
+                }
             }
+            this.persisted = access == null ? List.of()
+                    : ExistingRoadJunctionService.loadNearbyPersisted(access, current);
+            this.refinement = access == null ? null : access.openRefinement();
+            SamplingTelemetry.setConstructionChunkPlan(
+                    Math.max(1, current.size()), "merging_final_network");
+            this.refinedRoadFingerprints = new HashSet<>();
+            this.dependencies = new ArrayList<>();
+            this.mergeStartedAt = System.nanoTime();
+            this.futures = new ArrayList<>();
         }
-        List<RoadData> persisted = access == null ? List.of() : ExistingRoadJunctionService.loadNearbyPersisted(access, current);
-        BatchRefinement refinement = access == null ? null : access.openRefinement();
-        SamplingTelemetry.setConstructionChunkPlan(
-                Math.max(1, current.size()), "merging_final_network");
-        Set<Long> refinedRoadFingerprints = new HashSet<>();
-        var dependencies = new ArrayList<NetworkJunctionDependencies.Dependency>();
-        long mergeStartedAt = System.nanoTime();
-        int mergedCount = 0;
-        List<CompletableFuture<MergeResult>> futures = new ArrayList<>();
-        try {
-            // 改道的顺序改成「**先让它合并，合并不成的才改道**」。
-            //
-            // 0.9.018 把预检放在贪心选主之前 —— 那是反的：改道先把「能合并」的前提
-            // 拆掉了（本来可以并到走廊上的路被推远），于是能合并的机会被自己损失掉。
-            // 现在先跑完单向贪心选主，只对**没被合并**的路做并排重叠预检与改道。
-            // 选主依赖原列表顺序，必须逐路更新；本阶段只处理已生成数据，不触发世界采样。
-            // 主路列表随批次增长，避免每条路重新拼接存档道路和此前结果。
+
+        private MergeBatchResult run() {
+            try {
+                List<MergeWork> work = selectMerges();
+                List<MergeResult> results = refineCandidates(work);
+                commitStartedAt = System.nanoTime();
+                commitResults(results);
+                BraidPrecheck braid = resolveOverlaps();
+                recordConstructionProgress();
+                recordBatchSummary(braid);
+            } finally {
+                closeRefinement();
+            }
+            return new MergeBatchResult(List.copyOf(current), refinedRoadFingerprints, List.copyOf(dependencies));
+        }
+
+        private List<MergeWork> selectMerges() {
             List<MergeWork> work = new ArrayList<>();
             List<RoadData> owners = new ArrayList<>(persisted.size() + current.size());
             owners.addAll(persisted);
@@ -74,110 +106,126 @@ final class JunctionBatchCoordinator {
                     work.add(new MergeWork(secondaryIndex, secondary, selection));
                 }
             }
-            long donorSelectMs = elapsedMs(mergeStartedAt);
+            donorSelectMs = elapsedMs(mergeStartedAt);
             mergedCount = work.size();
+            return work;
+        }
 
-            // 选主快照固定后，精修任务才相互独立；每条路的采样生命周期由端口独立管理。
+        private List<MergeResult> refineCandidates(List<MergeWork> work) {
             long refineStartedAt = System.nanoTime();
-            for (MergeWork item : work) {
-                futures.add(refinement.refine(item));
-            }
+            // 提交全部精修后按原候选顺序等待，保持选主快照与结果归属。
+            for (MergeWork item : work) futures.add(refinement.refine(item));
             List<MergeResult> results = new ArrayList<>(futures.size());
             for (int i = 0; i < futures.size(); i++) {
-                MergeWork item = work.get(i);
-                try {
-                    // 改为有界等待。
-                    //
-                    // 这里的子任务提交到 TaskRole.POSTPROCESS，而 POSTPROCESS 在
-                    // executorFor() 里落到 `default -> sharedExecutor()` ——
-                    // 与等待方**同一个池**。目前调用点只有 InitialGenManager
-                    // （开局期，暂停闸对所有 role 豁免）所以还没出事，
-                    // 但这是一条"一旦有人在运行期复用就自锁"的脆弱路径。
-                    //
-                    // 加超时把这个隐患彻底堵死：超时按既有语义「保留原 candidate」
-                    // （下面的 catch 分支已经是这么做的），不会引入新行为。
-                    results.add(futures.get(i).get(
-                            ExistingRoadJunctionService.junctionRefineTimeoutMs(), java.util.concurrent.TimeUnit.MILLISECONDS));
-                } catch (java.util.concurrent.TimeoutException timedOut) {
-                    ExistingRoadJunctionService.LOGGER.warn("RoadWeaver merged interface check 超时（{}ms）index={} owners={} -> {}; retaining original",
-                            ExistingRoadJunctionService.junctionRefineTimeoutMs(), item.index(),
-                            item.secondary().ownerA2dKey(), item.secondary().ownerB2dKey());
-                    futures.get(i).cancel(true);
-                    results.add(new MergeResult(item.index(), item.secondary(), item.secondary(), item.selection().donor()));
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new CancellationException("道路合并等待被中断");
-                } catch (ExecutionException failure) {
-                    Throwable cause = failure.getCause();
-                    while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
-                    if (cause instanceof CancellationException cancelled) throw cancelled;
-                    if (cause instanceof Error fatal) throw fatal;
-                    ExistingRoadJunctionService.LOGGER.warn("【并行道路合并接口校验失败，保留原路】 " + "RoadWeaver parallel merged interface check failed index={} owners={} -> {}; retaining original",
-                            item.index(), item.secondary().ownerA2dKey(), item.secondary().ownerB2dKey(), cause);
-                    results.add(new MergeResult(item.index(), item.secondary(), item.secondary(), item.selection().donor()));
-                }
+                results.add(awaitCandidate(work.get(i), futures.get(i)));
             }
-            long refineMs = elapsedMs(refineStartedAt);
-            long commitStartedAt = System.nanoTime();
-            boolean[] mergedIndices = new boolean[current.size()];
-            int braidSkipAbsorbed = 0;
+            refineMs = elapsedMs(refineStartedAt);
+            return results;
+        }
+
+        private MergeResult awaitCandidate(MergeWork item, CompletableFuture<MergeResult> future) {
+            try {
+                return future.get(ExistingRoadJunctionService.junctionRefineTimeoutMs(),
+                        java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.TimeoutException timedOut) {
+                ExistingRoadJunctionService.LOGGER.warn("RoadWeaver merged interface check 超时（{}ms）index={} owners={} -> {}; retaining original",
+                        ExistingRoadJunctionService.junctionRefineTimeoutMs(), item.index(),
+                        item.secondary().ownerA2dKey(), item.secondary().ownerB2dKey());
+                future.cancel(true);
+                return originalResult(item);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new CancellationException("道路合并等待被中断");
+            } catch (ExecutionException failure) {
+                Throwable cause = failure.getCause();
+                while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
+                if (cause instanceof CancellationException cancelled) throw cancelled;
+                if (cause instanceof Error fatal) throw fatal;
+                ExistingRoadJunctionService.LOGGER.warn("【并行道路合并接口校验失败，保留原路】 " + "RoadWeaver parallel merged interface check failed index={} owners={} -> {}; retaining original",
+                        item.index(), item.secondary().ownerA2dKey(), item.secondary().ownerB2dKey(), cause);
+                return originalResult(item);
+            }
+        }
+
+        private MergeResult originalResult(MergeWork item) {
+            return new MergeResult(item.index(), item.secondary(), item.secondary(), item.selection().donor());
+        }
+
+        private void commitResults(List<MergeResult> results) {
+            mergedIndices = new boolean[current.size()];
             results.sort(Comparator.comparingInt(MergeResult::index));
             for (MergeResult result : results) {
-                RoadData best = result.candidate();
-                RoadData secondary = result.secondary();
-                // 精修没有新产物时直接恢复已生成原稿，不能因重验原稿失败再拖垮批次。
-                if (best == secondary) {
-                    current.set(result.index(), secondary);
-                    continue;
-                }
-                best = RoadDataValidator.repairFinalHeightSteps(best);
-                RoadDataValidator.ValidationResult dataValidation = RoadDataValidator.validateFinalRoad(best);
-                FinalRoadStructureValidator.ValidationResult structureValidation = dataValidation.valid()
-                        ? refinement.validate(best)
-                        : null;
-                if (!dataValidation.valid() || structureValidation == null || !structureValidation.safe()) {
-                    RoadData fallback = secondary;
-                    // 有些结构拒绝只有原因、没有碰撞坐标；记录两者才能分辨是哪一道守卫拒绝。
-                    ExistingRoadJunctionService.LOGGER.warn("【内存路口不安全，撤销本次改写】 " + "RoadWeaver discarded unsafe in-memory junction owners={} -> {} dataReason={} "
-                                    + "structureReason={} collision={} fallback={}",
-                            fallback.ownerA2dKey(), fallback.ownerB2dKey(), dataValidation.reason(),
-                            structureValidation == null ? null : structureValidation.reason(),
-                            structureValidation == null ? null : structureValidation.collision(),
-                            "original");
-                    best = fallback;
-                } else if (result.donor() != null) {
-                    for (int j = 0; j < result.index(); j++) {
-                        RoadData donor = current.get(j);
-                        if (!NetworkJunctionDependencies.sameRoad(donor, result.donor())) continue;
-                        RoadData lowered = JunctionConnector.lowerPrimaryTunnelGradeAtJunction(donor, best);
-                        if (lowered != donor) {
-                            if (RoadDataValidator.validateFinalRoad(lowered).valid() && refinement.validate(lowered).safe())
-                                current.set(j, lowered);
-                            else best = secondary;
-                        }
-                        break;
-                    }
-                }
-                if (best != secondary) {
-                    mergedIndices[result.index()] = true;
-                    braidSkipAbsorbed++;
-                    refinedRoadFingerprints.add(RoadShardStorage.computeFingerprint(best));
-                    if (result.donor() != null) dependencies.add(
-                            new NetworkJunctionDependencies.Dependency(secondary, result.donor()));
-                }
-                current.set(result.index(), best);
+                if (commitCandidate(result) == result.secondary()) continue;
+                mergedIndices[result.index()] = true;
+                braidSkipAbsorbed++;
             }
-            // 实际通过精修和终验的合并路保留共用走廊，回退原路仍参加并排改线。
-            BraidPrecheck braid = access == null ? BraidPrecheck.none() : access.resolveOverlaps(current, persisted, mergedIndices);
+        }
+
+        private RoadData commitCandidate(MergeResult result) {
+            RoadData secondary = result.secondary();
+            RoadData best = result.candidate();
+            if (best == secondary) {
+                // 精修没有新产物时保留原稿，不对原稿重做世界结构校验。
+                current.set(result.index(), secondary);
+                return secondary;
+            }
+
+            best = RoadDataValidator.repairFinalHeightSteps(best);
+            RoadDataValidator.ValidationResult dataValidation = RoadDataValidator.validateFinalRoad(best);
+            FinalRoadStructureValidator.ValidationResult structureValidation = dataValidation.valid()
+                    ? refinement.validate(best)
+                    : null;
+            if (!dataValidation.valid() || structureValidation == null || !structureValidation.safe()) {
+                ExistingRoadJunctionService.LOGGER.warn("【内存路口不安全，撤销本次改写】 " + "RoadWeaver discarded unsafe in-memory junction owners={} -> {} dataReason={} "
+                                + "structureReason={} collision={} fallback={}",
+                        secondary.ownerA2dKey(), secondary.ownerB2dKey(), dataValidation.reason(),
+                        structureValidation == null ? null : structureValidation.reason(),
+                        structureValidation == null ? null : structureValidation.collision(),
+                        "original");
+                best = secondary;
+            } else if (result.donor() != null) {
+                for (int j = 0; j < result.index(); j++) {
+                    RoadData donor = current.get(j);
+                    if (!NetworkJunctionDependencies.sameRoad(donor, result.donor())) continue;
+                    RoadData lowered = JunctionConnector.lowerPrimaryTunnelGradeAtJunction(donor, best);
+                    if (lowered != donor) {
+                        if (RoadDataValidator.validateFinalRoad(lowered).valid()
+                                && refinement.validate(lowered).safe()) {
+                            current.set(j, lowered);
+                        } else {
+                            best = secondary;
+                        }
+                    }
+                    break;
+                }
+            }
+
+            if (best != secondary) {
+                refinedRoadFingerprints.add(RoadShardStorage.computeFingerprint(best));
+                if (result.donor() != null) dependencies.add(
+                        new NetworkJunctionDependencies.Dependency(secondary, result.donor()));
+            }
+            current.set(result.index(), best);
+            return best;
+        }
+
+        private BraidPrecheck resolveOverlaps() {
+            BraidPrecheck braid = access == null ? BraidPrecheck.none()
+                    : access.resolveOverlaps(current, persisted, mergedIndices);
             NetworkJunctionDependencies.restoreIndependentRoads(current, dependencies, original -> {
                 refinedRoadFingerprints.clear();
                 return original;
             }, donor -> persisted.stream().filter(saved -> saved.equals(donor)).findFirst().orElse(null));
+            return braid;
+        }
 
+        private void recordConstructionProgress() {
             for (int secondaryIndex = 0; secondaryIndex < current.size(); secondaryIndex++) {
                 SamplingTelemetry.recordConstructionChunksDone(secondaryIndex + 1);
             }
-            // 串完构造与终验再统计近桥。使用候选数观测选线，禁止把它当成已共享的施工证据。
+        }
+
+        private void recordBatchSummary(BraidPrecheck braid) {
             var bridgeShare = BridgeShareService.inspect(current,
                     net.shiroha233.roadweaver.config.ConfigService.get().bridgeShareRadius());
             ExistingRoadJunctionService.LOGGER.info("【路网合并各阶段耗时与共用桥统计】 " + "RoadWeaver network merge timing: routes={} persisted={} merged={} donorSelectMs={} "
@@ -194,13 +242,14 @@ final class JunctionBatchCoordinator {
                     bridgeShare.roads(), bridgeShare.bridges(), bridgeShare.spanEndpointsMissing(),
                     bridgeShare.spanEndpointsRecovered(),
                     bridgeShare.candidates());
-        } finally {
+        }
+
+        private void closeRefinement() {
             for (var future : futures) {
                 if (!future.isDone()) future.cancel(true);
             }
             if (refinement != null) refinement.close();
         }
-        return new MergeBatchResult(List.copyOf(current), refinedRoadFingerprints, List.copyOf(dependencies));
     }
 
 }
