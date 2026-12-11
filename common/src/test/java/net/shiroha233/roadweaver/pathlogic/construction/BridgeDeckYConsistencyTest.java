@@ -13,6 +13,11 @@ import net.minecraft.core.Direction;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.world.level.EmptyBlockGetter;
+import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathWidthRasterizer;
 import net.shiroha233.roadweaver.structures.registry.BridgeTemplateStructureRegistry.BridgeTemplate;
 import org.junit.jupiter.api.Test;
 
@@ -35,10 +40,24 @@ class BridgeDeckYConsistencyTest {
     }
 
     @Test
-    void 体积估算必须直接从profile起算() throws IOException {
-        String code = stripComments(read(PKG + "pathlogic/construction/RoadConstructionVolumePlanner.java"));
-        String c = compact(code);
-        assertTrue(c.contains("intdeckBlockY=profile[index]-1;"), "体积从实体甲板起算");
+    void 体积估算必须直接从profile起算() {
+        var centers = java.util.stream.IntStream.range(0, 8)
+                .mapToObj(index -> new BlockPos(index * 4, 20, 0)).toList();
+        var stations = PathWidthRasterizer.rasterizeStations(centers, 3);
+        var road = new RoadData(3, 0, java.util.List.of(), java.util.List.of(), stations,
+                java.util.List.of(new RoadSpan(centers.getFirst(), centers.getLast(), SpanType.BRIDGE)),
+                java.util.Collections.nCopies(centers.size(), 80), 1, 2);
+        var config = new ModConfig();
+        config.bridge().setClearHeight(3);
+        var volumes = new java.util.ArrayList<RoadConstructionVolumePlanner.ColumnVolume>();
+        assertTrue(RoadConstructionVolumePlanner.visit(road,
+                new RoadConstructionVolumePlanner.Context(config, (x, z) -> 64, (x, z) -> false, null),
+                volume -> { volumes.add(volume); return true; }));
+        var deck = volumes.stream().filter(volume -> volume.segmentIndex() == 3
+                && volume.kind() == RoadConstructionVolumePlanner.Kind.BRIDGE_DECK
+                && volume.x() == 12 && volume.z() == 0).findFirst().orElseThrow();
+        assertEquals(79, deck.minY(), "甲板应在定稿脚底下一格，原始站高为20");
+        assertEquals(82, deck.maxY(), "桥面净空从定稿脚底起算三格");
     }
 
     @Test

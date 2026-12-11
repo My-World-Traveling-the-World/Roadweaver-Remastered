@@ -179,6 +179,13 @@ registerMainRegression('sharedRouteObjectiveReplay',
         'net.shiroha233.roadweaver.tuning.SharedRouteObjectiveReplay')
 registerMainRegression('savedTerrainExport',
         'net.shiroha233.roadweaver.tuning.SavedTerrainExport')
+registerMainRegression('savedRouteProfileReplay',
+        'net.shiroha233.roadweaver.tuning.SavedRouteProfileReplay')
+tasks.named('savedRouteProfileReplay', JavaExec).configure {
+    workingDir rootProject.projectDir
+    String rqArgs = (project.findProperty('rqArgs') ?: '').toString().trim()
+    if (!rqArgs.isEmpty()) args rqArgs.split('\\s+').toList()
+}
 tasks.named('savedTerrainExport', JavaExec).configure {
     workingDir rootProject.projectDir
     String rqArgs = (project.findProperty('rqArgs') ?: '').toString().trim()

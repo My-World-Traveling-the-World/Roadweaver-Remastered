@@ -1,8 +1,4 @@
-/* 文件职责：纯几何 —— 算出最终道路会改动的每一个方块列（体积），不做施工、不判安全。
- *
- * 「纯几何」是它和 SegmentPaver 的分界：这里只回答「哪些列、什么高度区间」，
- * 至于「能不能放、要不要跳过」由施工侧按世界状态决定。
- */
+/* 文件职责：结合本次地形与模板输入，枚举最终道路可能改写的方块列及高度区间。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 
@@ -16,7 +12,6 @@ import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -26,16 +21,13 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
-import net.shiroha233.roadweaver.pathlogic.bridge.BridgeCrossSection;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeConstructionWater;
-import net.shiroha233.roadweaver.pathlogic.bridge.ScenicBridgeShell;
 import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeRangeCalculator;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadHeightInterpolator;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.util.Line;
@@ -55,9 +47,6 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 
 /** 统一枚举最终道路可能修改的列，供保护与施工体积校验共用。 */
 public final class RoadConstructionVolumePlanner {
-    private static final int BRIDGE_BODY_PERIOD = 7;
-    private static final int BRIDGE_SUPPORT_PHASE = 3;
-
     private RoadConstructionVolumePlanner() {
     }
 
@@ -196,7 +185,7 @@ public final class RoadConstructionVolumePlanner {
                 }
                 return samples.predictedOpenWater(x, z, plannedWater);
             };
-            // 传**副本**而非全局单例 —— 见紧凑构造器上的说明。
+            // 世界入口冻结本轮配置，后续枚举持续读取同一份快照。
             return new Context(
                     ConfigService.get().snapshot(),
                     (x, z) -> cachedSurfaceHeight(level, sampler, samples, x, z),
@@ -409,7 +398,8 @@ public final class RoadConstructionVolumePlanner {
         BridgeRangeCalculator.RangeResult bridgeRanges = frame.copyForUser();
         BridgeSegment bridgeSegment = new BridgeSegment(bridgeRanges.isBridge(), segments, profile,
                 BridgeApproachVolumes.forRoad(road, bridgeRanges.isBridge(), profile, context.config(), frame));
-        var pierSweeps = templatePierAudit == null ? null : new TemplatePierSweeps(context, templatePierAudit);
+        var bridgeVolumes = new BridgeConstructionVolumes(new BridgeConstructionVolumes.Geometry(
+                segments, centers, profile, bridgeRanges, bridgeSegment), context, visitor, templatePierAudit, bridgeWater);
 
         for (int index = 0; index < segments.size(); index++) {
             // 后续道路可借用已有隧道，挖掘和施工体积仍归原隧道所有。
@@ -417,8 +407,7 @@ public final class RoadConstructionVolumePlanner {
             if (masks.networkReuse[index] || masks.protectedGap[index]) continue;
             RoadSegmentPlacement segment = segments.get(index);
             if (bridgeRanges.isBridge()[index] && !bridgeRanges.skipSegments()[index]) {
-                if (!visitBridge(road, context, visitor, segments, centers, profile,
-                        bridgeRanges, bridgeSegment, segment, index, pierSweeps, bridgeWater)) return false;
+                if (!bridgeVolumes.visit(index)) return false;
                 continue;
             }
             if (masks.tunnel[index] || masks.tunnelJunction[index]) {
@@ -523,220 +512,7 @@ public final class RoadConstructionVolumePlanner {
                         index, kind, position.getX(), position.getZ(), position.getY(), position.getY())), roof, context.config());
     }
 
-    private static boolean visitBridge(RoadData road,
-                                       Context context,
-                                       VolumeVisitor visitor,
-                                       List<RoadSegmentPlacement> segments,
-                                       List<BlockPos> centers,
-                                       int[] profile,
-                                       BridgeRangeCalculator.RangeResult ranges,
-                                       BridgeSegment bridgeSegment,
-                                       RoadSegmentPlacement segment,
-                                       int index,
-                                       TemplatePierSweeps pierSweeps,
-                                       BridgeConstructionWater bridgeWater) {
-        BlockPos middle = centers.get(index);
-        BlockPos previous = centers.get(Math.max(0, index - 2));
-        Line line = bridgeSegment.getLine(index);
-        if (bridgeWater != null && BridgeSegment.submerged(segment, line, profile[index], bridgeWater)) {
-            // 确认淹没时施工走完整水廊，保护终验也要检查外侧玻璃，并跳过模板和桥墩。
-            return visitScenicBridge(visitor, context, segment, line, previous,
-                    centers.get(Math.min(centers.size() - 1, index + 2)), profile[index] - 1, index);
-        }
-        for (var landingPavement : bridgeSegment.gradePavements(index)) {
-            BlockPos deck = landingPavement.deck();
-            int bottom = deck.getY() - (landingPavement.halfStep() ? 1 : 0);
-            int headroom = AboveColumnClearer.bridgeHeadroom(context.config());
-            // 桥口最后写的半砖和支撑也要进入结构校验，即使模板已覆盖本区块。
-            if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_DECK, deck.getX(), deck.getZ(),
-                    bottom, deck.getY() + headroom))) return false;
-            if (!visitFallingCap(visitor, index, Kind.BRIDGE_FALLING_CAP,
-                    deck.getX(), deck.getZ(), deck.getY() + 1, headroom)) return false;
-        }
-        TemplateBridgePlan templatePlan = line == null ? TemplateBridgePlan.none()
-                : context.templateBridgeProvider().plan(
-                new BridgeStation(line, segment, middle, previous, profile[index], bridgeSegment.isLanding(index)));
-        LongOpenHashSet templateChunks = null;
-        if (templatePlan != null && !templatePlan.blocks().isEmpty()) {
-            // 模板写入之前还会清理自己的路幅。只查模板实际接受的区块，避免把原弦或拒建块的净空算进去。
-            templateChunks = new LongOpenHashSet();
-            for (BlockPos block : templatePlan.blocks()) {
-                if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_TEMPLATE,
-                        block.getX(), block.getZ(), block.getY(), block.getY()))) return false;
-                templateChunks.add(ChunkPos.asLong(block));
-            }
-            if (!visitTemplateHeadroom(line, segment, profile[index], index,
-                    AboveColumnClearer.bridgeHeadroom(context.config()), templateChunks, visitor)) return false;
-            if (pierSweeps != null) pierSweeps.visit(line, templateChunks, profile[index], index);
-        }
-
-        // 无河流规划源时跨度仍可能在区块施工时扩张，终验沿用中心块选择的工法。
-        boolean sharedDeck = (context.level() == null || StreamsReflowingCompat.isAvailable())
-                && road.targetY().size() == segments.size();
-        if (!sharedDeck && templatePlan != null && templatePlan.centerChunkHandles()) return true;
-        if (!sharedDeck) templateChunks = null;
-        boolean centerUsesTemplate = sharedDeck && coveredByTemplate(templateChunks, middle);
-        List<BlockPos> nextPositions = line == null ? segment.positions() : line.mapRoadPositions(segment.positions());
-        if (nextPositions == null || nextPositions.isEmpty()) return true;
-        // 程序桥和模板共用桥梁净空配置，普通路净空不能决定桥站能否落块。
-        int deckBlockY = profile[index] - 1;
-        int clearHeight = AboveColumnClearer.bridgeHeadroom(context.config());
-        for (BlockPos position : nextPositions) {
-            if (position == null || coveredByTemplate(templateChunks, position)) continue;
-            if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_DECK,
-                    position.getX(), position.getZ(), deckBlockY, deckBlockY + clearHeight))) return false;
-            if (!visitFallingCap(visitor, index, Kind.BRIDGE_FALLING_CAP,
-                    position.getX(), position.getZ(), deckBlockY + 1, clearHeight)) return false;
-        }
-        BlockPos next = centers.get(Math.min(centers.size() - 1, index + 2));
-        if (line != null && line.isCurved()) {
-            previous = line.mapRoadPosition(previous);
-            next = line.mapRoadPosition(next);
-        }
-        int[] edgeRange = BridgeCrossSection.projectionRange(new RoadSegmentPlacement(segment.middlePos(), nextPositions), previous, next);
-        int[] range = containingRange(ranges.mergedRanges(), index);
-        boolean landing = range != null && (index == range[0] || index == range[1]);
-        int phase = Math.floorMod(index, BRIDGE_BODY_PERIOD);
-        if (phase == BRIDGE_SUPPORT_PHASE) {
-            for (BlockPos position : nextPositions) {
-                if (coveredByTemplate(templateChunks, position)) continue;
-                int slot = widthSlot(BridgeCrossSection.projection(position, previous, next), edgeRange);
-                if (slot != 1 && slot != 4) continue;
-                int terrain = context.foundation().sample(position.getX(), position.getZ());
-                for (int depth = 1; depth <= 3; depth++) {
-                    int y = deckBlockY - depth;
-                    if (y < terrain) break;
-                    if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_SUPPORT,
-                            position.getX(), position.getZ(), y, y))) return false;
-                }
-            }
-        }
-        if (!landing && edgeRange[0] != edgeRange[1]) {
-            for (BlockPos position : nextPositions) {
-                if (coveredByTemplate(templateChunks, position)) continue;
-                int projection = BridgeCrossSection.projection(position, previous, next);
-                if (projection != edgeRange[0] && projection != edgeRange[1]) continue;
-                if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_DECK,
-                        position.getX(), position.getZ(), deckBlockY + 1, deckBlockY + 1))) return false;
-            }
-        }
-
-        if (context.config().roadAppearance().forcedClearProtected() && context.config().bridge().sideClear() > 0) {
-            int radius = context.config().bridge().sideClear();
-            var occupied = new LongOpenHashSet();
-            for (int station = 0; station < segments.size(); station++) {
-                var stationLine = bridgeSegment.getLine(station);
-                var original = segments.get(station).positions();
-                for (var column : stationLine == null ? original : stationLine.mapRoadPositions(original)) {
-                    occupied.add(CoordKeys.blockXz(column));
-                }
-            }
-            var visited = new LongOpenHashSet();
-            for (var column : nextPositions) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    for (int dx = -radius; dx <= radius; dx++) {
-                        var side = column.offset(dx, 0, dz);
-                        long key = CoordKeys.blockXz(side);
-                        if (occupied.contains(key) || !visited.add(key)) continue;
-                        int projection = BridgeCrossSection.projection(side, previous, next);
-                        if (projection >= edgeRange[0] && projection <= edgeRange[1]) continue;
-                        if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_HEADROOM,
-                                side.getX(), side.getZ(), deckBlockY + 1, deckBlockY + clearHeight))) return false;
-                    }
-                }
-            }
-        }
-        int pierMaxHeight = Math.max(0, context.config().bridgePierMaxHeight());
-        int interval = Math.max(3, context.config().bridgePierInterval());
-        int segmentIndex = Math.max(0, Math.min(segments.size() - 2, index));
-        // 程序桥墩沿用原来的中心站责任，宽墩可能探到甲板外的列。
-        if (!centerUsesTemplate && pierMaxHeight > 0 && segmentIndex % interval == 0) {
-            BlockPos pierCenter = line == null ? middle : line.mapRoadPosition(middle);
-            int pierWidth = context.watercourse().isWatercourse(pierCenter.getX(), pierCenter.getZ())
-                    ? 1 : Math.max(1, context.config().bridgePierWidth());
-            int half = Math.max(0, pierWidth - 1);
-            for (int dx = -half; dx <= half; dx++) {
-                for (int dz = -half; dz <= half; dz++) {
-                    int x = pierCenter.getX() + dx;
-                    int z = pierCenter.getZ() + dz;
-                    int terrain = context.foundation().sample(x, z);
-                    int top = deckBlockY - 1;
-                    int bottom = Math.max(terrain, top - pierMaxHeight + 1);
-                    if (bottom <= top && !visitor.visit(new ColumnVolume(index, Kind.BRIDGE_PIER,
-                            x, z, bottom, top))) return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    private static boolean visitScenicBridge(VolumeVisitor visitor, Context context, RoadSegmentPlacement segment,
-                                             Line line, BlockPos previous, BlockPos next, int deckY, int index) {
-        boolean curved = line != null && line.isCurved();
-        var deck = curved ? line.mapRoadPositions(segment.positions()) : segment.positions();
-        int clearHeight = AboveColumnClearer.bridgeHeadroom(context.config());
-        for (BlockPos column : deck) {
-            if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_DECK, column.getX(), column.getZ(),
-                    deckY, deckY + clearHeight))) return false;
-            if (!visitFallingCap(visitor, index, Kind.BRIDGE_FALLING_CAP, column.getX(), column.getZ(),
-                    deckY + 1, clearHeight)) return false;
-        }
-        return ScenicBridgeShell.visit(deck, curved ? line.mapRoadPosition(previous) : previous,
-                curved ? line.mapRoadPosition(next) : next, deckY, clearHeight,
-                (column, bottom, top) -> visitor.visit(new ColumnVolume(index, Kind.BRIDGE_GLASS,
-                        column.getX(), column.getZ(), bottom, top)));
-    }
-
-    private static boolean coveredByTemplate(LongOpenHashSet templateChunks, BlockPos position) {
-        return templateChunks != null && templateChunks.contains(ChunkPos.asLong(position));
-    }
-
-    private record PierSweep(Line line, long chunk, int deckY) {}
-
-    /** 同一跨度相邻站往往扫到相同的区块和桥面高度，只计算一次。 */
-    private static final class TemplatePierSweeps {
-        private final Set<PierSweep> visited = new HashSet<>();
-        private final Consumer<ColumnVolume> audit;
-        private final int interval;
-        private final int depth;
-        private final int minBuildY;
-
-        TemplatePierSweeps(Context context, Consumer<ColumnVolume> audit) {
-            this.audit = audit;
-            var bridge = context.config().bridge();
-            interval = bridge.pierInterval();
-            depth = bridge.pierMaxHeight();
-            minBuildY = context.level() == null ? Integer.MIN_VALUE : context.level().getMinBuildHeight();
-        }
-
-        void visit(Line line, LongOpenHashSet chunks, int deckY, int index) {
-            int bottom = BridgeSegmentPlannerNew.templatePierBottomY(deckY, depth, minBuildY);
-            int top = deckY - 2;
-            if (bottom > top) return;
-            // 冷区块没有最终河床和模板体素，只记录探测区间，不额外加载地形。
-            for (long chunk : chunks) {
-                if (!visited.add(new PierSweep(line, chunk, deckY))) continue;
-                BridgeSegmentPlannerNew.visitTemplatePierColumns(line, new ChunkPos(chunk), interval,
-                        (x, z) -> audit.accept(new ColumnVolume(index, Kind.BRIDGE_PIER, x, z, bottom, top)));
-            }
-        }
-    }
-
-    private static boolean visitTemplateHeadroom(Line line, RoadSegmentPlacement segment, int deckY, int index,
-            int headroom, LongOpenHashSet chunks, VolumeVisitor visitor) {
-        // 甲板在脚底下一格。桥专用净空从脚底起算，顶端落块另按沙砾保护规则核对。
-        var columns = line.mapRoadPositions(segment.positions());
-        if (columns == null) return true;
-        for (BlockPos column : columns) {
-            if (column == null || !chunks.contains(ChunkPos.asLong(column))) continue;
-            int x = column.getX(), z = column.getZ();
-            if (!visitor.visit(new ColumnVolume(index, Kind.BRIDGE_HEADROOM, x, z, deckY, deckY + headroom - 1))
-                    || !visitFallingCap(visitor, index, Kind.BRIDGE_FALLING_CAP, x, z, deckY, headroom)) return false;
-        }
-        return true;
-    }
-
-    private static boolean visitFallingCap(VolumeVisitor visitor,
+    static boolean visitFallingCap(VolumeVisitor visitor,
                                            int segmentIndex,
                                            Kind kind,
                                            int x,
@@ -756,18 +532,6 @@ public final class RoadConstructionVolumePlanner {
             result[i] = pos == null ? 0 : context.terrain().sample(pos.getX(), pos.getZ());
         }
         return result;
-    }
-
-    private static int[] containingRange(List<int[]> ranges, int index) {
-        if (ranges == null) return null;
-        for (int[] range : ranges) {
-            if (range != null && range.length >= 2 && index >= range[0] && index <= range[1]) return range;
-        }
-        return null;
-    }
-
-    private static int widthSlot(int projection, int[] range) {
-        return BridgeCrossSection.widthSlot(projection, range);
     }
 
     private static final class SpanMasks {
@@ -812,10 +576,7 @@ public final class RoadConstructionVolumePlanner {
                         case NETWORK_REUSE -> masks.networkReuse[index] = true;
                         case PROTECTED_GAP -> masks.protectedGap[index] = true;
                         case ROAD_CROSSING -> {
-                            // 路口站不再需要体积侧特判。
-                            // 施工侧 SegmentPaver 对所有非隧道站都压平横截面，
-                            // 没有 roadCrossing 分支；这里跟着取消特判，
-                            // 记录型字段 roadCrossing 也随之删除（它已无读取者）。
+                            // 短跨使用完整铺面几何，独立的水体净空由涉水校验负责。
                         }
                         default -> {
                         }

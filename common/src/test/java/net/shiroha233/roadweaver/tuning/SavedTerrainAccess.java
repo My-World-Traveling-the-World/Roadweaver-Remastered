@@ -1,0 +1,185 @@
+/* 文件职责：把存档 CSV 接入正式精采和只读世界查询，离线回放不启动服务器或区块生成。 */
+package net.shiroha233.roadweaver.tuning;
+
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerChunkCache;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.dedicated.DedicatedServer;
+import net.minecraft.world.level.NoiseColumn;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.FlatLevelSource;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
+import net.shiroha233.roadweaver.pathfinding.sampling.*;
+
+/** 高度图仅描述实心地层和表面水，不包含地下洞穴、建筑体素或动态流体。 */
+final class SavedTerrainAccess implements AutoCloseable {
+    final RealTerrain terrain;
+    final ServerLevel level;
+    final TerrainSamplingCache cache = new TerrainSamplingCache();
+    final AccurateHeightSampler sampler;
+
+    SavedTerrainAccess(RealTerrain terrain) throws ReflectiveOperationException {
+        this.terrain = terrain;
+        var replay = allocate(ReplayLevel.class);
+        replay.terrain = terrain;
+        replay.chunks = allocate(ReplayChunks.class);
+        replay.chunks.generator = allocate(ColumnGenerator.class);
+        replay.chunks.generator.terrain = terrain;
+        replay.chunks.state = allocate(ChunkGeneratorStructureState.class);
+        var server = allocate(DedicatedServer.class);
+        var thread = MinecraftServer.class.getDeclaredField("serverThread");
+        thread.setAccessible(true);
+        thread.set(server, Thread.currentThread());
+        var serverField = ServerLevel.class.getDeclaredField("server");
+        serverField.setAccessible(true);
+        serverField.set(replay, server);
+        level = replay;
+        var constructor = AccurateHeightSampler.class.getDeclaredConstructor(ServerLevel.class, AccurateHeightBackend.class);
+        constructor.setAccessible(true);
+        sampler = constructor.newInstance(level, new AccurateHeightBackend() {
+            @Override public Map<Long, AccurateHeightChunk> sampleChunks(Collection<Long> keys) {
+                var result = new LinkedHashMap<Long, AccurateHeightChunk>();
+                for (long key : keys) {
+                    var chunk = new ChunkPos(key);
+                    int[] surface = new int[256], floor = new int[256];
+                    for (int index = 0; index < surface.length; index++) {
+                        int x = chunk.getMinBlockX() + index % 16;
+                        int z = chunk.getMinBlockZ() + index / 16;
+                        requireColumn(x, z);
+                        surface[index] = terrain.surfaceY(x, z);
+                        floor[index] = terrain.floorY(x, z);
+                    }
+                    result.put(key, new AccurateHeightChunk(chunk.x, chunk.z, surface, floor, surface.clone()));
+                }
+                return result;
+            }
+            @Override public Map<Long, AccurateHeightSample> samplePositions(Collection<BlockPos> positions) {
+                var result = new LinkedHashMap<Long, AccurateHeightSample>();
+                for (var position : positions) {
+                    int x = position.getX(), z = position.getZ();
+                    requireColumn(x, z);
+                    result.put(AccurateHeightSample.key(x, z), new AccurateHeightSample(
+                            terrain.surfaceY(x, z), terrain.floorY(x, z), terrain.surfaceY(x, z)));
+                }
+                return result;
+            }
+            @Override public String backendName() { return "saved-csv-columns"; }
+        });
+        var field = TerrainSamplingCache.class.getDeclaredField("accurateSampler");
+        field.setAccessible(true);
+        field.set(cache, sampler);
+        var shared = AccurateHeightSampler.class.getDeclaredField("SHARED_SAMPLERS");
+        shared.setAccessible(true);
+        @SuppressWarnings("unchecked") var samplers = (Map<ServerLevel, AccurateHeightSampler>) shared.get(null);
+        synchronized (samplers) { samplers.put(level, sampler); }
+        // 粗缓存与正式入口一样按四格单元索引，列高和水标记取该单元原点。
+        for (String name : List.of("heightCache", "oceanFloorCache", "waterCache", "columnWaterCache")) {
+            var cached = TerrainSamplingCache.class.getDeclaredField(name);
+            cached.setAccessible(true);
+            @SuppressWarnings("unchecked") var values = (Map<Long, Object>) cached.get(cache);
+            for (int z = terrain.minZ(); z <= terrain.maxZ(); z += 4) {
+                for (int x = terrain.minX(); x <= terrain.maxX(); x += 4) {
+                    long key = AccurateHeightSample.key(x >> 2, z >> 2);
+                    Object value = switch (name) {
+                        case "heightCache" -> terrain.surfaceY(x, z);
+                        case "oceanFloorCache" -> terrain.floorY(x, z);
+                        default -> terrain.isWater(x, z);
+                    };
+                    values.put(key, value);
+                }
+            }
+        }
+    }
+
+    int surface(int x, int z) {
+        requireColumn(x, z);
+        return terrain.surfaceY(x, z);
+    }
+
+    private void requireColumn(int x, int z) {
+        if (!terrain.contains(x, z)) throw new IllegalArgumentException("存档缺少施工或修坡列 " + x + "," + z);
+    }
+
+    @Override public void close() { cache.clear(); }
+
+    /** 跳过世界构造器，只使用下方覆写的只读查询，禁止任何真实区块生成。 */
+    private static <T> T allocate(Class<T> type) throws ReflectiveOperationException {
+        var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        return type.cast(((sun.misc.Unsafe) field.get(null)).allocateInstance(type));
+    }
+
+    private static final class ReplayLevel extends ServerLevel {
+        RealTerrain terrain;
+        ReplayChunks chunks;
+        private ReplayLevel() { super(null, null, null, null, null, null, null, false, 0, List.of(), false, null); }
+        @Override public ResourceKey<Level> dimension() { return Level.OVERWORLD; }
+        @Override public ServerChunkCache getChunkSource() { return chunks; }
+        @Override public int getSeaLevel() { return 63; }
+        @Override public long getSeed() { return 0L; }
+        @Override public int getMinBuildHeight() { return -64; }
+        @Override public int getMaxBuildHeight() { return 320; }
+        @Override public int getHeight(Heightmap.Types type, int x, int z) {
+            if (!terrain.contains(x, z)) throw new IllegalArgumentException("存档缺少世界查询列 " + x + "," + z);
+            return type == Heightmap.Types.OCEAN_FLOOR_WG || type == Heightmap.Types.OCEAN_FLOOR
+                    ? terrain.floorY(x, z) : terrain.surfaceY(x, z);
+        }
+        @Override public BlockState getBlockState(BlockPos position) {
+            int x = position.getX(), z = position.getZ();
+            if (!terrain.contains(x, z)) throw new IllegalArgumentException("存档缺少体素模型列 " + x + "," + z);
+            if (position.getY() < terrain.floorY(x, z)) return Blocks.STONE.defaultBlockState();
+            return position.getY() < terrain.surfaceY(x, z) ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
+        }
+        @Override public boolean setBlock(BlockPos position, BlockState state, int flags, int recursion) {
+            throw new UnsupportedOperationException("离线定稿回放禁止世界写入");
+        }
+    }
+
+    private static final class ReplayChunks extends ServerChunkCache {
+        ColumnGenerator generator;
+        ChunkGeneratorStructureState state;
+        private ReplayChunks() { super(null, null, null, null, null, null, 0, 0, false, null, null, null); }
+        @Override public LevelChunk getChunkNow(int x, int z) { return null; }
+        @Override public ChunkGenerator getGenerator() { return generator; }
+        @Override public ChunkGeneratorStructureState getGeneratorState() { return state; }
+        @Override public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean create) {
+            throw new UnsupportedOperationException("离线定稿回放禁止加载或生成区块");
+        }
+    }
+
+    /** 原始地形查询同样读取 CSV，不能另用噪声地形给存档高度模型补洞口。 */
+    private static final class ColumnGenerator extends FlatLevelSource {
+        RealTerrain terrain;
+        private ColumnGenerator() { super(null); }
+        @Override public int getBaseHeight(int x, int z, Heightmap.Types type, LevelHeightAccessor height, RandomState random) {
+            if (!terrain.contains(x, z)) throw new IllegalArgumentException("存档缺少原始地形列 " + x + "," + z);
+            return type == Heightmap.Types.OCEAN_FLOOR_WG ? terrain.floorY(x, z) : terrain.surfaceY(x, z);
+        }
+        @Override public NoiseColumn getBaseColumn(int x, int z, LevelHeightAccessor height, RandomState random) {
+            int surface = getBaseHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, height, random);
+            int floor = terrain.floorY(x, z);
+            var blocks = new BlockState[height.getMaxBuildHeight() - height.getMinBuildHeight()];
+            for (int i = 0; i < blocks.length; i++) {
+                int y = height.getMinBuildHeight() + i;
+                blocks[i] = (y < floor ? Blocks.STONE : y < surface ? Blocks.WATER : Blocks.AIR).defaultBlockState();
+            }
+            return new NoiseColumn(height.getMinBuildHeight(), blocks);
+        }
+    }
+}

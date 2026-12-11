@@ -1,4 +1,4 @@
-/* 文件职责：给体积规划 visit() 补行为测试 —— 它在 2026-11-15 之前零覆盖。 */
+/* 文件职责：验证正式体积枚举的完整路幅、施工高程、模板责任和提前停止行为。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
 
 import java.util.ArrayList;
@@ -108,24 +108,17 @@ class VolumePlannerVisitTest {
         assertEquals(List.of(new BlockPos(38, 0, -8)), reads, "精采缺失不能默作旱列");
     }
 
-    /**
-     * {@code new RoadData(...)} 会触发它的静态 CODEC 初始化，
-     * 进而触碰 {@code BlockState} 与内置注册表 —— 必须先引导 MC 注册表。
-     * 这是本测试**唯一**的 MC 环境依赖；visit 本身是纯几何、不读世界。
-     */
+    /** RoadData编解码器依赖内置方块注册表，本夹具以采样回调提供地形。 */
     @BeforeAll
     static void bootstrapRegistries() {
-        // 顺序不能反：tryDetectVersion 先给出 MC 版本，
-        // 后面的 Bootstrap 才能在 Util.doFetchChoiceType 里正常解析。
-        // 参照 RoadChunkPlanCompilerReuseOwnershipTest 的可用写法。
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
     }
 
-    /** 平坦地形、无水系、无模板桥的 Context —— 让 visit 走纯主路径。 */
+    /** 使用固定地形和空模板输入枚举程序道路体积。 */
     private static Context flatContext(int groundY) {
         return new Context(
-                ConfigService.get() == null ? null : ConfigService.get().snapshot(),
+                ConfigService.get().snapshot(),
                 (x, z) -> groundY,              // 地形。
                 (x, z) -> groundY,              // 基础。
                 (x, z) -> false,                // watercourse：全程无河
@@ -353,6 +346,54 @@ class VolumePlannerVisitTest {
         assertTrue(volumes.stream().anyMatch(volume -> volume.kind() == Kind.BRIDGE_HEADROOM && Math.abs(volume.z()) >= 2));
         config.bridge().setSideClear(0);
         assertFalse(collect(road, context).stream().anyMatch(volume -> volume.kind() == Kind.BRIDGE_HEADROOM));
+    }
+
+    @Test
+    void proceduralPiersStartTwoBlocksBelowFeetAndUseTheRiverWidth() {
+        var ordinary = straightRoad(8, 80);
+        var stations = ordinary.roadSegmentList();
+        var span = new net.shiroha233.roadweaver.core.model.RoadSpan(stations.getFirst().middlePos(),
+                stations.getLast().middlePos(), net.shiroha233.roadweaver.core.model.SpanType.BRIDGE);
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(span), ordinary.targetY(), 1, 2);
+        var config = ConfigService.get().snapshot();
+        config.bridge().setPierMaxHeight(5);
+        config.bridge().setPierInterval(3);
+        config.bridge().setPierWidth(2);
+        var dry = collect(road, new Context(config, (x, z) -> 64, (x, z) -> false, null)).stream()
+                .filter(volume -> volume.segmentIndex() == 3 && volume.kind() == Kind.BRIDGE_PIER).toList();
+        var river = collect(road, new Context(config, (x, z) -> 64, (x, z) -> true, null)).stream()
+                .filter(volume -> volume.segmentIndex() == 3 && volume.kind() == Kind.BRIDGE_PIER).toList();
+        assertEquals(9, dry.size(), "宽度配置为2时，原程序桥墩为中心向四周各一格");
+        assertEquals(1, river.size(), "河道桥墩只占中心列");
+        for (var volume : dry) {
+            assertEquals(74, volume.minY());
+            assertEquals(78, volume.maxY());
+        }
+    }
+
+    @Test
+    void rejectedTemplateHeadroomStopsBeforeOptionalPierAuditAndLaterStations() {
+        var ordinary = straightRoad(8, 80);
+        var stations = ordinary.roadSegmentList();
+        var span = new net.shiroha233.roadweaver.core.model.RoadSpan(stations.getFirst().middlePos(),
+                stations.getLast().middlePos(), net.shiroha233.roadweaver.core.model.SpanType.BRIDGE);
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(span), ordinary.targetY(), 1, 2);
+        var events = new ArrayList<ColumnVolume>();
+        var audits = new ArrayList<ColumnVolume>();
+        int[] templates = {0};
+        var context = new Context(ConfigService.get().snapshot(), (x, z) -> 64, (x, z) -> false, station -> {
+            templates[0]++;
+            return new TemplateBridgePlan(List.of(station.middle().below()), true);
+        });
+        assertFalse(RoadConstructionVolumePlanner.visit(road, context, volume -> {
+            events.add(volume);
+            return volume.kind() != Kind.BRIDGE_HEADROOM;
+        }, audits::add));
+        assertEquals(Kind.BRIDGE_HEADROOM, events.getLast().kind());
+        assertTrue(events.stream().anyMatch(volume -> volume.kind() == Kind.BRIDGE_TEMPLATE));
+        assertTrue(events.stream().allMatch(volume -> volume.segmentIndex() == 0));
+        assertEquals(1, templates[0]);
+        assertTrue(audits.isEmpty(), "模板净空被拒绝后不能继续观察可选桥墩");
     }
 
 }

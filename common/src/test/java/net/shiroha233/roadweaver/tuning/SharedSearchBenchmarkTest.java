@@ -53,6 +53,18 @@ class SharedSearchBenchmarkTest {
         assertTrue(path.stream().allMatch(position -> position.getY() == 92), "导出须保留CSV高程");
         SharedRouteObjectiveReplay.main(new String[]{"--path-file", output.resolve("BAND-0-0.txt").toString(),
                 "--terrain-file", terrain.toString(), "--seed", "0", "--width", "5"});
+        Path profiles = directory.resolve("profiles");
+        SavedRouteProfileReplay.main(new String[]{terrain.toString(), profiles.toString(),
+                output.resolve("BAND-0-0.txt").toString()});
+        var reports = com.google.gson.JsonParser.parseString(Files.readString(profiles.resolve("summary.json"))).getAsJsonArray();
+        assertEquals(1, reports.size());
+        var report = reports.get(0).getAsJsonObject();
+        assertEquals("offline-candidate-valid", report.get("result").getAsString(), report.toString());
+        var road = SharedRouteObjectiveReplay.readRoad(profiles.resolve("BAND-0-0.nbt"));
+        assertTrue(road.spans().isEmpty(), "平地定稿不能凭空产生桥隧跨度");
+        assertTrue(road.targetY().stream().allMatch(height -> height == 92), "正式求坡须沿用存档列高");
+        assertEquals(path.getFirst(), road.roadSegmentList().getFirst().middlePos());
+        assertEquals(path.getLast(), road.roadSegmentList().getLast().middlePos());
     }
 
     @Test
