@@ -8,6 +8,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.*;
 import net.shiroha233.roadweaver.decoration.base.Decoration;
+import net.shiroha233.roadweaver.decoration.system.DecorationPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.*;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult;
 import net.shiroha233.roadweaver.pathlogic.construction.*;
@@ -284,7 +285,9 @@ class ConstructionStationWorkTest {
                     new Class<?>[]{ConstructionStationAccess.class},(proxy,method,args)->{
                 if (method.getName().equals(deferOperation)) throw deferred;
                 if (checkChunk && Set.of("tunnel", "grade", "pave", "apply").contains(method.getName())) {
-                    assertSame(chunk, args[args.length - 1], "施工各阶段必须收到原当前区块");
+                    Object receivedChunk = method.getName().equals("pave")
+                            ? ((SegmentPaver.PaveRequest) args[0]).chunk() : args[args.length - 1];
+                    assertSame(chunk, receivedChunk, "施工各阶段必须收到原当前区块");
                 }
                 switch(method.getName()) {
                     case "seaLevel": events.add("sea");return 63;
@@ -298,8 +301,15 @@ class ConstructionStationWorkTest {
                         return i == 2 ? PlacementResult.NO_DECK : PlacementResult.PLACED;
                     }
                     case "proceduralBridge": {
-                        events.add("procedural:"+args[11]);
-                        assertEquals(state.profile()[(int) args[11]], args[6], "程序桥沿用同一站定稿脚底高程");
+                        var request = (BridgeSegmentPlanner.SegmentRequest) args[0];
+                        events.add("procedural:" + request.station());
+                        assertEquals(state.profile()[request.station()], request.deckY(), "程序桥沿用同一站定稿脚底高程");
+                        assertSame(road, request.road());
+                        assertSame(cfg, request.config());
+                        assertSame(inputs.bridgeCtx(), request.context());
+                        assertSame(inputs.bridgeRanges(), request.ranges());
+                        assertSame(segments.get(request.station()), request.segment());
+                        assertEquals(Math.min(segments.size() - 2, request.station()), request.segmentIndex());
                         return !rejectProcedural;
                     }
                     case "tunnel": {
@@ -315,7 +325,23 @@ class ConstructionStationWorkTest {
                         return new SegmentPaver.SegmentGrade(new int[]{i},new int[]{93},(boolean)args[4],(boolean)args[5],false);
                     }
                     case "pave": {
-                        int i=(int)args[2];events.add("pave:"+i+":"+Arrays.toString((int[])args[4])+":"+random.nextInt()+":"+(args.length==13?args[12]:"surface"));
+                        var request = (SegmentPaver.PaveRequest) args[0];
+                        int i = request.station();
+                        assertSame(road, request.road());
+                        assertSame(segments.get(i), request.segment());
+                        assertSame(inputs.middlePositions(), request.centers());
+                        assertSame(cfg, request.config());
+                        assertSame(random, request.random());
+                        assertSame(refusals, request.refusals());
+                        assertSame(inputs.materials(), request.materials());
+                        assertSame(inputs.slabMaterials(), request.slabMaterials());
+                        assertEquals(inputs.roadType(), request.roadType());
+                        assertEquals(i, request.grade().heights()[0]);
+                        if (checkChunk) {
+                            assertEquals(i == 9, request.openCut(), "洞口须保留明挖模式");
+                            assertEquals(i == 9, request.tunnelPavement(), "活动洞身须保留隧道铺装模式");
+                        }
+                        events.add("pave:" + i + ":" + Arrays.toString(request.targetY()) + ":" + random.nextInt() + ":surface");
                         if(throwAfterPave)throw new IllegalStateException("模拟已产生施工副作用后失败");
                         if(unexplainedPaveFailure && i==10)return false;
                         if(lavaPave && i==10){refusals.put(i,RoadFluidClearance.REFUSAL);return false;}
@@ -325,7 +351,17 @@ class ConstructionStationWorkTest {
                         var plan=(TunnelPlan)args[0];events.add("apply:"+(plan.interior().isEmpty()?"none":plan.interior().getFirst().getX()));return null;
                     }
                     case "bankSign":events.add("sign:"+args[6]);return null;
-                    case "decorate":events.add("decorate:"+args[2]+":"+args[8]+":"+args[9]+":"+random.nextInt());return null;
+                    case "decorate": {
+                        var request = (DecorationPlanner.PlacementRequest) args[0];
+                        assertSame(decorations, request.out());
+                        assertSame(random, request.random());
+                        assertSame(inputs.middlePositions(), request.centers());
+                        assertEquals(inputs.roadWidth(), request.roadWidth());
+                        assertEquals(DecorationPlanner.Mode.ARTIFICIAL, request.mode());
+                        events.add("decorate:" + request.segmentIndex() + ":" + request.intervalStation()
+                                + ":" + request.lampInterval() + ":" + random.nextInt());
+                        return null;
+                    }
                     default:throw new AssertionError("未覆盖的世界端口:"+method);
                 }
             });

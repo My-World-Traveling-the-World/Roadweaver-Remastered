@@ -1,5 +1,5 @@
 /* 文件职责：以提交3e2af6a的PathFeature站循环为来源，比较新执行器的站点次序和动作事件。 */
-/* 可执行参照于1b6433a6改接ConstructionStationAccess，后续按桥梁结果与隧道端口契约同步适配。 */
+/* 可执行参照于1b6433a6改接ConstructionStationAccess，后续仅适配桥梁结果、显式区块和领域请求签名。 */
 /* 对拍复用当前访问接口和下游施工构件，只验证循环分支与事件顺序，不作为旧仓兼容基准。 */
 package net.shiroha233.roadweaver.worldgen.road;
 import net.shiroha233.roadweaver.pathlogic.construction.*;
@@ -116,8 +116,8 @@ final class FrozenConstructionStationWork {
                     if (!centerOwned) {
                         continue;
                     }
-                    boolean placedFallback = access.proceduralBridge( data, seg, middle, prev, next, roadWidth, actualDeckY,
-                            segmentIndex, random, cfg, bridgeRanges, i, bridgeCtx, line);
+                    boolean placedFallback = access.proceduralBridge(new BridgeSegmentPlanner.SegmentRequest(
+                            data, seg, middle, prev, next, actualDeckY, segmentIndex, cfg, bridgeRanges, i, bridgeCtx, line));
                     if (!placedFallback) {
                         completed[0] = false;
                         LOGGER.warn("【桥梁站点施工失败】 " + "RoadWeaver bridge segment construction failed road={} segment={} pos={}",
@@ -150,10 +150,10 @@ final class FrozenConstructionStationWork {
                                             ? data.ownerA2dKey() + "->" + data.ownerB2dKey() : "unknown",
                                     i, blockedCenter, surfaceY);
                             SegmentPaver.SegmentGrade fallbackGrade = access.grade( seg, i, middlePositions, fallbackY, false,
-                                    spanMasks.preserveGradeAt(i));
-                            boolean paved = access.pave( data, seg, i, middlePositions,
+                                    spanMasks.preserveGradeAt(i), null);
+                            boolean paved = access.pave(new SegmentPaver.PaveRequest(data, seg, i, middlePositions,
                                     fallbackY, fallbackGrade, roadType, materials, slabMaterials, random, cfg,
-                                    refusals);
+                                    refusals, false, false, null));
                             if (!paved) {
                                 // T-24: 记录拒绝,缺口轮次会把连续失败站落为
                                 // PROTECTED_GAP 并停止该 chunk 的重试循环。
@@ -166,10 +166,10 @@ final class FrozenConstructionStationWork {
                         return;
                     }
                     SegmentPaver.SegmentGrade grade = access.grade( seg, i, middlePositions, baseYArr, tunnel.active(),
-                            spanMasks.preserveGradeAt(i));
-                    boolean paved = access.pave( data, seg, i, middlePositions, baseYArr, grade,
+                            spanMasks.preserveGradeAt(i), null);
+                    boolean paved = access.pave(new SegmentPaver.PaveRequest(data, seg, i, middlePositions, baseYArr, grade,
                             roadType, materials, slabMaterials, random, cfg, refusals,
-                            tunnel.portal(), tunnel.portal() && !tunnel.scenic());
+                            tunnel.portal(), tunnel.portal() && !tunnel.scenic(), null));
                     if (!paved) {
                         if (refusals.containsKey(i)) constructionRefused[i] = true;
                         completed[0] = false;
@@ -177,8 +177,8 @@ final class FrozenConstructionStationWork {
 
                         return;
                     }
-                    access.apply(tunnel);
-                });
+                    access.apply(tunnel, null);
+                }, null);
 
                 if (cfg.roadAppearance().roadSignsEnabled()) {
                     access.bankSign(
@@ -201,7 +201,7 @@ final class FrozenConstructionStationWork {
                     && !(constructionRefused != null && i < constructionRefused.length && constructionRefused[i])) {
                 // 里程按全路站序共享；仍只给本站读取当前配置，以保持装饰和拒绝分支的顺序。
                 int lampInterval = Math.max(1, cfg.lampInterval());
-                access.decorate(
+                access.decorate(new DecorationPlanner.PlacementRequest(
                         decorations,
                         averaged,
                         segmentIndex,
@@ -212,7 +212,7 @@ final class FrozenConstructionStationWork {
                         random,
                         buildFrame.stationSpacing().nearestToMultiple(segmentIndex, lampInterval),
                         lampInterval,
-                        (roadType == 0 ? DecorationPlanner.Mode.ARTIFICIAL : DecorationPlanner.Mode.NATURAL));
+                        (roadType == 0 ? DecorationPlanner.Mode.ARTIFICIAL : DecorationPlanner.Mode.NATURAL)));
             }
         }
         for(int i=0;i<constructionRefused.length;i++)if(constructionRefused[i])state.refuse(i);

@@ -63,57 +63,32 @@ class ConstructionBudgetWiringTest {
                 && body.contains("RoadConstructionLedger.markComplete(") && body.contains("ConstructionChunkTransaction") && body.contains("HugeTreeReservation.releaseChunk(")));
     }
     @Test void worldStationAdapterOnlyForwardsOriginalOperationsInOriginalArgumentOrder() throws Exception {
-        var adapter=methods("pathlogic/construction/WorldConstructionStationAccess.java");
-        var parsedAdapter=parsedMethods(Path.of("src/main/java/net/shiroha233/roadweaver/pathlogic/construction/WorldConstructionStationAccess.java"));
-        var chunkForwarding=Map.of(
-            "tunnel","{RoadTunnelBuilder.processSegment(world,new RoadTunnelBuilder.SegmentRequest(data,seg,index,centers,profile,junction,chunk,tunnelSettings),consumer);}",
-            "grade","{return SegmentPaver.planGrade(world,seg,index,centers,profile,tunnel,crossing,chunk);}",
-            "pave","{return SegmentPaver.paveSegment(world,new SegmentPaver.PaveRequest(data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,portal,tunnelPavement,chunk));}",
-            "apply","{RoadTunnelBuilder.apply(world,plan,chunk);}"
-        );
-        // 区块重载只追加施工归属，先逐项锁定它的签名和转发，再核对全部旧重载。
-        for(var entry:chunkForwarding.entrySet()) {
-            var overloads=parsedAdapter.get(entry.getKey()).stream()
-                .filter(method->!method.getParameters().isEmpty()
-                    && compact(method.getParameters().getLast().toString()).equals("ChunkPoschunk")).toList();
-            assertEquals(1,overloads.size(),"每个施工端口只能追加一个区块重载 "+entry.getKey());
-            var overload=overloads.getFirst();
-            var parameters=overload.getParameters();
-            var originalParameters=parameters.subList(0,parameters.size()-1).stream()
-                .map(parameter->compact(parameter.toString())).toList();
-            assertTrue(parsedAdapter.get(entry.getKey()).stream().anyMatch(method->
-                method.getParameters().stream().map(parameter->compact(parameter.toString())).toList().equals(originalParameters)
-                    && compact(method.getReturnType().toString()).equals(compact(overload.getReturnType().toString()))),
-                "追加区块参数前的签名及返回类型必须沿用原重载 "+entry.getKey());
-            assertEquals(compact(entry.getValue()),compact(overload.getBody().toString()),
-                "施工区块必须按末位原样转发，且不夹带其他操作 "+entry.getKey());
-            assertTrue(adapter.get(entry.getKey()).remove(overload.getBody().toString()));
-        }
+        var adapter = methods("pathlogic/construction/WorldConstructionStationAccess.java");
         assertEquals(List.of(
                         compact("{this(world,server,ConfigService.get().snapshot());}"),
                         compact("{this(world,server,TunnelBuildSettings.from(config),config);}"),
                         compact("{this(world,server,tunnelSettings,ConfigService.get().snapshot());}")),
                 adapter.remove("<init>").stream().map(ConstructionBudgetWiringTest::compact).toList(),
-                "正式入口共用施工快照，兼容入口在适配器创建时截取配置");
-        var expected=Map.ofEntries(
-            Map.entry("seaLevel",List.of("{return server.getSeaLevel();}")),
-            Map.entry("height",List.of("{return world.getHeight(type,x,z);}")),
-            Map.entry("buoy",List.of("{BuoyBuilder.placeBuoy(world,middle,sea,random,cfg);}")),
-            Map.entry("templateBridge",List.of("{return BridgeSegmentPlannerNew.processSegment(world,chunk,data,line,seg,middle,prev,deck,landing,config);}")),
-            Map.entry("proceduralBridge",List.of("{return BridgeSegmentPlanner.processSegment(world,data,seg,middle,prev,next,width,actual,index,random,cfg,ranges,station,context,line);}")),
-            Map.entry("tunnel",List.of("{RoadTunnelBuilder.processSegment(world,new RoadTunnelBuilder.SegmentRequest(data,seg,index,centers,profile,junction,null,tunnelSettings),consumer);}")),
-            Map.entry("terrain",List.of("{return RoadConstructionSafety.terrainHeight(world,x,z);}")),
-            Map.entry("grade",List.of("{return SegmentPaver.planGrade(world,seg,index,centers,profile,tunnel,crossing);}")),
-            Map.entry("pave",List.of("{return SegmentPaver.paveSegment(world,new SegmentPaver.PaveRequest(data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,false,false,null));}","{return SegmentPaver.paveSegment(world,new SegmentPaver.PaveRequest(data,seg,index,centers,profile,grade,type,materials,slabs,random,cfg,refusals,portal,tunnelPavement,null));}")),
-            Map.entry("apply",List.of("{RoadTunnelBuilder.apply(world,plan);}")),
-            Map.entry("bankSign",List.of("{SkippedBridgeBankSignPlanner.addIfSkippedBridgeBank(world,decorations,averaged,next,prev,width,skipped,index);}")),
-            Map.entry("decorate",List.of("{DecorationPlanner.addDecoration(world,decorations,averaged,index,next,prev,centers,width,random,intervalStation,interval,mode);}"))
+                "正式入口共用施工快照，独立构造入口在创建时截取配置");
+        var expected = Map.ofEntries(
+            Map.entry("seaLevel", "{return server.getSeaLevel();}"),
+            Map.entry("height", "{return world.getHeight(type,x,z);}"),
+            Map.entry("buoy", "{BuoyBuilder.placeBuoy(world,middle,sea,random,cfg);}"),
+            Map.entry("templateBridge", "{return BridgeSegmentPlannerNew.processSegment(world,chunk,data,line,seg,middle,prev,deck,landing,config);}"),
+            Map.entry("proceduralBridge", "{return BridgeSegmentPlanner.processSegment(world,request);}"),
+            Map.entry("tunnel", "{RoadTunnelBuilder.processSegment(world,new RoadTunnelBuilder.SegmentRequest(data,seg,index,centers,profile,junction,chunk,tunnelSettings),consumer);}"),
+            Map.entry("terrain", "{return RoadConstructionSafety.terrainHeight(world,x,z);}"),
+            Map.entry("grade", "{return SegmentPaver.planGrade(world,seg,index,centers,profile,tunnel,crossing,chunk);}"),
+            Map.entry("pave", "{return SegmentPaver.paveSegment(world,request);}"),
+            Map.entry("apply", "{RoadTunnelBuilder.apply(world,plan,chunk);}"),
+            Map.entry("bankSign", "{SkippedBridgeBankSignPlanner.addIfSkippedBridgeBank(world,decorations,averaged,next,prev,width,skipped,index);}"),
+            Map.entry("decorate", "{DecorationPlanner.addDecoration(world,request);}")
         );
-        assertEquals(expected.keySet(),adapter.keySet(),"适配器不能夹带结案、读写或随机操作");
-        for(var entry:expected.entrySet()) {
-            var actual=adapter.get(entry.getKey()).stream().map(body->body.replaceAll("\\s+", "")).sorted().toList();
-            var frozen=entry.getValue().stream().map(body->body.replaceAll("\\s+", "")).sorted().toList();
-            assertEquals(frozen,actual,"原操作参数及转发次数不可改变:"+entry.getKey());
+        assertEquals(expected.keySet(), adapter.keySet(), "适配器只能转发世界操作");
+        for (var entry : expected.entrySet()) {
+            assertEquals(List.of(compact(entry.getValue())),
+                    adapter.get(entry.getKey()).stream().map(ConstructionBudgetWiringTest::compact).toList(),
+                    "请求及区块归属必须原样转发，不能夹带结案或随机操作 " + entry.getKey());
         }
     }
     @Test void chunkWorldAdapterRetainsFrozenTransactionOperations() throws Exception {

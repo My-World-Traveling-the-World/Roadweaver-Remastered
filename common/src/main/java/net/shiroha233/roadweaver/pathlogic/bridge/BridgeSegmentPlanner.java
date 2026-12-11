@@ -4,7 +4,6 @@ package net.shiroha233.roadweaver.pathlogic.bridge;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.WorldGenLevel;
-import net.minecraft.util.RandomSource;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -149,50 +148,23 @@ public final class BridgeSegmentPlanner {
         return new Context(chunk, stations, geometry, localCount, stationAt, sharedGeometry, water);
     }
 
-    public static boolean processSegment(WorldGenLevel world,
-            RoadData road,
-            RoadSegmentPlacement seg,
-            BlockPos middle,
-            BlockPos prev,
-            BlockPos next,
-            int roadWidth,
-            int baseYForThis,
-            int segmentIndex,
-            RandomSource random,
-            ModConfig cfg,
-            List<int[]> bridgeRanges,
-            int i,
-            Context ctx) {
-        return processSegment(world, road, seg, middle, prev, next, roadWidth, baseYForThis,
-                segmentIndex, random, cfg, bridgeRanges, i, ctx, null);
-    }
+    /** 本站程序桥输入，站序决定跨度和重复相位，接段索引决定桥墩间隔。 */
+    public record SegmentRequest(RoadData road, RoadSegmentPlacement segment, BlockPos middle,
+            BlockPos previous, BlockPos next, int deckY, int segmentIndex, ModConfig config,
+            List<int[]> ranges, int station, Context context, Line geometryLine) {}
 
-    public static boolean processSegment(WorldGenLevel world,
-            RoadData road,
-            RoadSegmentPlacement seg,
-            BlockPos middle,
-            BlockPos prev,
-            BlockPos next,
-            int roadWidth,
-            int baseYForThis,
-            int segmentIndex,
-            RandomSource random,
-            ModConfig cfg,
-            List<int[]> bridgeRanges,
-            int i,
-            Context ctx,
-            Line geometryLine) {
+    public static boolean processSegment(WorldGenLevel world, SegmentRequest request) {
         // 桥面与接坡高度已写入targetY，按区块重算会使桥面、路肩和普通铺面在边界错层。
 
-        //
         // 纵断面是脚底高度；桥梁与普通整砖路都把实体块铺在它的下一层。
-        int segDeckY = baseYForThis;
+        int segDeckY = request.deckY();
+        int i = request.station();
         boolean placePier = true;
         boolean placeRail = true;
         int rangeStart = i;
         int rangeEnd = i;
-        if (!bridgeRanges.isEmpty()) {
-            for (int[] r : bridgeRanges) {
+        if (!request.ranges().isEmpty()) {
+            for (int[] r : request.ranges()) {
                 if (i >= r[0] && i <= r[1]) {
                     rangeStart = r[0];
                     rangeEnd = r[1];
@@ -204,14 +176,15 @@ public final class BridgeSegmentPlanner {
             }
         }
 
-        BridgeMaterialPalette palette = BridgeMaterialPalette.forRange(road, rangeStart, rangeEnd);
+        BridgeMaterialPalette palette = BridgeMaterialPalette.forRange(request.road(), rangeStart, rangeEnd);
         // 水域探测可随邻块可用而扩展桥段；重复桥体始终锚定存档站点索引，保持跨块一致。
 
         int bridgePhase = phaseForSegment(i);
 
-        return BridgeBuilder.placeSegment(world, road, seg, middle, prev, next, segDeckY, bridgePhase,
-                segmentIndex, cfg, placePier, placeRail, palette, geometryLine, ctx,
-                ctx.plannedSubmerged(i, seg, geometryLine, segDeckY));
+        return BridgeBuilder.placeSegment(world, request.road(), request.segment(), request.middle(),
+                request.previous(), request.next(), segDeckY, bridgePhase, request.segmentIndex(),
+                request.config(), placePier, placeRail, palette, request.geometryLine(), request.context(),
+                request.context().plannedSubmerged(i, request.segment(), request.geometryLine(), segDeckY));
     }
 
     static int phaseForSegment(int segmentIndex) {

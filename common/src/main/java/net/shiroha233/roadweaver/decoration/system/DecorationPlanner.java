@@ -58,18 +58,23 @@ public final class DecorationPlanner {
         SurfacePlacementUtil.placeOnSurface(world, placePos, material, roadType, random, cfg);
     }
 
-    public static void addDecoration(WorldGenLevel world,
-                                     Set<Decoration> out,
-                                     BlockPos placePos,
-                                     int segmentIndex,
-                                     BlockPos nextPos,
-                                     BlockPos prevPos,
-                                     List<BlockPos> middlePositions,
-                                     int roadWidth,
-                                     RandomSource random,
-                                     boolean distanceIntervalStation,
-                                     int lampInterval,
-                                     Mode mode) {
+    /** 已完成站的装饰输入，随机源仅在实际进入候选分支后消费。 */
+    public record PlacementRequest(Set<Decoration> out, BlockPos position, int segmentIndex,
+            BlockPos next, BlockPos previous, List<BlockPos> centers, int roadWidth,
+            RandomSource random, boolean intervalStation, int lampInterval, Mode mode) {}
+
+    public static void addDecoration(WorldGenLevel world, PlacementRequest request) {
+        var out = request.out();
+        var placePos = request.position();
+        int segmentIndex = request.segmentIndex();
+        var nextPos = request.next();
+        var prevPos = request.previous();
+        var middlePositions = request.centers();
+        int roadWidth = request.roadWidth();
+        var random = request.random();
+        boolean distanceIntervalStation = request.intervalStation();
+        int lampInterval = request.lampInterval();
+        var mode = request.mode();
         int dx = nextPos.getX() - prevPos.getX();
         int dz = nextPos.getZ() - prevPos.getZ();
         double len = Math.sqrt((double) dx * dx + (double) dz * dz);
@@ -104,8 +109,7 @@ public final class DecorationPlanner {
             // 路灯基座按道路高度在路侧寻找支撑，避免按地表重算后悬空或落到高架路下。
 
             if (shifted == null) return;
-            // 跨回填去重:同一底座坐标只放一次路灯,避免 backfill 反复铺装
-            // 导致的密集堆叠。O(1) 内存查询,无 CPU 负担。
+            // 同一世界的回填共用底座集合，重复施工时保留已登记的灯位。
             if (!placedLamps(world).add(shifted.asLong())) return;
             // 路灯坐标监测：debug 级记录每次实际放置的路灯落点，用于定位
             // 密集/重复放置问题。chunk 坐标 + 路段站号 + 距离间隔可回溯到

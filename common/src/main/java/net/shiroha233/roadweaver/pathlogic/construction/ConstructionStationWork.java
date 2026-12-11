@@ -131,10 +131,11 @@ public final class ConstructionStationWork implements java.util.function.IntCons
         if (centerOwned && !spanMasks.directCrossingAt(i) && !inputs.isBridge()[i]
                 && !spanMasks.tunnelAt(i) && !state.refused(i)) {
             int lampInterval = Math.max(1, cfg.lampInterval());
-            access.decorate(decorations, middle.atY(baseY), segmentIndex, next, prev, middlePositions,
+            access.decorate(new DecorationPlanner.PlacementRequest(decorations, middle.atY(baseY), segmentIndex,
+                    next, prev, middlePositions,
                     inputs.roadWidth(), random,
                     inputs.buildFrame().stationSpacing().nearestToMultiple(segmentIndex, lampInterval),
-                    lampInterval, inputs.roadType() == 0 ? DecorationPlanner.Mode.ARTIFICIAL : DecorationPlanner.Mode.NATURAL);
+                    lampInterval, inputs.roadType() == 0 ? DecorationPlanner.Mode.ARTIFICIAL : DecorationPlanner.Mode.NATURAL));
         }
     }
 
@@ -192,8 +193,8 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                     && segmentIndex % Math.max(3, cfg.bridgePierInterval()) == 0
                     && bridgeCtx.hasLocalPier(pierCenter, cfg.bridgePierWidth());
             if (!ownsDeck && !waterCorridor && !localPier) return;
-            boolean placed = access.proceduralBridge(data, seg, middle, prev, next, inputs.roadWidth(), actualDeckY,
-                    segmentIndex, random, cfg, inputs.bridgeRanges(), i, bridgeCtx, line);
+            boolean placed = access.proceduralBridge(new BridgeSegmentPlanner.SegmentRequest(data, seg, middle, prev, next,
+                    actualDeckY, segmentIndex, cfg, inputs.bridgeRanges(), i, bridgeCtx, line));
             if (!placed) {
                 refusals.putIfAbsent(i, "bridge-construction-refused");
                 state.refuse(i);
@@ -236,9 +237,9 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                 }
                 SegmentPaver.SegmentGrade grade = access.grade(seg, i, middlePositions, baseYArr, tunnel.active(),
                         inputs.spanMasks().preserveGradeAt(i), currentChunk);
-                boolean paved = access.pave(data, seg, i, middlePositions, baseYArr, grade,
+                boolean paved = access.pave(new SegmentPaver.PaveRequest(data, seg, i, middlePositions, baseYArr, grade,
                         inputs.roadType(), inputs.materials(), inputs.slabMaterials(), random, inputs.cfg(), refusals,
-                        tunnel.portal(), tunnel.active(), currentChunk);
+                        tunnel.portal(), tunnel.active(), currentChunk));
                 if (!paved) {
                     if (refusals.containsKey(i)) state.refuse(i);
                     else state.fail();

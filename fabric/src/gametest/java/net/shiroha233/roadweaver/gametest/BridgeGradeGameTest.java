@@ -44,7 +44,10 @@ public final class BridgeGradeGameTest implements FabricGameTest {
         for (var chunk : List.of(firstChunk, secondChunk)) {
             var context = net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner.newContext(
                     chunk, List.of(station), geometry, 1, i -> 0);
-            helper.assertTrue(net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner.processSegment(level, road, station, middle, middle.north(), middle.south(), 1, middle.getY(), 0, net.minecraft.util.RandomSource.create(1), config, List.of(), 0, context), "本区块程序桥施工应完成");
+            helper.assertTrue(net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner.processSegment(level,
+                    new net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner.SegmentRequest(
+                            road, station, middle, middle.north(), middle.south(), middle.getY(), 0,
+                            config, List.of(), 0, context, null)), "本区块程序桥施工应完成");
             if (chunk.equals(firstChunk)) helper.assertTrue(level.getBlockState(middle.offset(1, -2, 0)).isAir(),
                     "中心区块不得提前写入邻块桥墩");
         }

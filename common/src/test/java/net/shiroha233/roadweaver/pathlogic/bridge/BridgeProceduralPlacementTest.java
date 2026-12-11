@@ -4,7 +4,6 @@ package net.shiroha233.roadweaver.pathlogic.bridge;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
-import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LanternBlock;
@@ -49,9 +48,9 @@ class BridgeProceduralPlacementTest {
                     1, i -> 0, true, (column, deckY) -> true);
             var line = new Line(new Vec3(0, 64, 8), new Vec3(24, 64, 8));
             var site = new BridgePlacementWorld(middle);
-            assertTrue(BridgeSegmentPlanner.processSegment(site.world(), road, station, middle,
-                    middle.west(), middle.east(), road.width(), 64, 0, RandomSource.create(1), config,
-                    List.of(), 0, context, line));
+            assertTrue(BridgeSegmentPlanner.processSegment(site.world(), new BridgeSegmentPlanner.SegmentRequest(
+                    road, station, middle, middle.west(), middle.east(), 64, 0, config,
+                    List.of(), 0, context, line)));
 
             var lights = site.writes.entrySet().stream().filter(entry -> entry.getValue().is(Blocks.LANTERN))
                     .map(Map.Entry::getKey).collect(Collectors.toSet());

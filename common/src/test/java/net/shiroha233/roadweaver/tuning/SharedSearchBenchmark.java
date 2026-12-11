@@ -1,4 +1,4 @@
-/* 文件职责：同一测量入口分别加载新旧仓编译产物，记录真实寻路调用的耗时与调用线程分配量。 */
+/* 文件职责：同一测量入口分别加载新旧仓编译产物，记录真实寻路耗时及可选的JVM内存指标。 */
 package net.shiroha233.roadweaver.tuning;
 
 import com.sun.management.ThreadMXBean;
@@ -7,12 +7,14 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
 
 import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryPoolMXBean;
+import java.lang.management.MemoryType;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
-/** 测量原始寻路，采样来自相同合成地形。各策略仍使用其自身代价，分配量仅覆盖调用线程。 */
+/** 测量同一合成地形上的原始寻路，各策略使用自身代价，内存观测单独开关。 */
 public final class SharedSearchBenchmark {
     private static final String ROOT = "net.shiroha233.roadweaver.";
 
@@ -21,6 +23,7 @@ public final class SharedSearchBenchmark {
     public static void main(String[] args) throws Exception {
         String[] algorithms = {"BAND"};
         int seedFrom = 0, seedTo = 15, warmup = 16, repeats = 3;
+        boolean measureMemory = false;
         for (int index = 0; index < args.length; index++) {
             switch (args[index]) {
                 case "--algorithms" -> algorithms = args[++index].split(",");
@@ -28,6 +31,7 @@ public final class SharedSearchBenchmark {
                 case "--seed-to" -> seedTo = Integer.parseInt(args[++index]);
                 case "--warmup" -> warmup = Integer.parseInt(args[++index]);
                 case "--repeats" -> repeats = Integer.parseInt(args[++index]);
+                case "--measure-memory" -> measureMemory = true;
                 default -> throw new IllegalArgumentException("未知参数 " + args[index]);
             }
         }
@@ -36,16 +40,20 @@ public final class SharedSearchBenchmark {
         Bootstrap.bootStrap();
         ThreadMXBean allocation = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
         if (allocation.isThreadAllocatedMemorySupported()) allocation.setThreadAllocatedMemoryEnabled(true);
-        System.out.printf("java=%s warmup=%d repeats=%d step=4 endpoints=64,64..960,960 searchWidth=1 allocationScope=calling-thread%n",
-                System.getProperty("java.version"), warmup, repeats);
-        System.out.println("algorithm,seed,repeat,found,searchMs,threadAllocatedBytes,nodes,length,maxGrade,waterNodes");
+        var heapPools = measureMemory ? ManagementFactory.getMemoryPoolMXBeans().stream()
+                .filter(pool -> pool.getType() == MemoryType.HEAP).toList() : List.<MemoryPoolMXBean>of();
+        System.out.printf("java=%s warmup=%d repeats=%d step=4 endpoints=64,64..960,960 searchWidth=1 memory=%s%n",
+                System.getProperty("java.version"), warmup, repeats, measureMemory);
+        System.out.println("allocationScope=calling-thread jvmAllocationScope=all-platform-threads "
+                + "heapScope=sum-of-pool-peaks-upper-bound heapBaseline=includes-preexisting-live-objects memoryDisabled=-1");
+        System.out.println("algorithm,seed,repeat,found,searchMs,threadAllocatedBytes,jvmAllocatedBytes,heapPoolPeakUpperBytes,nodes,length,maxGrade,waterNodes");
         for (String algorithm : algorithms) {
             var strategy = new Strategy(algorithm);
             for (int index = 0; index < warmup; index++) {
-                strategy.run(seedFrom + index % (seedTo - seedFrom + 1), -1, allocation);
+                strategy.run(seedFrom + index % (seedTo - seedFrom + 1), -1, allocation, heapPools);
             }
             for (int repeat = 0; repeat < repeats; repeat++) {
-                for (int seed = seedFrom; seed <= seedTo; seed++) strategy.run(seed, repeat, allocation);
+                for (int seed = seedFrom; seed <= seedTo; seed++) strategy.run(seed, repeat, allocation, heapPools);
             }
         }
     }
@@ -78,7 +86,7 @@ public final class SharedSearchBenchmark {
             System.out.println("loaded=" + name + " source=" + pathfinder.getProtectionDomain().getCodeSource().getLocation());
         }
 
-        private void run(int seed, int repeat, ThreadMXBean allocation) throws Exception {
+        private void run(int seed, int repeat, ThreadMXBean allocation, List<MemoryPoolMXBean> heapPools) throws Exception {
             var terrain = new SyntheticTerrain(seed);
             var field = new SyntheticTerrainField(terrain, 4);
             var start = new BlockPos(64, terrain.surfaceY(64, 64), 64);
@@ -90,14 +98,21 @@ public final class SharedSearchBenchmark {
                     ? new Object[]{start, end, null, null, field, config}
                     : new Object[]{start, end, null, 50_000, null, field, config};
             Object result;
-            long elapsed, bytes;
+            long elapsed, bytes, jvmBytes, heapPeak;
             try (var ignored = openScope == null ? null : (AutoCloseable) openScope.invoke(null)) {
+                heapPools.forEach(MemoryPoolMXBean::resetPeakUsage);
+                long beforeJvmBytes = heapPools.isEmpty() ? -1 : allocation.getTotalThreadAllocatedBytes();
                 long beforeBytes = allocated(allocation);
                 long before = System.nanoTime();
                 result = search.invoke(finder, inputs);
                 elapsed = System.nanoTime() - before;
                 long afterBytes = allocated(allocation);
-                bytes = beforeBytes < 0 || afterBytes < 0 ? -1 : afterBytes - beforeBytes;
+                long afterJvmBytes = heapPools.isEmpty() ? -1 : allocation.getTotalThreadAllocatedBytes();
+                bytes = difference(beforeBytes, afterBytes);
+                jvmBytes = difference(beforeJvmBytes, afterJvmBytes);
+                // 各池的峰值可能出现在不同时间，相加只表示本次调用区间的堆用量上界。
+                // 上界包括调用前已存活对象，观测范围只覆盖JVM堆。
+                heapPeak = heapPools.isEmpty() ? -1 : heapPools.stream().mapToLong(pool -> pool.getPeakUsage().getUsed()).sum();
             }
             if (repeat < 0) return;
             boolean found = (boolean) result.getClass().getMethod("hasRawPath").invoke(result);
@@ -105,10 +120,14 @@ public final class SharedSearchBenchmark {
             List<BlockPos> path = (List<BlockPos>) result.getClass().getMethod("rawPath").invoke(result);
             path = path == null ? List.of() : path;
             var quality = RouteQualityMetrics.of(path, terrain);
-            System.out.printf(Locale.ROOT, "%s,%d,%d,%s,%.3f,%d,%d,%.3f,%.4f,%d%n",
-                    name, seed, repeat, found, elapsed / 1_000_000.0, bytes, path.size(),
+            System.out.printf(Locale.ROOT, "%s,%d,%d,%s,%.3f,%d,%d,%d,%d,%.3f,%.4f,%d%n",
+                    name, seed, repeat, found, elapsed / 1_000_000.0, bytes, jvmBytes, heapPeak, path.size(),
                     quality.pathLength, quality.maxGrade, quality.waterNodeCount);
         }
+    }
+
+    private static long difference(long before, long after) {
+        return before < 0 || after < 0 ? -1 : after - before;
     }
 
     private static long allocated(ThreadMXBean allocation) {

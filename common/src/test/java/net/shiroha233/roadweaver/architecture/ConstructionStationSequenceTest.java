@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.architecture;
 
 import com.sun.source.tree.MethodInvocationTree;
+import com.sun.source.tree.NewClassTree;
 import com.sun.source.tree.TryTree;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.TreeScanner;
@@ -23,7 +24,7 @@ class ConstructionStationSequenceTest {
         var compiler = Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var calls = new HashMap<String, List<MethodInvocationTree>>();
         var guardedTunnels = new ArrayList<TryTree>();
-        var chunkArgumentCounts = Map.of("access.tunnel", 8, "access.grade", 7, "access.pave", 15, "access.apply", 2);
+        var chunkArgumentCounts = Map.of("access.tunnel", 8, "access.grade", 7, "access.pave", 1, "access.apply", 2);
         Path source = Path.of("src/main/java/net/shiroha233/roadweaver/pathlogic/construction/ConstructionStationWork.java");
         try (var manager = compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
             var task = (JavacTask) compiler.getTask(null, manager, null, List.of("-proc:none"), null,
@@ -53,7 +54,14 @@ class ConstructionStationSequenceTest {
             assertEquals(1, operations.size(), "施工端口只能调用一次 " + entry.getKey());
             var operation = operations.getFirst();
             assertEquals(entry.getValue().intValue(), operation.getArguments().size(), entry.getKey());
-            assertEquals("currentChunk", operation.getArguments().getLast().toString(), entry.getKey());
+            var chunkArgument = operation.getArguments().getLast();
+            if (entry.getKey().equals("access.pave")) {
+                var request = assertInstanceOf(NewClassTree.class, chunkArgument);
+                assertEquals("SegmentPaver.PaveRequest", request.getIdentifier().toString());
+                assertEquals(15, request.getArguments().size());
+                chunkArgument = request.getArguments().getLast();
+            }
+            assertEquals("currentChunk", chunkArgument.toString(), entry.getKey());
         }
         assertEquals(1, guardedTunnels.size(), "缺邻列等待统一从隧道铺装作用域交回事务");
         var guarded = guardedTunnels.getFirst();

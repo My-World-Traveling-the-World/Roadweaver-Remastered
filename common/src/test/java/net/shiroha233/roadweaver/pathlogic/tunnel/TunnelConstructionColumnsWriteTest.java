@@ -81,8 +81,8 @@ final class TunnelConstructionColumnsWriteTest {
             var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
             access.tunnel(road, road.roadSegmentList().get(4), 4, centers, profile, true, plan -> {
                 assertTrue(plan.active(), "预检应产出可施工的洞内路口");
-                access.apply(plan);
-            });
+                access.apply(plan, null);
+            }, null);
             assertEquals(67, site.writes.stream().mapToInt(BlockPos::getY).max().orElseThrow(),
                     "生产适配器必须把当前施工片段的净空传给预检和落块");
         } finally {

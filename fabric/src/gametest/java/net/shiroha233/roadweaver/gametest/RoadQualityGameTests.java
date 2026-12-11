@@ -869,7 +869,10 @@ public final class RoadQualityGameTests implements FabricGameTest {
         var station = stations.get(index);
         int feet = station.middlePos().getY();
         var context = BridgeSegmentPlanner.newContext(chunk, stations, geometry, stations.size(), i -> i);
-        if (!BridgeSegmentPlanner.processSegment(helper.getLevel(), road, station, station.middlePos(), stations.get(index - 1).middlePos(), stations.get(index + 1).middlePos(), 3, feet, index, RandomSource.create(1), cfg, List.of(new int[]{0, 4}), index, context, geometry.getLine(index))) {
+        if (!BridgeSegmentPlanner.processSegment(helper.getLevel(), new BridgeSegmentPlanner.SegmentRequest(
+                road, station, station.middlePos(), stations.get(index - 1).middlePos(),
+                stations.get(index + 1).middlePos(), feet, index, cfg,
+                List.of(new int[]{0, 4}), index, context, geometry.getLine(index)))) {
             throw new AssertionError("程序桥未进入真实施工，站点 " + index + "，区块 " + chunk);
         }
     }

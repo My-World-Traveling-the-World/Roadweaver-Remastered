@@ -37,7 +37,7 @@ class BridgeDeckYConsistencyTest {
     @Test
     void 程序化路径传入脚底高度() throws IOException {
         String code = stripComments(read(PKG + "pathlogic/bridge/BridgeSegmentPlanner.java"));
-        assertTrue(compact(code).contains("intsegDeckY=baseYForThis;"), "避免程序桥整体抬高一格");
+        assertTrue(compact(code).contains("intsegDeckY=request.deckY();"), "避免程序桥整体抬高一格");
     }
 
     @Test
