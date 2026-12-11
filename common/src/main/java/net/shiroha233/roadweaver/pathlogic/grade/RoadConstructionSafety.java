@@ -168,77 +168,127 @@ public final class RoadConstructionSafety {
     public static GradePreparation prepareRoadGrade(WorldGenLevel world, RoadData road,
             BlockPos center, List<BlockPos> positions, int[] profile, int[] terrain, ChunkPos currentChunk,
             java.util.function.IntBinaryOperator originalHeight) {
-        if (!matching(positions, profile, terrain)) {
-            return GradePreparation.failure("invalid-cross-section", null, 0);
-        }
-        int centerIndex = nearestColumnIndex(positions, center);
-        if (centerIndex < 0) {
-            return GradePreparation.failure("missing-center-column", center, 0);
-        }
-        // 长城列仅阻止自身挖填，其深度不参与其它路列的填方上限判定。
+        return new GradePreparationContext(world, road, center, positions, profile, terrain,
+                currentChunk, originalHeight).prepare();
+    }
 
-        boolean[] wallColumn = new boolean[positions.size()];
-        if (GreatWallRoadGuard.isAvailable()) {
+    /** 全幅先预检，未通过时不落块；通过后只写当前区块负责的列。 */
+    private static final class GradePreparationContext {
+        private final WorldGenLevel world;
+        private final RoadData road;
+        private final BlockPos center;
+        private final List<BlockPos> positions;
+        private final int[] profile;
+        private final int[] terrain;
+        private final ChunkPos currentChunk;
+        private final java.util.function.IntBinaryOperator originalHeight;
+        private int centerIndex;
+        private boolean[] wallColumn;
+        private int centerCutDepth;
+        private int centerFillDepth;
+        private int stationCenterCutDepth;
+        private int stationCenterFillDepth;
+        private boolean extendedCenterGrade;
+
+        private GradePreparationContext(WorldGenLevel world, RoadData road, BlockPos center,
+                List<BlockPos> positions, int[] profile, int[] terrain, ChunkPos currentChunk,
+                java.util.function.IntBinaryOperator originalHeight) {
+            this.world = world;
+            this.road = road;
+            this.center = center;
+            this.positions = positions;
+            this.profile = profile;
+            this.terrain = terrain;
+            this.currentChunk = currentChunk;
+            this.originalHeight = originalHeight;
+        }
+
+        private GradePreparation prepare() {
+            if (!matching(positions, profile, terrain)) {
+                return GradePreparation.failure("invalid-cross-section", null, 0);
+            }
+            centerIndex = nearestColumnIndex(positions, center);
+            if (centerIndex < 0) return GradePreparation.failure("missing-center-column", center, 0);
+
+            wallColumn = findWallColumns();
+            resolveCenterGrade();
+            GradePreparation failure = validateCenterGrade();
+            if (failure != null) return failure;
+            failure = validateCrossSection();
+            if (failure != null) return failure;
+            applyCrossSection();
+            return GradePreparation.success();
+        }
+
+        private boolean[] findWallColumns() {
+            boolean[] protectedColumns = new boolean[positions.size()];
+            if (!GreatWallRoadGuard.isAvailable()) return protectedColumns;
             for (int i = 0; i < positions.size(); i++) {
                 BlockPos column = positions.get(i);
                 if (column == null) continue;
-                wallColumn[i] = GreatWallRoadGuard.blocksFor(GreatWallRoadGuard.Ch.CUT,
+                protectedColumns[i] = GreatWallRoadGuard.blocksFor(GreatWallRoadGuard.Ch.CUT,
                         column.getX(), profile[i], column.getZ());
             }
+            return protectedColumns;
         }
-        int centerCutDepth = Math.max(0, terrain[centerIndex] - profile[centerIndex]);
-        int centerFillDepth = Math.max(0, profile[centerIndex] - terrain[centerIndex]);
-        int allowanceCutDepth = centerCutDepth;
-        int allowanceFillDepth = centerFillDepth;
-        if (originalHeight != null) {
-            var centerColumn = positions.get(centerIndex);
-            int original = originalHeight.applyAsInt(centerColumn.getX(), centerColumn.getZ());
-            int originalCut = Math.max(0, original - profile[centerIndex]);
-            int originalFill = Math.max(0, profile[centerIndex] - original);
-            // 原始列只恢复本就合法的短挖填许可。超限来源不能扩大侧填，也不能代替当前实块的中心上限。
-            boolean originalExtended = isExtendedCenterGrade(originalCut, originalFill);
-            allowanceCutDepth = originalExtended ? originalCut : 0;
-            allowanceFillDepth = originalExtended ? originalFill : 0;
-        }
-        // 规划已确定纵坡，预算内的短程挖填由施工完成，避免用邻站高度再次拒绝可通的连续坡面。
 
-        boolean extendedCenterGrade = isExtendedCenterGrade(allowanceCutDepth, allowanceFillDepth);
-        // 长城中心列作为施工边界，避免其深度拖累普通侧列。
+        private void resolveCenterGrade() {
+            centerCutDepth = Math.max(0, terrain[centerIndex] - profile[centerIndex]);
+            centerFillDepth = Math.max(0, profile[centerIndex] - terrain[centerIndex]);
+            int allowanceCutDepth = centerCutDepth;
+            int allowanceFillDepth = centerFillDepth;
+            if (originalHeight != null) {
+                BlockPos centerColumn = positions.get(centerIndex);
+                int original = originalHeight.applyAsInt(centerColumn.getX(), centerColumn.getZ());
+                int originalCut = Math.max(0, original - profile[centerIndex]);
+                int originalFill = Math.max(0, profile[centerIndex] - original);
+                // 原始列只恢复合法的短挖填许可，不扩大侧填上限。
+                boolean originalExtended = isExtendedCenterGrade(originalCut, originalFill);
+                allowanceCutDepth = originalExtended ? originalCut : 0;
+                allowanceFillDepth = originalExtended ? originalFill : 0;
+            }
+            extendedCenterGrade = isExtendedCenterGrade(allowanceCutDepth, allowanceFillDepth);
+            stationCenterCutDepth = wallColumn[centerIndex] ? 0 : allowanceCutDepth;
+            stationCenterFillDepth = wallColumn[centerIndex] ? 0 : allowanceFillDepth;
+        }
 
-        int stationCenterCutDepth = wallColumn[centerIndex] ? 0 : allowanceCutDepth;
-        int stationCenterFillDepth = wallColumn[centerIndex] ? 0 : allowanceFillDepth;
-        if (!wallColumn[centerIndex]
-                && centerCutDepth > MAX_CUT_DEPTH && centerCutDepth > MAX_LOCAL_CENTER_CUT_DEPTH) {
-            BlockPos centerColumn = positions.get(centerIndex);
-            return GradePreparation.failure("cut-too-deep-center",
-                    new BlockPos(centerColumn.getX(), profile[centerIndex], centerColumn.getZ()), centerCutDepth);
+        private GradePreparation validateCenterGrade() {
+            if (!wallColumn[centerIndex]
+                    && centerCutDepth > MAX_CUT_DEPTH && centerCutDepth > MAX_LOCAL_CENTER_CUT_DEPTH) {
+                BlockPos centerColumn = positions.get(centerIndex);
+                return GradePreparation.failure("cut-too-deep-center",
+                        new BlockPos(centerColumn.getX(), profile[centerIndex], centerColumn.getZ()), centerCutDepth);
+            }
+            if (!wallColumn[centerIndex] && centerFillDepth > MAX_LOCAL_CENTER_GRADE_DEPTH) {
+                BlockPos centerColumn = positions.get(centerIndex);
+                return GradePreparation.failure("fill-too-deep-center",
+                        new BlockPos(centerColumn.getX(), profile[centerIndex], centerColumn.getZ()), centerFillDepth);
+            }
+            return null;
         }
-        if (!wallColumn[centerIndex] && centerFillDepth > MAX_LOCAL_CENTER_GRADE_DEPTH) {
-            BlockPos centerColumn = positions.get(centerIndex);
-            return GradePreparation.failure("fill-too-deep-center",
-                    new BlockPos(centerColumn.getX(), profile[centerIndex], centerColumn.getZ()), centerFillDepth);
+
+        private GradePreparation validateCrossSection() {
+            for (int i = 0; i < positions.size(); i++) {
+                GradePreparation failure = validateColumn(i);
+                if (failure != null) return failure;
+            }
+            return null;
         }
-        for (int i = 0; i < positions.size(); i++) {
-            BlockPos column = positions.get(i);
+
+        private GradePreparation validateColumn(int index) {
+            BlockPos column = positions.get(index);
             if (column == null) return GradePreparation.failure("missing-column", null, 0);
-            // 该列归长城所有，保留原状并继续处理其它列。
-            if (wallColumn[i]) continue;
-            // 水域与涵洞列沿用各自的跨水施工规则。
-            if (hasWatercourseNearby(world, column)) continue;
-            int target = profile[i];
-            int original = terrain[i];
+            // 长城与水域列沿用各自施工阶段，不参与普通路基挖填。
+            if (wallColumn[index] || hasWatercourseNearby(world, column)) return null;
+            int target = profile[index];
+            int original = terrain[index];
             BlockPos construction = new BlockPos(column.getX(), target, column.getZ());
             BlockPos roadBlock = construction.below();
-            // 已解析的建筑实块保留为施工缺口，邻列继续铺筑。
-
+            // 已确认的建筑或受保护地基保留为施工缺口，邻列继续验收。
             if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, roadBlock, road)
-                    || WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, construction, road)) {
-                continue;
-            }
-            if (isProtectedPreparedBlock(world, roadBlock, road)) {
-                // 铺装已有只补表面的分支，预检也须允许它保留原地基，避免整站提前拒建。
-                continue;
-            }
+                    || WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, construction, road)
+                    || isProtectedPreparedBlock(world, roadBlock, road)) return null;
+
             BlockState predictedRoadbed = world.getBlockState(roadBlock);
             if (original < target && predictedRoadbed.isAir()) {
                 predictedRoadbed = Blocks.DIRT.defaultBlockState();
@@ -246,61 +296,66 @@ public final class RoadConstructionSafety {
             if (!PlacementRules.placeAllowedCheck(predictedRoadbed.getBlock())) {
                 return GradePreparation.failure("placement-rule-rejected-roadbed", roadBlock, 0);
             }
-            if (original > target) {
-                int depth = original - target;
-                if ((!extendedCenterGrade && stationCenterCutDepth > MAX_CUT_DEPTH)
-                        || depth > MAX_OPEN_CROSS_SECTION_CUT_DEPTH) {
-                    return GradePreparation.failure("cross-section-cut-too-deep", construction, depth);
-                }
-                for (int y = target; y < original; y++) {
-                    BlockPos volume = new BlockPos(column.getX(), y, column.getZ());
-                    if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, volume, road)) {
-                        continue;
-                    }
-                    if (isProtectedPreparedBlock(world, volume, road)) {
-                        return GradePreparation.failure("protected-cut-volume", volume, depth);
-                    }
-                }
-            } else if (original < target) {
-                int depth = target - original;
-                if (!isCrossSectionFillAllowed(stationCenterCutDepth, stationCenterFillDepth, depth)) {
-                    return GradePreparation.failure("fill-too-deep", construction, depth);
-                }
-                for (int y = original; y < target; y++) {
-                    BlockPos volume = new BlockPos(column.getX(), y, column.getZ());
-                    if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, volume, road)) {
-                        continue;
-                    }
-                    BlockState state = world.getBlockState(volume);
-                    if (ConstructionWaterObservation.isWaterState(state)) {
-                        return GradePreparation.failure("water-in-fill-volume", volume, depth);
-                    }
-                    if (isProtectedPreparedBlock(world, volume, road)) {
-                        return GradePreparation.failure("protected-fill-volume", volume, depth);
-                    }
-                }
-            }
+            if (original > target) return validateCut(column, construction, target, original);
+            if (original < target) return validateFill(column, construction, original, target);
+            return null;
         }
-        for (int i = 0; i < positions.size(); i++) {
-            BlockPos column = positions.get(i);
-            if (currentChunk != null && column != null
-                    && (column.getX() >> 4 != currentChunk.x || column.getZ() >> 4 != currentChunk.z)) continue;
-            if (column == null || hasWatercourseNearby(world, column) || wallColumn[i]) continue;
-            int target = profile[i];
-            int original = terrain[i];
-            BlockPos construction = new BlockPos(column.getX(), target, column.getZ());
-            if (isProtectedPreparedBlock(world, construction.below(), road)) continue;
-            // 结构避让在规划阶段完成，施工阶段重复异步查询会因缓存尚未就绪制造单列空洞。
 
-            if (original > target) {
-                clearColumn(world, road, column, target, original - 1, MAX_OPEN_CROSS_SECTION_CUT_DEPTH);
-            } else if (original < target) {
-                int maxFillDepth = extendedCenterGrade
-                        ? MAX_LOCAL_CENTER_GRADE_DEPTH : MAX_CROSS_SECTION_FILL_DEPTH;
-                fillColumn(world, road, column, original, target, maxFillDepth, Blocks.DIRT.defaultBlockState());
+        private GradePreparation validateCut(BlockPos column, BlockPos construction, int target, int original) {
+            int depth = original - target;
+            if ((!extendedCenterGrade && stationCenterCutDepth > MAX_CUT_DEPTH)
+                    || depth > MAX_OPEN_CROSS_SECTION_CUT_DEPTH) {
+                return GradePreparation.failure("cross-section-cut-too-deep", construction, depth);
+            }
+            for (int y = target; y < original; y++) {
+                BlockPos volume = new BlockPos(column.getX(), y, column.getZ());
+                if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, volume, road)) continue;
+                if (isProtectedPreparedBlock(world, volume, road)) {
+                    return GradePreparation.failure("protected-cut-volume", volume, depth);
+                }
+            }
+            return null;
+        }
+
+        private GradePreparation validateFill(BlockPos column, BlockPos construction, int original, int target) {
+            int depth = target - original;
+            if (!isCrossSectionFillAllowed(stationCenterCutDepth, stationCenterFillDepth, depth)) {
+                return GradePreparation.failure("fill-too-deep", construction, depth);
+            }
+            for (int y = original; y < target; y++) {
+                BlockPos volume = new BlockPos(column.getX(), y, column.getZ());
+                if (WorldgenAvoidance.isVerifiedPreparedStructureBlock(world, volume, road)) continue;
+                BlockState state = world.getBlockState(volume);
+                if (ConstructionWaterObservation.isWaterState(state)) {
+                    return GradePreparation.failure("water-in-fill-volume", volume, depth);
+                }
+                if (isProtectedPreparedBlock(world, volume, road)) {
+                    return GradePreparation.failure("protected-fill-volume", volume, depth);
+                }
+            }
+            return null;
+        }
+
+        private void applyCrossSection() {
+            for (int i = 0; i < positions.size(); i++) {
+                BlockPos column = positions.get(i);
+                if (currentChunk != null && column != null
+                        && (column.getX() >> 4 != currentChunk.x || column.getZ() >> 4 != currentChunk.z)) continue;
+                if (column == null || hasWatercourseNearby(world, column) || wallColumn[i]) continue;
+                int target = profile[i];
+                int original = terrain[i];
+                if (isProtectedPreparedBlock(world, new BlockPos(column.getX(), target, column.getZ()).below(), road)) {
+                    continue;
+                }
+                if (original > target) {
+                    clearColumn(world, road, column, target, original - 1, MAX_OPEN_CROSS_SECTION_CUT_DEPTH);
+                } else if (original < target) {
+                    int maxFillDepth = extendedCenterGrade
+                            ? MAX_LOCAL_CENTER_GRADE_DEPTH : MAX_CROSS_SECTION_FILL_DEPTH;
+                    fillColumn(world, road, column, original, target, maxFillDepth, Blocks.DIRT.defaultBlockState());
+                }
             }
         }
-        return GradePreparation.success();
     }
 
     /** 中心决定普通地表或隧道归类，侧坡允许更深横向开挖，避免一侧残留泥墙。 */
