@@ -1,4 +1,4 @@
-/* 文件职责：路径收尾与冲突修复 —— 最终化、按走廊刷新做结构/湖/河的局部修复、构建站序列。 */
+/* 文件职责：将规划路径定稿为施工站序列，并按最新走廊快照处理结构和水域冲突。 */
 package net.shiroha233.roadweaver.pathlogic.pathcalc;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator.PathCalculationResult;
 import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
@@ -35,20 +35,8 @@ import java.util.BitSet;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * 路径收尾与冲突修复。
- *
- * <h2>它在链路末端</h2>
- * <p>A* / 规划给出粗线之后，这里做「落地前」的收尾：finalizePath 定稿、
- * 按<b>走廊刷新</b>做结构/湖/河的局部修复、最后 buildSegments 把中心线变成站序列。</p>
- *
- * <h2>★ 为什么修复要「刷新走廊」</h2>
- * <p>局部修复会把某一段路挪走，而走廊快照是按旧线算的。不刷新就继续用旧快照，
- * 会在<b>新位置</b>上重复撞到结构 —— 表现为「修了但没修好，来回修」。</p>
- *
- * <h2>★ 最终化的顺序不可换</h2>
- * <p>先结构、再湖、再河：结构是硬的（撞了必须让），湖次之，河最软（可以沿河走）。
- * 反过来的话，河修复挪出来的位置可能又撞上结构。</p>
- *
+ * 组织精确采样、坡度修复、结构与水域绕行，以及施工站序列定稿。
+ * 每次局部改线后都按新路径刷新规划快照。施工中心修高后，只在平面站位改变时重建道路站形。
  */
 public final class PathFinalizeOps {
     private static final int DETOUR_APPROACH_STATIONS = 32;
@@ -106,18 +94,54 @@ public final class PathFinalizeOps {
         if (rawPath == null || rawPath.size() < 2) {
             return PathCalculationResult.failure();
         }
-        AccurateHeightSampler accurate = cache.getAccurateSampler(level);
-        SamplingTelemetry.advanceCurrentRoadTask(50, "road_exact_height");
-        long exactHeightStartedAt = System.nanoTime();
-        // 首轮精采只刷新稀疏走廊，逐格施工限坡在加密后执行。
-        List<BlockPos> upstreamFallbackPath = AccuratePathHeightResolver.resolve(rawPath, terrain, accurate, true,
-                DetailedRoadGenerationStats::recordExactColumns, DetailedRoadGenerationStats::recordExactGrade);
-        DetailedRoadGenerationStats.recordExactHeight(System.nanoTime() - exactHeightStartedAt);
-        SamplingTelemetry.advanceCurrentRoadTask(220, "road_grade_repair");
-        List<BlockPos> finalPath = upstreamFallbackPath;
-        if (pathCfg != null) {
-            finalPath = PathMetricsOps.repairAndRecordGrade(
-                    finalPath, level, accurate, pathCfg, connection);
+        return new FinalizationRun(width, level, cache, terrain, pathCfg, connection).run(rawPath);
+    }
+
+    private static final class FinalizationRun {
+        private final int width;
+        private final ServerLevel level;
+        private final TerrainSamplingCache cache;
+        private final PathTerrainField terrain;
+        private final PathfindingCostConfig pathCfg;
+        private final StructureConnection connection;
+        private final AccurateHeightSampler accurate;
+        private List<BlockPos> upstreamFallbackPath;
+        private List<BlockPos> finalPath;
+        private List<RoadSegmentPlacement> segments;
+
+        private FinalizationRun(int width, ServerLevel level, TerrainSamplingCache cache,
+                                PathTerrainField terrain, PathfindingCostConfig pathCfg,
+                                StructureConnection connection) {
+            this.width = width;
+            this.level = level;
+            this.cache = cache;
+            this.terrain = terrain;
+            this.pathCfg = pathCfg;
+            this.connection = connection;
+            this.accurate = cache.getAccurateSampler(level);
+        }
+
+        private PathCalculationResult run(List<BlockPos> rawPath) {
+            if (!prepareCenterline(rawPath) || !buildInitialSegments() || !repairConstructionHeight()) {
+                return PathCalculationResult.failure();
+            }
+            buildFallbackSegments();
+            return finish();
+        }
+
+        private boolean prepareCenterline(List<BlockPos> rawPath) {
+            SamplingTelemetry.advanceCurrentRoadTask(50, "road_exact_height");
+            long startedAt = System.nanoTime();
+            // 首轮精采只刷新稀疏走廊，逐格施工限坡在站点加密后执行。
+            upstreamFallbackPath = AccuratePathHeightResolver.resolve(rawPath, terrain, accurate, true,
+                    DetailedRoadGenerationStats::recordExactColumns,
+                    DetailedRoadGenerationStats::recordExactGrade);
+            DetailedRoadGenerationStats.recordExactHeight(System.nanoTime() - startedAt);
+            SamplingTelemetry.advanceCurrentRoadTask(220, "road_grade_repair");
+            finalPath = upstreamFallbackPath;
+            if (pathCfg == null) return true;
+
+            finalPath = PathMetricsOps.repairAndRecordGrade(finalPath, level, accurate, pathCfg, connection);
             finalPath = repairStructureIntersectionsWithCorridorRefresh(
                     finalPath, level, accurate, pathCfg, connection);
             List<BlockPos> beforeWater = finalPath;
@@ -127,107 +151,113 @@ public final class PathFinalizeOps {
                     : repairLakeIntersectionsWithCorridorRefresh(
                     afterRiver, width, level, accurate, pathCfg, connection);
             finalPath = afterLake;
-            // 水域修复原样返回时几何和快照均未改变，省去确定性结构检查的重复执行。
-
+            // 水域修复原样返回时，路径几何和走廊快照都未变化，无需重复检查结构。
             if (finalPath != null && (afterRiver != beforeWater || afterLake != afterRiver)) {
                 finalPath = repairStructureIntersectionsWithCorridorRefresh(
                         finalPath, level, accurate, pathCfg, connection);
             }
-            if (finalPath == null) {
-                RoadPathCalculator.LOGGER.warn("【局部建筑和湖泊绕行耗尽，拒绝当前连接并交候补处理】 " + "RoadWeaver local structure/lake detours exhausted; rejecting connection for topology fallback connection={}->{}",
-                        connection == null ? null : connection.from(), connection == null ? null : connection.to());
-                return PathCalculationResult.failure();
-            }
+            if (finalPath != null) return true;
+
+            RoadPathCalculator.LOGGER.warn("【局部建筑和湖泊绕行耗尽，拒绝当前连接并交候补处理】 " + "RoadWeaver local structure/lake detours exhausted; rejecting connection for topology fallback connection={}->{}",
+                    connection == null ? null : connection.from(), connection == null ? null : connection.to());
+            return false;
         }
-        SamplingTelemetry.advanceCurrentRoadTask(600, "road_segment_build");
-        long segmentBuildStartedAt = System.nanoTime();
-        List<RoadSegmentPlacement> segments = PathMetricsOps.buildSegments(
-                finalPath, width, level, cache, terrain, accurate, connection);
-        DetailedRoadGenerationStats.recordSegmentBuild(System.nanoTime() - segmentBuildStartedAt);
-        if (connection != null && segments != null) {
-            segments = ObstacleJudge.stopAtEndpointBuilding(level, connection, segments);
-            if (segments == null) return PathCalculationResult.failure();
-            segments = ObstacleJudge.stopAtVillageBuilding(level, connection, segments);
-            if (segments == null) return PathCalculationResult.failure();
+
+        private boolean buildInitialSegments() {
+            SamplingTelemetry.advanceCurrentRoadTask(600, "road_segment_build");
+            segments = buildSegments(finalPath, terrain, connection);
+            return applyConnectionStops();
         }
-        SamplingTelemetry.advanceCurrentRoadTask(760, "road_construction_height");
-        if (segments != null && pathCfg != null && segments.size() >= 3) {
-            long constructionSetupStartedAt = System.nanoTime();
+
+        private boolean repairConstructionHeight() {
+            SamplingTelemetry.advanceCurrentRoadTask(760, "road_construction_height");
+            if (segments == null || pathCfg == null || segments.size() < 3) return true;
+
+            long startedAt = System.nanoTime();
             List<BlockPos> constructionCenters = new ArrayList<>(segments.size());
-            for (RoadSegmentPlacement segment : segments) {
-                constructionCenters.add(segment.middlePos());
-            }
-            DetailedRoadGenerationStats.recordConstructionSetup(System.nanoTime() - constructionSetupStartedAt);
-            exactHeightStartedAt = System.nanoTime();
+            for (RoadSegmentPlacement segment : segments) constructionCenters.add(segment.middlePos());
+            DetailedRoadGenerationStats.recordConstructionSetup(System.nanoTime() - startedAt);
+
+            startedAt = System.nanoTime();
             List<BlockPos> constructionTerrain = AccuratePathHeightResolver.resolve(
                     constructionCenters, null, accurate, false,
-                    DetailedRoadGenerationStats::recordExactColumns, DetailedRoadGenerationStats::recordExactGrade);
-            DetailedRoadGenerationStats.recordExactHeight(System.nanoTime() - exactHeightStartedAt);
+                    DetailedRoadGenerationStats::recordExactColumns,
+                    DetailedRoadGenerationStats::recordExactGrade);
+            DetailedRoadGenerationStats.recordExactHeight(System.nanoTime() - startedAt);
             SamplingTelemetry.advanceCurrentRoadTask(840, "road_construction_repair");
-            List<BlockPos> repairedConstruction = PathMetricsOps.repairAndRecordGrade(
-                    constructionTerrain, level, accurate, pathCfg, connection);
-            repairedConstruction = repairStructureIntersectionsWithCorridorRefresh(
-                    repairedConstruction, level, accurate, pathCfg, connection);
-            List<BlockPos> beforeConstructionWater = repairedConstruction;
-            List<BlockPos> constructionAfterRiver = repairRiverIntersectionsWithCorridorRefresh(
-                    repairedConstruction, width, level, accurate, pathCfg, connection);
-            List<BlockPos> constructionAfterLake = constructionAfterRiver == null ? null
-                    : repairLakeIntersectionsWithCorridorRefresh(
-                    constructionAfterRiver, width, level, accurate, pathCfg, connection);
-            repairedConstruction = constructionAfterLake;
-            // 仅在水域修复实际改线后追加结构收尾。
 
-            if (repairedConstruction != null
-                    && (constructionAfterRiver != beforeConstructionWater
-                    || constructionAfterLake != constructionAfterRiver)) {
-                repairedConstruction = repairStructureIntersectionsWithCorridorRefresh(
-                        repairedConstruction, level, accurate, pathCfg, connection);
+            List<BlockPos> repaired = PathMetricsOps.repairAndRecordGrade(
+                    constructionTerrain, level, accurate, pathCfg, connection);
+            repaired = repairStructureIntersectionsWithCorridorRefresh(
+                    repaired, level, accurate, pathCfg, connection);
+            List<BlockPos> beforeWater = repaired;
+            List<BlockPos> afterRiver = repairRiverIntersectionsWithCorridorRefresh(
+                    repaired, width, level, accurate, pathCfg, connection);
+            List<BlockPos> afterLake = afterRiver == null ? null
+                    : repairLakeIntersectionsWithCorridorRefresh(
+                    afterRiver, width, level, accurate, pathCfg, connection);
+            repaired = afterLake;
+            // 水域修复未更换路径对象时，沿用前面的结构检查结果。
+            if (repaired != null && (afterRiver != beforeWater || afterLake != afterRiver)) {
+                repaired = repairStructureIntersectionsWithCorridorRefresh(
+                        repaired, level, accurate, pathCfg, connection);
             }
-            if (repairedConstruction == null) {
+            if (repaired == null) {
                 RoadPathCalculator.LOGGER.warn("【精确湖泊或建筑修复后中心线仍不可施工，拒绝路线】 " + "RoadWeaver rejected construction-center route after exact lake/structure repair connection={}->{}",
                         connection == null ? null : connection.from(), connection == null ? null : connection.to());
-                return PathCalculationResult.failure();
+                return false;
             }
-            List<RoadSegmentPlacement> adjusted = applyVerticalRepair(segments, repairedConstruction);
+
+            List<RoadSegmentPlacement> adjusted = applyVerticalRepair(segments, repaired);
             if (adjusted != null) {
                 segments = adjusted;
-            } else {
-                segmentBuildStartedAt = System.nanoTime();
-                segments = PathMetricsOps.buildSegments(
-                        repairedConstruction, width, level, cache, null, accurate, connection);
-                DetailedRoadGenerationStats.recordSegmentBuild(System.nanoTime() - segmentBuildStartedAt);
-                if (connection != null && segments != null) {
-                    segments = ObstacleJudge.stopAtEndpointBuilding(level, connection, segments);
-                    if (segments == null) return PathCalculationResult.failure();
-                    segments = ObstacleJudge.stopAtVillageBuilding(level, connection, segments);
-                    if (segments == null) return PathCalculationResult.failure();
-                }
+                return true;
             }
+            segments = buildSegments(repaired, null, connection);
+            return applyConnectionStops();
         }
-        if (segments == null && upstreamFallbackPath != null && upstreamFallbackPath.size() >= 2
-                && connection == null) {
+
+        private void buildFallbackSegments() {
+            if (segments != null || upstreamFallbackPath == null || upstreamFallbackPath.size() < 2
+                    || connection != null) return;
             List<BlockPos> fallback = pathCfg == null
                     ? upstreamFallbackPath
                     : PathMetricsOps.repairAndRecordGrade(
-                            upstreamFallbackPath, level, accurate, pathCfg, connection);
-            segmentBuildStartedAt = System.nanoTime();
-            segments = PathMetricsOps.buildSegments(fallback, width, level, cache, terrain, accurate, null);
-            DetailedRoadGenerationStats.recordSegmentBuild(System.nanoTime() - segmentBuildStartedAt);
+                            upstreamFallbackPath, level, accurate, pathCfg, null);
+            segments = buildSegments(fallback, terrain, null);
             if (segments != null) {
                 RoadPathCalculator.LOGGER.warn("【保留当前施工安全约束，接受路径级上游结果】 " + "RoadWeaver accepted path-level upstream fallback while retaining current construction safety connection={}->{}",
-                        connection == null ? null : connection.from(), connection == null ? null : connection.to());
+                        null, null);
             }
         }
-        if (segments == null) {
-            return PathCalculationResult.failure();
+
+        private boolean applyConnectionStops() {
+            if (connection == null || segments == null) return true;
+            segments = ObstacleJudge.stopAtEndpointBuilding(level, connection, segments);
+            if (segments == null) return false;
+            segments = ObstacleJudge.stopAtVillageBuilding(level, connection, segments);
+            return segments != null;
         }
-        if (connection != null
-                && ProtectedGapEvaluator.intersectsPreparedRoute(level, connection, segments)) {
-            RoadPathCalculator.LOGGER.info("【保留已确认建筑的保护缺口，施工跳过重叠列】 " + "RoadWeaver retained verified structure protection gaps connection={}->{}; construction will skip only overlapping columns",
-                    connection.from(), connection.to());
+
+        private List<RoadSegmentPlacement> buildSegments(List<BlockPos> path, PathTerrainField pathTerrain,
+                                                         StructureConnection owner) {
+            long startedAt = System.nanoTime();
+            List<RoadSegmentPlacement> result = PathMetricsOps.buildSegments(
+                    path, width, level, cache, pathTerrain, accurate, owner);
+            DetailedRoadGenerationStats.recordSegmentBuild(System.nanoTime() - startedAt);
+            return result;
         }
-        SamplingTelemetry.advanceCurrentRoadTask(980, "road_finalizing");
-        return new PathCalculationResult(segments, terrain);
+
+        private PathCalculationResult finish() {
+            if (segments == null) return PathCalculationResult.failure();
+            if (connection != null
+                    && ProtectedGapEvaluator.intersectsPreparedRoute(level, connection, segments)) {
+                RoadPathCalculator.LOGGER.info("【保留已确认建筑的保护缺口，施工跳过重叠列】 " + "RoadWeaver retained verified structure protection gaps connection={}->{}; construction will skip only overlapping columns",
+                        connection.from(), connection.to());
+            }
+            SamplingTelemetry.advanceCurrentRoadTask(980, "road_finalizing");
+            return new PathCalculationResult(segments, terrain);
+        }
     }
 
     /** 只改高程时保留已定稿的站距和宽度，避免再过样条时削掉盘山站。 */
@@ -283,11 +313,7 @@ public final class PathFinalizeOps {
                                 working, level, accurate, pathCfg, connection, localRepairRadius);
                 List<BlockPos> exact = outcome.path();
                 if (exact != null && !exact.isEmpty()) {
-                    // 0.8.340 长度闸门：绕行结果若比进入修复时的原长超出
-                    // LOCAL_DETOUR_MAX_LENGTH_RATIO 倍，说明这一轮是"越绕越远"的
-                    // 累积膨胀（真机 624 -> 3042 站），继续放大半径只会更长。
-                    // 直接停止升级并保留原路 + 保护缺口（既有兜底路径），
-                    // 避免后面还要为这条超长路重算坡度、验证数万列地形再判失败。
+                    // 按进入修复时的原长限制绕行增长，超限后保留原路并交由保护缺口处理。
                     if (exact.size() > detourBaselineStations * RoadPathCalculator.LOCAL_DETOUR_MAX_LENGTH_RATIO) {
                         RoadPathCalculator.LOGGER.warn("【建筑绕行增长超限，保留建筑保护缺口】 " + "RoadWeaver building local detour stopped early: detour would grow route "
                                         + "beyond {}x baseline ({} -> {} stations, ratio={}) at radius={}; "
@@ -310,10 +336,7 @@ public final class PathFinalizeOps {
                             localRepairRadius, connection.from(), connection.to());
                     return working;
                 }
-                // 冲突中心连续不变时停止扩大搜索圆，保留保护缺口。
-
-                //
-                // 端点附近可能需要更大圆域沿结构边界折返，仅当冲突中心持续移动时继续扩大。
+                // 冲突中心连续不变时按端点位置决定是否继续扩大搜索圆。
 
                 BlockPos rejectedCenter = outcome.lastRejectedCenter();
                 int rejectedIndex = outcome.lastRejectedIndex();
