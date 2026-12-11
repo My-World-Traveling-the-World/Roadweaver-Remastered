@@ -1,0 +1,14 @@
+// 文件职责：在冻结旧仓类路径后加载共同拓扑回放入口，保留旧仓真实规划器的优先级。
+gradle.projectsEvaluated {
+    def common = rootProject.project(':common')
+    common.tasks.register('sharedTopologyReplay', JavaExec) {
+        dependsOn common.tasks.named('testClasses')
+        classpath = common.sourceSets.test.runtimeClasspath + common.files(
+                common.providers.gradleProperty('sharedBenchmarkClasses').get())
+        mainClass = 'net.shiroha233.roadweaver.tuning.SharedTopologyReplay'
+        def parameters = common.providers.gradleProperty('rqArgs').getOrElse('').trim()
+        if (!parameters.isEmpty()) {
+            args parameters.split('\\s+').toList()
+        }
+    }
+}

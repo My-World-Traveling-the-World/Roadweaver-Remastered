@@ -13,6 +13,7 @@ import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.decoration.system.DecorationPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementRequest;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkSlice;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionFootprint;
@@ -177,8 +178,8 @@ public final class ConstructionStationWork implements java.util.function.IntCons
                 && bridgeCtx.plannedSubmerged(i, seg, line, actualDeckY);
         // 淹没站使用完整封护断面，同一模板不能只替换其中一块甲板。
         PlacementResult template = line == null || waterCorridor ? PlacementResult.NO_DECK
-                : access.templateBridge(inputs.currentChunk(), data, line, seg, middle, prev, actualDeckY,
-                        bridgeSegment.isLanding(i));
+                : access.templateBridge(new PlacementRequest(inputs.currentChunk(), data, line, seg, middle, prev,
+                        actualDeckY, bridgeSegment.isLanding(i)));
         if (template == PlacementResult.BLOCKED) {
             refusals.putIfAbsent(i, "protected-bridge-template");
             state.refuse(i);

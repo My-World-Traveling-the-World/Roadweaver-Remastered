@@ -6,7 +6,7 @@
 
 第三份报告以新版 e0ed5873 与冻结旧版 2c6547a6 为审查基线，此前修复及离线验证记录保留。2026年12月10日综合两份独立算法报告并复查当前源码后，确认跨度、末次修高、方向代价、回溯和完整路幅处理仍有缺口。此前“确认问题均已修复”的概括过早，当前剩余事项以本文联合审查任务为准。D-15 的失配锚点豁免和 D-25 的候补覆盖解释已更正，原先的反驳不成立。
 
-联合复核基线为 e0ed58734df3120db3f346fef72d83f8ada6eca6，既往修复已分批提交并同步GitHub。本批从`05506b89`继续J8、J9，按程序桥单站施工职责收拢内部状态，铺装直接接收已有请求，并复跑冻结旧仓六种拓扑的离线测量入口。J3至J7已有离线代码验证，真实整路效果继续归R7，隔离服保持暂停。
+联合复核基线为 e0ed58734df3120db3f346fef72d83f8ada6eca6，既往修复已分批提交并同步GitHub。本批从`17f1224d`继续J8、J9，补齐旧六拓扑与新版正式入口的同输入主边回放，收拢模板桥单站请求、投影范围及世界读写职责。J3至J7已有离线代码验证，真实整路效果继续归R7，隔离服保持暂停。
 
 报告原件位于 C:/Users/18364/.gemini/antigravity/brain/43f37889-c9f6-4540-8a2b-b0fab320e216/roadweaver-next-e0ed5873-vs-legacy-audit-report.md。
 
@@ -156,10 +156,10 @@
 | R2 | 真正旧版的算法与参数对照 | 已有旧编译产物对若干纯纵断面函数的合成及地形夹具对照。六拓扑、四寻路的整路同输入比较、完整15-pass链及源码可重建来源仍需补强。18份Frozen/Reference来自新仓中间版本。 | 部分完成，见J8及R7 |
 | R3 | 混合算法与生成行为修正 | 采用现有分层流程增量修正的主方向，组合方向一致的寻路、受约束平滑、局部细网格及既有三维修复。具体算法与权重用同目标函数比较后决定。 | J4已补同一合成地形下独立坡权重和水倍率扫描，参数响应不能替代真实地图标定；J6负坡限搜索与最终接纳契约已核实，按需细网格、八方向实地偏差和R7整路效果仍待验证 |
 | R4 | 包依赖与编排职责 | 原守卫统计26对。审计AST数据复算为生产imports口径26对，imports加全限定名且根包统一后29对，含测试和benchmark为44对。修正守卫源端与目标端根包归一，再按状态所有权逐对整理。 | 根包归一守卫及实际基线已修，29对生产双向依赖仍需按职责整理 |
-| R5 | 长方法、长参数和重复决策 | 联合审查基线为147个超过8参数的非构造方法。最新`MaintainabilityReportTest`覆盖common与Fabric生产Java，记录802份文件、104625有效行及125个超过8参数的非构造方法，见`common/build/maintainability-report.md`。已拆分`TargetYComputation`、`LocalRouteSearch`和`SegmentPaver`的部分职责，`CoarseRouteSketch.build`由15参收敛为6参。`Road.SpanRange`已迁入`RoadSpanProfileOps`。`Road.tryGenerateRoadCandidate`删除23行无效状态回写，自动路线改良、初始剖面准备和施工涉水收尾分别提取至`improveAutomaticRoute`、`prepareInitialRoadProfile`、`prepareRoadForStructureFinalization`，主方法由约272物理行减至156物理行。`Road`不再保存未读取的`featureConfig`字段。就绪路径缓存已提取到同包`ReadinessPathCache`，复用`StructureConnection`作为快照键。程序桥、铺装和装饰按各自构件定义请求，移除逐层重复的长参数转发。程序桥入口继续删除未消费的路宽与随机源，施工端口只保留显式区块签名。程序桥实际写块已拆至同包`ProceduralBridgeConstruction`，消除6个超8参数方法；铺装工作对象构造器由10参收敛为3参，生产双向关系仍为29对。每份维护代码继续不超过1000有效行。 | 当前指标已刷新，职责拆分继续按阶段进行，见J9 |
+| R5 | 长方法、长参数和重复决策 | 联合审查基线为147个超过8参数的非构造方法。最新`MaintainabilityReportTest`覆盖common与Fabric生产Java，记录803份文件、104640有效行及123个超过8参数的非构造方法，见`common/build/maintainability-report.md`。已拆分`TargetYComputation`、`LocalRouteSearch`和`SegmentPaver`的部分职责，`CoarseRouteSketch.build`由15参收敛为6参。`Road.SpanRange`已迁入`RoadSpanProfileOps`。`Road.tryGenerateRoadCandidate`删除23行无效状态回写，自动路线改良、初始剖面准备和施工涉水收尾分别提取至`improveAutomaticRoute`、`prepareInitialRoadProfile`、`prepareRoadForStructureFinalization`，主方法由约272物理行减至156物理行。`Road`不再保存未读取的`featureConfig`字段。就绪路径缓存已提取到同包`ReadinessPathCache`，复用`StructureConnection`作为快照键。程序桥、铺装和装饰按各自构件定义请求，移除逐层重复的长参数转发。程序桥入口继续删除未消费的路宽与随机源，施工端口只保留显式区块签名。程序桥实际写块已拆至同包`ProceduralBridgeConstruction`，消除6个超8参数方法；铺装工作对象构造器由10参收敛为3参，模板桥内部施工由9参改为2参，预测按共享投影对象分组，世界读写移至同包`WorldTemplateBridgeAccess`。生产双向关系仍为29对。每份维护代码继续不超过1000有效行。 | 当前指标已刷新，职责拆分继续按阶段进行，见J9 |
 | R6 | 中文注释语义与组织 | 合并AG的21处和另一报告A1至A24，按文件与语义去重后逐项修订。优先模式、坡度和距离单位、实际线程、取消、配置来源、返回值与副作用。说明注释全量中文，语言扫描与语义核读分别记录覆盖范围。 | 本轮修订14份文件的单位、模式、职责及复杂度说明，其余语义继续按清单处理 |
 | R7 | T5整路、客户端、旧档、实卡与性能 | 按下表保留实机范围。真正旧版整路、正式混淆客户端、真实旧档与GPU组合使用各自运行证据确认。 | 隔离服保持用户指定的暂停状态，尚未执行 |
-| R8 | 当前源码与产物收口 | 进入本批前main与远端共同位于`9a659d6b`。本批补模板桥配置贯穿、J8施工体积回放和新旧真实寻路测量，验证后使用本机凭证同步GitHub。开发版本仍为0.9.321，打包产物仍为此前构建。 | 批次源码继续同步，最终发布产物与源码对应待收口 |
+| R8 | 当前源码与产物收口 | 进入本批前main与远端共同位于`17f1224d`。本批补J8同输入主拓扑回放和J9模板桥请求、世界适配器及中文注释整理，验证后使用本机凭证同步GitHub。开发版本仍为0.9.321，打包产物仍为此前构建。 | 批次源码继续同步，最终发布产物与源码对应待收口 |
 
 先完成J1至J3的跨度、高程和单位修复，再围绕J4至J6处理方向代价、整幅生成与局部搜索。J7随恢复调用链合并处理，J8为算法与参数取舍补同输入证据，J9随触及模块整理。R7保持暂停，R8在代码批次完成后收口。
 
@@ -176,15 +176,38 @@
 | J5 | 把道路完整占地、垂直净空与施工条件用于生成、平滑和局部恢复。修补BandRouteSolver投影仅看粗网格点、纯边障碍导致整段退回的问题。默认LEGACY与显式DP使用同一物理可施工判据，并在冲突位置寻找可接续的局部解。 | A-07，R3-1/R3-6/R3-13，A-05 | 生产弹性带投影已复用真实边及方块障碍回调，粗步长单格禁区测试确认能在非粗格坐标局部绕开。LEGACY和DP均运行最终全幅修复和发布校验，物理冲突不会入库。此前一批完整离线回归2785项通过，本轮扩展套件2790项通过。实际结构、长路施工及种子效果仍归R7 |
 | J6 | 起点与窄口失败时按需接入局部细网格，覆盖格点相位、端点接边、边内障碍及稀疏通道。LocalRouteSearch干地阶段耗尽自己的额度后，在总预算允许时继续水域、隧道或绕行。搜索剪枝覆盖接纳层允许的绕行长度，核对profilePerTwo=-1和候选后续求坡的一致性。 | A-06/A-08，R3-7/R3-10 | 干地与含水搜索已共享总额度，干地子额度耗尽后继续含水候选。已移除1.6/2.6提前剪枝，搜索覆盖现有接纳层的长度范围，平地绕墙反例已先红后绿。调用链核实负profilePerTwo只关闭搜索阶段坡剪枝，修坡、建筑、湖河接纳器仍检查候选坡度，新增四类接纳器拒绝超限候选回归。粗网格无路且同精度全走廊重试仍失败时，生产端沿端点走廊以128格细采半径从当前配置步长逐级减半至1格，默认8→4→2→1，成功即停止；搜索窗口同步限制在细采半径内。生产BAND求解器窄口回归验证8格失败、4格连通。格点相位、端点接边及真实世界效果仍归R7 |
 | J7 | 保留各层已接纳候选，恢复失败、取消、缺采样和预算耗尽分别沿现有调用链处理。核对surface失败直接略过隧道、重复精采/求坡/重建跨度及拓扑近似造成的错误排除。仅在输入发生变化时重算依赖结果。 | A-08/A-09/A-10，R3-12/R3-13，F-33 | 地表候选未改善时仍继续接坡与隧道提示搜索，CoarseRouteChoices保留初稿。开局普通单路失败回传检查点草稿，有界拓扑补边不再因profileFailures提前跳过。接坡最多产出三条不同几何候选，粗地形查询复用采样会话。失败、取消及批次中断回放已覆盖。跨度提取由`EarlyTunnelProfileRecovery.solve`与最终`RoadPlanConsistencyService.reconcile`共用单路线复用上下文。输入版本包含站点中心与完整路幅、有效桥涵配置、维度海平面、地形场身份、地形缓存代际及河流会话可用/失败状态。仅匹配时复用，配置、几何或采样上下文变化时重算；提取期间发现缓存代际或河流会话状态变化时不发布该版本。失败计算不覆盖旧结果。命中、防误复用、会话降级、失败重试及采样期间输入变化回归通过。全量离线JUnit为2790项通过，0跳过、0中止、0失败，日志为`build/verification-j7-j9-regression.log` |
-| J8 | 固化真正旧版的函数来源与可重建对照，完善旧拓扑、旧寻路及参数消费清单。混合算法比较保持地形、端点、路幅、障碍、工程约束和目标函数相同，单独比较权重变化，再比较搜索策略、耗时、内存、连通、坡度和工程量。 | R2全部，A-03/A-10，方案A/B/C及R3-14 | 旧参数去向、16种子原始路线及新版坡权重扫描已记录。共同回放现可按指定路宽、配置及障碍盒枚举正式施工体积，支持实际道路NBT与配套地形CSV，保留跨度及定稿高程。另以同一入口分别加载冻结旧仓四种寻路器与新版BAND，完成16种子、16次预热、三轮重复的实际调用耗时和调用线程分配量测量。新增`--measure-memory`记录JVM全部平台线程的累计分配量与各堆池峰值之和。堆池峰值和是含既存对象的JVM堆用量上界。各策略沿用自身目标函数，共同评分为后验评价。本批复跑冻结旧仓六拓扑入口，48组点场共288条结果，来源和出厂参数可重建。新旧匹配定稿道路的完整回放、实际挖填、精确同时峰值内存、六拓扑与新版的同输入比较及同搜索目标整路比较继续保留 |
-| J9 | 修正结构守卫与基线，按职责处理包循环、长方法和长参数。合并两报告注释清单，修正StructureRepair日志净空参数、坡限配置文案与模式说明。核对反射死别名、Frozen来源banner、测试盲区及建世界错误栈等剩余疑点。 | R4/R5/R6，F-10/F-27/F-33，两报告结构与注释清单 | 根包归一、29对真实依赖基线及日志净空参数已修。`CoarseRouteSketch.build`由15参收敛为6参，地面、坡度、跨越规则使用领域分组记录；桥面净空由配置进入粗桥高程，浅水跨越沿用专用常量。更正隧道坡罚公式和Finsler用途注释，批次计数提取为`updateRouteBatchProgress`并移除未消费计时。本轮跨度复用上下文留在既有`PathSpanExtractor`，完整架构守卫通过，未新增跨包依赖或循环。更正`FinslerMetric`、`ObstacleField`与`ObstaclePotential`对离散传播、软代价和硬禁行边界的过时说明。已将纯XZ相交和路幅距离逻辑移入`CoarseRouteGeometry`，以`Segment`承载两条路段，移除9参数的`withinRoadWidth`。`Road.tryGenerateRoadCandidate`已依次抽出`improveAutomaticRoute`、`prepareInitialRoadProfile`和`prepareRoadForStructureFinalization`，保留结构裁切、单位站补齐、求坡、跨度回写、施工/涉水验收及结构定稿顺序；AST回归锁定阶段边界。模板桥配置快照已贯穿；反射表已移除55项死别名并覆盖保留的9项。程序桥、铺装与装饰施工请求已收拢，`ConstructionStationAccess`和世界适配器的超8参数方法均由5个降为0个。上一批生产超8参数方法144→131，有效代码减少37行；本批程序桥内部按单站职责拆分后131→125，生产有效代码再减少31行。桥面几何及接岸铺面仍由`BridgeBuilder`提供，实际世界写入由同包`ProceduralBridgeConstruction`执行。其余长方法、注释语义和参照独立性继续按调用链处理 |
+| J8 | 固化真正旧版的函数来源与可重建对照，完善旧拓扑、旧寻路及参数消费清单。混合算法比较保持地形、端点、路幅、障碍、工程约束和目标函数相同，单独比较权重变化，再比较搜索策略、耗时、内存、连通、坡度和工程量。 | R2全部，A-03/A-10，方案A/B/C及R3-14 | 旧参数去向、16种子原始路线及新版坡权重扫描已记录。共同回放现可按指定路宽、配置及障碍盒枚举正式施工体积，支持实际道路NBT与配套地形CSV，保留跨度及定稿高程。另以同一入口分别加载冻结旧仓四种寻路器与新版BAND，完成16种子、16次预热、三轮重复的实际调用耗时和调用线程分配量测量。新增`--measure-memory`记录JVM全部平台线程的累计分配量与各堆池峰值之和。堆池峰值和是含既存对象的JVM堆用量上界。各策略沿用自身目标函数，共同评分为后验评价。此前复跑冻结旧仓六拓扑入口，48组点场共288条结果，来源和出厂参数可重建。本批新增12组共享点位、2048/768格两档主边上限的168次正式入口回放。两档下新版与旧MST的逐组连通分量均一致，各有9/12组选边完全一致。整轮无超长边。新旧后续补连、真实地形与匹配定稿道路回放、实际挖填、精确同时峰值内存及同搜索目标整路比较继续保留 |
+| J9 | 修正结构守卫与基线，按职责处理包循环、长方法和长参数。合并两报告注释清单，修正StructureRepair日志净空参数、坡限配置文案与模式说明。核对反射死别名、Frozen来源banner、测试盲区及建世界错误栈等剩余疑点。 | R4/R5/R6，F-10/F-27/F-33，两报告结构与注释清单 | 根包归一、29对真实依赖基线及日志净空参数已修。`CoarseRouteSketch.build`由15参收敛为6参，地面、坡度、跨越规则使用领域分组记录；桥面净空由配置进入粗桥高程，浅水跨越沿用专用常量。更正隧道坡罚公式和Finsler用途注释，批次计数提取为`updateRouteBatchProgress`并移除未消费计时。本轮跨度复用上下文留在既有`PathSpanExtractor`，完整架构守卫通过，未新增跨包依赖或循环。更正`FinslerMetric`、`ObstacleField`与`ObstaclePotential`对离散传播、软代价和硬禁行边界的过时说明。已将纯XZ相交和路幅距离逻辑移入`CoarseRouteGeometry`，以`Segment`承载两条路段，移除9参数的`withinRoadWidth`。`Road.tryGenerateRoadCandidate`已依次抽出`improveAutomaticRoute`、`prepareInitialRoadProfile`和`prepareRoadForStructureFinalization`，保留结构裁切、单位站补齐、求坡、跨度回写、施工/涉水验收及结构定稿顺序；AST回归锁定阶段边界。模板桥配置快照已贯穿；反射表已移除55项死别名并覆盖保留的9项。程序桥、铺装与装饰施工请求已收拢，`ConstructionStationAccess`和世界适配器的超8参数方法均由5个降为0个。上一批生产超8参数方法144→131，有效代码减少37行；随后程序桥内部按单站职责拆分后131→125，生产有效代码再减少31行。本批模板桥收拢请求与预测输入后125→123，世界读写拆至同包`WorldTemplateBridgeAccess`，生产有效代码较`17f1224d`增加15行。桥面几何及接岸铺面仍由`BridgeBuilder`提供，实际世界写入由同包`ProceduralBridgeConstruction`执行。其余长方法、注释语义和参照独立性继续按调用链处理 |
 
 ### J7-J9 本轮记录
 
-- J9本批把程序桥实际写块移至同包`ProceduralBridgeConstruction`，一次施工持有映射后的断面、当前区块、配置及材料。`BridgeBuilder`保留共享甲板/中心灯几何与接岸收尾，施工规划器直接传递已有`SegmentRequest`。桥身相位按存档站序、桥墩间隔按接段索引计算。中心灯沿桥线里程定位，缺少桥线时沿用接段索引。预检及落块顺序保持对应。铺装工作对象直接接收`PaveRequest`，构造器10参降至3参。生产超过8参数的非构造方法131→125，802份生产Java共104625有效行，较`05506b89`净减31行。
+- J8新增`sharedTopologyReplay`。冻结旧仓导出原始点位，两边读取同一JSON并输出其SHA-256和实际规划器类来源。新版仅替换平坦地形读口，布局、测地矩阵、限长与选树调用正式`PipelinePlanner.plan`。本批12组点位来自旧`TopologyHarness.synthetic`固定种子20261015，点场边长2048、最少16点，输入摘要为`3287af33564d2da8504c8540dfb38974177b661c9269ff9e23ecc6245a4d309a`。分别以2048、768格主边上限运行旧六拓扑与新版，共168条结果。评价阶段为平坦零高地形下的主拓扑，旧算法各自的度数、夹角与交通目标由原实现消费，新版测地网格步长为8。后续补连和整路施工需另行配对。
+- 2048格上限下，新版与旧MST均12/12组连通；768格下均7/12组连通。两档的逐组连通分量均一致，各有9组选边摘要一致，另3组因离散测地选边不同，每档12组的新版水平总边长平均增加3.540格，单组增幅最大0.323%。所有结果均无超长边。独立指标按输入点与规划器插入节点共同建图，区分输入点有边、孤立点和完整连通，并归一无向重复边。三项回归覆盖覆盖率与连通的区别、插入节点与反向重复边，以及正式命令实际报告孤立输入点。
+- J9模板桥通过`PlacementRequest`携带本站几何、定稿脚底高度及区块，施工访问端口直接传递请求。内部施工入口9→2参，正式世界入口使用世界、配置及请求3参。投影范围用`ProjectionBounds`表达，预测共享数据归`TemplateProjection`。世界查询、保护、净空与落块适配移至同包`WorldTemplateBridgeAccess`。模板桥文件602→570有效行，世界适配器49行。原公开长签名作为兼容入口，当前生产超8参数的非构造方法125→123。生产Java803份、104640有效行，较`17f1224d`增加15行。
+- 中文注释已按模板桥当前职责重写，补充预测与施工的投影范围、桥台回退及世界适配器边界，删除桥口缺板的历史流水账。原世界适配器测试改为直接调用同包类型。冻结站循环只适配请求签名，站点事件、随机消费、取消、拒建及重试继续由正式回归检查。拆分新增重复导入逐项核对，imports基线`pathlogic -> config`76→77、`pathlogic -> core`308→309、`pathlogic -> structures`2→4，移除两层Line转发后`pathlogic -> util`21→19，生产双向依赖29对。
+- JDK21完整离线JUnit 2816项通过，0跳过、0中止、0失败，同一命令完成`:fabric:compileGametestJava`源码编译。日志为`build/verification-j8-j9-topology-template-final.log`。1337份维护代码全部不超过1000有效行，最大992行，见`build/verification-j8-j9-topology-template-sizes-final.log`。隔离服保持暂停。
+
+| 主拓扑入口 | 2048格下连通组 / 12 | 768格下连通组 / 12 | 768格下孤立输入点总数 |
+| --- | --- | --- | --- |
+| 旧KNN | 0 | 0 | 10 |
+| 旧DELAUNAY | 12 | 7 | 1 |
+| 旧RNG | 12 | 7 | 1 |
+| 旧MST | 12 | 7 | 1 |
+| 旧SNAP_BRANCH | 12 | 7 | 35 |
+| 旧ALPHA_MODEL | 8 | 6 | 1 |
+| 新PIPELINE | 12 | 7 | 1 |
+
+同输入明细为`build/j8-shared-topology-{legacy,pipeline}-{2048,768}.csv`，四份日志为`build/verification-j8-shared-topology-{legacy,pipeline}-{2048,768}.log`。结果按完整端点图计数，旧算法插入的中间点也参与连通分量统计。共享点位导出和2048格回放可用JDK21分别在冻结旧仓、新版根目录重跑。768格回放将两条命令的`--max-edge`及输出文件名中的2048改为768，沿用同一输入文件。
+
+```powershell
+.\gradlew.bat -I ../roadweaver-next/scripts/audit/shared_topology_replay.init.gradle :common:sharedTopologyReplay '-PsharedBenchmarkClasses=D:/云游四海-Mod源码/roadweaver-next/common/build/classes/java/test' '-PrqArgs=--mode legacy --export-cases --cases-file D:/云游四海-Mod源码/roadweaver-next/build/j8-shared-topology-cases.json --out D:/云游四海-Mod源码/roadweaver-next/build/j8-shared-topology-legacy-2048.csv --max-edge 2048' --offline
+.\gradlew.bat :common:sharedTopologyReplay '-PrqArgs=--mode pipeline --cases-file D:/云游四海-Mod源码/roadweaver-next/build/j8-shared-topology-cases.json --out D:/云游四海-Mod源码/roadweaver-next/build/j8-shared-topology-pipeline-2048.csv --max-edge 2048 --step 8' --offline
+```
+
+- J9上一批把程序桥实际写块移至同包`ProceduralBridgeConstruction`，一次施工持有映射后的断面、当前区块、配置及材料。`BridgeBuilder`保留共享甲板/中心灯几何与接岸收尾，施工规划器直接传递已有`SegmentRequest`。桥身相位按存档站序、桥墩间隔按接段索引计算。中心灯沿桥线里程定位，缺少桥线时沿用接段索引。预检及落块顺序保持对应。铺装工作对象直接接收`PaveRequest`，构造器10参降至3参。生产超过8参数的非构造方法131→125，802份生产Java共104625有效行，较`05506b89`净减31行。
 - 新增5项实际施工回归，覆盖桥面脚底高度、桥身/桥墩独立相位、护栏连接方向、跨块裁切、弯桥一次映射和补板、侧清起算层。删除两项已由实际落块覆盖的源码字符串守卫。完整离线JUnit为2813项通过，0跳过、0中止、0失败，日志为`build/verification-j9-bridge-work-delivery.log`，同一命令完成`:fabric:compileGametestJava`。1331份维护代码全部不超过1000有效行，最大992行，见`build/verification-j9-bridge-work-sizes.log`。
 - 拆分后的几何与施工文件共用既有类型，imports计数按文件产生重复引用。逐项核对后`pathlogic -> config/core/decoration/util`分别由75/306/22/20变为76/308/23/21，生产包关系与29对双向依赖保持原基线，架构守卫通过。新增及修订说明使用中文。
-- J8本批直接运行冻结旧仓`2c6547a6`的`TopologyHarness`与真实`NetworkPlannerFactory`，出厂KNN、DELAUNAY、RNG、MST、SNAP_BRANCH、ALPHA_MODEL均被调用。测量台固定种子20261015，48组均匀/聚簇/抖动网格点场，边长8192，共288条结果且无`FAILED`行。主边上限2048格，补连边上限1536格、最小夹角35度和度数上限3，保留旧入口的空主边处理及补连步骤。日志为`build/verification-j8-legacy-six-topology.log`，明细为`build/j8-legacy-six-topology.csv`，SHA-256为`6cd44c20dab065feaca37c4710760b27f2dd2d43deda5e6194cec856de72cdf3`。
+- J8上一批直接运行冻结旧仓`2c6547a6`的`TopologyHarness`与真实`NetworkPlannerFactory`，出厂KNN、DELAUNAY、RNG、MST、SNAP_BRANCH、ALPHA_MODEL均被调用。测量台固定种子20261015，48组均匀/聚簇/抖动网格点场，边长8192，共288条结果且无`FAILED`行。主边上限2048格，补连边上限1536格、最小夹角35度和度数上限3，保留旧入口的空主边处理及补连步骤。日志为`build/verification-j8-legacy-six-topology.log`，明细为`build/j8-legacy-six-topology.csv`，SHA-256为`6cd44c20dab065feaca37c4710760b27f2dd2d43deda5e6194cec856de72cdf3`。
 
 | 旧拓扑出厂入口 | 结果数 | 整图连通组数 | 输入点平均覆盖率 |
 | --- | --- | --- | --- |
@@ -195,7 +218,7 @@
 | SNAP_BRANCH | 48 | 26 | 99.616% |
 | ALPHA_MODEL | 48 | 23 | 99.781% |
 
-点覆盖率统计有连边的输入点，整图连通使用包含中间节点的`components == 1`。这些点场只经过有限长拓扑选边及补连，尚需与新版同点位、同准入条件的拓扑和后续整路结果配对。旧KNN的出厂参数为k=2、alpha=1.8、夹角40度、度数上限2。SNAP_BRANCH沿用投影区间0.10至0.90、拆分伸长1.20、接边偏置-6和700点回退上限。ALPHA_MODEL沿用alpha=0.55、虚点间距200、最多600虚点、每城4趟、6邻居及交通缩放1000。以上参数在冻结旧仓入口实际消费，新版参数去向继续按J8核验。
+点覆盖率统计有连边的输入点，整图连通使用包含中间节点的`components == 1`。此前48组点场覆盖有限长拓扑选边及补连。本批另以共享12组点位完成主拓扑对照，后续补连和真实整路结果仍待配对。旧KNN的出厂参数为k=2、alpha=1.8、夹角40度、度数上限2。SNAP_BRANCH沿用投影区间0.10至0.90、拆分伸长1.20、接边偏置-6和700点回退上限。ALPHA_MODEL沿用alpha=0.55、虚点间距200、最多600虚点、每城4趟、6邻居及交通缩放1000。以上参数在冻结旧仓入口实际消费，新版参数去向继续按J8核验。
 
 使用JDK21在冻结旧仓根目录可重跑本次六拓扑测量。
 

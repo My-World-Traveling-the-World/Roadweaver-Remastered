@@ -47,8 +47,8 @@ class BridgeTemplatePlacementTest {
                 site.water = true;
                 site.fullBlocks = true;
                 var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(site, line, segment, middle, previous, DECK, false);
-                assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, CHUNK, ROAD, line,
-                        segment, middle, previous, DECK, false));
+                assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        CHUNK, ROAD, line, segment, middle, previous, DECK, false)));
                 assertFalse(site.written.isEmpty(), "关灯也必须实际放出模板");
                 var lights = site.written.entrySet().stream().filter(e -> e.getValue().is(Blocks.SEA_LANTERN))
                         .map(Map.Entry::getKey).collect(java.util.stream.Collectors.toSet());
@@ -78,11 +78,7 @@ class BridgeTemplatePlacementTest {
                 var site = new BridgePlacementWorld(null);
                 for (int y = DECK; y <= DECK + 7; y++) site.initial.put(MOUTH.atY(y), Blocks.STONE.defaultBlockState());
                 // 只替换世界边界，实际净空读写仍经过模板桥的正式世界适配器。
-                var constructor = Class.forName(BridgeSegmentPlannerNew.class.getName() + "$WorldPlacementAccess")
-                        .getDeclaredConstructor(net.minecraft.world.level.WorldGenLevel.class,
-                                net.shiroha233.roadweaver.config.ModConfig.class);
-                constructor.setAccessible(true);
-                var access = (BridgeSegmentPlannerNew.PlacementAccess) constructor.newInstance(site.world(), config);
+                var access = new WorldTemplateBridgeAccess(site.world(), config);
                 assertTrue(access.clearHeadroom(List.of(MOUTH), ROAD, config));
                 assertEquals(height, site.writes.size());
                 for (int y = DECK; y < DECK + height; y++) assertTrue(site.state(MOUTH.atY(y)).isAir());
@@ -118,8 +114,8 @@ class BridgeTemplatePlacementTest {
                 var segment = new RoadSegmentPlacement(middle, List.of(middle));
                 var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(
                         site, line, segment, middle, middle.west(), DECK, false);
-                assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(
-                        site, CHUNK, ROAD, line, segment, middle, middle.west(), DECK, false));
+                assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        CHUNK, ROAD, line, segment, middle, middle.west(), DECK, false)));
                 assertSame(site.config, site.clearanceConfig, "净空必须使用同一片段配置");
                 assertEquals(2, net.shiroha233.roadweaver.decoration.system.AboveColumnClearer
                         .bridgeHeadroom(site.clearanceConfig));
@@ -164,8 +160,8 @@ class BridgeTemplatePlacementTest {
         var chunks = expected.keySet().stream().map(ChunkPos::new).collect(java.util.stream.Collectors.toSet());
         for (var chunk : chunks) {
             assertTrue(plan.handles(chunk));
-            assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(site, chunk, ROAD,
-                    line, segment, middle, middle.west(), DECK, false));
+            assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        chunk, ROAD, line, segment, middle, middle.west(), DECK, false)));
         }
         assertEquals(expected, site.written, "模板状态须逐格等于正式施工，保留木种和半砖属性");
         assertFalse(plan.handles(new ChunkPos(500, 500)));
@@ -193,8 +189,8 @@ class BridgeTemplatePlacementTest {
         assertTrue(plan.centerChunkHandles());
         assertTrue(plan.blocks().contains(FLOOR));
         assertTrue(plan.blocks().contains(FLOOR.east()), "跨区块列应存在于规划，否则施工边界断言会空转");
-        assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, CHUNK, ROAD,
-                LINE, acrossEdge, MOUTH, PREVIOUS, DECK, true));
+        assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        CHUNK, ROAD, LINE, acrossEdge, MOUTH, PREVIOUS, DECK, true)));
         assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(FLOOR),
                 "M2：桥返回已处理时，桥口中心实际必须有模板甲板");
         assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(FLOOR.north()));
@@ -216,10 +212,10 @@ class BridgeTemplatePlacementTest {
         var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(
                 site, line, segment, middle, previous, DECK, true);
         assertTrue(plan.centerChunkHandles());
-        assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, CHUNK, ROAD, line,
-                segment, middle, previous, DECK, true));
-        assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, neighbor, ROAD, line,
-                segment, middle, previous, DECK, true));
+        assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        CHUNK, ROAD, line, segment, middle, previous, DECK, true)));
+        assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        neighbor, ROAD, line, segment, middle, previous, DECK, true)));
         // 中心块保留原桥台，邻块的低半砖不能算接岸，须改用桥身。这两列会写不同的模板材质。
         assertEquals(Blocks.BIRCH_PLANKS.defaultBlockState(), site.written.get(middle.below()));
         assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(middle.south().below()));
@@ -238,8 +234,8 @@ class BridgeTemplatePlacementTest {
             var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(
                     site, LINE, SEGMENT, MOUTH, PREVIOUS, DECK, false);
             assertTrue(plan.centerChunkHandles());
-            assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(
-                    site, CHUNK, ROAD, LINE, SEGMENT, MOUTH, PREVIOUS, DECK, false));
+            assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        CHUNK, ROAD, LINE, SEGMENT, MOUTH, PREVIOUS, DECK, false)));
             // 干岸和水面都必须接到定稿脚底，近岸的桥身站也不能把低半砖当甲板。
             assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(FLOOR));
             assertTrue(plan.blocks().contains(FLOOR), "预报必须核对真正落下的体素");
@@ -263,12 +259,12 @@ class BridgeTemplatePlacementTest {
         assertTrue(plan.centerChunkHandles());
         assertTrue(plan.blocks().contains(middle.below()));
         assertFalse(plan.blocks().stream().anyMatch(pos -> neighbor.equals(new ChunkPos(pos))));
-        assertEquals(PlacementResult.NO_DECK, BridgeSegmentPlannerNew.processSegment(
-                site, neighbor, ROAD, line, seg, middle, middle.west(), DECK, false));
+        assertEquals(PlacementResult.NO_DECK, BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        neighbor, ROAD, line, seg, middle, middle.west(), DECK, false)));
         assertTrue(site.written.isEmpty());
         assertTrue(site.cleared.isEmpty());
-        assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(
-                site, owner, ROAD, line, seg, middle, middle.west(), DECK, false));
+        assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        owner, ROAD, line, seg, middle, middle.west(), DECK, false)));
         assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(middle.below()));
         assertEquals(0, site.waterReads, "两块都在重复桥身，水线不应查询");
     }
@@ -316,8 +312,8 @@ class BridgeTemplatePlacementTest {
                 site, line, seg, middle, middle.west(), 65, false);
         assertTrue(plan.centerChunkHandles());
         assertTrue(plan.blocks().contains(middle));
-        assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(
-                site, new ChunkPos(middle), ROAD, line, seg, middle, middle.west(), 65, false));
+        assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        new ChunkPos(middle), ROAD, line, seg, middle, middle.west(), 65, false)));
         assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(middle));
     }
 
@@ -344,8 +340,8 @@ class BridgeTemplatePlacementTest {
         assertTrue(plan.centerChunkHandles());
         assertTrue(plan.blocks().contains(center.below()));
         assertFalse(plan.blocks().contains(center.below(2)));
-        assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(
-                site, new ChunkPos(center), ROAD, line, segment, segment.middlePos(), previous, DECK + 1, false));
+        assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        new ChunkPos(center), ROAD, line, segment, segment.middlePos(), previous, DECK + 1, false)));
         assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(center.below()));
         assertFalse(site.written.containsKey(center.below(2)));
     }
@@ -376,8 +372,8 @@ class BridgeTemplatePlacementTest {
                 site.water = true;
                 site.minBuildY = 0;
                 if (solid) site.solidGround = stop;
-                assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, new ChunkPos(center), ROAD,
-                        LINE, segment, center, center.west(), DECK, false));
+                assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        new ChunkPos(center), ROAD, LINE, segment, center, center.west(), DECK, false)));
                 assertEquals(Blocks.OAK_PLANKS.defaultBlockState(), site.written.get(center.below()));
                 assertTrue(site.written.containsKey(center.below(2)));
                 assertFalse(site.written.containsKey(stop));
@@ -450,8 +446,8 @@ class BridgeTemplatePlacementTest {
         for (int chunkZ : new int[]{0, 1}) {
             var site = new Site(null);
             site.water = true;
-            assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, new ChunkPos(0, chunkZ), ROAD,
-                    line, segment, middle, middle.west(), DECK, false));
+            assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        new ChunkPos(0, chunkZ), ROAD, line, segment, middle, middle.west(), DECK, false)));
             var expected = chunkZ == 0 ? List.of(new BlockPos(8, DECK, 14), new BlockPos(8, DECK, 15))
                     : List.of(new BlockPos(8, DECK, 16));
             assertEquals(expected, site.cleared);
@@ -471,8 +467,8 @@ class BridgeTemplatePlacementTest {
             var middle = new BlockPos(0, DECK, z + 7);
             var previous = middle.north();
             var segment = new RoadSegmentPlacement(middle, List.of(middle));
-            assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(access, new ChunkPos(middle.west(5)), ROAD,
-                    line, segment, middle, previous, DECK, false), "必须铺出区块 " + z);
+            assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(access, new BridgeSegmentPlannerNew.PlacementRequest(
+                        new ChunkPos(middle.west(5)), ROAD, line, segment, middle, previous, DECK, false)), "必须铺出区块 " + z);
         }
         // 弯顶真实中心在 x=-5 附近；逐列检查不是用总写块数代替桥面的连续性。
         assertEquals(-5.0D, line.pointAt(0.5D).x, 1.0E-9D);
@@ -534,8 +530,8 @@ class BridgeTemplatePlacementTest {
             BlockPos middle, BlockPos previous, List<ChunkPos> order) {
         for (ChunkPos chunk : order) {
             Set<BlockPos> existing = new HashSet<>(access.written.keySet());
-            assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(access, chunk, ROAD, line,
-                    segment, middle, previous, DECK, false));
+            assertEquals(PlacementResult.PLACED,BridgeSegmentPlannerNew.processSegment(access, new BridgeSegmentPlannerNew.PlacementRequest(
+                        chunk, ROAD, line, segment, middle, previous, DECK, false)));
             Set<BlockPos> added = new HashSet<>(access.written.keySet());
             added.removeAll(existing);
             assertFalse(added.isEmpty(), "两个区块都必须真正写出一段");
@@ -575,7 +571,8 @@ class BridgeTemplatePlacementTest {
     }
 
     private static PlacementResult build(Site site) {
-        return BridgeSegmentPlannerNew.processSegment(site, CHUNK, ROAD, LINE, SEGMENT, MOUTH, PREVIOUS, DECK, true);
+        return BridgeSegmentPlannerNew.processSegment(site, new BridgeSegmentPlannerNew.PlacementRequest(
+                        CHUNK, ROAD, LINE, SEGMENT, MOUTH, PREVIOUS, DECK, true));
     }
 
     @Test

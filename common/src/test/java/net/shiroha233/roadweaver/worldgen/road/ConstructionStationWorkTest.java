@@ -11,6 +11,7 @@ import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.decoration.system.DecorationPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.*;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementRequest;
 import net.shiroha233.roadweaver.pathlogic.construction.*;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan;
 import org.junit.jupiter.api.Test;
@@ -295,8 +296,14 @@ class ConstructionStationWorkTest {
                     case "terrain": events.add("terrain:"+args[0]);return 93;
                     case "buoy": events.add("buoy:"+args[0]+":"+random.nextInt());return null;
                     case "templateBridge": {
-                        int i=((BlockPos)args[4]).getX();events.add("template:"+i+":"+args[6]+":"+args[7]);
-                        assertEquals(state.profile()[i], args[6], "模板桥直接使用本站定稿脚底高程");
+                        var request = (PlacementRequest) args[0];
+                        int i = request.middle().getX();
+                        events.add("template:" + i + ":" + request.deckY() + ":" + request.landingStation());
+                        assertEquals(state.profile()[i], request.deckY(), "模板桥直接使用本站定稿脚底高程");
+                        assertSame(road, request.road());
+                        assertSame(segments.get(i), request.segment());
+                        assertSame(inputs.bridgeSegment().getLine(i), request.line());
+                        assertSame(chunk, request.chunk());
                         if (i == 1 && blockTemplate) return PlacementResult.BLOCKED;
                         return i == 2 ? PlacementResult.NO_DECK : PlacementResult.PLACED;
                     }

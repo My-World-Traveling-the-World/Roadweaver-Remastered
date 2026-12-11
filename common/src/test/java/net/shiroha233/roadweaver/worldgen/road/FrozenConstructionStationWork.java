@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.decoration.system.DecorationPlanner;
 import net.shiroha233.roadweaver.pathlogic.construction.BuildFrame;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementRequest;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkSlice;
 import org.slf4j.Logger;
@@ -110,8 +111,9 @@ final class FrozenConstructionStationWork {
             if (bridgeEnabled && isBridge[i]) {
                 var line = bridgeSegment.getLine(i);
                 int actualDeckY = baseYForThis;
-                boolean placedTemplate = line != null && access.templateBridge( currentChunk, data, line, seg, middle, prev, actualDeckY,
-                                bridgeSegment.isLanding(i)) == net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult.PLACED;
+                boolean placedTemplate = line != null && access.templateBridge(new PlacementRequest(currentChunk,
+                                data, line, seg, middle, prev, actualDeckY, bridgeSegment.isLanding(i)))
+                                == net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult.PLACED;
                 if (!placedTemplate) {
                     if (!centerOwned) {
                         continue;

@@ -22,7 +22,6 @@ import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelBuildSettings;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan;
-import net.shiroha233.roadweaver.util.Line;
 
 import java.util.List;
 import java.util.Set;
@@ -52,9 +51,8 @@ public record WorldConstructionStationAccess(WorldGenLevel world, ServerLevel se
     }
 
     @Override
-    public PlacementResult templateBridge(ChunkPos chunk, RoadData data, Line line,
-            RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, int deck, boolean landing) {
-        return BridgeSegmentPlannerNew.processSegment(world, chunk, data, line, seg, middle, prev, deck, landing, config);
+    public PlacementResult templateBridge(BridgeSegmentPlannerNew.PlacementRequest request) {
+        return BridgeSegmentPlannerNew.processSegment(world, config, request);
     }
 
     @Override

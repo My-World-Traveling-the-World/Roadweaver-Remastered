@@ -12,8 +12,8 @@ import net.shiroha233.roadweaver.decoration.base.Decoration;
 import net.shiroha233.roadweaver.decoration.system.DecorationPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlanner;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementResult;
+import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegmentPlannerNew.PlacementRequest;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan;
-import net.shiroha233.roadweaver.util.Line;
 
 import java.util.List;
 import java.util.Set;
@@ -26,8 +26,7 @@ public interface ConstructionStationAccess {
     void buoy(BlockPos middle, int sea, RandomSource random, ModConfig cfg);
 
     /** 缺甲板可以换工法，保护拒建交回上层保留为未完成站。 */
-    PlacementResult templateBridge(ChunkPos chunk, RoadData data, Line line,
-            RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, int deck, boolean landing);
+    PlacementResult templateBridge(PlacementRequest request);
     boolean proceduralBridge(BridgeSegmentPlanner.SegmentRequest request);
 
     /** 同步消费隧道计划，返回前完成本站回调或向外传播异常。 */
