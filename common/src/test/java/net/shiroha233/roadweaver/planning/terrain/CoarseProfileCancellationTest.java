@@ -43,16 +43,51 @@ class CoarseProfileCancellationTest {
         var connection = new StructureConnection(new BlockPos(0, 64, 0), new BlockPos(16, 64, 0));
         var terrain = new CoarseSurfacePreferenceTest.Field((x, z) -> 64, false);
         try {
-            assertThrows(CancellationException.class, () -> RawPathSearch.solve(null, connection,
+            assertThrows(CancellationException.class, () -> RawPathSearch.solve(new RawPathSearch.CandidateSearch(null, connection,
                     new PathfindingCostConfig(), null, terrain, connection.from(), connection.to(), 4,
                     (start, end, width, level, cache, field, config) -> {
                         if (calls.incrementAndGet() == interruptOnCall) Thread.currentThread().interrupt();
                         return PathResult.failure();
-                    }, StreamsReflowingCompat.openSession(null)));
+                    }, StreamsReflowingCompat.openSession(null))));
             assertEquals(interruptOnCall, calls.get(), "取消后的失败不能继续软障碍或三维搜索");
             assertTrue(Thread.currentThread().isInterrupted());
         } finally {
             Thread.interrupted();
         }
+    }
+
+    @Test
+    void cancelledCandidateRestoresOuterDraftMeasurementAndTerrainProbe() {
+        var connection = new StructureConnection(new BlockPos(3, 64, 5), new BlockPos(19, 64, 9));
+        var terrain = new CoarseSurfacePreferenceTest.Field((x, z) -> 64, false);
+        var route = List.of(connection.from(), connection.to());
+        var cancelled = new CancellationException("候选取消");
+        var missing = new AtomicInteger();
+        RawPathSearch.MissingTerrain probe = (x, z) -> {
+            assertEquals(17, x);
+            assertEquals(23, z);
+            missing.incrementAndGet();
+        };
+        var outer = RawPathSearch.measure(() -> {
+            RawPathSearch.publishDraft(new RawPathSearch.Draft(route, 7.0D));
+            assertSame(cancelled, assertThrows(CancellationException.class,
+                    () -> RawPathSearch.solve(new RawPathSearch.CandidateSearch(null, connection,
+                            new PathfindingCostConfig(), null, terrain, connection.from(), connection.to(), 4,
+                            (start, end, width, level, cache, field, config) -> {
+                                assertEquals(connection.from(), start);
+                                assertEquals(connection.to(), end);
+                                assertSame(terrain, field);
+                                assertSame(probe, RawPathSearch.missingTerrainProbe());
+                                RawPathSearch.missingTerrainProbe().note(17, 23);
+                                throw cancelled;
+                            }, StreamsReflowingCompat.openSession(null)))));
+            assertSame(probe, RawPathSearch.missingTerrainProbe());
+            return route;
+        }, probe);
+        assertEquals(7.0D, outer.deficit(), "候选内部度量退出后应恢复外层已记录的缺口");
+        assertEquals(route, outer.path());
+        assertEquals(1, missing.get());
+        assertNull(RawPathSearch.missingTerrainProbe());
+        assertEquals(0.0D, RawPathSearch.measure(() -> route).deficit(), "下一条候选从独立度量开始");
     }
 }

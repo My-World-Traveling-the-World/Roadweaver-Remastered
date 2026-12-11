@@ -228,6 +228,7 @@ public final class SpanConflictResolver {
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
         Map<Long, AccurateHeightSample> samples = accurate.samplePositions(
                 shellColumns.stream().flatMap(List::stream).toList());
+        var waterSamples = new PathSpanExtractor.WaterSamples(level, cache, terrain, accurate, samples, streams);
         List<RoadSpan> retained = new ArrayList<>(existing.size());
         int clearHeight = Math.max(2, Math.min(16, tunnelClearHeight));
         for (RoadSpan span : existing) {
@@ -251,8 +252,7 @@ public final class SpanConflictResolver {
             int minimumBed = Integer.MAX_VALUE;
             for (int i = from; i <= to; i++) {
                 for (BlockPos center : shellColumns.get(i)) {
-                    BridgeWaterSample water = PathSpanExtractor.bridgeWaterSample(
-                            level, cache, terrain, accurate, samples, streams, center, 1);
+                    BridgeWaterSample water = waterSamples.column(center, 1);
                     if (!water.water()) continue;
                     foundWater = true;
                     int ceilingY = center.getY() + clearHeight + 1;

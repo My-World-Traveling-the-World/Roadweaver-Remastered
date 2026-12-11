@@ -26,6 +26,8 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 import net.shiroha233.roadweaver.pathfinding.sampling.*;
+import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
+import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 
 /** 高度图仅描述实心地层和表面水，不包含地下洞穴、建筑体素或动态流体。 */
 final class SavedTerrainAccess implements AutoCloseable {
@@ -50,6 +52,14 @@ final class SavedTerrainAccess implements AutoCloseable {
         serverField.setAccessible(true);
         serverField.set(replay, server);
         level = replay;
+        // 离线端点身份查询只读取本次空结构状态，不能转入真实存档路径。
+        var stateType = Class.forName(StructureFileStorage.class.getName() + "$StateData");
+        var stateConstructor = stateType.getDeclaredConstructor();
+        stateConstructor.setAccessible(true);
+        var statesField = StructureFileStorage.class.getDeclaredField("STATE_CACHE");
+        statesField.setAccessible(true);
+        @SuppressWarnings("unchecked") var states = (Map<ServerLevel, Object>) statesField.get(null);
+        synchronized (StructureFileStorage.class) { states.put(level, stateConstructor.newInstance()); }
         var constructor = AccurateHeightSampler.class.getDeclaredConstructor(ServerLevel.class, AccurateHeightBackend.class);
         constructor.setAccessible(true);
         sampler = constructor.newInstance(level, new AccurateHeightBackend() {
@@ -116,7 +126,11 @@ final class SavedTerrainAccess implements AutoCloseable {
         if (!terrain.contains(x, z)) throw new IllegalArgumentException("存档缺少施工或修坡列 " + x + "," + z);
     }
 
-    @Override public void close() { cache.clear(); }
+    @Override public void close() {
+        UnknownEndpointHeightRegistry.clear(level);
+        StructureFileStorage.clearForLevel(level);
+        cache.clear();
+    }
 
     /** 跳过世界构造器，只使用下方覆写的只读查询，禁止任何真实区块生成。 */
     private static <T> T allocate(Class<T> type) throws ReflectiveOperationException {
@@ -130,6 +144,7 @@ final class SavedTerrainAccess implements AutoCloseable {
         ReplayChunks chunks;
         private ReplayLevel() { super(null, null, null, null, null, null, null, false, 0, List.of(), false, null); }
         @Override public ResourceKey<Level> dimension() { return Level.OVERWORLD; }
+        @Override public BlockPos getSharedSpawnPos() { return null; }
         @Override public ServerChunkCache getChunkSource() { return chunks; }
         @Override public int getSeaLevel() { return 63; }
         @Override public long getSeed() { return 0L; }

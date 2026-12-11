@@ -57,11 +57,11 @@ final class CoarseSurfacePreferenceTest {
                 .mapToObj(i -> new BlockPos(i * 4, terrain.height(i * 4, 0), 0)).toList();
         var edge = new StructureConnection(corridor.getFirst(), corridor.getLast());
         var calls = new java.util.concurrent.atomic.AtomicInteger();
-        var draft = RawPathSearch.solve(null, edge, grid, null, terrain,
+        var draft = RawPathSearch.solve(new RawPathSearch.CandidateSearch(null, edge, grid, null, terrain,
                 edge.from(), edge.to(), 4, (a, b, w, l, c, t, g) -> {
                     calls.incrementAndGet();
                     return PathResult.raw(corridor);
-                }, StreamsReflowingCompat.openSession(null));
+                }, StreamsReflowingCompat.openSession(null)));
         assertEquals(List.of(64, 66, 68, 70, 72), draft.stream().map(BlockPos::getY).toList(),
                 "默认模式也应给精采交付粗地形规划的连续参考高程");
         assertEquals(2, calls.get(), "高差初稿还需一次三维候选比较");
@@ -888,8 +888,8 @@ final class CoarseSurfacePreferenceTest {
         var exit = primary.getLast();
         var connection = new StructureConnection(start, exit);
         try {
-            var draft = RawPathSearch.measure(() -> RawPathSearch.solve(null, connection, grid, null, terrain,
-                    start, exit, 4, (a, b, w, l, c, t, g) -> PathResult.raw(primary), streams));
+            var draft = RawPathSearch.measure(() -> RawPathSearch.solve(new RawPathSearch.CandidateSearch(null, connection, grid, null, terrain,
+                    start, exit, 4, (a, b, w, l, c, t, g) -> PathResult.raw(primary), streams)));
             assertNotNull(draft.path());
             assertEquals(0, draft.deficit());
             assertEquals(start, draft.path().getFirst());
@@ -922,11 +922,11 @@ final class CoarseSurfacePreferenceTest {
         var connection = new StructureConnection(start, exit);
         var bandCalls = new java.util.concurrent.atomic.AtomicInteger();
         try {
-            var draft = RawPathSearch.measure(() -> RawPathSearch.solve(null, connection, grid, null, terrain,
+            var draft = RawPathSearch.measure(() -> RawPathSearch.solve(new RawPathSearch.CandidateSearch(null, connection, grid, null, terrain,
                     start, exit, 4, (a, b, w, l, c, t, g) -> {
                         bandCalls.incrementAndGet();
                         return PathResult.raw(primary);
-                    }, streams));
+                    }, streams)));
             // 同一条已解洞身的逐站高程要沿生产入口交付，空提示不应再调用平面求解器。
             assertEquals(expected.stations(), draft.path());
             assertEquals(expected.sketch().gradeDeficit(), draft.deficit());
@@ -956,20 +956,20 @@ final class CoarseSurfacePreferenceTest {
             planning.setCoarseHeightAwareEnabled(true);
             // 端点锁高和每两站坡限让中间只能走 Y=65，地表 Y=76 无法直接通过。
             var draft = FootprintStructureFixture.withSnapshot(FootprintStructureFixture.snapshot(null),
-                    () -> RawPathSearch.measure(() -> RawPathSearch.solve(null, connection, grid, null, terrain,
-                            start, exit, 2, failedBand, session)));
+                    () -> RawPathSearch.measure(() -> RawPathSearch.solve(new RawPathSearch.CandidateSearch(null, connection, grid, null, terrain,
+                            start, exit, 2, failedBand, session))));
             assertEquals(List.of(start, tunnel, exit), draft.path());
             assertEquals(0.0D, draft.deficit());
             assertEquals(2, bandCalls.get(), "不再用平面提示覆盖求出的洞身");
 
             var protectedDraft = FootprintStructureFixture.withSnapshot(FootprintStructureFixture.snapshot(tunnel),
-                    () -> RawPathSearch.solve(null, connection, grid, null, terrain,
-                            start, exit, 2, failedBand, session));
+                    () -> RawPathSearch.solve(new RawPathSearch.CandidateSearch(null, connection, grid, null, terrain,
+                            start, exit, 2, failedBand, session)));
             assertNull(protectedDraft, "唯一可接通的洞身受保护时不得交付候选");
 
             planning.setCoarseHeightAwareEnabled(false);
-            assertNull(RawPathSearch.solve(null, connection, grid, null, terrain,
-                    start, exit, 2, failedBand, session), "显式关闭三维搜索仍须生效");
+            assertNull(RawPathSearch.solve(new RawPathSearch.CandidateSearch(null, connection, grid, null, terrain,
+                    start, exit, 2, failedBand, session)), "显式关闭三维搜索仍须生效");
         } finally {
             planning.setCoarseHeightAwareEnabled(original);
             RouteProfileTendency.clear(connection);
@@ -985,11 +985,11 @@ final class CoarseSurfacePreferenceTest {
         var connection = new StructureConnection(start, exit);
         var bandCalls = new java.util.ArrayList<Integer>();
         try {
-            var draft = RawPathSearch.solve(null, connection, grid, null, terrain, start, exit, 8,
+            var draft = RawPathSearch.solve(new RawPathSearch.CandidateSearch(null, connection, grid, null, terrain, start, exit, 8,
                     (a, b, w, l, c, t, g) -> {
                         bandCalls.add(t.height(40, 0));
                         return PathResult.raw(primary);
-                    }, StreamsReflowingCompat.openSession(null));
+                    }, StreamsReflowingCompat.openSession(null)));
             // 地表初稿里真正降低了山脊，这个提示仍须改变第二次调用读到的高程。
             assertNotNull(draft);
             assertEquals(64, draft.get(5).getY());

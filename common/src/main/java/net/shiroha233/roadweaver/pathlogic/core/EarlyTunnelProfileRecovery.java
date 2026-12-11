@@ -176,8 +176,8 @@ final class EarlyTunnelProfileRecovery {
         if (previewBridges && spans.stream().anyMatch(EarlyTunnelProfileRecovery::isWaterCrossing)) {
             try {
                 var shortSpans = spans.stream().filter(span -> !isWaterCrossing(span)).toList();
-                var preview = owner.computeTargetY(context.level(), segments, new ArrayList<>(shortSpans), context.cache(),
-                        context.terrain(), owner.genConfig, context.streams(), false, filter);
+                var preview = owner.computeTargetY(segments, new ArrayList<>(shortSpans), context.cache(),
+                        context.terrain(), context.streams(), false, filter);
                 var tunnels = filter.apply(PathSpanExtractor.refineTunnelSpans(shortSpans, segments, preview, context.level(), context.cache()));
                 var retained = new ArrayList<>(shortSpans);
                 retained.addAll(SpanConflictResolver.retainVerticallyRelevantCrossings(spans.stream()
@@ -199,8 +199,8 @@ final class EarlyTunnelProfileRecovery {
                 current -> {
                     boolean settleSteep = context.steep() && planned.stream().anyMatch(RoadSegmentPlacement::steepGrade);
                     var settled = new ArrayList<>(current);
-                    var profile = owner.computeTargetY(context.level(), planned, settled, context.cache(),
-                            context.terrain(), owner.genConfig, context.streams(), settleSteep, filter);
+                    var profile = owner.computeTargetY(planned, settled, context.cache(),
+                            context.terrain(), context.streams(), settleSteep, filter);
                     var refined = filter.apply(PathSpanExtractor.refineTunnelSpans(settled, planned, profile, context.level(), context.cache()));
                     var marked = settleSteep ? ProfileCandidateGeometry.markSteepStations(planned, profile)
                             : RoadProfileRecovery.retainPermittedSteepStations(planned, profile);
@@ -220,8 +220,8 @@ final class EarlyTunnelProfileRecovery {
 
     private static List<Integer> compute(Context context, List<RoadSegmentPlacement> segments, List<RoadSpan> spans,
             UnaryOperator<List<RoadSpan>> filter) {
-        return context.owner().computeTargetY(context.level(), segments, spans, context.cache(), context.terrain(),
-                context.owner().genConfig, context.streams(), context.steep(), filter);
+        return context.owner().computeTargetY(segments, spans, context.cache(), context.terrain(),
+                context.streams(), context.steep(), filter);
     }
 
     private static RoadProfileRecovery.Profile adapt(Context context, RoadProfileRecovery.Profile profile) {

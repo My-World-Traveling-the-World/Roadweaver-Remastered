@@ -531,7 +531,7 @@ public final class Road {
         try {
             List<RoadSpan> newSpans = PathSpanExtractor.extractSpans(
                     rebuilt, level, cache, terrain, streams, routeBridgeMinWaterDepth());
-            List<Integer> newTargetY = computeTargetY(level, rebuilt, newSpans, cache, terrain, genConfig, streams);
+            List<Integer> newTargetY = computeTargetY(rebuilt, newSpans, cache, terrain, streams);
             newSpans = PathSpanExtractor.refineTunnelSpans(newSpans, rebuilt, newTargetY, level, cache);
             RoadData candidate = new RoadData(road.width(), road.roadType(), road.materials(),
                     road.slabMaterials(), rebuilt, newSpans, newTargetY,
@@ -576,11 +576,11 @@ public final class Road {
     /** 初稿与桥头共用结算口径；两阶段输入跨度不同，仍须各自求坡并细化洞段。 */
     SettledProfile settleProfile(List<RoadSegmentPlacement> segments, List<RoadSpan> spans,
                                          ServerLevel level, TerrainSamplingCache cache,
-                                         PathTerrainField terrain, RoadGenerationConfig genConfig,
+                                         PathTerrainField terrain,
                                          StreamsReflowingCompat.SamplingSession streams) {
         List<RoadSpan> mutable = new ArrayList<>(spans);
         boolean steep = allowsSteepApproach(level) && segments.stream().anyMatch(RoadSegmentPlacement::steepGrade);
-        List<Integer> profile = computeTargetY(level, segments, mutable, cache, terrain, genConfig, streams, steep);
+        List<Integer> profile = computeTargetY(segments, mutable, cache, terrain, streams, steep);
         List<RoadSpan> refined = PathSpanExtractor.refineTunnelSpans(mutable, segments, profile, level, cache);
         var planned = steep ? ProfileCandidateGeometry.markSteepStations(segments, profile)
                 : RoadProfileRecovery.retainPermittedSteepStations(segments, profile);
@@ -593,28 +593,25 @@ public final class Road {
                 && TargetYComputation.plannedJunctionEnd(level, connection) == null;
     }
 
-    List<Integer> computeTargetY(ServerLevel level, List<RoadSegmentPlacement> segments,
-                                 List<RoadSpan> spans, TerrainSamplingCache cache,
-                                 PathTerrainField terrain,
-                                 RoadGenerationConfig cfg,
-                                 StreamsReflowingCompat.SamplingSession streams) {
-        return computeTargetY(level, segments, spans, cache, terrain, cfg, streams, false);
+    /** 普通重算沿用本条道路的世界、配置与接坡默认值。 */
+    List<Integer> computeTargetY(List<RoadSegmentPlacement> segments, List<RoadSpan> spans,
+            TerrainSamplingCache cache, PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams) {
+        return computeTargetY(segments, spans, cache, terrain, streams, false);
     }
 
-    private List<Integer> computeTargetY(ServerLevel level, List<RoadSegmentPlacement> segments,
-                                 List<RoadSpan> spans, TerrainSamplingCache cache, PathTerrainField terrain,
-                                 RoadGenerationConfig cfg, StreamsReflowingCompat.SamplingSession streams,
-                                 boolean allowSteepApproach) {
-        return computeTargetY(level, segments, spans, cache, terrain, cfg, streams, allowSteepApproach,
+    private List<Integer> computeTargetY(List<RoadSegmentPlacement> segments, List<RoadSpan> spans,
+            TerrainSamplingCache cache, PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams,
+            boolean allowSteepApproach) {
+        return computeTargetY(segments, spans, cache, terrain, streams, allowSteepApproach,
                 java.util.function.UnaryOperator.identity());
     }
 
-    List<Integer> computeTargetY(ServerLevel level, List<RoadSegmentPlacement> segments,
-                                 List<RoadSpan> spans, TerrainSamplingCache cache, PathTerrainField terrain,
-                                 RoadGenerationConfig cfg, StreamsReflowingCompat.SamplingSession streams,
-                                 boolean allowSteepApproach, java.util.function.UnaryOperator<List<RoadSpan>> sections) {
+    /** 具体候选交接站序、跨度与断面选择，世界和生成配置统一由道路所有者提供。 */
+    List<Integer> computeTargetY(List<RoadSegmentPlacement> segments, List<RoadSpan> spans,
+            TerrainSamplingCache cache, PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams,
+            boolean allowSteepApproach, java.util.function.UnaryOperator<List<RoadSpan>> sections) {
         return TargetYComputation.computeTargetY(
-                new TargetYComputation.Request(level, segments, spans, cache, terrain, cfg, streams,
+                new TargetYComputation.Request(level, segments, spans, cache, terrain, genConfig, streams,
                         connection, routeBridgeMinWaterDepth()),
                 new TargetYComputation.Options(DetailedRoadGenerationStats::recordProfileWindow,
                         DetailedRoadGenerationStats::recordProfileDp, allowSteepApproach,

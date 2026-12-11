@@ -400,8 +400,8 @@ final class CoarseRouteHandoffTest {
             planning.setSurfaceFillMaxBlocks(2);
             var streams = StreamsReflowingCompat.openSession(null);
             // 平面没有可用草稿。唯一可施工的线须先垫高 1、2 格，之后才能进入持续爬升的洞身。
-            var draft = RawPathSearch.measure(() -> RawPathSearch.solve(null, connection, grid, null, terrain,
-                    start, exit, 2, (a, b, w, l, c, t, g) -> PathResult.failure(), streams));
+            var draft = RawPathSearch.measure(() -> RawPathSearch.solve(new RawPathSearch.CandidateSearch(null, connection, grid, null, terrain,
+                    start, exit, 2, (a, b, w, l, c, t, g) -> PathResult.failure(), streams)));
             var expected = IntStream.rangeClosed(0, 8).mapToObj(i -> new BlockPos(2 * i, 64 + i, 0)).toList();
             assertEquals(expected, draft.path());
             assertEquals(0.0D, draft.deficit());

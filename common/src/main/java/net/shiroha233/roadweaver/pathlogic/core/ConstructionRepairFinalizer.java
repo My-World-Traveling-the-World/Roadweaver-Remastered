@@ -29,12 +29,11 @@ final class ConstructionRepairFinalizer {
         if (ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY) return repaired;
         var level = owner.level;
         var connection = owner.connection;
-        var genConfig = owner.genConfig;
         var pavementMode = SegmentPaver.pavementMode(repaired);
         var result = RoadProfileRecovery.resettleConstructionRepair(repaired, segments -> {
             var spans = RoadProfileRecovery.retainConstructionMetadata(
                     owner.extractPhysicalSpans(segments, level, cache, terrain, streams), repaired.spans());
-            var settled = owner.settleProfile(segments, spans, level, cache, terrain, genConfig, streams);
+            var settled = owner.settleProfile(segments, spans, level, cache, terrain, streams);
             var physical = applySpanWriteback(settled.spans(),
                     repaired.ownerA2dKey(), repaired.ownerB2dKey(), "post-repair");
             return new RoadProfileRecovery.Profile(settled.segments(), physical, settled.targetY(), pavementMode);

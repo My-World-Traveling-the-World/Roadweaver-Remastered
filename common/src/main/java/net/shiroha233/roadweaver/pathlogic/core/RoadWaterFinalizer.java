@@ -44,7 +44,7 @@ final class RoadWaterFinalizer {
                 if (crossed != rd) {
                     try {
                         var settled = owner.settleProfile(crossed.roadSegmentList(), crossed.spans(), level, cache,
-                                terrain, genConfig, streams);
+                                terrain, streams);
                         // 最后发现入水时也要重新求坡，标签不能代替甲板；手绘高度意图仍由终验核实。
                         crossed = buildIntent.apply(new RoadData(rd.width(), rd.roadType(), rd.materials(),
                                 rd.slabMaterials(), settled.segments(), settled.spans(), settled.targetY(),

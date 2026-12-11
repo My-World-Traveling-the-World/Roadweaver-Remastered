@@ -56,6 +56,23 @@ class SpanExtractionCacheTest {
     }
 
     @Test
+    void reextractsWhenOnlyTheFullFootprintChanges() {
+        var cache = new PathSpanExtractor.ReuseCache();
+        var terrainCache = new TerrainSamplingCache();
+        var calls = new AtomicInteger();
+        var captured = settings(3);
+        cache.getOrExtract(input(terrainCache, List.of(START, END), captured), () -> extraction(calls));
+        var geometry = List.of(
+                new PathSpanExtractor.ReuseCache.SegmentInput(START, List.of(START, START.offset(0, 0, 1))),
+                new PathSpanExtractor.ReuseCache.SegmentInput(END, List.of(END)));
+        var widened = new PathSpanExtractor.ReuseCache.InputVersion(geometry, captured, null, terrainCache,
+                terrainCache.generation(), null, null, 63, false, false);
+        cache.getOrExtract(widened, () -> extraction(calls));
+        cache.getOrExtract(widened, () -> { throw new AssertionError("完整路幅相同时应命中现有提取结果"); });
+        assertEquals(2, calls.get(), "中心线不变而路幅改变时需要重新提取");
+    }
+
+    @Test
     void reextractsWhenStreamsSessionDegrades() {
         var cache = new PathSpanExtractor.ReuseCache();
         var terrainCache = new TerrainSamplingCache();

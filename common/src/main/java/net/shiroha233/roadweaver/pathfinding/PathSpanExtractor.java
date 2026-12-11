@@ -115,10 +115,20 @@ public final class PathSpanExtractor {
             centers.add(seg.middlePos());
         }
 
+        var water = sampleFootprints(segments, 0, segments.size() - 1, level, cache, terrain, streams);
+        collectBridgeSpans(spans, segments, centers, water, settings);
+        return spans;
+    }
+
+    /** 完整路幅按列去重，只补采当前地形场缺少的精确列。 */
+    private static WaterSamples sampleFootprints(List<RoadSegmentPlacement> segments, int from, int to,
+            ServerLevel level, TerrainSamplingCache cache, PathTerrainField terrain,
+            StreamsReflowingCompat.SamplingSession streams) {
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
         Set<Long> sampledKeys = new HashSet<>();
         List<BlockPos> missing = new ArrayList<>();
-        for (RoadSegmentPlacement segment : segments) {
+        for (int i = from; i <= to; i++) {
+            RoadSegmentPlacement segment = segments.get(i);
             if (segment == null) continue;
             List<BlockPos> footprint = segment.positions();
             if (footprint == null || footprint.isEmpty()) footprint = List.of(segment.middlePos());
@@ -131,10 +141,7 @@ public final class PathSpanExtractor {
                 }
             }
         }
-        Map<Long, AccurateHeightSample> samples = accurate.samplePositions(missing);
-        collectBridgeSpans(spans, segments, centers, level, cache, terrain, accurate, samples,
-                streams, settings.effectiveBridgeMinWaterDepth(), settings);
-        return spans;
+        return new WaterSamples(level, cache, terrain, accurate, accurate.samplePositions(missing), streams);
     }
 
     record InputSettings(
@@ -163,28 +170,10 @@ public final class PathSpanExtractor {
     }
 
     /**
-     * 某段站点范围里的**最高水面 Y**—— 与 {@link #collectBridgeSpans}
-     * 的逐列水掩码**同一套采样**，整段无水返回 {@link Integer#MIN_VALUE}。
+     * 按给定站点范围的完整路幅取最高水位，水源优先级与跨度提取保持一致。
+     * 仅补采地形场未覆盖的列，原生水体按当前模式的有效桥深过滤。
      *
-     * <h2>为什么要有这个函数</h2>
-     * <p>定甲板（{@code RoadSpanProfileOps.applyCrossingProfiles}）过去**另起一条水面查询**：只问 Streams
-     * 模组的 {@code ColumnPlan.inChannel()/waterSurfaceY()}。Streams 缺席、会话降级或该列
-     * 判不出河道时那条查询恒为 {@code inChannel=false}，于是真机 32 个跨度**全部**
-     * {@code highestWater=none}（连按定义必过水的 {@code type=ROAD_CROSSING} 也一样），
-     * 每一个跨度都掉进「干峡谷」分支 {@code minimumDeck = max(两端站Y) + clearance}，
-     * 而河面与站同高 ⇒ 桥面贴着水面泡水。</p>
-     *
-     * <p>根因是**两套口径**：认跨度（BRIDGE / ROAD_CROSSING）用的是这里的逐列水掩码
-     * （Streams → 湖泊 → {@code PathTerrainField} 精确列 → 高度图兜底），定甲板用的却是
-     * Streams 一条。本函数把甲板侧接到掩码侧：逐列跑一遍 {@link #segmentWaterSample}
-     * —— 也就是生成水掩码时**同一个函数**、同一份 terrain / samples / streams 会话、
-     * 同一道 {@link #effectiveBridgeMinDepth} 门槛 —— 所以两套口径不可能再分叉。
-     * 没有发起第二条独立查询，也没有引入新的水面来源。</p>
-     *
-     * <p>范围与掩码侧的跨度一一对应：调用方传的是（规整后的）跨度站点区间，它必然覆盖
-     * 原来被判定为「湿」的那些站，因此由水掩码生出来的跨度一定能取到具体的水面 Y。</p>
-     *
-     * @return 区间内逐列采样到的最高水面 Y；整段无水时 {@link Integer#MIN_VALUE}
+     * @return 区间内最高水面 Y，整段无水时返回 {@link Integer#MIN_VALUE}
      */
     public static int waterSurfaceYForRange(List<RoadSegmentPlacement> segments,
                                             ServerLevel level,
@@ -199,32 +188,13 @@ public final class PathSpanExtractor {
         int to = Math.min(segments.size() - 1, Math.max(start, end));
         if (from > to) return Integer.MIN_VALUE;
 
-        // 与 extractSpans 一样：只补采样 terrain 没覆盖到的 footprint 列。
-        AccurateHeightSampler accurate = cache.getAccurateSampler(level);
-        Set<Long> sampledKeys = new HashSet<>();
-        List<BlockPos> missing = new ArrayList<>();
-        for (int i = from; i <= to; i++) {
-            RoadSegmentPlacement segment = segments.get(i);
-            if (segment == null) continue;
-            List<BlockPos> footprint = segment.positions();
-            if (footprint == null || footprint.isEmpty()) footprint = List.of(segment.middlePos());
-            for (BlockPos position : footprint) {
-                if (position == null) continue;
-                long key = AccurateHeightSample.key(position.getX(), position.getZ());
-                if (!sampledKeys.add(key)) continue;
-                if (terrain == null || !terrain.hasAccurateSample(position.getX(), position.getZ())) {
-                    missing.add(position);
-                }
-            }
-        }
-        Map<Long, AccurateHeightSample> samples = accurate.samplePositions(missing);
+        var water = sampleFootprints(segments, from, to, level, cache, terrain, streams);
         int effectiveBridgeMinDepth = effectiveBridgeMinDepth(
                 ConfigService.get().planning().terrainProfileMode(), bridgeMinWaterDepth);
 
         int highest = Integer.MIN_VALUE;
         for (int i = from; i <= to; i++) {
-            BridgeWaterSample sample = segmentWaterSample(level, cache, terrain, accurate, samples,
-                    streams, segments.get(i), effectiveBridgeMinDepth, null);
+            BridgeWaterSample sample = water.segment(segments.get(i), effectiveBridgeMinDepth, null);
             if (!sample.water() || sample.waterSurfaceY() == Integer.MIN_VALUE) continue;
             highest = Math.max(highest, sample.waterSurfaceY());
         }
@@ -235,7 +205,8 @@ public final class PathSpanExtractor {
     public static int footprintWaterSurfaceY(RoadSegmentPlacement station, ServerLevel level,
             TerrainSamplingCache cache, PathTerrainField terrain, AccurateHeightSampler accurate,
             Map<Long, AccurateHeightSample> samples, StreamsReflowingCompat.SamplingSession streams) {
-        return segmentWaterSample(level, cache, terrain, accurate, samples, streams, station, 1, null).waterSurfaceY();
+        return new WaterSamples(level, cache, terrain, accurate, samples, streams)
+                .segment(station, 1, null).waterSurfaceY();
     }
 
     /** 从最终目标剖面识别隧道，不能只用原始节点的Y跳变代替覆土。 */
@@ -275,32 +246,10 @@ public final class PathSpanExtractor {
                 road.ownerA2dKey(), road.ownerB2dKey());
     }
 
-    /** 已分类物理跨度最后互斥归一，避免同站既桥又隧道。 */
-    static void collectBridgeSpans(List<RoadSpan> spans,
-                                           List<RoadSegmentPlacement> segments,
-                                           List<BlockPos> centers,
-                                           ServerLevel level,
-                                           TerrainSamplingCache cache,
-                                           PathTerrainField terrain,
-                                           AccurateHeightSampler accurate,
-                                           Map<Long, AccurateHeightSample> samples,
-                                           StreamsReflowingCompat.SamplingSession streams,
-                                           int bridgeMinWaterDepth) {
-        collectBridgeSpans(spans, segments, centers, level, cache, terrain, accurate, samples,
-                streams, bridgeMinWaterDepth, InputSettings.capture(bridgeMinWaterDepth));
-    }
-
-    private static void collectBridgeSpans(List<RoadSpan> spans,
-                                           List<RoadSegmentPlacement> segments,
-                                           List<BlockPos> centers,
-                                           ServerLevel level,
-                                           TerrainSamplingCache cache,
-                                           PathTerrainField terrain,
-                                           AccurateHeightSampler accurate,
-                                           Map<Long, AccurateHeightSample> samples,
-                                           StreamsReflowingCompat.SamplingSession streams,
-                                           int bridgeMinWaterDepth,
-                                           InputSettings settings) {
+    /** 按完整湿段选择桥涵，再用同一批地表高度识别短干沟。 */
+    static void collectBridgeSpans(List<RoadSpan> spans, List<RoadSegmentPlacement> segments,
+            List<BlockPos> centers, WaterSamples sampling, InputSettings settings) {
+        int bridgeMinWaterDepth = settings.effectiveBridgeMinWaterDepth();
         int maxCulvert = settings.culvertEnabled() ? settings.culvertMaxStations() : 0;
         int maxCulvertDepth = settings.culvertMaxWaterDepth();
         // 同一批跨度使用同一个阈值，避免配置变动让不同湿段采用不同口径。
@@ -309,7 +258,7 @@ public final class PathSpanExtractor {
         int minWaterDepth = 1;
         boolean[] waterMask = new boolean[centers.size()];
         // 湿段结束时要向前找连续稳岸，不能读取尚未填入的右岸高度。
-        int[] surfaceY = centers.stream().mapToInt(center -> terrainSurfaceY(terrain, accurate, samples, center)).toArray();
+        int[] surfaceY = centers.stream().mapToInt(sampling::surface).toArray();
         boolean inWater = false;
         int waterStart = -1;
         int highestWaterSurface = Integer.MIN_VALUE;
@@ -324,8 +273,7 @@ public final class PathSpanExtractor {
         int runFootprint = 0;
 
         for (int i = 0; i < centers.size(); i++) {
-            BridgeWaterSample waterSample = segmentWaterSample(
-                    level, cache, terrain, accurate, samples, streams, segments.get(i), minWaterDepth, wetColumns);
+            BridgeWaterSample waterSample = sampling.segment(segments.get(i), minWaterDepth, wetColumns);
             boolean water = waterSample.water();
             waterMask[i] = water;
 
@@ -380,7 +328,7 @@ public final class PathSpanExtractor {
         }
     }
 
-    /** 0.9.034（R-04 诊断）：一段水域的「湿列密度」只读摘要，每段水一行。 */
+    /** 每段水域记录一次湿列密度，用于核对完整路幅的分类结果。 */
     static void logWaterMaskDiag(int waterStart, int waterEnd, int stations, int footprint,
                                          int fullWet, int partlyWet, int singleColumnWet) {
         if (stations <= 0) return;
@@ -389,104 +337,106 @@ public final class PathSpanExtractor {
                 waterStart, waterEnd, stations, footprint, fullWet, partlyWet, singleColumnWet);
     }
 
-    /** 检查全部栅格路面列，避免中心安全而侧列入水。 */
-    static BridgeWaterSample segmentWaterSample(ServerLevel level,
-                                                        TerrainSamplingCache cache,
-                                                        PathTerrainField terrain,
-                                                        AccurateHeightSampler accurate,
-                                                        Map<Long, AccurateHeightSample> samples,
-                                                        StreamsReflowingCompat.SamplingSession streams,
-                                                        RoadSegmentPlacement segment,
-                                                        int minWaterDepth,
-                                                        int[] wetColumnsOut) {
-        if (segment == null) return new BridgeWaterSample(false, Integer.MIN_VALUE, Integer.MIN_VALUE);
-        List<BlockPos> footprint = segment.positions();
-        if (footprint == null || footprint.isEmpty()) footprint = List.of(segment.middlePos());
-        boolean found = false;
-        int surface = Integer.MIN_VALUE;
-        int bed = Integer.MAX_VALUE;
-        int columns = 0;
-        int wetColumns = 0;
-        int deepest = 0;
-        boolean authoritative = false;
-        for (BlockPos position : footprint) {
-            if (position == null) continue;
-            columns++;
-            BridgeWaterSample sample = bridgeWaterSample(
-                    level, cache, terrain, accurate, samples, streams, position, minWaterDepth);
-            if (!sample.water()) continue;
-            wetColumns++;
-            found = true;
-            authoritative |= sample.authoritative();
-            surface = Math.max(surface, sample.waterSurfaceY());
-            bed = Math.min(bed, sample.bedY());
-            deepest = Math.max(deepest, sample.depth());
-        }
-        if (wetColumnsOut != null && wetColumnsOut.length >= 2) {
-            wetColumnsOut[0] = columns;
-            wetColumnsOut[1] = wetColumns;
-        }
-        return found
-                ? new BridgeWaterSample(true, surface, bed == Integer.MAX_VALUE ? Integer.MIN_VALUE : bed, authoritative, deepest)
-                : new BridgeWaterSample(false, Integer.MIN_VALUE, Integer.MIN_VALUE);
-    }
+    /** 同一轮桥涵判定共享精采结果和河湖会话，逐列与完整路幅使用相同水源。 */
+    static final class WaterSamples {
+        private final ServerLevel level;
+        private final TerrainSamplingCache cache;
+        private final PathTerrainField terrain;
+        private final AccurateHeightSampler accurate;
+        private final Map<Long, AccurateHeightSample> samples;
+        private final StreamsReflowingCompat.SamplingSession streams;
 
-    static int terrainSurfaceY(PathTerrainField terrain,
-                                       AccurateHeightSampler accurate,
-                                       Map<Long, AccurateHeightSample> samples,
-                                       BlockPos pos) {
-        if (terrain != null && terrain.hasAccurateSample(pos.getX(), pos.getZ())) {
-            return terrain.height(pos.getX(), pos.getZ());
+        WaterSamples(ServerLevel level, TerrainSamplingCache cache, PathTerrainField terrain,
+                AccurateHeightSampler accurate, Map<Long, AccurateHeightSample> samples,
+                StreamsReflowingCompat.SamplingSession streams) {
+            this.level = level;
+            this.cache = cache;
+            this.terrain = terrain;
+            this.accurate = accurate;
+            this.samples = samples;
+            this.streams = streams;
         }
-        AccurateHeightSample sample = samples.get(AccurateHeightSample.key(pos.getX(), pos.getZ()));
-        return sample != null ? sample.worldSurfaceWg() : accurate.worldSurfaceWg(pos.getX(), pos.getZ());
-    }
 
-    static BridgeWaterSample bridgeWaterSample(ServerLevel level,
-                                         TerrainSamplingCache cache,
-                                         PathTerrainField terrain,
-                                         AccurateHeightSampler accurate,
-                                         Map<Long, AccurateHeightSample> samples,
-                                         StreamsReflowingCompat.SamplingSession streams,
-                                         BlockPos pos,
-                                         int minWaterDepth) {
-        StreamsReflowingCompat.RiverColumn stream = streams == null
-                ? StreamsReflowingCompat.sample(level, pos.getX(), pos.getZ())
-                : streams.sample(pos.getX(), pos.getZ());
-        // 已确认的浅河也要保留跨越。河湖查询失败则继续用精采，既不凭空造水也不丢掉原生水面。
-        if (stream.isConfirmedChannel()) {
-            return new BridgeWaterSample(true, stream.waterSurfaceY() + 1, stream.bedY() + 1, true);
-        }
-        if (streams != null) {
-            StreamsReflowingCompat.LakeColumn lake = streams.sampleLake(pos.getX(), pos.getZ());
-            if (lake.present() && !lake.isUnknown()) {
-                return new BridgeWaterSample(true, lake.surfaceY() + 1, lake.bedY() + 1, true);
+        /** 检查全部栅格路面列，避免中心安全而侧列入水。 */
+        BridgeWaterSample segment(RoadSegmentPlacement segment, int minWaterDepth, int[] wetColumnsOut) {
+            if (segment == null) return new BridgeWaterSample(false, Integer.MIN_VALUE, Integer.MIN_VALUE);
+            List<BlockPos> footprint = segment.positions();
+            if (footprint == null || footprint.isEmpty()) footprint = List.of(segment.middlePos());
+            boolean found = false;
+            int surface = Integer.MIN_VALUE;
+            int bed = Integer.MAX_VALUE;
+            int columns = 0;
+            int wetColumns = 0;
+            int deepest = 0;
+            boolean authoritative = false;
+            for (BlockPos position : footprint) {
+                if (position == null) continue;
+                columns++;
+                BridgeWaterSample sample = column(position, minWaterDepth);
+                if (!sample.water()) continue;
+                wetColumns++;
+                found = true;
+                authoritative |= sample.authoritative();
+                surface = Math.max(surface, sample.waterSurfaceY());
+                bed = Math.min(bed, sample.bedY());
+                deepest = Math.max(deepest, sample.depth());
             }
+            if (wetColumnsOut != null && wetColumnsOut.length >= 2) {
+                wetColumnsOut[0] = columns;
+                wetColumnsOut[1] = wetColumns;
+            }
+            return found
+                    ? new BridgeWaterSample(true, surface, bed == Integer.MAX_VALUE ? Integer.MIN_VALUE : bed, authoritative, deepest)
+                    : new BridgeWaterSample(false, Integer.MIN_VALUE, Integer.MIN_VALUE);
         }
-        if (terrain != null && terrain.hasAccurateSample(pos.getX(), pos.getZ())) {
-            PathTerrainField.SampleBundle sample = terrain.sampleBundle(pos.getX(), pos.getZ());
-            boolean water = sample.columnWater()
-                    && sample.waterDepth() >= Math.max(1, minWaterDepth);
-            int waterSurfaceY = SurfaceWaterClassifier.waterSurfaceY(
-                    sample.height(), sample.oceanFloor(), sample.waterBiome(), terrain.seaLevel(), sample.columnWater());
-            return new BridgeWaterSample(water,
-                    water ? waterSurfaceY : Integer.MIN_VALUE,
-                    water ? sample.oceanFloor() : Integer.MIN_VALUE);
+
+        int surface(BlockPos pos) {
+            if (terrain != null && terrain.hasAccurateSample(pos.getX(), pos.getZ())) {
+                return terrain.height(pos.getX(), pos.getZ());
+            }
+            AccurateHeightSample sample = samples.get(AccurateHeightSample.key(pos.getX(), pos.getZ()));
+            return sample != null ? sample.worldSurfaceWg() : accurate.worldSurfaceWg(pos.getX(), pos.getZ());
         }
-        int sea = level.getSeaLevel();
-        AccurateHeightSample sample = samples.get(AccurateHeightSample.key(pos.getX(), pos.getZ()));
-        int oceanFloor = sample != null ? sample.oceanFloorWg() : accurate.oceanFloorWg(pos.getX(), pos.getZ());
-        int surfaceY = sample != null ? sample.worldSurfaceWg() : accurate.worldSurfaceWg(pos.getX(), pos.getZ());
-        boolean waterBiome = isWaterLike(cache, pos.getX(), pos.getZ(), level);
-        boolean waterColumn = SurfaceWaterClassifier.isWaterColumn(surfaceY, oceanFloor, waterBiome, sea);
-        int waterDepth = SurfaceWaterClassifier.waterDepth(
-                surfaceY, oceanFloor, waterBiome, sea, waterColumn);
-        boolean bridgeWater = waterColumn && waterDepth >= Math.max(1, minWaterDepth);
-        int waterSurface = bridgeWater
-                ? SurfaceWaterClassifier.waterSurfaceY(surfaceY, oceanFloor, waterBiome, sea, true)
-                : Integer.MIN_VALUE;
-        return new BridgeWaterSample(bridgeWater, waterSurface,
-                bridgeWater ? oceanFloor : Integer.MIN_VALUE);
+
+        BridgeWaterSample column(BlockPos pos, int minWaterDepth) {
+            StreamsReflowingCompat.RiverColumn stream = streams == null
+                    ? StreamsReflowingCompat.sample(level, pos.getX(), pos.getZ())
+                    : streams.sample(pos.getX(), pos.getZ());
+            // 已确认的浅河也要保留跨越。河湖查询失败则继续用精采，既不凭空造水也不丢掉原生水面。
+            if (stream.isConfirmedChannel()) {
+                return new BridgeWaterSample(true, stream.waterSurfaceY() + 1, stream.bedY() + 1, true);
+            }
+            if (streams != null) {
+                StreamsReflowingCompat.LakeColumn lake = streams.sampleLake(pos.getX(), pos.getZ());
+                if (lake.present() && !lake.isUnknown()) {
+                    return new BridgeWaterSample(true, lake.surfaceY() + 1, lake.bedY() + 1, true);
+                }
+            }
+            if (terrain != null && terrain.hasAccurateSample(pos.getX(), pos.getZ())) {
+                PathTerrainField.SampleBundle sample = terrain.sampleBundle(pos.getX(), pos.getZ());
+                boolean water = sample.columnWater()
+                        && sample.waterDepth() >= Math.max(1, minWaterDepth);
+                int waterSurfaceY = SurfaceWaterClassifier.waterSurfaceY(
+                        sample.height(), sample.oceanFloor(), sample.waterBiome(), terrain.seaLevel(), sample.columnWater());
+                return new BridgeWaterSample(water,
+                        water ? waterSurfaceY : Integer.MIN_VALUE,
+                        water ? sample.oceanFloor() : Integer.MIN_VALUE);
+            }
+            int sea = level.getSeaLevel();
+            AccurateHeightSample sample = samples.get(AccurateHeightSample.key(pos.getX(), pos.getZ()));
+            int oceanFloor = sample != null ? sample.oceanFloorWg() : accurate.oceanFloorWg(pos.getX(), pos.getZ());
+            int surfaceY = sample != null ? sample.worldSurfaceWg() : accurate.worldSurfaceWg(pos.getX(), pos.getZ());
+            boolean waterBiome = isWaterLike(cache, pos.getX(), pos.getZ(), level);
+            boolean waterColumn = SurfaceWaterClassifier.isWaterColumn(surfaceY, oceanFloor, waterBiome, sea);
+            int waterDepth = SurfaceWaterClassifier.waterDepth(
+                    surfaceY, oceanFloor, waterBiome, sea, waterColumn);
+            boolean bridgeWater = waterColumn && waterDepth >= Math.max(1, minWaterDepth);
+            int waterSurface = bridgeWater
+                    ? SurfaceWaterClassifier.waterSurfaceY(surfaceY, oceanFloor, waterBiome, sea, true)
+                    : Integer.MIN_VALUE;
+            return new BridgeWaterSample(bridgeWater, waterSurface,
+                    bridgeWater ? oceanFloor : Integer.MIN_VALUE);
+        }
     }
 
     static SpanType crossingTypeForWidth(int widthBlocks) {

@@ -1,3 +1,4 @@
+/* 文件职责：验证桥涵跨度的水样、配置快照、岸侧扩展和干洼地分类。 */
 package net.shiroha233.roadweaver.pathfinding;
 
 import dev.streamsreflowing.api.RiverPlanApi;
@@ -24,30 +25,7 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
-/**
- * 干洼地的跨越策略：窄的用法（ROAD_CROSSING，过水路面），宽的架桥；
- * 浅到不需要跨越的干洼地**不能**产生任何 span（否则就是「路上莫名多出一座桥」）。
- *
- * <h2>★ 2026-09-25 修正（第三轮审计 R3-P0 的复查结果）</h2>
- * 本测试原先用「64 表面 / 59 洼底 = 深度 5」的数据，却断言应当产出
- * {@code ROAD_CROSSING}。而实现的门槛是 {@code dryDepressionBridgeDepth}
- * （默认 6）：
- * <pre>
- *   unsafeFill[i] = targetY[i] - 地表[i] &gt;= 门槛
- *   // 深度 5 &gt;= 6 == false  →  unsafeFill 全 false  →  不产生任何 span
- * </pre>
- * 于是「窄洼地」与「宽洼地」两条断言**在默认配置下永不可能成立**。
- *
- * <p>已核实这不是回归：{@code PathSpanExtractor} 里干洼地的判定逻辑自
- * {@code 7fbe1cc}（本测试引入的同一个提交）起逐字符未变，门槛默认值也一直是 6，
- * 而本测试文件自引入以来从未被修改 —— 也就是说它**从来没绿过**，
- * 不是被谁的改动弄红的（我把 T-26 的 diff 与该判定逐行比对过，两者不相交）。</p>
- *
- * <p>修正方式：用**实际生效的门槛**构造数据，让它真正测到它声称要测的两件事 ——
- * ①「宽度决定跨越类型」（窄→ROAD_CROSSING、宽→BRIDGE）；
- * ②「浅于门槛的洼地不产生 span」（这条正是用户抱怨的「路上莫名多出一座桥」）。
- * 实现本身未改动。</p>
- */
+/** 验证桥涵按完整路幅、水深与水平宽度分类，并核对配置快照和河湖故障回退。 */
 public final class WaterOnlyBridgePolicyTest {
     private WaterOnlyBridgePolicyTest() {}
 
@@ -199,7 +177,9 @@ public final class WaterOnlyBridgePolicyTest {
             for (int limit : new int[]{15, 16}) {
                 config.setShortCrossingMaxWidthBlocks(limit);
                 var spans = new ArrayList<RoadSpan>();
-                PathSpanExtractor.collectBridgeSpans(spans, segments, centers, null, null, terrain, null, Map.of(), null, 4);
+                PathSpanExtractor.collectBridgeSpans(spans, segments, centers,
+                        new PathSpanExtractor.WaterSamples(null, null, terrain, null, Map.of(), null),
+                        PathSpanExtractor.InputSettings.capture(4));
                 assertEquals(List.of(new RoadSpan(centers.get(3), centers.get(20),
                         limit == 15 ? SpanType.BRIDGE : SpanType.ROAD_CROSSING)), spans);
             }
@@ -217,12 +197,56 @@ public final class WaterOnlyBridgePolicyTest {
                 var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
                 var spans = new ArrayList<RoadSpan>();
                 // 旱岸各四站，湿段结束时仅走到第一站。调用正式提取入口，避免预填夹具直接绕开扫描顺序。
-                PathSpanExtractor.collectBridgeSpans(spans, segments, centers, null, null, terrain,
-                        null, Map.of(), null, 4);
+                PathSpanExtractor.collectBridgeSpans(spans, segments, centers,
+                        new PathSpanExtractor.WaterSamples(null, null, terrain, null, Map.of(), null),
+                        PathSpanExtractor.InputSettings.capture(4));
                 assertEquals(List.of(new RoadSpan(centers.get(3), centers.get(width + 4),
                         width == 4 ? SpanType.ROAD_CROSSING : SpanType.BRIDGE)), spans);
             }
         }
+    }
+
+    @Test void capturedBridgeSettingsSurviveLaterConfigurationChanges() {
+        var planning = net.shiroha233.roadweaver.config.ConfigService.get().planning();
+        int saved = planning.shortCrossingMaxWidthBlocks();
+        var terrain = new WetReach(16);
+        var centers = IntStream.range(0, 24).mapToObj(x -> new BlockPos(x, terrain.height(x, 0), 0)).toList();
+        var segments = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var water = new PathSpanExtractor.WaterSamples(null, null, terrain, null, Map.of(), null);
+        try {
+            planning.setShortCrossingMaxWidthBlocks(15);
+            var captured = PathSpanExtractor.InputSettings.capture(4);
+            planning.setShortCrossingMaxWidthBlocks(16);
+            var original = new ArrayList<RoadSpan>();
+            PathSpanExtractor.collectBridgeSpans(original, segments, centers, water, captured);
+            assertEquals(List.of(new RoadSpan(centers.get(3), centers.get(20), SpanType.BRIDGE)), original,
+                    "同一批提取沿用已经捕获的桥涵配置");
+            var next = new ArrayList<RoadSpan>();
+            PathSpanExtractor.collectBridgeSpans(next, segments, centers, water, PathSpanExtractor.InputSettings.capture(4));
+            assertEquals(List.of(new RoadSpan(centers.get(3), centers.get(20), SpanType.ROAD_CROSSING)), next,
+                    "下一批提取使用新的配置快照");
+        } finally {
+            planning.setShortCrossingMaxWidthBlocks(saved);
+        }
+    }
+
+    @Test void fullFootprintWaterSamplingKeepsSideColumnsAndWetCounts() {
+        var terrain = new WetReach(4);
+        var center = new BlockPos(3, 64, 0);
+        var wet = new BlockPos(4, 64, 0);
+        var station = new RoadSegmentPlacement(center,
+                java.util.Arrays.asList(center, null, wet, new BlockPos(8, 64, 0)));
+        var water = new PathSpanExtractor.WaterSamples(null, null, terrain, null, Map.of(), null);
+        var columns = new int[2];
+        assertEquals(new PathSpanExtractor.BridgeWaterSample(true, 64, 40), water.segment(station, 4, columns));
+        assertArrayEquals(new int[]{3, 1}, columns, "湿列统计包含完整路幅，并跳过空位置");
+        assertEquals(64, PathSpanExtractor.footprintWaterSurfaceY(station, null, null, terrain, null, Map.of(), null),
+                "公开甲板水位入口也应看到中心线外的水面");
+        assertEquals(new PathSpanExtractor.BridgeWaterSample(true, 64, 40),
+                water.segment(new RoadSegmentPlacement(wet, List.of()), 4, columns));
+        assertArrayEquals(new int[]{1, 1}, columns, "空路幅沿用中心列采样");
+        assertFalse(water.segment(new RoadSegmentPlacement(center, List.of(center)), 4, columns).water());
+        assertArrayEquals(new int[]{1, 0}, columns, "下一站的湿列统计独立更新");
     }
 
     @Test void preciseWaterPreservesTerrainOnFailedPlanQueriesAndSession() {
@@ -236,8 +260,8 @@ public final class WaterOnlyBridgePolicyTest {
         });
         var terrain = new WetReach(4);
         for (int x : new int[]{1, 2, 4, 5, 8}) {
-            var sample = PathSpanExtractor.bridgeWaterSample(null, null, terrain, null, Map.of(),
-                    streams, new BlockPos(x, 0, 0), 4);
+            var sample = new PathSpanExtractor.WaterSamples(null, null, terrain, null, Map.of(), streams)
+                    .column(new BlockPos(x, 0, 0), 4);
             // 两类故障都不能让旱列变湿，也不能把地形的真实水位换成海平面或哨兵。
             if (x == 1 || x == 2) {
                 assertFalse(sample.water());
@@ -251,8 +275,8 @@ public final class WaterOnlyBridgePolicyTest {
         var failed = StreamsSamplingFixture.failedSession();
         assertTrue(failed.isFailed());
         assertEquals(new PathSpanExtractor.BridgeWaterSample(true, 64, 40),
-                PathSpanExtractor.bridgeWaterSample(null, null, terrain, null, Map.of(), failed,
-                        new BlockPos(5, 0, 0), 4), "会话不可用时仍需对地形水面分类");
+                new PathSpanExtractor.WaterSamples(null, null, terrain, null, Map.of(), failed)
+                        .column(new BlockPos(5, 0, 0), 4), "会话不可用时仍需对地形水面分类");
     }
 
     @Test void bankExtensionOnlyReadsNearbyStationsAndStopsAtAnUnknownColumn() {
@@ -310,14 +334,7 @@ public final class WaterOnlyBridgePolicyTest {
         System.out.println("WaterOnlyBridgePolicyTest: PASS");
     }
 
-    /**
-     * ⑥ 浅于门槛的干洼地**不产生任何 span**（正是「路上莫名多出一座桥」的反面）。
-     *
-     * <p>深度 = 门槛 − 1，宽度仍是很窄的 10 格 —— 实现应当把它交给普通填方
-     * 直接压平走过去，而不是判成桥。这条断言在修正前是**恒真**的
-     * （因为原数据深度 5 恰好低于默认门槛 6，意外"通过"了？不 —— 原断言方向相反，
-     * 它要求产出 ROAD_CROSSING，所以恒假）。现在明确把它钉住。</p>
-     */
+    /** 低于干洼地门槛的窄沟由普通路面整平。 */
     private static void assertShallowNarrowDepressionStaysOrdinary(int threshold) {
         int floor = SURFACE - Math.max(1, threshold - 1);
         List<BlockPos> centers = line(12);
@@ -331,7 +348,7 @@ public final class WaterOnlyBridgePolicyTest {
         }
     }
 
-    /** ① 达到门槛的**窄**干洼地 → 过水路面（ROAD_CROSSING），且不得判成桥。 */
+    /** 达到门槛的窄干洼地采用短跨。 */
     private static void assertNarrowDepressionUsesDirectCrossing(int threshold) {
         int floor = SURFACE - threshold;
         List<BlockPos> centers = line(12);
@@ -345,7 +362,7 @@ public final class WaterOnlyBridgePolicyTest {
         }
     }
 
-    /** ② 达到门槛的**宽**干洼地 → 桥。 */
+    /** 达到门槛的宽干洼地采用桥梁。 */
     private static void assertWideDepressionUsesBridge(int threshold) {
         int floor = SURFACE - threshold;
         List<BlockPos> centers = line(21);
@@ -358,7 +375,7 @@ public final class WaterOnlyBridgePolicyTest {
         }
     }
 
-    /** ③ 平坦地形不得产生任何跨越 span。 */
+    /** 平坦地形保持普通路面。 */
     private static void assertFlatTerrainRemainsOrdinary(int threshold) {
         List<BlockPos> centers = line(8);
         List<RoadSpan> result = FillBridgeExtender.refineFinalFillBridgeSpans(

@@ -345,7 +345,7 @@ final class CrossingNegotiation {
             if (node == null) continue;
             depth = Math.max(depth, terrain.waterDepth(node.getX(), node.getZ()));
             if (!terrain.isBridgeWater(node.getX(), node.getZ(), minWaterDepth)) continue;
-            // 与 PathSpanExtractor.bridgeWaterSample 的 terrain 分支同一个换算：
+            // 与 PathSpanExtractor.WaterSamples.column 的精采地形分支共用同一换算。
             // 水面 Y = SurfaceWaterClassifier.waterSurfaceY(高度图, 海底, 水群系, 海平面, 有水列)。
             PathTerrainField.SampleBundle bundle = terrain.sampleBundle(node.getX(), node.getZ());
             int surface = SurfaceWaterClassifier.waterSurfaceY(bundle.height(), bundle.oceanFloor(),

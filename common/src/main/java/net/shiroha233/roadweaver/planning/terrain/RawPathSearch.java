@@ -107,12 +107,12 @@ final class RawPathSearch {
             if (junction != null) terrain = new ConfirmedLandingTerrain(terrain, null, junction);
             // 只继承碰撞保护。拼接口在原路中间，不能用原道路的村盒重新挑选接入点。
             if (snapshotOwner != null) {
-                return solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
+                return solve(new CandidateSearch(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers));
             }
             var ban = config.corridorBan();
             var attract = config.corridorAttract();
             if (ban != null && !ban.isEmpty()) {
-                return solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
+                return solve(new CandidateSearch(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers));
             }
             // 借道的主路标高来自本批定稿，不能按平面连接键套用旧粗稿。
             if (junction != null || attract != null && !attract.isEmpty()) {
@@ -162,11 +162,8 @@ final class RawPathSearch {
     }
 
     // 保留注入的寻路器，使离线回归能走同一套地表与洞内候选比较。
-    static List<BlockPos> solve(ServerLevel level, StructureConnection connection,
-            PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
-            BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession streams) {
-        return publishDraft(measure(() -> searchCandidate(level, connection, config, cache, terrain,
-                start, end, step, pathfinder, streams)));
+    static List<BlockPos> solve(CandidateSearch search) {
+        return publishDraft(measure(search::searchCandidate));
     }
 
     static List<BlockPos> publishDraft(Draft draft) {
@@ -181,172 +178,318 @@ final class RawPathSearch {
         return draft.path();
     }
 
-    static List<BlockPos> searchCandidate(ServerLevel level, StructureConnection connection,
-            PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
-            BlockPos start, BlockPos end, int step, Pathfinder pathfinder, StreamsReflowingCompat.SamplingSession streams) {
-        PathResult result = searchWithHardBuildingObstacles(
-                pathfinder, start, end, level, config, cache, terrain);
-        TaskFailures.throwIfInterrupted();
-        if (result == null || !result.success() || !result.hasRawPath()) {
-            return recoverAfterPlanarMiss(level, connection, config, terrain, start, end, step, streams);
-        }
-        List<BlockPos> route = keepAllowedReplacement(config, result.rawPath(),
-                MountainSwitchbackPlanner.replaceIfSafer(
-                        result.rawPath(), start, end, terrain, config, true));
-        // 粗地形分类和三维改线服务全部纵断面模式，求坡模式只决定后续高程算法。
-        var routeProfile = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(route, terrain, config, streams);
-        List<BlockPos> modeRoute = routeProfile.stations();
-        var routeChoices = new CoarseRouteChoices(routeProfile);
-        // 实时Streams河道参与道路分类，防止改道后的河流因原版生物群系未同步而被误判为隧道优先。
+    /** 单个入口候选独占搜索状态，换村口时重新创建，草稿度量仍由外层管理。 */
+    static final class CandidateSearch {
+        private final ServerLevel level;
+        private final StructureConnection connection;
+        private final PathfindingCostConfig config;
+        private final TerrainSamplingCache cache;
+        private final PathTerrainField terrain;
+        private final BlockPos start;
+        private final BlockPos end;
+        private final int step;
+        private final Pathfinder pathfinder;
+        private final StreamsReflowingCompat.SamplingSession streams;
+        private PlanningConfig planning;
+        private PlanningConfig.TerrainProfileMode profileMode;
+        private RouteProfileTendency.Tendency tendency;
+        private CoarseProfile routeProfile;
+        private CoarseRouteChoices routeChoices;
+        private boolean mountain;
+        private boolean tunnelFirst;
+        private boolean structureProblem;
+        private boolean sharedCrossing;
+        private double waterFraction;
+        private double initialDeficit;
+        private int heightAwareStates;
+        private int initialNodes;
 
-        var terrainCounts = RoadTerrainClassifier.classifyRoute(modeRoute, terrain, streams);
-        boolean mountain = terrainCounts.getOrDefault(RoadTerrainType.MOUNTAIN, 0) >= 3;
-        PlanningConfig planning = ConfigService.get().planning();
-        PlanningConfig.TerrainProfileMode profileMode = planning.terrainProfileMode();
-        double mountainFraction = mountainFraction(terrainCounts);
-        double waterFraction = waterFraction(terrainCounts);
-        // AUTO按本连接地形占比确定倾向，供精细求坡和桥深使用；显式倾向直接生效，结果仅属于该连接。
+        CandidateSearch(ServerLevel level, StructureConnection connection,
+                PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain,
+                BlockPos start, BlockPos end, int step, Pathfinder pathfinder,
+                StreamsReflowingCompat.SamplingSession streams) {
+            this.level = level;
+            this.connection = connection;
+            this.config = config;
+            this.cache = cache;
+            this.terrain = terrain;
+            this.start = start;
+            this.end = end;
+            this.step = step;
+            this.pathfinder = pathfinder;
+            this.streams = streams;
+        }
 
-        RouteProfileTendency.Tendency tendency = resolveAutoTendency(
-                profileMode, mountainFraction, waterFraction,
-                planning.autoMountainThresholdFraction(),
-                planning.autoWaterThresholdFraction());
-        boolean tunnelFirst = profileMode == PlanningConfig.TerrainProfileMode.TUNNEL_FIRST
-                || (profileMode == PlanningConfig.TerrainProfileMode.AUTO
-                && tendency == RouteProfileTendency.Tendency.TUNNEL_FIRST);
-        LOGGER.info("【粗地形分类和自动倾向统计】 " + "RoadWeaver coarse terrain profile: mountain={}({}) plain={} coast={} river={} lake={} ocean={} "
-                        + "water=({}) mode={} autoTendency={} step={}",
-                terrainCounts.getOrDefault(RoadTerrainType.MOUNTAIN, 0),
-                String.format("%.2f", mountainFraction),
-                terrainCounts.getOrDefault(RoadTerrainType.PLAIN, 0),
-                terrainCounts.getOrDefault(RoadTerrainType.COAST, 0),
-                terrainCounts.getOrDefault(RoadTerrainType.RIVER, 0),
-                terrainCounts.getOrDefault(RoadTerrainType.LAKE, 0),
-                terrainCounts.getOrDefault(RoadTerrainType.OCEAN, 0),
-                String.format("%.2f", waterFraction),
-                profileMode, tendency, step);
-        double initialDeficit = routeProfile.sketch().gradeDeficit();
-        boolean structureProblem = hasCoarseStructureConflict(modeRoute, terrain, step);
-        if (mountain && config.coarseDetourDisk()) {
-            offerSlopeShelf(routeProfile, terrain, config, streams, step, planning.surfaceFillMaxBlocks(), routeChoices);
-        }
-        // 共用跨越走廊保留既定水段，独立路线仍可只重搜陆地山坡。
-        var sharedCrossing = config.corridorAttract();
-        CoarseProfile surfaceProfile = null;
-        if (planning.coarseHeightAwareEnabled() && profileMode.prefersExistingSurface()
-                && (routeProfile.needsTunnel() || initialDeficit > 0.0D)
-                && (sharedCrossing == null || sharedCrossing.isEmpty())) {
-            surfaceProfile = findSurfaceProfile(level, start, end, routeProfile, terrain, config, streams,
-                    planning, waterFraction, step);
-        }
-        if (surfaceProfile != null) {
-            routeProfile = surfaceProfile;
-            routeChoices.offer(surfaceProfile);
-            modeRoute = surfaceProfile.stations();
-            structureProblem = hasCoarseStructureConflict(modeRoute, terrain, step);
-            // 地表绕坡能减少隧道，未解的接坡与障碍继续和三维走廊比较。
-            if (surfaceProfile.sketch().gradeDeficit() == 0.0D && !structureProblem) {
-                RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, surfaceProfile.needsTunnel()));
-                return routeChoices.publish(surfaceProfile, exportSketch(surfaceProfile));
+        List<BlockPos> searchCandidate() {
+            PathResult result = searchWithHardBuildingObstacles(
+                    pathfinder, start, end, level, config, cache, terrain);
+            TaskFailures.throwIfInterrupted();
+            if (result == null || !result.success() || !result.hasRawPath()) return recoverAfterPlanarMiss();
+            prepareProfile(result.rawPath());
+            if (mountain && config.coarseDetourDisk()) {
+                offerSlopeShelf(routeProfile, terrain, config, streams, step, planning.surfaceFillMaxBlocks(), routeChoices);
             }
-        }
-        double currentDeficit = routeProfile.sketch().gradeDeficit();
-        int heightAwareStates = planning.heightAwareStateLimit();
-        var climb = config.coarseDetourDisk() && planning.coarseHeightAwareEnabled()
-                && (sharedCrossing == null || sharedCrossing.isEmpty())
-                ? CoarseClimbSplice.findWindow(routeProfile) : null;
-        if (climb != null) {
-            var climbResult = findClimbProfile(level, connection, config, cache, terrain, step, streams,
-                    climb, routeProfile, heightAwareStates);
-            heightAwareStates = climbResult.remainingStates();
-            var candidate = climbResult.profile();
-            if (candidate != null) {
-                routeChoices.offer(candidate);
-                routeProfile = candidate;
-                modeRoute = candidate.stations();
-                currentDeficit = candidate.sketch().gradeDeficit();
-                structureProblem = false;
-                LOGGER.info("【粗规划缺坡段接坡已选中】 from={} to={} 原缺高={} 新缺高={}",
-                        start, end, climb.witness().missingHeight(), currentDeficit);
+            // 共用跨越走廊保留既定水段，独立路线仍可只重搜陆地山坡。
+            var crossing = config.corridorAttract();
+            sharedCrossing = crossing != null && !crossing.isEmpty();
+            if (selectSurfaceProfile()) {
+                RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
+                return routeChoices.publish(routeProfile, exportSketch(routeProfile));
             }
-        } else if (config.coarseDetourDisk() && currentDeficit >= 12) {
-            // 保留未进入三维搜索的证据，避免把跨越窗口拒绝误判成算力不足。
-            LOGGER.info("【粗规划接坡窗口不可用】 [ROAD-CLIMB] from={} to={} missingY={} step={} result={}",
-                    connection.from(), connection.to(), currentDeficit, step,
-                    !planning.coarseHeightAwareEnabled() ? "height_search_disabled"
-                            : sharedCrossing != null && !sharedCrossing.isEmpty() ? "shared_crossing"
-                            : routeProfile.sketch().climb() == null ? "no_endpoint_witness" : "window_unavailable");
+            selectClimbProfile();
+            selectHeightAwareProfile();
+            return finishTunnelProfile();
         }
-        if (wantsHeightAware(
-                planning.coarseHeightAwareEnabled(),
-                currentDeficit > 0.0D || structureProblem, tunnelFirst && routeProfile.needsTunnel(), mountain)) {
-            // 地表局部改线可以减小缺口，三维搜索仍需要原缺口对应的走廊宽度。
-            List<BlockPos> heightAware = CoarseHeightAwarePlanner.find(
-                    start, end, terrain, config, heightAwareStates,
-                    initialDeficit);
-            if (heightAware != null && heightAware.size() >= 2
-                    && allowedByCorridor(config, heightAware)) {
-                var candidateProfile = CoarseTerrainProfilePlanner.applyHeightAwareModes(heightAware, terrain, config, streams);
-                heightAware = candidateProfile.stations();
-                // 直廊超过挖填或单跨爬升预算时优先采用可施工改线；仅在两候选均可施工时比较偏好得分。
 
-                // 比较当前保留的地表候选；保护检查已在候选换线时更新。
-                double candidateDeficit = candidateProfile.sketch().gradeDeficit();
-                boolean currentBuildable = currentDeficit == 0.0D;
-                boolean candidateBuildable = candidateDeficit == 0.0D;
-                boolean currentClear = !structureProblem;
-                boolean candidateClear = !hasCoarseStructureConflict(heightAware, terrain, step);
-                if (candidateClear) routeChoices.offer(candidateProfile);
-                // 直廊撞建筑而高程改线能避开时，采用改线以保持道路连续。
+        private void prepareProfile(List<BlockPos> rawPath) {
+            List<BlockPos> route = keepAllowedReplacement(config, rawPath,
+                    MountainSwitchbackPlanner.replaceIfSafer(
+                            rawPath, start, end, terrain, config, true));
+            // 粗地形分类和三维改线服务全部纵断面模式，求坡模式只决定后续高程算法。
+            routeProfile = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(route, terrain, config, streams);
+            initialNodes = route.size();
+            routeChoices = new CoarseRouteChoices(routeProfile);
+            // 实时Streams河道参与道路分类，防止改道后的河流因原版生物群系未同步而被误判为隧道优先。
+            var terrainCounts = RoadTerrainClassifier.classifyRoute(routeProfile.stations(), terrain, streams);
+            mountain = terrainCounts.getOrDefault(RoadTerrainType.MOUNTAIN, 0) >= 3;
+            planning = ConfigService.get().planning();
+            profileMode = planning.terrainProfileMode();
+            double mountainFraction = mountainFraction(terrainCounts);
+            waterFraction = waterFraction(terrainCounts);
+            // AUTO按本连接地形占比确定倾向，供精细求坡和桥深使用。显式倾向直接生效，结果属于该连接。
+            tendency = resolveAutoTendency(
+                    profileMode, mountainFraction, waterFraction,
+                    planning.autoMountainThresholdFraction(),
+                    planning.autoWaterThresholdFraction());
+            tunnelFirst = profileMode == PlanningConfig.TerrainProfileMode.TUNNEL_FIRST
+                    || (profileMode == PlanningConfig.TerrainProfileMode.AUTO
+                    && tendency == RouteProfileTendency.Tendency.TUNNEL_FIRST);
+            LOGGER.info("【粗地形分类和自动倾向统计】 " + "RoadWeaver coarse terrain profile: mountain={}({}) plain={} coast={} river={} lake={} ocean={} "
+                            + "water=({}) mode={} autoTendency={} step={}",
+                    terrainCounts.getOrDefault(RoadTerrainType.MOUNTAIN, 0),
+                    String.format("%.2f", mountainFraction),
+                    terrainCounts.getOrDefault(RoadTerrainType.PLAIN, 0),
+                    terrainCounts.getOrDefault(RoadTerrainType.COAST, 0),
+                    terrainCounts.getOrDefault(RoadTerrainType.RIVER, 0),
+                    terrainCounts.getOrDefault(RoadTerrainType.LAKE, 0),
+                    terrainCounts.getOrDefault(RoadTerrainType.OCEAN, 0),
+                    String.format("%.2f", waterFraction),
+                    profileMode, tendency, step);
+            initialDeficit = routeProfile.sketch().gradeDeficit();
+            structureProblem = hasCoarseStructureConflict(routeProfile.stations(), terrain, step);
+        }
 
-                boolean preferSafer = (!currentBuildable && candidateBuildable)
-                        || (!currentClear && candidateClear);
-                boolean preferSurface = preferSurfaceCorridor(profileMode, routeProfile.needsTunnel(),
-                        candidateProfile.needsTunnel(), candidateBuildable, candidateClear);
-                // 更短的线不能换掉可接坡的线；都需精修时，先选限制缺口更小的一条。
-                boolean fewerConflicts = candidateDeficit < currentDeficit;
-                if ((!currentBuildable || candidateBuildable) && (preferSafer || preferSurface
-                        || fewerConflicts || candidateDeficit == currentDeficit
-                        && betterCoarseCandidate(heightAware, modeRoute, terrain, step))) {
-                    LOGGER.info("【高度感知的粗规划绕行已接受】 " + "RoadWeaver accepted height-aware coarse reroute: originalNodes={} reroutedNodes={} forced={} step={}",
-                            modeRoute.size(), heightAware.size(), preferSafer, step);
-                    modeRoute = heightAware;
-                    routeProfile = candidateProfile;
+        private boolean selectSurfaceProfile() {
+            CoarseProfile surfaceProfile = null;
+            if (planning.coarseHeightAwareEnabled() && profileMode.prefersExistingSurface()
+                    && (routeProfile.needsTunnel() || initialDeficit > 0.0D)
+                    && !sharedCrossing) {
+                surfaceProfile = findSurfaceProfile(routeProfile);
+            }
+            if (surfaceProfile != null) {
+                routeProfile = surfaceProfile;
+                routeChoices.offer(surfaceProfile);
+                structureProblem = hasCoarseStructureConflict(routeProfile.stations(), terrain, step);
+                // 地表绕坡能减少隧道，未解的接坡与障碍继续和三维走廊比较。
+                if (surfaceProfile.sketch().gradeDeficit() == 0.0D && !structureProblem) {
+                    return true;
                 }
             }
+            return false;
         }
-        // 山地比例只是启动候选的信号；找到可走的地表走廊后不再授权后续算法偏向挖隧道。
-        RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
-        if (routeProfile.needsTunnel()) {
-            var hintedTerrain = new TunnelHintTerrainField(terrain, routeProfile.surface(), modeRoute, step);
-            // 三维走廊本身带洞内标高，空提示再搜只会重复原求解并可能覆盖已选剖面。
-            if (!hintedTerrain.hasHints()) return routeChoices.publish(routeProfile, exportSketch(routeProfile));
-            // 隧道提示重搜沿用建筑硬障碍，避免为缩短走廊重新穿入已确认建筑。
-            final PathResult hintedResult;
-            try (StructureAvoidanceService.BuildingObstacleScope tunnelScope =
-                         ObstacleJudge.withBuildingObstacleMode(
-                                 StructureAvoidanceService.BuildingObstacleMode.HARD_BUILDINGS_AND_CLUSTERS)) {
-                hintedResult = pathfinder.findRawPath(
-                        start, end, level, cache, hintedTerrain, config);
+
+        private void selectClimbProfile() {
+            double currentDeficit = routeProfile.sketch().gradeDeficit();
+            heightAwareStates = planning.heightAwareStateLimit();
+            var climb = config.coarseDetourDisk() && planning.coarseHeightAwareEnabled()
+                    && !sharedCrossing
+                    ? CoarseClimbSplice.findWindow(routeProfile) : null;
+            if (climb != null) {
+                var climbResult = findClimbProfile(climb, routeProfile, heightAwareStates);
+                heightAwareStates = climbResult.remainingStates();
+                var candidate = climbResult.profile();
+                if (candidate != null) {
+                    routeChoices.offer(candidate);
+                    routeProfile = candidate;
+                    currentDeficit = candidate.sketch().gradeDeficit();
+                    structureProblem = false;
+                    LOGGER.info("【粗规划缺坡段接坡已选中】 from={} to={} 原缺高={} 新缺高={}",
+                            start, end, climb.witness().missingHeight(), currentDeficit);
+                }
+            } else if (config.coarseDetourDisk() && currentDeficit >= 12) {
+                // 保留未进入三维搜索的证据，避免把跨越窗口拒绝误判成算力不足。
+                LOGGER.info("【粗规划接坡窗口不可用】 [ROAD-CLIMB] from={} to={} missingY={} step={} result={}",
+                        connection.from(), connection.to(), currentDeficit, step,
+                        !planning.coarseHeightAwareEnabled() ? "height_search_disabled"
+                                : sharedCrossing ? "shared_crossing"
+                                : routeProfile.sketch().climb() == null ? "no_endpoint_witness" : "window_unavailable");
             }
-            if (hintedResult.success() && hintedResult.hasRawPath()) {
-                List<BlockPos> rerouted = keepAllowedReplacement(config, hintedResult.rawPath(),
-                        MountainSwitchbackPlanner.replaceIfSafer(
-                                hintedResult.rawPath(), start, end, hintedTerrain, config));
-                if (rerouted != null && rerouted.size() >= 2) {
-                    var candidate = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(rerouted, terrain, config, streams);
-                    if (improvesCoarseGrade(routeProfile.sketch().gradeDeficit(),
-                                candidate.sketch().gradeDeficit())
-                            && !hasCoarseStructureConflict(candidate.stations(), terrain, step)) {
-                        LOGGER.info("【考虑隧道的粗规划绕行已接受】 RoadWeaver coarse tunnel-aware reroute accepted: originalNodes={} reroutedNodes={} step={}",
-                                route.size(), rerouted.size(), step);
-                        RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, candidate.needsTunnel()));
-                        return routeChoices.publish(candidate, exportSketch(candidate));
+        }
+
+        private void selectHeightAwareProfile() {
+            double currentDeficit = routeProfile.sketch().gradeDeficit();
+            if (wantsHeightAware(
+                    planning.coarseHeightAwareEnabled(),
+                    currentDeficit > 0.0D || structureProblem, tunnelFirst && routeProfile.needsTunnel(), mountain)) {
+                // 地表局部改线可以减小缺口，三维搜索仍需要原缺口对应的走廊宽度。
+                List<BlockPos> heightAware = CoarseHeightAwarePlanner.find(
+                        start, end, terrain, config, heightAwareStates,
+                        initialDeficit);
+                if (heightAware != null && heightAware.size() >= 2
+                        && allowedByCorridor(config, heightAware)) {
+                    var candidateProfile = CoarseTerrainProfilePlanner.applyHeightAwareModes(heightAware, terrain, config, streams);
+                    heightAware = candidateProfile.stations();
+                    // 直廊超过挖填或单跨爬升预算时优先采用可施工改线，再比较当前候选的偏好得分。
+                    double candidateDeficit = candidateProfile.sketch().gradeDeficit();
+                    boolean currentBuildable = currentDeficit == 0.0D;
+                    boolean candidateBuildable = candidateDeficit == 0.0D;
+                    boolean currentClear = !structureProblem;
+                    boolean candidateClear = !hasCoarseStructureConflict(heightAware, terrain, step);
+                    if (candidateClear) routeChoices.offer(candidateProfile);
+                    // 直廊撞建筑而高程改线能避开时，采用改线以保持道路连续。
+                    boolean preferSafer = (!currentBuildable && candidateBuildable)
+                            || (!currentClear && candidateClear);
+                    boolean preferSurface = preferSurfaceCorridor(profileMode, routeProfile.needsTunnel(),
+                            candidateProfile.needsTunnel(), candidateBuildable, candidateClear);
+                    // 先保留可接坡的线。都需精修时，优先保留限制缺口更小的一条。
+                    boolean fewerConflicts = candidateDeficit < currentDeficit;
+                    if ((!currentBuildable || candidateBuildable) && (preferSafer || preferSurface
+                            || fewerConflicts || candidateDeficit == currentDeficit
+                            && betterCoarseCandidate(heightAware, routeProfile.stations(), terrain, step))) {
+                        LOGGER.info("【高度感知的粗规划绕行已接受】 " + "RoadWeaver accepted height-aware coarse reroute: originalNodes={} reroutedNodes={} forced={} step={}",
+                                routeProfile.stations().size(), heightAware.size(), preferSafer, step);
+                        routeProfile = candidateProfile;
                     }
                 }
             }
         }
-        return routeChoices.publish(routeProfile, exportSketch(routeProfile));
+
+        private List<BlockPos> finishTunnelProfile() {
+            // 山地比例决定是否尝试隧道，交给精修的倾向跟随最终保留的剖面。
+            RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, routeProfile.needsTunnel()));
+            if (routeProfile.needsTunnel()) {
+                var hintedTerrain = new TunnelHintTerrainField(terrain, routeProfile.surface(), routeProfile.stations(), step);
+                // 三维走廊本身带洞内标高，空提示再搜只会重复原求解并可能覆盖已选剖面。
+                if (!hintedTerrain.hasHints()) return routeChoices.publish(routeProfile, exportSketch(routeProfile));
+                // 隧道提示重搜沿用建筑硬障碍，避免为缩短走廊重新穿入已确认建筑。
+                final PathResult hintedResult;
+                try (StructureAvoidanceService.BuildingObstacleScope tunnelScope =
+                             ObstacleJudge.withBuildingObstacleMode(
+                                     StructureAvoidanceService.BuildingObstacleMode.HARD_BUILDINGS_AND_CLUSTERS)) {
+                    hintedResult = pathfinder.findRawPath(
+                            start, end, level, cache, hintedTerrain, config);
+                }
+                if (hintedResult.success() && hintedResult.hasRawPath()) {
+                    List<BlockPos> rerouted = keepAllowedReplacement(config, hintedResult.rawPath(),
+                            MountainSwitchbackPlanner.replaceIfSafer(
+                                    hintedResult.rawPath(), start, end, hintedTerrain, config));
+                    if (rerouted != null && rerouted.size() >= 2) {
+                        var candidate = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(rerouted, terrain, config, streams);
+                        if (improvesCoarseGrade(routeProfile.sketch().gradeDeficit(),
+                                    candidate.sketch().gradeDeficit())
+                                && !hasCoarseStructureConflict(candidate.stations(), terrain, step)) {
+                            LOGGER.info("【考虑隧道的粗规划绕行已接受】 RoadWeaver coarse tunnel-aware reroute accepted: originalNodes={} reroutedNodes={} step={}",
+                                    initialNodes, rerouted.size(), step);
+                            RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, candidate.needsTunnel()));
+                            return routeChoices.publish(candidate, exportSketch(candidate));
+                        }
+                    }
+                }
+            }
+            return routeChoices.publish(routeProfile, exportSketch(routeProfile));
+        }
+
+        /** 地表搜索只交回改善接坡或隧道占比的候选，接纳与交接由调用方完成。 */
+        private CoarseProfile findSurfaceProfile(CoarseProfile profile) {
+            double detour = ConfigService.get().terrainProfile().mountainDetourMultiplier();
+            boolean wholeRoad = !profile.hasWater() && waterFraction == 0.0D;
+            var surface = wholeRoad
+                    ? CoarseSurfaceDetour.whole(CoarseHeightAwarePlanner.findSurface(level, start, end, terrain, config,
+                            planning.heightAwareStateLimit(), new CoarseHeightAwarePlanner.SurfaceSearch(
+                                    profile.stations(), detour, profile.sketch().gradeDeficit())))
+                    : findLandDetour(level, profile, terrain, config,
+                            streams, planning.heightAwareStateLimit(), detour);
+            if (surface != null && (!wholeRoad || !streams.isAvailable() || surface.path().stream().noneMatch(
+                    p -> streams.sample(p.getX(), p.getZ()).inChannel()))) {
+                var surfaceProfile = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(surface.path(), terrain, config, streams,
+                        surface.from(), surface.to());
+                double surfaceDeficit = surfaceProfile.sketch().gradeDeficit();
+                if (Double.isFinite(surfaceDeficit) && (wholeRoad
+                        ? improvesCoarseGrade(profile.sketch().gradeDeficit(), surfaceDeficit)
+                                && (!surfaceProfile.needsTunnel()
+                                || surfaceProfile.sketch().stationCounts()[CoarseRouteSketch.TUNNEL]
+                                   < profile.sketch().stationCounts()[CoarseRouteSketch.TUNNEL])
+                        : surface.improves(profile, surfaceProfile))) {
+                    LOGGER.info("【粗规划找到地表绕坡候选】 originalNodes={} surfaceNodes={} step={} wholeRoad={} slopeDeficit={}",
+                            profile.stations().size(), surface.path().size(), step, wholeRoad, surfaceDeficit);
+                    return surfaceProfile;
+                }
+            }
+            return null;
+        }
+
+        private record ClimbResult(CoarseProfile profile, int remainingStates) {}
+
+        /** 局部接坡复查整线几何，搜索消耗从整路三维状态预算中扣除。 */
+        private ClimbResult findClimbProfile(CoarseClimbSplice.Window climb, CoarseProfile base, int stateBudget) {
+            // 从原三维预算划出一部分给缺坡段，避免拓宽圆后又为每条路追加整轮搜索。
+            long climbStarted = System.nanoTime();
+            int climbStates = stateBudget / 3;
+            double baseDeficit = base.sketch().gradeDeficit();
+            var selected = new CoarseProfile[1];
+            var landing = CoarseClimbLanding.inWorld(level, cache, terrain, climb.high(), step, streams);
+            var climbTerrain = landing.terrain();
+            var search = landing.blocked()
+                    ? new CoarseHeightAwarePlanner.ClimbSearch(null, 0, 0, "locked_entry_unreachable", 0, 0)
+                    : CoarseHeightAwarePlanner.findCoarseClimb(level, climb.low(), climb.high(), climbTerrain,
+                    config, climbStates, climb.witness().missingHeight(), approach -> {
+                        // 局部接坡必须保留既定跨越。拼回整条路复核后才能结束搜索。
+                        boolean wet = approach.stream().anyMatch(pos -> climbTerrain.isColumnWater(pos.getX(), pos.getZ()));
+                        var detour = wet ? null : climb.splice(base.sketch().seedCrossings(base.stations()),
+                                approach, ObstacleJudge.planningRoadRadius() * 2, CoarseHeightAwarePlanner.foldClearance());
+                        boolean inCorridor = detour != null && allowedByCorridor(config, detour);
+                        var candidate = inCorridor ? CoarseTerrainProfilePlanner.applyHeightAwareModes(detour, climbTerrain, config, streams) : null;
+                        double deficit = candidate == null ? Double.NaN : candidate.sketch().gradeDeficit();
+                        String decision = wet ? "new_crossing" : detour == null ? "splice_overlap_or_endpoint"
+                                : !inCorridor ? "outside_corridor" : !improvesCoarseGrade(baseDeficit, deficit)
+                                ? "grade_not_improved" : hasCoarseStructureConflict(candidate.stations(), terrain, step)
+                                ? "structure_conflict" : "selected";
+                        LOGGER.info("【粗规划接坡候选验收】 [ROAD-CLIMB-CANDIDATE] from={} to={} candidateMissingY={} result={}",
+                                connection.from(), connection.to(), deficit, decision);
+                        if (!"selected".equals(decision)) return false;
+                        selected[0] = candidate;
+                        return true;
+                    });
+            var candidate = selected[0];
+            LOGGER.info("【粗规划接坡候选诊断】 [ROAD-CLIMB] from={} to={} low={} high={} missingY={} expanded={} limit={} candidates={} candidateMissingY={} result={} elapsedMs={} entrySamples={} addedStates={} missingEdges={}",
+                    connection.from(), connection.to(), climb.low(), climb.high(), climb.witness().missingHeight(),
+                    search.expanded(), climbStates + search.addedStates(), search.candidates(), candidate == null ? Double.NaN : candidate.sketch().gradeDeficit(),
+                    search.outcome(), (System.nanoTime() - climbStarted) / 1_000_000L, landing.sampled(),
+                    search.addedStates(), search.missingEdges());
+            // 接坡预留额度独立计算，整路搜索只分摊首段实际用掉的状态。
+            return new ClimbResult(candidate, stateBudget - Math.min(climbStates, search.expanded()));
+        }
+
+        private List<BlockPos> recoverAfterPlanarMiss() {
+            var planning = ConfigService.get().planning();
+            if (!planning.coarseHeightAwareEnabled()) return null;
+            // 共桥重搜的结果会压到指定甲板，独立找到的三维走廊没有兑现这个条件。
+            var sharedCrossing = config.corridorAttract();
+            if (sharedCrossing != null && !sharedCrossing.isEmpty()) return null;
+            var path = CoarseHeightAwarePlanner.findAfterPlanarMiss(level, start, end, terrain, config, planning.heightAwareStateLimit());
+            if (path == null || path.size() < 2 || !allowedByCorridor(config, path)) return null;
+            var profile = CoarseTerrainProfilePlanner.applyHeightAwareModes(path, terrain, config, streams);
+            if (profile.sketch().gradeDeficit() != 0.0D
+                    || !CoarseHeightAwarePlanner.clearsBuildings(profile.sketch().seedCrossings(profile.stations()), step)) {
+                return null;
+            }
+            var counts = RoadTerrainClassifier.classifyRoute(profile.stations(), terrain, streams);
+            var tendency = resolveAutoTendency(planning.terrainProfileMode(), mountainFraction(counts), waterFraction(counts),
+                    planning.autoMountainThresholdFraction(), planning.autoWaterThresholdFraction());
+            RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, profile.needsTunnel()));
+            LOGGER.info("【平面寻路无解后找到可接坡的三维走廊】 start={} end={} step={} stations={}", start, end, step, path.size());
+            return exportSketch(profile);
+        }
     }
 
     /** 先用粗横断面找有支撑的山腰候选，精采阶段再确认岩顶和切方。 */
@@ -362,105 +505,6 @@ final class RawPathSearch {
                 choices.offer(candidate);
             }
         }
-    }
-
-    /** 地表搜索只交回改善接坡或隧道占比的候选，接纳与交接由调用方完成。 */
-    private static CoarseProfile findSurfaceProfile(ServerLevel level, BlockPos start, BlockPos end,
-            CoarseProfile profile, PathTerrainField terrain, PathfindingCostConfig config,
-            StreamsReflowingCompat.SamplingSession streams, PlanningConfig planning, double waterFraction, int step) {
-        double detour = ConfigService.get().terrainProfile().mountainDetourMultiplier();
-        boolean wholeRoad = !profile.hasWater() && waterFraction == 0.0D;
-        var surface = wholeRoad
-                ? CoarseSurfaceDetour.whole(CoarseHeightAwarePlanner.findSurface(level, start, end, terrain, config,
-                        planning.heightAwareStateLimit(), new CoarseHeightAwarePlanner.SurfaceSearch(
-                                profile.stations(), detour, profile.sketch().gradeDeficit())))
-                : findLandDetour(level, profile, terrain, config,
-                        streams, planning.heightAwareStateLimit(), detour);
-        if (surface != null && (!wholeRoad || !streams.isAvailable() || surface.path().stream().noneMatch(
-                p -> streams.sample(p.getX(), p.getZ()).inChannel()))) {
-            var surfaceProfile = CoarseTerrainProfilePlanner.applyCoarseTerrainModes(surface.path(), terrain, config, streams,
-                    surface.from(), surface.to());
-            double surfaceDeficit = surfaceProfile.sketch().gradeDeficit();
-            if (Double.isFinite(surfaceDeficit) && (wholeRoad
-                    ? improvesCoarseGrade(profile.sketch().gradeDeficit(), surfaceDeficit)
-                            && (!surfaceProfile.needsTunnel()
-                            || surfaceProfile.sketch().stationCounts()[CoarseRouteSketch.TUNNEL]
-                               < profile.sketch().stationCounts()[CoarseRouteSketch.TUNNEL])
-                    : surface.improves(profile, surfaceProfile))) {
-                LOGGER.info("【粗规划找到地表绕坡候选】 originalNodes={} surfaceNodes={} step={} wholeRoad={} slopeDeficit={}",
-                        profile.stations().size(), surface.path().size(), step, wholeRoad, surfaceDeficit);
-                return surfaceProfile;
-            }
-        }
-        return null;
-    }
-
-    private record ClimbResult(CoarseProfile profile, int remainingStates) {}
-
-    /** 局部接坡复查整线几何，搜索消耗从整路三维状态预算中扣除。 */
-    private static ClimbResult findClimbProfile(ServerLevel level, StructureConnection connection,
-            PathfindingCostConfig config, TerrainSamplingCache cache, PathTerrainField terrain, int step,
-            StreamsReflowingCompat.SamplingSession streams, CoarseClimbSplice.Window climb,
-            CoarseProfile base, int stateBudget) {
-        // 从原三维预算划出一部分给缺坡段，避免拓宽圆后又为每条路追加整轮搜索。
-        long climbStarted = System.nanoTime();
-        int climbStates = stateBudget / 3;
-        double baseDeficit = base.sketch().gradeDeficit();
-        var selected = new CoarseProfile[1];
-        var landing = CoarseClimbLanding.inWorld(level, cache, terrain, climb.high(), step, streams);
-        var climbTerrain = landing.terrain();
-        var search = landing.blocked()
-                ? new CoarseHeightAwarePlanner.ClimbSearch(null, 0, 0, "locked_entry_unreachable", 0, 0)
-                : CoarseHeightAwarePlanner.findCoarseClimb(level, climb.low(), climb.high(), climbTerrain,
-                config, climbStates, climb.witness().missingHeight(), approach -> {
-                    // 局部接坡必须保留既定跨越。拼回整条路复核后才能结束搜索。
-                    boolean wet = approach.stream().anyMatch(pos -> climbTerrain.isColumnWater(pos.getX(), pos.getZ()));
-                    var detour = wet ? null : climb.splice(base.sketch().seedCrossings(base.stations()),
-                            approach, ObstacleJudge.planningRoadRadius() * 2, CoarseHeightAwarePlanner.foldClearance());
-                    boolean inCorridor = detour != null && allowedByCorridor(config, detour);
-                    var candidate = inCorridor ? CoarseTerrainProfilePlanner.applyHeightAwareModes(detour, climbTerrain, config, streams) : null;
-                    double deficit = candidate == null ? Double.NaN : candidate.sketch().gradeDeficit();
-                    String decision = wet ? "new_crossing" : detour == null ? "splice_overlap_or_endpoint"
-                            : !inCorridor ? "outside_corridor" : !improvesCoarseGrade(baseDeficit, deficit)
-                            ? "grade_not_improved" : hasCoarseStructureConflict(candidate.stations(), terrain, step)
-                            ? "structure_conflict" : "selected";
-                    LOGGER.info("【粗规划接坡候选验收】 [ROAD-CLIMB-CANDIDATE] from={} to={} candidateMissingY={} result={}",
-                            connection.from(), connection.to(), deficit, decision);
-                    if (!"selected".equals(decision)) return false;
-                    selected[0] = candidate;
-                    return true;
-                });
-        var candidate = selected[0];
-        LOGGER.info("【粗规划接坡候选诊断】 [ROAD-CLIMB] from={} to={} low={} high={} missingY={} expanded={} limit={} candidates={} candidateMissingY={} result={} elapsedMs={} entrySamples={} addedStates={} missingEdges={}",
-                connection.from(), connection.to(), climb.low(), climb.high(), climb.witness().missingHeight(),
-                search.expanded(), climbStates + search.addedStates(), search.candidates(), candidate == null ? Double.NaN : candidate.sketch().gradeDeficit(),
-                search.outcome(), (System.nanoTime() - climbStarted) / 1_000_000L, landing.sampled(),
-                search.addedStates(), search.missingEdges());
-        // 接坡预留额度独立计算，整路搜索只分摊首段实际用掉的状态。
-        return new ClimbResult(candidate, stateBudget - Math.min(climbStates, search.expanded()));
-    }
-
-    private static List<BlockPos> recoverAfterPlanarMiss(ServerLevel level, StructureConnection connection, PathfindingCostConfig config,
-            PathTerrainField terrain, BlockPos start, BlockPos end, int step,
-            StreamsReflowingCompat.SamplingSession streams) {
-        var planning = ConfigService.get().planning();
-        if (!planning.coarseHeightAwareEnabled()) return null;
-        // 共桥重搜的结果会压到指定甲板，独立找到的三维走廊没有兑现这个条件。
-        var sharedCrossing = config.corridorAttract();
-        if (sharedCrossing != null && !sharedCrossing.isEmpty()) return null;
-        var path = CoarseHeightAwarePlanner.findAfterPlanarMiss(level, start, end, terrain, config, planning.heightAwareStateLimit());
-        if (path == null || path.size() < 2 || !allowedByCorridor(config, path)) return null;
-        var profile = CoarseTerrainProfilePlanner.applyHeightAwareModes(path, terrain, config, streams);
-        if (profile.sketch().gradeDeficit() != 0.0D
-                || !CoarseHeightAwarePlanner.clearsBuildings(profile.sketch().seedCrossings(profile.stations()), step)) {
-            return null;
-        }
-        var counts = RoadTerrainClassifier.classifyRoute(profile.stations(), terrain, streams);
-        var tendency = resolveAutoTendency(planning.terrainProfileMode(), mountainFraction(counts), waterFraction(counts),
-                planning.autoMountainThresholdFraction(), planning.autoWaterThresholdFraction());
-        RouteProfileTendency.set(connection, effectiveAutoTendency(tendency, profile.needsTunnel()));
-        LOGGER.info("【平面寻路无解后找到可接坡的三维走廊】 start={} end={} step={} stations={}", start, end, step, path.size());
-        return exportSketch(profile);
     }
 
     static boolean improvesCoarseGrade(double currentDeficit, double candidateDeficit) {

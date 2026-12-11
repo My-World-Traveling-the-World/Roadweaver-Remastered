@@ -55,7 +55,7 @@ final class VillageLandingSearch {
         var first = ObstacleJudge.activeVillageApproachBox(connection, true);
         var last = ObstacleJudge.activeVillageApproachBox(connection, false);
         if (first == null && last == null) {
-            return RawPathSearch.solve(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers);
+            return RawPathSearch.solve(new RawPathSearch.CandidateSearch(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers));
         }
         var accurate = cache.getAccurateSampler(level);
         return find(start, end, first, last,
@@ -157,8 +157,8 @@ final class VillageLandingSearch {
         var candidateConfig = routeConfig;
         var candidateTerrain = routeTerrain;
         try {
-            var draft = RawPathSearch.measure(() -> RawPathSearch.searchCandidate(level, connection, candidateConfig, cache, candidateTerrain,
-                    entry, exit, step, pathfinder, rivers));
+            var draft = RawPathSearch.measure(() -> new RawPathSearch.CandidateSearch(level, connection, candidateConfig, cache, candidateTerrain,
+                    entry, exit, step, pathfinder, rivers).searchCandidate());
             if (draft.path() != null && villageBan.intersectsPath(draft.path())) draft = new RawPathSearch.Draft(null, 0);
             if (draft.path() != null && (wetEntry || wetExit) && draft.deficit() == 0.0D) {
                 // 确认湿口只交给精修尝试接岸。粗稿上的跨越净空不能代替村界的实际地面。

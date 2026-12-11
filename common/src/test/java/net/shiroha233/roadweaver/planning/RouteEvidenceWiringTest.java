@@ -44,7 +44,18 @@ class RouteEvidenceWiringTest {
     @Test
     void realProfileRepairReceivesThePhysicalTunnelSelectorAndTheCurrentWorld() throws Exception {
         var road = parse("pathlogic/core/Road.java");
-        var dispatch = (MethodInvocationTree)only(calls(road, "TargetYComputation.computeTargetY")).getLeaf();
+        var dispatchPath = only(calls(road, "TargetYComputation.computeTargetY"));
+        var dispatch = (MethodInvocationTree) dispatchPath.getLeaf();
+        var ownerPath = dispatchPath;
+        while (!(ownerPath.getLeaf() instanceof MethodTree)) ownerPath = ownerPath.getParentPath();
+        var delegate = assertInstanceOf(MethodTree.class, ownerPath.getLeaf());
+        assertEquals(7, delegate.getParameters().size(), "候选只交接站序、跨度、采样与断面选择");
+        assertTrue(delegate.getParameters().stream().noneMatch(parameter ->
+                        Set.of("level", "cfg", "genConfig").contains(parameter.getName().toString())),
+                "世界和配置统一读取本条道路的所有者字段");
+        var request = assertInstanceOf(NewClassTree.class, dispatch.getArguments().getFirst());
+        assertEquals("level", request.getArguments().getFirst().toString());
+        assertEquals("genConfig", request.getArguments().get(5).toString());
         var options = assertInstanceOf(NewClassTree.class, dispatch.getArguments().getLast());
         var selector = assertInstanceOf(LambdaExpressionTree.class, options.getArguments().getLast());
         var mask = assertInstanceOf(MethodInvocationTree.class, selector.getBody());

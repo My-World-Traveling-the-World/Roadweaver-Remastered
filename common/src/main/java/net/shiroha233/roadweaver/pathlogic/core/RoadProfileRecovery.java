@@ -118,8 +118,8 @@ final class RoadProfileRecovery {
             }
         }
         RetainedProfileConstraints.apply(original, before, candidate, previous, heights, fixed, wholeStepPairs);
-        return solveWithRetainedHeights(before, candidate, solve, previous, heights, fixed, wholeStepPairs,
-                !ProfileCandidateGeometry.sameGeometry(original, candidate), null, continuation);
+        return new RetainedSolve(before, candidate, previous, heights, fixed, wholeStepPairs,
+                !ProfileCandidateGeometry.sameGeometry(original, candidate), null).run(solve, continuation);
     }
 
     static Profile solveCorridorCandidate(Profile before, List<RoadSegmentPlacement> candidate,
@@ -151,8 +151,8 @@ final class RoadProfileRecovery {
             return legacy ? ProfileCandidateScope.legacy(centers, () -> solve.apply(line))
                     : ProfileCandidateScope.vertical(centers, reference, () -> solve.apply(line));
         };
-        return solveWithRetainedHeights(before, candidate, proposed, previous, heights, fixed, pairs,
-                true, null, continuation);
+        return new RetainedSolve(before, candidate, previous, heights, fixed, pairs, true, null)
+                .run(proposed, continuation);
     }
 
     static Profile solveRetainingPlatform(Profile before, int first, int last, int platformY,
@@ -192,23 +192,33 @@ final class RoadProfileRecovery {
                     && before.segments().get(i + 2).steepGrade();
         }
         // 新容器让正式重算入口看到同走廊候选，同时原站对象保留路幅、保护及已获准的整格标记。
-        return solveWithRetainedHeights(before, new ArrayList<>(before.segments()), solve, previous,
-                heights, fixed, wholePairs, true, trial, continuation);
+        return new RetainedSolve(before, new ArrayList<>(before.segments()), previous,
+                heights, fixed, wholePairs, true, trial).run(solve, continuation);
     }
 
-    private static Profile solveWithRetainedHeights(Profile before, List<RoadSegmentPlacement> candidate,
-            Function<List<RoadSegmentPlacement>, Profile> solve, int[] previous, int[] heights, boolean[] fixed,
-            boolean[] wholeStepPairs, boolean mayExtend, boolean[] trial) {
-        return solveWithRetainedHeights(before, candidate, solve, previous, heights, fixed, wholeStepPairs,
-                mayExtend, trial, Function.identity());
-    }
+    /** 单个候选的锁高与来源映射共用状态，外层平台继承和失败重试分别处理。 */
+    private static final class RetainedSolve {
+        private final Profile before;
+        private final List<RoadSegmentPlacement> candidate;
+        private final int[] previous, heights;
+        private final boolean[] fixed, wholeStepPairs;
+        private final boolean mayExtend;
+        private boolean[] trial;
 
-    private static Profile solveWithRetainedHeights(Profile before, List<RoadSegmentPlacement> candidate,
-            Function<List<RoadSegmentPlacement>, Profile> solve, int[] previous, int[] heights, boolean[] fixed,
-            boolean[] wholeStepPairs, boolean mayExtend, boolean[] trial, Function<Profile, Profile> continuation) {
-        var enclosing = RETAINED_HEIGHTS.get();
-        var centers = candidate.stream().map(RoadSegmentPlacement::middlePos).toList();
-        if (enclosing != null) {
+        RetainedSolve(Profile before, List<RoadSegmentPlacement> candidate, int[] previous, int[] heights,
+                boolean[] fixed, boolean[] wholeStepPairs, boolean mayExtend, boolean[] trial) {
+            this.before = before;
+            this.candidate = candidate;
+            this.previous = previous;
+            this.heights = heights;
+            this.fixed = fixed;
+            this.wholeStepPairs = wholeStepPairs;
+            this.mayExtend = mayExtend;
+            this.trial = trial;
+        }
+
+        private void inherit(RetainedHeights enclosing) {
+            if (enclosing == null) return;
             int[] inherited = RetainedProfileConstraints.trialMapping(enclosing.centers(), enclosing.trial(),
                     before.segments(), candidate, previous);
             // 内层可重新安排临时草稿，但不能覆盖外层仍在验收的平台或丢掉旧路腿的明确整格许可。
@@ -233,37 +243,43 @@ final class RoadProfileRecovery {
                 }
             }
         }
-        // 同一候选的预览、正式DP和施工回落同步执行，按本线程作用域共享锁高，结束立即恢复。
-        boolean[] anchors = RetainedProfileConstraints.retainedAnchors(before);
-        boolean[] soft = new boolean[fixed.length];
-        for (int i = 0; i < fixed.length; i++) {
-            soft[i] = mayExtend && fixed[i] && previous[i] >= 0 && !anchors[previous[i]]
-                    && (trial == null || !trial[i]);
-        }
-        RETAINED_HEIGHTS.set(new RetainedHeights(centers, heights, fixed, wholeStepPairs, trial, soft));
-        int count = 0, wholePairCount = 0;
-        for (boolean pinned : fixed) if (pinned) count++;
-        for (boolean permitted : wholeStepPairs) if (permitted) wholePairCount++;
-        Road.LOGGER.info("【局部重算优先保留窗口外草稿高程】 [ROAD-PROFILE-PINS] stations={} retained={} retainedWholePairs={}",
-                candidate.size(), count, wholePairCount);
-        try {
-            Profile result;
-            for (int attempt = 0; ; attempt++) {
-                try {
-                    result = solve.apply(candidate);
-                    break;
-                } catch (ProfileConflict.Rejected failure) {
-                    if (!mayExtend || attempt >= MAX_RETAINED_PROFILE_RETRIES
-                            || !RetainedProfileConstraints.releaseConflictingDraftHeights(fixed, previous, anchors, trial, failure.conflict(), attempt + 1)) {
-                        throw failure;
+
+        Profile run(Function<List<RoadSegmentPlacement>, Profile> solve, Function<Profile, Profile> continuation) {
+            var enclosing = RETAINED_HEIGHTS.get();
+            var centers = candidate.stream().map(RoadSegmentPlacement::middlePos).toList();
+            inherit(enclosing);
+            // 同一候选的预览、正式DP和施工回落同步执行，按本线程作用域共享锁高，结束立即恢复。
+            boolean[] anchors = RetainedProfileConstraints.retainedAnchors(before);
+            boolean[] soft = new boolean[fixed.length];
+            for (int i = 0; i < fixed.length; i++) {
+                soft[i] = mayExtend && fixed[i] && previous[i] >= 0 && !anchors[previous[i]]
+                        && (trial == null || !trial[i]);
+            }
+            RETAINED_HEIGHTS.set(new RetainedHeights(centers, heights, fixed, wholeStepPairs, trial, soft));
+            int count = 0, wholePairCount = 0;
+            for (boolean pinned : fixed) if (pinned) count++;
+            for (boolean permitted : wholeStepPairs) if (permitted) wholePairCount++;
+            Road.LOGGER.info("【局部重算优先保留窗口外草稿高程】 [ROAD-PROFILE-PINS] stations={} retained={} retainedWholePairs={}",
+                    candidate.size(), count, wholePairCount);
+            try {
+                Profile result;
+                for (int attempt = 0; ; attempt++) {
+                    try {
+                        result = solve.apply(candidate);
+                        break;
+                    } catch (ProfileConflict.Rejected failure) {
+                        if (!mayExtend || attempt >= MAX_RETAINED_PROFILE_RETRIES
+                                || !RetainedProfileConstraints.releaseConflictingDraftHeights(fixed, previous, anchors, trial, failure.conflict(), attempt + 1)) {
+                            throw failure;
+                        }
                     }
                 }
+                // 后续平台仍要继承本核心的来源；下游拒绝不能误入本次求解的草稿释放与重算循环。
+                return continuation.apply(result);
+            } finally {
+                if (enclosing == null) RETAINED_HEIGHTS.remove();
+                else RETAINED_HEIGHTS.set(enclosing);
             }
-            // 后续平台仍要继承本核心的来源；下游拒绝不能误入本次求解的草稿释放与重算循环。
-            return continuation.apply(result);
-        } finally {
-            if (enclosing == null) RETAINED_HEIGHTS.remove();
-            else RETAINED_HEIGHTS.set(enclosing);
         }
     }
 

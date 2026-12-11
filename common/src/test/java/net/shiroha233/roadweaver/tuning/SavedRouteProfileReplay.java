@@ -24,8 +24,12 @@ import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.core.TargetYComputation;
+import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
@@ -39,8 +43,18 @@ import net.shiroha233.roadweaver.planning.PlanningUtils;
 public final class SavedRouteProfileReplay {
     private SavedRouteProfileReplay() {}
 
+    /** 所有参与对照的路线使用同一组显式三维锚点，原始搜索偏差另列。 */
+    record Endpoints(BlockPos start, BlockPos end) {}
+
     public static void main(String[] args) throws Exception {
-        if (args.length < 3) throw new IllegalArgumentException("参数为地形 CSV、输出目录及一个或多个原始路线文件");
+        if (args.length < 3) throw new IllegalArgumentException("参数为地形 CSV、输出目录、可选 --strict-endpoints 起点x,y,z 终点x,y,z 及原始路线文件");
+        Endpoints endpoints = null;
+        int firstPath = 2;
+        if (args[2].equals("--strict-endpoints")) {
+            if (args.length < 6) throw new IllegalArgumentException("严格端点后须提供两个三维坐标及至少一个路线文件");
+            endpoints = new Endpoints(position(args[3]), position(args[4]));
+            firstPath = 5;
+        }
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         var terrainFile = Path.of(args[0]);
@@ -49,11 +63,11 @@ public final class SavedRouteProfileReplay {
         var terrain = RealTerrain.load(terrainFile.toString());
         var results = new ArrayList<Map<String, Object>>();
         try {
-            for (int index = 2; index < args.length; index++) {
+            for (int index = firstPath; index < args.length; index++) {
                 var input = Path.of(args[index]);
                 try (var access = new SavedTerrainAccess(terrain);
                      var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
-                    results.add(replay(input, output, terrainFile, access));
+                    results.add(replay(input, output, terrainFile, access, endpoints));
                 }
             }
         } finally {
@@ -64,26 +78,37 @@ public final class SavedRouteProfileReplay {
     }
 
     private static Map<String, Object> replay(Path input, Path output, Path terrainFile,
-                                            SavedTerrainAccess access) throws Exception {
+                                            SavedTerrainAccess access, Endpoints endpoints) throws Exception {
         var report = new LinkedHashMap<String, Object>();
         report.put("input", input.toString());
         report.put("inputSha256", digest(input));
         report.put("terrainSha256", digest(terrainFile));
-        report.put("model", "saved-column-heights-empty-structures-unbound-endpoints");
+        report.put("model", endpoints == null ? "saved-column-heights-empty-structures-unbound-endpoints"
+                : "saved-column-heights-empty-structures-preplanned-profile-endpoints");
+        report.put("endpointMode", endpoints == null ? "unbound" : "strict-preplanned-profile");
         report.put("profileMode", System.getProperty("roadweaver.profileSolver", "LEGACY"));
         report.put("gradeCap", GradeCap.label(GradeCap.current()));
         report.put("postprocessSource", PathFinalizeOps.class.getProtectionDomain().getCodeSource().getLocation().toString());
         report.put("config", ConfigService.get().snapshot());
         var stages = new ArrayList<Map<String, Object>>();
         report.put("stages", stages);
-        var raw = SharedRouteObjectiveReplay.readPath(input, 0);
+        var original = SharedRouteObjectiveReplay.readPath(input, 0);
+        var raw = endpoints == null ? original : bindEndpoints(original, endpoints);
         var config = RoadGenerationConfig.from(ConfigService.get()).snapshot();
         var field = new RealTerrainField(access.terrain, 1);
         int width = 5;
-        report.put("rawQuality", RouteQualityMetrics.of(raw, access.terrain));
-        report.put("rawStart", raw.getFirst().toShortString());
-        report.put("rawEnd", raw.getLast().toShortString());
-        stage(stages, "raw-unit-projection", SharedRouteObjectiveReplay.rawRoad(raw, width));
+        report.put("rawQuality", RouteQualityMetrics.of(original, access.terrain));
+        report.put("rawStart", original.getFirst().toShortString());
+        report.put("rawEnd", original.getLast().toShortString());
+        if (endpoints != null) {
+            report.put("requestedStart", endpoints.start().toShortString());
+            report.put("requestedEnd", endpoints.end().toShortString());
+            report.put("rawEndpointDeltas", endpointDeltas(original, endpoints));
+            report.put("boundRawQuality", RouteQualityMetrics.of(raw, access.terrain));
+        }
+        stage(stages, "raw-unit-projection", SharedRouteObjectiveReplay.rawRoad(original, width), endpoints);
+        if (endpoints != null) stage(stages, "bound-unit-projection", SharedRouteObjectiveReplay.rawRoad(raw, width), endpoints);
+        // 此入口仍以空建筑列高模型修平面，显式端点只接入下方正式纵断面锁高协议。
         var finalized = PathFinalizeOps.finalizePath(raw, width, access.level, access.cache,
                 field, config.pathfinding().snapshot(), null);
         var segments = finalized.segments();
@@ -92,19 +117,30 @@ public final class SavedRouteProfileReplay {
             return report;
         }
         segments = unitStations(segments, width);
+        stage(stages, "finalized-unit-profile", new RoadData(width, 0,
+                List.of(Blocks.STONE.defaultBlockState()), List.of(), segments, List.of(),
+                segments.stream().map(segment -> segment.middlePos().getY()).toList(),
+                PlanningUtils.pos2dKey(raw.getFirst()), PlanningUtils.pos2dKey(raw.getLast())), endpoints);
         var streams = StreamsReflowingCompat.openSession(null);
         var spans = PathSpanExtractor.extractSpans(segments, access.level, access.cache, field, streams, 2);
+        StructureConnection connection = null;
+        if (endpoints != null) {
+            connection = new StructureConnection(endpoints.start(), endpoints.end());
+            var registry = UnknownEndpointHeightRegistry.forLevel(access.level);
+            registry.preplan(PlanningUtils.pos2dKey(endpoints.start()), endpoints.start().getY());
+            registry.preplan(PlanningUtils.pos2dKey(endpoints.end()), endpoints.end().getY());
+        }
         var heights = TargetYComputation.computeTargetY(access.level, segments, spans, access.cache,
-                field, config, streams, null, 2, null, null, null);
+                field, config, streams, connection, 2, null, null, null);
         RoadData road = new RoadData(width, 0, List.of(Blocks.STONE.defaultBlockState()), List.of(),
                 segments, spans, heights, PlanningUtils.pos2dKey(raw.getFirst()), PlanningUtils.pos2dKey(raw.getLast()));
-        stage(stages, "target-profile", road);
+        stage(stages, "target-profile", road, endpoints);
         road = RoadPlanConsistencyService.reconcile(access.level, road, access.cache, field, streams, 2);
         if (road == null) {
             report.put("result", "span-reconciliation-rejected");
             return report;
         }
-        stage(stages, "reconciled", road);
+        stage(stages, "reconciled", road, endpoints);
         road = RoadDataValidator.repairFinalHeightSteps(RoadDataValidator.normalizeDuplicateJunctions(road),
                 access.level, access.cache);
         try (var ignored = BenchmarkPlanningScope.bindWithoutStructures(access.level, road)) {
@@ -119,7 +155,7 @@ public final class SavedRouteProfileReplay {
             report.put("structureValid", structure.safe());
             report.put("structureReason", structure.reason());
         }
-        stage(stages, "offline-final-candidate", road);
+        stage(stages, "offline-final-candidate", road, endpoints);
         var validation = RoadDataValidator.validateForPublication(road);
         var clash = RoadDataValidator.findFootprintClash(road, List.of(), i -> false);
         boolean buildable = RoadPathCalculator.hasBuildableConstructionHeight(road, access.level, access.cache);
@@ -127,7 +163,13 @@ public final class SavedRouteProfileReplay {
         report.put("geometryReason", validation.reason());
         report.put("constructionHeightValid", buildable);
         report.put("footprintClash", clash == null ? null : clash.toString());
+        var finalProfile = profile(road);
+        boolean endpointValid = endpoints == null || finalProfile.getFirst().equals(endpoints.start())
+                && finalProfile.getLast().equals(endpoints.end());
+        report.put("endpointValid", endpointValid);
+        report.put("pavement", pavement(road));
         report.put("result", validation.valid() && buildable && clash == null
+                && endpointValid
                 && Boolean.TRUE.equals(report.get("waterValid")) && Boolean.TRUE.equals(report.get("structureValid"))
                 ? "offline-candidate-valid" : "offline-candidate-rejected");
         var file = output.resolve(input.getFileName().toString().replace(".txt", "") + ".nbt");
@@ -140,9 +182,8 @@ public final class SavedRouteProfileReplay {
         return report;
     }
 
-    private static void stage(List<Map<String, Object>> stages, String name, RoadData road) {
-        var profile = java.util.stream.IntStream.range(0, road.targetY().size())
-                .mapToObj(i -> road.roadSegmentList().get(i).middlePos().atY(road.targetY().get(i))).toList();
+    private static void stage(List<Map<String, Object>> stages, String name, RoadData road, Endpoints endpoints) {
+        var profile = profile(road);
         var quality = RouteQualityMetrics.of(profile, (x, z) -> false);
         var result = new LinkedHashMap<String, Object>();
         result.put("stage", name);
@@ -152,8 +193,103 @@ public final class SavedRouteProfileReplay {
         result.put("length", quality.pathLength);
         result.put("maxGrade", quality.maxGrade);
         result.put("absYDelta", quality.totalClimb);
+        result.put("gradeWindowBlocks", GradeCap.riseStations(GradeCap.current()) * GradeCap.stationSpacing(GradeCap.current()));
+        result.put("maxWindowGrade", maxWindowGrade(profile));
+        if (endpoints != null) result.put("endpointDeltas", endpointDeltas(profile, endpoints));
         result.put("spans", road.spans().stream().map(span -> span.type() + " " + span.start() + " -> " + span.end()).toList());
         stages.add(result);
+    }
+
+    private static List<BlockPos> profile(RoadData road) {
+        return java.util.stream.IntStream.range(0, road.targetY().size())
+                .mapToObj(i -> road.roadSegmentList().get(i).middlePos().atY(road.targetY().get(i))).toList();
+    }
+
+    /** 比较整数剖面在同一水平长度窗口内的净升降，保留单站台阶指标。 */
+    static double maxWindowGrade(List<BlockPos> profile) {
+        double window = GradeCap.riseStations(GradeCap.current()) * GradeCap.stationSpacing(GradeCap.current());
+        var reversed = new ArrayList<>(profile);
+        java.util.Collections.reverse(reversed);
+        // 分段线性剖面的极值可能把任一窗口边界放在站上，双向扫描覆盖两类窗口。
+        return Math.max(maxForwardWindowGrade(profile, window), maxForwardWindowGrade(reversed, window));
+    }
+
+    private static double maxForwardWindowGrade(List<BlockPos> profile, double window) {
+        double maximum = 0;
+        for (int first = 0; first + 1 < profile.size(); first++) {
+            double run = 0;
+            for (int next = first + 1; next < profile.size(); next++) {
+                var before = profile.get(next - 1);
+                var after = profile.get(next);
+                double edge = horizontal(before, after);
+                if (edge == 0) continue;
+                if (run + edge >= window) {
+                    double y = before.getY() + (after.getY() - before.getY()) * (window - run) / edge;
+                    maximum = Math.max(maximum, Math.abs(y - profile.get(first).getY()) / window);
+                    break;
+                }
+                run += edge;
+            }
+        }
+        return maximum;
+    }
+
+    /** 使用正式铺面几何；没有半砖材料的人工路仍按整砖顶面计算。 */
+    static Map<String, Object> pavement(RoadData road) {
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        int[] heights = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var masks = ConstructionSpanMasks.of(road, 0);
+        var mode = SegmentPaver.pavementMode(road);
+        var surfaces = new ArrayList<Double>();
+        for (int station = 0; station < centers.size(); station++) {
+            var center = centers.get(station);
+            double surface = Double.NEGATIVE_INFINITY;
+            for (var cell : SegmentPaver.plannedPavementGeometry(road, station, centers, heights, masks,
+                    masks.tunnelAt(station), mode)) {
+                if (cell.position().getX() != center.getX() || cell.position().getZ() != center.getZ()) continue;
+                double thickness = cell.material() == SegmentPaver.PavementMaterial.BOTTOM_SLAB
+                        || cell.material() == SegmentPaver.PavementMaterial.SLAB_CHOICE ? 0.5 : 1.0;
+                surface = Math.max(surface, cell.position().getY() + thickness);
+            }
+            surfaces.add(surface);
+        }
+        double maximumStep = 0, maximumGrade = 0;
+        int missingCenters = 0;
+        for (int station = 0; station < surfaces.size(); station++) {
+            if (!Double.isFinite(surfaces.get(station))) { missingCenters++; continue; }
+            if (station == 0 || !Double.isFinite(surfaces.get(station - 1))) continue;
+            double rise = Math.abs(surfaces.get(station) - surfaces.get(station - 1));
+            maximumStep = Math.max(maximumStep, rise);
+            double run = horizontal(centers.get(station - 1), centers.get(station));
+            if (run > 0) maximumGrade = Math.max(maximumGrade, rise / run);
+        }
+        return Map.of("halfSteps", mode.halfSteps(), "centerColumnsMissing", missingCenters,
+                "maxCenterStep", maximumStep, "maxCenterGrade", maximumGrade);
+    }
+
+    private static Map<String, Object> endpointDeltas(List<BlockPos> path, Endpoints endpoints) {
+        return Map.of("start", path.getFirst().subtract(endpoints.start()).toShortString(),
+                "end", path.getLast().subtract(endpoints.end()).toShortString());
+    }
+
+    /** 端点容差产生的短尾段显式补接，原搜索结果和偏差保留在报告中。 */
+    static List<BlockPos> bindEndpoints(List<BlockPos> source, Endpoints endpoints) {
+        var result = new ArrayList<>(source);
+        if (horizontal(result.getFirst(), endpoints.start()) == 0) result.set(0, endpoints.start());
+        else result.addFirst(endpoints.start());
+        if (horizontal(result.getLast(), endpoints.end()) == 0) result.set(result.size() - 1, endpoints.end());
+        else result.addLast(endpoints.end());
+        return List.copyOf(result);
+    }
+
+    private static double horizontal(BlockPos first, BlockPos second) {
+        return Math.hypot((double) first.getX() - second.getX(), (double) first.getZ() - second.getZ());
+    }
+
+    private static BlockPos position(String value) {
+        var coordinates = value.split(",");
+        if (coordinates.length != 3) throw new IllegalArgumentException("端点坐标须为 x,y,z");
+        return new BlockPos(Integer.parseInt(coordinates[0]), Integer.parseInt(coordinates[1]), Integer.parseInt(coordinates[2]));
     }
 
     private static String digest(Path file) throws Exception {

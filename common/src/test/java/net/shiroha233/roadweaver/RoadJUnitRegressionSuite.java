@@ -686,6 +686,9 @@ public final class RoadJUnitRegressionSuite {
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.tuning.ConstructionReplayMetricsTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.tuning.SharedSearchBenchmarkTest"))
                 .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.tuning.TopologyReplayMetricsTest"))
+                .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.tuning.SavedRouteProfileReplayTest"))
+                .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.structures.StructureRepairCandidateTest"))
+                .selectors(DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RetainedProfileContinuationTest"))
                 .build();
         SummaryGeneratingListener summary = new SummaryGeneratingListener();
         // 独立列出跳过用例；跳过或中止任一回归均判定整套验证失败。
