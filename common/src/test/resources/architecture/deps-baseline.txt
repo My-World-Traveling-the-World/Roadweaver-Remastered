@@ -89,8 +89,8 @@ pathfinding -> runtime 14
 pathfinding -> solverbridge 1
 pathfinding -> util 3
 pathlogic -> compat 23
-pathlogic -> config 79
-pathlogic -> core 312
+pathlogic -> config 80
+pathlogic -> core 313
 pathlogic -> decoration 24
 pathlogic -> generation 19
 pathlogic -> map 1
