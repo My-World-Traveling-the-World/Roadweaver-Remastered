@@ -37,8 +37,8 @@ pathfinding -> core 1
 pathfinding -> pathlogic 3
 pathfinding -> runtime 3
 pathfinding -> util 7
-pathlogic -> compat 20
-pathlogic -> config 9
+pathlogic -> compat 18
+pathlogic -> config 7
 pathlogic -> core 40
 pathlogic -> decoration 2
 pathlogic -> generation 2

@@ -88,8 +88,8 @@ pathfinding -> pipeline 1
 pathfinding -> runtime 14
 pathfinding -> solverbridge 1
 pathfinding -> util 3
-pathlogic -> compat 22
-pathlogic -> config 77
+pathlogic -> compat 23
+pathlogic -> config 79
 pathlogic -> core 311
 pathlogic -> decoration 24
 pathlogic -> generation 19

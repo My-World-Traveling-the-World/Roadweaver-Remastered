@@ -40,6 +40,53 @@ final class TunnelConstructionColumnsWriteTest {
             .generationSettings(BiomeGenerationSettings.EMPTY).mobSpawnSettings(MobSpawnSettings.EMPTY).build());
 
     @Test
+    void conditionalVolumesUseTheFrozenPlanAfterGlobalAndSourceConfigChanges() {
+        var road = road(false, 0);
+        var section = TunnelConstructionFootprint.of(road).section(4, false);
+        var config = ConfigService.get().snapshot();
+        config.roadAppearance().setTunnelClearHeight(2);
+        var plan = new TunnelPlan(section.interior(), section.walls(), null, false,
+                road, false, false, true, false, false, false, null, TunnelBuildSettings.from(config));
+        var expected = new ArrayList<BlockPos>();
+        var actual = new ArrayList<BlockPos>();
+        TunnelConstructionVolumes.BlockLookup blocks = position -> Blocks.STONE.defaultBlockState();
+        assertTrue(TunnelConstructionVolumes.visit(plan, blocks, position -> { expected.add(position); return true; }));
+        var appearance = ConfigService.get().roadAppearance();
+        int previous = appearance.tunnelClearHeight();
+        try {
+            config.roadAppearance().setTunnelClearHeight(9);
+            appearance.setTunnelClearHeight(8);
+            assertTrue(TunnelConstructionVolumes.visit(plan, blocks, position -> { actual.add(position); return true; }));
+            assertFalse(actual.isEmpty(), "观景壳须实际产生施工体积");
+            assertEquals(expected, actual, "计划冻结后，配置变化不能改写体积或枚举顺序");
+            assertEquals(69, actual.stream().mapToInt(BlockPos::getY).max().orElseThrow());
+        } finally {
+            appearance.setTunnelClearHeight(previous);
+            RoadTunnelBuilder.clearAll();
+        }
+    }
+
+    @Test
+    void explicitLegacyRoofAndDrySealContinueToOverrideTheSnapshot() {
+        var column = new BlockPos(100, 64, 100);
+        var section = new PlannedSection(List.of(column), List.of(column), List.of(), List.of(column), null);
+        var config = new ModConfig();
+        config.roadAppearance().setTunnelClearHeight(9);
+        config.roadAppearance().setTunnelDrySeal(false);
+        var water = column.north().above();
+        TunnelConstructionVolumes.BlockLookup blocks = position ->
+                (position.equals(water) ? Blocks.WATER : Blocks.STONE).defaultBlockState();
+        var positions = new ArrayList<BlockPos>();
+        assertTrue(TunnelConstructionVolumes.visit(null, section, false, false, false, false, true,
+                blocks, position -> { positions.add(position); return true; }, 2, config));
+        assertEquals(List.of(water), positions, "旧入口显式封水开关与顶板优先于快照值");
+        positions.clear();
+        assertTrue(TunnelConstructionVolumes.visit(null, section, false, false, false, false, false,
+                blocks, position -> { positions.add(position); return true; }, 2, config));
+        assertTrue(positions.isEmpty());
+    }
+
+    @Test
     void changingGlobalClearanceAfterPlanningKeepsThePlannedRoofAndLantern() {
         var appearance = ConfigService.get().roadAppearance();
         int previous = appearance.tunnelClearHeight();

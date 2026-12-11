@@ -8,6 +8,8 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSection;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionFootprint;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelConstructionVolumes;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelBuildSettings;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan;
 import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
@@ -474,8 +476,8 @@ public final class RoadConstructionVolumePlanner {
         if (section == null) return true;
         boolean junction = masks.tunnelJunction[index];
         boolean halfOpen = !junction && segment.openTunnelSide() != 0;
-        int clearHeight = Math.max(1, context.config().tunnelClearHeight());
-        int roof = clearHeight + 1;
+        var settings = TunnelBuildSettings.from(context.config());
+        int roof = settings.roofOffset();
         boolean portal = !junction && (context.level() == null
                 ? index == spanStart || index == masks.tunnelEnd[index]
                     || !halfOpen && TunnelStationRoles.isPortal(section, (x, z, roofY) -> context.terrain().sample(x, z) <= roofY, roof)
@@ -490,10 +492,10 @@ public final class RoadConstructionVolumePlanner {
         for (BlockPos column : section.interior()) {
             int clearTo;
             if (junction) {
-                clearTo = clearHeight;
+                clearTo = settings.clearHeight();
             } else if (portal) {
                 int terrain = context.terrain().sample(column.getX(), column.getZ());
-                clearTo = RoadTunnelBuilder.portalClearHeight(terrain, column.getY(), clearHeight);
+                clearTo = RoadTunnelBuilder.portalClearHeight(terrain, column.getY(), settings.clearHeight());
             } else {
                 clearTo = roof;
             }
@@ -507,9 +509,10 @@ public final class RoadConstructionVolumePlanner {
                         wall.getY(), wall.getY() + roof))) return false;
             }
         }
-        return TunnelConstructionVolumes.visit(road, section, portal, junction, halfOpen, scenic,
-                context.config().tunnelDrySeal(), context.blockAt(), position -> visitor.visit(new ColumnVolume(
-                        index, kind, position.getX(), position.getZ(), position.getY(), position.getY())), roof, context.config());
+        var plan = new TunnelPlan(section.interior(), section.walls(), section.lantern(), false,
+                road, portal, junction, scenic, false, false, halfOpen, null, settings);
+        return TunnelConstructionVolumes.visit(plan, context.blockAt(), position -> visitor.visit(new ColumnVolume(
+                index, kind, position.getX(), position.getZ(), position.getY(), position.getY())));
     }
 
     static boolean visitFallingCap(VolumeVisitor visitor,

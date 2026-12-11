@@ -11,6 +11,8 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.StainedGlassBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.decoration.ScenicGlassShell;
 
@@ -65,45 +67,59 @@ public final class TunnelConstructionVolumes {
     /** 先虚拟本断面的开挖与封顶，再运行真实封水内核，避免把原岩中不存在的水墙算成必建。 */
     public static boolean visit(RoadData road, PlannedSection section, boolean portal, boolean junction,
             boolean halfOpen, boolean scenic, boolean drySeal, BlockLookup blocks, Predicate<BlockPos> visitor) {
+        var config = ConfigService.get().snapshot();
         return visit(road, section, portal, junction, halfOpen, scenic, drySeal, blocks, visitor,
-                RoadTunnelBuilder.roofOffset(), net.shiroha233.roadweaver.config.ConfigService.get());
+                TunnelBuildSettings.from(config).roofOffset(), config);
     }
 
     /** 体积枚举使用调用方的配置快照，壳层、洞内避让和封水保持同一净空。 */
     public static boolean visit(RoadData road, PlannedSection section, boolean portal, boolean junction,
             boolean halfOpen, boolean scenic, boolean drySeal, BlockLookup blocks, Predicate<BlockPos> visitor,
-            int roof, net.shiroha233.roadweaver.config.ModConfig config) {
+            int roof, ModConfig config) {
         if (halfOpen && scenic) return false;
         var settings = TunnelBuildSettings.from(config);
         var plan = new TunnelPlan(section.interior(), section.walls(), section.lantern(), false,
                 road, portal, junction, scenic, false, false, halfOpen, null, settings);
+        return visit(plan, blocks, visitor, roof, drySeal);
+    }
+
+    /** 正式入口沿用计划中的断面、角色和冻结尺寸，后续配置变化不影响本次体积。 */
+    public static boolean visit(TunnelPlan plan, BlockLookup blocks, Predicate<BlockPos> visitor) {
+        return visit(plan, blocks, visitor, plan.settings().roofOffset(), plan.settings().drySeal());
+    }
+
+    /** 旧重载显式提供的顶板和封水开关继续生效，其余施工尺寸取计划。 */
+    private static boolean visit(TunnelPlan plan, BlockLookup blocks, Predicate<BlockPos> visitor,
+            int roof, boolean drySeal) {
+        if (plan.halfOpen() && plan.scenic()) return false;
+        var road = plan.road();
         var bore = road == null || road.targetY().size() != road.roadSegmentList().size()
-                ? TunnelBoreFootprint.of(road, settings) : TunnelStationRoles.bore(road, roof, settings);
+                ? TunnelBoreFootprint.of(road, plan.settings()) : TunnelStationRoles.bore(road, roof, plan.settings());
         var state = new VirtualSection(blocks, visitor);
-        boolean enclosed = scenic || !portal && !junction;
-        for (var interior : section.interior()) {
+        boolean enclosed = plan.scenic() || !plan.portal() && !plan.junction();
+        for (var interior : plan.interior()) {
             for (int dy = 1; dy <= roof; dy++) state.stage(interior.above(dy), Blocks.AIR.defaultBlockState());
             if (enclosed && !bore.contains(interior.above(roof)))
                 state.stage(interior.above(roof), Blocks.STONE_BRICKS.defaultBlockState());
         }
-        if (scenic && !visitScenic(road, section, bore, blocks, state, roof)) return false;
+        if (plan.scenic() && !visitScenic(plan, bore, blocks, state, roof)) return false;
         // 普通洞口与洞内路口不补封边，挂壁保留开放侧；有观景壳的口部仍需封水。
-        if (drySeal && (scenic || !portal && !junction && !halfOpen))
+        if (drySeal && (plan.scenic() || !plan.portal() && !plan.junction() && !plan.halfOpen()))
             TunnelBoreSealer.seal(plan, roof, bore, state);
         return state.accepted;
     }
 
-    private static boolean visitScenic(RoadData road, PlannedSection section, TunnelBoreFootprint bore,
+    private static boolean visitScenic(TunnelPlan plan, TunnelBoreFootprint bore,
             BlockLookup blocks, VirtualSection state, int roof) {
-        for (var interior : section.interior()) {
+        for (var interior : plan.interior()) {
             var floor = interior.below();
             if (blocks.water(blocks.get(floor)) && !bore.containsClearance(floor)) {
                 state.write(floor, Blocks.STONE_BRICKS.defaultBlockState());
                 if (!state.accepted) return false;
             }
         }
-        for (var wall : section.walls()) {
-            var nearest = RoadTunnelBuilder.nearestInterior(wall, section.interior());
+        for (var wall : plan.walls()) {
+            var nearest = RoadTunnelBuilder.nearestInterior(wall, plan.interior());
             if (nearest == null) continue;
             int dx = Integer.compare(wall.getX() - nearest.getX(), 0);
             int dz = Integer.compare(wall.getZ() - nearest.getZ(), 0);
@@ -114,7 +130,7 @@ public final class TunnelConstructionVolumes {
                 for (int dy = 0; dy <= top; dy++) {
                     var volume = column.above(dy);
                     if (bore.contains(volume) || outward > 0 && (bore.ordinaryStationAt(volume) >= 0
-                            || blocks.optionalBlocked(road, volume))) continue;
+                            || blocks.optionalBlocked(plan.road(), volume))) continue;
                     state.write(volume, ScenicDomeBuilder.scenicGlassState(0));
                     if (!state.accepted) return false;
                 }

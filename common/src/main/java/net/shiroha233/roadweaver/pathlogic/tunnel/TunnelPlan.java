@@ -33,19 +33,19 @@ public record TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos
         this(interior, walls, lantern, placeLantern, road, portal, junction, scenic, blocked, protectedGap, false);
     }
 
-    /** 空计划：本段既不是隧道也不需要特殊处理。 */
+    /** 本段无需隧道施工。 */
     static final TunnelPlan NONE =
             new TunnelPlan(List.of(), List.of(), null, false, null, false, false, false, false, false);
 
-    /** 被阻挡：地形或结构不允许开挖，本段不产生隧道。 */
+    /** 地形或结构阻挡了本段开挖。 */
     static final TunnelPlan BLOCKED =
             new TunnelPlan(List.of(), List.of(), null, false, null, false, false, false, true, false);
 
-    /** 受保护缺口：为受保护区域/既有建筑刻意留空。 */
+    /** 为保护区或既有建筑保留缺口。 */
     static final TunnelPlan PROTECTED_GAP =
             new TunnelPlan(List.of(), List.of(), null, false, null, false, false, false, true, true);
 
-    /** 紧凑构造器：两个列表做不可变拷贝，避免调用方后续修改影响已产出的计划。 */
+    /** 断面列表复制为不可变快照，供预检和施工共用。 */
     public TunnelPlan {
         interior = List.copyOf(interior);
         walls = List.copyOf(walls);
@@ -69,18 +69,12 @@ public record TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos
         return PROTECTED_GAP;
     }
 
-    /** 是否真的挖出了洞身。 */
+    /** 计划是否包含待施工的洞内列。 */
     public boolean active() {
         return !interior.isEmpty();
     }
 
-    /**
-     * 洞身 + 洞壁的去重合集 —— 即「这一段要处理到的全部方块列」。
-     *
-     * <p>用 {@link PlannedSectionBuilder#unique} 按 XZ 列去重：
-     * 同一个 XZ 列在洞身和洞壁里都出现时只保留一个，
-     * 否则后续清空/放置会重复处理同一列。</p>
-     */
+    /** 洞内与墙列按XZ去重，同列重叠时采用墙列的高度。 */
     public List<BlockPos> shell() {
         Map<Long, BlockPos> all = unique(interior);
         all.putAll(unique(walls));
@@ -88,42 +82,26 @@ public record TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos
     }
 }
 
-// ── 以下三个是隧道内部辅助类型，与 TunnelPlan 同属「建造流程的纯数据」，
-//    一起放在本文件（Java 允许一个文件内一个 public 顶层类型 + 任意多个包内类型）。
+// 以下辅助类型只服务本包的安全判定、跨度索引与缓存。
 
-/**
- * 安全判定结果。
- *
- * <p>把「是否安全 + 原因 + 出问题的位置」打包返回，比只返回 boolean 好排查：
- * 日志里能直接说清「为什么这一段不挖」，而不是只看到一个 false。</p>
- */
+/** 预检结果携带拒建原因和位置，供日志与施工结算定位。 */
 record SafetyCheck(boolean safe, String reason, BlockPos position) {
 
-    /** 安全：可以正常开挖。 */
+    /** 本次预检通过。 */
     static SafetyCheck success() {
         return new SafetyCheck(true, "ready", null);
     }
 
-    /** 不安全：带上原因与位置，便于日志与台账定位。 */
+    /** 本次预检拒绝，保留实际原因与位置。 */
     static SafetyCheck failure(String reason, BlockPos position) {
         return new SafetyCheck(false, reason, position);
     }
 }
 
-/**
- * 隧道区间的首末站号，两端均包含在施工范围内。
- *
- * <p>刻意存索引而不是坐标：跨度判定、长度统计都要回到中心线列表上取数，
- * 存索引可以避免「坐标反查站号」这类容易错一位的操作。</p>
- */
+/** 隧道区间的首末站号，两端均包含在施工范围内。 */
 record Span(int start, int end) {
 
-    /**
-     * 该区间沿中心线的实际弧长（取整）。
-     *
-     * <p>逐段累加 XZ 平面欧氏距离 —— 不按站数乘固定步长，
-     * 因为中心线站距并不均匀，那样会高估或低估长度。</p>
-     */
+    /** 累加相邻中心站的XZ欧氏距离，返回四舍五入后的弧长。 */
     int length(List<BlockPos> centers) {
         double total = 0;
         for (int i = start; i < end; i++) {
