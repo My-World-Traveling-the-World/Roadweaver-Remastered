@@ -161,10 +161,7 @@ public final class RoadConstructionVolumePlanner {
         }
 
         public Context {
-            // **不要对传进来的 config 调 sanitize()**。
-            // 此前 forWorld 传的是 ConfigService.get()（全局单例），而紧凑构造器里的
-            // config.sanitize() 会**在 worker 线程上改写全局配置**，并与菜单 setter
-            // 存在丢失更新窗口。调用方现在传副本（snapshot），这里只做 null 兜底。
+            // 世界入口传入本轮配置快照。这里只补缺省输入，校正配置应由创建快照的一侧完成。
             config = config == null ? new ModConfig() : config;
             terrain = terrain == null ? (x, z) -> 64 : terrain;
             foundation = foundation == null ? terrain : foundation;

@@ -66,6 +66,90 @@ class BridgeTemplatePlacementTest {
     }
 
     @Test
+    void templateWorldAdapterClearsOnlyTheCapturedHeight() throws Exception {
+        var global = net.shiroha233.roadweaver.config.ConfigService.get().bridge();
+        int saved = global.clearHeight();
+        try {
+            for (int height : new int[]{2, 6}) {
+                var config = net.shiroha233.roadweaver.config.ConfigService.get().snapshot();
+                config.bridge().setClearHeight(height);
+                config.roadAppearance().setBumpCutEnabled(false);
+                global.setClearHeight(height == 2 ? 6 : 2);
+                var site = new BridgePlacementWorld(null);
+                for (int y = DECK; y <= DECK + 7; y++) site.initial.put(MOUTH.atY(y), Blocks.STONE.defaultBlockState());
+                // 只替换世界边界，实际净空读写仍经过模板桥的正式世界适配器。
+                var constructor = Class.forName(BridgeSegmentPlannerNew.class.getName() + "$WorldPlacementAccess")
+                        .getDeclaredConstructor(net.minecraft.world.level.WorldGenLevel.class,
+                                net.shiroha233.roadweaver.config.ModConfig.class);
+                constructor.setAccessible(true);
+                var access = (BridgeSegmentPlannerNew.PlacementAccess) constructor.newInstance(site.world(), config);
+                assertTrue(access.clearHeadroom(List.of(MOUTH), ROAD, config));
+                assertEquals(height, site.writes.size());
+                for (int y = DECK; y < DECK + height; y++) assertTrue(site.state(MOUTH.atY(y)).isAir());
+                assertTrue(site.state(MOUTH.atY(DECK + height)).is(Blocks.STONE));
+            }
+        } finally {
+            global.setClearHeight(saved);
+        }
+    }
+
+    @Test
+    void templatePlacementKeepsCapturedClearanceLightsAndPiersAfterGlobalChanges() {
+        var global = net.shiroha233.roadweaver.config.ConfigService.get().bridge();
+        var saved = global.snapshot();
+        try {
+            // 两个方向都测，既要捕获漏灯、漏墩，也要捕获热更新后的额外施工。
+            for (boolean enabled : new boolean[]{true, false}) {
+                var site = new Site(null);
+                site.water = true;
+                site.fullBlocks = true;
+                site.minBuildY = 0;
+                site.config.bridge().setClearHeight(2);
+                site.config.bridge().setLightIntervalBlocks(enabled ? 4 : 0);
+                site.config.bridge().setPierInterval(6);
+                site.config.bridge().setPierMaxHeight(enabled ? 4 : 0);
+                global.setClearHeight(7);
+                global.setLightIntervalBlocks(enabled ? 0 : 4);
+                global.setPierInterval(12);
+                global.setPierMaxHeight(enabled ? 0 : 8);
+
+                var line = new Line(new Vec3(0, DECK, 8), new Vec3(24, DECK, 8));
+                var middle = new BlockPos(10, DECK, 8);
+                var segment = new RoadSegmentPlacement(middle, List.of(middle));
+                var plan = BridgeSegmentPlannerNew.plannedBridgeWithAccess(
+                        site, line, segment, middle, middle.west(), DECK, false);
+                assertEquals(PlacementResult.PLACED, BridgeSegmentPlannerNew.processSegment(
+                        site, CHUNK, ROAD, line, segment, middle, middle.west(), DECK, false));
+                assertSame(site.config, site.clearanceConfig, "净空必须使用同一片段配置");
+                assertEquals(2, net.shiroha233.roadweaver.decoration.system.AboveColumnClearer
+                        .bridgeHeadroom(site.clearanceConfig));
+                var expectedLights = enabled ? Set.of(new BlockPos(0, DECK - 1, 8),
+                        new BlockPos(4, DECK - 1, 8), new BlockPos(8, DECK - 1, 8),
+                        new BlockPos(12, DECK - 1, 8), new BlockPos(15, DECK - 1, 8)) : Set.<BlockPos>of();
+                var lights = site.written.entrySet().stream().filter(e -> e.getValue().is(Blocks.SEA_LANTERN))
+                        .map(Map.Entry::getKey).collect(java.util.stream.Collectors.toSet());
+                assertEquals(expectedLights, lights);
+                assertEquals(expectedLights, new HashSet<>(BridgeSegmentPlannerNew.plannedCenterLightPositions(
+                        line, CHUNK, DECK, plan.cells(), site.config)));
+                var expectedPiers = new HashSet<BlockPos>();
+                if (enabled) {
+                    for (int x : new int[]{3, 9, 15}) {
+                        for (int y = DECK - 2; y >= DECK - 5; y--) expectedPiers.add(new BlockPos(x, y, 8));
+                    }
+                }
+                var piers = site.written.keySet().stream().filter(p -> p.getY() < DECK - 1)
+                        .collect(java.util.stream.Collectors.toSet());
+                assertEquals(expectedPiers, piers, "桥墩位置和深度必须使用施工快照");
+            }
+        } finally {
+            global.setClearHeight(saved.clearHeight());
+            global.setLightIntervalBlocks(saved.lightIntervalBlocks());
+            global.setPierInterval(saved.pierInterval());
+            global.setPierMaxHeight(saved.pierMaxHeight());
+        }
+    }
+
+    @Test
     void exactTemplateCellsPreserveMaterialShapeAndHandledChunks() {
         var line = Line.withHorizontalBend(new Vec3(6, DECK, 15), new Vec3(136, DECK, 15), 5);
         var middle = new BlockPos(55, DECK, 15);
@@ -505,6 +589,9 @@ class BridgeTemplatePlacementTest {
     }
 
     private static final class Site implements BridgeSegmentPlannerNew.PlacementAccess {
+        private final net.shiroha233.roadweaver.config.ModConfig config =
+                net.shiroha233.roadweaver.config.ConfigService.get().snapshot();
+        private net.shiroha233.roadweaver.config.ModConfig clearanceConfig;
         // 低桥台保留模板体素，但不能冒充和普通道路齐平的桥面。
         private final BridgeTemplate template = new BridgeTemplate(
                 ResourceLocation.parse("roadweaver:test_bridge"), null, null, null) {
@@ -569,6 +656,7 @@ class BridgeTemplatePlacementTest {
         private BlockPos solidGround;
 
         private Site(BlockPos protectedBlock) { this.protectedBlock = protectedBlock; }
+        public net.shiroha233.roadweaver.config.ModConfig config() { return config; }
         public BridgeTemplate template(int seed) { return template; }
         public boolean isOpenWater(BlockPos pos) { waterReads++; return water; }
         public String dimensionId() { return "roadweaver:test"; }
@@ -577,7 +665,9 @@ class BridgeTemplatePlacementTest {
             protectedHits++;
             return true;
         }
-        public boolean clearHeadroom(List<BlockPos> surfaceColumns, RoadData road) {
+        public boolean clearHeadroom(List<BlockPos> surfaceColumns, RoadData road,
+                net.shiroha233.roadweaver.config.ModConfig config) {
+            clearanceConfig = config;
             cleared.addAll(surfaceColumns);
             return headroomReady;
         }

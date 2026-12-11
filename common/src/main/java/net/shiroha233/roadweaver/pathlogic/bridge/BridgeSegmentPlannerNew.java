@@ -18,6 +18,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.structures.registry.BridgeTemplateStructureRegistry;
 import net.shiroha233.roadweaver.structures.registry.BridgeTemplateStructureRegistry.BridgeTemplate;
@@ -63,9 +64,10 @@ public final class BridgeSegmentPlannerNew {
     }
 
     interface PlacementAccess extends PlanningAccess {
+        ModConfig config();
         String dimensionId();
         boolean isProtected(BlockPos pos, RoadData road);
-        boolean clearHeadroom(List<BlockPos> surfaceColumns, RoadData road);
+        boolean clearHeadroom(List<BlockPos> surfaceColumns, RoadData road, ModConfig config);
         int minBuildHeight();
         BlockState getBlockState(BlockPos pos);
         boolean isFullBlock(BlockState state, BlockPos pos);
@@ -73,7 +75,7 @@ public final class BridgeSegmentPlannerNew {
         void setBlock(BlockPos pos, BlockState state);
     }
 
-    private record WorldPlacementAccess(WorldGenLevel world) implements PlacementAccess {
+    private record WorldPlacementAccess(WorldGenLevel world, ModConfig config) implements PlacementAccess {
         public BridgeTemplate template(int seed) {
             return BridgeTemplateStructureRegistry.chooseOriginal(world.getLevel(), seed);
         }
@@ -90,9 +92,9 @@ public final class BridgeSegmentPlannerNew {
             return RoadConstructionSafety.isProtectedExactConstructionBlock(world, pos, road);
         }
 
-        public boolean clearHeadroom(List<BlockPos> surfaceColumns, RoadData road) {
+        public boolean clearHeadroom(List<BlockPos> surfaceColumns, RoadData road, ModConfig config) {
             return net.shiroha233.roadweaver.decoration.system.AboveColumnClearer
-                    .clearTemplateBridgeHeadroom(world, surfaceColumns, road, ConfigService.get());
+                    .clearTemplateBridgeHeadroom(world, surfaceColumns, road, config);
         }
 
         public int minBuildHeight() {
@@ -132,7 +134,16 @@ public final class BridgeSegmentPlannerNew {
             BlockPos previous,
             int deckY,
             boolean landingStation) {
-        return processSegment(new WorldPlacementAccess(world), currentChunk, road, line,
+        return processSegment(world, currentChunk, road, line, segment, middle, previous,
+                deckY, landingStation, ConfigService.get().snapshot());
+    }
+
+    /** 施工入口传入本片段的配置快照，净空、灯距和桥墩共同消费这份配置。 */
+    public static PlacementResult processSegment(
+            WorldGenLevel world, ChunkPos currentChunk, RoadData road, Line line,
+            RoadSegmentPlacement segment, BlockPos middle, BlockPos previous,
+            int deckY, boolean landingStation, ModConfig config) {
+        return processSegment(new WorldPlacementAccess(world, config), currentChunk, road, line,
                 segment, middle, previous, deckY, landingStation);
     }
 
@@ -146,6 +157,7 @@ public final class BridgeSegmentPlannerNew {
             BlockPos previous,
             int deckY,
             boolean landingStation) {
+        ModConfig config = access.config();
         // 补列需要完整桥板，模板曲线上的装饰体素不能替代这一列。
         if (line.roadDeckJoins(segment.positions()).stream().anyMatch(
                 column -> ChunkPos.asLong(column) == currentChunk.toLong())) return PlacementResult.NO_DECK;
@@ -227,7 +239,7 @@ public final class BridgeSegmentPlannerNew {
                 if (ownsTarget(currentChunk, mapped)) surfaceColumns.add(mapped.atY(deckY));
             }
             // 运行时出现保护也必须拒建，不能把堵住的甲板记为模板施工成功。
-            if (!surfaceColumns.isEmpty() && !access.clearHeadroom(surfaceColumns, road)) return PlacementResult.BLOCKED;
+            if (!surfaceColumns.isEmpty() && !access.clearHeadroom(surfaceColumns, road, config)) return PlacementResult.BLOCKED;
         }
 
         for (TemplatePlacement placement : placements) {
@@ -238,8 +250,8 @@ public final class BridgeSegmentPlannerNew {
             access.setBlock(placement.pos(), updatedState);
         }
 
-        placeTemplateCenterLight(access, currentChunk, road, line, deckY, placements);
-        placeTemplatePiers(access, currentChunk, road, line, deckY);
+        placeTemplateCenterLight(access, currentChunk, road, line, deckY, placements, config.bridge().lightIntervalBlocks());
+        placeTemplatePiers(access, currentChunk, road, line, deckY, config);
         if (repairedLanding) {
             long filled = LANDING_MOUTHS_FILLED.incrementAndGet();
             if (filled <= 8 || filled % 32 == 0) {
@@ -272,8 +284,8 @@ public final class BridgeSegmentPlannerNew {
 
     /** 在本区块内为模板桥放置支撑墩。 */
     private static void placeTemplatePiers(PlacementAccess access, ChunkPos currentChunk, RoadData road,
-                                           Line line, int deckY) {
-        var bridge = ConfigService.get().bridge();
+                                           Line line, int deckY, ModConfig config) {
+        var bridge = config.bridge();
         int minY = templatePierBottomY(deckY, bridge.pierMaxHeight(), access.minBuildHeight());
         int maxY = deckY - 2;
         if (minY > maxY) return;
@@ -327,23 +339,17 @@ public final class BridgeSegmentPlannerNew {
             RoadData road,
             Line line,
             int deckY,
-            List<TemplatePlacement> placements) {
-        for (var lightPos : templateLightPositions(line, currentChunk, deckY, placements)) {
+            List<TemplatePlacement> placements,
+            int interval) {
+        for (var lightPos : templateLightPositions(line, currentChunk, deckY, placements, interval)) {
             if (access.isProtected(lightPos, road)) continue;
             if (isWallOwned(lightPos)) continue;
             BlockState existing = access.getBlockState(lightPos);
             if (existing.isAir() || !existing.getFluidState().isEmpty()) continue;
             if (existing.is(Blocks.SEA_LANTERN)) continue;
-            // O-14：「海晶灯抢栏杆」。
-            // 这一格是**桥面中心列**上的模板体素，可能是桥板（整格实心），也可能是栏杆/栅栏/墙。
-            // 原来只判「非空气且非流体」就把整块换成海晶灯 —— 撞上栏杆时等于把栏杆挖掉一段。
-            // 栏杆类方块的碰撞体不是整格，用碰撞体是否填满整格来区分：只允许替换桥板。
+            // 中心列可能含栏杆或墙，只替换碰撞体填满整格的桥板。
             if (!access.isFullBlock(existing, lightPos)) continue;
-            // 斜向桥:海晶灯沿桥中心线每 interval 格放一个,但斜向投影到世界
-            // XZ 时相邻灯会紧挨(斜对角相邻)。放灯前查周围 3x3 是否已有海晶
-            // 灯,有则跳过,避免斜向桥桥面出现紧挨/重叠的灯。海晶灯数量极少,
-            // 每灯多查 8 格 getBlockState,O(1) 成本可忽略,且仅在 worldgen
-            // 后台线程执行。
+            // 投影后可能出现相邻灯，检查同层八邻格并保留已有海晶灯。
             if (hasNearbySeaLantern(access, lightPos)) continue;
             access.setBlock(lightPos, Blocks.SEA_LANTERN.defaultBlockState());
         }
@@ -352,14 +358,18 @@ public final class BridgeSegmentPlannerNew {
     /** 只暴露正式允许替换为灯的准确格，现场保护、已有邻灯和完整承托继续由施工检查。 */
     public static List<BlockPos> plannedCenterLightPositions(Line line, ChunkPos chunk, int deckY,
                                                             List<PlannedBlock> cells) {
+        return plannedCenterLightPositions(line, chunk, deckY, cells, ConfigService.get());
+    }
+
+    public static List<BlockPos> plannedCenterLightPositions(Line line, ChunkPos chunk, int deckY,
+                                                            List<PlannedBlock> cells, ModConfig config) {
         var placements = cells.stream().filter(cell -> ChunkPos.asLong(cell.position()) == chunk.toLong())
                 .map(cell -> new TemplatePlacement(cell.position(), cell.state())).toList();
-        return templateLightPositions(line, chunk, deckY, placements);
+        return templateLightPositions(line, chunk, deckY, placements, config.bridge().lightIntervalBlocks());
     }
 
     private static List<BlockPos> templateLightPositions(Line line, ChunkPos chunk, int deckY,
-                                                         List<TemplatePlacement> placements) {
-        int interval = ConfigService.get().bridge().lightIntervalBlocks();
+                                                         List<TemplatePlacement> placements, int interval) {
         if (interval <= 0 || placements == null || placements.isEmpty()) return List.of();
         double length = line.getTotalLength();
         if (!(length > 0.0D)) return List.of();
@@ -385,11 +395,7 @@ public final class BridgeSegmentPlannerNew {
         return new SpanSamples(offset + first * interval, offset + last * interval);
     }
 
-    /**
-     * 斜向桥海晶灯去重:检查中心格周围 3x3(上下左右+斜对角)是否已有海晶
-     * 灯。桥面海晶灯只会是本模组放置(替换 deck 中心方块),周围若已有海晶灯
-     * 即视为本模组已放,跳过当前灯以避免斜向紧挨。
-     */
+    /** 斜向投影去重时保留同层相邻海晶灯，包含原模板和其他来源放置的灯。 */
     private static boolean hasNearbySeaLantern(PlacementAccess access, BlockPos center) {
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {

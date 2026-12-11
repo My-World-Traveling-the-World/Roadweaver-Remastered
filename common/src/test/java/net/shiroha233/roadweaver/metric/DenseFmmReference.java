@@ -9,28 +9,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 快速行进法（Fast Marching）求解器。
+ * 稠密工作集上的八邻接最短路参照。
  *
- * <h2>为什么不用 A*</h2>
- * <p>旧实现为 23 条连接<b>各自独立</b>跑 A*，实测 <b>215 秒</b>；而它们共享同一张地形。
- * Fast Marching 一次求解得到<b>整张到达时间场</b>，任意终点沿负梯度回溯即得路径 ——
- * 24 个结构节点各跑一次即可得到完整的两两距离矩阵，拓扑优化变成免费。</p>
+ * <p>以方向边代价按到达值递增传播，回溯共用 {@link ArrivalTimeField}。
+ * 与生产实现比较分页、压缩和目标早停的存储行为，方向量化仍由八邻接网格决定。</p>
  *
- * <p>更重要的一点：A* 在 8 邻域上只能走 8 个方向（45° 量化），<b>锯齿是结构性内生</b>的；
- * Fast Marching 的方向由连续的 {@code ∇T} 决定，<b>没有 45° 量化</b>。</p>
- *
- * <h2>离散格式（Godunov upwind）</h2>
- * <p>把 {@code |∇T| = s}（{@code s = 1/c} 是局部慢度）用迎风差分离散。
- * 取四个邻居中的两个最小者 {@code a}、{@code b}，解
- * {@code max(T−a,0)² + max(T−b,0)² = s²}：</p>
- * <pre>
- * 若 |a − b| ≥ s :   T = min(a, b) + s
- * 否则           :   T = ( a + b + √(2s² − (a−b)²) ) / 2
- * </pre>
- * <p>这个格式保证单调、迎风、且解唯一。</p>
- *
- * <h2>复杂度</h2>
- * <p>{@code O(n log n)}，{@code n} 是网格点数。堆按 T 递增弹出（Dijkstra 结构）。</p>
+ * <p>方向代价系数和硬障碍缓存由所有源点复用，调用方应在本求解器使用期间保持输入不变。
+ * 队列传播的时间复杂度为 {@code O(n log n)}，稠密工作集空间为 {@code O(n)}。</p>
  *
  * @see FinslerMetric
  * @see ArrivalTimeField
@@ -44,18 +29,11 @@ final class DenseFmmReference {
     static final double UNREACHABLE = Double.POSITIVE_INFINITY;
 
     private final FinslerMetric metric;
-    // 同一求解器的多源传播是串行的，和慢度数组一样复用存储，避免每个入队项新建对象。
+    // 多源传播串行复用队列，避免每个入队项新建对象。
     private final Frontier queue = new Frontier();
 
-    // ── 与源点无关的预计算（2026-11-14，审计「FMM 预计算代价数组」）──────────
-    //
-    // 轴对齐慢度 costX/costZ 与硬可通行性只由**格子**决定，与源点无关；
-    // 而 solve 每冻结一个节点就要为它的 4 个邻居各算 2 次 metric.cost()。
-    // GeodesicMatrix 会复用同一个 solver 连跑 N 次（N≈23~30），
-    // 于是同一格的代价被重复计算上百次。这里按网格尺寸缓存一次、所有源共享。
-    //
-    // 前提：FinslerMetric 与其 terrain/obstacles 在 solver 生命周期内不可变
-    // （它们都是不可变 record / 纯函数式实现）。网格尺寸变化时自动失效重建。
+    // 三项方向二次型系数、可通行性和边禁行缓存按网格尺寸初始化，供所有源点共享。
+    // 输入变化时调用方需要重建求解器，尺寸相同不会自动识别地形或障碍变化。
     private int cachedSize = -1;
     private double[] cachedCostXX;
     private double[] cachedCostZZ;

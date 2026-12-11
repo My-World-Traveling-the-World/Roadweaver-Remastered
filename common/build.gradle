@@ -93,6 +93,8 @@ registerMainRegression('roadStationBoundsBenchmark',
         'net.shiroha233.roadweaver.worldgen.road.RoadStationBoundsBenchmark')
 registerMainRegression('roadJUnitRegressionSuite',
         'net.shiroha233.roadweaver.RoadJUnitRegressionSuite')
+registerMainRegression('sharedSearchBenchmark',
+        'net.shiroha233.roadweaver.tuning.SharedSearchBenchmark')
 
 // 玩家手绘路线（route editor）的平滑 / 分段硬切 / 撤销栈自测。
 // 不依赖任何 Minecraft 世界，纯数据模型验证，可离线跑。
@@ -189,6 +191,12 @@ tasks.named('bandRouteQualityHarness', JavaExec).configure {
 }
 tasks.named('sharedRouteObjectiveReplay', JavaExec).configure {
     workingDir rootProject.projectDir
+    String rqArgs = (project.findProperty('rqArgs') ?: '').toString().trim()
+    if (!rqArgs.isEmpty()) {
+        args rqArgs.split('\\s+').toList()
+    }
+}
+tasks.named('sharedSearchBenchmark', JavaExec).configure {
     String rqArgs = (project.findProperty('rqArgs') ?: '').toString().trim()
     if (!rqArgs.isEmpty()) {
         args rqArgs.split('\\s+').toList()

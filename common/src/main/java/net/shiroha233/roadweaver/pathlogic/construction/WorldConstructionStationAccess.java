@@ -26,16 +26,27 @@ import java.util.*;
 
 /** 当前仅同步使用，不能把持有的世界引用当作跨tick加载或代次许可。 */
 public record WorldConstructionStationAccess(WorldGenLevel world, ServerLevel server,
-        TunnelBuildSettings tunnelSettings) implements ConstructionStationAccess {
+        TunnelBuildSettings tunnelSettings, ModConfig config) implements ConstructionStationAccess {
     public WorldConstructionStationAccess(WorldGenLevel world, ServerLevel server) {
-        this(world, server, TunnelBuildSettings.from(ConfigService.get()));
+        this(world, server, ConfigService.get().snapshot());
+    }
+
+    public WorldConstructionStationAccess(WorldGenLevel world, ServerLevel server, ModConfig config) {
+        this(world, server, TunnelBuildSettings.from(config), config);
+    }
+
+    public WorldConstructionStationAccess(WorldGenLevel world, ServerLevel server, TunnelBuildSettings tunnelSettings) {
+        this(world, server, tunnelSettings, ConfigService.get().snapshot());
     }
 
     @Override public int seaLevel() { return server.getSeaLevel(); }
     @Override public int height(Heightmap.Types type, int x, int z) { return world.getHeight(type,x,z); }
     @Override public void buoy(BlockPos middle, int sea, RandomSource random, ModConfig cfg) { BuoyBuilder.placeBuoy(world,middle,sea,random,cfg); }
     // 直接把拒建原因交回站点编排。
-    @Override public PlacementResult templateBridge(ChunkPos chunk, RoadData data, Line line, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, int deck, boolean landing) { return BridgeSegmentPlannerNew.processSegment(world,chunk,data,line,seg,middle,prev,deck,landing); }
+    @Override public PlacementResult templateBridge(ChunkPos chunk, RoadData data, Line line,
+            RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, int deck, boolean landing) {
+        return BridgeSegmentPlannerNew.processSegment(world, chunk, data, line, seg, middle, prev, deck, landing, config);
+    }
     @Override public boolean proceduralBridge(RoadData data, RoadSegmentPlacement seg, BlockPos middle, BlockPos prev, BlockPos next, int width, int actual, int index, RandomSource random, ModConfig cfg, List<int[]> ranges, int station, BridgeSegmentPlanner.Context context, Line line) { return BridgeSegmentPlanner.processSegment(world, data, seg, middle, prev, next, width, actual, index, random, cfg, ranges, station, context, line); }
     @Override public void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers, int[] profile, boolean junction, java.util.function.Consumer<net.shiroha233.roadweaver.pathlogic.tunnel.TunnelPlan> consumer) { RoadTunnelBuilder.processSegment(world, new RoadTunnelBuilder.SegmentRequest(data, seg, index, centers, profile, junction, null, tunnelSettings), consumer); }
     @Override public void tunnel(RoadData data, RoadSegmentPlacement seg, int index, List<BlockPos> centers,

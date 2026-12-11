@@ -1,0 +1,15 @@
+// 文件职责：在冻结旧仓的运行类路径后追加新版测量入口，复用旧仓真实寻路器与地形夹具。
+// 先编译新版 testClasses，再在旧仓以 -I 指向本文件并传 sharedBenchmarkClasses。
+gradle.projectsEvaluated {
+    def common = rootProject.project(':common')
+    common.tasks.register('sharedSearchBenchmark', JavaExec) {
+        dependsOn common.tasks.named('testClasses')
+        classpath = common.sourceSets.test.runtimeClasspath + common.files(
+                common.providers.gradleProperty('sharedBenchmarkClasses').get())
+        mainClass = 'net.shiroha233.roadweaver.tuning.SharedSearchBenchmark'
+        def parameters = common.providers.gradleProperty('rqArgs').getOrElse('').trim()
+        if (!parameters.isEmpty()) {
+            args parameters.split('\\s+').toList()
+        }
+    }
+}

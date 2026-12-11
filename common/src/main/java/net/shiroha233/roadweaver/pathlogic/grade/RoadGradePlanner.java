@@ -13,15 +13,11 @@ import java.util.Arrays;
 /** 旧式连续求坡及显式DP模式共用的高程计算入口。 */
 public final class RoadGradePlanner {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    // 配置上限快照已抽成顶层类型
-    // pathlogic/grade/SurfaceGradeLimits.java —— 因为它被 4 个文件引用，其中
-    // TunnelFootprintSampler 与 UnknownEndpointHeightRegistry 都不在旧链路里，
-    // 直接删本类会砸掉两个与旧算法无关的调用方。常量随快照搬走，这里保留同名别名：
-    // 旧算法内部的引用不用改，批 1 删除时也不会影响外部。
+    // 求坡与施工共用 SurfaceGradeLimits 的地表预算，本类保留算法内部使用的常量名。
     static final int MAX_SURFACE_FILL = SurfaceGradeLimits.MAX_SURFACE_FILL;
     static final int MAX_SURFACE_CUT = SurfaceGradeLimits.MAX_SURFACE_CUT;
     static final int TUNNEL_CORE_OVERBURDEN = SurfaceGradeLimits.TUNNEL_CORE_OVERBURDEN;
-    static final int TUNNEL_MOUTH_OVERBURDEN = 2;   // 旧算法专用（隧道口覆土），不随快照搬走
+    static final int TUNNEL_MOUTH_OVERBURDEN = 2;   // 旧式求坡专用的隧道口覆土阈值
     static final int TUNNEL_MIN_RUN = SurfaceGradeLimits.TUNNEL_MIN_RUN;
     /** 普通短地表挖方能承担的山段不改隧道，避免分类与施工挖深口径相冲突。 */
     static final int TUNNEL_SURFACE_CUT_BUDGET = 8;

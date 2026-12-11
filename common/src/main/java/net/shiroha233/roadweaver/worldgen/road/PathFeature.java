@@ -454,8 +454,7 @@ public class PathFeature extends Feature<PathFeatureConfig> {
                 data, roadFingerprint, currentChunk, slice, cfg, bridgeEnabled, roadType, roadWidth, materials, slabMaterials, segments, middlePositions, isBridge, bridgeRanges, skipSegments, spanMasks, useBuoysInstead, useBuoysWhenSkipped, buoyMarkersForBridge, buoyMarkersForSkipped, bridgeSegment, bridgeCtx, buildFrame);
         state.profile(baseYArr);
         var work = new net.shiroha233.roadweaver.pathlogic.construction.ConstructionStationWork(inputs, state,
-                new net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess(world, server,
-                        net.shiroha233.roadweaver.pathlogic.tunnel.TunnelBuildSettings.from(cfg)),
+                new net.shiroha233.roadweaver.pathlogic.construction.WorldConstructionStationAccess(world, server, cfg),
                 i -> processedSegments.add(new ProcessedSegment(slice.source().version(), i)),
                 i -> processedSegments.remove(new ProcessedSegment(slice.source().version(), i)),
                 decorations, random, refusalSink.stations());
