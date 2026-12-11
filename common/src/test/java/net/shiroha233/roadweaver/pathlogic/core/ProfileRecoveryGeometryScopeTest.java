@@ -139,6 +139,61 @@ class ProfileRecoveryGeometryScopeTest {
         assertFalse(budget.take());
     }
 
+    @Test void nestedGeometryScopesReserveOnlyOneSiblingToken() {
+        var budget = new ProfileFootprintHeightRepair.Budget(4);
+        var first = List.of(new BlockPos(0, 80, 0), new BlockPos(1, 80, 0));
+        var second = List.of(new BlockPos(0, 80, 0), new BlockPos(1, 80, 1));
+        var third = List.of(new BlockPos(0, 80, 0), new BlockPos(1, 80, 2));
+
+        budget.preservingGeometryTrials(List.of(first, second, third), () -> {
+            budget.preservingGeometryTrials(List.of(first, second, third), () -> {
+                assertTrue(budget.takeGeometry(first), "内层同组首试从活跃令牌中消费，不重复扣留额度");
+                assertTrue(budget.take());
+                assertFalse(budget.take(), "恢复外层时只保留两个尚未首试的候选");
+                return null;
+            });
+            assertTrue(budget.takeGeometry(second), "内层已消费候选不应从全路去重表中移除");
+            return null;
+        });
+        assertTrue(budget.takeGeometry(third));
+        assertFalse(budget.take());
+    }
+
+    @Test void geometryTokenPaysForItsProfileAndStillAllowsContinuationAndNextCandidate() {
+        var budget = new ProfileFootprintHeightRepair.Budget(6);
+        var first = List.of(new BlockPos(0, 80, 0), new BlockPos(1, 80, 0));
+        var second = List.of(new BlockPos(0, 80, 0), new BlockPos(1, 80, 1));
+        var third = List.of(new BlockPos(0, 80, 0), new BlockPos(1, 80, 2));
+
+        budget.preservingGeometryTrials(List.of(first, second), () -> {
+            assertTrue(budget.takeGeometry(first), "几何候选消费自己的预留额度");
+            budget.preservingGeometryTrials(List.of(second, third), () -> {
+                assertTrue(budget.take(), "已定高候选仍可进行平台续修");
+                assertTrue(budget.takeGeometry(second), "下一条几何候选消费它自己的首试额度");
+                budget.preservingGeometryTrials(List.of(third), () -> {
+                    assertTrue(budget.take(), "下一候选的预留不能阻止当前候选继续求解");
+                    assertTrue(budget.takeGeometry(third), "后续几何仍保留一次首试机会");
+                    return null;
+                });
+                return null;
+            });
+            return null;
+        });
+        assertTrue(budget.take(), "额度总数未扩大，未用额度仍可用于后续局部尝试");
+        assertFalse(budget.take());
+    }
+
+    @Test void cancellingGeometryScopeReleasesItsOwnReservedCandidate() {
+        var budget = new ProfileFootprintHeightRepair.Budget(1);
+        var candidate = List.of(new BlockPos(0, 80, 0), new BlockPos(1, 80, 1));
+        var cancelled = new CancellationException("candidate-scope-cancelled");
+
+        assertSame(cancelled, assertThrows(CancellationException.class, () ->
+                budget.preservingGeometryTrials(List.of(candidate), () -> { throw cancelled; })));
+        assertTrue(budget.takeGeometry(candidate), "取消退出须释放该作用域的候选额度");
+        assertFalse(budget.take());
+    }
+
     @Test void earlyProfileRecoverySharesTheRoadBudgetAndRestoresItsScope() {
         var before = straight();
         var spent = new AtomicInteger();
