@@ -30,10 +30,12 @@ public final class JunctionTrimOps {
         int n = secSegs.size();
 
         boolean[] secondarySpecial = RoadSnapService.junctionBlockedSpanMask(secondary);
-        int[] snapTarget = EndpointConnectOps.markSnapTargets(primary, secondary, secSegs, priSegs, primaryGrid, secondarySpecial);
+        int[] snapTarget = EndpointConnectOps.markSnapTargets(primary, secondary, secSegs, priSegs, primaryGrid);
         List<int[]> runs = RoadSnapService.extractRuns(snapTarget, n);
         List<int[]> junctionRuns = RoadSnapService.extractJunctionRuns(primary, secondary, snapTarget);
         long sharedOwner = secondary.sharedOwnerWith(primary);
+        var endpoints = new EndpointConnectOps.EndpointConnections(
+                primary, primarySpecial, secondary, secondarySpecial, snapTarget, runs);
         List<ConnectionOption> options = new ArrayList<>();
 
         // 0.8.409 禁麻花：两条路方向近平行（危险区）且无法合并成共享走廊时，
@@ -57,21 +59,17 @@ public final class JunctionTrimOps {
             boolean sharedAtEnd = secondary.ownerB2dKey() == sharedOwner
                     && secondary.ownerA2dKey() != sharedOwner;
             if (sharedAtStart || sharedAtEnd) {
-                RoadData sharedEndpointCandidate = EndpointConnectOps.tryConnectEndpoint(
-                        primary, primarySpecial, secondary, secondarySpecial,
-                                snapTarget, runs, sharedAtStart, sharedOwner,
-                                sharedAtStart == (primary.ownerA2dKey() == sharedOwner
-                                        && primary.ownerB2dKey() != sharedOwner));
+                RoadData sharedEndpointCandidate = endpoints.connect(sharedAtStart, sharedOwner,
+                        sharedAtStart == (primary.ownerA2dKey() == sharedOwner
+                                && primary.ownerB2dKey() != sharedOwner));
                 addConnectionOption(options, "shared-endpoint", sharedEndpointCandidate, secondary);
             }
         }
 
         // 次路端点实际贴合任何已完成主路时均可形成T形接驳，不要求两路共有结构所有者。
 
-        RoadData atStart = EndpointConnectOps.tryConnectEndpoint(primary, primarySpecial, secondary, secondarySpecial,
-                snapTarget, runs, true, RoadData.NO_OWNER_2D, null);
-        RoadData atEnd = EndpointConnectOps.tryConnectEndpoint(primary, primarySpecial, secondary, secondarySpecial,
-                snapTarget, runs, false, RoadData.NO_OWNER_2D, null);
+        RoadData atStart = endpoints.connect(true, RoadData.NO_OWNER_2D, null);
+        RoadData atEnd = endpoints.connect(false, RoadData.NO_OWNER_2D, null);
         RoadData overlap = NetworkReuseMerger.tryMergeOverlappingRun(primary, secondary, snapTarget, runs);
         addConnectionOption(options, "spatial-start", atStart, secondary);
         addConnectionOption(options, "spatial-end", atEnd, secondary);

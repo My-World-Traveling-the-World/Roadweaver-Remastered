@@ -537,7 +537,7 @@ public final class Road {
                     road.slabMaterials(), rebuilt, newSpans, newTargetY,
                     road.ownerA2dKey(), road.ownerB2dKey());
             candidate = RoadDataValidator.repairFinalHeightSteps(
-                    RoadDataValidator.normalizeDuplicateJunctions(candidate), level, cache);
+                    candidate, level, cache);
             accepted = RoadDataValidator.validateFinalRoad(candidate).valid()
                     && RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache);
             return accepted ? candidate : road;

@@ -11,18 +11,126 @@ import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
+import net.shiroha233.roadweaver.pathlogic.core.Road;
+import net.shiroha233.roadweaver.pathlogic.core.SavedRoadProfileStages;
+import net.shiroha233.roadweaver.pathlogic.core.TargetYComputation;
+import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class SavedRouteProfileReplayTest {
     @TempDir Path directory;
+
+    @Test
+    void physicalTunnelSelectionKeepsANarrowMountainFromBecomingAnArtificialCutBudgetFailure() throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        Path terrainFile = directory.resolve("mountain.csv");
+        var csv = new StringBuilder("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
+        for (int z = 0; z <= 47; z++) {
+            for (int x = 0; x <= 127; x++) {
+                int height = x >= 40 && x <= 44 ? 110 : 64;
+                csv.append(x).append(',').append(z).append(',').append(height).append(',').append(height)
+                        .append(",false,0,minecraft:plains\n");
+            }
+        }
+        Files.writeString(terrainFile, csv);
+        Path path = directory.resolve("mountain.txt");
+        var text = new StringBuilder();
+        for (int x = 8; x <= 104; x += 4) text.append("0 ").append(x).append(" 24 64\n");
+        Files.writeString(path, text);
+
+        var raw = SharedRouteObjectiveReplay.rawRoad(SharedRouteObjectiveReplay.readPath(path, 0), 5);
+        var terrain = RealTerrain.load(terrainFile.toString());
+        try (var access = new SavedTerrainAccess(terrain);
+             var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            var field = new RealTerrainField(terrain, 1);
+            var config = RoadGenerationConfig.from(ConfigService.get()).snapshot();
+            var streams = StreamsReflowingCompat.openSession(null);
+            var refusal = assertThrows(ProfileConflict.Rejected.class,
+                    () -> TargetYComputation.computeTargetY(access.level, raw.roadSegmentList(), new ArrayList<>(),
+                            access.cache, field, config, streams, null, 2, null, null, null));
+            assertEquals(ProfileConflict.Reason.CUT_BUDGET, refusal.conflict().reason(),
+                    "省略正式选洞回调会把实际洞身误套进地表挖方预算");
+            var owner = new Road(access.level, new StructureConnection(
+                    raw.roadSegmentList().getFirst().middlePos(), raw.roadSegmentList().getLast().middlePos()), null, config);
+            var heights = SavedRoadProfileStages.physicalProfile(owner, raw, access.cache, field, streams);
+            assertEquals(raw.roadSegmentList().size(), heights.size());
+            assertTrue(heights.get(34) < 80, "同输入正式选洞应能保留平缓穿山高程");
+        }
+
+        var prediction = ConfigService.get().structurePrediction();
+        boolean previousAvoidance = prediction.structureAvoidanceEnabled();
+        Path output = directory.resolve("mountain-profile");
+        prediction.setStructureAvoidanceEnabled(true);
+        try {
+            SavedRouteProfileReplay.main(new String[]{terrainFile.toString(), output.toString(),
+                    "--strict-endpoints", "8,64,24", "104,64,24", path.toString()});
+            assertTrue(prediction.structureAvoidanceEnabled(), "成功回放结束恢复调用前已启用的建筑预测");
+        } finally {
+            prediction.setStructureAvoidanceEnabled(previousAvoidance);
+        }
+        var report = report(output);
+        assertEquals("offline-candidate-valid", report.get("result").getAsString(), report.toString());
+        assertTrue(report.get("footprintRecoveryComplete").getAsBoolean());
+        var road = SharedRouteObjectiveReplay.readRoad(output.resolve("mountain.nbt"));
+        assertTrue(road.spans().stream().anyMatch(span -> span.type()
+                == net.shiroha233.roadweaver.core.model.SpanType.TUNNEL), "正式首稿须保留实际山体洞段");
+    }
+
+    @Test
+    void incompleteFootprintRecoveryKeepsTheCandidateAndReportsTheColumnAndStage() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var road = SharedRouteObjectiveReplay.rawRoad(List.of(new BlockPos(8, 64, 8),
+                new BlockPos(32, 64, 8)), 5);
+        var report = new LinkedHashMap<String, Object>();
+        var result = SavedRouteProfileReplay.recoverFootprint(road,
+                () -> { throw new IllegalArgumentException("存档缺少施工或修坡列 42,19"); }, report);
+        assertSame(road, result.road(), "输入不全时保留原候选，不能登记成恢复成功");
+        assertFalse(result.complete());
+        assertEquals("recovery-input-incomplete", result.failureResult());
+        assertEquals("recovery-input-incomplete", report.get("recoveryResult"));
+        assertEquals(false, report.get("footprintRecoveryComplete"));
+        assertEquals("存档缺少施工或修坡列 42,19", report.get("recoveryInputFailure"));
+        assertEquals("production-final-footprint", report.get("recoveryInputStage"));
+
+        var cancelled = new CancellationException("取消当前存档回放");
+        assertSame(cancelled, assertThrows(CancellationException.class,
+                () -> SavedRouteProfileReplay.recoverFootprint(road, () -> { throw cancelled; }, report)));
+    }
+
+    @Test
+    void predictionSwitchIsRestoredWhenLoadingTheRawPathThrows() throws Exception {
+        Path terrain = directory.resolve("exception-terrain.csv");
+        Files.writeString(terrain, "x,z,surfaceY,groundY,isWater,waterDepth,biome\n"
+                + "0,0,64,64,false,0,minecraft:plains\n");
+        var prediction = ConfigService.get().structurePrediction();
+        boolean previousAvoidance = prediction.structureAvoidanceEnabled();
+        prediction.setStructureAvoidanceEnabled(true);
+        try {
+            assertThrows(java.nio.file.NoSuchFileException.class,
+                    () -> SavedRouteProfileReplay.main(new String[]{terrain.toString(),
+                            directory.resolve("exception-profile").toString(), directory.resolve("missing-path.txt").toString()}));
+            assertTrue(prediction.structureAvoidanceEnabled(), "异常出口也必须恢复调用前的建筑预测开关");
+        } finally {
+            prediction.setStructureAvoidanceEnabled(previousAvoidance);
+        }
+    }
 
     @Test
     void strictEndpointModeUsesPreplannedHeightAfterTheUnboundMedianMovesTheEnd() throws Exception {

@@ -28,6 +28,7 @@ import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -182,6 +183,103 @@ class RoadUnitStationsTest {
         assertSpanEndpoints(road, 4, 8);
         var encoded = RoadData.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, road).getOrThrow();
         assertSpanEndpoints(RoadData.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, encoded).getOrThrow(), 4, 8);
+    }
+
+    @Test
+    void normalizedPointJunctionSurvivesRepeatedSameLayerStationsAndCodecReopening() {
+        var shared = new BlockPos(0, 64, 0);
+        var source = stations(List.of(shared, new BlockPos(1, 64, 0), new BlockPos(1, 64, 1),
+                new BlockPos(0, 64, 1), shared));
+        var input = road(source, List.of(new RoadSpan(shared, shared, SpanType.JUNCTION_ANCHOR)), List.of(64, 64, 64, 64, 64));
+        assertEquals(1, input.spans().size());
+        assertEquals(new RoadSpan(shared, shared, SpanType.JUNCTION_ANCHOR), input.spans().getFirst());
+
+        assertSame(input, assertDoesNotThrow(() -> RoadUnitStations.normalize(input)));
+        var encoded = RoadData.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, input).getOrThrow();
+        var reopened = RoadData.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, encoded).getOrThrow();
+        assertSame(reopened, assertDoesNotThrow(() -> RoadUnitStations.normalize(reopened)));
+    }
+
+    @Test
+    void sparsePointJunctionRebindsToItsSharedFinalLayerBeforeCodecReopening() {
+        var source = stations(List.of(new BlockPos(0, 150, 0), new BlockPos(4, 150, 0),
+                new BlockPos(4, 150, 4), new BlockPos(0, 150, 4), new BlockPos(0, 150, 0)));
+        var pointAnchor = source.getLast().middlePos();
+        var input = road(source, List.of(new RoadSpan(pointAnchor, pointAnchor, SpanType.JUNCTION_ANCHOR)),
+                List.of(64, 64, 64, 64, 64));
+
+        var preparation = assertDoesNotThrow(() -> RoadUnitStations.prepare(input));
+        var normalized = preparation.road();
+
+        assertEquals(17, normalized.roadSegmentList().size());
+        var point = new BlockPos(0, 64, 0);
+        assertEquals(new RoadSpan(point, point, SpanType.JUNCTION_ANCHOR), normalized.spans().getFirst());
+        assertEquals(point, normalized.roadSegmentList().getFirst().middlePos());
+        assertEquals(point, normalized.roadSegmentList().getLast().middlePos());
+        for (int i = 0; i < source.size(); i++) {
+            assertSame(preparation.before().roadSegmentList().get(i), normalized.roadSegmentList().get(i * 4));
+            assertEquals(source.get(i).positions(), normalized.roadSegmentList().get(i * 4).positions());
+        }
+        assertUnitSteps(normalized.roadSegmentList());
+        var encoded = RoadData.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, normalized).getOrThrow();
+        var reopened = RoadData.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, encoded).getOrThrow();
+        assertSame(reopened, assertDoesNotThrow(() -> RoadUnitStations.normalize(reopened)));
+    }
+
+    @Test
+    void pointJunctionCannotMergeDifferentFinalLayersInMemoryOrAfterCodecReopening() {
+        var source = stations(List.of(new BlockPos(0, 150, 0), new BlockPos(1, 150, 0), new BlockPos(0, 150, 0)));
+        var point = source.getLast().middlePos();
+        var input = road(source, List.of(new RoadSpan(point, point, SpanType.JUNCTION_ANCHOR)), List.of(64, 72, 80));
+        assertEquals(1, input.spans().size());
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadUnitStations.normalize(input));
+        var encoded = RoadData.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, input).getOrThrow();
+        var reopened = RoadData.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, encoded).getOrThrow();
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadUnitStations.normalize(reopened));
+    }
+
+    @Test
+    void insertedStationAtAnotherLayerCannotJoinTheSharedPointJunction() {
+        var source = stations(List.of(new BlockPos(0, 150, 0), new BlockPos(4, 150, 0),
+                new BlockPos(4, 150, 4), new BlockPos(-4, 150, -4), new BlockPos(-4, 150, 0), new BlockPos(0, 150, 0)));
+        var point = source.getLast().middlePos();
+        var input = road(source, List.of(new RoadSpan(point, point, SpanType.JUNCTION_ANCHOR)), List.of(64, 64, 80, 80, 64, 64));
+        assertEquals(1, input.spans().size());
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadUnitStations.prepare(input),
+                "原站两次经过同为64，插站新增的80路层仍不得共享该点锚");
+    }
+
+    @Test
+    void physicalAndNonPointJunctionSpansStillRejectRepeatedEndpoints() {
+        var source = stations(List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(0, 64, 0)));
+        var point = source.getLast().middlePos();
+        for (var type : SpanType.values()) {
+            if (type == SpanType.JUNCTION_ANCHOR) continue;
+            var input = road(source, List.of(new RoadSpan(point, point, type)), List.of(64, 64, 64));
+            assertThrows(ProfileConflict.Rejected.class, () -> RoadUnitStations.normalize(input), type.name());
+        }
+        var nonPoint = road(source, List.of(new RoadSpan(point, source.get(1).middlePos(), SpanType.JUNCTION_ANCHOR)),
+                List.of(64, 64, 64));
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadUnitStations.normalize(nonPoint));
+    }
+
+    @Test
+    void sharedPointJunctionStillEntersFullFootprintRecovery() {
+        var source = stations(PathPostProcessor.densifyStationGaps(List.of(new BlockPos(0, 64, 0),
+                new BlockPos(4, 64, 0), new BlockPos(4, 64, 4), new BlockPos(0, 64, 4), new BlockPos(0, 64, 0)), 1));
+        var heights = List.of(64, 64, 64, 64, 64, 65, 66, 67, 68, 67, 66, 65, 64, 64, 64, 64, 64);
+        var point = source.getLast().middlePos();
+        var input = road(source, List.of(new RoadSpan(point, point, SpanType.JUNCTION_ANCHOR)), heights);
+        var prepared = assertDoesNotThrow(() -> RoadUnitStations.prepare(input)).road();
+        assertNotNull(RoadDataValidator.findFootprintClash(prepared, List.of(), ignored -> false));
+        var searches = new java.util.concurrent.atomic.AtomicInteger();
+        var failure = assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.repairFinalFootprint(prepared,
+                candidate -> RoadProfileRecovery.Profile.fromRoad(prepared),
+                (line, station, conflict, accept) -> searches.incrementAndGet(), (profile, conflict) -> {}));
+        assertEquals(ProfileConflict.Reason.SLOPE_WINDOW, failure.conflict().reason());
+        assertTrue(searches.get() > 0, "同层单点路口锚必须继续接受完整路幅局部恢复");
+        assertThrows(ProfileConflict.Rejected.class, () -> RoadProfileRecovery.requireFinalFootprint(prepared,
+                (profile, conflict) -> {}));
     }
 
     @Test

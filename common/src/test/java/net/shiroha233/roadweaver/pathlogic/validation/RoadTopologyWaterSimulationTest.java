@@ -19,7 +19,7 @@ public final class RoadTopologyWaterSimulationTest {
     public static void main(String[] args) {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        testCrossJunctionAnchor();
+        testSelfOverlapDoesNotInventJunctionAnchor();
         testShortCrossing();
         testLongBridge();
         testTunnelRoofAtRiverbed();
@@ -28,16 +28,13 @@ public final class RoadTopologyWaterSimulationTest {
         System.out.println("RoadTopologyWaterSimulationTest: PASS");
     }
 
-    private static void testCrossJunctionAnchor() {
+    private static void testSelfOverlapDoesNotInventJunctionAnchor() {
         List<BlockPos> centers = List.of(
                 p(-2, 0), p(-1, 0), p(0, 0), p(1, 0), p(2, 0),
                 p(1, 0), p(0, 0), p(0, -1), p(0, -2));
-        RoadData normalized = RoadDataValidator.normalizeDuplicateJunctions(road(centers, List.of()));
-        require(normalized.spans().stream().anyMatch(s -> s.type() == SpanType.JUNCTION_ANCHOR
-                        && s.start().getX() == 0 && s.start().getZ() == 0),
-                "repeated center station did not become a junction anchor");
-        require(RoadDataValidator.validateFinalRoad(normalized).valid(),
-                "cross-junction topology was rejected after anchor normalization");
+        RoadData repeated = RoadPlanConsistencyService.mergeRecomputedSpans(road(centers, List.of()), List.of());
+        require(repeated.spans().isEmpty(), "本路线重复经过同列不能自动变成外部接驳锚点");
+        require(RoadDataValidator.validateFinalRoad(repeated).valid(), "重复同层站的结构验证不依赖自动点锚");
     }
 
     private static void testShortCrossing() {

@@ -11,6 +11,7 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathfinding.SpanConflictResolver;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.route.PlayerRoute;
 import net.shiroha233.roadweaver.route.RouteKind;
 import net.shiroha233.roadweaver.route.RouteRoadDataPatcher;
@@ -20,6 +21,79 @@ import static org.junit.jupiter.api.Assertions.*;
 class PhysicalSpanContinuityTest {
     private final List<BlockPos> centers = java.util.stream.IntStream.range(0, 10)
             .mapToObj(i -> new BlockPos(i, 64, 0)).toList();
+
+    @org.junit.jupiter.api.BeforeAll
+    static void bootstrap() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+    }
+
+    @Test
+    void sameLayerSelfOverlapStaysValidWithoutManufacturingFixedJunctions() {
+        var points = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0),
+                new BlockPos(1, 64, 0), new BlockPos(2, 64, 0), new BlockPos(3, 64, 0), new BlockPos(4, 64, 0));
+        var input = new RoadData(5, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(points, 5),
+                List.of(), Collections.nCopies(points.size(), 64), 1, 2);
+
+        var merged = RoadPlanConsistencyService.mergeRecomputedSpans(input, List.of());
+
+        assertTrue(merged.spans().isEmpty(), "本路线重复经过同一列不构成外部接驳锁高依据");
+        assertTrue(RoadDataValidator.validateFinalRoad(merged).valid(), "同层重复站的结构验证不依赖自动点锚");
+        var masks = ConstructionSpanMasks.of(merged, 0);
+        for (int i = 0; i < points.size(); i++) assertFalse(masks.fixedGradeAt(i));
+    }
+
+    @Test
+    void stackedSelfPassDoesNotFreezeTheLaterLayerAsAnExternalJunction() {
+        var points = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(1, 64, 1),
+                new BlockPos(0, 65, 1), new BlockPos(0, 65, 0));
+        var input = new RoadData(5, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(points, 5),
+                List.of(), List.of(64, 64, 64, 65, 65), 1, 2);
+
+        var merged = RoadPlanConsistencyService.mergeRecomputedSpans(input, List.of());
+
+        assertTrue(merged.spans().isEmpty(), "重复XZ的另一层也只能来自本轮方案");
+        assertTrue(RoadDataValidator.validateFinalRoad(merged).valid());
+        assertFalse(ConstructionSpanMasks.of(merged, 0).fixedGradeAt(4));
+    }
+
+    @Test
+    void explicitPointJunctionRetainsItsFixedGradeThroughReconciliationAndLegacyCodecLoading() {
+        var anchor = span(4, 4, SpanType.JUNCTION_ANCHOR);
+        var merged = RoadPlanConsistencyService.mergeRecomputedSpans(road(List.of(anchor)), List.of());
+        assertEquals(List.of(anchor), merged.spans());
+        assertTrue(ConstructionSpanMasks.of(merged, 0).fixedGradeAt(4));
+
+        var encoded = RoadData.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, merged).getOrThrow();
+        var reopened = RoadData.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, encoded).getOrThrow();
+        var legacy = RoadDataValidator.normalizeLegacyRoad(reopened);
+
+        assertNotNull(legacy);
+        assertEquals(List.of(anchor), legacy.spans());
+        assertTrue(RoadDataValidator.validateFinalRoad(legacy).valid());
+        var masks = ConstructionSpanMasks.of(legacy, 0);
+        assertTrue(masks.junctionAt(4));
+        assertTrue(masks.fixedGradeAt(4), "旧档显式单点接驳仍须保护既有高度");
+        assertFalse(masks.fixedGradeAt(3));
+        assertFalse(masks.fixedGradeAt(5));
+    }
+
+    @Test
+    void removingInferredJunctionsStillLeavesRealFullWidthConflictsForRecovery() {
+        var points = PathPostProcessor.densifyStationGaps(List.of(new BlockPos(0, 64, 0),
+                new BlockPos(4, 64, 0), new BlockPos(4, 64, 4), new BlockPos(0, 64, 4), new BlockPos(0, 64, 0)), 1);
+        var heights = List.of(64, 64, 64, 64, 64, 65, 66, 67, 68, 67, 66, 65, 64, 64, 64, 64, 64);
+        var input = new RoadData(5, 0, List.of(), List.of(), PathPostProcessor.rasterizeStations(points, 5),
+                List.of(), heights, 1, 2);
+        var clash = RoadDataValidator.findFootprintClash(input, List.of(), ignored -> false);
+        assertNotNull(clash);
+
+        var merged = RoadPlanConsistencyService.mergeRecomputedSpans(input, List.of());
+
+        assertTrue(merged.spans().isEmpty());
+        assertEquals(clash, RoadDataValidator.findFootprintClash(merged, List.of(), ignored -> false),
+                "元数据整理必须保留真实铺面与净空争用见证");
+    }
 
     @Test
     void clippedCulvertRemainderKeepsAValidWaterCrossingStation() {

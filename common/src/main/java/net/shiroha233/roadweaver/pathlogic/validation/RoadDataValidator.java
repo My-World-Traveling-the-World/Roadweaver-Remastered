@@ -1,4 +1,4 @@
-/* 文件职责：校验最终道路的站序、跨度与高程，协调末次接坡和重复路口归一。 */
+/* 文件职责：校验最终道路的站序、跨度与高程，协调末次接坡。 */
 package net.shiroha233.roadweaver.pathlogic.validation;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 
@@ -474,36 +474,6 @@ public final class RoadDataValidator {
             net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats
                     .recordHeightStepRepair(System.nanoTime() - startedAt);
         }
-    }
-
-    /** 共用网络的重复XZ站显式标锚点，使重用与非法重复可区分。 */
-    public static RoadData normalizeDuplicateJunctions(RoadData road) {
-        if (road == null || road.roadSegmentList() == null || road.targetY() == null
-                || road.targetY().size() != road.roadSegmentList().size()) return road;
-        Map<Long, Integer> firstByXz = new HashMap<>();
-        List<RoadSpan> spans = new ArrayList<>(road.spans() == null ? List.of() : road.spans());
-        Set<String> anchors = new HashSet<>();
-        for (RoadSpan span : spans) {
-            if (span != null && span.type() == net.shiroha233.roadweaver.core.model.SpanType.JUNCTION_ANCHOR
-                    && span.start() != null) {
-                anchors.add(CoordKeys.blockXz(span.start()) + ":" + span.start().getY());
-            }
-        }
-        boolean changed = false;
-        for (RoadSegmentPlacement segment : road.roadSegmentList()) {
-            BlockPos center = segment == null ? null : segment.middlePos();
-            if (center == null) continue;
-            long xz = CoordKeys.blockXz(center);
-            if (firstByXz.putIfAbsent(xz, 1) == null) continue;
-            String anchorKey = xz + ":" + center.getY();
-            if (anchors.add(anchorKey)) {
-                spans.add(new RoadSpan(center, center,
-                        net.shiroha233.roadweaver.core.model.SpanType.JUNCTION_ANCHOR));
-                changed = true;
-            }
-        }
-        return changed ? new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
-                road.roadSegmentList(), List.copyOf(spans), road.targetY(), road.ownerA2dKey(), road.ownerB2dKey()) : road;
     }
 
     public record ValidationResult(boolean valid,

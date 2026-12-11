@@ -7,6 +7,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.PriorityQueue;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 差分约束构成无向带权图，长坡边也参与上下界传播，允许合法填方接回固定端点。 */
 public final class ProfileSlopeLimits {
@@ -78,6 +79,7 @@ public final class ProfileSlopeLimits {
 
     /** 各站上界作为多源初值；不能用两趟线性夹逼近似带长坡边的最短路。 */
     public int[] upperEnvelope(int[] upper) {
+        TaskFailures.throwIfInterrupted();
         int[] result = upper.clone();
         var queue = new PriorityQueue<Visit>(Comparator.comparingInt(Visit::height)
                 .thenComparingInt(Visit::station));
@@ -85,6 +87,7 @@ public final class ProfileSlopeLimits {
             if (result[i] != Integer.MAX_VALUE) queue.add(new Visit(i, result[i]));
         }
         while (!queue.isEmpty()) {
+            TaskFailures.throwIfInterrupted();
             var current = queue.remove();
             if (current.height() != result[current.station()]) continue;
             for (var edge : neighbors.get(current.station())) {
@@ -97,7 +100,7 @@ public final class ProfileSlopeLimits {
         return result;
     }
 
-    /** 先传播下界再贴近偏好，固定端点、桥面净空与覆土上下界一起求解。 */
+    /** 共同求解硬界与坡限，投影增加累计起伏时再消除仍可下切或上填的峰谷。 */
     public Optional<int[]> project(int[] preferred, int[] lower, int[] upper) {
         return ProfileFeasibility.project(preferred, lower, upper, this::upperEnvelope);
     }

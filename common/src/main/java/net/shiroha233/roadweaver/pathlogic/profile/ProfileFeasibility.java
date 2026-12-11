@@ -1,7 +1,9 @@
-/* 文件职责：传播一阶、隔站坡限，证明窗口可行后才发布确定性修复剖面。 */
+/* 文件职责：传播坡限与硬高程窗口，消除投影额外引入的峰谷后发布可行剖面。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.util.Optional;
+import java.util.function.UnaryOperator;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 将坡度约束视作带权邻接图，避免固定轮数夹逼停在仍有跳变的结果上。 */
 public final class ProfileFeasibility {
@@ -47,24 +49,91 @@ public final class ProfileFeasibility {
 
     /** 相邻链与长坡图共用上下界投影，传播方式由本次坡限提供。 */
     static Optional<int[]> project(int[] terrain, int[] lower, int[] upper,
-                                   java.util.function.UnaryOperator<int[]> envelope) {
+                                   UnaryOperator<int[]> envelope) {
+        TaskFailures.throwIfInterrupted();
         if (terrain.length != lower.length || terrain.length != upper.length) {
             throw new IllegalArgumentException("站数必须一致");
         }
-        var negated = new int[lower.length];
-        for (int i = 0; i < lower.length; i++) negated[i] = Math.negateExact(lower[i]);
-        var propagated = envelope.apply(negated);
+        int[] floor = negate(envelope.apply(negate(lower)));
         var preferred = new int[terrain.length];
         for (int i = 0; i < preferred.length; i++) {
-            int floor = Math.negateExact(propagated[i]);
-            if (floor > upper[i]) return Optional.empty();
-            preferred[i] = Math.max(floor, Math.min(upper[i], terrain[i]));
+            if (floor[i] > upper[i]) return Optional.empty();
+            preferred[i] = Math.max(floor[i], Math.min(upper[i], terrain[i]));
         }
         var profile = envelope.apply(preferred);
         for (int i = 0; i < profile.length; i++) {
             if (profile[i] < lower[i] || profile[i] > upper[i]) return Optional.empty();
         }
+        profile = removeAddedRelief(terrain, profile, floor, upper, envelope);
+        TaskFailures.throwIfInterrupted();
         return Optional.of(profile);
+    }
+
+    /** 长坡跳边会让最短路包络出现周期峰谷，只在累计起伏超过原偏好时尝试消除。 */
+    private static int[] removeAddedRelief(int[] preferred, int[] profile, int[] floor, int[] upper,
+                                         UnaryOperator<int[]> envelope) {
+        long preferredVariation = variation(preferred);
+        long currentVariation = variation(profile);
+        if (currentVariation <= preferredVariation) return profile;
+        int[] roof = envelope.apply(upper);
+        while (currentVariation > preferredVariation) {
+            TaskFailures.throwIfInterrupted();
+            int[] cutSeeds = flattenPlateaus(profile, floor, false);
+            int[] cut = cutSeeds == profile ? profile : envelope.apply(cutSeeds);
+            int[] fillSeeds = flattenPlateaus(profile, roof, true);
+            int[] fill = fillSeeds == profile ? profile : negate(envelope.apply(negate(fillSeeds)));
+            long cutVariation = variation(cut), fillVariation = variation(fill);
+            // 只接受严格降低的整数起伏，原硬界导致无法改善时立即停止。
+            if (Math.min(cutVariation, fillVariation) >= currentVariation) break;
+            boolean chooseCut = cutVariation < fillVariation || cutVariation == fillVariation
+                    && preferenceDistance(cut, preferred) <= preferenceDistance(fill, preferred);
+            profile = chooseCut ? cut : fill;
+            currentVariation = Math.min(cutVariation, fillVariation);
+        }
+        return profile;
+    }
+
+    /** 仅把内部峰顶下切或谷底上填到邻侧高度，随后仍沿原约束图传播。 */
+    private static int[] flattenPlateaus(int[] profile, int[] bound, boolean fillValleys) {
+        int[] result = profile;
+        for (int start = 0; start < profile.length;) {
+            int end = start + 1;
+            while (end < profile.length && profile[end] == profile[start]) end++;
+            if (start > 0 && end < profile.length) {
+                int target = fillValleys ? Math.min(profile[start - 1], profile[end])
+                        : Math.max(profile[start - 1], profile[end]);
+                boolean extremum = fillValleys ? target > profile[start] : target < profile[start];
+                if (extremum) {
+                    for (int i = start; i < end; i++) {
+                        int height = fillValleys ? Math.min(target, bound[i]) : Math.max(target, bound[i]);
+                        if (height == profile[i]) continue;
+                        if (result == profile) result = profile.clone();
+                        result[i] = height;
+                    }
+                }
+            }
+            start = end;
+        }
+        // 可行上下包络也是约束图的不动点，限制种子在其间可保留原硬界与固定高程。
+        return result;
+    }
+
+    private static long variation(int[] profile) {
+        long result = 0;
+        for (int i = 1; i < profile.length; i++) result += Math.abs((long) profile[i] - profile[i - 1]);
+        return result;
+    }
+
+    private static long preferenceDistance(int[] profile, int[] preferred) {
+        long result = 0;
+        for (int i = 0; i < profile.length; i++) result += Math.abs((long) profile[i] - preferred[i]);
+        return result;
+    }
+
+    private static int[] negate(int[] values) {
+        int[] result = new int[values.length];
+        for (int i = 0; i < values.length; i++) result[i] = Math.negateExact(values[i]);
+        return result;
     }
 
     /** 高度加坡限用饱和加法，避免极端输入整数溢出变成深坑。 */

@@ -26,31 +26,8 @@ import net.shiroha233.roadweaver.pipeline.ab.RouteSolver;
 import net.shiroha233.roadweaver.topology.RoadNode;
 
 /**
- * {@link Pathfinder} 的唯一生产实现，由 {@code PathfinderFactory} 创建。
- * <p>将 {@link PathTerrainField} 与避让快照适配为 {@link FinslerMetric}，
- * 再委托 {@link BandRouteSolver} 求解中心线。</p>
- *
- * <h2>三个必须说清的实现决定</h2>
- * <ol>
- *   <li><b>用 {@link PathTerrainField} 而不是 {@code AccurateHeightSampler}。</b>
- *       旧链已经把地形预热成量化场了（带缓存、带水体标记），重建一套采样会
- *       把预热成本再付一次，而且两边看到的地形可能不一致。</li>
- *   <li><b>步长取 {@code effectivePathGridStep()}。</b>这不是新引入的妥协 ——
- *       旧 A* 本来就是 8 格粗网格。区别只在于：以前步长既是搜索粒度又是几何粒度，
- *       现在它<b>只是搜索粒度</b>，几何由弹性带在方块坐标系里做。</li>
- *   <li><b>建筑避让判据照旧走 {@code StructureAvoidanceService}。</b>
- *       调用方（旧链）已经在 {@code activatePlanningSnapshot} 作用域内，
- *       本类直接复用那个 ThreadLocal 快照 —— <b>判据一字不改</b>。</li>
- * </ol>
- *
- * <h2>后续处理</h2>
- * <ul>
- *   <li>纵断面由后续高度求解阶段处理。</li>
- *   <li>桥隧角色由 {@code PathSpanExtractor} 和道路定稿阶段处理。</li>
- * </ul>
- *
- * @see net.shiroha233.roadweaver.metric.FinslerMetric
- * @see net.shiroha233.roadweaver.pipeline.ab.SolverMode
+ * 将预热地形、建筑快照、改道禁行和树木预留接入单路 BAND 求解。
+ * 粗网格决定搜索分辨率，连续中心线由 {@link BandRouteSolver} 处理，纵断面与桥隧角色随后定稿。
  */
 public final class BandPathfinder implements Pathfinder {
 
@@ -86,13 +63,7 @@ public final class BandPathfinder implements Pathfinder {
     /** 边级采样的结果位：中间点踩到真实建筑占用（不受模式门控）。 */
     private static final int EDGE_SOFT = 2;
 
-    /**
-     * 边级采样的判定端口。
-     *
-     * <p>抽成接口是为了让「一条 step 长的边上到底采了哪几个点」这件事
-     * 可以脱离 {@code PlanningSnapshot} 单独验证 —— 那套快照要解析结构，
-     * 在单测里搭不起来，而采样几何本身才是修复的核心。</p>
-     */
+    /** 边内采样共用的硬禁行与建筑占用判据，测试可单独注入几何。 */
     interface EdgeProbe {
         /** 该点是否命中硬障碍（受 BuildingObstacleMode 门控）。 */
         boolean hard(int x, int y, int z);
@@ -104,9 +75,7 @@ public final class BandPathfinder implements Pathfinder {
     /**
      * 沿一条网格边采 3 个中间点（1/4、1/2、3/4），返回命中的障碍类型位。
      *
-     * <p>2026-11-14：格点采样会漏掉「宽度小于 step − 2·clearance、
-     * 整体夹在两个格点之间」的建筑。相邻采样间隔 step/4 = 2 格（step=8），
-     * 因此任何 ≥2 格宽的结构都必然被采到。</p>
+     * <p>中间采样间隔为步长的四分之一，补查落在两个格点之间的建筑占用。</p>
      */
     static int sampleEdge(int ax, int ay, int az, int bx, int by, int bz, EdgeProbe probe) {
         int hits = 0;
@@ -188,6 +157,8 @@ public final class BandPathfinder implements Pathfinder {
         var trees = treeMasks.snapshot(level, minX, minZ, maxX, maxZ,
                 Math.max(clearance, (int) Math.ceil(width / 2.0)));
         var waterCost = WaterCost.from(config);
+        var search = new Search(start, end, terrain, config,
+                new Grid(minX, minZ, columns, rows, step), clearance, trees, waterCost);
 
         // 精采、隧道提示或共桥优惠会改求解输入；只复用开局重复调用的原始粗求解。
         var reuse = InitialBandSolveReuse.current();
@@ -196,168 +167,179 @@ public final class BandPathfinder implements Pathfinder {
                     new InitialBandSolveReuse.Parameters(width, clearance, step, paddingX, paddingZ, waterCost.wet(), waterCost.dry(),
                             config.finslerGradeWeight(), config.finslerObstacleWeight(), config.elasticBandStiffness()),
                     routingSnapshot.get(), trees,
-                    () -> solve(start, end, terrain, config, step, minX, minZ, columns, rows, clearance,
-                            trees, waterCost));
+                    search::solve);
         }
-        return solve(start, end, terrain, config, step, minX, minZ, columns, rows, clearance,
-                trees, waterCost);
+        return search.solve();
     }
 
-    private static PathResult solve(BlockPos start, BlockPos end, PathTerrainField terrain, PathfindingCostConfig config,
-                                    int step, int minX, int minZ, int columns, int rows, int clearance,
-                                    HugeTreeReservation.PlanningMask trees, WaterCost waterCost) {
-        // 求解继续读取同一任务快照；优惠、禁令与树掩码只影响本次调用。
-        var ban = config.corridorBan();
-        var attract = config.corridorAttract();
-        boolean hasBan = ban != null && !ban.isEmpty();
-        boolean hasAttract = attract != null && !attract.isEmpty();
-        boolean hasTrees = !trees.isEmpty();
-        // ① 采地形（越界列用 0，并被下面标成不可通行）
-        int[] heights = new int[columns * rows];
-        boolean[] outOfTerrain = new boolean[columns * rows];
-        // 沿用当前粗/精地形标记；关权重时不分配数组、不查水域。
-        boolean[] wet = waterCost.active() ? new boolean[heights.length] : null;
-        for (int iz = 0; iz < rows; iz++) {
-            net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
-            for (int ix = 0; ix < columns; ix++) {
-                int x = minX + ix * step;
-                int z = minZ + iz * step;
-                int index = ix + iz * columns;
-                if (terrain.contains(x, z)) {
-                    heights[index] = terrain.height(x, z);
-                    if (wet != null) wet[index] = terrain.isRoutingWater(x, z);
-                } else {
-                    outOfTerrain[index] = true;
+    /** 同次求解的网格原点、维度与采样步长。 */
+    private record Grid(int minX, int minZ, int columns, int rows, int step) {}
+
+    /** 同一份列高及标记传入障碍补样和度量，避免阶段之间重复采地形。 */
+    private record TerrainSamples(int[] heights, boolean[] outOfTerrain, boolean[] wet) {}
+
+    /** 一次实际搜索承担采样、约束组装及结果转换，复用命中时不会执行这些阶段。 */
+    private record Search(BlockPos start, BlockPos end, PathTerrainField terrain, PathfindingCostConfig config,
+                          Grid grid, int clearance, HugeTreeReservation.PlanningMask trees, WaterCost waterCost) {
+        private PathResult solve() {
+            int minX = grid.minX();
+            int minZ = grid.minZ();
+            int step = grid.step();
+            int columns = grid.columns();
+            int rows = grid.rows();
+            // 求解继续读取同一任务快照；优惠、禁令与树掩码只影响本次调用。
+            var ban = config.corridorBan();
+            var attract = config.corridorAttract();
+            boolean hasBan = ban != null && !ban.isEmpty();
+            boolean hasAttract = attract != null && !attract.isEmpty();
+            boolean hasTrees = !trees.isEmpty();
+            var samples = sampleTerrain();
+            int[] heights = samples.heights();
+            boolean[] outOfTerrain = samples.outOfTerrain();
+            boolean[] wet = samples.wet();
+            StridedTerrainField terrainField = StridedTerrainField.of(
+                    minX, minZ, columns, rows, step, heights);
+
+            // 建筑硬禁行服从降级模式，软势始终读取真实占用。树木与改道禁行保持硬约束。
+            boolean[] blocked = new boolean[columns * rows];
+            boolean[] penalized = new boolean[columns * rows];
+            for (int iz = 0; iz < rows; iz++) {
+                net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
+                for (int ix = 0; ix < columns; ix++) {
+                    int index = ix + iz * columns;
+                    if (outOfTerrain[index]) continue;
+                    int x = minX + ix * step;
+                    int z = minZ + iz * step;
+                    int y = heights[index];
+                    BlockPos pos = new BlockPos(x, y, z);
+                    boolean hard = ObstacleJudge.blocksPlanningObstacle(pos, clearance);
+                    // 改道禁行与建筑硬转软无关；只将建筑放进软势，避免把禁行带再膨胀一层。
+                    // 巨树是硬禁列，不受建筑 PENALTY 模式的降级影响。
+                    blocked[index] = hard || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z));
+                    penalized[index] = hard || shouldAvoidPlanning(pos, clearance);
                 }
             }
-        }
-        StridedTerrainField terrainField = StridedTerrainField.of(
-                minX, minZ, columns, rows, step, heights);
 
-        // ② 采避让（判据一字不改；调用方已在 PlanningScope 内）
-        //
-        // 原始寻路接口可能仅传中心线宽度，建筑查询使用规划路幅半径。
-        boolean[] blocked = new boolean[columns * rows];
-        // 2026-11-14 修复（审计缺陷 A）：硬掩码与软掩码必须分开。
-        //   硬掩码 blocked：走 blocksPlanningObstacle，受 BuildingObstacleMode 门控 ——
-        //     HARD 模式硬禁穿建筑；PENALTY 模式不硬禁（这是「搜索失败自动降级」的语义）。
-        //   软掩码 penalized：走 shouldAvoidPlanning，**不受模式门控** ——
-        //     它只查真实快照，任何模式下都返回真实的建筑占用。
-        // 旧实现里软势从 blocked 派生，PENALTY 下 blocked 全 false ⇒ 软势也恒 0，
-        // 降级重搜等于在完全无障碍的地图上找路（直接穿村穿楼）。
-        // 现在 PENALTY 下降级重搜仍能感知建筑：不硬禁，但软势非零、尽量绕开。
-        boolean[] penalized = new boolean[columns * rows];
-        for (int iz = 0; iz < rows; iz++) {
-            net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
-            for (int ix = 0; ix < columns; ix++) {
-                int index = ix + iz * columns;
-                if (outOfTerrain[index]) continue;
-                int x = minX + ix * step;
-                int z = minZ + iz * step;
-                int y = heights[index];
-                BlockPos pos = new BlockPos(x, y, z);
-                boolean hard = ObstacleJudge.blocksPlanningObstacle(pos, clearance);
-                // 改道禁行与建筑硬转软无关；只将建筑放进软势，避免把禁行带再膨胀一层。
-                // 巨树是硬禁列，不受建筑 PENALTY 模式的降级影响。
-                blocked[index] = hard || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z));
-                penalized[index] = hard || shouldAvoidPlanning(pos, clearance);
+            // 边上的软障碍形成邻接势，硬障碍由移动边判断，保留格点的其他出口。
+            EdgeProbe probe = avoidanceProbe(clearance);
+            markEdgePenalties(samples, penalized, probe);
+
+            ObstacleField obstacles = new StridedObstacleField(
+                    minX, minZ, columns, rows, step, blocked, penalized, outOfTerrain);
+
+            // 树列可能恰好在两个粗格之间；让 FMM、回溯和弹性带共用精确跨边约束。
+            FinslerMetric.EdgeBlock edgeBlock = (x0, z0, x1, z1) -> {
+                if (hasBan && ban.intersectsSegment(x0, z0, x1, z1)) return true;
+                if (hasTrees && trees.intersects(x0, z0, x1, z1)) return true;
+                if (x0 < terrainField.minX() || x0 > terrainField.maxX()
+                        || x1 < terrainField.minX() || x1 > terrainField.maxX()
+                        || z0 < terrainField.minZ() || z0 > terrainField.maxZ()
+                        || z1 < terrainField.minZ() || z1 > terrainField.maxZ()) return true;
+                return (sampleEdge(x0, terrainField.height(x0, z0), z0,
+                        x1, terrainField.height(x1, z1), z1, probe) & EDGE_HARD) != 0;
+            };
+            FinslerMetric.CostScale costScale = hasAttract ? attract::factorAt : null;
+            if (wet != null) {
+                // 共享桥位优惠仍生效，水域价只改变过水与陆地的相对吸引力。
+                costScale = (x, z) -> waterCost.scale(wet[terrainField.indexAt(x, z)])
+                        * (hasAttract ? attract.factorAt(x, z) : 1.0);
             }
+            FinslerMetric metric = ConfiguredRouteSolvers.metric(
+                    config, terrainField, obstacles, costScale, edgeBlock);
+
+            // 生产与离线对照共用同一单路求解器。
+            BandRouteSolver routeSolver = new BandRouteSolver(metric, ConfiguredRouteSolvers.smoother(config));
+            RouteSolver.RouteSolution solution = routeSolver.solve(
+                    new RoadNode("start", start.getX(), start.getZ()),
+                    new RoadNode("end", end.getX(), end.getZ()),
+                    // 端点短边按真实坐标复查，边约束同时包含建筑、禁行带与树掩码。
+                    (x, z) -> !terrain.contains(x, z) || probe.hard(x, terrain.height(x, z), z)
+                            || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z)));
+            if (!solution.reachable()) {
+                return PathResult.failure();
+            }
+
+            // 接入真实端点的短边已随曲线验证；本层只恢复地形高度，不修改坐标。
+            List<BlockPos> path = new ArrayList<>(solution.points().size());
+            for (int[] point : solution.points()) {
+                path.add(new BlockPos(point[0], terrain.height(point[0], point[1]), point[1]));
+            }
+            return PathResult.raw(path);
         }
 
-        // 边上的软障碍形成邻接势，硬障碍由移动边判断，保留格点的其他出口。
-        EdgeProbe probe = avoidanceProbe(clearance);
-        for (int iz = 0; iz < rows; iz++) {
-            net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
-            for (int ix = 0; ix < columns; ix++) {
-                int index = ix + iz * columns;
-                if (outOfTerrain[index]) continue;
-                int x = minX + ix * step;
-                int z = minZ + iz * step;
-                int y = heights[index];
-                // +x 边
-                if (ix + 1 < columns && !outOfTerrain[index + 1]) {
-                    int nx = x + step;
-                    int nz = z;
-                    int ny = heights[index + 1];
-                    int hits = sampleEdge(x, y, z, nx, ny, nz, probe);
-                    if ((hits & EDGE_HARD) != 0) {
-                        penalized[index] = true;
-                        penalized[index + 1] = true;
-                    } else if ((hits & EDGE_SOFT) != 0) {
-                        penalized[index] = true;
-                        penalized[index + 1] = true;
+        /** 按网格顺序一次采集列高、越界与水域，取消在每行边界传播。 */
+        private TerrainSamples sampleTerrain() {
+            int columns = grid.columns();
+            int rows = grid.rows();
+            int step = grid.step();
+            int minX = grid.minX();
+            int minZ = grid.minZ();
+            int[] heights = new int[columns * rows];
+            boolean[] outOfTerrain = new boolean[columns * rows];
+            // 沿用当前粗/精地形标记；关权重时不分配数组、不查水域。
+            boolean[] wet = waterCost.active() ? new boolean[heights.length] : null;
+            for (int iz = 0; iz < rows; iz++) {
+                net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
+                for (int ix = 0; ix < columns; ix++) {
+                    int x = minX + ix * step;
+                    int z = minZ + iz * step;
+                    int index = ix + iz * columns;
+                    if (terrain.contains(x, z)) {
+                        heights[index] = terrain.height(x, z);
+                        if (wet != null) wet[index] = terrain.isRoutingWater(x, z);
+                    } else {
+                        outOfTerrain[index] = true;
                     }
                 }
-                // +z 边
-                if (iz + 1 < rows) {
-                    int nIndex = index + columns;
-                    if (!outOfTerrain[nIndex]) {
-                        int nx = x;
-                        int nz = z + step;
-                        int ny = heights[nIndex];
+            }
+            return new TerrainSamples(heights, outOfTerrain, wet);
+        }
+
+        /** 正向正交边只为邻接软势补样，硬禁行仍由实际移动边独立判断。 */
+        private void markEdgePenalties(TerrainSamples samples, boolean[] penalized, EdgeProbe probe) {
+            int columns = grid.columns();
+            int rows = grid.rows();
+            int step = grid.step();
+            int minX = grid.minX();
+            int minZ = grid.minZ();
+            int[] heights = samples.heights();
+            boolean[] outOfTerrain = samples.outOfTerrain();
+            for (int iz = 0; iz < rows; iz++) {
+                net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
+                for (int ix = 0; ix < columns; ix++) {
+                    int index = ix + iz * columns;
+                    if (outOfTerrain[index]) continue;
+                    int x = minX + ix * step;
+                    int z = minZ + iz * step;
+                    int y = heights[index];
+                    // +x 边
+                    if (ix + 1 < columns && !outOfTerrain[index + 1]) {
+                        int nx = x + step;
+                        int nz = z;
+                        int ny = heights[index + 1];
                         int hits = sampleEdge(x, y, z, nx, ny, nz, probe);
-                        if ((hits & EDGE_HARD) != 0) {
+                        if ((hits & (EDGE_HARD | EDGE_SOFT)) != 0) {
                             penalized[index] = true;
-                            penalized[nIndex] = true;
-                        } else if ((hits & EDGE_SOFT) != 0) {
-                            penalized[index] = true;
-                            penalized[nIndex] = true;
+                            penalized[index + 1] = true;
+                        }
+                    }
+                    // +z 边
+                    if (iz + 1 < rows) {
+                        int nIndex = index + columns;
+                        if (!outOfTerrain[nIndex]) {
+                            int nx = x;
+                            int nz = z + step;
+                            int ny = heights[nIndex];
+                            int hits = sampleEdge(x, y, z, nx, ny, nz, probe);
+                            if ((hits & (EDGE_HARD | EDGE_SOFT)) != 0) {
+                                penalized[index] = true;
+                                penalized[nIndex] = true;
+                            }
                         }
                     }
                 }
             }
         }
-
-        ObstacleField obstacles = new StridedObstacleField(
-                minX, minZ, columns, rows, step, blocked, penalized, outOfTerrain);
-
-        // ③ 新内核：度量 → 场求解 → 回溯 → 曲率平滑
-        // 树列可能恰好在两个粗格之间；让 FMM、回溯和弹性带共用精确跨边约束。
-        FinslerMetric.EdgeBlock edgeBlock = (x0, z0, x1, z1) -> {
-            if (hasBan && ban.intersectsSegment(x0, z0, x1, z1)) return true;
-            if (hasTrees && trees.intersects(x0, z0, x1, z1)) return true;
-            if (x0 < terrainField.minX() || x0 > terrainField.maxX()
-                    || x1 < terrainField.minX() || x1 > terrainField.maxX()
-                    || z0 < terrainField.minZ() || z0 > terrainField.maxZ()
-                    || z1 < terrainField.minZ() || z1 > terrainField.maxZ()) return true;
-            return (sampleEdge(x0, terrainField.height(x0, z0), z0,
-                    x1, terrainField.height(x1, z1), z1, probe) & EDGE_HARD) != 0;
-        };
-        FinslerMetric.CostScale costScale = hasAttract ? attract::factorAt : null;
-        if (wet != null) {
-            // 共享桥位优惠仍生效，水域价只改变过水与陆地的相对吸引力。
-            costScale = (x, z) -> waterCost.scale(wet[terrainField.indexAt(x, z)])
-                    * (hasAttract ? attract.factorAt(x, z) : 1.0);
-        }
-        FinslerMetric metric = ConfiguredRouteSolvers.metric(
-                config, terrainField, obstacles, costScale, edgeBlock);
-
-        // 委托给 BandRouteSolver —— 它是「单条路线」的唯一实现。
-        //
-        // 这里原本自己写了一遍「场求解 → 回溯 → 弹性带平滑」，
-        // 与 BandRouteSolver.solve 是两份独立实现。危险在于它们服务于不同目的：
-        //   · 本类（生产路径）决定真机上的路画成什么样；
-        //   · BandRouteSolver（AB 对比）决定「新链比旧链好还是差」的结论。
-        // 两份实现一旦漂移，AB 就会对着一个真实生产里并不存在的算法做评价 ——
-        // 改了一边忘了另一边，报告仍然『绿』，但结论已经与真机无关。
-        // 用同一个类，这个隐患从根上没有了。
-        BandRouteSolver routeSolver = new BandRouteSolver(metric, ConfiguredRouteSolvers.smoother(config));
-        RouteSolver.RouteSolution solution = routeSolver.solve(
-                new RoadNode("start", start.getX(), start.getZ()),
-                new RoadNode("end", end.getX(), end.getZ()),
-                // 端点短边按真实坐标复查，边约束同时包含建筑、禁行带与树掩码。
-                (x, z) -> !terrain.contains(x, z) || probe.hard(x, terrain.height(x, z), z)
-                        || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z)));
-        if (!solution.reachable()) {
-            return PathResult.failure();
-        }
-
-        // 接入真实端点的短边已随曲线验证；本层只恢复地形高度，不修改坐标。
-        List<BlockPos> path = new ArrayList<>(solution.points().size());
-        for (int[] point : solution.points()) {
-            path.add(new BlockPos(point[0], terrain.height(point[0], point[1]), point[1]));
-        }
-        return PathResult.raw(path);
     }
 
     private record WaterCost(double wet, double dry) {
@@ -384,9 +366,7 @@ public final class BandPathfinder implements Pathfinder {
      * <p>{@code ObstaclePotential} 只认 1:1 网格，所以这里先按<b>网格坐标</b>
      * 建势场，再把方块坐标吸附进来 —— 与 {@link StridedTerrainField} 的吸附口径一致。</p>
      *
-     * <p><b>2026-11-14（审计缺陷 A）</b>：软势从 {@code penalized}（真实障碍判定，
-     * 不受模式门控）派生，而不是从 {@code blocked}（受 BuildingObstacleMode 门控）
-     * 派生 —— 否则 PENALTY 降级重搜时软势恒 0，等于放弃避障。</p>
+     * <p>软势读取真实建筑占用，硬禁行同时服从模式、改道和树木预留。</p>
      */
     private record StridedObstacleField(int minX, int minZ, int columns, int rows, int step,
                                         boolean[] blocked, boolean[] penalized,

@@ -298,4 +298,136 @@ class ProfileFeasibilityTest {
         int[] source = {0, 10, 20};
         assertArrayEquals(source, new ProfileSlopeLimits(new int[]{0, 14, 14}, window).upperEnvelope(source));
     }
+
+    @Test void projectionDoesNotRepeatTheRiseRequiredByOneLockedPeak() {
+        for (int base : new int[]{-20, 0, 64}) {
+            int[] preferred = new int[29], lower = new int[29], upper = new int[29];
+            java.util.Arrays.fill(preferred, base);
+            java.util.Arrays.fill(lower, base);
+            java.util.Arrays.fill(upper, base + 2);
+            upper[0] = upper[28] = base;
+            lower[14] = base + 2;
+            var limits = unitLimits(preferred.length, null, null);
+            var result = limits.project(preferred, lower, upper).orElseThrow();
+            assertEquals(4, variation(result), "一个两格高点只需一次上坡和一次下坡");
+            assertEquals(base, result[0]);
+            assertEquals(base + 2, result[14]);
+            assertEquals(base, result[28]);
+            assertHardLimits(result, lower, upper, limits);
+        }
+    }
+
+    @Test void projectionDoesNotRepeatTheDescentRequiredByOneLockedValley() {
+        int[] preferred = new int[29], lower = new int[29], upper = new int[29];
+        java.util.Arrays.fill(lower, -2);
+        lower[0] = lower[28] = 0;
+        upper[14] = -2;
+        var limits = unitLimits(preferred.length, null, null);
+        var result = limits.project(preferred, lower, upper).orElseThrow();
+        assertEquals(4, variation(result), "一个两格低点只需一次下坡和一次上坡");
+        assertEquals(0, result[0]);
+        assertEquals(-2, result[14]);
+        assertEquals(0, result[28]);
+        assertHardLimits(result, lower, upper, limits);
+    }
+
+    @Test void reliefKeepsAnAlreadyFeasiblePreferredProfileExactly() {
+        int[] preferred = new int[81], lower = new int[81], upper = new int[81];
+        for (int i = 0; i < preferred.length; i++) {
+            preferred[i] = 64 + Math.min(i, 80 - i) / 8;
+            lower[i] = 60;
+            upper[i] = 74;
+        }
+        lower[0] = upper[0] = preferred[0];
+        lower[80] = upper[80] = preferred[80];
+        var result = unitLimits(preferred.length, null, null).project(preferred, lower, upper).orElseThrow();
+        assertArrayEquals(preferred, result, "原偏好合规时保留坡道与峰谷的位置");
+    }
+
+    @Test void reliefRetainsEndpointsBridgeFloorTunnelCoverAndSeabedCeiling() {
+        int[] preferred = new int[85], lower = new int[85], upper = new int[85], floor = new int[85];
+        java.util.Arrays.fill(preferred, 64);
+        java.util.Arrays.fill(lower, 64);
+        java.util.Arrays.fill(upper, 70);
+        java.util.Arrays.fill(floor, Integer.MIN_VALUE);
+        lower[0] = upper[0] = lower[84] = upper[84] = 64;
+        var crossing = new boolean[85];
+        java.util.Arrays.fill(crossing, 40, 45, true);
+        lower[42] = 69;
+        upper[14] = 65;
+        floor[64] = lower[64] = 65;
+        upper[64] = 65;
+        var limits = unitLimits(preferred.length, crossing, floor);
+        var result = limits.project(preferred, lower, upper).orElseThrow();
+        assertEquals(10, variation(result), "桥面所需五格爬升只往返一次");
+        assertEquals(64, result[0]);
+        assertEquals(64, result[84]);
+        assertEquals(69, result[42]);
+        assertEquals(65, result[64]);
+        assertHardLimits(result, lower, upper, limits);
+    }
+
+    @Test void interruptedReliefStopsWithoutClearingTheCancellationFlag() {
+        int[] preferred = new int[29], lower = new int[29], upper = new int[29];
+        java.util.Arrays.fill(upper, 2);
+        upper[0] = upper[28] = 0;
+        lower[14] = 2;
+        var limits = unitLimits(preferred.length, null, null);
+        int[] calls = {0};
+        try {
+            assertThrows(java.util.concurrent.CancellationException.class, () -> ProfileFeasibility.project(
+                    preferred, lower, upper, values -> {
+                        int[] result = limits.upperEnvelope(values);
+                        if (++calls[0] == 3) Thread.currentThread().interrupt();
+                        return result;
+                    }));
+            assertTrue(Thread.currentThread().isInterrupted(), "取消标记应交回外层任务处理");
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test void reliefKeepsRandomHardWindowsFeasibleDeterministicAndUnmodified() {
+        var random = new Random(20261211);
+        for (int trial = 0; trial < 120; trial++) {
+            int n = 29 + random.nextInt(120);
+            int[] preferred = new int[n], lower = new int[n], upper = new int[n];
+            for (int i = 0; i < n; i++) {
+                int feasible = 64 + Math.min(i, n - i - 1) / 10;
+                preferred[i] = 64;
+                lower[i] = feasible - random.nextInt(4);
+                upper[i] = feasible + random.nextInt(4);
+            }
+            lower[0] = upper[0] = lower[n - 1] = upper[n - 1] = 64;
+            var limits = unitLimits(n, null, null);
+            int[] originalPreferred = preferred.clone(), originalLower = lower.clone(), originalUpper = upper.clone();
+            var result = limits.project(preferred, lower, upper).orElseThrow();
+            assertHardLimits(result, lower, upper, limits);
+            assertArrayEquals(result, limits.project(preferred, lower, upper).orElseThrow());
+            assertArrayEquals(originalPreferred, preferred);
+            assertArrayEquals(originalLower, lower);
+            assertArrayEquals(originalUpper, upper);
+        }
+    }
+
+    private static ProfileSlopeLimits unitLimits(int size, boolean[] crossing, int[] floor) {
+        var centers = java.util.stream.IntStream.range(0, size)
+                .mapToObj(i -> new net.minecraft.core.BlockPos(i, 64, 0)).toList();
+        var window = ProfileGradeWindow.from(centers, crossing, floor,
+                net.shiroha233.roadweaver.core.constants.GradeCap.Mode.LOOSE);
+        return new ProfileSlopeLimits(size, 1, 1, null, window);
+    }
+
+    private static void assertHardLimits(int[] profile, int[] lower, int[] upper, ProfileSlopeLimits limits) {
+        assertArrayEquals(profile, limits.upperEnvelope(profile), "全部原坡限边仍需成立");
+        for (int i = 0; i < profile.length; i++) {
+            assertTrue(lower[i] <= profile[i] && profile[i] <= upper[i], "硬高程窗口 station=" + i);
+        }
+    }
+
+    private static long variation(int[] profile) {
+        long result = 0;
+        for (int i = 1; i < profile.length; i++) result += Math.abs((long) profile[i] - profile[i - 1]);
+        return result;
+    }
 }

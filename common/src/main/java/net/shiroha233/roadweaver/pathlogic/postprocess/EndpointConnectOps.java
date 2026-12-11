@@ -1,4 +1,4 @@
-/* 文件职责：端点走廊吸收与端点连接 —— 覆盖「副线整条落在主线走廊里」这类情形。 */
+/* 文件职责：组织端点候选搜索、接锚拼接与整段走廊吸收。 */
 package net.shiroha233.roadweaver.pathlogic.postprocess;
 import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService.AnchorPlan;
 import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService.JunctionCandidate;
@@ -17,25 +17,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-// 仍留在其它同包类里的常量、类型与工具。
-
 /**
- * 端点走廊吸收 / 端点连接。
- *
- * <h2>它处理什么</h2>
- * <p>前两类接法都是「副线伸过去接主线」。还有一种情形：<b>副线整条就落在</b>
- * <b>主线已有的走廊里</b> —— 这时不该再铺一条，而该把它「吸收」进主线
- * （{@code tryAbsorbEndpointCorridor}）。</p>
- *
- * <h2>吸收前的三道兼容性检查</h2>
- * <ul>
- *   <li>{@code endpointCorridorBoundaryCompatible} —— 端点边界能否对上；</li>
- *   <li>{@code monotonicTargetRun} —— 目标高度是否单调（中间不能凸起）；</li>
- *   <li>{@code corridorCoverageCompatible} —— 覆盖范围是否真的相容。</li>
- * </ul>
- * <p>三道全过才吸收。任何一道不过就走普通连接 —— <b>宁可多铺一条，也不吸收错</b>，
- * 因为吸收错的后果是两条路被合成一条，玩家看到路「消失」了一段。</p>
- *
+ * 选择端点接点并构造次路接驳候选，复用主路锚段时同步生成借道跨度。
+ * 整段走廊吸收分别核对边界、目标主路站索引的单调性和双路覆盖范围。
+ * 候选使用独立站序与高程序列，接纳及主次路共同提交由路口协调器管理。
  */
 public final class EndpointConnectOps {
     public static RoadData tryAbsorbEndpointCorridor(RoadData primary,
@@ -223,184 +208,195 @@ public final class EndpointConnectOps {
         return spans;
     }
 
-    public static RoadData tryConnectEndpoint(RoadData primary,
-                                               boolean[] primarySpecial,
-                                               RoadData secondary,
-                                               boolean[] secondarySpecial,
-                                               int[] snapTarget,
-                                               List<int[]> runs,
-                                               boolean sharedAtStart,
-                                               long sharedOwner,
-                                               Boolean knownIncreasingTargets) {
-        List<RoadSegmentPlacement> secSegs = secondary.roadSegmentList();
-        List<RoadSegmentPlacement> priSegs = primary.roadSegmentList();
-        int[] endpointRun = selectEndpointRun(runs, secSegs.size(), sharedAtStart);
-        Boolean increasingTargets = knownIncreasingTargets;
-        JunctionCandidate junction = null;
-        if (endpointRun != null) {
-            increasingTargets = increasingTargets != null
-                    ? increasingTargets : EndpointApproachConnector.targetIndicesIncrease(snapTarget, endpointRun);
-            if (increasingTargets != null) {
-                endpointRun = stableEndpointRun(snapTarget, endpointRun, increasingTargets, sharedAtStart);
-                if (endpointRun != null) {
-                    junction = EndpointApproachConnector.findSafeJunction(
-                            primary, primarySpecial, secondary, secondarySpecial,
-                            snapTarget, endpointRun, sharedAtStart);
+    /** 同一对道路共享吸附证据和保留掩码，分别尝试共享端点、起点与终点。 */
+    record EndpointConnections(RoadData primary, boolean[] primarySpecial,
+                               RoadData secondary, boolean[] secondarySpecial,
+                               int[] snapTarget, List<int[]> runs) {
+        /** 先选接点，再在独立序列上拼接锚段和保留次路，几何失败返回空候选。 */
+        RoadData connect(boolean sharedAtStart, long sharedOwner, Boolean knownIncreasingTargets) {
+            EndpointCandidate candidate = findJunction(sharedAtStart, sharedOwner, knownIncreasingTargets);
+            if (candidate == null) return null;
+            JunctionCandidate junction = candidate.junction();
+            boolean increasingTargets = candidate.increasingTargets();
+            boolean heightTransitionJoin = candidate.heightTransitionJoin();
+            List<RoadSegmentPlacement> secSegs = secondary.roadSegmentList();
+            List<RoadSegmentPlacement> priSegs = primary.roadSegmentList();
+
+            JunctionTrimOps.logJunctionConnection(primary, secondary, junction, sharedAtStart);
+
+            boolean tunnelGradeJoin = RoadSnapService.isTunnelJunctionPair(
+                    primary, junction.primaryIndex(), secondary, junction.secondaryIndex());
+            boolean oneSidedTunnelJoin = !tunnelGradeJoin
+                    && RoadSnapService.isTunnelGradeTransitionPair(primary, junction.primaryIndex(), secondary,
+                    junction.secondaryIndex());
+            boolean gradeJoin = tunnelGradeJoin || oneSidedTunnelJoin || heightTransitionJoin;
+            int tunnelGradeLimit = gradeJoin
+                    ? RoadSnapService.tunnelGradeLimit(primary, junction.primaryIndex(), secondary, junction.secondaryIndex())
+                    : RoadSnapService.MAX_TUNNEL_JUNCTION_GRADE_DELTA;
+            int anchorSegmentCount = gradeJoin
+                    ? RoadSnapService.requiredTunnelAnchorSegments(
+                    EndpointApproachConnector.targetAt(primary, junction.primaryIndex()), EndpointApproachConnector.targetAt(secondary, junction.secondaryIndex()))
+                    : RoadSnapService.JUNCTION_ANCHOR_SEGMENTS;
+            AnchorPlan anchor = EndpointApproachConnector.buildAnchorPlan(
+                    priSegs, primary.targetY(), primarySpecial,
+                    junction.primaryIndex(), increasingTargets, sharedAtStart, anchorSegmentCount);
+            if (anchor == null) return null;
+
+            List<RoadSegmentPlacement> connectedSegments = new ArrayList<>();
+            List<Integer> connectedY = new ArrayList<>();
+            int retainedFrom;
+            int retainedTo;
+            int anchorFrom;
+            int anchorTo;
+
+            if (sharedAtStart) {
+                connectedSegments.addAll(anchor.segments());
+                connectedY.addAll(anchor.targetY());
+                retainedFrom = junction.secondaryIndex() + 1;
+                retainedTo = secSegs.size();
+                if (!EndpointApproachConnector.appendApproachConnector(connectedSegments, connectedY,
+                        secondary.width(), secSegs.get(retainedFrom), EndpointApproachConnector.targetAt(secondary, retainedFrom),
+                        gradeJoin,
+                        tunnelGradeLimit)) {
+                    return null;
                 }
-            }
-        }
-        if (junction == null && sharedOwner != RoadData.NO_OWNER_2D) {
-            junction = EndpointApproachConnector.findSharedEndpointApproach(
-                    primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
-            if (junction == null) {
-                junction = EndpointApproachConnector.findSurfaceTunnelEndpointApproach(
-                        primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
-            }
-            if (increasingTargets == null) {
-                increasingTargets = sharedAtStart == (primary.ownerA2dKey() == sharedOwner
-                        && primary.ownerB2dKey() != sharedOwner);
-            }
-        }
-        if (junction == null) {
-            junction = EndpointApproachConnector.findSurfaceTunnelEndpointApproach(
-                    primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
-        }
-        boolean heightTransitionJoin = false;
-        if (junction == null) {
-            junction = EndpointApproachConnector.findHeightTransitionEndpointApproach(
-                    primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
-            heightTransitionJoin = junction != null;
-        }
-        if (junction != null && increasingTargets == null) {
-            // 空间发现的接点没有吸附目标单调数组，接坡会尝试两个方向，使用中性默认即可。
-
-            increasingTargets = Boolean.TRUE;
-        }
-        if (junction == null || increasingTargets == null) {
-            return null;
-        }
-
-        JunctionTrimOps.logJunctionConnection(primary, secondary, junction, sharedAtStart);
-
-        boolean tunnelGradeJoin = RoadSnapService.isTunnelJunctionPair(
-                primary, junction.primaryIndex(), secondary, junction.secondaryIndex());
-        boolean oneSidedTunnelJoin = !tunnelGradeJoin
-                && RoadSnapService.isTunnelGradeTransitionPair(primary, junction.primaryIndex(), secondary,
-                junction.secondaryIndex());
-        boolean gradeJoin = tunnelGradeJoin || oneSidedTunnelJoin || heightTransitionJoin;
-        int tunnelGradeLimit = gradeJoin
-                ? RoadSnapService.tunnelGradeLimit(primary, junction.primaryIndex(), secondary, junction.secondaryIndex())
-                : RoadSnapService.MAX_TUNNEL_JUNCTION_GRADE_DELTA;
-        int anchorSegmentCount = gradeJoin
-                ? RoadSnapService.requiredTunnelAnchorSegments(
-                EndpointApproachConnector.targetAt(primary, junction.primaryIndex()), EndpointApproachConnector.targetAt(secondary, junction.secondaryIndex()))
-                : RoadSnapService.JUNCTION_ANCHOR_SEGMENTS;
-        AnchorPlan anchor = EndpointApproachConnector.buildAnchorPlan(
-                priSegs, primary.targetY(), primarySpecial,
-                junction.primaryIndex(), increasingTargets, sharedAtStart, anchorSegmentCount);
-        if (anchor == null) return null;
-
-        List<RoadSegmentPlacement> connectedSegments = new ArrayList<>();
-        List<Integer> connectedY = new ArrayList<>();
-        int retainedFrom;
-        int retainedTo;
-        int anchorFrom;
-        int anchorTo;
-
-        if (sharedAtStart) {
-            connectedSegments.addAll(anchor.segments());
-            connectedY.addAll(anchor.targetY());
-            retainedFrom = junction.secondaryIndex() + 1;
-            retainedTo = secSegs.size();
-            if (!EndpointApproachConnector.appendApproachConnector(connectedSegments, connectedY,
-                    secondary.width(), secSegs.get(retainedFrom), EndpointApproachConnector.targetAt(secondary, retainedFrom),
-                    gradeJoin,
-                    tunnelGradeLimit)) {
-                return null;
-            }
-            EndpointApproachConnector.appendSecondaryRange(secondary, retainedFrom, retainedTo, connectedSegments, connectedY);
-            anchorFrom = 0;
-            anchorTo = anchor.segments().size() - 1;
-        } else {
-            retainedFrom = 0;
-            retainedTo = junction.secondaryIndex();
-            EndpointApproachConnector.appendSecondaryRange(secondary, retainedFrom, retainedTo, connectedSegments, connectedY);
-            if (connectedSegments.isEmpty()) return null;
-            int connectorAnchorFrom = connectedSegments.size();
-            if (!EndpointApproachConnector.appendApproachConnector(connectedSegments, connectedY,
-                    secondary.width(), anchor.segments().getFirst(), anchor.targetY().getFirst(),
-                    gradeJoin,
-                    tunnelGradeLimit)) {
-                return null;
-            }
-            anchorFrom = connectedSegments.size();
-            connectedSegments.addAll(anchor.segments());
-            connectedY.addAll(anchor.targetY());
-            anchorTo = connectedSegments.size() - 1;
-        }
-
-        if (tunnelGradeJoin) {
-            // 洞内接驳先选低位剖面，再做通用锚点对齐，防止通用抬高操作抬起低侧隧道。
-
-            EndpointApproachConnector.alignJunctionToLowerTunnelGrade(connectedY, anchorFrom, anchorTo, sharedAtStart,
-                    anchor.segments().size());
-        } else if (oneSidedTunnelJoin) {
-            boolean primaryTunnel = RoadSnapService.isTunnelAt(primary, junction.primaryIndex());
-            boolean secondaryTunnel = RoadSnapService.isTunnelAt(secondary, junction.secondaryIndex());
-            if (!primaryTunnel && secondaryTunnel) {
-                // 普通主路以其地表高度为准，将支洞抬到开放洞口过渡。
-
-                EndpointApproachConnector.alignSecondaryGradeToAnchor(connectedY, anchorFrom, anchorTo, sharedAtStart);
+                EndpointApproachConnector.appendSecondaryRange(secondary, retainedFrom, retainedTo, connectedSegments, connectedY);
+                anchorFrom = 0;
+                anchorTo = anchor.segments().size() - 1;
             } else {
-                // 隧道主路作为高程所有者，由主路降高步骤传播本次较低接点。
+                retainedFrom = 0;
+                retainedTo = junction.secondaryIndex();
+                EndpointApproachConnector.appendSecondaryRange(secondary, retainedFrom, retainedTo, connectedSegments, connectedY);
+                if (connectedSegments.isEmpty()) return null;
+                if (!EndpointApproachConnector.appendApproachConnector(connectedSegments, connectedY,
+                        secondary.width(), anchor.segments().getFirst(), anchor.targetY().getFirst(),
+                        gradeJoin,
+                        tunnelGradeLimit)) {
+                    return null;
+                }
+                anchorFrom = connectedSegments.size();
+                connectedSegments.addAll(anchor.segments());
+                connectedY.addAll(anchor.targetY());
+                anchorTo = connectedSegments.size() - 1;
+            }
+
+            if (tunnelGradeJoin) {
+                // 洞内接驳先选低位剖面，再做通用锚点对齐，防止通用抬高操作抬起低侧隧道。
+
+                EndpointApproachConnector.alignJunctionToLowerTunnelGrade(connectedY, anchorFrom, anchorTo, sharedAtStart,
+                        anchor.segments().size());
+            } else if (oneSidedTunnelJoin) {
+                boolean primaryTunnel = RoadSnapService.isTunnelAt(primary, junction.primaryIndex());
+                boolean secondaryTunnel = RoadSnapService.isTunnelAt(secondary, junction.secondaryIndex());
+                if (!primaryTunnel && secondaryTunnel) {
+                    // 普通主路以其地表高度为准，将支洞抬到开放洞口过渡。
+
+                    EndpointApproachConnector.alignSecondaryGradeToAnchor(connectedY, anchorFrom, anchorTo, sharedAtStart);
+                } else {
+                    // 隧道主路作为高程所有者，由主路降高步骤传播本次较低接点。
+
+                    EndpointApproachConnector.alignJunctionToLowerTunnelGrade(connectedY, anchorFrom, anchorTo, sharedAtStart,
+                            anchor.segments().size());
+                }
+            } else if (heightTransitionJoin) {
+                // 普通路有较大高差时也用有界低位过渡，类型仍为普通路口。
 
                 EndpointApproachConnector.alignJunctionToLowerTunnelGrade(connectedY, anchorFrom, anchorTo, sharedAtStart,
                         anchor.segments().size());
             }
-        } else if (heightTransitionJoin) {
-            // 普通路有较大高差时也用有界低位过渡，类型仍为普通路口。
+            // 隧道路口由低位接坡处理，通用次路对齐会抬起低支洞，不能重复应用。
 
-            EndpointApproachConnector.alignJunctionToLowerTunnelGrade(connectedY, anchorFrom, anchorTo, sharedAtStart,
-                    anchor.segments().size());
+            if (!gradeJoin) {
+                EndpointApproachConnector.alignSecondaryGradeToAnchor(connectedY, anchorFrom, anchorTo, sharedAtStart);
+            }
+
+            if (connectedSegments.size() < RoadSnapService.MIN_RUN
+                    || !EndpointApproachConnector.validateJunctionGeometry(connectedSegments, connectedY, anchorFrom, anchorTo, sharedAtStart)) {
+                return null;
+            }
+
+            List<RoadSpan> connectedSpans = new ArrayList<>(
+                    RoadSnapService.filterSpansByRetainedSegments(secondary.spans(), connectedSegments));
+            NetworkReuseMerger.addNetworkReuse(connectedSpans, connectedSegments, anchorFrom, anchorTo);
+            int boundaryA = sharedAtStart ? anchorTo : Math.max(0, anchorFrom - 1);
+            int boundaryB = sharedAtStart ? Math.min(connectedSegments.size() - 1, anchorTo + 1) : anchorFrom;
+            boolean tunnelJunction = tunnelGradeJoin || oneSidedTunnelJoin;
+            connectedSpans.add(new RoadSpan(
+                    connectedSegments.get(boundaryA).middlePos(),
+                    connectedSegments.get(boundaryB).middlePos(),
+                    tunnelJunction ? SpanType.TUNNEL_JUNCTION : SpanType.JUNCTION_ANCHOR));
+
+            RoadData connected = new RoadData(
+                    secondary.width(), secondary.roadType(),
+                    secondary.materials(), secondary.slabMaterials(),
+                    connectedSegments, connectedSpans, connectedY,
+                    secondary.ownerA2dKey(), secondary.ownerB2dKey());
+
+            RoadSnapService.LOGGER.info("【主次道路直接路口连接结果】 " + "RoadWeaver direct junction primary={} secondary={} mode={} owner={} side={} segments={}->{} cutIndex={} anchorSegments={}",
+                    RoadShardStorage.computeFingerprint(primary),
+                    RoadShardStorage.computeFingerprint(secondary),
+                    sharedOwner == RoadData.NO_OWNER_2D ? "spatial" : "shared-owner",
+                    sharedOwner == RoadData.NO_OWNER_2D ? "none" : Long.toString(sharedOwner),
+                    sharedAtStart ? "start" : "end",
+                    secSegs.size(), connectedSegments.size(),
+                    junction.secondaryIndex(), anchor.segments().size());
+            return connected;
         }
-        // 隧道路口由低位接坡处理，通用次路对齐会抬起低支洞，不能重复应用。
 
-        if (!gradeJoin) {
-            EndpointApproachConnector.alignSecondaryGradeToAnchor(connectedY, anchorFrom, anchorTo, sharedAtStart);
+        /** 按吸附窗口、共有端点、洞口过渡、高差过渡的既有顺序选取首个可用接点。 */
+        private EndpointCandidate findJunction(boolean sharedAtStart, long sharedOwner, Boolean knownIncreasingTargets) {
+            int[] endpointRun = selectEndpointRun(runs, secondary.roadSegmentList().size(), sharedAtStart);
+            Boolean increasingTargets = knownIncreasingTargets;
+            JunctionCandidate junction = null;
+            if (endpointRun != null) {
+                increasingTargets = increasingTargets != null
+                        ? increasingTargets : EndpointApproachConnector.targetIndicesIncrease(snapTarget, endpointRun);
+                if (increasingTargets != null) {
+                    endpointRun = stableEndpointRun(snapTarget, endpointRun, increasingTargets, sharedAtStart);
+                    if (endpointRun != null) {
+                        junction = EndpointApproachConnector.findSafeJunction(
+                                primary, primarySpecial, secondary, secondarySpecial,
+                                snapTarget, endpointRun, sharedAtStart);
+                    }
+                }
+            }
+            if (junction == null && sharedOwner != RoadData.NO_OWNER_2D) {
+                junction = EndpointApproachConnector.findSharedEndpointApproach(
+                        primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
+                if (junction == null) {
+                    junction = EndpointApproachConnector.findSurfaceTunnelEndpointApproach(
+                            primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
+                }
+                if (increasingTargets == null) {
+                    increasingTargets = sharedAtStart == (primary.ownerA2dKey() == sharedOwner
+                            && primary.ownerB2dKey() != sharedOwner);
+                }
+            }
+            if (junction == null) {
+                junction = EndpointApproachConnector.findSurfaceTunnelEndpointApproach(
+                        primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
+            }
+            boolean heightTransitionJoin = false;
+            if (junction == null) {
+                junction = EndpointApproachConnector.findHeightTransitionEndpointApproach(
+                        primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
+                heightTransitionJoin = junction != null;
+            }
+            if (junction != null && increasingTargets == null) {
+                // 空间发现的接点没有吸附目标单调数组，接坡会尝试两个方向，使用中性默认即可。
+
+                increasingTargets = Boolean.TRUE;
+            }
+            if (junction == null || increasingTargets == null) {
+                return null;
+            }
+            return new EndpointCandidate(junction, increasingTargets, heightTransitionJoin);
         }
-
-        if (connectedSegments.size() < RoadSnapService.MIN_RUN
-                || !EndpointApproachConnector.validateJunctionGeometry(connectedSegments, connectedY, anchorFrom, anchorTo, sharedAtStart)) {
-            return null;
-        }
-
-        List<RoadSpan> connectedSpans = new ArrayList<>(
-                RoadSnapService.filterSpansByRetainedSegments(secondary.spans(), connectedSegments));
-        NetworkReuseMerger.addNetworkReuse(connectedSpans, connectedSegments, anchorFrom, anchorTo);
-        int boundaryA = sharedAtStart ? anchorTo : Math.max(0, anchorFrom - 1);
-        int boundaryB = sharedAtStart ? Math.min(connectedSegments.size() - 1, anchorTo + 1) : anchorFrom;
-        boolean tunnelJunction = tunnelGradeJoin || oneSidedTunnelJoin;
-        connectedSpans.add(new RoadSpan(
-                connectedSegments.get(boundaryA).middlePos(),
-                connectedSegments.get(boundaryB).middlePos(),
-                tunnelJunction ? SpanType.TUNNEL_JUNCTION : SpanType.JUNCTION_ANCHOR));
-
-        RoadData connected = new RoadData(
-                secondary.width(), secondary.roadType(),
-                secondary.materials(), secondary.slabMaterials(),
-                connectedSegments, connectedSpans, connectedY,
-                secondary.ownerA2dKey(), secondary.ownerB2dKey());
-
-        RoadSnapService.LOGGER.info("【主次道路直接路口连接结果】 " + "RoadWeaver direct junction primary={} secondary={} mode={} owner={} side={} segments={}->{} cutIndex={} anchorSegments={}",
-                RoadShardStorage.computeFingerprint(primary),
-                RoadShardStorage.computeFingerprint(secondary),
-                sharedOwner == RoadData.NO_OWNER_2D ? "spatial" : "shared-owner",
-                sharedOwner == RoadData.NO_OWNER_2D ? "none" : Long.toString(sharedOwner),
-                sharedAtStart ? "start" : "end",
-                secSegs.size(), connectedSegments.size(),
-                junction.secondaryIndex(), anchor.segments().size());
-        return connected;
     }
+
+    /** 接点方向与候选来源一起传给拼接阶段，高差接入使用原有有界低位过渡。 */
+    private record EndpointCandidate(JunctionCandidate junction, boolean increasingTargets,
+                                     boolean heightTransitionJoin) {}
 
     public static int[] selectEndpointRun(List<int[]> runs, int size, boolean sharedAtStart) {
         if (runs == null || runs.isEmpty() || size <= 0) return null;
@@ -456,8 +452,7 @@ public final class EndpointConnectOps {
                                          RoadData secondaryRoad,
                                          List<RoadSegmentPlacement> secondarySegments,
                                          List<RoadSegmentPlacement> primarySegments,
-                                         SegmentGrid primaryGrid,
-                                         boolean[] secondarySpecial) {
+                                         SegmentGrid primaryGrid) {
         int n = secondarySegments.size();
         int[] snapTarget = new int[n];
         Arrays.fill(snapTarget, -1);

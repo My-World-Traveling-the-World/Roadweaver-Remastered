@@ -11,6 +11,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -29,7 +30,8 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
-import net.shiroha233.roadweaver.pathlogic.core.TargetYComputation;
+import net.shiroha233.roadweaver.pathlogic.core.Road;
+import net.shiroha233.roadweaver.pathlogic.core.SavedRoadProfileStages;
 import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
@@ -47,6 +49,11 @@ public final class SavedRouteProfileReplay {
     /** 所有参与对照的路线使用同一组显式三维锚点，原始搜索偏差另列。 */
     record Endpoints(BlockPos start, BlockPos end) {}
 
+    /** 恢复失败仍保留原候选供诊断，完成标记与失败终态一起返回。 */
+    record FootprintRecovery(RoadData road, String failureResult) {
+        boolean complete() { return failureResult == null; }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length < 3) throw new IllegalArgumentException("参数为地形 CSV、输出目录、可选 --strict-endpoints 起点x,y,z 终点x,y,z 及原始路线文件");
         Endpoints endpoints = null;
@@ -63,6 +70,10 @@ public final class SavedRouteProfileReplay {
         Files.createDirectories(output);
         var terrain = RealTerrain.load(terrainFile.toString());
         var results = new ArrayList<Map<String, Object>>();
+        var prediction = ConfigService.get().structurePrediction();
+        boolean previousAvoidance = prediction.structureAvoidanceEnabled();
+        // 列高模型已声明没有建筑；刷新走廊继续经过正式关闭分支，避免启动世界结构预测。
+        prediction.setStructureAvoidanceEnabled(false);
         try {
             for (int index = firstPath; index < args.length; index++) {
                 var input = Path.of(args[index]);
@@ -72,8 +83,12 @@ public final class SavedRouteProfileReplay {
                 }
             }
         } finally {
-            try (var writer = Files.newBufferedWriter(output.resolve("summary.json"))) {
-                new GsonBuilder().setPrettyPrinting().create().toJson(results, writer);
+            try {
+                try (var writer = Files.newBufferedWriter(output.resolve("summary.json"))) {
+                    new GsonBuilder().setPrettyPrinting().create().toJson(results, writer);
+                }
+            } finally {
+                prediction.setStructureAvoidanceEnabled(previousAvoidance);
             }
         }
     }
@@ -87,6 +102,11 @@ public final class SavedRouteProfileReplay {
         report.put("model", endpoints == null ? "saved-column-heights-empty-structures-unbound-endpoints"
                 : "saved-column-heights-empty-structures-preplanned-profile-endpoints");
         report.put("endpointMode", endpoints == null ? "unbound" : "strict-preplanned-profile");
+        report.put("recoveryModel", endpoints == null
+                ? "production-physical-selection-unbound-profile-then-reconcile-and-final-footprint-only"
+                : "production-initial-profile-then-reconcile-and-final-footprint-only");
+        report.put("omittedProductionStages", List.of("prepareRoadForStructureFinalization",
+                "RoadStructureFinalizer", "improveAutomaticRoute", "publication", "chunk-construction"));
         report.put("profileMode", System.getProperty("roadweaver.profileSolver", "LEGACY"));
         report.put("gradeCap", GradeCap.label(GradeCap.current()));
         report.put("postprocessSource", PathFinalizeOps.class.getProtectionDomain().getCodeSource().getLocation().toString());
@@ -123,18 +143,30 @@ public final class SavedRouteProfileReplay {
                 segments.stream().map(segment -> segment.middlePos().getY()).toList(),
                 PlanningUtils.pos2dKey(raw.getFirst()), PlanningUtils.pos2dKey(raw.getLast())), endpoints);
         var streams = StreamsReflowingCompat.openSession(null);
-        var spans = PathSpanExtractor.extractSpans(segments, access.level, access.cache, field, streams, 2);
-        StructureConnection connection = null;
+        var connection = new StructureConnection(raw.getFirst(), raw.getLast());
         if (endpoints != null) {
             connection = new StructureConnection(endpoints.start(), endpoints.end());
             var registry = UnknownEndpointHeightRegistry.forLevel(access.level);
             registry.preplan(PlanningUtils.pos2dKey(endpoints.start()), endpoints.start().getY());
             registry.preplan(PlanningUtils.pos2dKey(endpoints.end()), endpoints.end().getY());
         }
-        List<Integer> heights;
-        try {
-            heights = TargetYComputation.computeTargetY(access.level, segments, spans, access.cache,
-                    field, config, streams, connection, 2, null, null, null);
+        RoadData road = new RoadData(width, 0, List.of(Blocks.STONE.defaultBlockState()), List.of(),
+                segments, List.of(), segments.stream().map(station -> station.middlePos().getY()).toList(),
+                PlanningUtils.pos2dKey(raw.getFirst()), PlanningUtils.pos2dKey(raw.getLast()));
+        var owner = new Road(access.level, connection, null, config);
+        try (var ignored = BenchmarkPlanningScope.bindWithoutStructures(access.level, road)) {
+            if (endpoints == null) {
+                // 自由端点对照保留原来的中值漂移，物理选洞仍由同一个道路求高入口提供。
+                var spans = PathSpanExtractor.extractSpans(segments, access.level, access.cache, field, streams, 2);
+                road = new RoadData(width, road.roadType(), road.materials(), road.slabMaterials(), segments,
+                        spans, road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
+                var heights = SavedRoadProfileStages.physicalProfile(new Road(access.level, null, null, config),
+                        road, access.cache, field, streams);
+                road = new RoadData(width, road.roadType(), road.materials(), road.slabMaterials(), segments,
+                        spans, heights, road.ownerA2dKey(), road.ownerB2dKey());
+            } else {
+                road = SavedRoadProfileStages.initial(owner, road, access.cache, field, streams);
+            }
         } catch (ProfileConflict.Rejected failure) {
             // 单路真实无解仍保留输入和拒绝见证，其余同输入候选继续完成回放。
             report.put("result", "profile-rejected");
@@ -142,8 +174,10 @@ public final class SavedRouteProfileReplay {
             System.out.println(new GsonBuilder().create().toJson(report));
             return report;
         }
-        RoadData road = new RoadData(width, 0, List.of(Blocks.STONE.defaultBlockState()), List.of(),
-                segments, spans, heights, PlanningUtils.pos2dKey(raw.getFirst()), PlanningUtils.pos2dKey(raw.getLast()));
+        if (road == null) {
+            report.put("result", "initial-profile-unavailable");
+            return report;
+        }
         stage(stages, "target-profile", road, endpoints);
         road = RoadPlanConsistencyService.reconcile(access.level, road, access.cache, field, streams, 2);
         if (road == null) {
@@ -151,8 +185,16 @@ public final class SavedRouteProfileReplay {
             return report;
         }
         stage(stages, "reconciled", road, endpoints);
-        road = RoadDataValidator.repairFinalHeightSteps(RoadDataValidator.normalizeDuplicateJunctions(road),
-                access.level, access.cache);
+        road = RoadDataValidator.repairFinalHeightSteps(road, access.level, access.cache);
+        report.put("footprintBeforeRecovery", clash(road));
+        FootprintRecovery recovery;
+        try (var ignored = BenchmarkPlanningScope.bindWithoutStructures(access.level, road)) {
+            RoadData recoveryInput = road;
+            recovery = recoverFootprint(road, () -> SavedRoadProfileStages.recoverFootprint(owner,
+                    recoveryInput, access.cache, field, streams), report);
+        }
+        road = recovery.road();
+        if (recovery.complete()) stage(stages, "footprint-recovered", road, endpoints);
         try (var ignored = BenchmarkPlanningScope.bindWithoutStructures(access.level, road)) {
             road = RoadPlanConsistencyService.finalizeTunnelRoles(access.level, road, access.cache, streams,
                     candidate -> FinalRoadStructureValidator.validate(access.level, candidate, access.cache, streams).safe()
@@ -178,7 +220,8 @@ public final class SavedRouteProfileReplay {
                 && finalProfile.getLast().equals(endpoints.end());
         report.put("endpointValid", endpointValid);
         report.put("pavement", pavement(road));
-        report.put("result", validation.valid() && buildable && clash == null
+        report.put("result", !recovery.complete() ? recovery.failureResult()
+                : validation.valid() && buildable && clash == null
                 && endpointValid
                 && Boolean.TRUE.equals(report.get("waterValid")) && Boolean.TRUE.equals(report.get("structureValid"))
                 ? "offline-candidate-valid" : "offline-candidate-rejected");
@@ -190,6 +233,34 @@ public final class SavedRouteProfileReplay {
         report.put("roadSha256", digest(file));
         System.out.println(new GsonBuilder().create().toJson(report));
         return report;
+    }
+
+    /** 缺列是输入范围不足；取消和非输入异常继续传播给调用者。 */
+    static FootprintRecovery recoverFootprint(RoadData road, Supplier<RoadData> recover,
+            Map<String, Object> report) {
+        try {
+            RoadData repaired = recover.get();
+            if (repaired == null) throw new IllegalStateException("正式全幅恢复返回空候选");
+            report.put("footprintRecoveryComplete", true);
+            return new FootprintRecovery(repaired, null);
+        } catch (ProfileConflict.Rejected failure) {
+            report.put("recoveryResult", "profile-rejected");
+            report.put("recoveryConflict", failure.conflict());
+            report.put("footprintRecoveryComplete", false);
+            return new FootprintRecovery(road, "profile-rejected");
+        } catch (IllegalArgumentException incomplete) {
+            if (incomplete.getMessage() == null || !incomplete.getMessage().startsWith("存档缺少")) throw incomplete;
+            report.put("recoveryResult", "recovery-input-incomplete");
+            report.put("recoveryInputFailure", incomplete.getMessage());
+            report.put("recoveryInputStage", "production-final-footprint");
+            report.put("footprintRecoveryComplete", false);
+            return new FootprintRecovery(road, "recovery-input-incomplete");
+        }
+    }
+
+    private static String clash(RoadData road) {
+        var clash = RoadDataValidator.findFootprintClash(road, List.of(), i -> false);
+        return clash == null ? null : clash.toString();
     }
 
     private static void stage(List<Map<String, Object>> stages, String name, RoadData road, Endpoints endpoints) {

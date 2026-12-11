@@ -44,7 +44,7 @@ final class InitialFinalRoadProcessor {
             Set<Long> refinedRoadFingerprints) {
         DetailedRoadGenerationStats.beginRouteTiming(connectedRoad.ownerA2dKey() + "->" + connectedRoad.ownerB2dKey());
         try {
-            RoadData road = RoadDataValidator.normalizeDuplicateJunctions(connectedRoad);
+            RoadData road = connectedRoad;
             RoadData original = originalsByEdge.get(InitialPlanLifecycleOps.ownerKey(connectedRoad));
             road = repairMergedRoad(road, original, connectedRoad, refinedRoadFingerprints);
             PublicationCandidate candidate = publicationCandidate(road, original);

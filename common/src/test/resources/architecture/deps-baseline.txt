@@ -90,7 +90,7 @@ pathfinding -> solverbridge 1
 pathfinding -> util 3
 pathlogic -> compat 23
 pathlogic -> config 79
-pathlogic -> core 311
+pathlogic -> core 312
 pathlogic -> decoration 24
 pathlogic -> generation 19
 pathlogic -> map 1
@@ -101,7 +101,7 @@ pathlogic -> runtime 20
 pathlogic -> search 6
 pathlogic -> spec 1
 pathlogic -> structures 4
-pathlogic -> util 20
+pathlogic -> util 22
 pathlogic -> worldgen 4
 persistence -> (root) 1
 persistence -> config 2

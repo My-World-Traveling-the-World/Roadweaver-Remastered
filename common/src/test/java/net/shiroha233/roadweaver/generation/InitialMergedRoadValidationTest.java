@@ -189,9 +189,8 @@ class InitialMergedRoadValidationTest {
     void mergedWaterConflictRestoresTheValidatedOriginalWithoutRescanningIt() {
         RoadData original = road(0);
         RoadData merged = road(1);
-        // 夹具通过基本校验，且没有重复路口能触发旧版引用比较。
+        // 夹具通过基本校验，用同一合并实例验证后续阶段仍会复核。
         assertTrue(RoadDataValidator.validateFinalRoad(merged).valid());
-        assertSame(merged, RoadDataValidator.normalizeDuplicateJunctions(merged));
         var visited = new ArrayList<String>();
         var result = InitialRoutePersistOps.processFinalRoad(null, merged,
                 Map.of(InitialPlanLifecycleOps.ownerKey(original), original), null, Set.of(),

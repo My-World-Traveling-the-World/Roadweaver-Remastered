@@ -25,7 +25,7 @@ public final class RoadWholeFlowSimulationTest {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         testOrdinaryRoadAndOwners();
-        testCrossJunctionNormalization();
+        testSelfOverlapDoesNotInventJunctionAnchors();
         testCrossJunctionHeightUnification();
         testNetworkReuseMetadata();
         testHeightRepair();
@@ -87,15 +87,13 @@ public final class RoadWholeFlowSimulationTest {
                 "shared owner was not detected");
     }
 
-    private static void testCrossJunctionNormalization() {
+    private static void testSelfOverlapDoesNotInventJunctionAnchors() {
         List<BlockPos> cross = List.of(
                 p(-2, 0), p(-1, 0), p(0, 0), p(1, 0), p(2, 0),
                 p(1, 0), p(0, 0), p(0, -1), p(0, -2));
-        RoadData normalized = RoadDataValidator.normalizeDuplicateJunctions(road(cross, List.of()));
-        require(normalized.spans().stream().anyMatch(span -> span.type() == SpanType.JUNCTION_ANCHOR),
-                "crossing center was not normalized to a junction anchor");
-        require(RoadDataValidator.validateFinalRoad(normalized).valid(),
-                "normalized cross junction was rejected");
+        RoadData repeated = RoadPlanConsistencyService.mergeRecomputedSpans(road(cross, List.of()), List.of());
+        require(repeated.spans().isEmpty(), "本路线重复经过同列不能自动变成外部接驳锚点");
+        require(RoadDataValidator.validateFinalRoad(repeated).valid(), "重复同层站的结构验证不依赖自动点锚");
     }
 
     private static void testCrossJunctionHeightUnification() {

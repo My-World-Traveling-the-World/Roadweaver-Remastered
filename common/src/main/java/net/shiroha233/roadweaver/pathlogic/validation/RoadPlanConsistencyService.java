@@ -205,12 +205,11 @@ public final class RoadPlanConsistencyService {
                     "【已删除失效桥梁或过路跨度】 " + "RoadWeaver [ROAD-SPAN-STALE] owner={}->{} dropped {} stale BRIDGE/ROAD_CROSSING spans",
                     road.ownerA2dKey(), road.ownerB2dKey(), staleSpanCount);
         }
-        RoadData reconciled = new RoadData(
+        // 本路线的重复经过仍属可重排草稿，真实外部接点只沿用上游显式交付的元数据。
+        return new RoadData(
                 road.width(), road.roadType(), road.materials(), road.slabMaterials(),
                 road.roadSegmentList(), merged, road.targetY(),
                 road.ownerA2dKey(), road.ownerB2dKey());
-        reconciled = RoadDataValidator.normalizeDuplicateJunctions(reconciled);
-        return reconciled;
     }
 
     /** 检查各站点是否具备实际施工足迹。 */

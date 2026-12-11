@@ -14,6 +14,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 
 final class RoadUnitStations {
@@ -83,10 +84,14 @@ final class RoadUnitStations {
         if (columns.isEmpty()) return new Canonical(segments, spans);
         if (heights.size() != segments.size()) throw new IllegalArgumentException("跨度路层规范化缺少完整定稿高程");
         var result = new ArrayList<>(segments);
+        var layersByHint = new HashMap<BlockPos, Integer>();
+        var splitLayers = new HashSet<BlockPos>();
         boolean changed = false;
         for (int i = 0; i < segments.size(); i++) {
             var station = segments.get(i);
             if (!columns.contains(CoordKeys.blockXz(station.middlePos()))) continue;
+            Integer previous = layersByHint.putIfAbsent(station.middlePos(), heights.get(i));
+            if (previous != null && !previous.equals(heights.get(i))) splitLayers.add(station.middlePos());
             var center = station.middlePos().atY(heights.get(i));
             if (!center.equals(station.middlePos())) {
                 result.set(i, new RoadSegmentPlacement(center, station.positions(), station.steepGrade(), station.openTunnelSide()));
@@ -100,9 +105,14 @@ final class RoadUnitStations {
             var span = spans.get(i);
             var start = result.get(indices[i][0]).middlePos();
             var end = result.get(indices[i][1]).middlePos();
-            // 仅跨度端点必须能从存档唯一找回。内部同层重合仍交给既有路幅验收处理。
-            if (actualCounts.get(start) > 1) throw ambiguous(start, indices[i][0]);
-            if (actualCounts.get(end) > 1) throw ambiguous(end, indices[i][1]);
+            // 单点路口锚标记同层共享位置。同提示坐标分属不同定稿路层时仍不能选代表站。
+            // 物理跨度及跨站锚必须唯一，内部同层重合继续交给完整路幅恢复。
+            if (pointJunction(span)) {
+                if (splitLayers.contains(span.start())) throw ambiguous(span.start(), indices[i][0]);
+            } else {
+                if (actualCounts.get(start) > 1) throw ambiguous(start, indices[i][0]);
+                if (actualCounts.get(end) > 1) throw ambiguous(end, indices[i][1]);
+            }
             changed |= !start.equals(span.start()) || !end.equals(span.end());
             rebound.add(start.equals(span.start()) && end.equals(span.end()) ? span
                     : new RoadSpan(start, end, span.type()));
@@ -130,10 +140,21 @@ final class RoadUnitStations {
         }
         int[][] result = new int[spans.size()][2];
         for (int i = 0; i < spans.size(); i++) {
-            result[i][0] = stationIndex(spans.get(i).start(), identities, exact, columns);
-            result[i][1] = stationIndex(spans.get(i).end(), identities, exact, columns);
+            var span = spans.get(i);
+            var shared = pointJunction(span) ? exact.get(span.start()) : null;
+            if (shared != null) {
+                // NBT 重开后对象身份已丢失，同层条件由规范化后的完整站序统一复核。
+                result[i][0] = result[i][1] = shared.getFirst();
+            } else {
+                result[i][0] = stationIndex(span.start(), identities, exact, columns);
+                result[i][1] = stationIndex(span.end(), identities, exact, columns);
+            }
         }
         return result;
+    }
+
+    private static boolean pointJunction(RoadSpan span) {
+        return span.type() == SpanType.JUNCTION_ANCHOR && span.start().equals(span.end());
     }
 
     private static int stationIndex(BlockPos endpoint, IdentityHashMap<BlockPos, Integer> identities,
