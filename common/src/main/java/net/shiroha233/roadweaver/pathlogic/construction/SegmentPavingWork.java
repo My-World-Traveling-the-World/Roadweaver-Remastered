@@ -69,7 +69,7 @@ final class SegmentPavingWork {
                 ConstructionChunkBounds.requireAvailable(world, currentChunk, position.relative(side), segmentIndex);
             }
         }
-        return new StationPaving(seg, segmentIndex, grade, tunnelPavement).pave(openCutStation);
+        return new StationPaving(seg, segmentIndex, grade, tunnelPavement, openCutStation).pave();
     }
 
     /** 本站的定高、跨度和台账共用状态，逐列选材仍发生在保护判断之后。 */
@@ -84,12 +84,13 @@ final class SegmentPavingWork {
         private final boolean directCrossing;
         private final int[] diagonal;
         private final boolean halfStepPaving;
-        private boolean tunnelBody;
+        private final AboveColumnClearer.PavingClearance clearance;
         private TunnelClearLedger.Scope tunnelScope;
         private int tunnelTransitions;
         private int firstTunnelTransition = -1;
 
-        StationPaving(RoadSegmentPlacement segment, int segmentIndex, SegmentGrade grade, boolean tunnelPavement) {
+        StationPaving(RoadSegmentPlacement segment, int segmentIndex, SegmentGrade grade,
+                boolean tunnelPavement, boolean openCutStation) {
             this.segment = segment;
             this.segmentIndex = segmentIndex;
             this.grade = grade;
@@ -102,6 +103,10 @@ final class SegmentPavingWork {
             this.diagonal = spans == null ? null : DiagonalPavement.transition(positions, segmentIndex, centers,
                     targetY, spans, grade.preserveTunnelGrade(), tunnelPavement);
             this.halfStepPaving = (!grade.preserveTunnelGrade() || tunnelPavement) && materials.halfSteps();
+            boolean tunnel = grade.preserveTunnelGrade();
+            this.clearance = new AboveColumnClearer.PavingClearance(cfg, road,
+                    tunnel ? cfg.tunnelClearHeight() : cfg.roadClearHeight(), !tunnel,
+                    SegmentPaver.tunnelBodyStation(tunnel, openCutStation));
             if (diagonal != null && !grade.preserveTunnelGrade()) {
                 // 沿用原数组回写普通路逐列定高，隧道继续使用原整数断面。
                 for (int i = 0; i < heights.length; i++) {
@@ -111,13 +116,12 @@ final class SegmentPavingWork {
         }
 
         /** 全站流体和挖填检查先完成，再按输入列序铺装，最后报告本段洞身台账。 */
-        boolean pave(boolean openCutStation) {
-            if (!checkFluids(positions, heights, grade.preserveTunnelGrade(), segmentIndex)) return false;
-            tunnelBody = SegmentPaver.tunnelBodyStation(grade.preserveTunnelGrade(), openCutStation);
+        boolean pave() {
+            if (!checkFluids()) return false;
             int[] tunnelSpan = grade.preserveTunnelGrade()
                     ? PlannedSectionBuilder.tunnelScope(road, centers, segmentIndex) : null;
             tunnelScope = tunnelSpan == null ? null : new TunnelClearLedger.Scope(tunnelSpan[0], tunnelSpan[1]);
-            if (tunnelBody) TunnelClearLedger.noteBodyStation(tunnelScope);
+            if (clearance.tunnelBody()) TunnelClearLedger.noteBodyStation(tunnelScope);
             if (!grade.preserveTunnelGrade() && !directCrossing
                     && (road != null || !grade.preserveCrossingGrade())
                     && !prepareRoadbed(segment, segmentIndex, heights, grade.terrain())) return false;
@@ -135,6 +139,28 @@ final class SegmentPavingWork {
             if (tunnelScope != null && segmentIndex >= tunnelScope.spanLast()) TunnelClearLedger.report(tunnelScope);
             // 同站安全列照常施工，真实未铺列由区块事务结算为缺口。
             return !protectedColumnsSkipped;
+        }
+
+        /** 流体预检与实际清理共用净空高度，明挖洞口仍按隧道剖面检查。 */
+        private boolean checkFluids() {
+            for (int i = 0; i < positions.size(); i++) {
+                BlockPos surface = positions.get(i).atY(heights[i]);
+                if (wallProtection.test(surface)) continue;
+                BlockPos fluid = RoadFluidClearance.firstHazard(world, surface, clearance.height());
+                if (fluid != null) {
+                    logSkippedStation(road, segmentIndex, RoadFluidClearance.REFUSAL, fluid, 0);
+                    if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.REFUSAL);
+                    return false;
+                }
+                if (grade.preserveTunnelGrade()) continue;
+                var water = RoadFluidClearance.firstSurfaceWater(world, surface, clearance.height());
+                if (water != null) {
+                    logSkippedStation(road, segmentIndex, RoadFluidClearance.WATER_REFUSAL, water, 0);
+                    if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.WATER_REFUSAL);
+                    return false;
+                }
+            }
+            return true;
         }
 
         /** 先判保护，再选择本列材料与形状，支撑和上层半砖沿用相同的随机序列。 */
@@ -203,7 +229,6 @@ final class SegmentPavingWork {
                 PavingMaterials.Selection material, SegmentPaver.PavementShape pavement) {
             var baseMats = material.base();
             var slabs = material.slabs();
-            int clearHeight = grade.preserveTunnelGrade() ? cfg.tunnelClearHeight() : cfg.roadClearHeight();
             if (columnAction == SegmentPaver.ColumnAction.PAVE_SURFACE_ONLY) {
                 // 既有路基必须已经是定稿铺面，另铺整砖会抬高一格，不匹配时只留缺口。
                 if (!SegmentPaver.protectedRoadbedFits(world.getBlockState(pos.below()), baseMats, slabs, pavement.baseSlab())) {
@@ -213,12 +238,8 @@ final class SegmentPavingWork {
                                     ? road.ownerA2dKey() + "->" + road.ownerB2dKey() : "unknown", segmentIndex, pos.below());
                     return false;
                 }
-                if (tunnelBody) {
-                    AboveColumnClearer.clearTunnelBoreHeadroom(world, pos, cfg, road, clearHeight);
-                } else {
-                    AboveColumnClearer.clearAboveColumn(world, pos, cfg, road, clearHeight);
-                }
-                noteClear(tunnelScope, tunnelBody);
+                clearance.clear(world, pos, false);
+                noteClear(tunnelScope, clearance.tunnelBody());
                 long paved = PAVED_OVER_PROTECTED_ROADBED.incrementAndGet();
                 if (paved <= 8 || paved % 64 == 0) {
                     LOGGER.info("【受保护既有铺面符合定稿，已保留】 road={} segment={} pos={} count={}",
@@ -235,9 +256,8 @@ final class SegmentPavingWork {
                         pavingMats = List.of(slab.setValue(SlabBlock.TYPE, SlabType.BOTTOM));
                     }
                 }
-                SurfacePlacementUtil.placeOnSurface(world, pos, pavingMats, materials.roadType(), random, cfg, road, clearHeight,
-                        !grade.preserveTunnelGrade(), tunnelBody);
-                noteClear(tunnelScope, tunnelBody);
+                SurfacePlacementUtil.placeOnSurface(world, pos, pavingMats, random, clearance);
+                noteClear(tunnelScope, clearance.tunnelBody());
             }
             return true;
         }
@@ -259,31 +279,6 @@ final class SegmentPavingWork {
                 }
             }
         }
-    }
-
-    /** 铺面写入前检查本轮整幅净空流体，保留实际拒建位置。 */
-    private boolean checkFluids(List<BlockPos> positions, int[] heights, boolean tunnel, int segmentIndex) {
-        // 即使线路定稿时区块尚未生成，也不能在出现岩浆后落下铺面并把切片记成竣工。
-        int fluidCheckHeight = tunnel ? cfg.tunnelClearHeight() : cfg.roadClearHeight();
-        for (int i = 0; i < positions.size(); i++) {
-            BlockPos surface = positions.get(i).atY(heights[i]);
-            if (wallProtection.test(surface)) continue;
-            BlockPos fluid = RoadFluidClearance.firstHazard(world, surface, fluidCheckHeight);
-            if (fluid != null) {
-                logSkippedStation(road, segmentIndex, RoadFluidClearance.REFUSAL, fluid, 0);
-                if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.REFUSAL);
-                return false;
-            }
-            if (!tunnel) {
-                var water = RoadFluidClearance.firstSurfaceWater(world, surface, fluidCheckHeight);
-                if (water != null) {
-                    logSkippedStation(road, segmentIndex, RoadFluidClearance.WATER_REFUSAL, water, 0);
-                    if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.WATER_REFUSAL);
-                    return false;
-                }
-            }
-        }
-        return true;
     }
 
     /** 普通路幅先确认净空，再按同一份逐列高程准备挖填。 */

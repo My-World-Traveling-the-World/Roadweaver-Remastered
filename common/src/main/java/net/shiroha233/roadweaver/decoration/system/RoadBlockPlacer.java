@@ -22,22 +22,9 @@ public final class RoadBlockPlacer {
             List<BlockState> materials,
             RandomSource random,
             ModConfig cfg) {
-        if (!PlacementRules.placeAllowedCheck(blockBelow.getBlock()))
-            return;
-        BlockState chosen = materials.get(random.nextInt(materials.size()));
-
-        BlockPos below1 = surfacePos.below();
-        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.SURFACE, below1.getX(), below1.getY(), below1.getZ()))
-            return;
-        world.setBlock(below1, chosen, 3);
-
+        if (!placeBase(world, blockBelow, surfacePos, materials, random)) return;
         AboveColumnClearer.clearAboveColumn(world, surfacePos, cfg);
-
-        BlockPos belowPos1 = surfacePos.below(2);
-        BlockState belowState1 = world.getBlockState(belowPos1);
-        if (belowState1.is(Blocks.GRASS_BLOCK)) {
-            world.setBlock(belowPos1, Blocks.DIRT.defaultBlockState(), 3);
-        }
+        replaceGrassBelow(world, surfacePos);
     }
 
     public static void placeRoadBlock(WorldGenLevel world,
@@ -78,25 +65,34 @@ public final class RoadBlockPlacer {
             int clearHeight,
             boolean stabilizeFallingCap,
             boolean tunnelBody) {
-        if (!PlacementRules.placeAllowedCheck(blockBelow.getBlock())) return;
-        BlockState chosen = materials.get(random.nextInt(materials.size()));
-        BlockPos below1 = surfacePos.below();
-        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.SURFACE, below1.getX(), below1.getY(), below1.getZ()))
-            return;
-        world.setBlock(below1, chosen, 3);
-        if (tunnelBody) {
-            // 洞身只清净空范围，保留上方覆土。
-            AboveColumnClearer.clearTunnelBoreHeadroom(world, surfacePos, cfg, road, clearHeight);
-        } else {
-            // 地表与洞口允许削平凸起，实际范围仍由传入配置和施工判据限制。
-            AboveColumnClearer.clearAboveColumn(world, surfacePos, cfg, road, clearHeight,
-                    stabilizeFallingCap, true);
-        }
+        placePavement(world, blockBelow, surfacePos, materials, random,
+                new AboveColumnClearer.PavingClearance(cfg, road, clearHeight, stabilizeFallingCap, tunnelBody));
+    }
 
-        BlockPos belowPos1 = surfacePos.below(2);
-        BlockState belowState1 = world.getBlockState(belowPos1);
-        if (belowState1.is(Blocks.GRASS_BLOCK)) {
-            world.setBlock(belowPos1, Blocks.DIRT.defaultBlockState(), 3);
+    static void placePavement(WorldGenLevel world, BlockState blockBelow, BlockPos surfacePos,
+            List<BlockState> materials, RandomSource random, AboveColumnClearer.PavingClearance clearance) {
+        if (!placeBase(world, blockBelow, surfacePos, materials, random)) return;
+        clearance.clear(world, surfacePos, true);
+        replaceGrassBelow(world, surfacePos);
+    }
+
+    /** 装饰与施工共用选材顺序。返回值决定是否继续清理本列，重复铺设相同方块也要清理。 */
+    private static boolean placeBase(WorldGenLevel world, BlockState blockBelow, BlockPos surfacePos,
+            List<BlockState> materials, RandomSource random) {
+        if (!PlacementRules.placeAllowedCheck(blockBelow.getBlock())) return false;
+        BlockState chosen = materials.get(random.nextInt(materials.size()));
+        BlockPos base = surfacePos.below();
+        if (net.shiroha233.roadweaver.compat.GreatWallRoadGuard.blocksFor(
+                net.shiroha233.roadweaver.compat.GreatWallRoadGuard.Ch.SURFACE,
+                base.getX(), base.getY(), base.getZ())) return false;
+        world.setBlock(base, chosen, 3);
+        return true;
+    }
+
+    private static void replaceGrassBelow(WorldGenLevel world, BlockPos surfacePos) {
+        BlockPos below = surfacePos.below(2);
+        if (world.getBlockState(below).is(Blocks.GRASS_BLOCK)) {
+            world.setBlock(below, Blocks.DIRT.defaultBlockState(), 3);
         }
     }
 }

@@ -11,6 +11,7 @@ S5|pathlogic/postprocess/PathControlSimplifier.java|KEEP_INPUT|控制点简化�
 S5|pathlogic/postprocess/PathControlRelaxer.java|KEEP_INPUT|控制点限幅松弛，统一保留桥头及急弯冻结约束；未移除第二次松弛|—
 S5|pathlogic/postprocess/PathSplineSampler.java|KEEP_INPUT|控制点样条与按站序投影目标高度；等价迁出以独立守住桥头、急弯和交叉高程，不取代DP|—
 S5|pathlogic/postprocess/PathWidthRasterizer.java|KEEP_INPUT|共享宽度落列与站点归属；曲线和剖面重建共用同一实现，保留闭区间边界和空站锚点|—
+S5|pathlogic/postprocess/StraightRoadRasterizer.java|KEEP_INPUT|平直干路按主轴每格取站，保留原折线并共用宽度落列|—
 S5|pathlogic/postprocess/RoadIndex.java|KEEP_SEAM|既有路的空间索引|—
 S5|pathlogic/postprocess/RoadSnapService.java|KEEP_SEAM|把新路端点吸附到既有路|—
 S5|pathlogic/postprocess/SawtoothMetric.java|KEEP_INPUT|锯齿度量，仅用于诊断|—

@@ -7,6 +7,7 @@ import java.util.List;
 import net.shiroha233.roadweaver.band.BandEdgeClearance;
 import net.shiroha233.roadweaver.band.BandResult;
 import net.shiroha233.roadweaver.band.ElasticBandSolver;
+import net.shiroha233.roadweaver.band.FlatRouteFit;
 import net.shiroha233.roadweaver.metric.ArrivalTimeField;
 import net.shiroha233.roadweaver.metric.FastMarchingSolver;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
@@ -24,11 +25,19 @@ public final class BandRouteSolver implements RouteSolver {
 
     private final FinslerMetric metric;
     private final ElasticBandSolver bandSolver;
+    private final ElasticBandSolver.BlockedCheck excludeFromFit;
 
     public BandRouteSolver(FinslerMetric metric, ElasticBandSolver bandSolver) {
+        this(metric, bandSolver, null);
+    }
+
+    /** 生产入口可用原地形补查粗格之间的水域、高差和建筑，限制直连范围。 */
+    public BandRouteSolver(FinslerMetric metric, ElasticBandSolver bandSolver,
+                           ElasticBandSolver.BlockedCheck excludeFromFit) {
         if (metric == null) throw new IllegalArgumentException("metric 不能为 null");
         this.metric = metric;
         this.bandSolver = bandSolver == null ? ElasticBandSolver.defaults() : bandSolver;
+        this.excludeFromFit = excludeFromFit;
     }
 
     @Override
@@ -65,7 +74,7 @@ public final class BandRouteSolver implements RouteSolver {
             points = start.equals(end) ? List.of(start) : List.of(start, end);
         } else if (canConnect(start, startGrid, exactBlock) && canConnect(end, endGrid, exactBlock)) {
             var field = marcher.solve(from.x(), from.z(), to.x(), to.z());
-            points = trace(from, to, field, bandSolver, exactBlock).points();
+            points = trace(from, to, field, exactBlock, to.x(), to.z()).points();
         }
         if (points.isEmpty() && !sameGrid && exactBlock != null
                 && (!start.equals(startGrid) || !end.equals(endGrid))) {
@@ -103,7 +112,7 @@ public final class BandRouteSolver implements RouteSolver {
             }
         }
         // 首个冻结目标的时间不高于其余目标的临时值，所以直接按最小时间取回溯终点。
-        return best == null ? List.of() : trace(from, to, field, bandSolver, exactBlock, best[0], best[1]).points();
+        return best == null ? List.of() : trace(from, to, field, exactBlock, best[0], best[1]).points();
     }
 
     private int[][] connectors(BandResult.Point point, ElasticBandSolver.BlockedCheck exactBlock) {
@@ -139,20 +148,19 @@ public final class BandRouteSolver implements RouteSolver {
     }
 
     /**
-     * 从到达时间场回溯网格主线。真实端点到网格的短接线按方块查障碍，单独接在平滑主线两端。
+     * 从到达时间场回溯网格主线。平地优先按实际端点拟合，其他路线保留主线两端的短接线。
      * {@code exactBlock} 补查只采样粗格的生产障碍场看不见的保护列。
      */
     public static BandResult trace(RoadNode from, RoadNode to, ArrivalTimeField field,
                                    ElasticBandSolver bandSolver, ElasticBandSolver.BlockedCheck exactBlock) {
-        return trace(from, to, field, bandSolver, exactBlock, to.x(), to.z());
+        return new BandRouteSolver(field.metric(), bandSolver).trace(from, to, field, exactBlock, to.x(), to.z());
     }
 
-    private static BandResult trace(RoadNode from, RoadNode to, ArrivalTimeField field,
-            ElasticBandSolver bandSolver, ElasticBandSolver.BlockedCheck exactBlock, int gridX, int gridZ) {
+    private BandResult trace(RoadNode from, RoadNode to, ArrivalTimeField field,
+            ElasticBandSolver.BlockedCheck exactBlock, int gridX, int gridZ) {
         List<BandResult.Point> grid = field.pathTo(gridX, gridZ).stream().map(p -> new BandResult.Point(p[0], p[1])).toList();
         if (grid.isEmpty()) return UNREACHABLE_BAND;
 
-        FinslerMetric metric = field.metric();
         BandResult.Point start = new BandResult.Point(from.x(), from.z()), end = new BandResult.Point(to.x(), to.z());
         BandResult.Point first = grid.getFirst(), last = grid.getLast();
 
@@ -167,6 +175,12 @@ public final class BandRouteSolver implements RouteSolver {
             return UNREACHABLE_BAND;
         }
 
+        var fitted = fitFlatRoute(grid, start, end, exactBlock);
+        if (!fitted.isEmpty()) {
+            return new BandResult(fitted, 0, 0, ElasticBandSolver.discreteCurvature(grid),
+                    ElasticBandSolver.discreteCurvature(fitted));
+        }
+
         // 投影同时检查粗格占用、真实边判据和生产入口传入的方块占用。
         ElasticBandSolver.BlockedCheck projectionBlock = (x, z) -> !metric.isPassable(x, z)
                 || metric.blocksEdge(x, z, x, z) || exactBlock != null && exactBlock.blocked(x, z);
@@ -177,6 +191,30 @@ public final class BandRouteSolver implements RouteSolver {
             band = new BandResult(grid, 0, 0.0, rawCurvature, rawCurvature);
         }
         return attach(band, start, end);
+    }
+
+    private List<BandResult.Point> fitFlatRoute(List<BandResult.Point> grid, BandResult.Point start,
+            BandResult.Point end, ElasticBandSolver.BlockedCheck exactBlock) {
+        if (grid.size() < 3) return List.of();
+        var first = grid.getFirst();
+        var last = grid.getLast();
+        boolean aligned = start.equals(first) && end.equals(last);
+        // 离网格端点只有在逐列核查真实走廊时才能替换接线。仅持有时间场的路网调用须保留接入格。
+        if (!aligned && exactBlock == null) return List.of();
+        if (aligned && (start.x() == end.x() || start.z() == end.z())) return List.of();
+        int step = metric.terrain().step();
+        long span = Math.max(Math.abs((long) last.x() - first.x()), Math.abs((long) last.z() - first.z()));
+        if (span != (long) (grid.size() - 1) * step) return List.of();
+        int height = metric.terrain().height(first.x(), first.z());
+        ElasticBandSolver.BlockedCheck excluded = (x, z) -> !metric.isNeutralGround(x, z, height)
+                || exactBlock != null && exactBlock.blocked(x, z)
+                || excludeFromFit != null && excludeFromFit.blocked(x, z);
+        // 原线可能主动绕向共桥优惠区。即使直线畅通，也不能覆盖这类选择。
+        for (var point : grid) {
+            if (excluded.blocked(point.x(), point.z())) return List.of();
+        }
+        var points = FlatRouteFit.fit(start, end, step, excluded);
+        return crossesBlockedEdge(points, metric, null) ? List.of() : points;
     }
 
     private static BandResult attach(BandResult band, BandResult.Point start, BandResult.Point end) {

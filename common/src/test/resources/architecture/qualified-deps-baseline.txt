@@ -13,7 +13,7 @@ client -> runtime 2
 client -> util 1
 compat -> util 6
 config -> pathfinding 8
-decoration -> compat 18
+decoration -> compat 16
 decoration -> core 1
 decoration -> util 5
 generation -> apiimpl 3

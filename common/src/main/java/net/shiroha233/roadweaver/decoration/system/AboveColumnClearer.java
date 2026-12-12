@@ -41,6 +41,20 @@ public final class AboveColumnClearer {
 
     private AboveColumnClearer() {}
 
+    /** 一站共用净空高度和洞身角色。明挖洞口沿用隧道高度，清理范围按地表处理。 */
+    public record PavingClearance(ModConfig config, RoadData road, int height,
+            boolean stabilizeFallingCap, boolean tunnelBody) {
+        /** 既有铺面只清净空，新铺地表才按配置处理落块和凸起。洞身始终保留顶板。 */
+        public void clear(WorldGenLevel world, BlockPos surface, boolean newlyPaved) {
+            if (tunnelBody) {
+                clearTunnelBoreHeadroom(world, surface, config, road, height);
+            } else {
+                clearAboveColumn(world, surface, config, road, height,
+                        newlyPaved && stabilizeFallingCap, newlyPaved);
+            }
+        }
+    }
+
     public record ClearanceCheck(boolean ready, String reason, BlockPos position) {
         private static ClearanceCheck success() {
             return new ClearanceCheck(true, "ready", null);

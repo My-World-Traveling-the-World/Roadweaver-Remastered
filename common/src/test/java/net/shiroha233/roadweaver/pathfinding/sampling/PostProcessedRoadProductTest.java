@@ -13,12 +13,14 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
+import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.bridge.BridgeSegment;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.CurveMode;
+import net.shiroha233.roadweaver.solverbridge.BandPathfinder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -27,6 +29,80 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PostProcessedRoadProductTest {
     private static final int Y = 64;
+
+    @Test
+    void 平地斜路按真实首尾拟合且每个主轴坐标只占一站() {
+        var terrain = new Terrain(false);
+        var solver = new BandPathfinder();
+        for (int step : new int[]{8, 4, 2, 1}) {
+            var config = new PathfindingCostConfig().withPathGridStep(step);
+            var start = pos(0, 0);
+            var end = pos(504, 200);
+            var forward = solver.findPath(start, end, 5, null, null, terrain, config).rawPath();
+            var backward = solver.findPath(end, start, 5, null, null, terrain, config).rawPath();
+            assertEquals(forward, backward.reversed());
+            assertEquals(start, forward.getFirst());
+            assertEquals(end, forward.getLast());
+            double length = 0;
+            for (int i = 1; i < forward.size(); i++) {
+                var a = forward.get(i - 1);
+                var b = forward.get(i);
+                assertTrue(b.getX() > a.getX(), "接入真实端点时不能折返");
+                assertTrue(Math.abs(b.getZ() - b.getX() * 200.0 / 504) <= 0.5);
+                length += Math.sqrt(a.distSqr(b));
+            }
+            assertTrue(length <= Math.hypot(504, 200) * 1.01, "步长 " + step + " 弧长 " + length);
+            var road = process(forward, 5, terrain);
+            assertEquals(505, road.size());
+            assertContinuous(forward, road);
+            int lastZ = 0;
+            for (int x = 0; x < road.size(); x++) {
+                var station = road.get(x);
+                var center = station.middlePos();
+                assertEquals(x, center.getX());
+                assertTrue(center.getZ() >= lastZ);
+                assertTrue(Math.abs(center.getZ() - x * 200.0 / 504) <= 1);
+                assertTrue(station.positions().contains(center.atY(0)));
+                lastZ = center.getZ();
+            }
+        }
+    }
+
+    @Test
+    void 粗格之间的单列水体和高坎阻止平地拟合() {
+        var config = new PathfindingCostConfig().withPathGridStep(8);
+        var solver = new BandPathfinder();
+        var start = pos(0, 0);
+        var end = pos(64, 24);
+        var straight = solver.findPath(start, end, 5, null, null, new Terrain(false), config).rawPath();
+        assertEquals(pos(8, 3), straight.get(1));
+        for (boolean wet : new boolean[]{false, true}) {
+            var terrain = new Terrain(false) {
+                @Override public boolean isColumnWater(int x, int z) { return wet && x == 5 && z == 2; }
+                @Override public int height(int x, int z) { return !wet && x == 5 && z == 2 ? Y + 6 : Y; }
+            };
+            var result = solver.findPath(start, end, 5, null, null, terrain, config);
+            assertTrue(result.success());
+            assertNotEquals(straight, result.rawPath(), "网格内的地形变化应交回原求解流程");
+        }
+    }
+
+    @Test
+    void 负坐标纵向直路正反一致且斜桥和坡路保留原采样() {
+        var line = List.of(pos(-8, -32), pos(-5, -24), pos(-2, -16), pos(1, -8), pos(4, 0));
+        var road = process(line, 5, new Terrain(false));
+        var reverse = process(line.reversed(), 5, new Terrain(false));
+        assertEquals(33, road.size());
+        assertEquals(road.stream().map(RoadSegmentPlacement::middlePos).toList(),
+                reverse.reversed().stream().map(RoadSegmentPlacement::middlePos).toList());
+        for (boolean wet : new boolean[]{false, true}) {
+            var input = wet ? line : List.of(line.getFirst(), line.get(2).above(), line.getLast());
+            var sampler = new AccurateHeightSampler(null, new FlatHeight());
+            var reference = net.shiroha233.roadweaver.pathlogic.postprocess.LegacyCurveRasterReference.process(
+                    input, 5, new Terrain(wet), sampler, CurveMode.CATMULL_ROM);
+            assertEquals(reference, process(input, 5, new Terrain(wet)));
+        }
+    }
 
     @ParameterizedTest
     @EnumSource(CurveMode.class)
@@ -180,7 +256,7 @@ class PostProcessedRoadProductTest {
         return z;
     }
 
-    private static final class Terrain implements PathTerrainField {
+    private static class Terrain implements PathTerrainField {
         private final boolean water;
         private int depthReads;
 

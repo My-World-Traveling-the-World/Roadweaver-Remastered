@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.pipeline.ab;
 import java.util.ArrayList;
 import java.util.List;
 
+import net.shiroha233.roadweaver.band.BandEdgeClearance;
 import net.shiroha233.roadweaver.band.ElasticBandSolver;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
 import net.shiroha233.roadweaver.metric.GridTerrainField;
@@ -117,10 +118,41 @@ class AbRunnerTest {
         assertEquals(50, last[0], "终点 x 必须锁死");
         assertEquals(30, last[1], "终点 z 必须锁死");
 
-        // 长度不短于直线（理论上应略长，因为 FM 对角线高估）
+        // 平地斜率为一半，所有拟合控制点都能精确落在直线上。
         double straight = Math.hypot(40, 20);
-        assertTrue(solution.metrics().length() >= straight - 1e-6,
-                "弧长不该短于直线，实际 " + solution.metrics().length());
+        assertEquals(straight, solution.metrics().length(), 1e-6);
+    }
+
+    @Test
+    void 平地拟合逐列避开禁区且不能绕过独立禁边和软代价() {
+        var terrain = new GridTerrainField(0, 0, 9, 5, 8, new int[45]);
+        var start = new RoadNode("a", 0, 0);
+        var end = new RoadNode("b", 64, 24);
+        // 直连第一段经过 (5,2)，原网格的首边及弹性带输出都不经过该列。
+        ElasticBandSolver.BlockedCheck obstacle = (x, z) -> x == 5 && z == 2;
+        var straight = new BandRouteSolver(FinslerMetric.of(terrain, ObstacleField.NONE), null);
+        var free = straight.solve(start, end);
+        assertTrue(free.reachable());
+        assertEquals(Math.hypot(64, 24), free.metrics().length(), 1e-9);
+        var blocked = straight.solve(start, end, obstacle);
+        assertTrue(blocked.reachable());
+        assertTrue(blocked.metrics().length() > free.metrics().length());
+        for (int i = 1; i < blocked.points().size(); i++) {
+            var a = blocked.points().get(i - 1);
+            var b = blocked.points().get(i);
+            assertFalse(BandEdgeClearance.blocked(a[0], a[1], b[0], b[1], obstacle));
+        }
+        var edge = new FinslerMetric(terrain, ObstacleField.NONE, 1, 4, null,
+                (x, z, tx, tz) -> x == 0 && z == 0 && tx == 8 && tz == 3);
+        var water = new FinslerMetric(terrain, ObstacleField.NONE, 1, 4,
+                (x, z) -> obstacle.blocked(x, z) ? 1.5 : 1, null);
+        var discount = new FinslerMetric(terrain, ObstacleField.NONE, 1, 4,
+                (x, z) -> x == 8 && z == 0 ? 0.9 : 1, null);
+        for (var metric : List.of(edge, water, discount)) {
+            var route = new BandRouteSolver(metric, null).solve(start, end);
+            assertTrue(route.reachable());
+            assertTrue(route.metrics().length() > free.metrics().length());
+        }
     }
 
     @Test

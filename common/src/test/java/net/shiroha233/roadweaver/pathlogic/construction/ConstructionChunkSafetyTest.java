@@ -27,6 +27,7 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
 import net.shiroha233.roadweaver.decoration.system.SurfacePlacementUtil;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
@@ -191,6 +192,37 @@ class ConstructionChunkSafetyTest {
         } finally {
             BuiltInRegistries.FLUID.resetTags();
             BuiltInRegistries.FLUID.bindTags(original);
+        }
+    }
+
+    @Test void onlyFreshOpenCutPavingFlattensTheStoneAboveHeadroom() {
+        var config = new ModConfig();
+        config.roadAppearance().setBumpCutEnabled(true);
+        config.roadAppearance().setBumpCutMaxBlocks(5);
+        var materials = List.of(Blocks.STONE_BRICKS.defaultBlockState(), Blocks.COBBLESTONE.defaultBlockState());
+        for (boolean tunnelBody : List.of(false, true)) {
+            var clearance = new AboveColumnClearer.PavingClearance(config, null, 3, false, tunnelBody);
+            for (boolean newlyPaved : List.of(false, true)) {
+                var site = new Site(64);
+                site.current = new ChunkPos(CENTER);
+                site.blocks.put(CENTER.above(2), Blocks.STONE.defaultBlockState());
+                site.blocks.put(CENTER.above(3), Blocks.STONE.defaultBlockState());
+                site.blocks.put(CENTER.below(2), Blocks.GRASS_BLOCK.defaultBlockState());
+                if (newlyPaved) {
+                    var random = RandomSource.create(309);
+                    var expected = RandomSource.create(309);
+                    SurfacePlacementUtil.placeOnSurface(site.world(), CENTER, materials, random, clearance);
+                    assertEquals(materials.get(expected.nextInt(materials.size())), site.state(CENTER.below()));
+                    assertEquals(expected.nextLong(), random.nextLong(), "铺装只抽一次材料");
+                    assertTrue(site.state(CENTER.below(2)).is(Blocks.DIRT));
+                } else {
+                    clearance.clear(site.world(), CENTER, false);
+                    assertTrue(site.state(CENTER.below()).is(Blocks.STONE));
+                    assertTrue(site.state(CENTER.below(2)).is(Blocks.GRASS_BLOCK));
+                }
+                assertTrue(site.state(CENTER.above(2)).isAir());
+                assertEquals(newlyPaved && !tunnelBody, site.state(CENTER.above(3)).isAir());
+            }
         }
     }
 

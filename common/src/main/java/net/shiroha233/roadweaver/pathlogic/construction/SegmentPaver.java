@@ -39,10 +39,8 @@ public final class SegmentPaver {
      * 路面格和底层分开判定。底层受保护时，后续必须核对其材质与真实形状，
      * 符合定稿才保留，否则记录缺口并继续施工其它安全列。
      *
-     * <p>优先级必须是「路面格 > 路基」：两者都受保护时跳过（不能动受保护方块本身）；
-     * 只有路基受保护时进入既有铺面核验，该路径不许走 {@code placeOnSurface}，因为
-     * {@code RoadBlockPlacer.placeRoadBlock} 会**无条件** {@code setBlock(pos.below(), chosen)}，
-     * 正好会把受保护的那一格覆盖掉。</p>
+     * <p>两格都受保护时直接跳过。只有路基受保护时须绕过普通铺装入口，
+     * 否则选材后会写入 {@code pos.below()}，覆盖需要保留的方块。</p>
      */
     static ColumnAction classifyProtectedColumn(boolean surfaceProtected, boolean roadbedProtected) {
         if (surfaceProtected) return ColumnAction.SKIP;

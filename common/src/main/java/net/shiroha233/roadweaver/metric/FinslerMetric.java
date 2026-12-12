@@ -133,6 +133,14 @@ public final class FinslerMetric {
         return !obstacles.impassable(x, z);
     }
 
+    /** 平地直连只适用于无坡罚、无障碍势、无水域加价或借道优惠的列。各项分开判断以免相互抵消。 */
+    public boolean isNeutralGround(int x, int z, int height) {
+        if (!terrain.contains(x, z) || !isPassable(x, z) || terrain.height(x, z) != height
+                || obstacles.potential(x, z) > 0 || scaleAt(x, z) != 1.0) return false;
+        double[] gradient = terrain.gradient(x, z);
+        return gradient[0] == 0 && gradient[1] == 0;
+    }
+
     /** 是否提供了独立的边禁行判据。 */
     public boolean hasEdgeBlock() {
         return edgeBlock != null;

@@ -253,13 +253,16 @@ public final class BandPathfinder implements Pathfinder {
             var to = new RoadNode("end", end.getX(), end.getZ());
             var smoother = ConfiguredRouteSolvers.smoother(config);
             var metric = ConfiguredRouteSolvers.metric(config, terrainField, obstacles, costScale, edgeBlock);
-            var solution = new BandRouteSolver(metric, smoother).solve(from, to, exactBlock);
+            // 直连会经过网格之间的新列，按原地形判定干地与高差，软避让的建筑也不宜拉直切入。
+            ElasticBandSolver.BlockedCheck excludeFromFit = (x, z) -> terrain.height(x, z) != start.getY()
+                    || terrain.isRoutingWater(x, z) || probe.soft(x, start.getY(), z);
+            var solution = new BandRouteSolver(metric, smoother, excludeFromFit).solve(from, to, exactBlock);
             // 稀疏瓦片或窄障碍可能落在边内三个探点之间。只在原线也碰撞时才逐列查边重搜一次。
             if (solution.reachable() && crossesBlockedColumn(solution, exactBlock)) {
                 FinslerMetric.EdgeBlock strict = (x0, z0, x1, z1) -> edgeBlock.blocks(x0, z0, x1, z1)
                         || BandEdgeClearance.blocked(x0, z0, x1, z1, exactBlock);
                 var refined = ConfiguredRouteSolvers.metric(config, terrainField, obstacles, costScale, strict);
-                solution = new BandRouteSolver(refined, smoother).solve(from, to, exactBlock);
+                solution = new BandRouteSolver(refined, smoother, excludeFromFit).solve(from, to, exactBlock);
             }
             if (!solution.reachable()) {
                 return PathResult.failure();

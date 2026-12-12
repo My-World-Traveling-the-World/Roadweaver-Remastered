@@ -23,8 +23,6 @@ final class PavingMaterials {
         this.natural = roadType == 1 ? new HashMap<>() : Map.of();
     }
 
-    int roadType() { return roadType; }
-
     boolean halfSteps() { return halfSteps; }
 
     Selection at(WorldGenLevel world, BlockPos position) {

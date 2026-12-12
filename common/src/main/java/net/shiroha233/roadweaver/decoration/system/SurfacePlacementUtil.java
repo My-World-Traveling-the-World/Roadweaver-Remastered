@@ -55,9 +55,14 @@ public final class SurfacePlacementUtil {
     public static void placeOnSurface(WorldGenLevel world, BlockPos placePos, List<BlockState> material,
             int roadType, RandomSource random, ModConfig cfg, RoadData road, int clearHeight,
             boolean stabilizeFallingCap, boolean tunnelBody) {
-        BlockPos belowTop = placePos.below();
-        BlockState blockStateAtPos = world.getBlockState(belowTop);
-        RoadBlockPlacer.placeRoadBlock(world, blockStateAtPos, placePos, material, random, cfg, road, clearHeight,
-                stabilizeFallingCap, tunnelBody);
+        placeOnSurface(world, placePos, material, random,
+                new AboveColumnClearer.PavingClearance(cfg, road, clearHeight, stabilizeFallingCap, tunnelBody));
+    }
+
+    /** 正式施工逐列读取现有路基，整站共用同一份净空设置。 */
+    public static void placeOnSurface(WorldGenLevel world, BlockPos placePos, List<BlockState> material,
+            RandomSource random, AboveColumnClearer.PavingClearance clearance) {
+        RoadBlockPlacer.placePavement(world, world.getBlockState(placePos.below()), placePos,
+                material, random, clearance);
     }
 }
