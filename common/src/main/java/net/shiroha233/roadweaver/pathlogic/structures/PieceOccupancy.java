@@ -43,6 +43,7 @@ final class PieceOccupancy {
     private static final byte SOLID = 1;
     private static final byte CLUTTER = 1 << 1;
     private static final byte FALLING = 1 << 2;
+    private static final byte VILLAGE_PATH = 1 << 3;
 
     // ---- 取证（零行为）：模板解析到底花了多少时间、同一个模板被重复解析了多少次 ----
     //
@@ -207,6 +208,14 @@ final class PieceOccupancy {
         return false;
     }
 
+    /** 查询已经旋转到世界坐标的村道路面，空模板和普通泥土不能作为接驳目标。 */
+    boolean isVillagePath(int x, int y, int z) {
+        ensureResolved();
+        if (!available || occupied == null) return false;
+        var kind = occupied.get(BlockPos.asLong(x, y, z));
+        return kind != null && (kind & VILLAGE_PATH) != 0;
+    }
+
     Boolean intersectsSolid(int x, int z, int minY, int maxY) {
         ensureResolved();
         Map<Long, Byte> blocks = occupied;
@@ -354,6 +363,7 @@ final class PieceOccupancy {
     }
 
     private static byte classify(BlockState state) {
+        if (state.is(Blocks.DIRT_PATH)) return SOLID | VILLAGE_PATH;
         if (AboveColumnClearer.isFallingBlock(state)) return FALLING;
         if (AboveColumnClearer.isCapClutter(state)) return CLUTTER;
         return SOLID;

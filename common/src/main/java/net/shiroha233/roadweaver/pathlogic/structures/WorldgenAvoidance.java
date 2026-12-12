@@ -98,44 +98,38 @@ public final class WorldgenAvoidance {
     /** 施工复用规划时的端点结构归属，避免端点在两个阶段得到不同豁免。 */
     public static boolean shouldAvoidConstruction(WorldGenLevel world, BlockPos pos, RoadData road) {
         if (!ConfigService.get().structureAvoidanceEnabled() || world == null || pos == null) return false;
-        ServerLevel level = world.getLevel();
         ChunkEntry entry = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4));
         if (entry == null || !entry.ready) return shouldAvoid(world, pos);
-        Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.endpointOwnersForRoad(level, road);
-        for (OwnedStructureBox owned : entry.boxes) {
-            if (endpointOwners.contains(owned.owner())) continue;
-            // 先按施工体积排除无关包围盒，避免仅为分类就解码整个模板。
-            if (StructureAvoidanceService.intersectsConstructionBand(owned, pos.getX(), pos.getZ(),
-                    pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW, pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE)
-                    && isVerifiedBuilding(owned)) return true;
-        }
-        return false;
+        return intersectsPrepared(entry, world, pos, road, false);
     }
 
     /** 全路隧道准入只查结构快照，不触发区块加载。 */
     public static boolean shouldAvoidPrepared(WorldGenLevel world, BlockPos pos, RoadData road) {
         if (!ConfigService.get().structureAvoidanceEnabled() || world == null || pos == null) return false;
         ChunkEntry entry = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4));
-        if (entry == null || !entry.ready || entry.boxes.isEmpty()) return false;
-        Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.endpointOwnersForRoad(world.getLevel(), road);
-        for (OwnedStructureBox owned : entry.boxes) {
-            if (endpointOwners.contains(owned.owner())) continue;
-            if (StructureAvoidanceService.intersectsConstructionBand(owned, pos.getX(), pos.getZ(),
-                    pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW, pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE)) return true;
-        }
-        return false;
+        return intersectsPrepared(entry, world, pos, road, false);
     }
 
     /** 精确施工体积按所属端点查询，不叠加旧的垂直结构安全带。 */
     public static boolean shouldAvoidPreparedExact(WorldGenLevel world, BlockPos pos, RoadData road) {
         if (!ConfigService.get().structureAvoidanceEnabled() || world == null || pos == null) return false;
         ChunkEntry entry = StructureAvoidanceCache.CHUNK_BBOX_CACHE.get(ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4));
+        return intersectsPrepared(entry, world, pos, road, true);
+    }
+
+    /** 村口仅放行空地和可清理覆盖物。既有村道、墙体和屋檐都按实际模板位置保留。 */
+    private static boolean intersectsPrepared(ChunkEntry entry, WorldGenLevel world, BlockPos pos,
+                                              RoadData road, boolean exact) {
         if (entry == null || !entry.ready || entry.boxes.isEmpty()) return false;
+        int minY = exact ? pos.getY() : pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW;
+        int maxY = exact ? pos.getY() : pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE;
         Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.endpointOwnersForRoad(world.getLevel(), road);
         for (OwnedStructureBox owned : entry.boxes) {
-            if (endpointOwners.contains(owned.owner())) continue;
-            if (owned.intersects(pos.getX(), pos.getZ(), pos.getY(), pos.getY(), 0)
-                    && isVerifiedBuilding(owned)) return true;
+            if (endpointOwners.contains(owned.owner())) {
+                if (StructureAvoidanceService.isVillageStructure(owned.owner().structureId())
+                        && owned.intersectsSolid(pos.getX(), pos.getZ(), minY, maxY)) return true;
+            } else if (StructureAvoidanceService.intersectsConstructionBand(
+                    owned, pos.getX(), pos.getZ(), minY, maxY)) return true;
         }
         return false;
     }
@@ -148,9 +142,8 @@ public final class WorldgenAvoidance {
                 || !ConfigService.get().structureAvoidanceEnabled()) return false;
         PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(StructureAvoidanceService.routeKey(world.getLevel(), road));
         if (snapshot == null || snapshot == PlanningSnapshot.EMPTY) return false;
-        OwnedStructureBox owned = snapshot.findBuildingCollision(
-                pos.getX(), pos.getZ(), pos.getY(), pos.getY(), 0);
-        return owned != null && "template-blocks".equals(owned.occupancyKind());
+        return isVerifiedBuilding(snapshot.findConstructionCollision(
+                pos.getX(), pos.getZ(), pos.getY(), pos.getY(), pos.getY()));
     }
 
     static boolean isVerifiedBuilding(OwnedStructureBox owned) {

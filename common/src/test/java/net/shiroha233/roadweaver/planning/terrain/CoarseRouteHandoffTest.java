@@ -176,6 +176,20 @@ final class CoarseRouteHandoffTest {
         assertEquals(goal, path.getLast());
     }
 
+    @Test void diagonalApproachUsesArcLengthAndFillOnBothRings() {
+        var goal = new BlockPos(16, 88, 0);
+        var field = new Field((x, z) -> x == 8 && z == -8 ? 79 : 74, false);
+        // 两条对角边各需下降三格。精测内圈填至 85，外圈粗地形填至 82，刚好相接。
+        var inner = new BlockPos(12, 0, -4);
+        var arc = CoarseClimbLanding.check(field, goal, 4, true, 0.6, 12, 3,
+                pos -> dry(pos.equals(inner) ? 82 : 74));
+        assertFalse(arc.blocked());
+        assertEquals(8, arc.sampled(), "外圈粗地形已能接坡，只需精采内圈");
+        var grid = CoarseClimbLanding.check(field, goal, 4, false, 0.6, 12, 3,
+                pos -> dry(pos.equals(inner) ? 82 : 74));
+        assertTrue(grid.blocked(), "按网格距离每条边只能下降两格");
+    }
+
     @Test void rejectedCoarseClimbKeepsTheQueueForADifferentApproach() {
         var grid = config();
         grid.setPathGridStep(2);

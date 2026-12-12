@@ -446,7 +446,7 @@ public final class RoadConstructionVolumePlanner {
             int minY = Math.min(original, target - 2);
             int maxY = Math.max(original - 1, target + clearHeight - 1);
             if (!visitor.visit(new ColumnVolume(index, Kind.ROAD,
-                    column.getX(), column.getZ(), minY, maxY, target + 1))) return false;
+                    column.getX(), column.getZ(), minY, maxY, target))) return false;
             if (!visitFallingCap(visitor, index, Kind.ROAD_FALLING_CAP,
                     column.getX(), column.getZ(), target, clearHeight)) return false;
         }

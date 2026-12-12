@@ -350,7 +350,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         return findCollision(x, z, minY, maxY, horizontalRadius, false, minY);
     }
 
-    /** 仅在定稿时复核端点村庄建筑。普通路接上已有路面，桥隧按完整工程体积查询。 */
+    /** 定稿和施工均保护端点村庄建筑。普通路接上已有路面，桥隧按完整工程体积查询。 */
     public OwnedStructureBox findConstructionCollision(int x, int z, int minY, int maxY, int villageMinY) {
         return findCollision(x, z, minY, maxY, 0, true, villageMinY);
     }
@@ -364,7 +364,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
             if (owned == null) continue;
             if (ownsEndpoint(owned.owner())) {
                 if (construction && villageMinY <= maxY && isVillageStructure(owned.owner().structureId())
-                        && owned.intersects(x, z, villageMinY, maxY, 0)) return owned;
+                        && owned.intersectsSolid(x, z, villageMinY, maxY)) return owned;
                 continue;
             }
             if (forcedVerticalOwners.contains(owned.owner())) {
@@ -411,8 +411,10 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         for (OwnedStructureBox owned : candidates) {
             // 包围盒不相交时，没必要触发真实模板占用的惰性解码。
             if (!ownsEndpoint(owned.owner())) continue;
-            int minY = isVillageStructure(owned.owner().structureId()) ? surfaceY + 1 : surfaceY - CONSTRUCTION_BELOW;
-            if (intersectsPlanningBand(owned, x, z, minY, surfaceY + CONSTRUCTION_ABOVE, 0)
+            // 站高是第一格空气，墙脚可能就在这一格。村道路面位于下一格。
+            if (isVillageStructure(owned.owner().structureId())) {
+                if (owned.intersectsSolid(x, z, surfaceY, surfaceY + CONSTRUCTION_ABOVE)) return owned;
+            } else if (intersectsPlanningBand(owned, x, z, surfaceY - CONSTRUCTION_BELOW, surfaceY + CONSTRUCTION_ABOVE, 0)
                     && WorldgenAvoidance.isVerifiedBuilding(owned)) return owned;
         }
         return null;
@@ -567,7 +569,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     }
 
     /** 短连接的村口可能更靠近对端。优先匹配紧邻的村界，重叠或离界时沿用原锚点距离。 */
-    private List<OwnedStructureBox> approachVillage(StructureConnection connection, BlockPos position, boolean fromStart) {
+    List<OwnedStructureBox> approachVillage(StructureConnection connection, BlockPos position, boolean fromStart) {
         var nearest = closestEndpoint(connection, position, fromStart);
         if (nearest == null) return List.of();
         var primary = endpointVillageBoxes(nearest);
@@ -724,7 +726,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         for (int index = start; index >= 0 && index < segments.size(); index += step) {
             RoadSegmentPlacement segment = segments.get(index);
             if (segment == null || segment.middlePos() == null || segment.positions() == null) continue;
-            int minY = segment.middlePos().getY() + 1;
+            int minY = segment.middlePos().getY();
             int maxY = segment.middlePos().getY() + CONSTRUCTION_ABOVE;
             for (BlockPos position : segment.positions()) {
                 if (position == null) continue;

@@ -40,6 +40,7 @@ import net.shiroha233.roadweaver.pathlogic.profile.ModeDpBridge;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureRoadOffsetService;
+import net.shiroha233.roadweaver.pathlogic.structures.VillagePathConnector;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
@@ -215,9 +216,9 @@ public final class Road {
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (rawSegments == null || rawSegments.size() < 5) return null;
 
+            boolean fixedEnd = automatic && TargetYComputation.plannedJunctionEnd(level, connection) != null;
             List<RoadSegmentPlacement> segments = automatic ? StructureRoadOffsetService.trimPathNearStructure(
-                    level, rawSegments, rawStart, rawEnd,
-                    TargetYComputation.plannedJunctionEnd(level, connection) != null,
+                    level, rawSegments, rawStart, rawEnd, fixedEnd,
                     StructureAvoidanceService.requirePlanningSnapshot(level, connection)) : rawSegments;
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (segments == null || segments.size() < 5) return null;
@@ -279,14 +280,21 @@ public final class Road {
                                 && RoadDataValidator.findFootprintClash(candidate, List.of(), i -> false) == null
                                 : null, genConfig.slopeLimitEnabled() ? genConfig.maxSlopeStepPerTwoSegments() : -1);
             }
+            if (automatic) {
+                var sampler = cache.getAccurateSampler(level);
+                rd = VillagePathConnector.connect(rd, connection, fixedEnd,
+                        StructureAvoidanceService.requirePlanningSnapshot(level, connection), (x, z) -> {
+                            // 水体探针已补齐干地列，复用同一列高程，避免再次采整块。
+                            var sample = sampler.cachedSample(x, z);
+                            return sample == null ? Integer.MIN_VALUE : sampler.surfaceHeight(sample);
+                        }, FinalRoadWaterValidator.probe(level, cache, streams),
+                        candidate -> publishable(connection, candidate, cache, streams));
+            }
             if (!RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (persistImmediately) {
                 persistedFingerprint = RoadShardStorage.computeFingerprint(rd);
                 boolean published = junction != null ? junction.publish(level, rd, (donorConnection, donor) ->
-                        RoadDataValidator.validateForPublication(donor).valid()
-                                && RoadPathCalculator.hasBuildableConstructionHeight(donor, level, cache)
-                                && FinalRoadWaterValidator.validate(level, donor, cache, streams).safe()
-                                && FinalRoadStructureValidator.validate(level, donorConnection, donor, cache, streams).safe())
+                        publishable(donorConnection, donor, cache, streams))
                         : RoadShardStorage.addRoadsDetailed(level, List.of(rd)).acceptedRoads().contains(persistedFingerprint);
                 if (!published) return null;
                 publishedRoad = rd;
@@ -318,6 +326,15 @@ public final class Road {
                 DetailedRoadGenerationStats.logRouteTiming();
             }
         }
+    }
+
+    /** 接入村道和路口改写供给路都按各自的连接归属复核。 */
+    private boolean publishable(StructureConnection owner, RoadData road, TerrainSamplingCache cache,
+                                StreamsReflowingCompat.SamplingSession streams) {
+        return RoadDataValidator.validateForPublication(road).valid()
+                && RoadPathCalculator.hasBuildableConstructionHeight(road, level, cache)
+                && FinalRoadWaterValidator.validate(level, road, cache, streams).safe()
+                && FinalRoadStructureValidator.validate(level, owner, road, cache, streams).safe();
     }
 
     /** 完成结构定稿前的施工修高、路口接驳和涉水收尾，拒收时返回null。 */

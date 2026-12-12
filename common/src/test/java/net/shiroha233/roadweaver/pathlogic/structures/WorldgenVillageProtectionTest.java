@@ -1,0 +1,135 @@
+package net.shiroha233.roadweaver.pathlogic.structures;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** 施工时用已解码的模板验证村口占地，区块查询和挖填快照必须认出同一处建筑。 */
+class WorldgenVillageProtectionTest {
+    @Test
+    void savedVillageFenceEaveAndWindowRemainProtectedAtEndpoint() throws Exception {
+        // 09278 沙滩村第90片的丛林木栅栏由处理器换为相同连接方向的椰木栅栏。
+        var fence = new BlockPos(-1651, 64, 1213);
+        var beach = new StructureOwnerKey(ChunkPos.asLong(-102, 72), "ctov:medium/village_beach");
+        var fenceState = Blocks.JUNGLE_FENCE.defaultBlockState()
+                .setValue(BlockStateProperties.EAST, true).setValue(BlockStateProperties.WEST, true);
+        try (var scene = new Scene(beach, fence, Map.of(fence, fenceState))) {
+            scene.assertProtected(fence, true);
+            scene.assertProtected(fence.south(), false);
+            assertTrue(WorldgenAvoidance.shouldAvoidConstruction(scene.level, fence.below(), scene.road));
+        }
+        // 城堡村第117片以 (1866,171,414) 为原点，模板楼梯旋转后朝西。
+        var eave = new BlockPos(7, 5, 10).rotate(Rotation.CLOCKWISE_180).offset(1866, 171, 414);
+        var stairs = Blocks.SPRUCE_STAIRS.defaultBlockState().setValue(BlockStateProperties.HALF, Half.TOP)
+                .setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.EAST).rotate(Rotation.CLOCKWISE_180);
+        var fort = new StructureOwnerKey(ChunkPos.asLong(115, 29), "ctov:medium/village_plains_fortified");
+        try (var scene = new Scene(fort, eave, Map.of(eave, stairs))) {
+            scene.assertProtected(new BlockPos(1859, 176, 404), true);
+            scene.assertProtected(eave.below(), false);
+            assertTrue(WorldgenAvoidance.shouldAvoidPrepared(scene.level, eave.below(6), scene.road));
+            assertFalse(WorldgenAvoidance.shouldAvoidPrepared(scene.level, eave.below(7), scene.road));
+        }
+        var alpine = new StructureOwnerKey(ChunkPos.asLong(133, -83), "ctov:small/village_mountain_alpine");
+        var pane = new BlockPos(5, 2, 1).rotate(Rotation.CLOCKWISE_180).offset(2149, 291, -1283);
+        var glass = Blocks.GLASS_PANE.defaultBlockState()
+                .setValue(BlockStateProperties.EAST, true).setValue(BlockStateProperties.WEST, true);
+        try (var scene = new Scene(alpine, pane, Map.of(pane, glass))) {
+            scene.assertProtected(new BlockPos(2144, 293, -1284), true);
+            scene.assertProtected(pane.south(), false);
+        }
+    }
+
+    @Test
+    void villagePathIsKeptButLooseCoverAndEmptyBoxesDoNotBlockTheApproach() throws Exception {
+        var path = new BlockPos(1073, 67, -1158);
+        var village = new StructureOwnerKey(ChunkPos.asLong(66, -75), "minecraft:village_plains");
+        try (var scene = new Scene(village, path, Map.of(path, Blocks.DIRT_PATH.defaultBlockState(),
+                path.south().above(), Blocks.SHORT_GRASS.defaultBlockState(),
+                path.south(2).above(), Blocks.SNOW.defaultBlockState(),
+                path.south(3), Blocks.GRAVEL.defaultBlockState()))) {
+            scene.assertProtected(path, true);
+            scene.assertProtected(path.above(), false);
+            scene.assertProtected(path.south().above(), false);
+            scene.assertProtected(path.south(2).above(), false);
+            scene.assertProtected(path.south(3), false);
+            assertFalse(WorldgenAvoidance.shouldAvoidPrepared(scene.level, path.south().above(), scene.road));
+        }
+    }
+
+    @Test
+    void nonVillageEndpointRetainsItsAccessExemption() throws Exception {
+        var pos = new BlockPos(0, 65, 0);
+        var owner = new StructureOwnerKey(0L, "test:road_stop");
+        try (var scene = new Scene(owner, pos, Map.of(pos, Blocks.STONE_BRICKS.defaultBlockState()))) {
+            scene.assertProtected(pos, false);
+            assertTrue(WorldgenAvoidance.shouldAvoidPreparedExact(scene.level, pos, null),
+                    "无端点归属的道路仍要避开此处建筑");
+        }
+    }
+
+    /** 只提供维度和种子，任何区块加载都超出本测试的只读缓存范围。 */
+    private static final class TestLevel extends ServerLevel {
+        private TestLevel() { super(null, null, null, null, null, null, null, false, 0, List.of(), false, null); }
+        @Override public ResourceKey<Level> dimension() { return Level.OVERWORLD; }
+        @Override public long getSeed() { return 9278L; }
+    }
+
+    private static final class Scene implements AutoCloseable {
+        final TestLevel level;
+        final RoadData road;
+        private final long chunk;
+        private final RouteKey route;
+        private final boolean enabled = ConfigService.get().structureAvoidanceEnabled();
+        private final ChunkEntry previousChunk;
+        private final PlanningSnapshot previousSnapshot;
+        private final Set<StructureOwnerKey> previousOwners;
+
+        Scene(StructureOwnerKey owner, BlockPos pos, Map<BlockPos, BlockState> states) throws Exception {
+            var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+            field.setAccessible(true);
+            level = (TestLevel) ((sun.misc.Unsafe) field.get(null)).allocateInstance(TestLevel.class);
+            var connection = new StructureConnection(new ChunkPos(owner.startChunkKey()).getWorldPosition(), pos.east(100));
+            road = new RoadData(3, 0, List.of(), List.of(), List.of(), List.of(), List.of(),
+                    PlanningUtils.pos2dKey(connection.from()), PlanningUtils.pos2dKey(connection.to()));
+            var box = BoundingBox.fromCorners(pos.offset(-8, -8, -8), pos.offset(8, 8, 8));
+            var pieces = Set.of(new OwnedStructureBox(owner, box), new OwnedStructureBox(owner, box, states));
+            var snapshot = PlanningSnapshot.forRoute(connection, List.copyOf(pieces), Set.of(), Set.of(), Set.of(owner));
+            route = StructureAvoidanceService.routeKey(level, road);
+            chunk = new ChunkPos(pos).toLong();
+            previousOwners = StructureAvoidanceCache.ROUTE_ENDPOINT_OWNERS.get(route);
+            previousSnapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.put(route, snapshot);
+            previousChunk = StructureAvoidanceCache.CHUNK_BBOX_CACHE.put(chunk, new ChunkEntry(pieces, true));
+            ConfigService.get().structurePrediction().setStructureAvoidanceEnabled(true);
+        }
+
+        void assertProtected(BlockPos pos, boolean expected) {
+            assertEquals(expected, WorldgenAvoidance.shouldAvoidPreparedExact(level, pos, road), "精确落块 " + pos);
+            assertEquals(expected, WorldgenAvoidance.isVerifiedPreparedStructureBlock(level, pos, road), "路基挖填 " + pos);
+        }
+
+        @Override public void close() {
+            StructureAvoidanceCache.CHUNK_BBOX_CACHE.compute(chunk, (key, current) -> previousChunk);
+            StructureAvoidanceCache.PLANNING_SNAPSHOTS.compute(route, (key, current) -> previousSnapshot);
+            StructureAvoidanceCache.ROUTE_ENDPOINT_OWNERS.compute(route, (key, current) -> previousOwners);
+            ConfigService.get().structurePrediction().setStructureAvoidanceEnabled(enabled);
+        }
+    }
+}

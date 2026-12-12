@@ -39,9 +39,9 @@ final class FinalConstructionFootprintTest {
     @Test
     void rebuildingAnEndpointShoulderCannotPutTheWallBackIntoTheRoad() {
         var snapshot = FootprintStructureFixture.fortEntrance();
-        var entry = new BlockPos(1862, 170, 403);
+        var entry = new BlockPos(1862, 171, 403);
         var centers = java.util.stream.IntStream.range(0, 12).mapToObj(entry::north).toList();
-        var terrain = new RoadConstructionVolumePlanner.Context(null, (x, z) -> 170, (x, z) -> false, null);
+        var terrain = new RoadConstructionVolumePlanner.Context(null, (x, z) -> 171, (x, z) -> false, null);
         for (int width : List.of(3, 5)) {
             var road = new RoadData(width, 1, List.of(), List.of(), PathPostProcessor.rasterizeStations(centers, width),
                     List.of(), centers.stream().map(BlockPos::getY).toList(), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);

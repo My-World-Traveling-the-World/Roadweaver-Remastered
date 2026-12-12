@@ -1,0 +1,114 @@
+package net.shiroha233.roadweaver.pathlogic.structures;
+
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.IntStream;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** 09250 平原村南侧。地表方块在 67，施工站与可通行空间从 68 开始。 */
+class VillagePathConnectorTest {
+    private static final BlockPos ENTRY = new BlockPos(1073, 68, -1150);
+    private static final BlockPos PATH = new BlockPos(1073, 67, -1158);
+    private static final StructureConnection ROUTE = new StructureConnection(
+            new BlockPos(1056, 0, -1200), new BlockPos(1084, 0, -1120));
+    private static final StructureOwnerKey OWNER = new StructureOwnerKey(ChunkPos.asLong(66, -75), "minecraft:village_plains");
+    private static final OwnedStructureBox BOUNDS = new OwnedStructureBox(OWNER,
+            new BoundingBox(972, 67, -1280, 1091, 79, -1151));
+    private static final OwnedStructureBox TERMINATOR = new OwnedStructureBox(OWNER,
+            BoundingBox.fromCorners(PATH, PATH.above()), Map.of(PATH, Blocks.DIRT_PATH.defaultBlockState()));
+    private static final PlanningSnapshot CLEAR = PlanningSnapshot.forRoute(ROUTE, List.of(BOUNDS, TERMINATOR));
+
+    private static RoadData road(int width, boolean reverse) {
+        var centers = IntStream.range(0, 12).mapToObj(ENTRY::south).toList();
+        var segments = PathPostProcessor.rasterizeStations(reverse ? centers.reversed() : centers, width);
+        return new RoadData(width, 1, List.of(), List.of(), segments, List.of(),
+                Collections.nCopies(segments.size(), 68), 11, 22);
+    }
+
+    @Test
+    void bothDirectionsPaveAllSevenRowsOnceAndStopBesideTheOriginalPath() {
+        for (int width : List.of(3, 5)) {
+            for (boolean reverse : List.of(false, true)) {
+                var original = road(width, reverse);
+                var result = VillagePathConnector.connect(original, ROUTE, false, CLEAR,
+                        (x, z) -> 68, (x, z) -> Water.dry(), road -> RoadDataValidator.validateForPublication(road).valid());
+                assertEquals(19, result.roadSegmentList().size());
+                assertTrue(result.hasSameOwnerPair(original));
+                var centers = result.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+                assertEquals(PATH.above().south(), reverse ? centers.getLast() : centers.getFirst());
+                var spans = ConstructionSpanMasks.of(result, 0);
+                int[] profile = result.targetY().stream().mapToInt(Integer::intValue).toArray();
+                var pavement = new HashSet<BlockPos>();
+                for (int i = 0; i < centers.size(); i++) {
+                    for (var cell : SegmentPaver.plannedOrdinaryPavement(result, i, centers, profile, spans)) {
+                        assertTrue(pavement.add(cell.position()), "重复铺面 " + cell.position());
+                    }
+                }
+                assertFalse(pavement.contains(PATH));
+                for (int row = 1; row <= 7; row++) {
+                    for (int side = -width / 2; side <= width / 2; side++) {
+                        assertTrue(pavement.contains(PATH.offset(side, 0, row)));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void wallOnShoulderOrOverExistingPathKeepsTheMainRoad() {
+        var original = road(5, false);
+        for (var wall : List.of(PATH.above(), PATH.south(4).east(2).above(), PATH.south(4))) {
+            var house = new OwnedStructureBox(OWNER, BoundingBox.fromCorners(wall, wall),
+                    Map.of(wall, Blocks.STONE_BRICKS.defaultBlockState()));
+            var blocked = PlanningSnapshot.forRoute(ROUTE, List.of(BOUNDS, TERMINATOR, house));
+            assertSame(original, VillagePathConnector.connect(original, ROUTE, false, blocked,
+                    (x, z) -> 68, (x, z) -> Water.dry(), candidate -> true));
+        }
+    }
+
+    @Test
+    void fixedSpansAtTheVillageBoundaryKeepTheirAnchors() {
+        var base = road(5, false);
+        for (var type : List.of(SpanType.BRIDGE, SpanType.CULVERT, SpanType.ROAD_CROSSING, SpanType.TUNNEL,
+                SpanType.PROTECTED_GAP, SpanType.NETWORK_REUSE, SpanType.JUNCTION_ANCHOR)) {
+            var fixed = new RoadData(base.width(), base.roadType(), base.materials(), base.slabMaterials(),
+                    base.roadSegmentList(), List.of(new RoadSpan(ENTRY, ENTRY.south(3), type)), base.targetY(),
+                    base.ownerA2dKey(), base.ownerB2dKey());
+            assertSame(fixed, VillagePathConnector.connect(fixed, ROUTE, false, CLEAR,
+                    (x, z) -> 68, (x, z) -> Water.dry(), candidate -> true), type.name());
+        }
+    }
+
+    @Test
+    void missingPathFixedJunctionWaterUnevenTerrainAndRejectedExtensionKeepOriginalRoad() {
+        var original = road(5, true);
+        var missing = PlanningSnapshot.forRoute(ROUTE, List.of(BOUNDS));
+        assertSame(original, VillagePathConnector.connect(original, ROUTE, false, missing,
+                (x, z) -> 68, (x, z) -> Water.dry(), candidate -> true));
+        assertSame(original, VillagePathConnector.connect(original, ROUTE, true, CLEAR,
+                (x, z) -> 68, (x, z) -> Water.dry(), candidate -> true));
+        assertSame(original, VillagePathConnector.connect(original, ROUTE, false, CLEAR,
+                (x, z) -> 68, (x, z) -> x == 1071 ? Water.wet(68, 67) : Water.dry(), candidate -> true));
+        assertSame(original, VillagePathConnector.connect(original, ROUTE, false, CLEAR,
+                (x, z) -> z == -1154 ? 69 : 68, (x, z) -> Water.dry(), candidate -> true));
+        assertSame(original, VillagePathConnector.connect(original, ROUTE, false, CLEAR,
+                (x, z) -> 68, (x, z) -> Water.dry(), candidate -> false));
+    }
+}

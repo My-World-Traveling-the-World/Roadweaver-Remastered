@@ -27,12 +27,12 @@ class VillageEndpointFilterTest {
         var end = BoundingBox.fromCorners(path, path.above());
         var road = new OwnedStructureBox(owner, end, java.util.Map.of(path, Blocks.DIRT_PATH.defaultBlockState()));
         var clear = PlanningSnapshot.forRoute(connection, List.of(bounds, road));
-        assertFalse(clear.blocksEndpointBuildingFootprint(path));
+        assertFalse(clear.blocksEndpointBuildingFootprint(path.above()));
         assertNull(clear.findConstructionCollision(1073, -1158, 65, 72, 68));
         assertEquals(road, clear.findConstructionCollision(1073, -1158, 65, 72, 65), "洞壳检查完整施工高度");
         var wall = new OwnedStructureBox(owner, end, java.util.Map.of(path.above(), Blocks.STONE_BRICKS.defaultBlockState()));
         var blocked = PlanningSnapshot.forRoute(connection, List.of(bounds, road, wall));
-        assertTrue(blocked.blocksEndpointBuildingFootprint(path));
+        assertTrue(blocked.blocksEndpointBuildingFootprint(path.above()));
         assertEquals(wall, blocked.findConstructionCollision(1073, -1158, 65, 72, 68));
     }
 
@@ -40,9 +40,9 @@ class VillageEndpointFilterTest {
     void savedBoundaryBelongsToVillageEvenWhenOppositeAnchorIsCloser() {
         // 两个存档的村庄起始区块、全部拼图片聚合范围和实际地面。对端用于构造偏向另一侧的短连接。
         checkLanding(new BlockPos(1056, 0, -1200), new BlockPos(1084, 0, -1120),
-                new BoundingBox(972, 67, -1280, 1091, 79, -1151), new BlockPos(1073, 67, -1150));
+                new BoundingBox(972, 67, -1280, 1091, 79, -1151), new BlockPos(1073, 68, -1150));
         checkLanding(new BlockPos(832, 0, 304), new BlockPos(912, 0, 321),
-                new BoundingBox(790, 320, 253, 880, 383, 336), new BlockPos(881, 359, 315));
+                new BoundingBox(790, 320, 253, 880, 383, 336), new BlockPos(881, 360, 315));
     }
 
     private static void checkLanding(BlockPos village, BlockPos other, BoundingBox box, BlockPos entry) {
@@ -67,7 +67,7 @@ class VillageEndpointFilterTest {
         var connection = new StructureConnection(new BlockPos(1840, 0, 464), new BlockPos(1862, 0, 300));
         var bounds = new OwnedStructureBox(owner, new BoundingBox(1757, 127, 404, 1889, 181, 535));
         var snapshot = FootprintStructureFixture.fortEntrance();
-        var entry = new BlockPos(1862, 170, 403);
+        var entry = new BlockPos(1862, 171, 403);
         var centers = java.util.stream.IntStream.range(0, 12).mapToObj(entry::north).toList();
         var narrow = PathPostProcessor.rasterizeStations(centers, 3);
         var wide = PathPostProcessor.rasterizeStations(centers, 5);

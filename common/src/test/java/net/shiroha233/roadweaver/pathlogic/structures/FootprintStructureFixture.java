@@ -33,14 +33,14 @@ public final class FootprintStructureFixture {
         return buildings(List.of(buildingBlock), state);
     }
 
-    /** 城堡村北缘的村界和墙柱取自09278存档，保留端点村庄身份。 */
+    /** 城堡村北缘取自09278存档，只留墙脚一格，防止上层墙掩盖净空起算高度错误。 */
     public static PlanningSnapshot fortEntrance() {
         var owner = new StructureOwnerKey(net.minecraft.world.level.ChunkPos.asLong(115, 29),
                 "ctov:medium/village_plains_fortified");
         var connection = new StructureConnection(new BlockPos(1840, 0, 464), new BlockPos(1862, 0, 300));
         var wall = new BlockPos(1862, 171, 405);
         var house = new OwnedStructureBox(owner, new BoundingBox(1858, 171, 404, 1866, 181, 414),
-                Map.of(wall, Blocks.STONE_BRICKS.defaultBlockState(), wall.above(), Blocks.WHITE_TERRACOTTA.defaultBlockState()));
+                Map.of(wall, Blocks.STONE_BRICKS.defaultBlockState()));
         var bounds = new OwnedStructureBox(owner, new BoundingBox(1757, 127, 404, 1889, 181, 535));
         return PlanningSnapshot.forRoute(connection, List.of(bounds, house));
     }
