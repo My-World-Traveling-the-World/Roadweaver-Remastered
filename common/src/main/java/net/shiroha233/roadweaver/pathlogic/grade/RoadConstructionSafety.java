@@ -183,7 +183,7 @@ public final class RoadConstructionSafety {
         private final ChunkPos currentChunk;
         private final java.util.function.IntBinaryOperator originalHeight;
         private int centerIndex;
-        private boolean[] wallColumn;
+        private boolean[] skipEarthwork;
         private int centerCutDepth;
         private int centerFillDepth;
         private int stationCenterCutDepth;
@@ -210,7 +210,7 @@ public final class RoadConstructionSafety {
             centerIndex = nearestColumnIndex(positions, center);
             if (centerIndex < 0) return GradePreparation.failure("missing-center-column", center, 0);
 
-            wallColumn = findWallColumns();
+            skipEarthwork = findWallColumns();
             resolveCenterGrade();
             GradePreparation failure = validateCenterGrade();
             if (failure != null) return failure;
@@ -248,18 +248,18 @@ public final class RoadConstructionSafety {
                 allowanceFillDepth = originalExtended ? originalFill : 0;
             }
             extendedCenterGrade = isExtendedCenterGrade(allowanceCutDepth, allowanceFillDepth);
-            stationCenterCutDepth = wallColumn[centerIndex] ? 0 : allowanceCutDepth;
-            stationCenterFillDepth = wallColumn[centerIndex] ? 0 : allowanceFillDepth;
+            stationCenterCutDepth = skipEarthwork[centerIndex] ? 0 : allowanceCutDepth;
+            stationCenterFillDepth = skipEarthwork[centerIndex] ? 0 : allowanceFillDepth;
         }
 
         private GradePreparation validateCenterGrade() {
-            if (!wallColumn[centerIndex]
+            if (!skipEarthwork[centerIndex]
                     && centerCutDepth > MAX_CUT_DEPTH && centerCutDepth > MAX_LOCAL_CENTER_CUT_DEPTH) {
                 BlockPos centerColumn = positions.get(centerIndex);
                 return GradePreparation.failure("cut-too-deep-center",
                         new BlockPos(centerColumn.getX(), profile[centerIndex], centerColumn.getZ()), centerCutDepth);
             }
-            if (!wallColumn[centerIndex] && centerFillDepth > MAX_LOCAL_CENTER_GRADE_DEPTH) {
+            if (!skipEarthwork[centerIndex] && centerFillDepth > MAX_LOCAL_CENTER_GRADE_DEPTH) {
                 BlockPos centerColumn = positions.get(centerIndex);
                 return GradePreparation.failure("fill-too-deep-center",
                         new BlockPos(centerColumn.getX(), profile[centerIndex], centerColumn.getZ()), centerFillDepth);
@@ -278,10 +278,12 @@ public final class RoadConstructionSafety {
         private GradePreparation validateColumn(int index) {
             BlockPos column = positions.get(index);
             if (column == null) return GradePreparation.failure("missing-column", null, 0);
-            // 长城与水域列沿用各自施工阶段，不参与普通路基挖填。
-            if (wallColumn[index] || hasWatercourseNearby(world, column)) return null;
+            if (skipEarthwork[index]) return null;
             int target = profile[index];
             int original = terrain[index];
+            // 干岸填土只避开本列水道，开挖仍避让四邻，防止挖穿河岸。落块复用写入前的判断。
+            skipEarthwork[index] = original < target ? hasWaterSurface(world, column) : hasWatercourseNearby(world, column);
+            if (skipEarthwork[index]) return null;
             BlockPos construction = new BlockPos(column.getX(), target, column.getZ());
             BlockPos roadBlock = construction.below();
             // 已确认的建筑或受保护地基保留为施工缺口，邻列继续验收。
@@ -339,9 +341,9 @@ public final class RoadConstructionSafety {
         private void applyCrossSection() {
             for (int i = 0; i < positions.size(); i++) {
                 BlockPos column = positions.get(i);
-                if (currentChunk != null && column != null
+                if (skipEarthwork[i]) continue;
+                if (currentChunk != null
                         && (column.getX() >> 4 != currentChunk.x || column.getZ() >> 4 != currentChunk.z)) continue;
-                if (column == null || hasWatercourseNearby(world, column) || wallColumn[i]) continue;
                 int target = profile[i];
                 int original = terrain[i];
                 if (isProtectedPreparedBlock(world, new BlockPos(column.getX(), target, column.getZ()).below(), road)) {

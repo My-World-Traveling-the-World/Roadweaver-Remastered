@@ -20,6 +20,7 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.data.worldgen.Carvers;
@@ -30,9 +31,11 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.FixedBiomeSource;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.CarvingMask;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
@@ -41,7 +44,7 @@ import net.minecraft.world.level.levelgen.WorldgenRandom;
 import net.minecraft.world.level.levelgen.carver.CarvingContext;
 import net.minecraft.world.level.levelgen.carver.ConfiguredWorldCarver;
 
-/** 参数为 Terralith 模组包及可选的完工服目录。默认从模组包所在的 mods 目录回到服根目录。 */
+/** 参数为 Terralith 模组包、可选的完工服目录及可选的 Tectonic 模组包。 */
 public final class SavedBeachCarverReplay {
     // 海滩第 43、72、107 片相接的 3×12 段，投影前 Y=63，完工路面 Y=62。
     private static final int MIN_X = -1601, MAX_X = -1599;
@@ -51,9 +54,9 @@ public final class SavedBeachCarverReplay {
     private SavedBeachCarverReplay() {}
 
     public static void main(String[] args) throws IOException {
-        if (args.length < 1 || args.length > 2) throw new IllegalArgumentException("需要 Terralith 模组包及可选服目录");
+        if (args.length < 1 || args.length > 3) throw new IllegalArgumentException("需要 Terralith 包，可选服目录和 Tectonic 包");
         Path jar = Path.of(args[0]).toAbsolutePath();
-        Path server = args.length == 2 ? Path.of(args[1]) : jar.getParent().getParent();
+        Path server = args.length >= 2 ? Path.of(args[1]) : jar.getParent().getParent();
         Path world = server.resolve("world");
         long seed = SavedVillageSurfaces.seed(world.resolve("level.dat"));
         byte[] region = Files.readAllBytes(world.resolve("region/r.-4.2.mca"));
@@ -72,11 +75,12 @@ public final class SavedBeachCarverReplay {
         var context = context(beach, bounds);
         var registry = lookup.lookupOrThrow(Registries.CONFIGURED_CARVER);
         // 以本次存档的雕刻器顺序设种子。原版峡谷作为同序号对照单独计算。
+        var canyon = new Scenario("Terralith 峡谷", 2, canyon(jar, lookup));
         var cases = List.of(
                 new Scenario("普通洞穴", 0, registry.getOrThrow(Carvers.CAVE).value()),
                 new Scenario("深层洞穴", 1, registry.getOrThrow(Carvers.CAVE_EXTRA_UNDERGROUND).value()),
                 new Scenario("原版峡谷", 2, registry.getOrThrow(Carvers.CANYON).value()),
-                new Scenario("Terralith 峡谷", 2, canyon(jar, lookup)));
+                canyon);
         System.out.println("种子=" + seed + " 高度范围=" + range);
         for (var scenario : cases) {
             var layers = new TreeMap<Integer, Map<String, Integer>>();
@@ -85,11 +89,33 @@ public final class SavedBeachCarverReplay {
                     var saved = savedChunk(region, x, z);
                     if (!saved.range().equals(range)) throw new IOException("海滩区块高度范围不一致");
                     var empty = new ProtoChunk(new ChunkPos(x, z), UpgradeData.EMPTY, bounds, biomes, null);
-                    var mask = scenario.scan(seed, context, empty, beach);
+                    var mask = scenario.scan(seed, context, empty, beach, null);
                     compare(mask, empty.getPos(), saved, layers);
                 }
             }
             System.out.println(scenario.name() + " " + layers);
+        }
+        if (args.length == 3) {
+            var aquifer = SavedBeachAquifer.load(jar, Path.of(args[2]), lookup, bounds, seed);
+            var layers = new TreeMap<Integer, Map<String, Integer>>();
+            for (int x = MIN_X >> 4; x <= MAX_X >> 4; x++) {
+                for (int z = MIN_Z >> 4; z <= MAX_Z >> 4; z++) {
+                    var saved = savedChunk(region, x, z);
+                    var chunk = new ProtoChunk(new ChunkPos(x, z), UpgradeData.EMPTY, bounds, biomes, null);
+                    // 噪声副本中这四层全为石头。只填研究段，保留周围空气，单独观察雕刻写入。
+                    for (var pos : roadSection(chunk.getPos())) {
+                        chunk.setBlockState(pos, Blocks.STONE.defaultBlockState(), false);
+                    }
+                    canyon.scan(seed, context, chunk, beach, aquifer.forChunk(chunk));
+                    for (var pos : roadSection(chunk.getPos())) {
+                        String before = BuiltInRegistries.BLOCK.getKey(chunk.getBlockState(pos).getBlock()).toString();
+                        String after = saved.blockState(pos.getX(), pos.getY(), pos.getZ()).getString("Name");
+                        layers.computeIfAbsent(pos.getY(), ignored -> new TreeMap<>())
+                                .merge(before + " -> " + after, 1, Integer::sum);
+                    }
+                }
+            }
+            System.out.println("数据包预设含水层雕刻与完工落块 " + layers);
         }
     }
 
@@ -129,7 +155,7 @@ public final class SavedBeachCarverReplay {
 
     private record Scenario(String name, int index, ConfiguredWorldCarver<?> carver) {
         /** 按原版每个目标区块向外搜索八个区块。分别保留起点贡献，避免多条峡谷重复计数。 */
-        CarvingMask scan(long seed, CarvingContext context, ProtoChunk chunk, Holder<Biome> beach) {
+        CarvingMask scan(long seed, CarvingContext context, ProtoChunk chunk, Holder<Biome> beach, Aquifer aquifer) {
             var target = chunk.getPos();
             var mask = new CarvingMask(chunk.getHeight(), chunk.getMinBuildHeight());
             var random = new WorldgenRandom(new LegacyRandomSource(0));
@@ -139,7 +165,7 @@ public final class SavedBeachCarverReplay {
                     if (!carver.isStartChunk(random)) continue;
                     var origin = new ChunkPos(x, z);
                     var local = new CarvingMask(chunk.getHeight(), chunk.getMinBuildHeight());
-                    carver.carve(context, chunk, pos -> beach, random, null, origin, local);
+                    carver.carve(context, chunk, pos -> beach, random, aquifer, origin, local);
                     int top = 0;
                     for (var pos : roadSection(target)) {
                         int localX = pos.getX() & 15, localZ = pos.getZ() & 15;

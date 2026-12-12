@@ -10,6 +10,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntBinaryOperator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.WorldGenLevel;
@@ -19,11 +21,13 @@ import net.minecraft.world.level.biome.BiomeSpecialEffects;
 import net.minecraft.world.level.biome.MobSpawnSettings;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.Fluids;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.decoration.system.SurfacePlacementUtil;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlan;
 import org.junit.jupiter.api.Test;
@@ -124,6 +128,70 @@ class ConstructionChunkSafetyTest {
         site.waterReadDeferred = true;
         assertThrows(RoadChunkPlan.Deferred.class, () -> prepare(site, (x, z) -> 58));
         assertTrue(site.writes.isEmpty(), "缺列不能被观水兼容catch当作无水后继续施工");
+    }
+
+    @Test void dryBankHasSolidSupportInBothPavingOrdersAndOnRetry() {
+        withWaterTags(() -> {
+            for (var water : List.of(SIDE.east().atY(60), CENTER.atY(54))) {
+                for (boolean reverse : List.of(false, true)) {
+                    var site = new Site(60);
+                    site.initialGround.put(columnKey(CENTER), 63);
+                    site.blocks.put(water, Blocks.WATER.defaultBlockState());
+                    assertTrue(RoadConstructionSafety.isWatercourse(site.world(), SIDE));
+                    for (int x : reverse ? List.of(1, 0, 1) : List.of(0, 1, 0)) {
+                        site.current = new ChunkPos(x, 0);
+                        assertTrue(prepare(site, (cx, cz) -> 63).ready());
+                        SurfacePlacementUtil.placeOnSurface(site.world(), COLUMNS.get(x),
+                                List.of(Blocks.STONE_BRICKS.defaultBlockState()), 0, RandomSource.create(309),
+                                new ModConfig(), null, 4, true, false);
+                        if (x == 1) {
+                            assertTrue(site.state(SIDE.below()).is(Blocks.STONE_BRICKS));
+                            for (int y = 60; y < 63; y++) {
+                                assertTrue(site.state(SIDE.atY(y)).is(Blocks.DIRT), "干岸路基缺失 " + SIDE.atY(y));
+                            }
+                        }
+                    }
+                    assertTrue(site.state(water).is(Blocks.WATER));
+                }
+            }
+        });
+    }
+
+    @Test void bankFillStillChecksDepthAndKeepsChannelAndAdjacentCutIntact() {
+        withWaterTags(() -> {
+            var site = new Site(58);
+            site.current = new ChunkPos(SIDE);
+            site.initialGround.put(columnKey(CENTER), 64);
+            site.blocks.put(SIDE.east().atY(58), Blocks.WATER.defaultBlockState());
+            assertEquals("fill-too-deep", prepare(site, (x, z) -> 64).reason());
+            assertTrue(site.writes.isEmpty());
+
+            var channel = new Site(60);
+            channel.initialGround.put(columnKey(SIDE), 66);
+            channel.blocks.put(CENTER.atY(60), Blocks.WATER.defaultBlockState());
+            for (var column : COLUMNS) {
+                channel.current = new ChunkPos(column);
+                assertTrue(prepare(channel, (x, z) -> 61).ready());
+            }
+            assertTrue(channel.writes.isEmpty(), "水道不填土，临水侧壁不开挖");
+        });
+    }
+
+    /** 离线引导缺少数据包标签，按原版水源和流水绑定，退出时恢复其他用例的标签。 */
+    private static void withWaterTags(Runnable test) {
+        var original = BuiltInRegistries.FLUID.getTags().collect(java.util.stream.Collectors.toMap(
+                pair -> pair.getFirst(), pair -> pair.getSecond().stream().toList()));
+        original.putIfAbsent(FluidTags.WATER, List.of());
+        var tags = new HashMap<>(original);
+        tags.put(FluidTags.WATER, List.of(BuiltInRegistries.FLUID.wrapAsHolder(Fluids.WATER),
+                BuiltInRegistries.FLUID.wrapAsHolder(Fluids.FLOWING_WATER)));
+        try {
+            BuiltInRegistries.FLUID.bindTags(tags);
+            test.run();
+        } finally {
+            BuiltInRegistries.FLUID.resetTags();
+            BuiltInRegistries.FLUID.bindTags(original);
+        }
     }
 
     @Test void actualPaverKeepsBothChunksPavementAndOnlyWritesItsAssignedColumns() {

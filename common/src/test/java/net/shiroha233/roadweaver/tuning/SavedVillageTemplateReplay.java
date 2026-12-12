@@ -71,6 +71,11 @@ public final class SavedVillageTemplateReplay {
                     "server-e18-water-09244", "server-loaded-lava-09247", "../run-20261202/server-natural-09198",
                     "../run-20261202/verify-09197-northern-fill", "server-e18-water-09246", "server-e18-water-09247"));
 
+    /** 完工高度图只供判断树冠遮挡，不能用来补写缺失的生成期地表。 */
+    private record UnpairedSurface(int piece, String position, Map<String, List<Integer>> heights,
+                                   String land, String boards, int finalY, String surface,
+                                   int noLeavesY, String noLeaves) {}
+
     private static final class Counts {
         int pieces, terrainFollowing, unsupported, missingTemplates, rigid, partial;
         int compared, nameMatches, exactMatches, changedByRule, changedRuleMatches;
@@ -90,6 +95,7 @@ public final class SavedVillageTemplateReplay {
         final List<Difference> details = new ArrayList<>();
         final List<Difference> partialDetails = new ArrayList<>();
         final List<SurfaceDifference> surfaceDetails = new ArrayList<>();
+        final List<UnpairedSurface> unpairedSurfaces = new ArrayList<>();
         final List<PieceComparison> partialPieces = new ArrayList<>();
         final List<PieceComparison> projectedPieces = new ArrayList<>();
     }
@@ -324,6 +330,7 @@ public final class SavedVillageTemplateReplay {
         final Map<String, String> swap = new HashMap<>();
         final Map<String, Set<String>> roadMaterials = new TreeMap<>();
         final Map<String, BlockStateProvider> landProviders = new HashMap<>();
+        final Map<String, String> waterBoards = new HashMap<>();
         final List<String> cropChoices = new ArrayList<>();
         String woodBranch;
         BlockState thatchInput;
@@ -421,6 +428,7 @@ public final class SavedVillageTemplateReplay {
             var water = condition.getAsJsonObject("then");
             var boards = water.getAsJsonObject("then").getAsJsonObject("state_provider").getAsJsonObject("state");
             names.add(boards.get("Name").getAsString());
+            waterBoards.putIfAbsent(block, boards.get("Name").getAsString());
             var land = water.getAsJsonObject("else").getAsJsonObject("state_provider");
             landProviders.putIfAbsent(block, BlockStateProvider.CODEC.parse(JsonOps.INSTANCE, land).getOrThrow());
             for (var item : land.getAsJsonArray("entries")) {
@@ -721,6 +729,16 @@ public final class SavedVillageTemplateReplay {
         var noise = surfaces.noise(pos, localY);
         var carved = surfaces.carvers(pos, localY);
         String finished = observed.getString("Name");
+        if (noise == null && carved == null) {
+            var chunk = chunks.get(ChunkPos.asLong(pos));
+            int column = (pos.getX() & 15) + (pos.getZ() & 15) * 16;
+            int noLeavesY = chunk.height("MOTION_BLOCKING_NO_LEAVES", column) + localY;
+            counts.unpairedSurfaces.add(new UnpairedSurface(piece.index, pos.toShortString(),
+                    surfaces.unmatchedHeights(pos), land == null ? null : land.getString("Name"),
+                    chain.waterBoards.get(name), placement.landing().getY(), finished, noLeavesY,
+                    actual(pos.atY(noLeavesY)).getString("Name")));
+            return;
+        }
         boolean finalHit = name.equals(finished) || candidates.contains(finished);
         if (carved != null) {
             String block = actual(carved.landing()).getString("Name");

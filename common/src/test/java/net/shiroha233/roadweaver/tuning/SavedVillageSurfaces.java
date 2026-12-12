@@ -121,6 +121,19 @@ final class SavedVillageSurfaces {
         return sample(carvers.get(ChunkPos.asLong(pos)), "WORLD_SURFACE", pos, localY);
     }
 
+    /** 只在两阶段都无法配对时列出原始顶面，缺少阶段键表示该阶段没有区块副本。 */
+    Map<String, List<Integer>> unmatchedHeights(BlockPos pos) throws IOException {
+        long key = ChunkPos.asLong(pos);
+        var result = new java.util.TreeMap<String, List<Integer>>();
+        for (var chunk : noise.getOrDefault(key, List.of())) {
+            result.computeIfAbsent("noise", ignored -> new ArrayList<>()).add(height(chunk, "WORLD_SURFACE_WG", pos));
+        }
+        for (var chunk : carvers.getOrDefault(key, List.of())) {
+            result.computeIfAbsent("carvers", ignored -> new ArrayList<>()).add(height(chunk, "WORLD_SURFACE", pos));
+        }
+        return result;
+    }
+
     /** 原版重力处理器把模板局部高度加到顶块高度。只排除同阶段副本间高度冲突的列。 */
     private static Sample sample(List<SavedTerrainExport.Chunk> chunks, String type, BlockPos pos, int localY)
             throws IOException {
