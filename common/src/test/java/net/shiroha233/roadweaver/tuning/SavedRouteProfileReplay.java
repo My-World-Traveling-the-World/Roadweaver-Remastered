@@ -55,13 +55,22 @@ public final class SavedRouteProfileReplay {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length < 3) throw new IllegalArgumentException("参数为地形 CSV、输出目录、可选 --strict-endpoints 起点x,y,z 终点x,y,z 及原始路线文件");
+        if (args.length < 3) throw new IllegalArgumentException("参数为地形 CSV、输出目录、可选 --strict-endpoints 起点x,y,z 终点x,y,z、可选 --width 路宽及原始路线文件");
         Endpoints endpoints = null;
         int firstPath = 2;
         if (args[2].equals("--strict-endpoints")) {
             if (args.length < 6) throw new IllegalArgumentException("严格端点后须提供两个三维坐标及至少一个路线文件");
             endpoints = new Endpoints(position(args[3]), position(args[4]));
             firstPath = 5;
+        }
+        int width = 5;
+        if (args[firstPath].equals("--width")) {
+            if (args.length < firstPath + 3) throw new IllegalArgumentException("路宽后须指定至少一条路线");
+            width = Integer.parseInt(args[firstPath + 1]);
+            if (width < 1 || width > net.shiroha233.roadweaver.core.constants.RoadConstants.ROAD_WIDTH_MAX) {
+                throw new IllegalArgumentException("回放路宽超出允许范围");
+            }
+            firstPath += 2;
         }
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
@@ -79,7 +88,7 @@ public final class SavedRouteProfileReplay {
                 var input = Path.of(args[index]);
                 try (var access = new SavedTerrainAccess(terrain);
                      var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
-                    results.add(replay(input, output, terrainFile, access, endpoints));
+                    results.add(replay(input, output, terrainFile, access, endpoints, width));
                 }
             }
         } finally {
@@ -94,7 +103,7 @@ public final class SavedRouteProfileReplay {
     }
 
     private static Map<String, Object> replay(Path input, Path output, Path terrainFile,
-                                            SavedTerrainAccess access, Endpoints endpoints) throws Exception {
+                                            SavedTerrainAccess access, Endpoints endpoints, int width) throws Exception {
         var report = new LinkedHashMap<String, Object>();
         report.put("input", input.toString());
         report.put("inputSha256", digest(input));
@@ -117,7 +126,7 @@ public final class SavedRouteProfileReplay {
         var raw = endpoints == null ? original : bindEndpoints(original, endpoints);
         var config = RoadGenerationConfig.from(ConfigService.get()).snapshot();
         var field = new RealTerrainField(access.terrain, 1);
-        int width = 5;
+        report.put("replayWidth", width);
         report.put("rawQuality", RouteQualityMetrics.of(original, access.terrain));
         report.put("rawStart", original.getFirst().toShortString());
         report.put("rawEnd", original.getLast().toShortString());
@@ -130,7 +139,9 @@ public final class SavedRouteProfileReplay {
         stage(stages, "raw-unit-projection", SharedRouteObjectiveReplay.rawRoad(original, width), endpoints);
         if (endpoints != null) stage(stages, "bound-unit-projection", SharedRouteObjectiveReplay.rawRoad(raw, width), endpoints);
         // 此入口仍以空建筑列高模型修平面，显式端点只接入下方正式纵断面锁高协议。
-        var finalized = PathFinalizeOps.finalizePath(raw, width, access.level, access.cache,
+        var preferred = SavedRoadProfileStages.shorten(raw, width, access.level, config.pathfinding().corridorBan());
+        report.put("loopRemovedStations", raw.size() - preferred.size());
+        var finalized = PathFinalizeOps.finalizePath(preferred, width, access.level, access.cache,
                 field, config.pathfinding().snapshot(), null);
         var segments = finalized.segments();
         if (segments == null || segments.isEmpty()) {

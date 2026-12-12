@@ -1,0 +1,110 @@
+/* 文件职责：为自动粗路线生成保留首尾和施工模式的长回环短接候选。 */
+package net.shiroha233.roadweaver.pathlogic.core;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
+import net.shiroha233.roadweaver.pathlogic.structures.PlanningSnapshot;
+import net.shiroha233.roadweaver.util.TaskFailures;
+
+/** 只连接同高、同轴且路肩相接的普通路段。原稿和备选由道路生成入口持有。 */
+final class AutomaticRouteLoops {
+    private AutomaticRouteLoops() {}
+
+    static List<BlockPos> shorten(List<BlockPos> path, int width, ServerLevel level, CorridorBan ban) {
+        if (path.size() < 4) return path;
+        var snapshot = ObstacleJudge.activeRoutingSnapshot();
+        if (snapshot == null || snapshot == PlanningSnapshot.EMPTY) return path;
+        TaskFailures.throwIfInterrupted();
+        double chord = PathMetricsOps.horizontalDistance(path.getFirst(), path.getLast());
+        // 两侧各计一格路肩，接缝至多跨过两侧路肩能共同覆盖的距离。
+        int reach = 2 * (width / 2 + 1);
+        double minimumLoop = Math.max(chord, 2.0 * reach);
+        double[] distance = new double[path.size()];
+        for (int i = 1; i < path.size(); i++) {
+            distance[i] = distance[i - 1] + PathMetricsOps.horizontalDistance(path.get(i - 1), path.get(i));
+        }
+        // 一旦删掉一段，剩余路径仍至少有首尾直线长。普通直通路线无需建立站点索引。
+        if (distance[path.size() - 1] <= minimumLoop + chord - reach) return path;
+
+        PlannedRoute draft = path instanceof PlannedRoute planned ? planned : null;
+        int[] next = new int[path.size()];
+        Map<BlockPos, Integer> lastStation = new HashMap<>();
+        for (int i = path.size() - 1; i >= 0; i--) {
+            TaskFailures.throwIfInterrupted();
+            if (draft != null && draft.modeAt(i) != PlannedRoute.Mode.ROAD) {
+                // 桥、洞、涵洞和短跨都是分界，索引只能指向同一段普通路。
+                if (!lastStation.isEmpty()) lastStation = new HashMap<>();
+                continue;
+            }
+            BlockPos start = path.get(i);
+            int end = furthestNeighbor(start, reach, lastStation);
+            if (end > i + 1 && distance[end] - distance[i] > minimumLoop) next[i] = end;
+            lastStation.putIfAbsent(start, i);
+        }
+        return join(path, width, level, ban, draft, next);
+    }
+
+    private static List<BlockPos> join(List<BlockPos> path, int width, ServerLevel level, CorridorBan ban,
+                                       PlannedRoute draft, int[] next) {
+        List<BlockPos> result = new ArrayList<>();
+        List<PlannedRoute.Mode> modes = new ArrayList<>();
+        for (int i = 0; i < path.size();) {
+            TaskFailures.throwIfInterrupted();
+            BlockPos start = path.get(i);
+            result.add(start);
+            if (draft != null) modes.add(draft.modeAt(i));
+            int end = next[i];
+            i = end > 0 && canJoin(start, path.get(end), width, level, ban) ? end : i + 1;
+        }
+        if (result.size() == path.size()) return path;
+        return draft == null ? List.copyOf(result) : new PlannedRoute(result, modes);
+    }
+
+    /** 倒序索引保留每个三维坐标最后出现的站号，每站只查路肩范围内的四个轴向。 */
+    private static int furthestNeighbor(BlockPos pos, int reach, Map<BlockPos, Integer> lastStation) {
+        int end = 0;
+        for (int offset = 1; offset <= reach; offset++) {
+            end = Math.max(end, lastStation.getOrDefault(pos.east(offset), 0));
+            end = Math.max(end, lastStation.getOrDefault(pos.west(offset), 0));
+            end = Math.max(end, lastStation.getOrDefault(pos.north(offset), 0));
+            end = Math.max(end, lastStation.getOrDefault(pos.south(offset), 0));
+        }
+        return end;
+    }
+
+    /** 接缝全幅检查旱地，中心逐格等高，侧列最多相差一格。全幅仍须经过正式修坡和施工检查。 */
+    private static boolean canJoin(BlockPos start, BlockPos end, int width, ServerLevel level, CorridorBan ban) {
+        if (ban != null && ban.intersectsSegment(start.getX(), start.getZ(), end.getX(), end.getZ())) return false;
+        int dx = Integer.compare(end.getX(), start.getX());
+        int dz = Integer.compare(end.getZ(), start.getZ());
+        int radius = width / 2;
+        List<BlockPos> footprint = new ArrayList<>();
+        for (int step = 0; step <= start.distManhattan(end); step++) {
+            BlockPos center = start.offset(step * dx, 0, step * dz);
+            if (ObstacleJudge.blocksVerifiedBuilding(center, radius)) return false;
+            for (int side = -radius; side <= radius; side++) {
+                footprint.add(center.offset(-side * dz, 0, side * dx));
+            }
+        }
+        var sampler = AccurateHeightSampler.create(level);
+        var samples = sampler.samplePositions(footprint);
+        for (BlockPos pos : footprint) {
+            var sample = samples.get(AccurateHeightSample.key(pos.getX(), pos.getZ()));
+            if (sample == null) return false;
+            int delta = Math.abs(sampler.surfaceHeight(sample) - start.getY());
+            boolean center = dx == 0 ? pos.getX() == start.getX() : pos.getZ() == start.getZ();
+            if (sample.worldSurfaceWg() > sample.oceanFloorWg() || delta > 1 || center && delta != 0) return false;
+        }
+        return true;
+    }
+}

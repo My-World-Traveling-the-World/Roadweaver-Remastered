@@ -106,24 +106,39 @@ public final class Road {
                 : corridorBan != null && !corridorBan.isEmpty() ? null
                 : PlannedPathCache.find(level, connection, TerrainSamplingSessions.forLevel(level).effectiveMode(),
                         genConfig.pathfinding()).orElse(null);
-        var choices = PlannedPathCache.planningAlternatives(primary);
-        long lookupNanos = System.nanoTime() - lookupStarted;
-        if (choices.isEmpty()) return generateRoadCandidate(persistImmediately, primary, lookupNanos);
-        ProfileConflict.Rejected lastConflict = null;
-        try {
-            RoadData result = generateRoadCandidate(persistImmediately, primary, lookupNanos);
-            if (result != null) return result;
-        } catch (ProfileConflict.Rejected failure) {
-            lastConflict = failure;
+        DetailedRoadGenerationStats.recordPlannedPathLookup(System.nanoTime() - lookupStarted);
+        if (!genConfig.allowArtificial() && !genConfig.allowNatural()) return null;
+        long candidateStarted = System.nanoTime();
+        if (primary == null) {
+            var pathConfig = genConfig.pathfinding().snapshot();
+            pathConfig.sanitize();
+            primary = PathMetricsOps.planDirectPath(level, connection, pathConfig);
+            if (primary == null || ConnectionDeletionService.shouldAbort(level, connection)) {
+                DetailedRoadGenerationStats.recordRoad(System.nanoTime() - candidateStarted, false);
+                return null;
+            }
         }
-        // 首稿未能定稿才精采备选，刷新相应走廊快照后沿用同一套发布检查。
+        List<BlockPos> preferred = primary;
+        if (automatic && submittedPath == null) {
+            try (var ignored = StructureAvoidanceService.activatePlanningSnapshot(level, connection)) {
+                preferred = AutomaticRouteLoops.shorten(primary, genConfig.effectiveRoadWidth(0), level, corridorBan);
+            } catch (RuntimeException failure) {
+                TaskFailures.rethrowIfCancelledOrFatal(failure);
+                LOGGER.warn("【回环接缝预检失败，沿用原始路线】 connection={}->{}", connection.from(), connection.to(), failure);
+            }
+        }
+        var choices = candidates(primary, preferred);
+        ProfileConflict.Rejected lastConflict = null;
         for (var choice : choices) {
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-            PathFinalizeOps.refreshPlanningSnapshot(level, connection, choice);
-            LOGGER.info("【精修预先保留的粗规划备选】 connection={}->{} 草稿站数={}",
-                    connection.from(), connection.to(), choice.size());
+            if (choice != preferred) {
+                candidateStarted = System.nanoTime();
+                PathFinalizeOps.refreshPlanningSnapshot(level, connection, choice);
+                LOGGER.info("【精修预先保留的粗规划备选】 connection={}->{} 草稿站数={}",
+                        connection.from(), connection.to(), choice.size());
+            }
             try {
-                RoadData result = generateRoadCandidate(persistImmediately, choice, 0);
+                RoadData result = generateRoadCandidate(persistImmediately, choice, candidateStarted);
                 if (result != null) return result;
             } catch (ProfileConflict.Rejected failure) {
                 lastConflict = failure;
@@ -133,11 +148,20 @@ public final class Road {
         return null;
     }
 
+    /** 短接未能定稿时优先恢复原稿，再按原顺序尝试它携带的粗搜备选。 */
+    static List<List<BlockPos>> candidates(List<BlockPos> primary, List<BlockPos> preferred) {
+        var choices = new ArrayList<List<BlockPos>>();
+        if (preferred != primary) choices.add(preferred);
+        choices.add(primary);
+        choices.addAll(PlannedPathCache.planningAlternatives(primary));
+        return choices;
+    }
+
     private RoadData generateRoadCandidate(boolean persistImmediately,
-                                           List<BlockPos> planned, long lookupNanos) {
+                                           List<BlockPos> planned, long roadStartedAt) {
         var junction = new RuntimeRoadJunction();
         try {
-            RoadData result = tryGenerateRoadCandidate(persistImmediately, planned, lookupNanos, junction);
+            RoadData result = tryGenerateRoadCandidate(persistImmediately, planned, roadStartedAt, junction);
             if (result != null || !junction.changed()) return result;
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
@@ -145,19 +169,17 @@ public final class Road {
             LOGGER.warn("【运行期合并定稿失败，恢复独立原路】 connection={}->{}", connection.from(), connection.to(), failure);
         }
         if (!RoadLifecycle.allowsWrites() || ConnectionDeletionService.shouldAbort(level, connection)) return null;
-        if (planned != null) PathFinalizeOps.refreshPlanningSnapshot(level, connection, planned);
-        return tryGenerateRoadCandidate(persistImmediately, planned, 0, null);
+        PathFinalizeOps.refreshPlanningSnapshot(level, connection, planned);
+        return tryGenerateRoadCandidate(persistImmediately, planned, System.nanoTime(), null);
     }
 
     private RoadData tryGenerateRoadCandidate(boolean persistImmediately,
-            List<BlockPos> planned, long lookupNanos, RuntimeRoadJunction junction) {
+            List<BlockPos> planned, long roadStartedAt, RuntimeRoadJunction junction) {
         boolean legacyProfile = ProfileSolverMode.fromProperty() == ProfileSolverMode.LEGACY;
-        long roadStartedAt = System.nanoTime();
         // 每次候选生成先清除线程内的跨度暂存，避免消费上一候选的求解结果。
         ModeDpBridge.clearStash();
         // 逐路计时：本线程一条路一份，阶段代码写、finally 打一行。
         DetailedRoadGenerationStats.beginRouteTiming(connection.from() + "->" + connection.to());
-        DetailedRoadGenerationStats.recordPlannedPathLookup(lookupNanos);
         boolean completed = false;
         BlockPos rawStart = connection.from();
         BlockPos rawEnd = connection.to();
@@ -168,7 +190,6 @@ public final class Road {
         int width = genConfig.effectiveRoadWidth(0);
         boolean allowA = genConfig.allowArtificial();
         boolean allowN = genConfig.allowNatural();
-        if (!allowA && !allowN) return null;
 
         int type = allowA && allowN ? (random.nextBoolean() ? 0 : 1) : (allowA ? 0 : 1);
         List<BlockState> materials;
@@ -188,15 +209,8 @@ public final class Road {
         PathTerrainField terrain = null;
         RoadData publishedRoad = null;
         try {
-            PathCalculationResult pathResult;
-            if (planned != null) {
-                pathResult = PathFinalizeOps.calculateFromPlannedPath(
-                        planned, width, level, cache, genConfig, connection);
-            } else {
-                pathResult = PathMetricsOps.calculateAStarRoadPathDetailed(
-                        rawStart, rawEnd, width, level, cache, genConfig);
-            }
-
+            PathCalculationResult pathResult = PathFinalizeOps.calculateFromPlannedPath(
+                    planned, width, level, cache, genConfig, connection);
             List<RoadSegmentPlacement> rawSegments = pathResult.segments();
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
             if (rawSegments == null || rawSegments.size() < 5) return null;

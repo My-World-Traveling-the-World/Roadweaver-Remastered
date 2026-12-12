@@ -7,6 +7,9 @@ import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -34,6 +37,65 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SavedRouteProfileReplayTest {
     @TempDir Path directory;
+
+    @Test
+    void automaticLoopUsesTheDrySeamAndKeepsTheOriginalDraftForFallback() throws Exception {
+        var path = loopDraft();
+        try (var access = loopTerrain(false); var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            var shortened = SavedRoadProfileStages.shorten(path, 3, access.level, null);
+            assertEquals(List.of(path.get(0), path.get(1), path.get(5), path.get(6)), shortened);
+            assertEquals(7, path.size());
+            var draft = new PlannedRoute(path, List.of(PlannedRoute.Mode.BRIDGE, PlannedRoute.Mode.ROAD,
+                    PlannedRoute.Mode.ROAD, PlannedRoute.Mode.ROAD, PlannedRoute.Mode.ROAD,
+                    PlannedRoute.Mode.ROAD, PlannedRoute.Mode.TUNNEL));
+            var selected = assertInstanceOf(PlannedRoute.class,
+                    SavedRoadProfileStages.shorten(draft, 5, access.level, null));
+            assertEquals(shortened, selected);
+            assertEquals(PlannedRoute.Mode.BRIDGE, selected.modeAt(0));
+            assertEquals(PlannedRoute.Mode.TUNNEL, selected.modeAt(3));
+            var ban = CorridorBan.villageBoxes(new BoundingBox(18, 0, 16, 18, 100, 16), null);
+            assertSame(path, SavedRoadProfileStages.shorten(path, 5, access.level, ban));
+            var raised = new ArrayList<>(path);
+            raised.set(5, path.get(5).above());
+            assertSame(raised, SavedRoadProfileStages.shorten(raised, 5, access.level, null));
+            for (var mode : PlannedRoute.Mode.values()) {
+                if (mode == PlannedRoute.Mode.ROAD) continue;
+                var modes = new ArrayList<>(java.util.Collections.nCopies(path.size(), PlannedRoute.Mode.ROAD));
+                modes.set(3, mode);
+                var crossing = new PlannedRoute(path, modes);
+                assertSame(crossing, SavedRoadProfileStages.shorten(crossing, 5, access.level, null));
+            }
+        }
+    }
+
+    @Test
+    void waterOnOneSideOfTheSeamKeepsTheOriginalDetour() throws Exception {
+        try (var access = loopTerrain(true); var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+            var path = loopDraft();
+            assertSame(path, SavedRoadProfileStages.shorten(path, 5, access.level, null));
+        }
+    }
+
+    private static List<BlockPos> loopDraft() {
+        return List.of(new BlockPos(8, 74, 16), new BlockPos(16, 74, 16), new BlockPos(16, 74, 40),
+                new BlockPos(18, 74, 44), new BlockPos(20, 74, 40), new BlockPos(20, 74, 16),
+                new BlockPos(32, 74, 16));
+    }
+
+    private SavedTerrainAccess loopTerrain(boolean wetShoulder) throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var csv = new StringBuilder("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
+        for (int z = 0; z < 48; z++) {
+            for (int x = 0; x < 48; x++) {
+                boolean wet = wetShoulder && x == 18 && z == 18;
+                csv.append(x).append(',').append(z).append(wet ? ",74,73,true,1" : ",74,74,false,0")
+                        .append(",minecraft:plains\n");
+            }
+        }
+        Path file = Files.writeString(directory.resolve("loop.csv"), csv);
+        return new SavedTerrainAccess(RealTerrain.load(file.toString()));
+    }
 
     @Test
     void physicalTunnelSelectionKeepsANarrowMountainFromBecomingAnArtificialCutBudgetFailure() throws Exception {

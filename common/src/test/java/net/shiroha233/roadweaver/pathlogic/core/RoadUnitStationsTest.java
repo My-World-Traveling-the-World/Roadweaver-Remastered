@@ -18,6 +18,7 @@ import com.sun.source.util.TreeScanner;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -34,6 +35,22 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RoadUnitStationsTest {
+    @Test
+    void shortenedCandidateRetainsOriginalAndAllPlanningAlternativesInOrder() {
+        var endpoints = List.of(new BlockPos(0, 64, 0), new BlockPos(4, 64, 0));
+        var modes = List.of(PlannedRoute.Mode.ROAD, PlannedRoute.Mode.ROAD);
+        var bridge = new PlannedRoute(endpoints, List.of(PlannedRoute.Mode.ROAD, PlannedRoute.Mode.BRIDGE));
+        var tunnel = new PlannedRoute(endpoints, List.of(PlannedRoute.Mode.ROAD, PlannedRoute.Mode.TUNNEL));
+        var primary = new PlannedRoute(endpoints, modes).withAlternatives(List.of(bridge, tunnel));
+        var choices = Road.candidates(primary, endpoints);
+        assertEquals(4, choices.size());
+        assertSame(endpoints, choices.get(0));
+        assertSame(primary, choices.get(1));
+        assertSame(bridge, choices.get(2));
+        assertSame(tunnel, choices.get(3));
+        assertEquals(3, Road.candidates(primary, primary).size());
+    }
+
     @BeforeAll
     static void bootstrap() {
         SharedConstants.tryDetectVersion();

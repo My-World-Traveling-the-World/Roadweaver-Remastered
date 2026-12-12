@@ -489,10 +489,23 @@ public final class PathMetricsOps {
         pathCfg.sanitize();
         // 仅用显式禁令覆盖快照；普通重载传 null，不能清掉作用域已捕获的改道禁令。
         if (corridorBan != null) pathCfg.setCorridorBan(corridorBan);
+        var connections = directRouteConnections(startIn, endIn);
+        var rawPath = planDirectPath(level, connections, pathCfg);
+        return PathFinalizeOps.finalizePath(rawPath, width, level, cache, null, pathCfg, connections.ownerConnection());
+    }
+
+    /** 直连粗搜与缓存草图共用后续候选选择，走廊在精采前准备完毕。 */
+    public static List<BlockPos> planDirectPath(ServerLevel level, StructureConnection connection,
+                                                  PathfindingCostConfig pathCfg) {
+        var connections = directRouteConnections(connection.from(), connection.to());
+        return planDirectPath(level, connections, pathCfg);
+    }
+
+    private static List<BlockPos> planDirectPath(ServerLevel level, DirectRouteConnections connections,
+                                                 PathfindingCostConfig pathCfg) {
+        StructureConnection planningConnection = connections.planningConnection();
+        StructureConnection ownerConnection = connections.ownerConnection();
         int dGrid = pathCfg.effectivePathGridStep();
-        DirectRouteConnections routeConnections = directRouteConnections(startIn, endIn);
-        StructureConnection planningConnection = routeConnections.planningConnection();
-        StructureConnection ownerConnection = routeConnections.ownerConnection();
         BlockPos start = planningConnection.from();
         BlockPos end = planningConnection.to();
 
@@ -522,11 +535,11 @@ public final class PathMetricsOps {
             net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
             RoadPathCalculator.LOGGER.warn("【完整粗候选准备或搜索失败】 [ROAD-DIRECT-PLAN] connection={}->{} step={} result=failed",
                     ownerConnection.from(), ownerConnection.to(), dGrid, failure);
-            return PathCalculationResult.failure();
+            return null;
         }
         List<BlockPos> rawPath = planned.paths().get(planningConnection);
         if (rawPath == null || rawPath.isEmpty()) {
-            return PathCalculationResult.failure();
+            return null;
         }
         // 拓扑回退可能绕过批量走廊准备，直接寻路前补齐快照，供村界裁切和结构修复使用。
 
@@ -537,9 +550,9 @@ public final class PathMetricsOps {
             net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(snapshotFailure);
             RoadPathCalculator.LOGGER.warn("【无法为直连路线准备结构走廊】 " + "RoadWeaver could not prepare a structure corridor for direct route connection={}->{}",
                     ownerConnection.from(), ownerConnection.to(), snapshotFailure);
-            return PathCalculationResult.failure();
+            return null;
         }
-        return PathFinalizeOps.finalizePath(rawPath, width, level, cache, null, pathCfg, ownerConnection);
+        return rawPath;
     }
 
     public static DirectRouteConnections directRouteConnections(BlockPos startIn, BlockPos endIn) {

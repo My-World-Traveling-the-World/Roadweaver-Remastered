@@ -2,6 +2,9 @@
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.lang.reflect.InvocationTargetException;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import java.util.ArrayList;
 import java.util.List;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
@@ -17,6 +20,11 @@ import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
  */
 public final class SavedRoadProfileStages {
     private SavedRoadProfileStages() {}
+
+    /** 使用回放已安装的结构快照，与自动道路共用长回环候选。 */
+    public static List<BlockPos> shorten(List<BlockPos> path, int width, ServerLevel level, CorridorBan ban) {
+        return AutomaticRouteLoops.shorten(path, width, level, ban);
+    }
 
     /** 正式首稿包含物理选洞、末次求坡和站位规范化，随后交还同一批跨度与高度。 */
     public static RoadData initial(Road owner, RoadData template, TerrainSamplingCache cache,

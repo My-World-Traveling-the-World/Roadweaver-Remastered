@@ -94,14 +94,14 @@ pathlogic -> core 317
 pathlogic -> decoration 24
 pathlogic -> generation 19
 pathlogic -> map 1
-pathlogic -> pathfinding 84
+pathlogic -> pathfinding 87
 pathlogic -> persistence 22
 pathlogic -> planning 28
 pathlogic -> runtime 20
-pathlogic -> search 6
+pathlogic -> search 5
 pathlogic -> spec 1
 pathlogic -> structures 4
-pathlogic -> util 23
+pathlogic -> util 25
 pathlogic -> worldgen 4
 persistence -> (root) 1
 persistence -> config 2

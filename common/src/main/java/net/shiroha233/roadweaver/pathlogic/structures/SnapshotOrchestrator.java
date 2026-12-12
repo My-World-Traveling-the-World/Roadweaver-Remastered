@@ -12,7 +12,6 @@ import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.TaskFutures;
-import net.shiroha233.roadweaver.search.StructurePredictor;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -36,7 +35,7 @@ public final class SnapshotOrchestrator {
         return preparePlanningSnapshotsAsync(level, connections, null);
     }
 
-    /** 补边仍占用开局工作预算，但不能复写已经完成的全网结构扫描进度。 */
+    /** 默认上报全网结构扫描进度，另将分阶段耗时写入调用方提供的计时器。 */
     public static CompletableFuture<Void> preparePlanningSnapshotsAsync(
             ServerLevel level, Collection<StructureConnection> connections, PrepareTiming timing) {
         return preparePlanningSnapshotsAsync(level, connections, timing, true);
@@ -258,7 +257,7 @@ public final class SnapshotOrchestrator {
         long startedAt = System.nanoTime();
         long epoch = ThreadPoolManager.currentEpoch();
         StructureFileStorage.StructureSnapshot storageSnapshot = StructureFileStorage.getStructureSnapshot(level);
-        ThreadPoolManager.TaskRole predictionRole = trackInitialProgress
+        ThreadPoolManager.TaskRole role = trackInitialProgress
                 ? ThreadPoolManager.TaskRole.INITIAL
                 : requestedRole == null ? ThreadPoolManager.TaskRole.STRUCTURE : requestedRole;
         if (trackInitialProgress) {
@@ -266,34 +265,40 @@ public final class SnapshotOrchestrator {
             SamplingTelemetry.enterCorridorCheck();
         }
 
-        var prediction = ThreadPoolManager.supplyAsync(predictionRole, () -> {
+        var batch = new CorridorBatch(level, storageSnapshot, epoch, startedAt, trackInitialProgress, role);
+        var prediction = ThreadPoolManager.supplyAsync(role, () -> batch.predict(paths));
+        return TaskFutures.compose(prediction, batch::resolve);
+    }
+
+    /** 预测与精确解析共用本轮世界代次、存储快照和任务角色。路径只在预测阶段使用。 */
+    private record CorridorBatch(ServerLevel level, StructureFileStorage.StructureSnapshot storageSnapshot,
+                                 long epoch, long startedAt, boolean trackInitialProgress,
+                                 ThreadPoolManager.TaskRole role) {
+        /** 先按路线扣除已解析起点，再按首次遇到的顺序汇总本批需要解析的起点。 */
+        private SnapshotPreparation predict(Map<StructureConnection, List<BlockPos>> paths) {
             if (!ThreadPoolManager.isEpoch(epoch)) {
                 throw new CancellationException("RoadWeaver world changed before corridor prediction");
             }
-            Map<RouteKey, PathCorridorPlan> corridors = PathCorridorBuilder.buildPathCorridors(level, paths, true);
-            Map<RouteKey, List<StructurePredictor.AvoidanceStructureCandidate>> obstacleCandidates =
-                    PathCorridorBuilder.predictObstacleCandidatesForCorridors(level, corridors, trackInitialProgress);
+            var corridors = PathCorridorBuilder.buildPathCorridors(level, paths, true);
+            var obstacleCandidates = PathCorridorBuilder.predictObstacleCandidatesForCorridors(
+                    level, corridors, trackInitialProgress);
             Map<RouteKey, RouteStartPlan> routePlans = new LinkedHashMap<>();
             Set<PreparedStartKey> uniqueStarts = new LinkedHashSet<>();
             int reusedStarts = 0;
             for (Map.Entry<RouteKey, PathCorridorPlan> entry : corridors.entrySet()) {
+                RouteKey key = entry.getKey();
                 PathCorridorPlan corridor = entry.getValue();
                 Set<PreparedStartKey> collected = PathCorridorBuilder.collectCorridorStartKeys(
-                        level,
-                        storageSnapshot,
-                        corridor.candidateChunks(),
-                        corridor.path(),
-                        obstacleCandidates.getOrDefault(entry.getKey(), List.of()));
-                PlanningSnapshot previous = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(entry.getKey());
+                        level, storageSnapshot, corridor.candidateChunks(), corridor.path(),
+                        obstacleCandidates.getOrDefault(key, List.of()));
+                PlanningSnapshot previous = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(key);
                 Set<PreparedStartKey> starts = new LinkedHashSet<>(collected);
                 if (previous != null && !previous.resolvedStarts().isEmpty()) {
-                    int before = starts.size();
                     starts.removeAll(previous.resolvedStarts());
-                    reusedStarts += before - starts.size();
+                    reusedStarts += collected.size() - starts.size();
                 }
                 DetailedRoadGenerationStats.recordCorridorNewStarts(starts.size());
-                routePlans.put(entry.getKey(), new RouteStartPlan(
-                        corridor.connection(), starts, corridor.candidateChunks()));
+                routePlans.put(key, new RouteStartPlan(corridor.connection(), starts, corridor.candidateChunks()));
                 uniqueStarts.addAll(starts);
             }
             if (reusedStarts > 0) {
@@ -301,8 +306,10 @@ public final class SnapshotOrchestrator {
                         routePlans.size(), reusedStarts, uniqueStarts.size());
             }
             return new SnapshotPreparation(routePlans, List.copyOf(uniqueStarts));
-        });
-        return TaskFutures.compose(prediction, preparation -> {
+        }
+
+        /** 串联本批独占的解析任务，使调用方取消时能传递到当前阶段。 */
+        private CompletableFuture<Void> resolve(SnapshotPreparation preparation) {
             if (!ThreadPoolManager.isEpoch(epoch)) {
                 return CompletableFuture.failedFuture(
                         new CancellationException("RoadWeaver world changed before corridor start resolution"));
@@ -311,57 +318,60 @@ public final class SnapshotOrchestrator {
                 SamplingTelemetry.setPlanningStartPlan(
                         preparation.uniqueStarts().size(), "loading_road_corridor_structure_starts");
             }
-            ThreadPoolManager.TaskRole resolutionRole = trackInitialProgress
-                    ? ThreadPoolManager.TaskRole.INITIAL
-                    : requestedRole == null ? ThreadPoolManager.TaskRole.STRUCTURE : requestedRole;
-            return TaskFutures.compose(PreparedStartResolver.resolvePreparedStartsAsync(
-                    level, preparation.uniqueStarts(), trackInitialProgress, resolutionRole), resolvedStarts -> {
-                        if (!ThreadPoolManager.isEpoch(epoch)) throw new java.util.concurrent.CancellationException("结构快照所属世界已停止");
-                        int mergedBoxes = 0;
-                        for (Map.Entry<RouteKey, RouteStartPlan> entry : preparation.routePlans().entrySet()) {
-                            Set<OwnedStructureBox> boxes = new HashSet<>();
-                            for (PreparedStartKey start : entry.getValue().starts()) {
-                                List<OwnedStructureBox> prepared = resolvedStarts.get(start);
-                                if (prepared != null) boxes.addAll(prepared);
-                            }
-                            RouteKey key = entry.getKey();
-                            StructureAvoidanceService.indexConstructionBoxes(boxes);
-                            AtomicReference<PlanningSnapshot> previousRef = new AtomicReference<>();
-                            AtomicReference<PlanningSnapshot> mergedRef = new AtomicReference<>();
-                            StructureAvoidanceCache.PLANNING_SNAPSHOTS.compute(key, (ignored, current) -> {
-                                previousRef.set(current);
-                                Set<OwnedStructureBox> allBoxes = new HashSet<>();
-                                if (current != null) allBoxes.addAll(current.boxes());
-                                allBoxes.addAll(boxes);
-                                Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.resolveEndpointOwners(
-                                        entry.getValue().connection(), storageSnapshot, allBoxes);
-                                PlanningSnapshot mergedSnapshot = PlanningSnapshot.merge(
-                                        entry.getValue().connection(), current, boxes,
-                                        entry.getValue().starts(), entry.getValue().coveredCandidateChunks(),
-                                        endpointOwners);
-                                mergedRef.set(mergedSnapshot);
-                                return mergedSnapshot;
-                            });
-                            PlanningSnapshot previous = previousRef.get();
-                            PlanningSnapshot merged = mergedRef.get();
-                            mergedBoxes += Math.max(0, merged.boxes().size()
-                                    - (previous == null ? 0 : previous.boxes().size()));
-                            StructureAvoidanceCache.ROUTE_ENDPOINT_OWNERS.put(key, merged.endpointOwners());
-                            if (previous == null) {
-                                StructureAvoidanceCache.PLANNING_SNAPSHOT_ORDER.add(key);
-                                StructureAvoidanceService.trimBounded(StructureAvoidanceCache.PLANNING_SNAPSHOTS, StructureAvoidanceCache.PLANNING_SNAPSHOT_ORDER,
-                                        StructureAvoidanceService.PLANNING_SNAPSHOT_CACHE_CAPACITY);
-                            }
-                        }
-                        if (trackInitialProgress) {
-                            SamplingTelemetry.completePlanningSnapshots(
-                                    "road_corridor_structures_ready");
-                        }
-                        StructureAvoidanceService.LOGGER.info("【路径走廊快照合并耗时】 " + "RoadWeaver path corridor snapshots: dimension={} routes={} uniqueStarts={} newlyMergedBoxes={} totalMs={}",
-                                level.dimension().location(), preparation.routePlans().size(),
-                                preparation.uniqueStarts().size(), mergedBoxes, StructureAvoidanceService.elapsedMillis(startedAt));
-                        return CompletableFuture.completedFuture(null);
-                    });
-        });
+            var resolution = PreparedStartResolver.resolvePreparedStartsAsync(
+                    level, preparation.uniqueStarts(), trackInitialProgress, role);
+            return TaskFutures.compose(resolution, resolvedStarts -> publish(preparation, resolvedStarts));
+        }
+
+        /** 解析完成后再次核对世界代次，逐路发布完毕再结束走廊检查进度。 */
+        private CompletableFuture<Void> publish(SnapshotPreparation preparation,
+                Map<PreparedStartKey, List<OwnedStructureBox>> resolvedStarts) {
+            if (!ThreadPoolManager.isEpoch(epoch)) {
+                throw new CancellationException("结构快照所属世界已停止");
+            }
+            int mergedBoxes = 0;
+            for (var entry : preparation.routePlans().entrySet()) {
+                RouteStartPlan plan = entry.getValue();
+                Set<OwnedStructureBox> boxes = new HashSet<>();
+                for (PreparedStartKey start : plan.starts()) {
+                    List<OwnedStructureBox> prepared = resolvedStarts.get(start);
+                    if (prepared != null) boxes.addAll(prepared);
+                }
+                mergedBoxes += mergeRoute(entry.getKey(), plan, boxes);
+            }
+            if (trackInitialProgress) {
+                SamplingTelemetry.completePlanningSnapshots("road_corridor_structures_ready");
+            }
+            StructureAvoidanceService.LOGGER.info("【路径走廊快照合并耗时】 "
+                            + "RoadWeaver path corridor snapshots: dimension={} routes={} uniqueStarts={} newlyMergedBoxes={} totalMs={}",
+                    level.dimension().location(), preparation.routePlans().size(),
+                    preparation.uniqueStarts().size(), mergedBoxes, StructureAvoidanceService.elapsedMillis(startedAt));
+            return CompletableFuture.completedFuture(null);
+        }
+
+        /** 在同一路线的原子更新中按新旧结构盒并集重算端点归属，只有首次入缓存时才排入淘汰队列。 */
+        private int mergeRoute(RouteKey key, RouteStartPlan plan, Set<OwnedStructureBox> boxes) {
+            StructureAvoidanceService.indexConstructionBoxes(boxes);
+            AtomicReference<PlanningSnapshot> previousRef = new AtomicReference<>();
+            PlanningSnapshot merged = StructureAvoidanceCache.PLANNING_SNAPSHOTS.compute(key, (ignored, current) -> {
+                previousRef.set(current);
+                Set<OwnedStructureBox> allBoxes = new HashSet<>();
+                if (current != null) allBoxes.addAll(current.boxes());
+                allBoxes.addAll(boxes);
+                Set<StructureOwnerKey> endpointOwners = EndpointOwnerResolver.resolveEndpointOwners(
+                        plan.connection(), storageSnapshot, allBoxes);
+                return PlanningSnapshot.merge(plan.connection(), current, boxes,
+                        plan.starts(), plan.coveredCandidateChunks(), endpointOwners);
+            });
+            PlanningSnapshot previous = previousRef.get();
+            int added = Math.max(0, merged.boxes().size() - (previous == null ? 0 : previous.boxes().size()));
+            StructureAvoidanceCache.ROUTE_ENDPOINT_OWNERS.put(key, merged.endpointOwners());
+            if (previous == null) {
+                StructureAvoidanceCache.PLANNING_SNAPSHOT_ORDER.add(key);
+                StructureAvoidanceService.trimBounded(StructureAvoidanceCache.PLANNING_SNAPSHOTS,
+                        StructureAvoidanceCache.PLANNING_SNAPSHOT_ORDER, StructureAvoidanceService.PLANNING_SNAPSHOT_CACHE_CAPACITY);
+            }
+            return added;
+        }
     }
 }
