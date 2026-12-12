@@ -1,4 +1,4 @@
-/* 文件职责：从同种子、同村庄布局的历史副本读取噪声阶段地表，按列核对重复来源。 */
+/* 文件职责：从同种子、同村庄布局的历史副本读取噪声和雕刻阶段地表，按阶段核对重复来源。 */
 package net.shiroha233.roadweaver.tuning;
 
 import java.io.IOException;
@@ -19,8 +19,12 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 
 /** 每次只处理一座村庄，完整区块与未生成完的区块使用各自存档的高度范围。 */
-final class SavedVillageNoiseSurface {
-    private final Map<Long, List<SavedTerrainExport.Chunk>> sources = new HashMap<>();
+final class SavedVillageSurfaces {
+    private final Map<Long, List<SavedTerrainExport.Chunk>> noise = new HashMap<>();
+    private final Map<Long, List<SavedTerrainExport.Chunk>> carvers = new HashMap<>();
+    private final Map<Long, Map<String, SavedTerrainExport.Chunk>> decorated = new HashMap<>();
+
+    record Sample(BlockPos landing, SavedTerrainExport.Chunk chunk) {}
 
     static long seed(Path level) throws IOException {
         var settings = NbtIo.readCompressed(level, NbtAccounter.unlimitedHeap()).getCompound("Data")
@@ -57,15 +61,25 @@ final class SavedVillageNoiseSurface {
         var visited = new java.util.HashSet<Long>();
         for (int i = 0; i < pieces.size(); i++) {
             var piece = pieces.getCompound(i);
-            if (!"terrain_matching".equals(piece.getCompound("pool_element").getString("projection"))) continue;
             var box = BoundingBox.CODEC.parse(NbtOps.INSTANCE, piece.get("BB")).getOrThrow();
             for (int x = box.minX() >> 4; x <= box.maxX() >> 4; x++) {
                 for (int z = box.minZ() >> 4; z <= box.maxZ() >> 4; z++) {
                     long key = ChunkPos.asLong(x, z);
                     if (!visited.add(key)) continue;
                     var tag = root(directory, regions, x, z);
-                    if (tag == null || !"minecraft:noise".equals(tag.getString("Status"))) continue;
-                    if (tag.getCompound("Heightmaps").getLongArray("WORLD_SURFACE_WG").length == 0) continue;
+                    if (tag == null) continue;
+                    String status = tag.getString("Status");
+                    if (status.equals("minecraft:initialize_light") || status.equals("minecraft:full")) {
+                        decorated.computeIfAbsent(key, ignored -> new HashMap<>())
+                                .put(copy + " " + status, SavedTerrainExport.decodeChunk(tag));
+                        continue;
+                    }
+                    var sources = switch (status) {
+                        case "minecraft:noise" -> noise;
+                        case "minecraft:carvers" -> carvers;
+                        default -> null;
+                    };
+                    if (sources == null) continue;
                     sources.computeIfAbsent(key, ignored -> new ArrayList<>()).add(SavedTerrainExport.decodeChunk(tag));
                 }
             }
@@ -74,6 +88,16 @@ final class SavedVillageNoiseSurface {
             String name = copy + "/" + region.getKey();
             digests.put(name, SavedVillageTemplateReplay.sha256(region.getValue()));
         }
+    }
+
+    /** 各副本独立生成，保留副本名和区块状态，只列出同坐标出现不同落块的截面。 */
+    void compareCopies(BlockPos pos, CompoundTag seen, Map<String, String> context) {
+        var copies = decorated.get(ChunkPos.asLong(pos));
+        if (copies == null) return;
+        copies.forEach((source, chunk) -> {
+            var state = chunk.blockState(pos.getX(), pos.getY(), pos.getZ());
+            if (!state.equals(seen)) context.put(source, state.toString());
+        });
     }
 
     private static CompoundTag root(Path directory, Map<String, byte[]> regions, int x, int z) throws IOException {
@@ -89,16 +113,50 @@ final class SavedVillageNoiseSurface {
         return SavedTerrainExport.readRoot(data, x, z);
     }
 
-    /** 原版重力处理器把模板局部高度加到顶块高度。重复样本高度不同的列不能用于配对。 */
-    BlockPos landing(BlockPos position, int localY) throws IOException {
-        var chunks = sources.get(ChunkPos.asLong(position));
+    Sample noise(BlockPos pos, int localY) throws IOException {
+        return sample(noise.get(ChunkPos.asLong(pos)), "WORLD_SURFACE_WG", pos, localY);
+    }
+
+    Sample carvers(BlockPos pos, int localY) throws IOException {
+        return sample(carvers.get(ChunkPos.asLong(pos)), "WORLD_SURFACE", pos, localY);
+    }
+
+    /** 原版重力处理器把模板局部高度加到顶块高度。只排除同阶段副本间高度冲突的列。 */
+    private static Sample sample(List<SavedTerrainExport.Chunk> chunks, String type, BlockPos pos, int localY)
+            throws IOException {
         if (chunks == null) return null;
-        int column = (position.getX() & 15) + (position.getZ() & 15) * 16;
-        int y = chunks.getFirst().height("WORLD_SURFACE_WG", column);
+        int y = height(chunks.getFirst(), type, pos);
         if (y < chunks.getFirst().range().minY()) return null;
         for (int i = 1; i < chunks.size(); i++) {
-            if (chunks.get(i).height("WORLD_SURFACE_WG", column) != y) return null;
+            if (height(chunks.get(i), type, pos) != y) return null;
         }
-        return position.atY(y + localY);
+        return new Sample(pos.atY(y + localY), chunks.getFirst());
+    }
+
+    /** 部分雕刻阶段的存档尚未保存高度图。按含水地表口径从最高非空区段向下找顶块。 */
+    private static int height(SavedTerrainExport.Chunk chunk, String type, BlockPos pos) throws IOException {
+        int x = pos.getX(), z = pos.getZ();
+        if (chunk.heights().getLongArray(type).length != 0) {
+            return chunk.height(type, (x & 15) + (z & 15) * 16);
+        }
+        int bottom = chunk.range().minY();
+        if (!type.equals("WORLD_SURFACE")) return bottom - 1;
+        for (int section = (chunk.range().maxYExclusive() >> 4) - 1; section >= bottom >> 4; section--) {
+            var data = chunk.sections().get(section);
+            if (data == null) continue;
+            var palette = data.getCompound("block_states").getList("palette", 10);
+            if (palette.size() == 1 && air(palette.getCompound(0))) continue;
+            for (int y = section * 16 + 15; y >= section * 16; y--) {
+                if (!air(chunk.blockState(x, y, z))) return y;
+            }
+        }
+        return bottom - 1;
+    }
+
+    private static boolean air(CompoundTag state) {
+        return switch (state.getString("Name")) {
+            case "minecraft:air", "minecraft:cave_air", "minecraft:void_air" -> true;
+            default -> false;
+        };
     }
 }
