@@ -14,6 +14,7 @@ public final class ProfileSlopeLimits {
     private record Edge(int station, int rise) {}
     private record Visit(int station, int height) {}
     private final List<List<Edge>> neighbors;
+    private final List<ProfileGradeWindow.Edge> crossingEdges;
 
     public ProfileSlopeLimits(int size, int step, int perTwo, boolean[] wholeStepPairs,
                               ProfileGradeWindow gradeWindow) {
@@ -40,7 +41,12 @@ public final class ProfileSlopeLimits {
                 connect(i - 2, i, rise);
             }
         }
-        if (gradeWindow == null) return;
+        if (gradeWindow == null) {
+            crossingEdges = List.of();
+            return;
+        }
+        crossingEdges = wholeStepPairs == null ? gradeWindow.crossingEdges() : gradeWindow.crossingEdges().stream()
+                .filter(edge -> !intersectsWholeStepPermission(edge.start(), edge.end(), wholeStepPairs)).toList();
         int[] ends = gradeWindow.endStations(), rises = gradeWindow.maxRises();
         if (ends.length != size) throw new IllegalArgumentException("长坡窗口与剖面站数必须一致");
         for (int i = 0; i < size; i++) {
@@ -55,6 +61,14 @@ public final class ProfileSlopeLimits {
                 connect(edge.start(), edge.end(), edge.rise());
             }
         }
+    }
+
+    /** 在单独的图中补上桥头长坡，原图仍用于判定硬约束是否有解和定位拒绝原因。 */
+    private ProfileSlopeLimits(ProfileSlopeLimits required) {
+        crossingEdges = List.of();
+        neighbors = new ArrayList<>(required.neighbors.size());
+        for (var edges : required.neighbors) neighbors.add(new ArrayList<>(edges));
+        for (var edge : required.crossingEdges) connect(edge.start(), edge.end(), edge.rise());
     }
 
     private static int[] uniformAdjacent(int size, int step, int perTwo) {
@@ -102,7 +116,19 @@ public final class ProfileSlopeLimits {
 
     /** 共同求解硬界与坡限，投影增加累计起伏时再消除仍可下切或上填的峰谷。 */
     public Optional<int[]> project(int[] preferred, int[] lower, int[] upper) {
-        return ProfileFeasibility.project(preferred, lower, upper, this::upperEnvelope);
+        var feasible = ProfileFeasibility.project(preferred, lower, upper, this::upperEnvelope);
+        if (feasible.isEmpty()) return feasible;
+        int[] profile = feasible.get();
+        for (var edge : crossingEdges) {
+            if (Math.abs((long) profile[edge.start()] - profile[edge.end()]) <= edge.rise()) continue;
+            var gentle = new ProfileSlopeLimits(this);
+            var candidate = ProfileFeasibility.project(profile, lower, upper, gentle::upperEnvelope);
+            if (candidate.isPresent() && ProfileFeasibility.variation(candidate.get()) <= ProfileFeasibility.variation(profile)) {
+                return candidate;
+            }
+            break;
+        }
+        return feasible;
     }
 
     /** 失败时沿同一约束图反查上界来源，局部改线据此扩大到真正矛盾的区间。 */

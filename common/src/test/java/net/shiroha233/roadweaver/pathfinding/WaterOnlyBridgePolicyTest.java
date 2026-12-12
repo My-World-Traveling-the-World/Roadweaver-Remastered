@@ -150,20 +150,24 @@ public final class WaterOnlyBridgePolicyTest {
     }
 
     @Test void fullWetWidthDecidesShortSpanEvenWithDeepMiddle() {
-        int[] ground = new int[32];
-        java.util.Arrays.fill(ground, 84);
-        var path = IntStream.range(0, ground.length).mapToObj(i -> new BlockPos(i, ground[i], 0)).toList();
+        var path = line(51);
+        var segments = path.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var streams = StreamsSamplingFixture.open((x, z) -> {
+            if (x >= 7 && x <= 10 || x >= 20 && x <= 36 || x >= 47) {
+                int depth = x == 9 || x == 26 ? 42 : 2;
+                return new RiverPlanApi.Column(true, true, 59, 59 - depth, 0.0, 6.0);
+            }
+            return StreamsSamplingFixture.NO_RIVER;
+        }, (x, z) -> StreamsSamplingFixture.NO_LAKE);
+        var samples = new PathSpanExtractor.WaterSamples(null, null, new WetReach(0), null, Map.of(), streams);
         var selected = new ArrayList<RoadSpan>();
-        ShortCrossingGeometry.appendPlannedWetSpan(selected, path, ground, 7, 10, 60, 2, 6, 2, 4, 12);
-        assertEquals(List.of(new RoadSpan(path.get(7), path.get(10), SpanType.CULVERT)), selected);
-        selected.clear();
-        ShortCrossingGeometry.appendPlannedWetSpan(selected, path, ground, 7, 10, 60, 42, 6, 2, 4, 12);
-        assertEquals(1, selected.size());
-        assertEquals(SpanType.ROAD_CROSSING, selected.getFirst().type());
-        selected.clear();
-        ShortCrossingGeometry.appendPlannedWetSpan(selected, path, ground, 7, 23, 60, 42, 6, 2, 4, 12);
-        assertEquals(1, selected.size());
-        assertEquals(SpanType.BRIDGE, selected.getFirst().type());
+        PathSpanExtractor.collectBridgeSpans(selected, segments, path, samples,
+                new PathSpanExtractor.InputSettings(4, true, 6, 2, 12, 6));
+
+        // 前两段只在中间一列变深，末段直到路线终点都浅，须独立按涵洞收尾。
+        assertEquals(List.of(SpanType.ROAD_CROSSING, SpanType.BRIDGE, SpanType.CULVERT),
+                selected.stream().map(RoadSpan::type).toList());
+        assertEquals(new RoadSpan(path.get(47), path.getLast(), SpanType.CULVERT), selected.getLast());
     }
 
     @Test void changingConfiguredWidthReclassifiesTheSameDeepWaterInProduction() {
@@ -247,6 +251,24 @@ public final class WaterOnlyBridgePolicyTest {
         assertArrayEquals(new int[]{1, 1}, columns, "空路幅沿用中心列采样");
         assertFalse(water.segment(new RoadSegmentPlacement(center, List.of(center)), 4, columns).water());
         assertArrayEquals(new int[]{1, 0}, columns, "下一站的湿列统计独立更新");
+    }
+
+    @Test void removingACrossingRequiresWaterAndCoverOverEveryWetShellColumn() {
+        var water = new PathSpanExtractor.WaterSamples(null, null, new WetReach(4), null, Map.of(), null);
+        var shell = List.of(List.of(new BlockPos(3, 64, 0)),
+                List.of(new BlockPos(4, 30, 0), new BlockPos(4, 32, 1)),
+                List.of(new BlockPos(5, 30, 0), new BlockPos(5, 33, 1)));
+        boolean[] tunnel = {false, true, true};
+        for (var type : List.of(SpanType.BRIDGE, SpanType.ROAD_CROSSING, SpanType.CULVERT)) {
+            assertFalse(SpanConflictResolver.tunnelPassesUnderWater(type, 0, 0, tunnel, shell, water, 4),
+                    "干沟没有水列证据，保留地表跨越");
+            assertTrue(SpanConflictResolver.tunnelPassesUnderWater(type, 0, 1, tunnel, shell, water, 4),
+                    "水下两列最高岩层到39，低于首个水格40");
+            assertFalse(SpanConflictResolver.tunnelPassesUnderWater(type, 0, 2, tunnel, shell, water, 4),
+                    "末站侧壁岩层达到40，中心列安全也不能撤销水跨");
+            assertFalse(SpanConflictResolver.tunnelPassesUnderWater(type, 0, 1,
+                    new boolean[]{true, false, true}, shell, water, 4), "湿站必须属于隧道");
+        }
     }
 
     @Test void preciseWaterPreservesTerrainOnFailedPlanQueriesAndSession() {

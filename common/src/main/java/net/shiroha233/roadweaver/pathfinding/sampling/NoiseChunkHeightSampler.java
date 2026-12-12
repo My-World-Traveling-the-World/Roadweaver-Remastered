@@ -19,9 +19,7 @@ import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.RandomState;
 
-/**
- * 基于原版 NoiseChunk 批量烘焙整块高度图的精确采样器
- */
+/** 共享世界噪声设置，整块与稀疏列请求各自维护插值状态。 */
 final class NoiseChunkHeightSampler {
     private static final ZeroBeardifier ZERO_BEARDIFIER = ZeroBeardifier.INSTANCE;
 
@@ -53,11 +51,8 @@ final class NoiseChunkHeightSampler {
         return new NoiseChunkHeightSampler(randomState, settings, noiseSettings, createFluidPicker(settings));
     }
 
-    /**
-     * 释放缓存。用新实例替换而非 clear()，确保内部 table 数组被 GC 回收。
-     */
+    /** 统一后端的清理入口，采样器自身没有跨区块缓存。 */
     void clear() {
-        // 当前实现不持有跨区块状态，方法保留给统一后端生命周期。
     }
 
     AccurateHeightChunk sampleChunk(int chunkX, int chunkZ) {
@@ -65,135 +60,111 @@ final class NoiseChunkHeightSampler {
     }
 
     AccurateHeightChunk sampleChunkColumns(int chunkX, int chunkZ, int[] requestedColumns) {
-        int minY = noiseSettings.minY();
-        int[] worldSurface = new int[256];
-        int[] oceanFloor = new int[256];
-        int[] motionBlocking = new int[256];
-        Arrays.fill(worldSurface, minY);
-        Arrays.fill(oceanFloor, minY);
-        Arrays.fill(motionBlocking, minY);
+        var scan = new ChunkScan(requestedColumns);
+        if (scan.unresolvedColumns > 0) scan.interpolate(chunkX << 4, chunkZ << 4);
+        return new AccurateHeightChunk(chunkX, chunkZ, scan.worldSurface, scan.oceanFloor, scan.motionBlocking);
+    }
 
-        int cellWidth = noiseSettings.getCellWidth();
-        int cellHeight = noiseSettings.getCellHeight();
-        int cellCountXZ = 16 / cellWidth;
-        int cellCountY = Mth.floorDiv(noiseSettings.height(), cellHeight);
-        int cellNoiseMinY = Mth.floorDiv(minY, cellHeight);
-        int airSkipMargin = generatorSettings.seaLevel() - minY + 32;
-        byte[] unresolvedMasks = new byte[256];
-        boolean[] requestedCells = new boolean[cellCountXZ * cellCountXZ];
-        int unresolvedColumns = initializeRequestedColumns(
-                requestedColumns, unresolvedMasks, requestedCells, cellWidth, cellCountXZ);
-        if (unresolvedColumns == 0) {
-            return new AccurateHeightChunk(chunkX, chunkZ, worldSurface, oceanFloor, motionBlocking);
+    /** 同一区块的三张高度图共用一次自顶向下扫描，逐列按位记录尚缺的通道。 */
+    private final class ChunkScan {
+        private final int cellWidth = noiseSettings.getCellWidth();
+        private final int cellHeight = noiseSettings.getCellHeight();
+        private final int cellCountXZ = 16 / cellWidth;
+        private final int cellCountY = Mth.floorDiv(noiseSettings.height(), cellHeight);
+        private final int cellNoiseMinY = Mth.floorDiv(noiseSettings.minY(), cellHeight);
+        private final int airSkipMargin = generatorSettings.seaLevel() - noiseSettings.minY() + 32;
+        private final int[] worldSurface = new int[AccurateHeightChunk.COLUMN_COUNT];
+        private final int[] oceanFloor = new int[AccurateHeightChunk.COLUMN_COUNT];
+        private final int[] motionBlocking = new int[AccurateHeightChunk.COLUMN_COUNT];
+        private final byte[] unresolvedMasks = new byte[AccurateHeightChunk.COLUMN_COUNT];
+        private final boolean[] requestedCells = new boolean[cellCountXZ * cellCountXZ];
+        private final Predicate<BlockState> worldSurfacePredicate = Heightmap.Types.WORLD_SURFACE_WG.isOpaque();
+        private final Predicate<BlockState> oceanFloorPredicate = Heightmap.Types.OCEAN_FLOOR_WG.isOpaque();
+        private final Predicate<BlockState> motionPredicate = Heightmap.Types.MOTION_BLOCKING_NO_LEAVES.isOpaque();
+        private int unresolvedColumns;
+
+        private ChunkScan(int[] requestedColumns) {
+            Arrays.fill(worldSurface, noiseSettings.minY());
+            Arrays.fill(oceanFloor, noiseSettings.minY());
+            Arrays.fill(motionBlocking, noiseSettings.minY());
+            unresolvedColumns = initializeRequestedColumns(
+                    requestedColumns, unresolvedMasks, requestedCells, cellWidth, cellCountXZ);
         }
 
-        Predicate<BlockState> worldSurfacePredicate = Heightmap.Types.WORLD_SURFACE_WG.isOpaque();
-        Predicate<BlockState> oceanFloorPredicate = Heightmap.Types.OCEAN_FLOOR_WG.isOpaque();
-        Predicate<BlockState> motionPredicate = Heightmap.Types.MOTION_BLOCKING_NO_LEAVES.isOpaque();
-
-        int minBlockX = chunkX << 4;
-        int minBlockZ = chunkZ << 4;
-
-        AccessibleNoiseChunk noiseChunk = new AccessibleNoiseChunk(
-                cellCountXZ,
-                randomState,
-                minBlockX,
-                minBlockZ,
-                noiseSettings,
-                ZERO_BEARDIFIER,
-                generatorSettings,
-                fluidPicker);
-
-        noiseChunk.initializeForFirstCellX();
-        try {
-            outer:
-            for (int cellX = 0; cellX < cellCountXZ; cellX++) {
-                noiseChunk.advanceCellX(cellX);
-
-                for (int cellZ = 0; cellZ < cellCountXZ; cellZ++) {
-                    if (!requestedCells[cellX * cellCountXZ + cellZ]) {
-                        continue;
+        /** 原版插值器按横向切片推进。即使提前采齐所有列或异常退出，也要结束插值。 */
+        private void interpolate(int minBlockX, int minBlockZ) {
+            var noise = new AccessibleNoiseChunk(cellCountXZ, randomState, minBlockX, minBlockZ,
+                    noiseSettings, ZERO_BEARDIFIER, generatorSettings, fluidPicker);
+            noise.initializeForFirstCellX();
+            try {
+                for (int cellX = 0; cellX < cellCountXZ; cellX++) {
+                    noise.advanceCellX(cellX);
+                    for (int cellZ = 0; cellZ < cellCountXZ; cellZ++) {
+                        if (!requestedCells[cellX * cellCountXZ + cellZ]) continue;
+                        scanCell(noise, minBlockX + cellX * cellWidth, minBlockZ + cellZ * cellWidth, cellZ);
+                        if (unresolvedColumns == 0) return;
                     }
-                    int repX = minBlockX + cellX * cellWidth + (cellWidth >> 1);
-                    int repZ = minBlockZ + cellZ * cellWidth + (cellWidth >> 1);
-                    int startCellY = Mth.floorDiv(preliminarySurface(repX, repZ) + airSkipMargin, cellHeight) - cellNoiseMinY;
-                    if (startCellY >= cellCountY) {
-                        startCellY = cellCountY - 1;
-                    }
-                    if (startCellY < 0) {
-                        startCellY = 0;
-                    }
-                    for (int cellY = startCellY; cellY >= 0; cellY--) {
-                        noiseChunk.selectCellYZ(cellY, cellZ);
+                    noise.swapSlices();
+                }
+            } finally {
+                noise.stopInterpolation();
+            }
+        }
 
-                        for (int inCellY = cellHeight - 1; inCellY >= 0; inCellY--) {
-                            int blockY = (cellNoiseMinY + cellY) * cellHeight + inCellY;
-                            noiseChunk.updateForY(blockY, (double) inCellY / cellHeight);
-
-                            for (int inCellX = 0; inCellX < cellWidth; inCellX++) {
-                                int blockX = minBlockX + cellX * cellWidth + inCellX;
-                                int localX = blockX & 15;
-                                noiseChunk.updateForX(blockX, (double) inCellX / cellWidth);
-
-                                for (int inCellZ = 0; inCellZ < cellWidth; inCellZ++) {
-                                    int blockZ = minBlockZ + cellZ * cellWidth + inCellZ;
-                                    int index = localX + ((blockZ & 15) << 4);
-                                    byte mask = unresolvedMasks[index];
-                                    if (mask == 0) {
-                                        continue;
-                                    }
-                                    noiseChunk.updateForZ(blockZ, (double) inCellZ / cellWidth);
-
-                                    BlockState state = noiseChunk.sampleInterpolatedState();
-                                    if (state == null) {
-                                        state = defaultBlock;
-                                    }
-                                    if (state.isAir()) {
-                                        continue;
-                                    }
-
-                                    byte nextMask = mask;
-                                    if ((nextMask & 0x01) != 0 && worldSurfacePredicate.test(state)) {
-                                        worldSurface[index] = blockY + 1;
-                                        nextMask &= ~0x01;
-                                    }
-                                    if ((nextMask & 0x02) != 0 && oceanFloorPredicate.test(state)) {
-                                        oceanFloor[index] = blockY + 1;
-                                        nextMask &= ~0x02;
-                                    }
-                                    if ((nextMask & 0x04) != 0 && motionPredicate.test(state)) {
-                                        motionBlocking[index] = blockY + 1;
-                                        nextMask &= ~0x04;
-                                    }
-
-                                    if (nextMask != mask) {
-                                        unresolvedMasks[index] = nextMask;
-                                        if (nextMask == 0) {
-                                            unresolvedColumns--;
-                                            if (unresolvedColumns == 0) {
-                                                break outer;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+        /** 以单元中心估计起扫高度，保持原版 Y、X、Z 的插值次序。 */
+        private void scanCell(AccessibleNoiseChunk noise, int baseX, int baseZ, int cellZ) {
+            int surface = preliminarySurface(baseX + (cellWidth >> 1), baseZ + (cellWidth >> 1));
+            int estimate = Mth.floorDiv(surface + airSkipMargin, cellHeight) - cellNoiseMinY;
+            int startCellY = Math.max(0, Math.min(estimate, cellCountY - 1));
+            for (int cellY = startCellY; cellY >= 0; cellY--) {
+                noise.selectCellYZ(cellY, cellZ);
+                for (int y = cellHeight - 1; y >= 0; y--) {
+                    int blockY = (cellNoiseMinY + cellY) * cellHeight + y;
+                    noise.updateForY(blockY, (double) y / cellHeight);
+                    for (int x = 0; x < cellWidth; x++) {
+                        int blockX = baseX + x;
+                        int localX = blockX & 15;
+                        noise.updateForX(blockX, (double) x / cellWidth);
+                        for (int z = 0; z < cellWidth; z++) {
+                            int blockZ = baseZ + z;
+                            int index = localX + ((blockZ & 15) << 4);
+                            byte mask = unresolvedMasks[index];
+                            if (mask == 0) continue;
+                            noise.updateForZ(blockZ, (double) z / cellWidth);
+                            BlockState state = noise.sampleInterpolatedState();
+                            if (state == null) state = defaultBlock;
+                            if (state.isAir()) continue;
+                            recordHeight(index, mask, state, blockY + 1);
+                            if (unresolvedColumns == 0) return;
                         }
                     }
                 }
-
-                noiseChunk.swapSlices();
             }
-        } finally {
-            noiseChunk.stopInterpolation();
         }
 
-        return new AccurateHeightChunk(chunkX, chunkZ, worldSurface, oceanFloor, motionBlocking);
+        private void recordHeight(int index, byte mask, BlockState state, int height) {
+            byte remaining = mask;
+            if ((mask & 0x01) != 0 && worldSurfacePredicate.test(state)) {
+                worldSurface[index] = height;
+                remaining &= ~0x01;
+            }
+            if ((mask & 0x02) != 0 && oceanFloorPredicate.test(state)) {
+                oceanFloor[index] = height;
+                remaining &= ~0x02;
+            }
+            if ((mask & 0x04) != 0 && motionPredicate.test(state)) {
+                motionBlocking[index] = height;
+                remaining &= ~0x04;
+            }
+            if (remaining == mask) return;
+            unresolvedMasks[index] = remaining;
+            if (remaining == 0) unresolvedColumns--;
+        }
     }
 
     /**
      * 用 initialDensityWithoutJaggedness 二分求某列地表预估（smooth 密度 &gt; 0.390625 的最高 Y）。
-     * 相比从世界顶逐格数空气，只做 log2(height) 次密度采样；行走从该值 + airSkipMargin 出发，
-     * 余量覆盖水面、格内起伏与锯齿，结果与完整行走一致。
+     * 从估值上方预留水面与单元内起伏的余量，跳过高空连续的空气层。
      */
     private int preliminarySurface(int blockX, int blockZ) {
         return preliminarySurface(randomState.router().initialDensityWithoutJaggedness(),

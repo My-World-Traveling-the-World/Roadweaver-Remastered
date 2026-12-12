@@ -118,7 +118,7 @@ public final class ProfileFeasibility {
         return result;
     }
 
-    private static long variation(int[] profile) {
+    static long variation(int[] profile) {
         long result = 0;
         for (int i = 1; i < profile.length; i++) result += Math.abs((long) profile[i] - profile[i - 1]);
         return result;

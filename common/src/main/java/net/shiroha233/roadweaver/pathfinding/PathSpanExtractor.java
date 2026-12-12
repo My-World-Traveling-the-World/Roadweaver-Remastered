@@ -249,92 +249,33 @@ public final class PathSpanExtractor {
     /** 按完整湿段选择桥涵，再用同一批地表高度识别短干沟。 */
     static void collectBridgeSpans(List<RoadSpan> spans, List<RoadSegmentPlacement> segments,
             List<BlockPos> centers, WaterSamples sampling, InputSettings settings) {
-        int bridgeMinWaterDepth = settings.effectiveBridgeMinWaterDepth();
-        int maxCulvert = settings.culvertEnabled() ? settings.culvertMaxStations() : 0;
-        int maxCulvertDepth = settings.culvertMaxWaterDepth();
-        // 同一批跨度使用同一个阈值，避免配置变动让不同湿段采用不同口径。
-        int maxShortWidth = settings.shortCrossingMaxWidthBlocks();
-        // 即使水浅于桥梁阈值，也要看完整湿段，避免浅岸掩盖深水或遗漏涵洞。
-        int minWaterDepth = 1;
         boolean[] waterMask = new boolean[centers.size()];
         // 湿段结束时要向前找连续稳岸，不能读取尚未填入的右岸高度。
         int[] surfaceY = centers.stream().mapToInt(sampling::surface).toArray();
-        boolean inWater = false;
-        int waterStart = -1;
-        int highestWaterSurface = Integer.MIN_VALUE;
-        int deepest = 0;
-        boolean authoritative = false;
-        // 只统计每个水段的湿列密度，不改变按实际路宽判断跨越的口径。
+        ShortCrossingGeometry.WetRun run = null;
         int[] wetColumns = new int[2];
-        int runStations = 0;
-        int runFullWet = 0;
-        int runPartlyWet = 0;
-        int runSingleColumnWet = 0;
-        int runFootprint = 0;
-
         for (int i = 0; i < centers.size(); i++) {
-            BridgeWaterSample waterSample = sampling.segment(segments.get(i), minWaterDepth, wetColumns);
-            boolean water = waterSample.water();
-            waterMask[i] = water;
-
-            if (water) {
-                deepest = Math.max(deepest, waterSample.depth());
-                authoritative |= waterSample.authoritative();
-                runStations++;
-                if (wetColumns[0] > 0) {
-                    runFootprint = Math.max(runFootprint, wetColumns[0]);
-                    if (wetColumns[1] >= wetColumns[0]) runFullWet++;
-                    else {
-                        runPartlyWet++;
-                        if (wetColumns[1] <= 1) runSingleColumnWet++;
-                    }
-                }
-            }
-
-            if (water && !inWater) {
-                inWater = true;
-                waterStart = i;
-                highestWaterSurface = waterSample.waterSurfaceY();
-            } else if (water) {
-                highestWaterSurface = Math.max(highestWaterSurface, waterSample.waterSurfaceY());
-            } else if (!water && inWater) {
-                ShortCrossingGeometry.appendPlannedWetSpan(spans, centers, surfaceY, waterStart, i - 1, highestWaterSurface,
-                        deepest, maxCulvert, maxCulvertDepth, authoritative ? 0 : bridgeMinWaterDepth, maxShortWidth);
-                deepest = 0;
-                authoritative = false;
-                logWaterMaskDiag(waterStart, i - 1, runStations, runFootprint,
-                        runFullWet, runPartlyWet, runSingleColumnWet);
-                inWater = false;
-                waterStart = -1;
-                highestWaterSurface = Integer.MIN_VALUE;
-                runStations = 0; runFullWet = 0; runPartlyWet = 0; runSingleColumnWet = 0; runFootprint = 0;
+            // 浅岸也按湿站计入全段宽度，整段结束后再判断是否需要桥涵。
+            var sample = sampling.segment(segments.get(i), 1, wetColumns);
+            waterMask[i] = sample.water();
+            if (sample.water()) {
+                if (run == null) run = new ShortCrossingGeometry.WetRun(i);
+                run.add(sample, wetColumns[0], wetColumns[1]);
+            } else if (run != null) {
+                run.appendTo(spans, centers, surfaceY, settings);
+                run = null;
             }
         }
-
-        if (inWater && waterStart >= 0) {
-            ShortCrossingGeometry.appendPlannedWetSpan(spans, centers, surfaceY, waterStart, centers.size() - 1, highestWaterSurface,
-                    deepest, maxCulvert, maxCulvertDepth, authoritative ? 0 : bridgeMinWaterDepth, maxShortWidth);
-            logWaterMaskDiag(waterStart, centers.size() - 1, runStations, runFootprint,
-                    runFullWet, runPartlyWet, runSingleColumnWet);
-        }
+        if (run != null) run.appendTo(spans, centers, surfaceY, settings);
         // 用同一批精采识别有两岸的短干沟，不能等路面已沉到谷底后才看填方差值。
         if (!spans.isEmpty()) {
             boolean[] physical = FillBridgeExtender.specialSpanMask(spans, centers);
             for (int i = 0; i < waterMask.length; i++) waterMask[i] |= physical[i];
         }
         for (var notch : ShortCrossingGeometry.dryNotches(centers, surfaceY,
-                settings.dryDepressionBridgeDepth(), waterMask, maxShortWidth)) {
+                settings.dryDepressionBridgeDepth(), waterMask, settings.shortCrossingMaxWidthBlocks())) {
             spans.add(new RoadSpan(centers.get(notch.left()), centers.get(notch.right()), SpanType.ROAD_CROSSING));
         }
-    }
-
-    /** 每段水域记录一次湿列密度，用于核对完整路幅的分类结果。 */
-    static void logWaterMaskDiag(int waterStart, int waterEnd, int stations, int footprint,
-                                         int fullWet, int partlyWet, int singleColumnWet) {
-        if (stations <= 0) return;
-        LOGGER.info("【桥掩码湿列分布】 " + "RoadWeaver [ROAD-BRIDGE-MASK] waterRange={}..{} stations={} footprintCols={} "
-                        + "stationsFullWet={} stationsPartlyWet={} partlyWetSingleColumn={}",
-                waterStart, waterEnd, stations, footprint, fullWet, partlyWet, singleColumnWet);
     }
 
     /** 同一轮桥涵判定共享精采结果和河湖会话，逐列与完整路幅使用相同水源。 */

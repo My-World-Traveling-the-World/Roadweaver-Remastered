@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccuratePathHeightResolver.PathColumns;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -57,13 +58,13 @@ final class ExactCrossingSeedsTest {
         boolean[] wet = new boolean[9], tunnel = new boolean[9], splits = new boolean[9];
         int[] ground = {80, 80, 80, 80, 55, 80, 80, 80, 80};
         int[] target = ground.clone();
-        AccuratePathHeightResolver.applyCrossings(path, ground, new int[9], wet, tunnel, target, splits, 6, 12);
+        new PathColumns(path, ground, new int[9], wet).applyCrossings(tunnel, target, splits, 6, 12);
         assertEquals(80, target[4]);
         assertTrue(splits[4]);
         int[] peak = {64, 64, 64, 64, 85, 64, 64, 64, 64};
         splits = new boolean[9];
         target = peak.clone();
-        AccuratePathHeightResolver.applyCrossings(path, peak, new int[9], wet, tunnel, target, splits, 6, 12);
+        new PathColumns(path, peak, new int[9], wet).applyCrossings(tunnel, target, splits, 6, 12);
         assertArrayEquals(peak, target);
         for (boolean split : splits) assertFalse(split);
     }
@@ -76,8 +77,8 @@ final class ExactCrossingSeedsTest {
             // 用同一块四格深沟对拍精采口径，只有把岸排除在沟宽外才会在四格档抬升。
             var target = ground.clone();
             var crossing = new boolean[ground.length];
-            AccuratePathHeightResolver.applyCrossings(path, ground, new int[ground.length],
-                    new boolean[ground.length], new boolean[ground.length], target, crossing, 6, width);
+            new PathColumns(path, ground, new int[ground.length], new boolean[ground.length])
+                    .applyCrossings(new boolean[ground.length], target, crossing, 6, width);
             assertEquals(width == 4 ? 80 : 20, target[4]);
             assertEquals(width == 4, crossing[7]);
         }
@@ -90,13 +91,12 @@ final class ExactCrossingSeedsTest {
         int[] ground = {78, 63, 63, 84}, floor = {0, 65, 66, 0};
         boolean[] wet = {false, true, true, false};
         int[] target = ground.clone();
-        AccuratePathHeightResolver.applyCrossings(path, ground, floor, wet, new boolean[4],
-                target, wet.clone(), 6, 12);
+        var columns = new PathColumns(path, ground, floor, wet);
+        columns.applyCrossings(new boolean[4], target, wet.clone(), 6, 12);
         assertArrayEquals(new int[]{78, 81, 84, 84}, target);
         // 水位高于两岸时，过水跨度仍有水面下界。
         floor[2] = 86;
-        AccuratePathHeightResolver.applyCrossings(path, ground, floor, wet, new boolean[4],
-                target, wet.clone(), 6, 12);
+        columns.applyCrossings(new boolean[4], target, wet.clone(), 6, 12);
         assertEquals(86, target[1]);
         assertEquals(86, target[2]);
     }
@@ -110,7 +110,7 @@ final class ExactCrossingSeedsTest {
         boolean[] wet = {false, true, true, false};
         int[] target = ground.clone();
         // 精采看到水后仍做跨越。只有已选桥站携带有界的桥面高度。
-        AccuratePathHeightResolver.applyCrossings(draft, ground, floor, wet, new boolean[4], target, wet.clone(), 6, 12);
+        new PathColumns(draft, ground, floor, wet).applyCrossings(new boolean[4], target, wet.clone(), 6, 12);
         assertArrayEquals(new int[]{78, 80, 84, 84}, target);
     }
 }

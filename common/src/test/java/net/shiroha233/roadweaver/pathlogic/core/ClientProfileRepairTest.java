@@ -194,9 +194,10 @@ class ClientProfileRepairTest {
         var bridges = new boolean[12];
         if (bridgeStation >= 0) bridges[bridgeStation] = true;
         var spans = new ArrayList<net.shiroha233.roadweaver.core.model.RoadSpan>();
-        TunnelFootprintSampler.appendTunnelWithSurfaceMouths(spans, segments, centers,
-                java.util.Collections.nCopies(12, 64), bridges, java.util.Map.of(), null, 4, 6,
+        var footprint = new TunnelFootprintSampler(segments, centers,
+                java.util.Collections.nCopies(12, 64), java.util.Map.of(), null,
                 new SurfaceGradeLimits(5, 4, 3, 3, 8, 3));
+        footprint.appendTunnelWithSurfaceMouths(spans, bridges, 4, 6);
         assertEquals(1, spans.size());
         assertEquals(centers.get(expectedStart), spans.getFirst().start());
         assertEquals(centers.get(9), spans.getFirst().end());

@@ -175,15 +175,15 @@ final class EarlyTunnelProfileRecovery {
         var spans = selected;
         if (previewBridges && spans.stream().anyMatch(EarlyTunnelProfileRecovery::isWaterCrossing)) {
             try {
-                var shortSpans = spans.stream().filter(span -> !isWaterCrossing(span)).toList();
-                var preview = owner.computeTargetY(segments, new ArrayList<>(shortSpans), context.cache(),
+                var nonCrossings = spans.stream().filter(span -> !isWaterCrossing(span)).toList();
+                var preview = owner.computeTargetY(segments, new ArrayList<>(nonCrossings), context.cache(),
                         context.terrain(), context.streams(), false, filter);
-                var tunnels = filter.apply(PathSpanExtractor.refineTunnelSpans(shortSpans, segments, preview, context.level(), context.cache()));
-                var retained = new ArrayList<>(shortSpans);
-                retained.addAll(SpanConflictResolver.retainVerticallyRelevantCrossings(spans.stream()
-                        .filter(EarlyTunnelProfileRecovery::isWaterCrossing).toList(), tunnels, segments, preview,
-                        context.level(), context.cache(), context.terrain(), context.streams(),
-                        owner.genConfig.tunnelClearHeight(), owner.routeBridgeMinWaterDepth()));
+                var tunnels = filter.apply(PathSpanExtractor.refineTunnelSpans(nonCrossings, segments, preview, context.level(), context.cache()));
+                var candidate = new SpanConflictResolver.TunnelPreview(tunnels, segments, preview, owner.genConfig.tunnelClearHeight());
+                var retained = new ArrayList<>(nonCrossings);
+                var crossings = spans.stream().filter(EarlyTunnelProfileRecovery::isWaterCrossing).toList();
+                retained.addAll(SpanConflictResolver.retainVerticallyRelevantCrossings(crossings, candidate,
+                        context.level(), context.cache(), context.terrain(), context.streams()));
                 spans = retained;
             } catch (ProfileConflict.Rejected unusableTunnel) {
                 Road.LOGGER.debug("【水底方案不可行，继续求解已选跨越】 {}", unusableTunnel.conflict());

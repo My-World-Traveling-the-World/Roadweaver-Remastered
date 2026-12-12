@@ -120,9 +120,9 @@ final class ProfileFailureFiles {
             // 兼容长坡接入前写出的完整快照，其他输入仍必须齐全。
             if (type == ProfileFailureSnapshot.class && field.getName().equals("gradeWindow")) continue;
             if (type == ProfileFailureSnapshot.class && field.getName().equals("ceilingY")) continue;
-            // 早期长坡快照只保存整站窗，缺少括点边时重放仍采用当时的约束。
+            // 早期长坡快照只保存整站窗，缺少括点或桥头偏好时仍按当时的约束重放。
             if (type == net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow.class
-                    && field.getName().equals("extraEdges")) continue;
+                    && (field.getName().equals("extraEdges") || field.getName().equals("crossingEdges"))) continue;
             if (!value.has(field.getName()) || value.get(field.getName()).isJsonNull()) {
                 throw new IllegalArgumentException("纵断面诊断缺字段: " + field.getName());
             }

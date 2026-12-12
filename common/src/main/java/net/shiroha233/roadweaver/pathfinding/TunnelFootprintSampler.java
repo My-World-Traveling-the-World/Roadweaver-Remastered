@@ -1,4 +1,4 @@
-/* 文件职责：隧道洞口与覆盖层采样 —— 判断这一段挖得出来、覆土够不够。 */
+/* 文件职责：以全路幅样本计算洞身覆土，沿可施工的引道寻找地表洞口。 */
 package net.shiroha233.roadweaver.pathfinding;
 
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
@@ -16,53 +16,28 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-// 仍留在其它同包类里的常量与工具（包内可见）。
-
-/** 采样隧道完整路幅的地表与岩面高程，分别计算最小和最大覆土，并将洞身延伸至可通行的地表洞口。 */
-public final class TunnelFootprintSampler {
-    public static void appendTunnelWithSurfaceMouths(List<RoadSpan> result,
-            List<RoadSegmentPlacement> segments,
-            List<BlockPos> centers, List<Integer> targetY, boolean[] bridge,
-            Map<Long, AccurateHeightSample> samples,
-            AccurateHeightSampler accurate,
-            int buriedStart, int buriedEnd,
-            SurfaceGradeLimits limits) {
+/** 同一次提取的包络候选和低位洞身共用站序、路面高程、采样列与挖填限制。 */
+public record TunnelFootprintSampler(List<RoadSegmentPlacement> segments, List<BlockPos> centers,
+                                     List<Integer> targetY, Map<Long, AccurateHeightSample> samples,
+                                     AccurateHeightSampler accurate, SurfaceGradeLimits limits) {
+    /** 两端都保留扫描过的深挖引道，遇到禁入站就退回洞身一侧。 */
+    public void appendTunnelWithSurfaceMouths(List<RoadSpan> result, boolean[] blocked,
+                                              int buriedStart, int buriedEnd) {
         if (buriedEnd - buriedStart + 1 < PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) return;
 
-        // 隧道包含完整引道直到最后的地表高度站，开放洞口由施工器处理，避免只保留深覆土核心而在路面与洞身间埋下断口。
-
         int leftMouth = buriedStart - 1;
-        while (leftMouth >= 0 && !bridge[leftMouth]
-                && !fullWidthSurfaceConnected(segments, centers, targetY, samples, accurate,
-                leftMouth, limits)) leftMouth--;
+        while (leftMouth >= 0 && !blocked[leftMouth] && !fullWidthSurfaceConnected(leftMouth)) leftMouth--;
         int rightMouth = buriedEnd + 1;
-        while (rightMouth < centers.size() && !bridge[rightMouth]
-                && !fullWidthSurfaceConnected(segments, centers, targetY, samples, accurate,
-                rightMouth, limits)) rightMouth++;
+        while (rightMouth < centers.size() && !blocked[rightMouth] && !fullWidthSurfaceConnected(rightMouth)) rightMouth++;
 
-        if (leftMouth < 0 || rightMouth >= centers.size()
-                || bridge[Math.max(0, Math.min(bridge.length - 1, leftMouth))]
-                || bridge[Math.max(0, Math.min(bridge.length - 1, rightMouth))]) {
-            // 持续深路堑即使未找到平整地表洞口也保留隧道分类，避免退回普通施工后被深挖限制逐站跳过。
-
-            // 搜索已经确认中间全是无法按地表施工的引道；只留洞身±1会把这些深挖站丢回普通铺路。
-            // 扫描遇桥即停，边界向内一站，不能借修复吞掉相邻桥或越过路端。
-            int fallbackStart = Math.max(0, leftMouth);
-            if (bridge[fallbackStart]) fallbackStart++;
-            int fallbackEnd = Math.min(centers.size() - 1, rightMouth);
-            if (bridge[fallbackEnd]) fallbackEnd--;
-            if (fallbackEnd - fallbackStart + 1 >= PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) {
-                result.add(new RoadSpan(centers.get(fallbackStart), centers.get(fallbackEnd), SpanType.TUNNEL));
-                PathSpanExtractor.LOGGER.warn("【深挖段未找到稳定地表洞口，仍保留隧道】 " + "RoadWeaver retained deep-cut tunnel without stable surface mouths "
-                                + "range={}..{} buried={}..{}",
-                        fallbackStart, fallbackEnd, buriedStart, buriedEnd);
-            }
-            return;
-        }
-        int tunnelStart = leftMouth;
-        int tunnelEnd = rightMouth;
-        if (tunnelEnd - tunnelStart + 1 >= PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) {
-            result.add(new RoadSpan(centers.get(tunnelStart), centers.get(tunnelEnd), SpanType.TUNNEL));
+        // 扫描到路端或跨越时仍保留整个深路堑，避免普通施工因挖方超限跳过这些站。
+        int start = leftMouth < 0 || blocked[leftMouth] ? leftMouth + 1 : leftMouth;
+        int end = rightMouth >= centers.size() || blocked[rightMouth] ? rightMouth - 1 : rightMouth;
+        result.add(new RoadSpan(centers.get(start), centers.get(end), SpanType.TUNNEL));
+        if (start != leftMouth || end != rightMouth) {
+            PathSpanExtractor.LOGGER.warn("【深挖段未找到稳定地表洞口，仍保留隧道】 RoadWeaver retained deep-cut tunnel without stable surface mouths "
+                            + "range={}..{} buried={}..{}",
+                    start, end, buriedStart, buriedEnd);
         }
     }
 
@@ -78,9 +53,7 @@ public final class TunnelFootprintSampler {
         for (int i = 0; i < segments.size(); i++) {
             var segment = segments.get(i);
             if (segment == null) continue;
-            // 中心站列**必须**被采到 —— 突起度判据吃的是中心站的地形高度，
-            // 而 footprint 不保证包含中心列（见 RoadSnapService 的 footprint 构造）。
-            // 漏采会退回 center.getY()（那是**规划路面**高度），突起度就会恒为 0。
+            // 铺面可能漏掉中心列，单独采入才能区分山体高度和规划路面高度。
             if (segment.middlePos() != null) positions.add(segment.middlePos());
             if (segment.positions() == null) continue;
             positions.addAll(segment.positions());
@@ -91,16 +64,37 @@ public final class TunnelFootprintSampler {
         return positions.isEmpty() ? Map.of() : cache.getAccurateSampler(level).samplePositions(positions);
     }
 
+    /** 有采样时读取中心地表，缺列时沿用中心高程估计山体包络。 */
+    int[] centerTerrainHeights() {
+        int[] heights = new int[centers.size()];
+        for (int i = 0; i < centers.size(); i++) {
+            BlockPos center = centers.get(i);
+            var sample = centerSample(i);
+            heights[i] = accurate != null && sample != null ? accurate.surfaceHeight(sample)
+                    : center == null ? Integer.MIN_VALUE : center.getY();
+        }
+        return heights;
+    }
+
+    boolean isWetStation(int index) {
+        var sample = centerSample(index);
+        return sample != null && sample.worldSurfaceWg() > sample.oceanFloorWg();
+    }
+
+    private AccurateHeightSample centerSample(int index) {
+        var center = centers.get(index);
+        if (center == null || samples == null || samples.isEmpty()) return null;
+        return samples.get(AccurateHeightSample.key(center.getX(), center.getZ()));
+    }
+
     /** 固定走廊的低位剖面可以形成宽山洞身，独立包络没有突起时仍按已有列验证候选。 */
-    static void appendLowProfileTunnels(List<RoadSpan> result, List<RoadSegmentPlacement> segments,
-            List<BlockPos> centers, List<Integer> targetY, boolean[] crossing,
-            Map<Long, AccurateHeightSample> samples, AccurateHeightSampler accurate, SurfaceGradeLimits limits) {
+    void appendLowProfileTunnels(List<RoadSpan> result, boolean[] crossing) {
         int[] profile = targetY.stream().mapToInt(Integer::intValue).toArray();
         int cover = Math.max(limits.tunnelCoreOverburden(), RoadTunnelBuilder.minOverburden());
         long[] minimum = new long[segments.size()];
         boolean[] blocked = crossing.clone();
         for (int i = 0; i < minimum.length; i++) {
-            minimum[i] = minimumSealedOverburden(segments.get(i), centers, profile, samples, accurate, i);
+            minimum[i] = minimumSealedOverburden(profile, i);
             // 缺样和湿列不能被洞口外扩吞入；浅覆土仍可由原规则选择开放洞口。
             blocked[i] |= minimum[i] == Long.MIN_VALUE;
         }
@@ -115,8 +109,7 @@ public final class TunnelFootprintSampler {
                 if (i - start >= PathSpanExtractor.TUNNEL_RUN_MIN_LENGTH) {
                     PathSpanExtractor.LOGGER.info("【低位剖面形成全幅采样覆土洞身候选】 [ROAD-TUNNEL-CORE] source=low_profile seg={}..{} stations={} minimumCover={} requiredCover={}",
                             start, i - 1, i - start, runCover, cover);
-                    appendTunnelWithSurfaceMouths(result, segments, centers, targetY, blocked,
-                            samples, accurate, start, i - 1, limits);
+                    appendTunnelWithSurfaceMouths(result, blocked, start, i - 1);
                 }
                 start = -1;
                 runCover = Long.MAX_VALUE;
@@ -124,14 +117,13 @@ public final class TunnelFootprintSampler {
         }
     }
 
-    private static long minimumSealedOverburden(RoadSegmentPlacement segment, List<BlockPos> centers,
-            int[] profile, Map<Long, AccurateHeightSample> samples, AccurateHeightSampler accurate, int index) {
+    private long minimumSealedOverburden(int[] profile, int index) {
         if (accurate == null && (samples == null || samples.isEmpty())) {
             // 离线旧用例用中心Y提供地形夹具；实服缺任一断面列时不允许退回这个分支。
             return (long) centers.get(index).getY() - profile[index];
         }
         if (accurate == null || samples == null) return Long.MIN_VALUE;
-        var section = PlannedSectionBuilder.plannedSection(segment, index, centers, profile, index);
+        var section = PlannedSectionBuilder.plannedSection(segments.get(index), index, centers, profile, index);
         if (section == null || section.shell().isEmpty()) return Long.MIN_VALUE;
         long minimum = Long.MAX_VALUE;
         for (var column : section.shell()) {
@@ -144,19 +136,12 @@ public final class TunnelFootprintSampler {
         return minimum;
     }
 
-    public static boolean fullWidthSurfaceConnected(List<RoadSegmentPlacement> segments,
-                                                     List<BlockPos> centers,
-                                                     List<Integer> targetY,
-                                                     Map<Long, AccurateHeightSample> samples,
-                                                     AccurateHeightSampler accurate,
-                                                     int index,
-                                                     SurfaceGradeLimits limits) {
-        // 洞口选址读取与求坡相同的地形模式和挖填预算。
-
+    /** 合法明挖路堑也能接入洞口，整幅各列均须满足求坡时的挖填限制。 */
+    boolean fullWidthSurfaceConnected(int index) {
         int cutLimit = limits.cut(false);
         int fillLimit = limits.fill(false);
         if (accurate == null || samples == null || samples.isEmpty()) {
-            int fallbackOverburden = overburden(centers, targetY, index);
+            int fallbackOverburden = overburden(index);
             return fallbackOverburden <= cutLimit
                     && fallbackOverburden >= -fillLimit;
         }
@@ -166,26 +151,19 @@ public final class TunnelFootprintSampler {
         for (BlockPos position : segment.positions()) {
             AccurateHeightSample sample = samples.get(AccurateHeightSample.key(position.getX(), position.getZ()));
             int terrainY = sample != null ? accurate.surfaceHeight(sample) : centers.get(index).getY();
-            // 隧道可以紧接合法明挖路堑，无须先有近乎平坦的两格高差站。
-
             if (terrainY - roadY > cutLimit
                     || roadY - terrainY > fillLimit) return false;
         }
         return true;
     }
 
-    public static int maximumFootprintOverburden(List<RoadSegmentPlacement> segments,
-                                                   List<BlockPos> centers,
-                                                   List<Integer> targetY,
-                                                   Map<Long, AccurateHeightSample> samples,
-                                                   AccurateHeightSampler accurate,
-                                                   int index) {
-        if (index < 0 || index >= segments.size() || index >= targetY.size()) return Integer.MAX_VALUE;
+    /** 路幅最深挖方用于对照历史覆土判据。 */
+    int maximumFootprintOverburden(int index) {
         int roadY = targetY.get(index);
         RoadSegmentPlacement segment = segments.get(index);
         if (accurate == null || samples == null || samples.isEmpty()
                 || segment == null || segment.positions() == null || segment.positions().isEmpty()) {
-            return overburden(centers, targetY, index);
+            return overburden(index);
         }
         int maximum = Integer.MIN_VALUE;
         for (BlockPos position : segment.positions()) {
@@ -194,10 +172,10 @@ public final class TunnelFootprintSampler {
             int terrainY = sample != null ? accurate.surfaceHeight(sample) : centers.get(index).getY();
             maximum = Math.max(maximum, terrainY - roadY);
         }
-        return maximum == Integer.MIN_VALUE ? overburden(centers, targetY, index) : maximum;
+        return maximum == Integer.MIN_VALUE ? overburden(index) : maximum;
     }
 
-    public static int overburden(List<BlockPos> centers, List<Integer> targetY, int index) {
+    private int overburden(int index) {
         BlockPos center = centers.get(index);
         Integer target = targetY.get(index);
         return center == null || target == null ? Integer.MAX_VALUE : center.getY() - target;

@@ -7,6 +7,8 @@ import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +24,48 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 直接测生产编排的输入与产物，尤其异常分支不能丢掉已采集的硬约束。 */
 class TargetProfileSolverTest {
+    @Test
+    void pinnedApproachUsesOnlyTheFillNeededToCrossTheHollow() {
+        int[] terrain = {364, 360, 355, 364, 364, 364, 364, 364, 364, 364, 364, 364, 364, 364, 364};
+        int[] profile = solveApproach(terrain, 2, null, null);
+        assertEquals(364, profile[0]);
+        assertEquals(364, profile[14]);
+        assertEquals(363, profile[2], "锁高只需要补到八格路堤，不能继续抬高");
+        assertEquals(363, profile[1], "较浅站仅补到最低可接高度");
+        for (int i = 7; i < profile.length; i++) assertTrue(Math.abs(profile[i] - profile[i - 7]) <= 1);
+        terrain[2]--;
+        var failure = assertThrows(ProfileConflict.Rejected.class, () -> solveApproach(terrain, 2, null, null));
+        assertEquals(ProfileConflict.Reason.LOCKED_HEIGHT, failure.conflict().reason());
+        assertEquals(2, failure.conflict().limitingStation());
+    }
+
+    @Test
+    void approachFillRespectsReducedBudgetsShortCrossingsAndPhysicalCeilings() {
+        int[] terrain = {364, 364, 360, 360, 360, 364, 364, 364, 364, 364, 364, 364, 364, 364, 364};
+        for (int fill : new int[]{0, 1}) {
+            assertThrows(ProfileConflict.Rejected.class, () -> solveApproach(terrain, fill, null, null));
+        }
+        boolean[] shortSpan = new boolean[terrain.length];
+        shortSpan[2] = true;
+        assertThrows(ProfileConflict.Rejected.class, () -> solveApproach(terrain, 2, shortSpan, null));
+        int[] ceiling = new int[terrain.length];
+        Arrays.fill(ceiling, Integer.MAX_VALUE);
+        ceiling[2] = 362;
+        assertThrows(ProfileConflict.Rejected.class, () -> solveApproach(terrain, 2, null, ceiling));
+    }
+
+    private static int[] solveApproach(int[] terrain, int fill, boolean[] crossing, int[] ceiling) {
+        var centers = java.util.stream.IntStream.range(0, terrain.length)
+                .mapToObj(i -> new BlockPos(i, terrain[i], 0)).toList();
+        boolean[] fixed = new boolean[terrain.length];
+        fixed[0] = fixed[terrain.length - 1] = true;
+        var window = ProfileGradeWindow.from(centers, crossing, null, GradeCap.Mode.LOOSE);
+        var constraints = new ProfileDpSource.Constraints(terrain, null, 8, null, fixed, window, ceiling);
+        var options = new TargetProfileRepair.Options(null, null, false, null, crossing, null,
+                ignored -> new boolean[terrain.length], centers, terrain);
+        return TargetProfileRepair.solveForRoad(terrain, null, 5, fill, 1, 1, constraints, options).orElseThrow();
+    }
+
     @Test
     void fixedCorridorProposalIsLazyAndStillNeedsPhysicalTunnelPermission() {
         int[] terrain = {80, 88, 120, 88, 80};
@@ -452,8 +496,7 @@ class TargetProfileSolverTest {
             int[] pin = new int[stations];
             Arrays.fill(pin, -1);
             pin[0] = pin[stations - 1] = 70;
-            var window = net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow.from(route, null, null,
-                    net.shiroha233.roadweaver.core.constants.GradeCap.current());
+            var window = ProfileGradeWindow.from(route, null, null, GradeCap.current());
             var constraints = new ProfileDpSource.Constraints(pin, null, 4, null, pinned, window);
             var expected = ProfileDpSource.solve(terrain, new boolean[terrain.length], 3, 5, 2, 4, constraints);
             if (expected.isEmpty()) continue;

@@ -105,6 +105,36 @@ class ProfileFeasibilityTest {
         assertEquals(-1, ends[28]);
     }
 
+    @Test void bridgeExitSpreadsTwoNearbyStepsWhenTheBankHasRoom() {
+        int[] heights = {67, 67, 67, 67, 67, 67, 67, 67, 68, 68, 68, 69, 69, 69, 69, 69, 69};
+        var limits = bridgeExitLimits(heights.length);
+        int[] lower = heights.clone();
+        java.util.Arrays.fill(lower, 8, heights.length - 1, 67);
+        int[] result = limits.project(heights, lower, heights).orElseThrow();
+        assertEquals(67, result[7], "桥面不能降低");
+        assertEquals(69, result[16], "远岸锁高不能移动");
+        for (int i = 7; i < result.length; i++) {
+            assertTrue(Math.abs(result[i] - result[i - 7]) <= 1, "桥头七格内出现连续抬升，站号 " + i);
+        }
+    }
+
+    @Test void tightBridgeExitKeepsAReachableDeckWhenTheGentleRampDoesNotFit() {
+        int[] fixed = {67, 67, 67, 67, 67, 67, 67, 67, 68, 68, 68, 69, 69, 69, 69, 69, 69};
+        var limits = bridgeExitLimits(fixed.length);
+        assertArrayEquals(fixed, limits.project(fixed, fixed, fixed).orElseThrow());
+        assertArrayEquals(fixed, limits.upperEnvelope(fixed), "桥头偏好不能制造锁高冲突");
+    }
+
+    private static ProfileSlopeLimits bridgeExitLimits(int size) {
+        var centers = java.util.stream.IntStream.range(0, size)
+                .mapToObj(i -> new net.minecraft.core.BlockPos(i, 67, 0)).toList();
+        boolean[] bridge = new boolean[size];
+        java.util.Arrays.fill(bridge, 1, 8, true);
+        var window = ProfileGradeWindow.from(centers, bridge, null,
+                net.shiroha233.roadweaver.core.constants.GradeCap.Mode.LOOSE);
+        return new ProfileSlopeLimits(size, 1, 1, null, window);
+    }
+
     @Test void longGradeEnvelopeMatchesIndependentAllPairsShortestPaths() {
         var random = new Random(20261210);
         for (int trial = 0; trial < 400; trial++) {

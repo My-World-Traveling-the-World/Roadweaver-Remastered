@@ -148,6 +148,7 @@ class ProfileFailureSnapshotTest {
         var original = ProfileFailureFiles.write(directory.resolve("original"), capture(new int[]{-9,-9,-1}, null, false));
         var json = JsonParser.parseString(Files.readString(original)).getAsJsonObject();
         var window = JsonParser.parseString("{\"endStations\":[2,-1,-1],\"maxRises\":[1,0,0],"
+                + "\"crossingEdges\":[{\"start\":1,\"end\":2,\"rise\":1}],"
                 + "\"extraEdges\":[{\"start\":0,\"end\":1,\"rise\":0}]}").getAsJsonObject();
         json.add("gradeWindow", window);
         var modernFile = directory.resolve("extra-window.json");
@@ -157,12 +158,15 @@ class ProfileFailureSnapshotTest {
         assertEquals(expected, modern.gradeWindow().extraEdges());
         var reopened = ProfileFailureFiles.read(ProfileFailureFiles.write(directory.resolve("round-trip"), modern));
         assertEquals(expected, reopened.gradeWindow().extraEdges());
+        assertEquals(List.of(new ProfileGradeWindow.Edge(1, 2, 1)), reopened.gradeWindow().crossingEdges());
         assertArrayEquals(new int[]{2,-1,-1}, reopened.gradeWindow().endStations());
+        window.remove("crossingEdges");
         window.remove("extraEdges");
         var oldFile = directory.resolve("old-window.json");
         Files.writeString(oldFile, json.toString());
         var old = ProfileFailureFiles.read(oldFile);
         assertTrue(old.gradeWindow().extraEdges().isEmpty(), "缺新字段的旧快照只重放原有边");
+        assertTrue(old.gradeWindow().crossingEdges().isEmpty());
         assertArrayEquals(new int[]{2,-1,-1}, old.gradeWindow().endStations());
         window.remove("maxRises");
         Files.writeString(oldFile, json.toString());
