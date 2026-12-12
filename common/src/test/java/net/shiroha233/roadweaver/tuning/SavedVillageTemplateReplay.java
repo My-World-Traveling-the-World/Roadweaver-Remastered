@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.tuning;
 
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
@@ -35,12 +36,14 @@ import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.PositionalRandomFactory;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
 import net.minecraft.world.level.levelgen.structure.templatesystem.JigsawReplacementProcessor;
@@ -52,13 +55,16 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 
 /** 只读五个既有存档截面。忽略实体与方块实体数据，比较方块名称和全部状态属性。 */
 public final class SavedVillageTemplateReplay {
-    private record Village(String save, int chunkX, int chunkZ, String id) {}
+    private record Village(String save, int chunkX, int chunkZ, String id, String... noiseCopies) {}
     private static final List<Village> VILLAGES = List.of(
-            new Village("09250", 66, -75, "minecraft:village_plains"),
-            new Village("09278", -102, 72, "ctov:medium/village_beach"),
-            new Village("09278", 115, 29, "ctov:medium/village_plains_fortified"),
-            new Village("09278", 133, -83, "ctov:small/village_mountain_alpine"),
-            new Village("09278", 52, 19, "ctov:small/village_mountain"));
+            new Village("09250", 66, -75, "minecraft:village_plains", "server-natural-09284"),
+            new Village("09278", -102, 72, "ctov:medium/village_beach", "server-bridge-seam-09233"),
+            new Village("09278", 115, 29, "ctov:medium/village_plains_fortified",
+                    "server-e18-water-09244", "_fresh_route_09284/server"),
+            new Village("09278", 133, -83, "ctov:small/village_mountain_alpine",
+                    "server-e18-water-09246", "server-e18-water-09244"),
+            new Village("09278", 52, 19, "ctov:small/village_mountain",
+                    "server-e18-water-09244", "server-loaded-lava-09247"));
 
     private static final class Counts {
         int pieces, terrainFollowing, unsupported, missingTemplates, rigid, partial;
@@ -89,11 +95,25 @@ public final class SavedVillageTemplateReplay {
         int compared, fixedMatches, matches, moved, gained, lost, skipped, unregistered;
         int thatch, thatchNames, thatchStates;
         int fixedMaterial, projectedMaterial;
+        int paired, pairedFinalMaterial, pairedNoiseMaterial;
+        final Map<String, Integer> noiseMisses = new TreeMap<>();
+        String woodBranch;
+        int woodChanges, woodMatches;
+        final Map<String, Integer> crops = new TreeMap<>();
+        int cropMatches;
+        final Map<String, Integer> randomDifferences = new TreeMap<>();
 
         PieceComparison(int index, String template, String processors) {
             this.index = index;
             this.template = template;
             this.processors = processors;
+        }
+
+        void compareSurfaces(String name, String finished, String early, int deltaY, Set<String> candidates) {
+            paired++;
+            if (name.equals(finished) || candidates.contains(finished)) pairedFinalMaterial++;
+            if (name.equals(early) || candidates.contains(early)) pairedNoiseMaterial++;
+            else noiseMisses.merge(name + " -> " + early + " ΔY=" + deltaY, 1, Integer::sum);
         }
 
         void compare(Placement placement, CompoundTag observed, boolean shifted, Set<String> candidates) {
@@ -125,12 +145,20 @@ public final class SavedVillageTemplateReplay {
     private final Map<CompoundTag, Map<BlockPos, CompoundTag>> overlaps = new HashMap<>();
     private final Counts counts = new Counts();
     private final LevelReader input;
+    private final PositionalRandomFactory random;
+    private final long seed;
+    private final SavedVillageNoiseSurface noise = new SavedVillageNoiseSurface();
 
-    private SavedVillageTemplateReplay(ZipFile ctov, List<Path> extraPacks, Path server, Map<String, String> digests) {
+    private SavedVillageTemplateReplay(ZipFile ctov, List<Path> extraPacks, Path server, Map<String, String> digests)
+            throws Exception {
         this.ctov = ctov;
         this.extraPacks = extraPacks;
         this.regionDirectory = server.resolve("world/region");
         this.digests = digests;
+        var level = regionDirectory.resolveSibling("level.dat");
+        seed = SavedVillageNoiseSurface.seed(level);
+        digests.put(server.getFileName() + "/level.dat", sha256(Files.readAllBytes(level)));
+        random = RandomSource.create(seed + ResourceLocation.parse("lithostitched:default").hashCode()).forkPositional();
         // 原版规则仅使用与原地块无关的判据。投影以已落块存档的地表作近似输入。
         input = (LevelReader) Proxy.newProxyInstance(LevelReader.class.getClassLoader(),
                 new Class<?>[]{LevelReader.class}, (proxy, method, args) -> switch (method.getName()) {
@@ -165,7 +193,7 @@ public final class SavedVillageTemplateReplay {
             for (var village : VILLAGES) {
                 Path server = Path.of(args[0], "server-natural-" + village.save());
                 var replay = new SavedVillageTemplateReplay(mod, extraPacks, server, digests);
-                result.put(village.id(), replay.run(village));
+                result.put(village.id(), replay.run(village, server.getParent()));
             }
         }
         var output = new GsonBuilder().setPrettyPrinting().create().toJson(
@@ -176,7 +204,7 @@ public final class SavedVillageTemplateReplay {
 
     private record Report(Map<String, String> sha256, Map<String, Counts> villages) {}
 
-    private static String sha256(byte[] bytes) throws Exception {
+    static String sha256(byte[] bytes) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
 
@@ -210,12 +238,19 @@ public final class SavedVillageTemplateReplay {
         return chunk.blockState(pos.getX(), pos.getY(), pos.getZ());
     }
 
-    private Counts run(Village village) throws Exception {
+    private Counts run(Village village, Path archive) throws Exception {
         int x = village.chunkX(), z = village.chunkZ();
         var root = SavedTerrainExport.readRoot(region(x, z), x, z);
         var start = root.getCompound("structures").getCompound("starts").getCompound(village.id());
         var pieces = start.getList("Children", 10);
         if (pieces.isEmpty()) throw new IOException("未找到村庄 " + village);
+        for (String copy : village.noiseCopies()) {
+            var server = archive.resolve(copy);
+            var level = server.resolve("world/level.dat");
+            if (!Files.isRegularFile(level) || SavedVillageNoiseSurface.seed(level) != seed) continue;
+            digests.put(copy + "/level.dat", sha256(Files.readAllBytes(level)));
+            noise.load(archive, copy, village.id(), new ChunkPos(x, z), pieces, digests);
+        }
         counts.pieces = pieces.size();
         for (int i = 0; i < pieces.size(); i++) {
             var piece = pieces.getCompound(i);
@@ -234,7 +269,8 @@ public final class SavedVillageTemplateReplay {
                     continue;
                 }
                 var template = NbtIo.readCompressed(stream, NbtAccounter.unlimitedHeap());
-                var chain = new Chain();
+                var origin = new BlockPos(piece.getInt("PosX"), piece.getInt("PosY"), piece.getInt("PosZ"));
+                var chain = new Chain(origin);
                 String processors = pool.getString("processors");
                 if (!processors.isEmpty()) chain.read(processors);
                 else if (!pool.getCompound("processors").getList("processors", 10).isEmpty()) chain.skip("内联");
@@ -243,6 +279,7 @@ public final class SavedVillageTemplateReplay {
                     if (chain.partial) counts.partial++;
                 }
                 var comparison = new PieceComparison(i, id, processors);
+                comparison.woodBranch = chain.woodBranch;
                 if (projected) counts.projectedPieces.add(comparison);
                 else if (chain.partial) counts.partialPieces.add(comparison);
                 replay(village, piece, template, chain, comparison, projected);
@@ -270,50 +307,96 @@ public final class SavedVillageTemplateReplay {
 
     /** 未注册的模组方块只对照映射目标及同名属性，超出可执行范围的处理器按片记账。 */
     private final class Chain {
+        final BlockPos origin;
         final List<StructureProcessor> rules = new ArrayList<>();
         final Map<String, String> swap = new HashMap<>();
         final Map<String, Set<String>> roadMaterials = new TreeMap<>();
+        final List<String> cropChoices = new ArrayList<>();
+        String woodBranch;
         BlockState thatchInput;
         CompoundTag thatchOutput;
         boolean partial;
+
+        Chain(BlockPos origin) {
+            this.origin = origin;
+        }
 
         void skip(String reason) {
             partial = true;
             counts.incomplete.merge(reason, 1, Integer::sum);
         }
 
-        void read(String id) throws IOException {
-            if (id.equals("minecraft:empty")) return;
+        private JsonArray processors(String id) throws IOException {
             try (var stream = resource(id, "worldgen/processor_list", ".json")) {
                 if (stream == null) {
                     skip(id);
-                    return;
+                    return new JsonArray();
                 }
                 var reader = new InputStreamReader(stream, StandardCharsets.UTF_8);
-                var processors = JsonParser.parseReader(reader).getAsJsonObject().getAsJsonArray("processors");
-                for (var processor : processors) {
-                    var json = processor.getAsJsonObject();
-                    switch (json.get("processor_type").getAsString()) {
-                        case "minecraft:rule" -> rule(json, id);
-                        case "lithostitched:reference" -> {
-                            for (var next : json.getAsJsonArray("processor_lists")) read(next.getAsString());
-                        }
-                        case "ctov:modular_compat" -> {
-                            if ("natures_spirit".equals(json.get("modid").getAsString())) {
-                                read(json.get("reference").getAsString());
-                            } else skip(id);
-                        }
-                        case "lithostitched:block_swap" -> {
-                            json.getAsJsonObject("blocks").entrySet().forEach(e -> swap.put(e.getKey(), e.getValue().getAsString()));
-                            skip(id);
-                        }
-                        case "lithostitched:condition" -> {
-                            if (id.endsWith("/road") || id.endsWith("/road_natures_spirit")) roadCondition(json);
-                            skip(id);
-                        }
-                        default -> skip(id);
+                return JsonParser.parseReader(reader).getAsJsonObject().getAsJsonArray("processors");
+            }
+        }
+
+        void read(String id) throws IOException {
+            if (id.equals("minecraft:empty")) return;
+            for (var processor : processors(id)) {
+                var json = processor.getAsJsonObject();
+                switch (json.get("processor_type").getAsString()) {
+                    case "minecraft:rule" -> rule(json, id);
+                    case "lithostitched:reference" -> {
+                        for (var next : json.getAsJsonArray("processor_lists")) read(next.getAsString());
                     }
+                    case "ctov:modular_compat" -> {
+                        if ("natures_spirit".equals(json.get("modid").getAsString())) {
+                            read(json.get("reference").getAsString());
+                        } else skip(id);
+                    }
+                    case "lithostitched:block_swap" -> {
+                        json.getAsJsonObject("blocks").entrySet().forEach(e -> swap.put(
+                                ResourceLocation.parse(e.getKey()).toString(),
+                                ResourceLocation.parse(e.getValue().getAsString()).toString()));
+                        skip(id);
+                    }
+                    case "lithostitched:apply_random" -> {
+                        if (id.equals("ctov:village/common/farm")) readCrops(json);
+                        else if (id.equals("ctov:village/mountain/house")
+                                || id.equals("ctov:village/mountain_alpine/house")) readWood(json);
+                        skip(id);
+                    }
+                    case "lithostitched:condition" -> {
+                        if (id.endsWith("/road") || id.endsWith("/road_natures_spirit")) roadCondition(json);
+                        skip(id);
+                    }
+                    default -> skip(id);
                 }
+            }
+        }
+
+        /** 按资源声明的顺序和权重抽取。每片重置木材选择，每个世界坐标独立抽取作物。 */
+        private void readWood(JsonObject json) throws IOException {
+            var choices = new ArrayList<String>();
+            for (var item : json.getAsJsonArray("processor_lists")) {
+                var entry = item.getAsJsonObject();
+                var data = entry.get("data");
+                String id = data.isJsonPrimitive() ? data.getAsString()
+                        : data.getAsJsonObject().getAsJsonArray("processors").get(0).getAsJsonObject()
+                                .get("reference").getAsString();
+                choices.addAll(java.util.Collections.nCopies(entry.get("weight").getAsInt(), id));
+            }
+            woodBranch = choices.get(random.at(origin).nextInt(choices.size()));
+            read(woodBranch);
+        }
+
+        private void readCrops(JsonObject json) throws IOException {
+            for (var item : json.getAsJsonArray("processor_lists")) {
+                var entry = item.getAsJsonObject();
+                var branch = processors(entry.get("data").getAsString());
+                if (branch.size() != 1 || !branch.get(0).getAsJsonObject().has("blocks")) {
+                    throw new IOException("无法解析农田替换 " + entry);
+                }
+                var blocks = branch.get(0).getAsJsonObject().getAsJsonObject("blocks");
+                String crop = blocks.get("minecraft:wheat").getAsString();
+                cropChoices.addAll(java.util.Collections.nCopies(entry.get("weight").getAsInt(), crop));
             }
         }
 
@@ -485,7 +568,7 @@ public final class SavedVillageTemplateReplay {
                         PieceComparison comparison, boolean projected) throws Exception {
         int index = comparison.index;
         String templateId = comparison.template;
-        var origin = new BlockPos(piece.getInt("PosX"), piece.getInt("PosY"), piece.getInt("PosZ"));
+        var origin = chain.origin;
         var rotation = Rotation.valueOf(piece.getString("rotation"));
         var settings = new StructurePlaceSettings().setRotation(rotation);
         var rawPalette = template.getList("palette", 10);
@@ -529,7 +612,21 @@ public final class SavedVillageTemplateReplay {
                 var rotated = result.state().rotate(rotation);
                 target = NbtUtils.writeBlockState(rotated);
                 String replacement = chain.swap.get(target.getString("Name"));
-                if (replacement != null) {
+                if (!chain.cropChoices.isEmpty() && result.state().is(Blocks.WHEAT)) {
+                    var choices = chain.cropChoices;
+                    String crop = choices.get(random.at(world).nextInt(choices.size()));
+                    var block = BuiltInRegistries.BLOCK.getOptional(ResourceLocation.parse(crop)).orElseThrow();
+                    target = NbtUtils.writeBlockState(block.withPropertiesOf(result.state()).rotate(rotation));
+                    comparison.crops.merge(crop, 1, Integer::sum);
+                    if (target.equals(seen)) comparison.cropMatches++;
+                    else comparison.randomDifferences.merge(target + " -> " + seen, 1, Integer::sum);
+                } else if (replacement != null && chain.woodBranch != null) {
+                    // 离线注册表仅含原版方块。模组同类木构件保留旋转后的共有属性。
+                    target.putString("Name", replacement);
+                    comparison.woodChanges++;
+                    if (target.equals(seen)) comparison.woodMatches++;
+                    else comparison.randomDifferences.merge(target + " -> " + seen, 1, Integer::sum);
+                } else if (replacement != null) {
                     target.putString("Name", replacement);
                     if (!projected) compareSwap(index, templateId, world, rotated, replacement, target, seen);
                     if (replacement.equals("natures_spirit:stripped_coconut_log")) target = coconutLog(rotated, replacement);
@@ -547,8 +644,19 @@ public final class SavedVillageTemplateReplay {
             for (var entry : placements.entrySet()) {
                 var placement = entry.getValue();
                 boolean shifted = !entry.getKey().equals(placement.landing());
-                var candidates = chain.roadMaterials.getOrDefault(placement.target().getString("Name"), Set.of());
-                comparison.compare(placement, shifted ? actual(placement.landing()) : placement.seen(), shifted, candidates);
+                String name = placement.target().getString("Name");
+                var candidates = chain.roadMaterials.getOrDefault(name, Set.of());
+                var observed = shifted ? actual(placement.landing()) : placement.seen();
+                comparison.compare(placement, observed, shifted, candidates);
+                if (projected) {
+                    var pos = entry.getKey();
+                    var early = noise.landing(pos, pos.getY() - origin.getY());
+                    if (early != null) {
+                        int deltaY = early.getY() - placement.landing().getY();
+                        comparison.compareSurfaces(name, observed.getString("Name"), actual(early).getString("Name"),
+                                deltaY, candidates);
+                    }
+                }
             }
             return;
         }
