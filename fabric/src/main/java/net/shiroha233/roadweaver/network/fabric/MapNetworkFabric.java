@@ -3,29 +3,33 @@ package net.shiroha233.roadweaver.network.fabric;
 
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
-import net.minecraft.world.level.Level;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.shiroha233.roadweaver.api.RoadNetworkApi;
 import net.shiroha233.roadweaver.generation.ConnectionDeletionService;
-import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
+import net.shiroha233.roadweaver.map.permission.MapAccessService;
+import net.shiroha233.roadweaver.map.search.MapSearchResult;
+import net.shiroha233.roadweaver.map.search.MapStructureSearchService;
 import net.shiroha233.roadweaver.map.snapshot.MapDataCollector;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
-import net.shiroha233.roadweaver.map.permission.MapAccessService;
 import net.shiroha233.roadweaver.network.MapNetworkPayloads;
-import net.shiroha233.roadweaver.map.search.MapStructureSearchService;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /** Fabric 平台网络通信实现。 */
 public final class MapNetworkFabric {
@@ -34,14 +38,13 @@ public final class MapNetworkFabric {
     private static final long MAX_MAP_REQUEST_AREA_BLOCKS = 4_294_967_296L;
     private static final int MAX_MAP_RESPONSE_INDEX = 4_095;
     private static final int MAX_IN_FLIGHT_MAP_REQUESTS_PER_PLAYER = 24;
-    private static final ConcurrentHashMap<UUID, AtomicInteger> IN_FLIGHT_MAP_REQUESTS =
-            new ConcurrentHashMap<>();
+    private static final Map<UUID, Set<SnapshotRequest>> IN_FLIGHT_MAP_REQUESTS = new HashMap<>();
     private static boolean payloadTypesRegistered;
     private static long lastGapRevision;
 
     private MapNetworkFabric() {}
 
-    public static void clearRuntime() {
+    public static synchronized void clearRuntime() {
         IN_FLIGHT_MAP_REQUESTS.clear();
         lastGapRevision = 0;
     }
@@ -68,156 +71,137 @@ public final class MapNetworkFabric {
 
     public static void registerServerReceivers() {
         registerPayloadTypes();
-
-        ServerPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.REQ_RECT, (payload, context) -> {
-            ServerPlayer player = context.player();
-            if (!MapAccessService.canOpenMap(player)) {
-                context.server().execute(() -> syncMapAccess(player));
-                return;
-            }
-            var level = player.serverLevel();
-            if (!level.dimension().location().equals(payload.dimension())
-                    || !validMapRequest(payload)) {
-                sendEmptySnapshotResponse(context.server(), player, payload);
-                return;
-            }
-            if (!tryBeginMapRequest(player.getUUID())) {
-                sendEmptySnapshotResponse(context.server(), player, payload);
-                return;
-            }
-            long epoch = ThreadPoolManager.currentEpoch();
-            try {
-                // 结果与角色任务同生命周期，退出世界时也会释放请求占位。
-                ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.MAP_READ, () -> {
-                            if (!ThreadPoolManager.isEpoch(epoch)) return null;
-                            MapSnapshot snapshot = buildSnapshot(level, payload.phase(), payload.minX(), payload.minZ(), payload.maxX(), payload.maxZ());
-                            return new MapNetworkPayloads.MapSnapshotPayload(
-                                    payload.requestSeq(),
-                                    level.dimension().location(),
-                                    payload.phase(),
-                                    payload.responseIndex(),
-                                    snapshot
-                            );
-                        })
-                        .whenComplete((reply, failure) -> {
-                            finishMapRequest(player.getUUID());
-                            if (failure != null) {
-                                if (ThreadPoolManager.isEpoch(epoch)) {
-                                    LOGGER.warn("【地图道路快照请求失败】 " + "RoadWeaver map snapshot request failed", failure);
-                                }
-                                return;
-                            }
-                            if (reply == null || !ThreadPoolManager.isEpoch(epoch)) return;
-                            context.server().execute(() -> {
-                                if (ThreadPoolManager.isEpoch(epoch)
-                                        && !player.isRemoved()
-                                        && player.serverLevel() == level) {
-                                    ServerPlayNetworking.send(player, reply);
-                                }
-                            });
-                        });
-            } catch (RuntimeException submissionFailure) {
-                finishMapRequest(player.getUUID());
-                if (ThreadPoolManager.isEpoch(epoch)) {
-                    LOGGER.warn("【地图道路快照请求提交失败】 " + "RoadWeaver could not submit a map snapshot request", submissionFailure);
-                }
-            }
-        });
-
+        ServerPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.REQ_RECT, (payload, context) ->
+                handleSnapshot(payload, context.player(), context.server()));
         ServerPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.TP_REQ, (payload, context) ->
-                context.server().execute(() -> handleTeleport(payload, context.player(), context.server()))
-        );
-
+                context.server().execute(() -> handleTeleport(payload, context.player(), context.server())));
         ServerPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.MAN_REQ, (payload, context) ->
-                context.server().execute(() -> {
-                    ServerPlayer player = context.player();
-                    if (!player.hasPermissions(2)) {
-                        player.displayClientMessage(Component.translatable("gui.roadweaver.map.manual_connect.denied"), true);
-                        return;
-                    }
-                    if (!Level.OVERWORLD.equals(player.serverLevel().dimension())) return;
-                    RoadNetworkApi.ensureConnection(player.serverLevel(), payload.from(), payload.to());
-                })
-        );
-
+                context.server().execute(() -> handleConnect(payload, context.player())));
         ServerPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.DELETE_REQ, (payload, context) ->
-                context.server().execute(() -> {
-                    ServerPlayer player = context.player();
-                    if (!player.hasPermissions(2)) {
-                        player.displayClientMessage(Component.translatable("gui.roadweaver.map.delete_connection.denied"), true);
-                        return;
-                    }
-                    if (!Level.OVERWORLD.equals(player.serverLevel().dimension())) return;
-                    ConnectionDeletionService.Result result = ConnectionDeletionService.delete(
-                            player.serverLevel(), payload.from(), payload.to());
-                    String key = switch (result) {
-                        case DELETED -> "gui.roadweaver.map.delete_connection.deleted";
-                        case COMPLETED_PROTECTED -> "gui.roadweaver.map.delete_connection.completed_protected";
-                        case NOT_FOUND -> "gui.roadweaver.map.delete_connection.not_found";
-                        case INVALID -> "gui.roadweaver.map.delete_connection.invalid";
-                    };
-                    player.displayClientMessage(Component.translatable(key), true);
-                })
-        );
-
-        ServerPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.SEARCH_REQ, (payload, context) -> {
-            ServerPlayer player = context.player();
-            if (!MapAccessService.canOpenMap(player)) {
-                context.server().execute(() -> ServerPlayNetworking.send(player,
-                        new MapNetworkPayloads.MapSearchResponsePayload(payload.requestSeq(), payload.dimension(), false, java.util.List.of())));
-                return;
-            }
-            var level = player.serverLevel();
-            if (!level.dimension().location().equals(payload.dimension())
-                    || !MapStructureSearchService.tryBeginRequest(player.getUUID())) {
-                context.server().execute(() -> ServerPlayNetworking.send(player,
-                        new MapNetworkPayloads.MapSearchResponsePayload(payload.requestSeq(), payload.dimension(), false, java.util.List.of())));
-                return;
-            }
-            long epoch = ThreadPoolManager.currentEpoch();
-            try {
-                // 搜索沿用读取角色；取消必须驱动 handle 的请求清理。
-                ThreadPoolManager.<java.util.List<net.shiroha233.roadweaver.map.search.MapSearchResult>>supplyAsync(
-                                ThreadPoolManager.TaskRole.MAP_READ, () -> ThreadPoolManager.isEpoch(epoch)
-                                        ? MapStructureSearchService.search(level, payload.query())
-                                        : java.util.List.of())
-                        .handle((results, failure) -> {
-                            MapStructureSearchService.finishRequest(player.getUUID());
-                            return new MapNetworkPayloads.MapSearchResponsePayload(
-                                    payload.requestSeq(), payload.dimension(), failure == null,
-                                    failure == null ? results : java.util.List.of());
-                        })
-                        .thenAccept(reply -> context.server().execute(() -> {
-                            if (ThreadPoolManager.isEpoch(epoch)
-                                    && !player.isRemoved()
-                                    && player.serverLevel() == level) {
-                                ServerPlayNetworking.send(player, reply);
-                            }
-                        }));
-            } catch (RuntimeException submissionFailure) {
-                MapStructureSearchService.finishRequest(player.getUUID());
-                context.server().execute(() -> ServerPlayNetworking.send(player,
-                        new MapNetworkPayloads.MapSearchResponsePayload(payload.requestSeq(), payload.dimension(), false, java.util.List.of())));
-            }
-        });
+                context.server().execute(() -> handleDelete(payload, context.player())));
+        ServerPlayNetworking.registerGlobalReceiver(MapNetworkPayloads.SEARCH_REQ, (payload, context) ->
+                handleSearch(payload, context.player(), context.server()));
     }
 
-    private static MapSnapshot buildSnapshot(net.minecraft.server.level.ServerLevel level,
-                                             MapLoadPhase phase,
-                                             int minX,
-                                             int minZ,
-                                             int maxX,
-                                             int maxZ) {
-        return switch (phase) {
+    private static void handleSnapshot(MapNetworkPayloads.MapRequestRectPayload payload, ServerPlayer player,
+                                       MinecraftServer server) {
+        if (!MapAccessService.canOpenMap(player)) {
+            server.execute(() -> syncMapAccess(player));
+            return;
+        }
+        var level = player.serverLevel();
+        if (!level.dimension().location().equals(payload.dimension()) || !validMapRequest(payload)) {
+            sendEmptySnapshotResponse(server, player, payload);
+            return;
+        }
+        var request = tryBeginMapRequest(player.getUUID());
+        if (request == null) {
+            sendEmptySnapshotResponse(server, player, payload);
+            return;
+        }
+        long epoch = ThreadPoolManager.currentEpoch();
+        try {
+            // 退出世界会取消读取任务，完成回调仍须释放本次占用的名额。
+            ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.MAP_READ,
+                            () -> ThreadPoolManager.isEpoch(epoch) ? buildSnapshot(level, payload) : null)
+                    .whenComplete((snapshot, failure) -> {
+                        finishMapRequest(request);
+                        if (!ThreadPoolManager.isEpoch(epoch)) return;
+                        if (failure != null) {
+                            LOGGER.warn("【地图道路快照请求失败】 RoadWeaver map snapshot request failed", failure);
+                            return;
+                        }
+                        if (snapshot == null) return;
+                        var reply = new MapNetworkPayloads.MapSnapshotPayload(payload.requestSeq(), payload.dimension(),
+                                payload.phase(), payload.responseIndex(), snapshot);
+                        server.execute(() -> {
+                            if (canReply(player, level, epoch)) ServerPlayNetworking.send(player, reply);
+                        });
+                    });
+        } catch (RuntimeException submissionFailure) {
+            finishMapRequest(request);
+            if (ThreadPoolManager.isEpoch(epoch)) {
+                LOGGER.warn("【地图道路快照请求提交失败】 RoadWeaver could not submit a map snapshot request", submissionFailure);
+            }
+        }
+    }
+
+    private static MapSnapshot buildSnapshot(ServerLevel level, MapNetworkPayloads.MapRequestRectPayload payload) {
+        int minX = payload.minX(), minZ = payload.minZ(), maxX = payload.maxX(), maxZ = payload.maxZ();
+        return switch (payload.phase()) {
             case STRUCTURES -> MapDataCollector.buildStructuresSnapshot(level, minX, minZ, maxX, maxZ);
             case ROADS -> MapDataCollector.buildRoadsSnapshot(level, minX, minZ, maxX, maxZ);
             case CONNECTIONS -> MapDataCollector.buildConnectionsSnapshot(level, minX, minZ, maxX, maxZ);
         };
     }
 
+    private static void handleConnect(MapNetworkPayloads.MapManualConnectPayload payload, ServerPlayer player) {
+        if (!player.hasPermissions(2)) {
+            player.displayClientMessage(Component.translatable("gui.roadweaver.map.manual_connect.denied"), true);
+            return;
+        }
+        if (!Level.OVERWORLD.equals(player.serverLevel().dimension())) return;
+        RoadNetworkApi.ensureConnection(player.serverLevel(), payload.from(), payload.to());
+    }
+
+    private static void handleDelete(MapNetworkPayloads.MapDeleteConnectionPayload payload, ServerPlayer player) {
+        if (!player.hasPermissions(2)) {
+            player.displayClientMessage(Component.translatable("gui.roadweaver.map.delete_connection.denied"), true);
+            return;
+        }
+        if (!Level.OVERWORLD.equals(player.serverLevel().dimension())) return;
+        var result = ConnectionDeletionService.delete(player.serverLevel(), payload.from(), payload.to());
+        String key = switch (result) {
+            case DELETED -> "gui.roadweaver.map.delete_connection.deleted";
+            case COMPLETED_PROTECTED -> "gui.roadweaver.map.delete_connection.completed_protected";
+            case NOT_FOUND -> "gui.roadweaver.map.delete_connection.not_found";
+            case INVALID -> "gui.roadweaver.map.delete_connection.invalid";
+        };
+        player.displayClientMessage(Component.translatable(key), true);
+    }
+
+    private static void handleSearch(MapNetworkPayloads.MapSearchRequestPayload payload, ServerPlayer player,
+                                     MinecraftServer server) {
+        var level = player.serverLevel();
+        UUID playerId = player.getUUID();
+        if (!MapAccessService.canOpenMap(player) || !level.dimension().location().equals(payload.dimension())
+                || !MapStructureSearchService.tryBeginRequest(playerId)) {
+            sendSearchFailure(server, player, payload);
+            return;
+        }
+        long epoch = ThreadPoolManager.currentEpoch();
+        try {
+            ThreadPoolManager.<List<MapSearchResult>>supplyAsync(ThreadPoolManager.TaskRole.MAP_READ,
+                            () -> ThreadPoolManager.isEpoch(epoch)
+                                    ? MapStructureSearchService.search(level, payload.query()) : List.of())
+                    .whenComplete((results, failure) -> {
+                        MapStructureSearchService.finishRequest(playerId);
+                        var reply = new MapNetworkPayloads.MapSearchResponsePayload(payload.requestSeq(),
+                                payload.dimension(), failure == null, failure == null ? results : List.of());
+                        server.execute(() -> {
+                            if (canReply(player, level, epoch)) ServerPlayNetworking.send(player, reply);
+                        });
+                    });
+        } catch (RuntimeException submissionFailure) {
+            MapStructureSearchService.finishRequest(playerId);
+            sendSearchFailure(server, player, payload);
+        }
+    }
+
+    private static void sendSearchFailure(MinecraftServer server, ServerPlayer player,
+                                          MapNetworkPayloads.MapSearchRequestPayload payload) {
+        server.execute(() -> ServerPlayNetworking.send(player, new MapNetworkPayloads.MapSearchResponsePayload(
+                payload.requestSeq(), payload.dimension(), false, List.of())));
+    }
+
+    /** 后台结果转回服务端线程后，再核对任务代次、玩家和原世界。 */
+    private static boolean canReply(ServerPlayer player, ServerLevel level, long epoch) {
+        return ThreadPoolManager.isEpoch(epoch) && !player.isRemoved() && player.serverLevel() == level;
+    }
+
     private static void handleTeleport(MapNetworkPayloads.MapTeleportPayload payload,
                                        ServerPlayer player,
-                                       net.minecraft.server.MinecraftServer server) {
+                                       MinecraftServer server) {
         if (!player.isCreative() && !player.hasPermissions(2)) {
             ServerPlayNetworking.send(player, new MapNetworkPayloads.MapTeleportAckPayload(false, 0, 0, 0));
             return;
@@ -229,10 +213,7 @@ public final class MapNetworkFabric {
         int z = payload.z();
         level.getChunkSource().getChunkFuture(x >> 4, z >> 4, ChunkStatus.FULL, true)
                 .whenComplete((ignored, failure) -> server.execute(() -> {
-                    if (!ThreadPoolManager.isEpoch(epoch)
-                            || player.isRemoved()
-                            || player.hasDisconnected()
-                            || player.serverLevel() != level) return;
+                    if (!canReply(player, level, epoch) || player.hasDisconnected()) return;
                     if (failure != null) {
                         ServerPlayNetworking.send(player, new MapNetworkPayloads.MapTeleportAckPayload(false, 0, 0, 0));
                         return;
@@ -259,7 +240,7 @@ public final class MapNetworkFabric {
     }
 
     private static void sendEmptySnapshotResponse(
-            net.minecraft.server.MinecraftServer server,
+            MinecraftServer server,
             ServerPlayer player,
             MapNetworkPayloads.MapRequestRectPayload payload) {
         if (server == null || player == null || payload == null) return;
@@ -272,22 +253,29 @@ public final class MapNetworkFabric {
         });
     }
 
-    private static boolean tryBeginMapRequest(UUID playerId) {
-        if (playerId == null) return false;
-        AtomicInteger counter = IN_FLIGHT_MAP_REQUESTS.computeIfAbsent(playerId, ignored -> new AtomicInteger());
-        while (true) {
-            int current = counter.get();
-            if (current >= MAX_IN_FLIGHT_MAP_REQUESTS_PER_PLAYER) return false;
-            if (counter.compareAndSet(current, current + 1)) return true;
+    /** 同一玩家跨世界复用标识，每次请求按实例归还，避免旧回调扣减新世界的名额。 */
+    static final class SnapshotRequest {
+        private final UUID playerId;
+
+        private SnapshotRequest(UUID playerId) {
+            this.playerId = playerId;
         }
     }
 
-    private static void finishMapRequest(UUID playerId) {
-        if (playerId == null) return;
-        AtomicInteger counter = IN_FLIGHT_MAP_REQUESTS.get(playerId);
-        if (counter == null) return;
-        int remaining = counter.updateAndGet(current -> Math.max(0, current - 1));
-        if (remaining == 0) IN_FLIGHT_MAP_REQUESTS.remove(playerId, counter);
+    static synchronized SnapshotRequest tryBeginMapRequest(UUID playerId) {
+        if (playerId == null) return null;
+        var active = IN_FLIGHT_MAP_REQUESTS.computeIfAbsent(playerId, ignored -> new HashSet<>());
+        if (active.size() >= MAX_IN_FLIGHT_MAP_REQUESTS_PER_PLAYER) return null;
+        var request = new SnapshotRequest(playerId);
+        active.add(request);
+        return request;
+    }
+
+    static synchronized void finishMapRequest(SnapshotRequest request) {
+        var active = IN_FLIGHT_MAP_REQUESTS.get(request.playerId);
+        if (active != null && active.remove(request) && active.isEmpty()) {
+            IN_FLIGHT_MAP_REQUESTS.remove(request.playerId);
+        }
     }
 
     /** 同 tick 的并发拒建合并成一条消息。通知所有在线玩家，切回主世界也要重新取道路。 */

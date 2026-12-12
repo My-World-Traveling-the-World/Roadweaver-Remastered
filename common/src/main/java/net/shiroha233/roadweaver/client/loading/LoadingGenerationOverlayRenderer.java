@@ -21,27 +21,11 @@ import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 
 import java.util.Locale;
 
-/**
- * 世界创建阶段的加载进度卡片。
- *
- * <h2>形态</h2>
- * 与长城/河流卡片同构的常显卡片：主题点 + 标题 + 当前阶段 + 总进度%；一条道路线稿带
- * （车道虚线，行进光点即总进度）；8 节点阶段步进器；一行状态 + 一行 ETA；详情区在下方
- * 无条件全部绘制，保留道路此前的全部字段（两条路线阶段行、采样模式/等级、设备、
- * 瓦片/吞吐、debug 两行、回退原因），按阶段切换逻辑原样呈现。
- *
- * <h2>为什么没有折叠</h2>
- * 卡片曾经是「详情」开关控制的折叠面板，开关已去掉：卡片只在世界创建期间出现，这段时间
- * 玩家没有别的可看，而折叠会把判断是否假死所需的数字藏起来一次点击之后。
- *
- * <h2>信息保真</h2>
- * 本类只重写展示层；{@link InitialGenerationProgressSnapshot}、
- * {@link InitialGenerationStage} 与全部 lang key 一概不动，卡片上的每个字段都来自既有
- * 快照，详情区的每一行都与旧卡片一一对应。
- */
+/** 世界创建期间按进度快照绘制道路、已访问阶段和当前任务详情。 */
 public final class LoadingGenerationOverlayRenderer {
     private static final int CARD_PADDING = 10;
     private static final int LINE = 12;
+    // 不透明底色遮住原版中央百分比，避免同时显示两套进度。
     private static final int CARD_BG = 0xFF10131A;
     private static final int CARD_BORDER = 0xFF404B5A;
     private static final int TEXT_PRIMARY = 0xFFFFFFFF;
@@ -53,8 +37,6 @@ public final class LoadingGenerationOverlayRenderer {
     private static final int THEME_DIM = 0xFF6E6450;      // 未点亮的线稿
     private static final int STEP_DONE = 0xFF7FD07F;
     private static final int STEP_PENDING = 0xFF5A6472;
-    // 加载卡片采用不透明底色，遮住原版中央百分比，避免出现两个矛盾进度。
-
     private static final int BAND_BG = 0xFF101622;
     private static final int ROAD_LIT = 0xFFF0E6CC;
     private static final int DOT_LIT = 0xFFFFF3C0;
@@ -152,20 +134,15 @@ public final class LoadingGenerationOverlayRenderer {
         graphics.pose().popPose();
     }
 
-    // -----------------------------------------------------------------------------------------
-    // 道路线稿带：一条横贯乡野的路，路基+车辙+车道虚线，两侧灌木与分层树影、路标，行进小车
-    // 沿路面从左走到右，位置即总进度。
-    // -----------------------------------------------------------------------------------------
-
+    /** 先铺完整暗色背景，再按总进度点亮路肩和路面，最后绘制小车。 */
     private static void drawBand(GuiGraphics graphics, int x, int y, int width, int height,
                                  InitialGenerationProgressSnapshot snapshot) {
         graphics.fill(x, y, x + width, y + height, BAND_BG);
         int roadY = y + height / 2;
         int litWidth = Math.round(width * snapshot.overallPercent() / 100.0F);
 
-        // 路旁灌木、草丛与树影：未点亮处暗、点亮处显形，让路面读得出"穿过乡野"。
-        drawVerge(graphics, x, y, width, height, roadY, 0, width, false);
-        drawVerge(graphics, x, y, width, height, roadY, 0, litWidth, true);
+        drawVerge(graphics, x, roadY, width, false);
+        drawVerge(graphics, x, roadY, Math.min(width, litWidth), true);
 
         // 路基：整条暗色路面，已铺段稍亮。
         graphics.fill(x, roadY - 8, x + width, roadY + 8, ROADBED);
@@ -177,7 +154,7 @@ public final class LoadingGenerationOverlayRenderer {
         for (int i = 0; i < litWidth; i += 12) {
             graphics.fill(x + i, roadY - 1, Math.min(x + width, x + i + 6), roadY + 1, ROAD_LIT);
         }
-        // 路缘线：上下两条细线，让路面读得出"路"。
+        // 上下两条路缘线覆盖整条道路。
         graphics.fill(x, roadY - 9, x + width, roadY - 8, THEME_DIM);
         graphics.fill(x, roadY + 8, x + width, roadY + 9, THEME_DIM);
         // 行进小车：总进度的位置，一辆带轮的小车剪影在已铺段尽头前行。
@@ -185,18 +162,16 @@ public final class LoadingGenerationOverlayRenderer {
     }
 
     /** 路两侧的灌木、草丛、树影与路标；{@code lit} 决定用亮色还是暗色，对应已铺/未铺段。 */
-    private static void drawVerge(GuiGraphics graphics, int x, int y, int width, int height,
-                                  int roadY, int from, int to, boolean lit) {
-        if (to <= from) return;
+    private static void drawVerge(GuiGraphics graphics, int x, int roadY, int length, boolean lit) {
         int grass = lit ? GRASS_LIT : GRASS_DIM;
         int bush = lit ? BUSH_LIT : BUSH_DIM;
         int tree = lit ? TREE_LIT : TREE_DIM;
         int treeHi = lit ? TREE_HI : TREE_DIM;
-        for (int i = Math.max(0, from); i < Math.min(width, to); i++) {
-            // 草丛：贴着路缘上下各一簇，高低错落的锯齿。
-            int g = (i * 7) % 6;
+        for (int i = 0; i < length; i++) {
+            // 上侧草丛高度循环变化，下侧沿路缘画一格草带。
+            int g = i % 6;
             graphics.fill(x + i, roadY - 11 - g, x + i + 1, roadY - 10, grass);
-            graphics.fill(x + i, roadY + 10, x + i + 1, roadY + 11 + ((i * 5) % 5), grass);
+            graphics.fill(x + i, roadY + 10, x + i + 1, roadY + 11, grass);
             // 灌木：比草丛大的一团，错落分布。
             if ((i % 23) == 4) {
                 drawBush(graphics, x + i, roadY - 12, bush, true);
@@ -258,10 +233,7 @@ public final class LoadingGenerationOverlayRenderer {
         graphics.fill(cx + 6, top + 4, cx + 8, top + 6, body);
     }
 
-    // -----------------------------------------------------------------------------------------
-    // 步进器：8 个阶段节点，已完成绿勾 / 当前金色脉冲 / 未到灰色空心。
-    // -----------------------------------------------------------------------------------------
-
+    /** 节点来自实际经过的分支和后续公共阶段。 */
     private static void drawStepper(GuiGraphics graphics, int x, int y, int width,
                                     InitialGenerationProgressSnapshot snapshot) {
         var stages = LoadingOverlayText.displayStages(snapshot.visitedStages());
@@ -284,11 +256,8 @@ public final class LoadingGenerationOverlayRenderer {
         }
     }
 
-    // -----------------------------------------------------------------------------------------
-    // 详情区：保留道路此前的全部字段，按阶段切换逻辑原样呈现。
-    // -----------------------------------------------------------------------------------------
-
-    private static int drawDetail(GuiGraphics graphics, Font font,
+    /** 固定八行详情，按阶段和回退原因追加诊断行。行数与 {@link LoadingOverlayText#detailLineCount} 对齐。 */
+    private static void drawDetail(GuiGraphics graphics, Font font,
                                   InitialGenerationProgressSnapshot snapshot,
                                   TerrainSamplingSessionSnapshot samplingSession, String fallbackReason,
                                   int x, int y, int width) {
@@ -296,29 +265,7 @@ public final class LoadingGenerationOverlayRenderer {
         boolean showDebug = snapshot.stage() == InitialGenerationStage.ROAD_GENERATION
                 || snapshot.stage() == InitialGenerationStage.POST_PROCESSING;
 
-        Component summary = switch (snapshot.stage()) {
-            case PLANNING -> Component.translatable(
-                    "gui.roadweaver.initgen.planning_summary",
-                    snapshot.planningTilesDone(), snapshot.planningTilesTotal(),
-                    snapshot.planningStartsDone(), snapshot.planningStartsTotal(),
-                    snapshot.planningEmptyStarts());
-            case EXACT_SAMPLING -> Component.translatable(
-                    "gui.roadweaver.initgen.exact_sampling_summary",
-                    snapshot.samplesDone(), snapshot.samplesTotal());
-            case EXACT_PATHING -> Component.translatable(
-                    "gui.roadweaver.initgen.exact_paths",
-                    snapshot.exactPathsDone(), snapshot.exactPathsTotal());
-            case COARSE_SAMPLING, COARSE_PATHING -> Component.translatable(
-                    "gui.roadweaver.initgen.coarse_sampling_summary",
-                    snapshot.tilesLoaded(), snapshot.tilesTotal());
-            case POST_PROCESSING -> Component.translatable(
-                    "gui.roadweaver.initgen.construction_chunks",
-                    snapshot.constructionChunksDone(), snapshot.constructionChunksTotal());
-            case ROAD_GENERATION, FINISHED -> Component.translatable(
-                    "gui.roadweaver.initgen.route_stage_operation",
-                    Component.literal(operationLabel(snapshot.currentOperation())));
-        };
-        drawFitted(graphics, font, summary, x, y, width, TEXT_SECONDARY);
+        drawFitted(graphics, font, stageSummary(snapshot), x, y, width, TEXT_SECONDARY);
 
         y += LINE;
         drawFitted(graphics, font, routePhaseLine(
@@ -345,48 +292,9 @@ public final class LoadingGenerationOverlayRenderer {
                 printable(snapshot.devicePreference())), x, y, width, TEXT_MUTED);
 
         y += LINE;
-        Component tiles = switch (snapshot.stage()) {
-            case PLANNING -> Component.translatable(
-                    "gui.roadweaver.initgen.planning_detail",
-                    snapshot.planningStartsDone(), snapshot.planningStartsTotal(), snapshot.activeWorkers());
-            case EXACT_SAMPLING -> Component.translatable(
-                    "gui.roadweaver.initgen.exact_batch",
-                    snapshot.lastBatchSamples(), snapshot.lastBatchMillis(), exactBatchRate(snapshot));
-            case EXACT_PATHING -> Component.translatable(
-                    "gui.roadweaver.initgen.exact_paths",
-                    snapshot.exactPathsDone(), snapshot.exactPathsTotal());
-            case POST_PROCESSING -> Component.translatable(
-                    "gui.roadweaver.initgen.construction_chunks",
-                    snapshot.constructionChunksDone(), snapshot.constructionChunksTotal());
-            default -> Component.translatable(
-                    "gui.roadweaver.initgen.tiles",
-                    snapshot.tilesLoaded(), snapshot.tilesTotal(), snapshot.tilesFromMemory(),
-                    snapshot.tilesFromDisk(), snapshot.tilesSampled());
-        };
-        drawFitted(graphics, font, tiles, x, y, width, TEXT_MUTED);
-
+        drawFitted(graphics, font, stageDetail(snapshot), x, y, width, TEXT_MUTED);
         y += LINE;
-        Component throughput = switch (snapshot.stage()) {
-            case PLANNING -> Component.translatable(
-                    "gui.roadweaver.initgen.planning_operation", printable(snapshot.currentOperation()));
-            case EXACT_SAMPLING -> Component.translatable(
-                    "gui.roadweaver.initgen.exact_throughput",
-                    snapshot.samplesDone(), snapshot.samplesTotal(),
-                    String.format(Locale.ROOT, "%.0f", snapshot.samplesPerSecond()), exactSamplingEta(snapshot));
-            case EXACT_PATHING -> Component.translatable(
-                    "gui.roadweaver.initgen.exact_paths_remaining",
-                    Math.max(0, snapshot.exactPathsTotal() - snapshot.exactPathsDone()), snapshot.stagePercent());
-            case POST_PROCESSING -> Component.translatable(
-                    "gui.roadweaver.initgen.construction_remaining",
-                    Math.max(0, snapshot.constructionChunksTotal() - snapshot.constructionChunksDone()),
-                    snapshot.stagePercent());
-            default -> Component.translatable(
-                    "gui.roadweaver.initgen.throughput",
-                    snapshot.lastBatchSamples(),
-                    String.format(Locale.ROOT, "%.0f", snapshot.samplesPerSecond()),
-                    snapshot.initialThreads(), snapshot.activeWorkers());
-        };
-        drawFitted(graphics, font, throughput, x, y, width, TEXT_MUTED);
+        drawFitted(graphics, font, stageThroughput(snapshot), x, y, width, TEXT_MUTED);
 
         if (showDebug) {
             y += LINE;
@@ -408,18 +316,81 @@ public final class LoadingGenerationOverlayRenderer {
             drawFitted(graphics, font,
                     Component.translatable("gui.roadweaver.initgen.fallback", fallbackReason),
                     x, y, width, TEXT_FALLBACK);
-            y += LINE;
         }
-        return y;
+    }
+
+    private static Component stageSummary(InitialGenerationProgressSnapshot snapshot) {
+        return switch (snapshot.stage()) {
+            case PLANNING -> Component.translatable(
+                    "gui.roadweaver.initgen.planning_summary",
+                    snapshot.planningTilesDone(), snapshot.planningTilesTotal(),
+                    snapshot.planningStartsDone(), snapshot.planningStartsTotal(),
+                    snapshot.planningEmptyStarts());
+            case EXACT_SAMPLING -> Component.translatable(
+                    "gui.roadweaver.initgen.exact_sampling_summary",
+                    snapshot.samplesDone(), snapshot.samplesTotal());
+            case EXACT_PATHING -> Component.translatable(
+                    "gui.roadweaver.initgen.exact_paths",
+                    snapshot.exactPathsDone(), snapshot.exactPathsTotal());
+            case COARSE_SAMPLING, COARSE_PATHING -> Component.translatable(
+                    "gui.roadweaver.initgen.coarse_sampling_summary",
+                    snapshot.tilesLoaded(), snapshot.tilesTotal());
+            case POST_PROCESSING -> Component.translatable(
+                    "gui.roadweaver.initgen.construction_chunks",
+                    snapshot.constructionChunksDone(), snapshot.constructionChunksTotal());
+            case ROAD_GENERATION, FINISHED -> Component.translatable(
+                    "gui.roadweaver.initgen.route_stage_operation",
+                    Component.literal(operationLabel(snapshot.currentOperation())));
+        };
+    }
+
+    private static Component stageDetail(InitialGenerationProgressSnapshot snapshot) {
+        return switch (snapshot.stage()) {
+            case PLANNING -> Component.translatable(
+                    "gui.roadweaver.initgen.planning_detail",
+                    snapshot.planningStartsDone(), snapshot.planningStartsTotal(), snapshot.activeWorkers());
+            case EXACT_SAMPLING -> Component.translatable(
+                    "gui.roadweaver.initgen.exact_batch",
+                    snapshot.lastBatchSamples(), snapshot.lastBatchMillis(), exactBatchRate(snapshot));
+            case EXACT_PATHING -> Component.translatable(
+                    "gui.roadweaver.initgen.exact_paths",
+                    snapshot.exactPathsDone(), snapshot.exactPathsTotal());
+            case POST_PROCESSING -> Component.translatable(
+                    "gui.roadweaver.initgen.construction_chunks",
+                    snapshot.constructionChunksDone(), snapshot.constructionChunksTotal());
+            default -> Component.translatable(
+                    "gui.roadweaver.initgen.tiles",
+                    snapshot.tilesLoaded(), snapshot.tilesTotal(), snapshot.tilesFromMemory(),
+                    snapshot.tilesFromDisk(), snapshot.tilesSampled());
+        };
+    }
+
+    private static Component stageThroughput(InitialGenerationProgressSnapshot snapshot) {
+        return switch (snapshot.stage()) {
+            case PLANNING -> Component.translatable(
+                    "gui.roadweaver.initgen.planning_operation", printable(snapshot.currentOperation()));
+            case EXACT_SAMPLING -> Component.translatable(
+                    "gui.roadweaver.initgen.exact_throughput",
+                    snapshot.samplesDone(), snapshot.samplesTotal(),
+                    String.format(Locale.ROOT, "%.0f", snapshot.samplesPerSecond()), exactSamplingEta(snapshot));
+            case EXACT_PATHING -> Component.translatable(
+                    "gui.roadweaver.initgen.exact_paths_remaining",
+                    Math.max(0, snapshot.exactPathsTotal() - snapshot.exactPathsDone()), snapshot.stagePercent());
+            case POST_PROCESSING -> Component.translatable(
+                    "gui.roadweaver.initgen.construction_remaining",
+                    Math.max(0, snapshot.constructionChunksTotal() - snapshot.constructionChunksDone()),
+                    snapshot.stagePercent());
+            default -> Component.translatable(
+                    "gui.roadweaver.initgen.throughput",
+                    snapshot.lastBatchSamples(),
+                    String.format(Locale.ROOT, "%.0f", snapshot.samplesPerSecond()),
+                    snapshot.initialThreads(), snapshot.activeWorkers());
+        };
     }
 
     private static Component etaLine(InitialGenerationProgressSnapshot snapshot) {
         return LoadingOverlayText.etaLine(snapshot.elapsedMillis());
     }
-
-    // -----------------------------------------------------------------------------------------
-    // 小绘图助手与既有文本助手（原样保留）。
-    // -----------------------------------------------------------------------------------------
 
     private static void drawCheck(GuiGraphics graphics, int cx, int cy, int color) {
         drawDot(graphics, cx, cy, 4, color);

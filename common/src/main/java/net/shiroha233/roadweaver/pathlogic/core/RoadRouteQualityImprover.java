@@ -1,4 +1,4 @@
-/* 文件职责：在已可行道路上比较短距离去抖候选，完整复验成功后才替换定稿。 */
+/* 文件职责：比较已可行道路的局部拉直候选，完整复验成功后才替换定稿。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 
 import java.util.ArrayList;
@@ -6,26 +6,35 @@ import java.util.BitSet;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
-import java.util.concurrent.CancellationException;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.pathlogic.postprocess.SawtoothMetric;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
+import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 局部拉直只产生备选，坡长、全路幅、保护与流体继续由正式入口验收。 */
 final class RoadRouteQualityImprover {
     private static final int WINDOW_STATIONS = 24;
     private static final int MAX_CANDIDATES = 3;
+    private static final int MAX_WINDOW_MULTIPLE = 4;
+    private static final int SAMPLES_PER_SIZE = 4;
 
-    private record Shortcut(int first, int last, double savedLength, List<BlockPos> replacement) {}
+    private record Shortcut(int first, int last, int savedRise, double savedLength, List<BlockPos> replacement) {}
 
     private RoadRouteQualityImprover() {}
 
     static RoadData improve(RoadData original, Function<List<BlockPos>, RoadData> rebuild,
                             Predicate<RoadData> validate) {
+        return improve(original, ignored -> true, rebuild, validate);
+    }
+
+    static RoadData improve(RoadData original, Predicate<List<BlockPos>> fitsTerrain,
+                            Function<List<BlockPos>, RoadData> rebuild, Predicate<RoadData> validate) {
         var source = original.roadSegmentList();
         if (source.size() != original.targetY().size() || source.size() < 12) return original;
         var profile = java.util.stream.IntStream.range(0, source.size())
@@ -35,8 +44,24 @@ final class RoadRouteQualityImprover {
         var originalQuality = SawtoothMetric.measure(profile, 2);
         var seen = new HashSet<List<BlockPos>>();
         int tried = 0;
+        int[] sampled = new int[MAX_WINDOW_MULTIPLE + 1];
         for (var choice : choices) {
+            TaskFailures.throwIfInterrupted();
             if (tried == MAX_CANDIDATES) break;
+            if (!fitsApproaches(profile, choice)) continue;
+            // 同一座山可能挡住多条长弦。按窗口长度分配精采机会，给山脚短接留出余量。
+            if (choice.savedRise() > 0) {
+                int size = (choice.last() - choice.first()) / WINDOW_STATIONS;
+                if (sampled[size] >= SAMPLES_PER_SIZE) continue;
+                sampled[size]++;
+                try {
+                    if (!fitsTerrain.test(choice.replacement())) continue;
+                } catch (RuntimeException failure) {
+                    TaskFailures.rethrowIfCancelledOrFatal(failure);
+                    Road.LOGGER.warn("【短接地形采样失败，保留原路】", failure);
+                    return original;
+                }
+            }
             var candidate = new ArrayList<BlockPos>(profile.size());
             candidate.addAll(profile.subList(0, choice.first()));
             candidate.addAll(choice.replacement());
@@ -46,7 +71,7 @@ final class RoadRouteQualityImprover {
             // 接缝也计入整路摆动，局部拉直不能让其余路段出现更多反向变化。
             var candidateQuality = SawtoothMetric.measure(frozen, 2);
             if (candidateQuality.flips() > originalQuality.flips()) {
-                Road.LOGGER.info("【短距离摆动候选增加整路反转，继续其它窗口】 [ROAD-QUALITY-CANDIDATE] owners={}->{} window={}..{} originalFlips={} candidateFlips={} result=quality_rejected",
+                Road.LOGGER.info("【局部拉直增加整路反转，继续其它窗口】 [ROAD-QUALITY-CANDIDATE] owners={}->{} window={}..{} originalFlips={} candidateFlips={} result=quality_rejected",
                         original.ownerA2dKey(), original.ownerB2dKey(), choice.first(), choice.last(),
                         originalQuality.flips(), candidateQuality.flips());
                 continue;
@@ -55,19 +80,37 @@ final class RoadRouteQualityImprover {
             try {
                 var rebuilt = rebuild.apply(frozen);
                 boolean accepted = rebuilt != null && validate.test(rebuilt);
-                Road.LOGGER.info("【短距离摆动候选经完整施工规则复验】 [ROAD-QUALITY-CANDIDATE] owners={}->{} candidate={} window={}..{} savedLength={} result={}",
+                Road.LOGGER.info("【局部拉直候选经施工规则复验】 [ROAD-QUALITY-CANDIDATE] owners={}->{} candidate={} window={}..{} savedLength={} result={}",
                         original.ownerA2dKey(), original.ownerB2dKey(), tried, choice.first(), choice.last(),
                         choice.savedLength(), accepted ? "accepted" : "validation_rejected");
                 if (accepted) return rebuilt;
-            } catch (CancellationException cancelled) {
-                throw cancelled;
             } catch (RuntimeException rejected) {
+                TaskFailures.rethrowIfCancelledOrFatal(rejected);
                 // 原定稿已通过验收，质量候选失败仍保留这份可行路线。
-                Road.LOGGER.info("【短距离摆动候选评估失败，保留原定稿】 [ROAD-QUALITY-CANDIDATE] owners={}->{} candidate={} window={}..{} result=evaluation_rejected cause={}",
+                Road.LOGGER.info("【局部拉直候选评估失败，保留原定稿】 [ROAD-QUALITY-CANDIDATE] owners={}->{} candidate={} window={}..{} result=evaluation_rejected cause={}",
                         original.ownerA2dKey(), original.ownerB2dKey(), tried, choice.first(), choice.last(), rejected.toString());
             }
         }
         return original;
+    }
+
+    /** 缩短水平距离后，跨越接头的长坡窗口也必须保留足够坡长。 */
+    private static boolean fitsApproaches(List<BlockPos> profile, Shortcut choice) {
+        var mode = GradeCap.current();
+        int run = GradeCap.riseStations(mode);
+        var local = new ArrayList<>(profile.subList(Math.max(0, choice.first() - run), choice.first()));
+        local.addAll(choice.replacement());
+        int after = choice.last() + 1;
+        local.addAll(profile.subList(after, Math.min(profile.size(), after + run)));
+        var window = ProfileGradeWindow.from(local, null, null, mode);
+        int[] ends = window.endStations(), rises = window.maxRises();
+        for (int i = 0; i < ends.length; i++) {
+            if (ends[i] >= 0 && Math.abs(local.get(i).getY() - local.get(ends[i]).getY()) > rises[i]) return false;
+        }
+        for (var edge : window.extraEdges()) {
+            if (Math.abs(local.get(edge.start()).getY() - local.get(edge.end()).getY()) > edge.rise()) return false;
+        }
+        return true;
     }
 
     private static BitSet blockedStations(RoadData road) {
@@ -120,20 +163,50 @@ final class RoadRouteQualityImprover {
             var replacement = straight(window.getFirst(), window.getLast());
             double saved = quality.arcLength() - length(replacement);
             if (replacement.size() < 5 || saved < 1 || replacement.equals(window)) continue;
-            choices.add(new Shortcut(first, last, saved, replacement));
+            choices.add(new Shortcut(first, last, 0, saved, replacement));
         }
-        choices.sort(Comparator.comparingDouble(Shortcut::savedLength).reversed());
+        addReliefShortcuts(profile, blocked, choices);
+        choices.sort(Comparator.comparingInt(Shortcut::savedRise).thenComparingDouble(Shortcut::savedLength).reversed());
         return choices;
+    }
+
+    /** 找出先爬再降或先降再爬的绕行。两侧各留一段坡长，避免直连后把坡压在接头上。 */
+    private static void addReliefShortcuts(List<BlockPos> profile, BitSet blocked, List<Shortcut> choices) {
+        int run = GradeCap.riseStations(GradeCap.current());
+        int[] climb = new int[profile.size()];
+        for (int i = 1; i < profile.size(); i++) {
+            climb[i] = climb[i - 1] + Math.abs(profile.get(i).getY() - profile.get(i - 1).getY());
+        }
+        for (int first = 3; first + 2 * WINDOW_STATIONS < profile.size() - 3; first += 8) {
+            int stop = Math.min(first + MAX_WINDOW_MULTIPLE * WINDOW_STATIONS, blocked.nextSetBit(first) - 1);
+            for (int last = first + 2 * WINDOW_STATIONS; last <= stop; last += WINDOW_STATIONS) {
+                BlockPos from = profile.get(first), to = profile.get(last);
+                int rise = Math.abs(to.getY() - from.getY());
+                int savedRise = climb[last] - climb[first] - rise;
+                if (savedRise < 2) continue;
+                int steps = Math.max(Math.abs(to.getX() - from.getX()), Math.abs(to.getZ() - from.getZ()));
+                if (steps < (rise + 1L) * run || steps >= last - first) continue;
+                var replacement = straight(from, to);
+                double saved = length(profile.subList(first, last + 1)) - length(replacement);
+                if (saved < 1) continue;
+                choices.add(new Shortcut(first, last, savedRise, saved, replacement));
+            }
+        }
     }
 
     private static List<BlockPos> straight(BlockPos from, BlockPos to) {
         int steps = Math.max(Math.abs(to.getX() - from.getX()), Math.abs(to.getZ() - from.getZ()));
         if (steps == 0) return List.of(from);
         var result = new ArrayList<BlockPos>(steps + 1);
+        int rise = Math.abs(to.getY() - from.getY());
+        int direction = Integer.compare(to.getY(), from.getY());
         for (int step = 0; step <= steps; step++) {
             double fraction = (double) step / steps;
+            // 每个高度占一段等长平台，按边中点安排升降，首尾平台与中间平台同宽。
+            int climbed = rise <= 1 ? (int) Math.round(fraction * rise)
+                    : (int) Math.max(0, (step - 0.5) * (rise + 1) / steps);
             result.add(new BlockPos((int) Math.round(from.getX() + (to.getX() - from.getX()) * fraction),
-                    (int) Math.round(from.getY() + (to.getY() - from.getY()) * fraction),
+                    from.getY() + direction * climbed,
                     (int) Math.round(from.getZ() + (to.getZ() - from.getZ()) * fraction)));
         }
         return List.copyOf(result);

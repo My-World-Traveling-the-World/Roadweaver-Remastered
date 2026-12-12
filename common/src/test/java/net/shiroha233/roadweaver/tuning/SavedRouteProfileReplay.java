@@ -112,10 +112,10 @@ public final class SavedRouteProfileReplay {
                 : "saved-column-heights-empty-structures-preplanned-profile-endpoints");
         report.put("endpointMode", endpoints == null ? "unbound" : "strict-preplanned-profile");
         report.put("recoveryModel", endpoints == null
-                ? "production-physical-selection-unbound-profile-then-reconcile-and-final-footprint-only"
-                : "production-initial-profile-then-reconcile-and-final-footprint-only");
+                ? "production-physical-selection-unbound-profile-reconcile-improve-footprint"
+                : "production-initial-profile-reconcile-improve-footprint");
         report.put("omittedProductionStages", List.of("prepareRoadForStructureFinalization",
-                "RoadStructureFinalizer", "improveAutomaticRoute", "publication", "chunk-construction"));
+                "RoadStructureFinalizer", "publication", "chunk-construction"));
         report.put("profileMode", System.getProperty("roadweaver.profileSolver", "LEGACY"));
         report.put("gradeCap", GradeCap.label(GradeCap.current()));
         report.put("postprocessSource", PathFinalizeOps.class.getProtectionDomain().getCodeSource().getLocation().toString());
@@ -197,9 +197,11 @@ public final class SavedRouteProfileReplay {
         }
         stage(stages, "reconciled", road, endpoints);
         road = RoadDataValidator.repairFinalHeightSteps(road, access.level, access.cache);
-        report.put("footprintBeforeRecovery", clash(road));
         FootprintRecovery recovery;
         try (var ignored = BenchmarkPlanningScope.bindWithoutStructures(access.level, road)) {
+            road = SavedRoadProfileStages.improve(owner, road, access.cache, streams);
+            stage(stages, "automatic-improvement", road, endpoints);
+            report.put("footprintBeforeRecovery", clash(road));
             RoadData recoveryInput = road;
             recovery = recoverFootprint(road, () -> SavedRoadProfileStages.recoverFootprint(owner,
                     recoveryInput, access.cache, field, streams), report);

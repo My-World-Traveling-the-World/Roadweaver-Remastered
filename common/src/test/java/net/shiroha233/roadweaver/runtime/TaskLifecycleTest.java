@@ -487,7 +487,8 @@ class TaskLifecycleTest {
                 "pathlogic/junction/StoredRoadJunctionCoordinator.java", Map.of("snapAroundConnectionAsync:ThreadPoolManager.runAsync", 1),
                 "client/map/MapSnapshotLoading.java", Map.of("scheduleSingleplayer:ComputeService.supplyMapReadAsync", 1),
                 "../fabric/src/main/java/net/shiroha233/roadweaver/network/fabric/MapNetworkFabric.java",
-                Map.of("registerServerReceivers:ThreadPoolManager.supplyAsync", 2));
+                Map.of("handleSnapshot:ThreadPoolManager.supplyAsync", 1,
+                        "handleSearch:ThreadPoolManager.supplyAsync", 1));
         var compiler = javax.tools.ToolProvider.getSystemJavaCompiler(); assertNotNull(compiler);
         try (var files = compiler.getStandardFileManager(null, null, java.nio.charset.StandardCharsets.UTF_8)) {
             for (var entry : expected.entrySet()) {

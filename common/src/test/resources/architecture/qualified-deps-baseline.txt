@@ -30,7 +30,7 @@ metric -> util 2
 mixin -> compat 1
 mixin -> config 1
 mixin -> runtime 1
-network -> map 2
+network -> map 1
 network -> persistence 1
 pathfinding -> config 3
 pathfinding -> core 1

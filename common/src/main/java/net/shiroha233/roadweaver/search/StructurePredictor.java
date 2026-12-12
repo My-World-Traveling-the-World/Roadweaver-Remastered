@@ -1,254 +1,233 @@
-/* 文件职责：在不生成区块的前提下预测结构位置 —— 靠结构集的种子算术，不读真实世界。
- *
- * 「不生成区块」是硬约束：搜索界面里预测几十个结构，一旦触发区块生成
- * 就会把主线程卡住；纯种子推算才能做到即时。
- */
+/* 文件职责：根据结构放置规则和噪声群系预测起始区块与定位点，避免生成世界区块。 */
 package net.shiroha233.roadweaver.search;
 
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Registry;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.structure.BuiltinStructureSets;
 import net.minecraft.world.level.levelgen.structure.Structure;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.core.RegistryAccess;
-import net.minecraft.core.QuartPos;
-import net.minecraft.tags.TagKey;
+import net.minecraft.world.level.levelgen.structure.StructureSet;
 import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
-import net.minecraft.core.Holder;
-import net.minecraft.world.level.levelgen.structure.BuiltinStructureSets;
-import net.minecraft.world.level.levelgen.structure.StructureSet;
-import net.minecraft.world.level.levelgen.RandomState;
-import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
-import net.minecraft.core.registries.Registries;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
 import java.util.Locale;
+import java.util.Set;
+import java.util.function.Consumer;
 
-/**
- * 结构位置预测服务
- */
 public final class StructurePredictor {
-    /** 群系预筛使用的采样高度集合。 */
+    /** 普通结构查询按此顺序选择第一个允许的群系。 */
     private static final int[] BIOME_PREFILTER_SAMPLE_HEIGHTS = {
             0, 32, 64, 96, 128, 160, 192, 224, 256, 320, 384, 512, 768, 1024
     };
 
-    private StructurePredictor() {
+    private StructurePredictor() {}
+
+    /** 范围含两端，按起始区块筛选。带偏移的结构定位点可以落在范围外。 */
+    record ChunkWindow(int minX, int minZ, int maxX, int maxZ) {
+        static ChunkWindow aroundSpawn(ServerLevel level, int radius) {
+            var spawn = level.getSharedSpawnPos();
+            int x = spawn.getX() >> 4;
+            int z = spawn.getZ() >> 4;
+            return new ChunkWindow(x - radius, z - radius, x + radius, z + radius);
+        }
+
+        boolean contains(ChunkPos chunk) {
+            return chunk.x >= minX && chunk.x <= maxX && chunk.z >= minZ && chunk.z <= maxZ;
+        }
+
+        /** 每个散布单元只取一个候选。负坐标向下取整，顺序固定为先遍历同一列的各行。 */
+        void forEachSpread(RandomSpreadStructurePlacement spread, long seed, Consumer<ChunkPos> accept) {
+            int spacing = spread.spacing();
+            int startX = Math.floorDiv(minX, spacing);
+            int endX = Math.floorDiv(maxX, spacing);
+            int startZ = Math.floorDiv(minZ, spacing);
+            int endZ = Math.floorDiv(maxZ, spacing);
+            for (int x = startX; x <= endX; x++) {
+                for (int z = startZ; z <= endZ; z++) {
+                    var candidate = spread.getPotentialStructureChunk(seed, x * spacing, z * spacing);
+                    if (contains(candidate)) accept.accept(candidate);
+                }
+            }
+        }
+
+        void forEachRing(ChunkGeneratorStructureState state, ConcentricRingsStructurePlacement rings,
+                Consumer<ChunkPos> accept) {
+            var positions = state.getRingPositionsFor(rings);
+            if (positions == null) return;
+            for (var candidate : positions) {
+                if (contains(candidate)) accept.accept(candidate);
+            }
+        }
+
+        /** 自定义放置缺少区域公式，只有避让预测需要逐区块检查当前瓦片。 */
+        void forEachChunk(Consumer<ChunkPos> accept) {
+            for (int x = minX; x <= maxX; x++) {
+                for (int z = minZ; z <= maxZ; z++) accept.accept(new ChunkPos(x, z));
+            }
+        }
     }
 
     public static List<StructureInfo> predictStructuresInRect(ServerLevel level,
-            int minChunkX,
-            int minChunkZ,
-            int maxChunkX,
-            int maxChunkZ,
-            boolean biomePrefilter,
-            List<String> whitelist,
-            List<String> blacklist) {
-        if (!isOverworld(level)) return List.of();
+            int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ,
+            boolean biomePrefilter, List<String> whitelist, List<String> blacklist) {
         return predictOverworldStructuresInRect(level, minChunkX, minChunkZ, maxChunkX, maxChunkZ, biomePrefilter,
                 whitelist, blacklist);
     }
 
+    /** 村庄专用查询使用固定标签，在定位点的 Y=64 处预筛整个村庄结构集。 */
     public static List<StructureInfo> predictOverworldVillagesAroundSpawn(ServerLevel level, int radiusChunks,
             boolean biomePrefilter) {
         if (!isOverworld(level)) return List.of();
-        RegistryAccess registryAccess = level.registryAccess();
-        Registry<StructureSet> setRegistry = registryAccess.registryOrThrow(Registries.STRUCTURE_SET);
-        Optional<Holder.Reference<StructureSet>> optVillages = setRegistry.getHolder(BuiltinStructureSets.VILLAGES);
-        if (optVillages.isEmpty())
-            return List.of();
-        StructureSet set = optVillages.get().value();
-        StructurePlacement placement = set.placement();
-        if (!(placement instanceof RandomSpreadStructurePlacement rssp))
-            return List.of();
+        var registry = level.registryAccess().registryOrThrow(Registries.STRUCTURE_SET);
+        var villages = registry.getHolder(BuiltinStructureSets.VILLAGES);
+        if (villages.isEmpty()) return List.of();
+        StructureSet set = villages.get().value();
+        if (!(set.placement() instanceof RandomSpreadStructurePlacement spread)) return List.of();
 
-        BlockPos spawn = level.getSharedSpawnPos();
-        int cx = spawn.getX() >> 4;
-        int cz = spawn.getZ() >> 4;
-        int minX = cx - radiusChunks;
-        int maxX = cx + radiusChunks;
-        int minZ = cz - radiusChunks;
-        int maxZ = cz + radiusChunks;
-
-        ChunkGeneratorStructureState state = level.getChunkSource().getGeneratorState();
-        RandomState randomState = state.randomState();
-        BiomeSource biomeSource = level.getChunkSource().getGenerator().getBiomeSource();
-
-        Set<Holder<Biome>> allowedBiomes = null;
-        if (biomePrefilter) {
-            allowedBiomes = new HashSet<>();
-            for (StructureSet.StructureSelectionEntry entry : set.structures()) {
-                Structure structure = entry.structure().value();
-                for (Holder<Biome> b : structure.biomes()) {
-                    allowedBiomes.add(b);
-                }
-            }
-        }
-
-        int spacing = rssp.spacing();
-        int startI = Math.floorDiv(minX, spacing);
-        int endI = Math.floorDiv(maxX, spacing);
-        int startJ = Math.floorDiv(minZ, spacing);
-        int endJ = Math.floorDiv(maxZ, spacing);
-
-        long seed = level.getSeed();
+        var window = ChunkWindow.aroundSpawn(level, radiusChunks);
+        var state = level.getChunkSource().getGeneratorState();
+        var random = state.randomState();
+        var source = level.getChunkSource().getGenerator().getBiomeSource();
+        var allowed = biomePrefilter ? allowedBiomes(set) : null;
         List<StructureInfo> result = new ArrayList<>();
-
-        for (int i = startI; i <= endI; i++) {
-            for (int j = startJ; j <= endJ; j++) {
-                int baseX = i * spacing;
-                int baseZ = j * spacing;
-                ChunkPos candidate = rssp.getPotentialStructureChunk(seed, baseX, baseZ);
-                int x = candidate.x;
-                int z = candidate.z;
-                if (x < minX || x > maxX || z < minZ || z > maxZ)
-                    continue;
-                if (!placement.isStructureChunk(state, x, z))
-                    continue;
-
-                BlockPos locatePos = placement.getLocatePos(candidate);
-                if (biomePrefilter && allowedBiomes != null) {
-                    int qx = QuartPos.fromBlock(locatePos.getX());
-                    int qy = QuartPos.fromBlock(64);
-                    int qz = QuartPos.fromBlock(locatePos.getZ());
-                    Holder<Biome> sample = biomeSource.getNoiseBiome(qx, qy, qz, randomState.sampler());
-                    if (!allowedBiomes.contains(sample))
-                        continue;
-                }
-
-                result.add(new StructureInfo(locatePos, "village"));
-            }
-        }
-
+        window.forEachSpread(spread, level.getSeed(), candidate -> {
+            if (!spread.isStructureChunk(state, candidate.x, candidate.z)) return;
+            var locate = spread.getLocatePos(candidate);
+            if (allowed != null && !allowed.contains(sampleBiomeAt(locate, source, random, 64))) return;
+            result.add(new StructureInfo(locate, "village"));
+        });
         return result;
     }
 
+    /** 矩形索引按当前生成器的结构集顺序预测，包含同心环。 */
     public static List<StructureInfo> predictOverworldStructuresInRect(ServerLevel level,
-            int minChunkX,
-            int minChunkZ,
-            int maxChunkX,
-            int maxChunkZ,
-            boolean biomePrefilter,
-            List<String> whitelist,
-            List<String> blacklist) {
+            int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ,
+            boolean biomePrefilter, List<String> whitelist, List<String> blacklist) {
         if (!isOverworld(level)) return List.of();
-        return predictStructuresInRectUnchecked(level, minChunkX, minChunkZ, maxChunkX, maxChunkZ,
-                biomePrefilter, whitelist, blacklist, false);
+        var window = new ChunkWindow(minChunkX, minChunkZ, maxChunkX, maxChunkZ);
+        var state = level.getChunkSource().getGeneratorState();
+        return predict(level, window, state, state.possibleStructureSets(), true,
+                biomePrefilter, new Filters(whitelist, blacklist));
     }
 
-    /** 保留结构集合来源以使用原生结构选择；预测不等同生成真实区块。 */
-    public static List<AvoidanceStructureCandidate> predictAvoidanceStructuresInRect(ServerLevel level,
-            int minChunkX,
-            int minChunkZ,
-            int maxChunkX,
-            int maxChunkZ) {
-        if (!isOverworldDimension(level)) return List.of();
-        ChunkGeneratorStructureState state = level.getChunkSource().getGeneratorState();
-        List<AvoidanceStructureCandidate> result = new ArrayList<>();
+    /** 出生点查询按注册表顺序遍历，仅预测随机散布结构。 */
+    public static List<StructureInfo> predictOverworldStructuresAroundSpawn(ServerLevel level, int radiusChunks,
+            boolean biomePrefilter, List<String> whitelist, List<String> blacklist) {
+        if (!isOverworld(level)) return List.of();
+        var registry = level.registryAccess().registryOrThrow(Registries.STRUCTURE_SET);
+        var window = ChunkWindow.aroundSpawn(level, radiusChunks);
+        var state = level.getChunkSource().getGeneratorState();
+        return predict(level, window, state, registry.holders().toList(), false,
+                biomePrefilter, new Filters(whitelist, blacklist));
+    }
 
-        for (Holder<StructureSet> holder : state.possibleStructureSets()) {
-            // 与维度不兼容或仅在地下的结构集不参与地表道路保护预测，避免大量无效解析。
-
-            if (!isSurfaceRoadRelevant(holder)) continue;
-            StructurePlacement placement = holder.value().placement();
+    private static List<StructureInfo> predict(ServerLevel level, ChunkWindow window,
+            ChunkGeneratorStructureState state, List<? extends Holder<StructureSet>> sets,
+            boolean includeRings, boolean biomePrefilter, Filters filters) {
+        var random = state.randomState();
+        var source = level.getChunkSource().getGenerator().getBiomeSource();
+        List<StructureInfo> result = new ArrayList<>();
+        for (var holder : sets) {
+            var set = holder.value();
+            var placement = set.placement();
+            if (!includeRings && !(placement instanceof RandomSpreadStructurePlacement)) continue;
+            var matched = filters.select(set);
+            if (matched.isEmpty()) continue;
+            String label = structureId(matched.getFirst(), "structure");
             if (placement instanceof ConcentricRingsStructurePlacement rings) {
-                List<ChunkPos> positions = state.getRingPositionsFor(rings);
-                if (positions == null) continue;
-                for (ChunkPos candidate : positions) {
-                    addAvoidanceCandidate(state, holder, placement, candidate,
-                            minChunkX, minChunkZ, maxChunkX, maxChunkZ, result);
-                }
-                continue;
-            }
-
-            if (placement instanceof RandomSpreadStructurePlacement randomSpread) {
-                int spacing = randomSpread.spacing();
-                int startI = Math.floorDiv(minChunkX, spacing);
-                int endI = Math.floorDiv(maxChunkX, spacing);
-                int startJ = Math.floorDiv(minChunkZ, spacing);
-                int endJ = Math.floorDiv(maxChunkZ, spacing);
-                for (int i = startI; i <= endI; i++) {
-                    for (int j = startJ; j <= endJ; j++) {
-                        ChunkPos candidate = randomSpread.getPotentialStructureChunk(
-                                state.getLevelSeed(), i * spacing, j * spacing);
-                        addAvoidanceCandidate(state, holder, placement, candidate,
-                                minChunkX, minChunkZ, maxChunkX, maxChunkZ, result);
+                // 同心环位置已由生成器确定，沿用首个匹配结构的标签。
+                window.forEachRing(state, rings, candidate -> {
+                    if (rings.isStructureChunk(state, candidate.x, candidate.z)) {
+                        result.add(new StructureInfo(rings.getLocatePos(candidate), label));
                     }
-                }
-                continue;
-            }
-
-            // 自定义放置类型缺少区域公式，按其原生谓词仅扫描当前瓦片。
-
-            for (int x = minChunkX; x <= maxChunkX; x++) {
-                for (int z = minChunkZ; z <= maxChunkZ; z++) {
-                    addAvoidanceCandidate(state, holder, placement, new ChunkPos(x, z),
-                            minChunkX, minChunkZ, maxChunkX, maxChunkZ, result);
-                }
+                });
+            } else if (placement instanceof RandomSpreadStructurePlacement spread) {
+                var allowed = biomePrefilter ? allowedBiomes(matched) : null;
+                window.forEachSpread(spread, level.getSeed(), candidate -> {
+                    if (!spread.isStructureChunk(state, candidate.x, candidate.z)) return;
+                    var locate = spread.getLocatePos(candidate);
+                    var sample = sampleCandidateBiome(locate, source, random, allowed);
+                    if (biomePrefilter && sample == null) return;
+                    if (sample == null) sample = sampleBiomeAt(locate, source, random, 64);
+                    result.add(new StructureInfo(locate, chooseStructure(matched, sample, label)));
+                });
             }
         }
         return result;
     }
 
-    private static void addAvoidanceCandidate(ChunkGeneratorStructureState state,
-                                                Holder<StructureSet> structureSet,
-                                                StructurePlacement placement,
-                                                ChunkPos candidate,
-                                                int minChunkX,
-                                                int minChunkZ,
-                                                int maxChunkX,
-                                                int maxChunkZ,
-                                                List<AvoidanceStructureCandidate> result) {
-        if (candidate.x < minChunkX || candidate.x > maxChunkX
-                || candidate.z < minChunkZ || candidate.z > maxChunkZ) return;
-        if (!placement.isStructureChunk(state, candidate.x, candidate.z)) return;
-        result.add(new AvoidanceStructureCandidate(candidate, structureSet));
+    private static String chooseStructure(List<Holder<Structure>> matched, Holder<Biome> sample, String fallback) {
+        for (var structure : matched) {
+            if (structure.value().biomes().contains(sample)) return structureId(structure, fallback);
+        }
+        return fallback;
     }
 
-    /** 定位偏移用于提示位置；跨区块时仍须到原来的起始区块解析 STRUCTURE_STARTS。 */
+    private static String structureId(Holder<Structure> structure, String fallback) {
+        return structure.unwrapKey().map(ResourceKey::location).map(ResourceLocation::toString).orElse(fallback);
+    }
+
+    /** 避让预测保留原结构集和真实起始区块，供后续原生结构选择使用。 */
+    public static List<AvoidanceStructureCandidate> predictAvoidanceStructuresInRect(ServerLevel level,
+            int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ) {
+        if (!isOverworldDimension(level)) return List.of();
+        var window = new ChunkWindow(minChunkX, minChunkZ, maxChunkX, maxChunkZ);
+        var state = level.getChunkSource().getGeneratorState();
+        List<AvoidanceStructureCandidate> result = new ArrayList<>();
+        for (var holder : state.possibleStructureSets()) {
+            if (!isSurfaceRoadRelevant(holder)) continue;
+            var placement = holder.value().placement();
+            Consumer<ChunkPos> collect = candidate -> {
+                if (placement.isStructureChunk(state, candidate.x, candidate.z)) {
+                    result.add(new AvoidanceStructureCandidate(candidate, holder));
+                }
+            };
+            if (placement instanceof ConcentricRingsStructurePlacement rings) {
+                window.forEachRing(state, rings, collect);
+            } else if (placement instanceof RandomSpreadStructurePlacement spread) {
+                window.forEachSpread(spread, state.getLevelSeed(), collect);
+            } else {
+                window.forEachChunk(collect);
+            }
+        }
+        return result;
+    }
+
+    /** 定位点可以跨区块，解析 STRUCTURE_STARTS 时仍使用原起始区块。 */
     public record AvoidanceStructureCandidate(ChunkPos startChunk, BlockPos pos, Holder<StructureSet> structureSet) {
         public AvoidanceStructureCandidate(ChunkPos startChunk, Holder<StructureSet> structureSet) {
             this(startChunk, structureSet.value().placement().getLocatePos(startChunk), structureSet);
         }
     }
 
-    /**
-     * 只读估算群系预筛会否拒绝预测起点。按同一放置采样约定取结构集允许群系的并集，无法判断时返回null。结果仅供计数。
-     */
+    /** 仅统计随机散布结构在 Y=64 处的群系预筛结果，无法判断时返回 null。 */
     public static Boolean biomeWouldReject(ServerLevel level, Holder<StructureSet> structureSet, ChunkPos chunk) {
         if (level == null || structureSet == null || chunk == null) return null;
         try {
-            StructurePlacement placement = structureSet.value().placement();
-            // 只有随机散布口径有「locate 位置」这回事；其它放置类型一律不判定。
-            if (!(placement instanceof RandomSpreadStructurePlacement)) return null;
-            Set<Holder<Biome>> allowed = new HashSet<>();
-            for (StructureSet.StructureSelectionEntry entry : structureSet.value().structures()) {
-                // HolderSet<Biome> 不是 Collection，必须逐个迭代（与 predictStructuresInRectUnchecked 一致）。
-                for (Holder<Biome> biome : entry.structure().value().biomes()) {
-                    allowed.add(biome);
-                }
-            }
+            var set = structureSet.value();
+            if (!(set.placement() instanceof RandomSpreadStructurePlacement placement)) return null;
+            var allowed = allowedBiomes(set);
             if (allowed.isEmpty()) return null;
-            BiomeSource biomeSource = level.getChunkSource().getGenerator().getBiomeSource();
-            RandomState randomState = level.getChunkSource().getGeneratorState().randomState();
-            BlockPos locatePos = placement.getLocatePos(chunk);
-            Holder<Biome> sample = biomeSource.getNoiseBiome(
-                    QuartPos.fromBlock(locatePos.getX()), QuartPos.fromBlock(64),
-                    QuartPos.fromBlock(locatePos.getZ()), randomState.sampler());
-            return !allowed.contains(sample);
+            var source = level.getChunkSource().getGenerator().getBiomeSource();
+            var random = level.getChunkSource().getGeneratorState().randomState();
+            return !allowed.contains(sampleBiomeAt(placement.getLocatePos(chunk), source, random, 64));
         } catch (Throwable unavailable) {
             return null;
         }
@@ -260,314 +239,48 @@ public final class StructurePredictor {
                 .map(key -> key.location().toString())
                 .orElse("")
                 .toLowerCase(Locale.ROOT);
-        return !id.contains("monster_room")
-                && !id.contains("nether_fossil");
-    }
-
-    private static List<StructureInfo> predictStructuresInRectUnchecked(ServerLevel level,
-            int minChunkX,
-            int minChunkZ,
-            int maxChunkX,
-            int maxChunkZ,
-            boolean biomePrefilter,
-            List<String> whitelist,
-            List<String> blacklist,
-            boolean scanGenericPlacements) {
-
-        ChunkGeneratorStructureState state = level.getChunkSource().getGeneratorState();
-        RandomState randomState = state.randomState();
-        BiomeSource biomeSource = level.getChunkSource().getGenerator().getBiomeSource();
-
-        Filters filters = Filters.of(whitelist, blacklist);
-
-        List<StructureInfo> result = new ArrayList<>();
-
-        List<Holder<StructureSet>> possibleSets = state.possibleStructureSets();
-        for (Holder<StructureSet> holder : possibleSets) {
-            StructureSet set = holder.value();
-            StructurePlacement placement = set.placement();
-
-            List<Holder<Structure>> matchedStructures = new ArrayList<>();
-            for (StructureSet.StructureSelectionEntry entry : set.structures()) {
-                Holder<Structure> structureHolder = entry.structure();
-                Optional<ResourceKey<Structure>> key = structureHolder.unwrapKey();
-                if (key.isEmpty())
-                    continue;
-                ResourceLocation id = key.get().location();
-                if (filters.matches(structureHolder, id)) {
-                    matchedStructures.add(structureHolder);
-                }
-            }
-
-            if (matchedStructures.isEmpty()) {
-                if (filters.hasWhitelist())
-                    continue;
-                for (StructureSet.StructureSelectionEntry entry : set.structures()) {
-                    Holder<Structure> structureHolder = entry.structure();
-                    Optional<ResourceKey<Structure>> key = structureHolder.unwrapKey();
-                    if (key.isEmpty())
-                        continue;
-                    ResourceLocation id = key.get().location();
-                    if (!filters.isBlacklisted(structureHolder, id)) {
-                        matchedStructures.add(structureHolder);
-                    }
-                }
-                if (matchedStructures.isEmpty())
-                    continue;
-            }
-
-            String labelId = matchedStructures.stream()
-                    .map(h -> h.unwrapKey().map(ResourceKey::location).map(ResourceLocation::toString)
-                            .orElse("structure"))
-                    .findFirst().orElse("structure");
-
-            if (placement instanceof ConcentricRingsStructurePlacement crsp) {
-                List<ChunkPos> ring = state.getRingPositionsFor(crsp);
-                if (ring == null || ring.isEmpty()) {
-                    continue;
-                }
-                for (ChunkPos cp : ring) {
-                    int x = cp.x;
-                    int z = cp.z;
-                    if (x < minChunkX || x > maxChunkX || z < minChunkZ || z > maxChunkZ)
-                        continue;
-                    if (!placement.isStructureChunk(state, x, z))
-                        continue;
-                    BlockPos locatePos = placement.getLocatePos(cp);
-                    result.add(new StructureInfo(locatePos, labelId));
-                }
-                continue;
-            }
-
-            Set<Holder<Biome>> allowedBiomes = null;
-            if (biomePrefilter) {
-                allowedBiomes = new HashSet<>();
-                for (Holder<Structure> h : matchedStructures) {
-                    for (Holder<Biome> b : h.value().biomes()) {
-                        allowedBiomes.add(b);
-                    }
-                }
-            }
-
-            if (!(placement instanceof RandomSpreadStructurePlacement rssp)) {
-                if (!scanGenericPlacements) continue;
-                for (int x = minChunkX; x <= maxChunkX; x++) {
-                    for (int z = minChunkZ; z <= maxChunkZ; z++) {
-                        if (!placement.isStructureChunk(state, x, z)) continue;
-                        BlockPos locatePos = placement.getLocatePos(new ChunkPos(x, z));
-                        String chosenId = labelId;
-                        Holder<Biome> sample = sampleCandidateBiome(
-                                locatePos, biomeSource, randomState, allowedBiomes, biomePrefilter);
-                        if (biomePrefilter && sample == null) continue;
-                        if (sample == null) {
-                            sample = sampleBiomeAt(locatePos, biomeSource, randomState, 64);
-                        }
-                        if (biomePrefilter && allowedBiomes != null && !allowedBiomes.contains(sample)) continue;
-                        for (Holder<Structure> h : matchedStructures) {
-                            if (h.value().biomes().contains(sample)) {
-                                chosenId = h.unwrapKey().map(ResourceKey::location).map(ResourceLocation::toString)
-                                        .orElse(labelId);
-                                break;
-                            }
-                        }
-                        result.add(new StructureInfo(locatePos, chosenId));
-                    }
-                }
-                continue;
-            }
-
-            int spacing = rssp.spacing();
-            int startI = Math.floorDiv(minChunkX, spacing);
-            int endI = Math.floorDiv(maxChunkX, spacing);
-            int startJ = Math.floorDiv(minChunkZ, spacing);
-            int endJ = Math.floorDiv(maxChunkZ, spacing);
-
-            for (int i = startI; i <= endI; i++) {
-                for (int j = startJ; j <= endJ; j++) {
-                    int baseX = i * spacing;
-                    int baseZ = j * spacing;
-                    ChunkPos candidate = rssp.getPotentialStructureChunk(level.getSeed(), baseX, baseZ);
-                    int x = candidate.x;
-                    int z = candidate.z;
-                    if (x < minChunkX || x > maxChunkX || z < minChunkZ || z > maxChunkZ)
-                        continue;
-                    if (!placement.isStructureChunk(state, x, z))
-                        continue;
-
-                    BlockPos locatePos = placement.getLocatePos(candidate);
-                    Holder<Biome> sample = sampleCandidateBiome(
-                            locatePos, biomeSource, randomState, allowedBiomes, biomePrefilter);
-                    if (biomePrefilter && sample == null)
-                        continue;
-                    if (sample == null) {
-                        sample = sampleBiomeAt(locatePos, biomeSource, randomState, 64);
-                    }
-
-                    String chosenId = labelId;
-                    for (Holder<Structure> h : matchedStructures) {
-                        if (h.value().biomes().contains(sample)) {
-                            chosenId = h.unwrapKey().map(ResourceKey::location).map(ResourceLocation::toString)
-                                    .orElse(labelId);
-                            break;
-                        }
-                    }
-                    result.add(new StructureInfo(locatePos, chosenId));
-                }
-            }
-        }
-
-        return result;
-    }
-
-    public static List<StructureInfo> predictOverworldStructuresAroundSpawn(ServerLevel level,
-            int radiusChunks,
-            boolean biomePrefilter,
-            List<String> whitelist,
-            List<String> blacklist) {
-        if (!isOverworld(level)) return List.of();
-        RegistryAccess access = level.registryAccess();
-        Registry<StructureSet> setRegistry = access.registryOrThrow(Registries.STRUCTURE_SET);
-
-        BlockPos spawn = level.getSharedSpawnPos();
-        int cx = spawn.getX() >> 4;
-        int cz = spawn.getZ() >> 4;
-        int minX = cx - radiusChunks;
-        int maxX = cx + radiusChunks;
-        int minZ = cz - radiusChunks;
-        int maxZ = cz + radiusChunks;
-
-        ChunkGeneratorStructureState state = level.getChunkSource().getGeneratorState();
-        RandomState randomState = state.randomState();
-        BiomeSource biomeSource = level.getChunkSource().getGenerator().getBiomeSource();
-
-        Filters filters = Filters.of(whitelist, blacklist);
-
-        List<StructureInfo> result = new ArrayList<>();
-
-        for (Holder.Reference<StructureSet> holder : setRegistry.holders().toList()) {
-            StructureSet set = holder.value();
-            StructurePlacement placement = set.placement();
-            if (!(placement instanceof RandomSpreadStructurePlacement rssp))
-                continue;
-
-            List<Holder<Structure>> matchedStructures = new ArrayList<>();
-            for (StructureSet.StructureSelectionEntry entry : set.structures()) {
-                Holder<Structure> structureHolder = entry.structure();
-                Optional<ResourceKey<Structure>> key = structureHolder.unwrapKey();
-                if (key.isEmpty())
-                    continue;
-                ResourceLocation id = key.get().location();
-                if (filters.matches(structureHolder, id)) {
-                    matchedStructures.add(structureHolder);
-                }
-            }
-
-            if (matchedStructures.isEmpty()) {
-                if (filters.hasWhitelist())
-                    continue;
-                for (StructureSet.StructureSelectionEntry entry : set.structures()) {
-                    Holder<Structure> structureHolder = entry.structure();
-                    Optional<ResourceKey<Structure>> key = structureHolder.unwrapKey();
-                    if (key.isEmpty())
-                        continue;
-                    ResourceLocation id = key.get().location();
-                    if (!filters.isBlacklisted(structureHolder, id)) {
-                        matchedStructures.add(structureHolder);
-                    }
-                }
-                if (matchedStructures.isEmpty())
-                    continue;
-            }
-
-            Set<Holder<Biome>> allowedBiomes = null;
-            if (biomePrefilter) {
-                allowedBiomes = new HashSet<>();
-                for (Holder<Structure> h : matchedStructures) {
-                    for (Holder<Biome> b : h.value().biomes()) {
-                        allowedBiomes.add(b);
-                    }
-                }
-            }
-
-            int spacing = rssp.spacing();
-            int startI = Math.floorDiv(minX, spacing);
-            int endI = Math.floorDiv(maxX, spacing);
-            int startJ = Math.floorDiv(minZ, spacing);
-            int endJ = Math.floorDiv(maxZ, spacing);
-
-            String labelId = matchedStructures.stream()
-                    .map(h -> h.unwrapKey().map(ResourceKey::location).map(ResourceLocation::toString)
-                            .orElse("structure"))
-                    .findFirst().orElse("structure");
-
-            for (int i = startI; i <= endI; i++) {
-                for (int j = startJ; j <= endJ; j++) {
-                    int baseX = i * spacing;
-                    int baseZ = j * spacing;
-                    ChunkPos candidate = rssp.getPotentialStructureChunk(level.getSeed(), baseX, baseZ);
-                    int x = candidate.x;
-                    int z = candidate.z;
-                    if (x < minX || x > maxX || z < minZ || z > maxZ)
-                        continue;
-                    if (!placement.isStructureChunk(state, x, z))
-                        continue;
-                    BlockPos locatePos = placement.getLocatePos(candidate);
-                    Holder<Biome> sample = sampleCandidateBiome(
-                            locatePos, biomeSource, randomState, allowedBiomes, biomePrefilter);
-                    if (biomePrefilter && sample == null)
-                        continue;
-                    if (sample == null) {
-                        sample = sampleBiomeAt(locatePos, biomeSource, randomState, 64);
-                    }
-                    String chosenId = labelId;
-                    for (Holder<Structure> h : matchedStructures) {
-                        if (h.value().biomes().contains(sample)) {
-                            chosenId = h.unwrapKey().map(ResourceKey::location).map(ResourceLocation::toString)
-                                    .orElse(labelId);
-                            break;
-                        }
-                    }
-                    result.add(new StructureInfo(locatePos, chosenId));
-                }
-            }
-        }
-
-        return result;
+        return !id.contains("monster_room") && !id.contains("nether_fossil");
     }
 
     private static boolean isOverworld(ServerLevel level) {
         return isOverworldDimension(level) && ConfigService.get().structurePredictionEnabled();
     }
 
-    private static Holder<Biome> sampleCandidateBiome(
-            BlockPos locatePos,
-            BiomeSource biomeSource,
-            RandomState randomState,
-            Set<Holder<Biome>> allowedBiomes,
-            boolean biomePrefilter) {
-        if (!biomePrefilter || allowedBiomes == null || allowedBiomes.isEmpty()) {
-            return sampleBiomeAt(locatePos, biomeSource, randomState, 64);
+    private static boolean isOverworldDimension(ServerLevel level) {
+        return level != null && Level.OVERWORLD.equals(level.dimension());
+    }
+
+    private static Set<Holder<Biome>> allowedBiomes(StructureSet set) {
+        Set<Holder<Biome>> allowed = new HashSet<>();
+        for (var entry : set.structures()) {
+            for (var biome : entry.structure().value().biomes()) allowed.add(biome);
         }
+        return allowed;
+    }
+
+    private static Set<Holder<Biome>> allowedBiomes(List<Holder<Structure>> structures) {
+        Set<Holder<Biome>> allowed = new HashSet<>();
+        for (var structure : structures) {
+            for (var biome : structure.value().biomes()) allowed.add(biome);
+        }
+        return allowed;
+    }
+
+    private static Holder<Biome> sampleCandidateBiome(BlockPos locatePos, BiomeSource source,
+            RandomState random, Set<Holder<Biome>> allowed) {
+        if (allowed == null || allowed.isEmpty()) return sampleBiomeAt(locatePos, source, random, 64);
         for (int height : BIOME_PREFILTER_SAMPLE_HEIGHTS) {
-            Holder<Biome> sample = sampleBiomeAt(locatePos, biomeSource, randomState, height);
-            if (allowedBiomes.contains(sample)) return sample;
+            var sample = sampleBiomeAt(locatePos, source, random, height);
+            if (allowed.contains(sample)) return sample;
         }
         return null;
     }
 
-    private static Holder<Biome> sampleBiomeAt(
-            BlockPos locatePos,
-            BiomeSource biomeSource,
-            RandomState randomState,
-            int height) {
+    private static Holder<Biome> sampleBiomeAt(BlockPos locatePos, BiomeSource source, RandomState random, int height) {
         int qx = QuartPos.fromBlock(locatePos.getX());
         int qy = QuartPos.fromBlock(height);
         int qz = QuartPos.fromBlock(locatePos.getZ());
-        return biomeSource.getNoiseBiome(qx, qy, qz, randomState.sampler());
-    }
-
-    private static boolean isOverworldDimension(ServerLevel level) {
-        return level != null && Level.OVERWORLD.equals(level.dimension());
+        return source.getNoiseBiome(qx, qy, qz, random.sampler());
     }
 
     private static final class Filters {
@@ -579,69 +292,47 @@ public final class StructurePredictor {
             this.blacklist = normalize(blacklist);
         }
 
-        static Filters of(List<String> whitelist, List<String> blacklist) {
-            return new Filters(whitelist, blacklist);
-        }
-
-        boolean hasWhitelist() {
-            return !whitelist.isEmpty();
-        }
-
-        boolean matches(Holder<Structure> holder, ResourceLocation id) {
-            boolean whiteOk = whitelist.isEmpty() || whitelist.stream().anyMatch(p -> matchesPattern(holder, id, p));
-            boolean blackHit = blacklist.stream().anyMatch(p -> matchesPattern(holder, id, p));
-            return whiteOk && !blackHit;
-        }
-
-        boolean isBlacklisted(Holder<Structure> holder, ResourceLocation id) {
-            return blacklist.stream().anyMatch(p -> matchesPattern(holder, id, p));
+        /** 空白名单允许所有已注册结构，黑名单始终优先。保留结构集内的原始选择顺序。 */
+        List<Holder<Structure>> select(StructureSet set) {
+            List<Holder<Structure>> matched = new ArrayList<>();
+            for (var entry : set.structures()) {
+                var holder = entry.structure();
+                var key = holder.unwrapKey();
+                if (key.isEmpty()) continue;
+                var id = key.get().location();
+                if (!whitelist.isEmpty() && whitelist.stream().noneMatch(p -> matchesPattern(holder, id, p))) continue;
+                if (blacklist.stream().noneMatch(p -> matchesPattern(holder, id, p))) matched.add(holder);
+            }
+            return matched;
         }
 
         private boolean matchesPattern(Holder<Structure> holder, ResourceLocation id, String pattern) {
-            if (pattern == null || pattern.isEmpty())
-                return false;
-            String p = pattern.trim().toLowerCase(Locale.ROOT);
+            if (pattern.startsWith("#")) {
+                var tagId = ResourceLocation.tryParse(pattern.substring(1));
+                return tagId != null && holder.is(TagKey.create(Registries.STRUCTURE, tagId));
+            }
             String idStr = id.toString().toLowerCase(Locale.ROOT);
-            if (p.startsWith("#")) {
-                String raw = p.substring(1);
-                ResourceLocation tagId = ResourceLocation.tryParse(raw);
-                if (tagId == null)
-                    return false;
-                TagKey<Structure> tag = TagKey.create(Registries.STRUCTURE, tagId);
-                return holder.is(tag);
+            if (pattern.endsWith("/*")) {
+                String base = pattern.substring(0, pattern.length() - 2);
+                return idStr.startsWith(base + "/") || idStr.startsWith(base + "_")
+                        || idStr.startsWith(base + "-") || idStr.startsWith(base + ".");
             }
-            if (p.endsWith("/*")) {
-                String base = p.substring(0, p.length() - 2);
-                if (idStr.startsWith(base + "/"))
-                    return true;
-                if (idStr.startsWith(base + "_"))
-                    return true;
-                if (idStr.startsWith(base + "-"))
-                    return true;
-                if (idStr.startsWith(base + "."))
-                    return true;
-                return false;
-            }
-            if (p.endsWith(":*")) {
-                String ns = p.substring(0, p.length() - 2);
+            if (pattern.endsWith(":*")) {
+                String ns = pattern.substring(0, pattern.length() - 2);
                 int idx = ns.indexOf(':');
-                if (idx > 0)
-                    ns = ns.substring(0, idx);
+                if (idx > 0) ns = ns.substring(0, idx);
                 return id.getNamespace().equalsIgnoreCase(ns);
             }
-            return idStr.equals(p);
+            return idStr.equals(pattern);
         }
 
         private static List<String> normalize(List<String> src) {
             List<String> out = new ArrayList<>();
-            if (src == null)
-                return out;
+            if (src == null) return out;
             for (String s : src) {
-                if (s == null)
-                    continue;
+                if (s == null) continue;
                 String v = s.trim().toLowerCase(Locale.ROOT);
-                if (!v.isEmpty())
-                    out.add(v);
+                if (!v.isEmpty()) out.add(v);
             }
             return out;
         }

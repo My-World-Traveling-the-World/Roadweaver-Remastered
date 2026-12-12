@@ -9,6 +9,7 @@ import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.profile.CostModel;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSolver;
@@ -366,6 +367,9 @@ final class TargetProfileRepair {
                 return Optional.empty();
             }
             // 局部坡限已经在上下界投影中逐站验证。统一坡限的优化器无法表示这份窗口。
+            if (!optimize && wholeStepPairs == null && tunnelStations == 0) {
+                return feasible.map(profile -> levelShortBumps(profile, slopes, lower, upper));
+            }
             if (wholeStepPairs != null || !optimize) return feasible;
             var problem = new ProfileDpSolver.Problem(lower, upper,
                     CostModel.fromTerrain(reference, lower, upper, CostModel.Settings.defaults(),
@@ -384,6 +388,36 @@ final class TargetProfileRepair {
                     terrain.length, tunnelStations, openRepairs, optimized.isPresent());
             // 投影已证明全部上下界与坡限；优化器未返回时采用已求出的可行剖面。
             return optimized.isPresent() ? optimized : feasible;
+        }
+
+        /** 只消掉短于一段正常坡长的单格峰谷。中心列总挖填量不增加，固定站和过水段保留原高。 */
+        private int[] levelShortBumps(int[] profile, ProfileSlopeLimits slopes, int[] lower, int[] upper) {
+            int run = GradeCap.riseStations(GradeCap.current());
+            int[] candidate = profile;
+            for (int start = 1; start + 1 < profile.length;) {
+                int end = start + 1;
+                while (end < profile.length && profile[end] == profile[start]) end++;
+                int target = profile[start - 1];
+                if (end < profile.length && end - start < run && target == profile[end]
+                        && Math.abs(target - profile[start]) == 1 && candidate[start - 1] == target
+                        && canLevel(profile, start, end, target, lower, upper)) {
+                    if (candidate == profile) candidate = profile.clone();
+                    Arrays.fill(candidate, start, end, target);
+                }
+                start = end;
+            }
+            // 除相邻高差外，改动还会影响从平台内起算的长坡窗口。
+            return candidate == profile || Arrays.equals(candidate, slopes.upperEnvelope(candidate)) ? candidate : profile;
+        }
+
+        private boolean canLevel(int[] profile, int start, int end, int target, int[] lower, int[] upper) {
+            long extra = 0;
+            for (int i = start; i < end; i++) {
+                if (target < lower[i] || target > upper[i] || constraints.covered(i)
+                        || options.gradeCrossing() != null && options.gradeCrossing()[i]) return false;
+                extra += Math.abs(target - terrain[i]) - Math.abs(profile[i] - terrain[i]);
+            }
+            return extra <= 0;
         }
     }
 

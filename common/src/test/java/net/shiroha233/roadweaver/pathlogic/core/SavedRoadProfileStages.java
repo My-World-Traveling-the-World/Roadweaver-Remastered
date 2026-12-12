@@ -26,6 +26,12 @@ public final class SavedRoadProfileStages {
         return AutomaticRouteLoops.shorten(path, width, level, ban);
     }
 
+    /** 自动道路复用正式的候选排序、重建和验收流程。 */
+    public static RoadData improve(Road owner, RoadData road, TerrainSamplingCache cache,
+            StreamsReflowingCompat.SamplingSession streams) {
+        return owner.improveAutomaticRoute(road, cache, streams);
+    }
+
     /** 正式首稿包含物理选洞、末次求坡和站位规范化，随后交还同一批跨度与高度。 */
     public static RoadData initial(Road owner, RoadData template, TerrainSamplingCache cache,
             PathTerrainField terrain, StreamsReflowingCompat.SamplingSession streams) {

@@ -27,10 +27,12 @@ import net.shiroha233.roadweaver.generation.DetailedRoadGenerationStats;
 import net.shiroha233.roadweaver.generation.InitialGenManager;
 import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver.PavementMode;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
+import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.junction.RuntimeRoadJunction;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
@@ -258,7 +260,7 @@ public final class Road {
             rd = RoadStructureFinalizer.finish(this, rd, cache, terrain, streams, buildIntent);
             if (rd == null) return null;
             long persistedFingerprint = 0L;
-            // 去抖只比较局部备选，失败会交回原路，旧版调坡同样可以使用。
+            // 局部拉直只比较备选，失败会交回原路，旧版调坡同样可以使用。
             if (automatic) rd = improveAutomaticRoute(rd, cache, streams);
             // 流体、结构和洞口修复可能改动首稿，最终返回与发布前再验完整路幅的三维争用。
             RoadData beforeFinalFootprint = rd;
@@ -480,10 +482,23 @@ public final class Road {
     }
 
     /** 只接受通过施工、涉水和结构复验的自动路线改良候选。 */
-    private RoadData improveAutomaticRoute(RoadData road, TerrainSamplingCache cache,
+    RoadData improveAutomaticRoute(RoadData road, TerrainSamplingCache cache,
                                           StreamsReflowingCompat.SamplingSession streams) {
-        return RoadRouteQualityImprover.improve(road,
-                candidate -> RoadPathCalculator.rebuildRoadDataFromProfile(road, candidate, level, cache, connection),
+        var ban = genConfig.pathfinding().corridorBan();
+        var limits = SurfaceGradeLimits.capture(RouteProfileTendency.effectiveMode(connection));
+        return RoadRouteQualityImprover.improve(road, shortcut -> {
+                    var sampler = cache.getAccurateSampler(level);
+                    var samples = sampler.samplePositions(shortcut);
+                    for (var pos : shortcut) {
+                        var sample = samples.get(AccurateHeightSample.key(pos.getX(), pos.getZ()));
+                        if (sample == null) return false;
+                        int cut = sampler.surfaceHeight(sample) - pos.getY();
+                        if (cut > limits.plainCut() || -cut > limits.plainFill()) return false;
+                    }
+                    return true;
+                },
+                candidate -> ban != null && ban.intersectsPath(candidate) ? null
+                        : RoadPathCalculator.rebuildRoadDataFromProfile(road, candidate, level, cache, connection),
                 candidate -> {
                     if (!RoadDataValidator.validateForPublication(candidate).valid()
                             || !RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)) return false;

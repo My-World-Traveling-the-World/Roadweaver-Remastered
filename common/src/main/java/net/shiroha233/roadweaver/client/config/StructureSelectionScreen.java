@@ -112,159 +112,106 @@ public class StructureSelectionScreen extends Screen {
         modWidget.clearEntries();
         listWidget.clearEntries();
 
-        StructureDiscoveryService.DiscoveryResult result = StructureDiscoveryService.getResult();
-        if (result == null) {
-            modWidget.doAddEntry(new ModPickerListWidget.ModEntry(
-                    modWidget, "", Component.translatable("config.roadweaver.structure_selection.no_data"),
-                    0, 0, false, false, false, m -> {}, m -> {}
-            ));
-            listWidget.doAddEntry(new StructureListWidget.MessageEntry(
-                    listWidget,
-                    Component.translatable("config.roadweaver.structure_selection.no_data")
-            ));
+        var result = StructureDiscoveryService.getResult();
+        List<ModGroup> visible = result == null ? List.of() : visibleGroups(result);
+        if (visible.isEmpty()) {
+            var noData = Component.translatable("config.roadweaver.structure_selection.no_data");
+            modWidget.doAddEntry(new ModPickerListWidget.ModEntry(modWidget, "", noData,
+                    0, 0, false, false, false, ignored -> {}, ignored -> {}));
+            listWidget.doAddEntry(new StructureListWidget.MessageEntry(listWidget, noData));
             return;
         }
 
-        StructureSelectionConfig config = StructureSelectionConfig.get();
-        Set<String> modIds = new HashSet<>();
-        for (StructureTagEntry tag : result.tags()) {
-            modIds.add(tag.namespace());
-        }
-        for (StructureEntry structure : result.allStructures()) {
-            modIds.add(structure.namespace());
-        }
-
-        Map<String, List<StructureTagEntry>> tagsByMod = new HashMap<>();
-        for (StructureTagEntry tag : result.tags()) {
-            tagsByMod.computeIfAbsent(tag.namespace(), k -> new ArrayList<>()).add(tag);
-        }
-        for (List<StructureTagEntry> list : tagsByMod.values()) {
-            list.sort(Comparator.comparing(t -> ChineseRoadWeaverNames.tagDisplayName(t).toLowerCase(Locale.ROOT)));
-        }
-
-        List<String> sortedModIds = new ArrayList<>(modIds);
-        sortedModIds.sort((a, b) -> {
-            if (Objects.equals(a, b)) return 0;
-            if ("minecraft".equals(a)) return -1;
-            if ("minecraft".equals(b)) return 1;
-            if ("roadweaver".equals(a)) return -1;
-            if ("roadweaver".equals(b)) return 1;
-            String na = getModDisplayName(a).toLowerCase(Locale.ROOT);
-            String nb = getModDisplayName(b).toLowerCase(Locale.ROOT);
-            int cmp = na.compareTo(nb);
-            if (cmp != 0) return cmp;
-            return a.compareTo(b);
-        });
-
-        boolean hasSearch = !searchFilter.isEmpty();
-        List<String> visibleModIds = new ArrayList<>();
-        Map<String, List<String>> structuresByMod = new HashMap<>();
-        for (StructureEntry structure : result.allStructures()) {
-            structuresByMod.computeIfAbsent(structure.namespace(), k -> new ArrayList<>())
-                    .add(structure.id().toString());
-        }
-
-        for (String modId : sortedModIds) {
-            boolean modMatchesFilter = !hasSearch || matchesFilter(getModDisplayName(modId)) || matchesFilter(modId);
-            boolean contentMatchesFilter = !hasSearch;
-            if (hasSearch && !modMatchesFilter) {
-                for (StructureEntry structure : result.allStructures()) {
-                    if (modId.equals(structure.namespace())
-                            && (matchesFilter(structure.displayName()) || matchesFilter(structure.id().toString()))) {
-                        contentMatchesFilter = true;
-                        break;
-                    }
-                }
-            }
-            if (hasSearch && !contentMatchesFilter) {
-                for (StructureTagEntry tag : tagsByMod.getOrDefault(modId, Collections.emptyList())) {
-                    if (matchesFilter(ChineseRoadWeaverNames.tagDisplayName(tag)) || matchesFilter(tag.tagId().toString())) {
-                        contentMatchesFilter = true;
-                        break;
-                    }
-                }
-            }
-            if (contentMatchesFilter || modMatchesFilter) {
-                visibleModIds.add(modId);
-            }
-        }
-
-        if (visibleModIds.isEmpty()) {
-            modWidget.doAddEntry(new ModPickerListWidget.ModEntry(
-                    modWidget, "", Component.translatable("config.roadweaver.structure_selection.no_data"),
-                    0, 0, false, false, false, m -> {}, m -> {}
-            ));
-            listWidget.doAddEntry(new StructureListWidget.MessageEntry(
-                    listWidget, Component.translatable("config.roadweaver.structure_selection.no_data")));
-            return;
-        }
-
-        if (selectedModId == null || !visibleModIds.contains(selectedModId)) {
-            selectedModId = visibleModIds.get(0);
-        }
-
-        for (String modId : visibleModIds) {
-            List<String> structuresInMod = structuresByMod.getOrDefault(modId, Collections.emptyList());
-            int enabledCount = 0;
-            for (String id : structuresInMod) {
-                if (config.isStructureEnabled(id)) enabledCount++;
-            }
-            boolean modAllEnabled = !structuresInMod.isEmpty() && enabledCount == structuresInMod.size();
-            boolean modPartialEnabled = enabledCount > 0 && enabledCount < structuresInMod.size();
-            modWidget.doAddEntry(new ModPickerListWidget.ModEntry(
-                    modWidget, modId,
-                    Component.literal(getModDisplayName(modId)),
-                    enabledCount, structuresInMod.size(), modAllEnabled, modPartialEnabled,
-                    modId.equals(selectedModId), this::onModSelected,
-                    m -> onModSelectAll(m, structuresByMod.getOrDefault(m, Collections.emptyList()))
-            ));
-        }
-
-        rebuildSelectedModDetails(result, tagsByMod, config);
+        var selected = visible.stream().filter(group -> group.id().equals(selectedModId))
+                .findFirst().orElse(visible.getFirst());
+        selectedModId = selected.id();
+        var config = StructureSelectionConfig.get();
+        for (var group : visible) addModEntry(group, config);
+        rebuildSelectedModDetails(selected, config);
     }
 
-    private void rebuildSelectedModDetails(StructureDiscoveryService.DiscoveryResult result,
-                                           Map<String, List<StructureTagEntry>> tagsByMod,
-                                           StructureSelectionConfig config) {
-        listWidget.clearEntries();
-        if (selectedModId == null) return;
+    /** 标签可包含其他模组的结构。标签归属和模组全选范围分别按各自的命名空间统计。 */
+    private record ModGroup(String id, String name, List<StructureTagEntry> tags, List<StructureEntry> structures) {
+        private int priority() {
+            return switch (id) {
+                case "minecraft" -> 0;
+                case "roadweaver" -> 1;
+                default -> 2;
+            };
+        }
+    }
 
-        String modId = selectedModId;
-        boolean modMatchesFilter = searchFilter.isEmpty()
-                || matchesFilter(getModDisplayName(modId)) || matchesFilter(modId);
+    private ModGroup newGroup(String modId) {
+        return new ModGroup(modId, getModDisplayName(modId), new ArrayList<>(), new ArrayList<>());
+    }
+
+    private List<ModGroup> visibleGroups(StructureDiscoveryService.DiscoveryResult result) {
+        Map<String, ModGroup> groups = new HashMap<>();
+        for (var tag : result.tags()) {
+            groups.computeIfAbsent(tag.namespace(), this::newGroup).tags().add(tag);
+        }
+        for (var structure : result.allStructures()) {
+            groups.computeIfAbsent(structure.namespace(), this::newGroup).structures().add(structure);
+        }
+        return groups.values().stream()
+                .filter(group -> matchesMod(group) || group.structures().stream().anyMatch(this::matchesStructure)
+                        || group.tags().stream().anyMatch(this::matchesTag))
+                .sorted(Comparator.comparingInt(ModGroup::priority)
+                        .thenComparing(group -> group.name().toLowerCase(Locale.ROOT)).thenComparing(ModGroup::id))
+                .toList();
+    }
+
+    private boolean matchesMod(ModGroup group) {
+        return matchesFilter(group.name()) || matchesFilter(group.id());
+    }
+
+    private boolean matchesStructure(StructureEntry structure) {
+        return matchesFilter(structure.displayName()) || matchesFilter(structure.id().toString());
+    }
+
+    private boolean matchesTag(StructureTagEntry tag) {
+        return matchesFilter(ChineseRoadWeaverNames.tagDisplayName(tag)) || matchesFilter(tag.tagId().toString());
+    }
+
+    private void addModEntry(ModGroup group, StructureSelectionConfig config) {
+        var ids = group.structures().stream().map(structure -> structure.id().toString()).toList();
+        int enabled = enabledCount(ids, config);
+        modWidget.doAddEntry(new ModPickerListWidget.ModEntry(
+                modWidget, group.id(), Component.literal(group.name()), enabled, ids.size(),
+                !ids.isEmpty() && enabled == ids.size(), enabled > 0 && enabled < ids.size(),
+                group.id().equals(selectedModId), this::onModSelected, ignored -> toggleStructures(ids)));
+    }
+
+    private void rebuildSelectedModDetails(ModGroup group, StructureSelectionConfig config) {
+        boolean modMatchesFilter = matchesMod(group);
         Set<String> addedStructures = new HashSet<>();
         List<StructureListWidget.Entry> entries = new ArrayList<>();
-        List<StructureTagEntry> modTags = tagsByMod.getOrDefault(modId, Collections.emptyList());
+        group.tags().sort(Comparator.comparing(tag -> ChineseRoadWeaverNames.tagDisplayName(tag).toLowerCase(Locale.ROOT)));
 
-        for (StructureTagEntry tag : modTags) {
+        for (StructureTagEntry tag : group.tags()) {
             List<StructureEntry> visibleStructures = tag.structures();
             if (visibleStructures.isEmpty()) continue;
-            boolean tagMatchesFilter = matchesFilter(ChineseRoadWeaverNames.tagDisplayName(tag)) || matchesFilter(tag.tagId().toString());
-            List<StructureEntry> matchingStructures = visibleStructures.stream()
-                    .filter(s -> matchesFilter(s.displayName()) || matchesFilter(s.id().toString()))
-                    .toList();
-            if (!searchFilter.isEmpty() && !modMatchesFilter && !tagMatchesFilter && matchingStructures.isEmpty()) {
-                continue;
-            }
+            // 匹配模组或标签名时展示全部子项，匹配单个结构时仅展开命中的路径。
+            var matchingStructures = modMatchesFilter || matchesTag(tag) ? visibleStructures
+                    : visibleStructures.stream().filter(this::matchesStructure).toList();
+            if (matchingStructures.isEmpty()) continue;
 
             boolean isTagEnabled = config.isTagEnabled(tag.tagId().toString());
-            boolean isExpanded = searchFilter.isEmpty() ? expandedTags.contains(tag.tagId().toString()) : true;
+            boolean isExpanded = !searchFilter.isEmpty() || expandedTags.contains(tag.tagId().toString());
             int tagSelectedCount = 0;
             for (StructureEntry structure : visibleStructures) {
                 if (config.isStructureEnabled(structure.id().toString())) tagSelectedCount++;
             }
-            boolean tagAllEnabled = !visibleStructures.isEmpty()
-                    && (isTagEnabled || tagSelectedCount == visibleStructures.size());
+            // 标签开关可与单项排除并存，计数按实际启用的结构计算。
+            boolean tagAllEnabled = isTagEnabled || tagSelectedCount == visibleStructures.size();
             boolean tagPartialEnabled = !tagAllEnabled && tagSelectedCount > 0;
             entries.add(new StructureListWidget.TagEntry(
                     listWidget, tag, tagAllEnabled, tagPartialEnabled, tagSelectedCount,
                     visibleStructures.size(), isExpanded, this::onTagToggle, this::onTagExpandToggle));
 
             if (isExpanded) {
-                List<StructureEntry> baseList = (!searchFilter.isEmpty() && !modMatchesFilter && !tagMatchesFilter)
-                        ? matchingStructures : new ArrayList<>(visibleStructures);
-                addPathNodeEntries(entries, StructurePathNode.buildTree(baseList, tag.namespace()), config, BASE_INDENT_TAG,
-                        !modMatchesFilter && !tagMatchesFilter);
+                addPathNodeEntries(entries, StructurePathNode.buildTree(matchingStructures, tag.namespace()), config,
+                        BASE_INDENT_TAG);
             }
             for (StructureEntry structure : visibleStructures) {
                 addedStructures.add(structure.id().toString());
@@ -272,51 +219,43 @@ public class StructureSelectionScreen extends Screen {
         }
 
         List<StructureEntry> orphanStructures = new ArrayList<>();
-        for (StructureEntry structure : result.allStructures()) {
-            if (!modId.equals(structure.namespace()) || addedStructures.contains(structure.id().toString())) continue;
-            if (!searchFilter.isEmpty() && !modMatchesFilter
-                    && !matchesFilter(structure.displayName()) && !matchesFilter(structure.id().toString())) continue;
+        for (StructureEntry structure : group.structures()) {
+            if (addedStructures.contains(structure.id().toString())) continue;
+            if (!modMatchesFilter && !matchesStructure(structure)) continue;
             orphanStructures.add(structure);
         }
         if (!orphanStructures.isEmpty()) {
             entries.add(new StructureListWidget.HeaderEntry(
                     listWidget, Component.translatable("config.roadweaver.structure_selection.other_structures")));
-            addPathNodeEntries(entries, StructurePathNode.buildTree(orphanStructures, modId), config, BASE_INDENT_ORPHAN, !modMatchesFilter);
+            addPathNodeEntries(entries, StructurePathNode.buildTree(orphanStructures, group.id()), config, BASE_INDENT_ORPHAN);
         }
 
         listWidget.doAddEntry(new StructureListWidget.HeaderEntry(
-                listWidget, Component.literal(getModDisplayName(modId) + " [" + modId + "]")));
+                listWidget, Component.literal(group.name() + " [" + group.id() + "]")));
         for (StructureListWidget.Entry entry : entries) {
             listWidget.doAddEntry(entry);
         }
     }
 
-    private void onModSelectAll(String modId, List<String> structures) {
-        StructureSelectionConfig config = StructureSelectionConfig.get();
-        boolean allEnabled = true;
-        for (String id : structures) {
-            if (!config.isStructureEnabled(id)) {
-                allEnabled = false;
-                break;
-            }
+    private static int enabledCount(Collection<String> ids, StructureSelectionConfig config) {
+        int count = 0;
+        for (String id : ids) {
+            if (config.isStructureEnabled(id)) count++;
         }
+        return count;
+    }
 
-        if (allEnabled) {
-            for (String id : structures) {
-                config.disableStructure(id);
-            }
-        } else {
-            for (String id : structures) {
-                config.enableStructure(id);
-            }
-        }
+    private void toggleStructures(Collection<String> ids) {
+        var config = StructureSelectionConfig.get();
+        if (ids.stream().allMatch(config::isStructureEnabled)) ids.forEach(config::disableStructure);
+        else ids.forEach(config::enableStructure);
         rebuildList();
     }
 
     private void addPathNodeEntries(List<StructureListWidget.Entry> entries,
                                     StructurePathNode node,
                                     StructureSelectionConfig config,
-                                    int baseIndent, boolean filterStructures) {
+                                    int baseIndent) {
         boolean hasSearch = !searchFilter.isEmpty();
 
         for (StructurePathNode child : node.children()) {
@@ -324,34 +263,21 @@ public class StructureSelectionScreen extends Screen {
                 boolean isExpanded = hasSearch || expandedPaths.contains(child.fullPath());
 
                 Set<String> allIds = child.getAllStructureIds();
-                int enabledCount = 0;
-                for (String id : allIds) {
-                    if (config.isStructureEnabled(id)) {
-                        enabledCount++;
-                    }
-                }
+                int enabledCount = enabledCount(allIds, config);
                 boolean allEnabled = enabledCount == allIds.size() && !allIds.isEmpty();
                 boolean partialEnabled = enabledCount > 0 && enabledCount < allIds.size();
 
                 entries.add(new StructureListWidget.PathFolderEntry(
                         listWidget, child, isExpanded, allEnabled, partialEnabled,
-                        baseIndent, this::onPathExpandToggle, this::onPathSelectAllToggle
+                        baseIndent, this::onPathExpandToggle, folder -> toggleStructures(folder.getAllStructureIds())
                 ));
 
-                if (isExpanded) {
-                    addPathNodeEntries(entries, child, config, baseIndent, filterStructures);
-                }
-            } else {
-                addPathNodeEntries(entries, child, config, baseIndent, filterStructures);
+                if (!isExpanded) continue;
             }
+            addPathNodeEntries(entries, child, config, baseIndent);
         }
 
         for (StructureEntry structure : node.structures()) {
-            if (hasSearch && filterStructures && !matchesFilter(structure.displayName())
-                    && !matchesFilter(structure.id().toString())) {
-                continue;
-            }
-
             boolean isEnabled = config.isStructureEnabled(structure.id().toString());
             entries.add(new StructureListWidget.PathStructureEntry(
                     listWidget, structure, isEnabled, baseIndent, node.depth(),
@@ -366,30 +292,6 @@ public class StructureSelectionScreen extends Screen {
             expandedPaths.remove(path);
         } else {
             expandedPaths.add(path);
-        }
-        rebuildList();
-    }
-    
-    private void onPathSelectAllToggle(StructurePathNode pathNode) {
-        StructureSelectionConfig config = StructureSelectionConfig.get();
-        Set<String> allIds = pathNode.getAllStructureIds();
-        
-        boolean allEnabled = true;
-        for (String id : allIds) {
-            if (!config.isStructureEnabled(id)) {
-                allEnabled = false;
-                break;
-            }
-        }
-        
-        if (allEnabled) {
-            for (String id : allIds) {
-                config.disableStructure(id);
-            }
-        } else {
-            for (String id : allIds) {
-                config.enableStructure(id);
-            }
         }
         rebuildList();
     }

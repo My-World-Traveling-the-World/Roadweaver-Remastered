@@ -89,6 +89,38 @@ final class RoadRouteQualityImproverTest {
     }
 
     @Test
+    void longBendCanBypassAHighPointAndKeepAFlatApproach() {
+        var points = java.util.stream.IntStream.range(0, 121).mapToObj(i -> {
+            int x = Math.min(i, 30) + Math.max(0, Math.min(30, i - 45)) + Math.max(0, i - 90);
+            int z = Math.min(15, Math.max(0, Math.min(i - 30, 90 - i)));
+            return new BlockPos(x, i < 44 ? 64 : i < 54 ? 65 : i < 65 ? 66 : 65, z);
+        }).toList();
+        var original = rebuild(road(false), points);
+        var improved = RoadRouteQualityImprover.improve(original, shortcut -> true,
+                candidate -> rebuild(original, candidate), candidate -> true);
+        assertNotSame(original, improved);
+        assertEquals(65, improved.targetY().stream().mapToInt(Integer::intValue).max().orElseThrow());
+        assertEquals(64, improved.targetY().getFirst());
+        assertEquals(65, improved.targetY().getLast());
+        assertSame(original, RoadRouteQualityImprover.improve(original, ignored -> false,
+                ignored -> fail("地形超出施工范围时保留原路"), ignored -> true));
+    }
+
+    @Test
+    void shorteningCannotMoveTwoClimbsInsideOneGradeWindow() {
+        var original = road(false);
+        var flat = java.util.stream.IntStream.range(0, 17)
+                .mapToObj(i -> new BlockPos(i, 64, new int[]{0, 1, 0, -1}[i % 4])).toList();
+        var bend = rebuild(original, flat);
+        assertNotSame(bend, RoadRouteQualityImprover.improve(bend, path -> rebuild(bend, path), ignored -> true));
+        // 第3站和第12站各升一格。直接拉直第3至13站会把第二次升高提前到第8站。
+        var climbing = rebuild(original, flat.stream().map(pos -> pos.atY(
+                pos.getX() < 3 ? 64 : pos.getX() < 12 ? 65 : 66)).toList());
+        assertSame(climbing, RoadRouteQualityImprover.improve(climbing,
+                path -> fail("缩短坡长后接缝超限，不能用于重建"), ignored -> true));
+    }
+
+    @Test
     void climbingSwitchbacksKeepTheirRequiredLength() {
         var original = road(true);
         assertSame(original, RoadRouteQualityImprover.improve(original,

@@ -37,6 +37,27 @@ class ClientProfileRepairTest {
         else System.setProperty("roadweaver.profileSolver", previousProfileMode);
     }
 
+    @Test void ordinaryShortBumpsFlattenOnlyWhenTerrainAndFixedHeightsPermit() {
+        int[] ground = {78, 78, 78, 78, 78, 78, 78, 78, 78};
+        int[] seed = {78, 79, 79, 78, 78, 77, 77, 78, 78};
+        boolean[] crossing = new boolean[seed.length];
+        var centers = java.util.stream.IntStream.range(0, seed.length)
+                .mapToObj(i -> new BlockPos(i, seed[i], 0)).toList();
+        var options = new TargetProfileRepair.Options(null, null, false, null, crossing, null,
+                ignored -> new boolean[seed.length], centers, seed);
+        assertArrayEquals(ground, TargetProfileRepair.solveForRoad(ground, crossing, 5, 2, 1, 1,
+                ProfileDpSource.Constraints.none(), options).orElseThrow());
+        assertArrayEquals(seed, TargetProfileRepair.solveForRoad(seed, crossing, 5, 2, 1, 1,
+                ProfileDpSource.Constraints.none(), options).orElseThrow(), "贴地的短坡不增加挖填");
+        crossing[1] = true;
+        boolean[] pinned = new boolean[seed.length];
+        pinned[5] = true;
+        var fixed = new ProfileDpSource.Constraints(seed, null, 0, null, pinned);
+        // 短跨参与接坡保护，桥面掩码另由桥梁锁高逻辑消费。
+        assertArrayEquals(seed, TargetProfileRepair.solveForRoad(ground, new boolean[seed.length], 5, 2, 1, 1,
+                fixed, options).orElseThrow(), "过水与接入固定点都保留原高");
+    }
+
     @Test void finalSolverKeepsTheSearchedGradeOfAnAlreadySelectedClimbingTunnel() {
         // 地面在洞身上方还有余量。只按地表土方算会提前抬高洞内台阶。
         int[] planned = {64, 64, 64, 64, 65, 65, 66, 66, 67, 67, 68, 68, 68};
