@@ -210,8 +210,9 @@ public final class PathFinalizeOps {
 
             List<RoadSegmentPlacement> adjusted = applyVerticalRepair(segments, repaired);
             if (adjusted != null) {
+                if (adjusted == segments) return true;
                 segments = adjusted;
-                return true;
+                return applyConnectionStops();
             }
             segments = buildSegments(repaired, null, connection);
             return applyConnectionStops();
@@ -233,9 +234,10 @@ public final class PathFinalizeOps {
 
         private boolean applyConnectionStops() {
             if (connection == null || segments == null) return true;
-            segments = ObstacleJudge.stopAtEndpointBuilding(level, connection, segments);
-            if (segments == null) return false;
+            // 村界接入先收窄触楼的路肩，仍有实物占用的端点才需要整站后退。
             segments = ObstacleJudge.stopAtVillageBuilding(level, connection, segments);
+            if (segments == null) return false;
+            segments = ObstacleJudge.stopAtEndpointBuilding(level, connection, segments);
             return segments != null;
         }
 

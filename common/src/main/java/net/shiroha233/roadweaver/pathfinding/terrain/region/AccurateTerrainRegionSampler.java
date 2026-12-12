@@ -1,28 +1,28 @@
 /* 文件职责：批量构建规划区域的精确量化地形场，不依赖粗地形瓦片。 */
 package net.shiroha233.roadweaver.pathfinding.terrain.region;
 
-import net.minecraft.world.level.biome.Biome;
-import net.minecraft.server.level.ServerLevel;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BiomeTags;
+import net.minecraft.world.level.biome.Biome;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
-import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
-import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightGrid;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightGridRequest;
+import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingProgress;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateSamplingStats;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
+import net.shiroha233.roadweaver.runtime.progress.InitialGenerationStage;
+import net.shiroha233.roadweaver.runtime.progress.SamplingTelemetry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.Objects;
 import java.util.Optional;
-import net.minecraft.core.BlockPos;
-import java.util.ArrayList;
-import java.util.Map;
 
 /**
  * 区域级精确地形场构建器。
@@ -32,141 +32,91 @@ public final class AccurateTerrainRegionSampler {
 
     private AccurateTerrainRegionSampler() {}
 
-    @SuppressWarnings("unchecked")
-    public static AccurateTerrainRegion sample(ServerLevel level,
-                                               TerrainSamplingCache cache,
-                                               int minBlockX,
-                                               int minBlockZ,
-                                               int maxBlockX,
-                                               int maxBlockZ,
-                                               int step) {
-        return sampleInternal(level, cache, minBlockX, minBlockZ, maxBlockX, maxBlockZ, step,
-                false, AccurateSamplingProgress.NONE, true);
+    public static AccurateTerrainRegion sample(ServerLevel level, TerrainSamplingCache cache,
+            int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ, int step) {
+        var bounds = alignedBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ, step);
+        return sampleInternal(level, cache, bounds, false, AccurateSamplingProgress.NONE, true);
     }
 
-    public static AccurateTerrainRegion sampleAccelerated(ServerLevel level,
-                                                          TerrainSamplingCache cache,
-                                                          int minBlockX,
-                                                          int minBlockZ,
-                                                          int maxBlockX,
-                                                          int maxBlockZ,
-                                                          int step) {
-        return sampleInternal(level, cache, minBlockX, minBlockZ, maxBlockX, maxBlockZ, step,
-                true, AccurateSamplingProgress.NONE, true);
+    public static AccurateTerrainRegion sampleAccelerated(ServerLevel level, TerrainSamplingCache cache,
+            int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ, int step) {
+        var bounds = alignedBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ, step);
+        return sampleInternal(level, cache, bounds, true, AccurateSamplingProgress.NONE, true);
+    }
+
+    /** 兼容按矩形坐标传入采样窗口的调用方。 */
+    public static AccurateTerrainRegion sampleAcceleratedMasked(ServerLevel level, TerrainSamplingCache cache,
+            int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ, int step,
+            BlockPos center, int radius, BlockPos routeStart, BlockPos routeGoal) {
+        var bounds = alignedBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ, step);
+        return sampleAcceleratedMasked(level, cache, bounds, center, radius, routeStart, routeGoal);
     }
 
     /** 局部采样限定在冲突圆窗内，避免修一栋建筑扫描整条路。 */
-    public static AccurateTerrainRegion sampleAcceleratedMasked(ServerLevel level,
-                                                                TerrainSamplingCache cache,
-                                                                int minBlockX,
-                                                                int minBlockZ,
-                                                                int maxBlockX,
-                                                                int maxBlockZ,
-                                                                int step,
-                                                                BlockPos center,
-                                                                int radius,
-                                                                BlockPos routeStart,
-                                                                BlockPos routeGoal) {
-        Objects.requireNonNull(level, "level");
-        Objects.requireNonNull(cache, "cache");
-        AccurateRegionBounds bounds = checkedBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ, step);
+    public static AccurateTerrainRegion sampleAcceleratedMasked(ServerLevel level, TerrainSamplingCache cache,
+            AccurateRegionBounds bounds, BlockPos center, int radius, BlockPos routeStart, BlockPos routeGoal) {
+        checkRequest(level, cache, bounds);
         int safeRadius = Math.max(1, radius);
+        var positions = maskedPositions(bounds, center, safeRadius, routeStart, routeGoal);
+        var sampled = cache.getAccurateSampler(level).samplePositions(positions);
+        var columns = new RegionColumns(level, cache, Math.toIntExact(bounds.sampleCount()));
+        for (int index = 0; index < columns.heights.length; index++) {
+            int x = bounds.blockXAt(index % bounds.width());
+            int z = bounds.blockZAt(index / bounds.width());
+            var sample = sampled.get(AccurateHeightSample.key(x, z));
+            if (sample == null) {
+                // 圆外列保留海平面占位，跳过群系查询。可用范围由地形场的 contains 决定。
+                columns.heights[index] = (short) columns.seaLevel;
+                columns.oceanFloors[index] = (short) columns.seaLevel;
+                continue;
+            }
+            columns.set(index, x, z, sample.worldSurfaceWg(), sample.oceanFloorWg(), sample.motionBlockingNoLeaves());
+        }
+        LOGGER.info("【圆形局部精确采样完成】 RoadWeaver circular local exact sampling: center=({}, {}) radius={} step={} sampledColumns={} gridColumns={}",
+                center.getX(), center.getZ(), safeRadius, bounds.step(), positions.size(), columns.heights.length);
+        return columns.region(bounds, center, safeRadius, routeStart, routeGoal);
+    }
+
+    private static ArrayList<BlockPos> maskedPositions(AccurateRegionBounds bounds, BlockPos center,
+            int radius, BlockPos routeStart, BlockPos routeGoal) {
         ArrayList<BlockPos> positions = new ArrayList<>();
-        long radiusSquared = (long) safeRadius * safeRadius;
-        for (int z = bounds.minZ(); z <= bounds.maxZ(); z += bounds.step()) {
-            for (int x = bounds.minX(); x <= bounds.maxX(); x += bounds.step()) {
+        long radiusSquared = (long) radius * radius;
+        for (int row = 0; row < bounds.height(); row++) {
+            int z = bounds.blockZAt(row);
+            long dz = (long) z - center.getZ();
+            for (int column = 0; column < bounds.width(); column++) {
+                int x = bounds.blockXAt(column);
                 long dx = (long) x - center.getX();
-                long dz = (long) z - center.getZ();
                 if (dx * dx + dz * dz <= radiusSquared) positions.add(new BlockPos(x, 0, z));
             }
         }
+        // 拼接端点可能落在圆外或网格之间，仍按原坐标补采，供后续精确查询复用。
         if (routeStart != null) positions.add(new BlockPos(routeStart.getX(), 0, routeStart.getZ()));
         if (routeGoal != null) positions.add(new BlockPos(routeGoal.getX(), 0, routeGoal.getZ()));
-        AccurateHeightSampler sampler = cache.getAccurateSampler(level);
-        Map<Long, net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample> sampled =
-                sampler.samplePositions(positions);
-        int size = Math.toIntExact(bounds.sampleCount());
-        short[] heights = new short[size];
-        short[] oceanFloors = new short[size];
-        byte[] flags = new byte[size];
-        @SuppressWarnings("unchecked") Holder<Biome>[] biomes = (Holder<Biome>[]) new Holder<?>[size];
-        int seaLevel = level.getSeaLevel();
-        for (int index = 0; index < size; index++) {
-            int x = bounds.blockXAt(index % bounds.width());
-            int z = bounds.blockZAt(index / bounds.width());
-            var sample = sampled.get(net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample.key(x, z));
-            if (sample == null) {
-                heights[index] = (short) seaLevel;
-                oceanFloors[index] = (short) seaLevel;
-                // 矩形数组仅承载数据，圆域外保留默认值，由contains排除，避免额外地形与生物群系查询。
-
-                biomes[index] = null;
-                continue;
-            }
-            int worldSurface = sample.worldSurfaceWg();
-            int motionBlocking = sample.motionBlockingNoLeaves();
-            int oceanFloor = sample.oceanFloorWg();
-            int height = motionBlocking > seaLevel + 2 ? motionBlocking : worldSurface;
-            Holder<Biome> biome = cache.getBiome(level, x, z);
-            boolean waterBiome = biome.is(BiomeTags.IS_RIVER) || biome.is(BiomeTags.IS_OCEAN)
-                    || biome.is(BiomeTags.IS_DEEP_OCEAN);
-            boolean columnWater = SurfaceWaterClassifier.isWaterColumn(worldSurface, oceanFloor, waterBiome, seaLevel);
-            heights[index] = (short) height;
-            oceanFloors[index] = (short) oceanFloor;
-            flags[index] = AccurateTerrainRegion.flags(columnWater, waterBiome);
-            biomes[index] = biome;
-        }
-        LOGGER.info("【圆形局部精确采样完成】 " + "RoadWeaver circular local exact sampling: center=({}, {}) radius={} step={} sampledColumns={} gridColumns={}",
-                center.getX(), center.getZ(), safeRadius, bounds.step(), positions.size(), size);
-        return new AccurateTerrainRegion(bounds, seaLevel, heights, oceanFloors, flags, biomes,
-                center, safeRadius, routeStart, routeGoal);
+        return positions;
     }
 
-    public static AccurateTerrainRegion sampleForMap(ServerLevel level,
-                                                      TerrainSamplingCache cache,
-                                                      int minBlockX,
-                                                      int minBlockZ,
-                                                      int maxBlockX,
-                                                      int maxBlockZ,
-                                                      int step,
-                                                      boolean acceleratedOnly,
-                                                      AccurateSamplingProgress progress) {
-        return sampleInternal(level, cache, minBlockX, minBlockZ, maxBlockX, maxBlockZ, step,
-                acceleratedOnly, progress, false);
+    /** 地图进度只交给请求方，避免覆盖开局规划的精采计数。 */
+    public static AccurateTerrainRegion sampleForMap(ServerLevel level, TerrainSamplingCache cache,
+            int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ, int step,
+            boolean acceleratedOnly, AccurateSamplingProgress progress) {
+        var bounds = alignedBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ, step);
+        return sampleInternal(level, cache, bounds, acceleratedOnly, progress, false);
     }
 
-    public static Optional<AccurateTerrainRegion> restoreStored(ServerLevel level,
-                                                               TerrainSamplingCache cache,
-                                                               int minBlockX,
-                                                               int minBlockZ,
-                                                               int maxBlockX,
-                                                               int maxBlockZ,
-                                                               int step) {
-        Objects.requireNonNull(level, "level");
-        Objects.requireNonNull(cache, "cache");
-        AccurateRegionBounds bounds = checkedBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ, step);
-        AccurateHeightGridRequest request = new AccurateHeightGridRequest(
-                bounds.minX(), bounds.minZ(), bounds.width(), bounds.height(), bounds.step());
+    public static Optional<AccurateTerrainRegion> restoreStored(ServerLevel level, TerrainSamplingCache cache,
+            int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ, int step) {
+        var bounds = alignedBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ, step);
+        checkRequest(level, cache, bounds);
         return cache.getAccurateSampler(level)
-                .loadStoredGrid(request)
+                .loadStoredGrid(gridRequest(bounds))
                 .map(grid -> buildRegion(level, cache, bounds, grid));
     }
 
-    @SuppressWarnings("unchecked")
-    private static AccurateTerrainRegion sampleInternal(ServerLevel level,
-                                                        TerrainSamplingCache cache,
-                                                        int minBlockX,
-                                                        int minBlockZ,
-                                                        int maxBlockX,
-                                                        int maxBlockZ,
-                                                        int step,
-                                                        boolean acceleratedOnly,
-                                                        AccurateSamplingProgress progress,
-                                                        boolean publishInitialGenerationProgress) {
-        Objects.requireNonNull(level, "level");
-        Objects.requireNonNull(cache, "cache");
-
-        AccurateRegionBounds bounds = checkedBounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ, step);
+    private static AccurateTerrainRegion sampleInternal(ServerLevel level, TerrainSamplingCache cache,
+            AccurateRegionBounds bounds, boolean acceleratedOnly, AccurateSamplingProgress progress,
+            boolean publishInitialGenerationProgress) {
+        checkRequest(level, cache, bounds);
         long sampleCount = bounds.sampleCount();
 
         if (publishInitialGenerationProgress) {
@@ -175,25 +125,14 @@ public final class AccurateTerrainRegionSampler {
             SamplingTelemetry.setExactSamplingPlan(sampleCount, "sampling_accurate_region");
         }
 
-        AccurateHeightGridRequest gridRequest = new AccurateHeightGridRequest(
-                bounds.minX(), bounds.minZ(), bounds.width(), bounds.height(), bounds.step());
+        AccurateHeightGridRequest gridRequest = gridRequest(bounds);
 
         AccurateHeightSampler sampler = cache.getAccurateSampler(level);
-        AccurateSamplingProgress externalProgress = progress == null
-                ? AccurateSamplingProgress.NONE
-                : progress;
-        AccurateSamplingProgress progressSink = batch -> {
-            externalProgress.onBatch(batch);
-            if (publishInitialGenerationProgress) {
-                SamplingTelemetry.recordExactSampleBatch(
-                        batch.batchColumns(),
-                        batch.batchNanos() / 1_000_000L,
-                        sampler.backendName(),
-                        sampler.deviceName());
-            }
-        };
+        AccurateSamplingProgress progressSink = progress == null ? AccurateSamplingProgress.NONE : progress;
         if (publishInitialGenerationProgress) {
             SamplingTelemetry.setBackend(sampler.backendName(), sampler.deviceName(), "");
+            progressSink = batch -> SamplingTelemetry.recordExactSampleBatch(
+                    batch.batchColumns(), batch.batchNanos() / 1_000_000L, sampler.backendName(), sampler.deviceName());
         }
         AccurateSamplingStats.BackendSnapshot statsBefore = AccurateSamplingStats.backendSnapshot();
         long heightSamplingStartedAt = System.nanoTime();
@@ -230,40 +169,58 @@ public final class AccurateTerrainRegionSampler {
         return region;
     }
 
-    private static AccurateRegionBounds checkedBounds(int minBlockX,
-                                                      int minBlockZ,
-                                                      int maxBlockX,
-                                                      int maxBlockZ,
-                                                      int step) {
-        AccurateRegionBounds bounds = AccurateRegionBounds.aligned(
-                minBlockX, minBlockZ, maxBlockX, maxBlockZ,
+    private static AccurateHeightGridRequest gridRequest(AccurateRegionBounds bounds) {
+        return new AccurateHeightGridRequest(bounds.minX(), bounds.minZ(), bounds.width(), bounds.height(), bounds.step());
+    }
+
+    public static AccurateRegionBounds alignedBounds(int minBlockX, int minBlockZ, int maxBlockX, int maxBlockZ, int step) {
+        return AccurateRegionBounds.aligned(minBlockX, minBlockZ, maxBlockX, maxBlockZ,
                 Math.max(RoadConstants.PATH_GRID_STEP_MIN, step));
+    }
+
+    private static void checkRequest(ServerLevel level, TerrainSamplingCache cache, AccurateRegionBounds bounds) {
+        Objects.requireNonNull(level, "level");
+        Objects.requireNonNull(cache, "cache");
         long sampleCount = bounds.sampleCount();
         if (sampleCount > RoadConstants.ACCURATE_REGION_MAX_SAMPLES) {
             throw new AccurateRegionLimitExceededException(
                     sampleCount, RoadConstants.ACCURATE_REGION_MAX_SAMPLES);
         }
-        return bounds;
     }
 
-    @SuppressWarnings("unchecked")
-    private static AccurateTerrainRegion buildRegion(ServerLevel level,
-                                                     TerrainSamplingCache cache,
-                                                     AccurateRegionBounds bounds,
-                                                     AccurateHeightGrid sampledHeights) {
-        AccurateHeightGridRequest gridRequest = sampledHeights.request();
-        int size = gridRequest.sampleCount();
-        short[] heights = new short[size];
-        short[] oceanFloors = new short[size];
-        byte[] flags = new byte[size];
-        Holder<Biome>[] biomes = (Holder<Biome>[]) new Holder<?>[size];
-        int seaLevel = level.getSeaLevel();
-        for (int index = 0; index < size; index++) {
-            int blockX = gridRequest.blockX(index);
-            int blockZ = gridRequest.blockZ(index);
-            int worldSurface = sampledHeights.worldSurface()[index];
-            int motionBlocking = sampledHeights.motionBlocking()[index];
-            int oceanFloor = sampledHeights.oceanFloor()[index];
+    private static AccurateTerrainRegion buildRegion(ServerLevel level, TerrainSamplingCache cache,
+            AccurateRegionBounds bounds, AccurateHeightGrid grid) {
+        var request = grid.request();
+        var columns = new RegionColumns(level, cache, request.sampleCount());
+        for (int index = 0; index < columns.heights.length; index++) {
+            columns.set(index, request.blockX(index), request.blockZ(index),
+                    grid.worldSurface()[index], grid.oceanFloor()[index], grid.motionBlocking()[index]);
+        }
+        return columns.region(bounds, null, 0, null, null);
+    }
+
+    /** 整区、存档与局部圆窗共用一套列判定，每个网格只分配一组结果数组。 */
+    private static final class RegionColumns {
+        private final ServerLevel level;
+        private final TerrainSamplingCache cache;
+        private final int seaLevel;
+        private final short[] heights;
+        private final short[] oceanFloors;
+        private final byte[] flags;
+        private final Holder<Biome>[] biomes;
+
+        @SuppressWarnings("unchecked")
+        RegionColumns(ServerLevel level, TerrainSamplingCache cache, int size) {
+            this.level = level;
+            this.cache = cache;
+            seaLevel = level.getSeaLevel();
+            heights = new short[size];
+            oceanFloors = new short[size];
+            flags = new byte[size];
+            biomes = (Holder<Biome>[]) new Holder<?>[size];
+        }
+
+        void set(int index, int blockX, int blockZ, int worldSurface, int oceanFloor, int motionBlocking) {
             int height = motionBlocking > seaLevel + 2 ? motionBlocking : worldSurface;
             Holder<Biome> biome = cache.getBiome(level, blockX, blockZ);
             boolean waterBiome = biome.is(BiomeTags.IS_RIVER)
@@ -276,7 +233,12 @@ public final class AccurateTerrainRegionSampler {
             flags[index] = AccurateTerrainRegion.flags(columnWater, waterBiome);
             biomes[index] = biome;
         }
-        return new AccurateTerrainRegion(bounds, seaLevel, heights, oceanFloors, flags, biomes);
+
+        AccurateTerrainRegion region(AccurateRegionBounds bounds, BlockPos center, int radius,
+                BlockPos routeStart, BlockPos routeGoal) {
+            return new AccurateTerrainRegion(bounds, seaLevel, heights, oceanFloors, flags, biomes,
+                    center, radius, routeStart, routeGoal);
+        }
     }
 
     private static long deltaMillis(long after, long before) {

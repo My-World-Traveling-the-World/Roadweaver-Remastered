@@ -20,7 +20,6 @@ import net.shiroha233.roadweaver.planning.RoadPlanningService.LocalRouteSlice;
 import net.shiroha233.roadweaver.planning.RoadPlanningService.LocalSamplingWindow;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
-import net.shiroha233.roadweaver.planning.path.SharedEndpointPathReuse;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessions;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
@@ -317,13 +316,8 @@ public final class RouteRefinementOps {
                     null,
                     0,
                     pass);
-            RoadTerrainPlanningPort.Result result = RoadPlanningService.TERRAIN_PLANNING.plan(request);
-            ThreadPoolManager.requireCurrentEpoch(epoch);
-            result = PlanningBoundsOps.filterSuppressedPaths(level, result);
+            var result = PlanningBoundsOps.planRoadTerrainWithPreparedSnapshots(request, epoch, null);
             if (result == null || result.paths().isEmpty()) return result;
-            result = SharedEndpointPathReuse.reuseSharedEndpointTails(
-                    level, result, pathfinding.effectivePathGridStep());
-            PlannedPathCache.register(level, result.mode(), pathfinding, result.paths());
             RoadPlanningService.LOGGER.info("【初始精修批次规划结束】 " + "RoadWeaver initial refinement batch planned: step={} requested={} resolvedPaths={}",
                     pathfinding.effectivePathGridStep(), tasks.size(), result.paths().size());
             return result;

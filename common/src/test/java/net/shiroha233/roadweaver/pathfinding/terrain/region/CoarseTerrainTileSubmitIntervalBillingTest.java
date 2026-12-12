@@ -67,6 +67,26 @@ final class CoarseTerrainTileSubmitIntervalBillingTest {
     }
 
     @Test
+    void singleRoadRetryExpandsBothEndsOnceAtEveryGridStep() {
+        var id = net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld");
+        var line = new CoarseTerrainRegionSampler.Corridor(817, -27, -1149, -371);
+        var roads = java.util.List.of(line);
+        for (int step : new int[]{1, 2, 4, 8, 12}) {
+            var endpoints = CoarseRegionBounds.aligned(id, 817, -27, -1149, -371, step);
+            for (int radius : new int[]{128, 640}) {
+                // 旧入口先在规划层扩展两端。倒序、负坐标和非整步半径都要覆盖同一组瓦片。
+                var expanded = CoarseRegionBounds.aligned(id, -1149 - radius, -371 - radius,
+                        817 + radius, -27 + radius, step);
+                var expected = CoarseTerrainRegionSampler.roadDiskBounds(expanded, roads, radius);
+                var actual = CoarseTerrainRegionSampler.roadDiskBounds(endpoints, roads, radius);
+                assertEquals(expected, actual);
+                assertTrue(actual.contains(-1149 - radius, -371 - radius));
+                assertTrue(actual.contains(817 + radius, -27 + radius));
+            }
+        }
+    }
+
+    @Test
     void frontierLoadsOnlyNewTilesAndKeepsTheSharedFirstPassIntact() {
         var id = net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld");
         var original = CoarseTerrainTileKey.forBlock(id, 0, 0, 4, 8);

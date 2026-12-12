@@ -57,7 +57,8 @@ public final class CoarseTerrainRegionSampler {
                                              int maxBlockZ,
                                              int step,
                                              CoarseTerrainSamplingProgress progress) {
-        return sampleRoadDisks(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ, step, progress, List.of(), 0);
+        var bounds = alignedBounds(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ, step);
+        return sampleRoadDisks(level, bounds, progress, List.of(), 0);
     }
 
     public record Corridor(int fromX, int fromZ, int toX, int toZ) {}
@@ -69,32 +70,61 @@ public final class CoarseTerrainRegionSampler {
         return extra.isEmpty() ? null : missing.join(extra);
     }
 
+    public static CoarseRegionBounds alignedBounds(ServerLevel level, int minBlockX, int minBlockZ,
+            int maxBlockX, int maxBlockZ, int step) {
+        if (level == null) {
+            throw new IllegalArgumentException("level must not be null");
+        }
+        return CoarseRegionBounds.aligned(level.dimension().location(), minBlockX, minBlockZ, maxBlockX, maxBlockZ,
+                Math.max(RoadConstants.PATH_GRID_STEP_MIN, step));
+    }
+
+    /** 兼容按矩形坐标指定首轮采样范围的调用方。 */
     public static CoarseTerrainRegion sampleRoadDisks(ServerLevel level, int minBlockX, int minBlockZ,
             int maxBlockX, int maxBlockZ, int step, CoarseTerrainSamplingProgress progress,
             List<Corridor> corridors, int radius) {
-        if (level == null) {
-            throw new IllegalArgumentException("level must not be null");
+        var bounds = alignedBounds(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ, step);
+        return sampleRoadDisks(level, bounds, progress, corridors, radius);
+    }
+
+    /** 单条重试只需两端坐标，接坡外扩与直径圆由批量入口一并计算。 */
+    public static CoarseTerrainRegion sampleRoadDisk(ServerLevel level, Corridor corridor, int step, int radius) {
+        var bounds = alignedBounds(level, corridor.fromX(), corridor.fromZ(), corridor.toX(), corridor.toZ(), step);
+        return sampleRoadDisks(level, bounds, CoarseTerrainSamplingProgress.NONE, List.of(corridor), radius);
+    }
+
+    public static CoarseTerrainRegion sampleRoadDisks(ServerLevel level, CoarseRegionBounds requestBounds,
+            CoarseTerrainSamplingProgress progress, List<Corridor> corridors, int radius) {
+        if (!level.dimension().location().equals(requestBounds.dimensionId())) {
+            throw new IllegalArgumentException("coarse region dimension does not match level");
         }
         CoarseTerrainSamplingProgress progressSink = progress == null
                 ? CoarseTerrainSamplingProgress.NONE
                 : progress;
-        int safeStep = Math.max(RoadConstants.PATH_GRID_STEP_MIN, step);
-        var requestBounds = CoarseRegionBounds.aligned(
-                level.dimension().location(), minBlockX, minBlockZ, maxBlockX, maxBlockZ, safeStep);
         CoarseRegionBounds bounds = roadDiskBounds(requestBounds, corridors, radius);
         boolean initialGeneration = InitialGenManager.isActive()
                 || RuntimeLoadPolicy.isChunkyPreflightActive();
         int tileChunks = resolveTileSizeChunks(bounds.step(), initialGeneration);
-        List<CoarseTerrainTileKey> keys = corridors.isEmpty() ? collectTileKeys(bounds, initialGeneration)
+        List<CoarseTerrainTileKey> keys = corridors.isEmpty() ? collectTileKeys(bounds, tileChunks)
                 : roadDiskTileKeys(bounds, tileChunks, corridors, radius);
         if (keys.size() > RoadConstants.COARSE_REGION_MAX_TILES) {
             throw new IllegalArgumentException("coarse region tile count too large: " + keys.size());
         }
         // 稀疏视图的实际采样进度按瓦片记账，矩形只作为坐标边界。
         progressSink.onPlan(keys.size(), corridors.isEmpty() || keys.isEmpty() ? bounds.sampleCount()
-                : (long) keys.size() * expandedSamplesPerTile(keys.getFirst().tileSizeChunks(), bounds.step()));
+                : (long) keys.size() * expandedSamplesPerTile(tileChunks, bounds.step()));
         logRegionLoad(bounds, keys.size(), tileChunks, initialGeneration);
 
+        var tiles = loadRegionTiles(level, keys, progressSink, initialGeneration);
+        if (tiles.isEmpty()) {
+            throw new IllegalArgumentException("coarse region has no terrain tiles");
+        }
+        return new CoarseTerrainRegion(bounds, level.getSeaLevel(), tiles,
+                net.shiroha233.roadweaver.pathfinding.sampling.FastHeightSampler.verticalSampleStep(level));
+    }
+
+    private static Map<CoarseTerrainTileKey, CoarseTerrainTile> loadRegionTiles(ServerLevel level,
+            List<CoarseTerrainTileKey> keys, CoarseTerrainSamplingProgress progressSink, boolean initialGeneration) {
         CoarseTerrainTileCache.TimingSnapshot timingBefore = CoarseTerrainTileCache.timingSnapshot();
         CoarseTerrainTileSampler.TimingSnapshot samplerTimingBefore = CoarseTerrainTileSampler.timingSnapshot();
         long loadStartedAt = System.nanoTime();
@@ -111,12 +141,7 @@ public final class CoarseTerrainRegionSampler {
                 nanosToMillis(timing.saveNanos()), nanosToMillis(samplerTiming.heightBatchNanos()),
                 nanosToMillis(samplerTiming.biomeNanos()), nanosToMillis(samplerTiming.nearWaterNanos()),
                 nanosToMillis(loadNanos));
-        if (tiles.isEmpty()) {
-            throw new IllegalArgumentException("coarse region has no terrain tiles");
-        }
-        // 这里只传噪声单元宽度，不增加任何地形取样或修改瓦片文件。
-        return new CoarseTerrainRegion(bounds, level.getSeaLevel(), tiles,
-                net.shiroha233.roadweaver.pathfinding.sampling.FastHeightSampler.verticalSampleStep(level));
+        return tiles;
     }
 
     static List<CoarseTerrainTileKey> corridorTileKeys(CoarseRegionBounds bounds, int tileChunks,
@@ -247,10 +272,8 @@ public final class CoarseTerrainRegionSampler {
         return Math.max(0L, nanos) / 1_000_000L;
     }
 
-    private static List<CoarseTerrainTileKey> collectTileKeys(CoarseRegionBounds bounds,
-                                                               boolean initialGeneration) {
+    private static List<CoarseTerrainTileKey> collectTileKeys(CoarseRegionBounds bounds, int tileSizeChunks) {
         ArrayList<CoarseTerrainTileKey> keys = new ArrayList<>();
-        int tileSizeChunks = resolveTileSizeChunks(bounds.step(), initialGeneration);
         CoarseTerrainTileKey min = CoarseTerrainTileKey.forBlock(
                 bounds.dimensionId(), bounds.minX(), bounds.minZ(), bounds.step(), tileSizeChunks);
         CoarseTerrainTileKey max = CoarseTerrainTileKey.forBlock(

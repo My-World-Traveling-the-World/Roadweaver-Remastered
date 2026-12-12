@@ -195,9 +195,12 @@ final class AdaptivePlanningSession {
                 coreBounds[0], coreBounds[1], coreBounds[2], coreBounds[3], region.incoming());
         timing.terrainQueueNanos += System.nanoTime() - submittedAt;
         long[] terrainParts = new long[2];
-        var terrain = PlanningBoundsOps.planRoadTerrainWithPreparedSnapshots(level,
-                terrainBounds[0], terrainBounds[1], terrainBounds[2], terrainBounds[3],
-                region.incoming(), epoch, terrainParts, startupProgress);
+        var request = new RoadTerrainPlanningPort.Request(level,
+                new RoadTerrainPlanningPort.Bounds(terrainBounds[0], terrainBounds[1], terrainBounds[2], terrainBounds[3]),
+                region.incoming(), ConfigService.get().pathfindingCost(), null, 0,
+                startupProgress ? RoadTerrainPlanningPort.InitialSolvePass.CAPTURE
+                        : RoadTerrainPlanningPort.InitialSolvePass.NONE);
+        var terrain = PlanningBoundsOps.planRoadTerrainWithPreparedSnapshots(request, epoch, terrainParts);
         timing.terrainCoreNanos += terrainParts[0];
         timing.terrainTailNanos += terrainParts[1];
         return new TerrainPlannedRegionResult(region, terrain);

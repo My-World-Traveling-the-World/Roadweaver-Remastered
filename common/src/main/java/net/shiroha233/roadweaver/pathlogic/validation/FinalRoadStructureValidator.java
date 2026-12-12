@@ -235,14 +235,15 @@ public final class FinalRoadStructureValidator {
                 : ValidationResult.failure("protected-structure-intersection", collision.get());
     }
 
-    /** 验收与留缺口共用碰撞口径；连接自己的入口还是允许接入。 */
+    /** 端点归属允许普通路与既有村道平接。重建路幅后仍要复核路面上方的真实建筑。 */
     private static Collision findCollision(PlanningSnapshot snapshot, RoadConstructionVolumePlanner.ColumnVolume volume) {
         OwnedStructureBox owned = switch (volume.kind()) {
             case ROAD_FALLING_CAP, BRIDGE_FALLING_CAP -> snapshot.findFallingCapCollision(
                     volume.x(), volume.z(), volume.minY(), volume.maxY());
-            default -> snapshot.findCollision(volume.x(), volume.z(), volume.minY(), volume.maxY());
+            default -> snapshot.findConstructionCollision(volume.x(), volume.z(), volume.minY(),
+                    volume.maxY(), volume.villageMinY());
         };
-        if (owned == null || snapshot.endpointOwners().contains(owned.owner())) return null;
+        if (owned == null) return null;
         return new Collision(volume.segmentIndex(), volume.kind(), volume.representativePos(),
                 volume.minY(), volume.maxY(), owned.owner(), owned.box());
     }

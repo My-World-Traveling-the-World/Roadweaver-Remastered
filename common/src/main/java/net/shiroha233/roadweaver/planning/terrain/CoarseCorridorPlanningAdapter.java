@@ -57,8 +57,9 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         Bounds bounds = request.bounds();
         int step = request.pathfinding().effectivePathGridStep();
         long startedAt = System.nanoTime();
-        var terrain = CoarseTerrainRegionSampler.sampleRoadDisks(
-                request.level(), bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(), step,
+        var window = CoarseTerrainRegionSampler.alignedBounds(request.level(),
+                bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(), step);
+        var terrain = CoarseTerrainRegionSampler.sampleRoadDisks(request.level(), window,
                 InitialGenerationCoarseSamplingProgress.INSTANCE,
                 connections.stream().map(CoarseCorridorPlanningAdapter::corridor).toList(), FIRST_RADIUS);
         // 首稿、复核与共桥都消费同一份圆形粗地形，精修使用原请求配置。
@@ -268,10 +269,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
         var c = corridor(edge);
         int step = request.pathfinding().effectivePathGridStep();
         started = System.nanoTime();
-        var wide = CoarseTerrainRegionSampler.sampleRoadDisks(request.level(),
-                Math.min(c.fromX(), c.toX()) - RETRY_RADIUS, Math.min(c.fromZ(), c.toZ()) - RETRY_RADIUS,
-                Math.max(c.fromX(), c.toX()) + RETRY_RADIUS, Math.max(c.fromZ(), c.toZ()) + RETRY_RADIUS,
-                step, null, List.of(c), RETRY_RADIUS);
+        var wide = CoarseTerrainRegionSampler.sampleRoadDisk(request.level(), c, step, RETRY_RADIUS);
         var result = retryOnTerrain(request, cache, edge, first, checkpoint, wide,
                 missing.size(), Math.min(RETRY_RADIUS, 128 * wide.step()), "full_corridor", started);
         if (result != first) return result;
@@ -292,12 +290,7 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             if (Thread.currentThread().isInterrupted()) throw new CancellationException();
             step = nextFineStep(step);
             long started = System.nanoTime();
-            var fine = CoarseTerrainRegionSampler.sampleRoadDisks(request.level(),
-                    Math.min(c.fromX(), c.toX()) - FINE_RETRY_RADIUS,
-                    Math.min(c.fromZ(), c.toZ()) - FINE_RETRY_RADIUS,
-                    Math.max(c.fromX(), c.toX()) + FINE_RETRY_RADIUS,
-                    Math.max(c.fromZ(), c.toZ()) + FINE_RETRY_RADIUS,
-                    step, null, List.of(c), FINE_RETRY_RADIUS);
+            var fine = CoarseTerrainRegionSampler.sampleRoadDisk(request.level(), c, step, FINE_RETRY_RADIUS);
             var result = retryOnTerrain(request, cache, edge, first, checkpoint, fine,
                     frontierTiles, FINE_RETRY_RADIUS, "fine_grid_step_" + step, started);
             if (result != first) return result;

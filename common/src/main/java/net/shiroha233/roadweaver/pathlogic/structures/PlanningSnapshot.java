@@ -227,9 +227,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     /** 仅确认端点实物建筑的平面占用。 */
     boolean blocksEndpointBuildingFootprint(BlockPos pos) {
         if (pos == null) return false;
-        int minY = pos.getY() - CONSTRUCTION_BELOW;
-        int maxY = pos.getY() + CONSTRUCTION_ABOVE;
-        return findEndpointBuildingCollision(pos.getX(), pos.getZ(), minY, maxY, 0) != null;
+        return endpointObstacle(pos.getX(), pos.getZ(), pos.getY()) != null;
     }
 
     boolean blocksSegmentFootprint(RoadSegmentPlacement segment) {
@@ -254,10 +252,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         if (segment.positions() != null && !segment.positions().isEmpty()) {
             for (BlockPos footprint : segment.positions()) {
                 if (footprint == null) continue;
-                BlockPos constructionPos = center == null
-                        ? footprint
-                        : new BlockPos(footprint.getX(), center.getY(), footprint.getZ());
-                if (blocksEndpointBuildingFootprint(constructionPos)) return true;
+                int y = center == null ? footprint.getY() : center.getY();
+                if (endpointObstacle(footprint.getX(), footprint.getZ(), y) != null) return true;
             }
             return false;
         }
@@ -351,11 +347,26 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     }
 
     OwnedStructureBox findCollision(int x, int z, int minY, int maxY, int horizontalRadius) {
+        return findCollision(x, z, minY, maxY, horizontalRadius, false, minY);
+    }
+
+    /** 仅在定稿时复核端点村庄建筑。普通路接上已有路面，桥隧按完整工程体积查询。 */
+    public OwnedStructureBox findConstructionCollision(int x, int z, int minY, int maxY, int villageMinY) {
+        return findCollision(x, z, minY, maxY, 0, true, villageMinY);
+    }
+
+    private OwnedStructureBox findCollision(int x, int z, int minY, int maxY, int horizontalRadius,
+                                            boolean construction, int villageMinY) {
         if (boxesByChunk.isEmpty()) return null;
         List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return null;
         for (OwnedStructureBox owned : candidates) {
-            if (owned == null || ownsEndpoint(owned.owner())) continue;
+            if (owned == null) continue;
+            if (ownsEndpoint(owned.owner())) {
+                if (construction && villageMinY <= maxY && isVillageStructure(owned.owner().structureId())
+                        && owned.intersects(x, z, villageMinY, maxY, 0)) return owned;
+                continue;
+            }
             if (forcedVerticalOwners.contains(owned.owner())) {
                 // 强制竖向障碍阻挡与建筑盒相交的高度带；完全从基础下方通过的隧道仍按普通高度重叠判定。
 
@@ -393,15 +404,15 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         return null;
     }
 
-    OwnedStructureBox findEndpointBuildingCollision(int x, int z, int minY, int maxY,
-                                                             int horizontalRadius) {
+    private OwnedStructureBox endpointObstacle(int x, int z, int surfaceY) {
         if (boxesByChunk.isEmpty()) return null;
         List<OwnedStructureBox> candidates = boxesByChunk.get(ChunkPos.asLong(x >> 4, z >> 4));
         if (candidates == null || candidates.isEmpty()) return null;
         for (OwnedStructureBox owned : candidates) {
             // 包围盒不相交时，没必要触发真实模板占用的惰性解码。
             if (!ownsEndpoint(owned.owner())) continue;
-            if (intersectsPlanningBand(owned, x, z, minY, maxY, horizontalRadius)
+            int minY = isVillageStructure(owned.owner().structureId()) ? surfaceY + 1 : surfaceY - CONSTRUCTION_BELOW;
+            if (intersectsPlanningBand(owned, x, z, minY, surfaceY + CONSTRUCTION_ABOVE, 0)
                     && WorldgenAvoidance.isVerifiedBuilding(owned)) return owned;
         }
         return null;
@@ -491,10 +502,8 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                 || endpointOwners.isEmpty() || boxes.isEmpty()) return segments;
         BlockPos firstCenter = segments.getFirst().middlePos();
         BlockPos lastCenter = segments.getLast().middlePos();
-        List<OwnedStructureBox> firstVillage = endpointVillageBoxes(
-                closestEndpoint(connection, firstCenter, true));
-        List<OwnedStructureBox> lastVillage = endpointVillageBoxes(
-                closestEndpoint(connection, lastCenter, false));
+        List<OwnedStructureBox> firstVillage = approachVillage(connection, firstCenter, true);
+        List<OwnedStructureBox> lastVillage = approachVillage(connection, lastCenter, false);
 
         // 两端落在离开结构整体包围盒的首站，避免道路深入村庄中心形成穿山洞或大面积整地。
 
@@ -516,7 +525,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                     ? segments.size() - 1 : lastCollision.segmentIndex() - 1;
         }
 
-        if (first == 0 && last == segments.size() - 1) return segments;
+        if (first == 0 && last == segments.size() - 1) return trimVillageShoulders(segments);
         if (first < 0 || last >= segments.size() || last - first + 1 < 2) {
             LOGGER.warn("【村庄接近段裁切后无安全道路】 " + "RoadWeaver village building approach left no safe road connection={}->{} "
                             + "firstCollision={} lastCollision={}",
@@ -528,12 +537,48 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                         + "first={} last={} firstBuildingCollision={} lastBuildingCollision={}",
                 connection.from(), connection.to(), segments.size(), clipped.size(),
                 first, last, firstCollision, lastCollision);
-        return clipped;
+        return trimVillageShoulders(clipped);
+    }
+
+    /** 村界外的圆头和斜向路肩仍会伸入建筑。只收窄触楼列，中心受阻时交给端点裁站。 */
+    private List<RoadSegmentPlacement> trimVillageShoulders(List<RoadSegmentPlacement> segments) {
+        if (endpointOwners.stream().noneMatch(owner -> isVillageStructure(owner.structureId()))) return segments;
+        List<RoadSegmentPlacement> result = null;
+        for (int i = 0; i < segments.size(); i++) {
+            var station = segments.get(i);
+            var center = station.middlePos();
+            if (center == null || station.positions() == null || station.positions().size() < 2) continue;
+            if (!boxesByChunk.containsKey(ChunkPos.asLong(center))) continue;
+            if (!blocksEndpointBuildingSegmentFootprint(station) || blocksEndpointBuildingFootprint(center)) continue;
+            var kept = station.positions().stream().filter(column -> {
+                if (column == null) return true;
+                var hit = endpointObstacle(column.getX(), column.getZ(), center.getY());
+                return hit == null || !isVillageStructure(hit.owner().structureId());
+            }).toList();
+            if (kept.isEmpty() || kept.size() == station.positions().size()) continue;
+            if (result == null) result = new ArrayList<>(segments);
+            result.set(i, new RoadSegmentPlacement(center, kept, station.steepGrade(), station.openTunnelSide()));
+        }
+        return result == null ? segments : List.copyOf(result);
     }
 
     BoundingBox villageApproachBox(StructureConnection connection, BlockPos position, boolean fromStart) {
-        // 与正式裁切共用村庄聚合盒，不给普通结构或出生点引入新的村口。
-        return villageBoundaryAt(closestEndpoint(connection, position, fromStart));
+        return aggregateStructureBox(approachVillage(connection, position, fromStart));
+    }
+
+    /** 短连接的村口可能更靠近对端。优先匹配紧邻的村界，重叠或离界时沿用原锚点距离。 */
+    private List<OwnedStructureBox> approachVillage(StructureConnection connection, BlockPos position, boolean fromStart) {
+        var nearest = closestEndpoint(connection, position, fromStart);
+        if (nearest == null) return List.of();
+        var primary = endpointVillageBoxes(nearest);
+        if (horizontalDistanceSquared(nearest, position) == 0) return primary;
+        var other = nearest.equals(connection.from()) ? connection.to() : connection.from();
+        var alternate = endpointVillageBoxes(other);
+        var alternativeBox = aggregateStructureBox(alternate);
+        long distance = StructureAvoidanceService.horizontalDistanceSquared(alternativeBox, position);
+        if (distance <= 2 && distance < StructureAvoidanceService.horizontalDistanceSquared(
+                aggregateStructureBox(primary), position)) return alternate;
+        return primary;
     }
 
     BoundingBox villageBoundaryAt(BlockPos endpoint) {
@@ -566,14 +611,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
                 && z >= box.minZ() && z <= box.maxZ();
     }
 
-    /**
-     * T-23: 过路村庄聚合盒掩码。对每个"非端点 + 村庄类"owner 求聚合盒,
-     * 站点 XZ 落入盒内且施工高度带([y-CONSTRUCTION_BELOW, y+CONSTRUCTION_ABOVE])
-     * 与盒 Y 范围相交时标记为真 —— 即道路施工体积真正触及村庄 aggregated
-     * 边界时才产生缺口,低空/深埋穿越不受影响。端点村庄(endpointOwners)
-     * 被显式排除:它们由 stopAtVillageBuilding 的着陆逻辑处理,避免把真正
-     * 的村庄端点裁剪掉(requirement 5)。
-     */
+    /** 途经村庄按中心线的水平位置裁切，端点村庄由村界接入处理。 */
     boolean[] passThroughVillageGapMask(List<BlockPos> points) {
         boolean[] mask = new boolean[points == null ? 0 : points.size()];
         try {
@@ -583,10 +621,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
         }
         Map<StructureOwnerKey, BoundingBox> passThrough = passThroughVillageBoxes();
         if (passThrough.isEmpty()) return mask;
-        // 按用户口径：只要道路中心线在 XZ 上穿过"非端点村庄"的聚合包围盒，
-        // 就按该盒把路裁开（站点落为保护缺口），不再要求施工高度带与盒 Y 相交。
-        // 之前的 Y 判定会放过"从村子上/下方掠过"的路线，而剖面调整（坡度/洞口
-        // 规划）之后它们又会落进建筑盒，只能等结构修复事后补救、绕不开就留断口。
+        // 求坡和洞口调整仍会改变高度，此处只使用稳定的水平坐标。
         int clipped = 0;
         for (int i = 0; i < mask.length; i++) {
             BlockPos point = points.get(i);

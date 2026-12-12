@@ -1,17 +1,12 @@
-/* 文件职责：让共用同一个结构端点的多条路，在**详细高度/桥隧/施工之前**先共用一段尾巴。
- *
- * 必须早于详细计算：否则每条路各自算完再合并，共享段的高度、桥隧分类
- * 已经各算各的，合并时只能二选一，接缝必然打架。
- */
+/* 文件职责：在精采和桥隧分类前合并共端点或空间重叠的粗路径，记录共享路段归属。 */
 package net.shiroha233.roadweaver.planning.path;
-import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
-
-import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,13 +18,21 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** 共享未知端点的几何路尾，高度由预协商统一处理。 */
+/** 每批独立保存改写结果和待登记主路，端点高度由后续精采预协商。 */
 public final class SharedEndpointPathReuse {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final int MIN_REUSABLE_STATIONS = 4;
     private record Donor(StructureConnection connection, List<BlockPos> path) {}
 
-    private SharedEndpointPathReuse() {
+    private final ServerLevel level;
+    private final int pathStep;
+    private final Map<StructureConnection, List<BlockPos>> rewritten;
+    private final Map<StructureConnection, List<Donor>> pendingReuse = new LinkedHashMap<>();
+
+    private SharedEndpointPathReuse(ServerLevel level, RoadTerrainPlanningPort.Result result, int pathStep) {
+        this.level = level;
+        this.pathStep = pathStep;
+        this.rewritten = new LinkedHashMap<>(result.paths());
     }
 
     public static RoadTerrainPlanningPort.Result reuseSharedEndpointTails(
@@ -41,22 +44,41 @@ public final class SharedEndpointPathReuse {
             ServerLevel level, RoadTerrainPlanningPort.Result result, int pathStep) {
         if (result == null || result.paths().size() < 2) return result;
 
-        Map<StructureConnection, List<BlockPos>> rewritten = new LinkedHashMap<>(result.paths());
-        Map<StructureConnection, List<Donor>> pendingReuse = new LinkedHashMap<>();
+        return new SharedEndpointPathReuse(level, result, pathStep).merge(result);
+    }
+
+    private RoadTerrainPlanningPort.Result merge(RoadTerrainPlanningPort.Result result) {
+        // 共用距离按道路吸附阈值计算，粗网格步长只影响两段之间的插值密度。
+        int reuseDistance = RoadConstants.ROAD_SNAP_THRESHOLD;
+        int reused = mergeSharedEndpoints(reuseDistance);
+        int spatialReused = mergeSpatialNeighbors(reuseDistance);
+        if (reused == 0 && spatialReused == 0) return result;
+
+        if (level != null) {
+            revertExtraVillageCrossings(result.paths());
+            for (var entry : pendingReuse.entrySet()) {
+                for (var donor : entry.getValue()) {
+                    PlannedPathCache.recordReuse(level, entry.getKey(), PlannedPathKey.of(donor.connection()), donor.path());
+                }
+            }
+        }
+        LOGGER.info("【精细规划前共用端点复用汇总】 RoadWeaver pre-detail shared-endpoint reuse completed paths={} endpointReused={} spatialReused={} joinDistance={}",
+                result.paths().size(), reused, spatialReused, reuseDistance);
+        return new RoadTerrainPlanningPort.Result(result.mode(), rewritten);
+    }
+
+    /** 共端点先按坐标分组，在每组内选择可供最多次路复用的主干。 */
+    private int mergeSharedEndpoints(int reuseDistance) {
         Map<Long, List<StructureConnection>> byEndpoint = new HashMap<>();
-        for (StructureConnection connection : result.paths().keySet()) {
+        for (StructureConnection connection : rewritten.keySet()) {
             if (connection == null || connection.from() == null || connection.to() == null) continue;
             byEndpoint.computeIfAbsent(key(connection.from()), ignored -> new ArrayList<>()).add(connection);
             byEndpoint.computeIfAbsent(key(connection.to()), ignored -> new ArrayList<>()).add(connection);
         }
 
-        // 共用距离采用实际道路吸附配置，不随粗网格步长缩小。
-
-        int reuseDistance = RoadConstants.ROAD_SNAP_THRESHOLD;
         int reused = 0;
         List<Long> endpointKeys = new ArrayList<>(byEndpoint.keySet());
         endpointKeys.sort(Long::compare);
-        // 此阶段只复用平面路尾，未知端点高度统一由精采预协商决定。
         for (long endpointKey : endpointKeys) {
             List<StructureConnection> connections = byEndpoint.get(endpointKey);
             if (connections == null || connections.size() < 2) continue;
@@ -70,23 +92,22 @@ public final class SharedEndpointPathReuse {
             for (StructureConnection secondaryConnection : connections) {
                 if (secondaryConnection.equals(primaryConnection)) continue;
                 List<BlockPos> secondary = orientedTowardEndpoint(rewritten.get(secondaryConnection), endpoint);
-                List<BlockPos> merged = mergeIntoSharedTrunk(primary, secondary,
-                        choice.joins().get(secondaryConnection), reuseDistance, pathStep);
+                SpatialJoin join = choice.joins().get(secondaryConnection);
+                List<BlockPos> merged = mergeIntoSharedTrunk(primary, secondary, join, reuseDistance, pathStep);
                 if (merged == null) continue;
                 rewritten.put(secondaryConnection, orientLikeConnection(merged, secondaryConnection));
-                SpatialJoin join = choice.joins().get(secondaryConnection);
-                if (level != null && join != null && !primary.isEmpty()) {
-                    // 共用关系记录主路身份和坐标快照，不能把主路坐标作为次路键，也不依赖主路缓存仍存在。
-
-                    pendingReuse.computeIfAbsent(secondaryConnection, ignored -> new ArrayList<>())
-                            .add(new Donor(primaryConnection, List.copyOf(primary)));
-                }
+                if (join != null) rememberDonor(secondaryConnection, primaryConnection, primary);
                 reused++;
                 LOGGER.info("【精细规划前共用端点走廊复用】 " + "RoadWeaver pre-detail shared-endpoint reuse endpoint={} primary={} secondary={} stations={}->{}",
                         endpoint, PlannedPathKey.of(primaryConnection), PlannedPathKey.of(secondaryConnection),
                         secondary.size(), merged.size());
             }
         }
+        return reused;
+    }
+
+    /** 每条次路按批次顺序尝试复用前序道路，首次有效合并后停止。 */
+    private int mergeSpatialNeighbors(int reuseDistance) {
         int spatialReused = 0;
         List<StructureConnection> ordered = new ArrayList<>(rewritten.keySet());
         for (int secondaryIndex = 0; secondaryIndex < ordered.size(); secondaryIndex++) {
@@ -102,12 +123,7 @@ public final class SharedEndpointPathReuse {
                 List<BlockPos> merged = mergeSpatialOverlap(primary, secondary, join, pathStep);
                 if (merged == null || merged.equals(secondary)) continue;
                 rewritten.put(secondaryConnection, merged);
-                if (level != null) {
-                    // 另一类共用接点也保存主路身份和坐标快照。
-
-                    pendingReuse.computeIfAbsent(secondaryConnection, ignored -> new ArrayList<>())
-                            .add(new Donor(primaryConnection, List.copyOf(primary)));
-                }
+                rememberDonor(secondaryConnection, primaryConnection, primary);
                 spatialReused++;
                 LOGGER.info("【精细规划前空间邻近道路复用】 " + "RoadWeaver pre-detail spatial road reuse primary={} secondary={} "
                                 + "primaryStations={}..{} secondaryStations={}..{}",
@@ -120,39 +136,33 @@ public final class SharedEndpointPathReuse {
             LOGGER.info("【空间邻近道路复用完成】 " + "RoadWeaver pre-detail spatial road reuse completed reused={} joinDistance={}",
                     spatialReused, reuseDistance);
         }
-        // T-23.2: 合并完成后重新执行一次过路村庄裁剪检查。合并是巨路尾段被
-        // 拼进两村走廊、穿过 dark_forest 聚合盒的直接原因;若某条 secondary
-        // 的合并"引入"了原路径没有的过路村庄穿越,回退该条合并(保留原路径
-        // 与其端点着陆)。快照未就绪(-1)时跳过检查,finalize 阶段的缺口计算
-        // 会在快照就绪后照常执行。
-        if (level != null && (reused > 0 || spatialReused > 0)) {
-            for (Map.Entry<StructureConnection, List<BlockPos>> entry : rewritten.entrySet()) {
-                List<BlockPos> originalPath = result.paths().get(entry.getKey());
-                List<BlockPos> mergedPath = entry.getValue();
-                if (originalPath == null || mergedPath == null || originalPath.equals(mergedPath)) continue;
-                int crossingsBefore = ProtectedGapEvaluator.passThroughVillageCrossings(
-                        level, entry.getKey(), originalPath);
-                if (crossingsBefore < 0) continue;
-                int crossingsAfter = ProtectedGapEvaluator.passThroughVillageCrossings(
-                        level, entry.getKey(), mergedPath);
-                if (crossingsAfter > crossingsBefore) {
-                    rewritten.put(entry.getKey(), originalPath);
-                    pendingReuse.remove(entry.getKey());
-                    LOGGER.info("【合并引入额外途经村庄冲突，撤销共用端点合并】 " + "RoadWeaver reverted shared-endpoint merge that introduced a pass-through village "
-                                    + "crossing connection={} -> {} crossings={} -> {}",
-                            entry.getKey().from(), entry.getKey().to(), crossingsBefore, crossingsAfter);
-                }
-            }
+        return spatialReused;
+    }
+
+    /** 按次路保存合并时的主路坐标，即使随后主路再次改写也能找到原共享段。 */
+    private void rememberDonor(StructureConnection secondary, StructureConnection primary, List<BlockPos> path) {
+        if (level == null) return;
+        pendingReuse.computeIfAbsent(secondary, ignored -> new ArrayList<>())
+                .add(new Donor(primary, List.copyOf(path)));
+    }
+
+    /** 新增途经村庄时同时撤销几何改写和待登记归属，快照缺失时留给定稿阶段处理。 */
+    private void revertExtraVillageCrossings(Map<StructureConnection, List<BlockPos>> originals) {
+        for (var entry : rewritten.entrySet()) {
+            var connection = entry.getKey();
+            var original = originals.get(connection);
+            var merged = entry.getValue();
+            if (original.equals(merged)) continue;
+            int before = ProtectedGapEvaluator.passThroughVillageCrossings(level, connection, original);
+            if (before < 0) continue;
+            int after = ProtectedGapEvaluator.passThroughVillageCrossings(level, connection, merged);
+            if (after <= before) continue;
+            entry.setValue(original);
+            pendingReuse.remove(connection);
+            LOGGER.info("【合并引入额外途经村庄冲突，撤销共用端点合并】 RoadWeaver reverted shared-endpoint merge that introduced a pass-through village "
+                            + "crossing connection={} -> {} crossings={} -> {}",
+                    connection.from(), connection.to(), before, after);
         }
-        if (reused > 0 || spatialReused > 0) {
-            for (var entry : pendingReuse.entrySet()) for (var donor : entry.getValue()) {
-                PlannedPathCache.recordReuse(level, entry.getKey(), PlannedPathKey.of(donor.connection()), donor.path());
-            }
-            LOGGER.info("【精细规划前共用端点复用汇总】 " + "RoadWeaver pre-detail shared-endpoint reuse completed paths={} endpointReused={} spatialReused={} joinDistance={}",
-                    result.paths().size(), reused, spatialReused, reuseDistance);
-            return new RoadTerrainPlanningPort.Result(result.mode(), rewritten);
-        }
-        return result;
     }
 
     /** 两处调用均要求沿主路正向推进，避免拼接出往返重复的走廊。 */
@@ -191,23 +201,9 @@ public final class SharedEndpointPathReuse {
                 Match left = matches.get(runStart);
                 Match right = matches.get(index - 1);
                 int secondarySpan = right.secondaryIndex() - left.secondaryIndex();
-                int primarySpan = Math.abs(right.primaryIndex() - left.primaryIndex());
-                // 只接受**正向**跑动（primary 下标递增）的复用段。
-                //
-                // 修复前这里没有方向约束：`compatibleSpatialMatch` 只在两段方向相互矛盾时才
-                // 拒绝，所以 primary 下标**递减**（反平行）的匹配段会被整段接受；而下面组 join
-                // 时又把两端排序成 `start <= end`，方向信息在这一行被销毁，`appendPrimaryRange`
-                // 于是永远"从头往尾"拼回（它的倒序分支 `:283` 因此是死代码）。
-                // 结果：secondary 走到远端 → appendConnector 用直线跳回近端 → 再把 primary
-                // 正向走一遍 = 一次全长往返。`appendConnector` 的插值只看 pathStep、
-                // 没有长度上限，所以这条"跳回"的直弦可以任意长。
-                // 这正是真机看到的 U 型回头 / 闭环（弧长 2542 vs 弦 784，55% 的站有 ≥90° 转角）。
-                //
-                // 反平行段本来就不是"可复用的走廊"，直接放弃这一段：
-                // 几何会退回到不复用（更差但不会出环），而不是拼出一条往返。
-                boolean forwardProgress = right.primaryIndex() > left.primaryIndex();
-                if (forwardProgress
-                        && secondarySpan >= MIN_REUSABLE_STATIONS && primarySpan >= MIN_REUSABLE_STATIONS
+                // 保留主路站差的符号，反向平行的匹配段正序拼入会让次路整段折返。
+                int primarySpan = right.primaryIndex() - left.primaryIndex();
+                if (secondarySpan >= MIN_REUSABLE_STATIONS && primarySpan >= MIN_REUSABLE_STATIONS
                         && (best == null || Math.min(secondarySpan, primarySpan)
                         > Math.min(best.secondaryEnd() - best.secondaryStart(),
                         best.primaryEnd() - best.primaryStart()))) {
@@ -237,17 +233,12 @@ public final class SharedEndpointPathReuse {
         appendRange(merged, secondary, 0, join.secondaryStart() + 1);
         appendConnector(merged, secondary.get(join.secondaryStart()),
                 primary.get(join.primaryStart()), pathStep);
-        appendPrimaryRange(merged, primary, join.primaryStart(), join.primaryEnd());
+        appendRange(merged, primary, join.primaryStart(), join.primaryEnd() + 1);
         appendConnector(merged, primary.get(join.primaryEnd()),
                 secondary.get(join.secondaryEnd()), pathStep);
         appendRange(merged, secondary, join.secondaryEnd(), secondary.size());
         removeConsecutiveDuplicates(merged);
         return merged.size() >= MIN_REUSABLE_STATIONS ? List.copyOf(merged) : null;
-    }
-
-    private static void appendPrimaryRange(List<BlockPos> out, List<BlockPos> path, int from, int to) {
-        if (from <= to) appendRange(out, path, from, to + 1);
-        else for (int index = from; index >= to; index--) out.add(path.get(index));
     }
 
     private record Match(int secondaryIndex, int primaryIndex) {}

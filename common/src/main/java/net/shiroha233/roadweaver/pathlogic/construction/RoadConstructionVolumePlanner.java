@@ -67,7 +67,12 @@ public final class RoadConstructionVolumePlanner {
         BRIDGE_PIER
     }
 
-    public record ColumnVolume(int segmentIndex, Kind kind, int x, int z, int minY, int maxY) {
+    /** 普通路的村口净空从该列实际铺面上方起算，其他工程体积检查完整高度带。 */
+    public record ColumnVolume(int segmentIndex, Kind kind, int x, int z, int minY, int maxY, int villageMinY) {
+        public ColumnVolume(int segmentIndex, Kind kind, int x, int z, int minY, int maxY) {
+            this(segmentIndex, kind, x, z, minY, maxY, Math.min(minY, maxY));
+        }
+
         public ColumnVolume {
             if (minY > maxY) {
                 int swap = minY;
@@ -441,7 +446,7 @@ public final class RoadConstructionVolumePlanner {
             int minY = Math.min(original, target - 2);
             int maxY = Math.max(original - 1, target + clearHeight - 1);
             if (!visitor.visit(new ColumnVolume(index, Kind.ROAD,
-                    column.getX(), column.getZ(), minY, maxY))) return false;
+                    column.getX(), column.getZ(), minY, maxY, target + 1))) return false;
             if (!visitFallingCap(visitor, index, Kind.ROAD_FALLING_CAP,
                     column.getX(), column.getZ(), target, clearHeight)) return false;
         }

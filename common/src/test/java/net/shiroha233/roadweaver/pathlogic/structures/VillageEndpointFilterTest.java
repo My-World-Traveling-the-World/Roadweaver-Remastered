@@ -2,10 +2,12 @@ package net.shiroha233.roadweaver.pathlogic.structures;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
 import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.AbstractList;
@@ -16,6 +18,69 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 直接核对过滤产物及整批撤销原因，防止统计不变却误删真实对外道路。 */
 class VillageEndpointFilterTest {
+    @Test
+    void savedPlainsPathMeetsTheRoadButItsHeadroomStaysProtected() {
+        var path = new BlockPos(1073, 67, -1158);
+        var owner = new StructureOwnerKey(ChunkPos.asLong(66, -75), "minecraft:village_plains");
+        var connection = new StructureConnection(new BlockPos(1056, 0, -1200), new BlockPos(1084, 0, -1120));
+        var bounds = new OwnedStructureBox(owner, new BoundingBox(972, 67, -1280, 1091, 79, -1151));
+        var end = BoundingBox.fromCorners(path, path.above());
+        var road = new OwnedStructureBox(owner, end, java.util.Map.of(path, Blocks.DIRT_PATH.defaultBlockState()));
+        var clear = PlanningSnapshot.forRoute(connection, List.of(bounds, road));
+        assertFalse(clear.blocksEndpointBuildingFootprint(path));
+        assertNull(clear.findConstructionCollision(1073, -1158, 65, 72, 68));
+        assertEquals(road, clear.findConstructionCollision(1073, -1158, 65, 72, 65), "洞壳检查完整施工高度");
+        var wall = new OwnedStructureBox(owner, end, java.util.Map.of(path.above(), Blocks.STONE_BRICKS.defaultBlockState()));
+        var blocked = PlanningSnapshot.forRoute(connection, List.of(bounds, road, wall));
+        assertTrue(blocked.blocksEndpointBuildingFootprint(path));
+        assertEquals(wall, blocked.findConstructionCollision(1073, -1158, 65, 72, 68));
+    }
+
+    @Test
+    void savedBoundaryBelongsToVillageEvenWhenOppositeAnchorIsCloser() {
+        // 两个存档的村庄起始区块、全部拼图片聚合范围和实际地面。对端用于构造偏向另一侧的短连接。
+        checkLanding(new BlockPos(1056, 0, -1200), new BlockPos(1084, 0, -1120),
+                new BoundingBox(972, 67, -1280, 1091, 79, -1151), new BlockPos(1073, 67, -1150));
+        checkLanding(new BlockPos(832, 0, 304), new BlockPos(912, 0, 321),
+                new BoundingBox(790, 320, 253, 880, 383, 336), new BlockPos(881, 359, 315));
+    }
+
+    private static void checkLanding(BlockPos village, BlockPos other, BoundingBox box, BlockPos entry) {
+        var owner = new StructureOwnerKey(new ChunkPos(village).toLong(), "test:village");
+        var connection = new StructureConnection(village, other);
+        var snapshot = PlanningSnapshot.forRoute(connection, List.of(new OwnedStructureBox(owner, box)));
+        assertEquals(box, snapshot.villageApproachBox(connection, entry, true));
+        assertEquals(box, snapshot.villageApproachBox(connection, entry, false), "反向路径也按实际村口归属");
+        assertNull(snapshot.villageApproachBox(connection, other, false), "外侧普通锚点不能变成村口");
+        var centers = PathPostProcessor.densifyStationGaps(List.of(village.atY(entry.getY()), entry, other.atY(entry.getY())), 1);
+        var road = PathPostProcessor.rasterizeStations(centers, 5);
+        var trimmed = snapshot.stopAtVillageBuilding(connection, road);
+        assertEquals(entry, trimmed.getFirst().middlePos());
+        assertEquals(road.getLast(), trimmed.getLast());
+        assertEquals(trimmed.reversed(), snapshot.stopAtVillageBuilding(connection, road.reversed()));
+    }
+
+    @Test
+    void savedFortWallClipsOnlyOverlappingShoulder() {
+        // 09278 北界第117片的墙在村界内一格。5格路的圆头会碰墙，3格路能直接靠到村界。
+        var owner = new StructureOwnerKey(ChunkPos.asLong(115, 29), "ctov:medium/village_plains_fortified");
+        var connection = new StructureConnection(new BlockPos(1840, 0, 464), new BlockPos(1862, 0, 300));
+        var bounds = new OwnedStructureBox(owner, new BoundingBox(1757, 127, 404, 1889, 181, 535));
+        var snapshot = FootprintStructureFixture.fortEntrance();
+        var entry = new BlockPos(1862, 170, 403);
+        var centers = java.util.stream.IntStream.range(0, 12).mapToObj(entry::north).toList();
+        var narrow = PathPostProcessor.rasterizeStations(centers, 3);
+        var wide = PathPostProcessor.rasterizeStations(centers, 5);
+        assertTrue(snapshot.blocksEndpointBuildingSegmentFootprint(wide.getFirst()));
+        assertSame(wide, PlanningSnapshot.forRoute(connection, List.of(bounds)).stopAtVillageBuilding(connection, wide));
+        assertSame(narrow, snapshot.stopAtVillageBuilding(connection, narrow));
+        var safe = snapshot.stopAtVillageBuilding(connection, wide);
+        assertEquals(centers, safe.stream().map(RoadSegmentPlacement::middlePos).toList());
+        assertFalse(safe.stream().anyMatch(snapshot::blocksEndpointBuildingSegmentFootprint));
+        assertEquals(wide.getFirst().positions().size() - 1, safe.getFirst().positions().size());
+        assertEquals(safe.reversed(), snapshot.stopAtVillageBuilding(connection, wide.reversed()));
+    }
+
     @Test
     void villageCourtyardUsesPiecesOnBothSidesOfTheEmptyChunk() {
         var owner = new StructureOwnerKey(0, "minecraft:village_plains");

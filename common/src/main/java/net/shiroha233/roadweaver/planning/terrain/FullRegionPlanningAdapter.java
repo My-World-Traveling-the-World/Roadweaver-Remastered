@@ -1,4 +1,4 @@
-/* 文件职责：使用 FP64 GPU 全区域精采地形计算道路原始路径。 */
+/* 文件职责：用整区或局部圆窗的精确地形计算道路原始路径。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.minecraft.core.BlockPos;
@@ -20,12 +20,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 
 final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
-    /** 端点精确值另取；仅为局部候选展开窗口内的地形，不重新申请整条路线的地形场。 */
+    /** 局部候选只展开冲突圆窗，并按原坐标补采拼接端点。 */
     static AccurateTerrainRegion sampleLocalTerrain(ServerLevel level, TerrainSamplingCache cache, BlockPos center,
             int radius, int step, BlockPos start, BlockPos end) {
-        return AccurateTerrainRegionSampler.sampleAcceleratedMasked(level, cache,
-                center.getX() - radius, center.getZ() - radius, center.getX() + radius, center.getZ() + radius,
-                step, center, radius, start, end);
+        var bounds = AccurateTerrainRegionSampler.alignedBounds(center.getX() - radius, center.getZ() - radius,
+                center.getX() + radius, center.getZ() + radius, step);
+        return AccurateTerrainRegionSampler.sampleAcceleratedMasked(level, cache, bounds, center, radius, start, end);
     }
 
     @Override
@@ -37,23 +37,22 @@ final class FullRegionPlanningAdapter implements RoadTerrainPlanningPort {
         AccurateTerrainRegion region = null;
         try {
             AccurateHeightSampler sampler = cache.getAccurateSampler(request.level());
-            // 局部修复始终保留圆形掩码；OpenCL不可用时由CPU采样同一圆域。开局整区规划仍要求加速采样。
-
+            // 局部修复允许 CPU 采样同一圆域，开局整区规划要求加速采样。
             if (!request.hasCircularSamplingMask() && !sampler.supportsAcceleratedSampling()) {
                 throw new FullRegionUnavailableException("FP64 OpenCL GPU is unavailable");
             }
             Bounds bounds = request.bounds();
-            StructureConnection firstConnection = request.connections().isEmpty()
-                    ? null : request.connections().getFirst();
-            region = request.hasCircularSamplingMask()
-                    ? AccurateTerrainRegionSampler.sampleAcceleratedMasked(
-                    request.level(), cache, bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(),
-                    request.pathfinding().effectivePathGridStep(), request.samplingCenter(), request.samplingRadius(),
-                    firstConnection == null ? null : firstConnection.from(),
-                    firstConnection == null ? null : firstConnection.to())
-                    : AccurateTerrainRegionSampler.sampleAccelerated(
-                    request.level(), cache, bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(),
-                    request.pathfinding().effectivePathGridStep());
+            int step = request.pathfinding().effectivePathGridStep();
+            if (request.hasCircularSamplingMask()) {
+                var window = AccurateTerrainRegionSampler.alignedBounds(
+                        bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(), step);
+                StructureConnection first = request.connections().getFirst();
+                region = AccurateTerrainRegionSampler.sampleAcceleratedMasked(request.level(), cache, window,
+                        request.samplingCenter(), request.samplingRadius(), first.from(), first.to());
+            } else {
+                region = AccurateTerrainRegionSampler.sampleAccelerated(request.level(), cache,
+                        bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ(), step);
+            }
 
             // 逐条拼接是道路阶段的局部操作，不能覆盖开局整域精采的阶段与数量。
             boolean reportExactStage = !request.hasCircularSamplingMask();

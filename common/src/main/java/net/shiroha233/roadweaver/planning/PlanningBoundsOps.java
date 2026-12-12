@@ -1,4 +1,4 @@
-/* 文件职责：规划范围计算 —— 候选边界扩展、边长上限、矩形相交判定。 */
+/* 文件职责：计算规划边界，交付区域地形草稿并在服务器线程发布拓扑变化。 */
 package net.shiroha233.roadweaver.planning;
 
 import net.minecraft.core.BlockPos;
@@ -154,56 +154,46 @@ public final class PlanningBoundsOps {
         }
     }
 
+    /** 兼容按矩形坐标调用的外部入口，仓内批次直接传入已冻结的规划请求。 */
     public static RoadTerrainPlanningPort.Result planRoadTerrainWithPreparedSnapshots(
-                                                              ServerLevel level,
-                                                              int minBlockX,
-                                                              int minBlockZ,
-                                                              int maxBlockX,
-                                                              int maxBlockZ,
-                                                              List<StructureConnection> connections,
-                                                              long epoch) {
-        return planRoadTerrainWithPreparedSnapshots(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ,
-                connections, epoch, null, false);
+            ServerLevel level, int minX, int minZ, int maxX, int maxZ,
+            List<StructureConnection> connections, long epoch) {
+        return planRoadTerrainWithPreparedSnapshots(level, minX, minZ, maxX, maxZ, connections, epoch, null, false);
+    }
+
+    public static RoadTerrainPlanningPort.Result planRoadTerrainWithPreparedSnapshots(
+            ServerLevel level, int minX, int minZ, int maxX, int maxZ,
+            List<StructureConnection> connections, long epoch, long[] partsOut, boolean captureInitialSolve) {
+        ThreadPoolManager.requireCurrentEpoch(epoch);
+        if (level == null || connections == null || connections.isEmpty()) return null;
+        var request = new RoadTerrainPlanningPort.Request(level, new RoadTerrainPlanningPort.Bounds(minX, minZ, maxX, maxZ),
+                connections, ConfigService.get().pathfindingCost(), null, 0,
+                captureInitialSolve ? RoadTerrainPlanningPort.InitialSolvePass.CAPTURE
+                        : RoadTerrainPlanningPort.InitialSolvePass.NONE);
+        return planRoadTerrainWithPreparedSnapshots(request, epoch, partsOut);
     }
 
     /**
-     * 复用已准备的快照规划地形，并完成过滤、端点共享和缓存交付。
-     *
-     * @param partsOut 可选，长度 ≥2 的 long[]：{@code [0]=coreNanos}（{@code TERRAIN_PLANNING.plan} 本体）、
-     *                 {@code [1]=tailNanos}（过滤 + 共享端点复用 + 缓存登记）。0.9.038 只读观测。
+     * 开局精修和扩域共用已准备的结构快照，求解后再次确认纪元，再交付仍允许生成的草稿。
+     * @param partsOut 可选耗时，前两项依次为求解和交付所用的纳秒数。
      */
-    public static RoadTerrainPlanningPort.Result planRoadTerrainWithPreparedSnapshots(
-                                                              ServerLevel level,
-                                                              int minBlockX,
-                                                              int minBlockZ,
-                                                              int maxBlockX,
-                                                              int maxBlockZ,
-                                                              List<StructureConnection> connections,
-                                                              long epoch,
-                                                              long[] partsOut,
-                                                              boolean captureInitialSolve) {
+    static RoadTerrainPlanningPort.Result planRoadTerrainWithPreparedSnapshots(
+            RoadTerrainPlanningPort.Request request, long epoch, long[] partsOut) {
         ThreadPoolManager.requireCurrentEpoch(epoch);
-        if (level == null || connections == null || connections.isEmpty()) return null;
-        ModConfig config = ConfigService.get();
-        RoadTerrainPlanningPort.Request request = new RoadTerrainPlanningPort.Request(
-                level,
-                new RoadTerrainPlanningPort.Bounds(minBlockX, minBlockZ, maxBlockX, maxBlockZ),
-                connections,
-                config.pathfindingCost(), null, 0,
-                captureInitialSolve ? RoadTerrainPlanningPort.InitialSolvePass.CAPTURE
-                        : RoadTerrainPlanningPort.InitialSolvePass.NONE);
-        long phaseStartedAt = System.nanoTime();
+        if (request.connections().isEmpty()) return null;
+        long phaseStartedAt = partsOut == null ? 0 : System.nanoTime();
         RoadTerrainPlanningPort.Result result = RoadPlanningService.TERRAIN_PLANNING.plan(request);
         if (partsOut != null && partsOut.length > 0) {
             partsOut[0] = System.nanoTime() - phaseStartedAt;
         }
         ThreadPoolManager.requireCurrentEpoch(epoch);
-        long tailStartedAt = System.nanoTime();
+        long tailStartedAt = partsOut == null ? 0 : System.nanoTime();
+        ServerLevel level = request.level();
         result = filterSuppressedPaths(level, result);
         if (result != null && !result.paths().isEmpty()) {
             result = SharedEndpointPathReuse.reuseSharedEndpointTails(
-                    level, result, config.pathfindingCost().effectivePathGridStep());
-            PlannedPathCache.register(level, result.mode(), config.pathfindingCost(), result.paths());
+                    level, result, request.pathfinding().effectivePathGridStep());
+            PlannedPathCache.register(level, result.mode(), request.pathfinding(), result.paths());
         }
         if (partsOut != null && partsOut.length > 1) {
             partsOut[1] = System.nanoTime() - tailStartedAt;

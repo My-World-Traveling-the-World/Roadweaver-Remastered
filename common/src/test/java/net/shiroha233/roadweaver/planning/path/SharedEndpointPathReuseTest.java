@@ -53,6 +53,19 @@ class SharedEndpointPathReuseTest {
     }
 
     @Test
+    void oppositeParallelRoutesKeepTheirOwnStationOrder() {
+        var east = lineTo(64, 0);
+        var west = lineTo(64, 1).reversed();
+        var first = new StructureConnection(east.getFirst(), east.getLast(), ConnectionStatus.PLANNED);
+        var second = new StructureConnection(west.getFirst(), west.getLast(), ConnectionStatus.PLANNED);
+        var input = new RoadTerrainPlanningPort.Result(TerrainSamplingMode.COARSE_CORRIDOR,
+                Map.of(first, east, second, west));
+
+        var result = SharedEndpointPathReuse.reuseSharedEndpointTails(input, 4);
+        assertEquals(input.paths(), result.paths(), "反向平行段若按主路正序拼接，会使次路整段折返");
+    }
+
+    @Test
     void providedCoordinateAndSpawnScenariosKeepSingleTrunks() {
         BlockPos near1898 = p(21, -1898);
         assertSingleTrunkGroup(near1898,
