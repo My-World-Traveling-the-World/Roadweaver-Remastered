@@ -42,7 +42,7 @@ import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
 import net.minecraft.world.level.levelgen.synth.NormalNoise.NoiseParameters;
 
-/** 按包内数据包预设复算雕刻器的零密度请求，地形高度使用存档的扩展范围。 */
+/** 按包内预设或实服配置复算雕刻器的零密度请求，地形高度使用存档的扩展范围。 */
 record SavedBeachAquifer(NoiseGeneratorSettings settings, RandomState random) {
     private static final String PACK = "resourcepacks/tectonic/";
     private static final String OVERLAY = PACK + "overlay.terratonic/";
@@ -50,18 +50,19 @@ record SavedBeachAquifer(NoiseGeneratorSettings settings, RandomState random) {
             "lava", "erosion", "depth", "initial_density_without_jaggedness");
 
     static SavedBeachAquifer load(Path terralith, Path tectonic, HolderLookup.Provider vanilla,
-                                  LevelHeightAccessor bounds, long seed) throws IOException {
+                                  LevelHeightAccessor bounds, long seed, SavedTectonicConfig config) throws IOException {
         var functions = new HashMap<ResourceLocation, JsonElement>();
         var noises = new HashMap<ResourceLocation, JsonElement>();
         JsonObject overworld;
         try (var terrain = new ZipFile(terralith.toFile()); var terrainPack = new ZipFile(tectonic.toFile())) {
             collect(terrain, "data/", functions, noises);
             collect(terrainPack, PACK + "data/", functions, noises);
-            // 离线环境使用同包的数据包预设，实服 overlay.mod 的动态配置函数需另行对照。
-            collect(terrainPack, PACK + "overlay.datapack/data/", functions, noises);
+            String overlay = config == null ? "overlay.datapack" : "overlay.mod";
+            collect(terrainPack, PACK + overlay + "/data/", functions, noises);
             collect(terrainPack, OVERLAY + "data/", functions, noises);
             overworld = read(terrainPack, OVERLAY + "data/minecraft/worldgen/noise_settings/overworld.json").getAsJsonObject();
         }
+        if (config != null) config.applyNoiseSeeds(noises);
         var parameters = new MappedRegistry<>(Registries.NOISE, Lifecycle.stable());
         vanilla.lookupOrThrow(Registries.NOISE).listElements().forEach(holder -> {
             var key = holder.key();
@@ -71,7 +72,7 @@ record SavedBeachAquifer(NoiseGeneratorSettings settings, RandomState random) {
                 NoiseParameters.DIRECT_CODEC.parse(JsonOps.INSTANCE, json).getOrThrow(), RegistrationInfo.BUILT_IN));
         parameters.freeze();
         var router = decodeRouter(overworld.getAsJsonObject("noise_router"), functions,
-                vanilla.lookupOrThrow(Registries.DENSITY_FUNCTION), parameters.asLookup());
+                vanilla.lookupOrThrow(Registries.DENSITY_FUNCTION), parameters.asLookup(), config);
         var grid = overworld.getAsJsonObject("noise");
         var noise = new NoiseSettings(bounds.getMinBuildHeight(), bounds.getHeight(),
                 grid.get("size_horizontal").getAsInt(), grid.get("size_vertical").getAsInt());
@@ -87,7 +88,8 @@ record SavedBeachAquifer(NoiseGeneratorSettings settings, RandomState random) {
 
     /** 只解析七个入口可达的密度函数。先登记引用，再逐个绑定，避免内联展开重复的样条树。 */
     private static NoiseRouter decodeRouter(JsonObject json, Map<ResourceLocation, JsonElement> resources,
-            HolderLookup.RegistryLookup<DensityFunction> vanilla, HolderLookup.RegistryLookup<NoiseParameters> noises) {
+            HolderLookup.RegistryLookup<DensityFunction> vanilla, HolderLookup.RegistryLookup<NoiseParameters> noises,
+            SavedTectonicConfig config) {
         var registry = new MappedRegistry<>(Registries.DENSITY_FUNCTION, Lifecycle.stable());
         var references = registry.createRegistrationLookup();
         var pending = new ArrayDeque<ResourceKey<DensityFunction>>();
@@ -107,7 +109,9 @@ record SavedBeachAquifer(NoiseGeneratorSettings settings, RandomState random) {
         var router = NoiseRouter.CODEC.parse(ops, json).getOrThrow();
         while (!pending.isEmpty()) {
             var key = pending.remove();
-            var function = DensityFunction.DIRECT_CODEC.parse(ops, resources.get(key.location())).getOrThrow();
+            var node = resources.get(key.location());
+            if (config != null) node = config.resolve(node);
+            var function = DensityFunction.DIRECT_CODEC.parse(ops, node).getOrThrow();
             registry.register(key, function, RegistrationInfo.BUILT_IN);
         }
         registry.freeze();
@@ -135,12 +139,13 @@ record SavedBeachAquifer(NoiseGeneratorSettings settings, RandomState random) {
         }
     }
 
-    Aquifer forChunk(ProtoChunk chunk) {
-        var lava = new Aquifer.FluidStatus(-54, Blocks.LAVA.defaultBlockState());
+    NoiseChunk forChunk(ProtoChunk chunk) {
+        int lavaLevel = settings.noiseSettings().minY() + 10;
+        var lava = new Aquifer.FluidStatus(lavaLevel, Blocks.LAVA.defaultBlockState());
         var water = new Aquifer.FluidStatus(settings.seaLevel(), settings.defaultFluid());
         var structures = new Beardifier(new ObjectArrayList<Beardifier.Rigid>().listIterator(),
                 new ObjectArrayList<JigsawJunction>().listIterator());
         return NoiseChunk.forChunk(chunk, random, structures, settings,
-                (x, y, z) -> y < Math.min(-54, settings.seaLevel()) ? lava : water, Blender.empty()).aquifer();
+                (x, y, z) -> y < Math.min(lavaLevel, settings.seaLevel()) ? lava : water, Blender.empty());
     }
 }

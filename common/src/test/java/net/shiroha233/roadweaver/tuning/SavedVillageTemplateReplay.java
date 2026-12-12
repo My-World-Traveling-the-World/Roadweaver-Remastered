@@ -60,7 +60,9 @@ public final class SavedVillageTemplateReplay {
     private static final List<Village> VILLAGES = List.of(
             new Village("09250", 66, -75, "minecraft:village_plains", "server-natural-09284"),
             new Village("09278", -102, 72, "ctov:medium/village_beach",
-                    "server-bridge-seam-09233", "../run-20261202/verify-09183-physical/server"),
+                    "server-bridge-seam-09233", "../run-20261202/verify-09183-physical/server",
+                    "server-bridge-seam-09233-focus", "server-bridge-seam-09234",
+                    "server-bridge-seam-09235", "server-full-bridge-09229"),
             new Village("09278", 115, 29, "ctov:medium/village_plains_fortified",
                     "server-e18-water-09244", "_fresh_route_09284/server", "server-e18-water-09246",
                     "server-e18-water-09247", "server-graded-seams-09240"),
@@ -75,6 +77,36 @@ public final class SavedVillageTemplateReplay {
     private record UnpairedSurface(int piece, String position, Map<String, List<Integer>> heights,
                                    String land, String boards, int finalY, String surface,
                                    int noLeavesY, String noLeaves) {}
+
+    private record WaterChange(int piece, String position, int landingY, int copies, boolean waterBefore,
+                               String land, String boards, String finished) {}
+
+    /** 固定投影前的选材随机数，仅改变观水位置。每个阶段分别使用同高度、同水陆的副本。 */
+    private static final class RoadWater {
+        int compared, conflicts, beforeMatches, afterMatches, beforeWater, waterMatches;
+        final List<WaterChange> changes = new ArrayList<>();
+
+        void compare(int piece, BlockPos pos, SavedVillageSurfaces.Sample sample,
+                     String land, String boards, String finished) {
+            Boolean before = sample.water(pos);
+            Boolean after = sample.water(sample.landing());
+            if (before == null || after == null) {
+                conflicts++;
+                return;
+            }
+            compared++;
+            if (before) {
+                beforeWater++;
+                if (boards.equals(finished)) waterMatches++;
+            }
+            if ((before ? boards : land).equals(finished)) beforeMatches++;
+            if ((after ? boards : land).equals(finished)) afterMatches++;
+            if (!before.equals(after)) {
+                changes.add(new WaterChange(piece, pos.toShortString(), sample.landing().getY(),
+                        sample.copies().size(), before, land, boards, finished));
+            }
+        }
+    }
 
     private static final class Counts {
         int pieces, terrainFollowing, unsupported, missingTemplates, rigid, partial;
@@ -96,6 +128,8 @@ public final class SavedVillageTemplateReplay {
         final List<Difference> partialDetails = new ArrayList<>();
         final List<SurfaceDifference> surfaceDetails = new ArrayList<>();
         final List<UnpairedSurface> unpairedSurfaces = new ArrayList<>();
+        final RoadWater noiseWater = new RoadWater();
+        final RoadWater carvedWater = new RoadWater();
         final List<PieceComparison> partialPieces = new ArrayList<>();
         final List<PieceComparison> projectedPieces = new ArrayList<>();
     }
@@ -742,6 +776,8 @@ public final class SavedVillageTemplateReplay {
         boolean finalHit = name.equals(finished) || candidates.contains(finished);
         if (carved != null) {
             String block = actual(carved.landing()).getString("Name");
+            if (land != null) counts.carvedWater.compare(piece.index, pos, carved, land.getString("Name"),
+                    chain.waterBoards.get(name), block);
             boolean hit = name.equals(block) || candidates.contains(block);
             piece.carved++;
             if (finalHit) piece.carvedFinalMaterial++;
@@ -756,6 +792,8 @@ public final class SavedVillageTemplateReplay {
         if (finalHit) piece.pairedFinalMaterial++;
         var saved = actual(noise.landing());
         String early = saved.getString("Name");
+        if (land != null) counts.noiseWater.compare(piece.index, pos, noise, land.getString("Name"),
+                chain.waterBoards.get(name), early);
         if (name.equals(early) || candidates.contains(early)) {
             piece.pairedNoiseMaterial++;
             return;

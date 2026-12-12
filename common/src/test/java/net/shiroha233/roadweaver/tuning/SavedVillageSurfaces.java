@@ -24,7 +24,23 @@ final class SavedVillageSurfaces {
     private final Map<Long, List<SavedTerrainExport.Chunk>> carvers = new HashMap<>();
     private final Map<Long, Map<String, SavedTerrainExport.Chunk>> decorated = new HashMap<>();
 
-    record Sample(BlockPos landing, SavedTerrainExport.Chunk chunk) {}
+    record Sample(BlockPos landing, List<SavedTerrainExport.Chunk> copies) {
+        SavedTerrainExport.Chunk chunk() {
+            return copies.getFirst();
+        }
+
+        /** CTOV 的位置条件精确匹配水方块。高度相同的副本仍可能在水陆上有分歧。 */
+        Boolean water(BlockPos pos) {
+            Boolean agreed = null;
+            for (var copy : copies) {
+                var state = copy.blockState(pos.getX(), pos.getY(), pos.getZ());
+                boolean water = state.getString("Name").equals("minecraft:water");
+                if (agreed != null && agreed != water) return null;
+                agreed = water;
+            }
+            return agreed;
+        }
+    }
 
     static long seed(Path level) throws IOException {
         var settings = NbtIo.readCompressed(level, NbtAccounter.unlimitedHeap()).getCompound("Data")
@@ -143,7 +159,7 @@ final class SavedVillageSurfaces {
         for (int i = 1; i < chunks.size(); i++) {
             if (height(chunks.get(i), type, pos) != y) return null;
         }
-        return new Sample(pos.atY(y + localY), chunks.getFirst());
+        return new Sample(pos.atY(y + localY), chunks);
     }
 
     /** 部分雕刻阶段的存档尚未保存高度图。按含水地表口径从最高非空区段向下找顶块。 */
