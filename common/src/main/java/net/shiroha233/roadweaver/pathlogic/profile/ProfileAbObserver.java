@@ -22,19 +22,19 @@ public final class ProfileAbObserver {
     private static final AtomicInteger INFEASIBLE = new AtomicInteger();
     private static final AtomicInteger FAILED = new AtomicInteger();
 
-    // ── 聚合统计：让一次游戏会话就能给出结论，而不是让人去数散日志 ──
+    // 当前进程内两种剖面的累计对照统计。
     private static final AtomicInteger DP_WINS = new AtomicInteger();
     private static final AtomicInteger LEGACY_WINS = new AtomicInteger();
     private static final AtomicInteger TIES = new AtomicInteger();
     private static final java.util.concurrent.ConcurrentLinkedQueue<String> WORST =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
-    /** 只留最差的 8 条，便于回查「新解在哪类路上输」。 */
+    /** 接纳诊断样本前检查的数量阈值，样本按入队顺序保存。 */
     private static final int WORST_KEEP = 8;
 
     private ProfileAbObserver() {
     }
 
-    /** 是否启用（每次读系统属性，便于运行期开关；代价可忽略）。 */
+    /** 每次读取系统属性，支持运行期间切换观测开关。 */
     public static boolean enabled() {
         String v = System.getProperty(PROPERTY, "off");
         return "on".equalsIgnoreCase(v) || "1".equals(v) || "true".equalsIgnoreCase(v);
@@ -43,7 +43,7 @@ public final class ProfileAbObserver {
     /**
      * 观察一条路。
      *
-     * @param legacyProfile 旧版算出来的剖面（本方法绝不修改它）
+     * @param legacyProfile 调用方给出的现行剖面，观测过程只读
      * @param terrainY      每站地面高度
      * @param crossing      每站是否位于桥/跨水上
      * @param maxCut        DP 试验窗口：允许挖多深
@@ -59,11 +59,7 @@ public final class ProfileAbObserver {
     /**
      * 观察一条路（带二阶坡度约束）。
      *
-     * @param maxStepPerTwo 「任意相隔两站的高度差上限」= 配置
-     *                      {@code maxSlopeStepPerTwoSegments} 的原始值；
-     *                      {@code < 0} 表示用一阶模型。
-     *                      <p><b>★ 必须传原值</b>：折半近似会让 DP 拿到两倍坡度，
-     *                      于是它靠「更陡」换「更少土方」，对比失去意义。</p>
+     * @param maxStepPerTwo 任意相隔两站的高度差上限，直接传本轮配置值，负值表示使用一阶模型
      */
     public static void observe(int[] legacyProfile, int[] terrainY, boolean[] crossing,
                                int maxCut, int maxFill, int maxStep, int maxStepPerTwo, String tag) {
@@ -71,6 +67,7 @@ public final class ProfileAbObserver {
                 ProfileDpSource.Constraints.none());
     }
 
+    /** 使用调用方给出的挖填、坡限和物理约束对照剖面，取消与致命错误继续传播。 */
     public static void observe(int[] legacyProfile, int[] terrainY, boolean[] crossing,
             int maxCut, int maxFill, int maxStep, int maxStepPerTwo, String tag,
             ProfileDpSource.Constraints constraints) {
@@ -119,12 +116,10 @@ public final class ProfileAbObserver {
         }
     }
 
-    // ── S4：模式联合求解的 AB 观察 ─────────────────────────────
-
-    /** 模式 AB 实验参数。单价是实验值，不是生产值 —— 见各字段注释。 */
+    /** 模式对照采用的固定实验成本与高度窗口。 */
     private static final ModeDpSolver.Settings MODE_AB_SETTINGS = new ModeDpSolver.Settings(
             24, 12, 16, 48, 6,
-            // 桥每站 / 隧道每站 / 桥台 / 洞口：取「桥明显比隧道便宜」的真实直觉。
+            // 依次为桥梁单站、隧道单站、桥台和洞口成本。
             5.0, 14.0, 3.0, 6.0,
             CostModel.Settings.defaults());
 
@@ -185,14 +180,7 @@ public final class ProfileAbObserver {
         return MODE_CALLS.get();
     }
 
-    /**
-     * 会话总结：一句话说清「谁更好、好多少、新解输在哪类路」。
-     *
-     * <h2>为什么需要它</h2>
-     * <p>散日志适合逐条排查，但回答不了「该不该切默认」这个决策问题。
-     * 一次游戏会话跑完后，只要看这一行：dpWin 明显多于 legacyWin ⇒ 可以切；
-     * legacyWin 更多 ⇒ 先看 {@link #worstCases()} 里输在哪。</p>
-     */
+    /** 汇总当前进程内双方占优、持平、不可行及观测失败的次数。 */
     public static String summarize() {
         int dp = DP_WINS.get();
         int legacy = LEGACY_WINS.get();
@@ -207,7 +195,7 @@ public final class ProfileAbObserver {
                 + " → " + verdict;
     }
 
-    /** 新解输得最明显的若干条（最多 8 条），用于回查原因。 */
+    /** 输出已收集的现行剖面占优样本，顺序与入队次序一致。 */
     public static String worstCases() {
         if (WORST.isEmpty()) return "(无)";
         return String.join("\n  ", WORST);

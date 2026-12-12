@@ -10,17 +10,17 @@ public final class ProfileFallback {
     }
 
     /**
-     * 在硬约束下构造可行剖面；土方最优仍由 DP 求解，不把投影称为全局最优。
+     * 用高度窗口和坡限投影构造可行剖面，兼容未传独立锁高标记的调用。
      *
      * @param terrainY  每站地面高度
      * @param maxCut    允许的最大挖深（格），≥0
      * @param maxFill   允许的最大填高（格），≥0
-     * @param maxStep   一阶坡度上限：相邻两站高差绝对值上限（格）
-     * @param perTwo    二阶坡度上限：{@code |d_i + d_{i−1}|} 上限，其中 {@code d_i = h_i − h_{i−1}}
-     * @param pin       每站钉死的高度；{@code null} 或该位 &lt; 0 表示不钉
-     * @param mustCover 每站是否必须被覆盖（隧道）；{@code null} 表示无
-     * @param minCover  {@code mustCover} 时的最小覆土（格）
-     * @param deckFloor 每站桥面高度下界；{@code null} 或 {@code Integer.MIN_VALUE} 表示无
+     * @param maxStep   相邻两站高差绝对值上限（格），内部至少取1
+     * @param perTwo    隔站高差绝对值上限（格），内部至少取1
+     * @param pin       每站锁高，{@code null} 或负值表示未锁定，零高程仍会锁定
+     * @param mustCover 每站是否必须保留隧道覆土，{@code null} 表示无覆土约束
+     * @param minCover  覆土约束对应的最小厚度（格），负值按0处理
+     * @param deckFloor 每站桥面高度下界，{@code null} 或最小整数表示无下界
      * @return 满足硬约束的剖面（长度与 {@code terrainY} 一致）
      */
     public static int[] terrainFollowing(int[] terrainY, int maxCut, int maxFill,
@@ -31,7 +31,7 @@ public final class ProfileFallback {
                 new ProfileDpSource.Constraints(pin, mustCover, Math.max(0, minCover), deckFloor));
     }
 
-    /** 正式编排复用同一份锁高标记，异常恢复也不能丢掉地下入口。 */
+    /** 正式编排共用独立锁高标记、覆土、桥面下界及物理高程上界，支持负高度锁定。 */
     public static int[] terrainFollowing(int[] terrainY, int maxCut, int maxFill,
                                          int maxStep, int perTwo, ProfileDpSource.Constraints constraints) {
         if (terrainY == null) throw new IllegalArgumentException("terrainY 不能为 null");
@@ -84,11 +84,7 @@ public final class ProfileFallback {
                 .orElseThrow(() -> new IllegalArgumentException("纵断面窗口与坡度约束互斥，不能发布坏剖面"));
     }
 
-    /**
-     * 统计剖面违反硬约束的站数（0 表示完全合规）。
-     *
-     * <p>给测试与生产日志共用：回落解是否真的合规不该靠「看起来差不多」判断。</p>
-     */
+    /** 统计坡限违例数量，相邻边与隔站窗口分别计数，坡限均至少取1。 */
     public static int violations(int[] h, int maxStep, int perTwo) {
         if (h == null) return 0;
         int bad = 0;

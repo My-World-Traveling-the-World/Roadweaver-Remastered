@@ -9,7 +9,7 @@ final class ProfilePairTransitions {
                         double[] prev, double[] cur, ProfileParentRow parent) {
         int limit = p.maxStepPerTwo(), count = 2 * limit + 1;
         if (station == 1) {
-            // 首对高度还没有前一高差，仍只读取旧dummy状态，保留原边界契约。
+            // 首对高度还没有前一高差，读取首站高差为零的占位状态。
             for (int k = 0; k < width; k++) {
                 int y = minH + k;
                 if (!ProfileDpSolver.allowed(p, station, y)) continue;
@@ -25,41 +25,45 @@ final class ProfilePairTransitions {
             }
             return;
         }
+        Layer layer = new Layer(p, station, minH, width, cur, parent);
         for (int previous = 0; previous < width; previous++) {
             int base = previous * count;
             double best = Double.POSITIVE_INFINITY;
             int arg = -1;
             for (int pd = 0; pd < count; pd++) {
                 double value = prev[base + pd];
-                // 旧算法从小下标枚举，等价解必须保留最小pd，不能随意换比较符。
+                // 前缀按下标升序扫描，等成本时保留最小的前驱高差下标。
                 if (value < best) { best = value; arg = pd; }
                 if (pd >= limit) {
                     int delta = count - 1 - pd;
-                    store(p, station, minH, width, previous, delta, count, limit, arg, best, cur, parent);
+                    layer.store(previous, delta, arg, best);
                 }
             }
             best = Double.POSITIVE_INFINITY;
             arg = -1;
             for (int pd = count - 1; pd >= 1; pd--) {
                 double value = prev[base + pd];
-                // 后缀反向扫描，相同代价更新到更小下标；INF/NaN不能伪造可达父节点。
+                // 后缀反向扫描，等成本时更新到更小下标，正无穷与非数值不能形成可达父节点。
                 if (value < best || value == best && value < Double.POSITIVE_INFINITY) {
                     best = value; arg = pd;
                 }
                 if (pd <= limit)
-                    store(p, station, minH, width, previous, -pd, count, limit, arg, best, cur, parent);
+                    layer.store(previous, -pd, arg, best);
             }
         }
     }
 
-    private static void store(ProfileDpSolver.Problem p, int station, int minH, int width,
-                              int previous, int delta, int count, int limit, int arg,
-                              double best, double[] cur, ProfileParentRow parent) {
-        int k = previous + delta;
-        if (arg < 0 || Math.abs(delta) > p.maxStep() || k < 0 || k >= width
-                || !ProfileDpSolver.allowed(p, station, minH + k)) return;
-        int destination = k * count + limit + delta;
-        cur[destination] = best + ProfileDpSolver.costAt(p, station, minH + k);
-        parent.put(destination, arg);
+    /** 当前站转移共享的问题、坐标范围、代价输出及回溯行。 */
+    private record Layer(ProfileDpSolver.Problem problem, int station, int minHeight, int width,
+                         double[] costs, ProfileParentRow parent) {
+        private void store(int previous, int delta, int parentDelta, double best) {
+            int height = previous + delta;
+            if (parentDelta < 0 || Math.abs(delta) > problem.maxStep() || height < 0 || height >= width
+                    || !ProfileDpSolver.allowed(problem, station, minHeight + height)) return;
+            int limit = problem.maxStepPerTwo();
+            int destination = height * (2 * limit + 1) + limit + delta;
+            costs[destination] = best + ProfileDpSolver.costAt(problem, station, minHeight + height);
+            parent.put(destination, parentDelta);
+        }
     }
 }
