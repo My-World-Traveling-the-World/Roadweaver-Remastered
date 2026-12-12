@@ -1,10 +1,11 @@
-/* 文件职责：用 Xaero 小地图当底图的地图背景渲染（可选集成）。 */
+/* 文件职责：复用 Xaero 世界地图会话为道路地图绘制底图。 */
 package net.shiroha233.roadweaver.client.map;
 
 import dev.architectury.platform.Platform;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
+import net.shiroha233.roadweaver.client.map.render.RenderUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -12,7 +13,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-/** 复用Xaero当前地图会话作为地形背景，避免另建一套地形读取链。 */
+/** 首次需要底图时解析可选模组入口，接入失败时仍可绘制道路图层。 */
 final class XaeroMapBackgroundRenderer {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private static final String XAERO_MOD_ID = "xaeroworldmap";
@@ -28,16 +29,14 @@ final class XaeroMapBackgroundRenderer {
     private boolean permanentlyUnavailable;
     private boolean failureLogged;
 
-    boolean render(GuiGraphics graphics,
+    boolean render(RenderUtils canvas,
                    Minecraft minecraft,
                    Screen parent,
                    MapView view,
-                   int width,
-                   int height,
                    int mouseX,
                    int mouseY,
                    float partialTick) {
-        if (graphics == null || minecraft == null || minecraft.player == null || view == null) {
+        if (canvas.graphics() == null || minecraft == null || minecraft.player == null || view == null) {
             return false;
         }
         if (permanentlyUnavailable || !Platform.isModLoaded(XAERO_MOD_ID)) {
@@ -53,6 +52,8 @@ final class XaeroMapBackgroundRenderer {
             Object processor = activeBinding.getMapProcessor.invoke(session);
             if (processor == null) return false;
 
+            int width = canvas.bounds().width();
+            int height = canvas.bounds().height();
             String dimension = minecraft.level != null
                     ? minecraft.level.dimension().location().toString()
                     : "";
@@ -64,36 +65,43 @@ final class XaeroMapBackgroundRenderer {
                 initializeScreen(activeBinding, processor, minecraft, parent, width, height, dimension);
             }
 
-            double centerX = (view.getMinX() + view.getMaxX()) * 0.5;
-            double centerZ = (view.getMinZ() + view.getMaxZ()) * 0.5;
-            double roadPixelsPerBlock = Math.max(1.0E-6,
-                    Math.min(view.pxPerBlockX(width), view.pxPerBlockZ(height)));
-            double guiScale = minecraft.getWindow().getGuiScale();
-            double xaeroScaleMultiplier = Math.max(1.0,
-                    Math.min(minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight()) / 1080.0);
-            double xaeroUserScale = roadPixelsPerBlock * guiScale / xaeroScaleMultiplier;
-            boolean previousHiddenUi = activeBinding.hiddenUi.getBoolean(null);
-            boolean previousAttachedCamera = activeBinding.attachedCamera.getBoolean(null);
-            double previousDestinationScale = activeBinding.destinationScale.getDouble(null);
-            try {
-                activeBinding.cameraX.setDouble(xaeroScreen, centerX);
-                activeBinding.cameraZ.setDouble(xaeroScreen, centerZ);
-                activeBinding.scale.setDouble(xaeroScreen, roadPixelsPerBlock * guiScale);
-                activeBinding.userScale.setDouble(xaeroScreen, xaeroUserScale);
-                activeBinding.destinationScale.setDouble(null, xaeroUserScale);
-                activeBinding.shouldResetCameraPos.setBoolean(xaeroScreen, false);
-                clearXaeroInputAndAnimation(activeBinding);
-                activeBinding.hiddenUi.setBoolean(null, true);
-                activeBinding.render.invoke(xaeroScreen, graphics, mouseX, mouseY, partialTick);
-            } finally {
-                activeBinding.hiddenUi.setBoolean(null, previousHiddenUi);
-                activeBinding.attachedCamera.setBoolean(null, previousAttachedCamera);
-                activeBinding.destinationScale.setDouble(null, previousDestinationScale);
-            }
+            renderWithMapCamera(activeBinding, canvas, minecraft, view, mouseX, mouseY, partialTick);
             return true;
         } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
             disableAfterFailure(failure);
             return false;
+        }
+    }
+
+    /** 按道路视图设置单帧相机，绘制结束后恢复 Xaero 自己的三个静态字段。 */
+    private void renderWithMapCamera(Binding activeBinding, RenderUtils canvas, Minecraft minecraft,
+                                     MapView view, int mouseX, int mouseY, float partialTick)
+            throws ReflectiveOperationException {
+        double centerX = (view.getMinX() + view.getMaxX()) * 0.5;
+        double centerZ = (view.getMinZ() + view.getMaxZ()) * 0.5;
+        double roadPixelsPerBlock = Math.max(1.0E-6,
+                Math.min(view.pxPerBlockX(canvas.bounds().width()), view.pxPerBlockZ(canvas.bounds().height())));
+        var window = minecraft.getWindow();
+        double guiScale = window.getGuiScale();
+        double xaeroScaleMultiplier = Math.max(1.0, Math.min(window.getWidth(), window.getHeight()) / 1080.0);
+        double xaeroUserScale = roadPixelsPerBlock * guiScale / xaeroScaleMultiplier;
+        boolean previousHiddenUi = activeBinding.hiddenUi.getBoolean(null);
+        boolean previousAttachedCamera = activeBinding.attachedCamera.getBoolean(null);
+        double previousDestinationScale = activeBinding.destinationScale.getDouble(null);
+        try {
+            activeBinding.cameraX.setDouble(xaeroScreen, centerX);
+            activeBinding.cameraZ.setDouble(xaeroScreen, centerZ);
+            activeBinding.scale.setDouble(xaeroScreen, roadPixelsPerBlock * guiScale);
+            activeBinding.userScale.setDouble(xaeroScreen, xaeroUserScale);
+            activeBinding.destinationScale.setDouble(null, xaeroUserScale);
+            activeBinding.shouldResetCameraPos.setBoolean(xaeroScreen, false);
+            clearXaeroInputAndAnimation(activeBinding);
+            activeBinding.hiddenUi.setBoolean(null, true);
+            activeBinding.render.invoke(xaeroScreen, canvas.graphics(), mouseX, mouseY, partialTick);
+        } finally {
+            activeBinding.hiddenUi.setBoolean(null, previousHiddenUi);
+            activeBinding.attachedCamera.setBoolean(null, previousAttachedCamera);
+            activeBinding.destinationScale.setDouble(null, previousDestinationScale);
         }
     }
 

@@ -1,4 +1,4 @@
-/* 文件职责：地图界面弹出的对话框与右键菜单 —— 只负责「开哪个界面」，不含业务判断。 */
+/* 文件职责：组装地图结构菜单，打开别名和笔记编辑器。 */
 package net.shiroha233.roadweaver.client.map;
 
 import net.minecraft.client.Minecraft;
@@ -11,37 +11,22 @@ import net.shiroha233.roadweaver.client.map.ui.ContextMenu;
 import net.shiroha233.roadweaver.client.map.ui.NoteEditScreen;
 import net.shiroha233.roadweaver.client.map.ui.SimpleTextInputScreen;
 
-/**
- * 地图界面的对话框与右键菜单。
- *
- * <h2>为什么单独一个类</h2>
- * <p>这三段代码原本长在 1083 行的 {@code RoadMapScreen} 里，做的事只有一件：
- * <b>把哪个界面推上去</b>。它们不参与地图渲染、不碰快照、不改任何状态 ——
- * 和数据与绘制都没有耦合，留在界面类里只会让那个类继续膨胀。</p>
- *
- * <h2>parent 一律传地图界面</h2>
- * <p>对话框关闭后要回到地图而不是主菜单，所以 {@code parent} 显式传入而不是取
- * {@code Minecraft.screen} —— 后者在对话框建好的瞬间可能已经是对话框自己了。</p>
- */
+/** 显式传入地图作为父界面，编辑结束后回到原地图。 */
 public final class MapScreenDialogs {
+    private static final Component MENU_TELEPORT = Component.translatable("gui.roadweaver.map.menu.teleport");
+    private static final Component MENU_SET_ALIAS = Component.translatable("gui.roadweaver.map.menu.set_alias");
+    private static final Component MENU_EDIT_NOTE = Component.translatable("gui.roadweaver.map.menu.edit_note");
 
     private MapScreenDialogs() {}
 
-    /**
-     * 打开某个坐标的右键菜单。
-     *
-     * @param onTeleport 点「传送」时执行
-     * @param onAlias    点「设置别名」时执行
-     * @param onNote     点「编辑笔记」时执行
-     */
+    /** 每次打开都重新绑定目标结构，避免沿用上次右键选中的坐标。 */
     public static void openContextMenu(ContextMenu menu, int x, int y,
-                                       Component teleportLabel, Component aliasLabel, Component noteLabel,
                                        Runnable onTeleport, Runnable onAlias, Runnable onNote) {
         menu.clearItems();
-        menu.addItem(teleportLabel, onTeleport);
+        menu.addItem(MENU_TELEPORT, onTeleport);
         menu.addSeparator();
-        menu.addItem(aliasLabel, onAlias);
-        menu.addItem(noteLabel, onNote);
+        menu.addItem(MENU_SET_ALIAS, onAlias);
+        menu.addItem(MENU_EDIT_NOTE, onNote);
         menu.open(x, y);
     }
 

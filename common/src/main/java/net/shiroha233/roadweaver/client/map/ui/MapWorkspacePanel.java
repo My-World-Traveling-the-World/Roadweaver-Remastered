@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.shiroha233.roadweaver.client.map.MapSearchController;
 import net.shiroha233.roadweaver.client.map.MapTheme;
 import net.shiroha233.roadweaver.client.map.data.ClientMapNotes;
 import net.shiroha233.roadweaver.client.map.data.MapFilterState;
@@ -146,10 +147,9 @@ public final class MapWorkspacePanel {
                        int unobstructedBottom,
                        MapSnapshot snapshot,
                        MapFilterState filterState,
-                       List<MapSearchResult> searchResults,
-                       boolean searchLoading,
-                       boolean searchFailed) {
+                       MapSearchController search) {
         if (!open) return;
+        List<MapSearchResult> searchResults = search.results();
         layout(screenWidth, screenHeight, unobstructedBottom, snapshot, filterState, searchResults);
         int x = bounds.x();
         int y = bounds.y();
@@ -175,7 +175,7 @@ public final class MapWorkspacePanel {
         renderTabs(graphics, font, x, y);
         graphics.enableScissor(bounds.x(), bounds.y() + 49, bounds.right(), bounds.bottom() - 8);
         switch (tab) {
-            case SEARCH -> renderSearch(graphics, font, searchResults, searchLoading, searchFailed);
+            case SEARCH -> renderSearch(graphics, font, searchResults, search.loading(), search.failed());
             case FILTER -> renderFilter(graphics, font, snapshot, filterState);
             case DETAILS -> renderDetails(graphics, font, snapshot);
         }

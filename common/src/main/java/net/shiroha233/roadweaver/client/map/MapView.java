@@ -1,12 +1,10 @@
-/* 文件职责：地图视图管理。 */
+/* 文件职责：维护地图世界范围，换算方块坐标与屏幕像素。 */
 package net.shiroha233.roadweaver.client.map;
 
 import net.minecraft.client.Minecraft;
 import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 
-/**
- * 地图视图管理
- */
+/** 世界 X、Z 分别映射到屏幕水平、垂直方向，投影到像素时四舍五入。 */
 public final class MapView {
     private double minX, maxX, minZ, maxZ;
     private boolean initialized;
@@ -67,7 +65,8 @@ public final class MapView {
         return x >= minX && x <= maxX && z >= minZ && z <= maxZ;
     }
 
-    boolean segmentInViewWorld(int x1, int z1, int x2, int z2) {
+    /** 用线段包围盒粗筛，保留两端都在视野外但中间穿过视野的线段。 */
+    public boolean segmentInViewWorld(int x1, int z1, int x2, int z2) {
         int minX = Math.min(x1, x2);
         int maxX = Math.max(x1, x2);
         int minZ = Math.min(z1, z2);

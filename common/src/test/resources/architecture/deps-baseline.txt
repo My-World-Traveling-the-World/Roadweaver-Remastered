@@ -20,10 +20,10 @@ client -> apiimpl 1
 client -> config 26
 client -> core 10
 client -> generation 1
-client -> map 41
+client -> map 42
 client -> network 2
 client -> planning 7
-client -> route 24
+client -> route 26
 client -> runtime 6
 client -> util 1
 command -> map 3

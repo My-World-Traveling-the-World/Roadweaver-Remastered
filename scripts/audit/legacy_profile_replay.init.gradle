@@ -1,6 +1,15 @@
 // 文件职责：用冻结旧仓编译和运行旧版调坡入口，只追加新版的离线测量类。
 gradle.projectsEvaluated {
     def common = rootProject.project(':common')
+    if (!common.hasProperty('replayRoot')) {
+        common.tasks.register('profileReplayClasspath') {
+            dependsOn common.tasks.named('testClasses')
+            doLast {
+                rootProject.file('build/profile-next.cp').text = common.sourceSets.test.runtimeClasspath.asPath
+            }
+        }
+        return
+    }
     def next = common.file(common.providers.gradleProperty('replayRoot').get())
     def output = new File(next, 'build/legacy-profile-classes')
     def inputs = common.sourceSets.test.runtimeClasspath + common.files(new File(next, 'common/build/classes/java/test'))
@@ -12,6 +21,12 @@ gradle.projectsEvaluated {
         options.encoding = 'UTF-8'
         options.release.set(21)
         javaCompiler.set(common.javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(21) })
+    }
+    common.tasks.register('profileReplayClasspath') {
+        dependsOn compile
+        doLast {
+            new File(next, 'build/profile-legacy.cp').text = (common.files(output) + inputs).asPath
+        }
     }
     common.tasks.register('legacyProfileReplay', JavaExec) {
         dependsOn compile

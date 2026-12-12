@@ -6,6 +6,7 @@ import java.util.Locale;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.shiroha233.roadweaver.client.map.ui.Rect;
 
 /**
  * 结构点图标的分类与扁平化绘制。
@@ -18,20 +19,14 @@ public final class StructureIconRenderer {
 
     private StructureIconRenderer() {}
 
-    public static void render(GuiGraphics graphics,
-                              Font font,
-                              String structureId,
-                              int centerX,
-                              int centerY,
-                              int size,
-                              int left,
-                              int top,
-                              int right,
-                              int bottom) {
+    static void render(RenderUtils canvas, Font font, String structureId, int centerX, int centerY, int size) {
+        GuiGraphics graphics = canvas.graphics();
+        Rect bounds = canvas.bounds();
         int iconSize = Math.max(10, size);
         int drawX = centerX - iconSize / 2;
         int drawY = centerY - iconSize / 2;
-        if (drawX > right || drawX + iconSize < left || drawY > bottom || drawY + iconSize < top) return;
+        if (drawX > bounds.right() || drawX + iconSize < bounds.x()
+                || drawY > bounds.bottom() || drawY + iconSize < bounds.y()) return;
 
         graphics.fill(drawX - 1, drawY - 1, drawX + iconSize + 1, drawY + iconSize + 1, BORDER_COLOR);
         if (isVillageStructure(structureId)) {
@@ -41,20 +36,15 @@ public final class StructureIconRenderer {
         drawUnknown(graphics, font, centerX, drawX, drawY, iconSize);
     }
 
-    public static void renderOutline(GuiGraphics graphics,
-                                     int centerX,
-                                     int centerY,
-                                     int size,
-                                     int color,
-                                     int left,
-                                     int top,
-                                     int right,
-                                     int bottom) {
+    /** 先裁切外框再画四边，鼠标悬停在视口边缘时仍能看到完整的高亮框。 */
+    public static void renderOutline(RenderUtils canvas, int centerX, int centerY, int size, int color) {
+        GuiGraphics graphics = canvas.graphics();
+        Rect bounds = canvas.bounds();
         int half = Math.max(6, size / 2);
-        int x0 = Math.max(left, centerX - half);
-        int y0 = Math.max(top, centerY - half);
-        int x1 = Math.min(right, centerX + half);
-        int y1 = Math.min(bottom, centerY + half);
+        int x0 = Math.max(bounds.x(), centerX - half);
+        int y0 = Math.max(bounds.y(), centerY - half);
+        int x1 = Math.min(bounds.right(), centerX + half);
+        int y1 = Math.min(bounds.bottom(), centerY + half);
         if (x0 > x1 || y0 > y1) return;
         graphics.fill(x0, y0, x1 + 1, y0 + 1, color);
         graphics.fill(x0, y1, x1 + 1, y1 + 1, color);

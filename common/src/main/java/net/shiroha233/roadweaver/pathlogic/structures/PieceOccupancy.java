@@ -1,29 +1,35 @@
-/* 文件职责：单个结构碎片的方块占位判定 —— 逐块分类成实心 / 杂物 / 会掉的块。 */
+/* 文件职责：按结构片落位解析碰撞形状、村道路面和可清理方块。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 
-import net.minecraft.world.level.block.Blocks;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.block.Mirror;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Mirror;
+import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.TemplateStructurePiece;
+import net.minecraft.world.level.levelgen.structure.pools.SinglePoolElement;
+import net.minecraft.world.level.levelgen.structure.templatesystem.JigsawReplacementProcessor;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
-import net.minecraft.world.level.levelgen.structure.pools.SinglePoolElement;
-import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
-import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.CollisionContext;
 import net.shiroha233.roadweaver.compat.SinglePoolElementTemplateAccess;
 import net.shiroha233.roadweaver.compat.StructureTemplatePaletteAccess;
+import net.shiroha233.roadweaver.decoration.system.AboveColumnClearer;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
-import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.shapes.CollisionContext;
 
 /** 上方潜在掉落方块的占地判定，未知状态由调用方处理。 */
 enum FallingCapOccupancy {
@@ -45,12 +51,7 @@ final class PieceOccupancy {
     private static final byte FALLING = 1 << 2;
     private static final byte VILLAGE_PATH = 1 << 3;
 
-    // ---- 取证（零行为）：模板解析到底花了多少时间、同一个模板被重复解析了多少次 ----
-    //
-    // 结构解析是开局第二大耗时项（基线 251 s），但一直没有模板级计时，所以"能不能靠记忆化
-    // 省下来"只能靠猜。这里的计数器不改变任何判定：一个实例 = 一次（模板 × 原点 × 镜像 ×
-    // 旋转 × 支点）的落位，所以 count/templates 就是**复用倍数** —— 接近 1 说明每个模板只用
-    // 一次（记忆化没用），远大于 1 才值得做。
+    // 解析次数按落位统计，模板数按实例去重，用于观察同一模板在不同位置的复用程度。
     private static final Object RESOLVE_LOCK = new Object();
     private static final java.util.Set<StructureTemplate> RESOLVED_TEMPLATES =
             java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
@@ -78,23 +79,22 @@ final class PieceOccupancy {
     private final Supplier<StructureTemplate> templateResolver;
     private final BlockPos origin;
     private final Mirror mirror;
-    private final net.minecraft.world.level.block.Rotation rotation;
+    private final Rotation rotation;
     private final BlockPos rotationPivot;
+    private final boolean replaceJigsaws;
     private volatile Map<Long, Byte> occupied;
     private volatile List<AABB> collisionBoxes;
     private volatile boolean resolved;
     private volatile boolean available;
 
-    private PieceOccupancy(Supplier<StructureTemplate> templateResolver,
-                           BlockPos origin,
-                           Mirror mirror,
-                           net.minecraft.world.level.block.Rotation rotation,
-                           BlockPos rotationPivot) {
+    PieceOccupancy(Supplier<StructureTemplate> templateResolver, BlockPos origin, Mirror mirror,
+                   Rotation rotation, BlockPos rotationPivot, boolean replaceJigsaws) {
         this.templateResolver = templateResolver;
         this.origin = origin;
         this.mirror = mirror;
         this.rotation = rotation;
         this.rotationPivot = rotationPivot;
+        this.replaceJigsaws = replaceJigsaws;
     }
 
     private PieceOccupancy(Map<Long, Byte> occupied) {
@@ -105,8 +105,9 @@ final class PieceOccupancy {
         this.templateResolver = null;
         this.origin = BlockPos.ZERO;
         this.mirror = Mirror.NONE;
-        this.rotation = net.minecraft.world.level.block.Rotation.NONE;
+        this.rotation = Rotation.NONE;
         this.rotationPivot = BlockPos.ZERO;
+        this.replaceJigsaws = false;
         this.occupied = Map.copyOf(occupied);
         if (suppliedCollisionBoxes == null) {
             List<AABB> boxes = new ArrayList<>(occupied.size());
@@ -146,11 +147,12 @@ final class PieceOccupancy {
         if (level == null || piece == null) return null;
         if (piece instanceof PoolElementStructurePiece pool
                 && pool.getElement() instanceof SinglePoolElement single) {
+            // 单模板池在常规世界生成中会替换拼图。其它模板仅按显式配置启用。
             return new PieceOccupancy(
                     () -> single instanceof SinglePoolElementTemplateAccess templateAccess
                             ? templateAccess.roadweaver$getTemplate(level.getStructureManager())
                             : null,
-                    pool.getPosition(), Mirror.NONE, pool.getRotation(), BlockPos.ZERO);
+                    pool.getPosition(), Mirror.NONE, pool.getRotation(), BlockPos.ZERO, true);
         }
         if (piece instanceof TemplateStructurePiece templatePiece) {
             StructurePlaceSettings settings = templatePiece.placeSettings();
@@ -160,20 +162,12 @@ final class PieceOccupancy {
                         templatePiece.templatePosition(),
                         settings.getMirror(),
                         settings.getRotation(),
-                        settings.getRotationPivot());
+                        settings.getRotationPivot(),
+                        settings.getProcessors().contains(JigsawReplacementProcessor.INSTANCE));
             }
         }
         String className = piece.getClass().getName();
-        // 同一种 piece 类型只打一次，其余降到 DEBUG。
-        // 真机实测这一行会按 piece 类型反复刷（一局几十上百行：vanilla class_3353$*、
-        // class_3421$*、bettermineshafts 9 种、biomeswevegone GourPlateauPiece 等），
-        // 功能完全正常、纯噪音。
-        //
-        // 外层 StructureAvoidanceCache.UNSUPPORTED_PIECE_CLASSES 已经是「每种类型只进一次 + 总数上限
-        // MAX_LOGGED_UNSUPPORTED_CLASSES」去重，所以 0.9.023 又加的内层
-        // OCCUPANCY_FALLBACK_TYPES 永远只会 add 成功、它的 else-DEBUG 分支是死代码；
-        // 而且内层是个**无上限**的静态集合（外层有上限），长跑会缓慢膨胀。删掉内层，
-        // 只留外层。
+        // 同一种结构片只记录一次，避免同个世界中重复出现时刷屏。
         if (StructureAvoidanceCache.UNSUPPORTED_PIECE_CLASSES.size() < MAX_LOGGED_UNSUPPORTED_CLASSES
                 && StructureAvoidanceCache.UNSUPPORTED_PIECE_CLASSES.add(className)) {
             LOGGER.info("【结构片段类型不支持，使用既有占地替代判据】 " + "RoadWeaver structure occupancy fallback for unsupported piece type: {} "
@@ -288,12 +282,13 @@ final class PieceOccupancy {
                 List<AABB> shapes = new ArrayList<>();
                 for (StructureTemplate.Palette palette : palettes) {
                     for (StructureTemplate.StructureBlockInfo info : palette.blocks()) {
-                        if (ignoredState(info.state())) continue;
+                        BlockState state = placementState(info);
+                        if (ignoredState(state)) continue;
                         BlockPos transformed = StructureTemplate.transform(
                                 info.pos(), mirror, rotation, rotationPivot).offset(origin);
-                        blocks.merge(transformed.asLong(), classify(info.state()),
+                        blocks.merge(transformed.asLong(), classify(state),
                                 (left, right) -> (byte) (left | right));
-                        BlockState transformedState = info.state().mirror(mirror).rotate(rotation);
+                        BlockState transformedState = state.mirror(mirror).rotate(rotation);
                         var collision = transformedState.getCollisionShape(
                                 EmptyBlockGetter.INSTANCE, transformed, CollisionContext.empty());
                         if (!collision.isEmpty()) {
@@ -319,12 +314,20 @@ final class PieceOccupancy {
         }
     }
 
-    /**
-     * 记账：模板解析的耗时与复用倍数。只读计数器，不改变任何结果。
-     *
-     * <p>日志 `STRUCTURE_RESOLVE` 每 256 次解析一行；`reuse = count / templates` 就是
-     * "同一个模板被解析了几遍"，这是决定要不要做模板级记忆化的唯一判据。
-     */
+    /** 原版先用拼图的最终状态替换连接标记，落位时再镜像和旋转。解析无需读取世界区块。 */
+    private BlockState placementState(StructureTemplate.StructureBlockInfo info) {
+        if (!replaceJigsaws || !info.state().is(Blocks.JIGSAW) || info.nbt() == null) return info.state();
+        String finalState = info.nbt().getString("final_state");
+        if (finalState.isEmpty()) return null;
+        try {
+            return BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK.asLookup(), finalState, true).blockState();
+        } catch (CommandSyntaxException invalid) {
+            // 原版处理器舍弃无法解析的连接点，模板中其他方块仍然有效。
+            return null;
+        }
+    }
+
+    /** 每 256 次解析记录一组累计统计，包含取不到模板和占地超限的次数。 */
     private static void recordResolution(long startedNanos, int blocksRead, StructureTemplate source,
                                          boolean nullTemplate, boolean notPalette,
                                          boolean overflow, boolean failed) {

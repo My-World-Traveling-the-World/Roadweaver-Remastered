@@ -1,38 +1,43 @@
-/* 文件职责：呈现道路地图并同步单机世界的有效地形图层。 */
+/* 文件职责：显示道路与结构，处理地图操作和分阶段快照加载。 */
 package net.shiroha233.roadweaver.client.map;
 
-import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
-
-import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
-
-import net.minecraft.core.BlockPos;
-import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.client.Minecraft;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.client.map.data.ClientMapNotes;
-import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
+import net.shiroha233.roadweaver.client.map.data.MapFilterState;
+import net.shiroha233.roadweaver.client.map.data.MapMarkersVisible;
 import net.shiroha233.roadweaver.client.map.data.MapSnapshotCache;
-import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
 import net.shiroha233.roadweaver.client.map.data.MapSnapshotStore;
 import net.shiroha233.roadweaver.client.map.interaction.MapInteraction;
-import net.shiroha233.roadweaver.client.map.data.MapFilterState;
 import net.shiroha233.roadweaver.client.map.render.MapDockAction;
 import net.shiroha233.roadweaver.client.map.render.MapDockRenderer;
 import net.shiroha233.roadweaver.client.map.render.MapLegendRenderer;
 import net.shiroha233.roadweaver.client.map.render.MapOverlayRenderer;
 import net.shiroha233.roadweaver.client.map.render.MapRenderers;
 import net.shiroha233.roadweaver.client.map.render.MapStatusRenderer;
+import net.shiroha233.roadweaver.client.map.render.RenderUtils;
 import net.shiroha233.roadweaver.client.map.ui.ContextMenu;
 import net.shiroha233.roadweaver.client.map.ui.MapWorkspacePanel;
+import net.shiroha233.roadweaver.client.map.ui.Rect;
+import net.shiroha233.roadweaver.client.map.ui.RouteBuildConfirmScreen;
+import net.shiroha233.roadweaver.client.network.ClientNetBridge;
+import net.shiroha233.roadweaver.client.route.editor.RouteEditorBridge;
+import net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer;
+import net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer.Tool;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
-import net.shiroha233.roadweaver.client.network.ClientNetBridge;
 import net.shiroha233.roadweaver.map.search.MapSearchResult;
 import net.shiroha233.roadweaver.map.search.MapStructureSearchService;
+import net.shiroha233.roadweaver.map.snapshot.MapLoadPhase;
+import net.shiroha233.roadweaver.map.snapshot.MapRequestRect;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshotPatch;
 import net.shiroha233.roadweaver.planning.terrain.TerrainSamplingSessionSnapshot;
 
 import java.util.ArrayList;
@@ -41,15 +46,9 @@ import java.util.List;
 
 import org.lwjgl.glfw.GLFW;
 
-/**
- * 道路地图界面
- */
+/** 协调地图分层绘制、面板和手绘路线输入，以及可见范围内的快照请求。 */
 public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
 
-    // 翻译键
-    private static final Component MENU_TELEPORT = Component.translatable("gui.roadweaver.map.menu.teleport");
-    private static final Component MENU_SET_ALIAS = Component.translatable("gui.roadweaver.map.menu.set_alias");
-    private static final Component MENU_EDIT_NOTE = Component.translatable("gui.roadweaver.map.menu.edit_note");
     private static final Component DIALOG_ALIAS_TITLE = Component.translatable("gui.roadweaver.map.dialog.alias_title");
 
     // 数据
@@ -68,25 +67,19 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     private final XaeroMapBackgroundRenderer xaeroBackground = new XaeroMapBackgroundRenderer();
     private final MapTerrainBackground terrainBackground;
 
-    /**
-     * 玩家手绘路线编辑器。
-     *
-     * <p>独立于 {@link MapState}（那套是「连接两个结构」的旧手动模式）。
-     * 本编辑器管理「多点折线 + 每段类型」，见 {@code route.editor} 包。</p>
-     */
-    private final net.shiroha233.roadweaver.client.route.editor.RouteEditorBridge routeEditor =
-            new net.shiroha233.roadweaver.client.route.editor.RouteEditorBridge(this.view);
+    /** 手绘多点路线独立于 MapState 管理的两端点连线。 */
+    private final RouteEditorBridge routeEditor = new RouteEditorBridge(this.view);
 
-    // ── 手绘路线工具条的布局常量（渲染与点击命中必须共用，否则会错位）──
+    // 工具条绘制与点击命中共用尺寸。
     private static final int TOOLBAR_X = 8;
     private static final int TOOLBAR_BUTTON_W = 46;
     private static final int TOOLBAR_HEIGHT = 20;
-    /** 每次渲染后回填的实际 Y（随 Dock 位置而变），供点击命中复用。 */
+    /** 点击时使用最近一帧工具条的实际纵坐标。 */
     private int toolbarY = -1;
 
     private MapDockRenderer.DockLayout dockLayout;
     private EditBox searchBox;
-    /** 搜索状态机：防抖 / 请求序号 / 8 秒超时 / 本地优先合并全在里面。 */
+    /** 搜索控制器负责防抖、请求超时与本地别名合并。 */
     private final MapSearchController search = new MapSearchController(
             request -> ClientNetBridge.requestSearch(
                     request.seq(), request.dimensionId(), request.query()),
@@ -97,7 +90,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     private MapSnapshot filteredSnapshot;
     private int filteredSnapshotRevision = -1;
     private MapSnapshot filteredSnapshotSource;
-    private int mapX, mapY, mapW, mapH;
+    private Rect mapBounds = new Rect(0, 0, 0, 0);
 
     public RoadMapScreen() {
         this(MapTerrainBackground.NONE);
@@ -134,19 +127,16 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
             snapshotStore = MapSnapshotCache.store(currentDimensionId);
             this.snapshot = snapshotStore.snapshot();
         }
-        computeMapRect();
-        inputHandler.updateLayout(mapX, mapY, mapW, mapH, 0);
+        mapBounds = new Rect(0, 0, width, height);
+        inputHandler.updateLayout(mapBounds.x(), mapBounds.y(), mapBounds.width(), mapBounds.height(), 0);
 
-        // 地图打开 → 让 GPU 粗采样让路（否则两者抢 GPU，地图明显卡顿）。
-        // 由 performance.pauseCoarseGpuWhileMapOpen 控制（默认开启）。
+        // 运行时按地图状态和负载策略决定是否暂停粗采样。
         net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy.setMapScreenOpen(true);
 
-        int contentW = mapW;
-        int contentH = mapH;
         view.resetFromSnapshot(snapshot);
 
         if (mc != null && mc.player != null) {
-            view.calibrateInitialToPlayer(mc, contentW, contentH, MapTheme.GRID_TARGET_PX);
+            view.calibrateInitialToPlayer(mc, mapBounds.width(), mapBounds.height(), MapTheme.GRID_TARGET_PX);
         }
         onRequestView();
     }
@@ -154,8 +144,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     @Override
     public void removed() {
         super.removed();
-        // 地图关闭 → 立即恢复 GPU 粗采样。
-        // 必须与 init() 成对，否则采样会被永久挂起。
+        // 与 init 成对，关闭时解除地图占用标记。
         net.shiroha233.roadweaver.runtime.RuntimeLoadPolicy.setMapScreenOpen(false);
         xaeroBackground.reset();
         terrainBackground.reset();
@@ -172,132 +161,85 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
-        int contentW = mapW;
-        int contentH = mapH;
-        view.lockAspect(contentW, contentH);
-        int left = 0;
-        int top = 0;
-        int right = this.width;
-        int bottom = this.height;
-        Minecraft mc = this.minecraft;
-        TerrainSamplingSessionSnapshot samplingSession = MapScreenQueries.terrainSamplingSession(mc);
+        view.lockAspect(mapBounds.width(), mapBounds.height());
+        TerrainSamplingSessionSnapshot samplingSession = MapScreenQueries.terrainSamplingSession(minecraft);
         search.tick(System.currentTimeMillis(), currentDimensionId);
         MapSnapshot visibleSnapshot = visibleSnapshot();
-        dockLayout = MapDockRenderer.layout(this.width, this.height);
+        dockLayout = MapDockRenderer.layout(width, height);
         int workspaceBottom = workspaceBottomLimit(dockLayout);
         workspacePanel.setMousePosition(mouseX, mouseY);
-        g.fill(0, 0, this.width, this.height, MapTheme.COLOR_BACKGROUND);
-        // 底图先画，随后道路图层独立管理裁切，避免每次渲染多压一层裁切。
-        if (!terrainBackground.render(g, view, contentW, contentH)) {
-            xaeroBackground.render(g, this.minecraft, this, view,
-                    contentW, contentH, mouseX, mouseY, partialTick);
-        }
-        g.enableScissor(left, top, right, bottom);
-        MapRenderers.renderGrid(g, this.font, 0, 0, mapW, mapH, 0,
-                view.getMinX(), view.getMaxX(), view.getMinZ(), view.getMaxZ(),
-                MapTheme.COLOR_GRID, MapTheme.GRID_TARGET_PX, MapTheme.COLOR_TEXT);
-        int thickness = computeThickness();
-        MapRenderers.renderRoadPolylines(g, roadPolylineCache, visibleSnapshot.roadPolylines(),
-                (x1, z1, x2, z2) -> view.segmentInViewWorld(x1, z1, x2, z2),
-                v -> view.toScreenX(v, 0, 0, contentW),
-                v -> view.toScreenY(v, 0, 0, contentH),
-                Math.max(1, thickness),
-                MapTheme.COLOR_COMPLETED,
-                left, top, right, bottom,
-                Math.max(1, Math.round(16 / Math.max(0.1f, (float) view.pxPerBlockX(contentW)))));
-        MapRenderers.renderStructures(g, this.font,
-                visibleSnapshot.structures(),
-                visibleSnapshot::structureName,
-                v -> view.toScreenX(v, 0, 0, contentW),
-                v -> view.toScreenY(v, 0, 0, contentH),
-                (x, z) -> view.isInViewWorld(x, z),
-                Math.max(MapTheme.STRUCTURE_MARKER_SIZE, computePointSize()),
-                left, top, right, bottom);
-        List<StructureConnection> connForLines = new ArrayList<>(visibleSnapshot.connections());
-        boolean hasDetailedRoadPolylines = !visibleSnapshot.roadPolylines().isEmpty();
-        // 地图以蓝色实际折线展示道路，保护缺口保留在快照中供状态处理，其端点直线状态层会误导展示。
 
-        connForLines.removeIf(c -> c.status() == ConnectionStatus.PROTECTED_GAP
-                || (hasDetailedRoadPolylines && c.status() == ConnectionStatus.COMPLETED));
+        RenderUtils canvas = new RenderUtils(g, mapBounds);
+        g.fill(0, 0, width, height, MapTheme.COLOR_BACKGROUND);
+        if (!terrainBackground.render(g, view, mapBounds.width(), mapBounds.height())) {
+            xaeroBackground.render(canvas, minecraft, this, view, mouseX, mouseY, partialTick);
+        }
+        // 描边随地图裁切，提示覆盖在状态栏上，两者共用同一帧的命中结果。
+        boolean showHover = !contextMenu.isOpen() && !dockLayout.contains(mouseX, mouseY)
+                && !workspacePanel.contains(mouseX, mouseY, width, height, workspaceBottom);
+        BlockPos hovered = showHover
+                ? MapInteraction.hoveredStructure(inputHandler, visibleSnapshot, mouseX, mouseY) : null;
+        g.enableScissor(mapBounds.x(), mapBounds.y(), mapBounds.right(), mapBounds.bottom());
+        try {
+            renderMapLayers(canvas, visibleSnapshot, hovered, mouseX, mouseY);
+        } finally {
+            g.disableScissor();
+        }
 
-        // ── 玩家手绘路线：画在既有道路之上，避免被覆盖 ──
-        // 渲染时会回填控制点的屏幕坐标，供下一次命中检测使用。
-        if (routeEditor.isActive()) {
-            routeEditor.updateLayout(0, 0, 0);
-            java.util.List<Integer> screenXY = net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer.render(
-                    g, routeEditor.state(),
-                    v -> view.toScreenX(v, 0, 0, contentW),
-                    v -> view.toScreenY(v, 0, 0, contentH),
-                    (x, z) -> view.isInViewWorld(x, z),
-                    left, top, right, bottom,
-                    true,
-                    mouseX, mouseY);
-            routeEditor.updateScreenPoints(screenXY);
-        }
-        MapRenderers.renderConnections(g, connForLines,
-                (x1, z1, x2, z2) -> view.segmentInViewWorld(x1, z1, x2, z2),
-                v -> view.toScreenX(v, 0, 0, contentW),
-                v -> view.toScreenY(v, 0, 0, contentH),
-                Math.max(1, thickness - 1),
-                MapTheme.COLOR_PLANNED, MapTheme.COLOR_GENERATING,
-                MapTheme.COLOR_COMPLETED, MapTheme.COLOR_FAILED,
-                left, top, right, bottom);
-        MapOverlayRenderer.renderManualModePreview(g, visibleSnapshot, view, inputHandler,
-                state.hasSelection() ? state.getSelectedA() : null,
-                state.isDeleteConnectionMode(),
-                mouseX, mouseY, contentW, contentH,
-                left, top, right, bottom,
-                computePointSize() * 2 + 4,
-                computeThickness());
-        if (!contextMenu.isOpen()
-                && !dockLayout.contains(mouseX, mouseY)
-                && !workspacePanel.contains(mouseX, mouseY, this.width, this.height, workspaceBottom)) {
-            MapInteraction.renderHoverHighlight(g, visibleSnapshot, view, 0, 0, mapW, mapH,
-                    0, mouseX, mouseY);
-        }
-        MapOverlayRenderer.renderPlayer(g, this.minecraft, inputHandler, view,
-                contentW, contentH, left, top, right, bottom);
-        g.disableScissor();
-
-        // ── 手绘路线编辑模式的界面元素（工具条 / 状态 / 高度输入框）──
-        if (routeEditor.isActive()) {
-            // ★ 工具条必须放在底部 Dock 上方 —— 原先硬编码 height-70，
-            //   而 Dock 起点是 height-42-12 = height-54（1920x1080 时 y=1026），
-            //   两者所有分辨率下都重叠；点击时 Dock 先处理，导致按钮点不到。
-            //   这里按 Dock 实际布局动态算 Y，并留 8px 间隙。
-            net.shiroha233.roadweaver.client.map.render.MapDockRenderer.DockLayout dl =
-                    net.shiroha233.roadweaver.client.map.render.MapDockRenderer.layout(
-                            this.width, this.height);
-            int toolbarY = dl.bounds().y() - 8 - TOOLBAR_HEIGHT;
-            toolbarY = Math.max(8, toolbarY);
-            this.toolbarY = toolbarY;
-            net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer.renderToolbar(
-                    g, routeEditor.state(), TOOLBAR_X, toolbarY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT);
-            net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer.renderStatus(
-                    g, routeEditor.state(), 8, 8);
-            net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer.renderHeightInput(
-                    g, routeEditor.state(), this.width / 2, this.height / 2);
-        }
-        int statusRight = workspacePanel.leftEdge(this.width, this.height, workspaceBottom);
+        if (routeEditor.isActive()) renderRouteControls(g);
+        int statusRight = workspacePanel.leftEdge(width, height, workspaceBottom);
         if (!workspacePanel.isOpen()) {
-            MapLegendRenderer.render(g, this.font, this.width, visibleSnapshot);
+            MapLegendRenderer.render(g, font, width, visibleSnapshot);
         }
-        MapStatusRenderer.render(g, this.font, this.width, statusRight, loadSession, samplingSession);
-        if (!contextMenu.isOpen()
-                && !dockLayout.contains(mouseX, mouseY)
-                && !workspacePanel.contains(mouseX, mouseY, this.width, this.height, workspaceBottom)) {
-            MapInteraction.renderHoverTooltip(g, this.font, visibleSnapshot, view, 0, 0, mapW, mapH,
-                    0, mouseX, mouseY);
+        MapStatusRenderer.render(g, font, width, statusRight, loadSession, samplingSession);
+        if (showHover) {
+            MapInteraction.renderHoverTooltip(canvas, font, visibleSnapshot, view, hovered, mouseX, mouseY);
         }
         if (state.isZoomDebounceReady()) {
             state.clearZoomDebounce();
             onRequestView();
         }
 
-        workspacePanel.render(g, this.font, this.width, this.height, workspaceBottom,
-                snapshot, filterState, search.results(), search.loading(), search.failed());
+        // 侧栏需要完整快照才能列出当前被隐藏的结构类型。
+        workspacePanel.render(g, font, width, height, workspaceBottom, snapshot, filterState, search);
         renderSearchBox(g, mouseX, mouseY, partialTick);
+        MapDockRenderer.render(g, font, dockLayout, mouseX, mouseY,
+                activeDockActions(), EnumSet.noneOf(MapDockAction.class));
+        contextMenu.render(g, font, mouseX, mouseY, width, height);
+    }
 
+    private void renderMapLayers(RenderUtils canvas, MapSnapshot visible, BlockPos hovered, int mouseX, int mouseY) {
+        MapRenderers.renderGrid(canvas, font, view);
+        int thickness = computeThickness();
+        MapRenderers.renderRoadPolylines(canvas, view, roadPolylineCache, visible.roadPolylines(), thickness);
+        MapRenderers.renderStructures(canvas, font, view, visible, MapLayoutMetrics.pointSize(thickness));
+
+        // 保护缺口只保留状态。已有实际折线时，隐藏已完成道路的端点直线。
+        List<StructureConnection> lines = new ArrayList<>(visible.connections());
+        boolean hasRoads = !visible.roadPolylines().isEmpty();
+        lines.removeIf(c -> c.status() == ConnectionStatus.PROTECTED_GAP
+                || (hasRoads && c.status() == ConnectionStatus.COMPLETED));
+        if (routeEditor.isActive()) {
+            routeEditor.updateLayout(mapBounds.x(), mapBounds.y(), 0);
+            // 点击和拖动使用本帧实际画出的控制点像素。
+            routeEditor.updateScreenPoints(RouteMapRenderer.render(
+                    canvas, routeEditor.state(), view, true, mouseX, mouseY));
+        }
+        MapRenderers.renderConnections(canvas, view, lines, Math.max(1, thickness - 1));
+        MapOverlayRenderer.renderManualModePreview(canvas, visible, view, inputHandler, state, mouseX, mouseY, thickness);
+        MapInteraction.renderHoverHighlight(canvas, view, hovered);
+        MapOverlayRenderer.renderPlayer(canvas, minecraft, inputHandler, view);
+    }
+
+    private void renderRouteControls(GuiGraphics g) {
+        // 与底部工具栏留出 8 像素间隔，避免点击被下方按钮优先截获。
+        toolbarY = Math.max(8, dockLayout.bounds().y() - 8 - TOOLBAR_HEIGHT);
+        RouteMapRenderer.renderToolbar(g, routeEditor.state(), TOOLBAR_X, toolbarY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT);
+        RouteMapRenderer.renderStatus(g, routeEditor.state(), 8, 8);
+        RouteMapRenderer.renderHeightInput(g, routeEditor.state(), width / 2, height / 2);
+    }
+
+    private EnumSet<MapDockAction> activeDockActions() {
         EnumSet<MapDockAction> activeActions = EnumSet.noneOf(MapDockAction.class);
         if (workspacePanel.isTab(MapWorkspacePanel.Tab.SEARCH)) activeActions.add(MapDockAction.SEARCH);
         if (workspacePanel.isTab(MapWorkspacePanel.Tab.FILTER)) activeActions.add(MapDockAction.FILTER);
@@ -305,23 +247,15 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         if (state.isManualMode()) activeActions.add(MapDockAction.MANUAL_CONNECT);
         if (state.isDeleteConnectionMode()) activeActions.add(MapDockAction.DELETE_CONNECTION);
         if (routeEditor.isActive()) activeActions.add(MapDockAction.ROUTE_EDIT);
-        // 端点标记开关是**持续状态**，开着时图标高亮 ——
-        //   与 SEARCH/FILTER 那种"当前标签页"高亮同一语义（一眼看出当前是开还是关）。
-        if (net.shiroha233.roadweaver.client.map.data.MapMarkersVisible.enabled()) {
-            activeActions.add(MapDockAction.TOGGLE_MARKERS);
-        }
-        EnumSet<MapDockAction> disabledActions = EnumSet.noneOf(MapDockAction.class);
-        MapDockRenderer.render(g, this.font, dockLayout, mouseX, mouseY,
-                activeActions, disabledActions);
-        contextMenu.render(g, this.font, mouseX, mouseY, this.width, this.height);
+        if (MapMarkersVisible.enabled()) activeActions.add(MapDockAction.TOGGLE_MARKERS);
+        return activeActions;
     }
 
     // ========== 输入处理 ==========
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        // ── 手绘路线编辑：滚轮调高度（选中点时）──
-        // 必须放在最前面，否则会被地图缩放吃掉。
+        // 选中手绘点时，滚轮调高优先于地图缩放。
         if (routeEditor.isActive() && routeEditor.onScroll(scrollY)) {
             return true;
         }
@@ -338,11 +272,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (contextMenu.isOpen()) {
-            if (contextMenu.mouseClicked(mouseX, mouseY, button)) {
-                return true;
-            }
-        }
+        if (contextMenu.isOpen() && contextMenu.mouseClicked(mouseX, mouseY, button)) return true;
 
         dockLayout = MapDockRenderer.layout(this.width, this.height);
         int workspaceBottom = workspaceBottomLimit(dockLayout);
@@ -366,95 +296,18 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
             if (searchBox != null) searchBox.setFocused(false);
         }
 
-        // ── 手绘路线编辑：工具条色块命中（切类型）+ 「施工」按钮 ──
-        // 用渲染时回填的 toolbarY，保证与画出来的位置完全一致。
-        if (button == 0 && routeEditor.isActive() && toolbarY >= 0) {
-            int tbY = toolbarY;
-            var kinds = net.shiroha233.roadweaver.route.RouteKind.values();
-            for (int i = 0; i < kinds.length; i++) {
-                int bx = TOOLBAR_X + i * (TOOLBAR_BUTTON_W + 4);
-                if (mouseX >= bx && mouseX <= bx + TOOLBAR_BUTTON_W
-                        && mouseY >= tbY && mouseY <= tbY + TOOLBAR_HEIGHT) {
-                    routeEditor.state().setCurrentKind(kinds[i]);
-                    return true;
-                }
-            }
-            // 施工按钮
-            int[] bb = net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer
-                    .buildButtonBounds(TOOLBAR_X, tbY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT);
-            if (mouseX >= bb[0] && mouseX <= bb[2] && mouseY >= bb[1] && mouseY <= bb[3]) {
-                // 先弹确认框，
-                //   显示点数/长度/分段/将加载区块数/未加载区块提示，确认后才真提交。
-                net.shiroha233.roadweaver.client.map.ui.RouteBuildConfirmScreen.request(
-                        this.minecraft, this, () -> routeEditor.state().route(),
-                        () -> routeEditor.state().submitForBuild());
-                return true;
-            }
-            // 新建 / 删除 / 重新编辑 三个按钮
-            int[] nb = net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer
-                    .newButtonBounds(TOOLBAR_X, tbY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT);
-            if (mouseX >= nb[0] && mouseX <= nb[2] && mouseY >= nb[1] && mouseY <= nb[3]) {
-                routeEditor.state().newRoute();
-                return true;
-            }
-            int[] db = net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer
-                    .deleteButtonBounds(TOOLBAR_X, tbY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT);
-            if (mouseX >= db[0] && mouseX <= db[2] && mouseY >= db[1] && mouseY <= db[3]) {
-                routeEditor.state().deleteCurrent();
-                return true;
-            }
-            int[] rb = net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer
-                    .reopenButtonBounds(TOOLBAR_X, tbY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT);
-            if (mouseX >= rb[0] && mouseX <= rb[2] && mouseY >= rb[1] && mouseY <= rb[3]) {
-                routeEditor.state().reopenForEdit();
-                return true;
-            }
-            // HUD 开关按钮（与世界内的 TOGGLE_HUD 键共用状态）
-            int[] hb = net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer
-                    .hudButtonBounds(TOOLBAR_X, tbY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT);
-            if (mouseX >= hb[0] && mouseX <= hb[2] && mouseY >= hb[1] && mouseY <= hb[3]) {
-                net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer.toggleHud();
-                return true;
-            }
-            // 端点标记开关**移到地图底部 Dock 的独立按钮**
-            //   （用户：「这里下方不是有一排按钮么加个格外的按钮就行，不用绑定键盘了」）。
-            //   原来的 Ctrl+M 键位与手绘工具条按钮都已移除 —— 入口只保留 Dock 一个，
-            //   避免同一个开关有三个入口反而难记。
-            // ★ UX-5「重试铺设」按钮 —— 仅在存在失败预加载时可见/可点。
-            //
-            // 命中检测必须与绘制用**同一个条件**（hasFailedPreload），
-            // 否则会出现"看不见但能点到"的幽灵按钮。
-            if (net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer
-                    .retryButtonVisible()) {
-                int[] rtb = net.shiroha233.roadweaver.client.route.editor.RouteMapRenderer
-                        .retryButtonBounds(TOOLBAR_X, tbY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT);
-                if (mouseX >= rtb[0] && mouseX <= rtb[2]
-                        && mouseY >= rtb[1] && mouseY <= rtb[3]) {
-                    retryFailedPreloads();
-                    return true;
-                }
-            }
+        // 手绘模式先处理工具条和控制点，避免选点时同时打开结构详情。
+        if (button == 0 && routeEditor.isActive()) {
+            if (clickRouteToolbar(mouseX, mouseY)) return true;
+            if (routeEditor.onLeftClick(mouseX, mouseY, mapBounds.width(), mapBounds.height())) return true;
         }
 
-        // ── 手绘路线编辑：左键放点 / 命中点选中并准备拖动 ──
-        // 放在结构点击之前，让编辑模式优先拿到事件。
-        if (button == 0 && routeEditor.isActive()
-                && routeEditor.onLeftClick(mouseX, mouseY, mapW, mapH)) {
-            return true;
-        }
-
-        if (button == 1 && inputHandler.insideMap(mouseX, mouseY)) {
-            BlockPos target = inputHandler.findNearestStructure(visibleSnapshot, mouseX, mouseY);
+        boolean openDetails = button == 0 && !state.isEndpointEditMode();
+        if (button == 1 || openDetails) {
+            BlockPos target = MapInteraction.hoveredStructure(inputHandler, visibleSnapshot, mouseX, mouseY);
             if (target != null) {
-                openContextMenuFor(target, (int) mouseX, (int) mouseY);
-                return true;
-            }
-        }
-
-        if (button == 0 && !state.isEndpointEditMode() && inputHandler.insideMap(mouseX, mouseY)) {
-            BlockPos target = inputHandler.findNearestStructure(visibleSnapshot, mouseX, mouseY);
-            if (target != null) {
-                workspacePanel.openDetails(target);
+                if (openDetails) workspacePanel.openDetails(target);
+                else openContextMenuFor(target, (int) mouseX, (int) mouseY);
                 return true;
             }
         }
@@ -463,10 +316,52 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
                || super.mouseClicked(mouseX, mouseY, button);
     }
 
+    private boolean clickRouteToolbar(double mouseX, double mouseY) {
+        if (toolbarY < 0) return false;
+        var kinds = net.shiroha233.roadweaver.route.RouteKind.values();
+        for (int i = 0; i < kinds.length; i++) {
+            int x = TOOLBAR_X + i * (TOOLBAR_BUTTON_W + 4);
+            if (mouseX >= x && mouseX <= x + TOOLBAR_BUTTON_W
+                    && mouseY >= toolbarY && mouseY <= toolbarY + TOOLBAR_HEIGHT) {
+                routeEditor.state().setCurrentKind(kinds[i]);
+                return true;
+            }
+        }
+
+        if (Tool.BUILD.bounds(TOOLBAR_X, toolbarY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT).contains(mouseX, mouseY)) {
+            RouteBuildConfirmScreen.request(minecraft, this, () -> routeEditor.state().route(),
+                    () -> routeEditor.state().submitForBuild());
+            return true;
+        }
+        if (Tool.NEW.bounds(TOOLBAR_X, toolbarY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT).contains(mouseX, mouseY)) {
+            routeEditor.state().newRoute();
+            return true;
+        }
+        if (Tool.DELETE.bounds(TOOLBAR_X, toolbarY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT).contains(mouseX, mouseY)) {
+            routeEditor.state().deleteCurrent();
+            return true;
+        }
+        if (Tool.REOPEN.bounds(TOOLBAR_X, toolbarY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT).contains(mouseX, mouseY)) {
+            routeEditor.state().reopenForEdit();
+            return true;
+        }
+        if (Tool.HUD.bounds(TOOLBAR_X, toolbarY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT).contains(mouseX, mouseY)) {
+            RouteMapRenderer.toggleHud();
+            return true;
+        }
+        // 预加载失败或中止时才显示重试按钮，隐藏时点击交给地图。
+        if (RouteMapRenderer.retryButtonVisible()
+                && Tool.RETRY.bounds(TOOLBAR_X, toolbarY, TOOLBAR_BUTTON_W, TOOLBAR_HEIGHT).contains(mouseX, mouseY)) {
+            MapPreloadRetry.retryFailed(minecraft);
+            return true;
+        }
+        return false;
+    }
+
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
-        // ── 手绘路线编辑：命中点时拖动挪点；空白处放行给地图平移 ──
-        if (routeEditor.isActive() && routeEditor.onDrag(mouseX, mouseY, mapW, mapH)) {
+        // 命中控制点时移动该点，拖动空白处时平移地图。
+        if (routeEditor.isActive() && routeEditor.onDrag(mouseX, mouseY, mapBounds.width(), mapBounds.height())) {
             return true;
         }
         return inputHandler.mouseDragged(mouseX, mouseY, button, dragX, dragY)
@@ -484,17 +379,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        // ── 手绘路线编辑：高度输入 / 撤销 / 删点 / 换类型 ──
-        // 放在最前，避免被搜索框或其它逻辑抢走。
-        // 需要 scanCode —— 编辑动作键走 KeyMapping.matches(keyCode, scanCode)，
-        // 这样玩家在设置里改过键之后，地图界面里也生效。
-        //
-        // **搜索框有焦点时必须让路**。
-        //
-        // 原先无条件把按键先给编辑器，而 RouteEditorBridge.onKey 不检查焦点，
-        // 于是编辑模式下打开搜索面板打字时：输入 z 会撤销、g 会换类型、
-        // Delete 会删点、y 会当快捷键 —— 玩家一边搜索一边把路线改坏了。
-        // 正常输入框拥有输入焦点时，键盘事件就该归它。
+        // 搜索框获得焦点时独占键盘，避免输入文本误触手绘快捷键。
         boolean searchFocused = workspacePanel.isTab(MapWorkspacePanel.Tab.SEARCH)
                 && searchBox != null && searchBox.isFocused();
         if (!searchFocused && routeEditor.isActive()
@@ -564,8 +449,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
                 if (searchBox != null) searchBox.setFocused(false);
             }
             case ROUTE_EDIT -> {
-                // 手绘路线编辑模式开关。
-                // 与旧的手动连接模式互斥（两者都要抢左键），进来时先关掉旧的。
+                // 手绘和端点编辑都会消费左键，进入手绘时关闭两种端点操作。
                 if (routeEditor.isActive()) {
                     routeEditor.exit();
                 } else {
@@ -576,9 +460,8 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
                 workspacePanel.close();
                 if (searchBox != null) searchBox.setFocused(false);
             }
-            // 开关地图端点标记（用户要求做成 Dock 按钮，不绑键盘）。
             case TOGGLE_MARKERS -> {
-                net.shiroha233.roadweaver.client.map.data.MapMarkersVisible.toggle();
+                MapMarkersVisible.toggle();
                 invalidateFilteredSnapshot();
             }
             case CONFIG -> onOpenConfig();
@@ -658,7 +541,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
     private void selectSearchResult(MapSearchResult result) {
         if (result == null) return;
         BlockPos pos = result.pos();
-        view.centerOn(pos.getX(), pos.getZ(), mapW, mapH);
+        view.centerOn(pos.getX(), pos.getZ(), mapBounds.width(), mapBounds.height());
         workspacePanel.openDetails(pos);
         if (searchBox != null) searchBox.setFocused(false);
         onRequestView();
@@ -680,8 +563,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         if (filteredSnapshot == null
                 || filteredSnapshotSource != snapshot
                 || filteredSnapshotRevision != filterState.revision()) {
-            filteredSnapshot = filterState.apply(snapshot,
-                    net.shiroha233.roadweaver.client.map.data.MapMarkersVisible.enabled());
+            filteredSnapshot = filterState.apply(snapshot, MapMarkersVisible.enabled());
             filteredSnapshotSource = snapshot;
             filteredSnapshotRevision = filterState.revision();
         }
@@ -789,25 +671,10 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         ClientNetBridge.requestDeleteConnection(a.getX(), a.getZ(), b.getX(), b.getZ());
     }
 
-
-
-    /**
-     * 重试预加载失败的区块（★ UX-5 的「重试铺设」按钮）。
-     *
-     * <p>预加载必须在**服务端线程**跑（会 managedBlock），所以这里
-     * 经 {@code server.execute(...)} 投递 —— 与施工提交同一模式。</p>
-     */
-    private void retryFailedPreloads() {
-        // 重试以服务器上的失败记录为准，当前编辑器通常已是另一条路线。
-        MapPreloadRetry.retryFailed(this.minecraft);
-    }
-
     @Override
     public void onCenterToPlayer() {
         if (this.minecraft == null || this.minecraft.player == null) return;
-        int contentW = mapW;
-        int contentH = mapH;
-        view.calibrateInitialToPlayer(this.minecraft, contentW, contentH, MapTheme.GRID_TARGET_PX);
+        view.calibrateInitialToPlayer(this.minecraft, mapBounds.width(), mapBounds.height(), MapTheme.GRID_TARGET_PX);
         onRequestView();
     }
 
@@ -819,9 +686,7 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
         BlockPos spawn = MapScreenQueries.resolveSpawn(mc);
         if (spawn == null) return;
 
-        int contentW = mapW;
-        int contentH = mapH;
-        view.centerOn(spawn.getX(), spawn.getZ(), contentW, contentH);
+        view.centerOn(spawn.getX(), spawn.getZ(), mapBounds.width(), mapBounds.height());
         onRequestView();
     }
 
@@ -892,29 +757,17 @@ public class RoadMapScreen extends Screen implements MapInputHandler.Callbacks {
 
     // ========== 辅助方法 ==========
 
-    private void computeMapRect() {
-        mapX = 0;
-        mapY = 0;
-        mapW = this.width;
-        mapH = this.height;
-    }
-
     private static int workspaceBottomLimit(MapDockRenderer.DockLayout layout) {
         return MapLayoutMetrics.workspaceBottomLimit(layout.bounds().y());
     }
 
     private int computeThickness() {
-        double ppb = Math.min(view.pxPerBlockX(mapW), view.pxPerBlockZ(mapH));
+        double ppb = Math.min(view.pxPerBlockX(mapBounds.width()), view.pxPerBlockZ(mapBounds.height()));
         return MapLayoutMetrics.thickness(ppb);
-    }
-
-    private int computePointSize() {
-        return MapLayoutMetrics.pointSize(computeThickness());
     }
 
     private void openContextMenuFor(BlockPos target, int x, int y) {
         MapScreenDialogs.openContextMenu(contextMenu, x, y,
-                MENU_TELEPORT, MENU_SET_ALIAS, MENU_EDIT_NOTE,
                 () -> onTeleportTo(target),
                 () -> MapScreenDialogs.openAliasEditor(this.minecraft, this, target, DIALOG_ALIAS_TITLE),
                 () -> MapScreenDialogs.openNoteEditor(this.minecraft, this, target));

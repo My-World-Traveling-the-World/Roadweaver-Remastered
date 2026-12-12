@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.client.map.render;
 
 import net.minecraft.client.gui.GuiGraphics;
+import net.shiroha233.roadweaver.client.map.ui.Rect;
 
 public final class MapIconRenderer {
     private MapIconRenderer() {}
@@ -142,7 +143,7 @@ public final class MapIconRenderer {
     }
 
     private static void line(GuiGraphics g, int x1, int y1, int x2, int y2, int color, int thickness, int clip) {
-        RenderUtils.drawThickLine(g, x1, y1, x2, y2, color, thickness,
-                x1 - clip, y1 - clip, x1 + clip, y1 + clip);
+        Rect bounds = new Rect(x1 - clip, y1 - clip, clip * 2, clip * 2);
+        new RenderUtils(g, bounds).drawThickLine(x1, y1, x2, y2, color, thickness);
     }
 }

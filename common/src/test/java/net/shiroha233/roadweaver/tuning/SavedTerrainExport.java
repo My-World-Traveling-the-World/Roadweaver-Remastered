@@ -97,7 +97,7 @@ public final class SavedTerrainExport {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
 
-    private static Chunk readChunk(byte[] region, int chunkX, int chunkZ) throws IOException {
+    static CompoundTag readRoot(byte[] region, int chunkX, int chunkZ) throws IOException {
         var buffer = ByteBuffer.wrap(region);
         int entry = buffer.getInt(((chunkX & 31) + (chunkZ & 31) * 32) * 4);
         if (entry == 0) throw new IOException("范围内区块尚未保存 " + chunkX + "," + chunkZ);
@@ -110,11 +110,18 @@ public final class SavedTerrainExport {
             case 3 -> compressed;
             default -> throw new IOException("区域压缩方式不支持 " + (region[offset + 4] & 0xff));
         };
-        CompoundTag root;
-        try (var input = new DataInputStream(decoded)) { root = NbtIo.read(input); }
+        try (var input = new DataInputStream(decoded)) { return NbtIo.read(input); }
+    }
+
+    private static Chunk readChunk(byte[] region, int chunkX, int chunkZ) throws IOException {
+        var root = readRoot(region, chunkX, chunkZ);
         if (!"minecraft:full".equals(root.getString("Status"))) {
             throw new IOException("区块尚未完成地形生成 " + chunkX + "," + chunkZ);
         }
+        return decodeChunk(root);
+    }
+
+    static Chunk decodeChunk(CompoundTag root) {
         Map<Integer, CompoundTag> sections = new HashMap<>();
         for (var tag : root.getList("sections", 10)) {
             var section = (CompoundTag)tag;
@@ -133,20 +140,24 @@ public final class SavedTerrainExport {
         return (int)(packed[index / perLong] >>> ((index % perLong) * bits) & ((1L << bits) - 1));
     }
 
-    private record Chunk(CompoundTag heights, Map<Integer, CompoundTag> sections, BuildRange range, int bits) {
+    record Chunk(CompoundTag heights, Map<Integer, CompoundTag> sections, BuildRange range, int bits) {
         int height(String type, int column) throws IOException {
             long[] packed = heights.getLongArray(type);
             if (packed.length == 0) throw new IOException("存档缺少高度图 " + type);
             return range.minY() + unpack(packed, bits, column) - 1;
         }
 
-        boolean water(int x, int y, int z) {
+        CompoundTag blockState(int x, int y, int z) {
             var states = sections.get(y >> 4).getCompound("block_states");
             var palette = states.getList("palette", 10);
             int index = (x & 15) + (z & 15) * 16 + (y & 15) * 256;
             int paletteIndex = palette.size() == 1 ? 0 : unpack(states.getLongArray("data"),
                     Math.max(4, 32 - Integer.numberOfLeadingZeros(palette.size() - 1)), index);
-            var state = palette.getCompound(paletteIndex);
+            return palette.getCompound(paletteIndex);
+        }
+
+        boolean water(int x, int y, int z) {
+            var state = blockState(x, y, z);
             return switch (state.getString("Name")) {
                 case "minecraft:water", "minecraft:bubble_column", "minecraft:kelp", "minecraft:kelp_plant",
                         "minecraft:seagrass", "minecraft:tall_seagrass" -> true;

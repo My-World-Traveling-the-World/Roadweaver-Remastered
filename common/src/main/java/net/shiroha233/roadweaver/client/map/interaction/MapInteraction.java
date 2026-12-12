@@ -1,95 +1,46 @@
-/* 文件职责：地图交互辅助 - 悬停高亮和提示。 */
+/* 文件职责：复用地图点击命中规则，为同一悬停目标绘制描边与提示。 */
 package net.shiroha233.roadweaver.client.map.interaction;
 
+import net.minecraft.client.gui.Font;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
-import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphics;
+import net.shiroha233.roadweaver.client.map.MapInputHandler;
 import net.shiroha233.roadweaver.client.map.MapView;
 import net.shiroha233.roadweaver.client.map.data.ClientMapNotes;
-import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
+import net.shiroha233.roadweaver.client.map.render.RenderUtils;
 import net.shiroha233.roadweaver.client.map.render.StructureIconRenderer;
+import net.shiroha233.roadweaver.client.map.ui.Rect;
+import net.shiroha233.roadweaver.map.snapshot.MapSnapshot;
 
-/**
- * 地图交互辅助 - 悬停高亮和提示
- */
 public final class MapInteraction {
     private MapInteraction() {}
 
-    public static void renderHoverHighlight(GuiGraphics g,
-                                            MapSnapshot snapshot,
-                                            MapView view,
-                                            int mapX, int mapY, int mapW, int mapH,
-                                            int innerPad,
-                                            double mouseX, double mouseY) {
-        double mx = mouseX;
-        double my = mouseY;
-        if (!insideMap(mx, my, mapX, mapY, mapW, mapH, innerPad)) return;
-        int bestDist = Integer.MAX_VALUE;
-        BlockPos best = null;
-        int contentW = mapW - innerPad * 2;
-        int contentH = mapH - innerPad * 2;
-        for (BlockPos p : snapshot.structures()) {
-            if (!view.isInViewWorld(p.getX(), p.getZ())) continue;
-            int x = view.toScreenX(p.getX(), mapX, innerPad, contentW);
-            int y = view.toScreenY(p.getZ(), mapY, innerPad, contentH);
-            int dx = (int)Math.abs(x - mx);
-            int dy = (int)Math.abs(y - my);
-            int d2 = dx*dx + dy*dy;
-            if (d2 < bestDist) { bestDist = d2; best = p; }
-        }
-        if (best != null && bestDist <= 64) {
-            int x = view.toScreenX(best.getX(), mapX, innerPad, contentW);
-            int y = view.toScreenY(best.getZ(), mapY, innerPad, contentH);
-            StructureIconRenderer.renderOutline(g, x, y, 14, 0xFFFFD54F,
-                    mapX + innerPad, mapY + innerPad,
-                    mapX + mapW - innerPad, mapY + mapH - innerPad);
-        }
+    /** 仅在地图内查找可见结构。空白处和边界外仍可显示鼠标指向的世界坐标。 */
+    public static BlockPos hoveredStructure(MapInputHandler input, MapSnapshot visible, double mouseX, double mouseY) {
+        return input.insideMap(mouseX, mouseY) ? input.findNearestStructure(visible, mouseX, mouseY) : null;
     }
 
-    public static void renderHoverTooltip(GuiGraphics g,
-                                          Font font,
-                                          MapSnapshot snapshot,
-                                          MapView view,
-                                          int mapX, int mapY, int mapW, int mapH,
-                                          int innerPad,
-                                          double mouseX, double mouseY) {
-        double mx = mouseX;
-        double my = mouseY;
-        int contentW = mapW - innerPad * 2;
-        int contentH = mapH - innerPad * 2;
-        if (!insideMap(mx, my, mapX, mapY, mapW, mapH, innerPad)) {
-            int wx = (int)Math.round(view.screenToWorldX(mx, mapX, innerPad, contentW));
-            int wz = (int)Math.round(view.screenToWorldZ(my, mapY, innerPad, contentH));
-            g.renderTooltip(font, Component.translatable("gui.roadweaver.map.coord", wx, wz), (int)mx, (int)my);
-            return;
-        }
-        int bestDist = Integer.MAX_VALUE;
-        BlockPos best = null;
-        for (BlockPos p : snapshot.structures()) {
-            if (!view.isInViewWorld(p.getX(), p.getZ())) continue;
-            int x = view.toScreenX(p.getX(), mapX, innerPad, contentW);
-            int y = view.toScreenY(p.getZ(), mapY, innerPad, contentH);
-            int dx = (int)Math.abs(x - mx);
-            int dy = (int)Math.abs(y - my);
-            int d2 = dx*dx + dy*dy;
-            if (d2 < bestDist) { bestDist = d2; best = p; }
-        }
-        if (best != null && bestDist <= 64) {
-            String name = snapshot.structureName(best);
-            String alias = ClientMapNotes.getAlias(best);
-            Component coords = Component.translatable("gui.roadweaver.map.coord", best.getX(), best.getZ());
-            Component label = alias != null ? Component.literal(alias).append(" ").append(coords)
-                    : (name != null ? Component.literal(name).append(" ").append(coords) : coords);
-            g.renderTooltip(font, label, (int)mx, (int)my);
+    public static void renderHoverHighlight(RenderUtils canvas, MapView view, BlockPos target) {
+        if (target == null) return;
+        int x = canvas.screenX(view, target.getX());
+        int y = canvas.screenY(view, target.getZ());
+        StructureIconRenderer.renderOutline(canvas, x, y, 14, 0xFFFFD54F);
+    }
+
+    public static void renderHoverTooltip(RenderUtils canvas, Font font, MapSnapshot snapshot, MapView view,
+                                          BlockPos target, int mouseX, int mouseY) {
+        Component label;
+        if (target == null) {
+            Rect bounds = canvas.bounds();
+            int x = (int) Math.round(view.screenToWorldX(mouseX, bounds.x(), 0, bounds.width()));
+            int z = (int) Math.round(view.screenToWorldZ(mouseY, bounds.y(), 0, bounds.height()));
+            label = Component.translatable("gui.roadweaver.map.coord", x, z);
         } else {
-            int wx = (int)Math.round(view.screenToWorldX(mx, mapX, innerPad, contentW));
-            int wz = (int)Math.round(view.screenToWorldZ(my, mapY, innerPad, contentH));
-            g.renderTooltip(font, Component.translatable("gui.roadweaver.map.coord", wx, wz), (int)mx, (int)my);
+            String alias = ClientMapNotes.getAlias(target);
+            String name = alias != null ? alias : snapshot.structureName(target);
+            Component coords = Component.translatable("gui.roadweaver.map.coord", target.getX(), target.getZ());
+            label = name == null ? coords : Component.literal(name).append(" ").append(coords);
         }
-    }
-
-    private static boolean insideMap(double x, double y, int mapX, int mapY, int mapW, int mapH, int innerPad) {
-        return x >= mapX + innerPad && x <= mapX + mapW - innerPad && y >= mapY + innerPad && y <= mapY + mapH - innerPad;
+        canvas.graphics().renderTooltip(font, label, mouseX, mouseY);
     }
 }

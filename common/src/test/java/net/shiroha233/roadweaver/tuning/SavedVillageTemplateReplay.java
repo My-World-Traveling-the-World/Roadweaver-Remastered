@@ -1,0 +1,342 @@
+/* 文件职责：从历史村庄的结构起点重放模板替换，再按世界坐标核对已保存的方块状态。 */
+package net.shiroha233.roadweaver.tuning;
+
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.zip.ZipFile;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtUtils;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.LevelReader;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.levelgen.structure.templatesystem.JigsawReplacementProcessor;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorType;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
+
+/** 只读五个既有存档截面。忽略实体与方块实体数据，比较方块名称和全部状态属性。 */
+public final class SavedVillageTemplateReplay {
+    private record Village(String save, int chunkX, int chunkZ, String id) {}
+    private static final List<Village> VILLAGES = List.of(
+            new Village("09250", 66, -75, "minecraft:village_plains"),
+            new Village("09278", -102, 72, "ctov:medium/village_beach"),
+            new Village("09278", 115, 29, "ctov:medium/village_plains_fortified"),
+            new Village("09278", 133, -83, "ctov:small/village_mountain_alpine"),
+            new Village("09278", 52, 19, "ctov:small/village_mountain"));
+
+    private static final class Counts {
+        int pieces, terrainFollowing, unsupported, missingTemplates, rigid, partial;
+        int compared, nameMatches, exactMatches, changedByRule, changedRuleMatches;
+        int swapped, swappedNames, swappedStates;
+        int jigsaws, jigsawReplaced, jigsawNameMatches, jigsawStateMatches;
+        int incompleteChunks, skippedBlocks, overwritten;
+        final Map<String, Integer> replacements = new TreeMap<>();
+        final Map<String, Integer> incomplete = new TreeMap<>();
+        final Map<String, Integer> absent = new TreeMap<>();
+        final Map<String, Integer> unregistered = new TreeMap<>();
+        final Map<String, Integer> differences = new TreeMap<>();
+        final Map<String, Integer> comparedByTemplate = new TreeMap<>();
+        final Map<String, Integer> mismatchesByTemplate = new TreeMap<>();
+        final Map<String, String> examples = new TreeMap<>();
+    }
+
+    private final ZipFile ctov;
+    private final List<Path> extraPacks;
+    private final Path regionDirectory;
+    private final Map<String, String> digests;
+    private final Map<String, byte[]> regions = new HashMap<>();
+    private final Map<Long, SavedTerrainExport.Chunk> chunks = new HashMap<>();
+    private final Counts counts = new Counts();
+    private final LevelReader input;
+
+    private SavedVillageTemplateReplay(ZipFile ctov, List<Path> extraPacks, Path server, Map<String, String> digests) {
+        this.ctov = ctov;
+        this.extraPacks = extraPacks;
+        this.regionDirectory = server.resolve("world/region");
+        this.digests = digests;
+        // 仅执行不依赖原地块的规则。原版 RuleProcessor 对位置无条件匹配时仍会先查询一次方块。
+        input = (LevelReader) Proxy.newProxyInstance(LevelReader.class.getClassLoader(),
+                new Class<?>[]{LevelReader.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "holderLookup" -> BuiltInRegistries.BLOCK.asLookup();
+                    case "getBlockState" -> Blocks.AIR.defaultBlockState();
+                    default -> throw new UnsupportedOperationException(method.toString());
+                });
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length < 3) throw new IllegalArgumentException("需要历史服根目录、CTOV 模组包、输出 JSON，可追加模板资源包");
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var result = new TreeMap<String, Counts>();
+        var digests = new TreeMap<String, String>();
+        digests.put("ctov", sha256(Files.readAllBytes(Path.of(args[1]))));
+        var extraPacks = new ArrayList<Path>();
+        for (int i = 3; i < args.length; i++) {
+            var pack = Path.of(args[i]);
+            digests.put(pack.getFileName().toString(), sha256(Files.readAllBytes(pack)));
+            extraPacks.add(pack);
+        }
+        try (var mod = new ZipFile(args[1])) {
+            for (var village : VILLAGES) {
+                Path server = Path.of(args[0], "server-natural-" + village.save());
+                var replay = new SavedVillageTemplateReplay(mod, extraPacks, server, digests);
+                result.put(village.id(), replay.run(village));
+            }
+        }
+        var output = new GsonBuilder().setPrettyPrinting().create().toJson(
+                new Report(digests, result));
+        Files.writeString(Path.of(args[2]), output + "\n");
+        System.out.println(output);
+    }
+
+    private record Report(Map<String, String> sha256, Map<String, Counts> villages) {}
+
+    private static String sha256(byte[] bytes) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
+    private byte[] region(int chunkX, int chunkZ) throws Exception {
+        String file = "r." + (chunkX >> 5) + "." + (chunkZ >> 5) + ".mca";
+        var bytes = regions.get(file);
+        if (bytes == null) {
+            bytes = Files.readAllBytes(regionDirectory.resolve(file));
+            digests.put(regionDirectory.getParent().getParent().getFileName() + "/" + file, sha256(bytes));
+            regions.put(file, bytes);
+        }
+        return bytes;
+    }
+
+    private CompoundTag actual(BlockPos pos) throws Exception {
+        int x = pos.getX() >> 4, z = pos.getZ() >> 4;
+        long key = net.minecraft.world.level.ChunkPos.asLong(x, z);
+        var chunk = chunks.get(key);
+        if (!chunks.containsKey(key)) {
+            var root = SavedTerrainExport.readRoot(region(x, z), x, z);
+            if (root.getString("Status").equals("minecraft:full")) chunk = SavedTerrainExport.decodeChunk(root);
+            else counts.incompleteChunks++;
+            chunks.put(key, chunk);
+        }
+        if (chunk == null) {
+            counts.skippedBlocks++;
+            return null;
+        }
+        return chunk.blockState(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    private Counts run(Village village) throws Exception {
+        int x = village.chunkX(), z = village.chunkZ();
+        var root = SavedTerrainExport.readRoot(region(x, z), x, z);
+        var start = root.getCompound("structures").getCompound("starts").getCompound(village.id());
+        var pieces = start.getList("Children", 10);
+        if (pieces.isEmpty()) throw new IOException("未找到村庄 " + village);
+        counts.pieces = pieces.size();
+        for (int i = 0; i < pieces.size(); i++) {
+            var piece = pieces.getCompound(i);
+            var pool = piece.getCompound("pool_element");
+            String id = pool.getString("location");
+            if (id.isEmpty()) {
+                counts.unsupported++;
+                continue;
+            }
+            if (!"rigid".equals(pool.getString("projection"))) {
+                counts.terrainFollowing++;
+                continue;
+            }
+            try (var stream = resource(id, "structure", ".nbt")) {
+                if (stream == null) {
+                    counts.missingTemplates++;
+                    counts.absent.merge(id, 1, Integer::sum);
+                    continue;
+                }
+                var template = NbtIo.readCompressed(stream, NbtAccounter.unlimitedHeap());
+                var chain = new Chain();
+                String processors = pool.getString("processors");
+                if (!processors.isEmpty()) chain.read(processors);
+                else if (!pool.getCompound("processors").getList("processors", 10).isEmpty()) chain.skip("内联");
+                counts.rigid++;
+                if (chain.partial) counts.partial++;
+                replay(i, piece, template, chain);
+            }
+        }
+        return counts;
+    }
+
+    private InputStream resource(String id, String folder, String suffix) throws IOException {
+        var parts = id.split(":", 2);
+        String path = "data/" + parts[0] + "/" + folder + "/" + parts[1] + suffix;
+        var entry = ctov.getEntry(path);
+        if (entry != null) return ctov.getInputStream(entry);
+        var bundled = getClass().getResourceAsStream("/" + path);
+        if (bundled != null) return bundled;
+        // 补充模组仅作为数据包读取，避免其类参与离线原版注册。
+        for (var pack : extraPacks) {
+            try (var zip = new ZipFile(pack.toFile())) {
+                var extra = zip.getEntry(path);
+                if (extra != null) return new ByteArrayInputStream(zip.getInputStream(extra).readAllBytes());
+            }
+        }
+        return null;
+    }
+
+    /** 未注册的模组方块只对照映射目标及同名属性，超出可执行范围的处理器按片记账。 */
+    private final class Chain {
+        final List<StructureProcessor> rules = new ArrayList<>();
+        final Map<String, String> swap = new HashMap<>();
+        boolean partial;
+
+        void skip(String reason) {
+            partial = true;
+            counts.incomplete.merge(reason, 1, Integer::sum);
+        }
+
+        void read(String id) throws IOException {
+            if (id.equals("minecraft:empty")) return;
+            try (var stream = resource(id, "worldgen/processor_list", ".json")) {
+                if (stream == null) {
+                    skip(id);
+                    return;
+                }
+                var reader = new InputStreamReader(stream, StandardCharsets.UTF_8);
+                var processors = JsonParser.parseReader(reader).getAsJsonObject().getAsJsonArray("processors");
+                for (var processor : processors) {
+                    var json = processor.getAsJsonObject();
+                    switch (json.get("processor_type").getAsString()) {
+                        case "minecraft:rule" -> rule(json, id);
+                        case "lithostitched:reference" -> {
+                            for (var next : json.getAsJsonArray("processor_lists")) read(next.getAsString());
+                        }
+                        case "ctov:modular_compat" -> {
+                            if ("natures_spirit".equals(json.get("modid").getAsString())) {
+                                read(json.get("reference").getAsString());
+                            } else skip(id);
+                        }
+                        case "lithostitched:block_swap" -> {
+                            json.getAsJsonObject("blocks").entrySet().forEach(e -> swap.put(e.getKey(), e.getValue().getAsString()));
+                            skip(id);
+                        }
+                        default -> skip(id);
+                    }
+                }
+            }
+        }
+
+        void rule(JsonObject json, String id) {
+            for (var element : json.getAsJsonArray("rules")) {
+                var rule = element.getAsJsonObject();
+                var predicate = rule.getAsJsonObject("location_predicate").get("predicate_type").getAsString();
+                if (!predicate.equals("minecraft:always_true") && !predicate.equals("always_true")) {
+                    skip(id);
+                    return;
+                }
+            }
+            var processor = StructureProcessorType.SINGLE_CODEC.parse(JsonOps.INSTANCE, json).result();
+            if (processor.isEmpty()) skip(id);
+            else rules.add(processor.get());
+        }
+    }
+
+    private record Placement(CompoundTag target, CompoundTag seen, boolean changedByRule) {}
+
+    /** 按游戏加载后的顺序处理同一片内的重复位置，结构空位不会覆盖此前的落块。 */
+    private void replay(int index, CompoundTag piece, CompoundTag template, Chain chain) throws Exception {
+        String templateId = piece.getCompound("pool_element").getString("location");
+        var origin = new BlockPos(piece.getInt("PosX"), piece.getInt("PosY"), piece.getInt("PosZ"));
+        var rotation = Rotation.valueOf(piece.getString("rotation"));
+        var settings = new StructurePlaceSettings().setRotation(rotation);
+        var rawPalette = template.getList("palette", 10);
+        if (rawPalette.isEmpty()) throw new IOException("当前对照仅支持单调色板结构片 " + index);
+        // 原版加载器把未注册方块当作空气，加载前单独统计这些资源缺口。
+        for (var item : template.getList("blocks", 10)) {
+            String blockName = rawPalette.getCompound(((CompoundTag) item).getInt("state")).getString("Name");
+            if (!BuiltInRegistries.BLOCK.containsKey(ResourceLocation.parse(blockName))) {
+                counts.unregistered.merge(blockName, 1, Integer::sum);
+            }
+        }
+        var loaded = new StructureTemplate();
+        loaded.load(BuiltInRegistries.BLOCK.asLookup(), template);
+        var placements = new HashMap<BlockPos, Placement>();
+        // 离线环境没有模板访问混入，直接读取原版排序后的唯一调色板。
+        var field = StructureTemplate.class.getDeclaredField("palettes");
+        field.setAccessible(true);
+        var palette = (StructureTemplate.Palette) ((List<?>) field.get(loaded)).getFirst();
+        for (var source : palette.blocks()) {
+            var state = source.state();
+            if (state.isAir() || state.is(Blocks.STRUCTURE_VOID) || state.is(Blocks.STRUCTURE_BLOCK)) continue;
+            var local = source.pos();
+            var world = local.rotate(rotation).offset(origin);
+            var seen = actual(world);
+            if (seen == null) continue;
+            var result = new StructureBlockInfo(world, state, source.nbt());
+            if (state.is(Blocks.JIGSAW)) {
+                counts.jigsaws++;
+                result = JigsawReplacementProcessor.INSTANCE.processBlock(input, origin, origin, source, result, settings);
+                if (result == null || result.state().isAir() || result.state().is(Blocks.JIGSAW)
+                        || result.state().is(Blocks.STRUCTURE_VOID)) continue;
+                counts.jigsawReplaced++;
+                var target = NbtUtils.writeBlockState(result.state().rotate(rotation));
+                var name = target.getString("Name");
+                counts.replacements.merge(name, 1, Integer::sum);
+                if (name.equals(seen.getString("Name"))) {
+                    counts.jigsawNameMatches++;
+                    if (seen.equals(target)) counts.jigsawStateMatches++;
+                    counts.examples.putIfAbsent(name, index + " " + templateId
+                            + " " + local.toShortString() + " " + rotation + " " + origin.toShortString()
+                            + " -> " + world.toShortString());
+                }
+            }
+            var before = result.state();
+            for (var rule : chain.rules) result = rule.processBlock(input, origin, origin, source, result, settings);
+            var target = NbtUtils.writeBlockState(result.state().rotate(rotation));
+            String replacement = chain.swap.get(target.getString("Name"));
+            if (replacement != null) {
+                counts.swapped++;
+                target.putString("Name", replacement);
+                if (replacement.equals(seen.getString("Name"))) counts.swappedNames++;
+                if (seen.equals(target)) counts.swappedStates++;
+            }
+            if (!chain.partial && placements.put(world, new Placement(target, seen, before != result.state())) != null) {
+                counts.overwritten++;
+            }
+        }
+        for (var placement : placements.values()) {
+            var target = placement.target();
+            var seen = placement.seen();
+            counts.compared++;
+            counts.comparedByTemplate.merge(templateId, 1, Integer::sum);
+            if (target.getString("Name").equals(seen.getString("Name"))) counts.nameMatches++;
+            else counts.differences.merge(target.getString("Name") + " -> " + seen.getString("Name"), 1, Integer::sum);
+            if (seen.equals(target)) counts.exactMatches++;
+            else counts.mismatchesByTemplate.merge(templateId, 1, Integer::sum);
+            if (placement.changedByRule()) {
+                counts.changedByRule++;
+                if (seen.equals(target)) counts.changedRuleMatches++;
+            }
+        }
+    }
+}
