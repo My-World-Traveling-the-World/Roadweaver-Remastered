@@ -4,7 +4,7 @@
 
 `Minecraft 1.21.1` · `Fabric` · `Java 21+`
 
-[安装](#安装) · [模组联动](#模组联动) · [版本更新](CHANGELOG.md) · [开发指南](HANDOFF.md)
+[安装](#安装) · [模组联动](#模组联动) · [版本更新](CHANGELOG.md) · [开发指南](HANDOFF.md) · [任务清单](TASKS.md)
 
 | 功能 | 游戏里的体验 |
 | --- | --- |
