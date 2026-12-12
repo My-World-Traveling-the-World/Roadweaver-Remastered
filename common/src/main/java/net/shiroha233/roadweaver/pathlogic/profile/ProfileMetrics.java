@@ -1,29 +1,16 @@
-/* 文件职责：剖面的可比较度量 —— AB 双跑时唯一被拿来对比的数字。 */
+/* 文件职责：按同一组站点比较两种纵断面的高差、挖填量和台阶数。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.util.Arrays;
 
 /**
- * 剖面度量：把「这条剖面好不好」压成几个可比较的数字。
- *
- * <h2>为什么需要它</h2>
- * <p>对照求解使用五项基础指标描述坡度、阶差和挖填量，
- * 胜负统计再将挖方与填方合并为总土方。</p>
- *
- * <table>
- *   <tr><th>指标</th><th>对应的抱怨</th></tr>
- *   <tr><td>{@code p95Grade} 坡度 95 分位</td><td>「这条路太陡了」</td></tr>
- *   <tr><td>{@code maxStep} 单站最大落差</td><td>「路面一格一格像楼梯」</td></tr>
- *   <tr><td>{@code cut} 挖方总格数</td><td>「路像被切进山体里」</td></tr>
- *   <tr><td>{@code fill} 填方总格数</td><td>「路像浮在空中」</td></tr>
- *   <tr><td>{@code steps} 超过 1 格的相邻落差处数</td><td>桥头逐列阶梯</td></tr>
- * </table>
- *
- * <p>坡度指标以格/站记录。仅在水平站距为一格时，百分比坡度等于该值乘 100。
- * 本类未接收实际站距，对角或稀疏站序的该指标不能直接作为实际百分比坡度。</p>
+ * 五项指标均基于站点高程。坡度百分比为绝对高差除以水平距离再乘 100，
+ * 仅当站距均为一格时，才可直接将相邻高差的分位值乘 100。
+ * 挖填量按站点与对应地形的高度差累加，忽略路宽和列间距离。
+ * 比较胜负时合并挖方与填方，共比较四项。
  */
 public record ProfileMetrics(
-        /** 坡度 95 分位（格/站）。 */
+        /** 全部相邻站绝对高差的 95 分位值（格/站）。 */
         double p95Grade,
         /** 单站最大落差（格）。 */
         int maxStep,
@@ -31,10 +18,10 @@ public record ProfileMetrics(
         long cut,
         /** 填方总格数。 */
         long fill,
-        /** 超过 1 格的相邻落差处数（桥段内不计）。 */
+        /** 高差超过一格的相邻站对数，仅排除两端均命中跨越掩码的站对。 */
         int steps) {
 
-    /** 计算某个剖面的度量。 */
+    /** 跨越掩码只影响台阶数。缺少地形数据时跳过相应站点的挖填统计。 */
     public static ProfileMetrics of(int[] profile, int[] terrain, boolean[] crossing) {
         int n = profile.length;
         if (n == 0) return new ProfileMetrics(0, 0, 0, 0, 0);
@@ -63,7 +50,7 @@ public record ProfileMetrics(
         return new ProfileMetrics(p95, maxStep, cut, fill, steps);
     }
 
-    /** 人类可读的一行（日志用）。 */
+    /** 输出一行剖面指标供日志记录。 */
     public String line() {
         return "p95=" + String.format("%.2f", p95Grade)
                 + " maxStep=" + maxStep
@@ -73,10 +60,7 @@ public record ProfileMetrics(
     }
 
     /**
-     * 本度量比 {@code other} 更好的指标个数（0..4）。
-     *
-     * <p>和 {@link #versus} 同口径，但返回数字、便于聚合统计 ——
-     * AB 会话总结里要累加胜负，不适合解析字符串。</p>
+     * 按 {@link #versus} 的口径返回胜出项数，取值为零至四。
      */
     public int betterCount(ProfileMetrics other) {
         int win = 0;
@@ -88,10 +72,7 @@ public record ProfileMetrics(
     }
 
     /**
-     * 与另一个度量做胜负数统计。
-     *
-     * <p>口径：坡度和挖填方<b>越小越好</b>，台阶数越小越好。
-     * 这里只做计数，不做加权总分 —— 权重是产品决策，不该藏进代码里。</p>
+     * 分位高差、最大高差、挖填总量和台阶数各自取小者胜，持平项跳过。
      */
     public String versus(ProfileMetrics other) {
         int win = 0;

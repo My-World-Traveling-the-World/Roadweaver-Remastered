@@ -26,8 +26,7 @@ public final class ConstructionSpanMasks {
     public static Masks build(List<BlockPos> centers,RoadData road,int rampSegments) {
         byte[] flags=new byte[centers.size()];int unmatched=0;
         if(road==null || road.spans().isEmpty())return new Masks(flags,0);
-        var indices = new RoadSpanStationIndex();
-        for (int i = 0; i < centers.size(); i++) indices.add(centers.get(i), i);
+        var indices = RoadSpanStationIndex.lastMatch(centers);
         int ramps=Math.max(0,rampSegments);
         for(var span:road.spans()) {
             if(span==null)continue;

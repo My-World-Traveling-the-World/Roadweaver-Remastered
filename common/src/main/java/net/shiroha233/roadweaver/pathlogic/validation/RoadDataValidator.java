@@ -88,7 +88,8 @@ public final class RoadDataValidator {
             java.util.function.IntPredicate heightChanged, SegmentPaver.PavementMode pavementMode) {
         var centers = candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         int[] profile = candidate.targetY().stream().mapToInt(Integer::intValue).toArray();
-        var masks = ConstructionSpanMasks.of(candidate, 0);
+        // 坡道范围只影响桥头保高位，隧道和保护缺口可与铺面净空共用同一份索引。
+        var masks = ConstructionSpanMasks.of(candidate, ConfigService.get().bridgeRampSegments());
         boolean[] tunnel = masks.tunnel();
         for (var span : candidate.spans()) {
             if (span.type() != SpanType.TUNNEL_JUNCTION) continue;
@@ -113,7 +114,7 @@ public final class RoadDataValidator {
             }
         }
         if (newColumns.isEmpty()) return null;
-        var pavement = new PavementClearance(candidate, centers, profile, pavementMode, tunnel);
+        var pavement = new PavementClearance(candidate, centers, profile, pavementMode, tunnel, masks);
         var visits = new Long2ObjectOpenHashMap<IntArrayList>(newColumns.size());
         var distance = new double[centers.size()];
         for (int i = 1; i < centers.size(); i++) {
@@ -164,14 +165,14 @@ public final class RoadDataValidator {
         private final List<Long2ObjectOpenHashMap<List<SegmentPaver.PavementCell>>> byStation;
 
         PavementClearance(RoadData road, List<BlockPos> centers, int[] profile, SegmentPaver.PavementMode mode,
-                          boolean[] tunnel) {
+                          boolean[] tunnel, ConstructionSpanMasks.Masks masks) {
             this.road = road;
             this.centers = centers;
             this.profile = profile;
             this.mode = mode;
             this.tunnel = tunnel;
             var config = ConfigService.get();
-            masks = ConstructionSpanMasks.of(road, config.bridgeRampSegments());
+            this.masks = masks;
             roadTop = AboveColumnClearer.clearExtent(false, config.roadClearHeight()).topDy();
             tunnelTop = AboveColumnClearer.clearExtent(true, config.tunnelClearHeight()).topDy();
             var frame = BuildFrame.of(RoadFingerprint.compute(road), road.roadSegmentList(), road.spans(), config).copyForUser();

@@ -11,6 +11,29 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TargetTerrainInputsTest {
+    @Test
+    void reusedBuffersRespectChangingWidthsAndShorterEndWindows() {
+        var centers = List.of(p(0), p(10), p(20), p(30), p(40));
+        var heights = new int[]{64, 92, 80, 61, 73};
+        var segments = new ArrayList<RoadSegmentPlacement>();
+        var samples = new HashMap<Long, AccurateHeightSample>();
+        int[] widths = {4, 4, 1, 0, 3};
+        for (int i = 0; i < centers.size(); i++) {
+            var columns = new ArrayList<BlockPos>();
+            samples.put(key(i * 10), sample(heights[i]));
+            for (int j = 0; j < widths[i]; j++) {
+                columns.add(p(i * 10 + j));
+                samples.put(key(i * 10 + j), sample(heights[i] - j));
+            }
+            segments.add(new RoadSegmentPlacement(centers.get(i), columns));
+        }
+        var result = TargetTerrainInputs.sample(segments, centers, 2, ignored -> samples,
+                AccurateHeightSample::worldSurfaceWg, ignored -> 99);
+        assertArrayEquals(heights, result.terrainY());
+        assertArrayEquals(new int[]{62, 90, 80, 61, 71}, result.footprintSupport());
+        assertArrayEquals(new int[]{80, 72, 73, 77, 73}, result.base());
+    }
+
     @Test void linearFootprintSupportMatchesFrozenSortIncludingDuplicatesAndLimits(){
         var random=new Random(20261125);
         for(int width:new int[]{0,1,2,3,4,5,12,64,257})for(int iteration=0;iteration<100;iteration++){

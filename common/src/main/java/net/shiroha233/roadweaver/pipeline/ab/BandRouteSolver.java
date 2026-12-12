@@ -1,4 +1,4 @@
-/* 文件职责：用新三层内核求解单条路线（度量 → 回溯 → 曲率平滑）。 */
+/* 文件职责：在给定两端点间求解网格路线，平滑主线并补接实际端点。 */
 package net.shiroha233.roadweaver.pipeline.ab;
 
 import java.util.ArrayList;
@@ -12,10 +12,8 @@ import net.shiroha233.roadweaver.metric.FinslerMetric;
 import net.shiroha233.roadweaver.topology.RoadNode;
 
 /**
- * 新内核的单路线求解器。
- *
- * <p>做的事和 {@code RoadPipeline} 里每条边做的完全一样，只是不收拓扑约束 ——
- * AB 对比要的是「同一条路线两边各画成什么样」，所以跳过 MST。</p>
+ * 路网规划由 {@code RoadPipeline} 根据测地边权选择最小生成森林。
+ * 本类接收指定的端点对，完成单路平面几何求解，供生产寻路和离线对照使用。
  *
  * @see RouteSolver
  * @see net.shiroha233.roadweaver.pipeline.RoadPipeline
@@ -42,7 +40,7 @@ public final class BandRouteSolver implements RouteSolver {
         return solve(from, to, null);
     }
 
-    /** 生产接线要补查粗采样之外的保护列；A/B 夹具仍可直接用度量场。 */
+    /** 生产调用可传入精确禁行判据，补查粗采样遗漏的保护列。 */
     public RouteSolution solve(RoadNode from, RoadNode to, ElasticBandSolver.BlockedCheck exactBlock) {
         if (from == null || to == null) {
             throw new IllegalArgumentException("端点不能为 null");
@@ -52,9 +50,8 @@ public final class BandRouteSolver implements RouteSolver {
             return RouteSolution.unreachable();
         }
 
-        // 单条路线只需源点→终点的 T 与回溯，
-        // 求解到终点格冻结即停。冻结值即最终值，回溯只走更小的 T（必然已冻结），
-        // 所以路径与全场求解逐位相同，只是不铺无关格子。
+        // 先尝试最近网格点，传播到目标格冻结即可回溯。
+        // 端点偏离网格且接边失败时，精确禁行判据允许再检查周围可接入的格点。
         var marcher = new FastMarchingSolver(metric);
         var start = new BandResult.Point(from.x(), from.z());
         var end = new BandResult.Point(to.x(), to.z());
@@ -138,7 +135,7 @@ public final class BandRouteSolver implements RouteSolver {
     }
 
     /**
-     * 单路和完整路网共享网格曲线；平滑只处理网格主线；短接线用原始世界坐标查障碍并固定两端。
+     * 从到达时间场回溯网格主线。真实端点到网格的短接线按方块查障碍，单独接在平滑主线两端。
      * {@code exactBlock} 补查只采样粗格的生产障碍场看不见的保护列。
      */
     public static BandResult trace(RoadNode from, RoadNode to, ArrivalTimeField field,
@@ -171,7 +168,7 @@ public final class BandRouteSolver implements RouteSolver {
                 || metric.blocksEdge(x, z, x, z) || exactBlock != null && exactBlock.blocked(x, z);
         BandResult band = bandSolver.smooth(grid, projectionBlock);
         if (metric.hasEdgeBlock() && crossesBlockedEdge(band.points(), metric)) {
-            // 平滑可切过窄禁带；用同一次 FMM 已核过禁行边的网格路径，诊断也反映保留的线。
+            // 平滑可能切过窄禁带，回退到同次传播的网格路径并重置平滑诊断。
             double rawCurvature = ElasticBandSolver.discreteCurvature(grid);
             return attach(new BandResult(grid, 0, 0.0, rawCurvature, rawCurvature), start, end);
         }

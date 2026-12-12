@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.tuning;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -17,6 +18,17 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 
 final class ProfileReplayMetrics {
     private ProfileReplayMetrics() {}
+
+    private static final boolean TRACE_MEMORY = Boolean.getBoolean("roadweaver.replayMemory");
+
+    /** 单线程离线入口在阶段完成时打点。线程累计分配量与当时全堆用量分别记录。 */
+    static void memory(String phase) {
+        if (!TRACE_MEMORY) return;
+        var threads = ManagementFactory.getPlatformMXBean(com.sun.management.ThreadMXBean.class);
+        var heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
+        System.out.println("PROFILE_MEMORY " + phase + " " + ManagementFactory.getRuntimeMXBean().getUptime()
+                + " " + threads.getCurrentThreadAllocatedBytes() + " " + heap.getUsed() + " " + heap.getCommitted());
+    }
 
     record Endpoints(BlockPos start, BlockPos end) {}
 
@@ -54,6 +66,7 @@ final class ProfileReplayMetrics {
         if (endpoints != null) result.put("endpointDeltas", endpointDeltas(profile, endpoints));
         result.put("spans", road.spans().stream().map(span -> span.type() + " " + span.start() + " -> " + span.end()).toList());
         stages.add(result);
+        memory(name);
     }
 
     static List<BlockPos> profile(RoadData road) {

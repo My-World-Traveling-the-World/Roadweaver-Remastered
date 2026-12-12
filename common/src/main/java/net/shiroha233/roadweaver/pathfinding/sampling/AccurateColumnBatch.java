@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -212,11 +213,11 @@ final class AccurateColumnBatch {
             return Map.of();
         }
 
-        LinkedHashMap<Long, AccurateHeightSample> result = new LinkedHashMap<>(unique.size());
+        var result = LinkedHashMap.<Long, AccurateHeightSample>newLinkedHashMap(unique.size());
         LinkedHashMap<Long, BlockPos> unresolved = new LinkedHashMap<>(unique.size());
 
         for (Map.Entry<Long, BlockPos> entry : unique.entrySet()) {
-            long key = entry.getKey();
+            Long key = entry.getKey();
             BlockPos position = entry.getValue();
             AccurateHeightSample cached = cache.get(key, position.getX(), position.getZ());
             if (cached != null) {
@@ -232,6 +233,8 @@ final class AccurateColumnBatch {
             unresolved.put(key, position);
         }
 
+        // 全命中时插入顺序就是去重后的请求顺序，只有补采后才需要重新排序。
+        if (unresolved.isEmpty()) return Collections.unmodifiableMap(result);
         resolveStoredColumns(unresolved, result);
         while (!unresolved.isEmpty()) {
             LinkedHashMap<Long, LinkedHashMap<Long, BlockPos>> byTile = SamplerStatics.groupColumnsByTile(unresolved);

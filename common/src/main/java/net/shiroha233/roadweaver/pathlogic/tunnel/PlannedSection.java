@@ -6,18 +6,14 @@ import java.util.List;
 import net.minecraft.core.BlockPos;
 
 /**
- * 一个隧道分段的规划结果。
+ * 单站隧道断面的列坐标。每个位置的 X、Z 指定世界列，Y 是该列的施工基准高程。
+ * 施工方据此向上展开净空、墙体和灯位，并按所属区块写入方块。
  *
- * <h2>断面成员的分工</h2>
- * <ul>
- *   <li>{@code road} —— 这一段的路面列。判定「某列是不是路面」用
- *       {@link #isRoadColumn(BlockPos)}，不要拿 {@code interior} 顶替 ——
- *       洞身比路面宽，混用会把路肩当成路面。</li>
- *   <li>{@code interior} —— 洞身内可通行格（含路面，但不含墙体）；</li>
- *   <li>{@code walls} —— 洞壁与支撑格；</li>
- *   <li>{@code shell} —— 洞身 ∪ 洞壁 的去重合集，即本段要触碰的全部列；</li>
- *   <li>{@code lantern} —— 照明位置（可为 null）。</li>
- * </ul>
+ * @param road 路幅内各列，按目标高程插值
+ * @param interior 路幅与两侧净空列，按水平坐标去重
+ * @param walls 侧壁列，敞开侧省去相应墙体
+ * @param shell 洞身和侧壁按水平坐标合并的断面范围
+ * @param lantern 灯位基准列，实际灯位还要上移净空高度，可为空
  */
 public record PlannedSection(List<BlockPos> road,
                              List<BlockPos> interior,
@@ -26,10 +22,8 @@ public record PlannedSection(List<BlockPos> road,
                              BlockPos lantern) {
 
     /**
-     * 该列是否属于路面。
-     *
-     * <p>刻意用线性查找：一个分段的 {@code road} 通常只有几十列，
-     * 为它建 {@code HashSet} 的分配开销反而更大。</p>
+     * 按完整三维坐标识别路面列。洞口清障从路面列的基准高度开始，
+     * 两侧净空列从上一格开始，保留路肩。
      */
     boolean isRoadColumn(BlockPos column) {
         return column != null && road.contains(column);

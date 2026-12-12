@@ -1,4 +1,4 @@
-/* 文件职责：对每个节点跑一次场求解，得到完整的测地距离矩阵（拓扑层的输入）。 */
+/* 文件职责：按候选边计算网格测地权重，为拓扑选边提供稠密或稀疏矩阵。 */
 package net.shiroha233.roadweaver.topology;
 
 import java.util.Arrays;
@@ -10,19 +10,10 @@ import net.shiroha233.roadweaver.metric.FastMarchingSolver;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
 
 /**
- * 测地距离矩阵。
- *
- * <p>每个有合法候选边的源运行一次 FMM；一张场可回答多个目标，无需逐边重搜。
- * 可选的端点准入限制只缩减要等待的目标数，场仍可自由绕行。全量场的最坏复杂度为
- * {@code O(N × n log n)}，其中 {@code N} 是端点数，{@code n} 是网格点数。有限半径且稀疏时，
- * 只为准入边保留测地距离。</p>
- *
- * <p>拓扑无环只约束抽象端点图；地形上的几条边仍可共享走廊或交叉，需要后续合并。</p>
- *
- * <h2>不可达</h2>
- * <p>被完全围死的节点到别人的距离是 {@link Double#POSITIVE_INFINITY}。
- * 本类<b>不丢</b>它们 —— 由 {@link MinimumSpanningTree} 决定怎么处理，
- * 因为「丢掉一个端点」和「报错让人看见」是两种完全不同的产品行为。</p>
+ * 每个源点至多求解一次到达时间场，同一行的目标共用传播结果。
+ * 端点按地形步长吸附到网格，边权取两向离散到达时间的较小值，不含真实端点的短接代价。
+ * 半径和端点准入条件只筛选候选边，传播仍可在地形网格内绕行。
+ * <p>保留所有输入节点。未获准入和不可达的异点对均以正无穷表示，选树只访问有限边。</p>
  *
  * @see MinimumSpanningTree
  */
@@ -30,7 +21,7 @@ public final class GeodesicMatrix {
 
     private final List<RoadNode> nodes;
     private final double[][] distances;
-    // 稀疏行按同序下标存权重；密集场仍可直接按节点 ID 访问。
+    // 稀疏行的目标下标与权重逐项对应，稠密行直接按节点列表下标访问。
     private final int[][] targets;
 
     private GeodesicMatrix(List<RoadNode> nodes, double[][] distances, int[][] targets) {
@@ -49,7 +40,7 @@ public final class GeodesicMatrix {
         return build(metric, nodes, null);
     }
 
-    /** 只等可能入选的终点冻结；候选限制不妨碍 FMM 经过其它格子绕行。 */
+    /** 只等待可能入选的终点冻结，候选限制允许传播经过其他格子。 */
     public static GeodesicMatrix build(FinslerMetric metric, List<RoadNode> nodes,
                                        MinimumSpanningTree.EdgeFilter allowed) {
         validate(metric, nodes);
@@ -77,10 +68,7 @@ public final class GeodesicMatrix {
         double[][] d = new double[n][];
         FastMarchingSolver solver = new FastMarchingSolver(metric);
 
-        // 本矩阵只读**节点位置**上的 T，
-        // 不需要把整张场铺完。预先收集全部节点坐标，每个源求解到
-        // 「所有节点格都冻结」即停 —— 被冻结的格子 T 就是最终值，
-        // 所以矩阵每一项与全场求解**逐位相同**，只是少铺了无关的格子。
+        // 预存节点坐标供不同源点复用。目标格全部冻结或传播队列耗尽时结束当前行。
         int[] nodeXs = new int[n];
         int[] nodeZs = new int[n];
         for (int j = 0; j < n; j++) {
@@ -117,8 +105,7 @@ public final class GeodesicMatrix {
             }
         }
 
-        // 对称化：理论上 d[i][j] == d[j][i]，但一阶格式的离散误差会让它们差一点点。
-        // 取同一准入边的两个方向较小值，与原选树排序口径一致。
+        // 选树使用无向边，两个方向只要有一个有限值就能提供边权。
         for (int i = 0; i < n; i++) {
             if (sparse) {
                 for (int k = 0; k < candidates[i].length; k++) {
@@ -160,7 +147,7 @@ public final class GeodesicMatrix {
     /** 节点数。 */
     public int size() { return nodes.size(); }
 
-    /** 从 i 到 j 的测地距离；不可达为无穷。 */
+    /** 对角线为零，未准入或双向均不可达的异点对返回正无穷。 */
     public double distance(int i, int j) {
         if (targets == null) return distances[i][j];
         if (i == j) return 0.0;
@@ -190,7 +177,7 @@ public final class GeodesicMatrix {
         }
     }
 
-    /** 两个节点是否互相可达。 */
+    /** 两节点在矩阵中是否有有限权重，节点自身也返回真。 */
     public boolean reachable(int i, int j) {
         // 稀疏行的槽位不是节点编号；沿用距离查询对未准入边和对角线的定义。
         return Double.isFinite(distance(i, j));
@@ -208,7 +195,7 @@ public final class GeodesicMatrix {
         return false;
     }
 
-    /** 从某节点出发的孤立情况：它与谁都不通。 */
+    /** 全部输入节点中，与任何其他节点均无有限边相连的节点总数。 */
     public int isolatedCount() {
         int count = 0;
         for (int i = 0; i < nodes.size(); i++) {

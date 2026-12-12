@@ -1,4 +1,4 @@
-/* 文件职责：把运行中每条路的地形剖面录成一行文本 —— 让真实地形能进单元测试重放。 */
+/* 文件职责：录制求坡前的站点地形与跨越掩码，供离线重放。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.io.IOException;
@@ -11,44 +11,16 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 剖面地形录制器：把真实运行里的地形存成可重放的行。
- *
- * <h2>为什么需要它</h2>
- * <p>离线研究（{@code ProfileAbStudyTest}）已经证明新 DP 在合成地形上明显更省土方，
- * 但那条结论有一条硬局限：<b>地形是合成的，不代表真实存档</b>。</p>
- *
- * <p>要消掉这条局限，最直觉的做法是「多做几个合成场景」—— 但那永远只是猜。
- * 正确做法是<b>把真实地形录下来</b>：玩家开一次游戏、跑一批路线，
- * 地形就被存成几十行文本，之后所有 AB 实验都在 CI 里重放，
- * <b>不需要再开游戏</b>。</p>
- *
- * <h2>记录什么、不记录什么</h2>
- * <ul>
- *   <li><b>记</b>：每站的 {@code terrainY}、每站是否跨水（{@code crossing}）、以及一个 tag（端点）；</li>
- *   <li><b>不记</b>：旧剖面本身。因为一旦录了旧解，重放就变成"和旧解比"，
- *       而我们要比的是「同样的地形，两种算法各自算出的解」。</li>
- * </ul>
- *
- * <h2>格式</h2>
- * <pre>
- *   tag \t terrainY 逗号分隔 \t crossing 用 0/1 逗号分隔
- * </pre>
- * <p>选 TSV 而不是 JSON：这条路径在服务端线程上跑，每站一个数字，
- * 手写序列化比任何库都快且零依赖。</p>
- *
- * <h2>★ 三条保护（绝不影响主流程）</h2>
- * <ol>
- *   <li>只在 {@code -Droadweaver.profileAb=on} 时工作；</li>
- *   <li>单次会话最多录 {@value #MAX_RECORDS} 条、每条最多 {@value #MAX_STATIONS} 站 ——
- *       否则一条 2000 站的路 × 几百条会写出几十 MB；</li>
- *   <li>任何 IO/解析异常都吞掉。观测设施绝不能让玩家掉帧或崩游戏。</li>
- * </ol>
+ * 每行按制表符分隔端点标签、地形高度和掩码，后两列以逗号分隔各站的值。
+ * {@code TargetYComputation} 在求解前传入长桥掩码，短跨和涵洞未单独录制。
+ * <p>随剖面对照开关启用，调用线程同步追加文件。所有目标文件共用静态计数和停录标志。
+ * 计数检查、追加和递增之间没有同步，并发录制可能丢计数、超出限额或打乱记录顺序。</p>
  */
 public final class ProfileTerrainRecorder {
 
-    /** 单次会话最多录多少条路。 */
+    /** 进程内开始跳过录制的计数阈值。 */
     static final int MAX_RECORDS = 120;
-    /** 每条最多录多少站（超长路截断，够用且不至于写爆磁盘）。 */
+    /** 单条记录的站数上限，超出部分截断。 */
     static final int MAX_STATIONS = 2048;
 
     /** 默认输出路径（相对游戏根目录）。 */
@@ -79,19 +51,17 @@ public final class ProfileTerrainRecorder {
         }
     }
 
-    /** 是否启用（与 AB 观察器同一个开关）。 */
+    /** 读取剖面对照开关，写入失败后的停录状态由录制入口另行检查。 */
     public static boolean enabled() {
         return ProfileAbObserver.enabled();
     }
 
-    /**
-     * 记录一条路。失败静默 —— 观测设施不许影响主流程。
-     */
+    /** 向默认文件追加一条样本。 */
     public static void record(String tag, int[] terrainY, boolean[] crossing) {
         recordTo(DEFAULT_OUT, tag, terrainY, crossing);
     }
 
-    /** 记录到指定文件（测试用；顺带避免测试污染游戏目录）。 */
+    /** 向指定文件追加样本。开关检查在捕获范围外，建目录、编码和写盘阶段捕获所有可抛出对象并停录。 */
     public static void recordTo(Path file, String tag, int[] terrainY, boolean[] crossing) {
         if (!enabled() || disabled) return;
         if (terrainY == null || terrainY.length == 0) return;
@@ -115,12 +85,12 @@ public final class ProfileTerrainRecorder {
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
             recorded++;
         } catch (Throwable t) {
-            // 磁盘满 / 只读目录 / 编码问题 —— 一律放弃录制，不再重试
+            // 停录标志与计数一起由测试重置入口清除。
             disabled = true;
         }
     }
 
-    /** 已录条数（诊断/测试用）。 */
+    /** 返回当前可见的录制计数，并发时仅供诊断。 */
     public static int recordedCount() {
         return recorded;
     }
@@ -131,9 +101,7 @@ public final class ProfileTerrainRecorder {
         disabled = false;
     }
 
-    // ── 解析（CI 重放用）────────────────────────────────────────
-
-    /** 解析一行；格式不对返回 {@code null} 而不是抛异常。 */
+    /** 缺列、空地形或数值解析失败时返回空引用。掩码只有字符 1 表示命中。 */
     public static Sample parse(String line) {
         if (line == null || line.isBlank()) return null;
         String[] parts = line.split("\t", -1);
@@ -143,7 +111,7 @@ public final class ProfileTerrainRecorder {
             boolean[] crossing = parseBools(parts[2]);
             if (terrain.length == 0) return null;
             if (crossing.length != terrain.length) {
-                // 容错：长度不一致时按「不跨水」补齐，避免一条坏行废掉整个重放
+                // 按地形站数截断多余的掩码项，缺少的项按未命中补齐。
                 boolean[] fixed = new boolean[terrain.length];
                 System.arraycopy(crossing, 0, fixed, 0, Math.min(crossing.length, terrain.length));
                 crossing = fixed;
@@ -154,7 +122,7 @@ public final class ProfileTerrainRecorder {
         }
     }
 
-    /** 读整个文件；坏行跳过并计数。 */
+    /** 非普通文件返回空列表，逐行跳过解析失败的样本，文件读取异常交给调用方。 */
     public static List<Sample> readAll(Path file) throws IOException {
         List<Sample> out = new ArrayList<>();
         if (!Files.isRegularFile(file)) return out;

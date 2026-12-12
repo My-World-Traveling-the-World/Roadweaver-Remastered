@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -281,9 +282,11 @@ final class PieceOccupancy {
                 Map<Long, Byte> blocks = new HashMap<>();
                 List<AABB> shapes = new ArrayList<>();
                 for (StructureTemplate.Palette palette : palettes) {
-                    for (StructureTemplate.StructureBlockInfo info : palette.blocks()) {
+                    // 同一调色板只保留每个位置最后的有效落块。备选调色板独立落位，再合并保护范围。
+                    var placed = new LongOpenHashSet();
+                    for (var info : palette.blocks().reversed()) {
                         BlockState state = placementState(info);
-                        if (ignoredState(state)) continue;
+                        if (ignoredState(state) || !placed.add(info.pos().asLong())) continue;
                         BlockPos transformed = StructureTemplate.transform(
                                 info.pos(), mirror, rotation, rotationPivot).offset(origin);
                         blocks.merge(transformed.asLong(), classify(state),

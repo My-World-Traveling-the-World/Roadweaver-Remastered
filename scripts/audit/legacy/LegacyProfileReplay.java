@@ -81,8 +81,10 @@ public final class LegacyProfileReplay {
         if (args.length < 8 || !args[2].equals("--strict-endpoints") || !args[5].equals("--width")) {
             throw new IllegalArgumentException("需要地形CSV、输出目录、--strict-endpoints 起点 终点、--width 路宽和路径文件");
         }
+        memory("start");
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        memory("bootstrap");
         Path csv = Path.of(args[0]), output = Path.of(args[1]);
         var endpoints = new Endpoints(position(args[3]), position(args[4]));
         int width = Integer.parseInt(args[6]);
@@ -92,7 +94,9 @@ public final class LegacyProfileReplay {
         var hash = digest(csv);
         var range = SavedTerrainExport.BuildRange.read(csv, hash);
         var terrain = RealTerrain.load(csv.toString());
+        memory("terrain");
         var biomes = biomeTags(csv);
+        memory("biomes");
         var cacheField = TerrainSamplingCache.class.getDeclaredField("biomeCache");
         cacheField.setAccessible(true);
         ConfigService.get().structurePrediction().setStructureAvoidanceEnabled(false);
@@ -100,11 +104,13 @@ public final class LegacyProfileReplay {
         var results = new ArrayList<Map<String, Object>>();
         for (int i = 7; i < args.length; i++) {
             Path input = Path.of(args[i]);
+            memory("route-start");
             try (var access = new SavedTerrainAccess(terrain, range, true)) {
                 @SuppressWarnings("unchecked")
                 var cache = (Map<Long, Holder<Biome>>) cacheField.get(access.cache);
                 cache.putAll(biomes);
                 var replay = new LegacyProfileReplay(access, endpoints, width);
+                memory("access");
                 var report = new LinkedHashMap<String, Object>();
                 report.put("input", input.toString());
                 report.put("inputSha256", digest(input));
@@ -121,10 +127,12 @@ public final class LegacyProfileReplay {
                 report.put("result", replay.run(bindEndpoints(readPath(input, 0), endpoints), report));
                 results.add(report);
             }
+            memory("route-end");
         }
         try (var writer = Files.newBufferedWriter(output.resolve("summary.json"))) {
             new GsonBuilder().setPrettyPrinting().create().toJson(results, writer);
         }
+        memory("summary");
     }
 
     /** 旧版选洞查询四格单元的海洋标签。只还原导出群系键和水域标签，模组数据包附加标签留给实机。 */

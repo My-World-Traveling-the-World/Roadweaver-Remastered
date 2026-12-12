@@ -27,7 +27,7 @@ public final class RoadPlanConsistencyService {
     private RoadPlanConsistencyService() {
     }
 
-    /** 最终合并后发布同一份桥隧数据供终验与施工。 */
+    /** 选择复验通过的施工方案并准备隧道站点角色，由调用方接收返回的道路。 */
     public static RoadData finalizeTunnelRoles(ServerLevel level, RoadData road, TerrainSamplingCache cache,
             StreamsReflowingCompat.SamplingSession streams, java.util.function.Predicate<RoadData> structureSafe) {
         return finalizeTunnelRoles(level, road, cache, streams, structureSafe, -1);
@@ -96,6 +96,7 @@ public final class RoadPlanConsistencyService {
         return selected;
     }
 
+    /** 在已有站序与高程上重新提取物理跨度，细化隧道和高填方桥，再修复合并后的高度差。 */
     public static RoadData reconcile(ServerLevel level,
                                      RoadData road,
                                      TerrainSamplingCache cache,
@@ -132,6 +133,11 @@ public final class RoadPlanConsistencyService {
         return RoadDataValidator.repairFinalHeightSteps(mergeRecomputedSpans(road, physical), level, cache);
     }
 
+    /**
+     * 先规范化重算跨度，再补入仍有效的原跨度。桥、短跨、涵洞和隧道的两端都须能定位到新站序。
+     * 定位优先匹配三维坐标，仅高度漂移时回退到同列首站。完全重合的折返站依靠原对象引用消歧，
+     * 无法区分时由站点索引拒绝。保护缺口、路网复用和路口标记沿用上游记录。
+     */
     static RoadData mergeRecomputedSpans(RoadData road, List<RoadSpan> physical) {
         var centers = centersOf(road.roadSegmentList());
         physical = SpanConflictResolver.resolvePhysicalSpanOverlaps(physical, centers);
@@ -154,13 +160,8 @@ public final class RoadPlanConsistencyService {
         }
         int staleSpanCount = 0;
         ArrayList<RoadSpan> merged = new ArrayList<>(physical);
-        // 路口合并后重算的桥只替代同层跨度，另一层的已定稿桥仍需交付。
+        // 同类记录按起终点去重，物理跨度还按站序闭区间去重。不同类型交给末次规范化消解。
         for (RoadSpan span : metadata) {
-            // 旧桥和跨水标记已参与physical重算，重复加入会恢复刚合并掉的桥面并产生错层。
-
-            //
-            // 同类跨度只要与已保留跨度重叠就视为重复，完全分离时才作为新增跨度。
-
             boolean physicalType = span.type() == SpanType.BRIDGE
                     || span.type() == SpanType.ROAD_CROSSING
                     || span.type() == SpanType.CULVERT || span.type() == SpanType.TUNNEL;
@@ -205,7 +206,7 @@ public final class RoadPlanConsistencyService {
                     "【已删除失效桥梁或过路跨度】 " + "RoadWeaver [ROAD-SPAN-STALE] owner={}->{} dropped {} stale BRIDGE/ROAD_CROSSING spans",
                     road.ownerA2dKey(), road.ownerB2dKey(), staleSpanCount);
         }
-        // 本路线的重复经过仍属可重排草稿，真实外部接点只沿用上游显式交付的元数据。
+        // 只替换跨度列表，保留原站序、目标高程和连接所有者。
         return new RoadData(
                 road.width(), road.roadType(), road.materials(), road.slabMaterials(),
                 road.roadSegmentList(), merged, road.targetY(),
@@ -240,6 +241,7 @@ public final class RoadPlanConsistencyService {
         return centers;
     }
 
+    /** 端点坐标相同即匹配，坐标有差异时要求索引解析到同一个站号。 */
     private static boolean sameStation(RoadSpanStationIndex index,
             net.minecraft.core.BlockPos a, net.minecraft.core.BlockPos b) {
         if (a == null || b == null) return false;

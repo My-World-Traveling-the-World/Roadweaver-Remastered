@@ -39,13 +39,9 @@ public final class FinalRoadWaterValidator {
     }
 
     /**
-     * 全量水面验收。外面包一层计时，把耗时记进
-     * {@code DetailedRoadGenerationStats} 的 {@code waterValidationMs}。
-     *
-     * <p>为什么在这里计时而不是在调用点：{@code Road.java} 的 planningRepair 段一次修复里
-     * 最多调本方法 5 遍，而那段 50,059 ms 一直拆不开（已计量合计只有 122,665 / wallMs 233,558，
-     * 111 秒没名字）。在方法内部加一次 nanoTime 是唯一不需要改 6 个调用点、也不受
-     * 「lambda 捕获了被重新赋值的 rd」限制的做法。</p>
+     * 计时覆盖这一次完整的水域校验，包括输入检查、流体读取、缺列补采与路幅扫描。
+     * 提前返回或抛出异常时也在退出前记录耗时。改线和缺口尝试可多次进入本方法，
+     * {@code waterValidationMs} 汇总各次耗时。只接受列数据的内部重载不另行计时。
      */
     public static ValidationResult validate(ServerLevel level,
                                             RoadData road,
@@ -254,7 +250,7 @@ public final class FinalRoadWaterValidator {
         };
     }
 
-    // 新启用的地形塑形也按同一套原生水面判据复验。
+    // 从精采列恢复原生水面，供地形塑形后的候选复验。
     static WaterColumn terrainWater(AccurateHeightSample sample, boolean waterBiome, int seaLevel) {
         int surface = sample.worldSurfaceWg(), bed = sample.oceanFloorWg();
         if (!SurfaceWaterClassifier.isWaterColumn(surface, bed, waterBiome, seaLevel)) return WaterColumn.dry();
@@ -288,7 +284,7 @@ public final class FinalRoadWaterValidator {
         boolean[] culvert = spanMask(road, SpanType.CULVERT, indices);
         boolean[] reused = spanMask(road, SpanType.NETWORK_REUSE, indices);
         boolean[] protectedGap = spanMask(road, SpanType.PROTECTED_GAP, indices);
-        // 扫描时累计涉水规模，区分孤立水洼碰撞与长距离沿河行走。
+        // 累计已检查列和未达到水面下界的列数，出现首个无法豁免的冲突时返回。
 
         int checkedColumns = 0;
         int wetColumns = 0;
@@ -370,13 +366,7 @@ public final class FinalRoadWaterValidator {
                 road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
     }
 
-    /**
-     * 一轮兜底最多补几个保护缺口。
-     *
-     * <p>真机 20260909 15.21：一条 2000+ 站的路因为**两个** 1 格宽水洼（segment 617 与 619，
-     * 路面比河床低 1 格、且没有 span 覆盖）被整条拒收。旧兜底只标第一个碰撞点，标完第二次
-     * 校验仍在第二格失败，于是放弃整条路。</p>
-     */
+    /** 常规水域回退的保护缺口尝试上限，按标记站数计。 */
     public static final int MAX_PROTECTED_GAP_FALLBACK = 4;
 
     /** 保护缺口兜底用的水校验入口（便于在循环里反复校验）。 */
@@ -386,12 +376,8 @@ public final class FinalRoadWaterValidator {
     }
 
     /**
-     * 把"标保护缺口"的兜底改成可迭代——循环标记碰撞站，直到水校验通过
-     * （最多 {@value #MAX_PROTECTED_GAP_FALLBACK} 格）。任何一步不满足（原因不是
-     * {@code ordinary_construction_in_water}、没有碰撞点、标记后结构校验不过、
-     * 循环结束仍不安全）就返回 {@code null}，调用方照旧拒收整条路。
-     *
-     * <p>只影响"本来就要被丢掉"的路，代价是被标记的那几格不铺路。</p>
+     * 逐次将普通入水冲突站标为保护缺口，每次标记后检查道路数据。尝试次数取传入上限且至少一次。
+     * 至少成功标记一站后再做一次整路水域复验，仅在复验通过时返回候选，其他情况返回空引用。
      */
     public static RoadData retainProtectedGaps(RoadData road, int maxGaps, WaterValidation validation) {
         if (road == null || validation == null) return null;

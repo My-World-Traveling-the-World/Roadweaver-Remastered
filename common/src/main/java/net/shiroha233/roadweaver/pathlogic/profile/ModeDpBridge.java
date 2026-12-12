@@ -13,11 +13,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 比较旧桥隧判定与独立物理输入驱动的DP结果，并按单独开关保存可消费的回写结果。
- * <p>roadweaver.modeDp默认关闭，ab与on均输出观测日志。生产跨度是否回写仅由
- * roadweaver.spanWriteback控制，两者可以独立启用。回写仅替换桥隧段，保留其它角色。</p>
- * <p>禁地面输入来自水域、结构快照和既有道路探针。快照是否准备在日志中单列，
- * 求解使用ModeDpSolver.Settings的默认成本参数。</p>
+ * 桥隧模式求解共用水域、结构与既有道路的禁地面掩码。观测和跨度回写可分别启用。
+ * <p>观测比较两套桥隧判定，日志中的快照标识只表示当前线程绑定了快照对象。
+ * 模式求解使用相邻站坡限，生产纵断面另有隔站约束，最终施工条件由后续阶段检查。</p>
  */
 public final class ModeDpBridge {
 
@@ -29,9 +27,9 @@ public final class ModeDpBridge {
 
     /** 观测开关。 */
     public enum Mode {
-        /** 完全不跑。 */
+        /** 关闭观测，已启用的回写仍会求解。 */
         OFF,
-        /** 只观测、只记日志。 */
+        /** 启用桥隧模式对照日志。 */
         AB,
         /** 与AB一样启用观测；跨度回写由独立开关决定。 */
         ON
@@ -57,7 +55,7 @@ public final class ModeDpBridge {
         return parsed;
     }
 
-    /** 测试用：清缓存，让下一次 {@link #mode()} 重新读 system property。 */
+    /** 测试时清理两个开关的缓存、当前线程暂存结果及累计计数。 */
     public static void resetForTest() {
         CURRENT = null;
         WRITEBACK_ON = null;
@@ -70,17 +68,11 @@ public final class ModeDpBridge {
 
     // 回写结果由当前线程持有。生成入口先清理，消费时移除，避免跨道路复用旧结果。
 
-    /** 回写开关。{@code on} 才生效，默认关闭。 */
+    /** 系统属性为 on 或 true 时启用回写，默认关闭。 */
     private static final String PROPERTY_WRITEBACK = "roadweaver.spanWriteback";
     private static volatile Boolean WRITEBACK_ON = null;
 
-    /**
-     * 回写是否开启（默认 <b>关</b>）。
-     *
-     * <p>刻意与 {@link #mode()} 独立：观测开关控制「打不打日志」，
-     * 回写开关控制「改不改生产 spans」。两者可以任意组合 ——
-     * 比如「观测关、回写开」是纯静默接管，「观测开、回写关」是纯观测。</p>
-     */
+    /** 回写开关独立于观测，启用后可为当前线程暂存桥隧模式。 */
     public static boolean writebackEnabled() {
         Boolean cached = WRITEBACK_ON;
         if (cached != null) return cached;
@@ -90,11 +82,7 @@ public final class ModeDpBridge {
         return on;
     }
 
-    /**
-     * 一条路上「求解出来的桥隧模式」的快照。
-     *
-     * @param terrainY 求本次解用的地形数组（<b>按引用保存，只用于身份比较</b>）
-     */
+    /** 本轮桥隧模式及站序。观测按中心点列表和地形数组的引用身份判断是否复用。 */
     public record Stash(ModeDpSolver.Solution solution,
                         List<BlockPos> centers,
                         int stations,
@@ -111,32 +99,14 @@ public final class ModeDpBridge {
     private static final java.util.concurrent.atomic.AtomicInteger WRITEBACK_APPLIED =
             new java.util.concurrent.atomic.AtomicInteger();
 
-    /**
-     * 求解并把结果存进 ThreadLocal（<b>与观测开关无关</b>）。
-     *
-     * <p>回写关闭时直接返回，不做任何计算 —— 这是「默认关闭零开销」的实现点。</p>
-     *
-     * <p>与 {@link #observe} 的关系：两者共用同一次求解。{@code observe} 会先看
-     * 快照里有没有解，有就复用、没有才自己算 —— 所以「观测开 + 回写开」时
-     * <b>只求解一次</b>，不会翻倍开销。</p>
-     */
+    /** 为回写求解并暂存本轮可行解，同一输入的观测可直接读取该解。 */
     public static void solveAndStash(int[] terrainY,
                                      GroundBanSources.Result bans,
                                      SurfaceGradeLimits gradeLimits,
                                      RoadGenerationConfig cfg,
                                      List<BlockPos> centers) {
         if (!writebackEnabled()) return;
-        // ★ 入口先清、成功才写 —— 这是「本次求解无效」与「本次没求解」的统一语义。
-        //
-        // 为什么必须在**所有**早退分支之前清：`computeTargetY` 在一次 generateRoad 里
-        // 会被调用多次（主路径 4 次 + tryRiverRepair + settleProfile）。若某一次
-        // 因为地形为空 / DP 无解 / 抛异常而没产出新解，却把上一轮的快照留着，
-        // 后面 `consumeStash` 就会把**上一次地形（甚至 repair 之前）的解**
-        // 当成这一次的解去合并 spans。
-        //
-        // 第一版就是在 `solved.isEmpty()` 里单独写了 `STASH.remove()`，
-        // 结果 `terrainY.length == 0` 的早退分支根本没走到 —— 被
-        // `无解时必须清掉上一轮留下的快照` 这个用例当场抓出来。
+        // 同一路线改线后可能再次求坡。先移除上轮结果，防止空输入、无解或异常时回写旧跨度。
         STASH.remove();
         if (terrainY == null || terrainY.length == 0 || centers == null) return;
         try {
@@ -144,21 +114,13 @@ public final class ModeDpBridge {
             boolean[] groundBanned = bans == null ? new boolean[n] : bans.banned();
             var solved = ModeDpSolver.solve(terrainY, slopeStepPerStation(cfg), settingsFor(gradeLimits), groundBanned);
             if (solved.isEmpty()) {
-                // 无解 ⇒ 必须**主动清掉旧快照**。
-                //
-                // 踩过的坑：第一版只写了 `return`，注释还说「不留快照」。但
-                // `computeTargetY` 在一次 generateRoad 里会被调用多次
-                // （Road.java 的主路径 4 次 + tryRiverRepair + settleProfile），
-                // 若前一次留了快照、这一次无解而只是 return，那么旧快照会一直
-                // 挂到后面被 `consumeStash` 取走 ⇒ **拿上一次地形（甚至是上一轮
-                // repair 之前）的解去合并本轮的 spans**。清掉才是「本次无解」。
                 return;
             }
             STASH.set(new Stash(solved.get(), centers, n, terrainY));
             STASH_SOLVED.incrementAndGet();
         } catch (Throwable t) {
                 net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
-            // 求解失败绝不能影响生产：咽掉并记一条，快照保持为空。
+            // 取消、中断和致命错误已向上传播，普通求解失败保留原有跨度。
             LOGGER.warn("[SPAN-WB] solve failed (不影响生产，按旧判定走): {}", t.toString());
         }
     }
@@ -169,11 +131,7 @@ public final class ModeDpBridge {
         STASH.remove();
     }
 
-    /**
-     * 取用并清除快照。一条路最多成功消费一次。
-     *
-     * @return 快照；没有则 {@code null}（同时把 {@code stashMissed} 计一次）
-     */
+    /** 取出并移除本线程的暂存结果。启用回写时，每份结果只消费一次，未命中另计。 */
     public static Stash consumeStash() {
         if (!writebackEnabled()) return null;
         Stash s = STASH.get();
@@ -186,12 +144,12 @@ public final class ModeDpBridge {
         return s;
     }
 
-    /** 记一次「回写真的应用了」。由消费端调用。 */
+    /** 消费端合并完桥隧模式后增加一次计数。 */
     public static void noteWritebackApplied() {
         WRITEBACK_APPLIED.incrementAndGet();
     }
 
-    /** 把坡度口径折算成「每站最大高差」，与 {@link #observe} 内部同口径。 */
+    /** 将隔站高差预算除以二并向上取整，作为模式求解的相邻站近似上限。 */
     static int slopeStepPerStation(RoadGenerationConfig cfg) {
         // 求解器以非负相邻高差表示约束，关闭坡限时覆盖完整合法高度域。
         if (cfg != null && !cfg.slopeLimitEnabled()) return Integer.MAX_VALUE / 4;
@@ -209,16 +167,8 @@ public final class ModeDpBridge {
     }
 
     /**
-     * 观测：跑一次联合 DP，把与旧判定的差异记进日志。**不修改任何入参**。
-     *
-     * @param terrainY           每站地面高度
-     * @param bans               禁地面掩码（由调用方统一计算，两臂共用同一份）
-     * @param isCrossing         旧判定判出的跨水站；<b>只作对照</b>，不再参与禁地面掩码
-     * @param gradeLimits        施工窗口快照（挖/填/覆土与旧链路同源）
-     * @param cfg                生成配置（只用来取坡度口径，保证与 DP 剖面同参）
-     * @param centers            每站的方块坐标（转 {@link RoadSpan} 用）
-     * @param legacySpans        旧判定产出的跨度（基线）
-     * @param tag                连接标识，进日志便于对账
+     * 观测模式解与原跨度的差异。原跨水站掩码仅用于统计，禁地面约束取自独立的物理探针。
+     * 观测复用暂存结果时保留该结果，供后续回写消费。
      */
     public static void observe(int[] terrainY,
                                GroundBanSources.Result bans,
@@ -233,13 +183,9 @@ public final class ModeDpBridge {
         try {
             int n = terrainY.length;
 
-            // 禁地面掩码由调用方统一算好传入（水面 + 保护区两条独立来源），
-            //   不再复制 isCrossing。两臂共用同一份掩码 ⇒ 口径可比。
+            // 探针缺失时使用全可通行的地面掩码，日志中相应的禁行站数为零。
             boolean[] groundBanned = bans == null ? new boolean[n] : bans.banned();
-            // bans 为 null 时上面那行会造一个全 false 掩码，这里也必须跟着兜底 ——
-            // 否则 NPE 被外层 catch(Throwable) 吞掉，整条观测静默失效（只剩一条 warn）。
             int banned = bans == null ? 0 : bans.bannedStations();
-            // 旧判定的跨水站数：只作对照，用来量化「独立来源与旧判定差多少」。
             int legacyCrossing = 0;
             if (isCrossing != null) {
                 for (int i = 0; i < Math.min(n, isCrossing.length); i++) {
@@ -248,13 +194,10 @@ public final class ModeDpBridge {
             }
 
             int perTwo = Math.max(1, cfg == null ? 2 : cfg.maxSlopeStepPerTwoSegments());
-            // 模式求解器只约束相邻站；ceil(perTwo / 2) 是隔站预算换算成一阶坡限的近似。
-            // 向上取整可能放宽正式二阶上限，模式比较或回写结果仍须经过正式纵断面验收。
+            // 日志保留配置中的隔站预算，求解时还要应用坡限开关。
             int maxStep = slopeStepPerStation(cfg);
 
-            // ★ 回写若已经解过（`solveAndStash`），这里直接复用 ——
-            //   「观测开 + 回写开」是最可能同时存在的组合，不能让它求解两遍。
-            //   注意只在 n 与 centers 一致时才复用，避免错配。
+            // 重算可能保留站数但改变站位或地形，复用需同时匹配两份输入的引用。
             Stash shared = STASH.get();
             var solved = (shared != null && shared.solution() != null
                     && shared.stations() == n && shared.centers() == centers
@@ -292,17 +235,12 @@ public final class ModeDpBridge {
                     differingStations, String.format("%.1f", solution.totalCost()));
         } catch (Throwable t) {
                 net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(t);
-            // 观测绝不能影响生产：任何异常都咽掉并记一条，绝不向上抛。
+            // 取消、中断和致命错误已向上传播，普通观测错误只记日志。
             LOGGER.warn("[SPAN-AB] tag={} observation failed (不影响生产): {}", tag, t.toString());
         }
     }
 
-    /**
-     * 施工窗口 → 求解参数。
-     *
-     * <p>挖/填/覆土三项<b>必须</b>与旧链路同源（{@link SurfaceGradeLimits}），
-     * 否则比较的是两套窗口下的解，AB 结论没有意义。桥高/隧深/单价沿用 defaults。</p>
-     */
+    /** 挖填限额和覆土来自施工窗口，桥高、最大隧深及工程单价沿用模式求解器默认值。 */
     static ModeDpSolver.Settings settingsFor(SurfaceGradeLimits gradeLimits) {
         var base = ModeDpSolver.Settings.defaults();
         if (gradeLimits == null) return base;
@@ -320,12 +258,7 @@ public final class ModeDpBridge {
                 base.groundCost());
     }
 
-    /**
-     * 逐站模式 → 跨度列表：连续同模式的站合并成一段。
-     *
-     * <p>只有 {@code BRIDGE}/{@code TUNNEL} 会产生跨度；{@code GROUND} 是默认态不记。
-     * 这正对应 {@link RoadSpan} 只记录「桥/隧道」的语义。</p>
-     */
+    /** 将连续同模式的桥、隧道站分别合并成跨度，地面与缺失模式会断开连续段。 */
     public static List<RoadSpan> spansFrom(ModeDpSolver.Mode[] modes,
                                            List<BlockPos> centers, int n) {
         List<RoadSpan> out = new ArrayList<>();
@@ -334,11 +267,6 @@ public final class ModeDpBridge {
         int i = 0;
         while (i < limit) {
             ModeDpSolver.Mode m = modes[i];
-            // ★ null 必须当「无模式」跳过，不能落到下面的跨度收集里。
-            //   踩过：null == GROUND 为 false ⇒ 进入收集分支，
-            //   而 `m == BRIDGE` 也为 false ⇒ span 类型被定成 TUNNEL
-            //   ⇒ 凭空多出一条假隧道。DP 数组理论上不该有 null，
-            //   但这条路径是回写生产跨度的入口，宁可多一道防御。
             if (m == null || m == ModeDpSolver.Mode.GROUND) {
                 i++;
                 continue;
@@ -356,20 +284,12 @@ public final class ModeDpBridge {
     }
 
     /**
-     * 将DP桥隧模式并入旧跨度，保留路网借道、交汇锚点、路跨路及保护缺口。
-     * <p>按起站索引稳定排序，缺失索引排在最后。</p>
-     * @param legacySpans 旧判定产出的跨度（可为 null）
-     * @param modes       DP 判出的每站模式（可为 null ⇒ 退化为原样返回旧跨度）
-     * @param centers     每站中心坐标
-     * @param n           站数
-     * @return 新的跨度列表；永不返回 null
+     * 有模式结果时只重建普通桥和隧道，保留涵洞、短跨、隧道交汇、借道、锚点及保护缺口。
+     * 合并后按起站稳定排序，未找到站号的跨度排在最后。模式数组为空引用时原序复制有效跨度。
      */
     public static List<RoadSpan> mergeByModes(List<RoadSpan> legacySpans,
                                               ModeDpSolver.Mode[] modes,
                                               List<BlockPos> centers, int n) {
-        // ★ DP 没有结果时**一个跨度都不动** —— 包括旧的桥隧判定。
-        //   这一点踩过：第一版只在这是「不加 DP 结果」，结果旧 BRIDGE 被当桥隧段丢掉，
-        //   等于「DP 没算出来 ⇒ 桥没了」。正确语义是「DP 没结果 ⇒ 保持原样」。
         if (modes == null) {
             List<RoadSpan> copy = new ArrayList<>();
             if (legacySpans != null) {
@@ -383,8 +303,6 @@ public final class ModeDpBridge {
             return copy;
         }
         List<RoadSpan> out = new ArrayList<>();
-        // ① 旧判定里**非桥隧**的跨度原样保留（ROAD_CROSSING / JUNCTION_ANCHOR /
-        // 保留隧道交汇、路网借道及保护缺口的显式角色。
         if (legacySpans != null) {
             for (RoadSpan sp : legacySpans) {
                 if (sp == null || sp.type() == null || sp.start() == null || sp.end() == null) continue;
@@ -392,9 +310,7 @@ public final class ModeDpBridge {
                 out.add(sp);
             }
         }
-        // ② 加上 DP 判出的桥隧段
         out.addAll(spansFrom(modes, centers, n));
-        // ③ 按起点站索引排序，保证确定性
         out.sort(java.util.Comparator.comparingInt(sp -> {
             int idx = indexOf(sp.start(), centers);
             return idx < 0 ? Integer.MAX_VALUE : idx;
@@ -407,7 +323,7 @@ public final class ModeDpBridge {
         return type == SpanType.BRIDGE || type == SpanType.TUNNEL;
     }
 
-    /** 跨度统计：站数按「起止坐标在 centers 里的索引区间」精确算，不靠猜。 */
+    /** 观测统计中短跨归入桥，隧道交汇归入隧道。每段按端点首次匹配的站号分别计数。 */
     private record Counts(int bridgeStations, int bridgeRuns,
                           int tunnelStations, int tunnelRuns) {
     }
@@ -446,11 +362,7 @@ public final class ModeDpBridge {
         return net.shiroha233.roadweaver.core.model.RoadSpanStationIndex.firstCoordinateMatch(centers, p);
     }
 
-    /**
-     * DP 判为非地面、但旧判定没覆盖的站数（新解多判），以及反方向（旧判了新解没判）。
-     *
-     * <p>后者才是<b>召回率</b>的关键指标：旧判定判出的桥，DP 漏了就是召回缺口。</p>
-     */
+    /** 统计两套判定对离地站覆盖意见不同的总数，两个方向的差异合并计数。 */
     private static int differingStations(ModeDpSolver.Mode[] modes,
                                          List<RoadSpan> legacySpans,
                                          List<BlockPos> centers, int n) {
@@ -479,7 +391,7 @@ public final class ModeDpBridge {
         return false;
     }
 
-    /** 平面矩形内判定（跨度是起止站对，路线在 XZ 上单调推进）。 */
+    /** 以端点平面包围矩形近似旧跨度覆盖范围，弯道与折返可能有偏差。 */
     private static boolean between(BlockPos p, BlockPos a, BlockPos b) {
         int minX = Math.min(a.getX(), b.getX());
         int maxX = Math.max(a.getX(), b.getX());

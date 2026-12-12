@@ -1,4 +1,4 @@
-/* 文件职责：路径障碍判定：三种严格度的「这一格能不能过」（已验证建筑 / 规划障碍 / 村庄群），以及诊断用的碰撞盒与描述。 */
+/* 文件职责：查询规划路径的建筑、村庄群与巨树障碍，并按实际路幅裁切结构端点。 */
 package net.shiroha233.roadweaver.pathlogic.structures;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleScope;
@@ -18,24 +18,9 @@ import java.util.Set;
 
 
 /**
- * 规划期的障碍判定：这一列会不会挡住路。
- *
- * <h2>三种口径，对应三档严格度</h2>
- * <ul>
- *   <li>{@code blocksVerifiedBuilding} —— 已验证建筑，最硬；</li>
- *   <li>{@code blocksPlanningObstacle} —— 按 {@code BuildingObstacleMode} 分档：
- *       PENALTY 只罚不禁、HARD_BUILDINGS 硬禁单体、HARD_BUILDINGS_AND_CLUSTERS
- *       连村庄群盒一起硬禁；</li>
- *   <li>{@code blocksVillageCluster} —— 群盒口径，最松但覆盖面最大。</li>
- * </ul>
- *
- * <h2>★ 一个必须记住的历史事实</h2>
- * <p>{@code blocksPlanningObstacle} 在旧实现里<b>只被已删除的 BasicAStarPathfinder 读</b>，
- * 势场 / 梯度下降 / 双向 A* / 山地之字全部无条件硬跳过 —— 也就是说
- * {@code BuildingObstacleMode} 在生产配置下曾是<b>失效</b>的。
- * 当前BAND在粗格点和跨边判定中调用此方法，入口见 {@link net.shiroha233.roadweaver.solverbridge.BandPathfinder}；
- * 保留历史说明以区分旧版失效行为与当前消费路径。</p>
- *
+ * BAND 在格点与跨边的四分点、中点、四分之三点按规划道路半径检查建筑。
+ * 仅边内命中时，硬禁行作用于该移动边，端点仍可通往其他方向。
+ * 软势查询独立读取建筑占用，最终端点裁切使用路段的实际铺设范围。
  */
 public final class ObstacleJudge {
     /** 读取本次求解实际激活的快照，避免用另一个线程刚发布的版本做复用凭据。 */
@@ -53,18 +38,14 @@ public final class ObstacleJudge {
         return () -> StructureAvoidanceService.BUILDING_OBSTACLE_MODE.set(previous);
     }
 
-    /**
-     * 硬障碍查询：该位置是否落在"已验证建筑"的施工带内（端点结构照旧豁免）。
-     * 仅在 {@link #buildingObstacleMode()} 非 PENALTY 时有意义。
-     * 与 {@link #shouldAvoidPlanning(BlockPos, int)} 同口径（都是严格建筑判定）。
-     */
+    /** 直接查询当前快照的建筑施工带，供路线短接等场景使用，独立于建筑避让模式。 */
     public static boolean blocksVerifiedBuilding(BlockPos pos, int horizontalClearance) {
         return StructureAvoidanceService.shouldAvoidPlanning(pos, horizontalClearance);
     }
 
     /**
-     * 硬障碍总判定（供 A* 直接 `continue` 用）：按当前模式检查已验证建筑
-     * （HARD_BUILDINGS 及以上）与村庄群聚合盒（HARD_BUILDINGS_AND_CLUSTERS）。
+     * 罚分模式下此处允许通行，硬避让模式检查建筑，占地最严格的模式再检查村庄群盒。
+     * 巨树和改道禁行带另由寻路入口独立检查。
      */
     public static boolean blocksPlanningObstacle(BlockPos pos, int horizontalClearance) {
         if (pos == null) return false;
@@ -75,29 +56,23 @@ public final class ObstacleJudge {
                 && blocksVillageCluster(pos, horizontalClearance);
     }
 
-    /**
-     * 村庄群聚合盒判定：同一个结构 owner 的**多栋**已验证建筑合并成一个包围盒。
-     * 只用于村庄群（单栋建筑仍走精确盒），端点结构照旧豁免。
-     */
+    /** 同一非端点结构的多片已验证建筑合并成群盒，再按水平余量和施工高度带检查。 */
     public static boolean blocksVillageCluster(BlockPos pos, int horizontalClearance) {
         if (pos == null) return false;
         PlanningSnapshot snapshot = StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.get();
-        // 判据从 `== null` 放宽到「null 或 EMPTY」（A 方案）。
-        // 返回值不变 —— EMPTY 快照的 blocksCluster 本来就恒 false ——
-        // 但省掉一次无意义的空快照查询，也让「没有可用快照」这个意图在代码里显式。
         if (!StructureAvoidanceCache.isUsableSnapshot(snapshot)) return false;
         return snapshot.blocksCluster(pos.getX(), pos.getZ(),
                 pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW, pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE,
                 Math.max(0, horizontalClearance));
     }
 
-    /** 至少这么多栋已验证建筑才算"村庄群"，避免把单体结构误当整片。 */
+    /** 按去重后的已验证建筑盒数量设定聚合下限。 */
     static final int VILLAGE_CLUSTER_MIN_PIECES = 3;
     static final int CLUSTER_BOX_CACHE_CAP = 16;
     static final ThreadLocal<IdentityHashMap<PlanningSnapshot, Map<StructureOwnerKey, BoundingBox>>>
             CLUSTER_BOX_CACHE = ThreadLocal.withInitial(IdentityHashMap::new);
 
-    /** 按 snapshot 缓存的"村庄群聚合盒"。快照不可变，所以按实例缓存永不失效。 */
+    /** 当前线程按快照实例复用群盒，达到容量上限时清空再填入新快照。 */
     static Map<StructureOwnerKey, BoundingBox> clusterBoxes(PlanningSnapshot snapshot) {
         if (snapshot == null) return Map.of();
         IdentityHashMap<PlanningSnapshot, Map<StructureOwnerKey, BoundingBox>> cache = CLUSTER_BOX_CACHE.get();
@@ -110,7 +85,7 @@ public final class ObstacleJudge {
     }
 
     static Map<StructureOwnerKey, BoundingBox> buildClusterBoxes(PlanningSnapshot snapshot) {
-        // 按 owner 收集**去重后的**建筑盒（同一盒子会出现在多个 chunk 桶里）。
+        // 同一建筑盒可出现在多个区块桶里，先按所属结构去重再统计。
         Map<StructureOwnerKey, Set<OwnedStructureBox>> pieces = new HashMap<>();
         for (List<OwnedStructureBox> list : snapshot.boxesByChunk().values()) {
             if (list == null) continue;
@@ -145,9 +120,7 @@ public final class ObstacleJudge {
     /** 返回拒绝规划样本的保护部件，保留原因而不改避让行为。 */
     public static String describePlanningCollision(BlockPos pos) {
         PlanningSnapshot snapshot = StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.get();
-        // EMPTY 也归入「没有可用快照」。
-        // 观测层修正 —— 在此之前 EMPTY 会走到 describeCollision 并返回「没撞」，
-        // 与「没有可用快照」同形，正是病根 C 的那句「把没生效误读成没贡献」。
+        // 快照缺失或仅有空哨兵时单列诊断，避免误判为已核实无冲突。
         return StructureAvoidanceCache.isUsableSnapshot(snapshot)
                 ? snapshot.describeCollision(pos)
                 : "no-active-snapshot";
@@ -164,8 +137,6 @@ public final class ObstacleJudge {
     /** 返回冲突位置所属结构盒，供局部修复定位。 */
     public static BoundingBox planningCollisionBox(BlockPos pos, int horizontalClearance) {
         PlanningSnapshot snapshot = StructureAvoidanceCache.ACTIVE_PLANNING_SNAPSHOT.get();
-        // EMPTY 直接返回 null —— 与改前等价（空快照本来就找不到碰撞盒），
-        // 但省掉两次空查询，并让「没有可用快照」在代码里显式。
         if (!StructureAvoidanceCache.isUsableSnapshot(snapshot) || pos == null) return null;
         int minY = pos.getY() - StructureAvoidanceService.CONSTRUCTION_BELOW;
         int maxY = pos.getY() + StructureAvoidanceService.CONSTRUCTION_ABOVE;
@@ -173,12 +144,7 @@ public final class ObstacleJudge {
         OwnedStructureBox owned = snapshot.findBuildingCollision(
                 pos.getX(), pos.getZ(), minY, maxY, radius);
         if (owned == null) {
-            // 修复绕行 no_path：冲突检测走 shouldAvoidPlanning → findCollision
-            // (宽泛:含未验证结构/forcedVertical)，而本方法原先只走
-            // findBuildingCollision(严格:仅 verified building)。两者不一致
-            // 时"检测到冲突却拿不到包围盒"，null box 传给绕行 A* 使搜索失效，
-            // 实测 987/1179 次 no_path 由此产生。这里回退到宽泛判定取盒，
-            // 保证冲突检测与盒查询口径一致。
+            // 实体建筑未命中时再按通用冲突条件取盒，供局部绕行定位。
             owned = snapshot.findCollision(pos.getX(), pos.getZ(), minY, maxY, radius);
         }
         return owned == null ? null : owned.collisionBox();
@@ -223,7 +189,7 @@ public final class ObstacleJudge {
                 level, minX, minZ, maxX, maxZ, radius);
     }
 
-    /** 结构端点允许接近所属结构；最终体积触楼时裁在安全站，而非直接丢弃整条连接。 */
+    /** 从两端裁去整幅触及端点建筑的连续站。裁切后不足两站时返回空引用。 */
     public static List<RoadSegmentPlacement> stopAtEndpointBuilding(ServerLevel level,
                                                                     StructureConnection connection,
                                                                     List<RoadSegmentPlacement> segments) {

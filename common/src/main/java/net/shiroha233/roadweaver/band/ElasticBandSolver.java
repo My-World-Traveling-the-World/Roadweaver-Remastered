@@ -1,14 +1,13 @@
-/* 文件职责：把准测地线平滑成曲率受限的曲线（最小平曲率，一次稀疏求解）。 */
+/* 文件职责：固定折线端点，平衡曲率与保形误差，按需执行障碍投影。 */
 package net.shiroha233.roadweaver.band;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 弹性带通过二阶差分与保形项最小化曲率，位置端点固定。离散系统为对称正定五对角矩阵，使用预条件共轭梯度求解。
- * <p>自然边界由镜像虚点实现，直线输入保持直线。坡度和障碍的度量由上游层提供。</p>
+ * 分别求解 X、Z 轴的对称正定五对角系统，使二阶差分平方和与加权位置偏差之和最小。
+ * 坐标取整后可再按调用方的禁行判据移动内点。坡度和可施工性由其他阶段检查。
  * @see BandResult
- * @see net.shiroha233.roadweaver.metric.ArrivalTimeField
  */
 public final class ElasticBandSolver {
 
@@ -25,7 +24,7 @@ public final class ElasticBandSolver {
 
     public ElasticBandSolver(double mu, int maxIterations, double tolerance) {
         if (mu <= 0.0) {
-            // μ = 0 时线性系统退化成「求核空间」，解不由 γ₀ 决定，会得到无意义结果。
+            // 权重为零会丢失对原折线内点的约束，固定端点的直线即可令曲率能量为零。
             throw new IllegalArgumentException("保形权重必须 > 0，实际 " + mu);
         }
         this.mu = mu;
@@ -41,7 +40,7 @@ public final class ElasticBandSolver {
     /**
      * 平滑一条折线。
      *
-     * @param input 输入折线（至少 3 个点；少于 3 点没有曲率可优化，原样返回）
+     * @param input 输入折线，空引用按空列处理，少于三个点时保留原坐标
      * @return 结果（含端点不变、曲率前后对比、迭代诊断）
      */
     public BandResult smooth(List<BandResult.Point> input) {
@@ -60,7 +59,7 @@ public final class ElasticBandSolver {
         }
         double before = discreteCurvature(input);
 
-        // 两端固定（Dirichlet）：只解内点 1..n−2
+        // 两端固定，只解内点 1..n−2。
         CgStats statsX = solveAxis(x, n);
         CgStats statsZ = solveAxis(z, n);
 
@@ -74,8 +73,7 @@ public final class ElasticBandSolver {
         return new BandResult(out, iterations, residual, before, after);
     }
 
-    // ── 沿一个轴的 CG 求解 ──────────────────────────────────────
-
+    /** 单轴共轭梯度迭代次数与相对残差。 */
     private record CgStats(int iterations, double residual) {}
 
     /**
@@ -99,7 +97,8 @@ public final class ElasticBandSolver {
             r[i] = mu * g0[i] - ap[i];
         }
 
-        // Jacobi 预条件统一近似为 6 + μ，镜像边界首尾内点的矩阵真实对角为 5 + μ。
+        // 雅可比预条件统一用 6 + μ 近似对角元。镜像边界每侧减 1，
+        // 因此首尾内点实际为 5 + μ，只有一个内点时两侧同时作用，实际为 4 + μ。
         double invDiag = 1.0 / (6.0 + mu);
         for (int i = 1; i <= last; i++) {
             z[i] = r[i] * invDiag;
@@ -109,7 +108,7 @@ public final class ElasticBandSolver {
         double rz = dot(r, z, n);
         double initialNorm = Math.sqrt(Math.max(0.0, rz));
         if (initialNorm < 1e-300) {
-            // 输入已经是本泛函的精确极小（例如一条直线）——无需迭代
+            // 初始残差已接近零，直线等输入可以直接返回。
             return new CgStats(0, 0.0);
         }
 
@@ -184,16 +183,7 @@ public final class ElasticBandSolver {
         return sum;
     }
 
-    // ── 障碍投影────────────────────────────
-
-    /**
-     * 「这一格能不能走」的最小端口。
-     *
-     * <p>band 层按分层规则<b>不能</b>依赖 metric 包（{@code LAYER_RULES}：
-     * band 只许依赖 topology），所以这里不直接吃 {@code ObstacleField}，
-     * 而是定义自己的小端口，由调用方（pipeline / bridge）适配过去 ——
-     * 与 metric 层用 {@code ObstacleField} 当输入端口是同一个手法。</p>
-     */
+    /** 单路求解器把地形、边和精确保护列适配到此处，弹性带只查询给定格的禁行状态。 */
     public interface BlockedCheck {
         /** 该格是否绝对不可通行（硬障碍）。 */
         boolean blocked(int x, int z);
@@ -201,8 +191,8 @@ public final class ElasticBandSolver {
 
     /**
      * 平滑后执行有界障碍投影，端点与站数保持输入约束。
-     * 内点和实际相邻线段分别检查，无法推出障碍的候选继续交由上层终验或回退。
-     * 投影可能增加局部曲率，结果记录实际几何的曲率变化。
+     * 先检查内点，再沿相邻线段采样。未能避开障碍时仍返回几何结果，交由上层复核。
+     * 执行投影时以平滑取整后的折线为基准，曲率变化只反映投影阶段。
      */
     public BandResult smooth(List<BandResult.Point> input, BlockedCheck blocked) {
         if (blocked == null || input == null || input.size() < 3) {

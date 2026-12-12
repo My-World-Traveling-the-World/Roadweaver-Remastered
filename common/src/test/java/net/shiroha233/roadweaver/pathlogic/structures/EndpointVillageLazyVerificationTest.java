@@ -51,6 +51,25 @@ class EndpointVillageLazyVerificationTest {
     }
 
     @Test
+    void lastPlacementReplacesOldFenceCollisionAndPathWithinOnePalette() throws Exception {
+        var template = new JigsawPalette(List.of(jigsaw(0, "minecraft:oak_fence"), jigsaw(0, "minecraft:dirt_path"),
+                jigsaw(0, "minecraft:chest"), jigsaw(0, "minecraft:structure_void")));
+        var placed = new PieceOccupancy(() -> template, BlockPos.ZERO, Mirror.NONE, Rotation.NONE, BlockPos.ZERO, true);
+        assertEquals(true, placed.intersectsSolid(0, 0, 0, 0));
+        assertFalse(placed.isVillagePath(0, 0, 0));
+        assertEquals(false, placed.intersects(0, 0, 1, 1, 0));
+    }
+
+    @Test
+    void alternativePalettesKeepTheirOwnFinalPlacements() throws Exception {
+        var template = new JigsawPalette(List.of(jigsaw(0, "minecraft:oak_fence")),
+                List.of(jigsaw(0, "minecraft:dirt_path")));
+        var placed = new PieceOccupancy(() -> template, BlockPos.ZERO, Mirror.NONE, Rotation.NONE, BlockPos.ZERO, true);
+        assertTrue(placed.isVillagePath(0, 0, 0));
+        assertEquals(true, placed.intersects(0, 0, 1, 1, 0));
+    }
+
+    @Test
     void emptyOrInvalidReplacementDoesNotEraseOtherTemplateBlocks() throws Exception {
         var template = new JigsawPalette(List.of(jigsaw(0, "minecraft:air"), jigsaw(1, "minecraft:structure_void"),
                 jigsaw(2, "minecraft:unknown_block"), jigsaw(3, ""), jigsaw(4, "minecraft:dirt_path")));
@@ -80,10 +99,12 @@ class EndpointVillageLazyVerificationTest {
     private static final class JigsawPalette extends StructureTemplate implements StructureTemplatePaletteAccess {
         private final List<Palette> palettes;
 
-        JigsawPalette(List<StructureBlockInfo> blocks) throws ReflectiveOperationException {
+        @SafeVarargs
+        JigsawPalette(List<StructureBlockInfo>... alternatives) throws ReflectiveOperationException {
             var constructor = Palette.class.getDeclaredConstructor(List.class);
             constructor.setAccessible(true);
-            palettes = List.of(constructor.newInstance(blocks));
+            palettes = new java.util.ArrayList<>();
+            for (var blocks : alternatives) palettes.add(constructor.newInstance(blocks));
         }
 
         @Override

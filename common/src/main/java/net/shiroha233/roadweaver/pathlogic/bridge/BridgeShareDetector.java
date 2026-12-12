@@ -1,4 +1,4 @@
-/* 文件职责：跨路桥「共享跨越」判定。 */
+/* 文件职责：从桥段中心线识别可能共享跨越位置的平行桥。 */
 package net.shiroha233.roadweaver.pathlogic.bridge;
 
 import net.minecraft.core.BlockPos;
@@ -7,45 +7,29 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 跨路桥「共享跨越」判定。
- *
- * <p>背景（真机 2026-11-08，坐标 `(279,66,-157)`）：**两条不同的路**在同一片水面上各架了一座桥 ——
- * `(32,-64)→(-624,-944)` span=6 deckY **65**，`(32,-64)→(992,544)` span=2 deckY **63**，
- * XZ 几乎完全重合、z 差 4~8 格、**Y 差 2 格**、模板一个 `bridge_1` 一个 `bridge_0`
- * ⇒ 两块甲板并排穿插。规划阶段**没有任何「附近已经有桥了」的检查**，所以谁也不知道对方存在。
- *
- * <p><b>判定纯按距离与重叠里程，不判水体</b>（用户 2026-11-08 明确：「按照范围来算，
- * 一个桥梁距离另外一个多远没事」）。两个条件同时满足才算同一跨越：
- * <ol>
- *   <li>{@code minDistance <= radius}（默认 {@value #DEFAULT_RADIUS} 格）</li>
- *   <li>{@code overlapStations >= minOverlapStations}（默认 {@value #DEFAULT_MIN_OVERLAP_STATIONS} 站）</li>
- * </ol>
- *
- * <p><b>为什么要有第二个条件</b>：只按最短距离会误伤「擦肩而过」—— 两条路各过各的河，
- * 桥头只在一角相遇 1~2 站，也会被并成一座，反而制造不必要的绕行。加重叠里程后：
- * 你截图那两座（重叠 60+ 站）必吸，只在桥头点一下的不动。
- *
- * <p>纯几何、无世界访问，可在纯 JUnit 里跑。{@code stations} 传站的 {@code middlePos()} 序列。
+ * 按桥段各站中心的水平坐标检查三项条件。采样最近距离须在半径内，
+ * 半径内的重叠站数须达到下限，整体方向的绝对点积须达到平行阈值。
+ * 后两项分别排除只在桥头靠近和横向交叉的情形。此处只报告几何关系，忽略水体和桥面高差。
  */
 public final class BridgeShareDetector {
 
-    /** 默认吸附半径（格）。两条桥 XZ 最短距离小于它就视为同一跨越。 */
+    /** 默认水平距离上限（格），包含边界。 */
     public static final int DEFAULT_RADIUS = 24;
-    /** 默认最小重叠站数。低于它视为「擦肩」，不吸附。 */
+    /** 默认最小重叠站数，允许命中站不连续。 */
     public static final int DEFAULT_MIN_OVERLAP_STATIONS = 6;
-    /** 对侧折线的采样上限；另一侧全量扫，避免 O(n·m) 打满。 */
+    /** 对侧折线的采样上限，另一侧逐站扫描。 */
     private static final int MAX_SAMPLES = 64;
 
-    /** 默认最小平行度（|cos|）。两条桥方向夹角 &gt; ~25° 就不算「并行双桥」，不吸附。 */
+    /** 最小平行度，取单位方向向量的绝对点积，同向与反向等价。 */
     public static final double DEFAULT_MIN_PARALLEL_DOT = 0.90D;
 
     private BridgeShareDetector() {}
 
-    /** 桥共享报告同时保留距离与连续重叠证据，避免单布尔值掩盖拒绝原因。
- *
-     * @param shares         是否应吸附成一条桥
-     * @param minDistance    两条折线的 XZ 最短距离（格，四舍五入），无站时为 {@link Integer#MAX_VALUE}
-     * @param overlapStations 沿路方向的重叠里程（站数）
+    /**
+     * 两个方向的采样结果合并为一份报告。
+     * @param shares 是否同时满足三项共享条件
+     * @param minDistance 采样水平距离的最小值（格，四舍五入），未精判时为 {@link Integer#MAX_VALUE}
+     * @param overlapStations 两次扫描中较大的命中站数，每次按未取整距离判断
      */
     public record Report(boolean shares, int minDistance, int overlapStations) {
         static Report none() {
@@ -69,8 +53,7 @@ public final class BridgeShareDetector {
         List<BlockPos> bSamples = sample(b, MAX_SAMPLES);
         List<BlockPos> aSamples = sample(a, MAX_SAMPLES);
 
-        // 最近距离本来就要遍历全部站点对，同次收集重叠数可省去第二遍距离计算。
-        // 两个方向仍独立采样，避免长桥的稀疏样本改变原来的较小距离与较大重叠口径。
+        // 轮流以一侧全量站点对另一侧样本，单次扫描同时收集最近距离和命中站数。
         DistanceScan forward = scanDistances(a, bSamples, limit);
         DistanceScan backward = scanDistances(b, aSamples, limit);
         int minDistance = Math.min(forward.minDistance(), backward.minDistance());
@@ -78,15 +61,14 @@ public final class BridgeShareDetector {
 
         boolean shares = minDistance <= limit
                 && overlap >= Math.max(1, minOverlapStations)
-                // 只抓「两条离得近的**并行**桥」——
-                // 方向差别大的是两条路各自过河/立体交叉，不该并成一座。
                 && parallelDot(a, b) >= DEFAULT_MIN_PARALLEL_DOT;
         return new Report(shares, minDistance, overlap);
     }
 
     /**
-     * 两个 span 的总体航向平行度（|cos|，0~1）。按段长加权求和再归一化，
-     * 弯曲桥也稳定；只用首末点会被中间弯折骗到。
+     * 将两侧各自的有效相邻站水平位移累加、归一化，再取点积绝对值。
+     * 站点齐全时位移和等于首尾弦向量，缺站时跳过与空站相邻的边。
+     * 任一侧净位移接近零时返回零。
      */
     public static double parallelDot(List<BlockPos> a, List<BlockPos> b) {
         double[] da = averageHeading(a);
@@ -112,10 +94,7 @@ public final class BridgeShareDetector {
     }
 
     /**
-     * **廉价预筛**。
-     *
-     * <p>两盒在任一轴上的间隔大于半径时，精判必然不通过。独立调用计算两盒；
-     * 批合并先按跨度计算，再对每对执行常数次比较。
+     * 水平包围盒在任一轴上的间隔大于半径时跳过精判。批次检查可复用预先计算的盒。
      */
     public static boolean mayOverlap(List<BlockPos> a, List<BlockPos> b, int radius) {
         if (a == null || b == null || a.isEmpty() || b.isEmpty()) return false;

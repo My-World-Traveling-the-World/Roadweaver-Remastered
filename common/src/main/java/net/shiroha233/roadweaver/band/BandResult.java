@@ -1,16 +1,16 @@
-/* 文件职责：弹性带求解的输出 —— 平滑后的曲线与收敛诊断。 */
+/* 文件职责：记录弹性带的平面点列、收敛情况与曲率变化。 */
 package net.shiroha233.roadweaver.band;
 
 import java.util.List;
 
 /**
- * 弹性带求解结果携带输入和输出曲率能量，由调用方比较候选变化。
- * @param points        平滑后的点列（含两端，端点与输入相同）
- * @param iterations    CG 迭代次数
- * @param residual      最终相对残差
- * @param curvatureBefore 输入曲线的离散曲率能量 {@code Σ|γ_{i+1}−2γ_i+γ_{i-1}|²}
- * @param curvatureAfter  输出曲线的离散曲率能量
- * @param projectedPoints 被障碍投影推开的点数（0 表示没做投影或没有违例）
+ * 曲率能量取相邻三点的二阶差分平方和。单路求解器补接真实端点时保留网格主线的诊断值。
+ * @param points 最终点列，可包含两端的短接线
+ * @param iterations 两轴共轭梯度迭代次数的较大值
+ * @param residual 两轴最终相对残差的较大值
+ * @param curvatureBefore 仅平滑时取原折线能量，执行障碍投影时取平滑取整后的能量
+ * @param curvatureAfter 所选主线的最终能量，回退到网格原线时前后能量相同
+ * @param projectedPoints 成功移点和移动线段的合计次数，同一点可能参与多次移动
  */
 public record BandResult(List<Point> points,
                          int iterations,
@@ -23,7 +23,7 @@ public record BandResult(List<Point> points,
         points = List.copyOf(points);
     }
 
-    /** 不含障碍投影的老构造（投影点数为 0）。 */
+    /** 无投影操作的求解结果。 */
     public BandResult(List<Point> points, int iterations, double residual,
                       double curvatureBefore, double curvatureAfter) {
         this(points, iterations, residual, curvatureBefore, curvatureAfter, 0);
@@ -35,12 +35,12 @@ public record BandResult(List<Point> points,
     /** 点数。 */
     public int size() { return points.size(); }
 
-    /** 曲率能量是否下降（质量门的最小判据）。 */
+    /** 在浮点容差内，曲率能量持平或下降均返回真。 */
     public boolean improved() {
         return curvatureAfter <= curvatureBefore + 1e-9;
     }
 
-    /** 曲率能量下降比例；输入为 0 时返回 0。 */
+    /** 曲率能量下降比例，基准接近零时返回零，曲率增大时可为负。 */
     public double curvatureReduction() {
         if (curvatureBefore <= 1e-12) return 0.0;
         return 1.0 - curvatureAfter / curvatureBefore;

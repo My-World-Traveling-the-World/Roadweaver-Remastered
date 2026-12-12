@@ -68,14 +68,17 @@ public final class SavedRouteProfileReplay {
             }
             firstPath += 2;
         }
+        memory("start");
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        memory("bootstrap");
         var terrainFile = Path.of(args[0]);
         var output = Path.of(args[1]);
         Files.createDirectories(output);
         String terrainHash = digest(terrainFile);
         var buildRange = SavedTerrainExport.BuildRange.read(terrainFile, terrainHash);
         var terrain = RealTerrain.load(terrainFile.toString());
+        memory("terrain");
         var results = new ArrayList<Map<String, Object>>();
         var prediction = ConfigService.get().structurePrediction();
         boolean previousAvoidance = prediction.structureAvoidanceEnabled();
@@ -84,10 +87,13 @@ public final class SavedRouteProfileReplay {
         try {
             for (int index = firstPath; index < args.length; index++) {
                 var input = Path.of(args[index]);
+                memory("route-start");
                 try (var access = new SavedTerrainAccess(terrain, buildRange);
                      var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
+                    memory("access");
                     results.add(replay(input, output, terrainHash, access, endpoints, width));
                 }
+                memory("route-end");
             }
         } finally {
             try {
@@ -98,6 +104,7 @@ public final class SavedRouteProfileReplay {
                 prediction.setStructureAvoidanceEnabled(previousAvoidance);
             }
         }
+        memory("summary");
     }
 
     private static Map<String, Object> replay(Path input, Path output, String terrainHash,
@@ -239,6 +246,7 @@ public final class SavedRouteProfileReplay {
                 && Boolean.TRUE.equals(report.get("waterValid")) && Boolean.TRUE.equals(report.get("structureValid"))
                 ? "offline-candidate-valid" : "offline-candidate-rejected");
         var file = output.resolve(input.getFileName().toString().replace(".txt", "") + ".nbt");
+        memory("validation");
         var root = new CompoundTag();
         root.put("road", RoadData.CODEC.encodeStart(NbtOps.INSTANCE, road).getOrThrow());
         try (var stream = new DataOutputStream(Files.newOutputStream(file))) { NbtIo.write(root, stream); }

@@ -23,9 +23,9 @@ public final class TunnelEnvelopeCriterion {
     public static final int TARGET_BURIAL_BLOCKS = 7;
     /** 最高突起超出目标埋深的最小余量。 */
     public static final int MIN_OVERBURDEN_MARGIN_BLOCKS = 1;
-    /** 达到目标埋深的洞身至少连续三站。 */
+    /** 扣除两端未达埋深的连续站后，候选中段至少保留的站数。 */
     public static final int MIN_SEALED_CORE_STATIONS = 3;
-    /** 连续候选的分段阈值，单位为当前输入站数。 */
+    /** 长候选分段时每次截取的站数，末段可多留几站以容纳洞身。 */
     public static final int MAX_TUNNEL_RUN_STATIONS = 256;
     /** 长候选分段之间保留的地表站数。 */
     public static final int TUNNEL_WINDOW_STATIONS = 8;
@@ -98,15 +98,15 @@ public final class TunnelEnvelopeCriterion {
     }
 
     /**
-     * 代价权重（与 A* 同量纲：1 格正交平路 = {@code orthoStepCost / step}）。
+     * 工程方案的诊断权重。生产入口按正交移动代价除以有效网格步长，换算每格水平距离的平路代价。
      *
-     * @param roadPerBlock        1 格平路的 A* 代价（默认 1.0/8 = 0.125）
-     * @param softGradePenalty    soft 档坡罚单价（格⁻¹）
-     * @param hardGradePenalty    hard 档坡罚单价（格⁻¹）
-     * @param softGradeLimit      soft 免罚坡度
-     * @param hardGradeLimit      hard 免罚坡度
-     * @param tunnelBlockFactor   每格洞身 × 平路
-     * @param portalBlockFactor   每格明挖 × 平路
+     * @param roadPerBlock 每格水平平路代价
+     * @param softGradePenalty 每超出软限一格高差的附加代价
+     * @param hardGradePenalty 每超出硬限一格高差的额外代价，与软限罚项累加
+     * @param softGradeLimit 软限坡度，单位为每格水平距离允许的升高格数
+     * @param hardGradeLimit 硬限坡度，与软限同单位
+     * @param tunnelBlockFactor 洞身相对于平路的代价倍率
+     * @param portalBlockFactor 洞口明挖相对于平路的代价倍率
      */
     public record Costs(double roadPerBlock,
                         double softGradePenalty,
@@ -116,7 +116,7 @@ public final class TunnelEnvelopeCriterion {
                         double tunnelBlockFactor,
                         double portalBlockFactor) {
 
-        /** 出厂权重：单价取 {@link RoadConstants} 的新标定默认值，倍数取本类的「拍」值。 */
+        /** 缺省权重沿用道路常量，洞身和洞口工程倍率由本类提供。 */
         public static Costs defaults() {
             double step = RoadConstants.DEFAULT_PATH_GRID_STEP;
             return new Costs(RoadConstants.DEFAULT_ORTHO_STEP_COST / step,
@@ -144,7 +144,7 @@ public final class TunnelEnvelopeCriterion {
                             double climbCost,
                             Choice chosen) {
 
-        /** {@code [TUNNEL-CANDIDATE]} 的完整一行（不含日志级别/time 前缀）。 */
+        /** 生成隧道候选的诊断日志正文。 */
         public String logLine() {
             return "[TUNNEL-CANDIDATE] seg=" + start + "-" + end
                     + " stations=" + stations
@@ -156,7 +156,7 @@ public final class TunnelEnvelopeCriterion {
                     + " why=" + why.logValue();
         }
 
-        /** {@code [ROUTE-CHOICE]} 的完整一行（本版只打印，不参与选址）。 */
+        /** 记录三种方案的估算代价及最低代价方案，供选址后复核。 */
         public String routeChoiceLine() {
             return "[ROUTE-CHOICE] connector=" + start + "-" + end
                     + " switchbackCost=" + fmt(switchbackCost)
@@ -173,18 +173,12 @@ public final class TunnelEnvelopeCriterion {
     private TunnelEnvelopeCriterion() {
     }
 
-    // ── 纯函数 ─────────────────────────────────────────────────────────────
-
     /** 默认参数下的下包络。 */
     public static int[] lowerEnvelope(int[] terrain) {
         return lowerEnvelope(terrain, ENVELOPE_HALF_WINDOW_STATIONS, ENVELOPE_QUANTILE);
     }
 
-    /**
-     * 沿线地形高度的<b>下包络</b>：{@code envelope[i]} = {@code terrain[i±halfWindow]} 里的
-     * {@code quantile} 分位（默认 10%）。窗口在路线两端会被截断（不做环形回绕）——
-     * 端点本来也打不了隧道。
-     */
+    /** 在截断到路线范围内的滑动窗口取低分位地形高度，作为当地山脚基准。 */
     public static int[] lowerEnvelope(int[] terrain, int halfWindow, double quantile) {
         int n = terrain == null ? 0 : terrain.length;
         int[] envelope = new int[n];
@@ -215,7 +209,7 @@ public final class TunnelEnvelopeCriterion {
         return prominence(terrain, ENVELOPE_HALF_WINDOW_STATIONS, ENVELOPE_QUANTILE);
     }
 
-    /** 突起度：{@code max(0, terrain[i] − envelope[i])}。谷地恒为 0。 */
+    /** 地形超出下包络的高度，低于下包络时取零。 */
     public static int[] prominence(int[] terrain, int halfWindow, double quantile) {
         int[] envelope = lowerEnvelope(terrain, halfWindow, quantile);
         int[] prominence = new int[envelope.length];
@@ -225,18 +219,11 @@ public final class TunnelEnvelopeCriterion {
         return prominence;
     }
 
-    /**
-     * 输出一段 run，必要时按 {@link #MAX_TUNNEL_RUN_STATIONS} 切分并留
-     * {@link #TUNNEL_WINDOW_STATIONS} 站天窗。
-     *
-     * <p>{@code sizeRef[0]} 用来在方法间传递 {@code out} 的写入位置 —— 原地复用同一个
-     * int 数组，避免为了一条 8 公里的 run 重新分配整个输出缓冲。</p>
-     */
+    /** 按起止站对追加候选段。长山体分段间留出地表窗口，尾部太短时并入最后一段。 */
     private static int[] emitBoundedRun(int[] out, int[] sizeRef, int from, int to) {
         int size = sizeRef[0];
         int cursor = from;
-        // 只有「切掉一段 + 天窗之后仍留得下最小洞身」才值得切。
-        // 否则会为了多出的一两站硬切一刀，反而把队尾那几站吞掉（257 站切成 256 + 丢掉 1）。
+        // 余量须超过地表窗口和最小洞身之和，避免切出无法独立成洞的短尾段。
         int worthSplitting = MAX_TUNNEL_RUN_STATIONS + TUNNEL_WINDOW_STATIONS + MIN_SEALED_CORE_STATIONS;
         while (to - cursor + 1 > worthSplitting) {
             out = ensureCapacity(out, size + 2);
@@ -285,7 +272,7 @@ public final class TunnelEnvelopeCriterion {
         return Arrays.copyOf(out, size);
     }
 
-    /** 容量不够就翻倍（{@code runs()} 里唯一的可变状态）。 */
+    /** 满足追加一对起止站号的容量，扩容时至少翻倍。 */
     private static int[] ensureCapacity(int[] array, int needed) {
         return needed <= array.length ? array : Arrays.copyOf(array, Math.max(needed, array.length * 2));
     }
@@ -295,14 +282,7 @@ public final class TunnelEnvelopeCriterion {
         return evaluate(terrain, prominence, start, end, Params.defaults(), Costs.defaults());
     }
 
-    /**
-     * 评估一个突起段（{@code [start, end]}，含端点）。
-     *
-     * <p>门的顺序：突起度 → 覆土 → 洞口引道 → 代价标签。前三条决定 {@code elected}，
-     * 代价只决定 {@code why} 落到 {@code elected} 还是 {@code cost-loses-to-detour}。</p>
-     *
-     * @return 候选结果；输入为空或区间非法时返回 {@code null}
-     */
+    /** 以等距站评估突起段，起止站均包含在内。无有效输入区间时返回空引用。 */
     public static Candidate evaluate(int[] terrain,
                                      int[] prominence,
                                      int start,
@@ -338,8 +318,7 @@ public final class TunnelEnvelopeCriterion {
         int promP50 = sorted[stations / 2];
         int overburdenMax = promMax - p.targetBurialBlocks();
 
-        // 峰顶：取「最大突起度平台」的中点。整数地形在山顶天然有一段等高平台，
-        // 取最左会把坡面站数（flank）压成 1，于是「这条山能不能按允许坡度开上去」永远判错。
+        // 用最大突起度首末站的中点代表峰顶，避免平台的一端缩短估算坡长。
         int peakFirst = from;
         int peakLast = from;
         for (int i = from; i <= to; i++) {
@@ -351,14 +330,14 @@ public final class TunnelEnvelopeCriterion {
             }
         }
         int peak = (peakFirst + peakLast) / 2;
-        // 洞口明挖段（两端各数「突起度还不到埋深」的站）：按实际坡度算，替代固定的 14 站
+        // 分别统计两端未达目标埋深的连续站，日志中的洞口长度取较大一侧的站数。
         int openLeft = 0;
         while (from + openLeft <= to && prominence[from + openLeft] < p.targetBurialBlocks()) openLeft++;
         int openRight = 0;
         while (to - openRight >= from && prominence[to - openRight] < p.targetBurialBlocks()) openRight++;
         int portalLen = Math.max(openLeft, openRight);
 
-        // 山脚到峰顶的实际水平距离决定是否能按允许坡度直接爬过。
+        // 取较短一侧的水平里程。该侧也能按软坡限爬升时，两侧都足以布置地表引道。
         double leftFlank = runLength(distance, from, peak, p.stationSpacingBlocks());
         double rightFlank = runLength(distance, peak, to, p.stationSpacingBlocks());
         double flankBlocks = Math.min(leftFlank, rightFlank);
@@ -373,8 +352,7 @@ public final class TunnelEnvelopeCriterion {
             why = Why.OVERBURDEN_LOW;
         } else if (promMax <= p.portalMaxGrade() * flankBlocks
                 || stations - openLeft - openRight < MIN_SEALED_CORE_STATIONS) {
-            // ①山体坡面本身就够长：按允许坡度直接开上去就行，整座山都会变成明挖引道；
-            // ②突起度够埋深的连续站不足 3 站：洞身摆不开，挖出来还是明挖。
+            // 可沿地表爬升，或扣除两端明挖站后剩余空间不足。
             elected = false;
             why = Why.PORTAL_TOO_LONG;
         } else {
@@ -382,7 +360,7 @@ public final class TunnelEnvelopeCriterion {
             why = Why.ELECTED;
         }
 
-        // ── 代价平衡（只打数，不参与选址）──────────────────────────────
+        // 以下只比较工程代价并更新诊断原因，保留几何判据的入选结果。
         double lengthBlocks = runLength(distance, from, to, p.stationSpacingBlocks());
         double openBlocks = Math.min(lengthBlocks,
                 runLength(distance, from, Math.min(to, from + openLeft), p.stationSpacingBlocks())
@@ -392,8 +370,7 @@ public final class TunnelEnvelopeCriterion {
                 + openBlocks * c.portalBlockFactor() * c.roadPerBlock();
         double switchbackBlocks = lengthBlocks + (2.0D * promMax) / Math.max(1.0E-6D, c.softGradeLimit());
         double switchbackCost = switchbackBlocks * c.roadPerBlock();
-        // 硬爬：直接沿地表翻过去要付的坡罚。坡度必须按「峰顶到种子边界」这一段算 ——
-        // 按整段平均会把下坡也算进分母，12 格高、30 站宽的山平均坡度才 0.06，罚额会被算成 0。
+        // 用较短坡面的实际水平长度作为一个等效区间，避免把下坡里程计入上坡额度。
         double climbCost = lengthBlocks * c.roadPerBlock() + climbPenalty(promMax, 1, flankBlocks, c);
 
         Choice chosen;
@@ -416,12 +393,10 @@ public final class TunnelEnvelopeCriterion {
     }
 
     /**
-     * 直接把山「沿地表硬爬上去」要付的坡罚（A* 单位）。
+     * 将总突起度均摊到指定数量的等距区间。每区间的允许升高为坡度乘水平距离，
+     * 超过软限与硬限的高度分别乘对应单价，再累加全部区间。
      *
-     * <p>每站抬升 {@code promMax / riseStations}（{@code riseStations} 取坡面站数，即峰顶到种子边界的
-     * 最短一侧）。超出软、硬坡度额度的部分分别乘以对应单价，再按坡面站数累计。</p>
-     *
-     * @param riseStations 爬完 {@code promMax} 实际用了几个站（必须 &gt; 0）
+     * @param riseStations 爬升区间数。按实际里程评估时传一，站距参数取完整短坡长度。
      */
     public static double climbPenalty(int promMax, int riseStations, double stationSpacingBlocks, Costs c) {
         if (riseStations <= 0 || promMax <= 0) {

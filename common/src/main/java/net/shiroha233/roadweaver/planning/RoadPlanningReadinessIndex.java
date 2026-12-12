@@ -1,7 +1,4 @@
-/* 文件职责：维护32×32区块的规划就绪台账、区域队列和在途集合，按世界管理近期路径缓存，
- * 按运行负载下发道路和河流供给车道，并处理维度暂停与外部预生成器查询。
- * READY表示区域所需规划数据已持久化，区块方块施工由后续生成流程推进。
- */
+/* 文件职责：协调主世界每个 32×32 区块区域的规划请求、状态发布和道路与河流供给。 */
 package net.shiroha233.roadweaver.planning;
 
 import com.google.common.hash.Hasher;
@@ -39,7 +36,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
-/** 管理道路区域的准备、推进和就绪查询。 */
+/**
+ * 对外提供区域规划就绪查询。READY 表示覆盖记录已持久化，区块施工另由生成流程推进。
+ * {@link ReadinessRegionTable} 维护状态与积压量，队列提供待选区域，在途集合防止重复启动。
+ * {@link ReadinessCoverageStore} 保存世界覆盖记录，{@link ReadinessPathCache} 复用近期路径查询。
+ */
 public final class RoadPlanningReadinessIndex {
     public static final int REGION_CHUNKS = 32;
 
@@ -63,13 +64,11 @@ public final class RoadPlanningReadinessIndex {
     private static volatile int currentSupplyLanes = 0;
     private static volatile int currentStreamsThreads = 0;
 
-    // 仅用于周期诊断；准入必须立即观察同一 tick 内的转换，不能按 tick 缓存旧计数。
+    // 时钟仅用于周期诊断。调度直接读取状态转换后的计数，同一游戏刻内即可观察变化。
     private static final java.util.concurrent.atomic.AtomicLong CURRENT_TICK =
             new java.util.concurrent.atomic.AtomicLong();
 
-    /**
-     * 供诊断 / 测试：当前 tick 计数。
-     */
+    /** 测试读取已处理的主世界游戏刻计数。 */
     static long currentTickForTest() {
         return CURRENT_TICK.get();
     }
@@ -167,6 +166,7 @@ public final class RoadPlanningReadinessIndex {
         ENTRIES.markDispatched(key(level, regionX, regionZ));
     }
 
+    /** 主世界每次调度按积压量、提前就绪量及现有供给计算并发上限，再补足在途任务。 */
     public static void tick(ServerLevel level) {
         if (level == null || !Level.OVERWORLD.equals(level.dimension())) return;
         // 暂停期间也推进诊断时钟；状态计数随每次转换立即更新。
@@ -174,7 +174,7 @@ public final class RoadPlanningReadinessIndex {
         if (runtimePausedForDimension) return;
         worldState(level);
         WorldKey world = worldKey(level);
-        // 每 20 个 tick 取一份样本，避免计时期间的日志本身占满 tick。
+        // 每二十个游戏刻计时一次，减少诊断对调度的干扰。
         boolean sampleScan = READINESS_TIMINGS && tick % 20L == 0L;
         long scanStart = sampleScan ? System.nanoTime() : 0L;
         Snapshot supply = supplySnapshot(world);
@@ -264,7 +264,10 @@ public final class RoadPlanningReadinessIndex {
         runtimePausedForDimension = false;
     }
 
-    /** 玩家离开主世界只暂停道路就绪规划，不暂停Chunky任务本身。 */
+    /**
+     * 维度暂停时取消在途的就绪任务，将规划中的区域退回队列，清零两类供给及其本地记录。
+     * 恢复后的首个主世界调度周期重新分配通道。外部预生成器管理自身的暂停与恢复。
+     */
     public static void setRuntimePausedForDimension(boolean paused) {
         if (runtimePausedForDimension == paused) return;
         runtimePausedForDimension = paused;
@@ -424,7 +427,7 @@ public final class RoadPlanningReadinessIndex {
         return true;
     }
 
-    /** 按世界复用近期路径，查询方式和实际持久路径缓存保持一致。 */
+    /** 按世界选择路径缓存。命中与缺失都由缓存控制两秒刷新，到期后按当前采样模式和配置重查。 */
     private static List<BlockPos> plannedPath(ServerLevel level, StructureConnection connection) {
         return PLANNED_PATHS.computeIfAbsent(worldKey(level), ignored -> new ReadinessPathCache())
                 .get(connection, () -> PlannedPathCache.find(
@@ -528,7 +531,7 @@ public final class RoadPlanningReadinessIndex {
 
     private static void applySupplyCapacity(int desiredLanes, Snapshot supply) {
         int roadThreads = Math.max(0, desiredLanes);
-        // 预检有供给时河流通道为1至4个，且不超过道路通道数。其它阶段受道路工人上限约束。
+        // 河流并发受道路通道数约束，预检时最多四个，其他阶段还受道路工作线程上限约束。
         int streamsThreads;
         if (RuntimeLoadPolicy.isChunkyPreflightActive()) {
             streamsThreads = desiredLanes <= 0 ? 0

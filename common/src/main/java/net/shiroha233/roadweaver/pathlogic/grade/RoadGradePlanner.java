@@ -59,15 +59,22 @@ public final class RoadGradePlanner {
 
     /** 用局部稳健地面高程抑制单列深沟，避免整段平路被孤立洞拖低。 */
     public static int robustWindowHeight(int[] terrain, int index, int radius) {
+        return robustWindowHeight(terrain, index, radius, null);
+    }
+
+    /** 同一路线可逐站复用临时窗口。首尾站只排序本次覆盖的区间。 */
+    public static int robustWindowHeight(int[] terrain, int index, int radius, int[] scratch) {
         if (terrain == null || terrain.length == 0) return 0;
         int safeIndex = Math.max(0, Math.min(terrain.length - 1, index));
         int safeRadius = Math.max(0, radius);
         int start = Math.max(0, safeIndex - safeRadius);
-        int end = Math.min(terrain.length - 1, safeIndex + safeRadius);
-        int[] window = Arrays.copyOfRange(terrain, start, end + 1);
-        Arrays.sort(window);
-        int middle = window.length / 2;
-        return (window.length & 1) == 0
+        int end = safeIndex + Math.min(terrain.length - 1 - safeIndex, safeRadius);
+        int length = end - start + 1;
+        int[] window = scratch != null && scratch != terrain && scratch.length >= length ? scratch : new int[length];
+        System.arraycopy(terrain, start, window, 0, length);
+        Arrays.sort(window, 0, length);
+        int middle = length / 2;
+        return (length & 1) == 0
                 ? (int) Math.round((window[middle - 1] + window[middle]) / 2.0D)
                 : window[middle];
     }

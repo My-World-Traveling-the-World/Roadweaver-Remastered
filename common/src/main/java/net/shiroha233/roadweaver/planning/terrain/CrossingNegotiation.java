@@ -1,4 +1,4 @@
-/* 文件职责：三段式的第①③段与②之间那层胶水——抽过河点、发起协商、按簇给每条路配点吸引。 */
+/* 文件职责：提取各条草稿路线的连续涉水段，协商共享过河点与桥面高度。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.minecraft.core.BlockPos;
@@ -22,21 +22,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 0.9.057「并行 → 协商 → 并行」三段式里夹在两遍并行规划之间的那层胶水。
- *
- * <p>三个地形规划适配器（粗走廊 / 全区域 / 旧直连）都用同一份逻辑，区别只在
- * 「第一遍 / 第二遍怎么提交任务」（粗走廊是并行提交，另外两个本来就是串行）：</p>
- * <ol>
- *   <li>{@link #agree} 拿第一遍的结果，按「水上跨度」抽出每条路的
- *       {@link CrossingNegotiator.CrossingPoint}（取不到就跳过该条），交给
- *       {@link CrossingNegotiator#negotiate} 协商；</li>
- *   <li>每个成簇的共享过河点造一个 {@link CorridorAttract#aroundPoint}，回填给簇内的每条路；</li>
- *   <li>调用方只对「拿到了吸引」的路跑第二遍，没拿到保持第一遍结果不变。</li>
- * </ol>
- *
- * <p><b>关掉时整条新路径跳过</b>：{@code corridorAttractRadius <= 0} 或
- * {@code corridorAttractFactor >= 1.0} 时 {@link #agree} 返回 {@code null}，
- * 调用方不得进入第二遍 —— 这就是 0.9.055 的行为，逐位相同。</p>
+ * 粗走廊、全区域和旧直连规划共用过河点协商。首轮在地形场上提取连续湿段，
+ * 按共享半径聚类，为簇内路线提供第二轮搜索的吸引位置和桥面高程。
+ * 粗走廊并行重搜，另两个适配器串行重搜，均由 {@link #chooseSharedDraft} 判断能否替换首轮草稿。
  */
 final class CrossingNegotiation {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
@@ -94,10 +82,8 @@ final class CrossingNegotiation {
     }
 
     /**
-     * 抽过河点 → 协商 → 给每条路配点吸引。
-     *
-     * @return 关闭时 {@code null}（调用方必须整条新路径跳过）；开启时总是非 {@code null}，
-     *         没有可协商的冲突就是空 {@link Agreement}
+     * 共享半径和吸引半径都为正、吸引倍率小于一时才协商。
+     * 配置缺失或关闭时返回空引用。开启后没有形成共享点时返回空的协商结果。
      */
     static Agreement agree(List<StructureConnection> connections,
                            Map<StructureConnection, List<BlockPos>> firstPass,
@@ -106,7 +92,6 @@ final class CrossingNegotiation {
         if (config == null) return null;
         int radius = config.corridorAttractRadius();
         double factor = config.corridorAttractFactor();
-        // 总开关：与 CorridorAttract.forPlanning 同一条判据，关掉即整条新路径跳过。
         int shareRadius = ConfigService.get().bridgeShareRadius();
         if (radius <= 0 || shareRadius <= 0 || !(factor < 1.0D)) return null;
         if (connections == null || connections.isEmpty() || firstPass == null || firstPass.isEmpty()) {
@@ -115,16 +100,10 @@ final class CrossingNegotiation {
 
         Map<String, StructureConnection> ownerToConnection = new LinkedHashMap<>();
         List<CrossingNegotiator.CrossingPoint> points = new ArrayList<>(firstPass.size());
-        // 一条路**交出全部连续湿段**，不再只留最长的一段。
-        //
-        // 改前每条路只交一个点（最长的那段水）。一条路多次过水、而冲突那次不是最长
-        // 段时，该路在协商里**静默缺席** —— 真机「两条并行桥甲板 48/65」里就有一条
-        // 是这么漏掉的。现在全交，由 negotiate 按簇去选；同一条路出现在多个簇时，
-        // 取**簇序最前**的那个（簇序由簇内最优点的全局序号决定 ⇒ 与输入顺序无关）。
+        // 同一路线可能多次过水，短湿段也可能与邻路共桥，因此逐段提交。
         for (StructureConnection connection : connections) {
             List<BlockPos> path = firstPass.get(connection);
             List<CrossingNegotiator.CrossingPoint> extracted = extract(connection, path, terrain);
-            // 取不到过河点就跳过该条：它没有水上跨度，也就没有可协商的东西。
             if (extracted.isEmpty()) continue;
             for (CrossingNegotiator.CrossingPoint point : extracted) {
                 ownerToConnection.put(point.ownerKey(), connection);
@@ -132,7 +111,7 @@ final class CrossingNegotiation {
             }
         }
         if (points.size() < 2) {
-            // 不到两条有过河点的路 ⇒ 谈不上「共享」，也就不该有任何吸引。
+            // 至少需要两个候选过河点，后续由协商器核对所属路线。
             return new Agreement(Map.of(), Map.of(), 0, 0);
         }
 
@@ -152,8 +131,7 @@ final class CrossingNegotiation {
             for (CrossingNegotiator.CrossingPoint member : cluster.members()) {
                 StructureConnection owner = ownerToConnection.get(member.ownerKey());
                 if (owner == null) continue;
-                // putIfAbsent：一条路可以同时落在几簇里（它交出了多个湿段），
-                // 这时固定取簇序最前的那个 —— 顺序来自全序排序，与输入顺序无关。
+                // 同一路线参与多簇时，保留协商顺序中的第一个吸引点及其配套甲板。
                 byRoad.putIfAbsent(owner, attract);
                 clusterByRoad.putIfAbsent(owner, cluster);
                 sharedPoints++;
@@ -169,14 +147,8 @@ final class CrossingNegotiation {
     }
 
     /**
-     * 串行版第二遍（全区域 / 旧直连两个适配器用；它们本来是串行的，不在这里改并行度）。
-     *
-     * <p>只重算「拿到共享过河点」的路；没拿到的<b>一个字节都不动</b>。
-     * 某条路重算失败只丢这一次优化尝试、保留第一遍产出，<b>但中断照常向上传播</b>。</p>
-     *
-     * <p>0.9.058（缺陷 B）：重算出来的路径还要按所属簇的 {@code sharedDeckY}
-     * 压一次纵断面（{@link #pressToSharedDeck}）—— 只统一 XZ 不统一甲板，
-     * 两条并行桥还是会各架各的（真机 48 vs 65）。</p>
+     * 全区域与旧直连仅重搜获分配吸引点的路线。候选被拒或普通搜索失败时，
+     * 保留首轮路径并恢复首轮桥隧倾向。中断与取消结束本次协商。
      */
     static void rerouteSerially(List<StructureConnection> connections,
                                 Agreement agreement,
@@ -247,19 +219,12 @@ final class CrossingNegotiation {
         return PlannedRoute.keepOnVerticalAdjustment(path, pressed);
     }
 
-    /** 单侧引道最多压多少站（限幅；喇叭形约束每站最多 1 格，所以也等于最多压多少格）。 */
+    /** 共享桥面两侧的引道各自最多影响的站数。 */
     static final int DECK_PRESS_MAX_RAMP_STATIONS = 32;
-    /** 平整核最多几站（再宽就只是把整条路抹平，不是「共享甲板」了）。 */
+    /** 从共享点向单侧延伸的平整半径上限，单位为站。 */
     static final int DECK_PRESS_MAX_FLAT_STATIONS = 8;
 
-    /**
-     * 按簇的 {@code sharedDeckY} 压一条路的纵断面。
-     *
-     * <p>平整核半径由「簇内最优成员的湿段宽度 ÷ 地形步长 ÷ 2」推出来 —— 湿段有多宽，
-     * 甲板就得平多宽；两侧再用每站 1 格的喇叭形引道汇入原剖面。簇没有甲板
-     * （{@code sharedDeckY == Integer.MIN_VALUE}，例如旧调用方交的是 5 参数过河点）
-     * 时原样返回，逐位保持第一遍产出。</p>
-     */
+    /** 按簇内最宽湿段的一半换算平整半径，限制在一至八站。未知共享甲板时保留输入高程。 */
     static List<BlockPos> pressToSharedDeck(List<BlockPos> path,
                                             CrossingNegotiator.Cluster cluster,
                                             int terrainStep) {
@@ -277,25 +242,8 @@ final class CrossingNegotiation {
     }
 
     /**
-     * 从一条路的原始路径里抽出**全部**连续湿段。
-     *
-     * <p>规划阶段还没有 {@code RoadSpan}（那些是生成阶段才落盘的），所以按<b>湿地采样</b>自己数：
-     * 沿路径找连续的 {@code isBridgeWater} 节点段，<b>每一段都交出一个过河点</b>，
-     * 中心取该段中间那个节点，宽度 = 段内节点数 × 网格步长，水深取段内最大值。</p>
-     *
-     * <h2>为什么不再只留「最长的一段」</h2>
-     * <p>0.9.057 每条路只交最长的一段。于是一条路多次过水、而<b>真正和邻居冲突的那次
-     * 不是最长段</b>时，这条路在协商里静默缺席 —— 真机「两条并行桥甲板 48/65」里有
-     * 一条就是这样漏掉的。现在全交，由 {@link CrossingNegotiator#negotiate} 按簇去选；
-     * 同一条路落在多簇时由 {@link #agree} 取簇序最前的那个（簇序来自全序排序，
-     * 与输入顺序无关）。</p>
-     *
-     * <p>每段还带上它<b>自己的甲板高度</b>（{@code deckY}）：有水 ⇒ 水面 + clearance，
-     * 无水 ⇒ 两岸站 Y 的较大者 + clearance，与生成期
-     * {@code BridgeDeckProfile.minimumDeckY} 同一套口径。协商层取簇内最大值，
-     * 于是簇里每条路都压到同一个甲板。</p>
-     *
-     * @return 按路径顺序（起点→终点）排列的过河点；没有水上跨度时返回空列表
+     * 按路径顺序收集通过水深门槛的连续涉水站。以段中点为候选位置，站数乘地形步长估计宽度。
+     * 记录最大水深，桥面下界取最高水面加净空，水面缺失时改用两岸较高值加净空。
      */
     static List<CrossingNegotiator.CrossingPoint> extract(StructureConnection connection,
                                                           List<BlockPos> path,
@@ -345,8 +293,7 @@ final class CrossingNegotiation {
             if (node == null) continue;
             depth = Math.max(depth, terrain.waterDepth(node.getX(), node.getZ()));
             if (!terrain.isBridgeWater(node.getX(), node.getZ(), minWaterDepth)) continue;
-            // 与 PathSpanExtractor.WaterSamples.column 的精采地形分支共用同一换算。
-            // 水面 Y = SurfaceWaterClassifier.waterSurfaceY(高度图, 海底, 水群系, 海平面, 有水列)。
+            // 水深用于筛选和描述湿段，水面绝对高度另由同列的地形与水体信息换算。
             PathTerrainField.SampleBundle bundle = terrain.sampleBundle(node.getX(), node.getZ());
             int surface = SurfaceWaterClassifier.waterSurfaceY(bundle.height(), bundle.oceanFloor(),
                     bundle.waterBiome(), terrain.seaLevel(), bundle.columnWater());
@@ -403,11 +350,7 @@ final class CrossingNegotiation {
                 roads, attractedStations, totalStations);
     }
 
-    /**
-     * 跨越协商使用全局桥模式的水深门槛。
-     * 全局 {@code BRIDGE_FIRST} 模式下水深门槛是 1，否则读配置 {@code bridge.minWaterDepth}。
-     * 读配置失败时退回 1（宁可多认出一次跨越，也不要因为配置异常把整条机制静默关掉）。
-     */
+    /** 每段提取和水面复查共用此门槛。全局优先架桥时取一格，其余模式读取配置且至少一格。 */
     private static int bridgeMinWaterDepth() {
         try {
             boolean bridgeFirst = ConfigService.get().planning().terrainProfileMode()
@@ -419,11 +362,7 @@ final class CrossingNegotiation {
         }
     }
 
-    /**
-     * 与生成期 {@code RoadSpanProfileOps.applyCrossingProfiles} 同一条甲板余量（{@code cfg.bridgeDeckClearance()}
-     * 经 {@code Math.max(1, ...)}）。**不是新配置面** —— 用的就是既有的 bridge.deckClearance。
-     * 读配置失败时退回 1（宁可甲板低一格，也不要因为配置异常把协商整段关掉）。
-     */
+    /** 协商甲板采用配置的桥面净空，至少一格，配置读取失败时也取一格。 */
     private static int bridgeDeckClearance() {
         try {
             return Math.max(1, ConfigService.get().bridgeDeckClearance());

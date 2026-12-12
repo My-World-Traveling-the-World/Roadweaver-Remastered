@@ -1,8 +1,6 @@
-/* 文件职责：路段跨度与纵断面观感 —— 交叉口剖面、隧道口水面闭合、端点坡道约束。 */
+/* 文件职责：合并桥隧模式，处理端点接坡、过水路面下界和桥隧相邻站的高度衔接。 */
 package net.shiroha233.roadweaver.pathlogic.core;
 import net.shiroha233.roadweaver.pathlogic.structures.EndpointOwnerResolver;
-
-// 诊断保留桥面判据字段，中文说明避免将最低桥面误读成实际落块高度。
 
 import net.shiroha233.roadweaver.pathlogic.profile.ModeDpBridge;
 
@@ -21,21 +19,8 @@ import java.util.*;
 import java.util.concurrent.CancellationException;
 
 /**
- * 路段跨度与纵断面观感。
- *
- * <h2>它处理什么</h2>
- * <p>这一批是「路的纵断面在特殊位置怎么收口」：过水交叉口的甲板剖面、
- * 隧道口的水面边界、路肩闭合、共用高程端点的坡道约束、以及跨度摘要统计。</p>
- *
- * <h2>★ 共用高程端点为什么单独判</h2>
- * <p>两条路在同一处交汇且高度相同，坡道约束就必须**两头一起看** ——
- * 各自按自己的坡度上限收口，会在交汇点造出一个可察觉的台阶。
- * {@code isSharedElevationEndpoint} 先判「是不是共用高程」，再决定用哪套约束。</p>
- *
- * <h2>★ 未知结构端点要保守</h2>
- * <p>结构类型未知时（模组结构、认不出的 piece），无法判断该不该让坡 ——
- * {@code isUnknownStructureEndpoint} 一律按「可能冲突」处理，宁可坡缓一点。</p>
- *
+ * 特殊跨度和端点的纵断面处理。跨度回写只调整角色，路面高度由求坡和接坡步骤处理。
+ * 已知结构、村庄和出生点按固定入口识别。其他端点可由共享高度注册表提供锁定剖面。
  */
 public final class RoadSpanProfileOps {
     /** 含首尾站号的物理跨度索引区间。 */
@@ -43,25 +28,9 @@ public final class RoadSpanProfileOps {
     }
 
     /**
-     * 把 DP 判出的桥隧合并进 spans —— <b>跨度回写的唯一入口</b>。
-     *
-     * <p>首次定稿（{@code main}）、施工修复改线后（{@code post-repair}）及
-     * 末尾路幅旁路后（{@code post-footprint}）共用此入口。
-     * 走廊变化会重建物理跨度，必须合并本轮求解暂存的桥隧角色。</p>
-     *
-     * <h2>三条不可动摇的语义</h2>
-     * <ul>
-     *   <li><b>回写关闭时零行为变化</b>：直接返回入参，不碰快照、不打日志。</li>
-     *   <li><b>没有解就保持原样</b>：{@code consumeStash()} 返回 null（DP 无解 /
-     *       本次没求解）⇒ 原样返回。绝不能因为「DP 没算出来」把旧桥删掉。</li>
-     *   <li><b>merge 不是 replace</b>：{@code mergeByModes} 只替换桥隧段，
-     *       {@code PROTECTED_GAP} / {@code NETWORK_REUSE} / {@code ROAD_CROSSING} /
-     *       {@code JUNCTION_ANCHOR} 全部保留。</li>
-     * </ul>
-     *
-     * @param current  当前 spans
-     * @param phase    日志用阶段名（{@code main} / {@code post-repair} / {@code post-footprint}）
-     * @return 合并后的 spans；任何「不该动手」的情形都返回 {@code current} 本身
+     * 首次定稿、施工改线后重新求坡、末尾路幅旁路后共用此入口，各自消费本轮线程暂存的模式解。
+     * 关闭回写或没有可用解时返回原列表。有解时只重建普通桥和隧道，保留短跨、涵洞、隧道交汇、
+     * 路网借道、交汇锚点和保护缺口。端点键及阶段名仅用于诊断。
      */
     static List<RoadSpan> applySpanWriteback(List<RoadSpan> current, long ownerA2d, long ownerB2d, String phase) {
         if (!ModeDpBridge.writebackEnabled()) return current;
@@ -94,6 +63,7 @@ public final class RoadSpanProfileOps {
         }
         return mask;
     }
+    /** 村庄、出生点或结构快照中已知标识的同平面位置按共享高程端点处理。 */
     public static boolean isSharedElevationEndpoint(ServerLevel level,
                                                      StructureConnection connection,
                                                      boolean from) {
@@ -147,11 +117,12 @@ public final class RoadSpanProfileOps {
                 }
             }
         }
-        // 仅确认无结构、非村庄且非出生点的节点使用未知高度协商；结构快照尚未准备好时保留真实地面约束。
+        // 快照未匹配到端点时，交由端点解析器复核，仍未识别则允许参与共享高度协商。
 
         return !EndpointOwnerResolver.isKnownStructureEndpoint(level, connection, from);
     }
 
+    /** 从固定端点向指定方向逐站限制相邻高差，最多处理 limit 站，端点高度保持固定。 */
     public static void constrainEndpointRamp(int[] profile, int endpoint,
                                               int direction, int limit) {
         int previous = endpoint;
@@ -173,9 +144,7 @@ public final class RoadSpanProfileOps {
         return result;
     }
 
-    /**
-     * 水跨度邻接隧道时只降低隧道侧接坡，保持跨水甲板高度，消除桥隧边界断阶。
-     */
+    /** 以桥、短跨或涵洞的两端为锚点，在剖面副本上向外压低过陡的缓冲站和相邻桥隧段。 */
     public static int[] closeTunnelWaterBoundary(int[] profile, List<BlockPos> centers,
                                                   List<RoadSpan> spans) {
         if (profile == null || profile.length < 2 || centers == null || spans == null) return profile;
@@ -207,9 +176,7 @@ public final class RoadSpanProfileOps {
         return result;
     }
 
-    /**
-     * 从水端点向外降低相邻高跨度，普通缓冲站仅在满足一格坡差时跟随降低。
-     */
+    /** 锚点外先允许有限个缓冲站，进入连续桥隧段后遇普通站即停。只降低超过每站一格上界的站。 */
     public static void closeSpanSide(int[] profile, boolean[] elevated, int boundary,
                                       int direction, int maxDistance, int maxBuffer) {
         int anchor = profile[boundary];
@@ -237,11 +204,7 @@ public final class RoadSpanProfileOps {
                                               java.util.function.IntUnaryOperator waterY,
                                               int[] shortDeckFloors) {
         int deckClearance = Math.max(1, cfg.bridgeDeckClearance());
-        // 同一连接上相邻 BRIDGE 跨度甲板连续性。
-        // crossingRanges 按 spans 顺序添加、不一定按站号排序；先按 start 排序算出每个跨度的
-        // 水面/甲板基准，再把 gap <= BRIDGE_SPAN_CONTINUITY_GAP 的相邻 BRIDGE 跨度视为
-        // 「同一片水被切成两段」，后跨甲板不得低于前跨 —— 消除两段桥之间的台阶
-        // （真机曾见相邻跨度甲板 71 -> 73 这类跳变）。应用阶段保持原 spans 顺序，只改甲板值。
+        // 按起站顺序计算桥面下界，邻近长桥的后跨下界至少与前跨相同。写入剖面时沿用输入顺序。
         int nRanges = ranges.size();
         Integer[] order = new Integer[nRanges];
         for (int ri = 0; ri < nRanges; ri++) order[ri] = ri;
@@ -272,7 +235,7 @@ public final class RoadSpanProfileOps {
         for (int ri = 0; ri < nRanges; ri++) {
             SpanRange range = ranges.get(ri);
             throwIfInterrupted();
-            // 水面 Y 改由**掩码侧同一套逐列采样**给出。注释保留，语义不变。
+            // 诊断中的最低桥面是按水位或两岸高度计算的下界，具体落面还取决于跨度类型与接坡。
             int highestWater = hwByRange[ri];
             int minimumDeck = deckByRange[ri];
             org.slf4j.LoggerFactory.getLogger(Road.class).info(
@@ -319,7 +282,7 @@ public final class RoadSpanProfileOps {
         rampOntoBank(profile, range.end() + 1, +1, ramp);
     }
 
-    /** 从已抬跨度向陆侧逐站接坡，每站最多一格，避免桥头突然断高。 */
+    /** 从抬高的跨度向岸侧逐站延伸，每站至多在原高度上增加一格，遇到齐平或更高的岸面即停。 */
     public static void rampOntoBank(int[] profile, int from, int direction, int ramp) {
         int previousIndex = from - direction;
         if (previousIndex < 0 || previousIndex >= profile.length) return;

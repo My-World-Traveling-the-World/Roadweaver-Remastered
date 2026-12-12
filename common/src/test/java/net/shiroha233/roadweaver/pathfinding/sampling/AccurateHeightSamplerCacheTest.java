@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -69,6 +70,21 @@ final class AccurateHeightSamplerCacheTest {
 
     private static AccurateHeightSampler sampler(CountingBackend backend) {
         return new AccurateHeightSampler(null, backend, AccurateSampleStore.noop());
+    }
+
+    @Test
+    void fullyCachedBatchKeepsFirstOccurrenceOrderAndReadOnlyResults() {
+        var backend = new CountingBackend();
+        var sampler = sampler(backend);
+        var first = new BlockPos(-5, 70, 3);
+        var second = new BlockPos(4, 65, -9);
+        sampler.samplePositions(List.of(first, second));
+        int calls = backend.positionCalls.get();
+        var cached = sampler.samplePositions(List.of(second, first, second.above()));
+        assertEquals(List.of(AccurateHeightSample.key(4, -9), AccurateHeightSample.key(-5, 3)),
+                List.copyOf(cached.keySet()));
+        assertThrows(UnsupportedOperationException.class, cached::clear);
+        assertEquals(calls, backend.positionCalls.get());
     }
 
     @Test

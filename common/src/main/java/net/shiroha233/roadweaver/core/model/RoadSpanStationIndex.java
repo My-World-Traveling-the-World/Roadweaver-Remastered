@@ -1,6 +1,7 @@
 /* 文件职责：用已保存的跨度坐标定位站号，区分同一列上的不同路层。 */
 package net.shiroha233.roadweaver.core.model;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -13,17 +14,18 @@ public final class RoadSpanStationIndex {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     private record Station(BlockPos position, int index) {}
 
-    private final Map<Long, Station> byColumn = new HashMap<>();
+    private final Long2ObjectOpenHashMap<Station> byColumn;
     private final Map<BlockPos, Station> stacked = new HashMap<>();
     private final Map<BlockPos, IdentityHashMap<BlockPos, Integer>> tied = new HashMap<>();
     private final boolean preferLast;
 
     public RoadSpanStationIndex() {
-        this(true);
+        this(true, 16);
     }
 
-    private RoadSpanStationIndex(boolean preferLast) {
+    private RoadSpanStationIndex(boolean preferLast, int size) {
         this.preferLast = preferLast;
+        this.byColumn = new Long2ObjectOpenHashMap<>(size);
     }
 
     /** 单次坐标定位优先匹配完整三维坐标，找不到时沿用第一同列站；不授予邻列漂移权限。 */
@@ -41,7 +43,16 @@ public final class RoadSpanStationIndex {
 
     /** 规划沿用首站回退，避免调整只有高程漂移的原跨度。 */
     public static RoadSpanStationIndex firstMatch(List<BlockPos> centers) {
-        var index = new RoadSpanStationIndex(false);
+        return build(centers, false);
+    }
+
+    /** 施工按末站回退，按站数预留列索引容量，避免长路分段扩容。 */
+    public static RoadSpanStationIndex lastMatch(List<BlockPos> centers) {
+        return build(centers, true);
+    }
+
+    private static RoadSpanStationIndex build(List<BlockPos> centers, boolean preferLast) {
+        var index = new RoadSpanStationIndex(preferLast, centers.size());
         for (int i = 0; i < centers.size(); i++) index.add(centers.get(i), i);
         return index;
     }

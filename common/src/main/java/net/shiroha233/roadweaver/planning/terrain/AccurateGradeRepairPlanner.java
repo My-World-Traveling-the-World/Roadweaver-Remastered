@@ -6,8 +6,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 
-// key / horizontalDistanceSquared 已随 Bounds 搬到 Bounds.java，
-// 这里用静态导入保持原有调用点不变（同包跨文件不能直接用简单名）。
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.key;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
@@ -32,11 +30,7 @@ import java.util.concurrent.Future;
 public final class AccurateGradeRepairPlanner {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
 
-    /**
-     * 上一趟 searchLocalRoute 是否因**预算耗尽**（open 非空但状态数/墙钟
-     * 到上限）退出，而不是 open 空（真无解）。ThreadLocal：搜索都在同一线程内同步完成。
-     * 用于闸门区分「陆路真不通」与「陆路没搜完」——后者绝不能 fail-open 去架桥。
-     */
+    /** 当前线程最近一趟局搜是否耗尽预算，供陆路比选区分搜索超限与未找到路径。 */
     static final ThreadLocal<Boolean> LAST_SEARCH_BUDGET_EXHAUSTED = new ThreadLocal<>();
     static final int LOCAL_WINDOW_BLOCKS = 12;
     static final int SEARCH_MARGIN_BLOCKS = 80;
@@ -52,7 +46,7 @@ public final class AccurateGradeRepairPlanner {
     static final int MAX_LAKE_SHORE_CUT_DEPTH = 2;
     static final int MAX_LAKE_SHORE_FILL_DEPTH = 2;
     static final int MAX_LOCAL_REPAIRS = 4;
-    /** 普通修坡后仍有异常时才进行一次有界局部改线。 */
+    /** 施工高差改线从冲突两侧各取这段水平距离，必要时扩到配置上限。 */
     static final int HEIGHT_ANOMALY_DETOUR_BLOCKS = 50;
     /** 每个层级对每个局部冲突修一次，已成功窗口不反复返工。 */
     static final int MAX_STRUCTURE_REPAIRS = 8;
@@ -66,15 +60,7 @@ public final class AccurateGradeRepairPlanner {
     static final int MAX_TUNNEL_EXPANDED_STATES = 240_000;
     /** 精确建筑修复有局部预算，避免一栋建筑拖住整路。 */
     static final int MAX_EXACT_BUILDING_EXPANDED_STATES = 24_000;
-    /**
-     * 单个局部修坡窗口 A* 的墙钟预算兜底值（20 秒）。
-     *
-     * <p>写法与同包的 {@code MountainSwitchbackPlanner.MAX_SEARCH_NANOS} /
-     * {@code LOCAL_MAX_SEARCH_NANOS} 一致：只用一个纳秒 long 常量。正常取值由
-     * {@code PlanningConfig.gradeRepairWindowBudgetMillis} 承载（默认同为 20 秒，
-     * 改配置即生效，不用重编），本常量只在该配置读不出来时兜底，保证任何情况下
-     * 这条 A* 都有墙钟上界。</p>
-     */
+    /** 读取单窗口搜索时限配置失败时使用的纳秒预算，折合二十秒。 */
     static final long DEFAULT_LOCAL_SEARCH_BUDGET_NANOS = 20_000_000_000L;
     static final double MAX_ROUTE_LENGTH_MULTIPLIER = 3.0D;
     static final int[][] DIRECTIONS = {
@@ -120,7 +106,7 @@ public final class AccurateGradeRepairPlanner {
         List<BlockPos> working = new ArrayList<>(accuratePath);
         int repaired = 0;
         while (repaired < MAX_LOCAL_REPAIRS) {
-            // 收集互不重叠的有界高差窗口，各窗使用两格采样步长并行修复。
+            // 下一处冲突从前窗右界之后查找。向两侧扩展的修复上下文仍可能重叠。
 
             List<Violation> batch = new ArrayList<>();
             int cursor = 0;
@@ -146,8 +132,7 @@ public final class AccurateGradeRepairPlanner {
                 cursor = windowEnd + 1;
             }
             if (batch.isEmpty()) {
-                // 违规存在但连修复窗口都取不出来：这条就是"修不动"的样本，
-                // 必须留日志，否则最该看的一类偏差反而没有记录。
+                // 窗口过短时也记录冲突附近的真实地面，便于定位无法求坡的位置。
                 if (unrepaired != null) {
                     logGradeDiagnostics(working, unrepaired, sampler);
                 }
@@ -172,7 +157,7 @@ public final class AccurateGradeRepairPlanner {
 
             List<GradePlan> plans = collectGradePlans(futures);
 
-            // 按起始站号倒序拼接已接受方案，保留早期窗口的原索引。
+            // 各任务读取同一批次的窗口副本。按起站倒序拼接，避免后段变长时移位前段索引。
 
             boolean anyApplied = false;
             for (int i = plans.size() - 1; i >= 0; i--) {
@@ -194,7 +179,7 @@ public final class AccurateGradeRepairPlanner {
         return List.copyOf(working);
     }
 
-    /** 每个独立修坡窗口按两格步长搜索，不对全路重新细化。 */
+    /** 先逐站精采并求纵断面，未通过时才按两格网格依次尝试地表改线和允许隧道的改线。 */
     static GradePlan computeGradePlan(ServerLevel level,
                                               AccurateHeightSampler sampler,
                                               PathfindingCostConfig fine,
@@ -204,10 +189,7 @@ public final class AccurateGradeRepairPlanner {
                                               List<BlockPos> original,
                                               Violation violation) {
         try {
-            // 纯纵向修复优先：XZ 不动，只把窗口剖面换成最优坡度剖面（分层 DAG 最短路）。
-            // 毫秒级，覆盖绝大多数坡度违反；只有它不成立时才升级到改 XZ 的 2D A*。
-            // 局部搜索返回 null 时不许把已经算出来的候选盖掉（旧代码直接赋 null，
-            // 于是 solveGradeProfileWindow 的成果被吞，整窗失败时日志里也没有任何证据）。
+            // 各阶段共用接纳条件，局搜没有返回路径时默认保留上一候选供后续判断。
             List<BlockPos> candidate = solveGradeProfileWindow(original, sampler);
             if (!RepairAcceptance.isAccepted(original, candidate)) {
                 List<BlockPos> searched;
@@ -255,10 +237,7 @@ public final class AccurateGradeRepairPlanner {
         }
     }
 
-    /**
-     * 窗口内的纯纵向修复：保持每一站的 XZ 不变，只按最优坡度剖面（分层 DAG 最短路）
-     * 重算 Y。复杂度 {@code O(n·H²)}，比逐窗口 2D A* 便宜几个数量级；上坡与下坡同样处理。
-     */
+    /** 保留原站的平面位置，用逐站采样的地面高度调用当前配置的纵坡求解器。 */
     static List<BlockPos> solveGradeProfileWindow(List<BlockPos> original,
                                                           AccurateHeightSampler sampler) {
         if (original == null || original.size() < 4 || sampler == null) {
@@ -283,20 +262,16 @@ public final class AccurateGradeRepairPlanner {
     record GradePlan(int startIndex, int endIndex, List<BlockPos> candidate) {
     }
 
-    /** 0.9.062（④）：{@code [REPAIR-NULL]} 累计次数（只读观测 + 单测断言）。 */
+    /** 默认保留策略下，局搜未返回至少两站路径的累计次数。 */
     static final java.util.concurrent.atomic.AtomicLong REPAIR_NULL_SEEN =
             new java.util.concurrent.atomic.AtomicLong();
 
-    /** 0.9.062（④）：{@code [REPAIR-NULL]} 的累计次数。 */
+    /** 返回路径不足两站的累计次数，包含未触发日志的失败。 */
     static long repairNullCount() {
         return REPAIR_NULL_SEEN.get();
     }
 
-    /**
-     * {@code -Droadweaver.keepNullCandidate=false}（也认 0/off）时回到 0.9.061 的旧行为
-     * —— 搜索返回什么就赋什么（可能是 {@code null}），不保留原候选、也不打 {@code [REPAIR-NULL]}。
-     * 默认开。
-     */
+    /** 默认保留上一候选。将 {@code roadweaver.keepNullCandidate} 设为 false、0 或 off 时直接采用本次局搜结果。 */
     static boolean keepNullCandidateEnabled() {
         String raw = System.getProperty(RoadConstants.KEEP_NULL_CANDIDATE_PROPERTY);
         if (raw == null) return true;
@@ -305,22 +280,17 @@ public final class AccurateGradeRepairPlanner {
         return !(value.equalsIgnoreCase("false") || value.equals("0") || value.equalsIgnoreCase("off"));
     }
 
-    /** 0.9.062（④）：{@code [REPAIR-NULL]} 的窗口标签。 */
+    /** 用原路径上的起止站号标识修坡窗口。 */
     static String windowLabel(int startIndex, int endIndex) {
         return "grade:" + startIndex + "-" + endIndex;
     }
 
     /**
-     * 局部搜索失败时原样返回previous，并按节流规则记录原因；成功时返回searched。
-     * @param previous 调用前的候选（可以为 null —— 那表示本来就没有可保留的东西）
-     * @param searched 局部搜索的返回（{@code null} 或长度 &lt; 2 都算"没找到路"）
-     * @param window   窗口标签，例如 {@code grade:12-40}
-     * @param reason   哪一趟搜索（surface / tunnel / lake / river / height-reroute）
-     * @return 找到路时返回 {@code searched}；否则原样返回 {@code previous}
+     * 局搜得到至少两站时采用新路。启用保留策略且局搜失败时，按窗口和搜索阶段记录原因，
+     * 返回上一候选。调用方仍需检查该候选是否满足接纳条件。
      */
     static List<BlockPos> keepCandidateOnNull(List<BlockPos> previous, List<BlockPos> searched,
                                               String window, String reason) {
-        // 回退口：关掉即逐位回到 0.9.061（搜索结果直接覆盖，可能是 null，且不计数不打日志）。
         if (!keepNullCandidateEnabled()) return searched;
         if (searched != null && searched.size() >= 2) return searched;
         long seen = REPAIR_NULL_SEEN.incrementAndGet();
@@ -345,10 +315,7 @@ public final class AccurateGradeRepairPlanner {
                 || conflictSegment >= path.size() || level == null
                 || sampler == null || config == null || connection == null) return path;
 
-        // 窗口逐级放大。原实现只按 HEIGHT_ANOMALY_DETOUR_BLOCKS(50) 站试一次，
-        // 较高爬山段可能需要扩大局部改线窗口。
-        // ±50 站窗口里确实没有旁路。这里按 50 → heightAnomalyDetourMaxBlocks 逐级重试，
-        // 每级先试可打隧道的 3D 旁路、再试纯地表旁路；任何一级通过就返回。
+        // 最多尝试初始和最大两个范围，按累计水平距离取站。每个范围先允许隧道，再试地表。
         int startMargin = HEIGHT_ANOMALY_DETOUR_BLOCKS;
         int maxMargin = Math.max(startMargin, heightAnomalyDetourMaxBlocks());
         var appearance = ConfigService.get().roadAppearance();
@@ -527,16 +494,7 @@ public final class AccurateGradeRepairPlanner {
         return ConfigService.get().planning().tunnelDepthBlocks();
     }
 
-    /**
-     * 诊断日志：坡度违反窗口里"规划 Y"与"精采样地表高度"的偏差。
-     *
-     * <p>用来区分两种根因（决定后续修法）：</p>
-     * <ul>
-     *   <li>偏差小（≤2 格）→ 规划期粗高度精度不足，剖面从源头就偏，值得提高采样精度；</li>
-     *   <li>偏差大（≥8 格）→ 真实陡壁 / 隧道桥边界跳变，提高采样精度没用，应把陡壁
-     *       主动规划成坡道/隧道。</li>
-     * </ul>
-     */
+    /** 对照冲突段及两侧各两站的计划高度和地形高度，缺样位置跳过最大偏差统计。 */
     static void logGradeDiagnostics(List<BlockPos> path, Violation violation,
                                             AccurateHeightSampler sampler) {
         if (path == null || violation == null || sampler == null) return;
@@ -579,18 +537,13 @@ public final class AccurateGradeRepairPlanner {
             BlockPos current = path.get(i);
             double length = horizontalDistance(previous, current);
             int rise = Math.abs(current.getY() - previous.getY());
-            // 挖方阈值内的高差属于普通路堑，超过10格的突跳才优先要求隧道。
+            // 相邻非重合站与下方滑窗共用配置中的高差阈值，触发修复后再决定是否需要隧道。
 
             if (length > 0.001D && rise > windowRise) {
                 return new Violation(i - 1, i, rise, length);
             }
         }
-        // F 阶段：O(n) 滑窗。旧实现是两层循环 O(n·W)，被反复调用（真机单条路
-        // road_grade_search 卡 95 秒的一部分）。语义必须完全一致：
-        // 对每个 start 找"第一个累计水平距离 >= LOCAL_WINDOW_BLOCKS 的 end"，
-        // 若 |y[end]-y[start]| > localWindowRise() 就返回 (start, end, rise, length)。
-        // 判定只看两个端点，所以内层累加可以整体换成前缀和 + 单调不减的 end 指针
-        // （prefix 非减 ⇒ end(start) 随 start 单调不减），每次 O(1) 摊还。
+        // 每个起站只比较累计水平距离首次达到窗口长度的末站。前缀里程单调，末站可复用。
         int[] y = new int[size];
         for (int i = 0; i < size; i++) y[i] = path.get(i).getY();
         double[] prefix = new double[size];
@@ -633,13 +586,7 @@ public final class AccurateGradeRepairPlanner {
         return result;
     }
 
-    /**
-     * 路径的**总竖向爬升**（Σ|ΔY|）。
-     *
-     * <p>陆路闸门原来只比**水平长度**，而生成这条陆路的 A* 代价函数里竖向是
-     * {@code rise × 8 + grade² × 90 + tunnelPenalty}。两套口径不同 ⇒ 闸门可以接受
-     * 「水平 104 格、但要爬 25 格崖」的陆路（水平上只比上限多 4 格）。</p>
-     */
+    /** 累计相邻站的绝对高差，上坡与下坡都计入陆路绕行的等效长度。 */
     static double routeClimb(List<BlockPos> path) {
         if (path == null || path.size() < 2) return 0.0D;
         double result = 0.0D;
@@ -649,7 +596,7 @@ public final class AccurateGradeRepairPlanner {
         return result;
     }
 
-    /** 竖向 1 格折算成多少「等效水平格」——与 A* 代价里的 {@code rise × 8} 同口径。 */
+    /** 陆路比选时，每格绝对高差折算的水平距离。 */
     static final double VERTICAL_EQUIV_BLOCKS = 8.0D;
 
     static double horizontalDistance(BlockPos a, BlockPos b) {

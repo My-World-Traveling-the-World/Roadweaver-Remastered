@@ -1,56 +1,18 @@
-/* 文件职责：纵断面的全局最优求解（DP）—— 只做数学，不采样、不判桥隧、不落盘。 */
+/* 文件职责：在给定高程窗口、逐站代价、坡限和锁高约束下求最低代价的纵断面。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.util.Optional;
 
 /**
- * 纵断面（targetY）的全局最优求解器。
+ * 在分层有向无环图上求最短路。每层对应一站，代价由调用方按可选高度给出。
+ * 桥隧、端点和接缝等约束在进入求解器前转换为高度窗口或锁定标记。
  *
- * <h2>为什么要有它</h2>
- * <p>旧版算剖面是一条 <b>15 道 pass 的启发式流水线</b>：
- * 平滑 → 夹坡度 → 修桥头 → 修隧道 → 再平滑 → 再夹 ……
- * 每道 pass 都按自己的口径改一次高度，最后靠
- * {@code repairFinalHeightConflict} 去补救各 pass 之间的冲突。</p>
+ * <p>令 n 为站数，H 为全线最低下界至最高上界的整数高度数。一阶状态记录站号和高度，
+ * 以单调队列维护相邻站高差允许范围内的最小前驱代价，时间复杂度为 {@code O(n·H)}。</p>
  *
- * <p>这种结构的根本问题：<b>没有目标函数</b>。所以「更好」无法定义，
- * pass 之间互相打架也只能靠再加一道 pass 去调停 —— 于是 15 道变成 20 道，
- * 每加一道就让前面几道的假设失效一点。</p>
- *
- * <h2>这里换成什么</h2>
- * <p>把整条路的剖面当成一个<b>有约束的最优化问题</b>，一次解出来：</p>
- * <pre>
- *   minimize    Σ_i  cost(i, y_i)                       每站放 y 的代价（挖填方）
- *   subject to  |y_{i+1} − y_i| ≤ maxStep                相邻站坡度上限
- *               |y_{i+2} − y_i| ≤ maxStepPerTwo         启用时的隔站坡度上限
- *               lo_i ≤ y_i ≤ hi_i                       允许高度窗口
- *               y_i = pin_i （若该站被钉住）             桥面/隧道/接缝锁定
- * </pre>
- *
- * <p>这是分层有向无环图上的最短路问题。一阶状态为站和高度，
- * 单调队列将每站转移降为 {@code O(H)}。启用隔站约束时，状态还包含前一高差，
- * 使用可行前驱的前缀或后缀最小值，将高差两两枚举降为每站 {@code O(H·D)}。</p>
- *
- * <h2>为什么它比 15 道 pass 更可维护</h2>
- * <ul>
- *   <li>只有一个地方定义「什么叫好」：{@link CostModel}；</li>
- *   <li>只有一个地方定义「什么叫合法」：约束；</li>
- *   <li>不会出现「pass A 抬高了高度、pass B 又降回去」的互相打架；</li>
- *   <li>不可行时能<b>明确报告</b>，而不是悄悄输出一条看着像样的坏剖面。</li>
- * </ul>
- *
- * <h2>复杂度</h2>
- * <p>{@code O(n · H · D)}，其中 {@code n} 是站数、{@code H} 是高度窗口宽度，
- * {@code D=2N+1} 是高差状态数。二阶状态是(站i、高度y、高差d)，
- * 每个前一高度用前缀/后缀最小值一次求出所有后继；不再两两枚举高差。</p>
- *
- * <p>仅使用一阶约束时，复杂度为 {@code O(n · H)}。</p>
- *
- * <h2>★ 本类不做的事（刻意划清）</h2>
- * <ul>
- *   <li>不采样地形 —— 地形由调用方给成 {@code cost} 与 `lo/hi`；</li>
- *   <li>不决定桥还是隧道 —— 那是 span 判定的职责，这里只接受「钉住」约束；</li>
- *   <li>不落盘 —— 输出就是 {@code int[]}，谁需要谁存。</li>
- * </ul>
+ * <p>启用隔站上限 N 后，状态还记录到达当前站的高差，取值从 −N 到 N，共 D = 2N + 1 种。
+ * {@link ProfilePairTransitions} 利用前缀与后缀最小值完成每层转移，时间复杂度为
+ * {@code O(n·H·D)}。两层代价表覆盖全局高度范围，回溯只为各站自身的高度窗口分配父节点。</p>
  */
 public final class ProfileDpSolver {
 
@@ -70,15 +32,8 @@ public final class ProfileDpSolver {
             /** 每站被钉死的高度；有无锁高由独立标记决定。 */
             int[] pin,
             /**
-             * 二阶约束：<b>任意相隔两站</b>的高度差上限（「每两站最多升降 N 格」）。
-             *
-             * <p>配置 {@code maxSlopeStepPerTwoSegments} 的真实语义就是这个数。
-             * {@code < 0} 表示关闭二阶约束，退回只看 {@link #maxStep} 的一阶模型。</p>
-             *
-             * <p><b>★ 为什么必须有它</b>：一阶的 {@code maxStep} 允许「连续每站 +1」——
-             * 三站能升 3 格，远超「每两站 1 格」。只有二阶约束能正确表达后者。
-             * 2026-11-13 的 AB 实测就是因为缺了它，给了 DP 两倍于生产允许的坡度，
-             * 于是 DP 拿「更陡」去换「更少土方」—— 那个对比是不公平的。</p>
+             * 相隔两个路段的净高差上限，负数表示只检查相邻站。
+             * 例如上限为一格时，连续两段各升一格会在第二段被拒绝。
              */
             int maxStepPerTwo,
             boolean[] pinnedStations) {
@@ -88,7 +43,7 @@ public final class ProfileDpSolver {
             this(lo, hi, cost, maxStep, pin, -1);
         }
 
-        /** 只把正高度夹具的旧写法翻译成实际标记，避免复制求解逻辑。 */
+        /** 兼容未传锁高标记的输入，非负值表示锁高。锁定负高程时须显式传入标记数组。 */
         public Problem(int[] lo, int[] hi, double[][] cost, int maxStep, int[] pin, int maxStepPerTwo) {
             this(lo, hi, cost, maxStep, pin, maxStepPerTwo, ProfileDpSource.nonNegativePins(pin));
         }
@@ -141,12 +96,7 @@ public final class ProfileDpSolver {
         }
     }
 
-    /**
-     * 求解。
-     *
-     * @return 可行时返回解；任何一站无路可走时返回 {@link Optional#empty()}
-     *         —— <b>不可行必须报出来</b>，绝不返回一条「看着还行」的坏剖面
-     */
+    /** 返回满足输入约束的最低代价剖面，无法构成完整可达路径时返回空结果。 */
     public static Optional<Solution> solve(Problem p) {
         net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
         int n = p.stations();
@@ -158,7 +108,7 @@ public final class ProfileDpSolver {
         }
         int width = maxH - minH + 1;
 
-        // 二阶约束（每两站 ≤N 格）走另一条路：状态要多带「上一站高差」。
+        // 隔站高差是连续两个路段高差之和，转移时需要保留上一个路段的高差。
         if (p.maxStepPerTwo() >= 0) {
             return solveWithTwoStationLimit(p, n, minH, width);
         }
@@ -232,7 +182,7 @@ public final class ProfileDpSolver {
             profile[i] = minH + k;
             k = parent[i][k];
             if (i > 0 && k < 0) {
-                // 理论上不可达：可行为什么是靠 parent 串起来的
+                // 可达终态应有完整的前驱链，缺少父节点时无法还原完整剖面。
                 return Optional.empty();
             }
         }
@@ -240,23 +190,9 @@ public final class ProfileDpSolver {
     }
 
     /**
-     * 带二阶约束的求解：「任意相隔两站的高度差 ≤ {@code maxStepPerTwo}」。
-     *
-     * <h2>为什么状态要多一维</h2>
-     * <p>一阶模型只需要记住「上一站多高」；而「每两站 ≤N 格」是关于
-     * <b>两个相邻高差之和</b>的约束：</p>
-     * <pre>
-     *   d_i = y_i − y_{i−1}
-     *   约束：|d_i + d_{i−1}| ≤ N        ← 这就是「每两站」
-     * </pre>
-     * <p>所以状态必须是 {@code (站, 当前高度, 上一站高差)}。高差只有
-     * {@code [−N, N]} 共 {@code 2N+1} 个取值 —— N=1 时只有 3 个，
-     * 整体 {@code O(n·H·(2N+1))}；实际耗时应由具体站数、窗口和机器测量。</p>
-     *
-     * <h2>★ 与一阶的关键差别</h2>
-     * <p>一阶 {@code maxStep=1} 允许 {@code +1,+1,+1}（三站升 3 格）；
-     * 二阶 {@code N=1} 禁止任何两个同向 +1 相邻（因为 {@code |d_i + d_{i−1}| ≤ 1}），
-     * 所以「连续每站 +1」这类剖面会被<b>明确判不可行</b>，而不是悄悄输出。</p>
+     * 到达上一站的高差记作 p，本段高差记作 d。二者均在 [−N, N] 内且各自受相邻站上限约束。
+     * 对固定的 d，满足 {@code |p + d| ≤ N} 的前驱高差构成前缀或后缀，因而可以线性扫描选优。
+     * 首段尚无前驱高差，直接从首站的零高差占位状态转移。
      */
     private static Optional<Solution> solveWithTwoStationLimit(Problem p, int n, int minH, int width) {
         final double INF = Double.POSITIVE_INFINITY;
@@ -336,7 +272,7 @@ public final class ProfileDpSolver {
         return Optional.of(new Solution(profile, bestCost));
     }
 
-    // 转移阶段共用原判据，避免为性能重写一套窗口/钉住语义。
+    // 两类转移共用窗口和锁高判据，允许高度区间包含两端。
     static boolean allowed(Problem p, int i, int y) {
         if (y < p.lo()[i] || y > p.hi()[i]) return false;
         return !p.pinned(i) || p.pin()[i] == y;
