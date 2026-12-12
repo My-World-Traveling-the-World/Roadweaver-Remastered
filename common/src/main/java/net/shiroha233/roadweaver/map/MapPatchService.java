@@ -12,7 +12,7 @@ import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.network.ServerMapPatchBridge;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.runtime.RoadLifecycle;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompiler;
@@ -103,7 +103,7 @@ public final class MapPatchService {
         List<RoadData> normalized = RoadChunkPlanCompiler.normalizeForPhysicalOwnership(roads);
         for (RoadData road : normalized) {
             if (road == null || !road.hasOwnerPair()) continue;
-            long edgeKey = PlanningUtils.edgeKey(road.ownerA2dKey(), road.ownerB2dKey());
+            long edgeKey = CoordKeys.edgeKey(road.ownerA2dKey(), road.ownerB2dKey());
             removedKeys.add(edgeKey);
             for (int stalePart = 1; stalePart <= 16; stalePart++) removedKeys.add(mixKey(edgeKey, stalePart));
             int part = 0;
@@ -144,12 +144,12 @@ public final class MapPatchService {
         int maxZ = Math.max(connection.from().getZ(), connection.to().getZ());
         int pad = 256;
         List<RoadData> roads = RoadShardStorage.queryRect(level, minX - pad, minZ - pad, maxX + pad, maxZ + pad);
-        long edgeKey = PlanningUtils.edgeKey(connection.from(), connection.to());
+        long edgeKey = CoordKeys.edgeKey(connection.from(), connection.to());
         ArrayList<MapSnapshotPatch.RoadPolylinePatch> roadPatches = new ArrayList<>();
         ArrayList<Long> removedKeys = staleRoadPartKeys(edgeKey);
         for (RoadData road : RoadChunkPlanCompiler.normalizeForPhysicalOwnership(roads)) {
             if (road == null || !road.hasOwnerPair()) continue;
-            long roadEdgeKey = PlanningUtils.edgeKey(road.ownerA2dKey(), road.ownerB2dKey());
+            long roadEdgeKey = CoordKeys.edgeKey(road.ownerA2dKey(), road.ownerB2dKey());
             if (roadEdgeKey != edgeKey) continue;
             int part = 0;
             for (List<BlockPos> polyline : RoadMapGeometry.visiblePolylines(road)) {

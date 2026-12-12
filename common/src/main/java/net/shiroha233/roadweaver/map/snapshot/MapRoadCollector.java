@@ -7,7 +7,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
-import net.shiroha233.roadweaver.planning.PlanningUtils;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.map.RoadMapGeometry;
 import net.shiroha233.roadweaver.worldgen.road.RoadChunkPlanCompiler;
 
@@ -77,7 +77,7 @@ public final class MapRoadCollector {
 
     private static long stableRoadKey(RoadData road) {
         return road.hasOwnerPair()
-                ? PlanningUtils.edgeKey(road.ownerA2dKey(), road.ownerB2dKey())
+                ? CoordKeys.edgeKey(road.ownerA2dKey(), road.ownerB2dKey())
                 : RoadShardStorage.computeFingerprint(road);
     }
 

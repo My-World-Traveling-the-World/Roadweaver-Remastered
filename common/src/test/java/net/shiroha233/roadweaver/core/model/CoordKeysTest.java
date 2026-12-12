@@ -4,10 +4,21 @@ package net.shiroha233.roadweaver.core.model;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class CoordKeysTest {
+    @Test void mapAndPlanningPreserveTheUndirectedHorizontalEdgeKey() {
+        BlockPos a = new BlockPos(-17, 60, 38);
+        BlockPos b = new BlockPos(42, 73, -53);
+        long expected = 0x5f298bab5721cd19L;
+        assertEquals(expected, CoordKeys.edgeKey(a, b));
+        assertEquals(expected, CoordKeys.edgeKey(CoordKeys.blockXz(b), CoordKeys.blockXz(a)));
+        assertEquals(expected, PlanningUtils.edgeKey(b.atY(0), a.atY(90)));
+        assertEquals(expected, PlanningUtils.edgeKey(CoordKeys.blockXz(a), CoordKeys.blockXz(b)));
+    }
+
     @Test void columnsPreserveBothSignedCoordinates() {
         int[] values = {Integer.MIN_VALUE, -16, -1, 0, 1, 16, Integer.MAX_VALUE};
         for (int x : values) for (int z : values) {

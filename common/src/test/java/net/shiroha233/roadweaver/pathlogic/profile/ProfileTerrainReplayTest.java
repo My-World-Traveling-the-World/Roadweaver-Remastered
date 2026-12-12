@@ -1,40 +1,56 @@
-/* 文件职责：真实地形重放测试 —— 有录制文件就重放对比，没有就跳过。 */
+/* 文件职责：验证地形录制、并发追加与真实样本重放。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 真实地形重放：把录制下来的真机地形喂给「旧 pass vs 新 DP」，在 CI 里跑。
- *
- * <h2>它补的正是离线研究最大的那个洞</h2>
- * <p>{@code ProfileAbStudyTest} 用的是<b>合成</b>地形 —— 山坡是等差数列、断崖是阶跃。
- * 真实地形有噪声、有河岸、有台地，单靠想象凑场景永远不够。</p>
- *
- * <p>所以有了 {@link ProfileTerrainRecorder}：玩家开一次游戏、跑一批路线，
- * 地形就被录成几十行文本。把那个文件放进
- * {@code common/src/test/resources/profile/terrain-samples.tsv}，
- * 这组测试就会自动开始重放 —— <b>之后不需要再开游戏</b>。</p>
- *
- * <h2>没有录制文件时</h2>
- * <p>用 {@code Assumptions.assumeTrue} 跳过，而不是失败。
- * 「还没录制」不是错误，不该让 CI 红。</p>
+ * 录制用例写入独立临时目录。真实样本齐备时，额外比较旧流水线子集与动态规划的土方量。
  */
 final class ProfileTerrainReplayTest {
+
+    private static final String PROFILE_AB = "roadweaver.profileAb";
+    private String previousMode;
+
+    @BeforeEach
+    void 启用录制() {
+        previousMode = System.setProperty(PROFILE_AB, "on");
+        ProfileTerrainRecorder.resetForTest();
+    }
+
+    @AfterEach
+    void 恢复录制环境() {
+        if (previousMode == null) System.clearProperty(PROFILE_AB);
+        else System.setProperty(PROFILE_AB, previousMode);
+        ProfileTerrainRecorder.resetForTest();
+    }
 
     /** 录制文件位置（相对模块根，测试工作目录是 common）。 */
     private static final Path SAMPLES =
@@ -101,40 +117,106 @@ final class ProfileTerrainReplayTest {
 
     @Test
     void 录制格式可以原样往返(@TempDir Path tmp) throws IOException {
-        ProfileTerrainRecorder.resetForTest();
-        System.setProperty("roadweaver.profileAb", "on");
-        try {
-            Path f = tmp.resolve("samples.tsv");
-            int[] terrain = {64, 65, 66, 70, 70, 62};
-            boolean[] crossing = {false, false, false, true, true, false};
-            ProfileTerrainRecorder.recordTo(f, "(0,0)->(6,0)", terrain, crossing);
+        Path f = tmp.resolve("samples.tsv");
+        int[] terrain = {64, 65, 66, 70, 70, 62};
+        boolean[] crossing = {false, false, false, true, true, false};
+        ProfileTerrainRecorder.recordTo(f, "(0,0)->(6,0)", terrain, crossing);
 
-            List<ProfileTerrainRecorder.Sample> back = ProfileTerrainRecorder.readAll(f);
-            assertEquals(1, back.size(), "case=one-line");
-            ProfileTerrainRecorder.Sample s = back.get(0);
-            assertEquals("(0,0)->(6,0)", s.tag(), "case=tag");
-            assertEquals(6, s.terrain().length, "case=length");
-            assertEquals(70, s.terrain()[3], "case=terrain-value");
-            assertTrue(s.crossing()[4], "case=crossing-true");
-            assertTrue(!s.crossing()[0], "case=crossing-false");
+        List<ProfileTerrainRecorder.Sample> back = ProfileTerrainRecorder.readAll(f);
+        assertEquals(1, back.size(), "case=one-line");
+        ProfileTerrainRecorder.Sample s = back.get(0);
+        assertEquals("(0,0)->(6,0)", s.tag(), "case=tag");
+        assertEquals(6, s.terrain().length, "case=length");
+        assertEquals(70, s.terrain()[3], "case=terrain-value");
+        assertTrue(s.crossing()[4], "case=crossing-true");
+        assertFalse(s.crossing()[0], "case=crossing-false");
 
-            // 坏行必须被跳过而不是炸掉整个重放
-            Files.writeString(f, "broken-line-without-tabs\n", StandardCharsets.UTF_8,
-                    java.nio.file.StandardOpenOption.APPEND);
-            assertEquals(1, ProfileTerrainRecorder.readAll(f).size(), "case=bad-line-skipped");
-        } finally {
-            System.clearProperty("roadweaver.profileAb");
-            ProfileTerrainRecorder.resetForTest();
-        }
+        Files.writeString(f, "broken-line-without-tabs\n", StandardCharsets.UTF_8,
+                java.nio.file.StandardOpenOption.APPEND);
+        assertEquals(1, ProfileTerrainRecorder.readAll(f).size(), "case=bad-line-skipped");
     }
 
     @Test
-    void 关闭时一条都不写(@TempDir Path tmp) throws IOException {
-        ProfileTerrainRecorder.resetForTest();
-        System.clearProperty("roadweaver.profileAb");
+    void 多线程争用最后一个名额只追加一条完整样本(@TempDir Path tmp) throws Exception {
+        Path file = tmp.resolve("parallel.tsv");
+        int limit = ProfileTerrainRecorder.MAX_RECORDS;
+        for (int i = 0; i < limit - 1; i++) {
+            ProfileTerrainRecorder.recordTo(file, "预填", new int[]{64}, null);
+        }
+
+        int workers = 8;
+        var start = new CyclicBarrier(workers);
+        try (var pool = Executors.newFixedThreadPool(workers)) {
+            List<Future<Void>> writes = new ArrayList<>();
+            for (int i = 0; i < workers; i++) {
+                int height = 65 + i;
+                writes.add(pool.submit(() -> {
+                    int[] terrain = new int[ProfileTerrainRecorder.MAX_STATIONS + 1];
+                    Arrays.fill(terrain, height);
+                    start.await(10, TimeUnit.SECONDS);
+                    ProfileTerrainRecorder.recordTo(file, Integer.toString(height), terrain, null);
+                    return null;
+                }));
+            }
+            for (var write : writes) write.get(10, TimeUnit.SECONDS);
+        }
+
+        assertEquals(limit, Files.readAllLines(file).size());
+        assertEquals(limit, ProfileTerrainRecorder.recordedCount());
+        var samples = ProfileTerrainRecorder.readAll(file);
+        assertEquals(limit, samples.size());
+        var last = samples.getLast();
+        int expected = Integer.parseInt(last.tag());
+        int[] heights = last.terrain();
+        assertEquals(ProfileTerrainRecorder.MAX_STATIONS, heights.length);
+        assertTrue(Arrays.stream(heights).allMatch(height -> height == expected));
+    }
+
+    @Test
+    void 中断保留标记且后续任务仍可录制(@TempDir Path tmp) throws IOException {
+        Path file = tmp.resolve("interrupted.tsv");
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(CancellationException.class,
+                    () -> ProfileTerrainRecorder.recordTo(file, "取消", new int[]{64}, null));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        ProfileTerrainRecorder.recordTo(file, "后续", new int[]{65}, null);
+        assertEquals(1, ProfileTerrainRecorder.recordedCount());
+        assertEquals(List.of("后续\t65\t0"), Files.readAllLines(file));
+    }
+
+    @Test
+    void 准备路径时取消或发生致命错误会原样传播(@TempDir Path tmp) {
+        for (Throwable failure : List.of(new CancellationException(), new LinkageError())) {
+            Path broken = (Path) Proxy.newProxyInstance(Path.class.getClassLoader(),
+                    new Class<?>[]{Path.class}, (proxy, method, arguments) -> {
+                        throw failure;
+                    });
+            assertSame(failure, assertThrows(failure.getClass(),
+                    () -> ProfileTerrainRecorder.recordTo(broken, "失败", new int[]{64}, null)));
+        }
+        ProfileTerrainRecorder.recordTo(tmp.resolve("next.tsv"), "后续", new int[]{65}, null);
+        assertEquals(1, ProfileTerrainRecorder.recordedCount());
+    }
+
+    @Test
+    void 写入目录失败后停录且不占名额(@TempDir Path tmp) {
+        ProfileTerrainRecorder.recordTo(tmp, "目录", new int[]{64}, null);
+        Path file = tmp.resolve("disabled.tsv");
+        ProfileTerrainRecorder.recordTo(file, "停录", new int[]{65}, null);
+        assertEquals(0, ProfileTerrainRecorder.recordedCount());
+        assertFalse(Files.exists(file));
+    }
+
+    @Test
+    void 关闭时一条都不写(@TempDir Path tmp) {
+        System.clearProperty(PROFILE_AB);
         Path f = tmp.resolve("off.tsv");
         ProfileTerrainRecorder.recordTo(f, "x", new int[]{64, 64}, new boolean[2]);
-        assertTrue(!Files.exists(f), "case=disabled-writes-nothing");
+        assertFalse(Files.exists(f), "case=disabled-writes-nothing");
         assertEquals(0, ProfileTerrainRecorder.recordedCount(), "case=no-count");
     }
 }

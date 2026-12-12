@@ -15,6 +15,7 @@ import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
+import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +26,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Future;
+import java.util.function.Function;
 
 /** 按实际不可施工冲突执行有界精确地形修复。 */
 public final class AccurateGradeRepairPlanner {
@@ -67,24 +69,6 @@ public final class AccurateGradeRepairPlanner {
             {1, 0}, {-1, 0}, {0, 1}, {0, -1},
             {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
     };
-    /** 普通窗口失败保留其它结果，取消、中断和致命错误结束整批。 */
-    private static List<GradePlan> collectGradePlans(List<Future<GradePlan>> futures) {
-        var plans = new ArrayList<GradePlan>(futures.size());
-        try {
-            for (var future : futures) {
-                try {
-                    plans.add(future.get());
-                } catch (Exception failure) {
-                    TaskFailures.rethrowIfCancelledOrFatal(failure);
-                    LOGGER.warn("【纵坡修复任务失败，跳过当前窗口】", failure);
-                    plans.add(null);
-                }
-            }
-            return plans;
-        } finally {
-            for (var future : futures) if (!future.isDone()) future.cancel(true);
-        }
-    }
 
     private AccurateGradeRepairPlanner() {
     }
@@ -103,12 +87,19 @@ public final class AccurateGradeRepairPlanner {
             return accuratePath;
         }
 
+        PathfindingCostConfig fine = config.withPathGridStep(2);
+        return repairWindows(accuratePath, sampler, heightRepairContextBlocks(),
+                window -> ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.GRADE_REPAIR,
+                        () -> computeGradePlan(level, sampler, fine, connection, window)));
+    }
+
+    /** 按同一份路径和上下文距离确定整批窗口，任务只读取各自的站点副本。 */
+    static List<BlockPos> repairWindows(List<BlockPos> accuratePath, AccurateHeightSampler sampler,
+                                        int context, Function<GradeWindow, Future<List<BlockPos>>> submit) {
         List<BlockPos> working = new ArrayList<>(accuratePath);
         int repaired = 0;
         while (repaired < MAX_LOCAL_REPAIRS) {
-            // 下一处冲突从前窗右界之后查找。向两侧扩展的修复上下文仍可能重叠。
-
-            List<Violation> batch = new ArrayList<>();
+            List<GradeWindow> batch = new ArrayList<>();
             int cursor = 0;
             Violation unrepaired = null;
             while (batch.size() < MAX_LOCAL_REPAIRS - repaired) {
@@ -120,15 +111,15 @@ public final class AccurateGradeRepairPlanner {
                         cursor + tailViolation.end(),
                         tailViolation.rise(),
                         tailViolation.length());
-                int windowStart = ConflictDetector.walkContextStart(
-                        working, absolute.start(), heightRepairContextBlocks());
-                int windowEnd = ConflictDetector.walkContextEnd(
-                        working, absolute.end(), heightRepairContextBlocks());
+                int windowStart = ConflictDetector.walkContextStart(working, absolute.start(), context);
+                int windowEnd = ConflictDetector.walkContextEnd(working, absolute.end(), context);
                 if (windowEnd - windowStart < 2) {
                     unrepaired = absolute;
                     break;
                 }
-                batch.add(absolute);
+                logGradeDiagnostics(working, absolute, sampler);
+                batch.add(new GradeWindow(windowStart, windowEnd,
+                        new ArrayList<>(working.subList(windowStart, windowEnd + 1)), absolute));
                 cursor = windowEnd + 1;
             }
             if (batch.isEmpty()) {
@@ -139,55 +130,73 @@ public final class AccurateGradeRepairPlanner {
                 break;
             }
 
-            PathfindingCostConfig fine = config.withPathGridStep(2);
-            List<Future<GradePlan>> futures = new ArrayList<>();
-            for (Violation violation : batch) {
-                logGradeDiagnostics(working, violation, sampler);
-                int startIndex = ConflictDetector.walkContextStart(
-                        working, violation.start(), heightRepairContextBlocks());
-                int endIndex = ConflictDetector.walkContextEnd(
-                        working, violation.end(), heightRepairContextBlocks());
-                List<BlockPos> original = new ArrayList<>(
-                        working.subList(startIndex, endIndex + 1));
-                futures.add(net.shiroha233.roadweaver.runtime.ThreadPoolManager.supplyAsync(
-                        net.shiroha233.roadweaver.runtime.ThreadPoolManager.TaskRole.GRADE_REPAIR,
-                        () -> computeGradePlan(level, sampler, fine, connection,
-                                startIndex, endIndex, original, violation)));
-            }
-
-            List<GradePlan> plans = collectGradePlans(futures);
-
-            // 各任务读取同一批次的窗口副本。按起站倒序拼接，避免后段变长时移位前段索引。
-
-            boolean anyApplied = false;
-            for (int i = plans.size() - 1; i >= 0; i--) {
-                GradePlan plan = plans.get(i);
-                if (plan == null) continue;
-                List<BlockPos> replaced = new ArrayList<>(
-                        working.size()
-                                - (plan.endIndex() - plan.startIndex() + 1)
-                                + plan.candidate().size());
-                replaced.addAll(working.subList(0, plan.startIndex()));
-                replaced.addAll(plan.candidate());
-                replaced.addAll(working.subList(plan.endIndex() + 1, working.size()));
-                working = replaced;
-                anyApplied = true;
-                repaired++;
-            }
-            if (!anyApplied) break;
+            int applied = applyIndependentWindows(working, batch, submit);
+            if (applied == 0) break;
+            repaired += applied;
         }
         return List.copyOf(working);
     }
 
+    /** 后窗向左扩展时可能覆盖前窗。任一窗口改线后，都要在新路径上重新定位余下冲突。 */
+    private static int applyIndependentWindows(List<BlockPos> working, List<GradeWindow> batch,
+                                               Function<GradeWindow, Future<List<BlockPos>>> submit) {
+        while (!batch.isEmpty()) {
+            List<GradeWindow> deferred = new ArrayList<>();
+            List<GradeWindow> independent = new ArrayList<>();
+            for (GradeWindow window : batch) {
+                if (!independent.isEmpty() && window.startIndex() <= independent.getLast().endIndex()) {
+                    deferred.add(window);
+                } else {
+                    independent.add(window);
+                }
+            }
+            int applied = applyBatch(working, independent, submit);
+            if (applied > 0) return applied;
+            // 前窗全部失败时，原站号仍有效，重叠的后窗还有独立修复的机会。
+            batch = deferred;
+        }
+        return 0;
+    }
+
+    /** 依提交顺序取结果，用累计增减的站数校正后窗位置。取消、中断和致命错误终止整批。 */
+    private static int applyBatch(List<BlockPos> working, List<GradeWindow> batch,
+                                  Function<GradeWindow, Future<List<BlockPos>>> submit) {
+        List<Future<List<BlockPos>>> futures = new ArrayList<>(batch.size());
+        int applied = 0;
+        int offset = 0;
+        try {
+            for (GradeWindow window : batch) futures.add(submit.apply(window));
+            for (int i = 0; i < batch.size(); i++) {
+                List<BlockPos> candidate;
+                try {
+                    candidate = futures.get(i).get();
+                } catch (Exception failure) {
+                    TaskFailures.rethrowIfCancelledOrFatal(failure);
+                    LOGGER.warn("【纵坡修复任务失败，跳过当前窗口】", failure);
+                    continue;
+                }
+                if (candidate == null) continue;
+                GradeWindow window = batch.get(i);
+                int start = window.startIndex() + offset;
+                working.subList(start, window.endIndex() + offset + 1).clear();
+                working.addAll(start, candidate);
+                offset += candidate.size() - window.original().size();
+                applied++;
+            }
+            return applied;
+        } finally {
+            for (var future : futures) if (!future.isDone()) future.cancel(true);
+        }
+    }
+
     /** 先逐站精采并求纵断面，未通过时才按两格网格依次尝试地表改线和允许隧道的改线。 */
-    static GradePlan computeGradePlan(ServerLevel level,
-                                              AccurateHeightSampler sampler,
-                                              PathfindingCostConfig fine,
-                                              StructureConnection connection,
-                                              int startIndex,
-                                              int endIndex,
-                                              List<BlockPos> original,
-                                              Violation violation) {
+    private static List<BlockPos> computeGradePlan(ServerLevel level, AccurateHeightSampler sampler,
+                                                  PathfindingCostConfig fine, StructureConnection connection,
+                                                  GradeWindow window) {
+        int startIndex = window.startIndex();
+        int endIndex = window.endIndex();
+        List<BlockPos> original = window.original();
+        Violation violation = window.violation();
         try {
             // 各阶段共用接纳条件，局搜没有返回路径时默认保留上一候选供后续判断。
             List<BlockPos> candidate = solveGradeProfileWindow(original, sampler);
@@ -229,7 +238,7 @@ public final class AccurateGradeRepairPlanner {
             SearchBudgetPolicy.logLocalSearchDiag("grade-accepted");
             LOGGER.info("【精确纵坡修复已接受】 " + "Accepted accurate RoadWeaver grade repair: rise={} over {} blocks, nodes={} -> {}",
                     violation.rise(), format(violation.length()), original.size(), candidate.size());
-            return new GradePlan(startIndex, endIndex, candidate);
+            return candidate;
         } catch (RuntimeException failure) {
             TaskFailures.rethrowIfCancelledOrFatal(failure);
             LOGGER.warn("【纵坡修复窗口计算失败】 start={} end={}", startIndex, endIndex, failure);
@@ -259,7 +268,7 @@ public final class AccurateGradeRepairPlanner {
         return result;
     }
 
-    record GradePlan(int startIndex, int endIndex, List<BlockPos> candidate) {
+    record GradeWindow(int startIndex, int endIndex, List<BlockPos> original, Violation violation) {
     }
 
     /** 默认保留策略下，局搜未返回至少两站路径的累计次数。 */

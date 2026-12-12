@@ -8,19 +8,81 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * F 阶段回归：{@link AccurateGradeRepairPlanner#findFirstViolation} 从两层循环
- * O(n·W) 改成一次滑窗 O(n)（单调队列求窗口极值），语义必须与旧实现逐字段一致。
- *
- * <p>测试用固定种子的随机路径把新实现与"逐 start 线性扫描"的参考实现逐条比对：
- * 违反窗口的 start/end/rise/length 必须完全相同，包括"无违反"的情形。</p>
+ * 用逐起点扫描对照首处纵坡冲突，并验证多窗口修复的拼接、限额和取消行为。
  */
 final class AccurateGradeRepairPlannerFindViolationTest {
+
+    @Test
+    void overlappingDetourIsReplannedAgainstTheUpdatedPath() {
+        // 第一个窗口覆盖 3～36，第二个覆盖 25～58。后窗若在重叠处多绕两站，
+        // 先改后窗再按原索引替换前窗，就会把第 36 站接回第 35 站。
+        var input = roadWithCliffs(20, 42, 90, 140);
+        var repaired = AccurateGradeRepairPlanner.repairWindows(input, null, 16, window -> {
+            List<BlockPos> candidate = new ArrayList<>();
+            for (BlockPos pos : window.original()) {
+                if (pos.getX() == 30 && pos.getZ() == 0 && window.violation().end() == 42) {
+                    candidate.add(new BlockPos(29, 64, 1));
+                    candidate.add(new BlockPos(30, 64, 1));
+                }
+                candidate.add(new BlockPos(pos.getX(), 64, pos.getZ()));
+            }
+            return CompletableFuture.completedFuture(candidate);
+        });
+        var expected = roadWithCliffs();
+        expected.addAll(30, List.of(new BlockPos(29, 64, 1), new BlockPos(30, 64, 1)));
+        assertEquals(expected.size(), repaired.size());
+        for (int i = 0; i < expected.size(); i++) assertEquals(expected.get(i), repaired.get(i), "站 " + i);
+    }
+
+    @Test
+    void failedFirstWindowDoesNotBlockItsNeighbour() {
+        var repaired = AccurateGradeRepairPlanner.repairWindows(roadWithCliffs(20, 42), null, 16,
+                window -> CompletableFuture.completedFuture(window.violation().end() == 20
+                        ? null : window.original().stream().map(pos -> pos.atY(64)).toList()));
+        assertEquals(roadWithCliffs(20), repaired);
+    }
+
+    @Test
+    void longerFirstWindowShiftsLaterWindowsAndLeavesFifthCliffForNextPass() {
+        var input = roadWithCliffs(12, 47, 82, 117, 152);
+        var repaired = AccurateGradeRepairPlanner.repairWindows(input, null, 16, window -> {
+            var candidate = new ArrayList<>(window.original().stream().map(pos -> pos.atY(64)).toList());
+            if (window.startIndex() == 0) {
+                candidate.addAll(10, List.of(new BlockPos(9, 64, 1), new BlockPos(10, 64, 1)));
+            }
+            return CompletableFuture.completedFuture(candidate);
+        });
+        var expected = roadWithCliffs(152);
+        expected.addAll(10, List.of(new BlockPos(9, 64, 1), new BlockPos(10, 64, 1)));
+        assertEquals(expected, repaired);
+    }
+
+    @Test
+    void independentWindowsAreSubmittedTogetherAndCancelledTogether() {
+        var pending = new CompletableFuture<List<BlockPos>>();
+        var cancelled = new CompletableFuture<List<BlockPos>>();
+        cancelled.cancel(true);
+        assertThrows(CancellationException.class, () -> AccurateGradeRepairPlanner.repairWindows(
+                roadWithCliffs(20, 90), null, 16, window -> window.violation().end() == 20 ? cancelled : pending));
+        assertTrue(pending.isCancelled());
+    }
+
+    private static List<BlockPos> roadWithCliffs(int... cliffs) {
+        List<BlockPos> path = new ArrayList<>();
+        for (int x = 0; x <= 160; x++) path.add(new BlockPos(x, 64, 0));
+        for (int cliff : cliffs) path.set(cliff, new BlockPos(cliff, 80, 0));
+        return path;
+    }
 
     @Test void snapshotBudgetCoversMeasuredBackgroundWorkAndKeepsTheExistingCeiling() {
         var planning = ConfigService.get().planning();

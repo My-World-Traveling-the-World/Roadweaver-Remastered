@@ -6,7 +6,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType;
 import net.minecraft.world.level.levelgen.structure.StructureType;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.shiroha233.roadweaver.RoadWeaver;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.structures.pieces.ModStructurePieceTypes;
 import net.shiroha233.roadweaver.structures.pieces.SimpleTemplatePiece;
 import net.shiroha233.roadweaver.structures.registry.ModStructureTypes;
@@ -31,7 +31,7 @@ public final class StructureRegistryFabric {
         
         Registry.register(
             BuiltInRegistries.STRUCTURE_PIECE,
-            ResourceLocation.fromNamespaceAndPath(RoadWeaver.MOD_ID, "simple_template"),
+            ResourceLocation.fromNamespaceAndPath(RoadConstants.MOD_ID, "simple_template"),
             simpleTemplate
         );
         
@@ -42,7 +42,7 @@ public final class StructureRegistryFabric {
         StructureType<RoadsideStructure> roadsideType = () -> RoadsideStructure.CODEC;
         Registry.register(
             BuiltInRegistries.STRUCTURE_TYPE,
-            ResourceLocation.fromNamespaceAndPath(RoadWeaver.MOD_ID, "roadside"),
+            ResourceLocation.fromNamespaceAndPath(RoadConstants.MOD_ID, "roadside"),
             roadsideType
         );
         ModStructureTypes.setRoadside(roadsideType);
@@ -50,7 +50,7 @@ public final class StructureRegistryFabric {
         StructureType<RoadsideVillageStructure> roadsideVillageType = () -> RoadsideVillageStructure.CODEC;
         Registry.register(
             BuiltInRegistries.STRUCTURE_TYPE,
-            ResourceLocation.fromNamespaceAndPath(RoadWeaver.MOD_ID, "roadside_village"),
+            ResourceLocation.fromNamespaceAndPath(RoadConstants.MOD_ID, "roadside_village"),
             roadsideVillageType
         );
         ModStructureTypes.setRoadsideVillage(roadsideVillageType);
@@ -58,7 +58,7 @@ public final class StructureRegistryFabric {
         StructureType<SpawnCabinStructure> spawnCabinType = () -> SpawnCabinStructure.CODEC;
         Registry.register(
             BuiltInRegistries.STRUCTURE_TYPE,
-            ResourceLocation.fromNamespaceAndPath(RoadWeaver.MOD_ID, "spawn_cabin"),
+            ResourceLocation.fromNamespaceAndPath(RoadConstants.MOD_ID, "spawn_cabin"),
             spawnCabinType
         );
         ModStructureTypes.setSpawnCabin(spawnCabinType);
@@ -66,7 +66,7 @@ public final class StructureRegistryFabric {
         StructureType<BridgeTemplateStructure> bridgeTemplateType = () -> BridgeTemplateStructure.CODEC;
         Registry.register(
                 BuiltInRegistries.STRUCTURE_TYPE,
-                ResourceLocation.fromNamespaceAndPath(RoadWeaver.MOD_ID, "bridge"),
+                ResourceLocation.fromNamespaceAndPath(RoadConstants.MOD_ID, "bridge"),
                 bridgeTemplateType
         );
         ModStructureTypes.setBridge(bridgeTemplateType);

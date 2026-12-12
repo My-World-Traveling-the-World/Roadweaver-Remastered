@@ -13,7 +13,7 @@ import java.util.*;
 /**
  * 只冻结本轮迁出的三个算法及它们的数学函数；不能随生产实现改写这份参照。
  * 桥掩码、控制点简化/松弛/密化仍共享原入口，不用它宣称这些未修改阶段也有独立对拍。
- * 数学函数移出Vec2d所在外部类后只把私有字段读改成等价record访问器，运算顺序未改。
+ * Vec2d只承载坐标，线段长度和投影在参照内计算，保留冻结时的运算顺序。
  */
 public final class LegacyCurveRasterReference {
     private static final double SHARP_TURN_FREEZE_DEG = 60.0D;
@@ -109,7 +109,7 @@ public final class LegacyCurveRasterReference {
 
         for (int i = 0; i < splinePoints.size(); i++) {
             Vec2d p = splinePoints.get(i);
-            if (i > 0) currentDist += p.dist(splinePoints.get(i - 1));
+            if (i > 0) currentDist += segmentLength(p, splinePoints.get(i - 1));
 
             if (currentDist + 0.5 >= nextCenterDist || i == splinePoints.size() - 1) {
                 int cx = (int) Math.round(p.x());
@@ -179,7 +179,7 @@ public final class LegacyCurveRasterReference {
 
         for (int i = 0; i < splinePoints.size() - 1; i++) {
             Vec2d pStart = splinePoints.get(i), pEnd = splinePoints.get(i + 1);
-            pathDist += pStart.dist(pEnd);
+            pathDist += segmentLength(pStart, pEnd);
             while (currentCenterIdx < centerDists.size() - 1 && centerDists.get(currentCenterIdx + 1) < pathDist) {
                 currentCenterIdx++;
             }
@@ -312,8 +312,18 @@ public final class LegacyCurveRasterReference {
         return new Vec2d(xs[0], zs[0]);
     }
 
+    static double segmentLength(Vec2d v, Vec2d w) {
+        return Math.sqrt(distanceSquared(v, w));
+    }
+
+    private static double distanceSquared(Vec2d v, Vec2d w) {
+        double dx = v.x() - w.x();
+        double dz = v.z() - w.z();
+        return dx * dx + dz * dz;
+    }
+
     public static double distToSegmentSq(double px, double pz, Vec2d v, Vec2d w) {
-        double l2 = v.distSqr(w);
+        double l2 = distanceSquared(v, w);
         if (l2 == 0) return (px - v.x()) * (px - v.x()) + (pz - v.z()) * (pz - v.z());
         double t = ((px - v.x()) * (w.x() - v.x()) + (pz - v.z()) * (w.z() - v.z())) / l2;
         t = Math.max(0, Math.min(1, t));

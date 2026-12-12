@@ -1,5 +1,5 @@
 /* 文件职责：冻结提交33e95836中的PathWidthRasterizer列表落列实现，核对后续分配优化。 */
-/* 路点类型与线段距离仍复用SplineHelper；几何辅助函数不在此快照的独立对拍范围内。 */
+/* 路点共用坐标记录，线段距离取自测试侧冻结的投影公式。 */
 package net.shiroha233.roadweaver.pathlogic.postprocess;
 
 import net.minecraft.core.BlockPos;
@@ -7,7 +7,8 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.Vec2d;
 import java.util.*;
 
-import static net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.distToSegmentSq;
+import static net.shiroha233.roadweaver.pathlogic.postprocess.LegacyCurveRasterReference.distToSegmentSq;
+import static net.shiroha233.roadweaver.pathlogic.postprocess.LegacyCurveRasterReference.segmentLength;
 
 // 公共入口和曲线入口共用这一套落列；不在拆分时改变半宽、闭区间或列遍历顺序。
 final class Round43WidthRasterReference {
@@ -21,7 +22,7 @@ final class Round43WidthRasterReference {
         for (int index = 0; index < stations.size(); index++) {
             BlockPos station = stations.get(index);
             points.add(new Vec2d(station.getX(), station.getZ()));
-            if (index > 0) distance += points.get(index).dist(points.get(index - 1));
+            if (index > 0) distance += segmentLength(points.get(index), points.get(index - 1));
             centerDists.add(distance);
         }
         return rasterizeSegments(points, stations, centerDists, width);
@@ -42,7 +43,7 @@ final class Round43WidthRasterReference {
 
         for (int i = 0; i < splinePoints.size() - 1; i++) {
             Vec2d pStart = splinePoints.get(i), pEnd = splinePoints.get(i + 1);
-            pathDist += pStart.dist(pEnd);
+            pathDist += segmentLength(pStart, pEnd);
             while (currentCenterIdx < centerDists.size() - 1 && centerDists.get(currentCenterIdx + 1) < pathDist) {
                 currentCenterIdx++;
             }

@@ -4,6 +4,7 @@ import java.util.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.shiroha233.roadweaver.core.model.*;
+import net.shiroha233.roadweaver.persistence.chunk.RoadFingerprint;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class CompilePreparationTest {
@@ -89,6 +90,23 @@ class CompilePreparationTest {
         }
         assertTrue(nonempty>20);
     }
+    @Test void sharedFingerprintCannotSilentlyChangeThePhysicalOwnerOrder() {
+        // 三条路共用同一组跨零站点，只有归属端点不同。固定有符号指纹顺序，独立检查两套归一器。
+        var a = road(-40, 0, 64, 100);
+        var b = road(-40, 0, 64, 101);
+        var c = road(-40, 0, 64, 102);
+        assertEquals(0xe42d3b6f46c7402eL, RoadFingerprint.compute(a));
+        assertEquals(0x96cd05a8d747fdceL, RoadFingerprint.compute(b));
+        assertEquals(0x018a2276ae20b46eL, RoadFingerprint.compute(c));
+        var expected = List.of(101L, 100L, 102L);
+        for (var input : List.of(List.of(a, b, c), List.of(c, b, a))) {
+            var frozen = FrozenRoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(input);
+            var actual = RoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(input);
+            assertEquals(expected, frozen.stream().map(RoadData::ownerA2dKey).toList());
+            assertEquals(expected, actual.stream().map(RoadData::ownerA2dKey).toList());
+        }
+    }
+
     @Test void physicalOwnershipMatchesFrozenForNewNormalizedRoadsOrphanReuseAndDirections() {
         int reused=0;
         for(int trial=0;trial<30;trial++) {

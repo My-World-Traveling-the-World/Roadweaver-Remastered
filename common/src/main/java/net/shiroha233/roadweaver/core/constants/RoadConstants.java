@@ -5,6 +5,9 @@ public final class RoadConstants {
 
     private RoadConstants() {}
 
+    /** 注册资源和存档附件共用的命名空间。 */
+    public static final String MOD_ID = "roadweaver";
+
     /** 相邻两站中心点允许的最大水平切比雪夫间距，单位为格。 */
     public static final int MAX_CENTER_STEP = 2;
     /** 相邻两站的高差阈值（格）。实际坡度还取决于两站的水平距离。 */

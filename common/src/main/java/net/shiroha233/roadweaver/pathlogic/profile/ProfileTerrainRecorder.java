@@ -10,15 +10,17 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 
+import net.shiroha233.roadweaver.util.TaskFailures;
+
 /**
  * 每行按制表符分隔端点标签、地形高度和掩码，后两列以逗号分隔各站的值。
  * {@code TargetYComputation} 在求解前传入长桥掩码，短跨和涵洞未单独录制。
- * <p>随剖面对照开关启用，调用线程同步追加文件。所有目标文件共用静态计数和停录标志。
- * 计数检查、追加和递增之间没有同步，并发录制可能丢计数、超出限额或打乱记录顺序。</p>
+ * <p>随剖面对照开关启用。进程内所有目标文件共用录制限额与停录标志，
+ * 调用线程持同一把锁检查名额、追加整行并在成功后计数。</p>
  */
 public final class ProfileTerrainRecorder {
 
-    /** 进程内开始跳过录制的计数阈值。 */
+    /** 进程内成功追加的样本数上限。 */
     static final int MAX_RECORDS = 120;
     /** 单条记录的站数上限，超出部分截断。 */
     static final int MAX_STATIONS = 2048;
@@ -61,16 +63,21 @@ public final class ProfileTerrainRecorder {
         recordTo(DEFAULT_OUT, tag, terrainY, crossing);
     }
 
-    /** 向指定文件追加样本。开关检查在捕获范围外，建目录、编码和写盘阶段捕获所有可抛出对象并停录。 */
+    /** 未开启对照或缺少地形时直接返回，避免普通求坡任务竞争录制锁。 */
     public static void recordTo(Path file, String tag, int[] terrainY, boolean[] crossing) {
-        if (!enabled() || disabled) return;
-        if (terrainY == null || terrainY.length == 0) return;
-        if (recorded >= MAX_RECORDS) return;
+        if (!enabled() || terrainY == null || terrainY.length == 0) return;
+        append(file, tag, terrainY, crossing);
+    }
+
+    /** 普通写入失败后停录，任务取消、中断和致命错误交给上层处理。 */
+    private static synchronized void append(Path file, String tag, int[] terrainY, boolean[] crossing) {
+        TaskFailures.throwIfInterrupted();
+        if (disabled || recorded >= MAX_RECORDS) return;
         try {
             if (file.getParent() != null) Files.createDirectories(file.getParent());
-            StringBuilder sb = new StringBuilder(terrainY.length * 4);
-            sb.append(tag == null ? "?" : tag).append('\t');
             int n = Math.min(terrainY.length, MAX_STATIONS);
+            StringBuilder sb = new StringBuilder(n * 6);
+            sb.append(tag == null ? "?" : tag).append('\t');
             for (int i = 0; i < n; i++) {
                 if (i > 0) sb.append(',');
                 sb.append(terrainY[i]);
@@ -84,19 +91,19 @@ public final class ProfileTerrainRecorder {
             Files.writeString(file, sb.toString(), StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
             recorded++;
-        } catch (Throwable t) {
-            // 停录标志与计数一起由测试重置入口清除。
+        } catch (IOException | RuntimeException failure) {
+            TaskFailures.rethrowIfCancelledOrFatal(failure);
             disabled = true;
         }
     }
 
-    /** 返回当前可见的录制计数，并发时仅供诊断。 */
-    public static int recordedCount() {
+    /** 返回进程内已成功追加的样本数。 */
+    public static synchronized int recordedCount() {
         return recorded;
     }
 
-    /** 重置计数（测试用）。 */
-    public static void resetForTest() {
+    /** 在测试间重置计数和停录标志。 */
+    public static synchronized void resetForTest() {
         recorded = 0;
         disabled = false;
     }

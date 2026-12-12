@@ -7,6 +7,7 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.shiroha233.roadweaver.command.MapAccessCommand;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.features.config.RoadFeatureRegistry;
 import net.shiroha233.roadweaver.network.fabric.MapNetworkFabric;
 import net.shiroha233.roadweaver.persistence.attachments.WorldDataAttachment;
@@ -22,7 +23,7 @@ import net.shiroha233.roadweaver.apiimpl.LoadSignalBridge;
  * RoadWeaver 模组主类 (Fabric)
  */
 public class RoadWeaver implements ModInitializer {
-    public static final String MOD_ID = "roadweaver";
+    public static final String MOD_ID = RoadConstants.MOD_ID;
     private static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
     @Override

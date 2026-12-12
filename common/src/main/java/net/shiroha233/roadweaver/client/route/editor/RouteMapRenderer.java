@@ -292,17 +292,24 @@ public final class RouteMapRenderer {
             drawToolButton(g, font, Tool.RETRY.bounds(x, y, width, height), "⟳ 重试铺设",
                     "roadweaver.route.btn.retry_preload", 0xFFFFAA33, true);
         }
-        int result = state.lastSubmitResult();
-        if (result != Integer.MIN_VALUE) {
+        var feedback = RouteEditorSession.get().submitFeedback();
+        if (feedback != null) {
+            int result = feedback.result();
             String msg;
             int color;
-            if (result < 0) {
+            if (feedback.pending()) {
+                msg = RouteText.get("roadweaver.route.btn.submit_pending", "正在提交施工请求…");
+                color = 0xFF99CCFF;
+            } else if (feedback.unsupported()) {
                 msg = RouteText.get("roadweaver.route.btn.submit_unsupported",
                         "施工失败：需单人游戏");
                 color = 0xFFFF6666;
+            } else if (result < 0) {
+                msg = RouteText.get("roadweaver.route.btn.submit_failed", "施工提交失败，请重试");
+                color = 0xFFFF6666;
             } else if (result == 0) {
                 msg = RouteText.get("roadweaver.route.btn.submit_none",
-                        "无可施工分段（至少 2 个点且不重合）");
+                        "未新增施工分段，请检查控制点或重复提交");
                 color = 0xFFFFAA33;
             } else {
                 msg = RouteText.get("roadweaver.route.btn.submit_ok",

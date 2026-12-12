@@ -16,7 +16,7 @@ import org.jetbrains.annotations.Nullable;
 /**
  * 客户端会话持有草稿、当前选择和地图撤销栈，界面重建后继续使用同一份编辑状态。
  * 服务端施工接收不可变快照，保存任务只写文件，完成回调返回客户端线程更新状态。
- * 世界会话号隔离迟到保存结果，路线修订号决定保存后是否清除脏标记或继续排队。
+ * 世界会话号隔离迟到的施工与保存结果，路线修订号决定保存后是否清除脏标记或继续排队。
  */
 public final class RouteEditorSession {
 
@@ -159,7 +159,7 @@ public final class RouteEditorSession {
         bumpRevision();
     }
 
-    /** 切换世界时作废旧保存回调并重置客户端编辑状态，服务端登记表由其生命周期入口清理。 */
+    /** 切换世界时作废旧施工和保存回调，服务端登记表由其生命周期入口清理。 */
     public void clearAll() {
         worldSession++;
         saving = false;
@@ -172,6 +172,9 @@ public final class RouteEditorSession {
         mapUndo.clear();
         submitCounts.clear();
         lastSubmitted = null;
+        submissionSequence = 0;
+        lastSuccessSequence = 0;
+        submitFeedback = null;
         pendingSubmitResult = NOT_READY;
         lastMoveUndoAtMs = 0;
         dirty = false;
@@ -447,6 +450,39 @@ public final class RouteEditorSession {
         this.currentKind = this.currentKind.next();
     }
 
+    /** 施工回调按世界和点击顺序归属，路线快照保留提交时的控制点。 */
+    record Submission(long world, long sequence, PlayerRoute route) {}
+
+    /** 地图提示跨界面保留，等待回调和收到结果分别计时。 */
+    record SubmitFeedback(int result, boolean unsupported, long startedAtNanos) {
+        boolean pending() {
+            return result == NOT_READY;
+        }
+    }
+
+    private long submissionSequence;
+    private long lastSuccessSequence;
+    private SubmitFeedback submitFeedback;
+
+    @Nullable
+    SubmitFeedback submitFeedback() {
+        if (submitFeedback == null || System.nanoTime() - submitFeedback.startedAtNanos() >= 6_000_000_000L) {
+            return null;
+        }
+        return submitFeedback;
+    }
+
+    Submission beginSubmission(PlayerRoute route) {
+        pendingSubmitResult = NOT_READY;
+        submitFeedback = new SubmitFeedback(NOT_READY, false, System.nanoTime());
+        return new Submission(worldSession, ++submissionSequence, route);
+    }
+
+    private int rejectSubmission(int result, boolean unsupported) {
+        submitFeedback = new SubmitFeedback(result, unsupported, System.nanoTime());
+        return result;
+    }
+
     /**
      * 提交当前路线快照。服务端线程修改连接，回到客户端线程后只结算仍属于同一主世界的结果。
      * @return 缺少可绘制路线时为零，环境不支持或投递失败时为负一。
@@ -454,57 +490,61 @@ public final class RouteEditorSession {
      */
     public int submitForBuild(Minecraft mc) {
         PlayerRoute route = current();
+        Submission submission = beginSubmission(route);
         if (route == null || !route.isDrawable()) {
-            return 0;
+            return rejectSubmission(0, false);
         }
         ServerLevel level = resolveServerLevel(mc);
-        if (level == null) {
-            return -1;
-        }
-        var server = level.getServer();
-        if (server == null) {
-            return -1;
+        if (level == null || level.getServer() == null) {
+            return rejectSubmission(-1, true);
         }
         try {
-            final PlayerRoute target = route;
-            final ServerLevel resolvedLevel = level;
             // 服务端只提交施工，编辑状态及撤销栈统一在客户端线程结算。
-            server.execute(() -> {
+            level.getServer().execute(() -> {
                 int added;
                 try {
-                    added = net.shiroha233.roadweaver.route.RouteBuildService.submit(resolvedLevel, target);
+                    added = net.shiroha233.roadweaver.route.RouteBuildService.submit(level, route);
                     net.shiroha233.roadweaver.route.RouteBuildProgress.invalidateCache();
                 } catch (RuntimeException failure) {
                     net.shiroha233.roadweaver.util.TaskFailures.rethrowIfCancelledOrFatal(failure);
-                    org.slf4j.LoggerFactory.getLogger("roadweaver").warn("手绘路线提交失败 route={}", target.id(), failure);
+                    org.slf4j.LoggerFactory.getLogger("roadweaver").warn("手绘路线提交失败 route={}", route.id(), failure);
                     added = -1;
                 }
                 int result = added;
                 mc.execute(() -> {
-                    if (resolveServerLevel(mc) != resolvedLevel) return;
-                    finishSubmission(resolvedLevel, target, result);
+                    if (resolveServerLevel(mc) == level) finishSubmission(mc, submission, result);
                 });
             });
-            return estimateSegmentCount(target);
+            return estimateSegmentCount(route);
         } catch (RuntimeException | LinkageError e) {
-            return -1;
+            return rejectSubmission(-1, false);
         }
     }
 
-    /** 接纳段数为正时保留已提交快照。仅当玩家仍在编辑这条路线时切到空草稿并清除地图撤销栈。 */
-    private void finishSubmission(ServerLevel level, PlayerRoute target, int added) {
-        if (added > 0) {
-            noteSubmit(target);
-            noteSubmitted(target, added);
-            routes.put(target.id(), target.withStatus(RouteStatus.READY));
-            if (target.id().equals(editingId)) autoSwitchToNewRouteAfterSubmit();
-            markDirty();
-            bumpRevision();
-            saveToWorld(Minecraft.getInstance());
+    /** 地图只显示最近一次点击的回执，较早提交成功的路线仍要逐条结算。 */
+    void finishSubmission(Minecraft mc, Submission submission, int added) {
+        if (submission.world() != worldSession) return;
+        if (submission.sequence() == submissionSequence) {
+            pendingSubmitResult = added;
+            submitFeedback = new SubmitFeedback(added, false, System.nanoTime());
         }
-        pendingSubmitResult = added;
+        if (added <= 0) return;
+        PlayerRoute target = submission.route();
+        noteSubmit(target);
+        if (submission.sequence() > lastSuccessSequence) {
+            lastSuccessSequence = submission.sequence();
+            noteSubmitted(target, added);
+        }
+        // 同一标识可以对应新草稿，迟到的回调只能更新提交时的原快照。
+        if (routes.get(target.id()) != target) return;
+        routes.put(target.id(), target.withStatus(RouteStatus.READY));
+        if (target.id().equals(editingId)) autoSwitchToNewRouteAfterSubmit();
+        markDirty();
+        bumpRevision();
+        saveToWorld(mc);
     }
-    /** 预估能拆出几段（仅用于即时反馈；真实值以服务端结果为准）。 */
+
+    /** 相邻非重合段数只供同步调用者估算，地图等待服务端实际接纳数。 */
     private static int estimateSegmentCount(PlayerRoute route) {
         int n = 0;
         for (int i = 0; i + 1 < route.pointCount(); i++) {
@@ -515,7 +555,7 @@ public final class RouteEditorSession {
         return n;
     }
 
-    /** 客户端结算回调写入的最近一次结果，新结果可覆盖尚未读取的旧值。 */
+    /** 供调用者一次性读取最近一次点击的服务端回执，读取时保留地图提示。 */
     private volatile int pendingSubmitResult = NOT_READY;
 
     /** 当前没有可读取的提交结果。 */

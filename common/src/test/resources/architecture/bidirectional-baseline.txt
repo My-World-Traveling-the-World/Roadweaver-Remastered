@@ -1,7 +1,4 @@
 # 公共与Fabric生产源码的实际双向依赖，包含导入和全限定名。
-(root) <-> features
-(root) <-> persistence
-(root) <-> structures
 apiimpl <-> generation
 config <-> pathfinding
 decoration <-> pathlogic
@@ -13,7 +10,6 @@ generation <-> runtime
 map <-> network
 map <-> pathlogic
 map <-> persistence
-map <-> planning
 pathfinding <-> pathlogic
 pathfinding <-> persistence
 pathfinding <-> runtime

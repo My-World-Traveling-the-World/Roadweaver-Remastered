@@ -54,13 +54,13 @@ persistence -> runtime 1
 persistence -> util 4
 planning -> compat 1
 planning -> config 2
-planning -> core 5
+planning -> core 4
 planning -> generation 1
 planning -> pathfinding 5
 planning -> pathlogic 10
 planning -> persistence 2
 planning -> route 3
-planning -> runtime 5
+planning -> runtime 3
 planning -> util 2
 route -> config 4
 route -> core 1

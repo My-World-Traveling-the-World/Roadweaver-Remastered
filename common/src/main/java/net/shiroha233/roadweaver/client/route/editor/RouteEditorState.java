@@ -76,10 +76,6 @@ public final class RouteEditorState {
     private boolean heightInputOpen;
     private String heightInputText = "";
 
-    /** 上次点「施工」的结果（供界面反馈；Integer.MIN_VALUE = 还没点过）。 */
-    private int lastSubmitResult = Integer.MIN_VALUE;
-    private long lastSubmitAtMs;
-
     // ───────────────────────── 模式 ─────────────────────────
 
     public boolean isActive() {
@@ -235,23 +231,17 @@ public final class RouteEditorState {
     // ─────────────────── 确认施工（地图界面的按钮）───────────────────
 
     /**
-     * 玩家点「施工」：把当前路线提交给 RoadWeaver。
-     *
-     * @return 提交结果（新增的分段数；-1 = 环境不支持；0 = 没有可施工分段）
+     * 提交当前路线，地图等待服务端回执后再显示实际接纳数。
+     * @return 投递时的预估段数，缺少可绘制路线时为零，环境不支持或投递失败时为负一
      */
     public int submitForBuild() {
-        int result = session.submitForBuild(net.minecraft.client.Minecraft.getInstance());
-        this.lastSubmitResult = result;
-        this.lastSubmitAtMs = System.currentTimeMillis();
-        return result;
+        return session.submitForBuild(net.minecraft.client.Minecraft.getInstance());
     }
 
-    /** 上次施工提交的结果（6 秒后过期，避免一直挂着提示）。 */
+    /** 返回最近一次点击的实际结果，等待回执或提示过期时返回 {@link Integer#MIN_VALUE}。 */
     public int lastSubmitResult() {
-        if (System.currentTimeMillis() - lastSubmitAtMs > 6000L) {
-            return Integer.MIN_VALUE;
-        }
-        return lastSubmitResult;
+        var feedback = session.submitFeedback();
+        return feedback == null ? Integer.MIN_VALUE : feedback.result();
     }
 
     // ───────────────────────── 撤销 ─────────────────────────

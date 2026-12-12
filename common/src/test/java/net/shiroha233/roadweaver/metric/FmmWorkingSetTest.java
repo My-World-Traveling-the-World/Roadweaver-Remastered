@@ -17,6 +17,23 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FmmWorkingSetTest {
+    @Test
+    void diagonalCostsMatchAnalyticSlopeAndContourInBothWorkspaces() {
+        // 高度为 x + z，顺坡的方向坡度平方为 2，沿等高线为 0。右列另加 1/4 障碍代价并乘 5/4。
+        var terrain = new GridTerrainField(0, 0, 2, 2, new int[]{0, 1, 1, 2});
+        var metric = new FinslerMetric(terrain, (x, z) -> x / 8.0, 0.125, 2.0,
+                (x, z) -> 1.0 + x / 4.0, null);
+        var dense = new DenseFmmReference(metric);
+        var paged = new FastMarchingSolver(metric, 0);
+        // 两种方向的直连代价都小于绕两条轴向边的代价。
+        double uphill = Math.sqrt(2) * (1.25 + 1.875) / 2;
+        double contour = Math.sqrt(2) * (1.0 + 1.5625) / 2;
+        assertEquals(uphill, dense.solve(0, 0).at(1, 1), 1e-12);
+        assertEquals(uphill, paged.solve(0, 0).at(1, 1), 1e-12);
+        assertEquals(contour, dense.solve(0, 1).at(1, 0), 1e-12);
+        assertEquals(contour, paged.solve(0, 1).at(1, 0), 1e-12);
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 2, 3, 4, 5, 6, 7})
     void compressedStateMatchesTheFrozenDenseSolverIncludingTemporaryValuesAndPaths(int scenario) {
