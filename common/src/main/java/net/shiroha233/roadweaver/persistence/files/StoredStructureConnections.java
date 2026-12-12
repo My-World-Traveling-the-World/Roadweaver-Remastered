@@ -36,7 +36,11 @@ final class StoredStructureConnections {
         for (StructureConnection connection : connections) {
             if (!validConnection(connection)) continue;
             ConnectionStatus status = connection.status() == null ? ConnectionStatus.PLANNED : connection.status();
-            StructureConnection safe = new StructureConnection(connection.from(), connection.to(), status);
+            // 同步生成按实例识别请求。只有旧档缺状态或坐标可变时才创建新记录。
+            var from = connection.from().immutable();
+            var to = connection.to().immutable();
+            StructureConnection safe = connection.status() == status && from == connection.from() && to == connection.to()
+                    ? connection : new StructureConnection(from, to, status);
             PlannedPathKey key = PlannedPathKey.of(safe);
             StructureConnection previous = normalized.get(key);
             if (previous == null || statusPriority(status) >= statusPriority(previous.status())) {

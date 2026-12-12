@@ -5,9 +5,7 @@ import com.google.gson.GsonBuilder;
 import java.io.DataOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,13 +39,11 @@ import net.shiroha233.roadweaver.pathlogic.validation.RoadPlanConsistencyService
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
+import static net.shiroha233.roadweaver.tuning.ProfileReplayMetrics.*;
 
 /** 仅输出列高模型下的离线候选，世界发布、真实建筑保护和实际施工仍由实机验证。 */
 public final class SavedRouteProfileReplay {
     private SavedRouteProfileReplay() {}
-
-    /** 所有参与对照的路线使用同一组显式三维锚点，原始搜索偏差另列。 */
-    record Endpoints(BlockPos start, BlockPos end) {}
 
     /** 恢复失败仍保留原候选供诊断，完成标记与失败终态一起返回。 */
     record FootprintRecovery(RoadData road, String failureResult) {
@@ -278,58 +274,6 @@ public final class SavedRouteProfileReplay {
         return clash == null ? null : clash.toString();
     }
 
-    private static void stage(List<Map<String, Object>> stages, String name, RoadData road, Endpoints endpoints) {
-        var profile = profile(road);
-        var quality = RouteQualityMetrics.of(profile, (x, z) -> false);
-        var result = new LinkedHashMap<String, Object>();
-        result.put("stage", name);
-        result.put("stations", profile.size());
-        result.put("start", profile.getFirst().toShortString());
-        result.put("end", profile.getLast().toShortString());
-        result.put("length", quality.pathLength);
-        result.put("maxGrade", quality.maxGrade);
-        result.put("absYDelta", quality.totalClimb);
-        result.put("gradeWindowBlocks", GradeCap.riseStations(GradeCap.current()) * GradeCap.stationSpacing(GradeCap.current()));
-        result.put("maxWindowGrade", maxWindowGrade(profile));
-        if (endpoints != null) result.put("endpointDeltas", endpointDeltas(profile, endpoints));
-        result.put("spans", road.spans().stream().map(span -> span.type() + " " + span.start() + " -> " + span.end()).toList());
-        stages.add(result);
-    }
-
-    private static List<BlockPos> profile(RoadData road) {
-        return java.util.stream.IntStream.range(0, road.targetY().size())
-                .mapToObj(i -> road.roadSegmentList().get(i).middlePos().atY(road.targetY().get(i))).toList();
-    }
-
-    /** 比较整数剖面在同一水平长度窗口内的净升降，保留单站台阶指标。 */
-    static double maxWindowGrade(List<BlockPos> profile) {
-        double window = GradeCap.riseStations(GradeCap.current()) * GradeCap.stationSpacing(GradeCap.current());
-        var reversed = new ArrayList<>(profile);
-        java.util.Collections.reverse(reversed);
-        // 分段线性剖面的极值可能把任一窗口边界放在站上，双向扫描覆盖两类窗口。
-        return Math.max(maxForwardWindowGrade(profile, window), maxForwardWindowGrade(reversed, window));
-    }
-
-    private static double maxForwardWindowGrade(List<BlockPos> profile, double window) {
-        double maximum = 0;
-        for (int first = 0; first + 1 < profile.size(); first++) {
-            double run = 0;
-            for (int next = first + 1; next < profile.size(); next++) {
-                var before = profile.get(next - 1);
-                var after = profile.get(next);
-                double edge = horizontal(before, after);
-                if (edge == 0) continue;
-                if (run + edge >= window) {
-                    double y = before.getY() + (after.getY() - before.getY()) * (window - run) / edge;
-                    maximum = Math.max(maximum, Math.abs(y - profile.get(first).getY()) / window);
-                    break;
-                }
-                run += edge;
-            }
-        }
-        return maximum;
-    }
-
     /** 使用正式铺面几何；没有半砖材料的人工路仍按整砖顶面计算。 */
     static Map<String, Object> pavement(RoadData road) {
         var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
@@ -361,35 +305,6 @@ public final class SavedRouteProfileReplay {
         }
         return Map.of("halfSteps", mode.halfSteps(), "centerColumnsMissing", missingCenters,
                 "maxCenterStep", maximumStep, "maxCenterGrade", maximumGrade);
-    }
-
-    private static Map<String, Object> endpointDeltas(List<BlockPos> path, Endpoints endpoints) {
-        return Map.of("start", path.getFirst().subtract(endpoints.start()).toShortString(),
-                "end", path.getLast().subtract(endpoints.end()).toShortString());
-    }
-
-    /** 端点容差产生的短尾段显式补接，原搜索结果和偏差保留在报告中。 */
-    static List<BlockPos> bindEndpoints(List<BlockPos> source, Endpoints endpoints) {
-        var result = new ArrayList<>(source);
-        if (horizontal(result.getFirst(), endpoints.start()) == 0) result.set(0, endpoints.start());
-        else result.addFirst(endpoints.start());
-        if (horizontal(result.getLast(), endpoints.end()) == 0) result.set(result.size() - 1, endpoints.end());
-        else result.addLast(endpoints.end());
-        return List.copyOf(result);
-    }
-
-    private static double horizontal(BlockPos first, BlockPos second) {
-        return Math.hypot((double) first.getX() - second.getX(), (double) first.getZ() - second.getZ());
-    }
-
-    private static BlockPos position(String value) {
-        var coordinates = value.split(",");
-        if (coordinates.length != 3) throw new IllegalArgumentException("端点坐标须为 x,y,z");
-        return new BlockPos(Integer.parseInt(coordinates[0]), Integer.parseInt(coordinates[1]), Integer.parseInt(coordinates[2]));
-    }
-
-    private static String digest(Path file) throws Exception {
-        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
     }
 
     /** 调用正式单位站入口，包内可见性保持由生产协调器拥有。 */

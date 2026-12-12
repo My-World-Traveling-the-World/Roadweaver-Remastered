@@ -22,7 +22,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Pattern;
 
 /** 对已导出的路线计算共用的地形坡度边代价，不代表来源寻路器使用了该目标。 */
 public final class SharedRouteObjectiveReplay {
@@ -161,19 +160,6 @@ public final class SharedRouteObjectiveReplay {
     }
 
     static List<BlockPos> readPath(Path file, long seed) throws IOException {
-        Pattern point = Pattern.compile("^" + Pattern.quote(Long.toString(seed))
-                + "\\s+(-?\\d+)\\s+(-?\\d+)\\s+(-?\\d+)(?:\\s+W)?$");
-        List<BlockPos> path = new ArrayList<>();
-        for (String line : Files.readAllLines(file)) {
-            var match = point.matcher(line.trim());
-            if (match.matches()) {
-                int x = Integer.parseInt(match.group(1));
-                int z = Integer.parseInt(match.group(2));
-                int y = Integer.parseInt(match.group(3));
-                path.add(new BlockPos(x, y, z));
-            }
-        }
-        if (path.isEmpty()) throw new IllegalArgumentException("文件中没有该种子的站点：" + file);
-        return path;
+        return ProfileReplayMetrics.readPath(file, seed);
     }
 }

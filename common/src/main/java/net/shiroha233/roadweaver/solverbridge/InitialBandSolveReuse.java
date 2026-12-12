@@ -71,11 +71,18 @@ public final class InitialBandSolveReuse {
                          PlanningSnapshot structures, long trees, Runnable restoreProfile,
                          List<BlockPos> path, Object water) {}
 
+    /** 采集和核验绑定同一水文会话，首轮求解成功后才采集，复核时才查询已访问过的列。 */
+    public record DraftWater<W>(Supplier<W> capture, Class<W> type, Predicate<W> matches) {
+        private boolean unchanged(Object saved) {
+            return matches.test(type.cast(saved));
+        }
+    }
+
     /** 补查得到相同保护占地时才可跳过完整求解。水文比较延后到其余字段都一致之后。 */
-    public static <W> List<BlockPos> wholeDraft(
+    public static List<BlockPos> wholeDraft(
             BlockPos from, BlockPos to, PlanningSnapshot structures, long trees,
             Supplier<List<BlockPos>> search, Supplier<Runnable> captureProfile,
-            Supplier<W> captureWater, Class<W> waterType, Predicate<W> sameWater, BooleanSupplier stableInputs) {
+            DraftWater<?> water, BooleanSupplier stableInputs) {
         Pass pass = current();
         if (pass == null || pass.config() == null || pass.terrain() == null
                 || structures == null || structures == PlanningSnapshot.EMPTY
@@ -87,7 +94,7 @@ public final class InitialBandSolveReuse {
             if (draft != null && draft.config().equals(pass.config()) && draft.trees() == trees
                     && owner.sameTerrain(draft.terrain(), pass.terrain())
                     && structures.sameRoutingObstacles(draft.structures())
-                    && sameWater.test(waterType.cast(draft.water())) && stableInputs.getAsBoolean()
+                    && water.unchanged(draft.water()) && stableInputs.getAsBoolean()
                     && !Thread.currentThread().isInterrupted()) {
                 draft.restoreProfile().run();
                 owner.draftHits.increment();
@@ -98,10 +105,9 @@ public final class InitialBandSolveReuse {
         List<BlockPos> path = search.get();
         if (path != null && path.size() >= 2 && !pass.incomplete()[0]
                 && !Thread.currentThread().isInterrupted() && stableInputs.getAsBoolean()) {
-            W water = captureWater.get();
-            if (water != null) owner.captureDraft(endpoints, new Draft(pass.terrain(), pass.config(),
-                    structures, trees, captureProfile.get(),
-                    PlannedRoute.freeze(path), water));
+            Object evidence = water.capture().get();
+            if (evidence != null) owner.captureDraft(endpoints, new Draft(pass.terrain(), pass.config(),
+                    structures, trees, captureProfile.get(), PlannedRoute.freeze(path), evidence));
         }
         return path;
     }

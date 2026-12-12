@@ -1,6 +1,8 @@
 package net.shiroha233.roadweaver.generation;
 
 
+import net.shiroha233.roadweaver.generation.LoadedChunkRoadBackfill.BackfillBudget;
+import net.shiroha233.roadweaver.util.ConstructionTimeBudget;
 import net.shiroha233.roadweaver.worldgen.road.PathFeature.LoadedPlacement;
 import org.junit.jupiter.api.Test;
 
@@ -29,12 +31,12 @@ class DeferredChunkQueueTest {
             var attempted = new HashSet<Long>();
             var chunks = new java.util.HashMap<Long, String>();
             selection.build().forEach(key -> chunks.put(key, "已加载"));
-            var pass = LoadedChunkRoadBackfill.runBackfill(selection.build(), 8, chunks, key -> null,
+            var pass = LoadedChunkRoadBackfill.runBackfill(selection.build(), new BackfillBudget(8, null), chunks, key -> null,
                     completed::contains, (key, chunk) -> {
                         if (key < 8) return LoadedPlacement.DEFERRED;
                         completed.add(key);
                         return LoadedPlacement.PLACED;
-                    }, null, attempted, null);
+                    }, null, attempted);
             attempted.addAll(pass.deferred());
             queue.settle(selection.build(), attempted, completed::contains);
         }
@@ -48,19 +50,19 @@ class DeferredChunkQueueTest {
         for (int retry = 0; retry < 5; retry++) {
             var selected = queue.select(key -> BUILDABLE).build();
             var attempted = new HashSet<Long>();
-            LoadedChunkRoadBackfill.runBackfill(selected, 8, Map.of(0L, "loaded"),
+            LoadedChunkRoadBackfill.runBackfill(selected, new BackfillBudget(8, null), Map.of(0L, "loaded"),
                     key -> null, complete::contains, (key, chunk) -> LoadedPlacement.NO_PLACEMENT,
-                    null, attempted, null);
+                    null, attempted);
             assertEquals(0, queue.settle(selected, attempted, complete::contains));
             assertEquals(1, queue.size(), "未结案区块不能在第三次尝试后消失");
         }
         var selected = queue.select(key -> BUILDABLE).build();
         var attempted = new HashSet<Long>();
-        LoadedChunkRoadBackfill.runBackfill(selected, 8, Map.of(0L, "loaded"),
+        LoadedChunkRoadBackfill.runBackfill(selected, new BackfillBudget(8, null), Map.of(0L, "loaded"),
                 key -> null, complete::contains, (key, chunk) -> {
                     complete.add(key);
                     return LoadedPlacement.PLACED;
-                }, null, attempted, null);
+                }, null, attempted);
         assertEquals(1, queue.settle(selected, attempted, complete::contains));
         assertTrue(queue.isEmpty());
     }
@@ -228,7 +230,7 @@ class DeferredChunkQueueTest {
                 30L, "full-30", 40L, "full-40");
         var writes = new ArrayList<String>();
         var eligibility = new ArrayList<Long>();
-        var pass = LoadedChunkRoadBackfill.runBackfill(List.of(10L, 20L, 30L, 40L, 50L), 3, selected,
+        var pass = LoadedChunkRoadBackfill.runBackfill(List.of(10L, 20L, 30L, 40L, 50L), new BackfillBudget(3, null), selected,
                 key -> { throw new AssertionError("本轮已查 FULL，不应重复读世界：" + key); },
                 key -> {
                     eligibility.add(key);
@@ -241,7 +243,7 @@ class DeferredChunkQueueTest {
                         return LoadedPlacement.PLACED;
                     }
                     return key == 30L ? LoadedPlacement.EMPTY_PLAN : LoadedPlacement.NO_PLACEMENT;
-                });
+                }, null, null);
         assertEquals(List.of(10L, 20L, 30L, 40L), eligibility);
         assertEquals(List.of("full-10"), writes);
         assertEquals(new LoadedChunkRoadBackfill.BackfillPass(4, 3, 1, List.of(30L), 0, Set.of()), pass);
@@ -253,17 +255,17 @@ class DeferredChunkQueueTest {
         var verified = new HashSet<Long>();
         var chunks = Map.of(1L, "disabled", 2L, "failure");
         for (int retry = 0; retry < 5; retry++) {
-            var pass = LoadedChunkRoadBackfill.runBackfill(List.of(1L, 2L), 8, chunks,
+            var pass = LoadedChunkRoadBackfill.runBackfill(List.of(1L, 2L), new BackfillBudget(8, null), chunks,
                     key -> null, key -> false, (key, chunk) -> LoadedPlacement.DEFERRED,
-                    verified, attempted, null);
+                    verified, attempted);
             assertEquals(2, pass.processed());
             assertTrue(pass.noConstruction().isEmpty());
             assertTrue(attempted.isEmpty(), "暂缓五轮也不能触发三次失败放弃");
             assertTrue(verified.isEmpty());
         }
-        var restored = LoadedChunkRoadBackfill.runBackfill(List.of(1L, 2L), 8, chunks,
+        var restored = LoadedChunkRoadBackfill.runBackfill(List.of(1L, 2L), new BackfillBudget(8, null), chunks,
                 key -> null, key -> false, (key, chunk) -> LoadedPlacement.PLACED,
-                verified, attempted, null);
+                verified, attempted);
         assertEquals(2, restored.placed());
         assertEquals(Set.of(1L, 2L), attempted);
     }
@@ -272,7 +274,7 @@ class DeferredChunkQueueTest {
     void preloadedBackfillRequiresCompleteLedgerEvenForPartiallyPlacedChunk() {
         var verified = new HashSet<Long>();
         var ledger = new HashSet<>(Set.of(10L));
-        var pass = LoadedChunkRoadBackfill.runBackfill(List.of(10L, 20L, 30L, 40L, 50L), 5,
+        var pass = LoadedChunkRoadBackfill.runBackfill(List.of(10L, 20L, 30L, 40L, 50L), new BackfillBudget(5, null),
                 Map.of(10L, "ready", 20L, "ready", 30L, "ready", 40L, "ready", 50L, "ready"),
                 key -> { throw new AssertionError("已确认 FULL 不应再次查世界"); }, ledger::contains,
                 (key, chunk) -> {
@@ -281,7 +283,7 @@ class DeferredChunkQueueTest {
                     if (key == 30L) ledger.add(key);
                     // 40 只铺成一部分路，50 没铺成；两者都仍待施工。
                     return key == 50L ? LoadedPlacement.NO_PLACEMENT : LoadedPlacement.PLACED;
-                }, verified);
+                }, verified, null);
         assertEquals(Set.of(10L, 30L), verified);
         assertEquals(List.of(20L), pass.noConstruction());
         assertEquals(2, pass.placed());
@@ -291,25 +293,26 @@ class DeferredChunkQueueTest {
     @Test
     void elapsedBudgetStopsBetweenChunksAndReportsOnlyAttemptedKeys() {
         long[] clock = {0};
-        var time = new net.shiroha233.roadweaver.util.ConstructionTimeBudget(() -> clock[0], 4);
+        var time = new ConstructionTimeBudget(() -> clock[0], 4);
         var attempted = new HashSet<Long>();
         var verified = new HashSet<Long>();
         var placed = new ArrayList<Long>();
-        var pass = LoadedChunkRoadBackfill.runBackfill(List.of(1L,2L,3L),8,
+        var pass = LoadedChunkRoadBackfill.runBackfill(List.of(1L, 2L, 3L), new BackfillBudget(8, time),
                 Map.of(1L,"one",2L,"two",3L,"three"), key -> { throw new AssertionError(); },
                 key -> false, (key,chunk) -> {
                     placed.add(key); clock[0] += 7;
                     return LoadedPlacement.EMPTY_PLAN;
-                }, verified, attempted, time);
+                }, verified, attempted);
         assertEquals(List.of(1L),placed);
         assertEquals(Set.of(1L),attempted);
         assertTrue(verified.isEmpty());
         assertEquals(new LoadedChunkRoadBackfill.BackfillPass(1,1,0,List.of(1L),0,Set.of()),pass);
         // 新回合重新确认句柄并继续，不因前一块超预算永久饥饿。
-        var next = LoadedChunkRoadBackfill.runBackfill(List.of(2L,3L),8,
+        var nextBudget = new BackfillBudget(8, new ConstructionTimeBudget(() -> clock[0], 4));
+        var next = LoadedChunkRoadBackfill.runBackfill(List.of(2L, 3L), nextBudget,
                 Map.of(2L,"new-two",3L,"new-three"), key -> null, key -> false,
                 (key,chunk) -> { assertTrue(chunk.startsWith("new-")); return LoadedPlacement.PLACED; },
-                verified,attempted,new net.shiroha233.roadweaver.util.ConstructionTimeBudget(() -> clock[0],4));
+                verified, attempted);
         assertEquals(2,next.placed());
         assertEquals(Set.of(1L,2L,3L),attempted);
     }
@@ -317,14 +320,15 @@ class DeferredChunkQueueTest {
     @Test
     void productionDefaultBudgetExpiresAtFourMillisecondsAndStillAllowsFirstChunk() {
         long[] clock = {10};
-        var time = new net.shiroha233.roadweaver.util.ConstructionTimeBudget(() -> clock[0]);
+        var time = new ConstructionTimeBudget(() -> clock[0]);
         clock[0] += 3_999_999;
         assertFalse(time.exhausted());
         clock[0]++;
         assertTrue(time.exhausted());
         var attempted = new HashSet<Long>();
-        var pass = LoadedChunkRoadBackfill.runBackfill(List.of(1L,2L),8,Map.of(1L,"a",2L,"b"),
-                key -> null,key -> false,(key,value) -> LoadedPlacement.NO_PLACEMENT,null,attempted,time);
+        var pass = LoadedChunkRoadBackfill.runBackfill(List.of(1L, 2L), new BackfillBudget(8, time),
+                Map.of(1L, "a", 2L, "b"), key -> null, key -> false,
+                (key, value) -> LoadedPlacement.NO_PLACEMENT, null, attempted);
         assertEquals(Set.of(1L),attempted);
         assertEquals(1,pass.processed());
         assertEquals(0,pass.placed());
@@ -335,11 +339,11 @@ class DeferredChunkQueueTest {
         long[] clock = {0};
         var attempted = new HashSet<Long>();
         var writes = new ArrayList<Long>();
-        var time = new net.shiroha233.roadweaver.util.ConstructionTimeBudget(() -> clock[0],4);
-        var pass = LoadedChunkRoadBackfill.runBackfill(List.of(1L,2L,3L),8,
+        var time = new ConstructionTimeBudget(() -> clock[0], 4);
+        var pass = LoadedChunkRoadBackfill.runBackfill(List.of(1L, 2L, 3L), new BackfillBudget(8, time),
                 Map.of(1L,"a",2L,"b",3L,"c"), key -> null,
                 key -> { clock[0]+=10; return key==1L; },
-                (key,chunk) -> { writes.add(key); return LoadedPlacement.PLACED; },null,attempted,time);
+                (key,chunk) -> { writes.add(key); return LoadedPlacement.PLACED; }, null, attempted);
         assertEquals(List.of(2L),writes);
         assertEquals(Set.of(1L,2L),attempted);
         assertEquals(1,pass.processed());

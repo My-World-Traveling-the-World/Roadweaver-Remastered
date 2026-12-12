@@ -125,8 +125,10 @@ final class RawPathSearch {
                     () -> new VillageLandingSearch(level, connection, config, cache, searchTerrain, step, pathfinder, rivers)
                             .find(start, end, checkpoint, false),
                     () -> captureDraftProfile(connection),
-                    rivers::planningEvidence, StreamsReflowingCompat.SamplingSession.PlanningEvidence.class,
-                    evidence -> evidence.matches(rivers), () -> HugeTreeReservation.routingRevision() == trees);
+                    new InitialBandSolveReuse.DraftWater<>(rivers::planningEvidence,
+                            StreamsReflowingCompat.SamplingSession.PlanningEvidence.class,
+                            evidence -> evidence.matches(rivers)),
+                    () -> HugeTreeReservation.routingRevision() == trees);
         }
     }
 

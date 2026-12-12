@@ -1,4 +1,4 @@
-/* 文件职责：过水代价与临河距离场 —— 只算「过这片水要付多少」。 */
+/* 文件职责：为局部搜索计算过水与临河代价，记录陆路绕行比选结果。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
@@ -15,12 +15,19 @@ final class WaterCostModel {
     record LocalCosts(double base, double perStation, double culvertPerStation,
             int culvertMaxStations, int culvertMaxDepth, int narrowMaxWidth, double narrowPerStation,
             double riverPenalty, int riverRadius) {
+        /** 涵洞按站数和水深选档，窄水按换算后的格数选档。各档费用均按站数累计。 */
+        double crossingCost(int run, int depth, int step) {
+            if (run <= 0) return 0.0D;
+            if (run <= culvertMaxStations && depth <= culvertMaxDepth) return run * culvertPerStation;
+            int runBlocks = run * Math.max(1, step);
+            if (narrowMaxWidth > 0 && runBlocks <= narrowMaxWidth) return run * narrowPerStation;
+            return base + perStation * run;
+        }
+
+        /** 用当前水深比较迈入这站前后的总价，避免每站都追加宽水起步价。 */
         double crossingIncrement(int run, int depth, int step) {
-            double total = waterCrossingCost(run, depth, base, perStation, culvertPerStation,
-                    culvertMaxStations, culvertMaxDepth, narrowMaxWidth, narrowPerStation, step);
-            double previous = run > 1 ? waterCrossingCost(run - 1, depth, base, perStation,
-                    culvertPerStation, culvertMaxStations, culvertMaxDepth, narrowMaxWidth, narrowPerStation, step) : 0.0D;
-            return Math.max(0.0D, total - previous);
+            double previous = run > 1 ? crossingCost(run - 1, depth, step) : 0.0D;
+            return Math.max(0.0D, crossingCost(run, depth, step) - previous);
         }
 
         double proximityCost(int distance) {
@@ -49,35 +56,6 @@ final class WaterCostModel {
         // 一格浅水不进入禁水闸门和分档水价，实际跨水类型仍由后续规划确定。
         return sample != null
                 && sample.worldSurfaceWg() - sample.oceanFloorWg() > 1;
-    }
-
-    /** 单格步长的累计水价入口，供相同单位的调用方使用。 */
-    static double waterCrossingCost(int run, int depth, double base, double per,
-                                           double culvertPer, int culvertMaxStations,
-                                           int culvertMaxWaterDepth,
-                                           int narrowMaxWidth, double narrowPer) {
-        // 步长为一时，连续湿站数与跨水格数相同。
-        return waterCrossingCost(run, depth, base, per, culvertPer, culvertMaxStations,
-                culvertMaxWaterDepth, narrowMaxWidth, narrowPer, 1);
-    }
-
-    /**
-     * 按连续湿站选择涵洞、窄水或宽水档。窄水宽度换算为格数，累计费用仍按站数计。
-     * 涵洞限制还包含水深；窄水上限非正数时直接使用宽水价。
-     */
-    static double waterCrossingCost(int run, int depth, double base, double per,
-                                           double culvertPer, int culvertMaxStations,
-                                           int culvertMaxWaterDepth,
-                                           int narrowMaxWidth, double narrowPer, int step) {
-        if (run <= 0) return 0.0D;
-        if (culvertMaxStations > 0 && run <= culvertMaxStations && depth <= culvertMaxWaterDepth) {
-            return run * culvertPer;
-        }
-        int runBlocks = run * Math.max(1, step);
-        if (narrowMaxWidth > 0 && runBlocks <= narrowMaxWidth) {
-            return run * narrowPer;
-        }
-        return base + per * run;
     }
 
     /** 陆路长度上限取直连倍数和原走廊容差的较松值，单位为格。 */
@@ -129,7 +107,7 @@ final class WaterCostModel {
     /**
      * 窗口到最近湿列的四邻域距离场，两遍传播，单位为网格步。
      * 湿列由已采样的水深大于一格判据确定，不发起额外世界查询。
-     * 网格太大（> 2M 格）时返回 null ⇒ 退化为"无临河惩罚"，绝不为了这个惩罚把内存打爆。
+     * 网格超过两百万个单元时省略距离场，过水费用仍独立计入。
      */
     static int[] buildRiverDistanceField(Bounds bounds, int step,
                                                  Map<Long, AccurateHeightSample> samples) {

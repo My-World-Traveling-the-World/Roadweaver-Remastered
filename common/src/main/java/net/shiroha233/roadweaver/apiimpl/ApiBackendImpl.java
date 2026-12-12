@@ -1,10 +1,7 @@
-/* 文件职责：api 模块的后端实现：把各能力接口接到 common 的真实实现上。 */
+/* 文件职责：将外部道路接口接入结构预留、生成调度和地图发布。 */
 package net.shiroha233.roadweaver.apiimpl;
-import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 
 import java.util.ArrayList;
-import net.shiroha233.roadweaver.planning.AsyncPlanningOps;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -17,6 +14,7 @@ import net.shiroha233.roadweaver.api.RoadWeaverApi;
 import net.shiroha233.roadweaver.api.RoadWeaverBackend;
 import net.shiroha233.roadweaver.api.incoming.PlanningLifecycleListener;
 import net.shiroha233.roadweaver.api.incoming.ReadinessState;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
@@ -26,28 +24,17 @@ import net.shiroha233.roadweaver.generation.LoadedChunkRoadBackfill;
 import net.shiroha233.roadweaver.generation.RoadGenerationService;
 import net.shiroha233.roadweaver.map.MapPatchService;
 import net.shiroha233.roadweaver.pathlogic.construction.HugeTreeReservation;
+import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService;
 import net.shiroha233.roadweaver.persistence.WorldDataProvider;
 import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
+import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
+import net.shiroha233.roadweaver.planning.AsyncPlanningOps;
+import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.planning.RoadPlanningReadinessIndex;
-import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * {@link RoadWeaverBackend} 在 RoadWeaver 侧的唯一实现。
- *
- * <h2>职责</h2>
- * <p>把 {@code roadweaver-api} 模块的门面调用转发到本仓的真实实现。api 模块<b>不认识</b>
- * 这里的任何类 —— 它只认识 {@link RoadWeaverBackend} 接口，本类在 mod 初始化时注入
- * （见 fabric 模块 {@code RoadWeaver#onInitialize}）。</p>
- *
- * <h2>网络面逻辑的来源</h2>
- * <p>{@link #registerStructureEndpoint} / {@link #ensureConnection} / {@link #planRegion}
- * 的方法体<b>逐行搬自</b>原先 {@code common/.../api/RoadNetworkApi.java}（该文件已删除）。
- * 搬动的目的只是让契约与实现分家：那个类原本直接 import 了 12 个内部实现类，
- * 是「契约与实现交织」的典型，也是历史上 {@code api.interop} 被整体删除时
- * 连带外部 mod 一起失效的结构性原因。行为没有任何变化。</p>
- */
+/** 平台初始化时安装的道路后端。端点登记与连接状态发布统一在服务端线程执行。 */
 public final class ApiBackendImpl implements RoadWeaverBackend {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/api");
@@ -55,7 +42,7 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
     /** 单例。由 mod 初始化注入到 {@link RoadWeaverApi#installBackend}。 */
     public static final ApiBackendImpl INSTANCE = new ApiBackendImpl();
 
-    private static final Set<String> CAPABILITIES = java.util.Set.of(
+    private static final Set<String> CAPABILITIES = Set.of(
             RoadWeaverApi.CAP_STRUCTURE_RESERVATION,
             RoadWeaverApi.CAP_PLANNING_LIFECYCLE,
             RoadWeaverApi.CAP_PLANNING_READINESS,
@@ -84,7 +71,7 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
         if (level == null || center == null) {
             return false;
         }
-        // 只有实际发布非空占地才算登记成功，形状读取失败或无需预留不能虚报accepted。
+        // 只有实际发布非空占地才算登记成功。
         return HugeTreeReservation.reserveResult(level, structureId, center, rotationMirrored, fallenDirection).reserved();
     }
 
@@ -220,7 +207,7 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
         };
     }
 
-    // ── 路网操作（逻辑逐行搬自原 RoadNetworkApi）──────────────────────────
+    // ── 路网操作 ───────────────────────────────────────────────────────
 
     @Override
     public void registerStructureEndpoint(ServerLevel level, BlockPos pos, String structureId,
@@ -243,14 +230,8 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
         if (structureId != null && !structureId.isEmpty()) {
             StructureInfo info = new StructureInfo(pos, structureId);
             if (!infos.contains(info)) infos.add(info);
-            if (!locations.contains(pos)) {
-                locations.add(pos);
-            }
-        } else {
-            if (!locations.contains(pos)) {
-                locations.add(pos);
-            }
         }
+        if (!locations.contains(pos)) locations.add(pos);
 
         StructureLocationData updated = new StructureLocationData(locations, infos);
         provider.setStructureLocations(level, updated);
@@ -258,7 +239,7 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
         String id = (structureId != null && !structureId.isEmpty()) ? structureId : "unknown";
         StructureFileStorage.addStructures(
                 level,
-                java.util.List.of(new StructureInfo(new BlockPos(pos.getX(), 0, pos.getZ()), id)),
+                List.of(new StructureInfo(pos.atY(0), id)),
                 StructureFileStorage.SOURCE_MANUAL
         );
         if (autoConnect) {
@@ -290,125 +271,116 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
             server.executeBlocking(() -> ensureConnection(level, from, to, generateImmediately));
             return;
         }
-        ConnectionDeletionService.allow(level, from, to);
+        var planned = new StructureConnection(from.immutable(), to.immutable());
+        ConnectionDeletionService.allow(level, planned.from(), planned.to());
+        var provider = WorldDataProvider.getInstance();
+        registerConnectionEndpoints(level, provider, planned);
+        if (!ensurePlanned(level, provider, planned)) return;
+        if (generateImmediately && ConfigService.get().roadAppearance().roadsEnabled()) {
+            generateConnection(level, provider, planned);
+        }
+    }
 
-        WorldDataProvider provider = WorldDataProvider.getInstance();
+    /** 位置表保留调用者的高度，结构索引按水平坐标登记手动来源。 */
+    private static void registerConnectionEndpoints(ServerLevel level, WorldDataProvider provider,
+                                                    StructureConnection planned) {
+        var from = planned.from();
+        var to = planned.to();
         StructureLocationData existing = provider.getStructureLocations(level);
         List<BlockPos> locations = existing != null ? new ArrayList<>(existing.structureLocations())
                 : new ArrayList<>();
-        List<StructureInfo> infos = existing != null ? new ArrayList<>(existing.structureInfos())
-                : new ArrayList<>();
-
-        boolean changed = false;
-        if (!locations.contains(from)) {
-            locations.add(from);
-            changed = true;
+        int originalSize = locations.size();
+        if (!locations.contains(from)) locations.add(from);
+        if (!locations.contains(to)) locations.add(to);
+        if (locations.size() != originalSize) {
+            provider.setStructureLocations(level, new StructureLocationData(locations,
+                    existing == null ? List.of() : existing.structureInfos()));
         }
-        if (!locations.contains(to)) {
-            locations.add(to);
-            changed = true;
-        }
-        if (changed) {
-            StructureLocationData updated = new StructureLocationData(locations, infos);
-            provider.setStructureLocations(level, updated);
-        }
+        StructureFileStorage.addStructures(level, List.of(
+                new StructureInfo(from.atY(0), "unknown"), new StructureInfo(to.atY(0), "unknown")),
+                StructureFileStorage.SOURCE_MANUAL);
+    }
 
-        StructureFileStorage.addStructures(
-                level,
-                java.util.List.of(
-                        new StructureInfo(new BlockPos(from.getX(), 0, from.getZ()), "unknown"),
-                        new StructureInfo(new BlockPos(to.getX(), 0, to.getZ()), "unknown")
-                ),
-                StructureFileStorage.SOURCE_MANUAL
-        );
+    private static List<StructureConnection> copyConnections(ServerLevel level, WorldDataProvider provider) {
+        var current = provider.getStructureConnections(level);
+        return current == null ? new ArrayList<>() : new ArrayList<>(current);
+    }
 
-        List<StructureConnection> existingConns = provider.getStructureConnections(level);
-        List<StructureConnection> list = existingConns != null ? new ArrayList<>(existingConns)
-                : new ArrayList<>();
-        boolean exists = false;
-        for (StructureConnection c : list) {
-            if (sameEdge(c, from, to)) {
-                if (c.status() == ConnectionStatus.COMPLETED || c.status() == ConnectionStatus.PROTECTED_GAP
-                        || c.status() == ConnectionStatus.GENERATING) return;
-                exists = true;
-                break;
+    /** 既有成功结果和正在生成的任务都能满足请求，其他状态允许显式重试。 */
+    private static boolean ensurePlanned(ServerLevel level, WorldDataProvider provider, StructureConnection planned) {
+        var connections = copyConnections(level, provider);
+        for (var current : connections) {
+            if (PlanningUtils.sameEdge(current, planned)) {
+                return !accepted(current) && current.status() != ConnectionStatus.GENERATING;
             }
         }
+        connections.add(planned);
+        provider.setStructureConnections(level, connections);
+        MapPatchService.publishConnection(level, planned);
+        return true;
+    }
 
-        if (!exists) {
-            StructureConnection connection = new StructureConnection(from, to, ConnectionStatus.PLANNED);
-            list.add(connection);
-            provider.setStructureConnections(level, list);
-            MapPatchService.publishConnection(level, connection);
-        }
-
-        if (generateImmediately && ConfigService.get().roadAppearance().roadsEnabled()) {
-            StructureConnection conn = new StructureConnection(from, to, ConnectionStatus.GENERATING);
-            List<StructureConnection> currentList = provider.getStructureConnections(level);
-            List<StructureConnection> all = currentList != null ? new ArrayList<>(currentList)
-                    : new ArrayList<>();
-            boolean found = false;
-            for (int i = 0; i < all.size(); i++) {
-                if (sameEdge(all.get(i), from, to)) {
-                    all.set(i, conn);
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                all.add(conn);
-            }
-            provider.setStructureConnections(level, all);
-            try {
-                RoadGenerationService.GenerationResult result = RoadGenerationService.generateTaskBlocking(level, conn);
-                ConnectionStatus finalStatus = result.finalStatus();
-                StructureConnection effective = result.effectiveConnection() == null ? conn
-                        : result.effectiveConnection();
-                StructureConnection finalConn = new StructureConnection(effective.from(), effective.to(), finalStatus);
-
-                currentList = provider.getStructureConnections(level);
-                all = currentList != null ? new ArrayList<>(currentList) : new ArrayList<>();
-                found = false;
-                for (int i = 0; i < all.size(); i++) {
-                    if (sameEdge(all.get(i), from, to) && all.get(i).status() == ConnectionStatus.GENERATING) {
-                        all.set(i, finalConn);
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found || ConnectionDeletionService.shouldAbort(level, conn)) {
-                    boolean acceptedElsewhere = all.stream().anyMatch(current -> sameEdge(current, effective.from(), effective.to())
-                            && (current.status() == ConnectionStatus.COMPLETED || current.status() == ConnectionStatus.PROTECTED_GAP));
-                    if (!acceptedElsewhere && result.road() != null) RoadShardStorage.deleteRoad(level, result.road());
-                    return;
-                }
-                provider.setStructureConnections(level, all);
-                if (sameEdge(finalConn, from, to)) {
-                    MapPatchService.publishConnection(level, finalConn);
-                } else {
-                    MapPatchService.publishConnectionReplacement(level, conn, finalConn);
-                }
-                if (finalStatus == ConnectionStatus.COMPLETED || finalStatus == ConnectionStatus.PROTECTED_GAP) {
-                    if (result.road() != null) net.shiroha233.roadweaver.generation.PublishedRoadsideContent.prepare(level, result.road());
-                    RoadSnapService.snapAroundConnection(level, finalConn.from(), finalConn.to());
-                    MapPatchService.publishRoadForConnectionAsync(level, finalConn);
-                    if (result.road() != null) {
-                        LoadedChunkRoadBackfill.placeLoadedRoad(level, result.road());
-                    }
-                }
-            } finally {
-                // 只有本次请求留下的生成中记录才回退，迟到异常不能覆盖其他任务的新状态。
-                var latest = provider.getStructureConnections(level);
-                if (latest != null && latest.stream().anyMatch(item -> item == conn)) {
-                    var reset = new ArrayList<>(latest);
-                    reset.replaceAll(item -> item == conn
-                            ? new StructureConnection(from, to, ConnectionStatus.FAILED) : item);
-                    provider.setStructureConnections(level, reset);
-                    MapPatchService.publishConnection(level,
-                            new StructureConnection(from, to, ConnectionStatus.FAILED));
-                }
+    private static void generateConnection(ServerLevel level, WorldDataProvider provider, StructureConnection planned) {
+        var active = new StructureConnection(planned.from(), planned.to(), ConnectionStatus.GENERATING);
+        var connections = copyConnections(level, provider);
+        int index = 0;
+        while (index < connections.size() && !PlanningUtils.sameEdge(connections.get(index), planned)) index++;
+        if (index == connections.size()) connections.add(active);
+        else connections.set(index, active);
+        provider.setStructureConnections(level, connections);
+        try {
+            var result = RoadGenerationService.generateTaskBlocking(level, active);
+            publishResult(level, provider, active, result);
+        } finally {
+            var latest = copyConnections(level, provider);
+            var failed = new StructureConnection(active.from(), active.to(), ConnectionStatus.FAILED);
+            if (replaceRequest(latest, active, failed, false)) {
+                provider.setStructureConnections(level, latest);
+                MapPatchService.publishConnection(level, failed);
             }
         }
+    }
+
+    private static void publishResult(ServerLevel level, WorldDataProvider provider, StructureConnection active,
+                                      RoadGenerationService.GenerationResult result) {
+        var effective = result.effectiveConnection() == null ? active : result.effectiveConnection();
+        var finished = new StructureConnection(effective.from(), effective.to(), result.finalStatus());
+        var latest = copyConnections(level, provider);
+        if (!replaceRequest(latest, active, finished, ConnectionDeletionService.shouldAbort(level, active))) {
+            if (result.road() != null && !acceptedElsewhere(latest, finished)) {
+                RoadShardStorage.deleteRoad(level, result.road());
+            }
+            return;
+        }
+        provider.setStructureConnections(level, latest);
+        if (PlanningUtils.sameEdge(active, finished)) MapPatchService.publishConnection(level, finished);
+        else MapPatchService.publishConnectionReplacement(level, active, finished);
+        if (!accepted(finished)) return;
+        if (result.road() != null) net.shiroha233.roadweaver.generation.PublishedRoadsideContent.prepare(level, result.road());
+        RoadSnapService.snapAroundConnection(level, finished.from(), finished.to());
+        MapPatchService.publishRoadForConnectionAsync(level, finished);
+        if (result.road() != null) LoadedChunkRoadBackfill.placeLoadedRoad(level, result.road());
+    }
+
+    /** 同一条边可以取消后重试，发布和异常回滚都只能替换本次登记的实例。 */
+    static boolean replaceRequest(List<StructureConnection> latest, StructureConnection active,
+                                  StructureConnection replacement, boolean cancelled) {
+        if (cancelled) return false;
+        for (int i = 0; i < latest.size(); i++) {
+            if (latest.get(i) == active) {
+                latest.set(i, replacement);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean acceptedElsewhere(List<StructureConnection> latest, StructureConnection effective) {
+        return latest.stream().anyMatch(current -> PlanningUtils.sameEdge(current, effective) && accepted(current));
+    }
+
+    private static boolean accepted(StructureConnection connection) {
+        return connection.status() == ConnectionStatus.COMPLETED || connection.status() == ConnectionStatus.PROTECTED_GAP;
     }
 
     @Override
@@ -417,12 +389,6 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
             return;
         }
         AsyncPlanningOps.planRectAsync(level, minBlockX, minBlockZ, maxBlockX, maxBlockZ);
-    }
-
-    private static boolean sameEdge(StructureConnection c, BlockPos a, BlockPos b) {
-        BlockPos af = c.from();
-        BlockPos at = c.to();
-        return (af.equals(a) && at.equals(b)) || (af.equals(b) && at.equals(a));
     }
 
     /** 供诊断：外部注册了几个生命周期监听器。 */

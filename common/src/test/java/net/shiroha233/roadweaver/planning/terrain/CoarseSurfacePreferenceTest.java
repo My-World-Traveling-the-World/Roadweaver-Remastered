@@ -661,8 +661,9 @@ final class CoarseSurfacePreferenceTest {
         var memo = new InitialBandSolveReuse();
         java.util.function.Function<Supplier<List<BlockPos>>, List<BlockPos>> reuse = solve ->
                 InitialBandSolveReuse.wholeDraft(connection.from(), connection.to(), protection, 9, solve,
-                        () -> RawPathSearch.captureDraftProfile(connection), () -> 1,
-                        Integer.class, saved -> saved == 1, () -> true);
+                        () -> RawPathSearch.captureDraftProfile(connection),
+                        new InitialBandSolveReuse.DraftWater<>(() -> 1, Integer.class, saved -> saved == 1),
+                        () -> true);
         // 复核从新的候选上下文开始。第一次的度量与桥隧倾向必须一起交接。
         var first = RouteProfileTendency.evaluate(connection, RouteProfileTendency.Tendency.BALANCED,
                 () -> RawPathSearch.measure(() -> memo.inPass(false, null, terrain, "step4",

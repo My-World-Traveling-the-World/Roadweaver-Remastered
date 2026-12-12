@@ -3,6 +3,9 @@ package net.shiroha233.roadweaver.apiimpl;
 import java.util.ArrayList;
 import java.util.List;
 
+import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.api.RoadWeaverApi;
 import net.shiroha233.roadweaver.api.incoming.PlanningLifecycleApi;
 import net.shiroha233.roadweaver.api.incoming.PlanningLifecycleListener;
@@ -27,6 +30,32 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 这正是本次改造要根治的失效形态。所以这里必须有直接断言。</p>
  */
 class ApiLifecycleAndLoadBridgeTest {
+
+    @Test
+    void cancellationCannotAcceptItsOwnUnpublishedRoad() {
+        var active = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(30), ConnectionStatus.GENERATING);
+        var result = new StructureConnection(active.from(), active.to(), ConnectionStatus.COMPLETED);
+        var latest = new ArrayList<>(List.of(active));
+        assertFalse(ApiBackendImpl.replaceRequest(latest, active, result, true));
+        assertFalse(ApiBackendImpl.acceptedElsewhere(latest, result));
+        var failed = new StructureConnection(active.from(), active.to(), ConnectionStatus.FAILED);
+        assertTrue(ApiBackendImpl.replaceRequest(latest, active, failed, false));
+        assertEquals(List.of(failed), latest);
+    }
+
+    @Test
+    void lateResultPreservesNewRequestAndAcceptedReverseEdge() {
+        var active = new StructureConnection(BlockPos.ZERO, BlockPos.ZERO.east(30), ConnectionStatus.GENERATING);
+        var next = new StructureConnection(active.from(), active.to(), ConnectionStatus.GENERATING);
+        var effective = new StructureConnection(active.from(), active.to().south(1), ConnectionStatus.COMPLETED);
+        var latest = new ArrayList<>(List.of(next));
+        assertFalse(ApiBackendImpl.replaceRequest(latest, active, effective, false));
+        for (var status : List.of(ConnectionStatus.COMPLETED, ConnectionStatus.PROTECTED_GAP)) {
+            latest.set(0, new StructureConnection(effective.to(), effective.from(), status));
+            assertTrue(ApiBackendImpl.acceptedElsewhere(latest, effective));
+            assertFalse(ApiBackendImpl.acceptedElsewhere(latest, active));
+        }
+    }
 
     @AfterEach
     void cleanup() {

@@ -27,6 +27,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 final class HeightDetourGeometryTest {
     @Test
+    void expiredWindowKeepsItsTimeoutReasonWhenNoStatesRemain() {
+        var constraints = new LocalRouteSearch.Constraints((from, to) -> false, true, 0, 48, true, 5, 1);
+        // 前一趟已用光额度，下一趟尚未展开就发现窗口超时，应保留实际触发停止的原因。
+        SearchBudgetPolicy.recordLocalSearchDiag(constraints, 0, 0, System.nanoTime(), 0,
+                SearchBudgetPolicy.Outcome.WALL_TIMEOUT);
+        var diagnostic = SearchBudgetPolicy.consumeLocalSearchDiag();
+        assertTrue(diagnostic.contains("tunnel localDetour no_path budget=exhausted stop=wall_timeout"), diagnostic);
+        assertEquals("diag=none", SearchBudgetPolicy.consumeLocalSearchDiag());
+    }
+
+    @Test
     void aFlatWallDetourAllowedByAcceptanceSurvivesSearchPruning() throws ReflectiveOperationException {
         var original = List.of(new BlockPos(0, 64, 0), new BlockPos(20, 64, 0));
         AccurateGradeRepairPlanner.EdgeObstacle wall = (from, to) -> {

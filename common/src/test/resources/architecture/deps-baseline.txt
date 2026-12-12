@@ -15,7 +15,7 @@ apiimpl -> generation 3
 apiimpl -> map 1
 apiimpl -> pathlogic 2
 apiimpl -> persistence 3
-apiimpl -> planning 2
+apiimpl -> planning 3
 client -> apiimpl 1
 client -> config 26
 client -> core 10

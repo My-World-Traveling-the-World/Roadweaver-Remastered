@@ -35,12 +35,20 @@ final class SavedTerrainAccess implements AutoCloseable {
     final ServerLevel level;
     final TerrainSamplingCache cache = new TerrainSamplingCache();
     final AccurateHeightSampler sampler;
+    private final boolean dimensionCache;
 
     SavedTerrainAccess(RealTerrain terrain) throws ReflectiveOperationException {
         this(terrain, SavedTerrainExport.BuildRange.DEFAULT);
     }
 
     SavedTerrainAccess(RealTerrain terrain, SavedTerrainExport.BuildRange range) throws ReflectiveOperationException {
+        this(terrain, range, false);
+    }
+
+    /** 冻结旧仓以维度为键且端点锁全局共享，限在独立回放进程内使用。 */
+    SavedTerrainAccess(RealTerrain terrain, SavedTerrainExport.BuildRange range, boolean dimensionCache)
+            throws ReflectiveOperationException {
+        this.dimensionCache = dimensionCache;
         this.terrain = terrain;
         var replay = allocate(ReplayLevel.class);
         replay.terrain = terrain;
@@ -63,8 +71,10 @@ final class SavedTerrainAccess implements AutoCloseable {
         stateConstructor.setAccessible(true);
         var statesField = StructureFileStorage.class.getDeclaredField("STATE_CACHE");
         statesField.setAccessible(true);
-        @SuppressWarnings("unchecked") var states = (Map<ServerLevel, Object>) statesField.get(null);
-        synchronized (StructureFileStorage.class) { states.put(level, stateConstructor.newInstance()); }
+        @SuppressWarnings("unchecked") var states = (Map<Object, Object>) statesField.get(null);
+        synchronized (StructureFileStorage.class) {
+            states.put(dimensionCache ? level.dimension() : level, stateConstructor.newInstance());
+        }
         var constructor = AccurateHeightSampler.class.getDeclaredConstructor(ServerLevel.class, AccurateHeightBackend.class);
         constructor.setAccessible(true);
         sampler = constructor.newInstance(level, new AccurateHeightBackend() {
@@ -132,8 +142,14 @@ final class SavedTerrainAccess implements AutoCloseable {
     }
 
     @Override public void close() {
-        UnknownEndpointHeightRegistry.clear(level);
-        StructureFileStorage.clearForLevel(level);
+        if (dimensionCache) {
+            UnknownEndpointHeightRegistry.clearAll();
+            StructureFileStorage.resetSnapshotCache();
+        } else {
+            UnknownEndpointHeightRegistry.clear(level);
+            StructureFileStorage.clearForLevel(level);
+        }
+        sampler.clear();
         cache.clear();
     }
 

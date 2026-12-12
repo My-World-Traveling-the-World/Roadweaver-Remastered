@@ -7,17 +7,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * 0.9.011：过水三档价目 + 陆路闸门参数的回归。
- *
- * <p>钉住两件一旦漂移「玩家能看出来、但质量指标完全不报警」的东西：</p>
- * <ol>
- *   <li><b>6 / 20 / ∞ 三档断崖</b>：涵洞 → 窄水小桥 → 宽水重罚。断崖位置错了，
- *       表现就是「小溪也被绕开」或「大河随便过」。</li>
- *   <li><b>闸门关闭即完整回退</b>：{@code narrowMaxWidth = 0} 时必须回到 0.9.010
- *       的两档语义，否则回退开关是假的。</li>
- * </ol>
- */
+/** 核对过水计价边界、临河配置快照和陆路绕行上限。 */
 final class WaterCrossingGateTest {
 
     private static final double CULVERT_PER = 2.0D;
@@ -28,10 +18,23 @@ final class WaterCrossingGateTest {
     private static final int NARROW_MAX_WIDTH = 20;
     private static final double NARROW_PER = 20.0D;
 
+    private static final WaterCostModel.LocalCosts COSTS = costs(NARROW_MAX_WIDTH);
+
+    private static WaterCostModel.LocalCosts costs(int narrowWidth) {
+        return new WaterCostModel.LocalCosts(WIDE_BASE, WIDE_PER, CULVERT_PER, CULVERT_MAX_STATIONS,
+                CULVERT_MAX_DEPTH, narrowWidth, NARROW_PER, 0.0D, 0);
+    }
+
     private static double cost(int run, int depth) {
-        return WaterCostModel.waterCrossingCost(run, depth, WIDE_BASE, WIDE_PER,
-                CULVERT_PER, CULVERT_MAX_STATIONS, CULVERT_MAX_DEPTH,
-                NARROW_MAX_WIDTH, NARROW_PER);
+        return COSTS.crossingCost(run, depth, 1);
+    }
+
+    @Test
+    void coarseStepsPriceCulvertsByStationsAndNarrowWaterByBlocks() {
+        assertEquals(12.0D, COSTS.crossingCost(6, 2, 4), "六站浅水仍按涵洞计价");
+        assertEquals(100.0D, COSTS.crossingCost(5, 3, 4), "五站深水正好二十格");
+        assertEquals(980.0D, COSTS.crossingIncrement(6, 3, 4), "第六站转宽水价，扣除前五站费用");
+        assertEquals(80.0D, COSTS.crossingIncrement(7, 3, 4), "跨入宽水后只增加一站费用");
     }
 
     @Test
@@ -45,7 +48,6 @@ final class WaterCrossingGateTest {
     void narrowWaterUsesSmallBridgePriceInsteadOfWidePrice() {
         // 10 格宽、水深 1：越过涵洞档但仍在窄水档 ⇒ 10 × 20 = 200
         assertEquals(200.0D, cost(10, 1), 1e-9);
-        // 老口径（无窄水档）会是 600 + 80×10 = 1400，差 7 倍 —— 「小溪直接过」就靠这个
         assertTrue(cost(10, 1) < WIDE_BASE + WIDE_PER * 10);
         // 窄水档上界
         assertEquals(400.0D, cost(20, 1), 1e-9);
@@ -67,11 +69,7 @@ final class WaterCrossingGateTest {
 
     @Test
     void disablingNarrowTierRestoresTwoTierBehaviour() {
-        // narrowMaxWidth = 0 ⇒ 无窄水档，语义等同 0.9.010
-        assertEquals(WIDE_BASE + WIDE_PER * 10,
-                WaterCostModel.waterCrossingCost(10, 1, WIDE_BASE, WIDE_PER,
-                        CULVERT_PER, CULVERT_MAX_STATIONS, CULVERT_MAX_DEPTH, 0, NARROW_PER),
-                1e-9);
+        assertEquals(WIDE_BASE + WIDE_PER * 10, costs(0).crossingCost(10, 1, 1), 1e-9);
     }
 
     @Test
@@ -143,14 +141,7 @@ final class WaterCrossingGateTest {
         }
     }
 
-    /**
-     * 闸门上限必须取「直连 × factor」与「原走廊 × 1.05」的较松者。
-     *
-     * <p>第二支是复核时发现的真 bug：{@code findLocalRoute} 是<b>局部修复</b>，
-     * 原走廊本身可能就是一条 3 倍于直连距离的之字路。只看直连的话，一条
-     * 300 长、完全合格的陆路修复会被判成「绕太远」而放开水面 —— 桥又冒出来，
-     * 整个改动等于白做。</p>
-     */
+    /** 原走廊已包含折返时，陆路比选至少保留原长度及百分之五余量。 */
     @Test
     void landDetourCapUsesTheLooserOfDirectAndExistingCorridor() {
         // 直走廊：直连 100、原路 100、1.6 倍 ⇒ 160

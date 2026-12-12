@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.EdgeObstacle;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.Node;
 import net.shiroha233.roadweaver.planning.terrain.AccurateGradeRepairPlanner.StateKey;
+import net.shiroha233.roadweaver.planning.terrain.SearchBudgetPolicy.Outcome;
 
 import static net.shiroha233.roadweaver.planning.terrain.Bounds.horizontalDistanceSquared;
 import net.minecraft.core.BlockPos;
@@ -128,9 +129,8 @@ final class LocalRouteSearch {
         SearchBudgetPolicy.LAST_LOCAL_SEARCH_DIAG.remove();
         if (System.nanoTime() >= budget.deadline) {
             AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
-            SearchBudgetPolicy.recordLocalSearchDiag(0, Math.max(0, budget.stateLimit - budget.expanded),
-                    constraints.allowTunnel(), constraints.localStructureDetour(), budget.deadline - budget.duration,
-                    false, true, 0, "wall_timeout");
+            SearchBudgetPolicy.recordLocalSearchDiag(constraints, 0, Math.max(0, budget.stateLimit - budget.expanded),
+                    budget.deadline - budget.duration, 0, Outcome.WALL_TIMEOUT);
             return null;
         }
         var search = new Search(original, sampler, config, window, constraints, wetBlocked, accept, budget);
@@ -147,7 +147,8 @@ final class LocalRouteSearch {
         private final SearchBudget budget;
         private final int step, structureClearance, tunnelFloorY, roadWidth, profilePerTwo, radius;
         private final EdgeObstacle obstacle;
-        private final boolean allowTunnel, localStructureDetour, pinnedEndpoints, surfaceProfilePending;
+        private final Constraints constraints;
+        private final boolean allowTunnel, pinnedEndpoints, surfaceProfilePending;
         private final BlockPos conflictCenter, start, goal;
         private final Bounds bounds;
         private int expandedStateLimit, startX, startZ, goalX, goalZ, startGridX, startGridZ, startY, goalY;
@@ -178,7 +179,7 @@ final class LocalRouteSearch {
             allowTunnel = constraints.allowTunnel();
             structureClearance = constraints.structureClearance();
             tunnelFloorY = constraints.tunnelFloorY();
-            localStructureDetour = constraints.localStructureDetour();
+            this.constraints = constraints;
             roadWidth = constraints.roadWidth();
             profilePerTwo = constraints.profilePerTwo();
             surfaceProfilePending = constraints.surfaceProfilePending() && !allowTunnel
@@ -198,6 +199,7 @@ final class LocalRouteSearch {
         private boolean prepareTerrain() {
             var requests = bounds.positionsForRoute(step, conflictCenter, radius, start, goal, pinnedEndpoints);
             if (requests.isEmpty()) return false;
+            boolean localStructureDetour = constraints.localStructureDetour();
             expandedStateLimit = SearchBudgetPolicy.expandedStateLimit(requests.size(), allowTunnel, step, localStructureDetour);
             expandedStateLimit = budget.remainingStates(expandedStateLimit);
             searchStartedAt = System.nanoTime();
@@ -305,8 +307,7 @@ final class LocalRouteSearch {
             boolean budgetExhausted = frontiers.hasWork();
             frontiers.finish(budgetExhausted ? "budget_exhausted" : "queue_empty", expanded);
             AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(budgetExhausted);
-            SearchBudgetPolicy.recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
-                    localStructureDetour, searchStartedAt, false, budgetExhausted, prunedByLength);
+            recordOutcome(budgetExhausted ? Outcome.BUDGET_EXHAUSTED : Outcome.NO_PATH);
             SearchBudgetPolicy.recordLengthCapDiag(lengthBound, chord, originalLength, -1.0D,
                     prunedByLength, expanded, false);
             if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=no_path",
@@ -337,8 +338,7 @@ final class LocalRouteSearch {
                     candidateLimitReached = true;
                     frontiers.finish("candidate_limit", expanded);
                     AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(true);
-                    SearchBudgetPolicy.recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel, localStructureDetour,
-                            searchStartedAt, false, true, prunedByLength, "candidate_limit");
+                    recordOutcome(Outcome.CANDIDATE_LIMIT);
                     if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=candidate_limit",
                             roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded, foldChecks.triggers, footprintDeferred, roadWidth / 2.0D);
                     return null;
@@ -346,14 +346,18 @@ final class LocalRouteSearch {
             }
             AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
             frontiers.finish("found", expanded);
-            SearchBudgetPolicy.recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
-                    localStructureDetour, searchStartedAt, true, false, prunedByLength);
+            recordOutcome(Outcome.FOUND);
             // 同时记录本轮长度上限、实际路长与直连距离。
             SearchBudgetPolicy.recordLengthCapDiag(lengthBound, chord, originalLength,
                     AccurateGradeRepairPlanner.routeLength(route), prunedByLength, expanded, true);
             if (roadWidth > 0) AccurateGradeRepairPlanner.LOGGER.info("【局部选线完整路幅预筛】 [ROAD-LOCAL-FOOTPRINT] width={} rejected={} gradeRejected={} perTwo={} expanded={} triggered={} deferred={} hintExcess={} result=found",
                     roadWidth, footprintPruned, gradePruned, profilePerTwo, expanded, foldChecks.triggers, footprintDeferred, roadWidth / 2.0D);
             return route;
+        }
+
+        private void recordOutcome(Outcome outcome) {
+            SearchBudgetPolicy.recordLocalSearchDiag(constraints, expanded, expandedStateLimit,
+                    searchStartedAt, prunedByLength, outcome);
         }
 
         private void expand(Node current) {
@@ -364,8 +368,7 @@ final class LocalRouteSearch {
                 net.shiroha233.roadweaver.runtime.ThreadPoolManager.throttleSearch();
                 // 定期响应任务中断，保留中断位并向上层传播取消。
                 if (Thread.currentThread().isInterrupted()) {
-                    SearchBudgetPolicy.recordLocalSearchDiag(expanded, expandedStateLimit, allowTunnel,
-                            localStructureDetour, searchStartedAt, false, false, prunedByLength);
+                    recordOutcome(Outcome.NO_PATH);
                     throw new java.util.concurrent.CancellationException(
                             "interrupted during local grade repair search");
                 }

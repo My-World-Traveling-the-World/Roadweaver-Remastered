@@ -112,7 +112,7 @@ class LocalSurfaceProfilePrefilterTest {
         assertTrue(RoadPathCalculator.hasBuildableConstructionHeight(road, access.level, access.cache));
         var profile = java.util.stream.IntStream.range(0, road.targetY().size())
                 .mapToObj(i -> road.roadSegmentList().get(i).middlePos().atY(road.targetY().get(i))).toList();
-        assertTrue(SavedRouteProfileReplay.maxWindowGrade(profile) <= 1.0 / 7.0 + 1e-9);
+        assertTrue(ProfileReplayMetrics.maxWindowGrade(profile) <= 1.0 / 7.0 + 1e-9);
     }
 
     private static void restoreProperty(String name, String previous) {

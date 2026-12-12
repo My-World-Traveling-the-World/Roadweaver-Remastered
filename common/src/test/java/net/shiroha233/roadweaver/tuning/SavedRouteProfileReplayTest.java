@@ -301,7 +301,7 @@ class SavedRouteProfileReplayTest {
         try {
             var original = List.of(new BlockPos(8, 64, 16), new BlockPos(28, 66, 16),
                     new BlockPos(29, 67, 16));
-            assertEquals(1.6 / 7.0, SavedRouteProfileReplay.maxWindowGrade(original), 1e-9,
+            assertEquals(1.6 / 7.0, ProfileReplayMetrics.maxWindowGrade(original), 1e-9,
                     "二十格长边接一格短边时，反向七格窗口跨越两段插值");
 
             // 全路幅使用同一份旱地列高，保证实际求高能取得新增施工站的地形。
@@ -344,9 +344,9 @@ class SavedRouteProfileReplayTest {
             }
             assertTrue(profile.stream().anyMatch(point -> point.getY() != terrainHeight.applyAsInt(point.getX())),
                     "坏窗口须经过真实修高，原始插值地形不能直接成为最终剖面");
-            assertTrue(SavedRouteProfileReplay.maxWindowGrade(profile) <= 1.0 / 7.0 + 1e-9,
+            assertTrue(ProfileReplayMetrics.maxWindowGrade(profile) <= 1.0 / 7.0 + 1e-9,
                     "从最终NBT重建的剖面必须满足任意七格窗口，实际 "
-                            + SavedRouteProfileReplay.maxWindowGrade(profile));
+                            + ProfileReplayMetrics.maxWindowGrade(profile));
         } finally {
             if (previousCap == null) System.clearProperty(RoadConstants.GRADE_CAP_PROPERTY);
             else System.setProperty(RoadConstants.GRADE_CAP_PROPERTY, previousCap);
@@ -358,8 +358,8 @@ class SavedRouteProfileReplayTest {
     @Test
     void endpointCompletionRetainsTheOriginalNearGoalPointAndInputs() {
         var original = List.of(new BlockPos(8, 74, 8), new BlockPos(60, 78, 56));
-        var endpoints = new SavedRouteProfileReplay.Endpoints(new BlockPos(8, 75, 8), new BlockPos(56, 78, 56));
-        var bound = SavedRouteProfileReplay.bindEndpoints(original, endpoints);
+        var endpoints = new ProfileReplayMetrics.Endpoints(new BlockPos(8, 75, 8), new BlockPos(56, 78, 56));
+        var bound = ProfileReplayMetrics.bindEndpoints(original, endpoints);
         assertEquals(List.of(endpoints.start(), original.getLast(), endpoints.end()), bound);
         assertEquals(74, original.getFirst().getY(), "补接不能覆盖原始搜索数据");
     }
@@ -375,7 +375,7 @@ class SavedRouteProfileReplayTest {
         assertEquals(0.1, RouteQualityMetrics.of(source, (x, z) -> false).maxGrade, 1e-9);
         assertEquals(1.0, RouteQualityMetrics.of(profile, (x, z) -> false).maxGrade, 1e-9);
         double window = GradeCap.riseStations(GradeCap.current()) * GradeCap.stationSpacing(GradeCap.current());
-        assertEquals(1.0 / window, SavedRouteProfileReplay.maxWindowGrade(profile), 1e-9);
+        assertEquals(1.0 / window, ProfileReplayMetrics.maxWindowGrade(profile), 1e-9);
     }
 
     @Test

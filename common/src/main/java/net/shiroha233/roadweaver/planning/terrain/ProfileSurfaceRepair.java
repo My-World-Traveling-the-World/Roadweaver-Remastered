@@ -20,22 +20,39 @@ import org.slf4j.LoggerFactory;
 public final class ProfileSurfaceRepair {
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/ProfileSurfaceRepair");
 
-    private ProfileSurfaceRepair() {}
+    private final int width;
+    private final ServerLevel level;
+    private final StructureConnection connection;
+    private final TerrainSamplingCache cache;
+    private final PathfindingCostConfig config;
+
+    /** 同一路线的冲突窗口沿用本轮路宽、采样缓存和寻路配置。 */
+    public ProfileSurfaceRepair(int width, ServerLevel level, StructureConnection connection,
+            TerrainSamplingCache cache, PathfindingCostConfig config) {
+        this.width = width;
+        this.level = level;
+        this.connection = connection;
+        this.cache = cache;
+        this.config = config;
+    }
 
     record Window(int center, int radius, int exclusion) {}
 
-    /** 纵断面失败后只精查一个接坡或避让窗口，以便重用旧路其余部分。 */
+    /** 保留按次传入整条路线环境的公开入口。 */
     public static boolean trySurface(List<BlockPos> path, int station, ProfileConflict conflict, int width,
             ServerLevel level, StructureConnection connection, TerrainSamplingCache cache,
             PathfindingCostConfig config, Predicate<List<BlockPos>> accept) {
+        return new ProfileSurfaceRepair(width, level, connection, cache, config).trySurface(path, station, conflict, accept);
+    }
+
+    /** 优先处理锁高端点，随后在冲突附近依次比较普通和高山窗口。 */
+    public boolean trySurface(List<BlockPos> path, int station, ProfileConflict conflict, Predicate<List<BlockPos>> accept) {
         int limit = SnapshotOrchestrator.clampCircleProbeRadius(AccurateGradeRepairPlanner.heightAnomalyDetourMaxBlocks());
         int perTwo = CoarseHeightAwarePlanner.ordinaryGradePerTwo();
         var approach = pinnedApproach(path, conflict, limit);
-        if (approach != null && tryPinnedApproach(path, conflict, approach, width, level, connection, cache, config, accept)) {
-            return true;
-        }
-        return tryGradeModes(path, station, conflict, limit, perTwo, grade -> tryWindows(path, station, conflict, width,
-                level, connection, cache, config, limit, grade, perTwo == 1 && grade == 2, accept));
+        if (approach != null && tryPinnedApproach(path, conflict, approach, accept)) return true;
+        return tryGradeModes(path, station, conflict, limit, perTwo,
+                grade -> tryWindows(path, station, conflict, limit, grade, perTwo == 1 && grade == 2, accept));
     }
 
     /** 所有普通窗口都比较完才增加一轮高山整格候选，实际交付仍由同一个正式验收回调决定。 */
@@ -64,9 +81,8 @@ public final class ProfileSurfaceRepair {
         return (long) maxY - minY;
     }
 
-    private static boolean tryWindows(List<BlockPos> path, int station, ProfileConflict conflict, int width,
-            ServerLevel level, StructureConnection connection, TerrainSamplingCache cache,
-            PathfindingCostConfig config, int limit, int perTwo, boolean wholeBlock,
+    private boolean tryWindows(List<BlockPos> path, int station, ProfileConflict conflict,
+            int limit, int perTwo, boolean wholeBlock,
             Predicate<List<BlockPos>> accept) {
         int step = config.localRepairGridStep();
         var repairConfig = config.withPathGridStep(step);
@@ -84,60 +100,100 @@ public final class ProfileSurfaceRepair {
             int from = circleContextBoundary(path, window.center(), center, inside, -1);
             int to = circleContextBoundary(path, window.center(), center, inside, 1);
             if (to <= from + 1) continue;
-            var original = path.subList(from, to + 1);
+            var slice = new Slice(path, from, to);
+            var original = slice.original();
             AccurateGradeRepairPlanner.awaitLocalStructureCircle(level, connection, center, radius + (width + 1) / 2);
-            // 地表候选被拒后在同一窗口比较洞内/混合走法，不能把“地表没有路”当作整个局部无解。
+            var exclude = from < station && station < to ? awayFromColumn(path.get(station), window.exclusion())
+                    : AccurateGradeRepairPlanner.EdgeObstacle.NONE;
+            var searchWindow = new LocalRouteSearch.Window(radius, step, null, center);
+            // 地表候选被拒后在同一窗口继续比较洞内和混合走法。
             for (boolean tunnel : new boolean[]{false, true}) {
                 List<BlockPos> replacement;
-                var verdict = new String[]{"no_candidate"};
-                var attempts = new int[]{0};
-                var exclude = from < station && station < to ? awayFromColumn(path.get(station), window.exclusion())
-                        : AccurateGradeRepairPlanner.EdgeObstacle.NONE;
-                // 父链只有新窗口，外侧路腿必须随本次正式剖面重新交接；草稿仍可调坡，所以只辅助比选。
+                var check = new CandidateCheck(slice, wholeBlock, accept);
+                String mode = tunnel ? "tunnel" : "surface";
+                // 窗外路段还能调坡，只参与代价比较。拼回整路后再按正式剖面检查净空。
                 var exterior = new ExteriorRouteContext(path, from, to, width, tunnel, exclude);
                 try (var scope = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
-                    replacement = LocalRouteSearch.findLocalRoute(original, sampler, repairConfig,
-                            new LocalRouteSearch.Window(radius, step, null, center),
-                            new LocalRouteSearch.Constraints(exterior, tunnel, net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius(), tunnel ? Math.max(level.getMinBuildHeight(), Math.min(original.getFirst().getY(),
-                                    original.getLast().getY()) - CoarseHeightAwarePlanner.foldClearance()) : Integer.MIN_VALUE, false, width, perTwo, !tunnel),
-                            candidateRoute -> scope.testInParent(() -> {
-                                attempts[0]++;
-                                verdict[0] = "length_rejected";
-                                if (candidateLengthAllowed(original, candidateRoute)) {
-                                    var candidate = new ArrayList<BlockPos>(path.size() - original.size() + candidateRoute.size());
-                                    candidate.addAll(path.subList(0, from));
-                                    candidate.addAll(candidateRoute);
-                                    candidate.addAll(path.subList(to + 1, path.size()));
-                                    verdict[0] = "corridor_rejected";
-                                    if (RawPathSearch.keepAllowedReplacement(config, path, candidate) == candidate) {
-                                        verdict[0] = "profile_or_geometry_rejected";
-                                        if (net.shiroha233.roadweaver.pathlogic.core.ProfileCandidateScope
-                                                .testLocalCandidate(candidate, wholeBlock, accept)) {
-                                            verdict[0] = "accepted";
-                                            return true;
-                                        }
-                                    }
-                                }
+                    var constraints = constraints(original, exterior, tunnel, perTwo);
+                    // 整路复核沿用外层保护范围，避免局部追加的路宽影响窗口以外的桥隧。
+                    replacement = LocalRouteSearch.findLocalRoute(original, sampler, repairConfig, searchWindow,
+                            constraints, route -> scope.testInParent(() -> {
+                                if (check.test(route)) return true;
                                 LOGGER.info("【纵断面局部候选淘汰原因】 [ROAD-PROFILE-CANDIDATE] mode={} grade={} perTwo={} center={} candidate={} reason={} stations={}",
-                                        tunnel ? "tunnel" : "surface", grade, perTwo, center, attempts[0], verdict[0], candidateRoute.size());
+                                        mode, grade, perTwo, center, check.attempts, check.verdict, route.size());
                                 return false;
                             }));
                 } finally {
                     LOGGER.info("【局部搜索已比较窗口外草稿路腿】 [ROAD-PROFILE-EXTERIOR] mode={} grade={} window={}..{} exteriorEdges={} queries={} penalized={} peakCost={} treatment=soft_cost",
-                            tunnel ? "tunnel" : "surface", grade, from, to, exterior.edgeCount(),
+                            mode, grade, from, to, exterior.edgeCount(),
                             exterior.queries(), exterior.penalized(), exterior.peakCost());
                 }
                 String searchDiag = SearchBudgetPolicy.consumeLocalSearchDiag();
                 if (replacement != null) {
                     LOGGER.info("【纵断面局部绕行接受】 [ROAD-PROFILE-SEARCH] mode={} grade={} perTwo={} center={} radius={} window={}..{} candidates={} {}",
-                            tunnel ? "tunnel" : "surface", grade, perTwo, center, radius, from, to, attempts[0], searchDiag);
+                            mode, grade, perTwo, center, radius, from, to, check.attempts, searchDiag);
                     return true;
                 }
                 LOGGER.info("【纵断面局部绕行未接受】 [ROAD-PROFILE-SEARCH] mode={} grade={} perTwo={} center={} radius={} step={} window={}..{} reason={} candidates={} {}",
-                        tunnel ? "tunnel" : "surface", grade, perTwo, center, radius, step, from, to, verdict[0], attempts[0], searchDiag);
+                        mode, grade, perTwo, center, radius, step, from, to, check.verdict, check.attempts, searchDiag);
             }
         }
         return false;
+    }
+
+    private LocalRouteSearch.Constraints constraints(List<BlockPos> original, ExteriorRouteContext exterior,
+            boolean tunnel, int perTwo) {
+        int clearance = net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius();
+        int floor = Integer.MIN_VALUE;
+        if (tunnel) {
+            int lowerEnd = Math.min(original.getFirst().getY(), original.getLast().getY());
+            floor = Math.max(level.getMinBuildHeight(), lowerEnd - CoarseHeightAwarePlanner.foldClearance());
+        }
+        return new LocalRouteSearch.Constraints(exterior, tunnel, clearance, floor, false, width, perTwo, !tunnel);
+    }
+
+    /** 拼接区间包含两端，替换时保留区间外的每一个原站。 */
+    private record Slice(List<BlockPos> path, int from, int to) {
+        List<BlockPos> original() {
+            return path.subList(from, to + 1);
+        }
+
+        List<BlockPos> replace(List<BlockPos> replacement) {
+            var candidate = new ArrayList<BlockPos>(path.size() - (to - from + 1) + replacement.size());
+            candidate.addAll(path.subList(0, from));
+            candidate.addAll(replacement);
+            candidate.addAll(path.subList(to + 1, path.size()));
+            return candidate;
+        }
+    }
+
+    /** 每种走法独立累计本窗口的尝试次数和最后一次拒绝原因。 */
+    private final class CandidateCheck {
+        private final Slice slice;
+        private final boolean wholeBlock;
+        private final Predicate<List<BlockPos>> accept;
+        private int attempts;
+        private String verdict = "no_candidate";
+
+        CandidateCheck(Slice slice, boolean wholeBlock, Predicate<List<BlockPos>> accept) {
+            this.slice = slice;
+            this.wholeBlock = wholeBlock;
+            this.accept = accept;
+        }
+
+        boolean test(List<BlockPos> route) {
+            attempts++;
+            verdict = "length_rejected";
+            if (!candidateLengthAllowed(slice.original(), route)) return false;
+            var candidate = slice.replace(route);
+            verdict = "corridor_rejected";
+            if (RawPathSearch.keepAllowedReplacement(config, slice.path(), candidate) != candidate) return false;
+            verdict = "profile_or_geometry_rejected";
+            if (!net.shiroha233.roadweaver.pathlogic.core.ProfileCandidateScope
+                    .testLocalCandidate(candidate, wholeBlock, accept)) return false;
+            verdict = "accepted";
+            return true;
+        }
     }
 
     record PinnedApproach(int from, int to, BlockPos center, int radius) {}
@@ -172,9 +228,8 @@ public final class ProfileSurfaceRepair {
         return new PinnedApproach(Math.min(endpoint, join), Math.max(endpoint, join), new BlockPos(x, b.getY(), z), radius);
     }
 
-    private static boolean tryPinnedApproach(List<BlockPos> path, ProfileConflict conflict, PinnedApproach window, int width,
-            ServerLevel level, StructureConnection connection, TerrainSamplingCache cache,
-            PathfindingCostConfig config, Predicate<List<BlockPos>> accept) {
+    private boolean tryPinnedApproach(List<BlockPos> path, ProfileConflict conflict, PinnedApproach window,
+            Predicate<List<BlockPos>> accept) {
         var sampler = cache.getAccurateSampler(level);
         var rawStart = path.get(window.from());
         var rawEnd = path.get(window.to());
@@ -205,7 +260,7 @@ public final class ProfileSurfaceRepair {
             replacement = CoarseHeightAwarePlanner.findPinnedApproach(level, start, end, terrain,
                     approachConfig, maxLength, deficit / grade,
                     // 局部硬保护的额外路幅不能影响回调重算整条路的桥隧。
-                    next -> scope.testInParent(() -> acceptPinnedApproach(path, window, next, config, accept, maxLength)));
+                    next -> scope.testInParent(() -> acceptPinnedApproach(path, window, next, accept, maxLength)));
         } finally {
             terrain.dispose();
         }
@@ -215,13 +270,10 @@ public final class ProfileSurfaceRepair {
         return true;
     }
 
-    private static boolean acceptPinnedApproach(List<BlockPos> path, PinnedApproach window,
-            List<BlockPos> replacement, PathfindingCostConfig config, Predicate<List<BlockPos>> accept, double maxLength) {
+    private boolean acceptPinnedApproach(List<BlockPos> path, PinnedApproach window,
+            List<BlockPos> replacement, Predicate<List<BlockPos>> accept, double maxLength) {
         if (touchesExterior(path, window, replacement)) return rejectPinnedApproach(window, maxLength, "overlap");
-        var candidate = new ArrayList<BlockPos>(path.size() - (window.to() - window.from() + 1) + replacement.size());
-        candidate.addAll(path.subList(0, window.from()));
-        candidate.addAll(replacement);
-        candidate.addAll(path.subList(window.to() + 1, path.size()));
+        var candidate = new Slice(path, window.from(), window.to()).replace(replacement);
         // 新草稿仍由正式纵断面和施工检查验收，局部估算不能替代保护列、覆土和路幅检查。
         if (RawPathSearch.keepAllowedReplacement(config, path, candidate) != candidate) {
             return rejectPinnedApproach(window, maxLength, "corridor");

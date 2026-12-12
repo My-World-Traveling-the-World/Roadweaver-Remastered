@@ -1,4 +1,4 @@
-/* 文件职责：搜索预算与长度闸门 —— 只回答「还能不能继续搜」「这条路绕得太远没有」。 */
+/* 文件职责：计算局部搜索的状态、时间与绕行长度预算，记录本趟停止原因。 */
 package net.shiroha233.roadweaver.planning.terrain;
 
 import net.minecraft.core.BlockPos;
@@ -35,7 +35,7 @@ final class SearchBudgetPolicy {
         return String.format(java.util.Locale.ROOT, "%.1f", value);
     }
 
-    /** 局部搜索诊断（纯观测）。最后一次局部 A* 的展开数/预算/耗时。 */
+    /** 每个线程只保留最近一次局部搜索的诊断，调用方取走后清空。 */
     static final ThreadLocal<String> LAST_LOCAL_SEARCH_DIAG = new ThreadLocal<>();
 
     /** 局部结构绕行最多向冲突点下方搜索24格，并受世界最低高度约束。 */
@@ -47,26 +47,30 @@ final class SearchBudgetPolicy {
         return Math.max(worldFloor, localFloor);
     }
 
-    static void recordLocalSearchDiag(int expanded, int limit, boolean tunnel,
-                                               boolean localDetour, long startedAt,
-                                               boolean found, boolean budgetExhausted,
-                                               int prunedByLength) {
-        recordLocalSearchDiag(expanded, limit, tunnel, localDetour, startedAt, found, budgetExhausted, prunedByLength, null);
+    /** 窗口已超时或候选已用尽时，明确的停止原因优先于状态计数。 */
+    enum Outcome {
+        FOUND, NO_PATH, BUDGET_EXHAUSTED, WALL_TIMEOUT, CANDIDATE_LIMIT;
+
+        String stopReason(int expanded, int limit) {
+            return switch (this) {
+                case FOUND -> "found";
+                case WALL_TIMEOUT -> "wall_timeout";
+                case CANDIDATE_LIMIT -> "candidate_limit";
+                case NO_PATH -> expanded >= limit ? "state_limit" : "no_path";
+                case BUDGET_EXHAUSTED -> expanded >= limit ? "state_limit" : "wall_timeout";
+            };
+        }
     }
 
-    static void recordLocalSearchDiag(int expanded, int limit, boolean tunnel, boolean localDetour, long startedAt,
-            boolean found, boolean budgetExhausted, int prunedByLength, String forcedStop) {
-        String stop = "no_path";
-        if (found) stop = "found";
-        else if (expanded >= limit) stop = "state_limit";
-        else if (budgetExhausted) stop = "wall_timeout";
-        if (forcedStop != null) stop = forcedStop;
+    static void recordLocalSearchDiag(LocalRouteSearch.Constraints constraints, int expanded, int limit,
+            long startedAt, int prunedByLength, Outcome outcome) {
+        boolean budgetExhausted = outcome != Outcome.FOUND && outcome != Outcome.NO_PATH;
         LAST_LOCAL_SEARCH_DIAG.set("expanded=" + expanded + " limit=" + limit
-                + (tunnel ? " tunnel" : " surface")
-                + (localDetour ? " localDetour" : "")
-                + (found ? " found" : " no_path")
+                + (constraints.allowTunnel() ? " tunnel" : " surface")
+                + (constraints.localStructureDetour() ? " localDetour" : "")
+                + (outcome == Outcome.FOUND ? " found" : " no_path")
                 + (budgetExhausted ? " budget=exhausted" : "")
-                + " stop=" + stop
+                + " stop=" + outcome.stopReason(expanded, limit)
                 + " prune=length " + prunedByLength
                 + " wallMs=" + (System.nanoTime() - startedAt) / 1_000_000L);
     }
@@ -140,14 +144,11 @@ final class SearchBudgetPolicy {
     }
 
     static int expandedStateLimit(int sampledColumns, boolean allowTunnel, int horizontalStep,
-                                          boolean localStructureDetour) {
-        // 窗口状态上限可配置，默认90000，允许按机器性能调整局部修复预算。
-
+                                  boolean localStructureDetour) {
         int base = repairWindowStateLimit();
         if (!allowTunnel) return base;
         if (localStructureDetour) {
-            // 局部结构绕行是"建筑挡路"的局部修补，不该用全局隧道搜索
-            // 的 24 万放大预算。真机三次 tunnel 尝试 20~29s 全部 no_path。
+            // 建筑绕行只修补局部冲突，逐格搜索使用独立上限。
             return horizontalStep == 1 ? Math.min(AccurateGradeRepairPlanner.MAX_EXACT_BUILDING_EXPANDED_STATES, base) : base;
         }
         int verticalStep = Math.max(1, Math.min(2, horizontalStep));
@@ -167,13 +168,7 @@ final class SearchBudgetPolicy {
         }
     }
 
-    /**
-     * 单个局部修坡窗口的墙钟预算（纳秒）。
-     *
-     * <p>与 {@link #repairWindowStateLimit()} 完全同构：每次搜索读一次配置，读不到就
-     * 退回 {@link #DEFAULT_LOCAL_SEARCH_BUDGET_NANOS}。刻意不做成静态缓存 ——
-     * 配置热改（界面/配置文件）要在下一次窗口生效，且单次读开销远低于一次 A* 展开。</p>
-     */
+    /** 每个局部窗口开启时读取一次墙钟预算，窗口内两趟搜索共用同一截止时间。 */
     static long repairWindowBudgetNanos() {
         try {
             return Math.max(1_000L, Math.min(600_000L,

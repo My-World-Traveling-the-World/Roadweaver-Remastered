@@ -440,8 +440,7 @@ public final class Road {
                 ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, false, pavementMode, profileTemplate)),
                 (candidate, conflict, accept) -> EndpointProfileOps.tryVillageApproaches(this, automatic, candidate, width,
                         FinalRoadWaterValidator.probe(level, cache, streams), cache.getAccurateSampler(level), conflict, accept),
-                (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, width, level,
-                        connection, cache, genConfig.pathfinding(), accept),
+                new ProfileSurfaceRepair(width, level, connection, cache, genConfig.pathfinding())::trySurface,
                 allowsSteepApproach(level)
                         ? ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, true, pavementMode, profileTemplate)) : null,
                 ProfileFailureFiles.footprintSink(this, width, profileTemplate.roadType(),
@@ -529,8 +528,7 @@ public final class Road {
         final RoadData prepared = normalized;
         var repaired = RoadProfileRecovery.repairFinalFootprint(prepared,
                 ProfileCandidateScope.recoverable(candidate -> solveInitialProfile(candidate, level, cache, terrain, streams, steep, pavementMode, prepared)),
-                (line, station, conflict, accept) -> ProfileSurfaceRepair.trySurface(line, station, conflict, prepared.width(),
-                        level, connection, cache, genConfig.pathfinding(), accept),
+                new ProfileSurfaceRepair(prepared.width(), level, connection, cache, genConfig.pathfinding())::trySurface,
                 ProfileFailureFiles.footprintSink(this, prepared));
         if (repaired == road) return road;
         var physical = RoadSpanProfileOps.applySpanWriteback(repaired.spans(), prepared.ownerA2dKey(), prepared.ownerB2dKey(), "post-footprint");

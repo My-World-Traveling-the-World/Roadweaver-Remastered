@@ -5,22 +5,10 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static net.shiroha233.roadweaver.planning.terrain.WaterCostModel.*;
 
 /**
- * 0.9.034：把 R-03「计价档与建造档错位」这条缺陷的**边界**钉住。
- *
- * <p>过水的价目分三档（{@code waterCrossingCost}）：涵洞 → 窄水（{@code run × narrowPer}）→
- * 宽水（{@code base + per × run}）。而桥到底建不建，由
- * {@code PathSpanExtractor.crossingTypeForWidth} 按 {@code shortCrossingMaxWidthBlocks} 决定。</p>
- *
- * <p>默认边界不一致，因此存在一条「错位带」：{@code shortCrossingMaxWidthBlocks < run ≤
- * narrowWaterMaxWidth}。落在带内的过水**选线时按窄水小桥计价**（默认 20 × run，13 格只要 260），
- * 但**建造时已经按 BRIDGE 处理**（26~40 倍的实际工程）。0.9.028 那局实测 63 次过水里就有 1 次
- * 落在带内（{@code widthBlocks=18}）。</p>
- *
- * <p>本测试**不修改任何行为**，只把「带的位置」和「带内确实是窄水价」钉成断言：
- * 谁要动这两个阈值中的任何一个，这里会先红，逼迫同时改另一边或显式接受错位带变宽/变窄。</p>
+ * 默认短跨宽度上限为十二格，选线时窄水价覆盖至二十格。
+ * 对照两项阈值，核实十三至二十格的累计水价。
  */
 final class WaterTierAlignmentTest {
 
@@ -29,12 +17,14 @@ final class WaterTierAlignmentTest {
     private static final int CULVERT_MAX_DEPTH = 2;
     private static final double WIDE_BASE = 600.0D;
     private static final double WIDE_PER = 80.0D;
-    private static final int NARROW_MAX_WIDTH = 20;
+    private static final int NARROW_MAX_WIDTH = new PlanningConfig().narrowWaterMaxWidth();
     private static final double NARROW_PER = 20.0D;
+    private static final WaterCostModel.LocalCosts COSTS = new WaterCostModel.LocalCosts(
+            WIDE_BASE, WIDE_PER, CULVERT_PER, CULVERT_MAX_STATIONS, CULVERT_MAX_DEPTH,
+            NARROW_MAX_WIDTH, NARROW_PER, 0.0D, 0);
 
     private static double cost(int run, int depth) {
-        return WaterCostModel.waterCrossingCost(run, depth, WIDE_BASE, WIDE_PER,
-                CULVERT_PER, CULVERT_MAX_STATIONS, CULVERT_MAX_DEPTH, NARROW_MAX_WIDTH, NARROW_PER);
+        return COSTS.crossingCost(run, depth, 1);
     }
 
     @Test

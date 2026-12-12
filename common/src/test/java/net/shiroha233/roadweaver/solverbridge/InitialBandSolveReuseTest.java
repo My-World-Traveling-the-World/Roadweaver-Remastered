@@ -101,6 +101,8 @@ final class InitialBandSolveReuseTest {
                 new BoundingBox(80, 60, 60, 112, 70, 68), null)), LongSet.of(1));
         var searches = new java.util.concurrent.atomic.AtomicInteger();
         var profile = new java.util.concurrent.atomic.AtomicInteger();
+        var captures = new java.util.concurrent.atomic.AtomicInteger();
+        var checks = new java.util.concurrent.atomic.AtomicInteger();
         List<BlockPos> route = List.of(START, START.offset(32, 3, 0), END);
         // 同样的路线要跳过整个 search，并逐项验证水文、保护范围和配置变更都使复用失效。
         class Run {
@@ -112,7 +114,13 @@ final class InitialBandSolveReuseTest {
                         }, () -> {
                             int saved = profile.get();
                             return () -> profile.set(saved);
-                        }, () -> water, Integer.class, saved -> saved == water, () -> true));
+                        }, new InitialBandSolveReuse.DraftWater<>(() -> {
+                            captures.incrementAndGet();
+                            return water;
+                        }, Integer.class, saved -> {
+                            checks.incrementAndGet();
+                            return saved == water;
+                        }), () -> true));
             }
         }
         var run = new Run();
@@ -127,6 +135,8 @@ final class InitialBandSolveReuseTest {
         run.find(true, plan, 4, 9, "step4");
         assertEquals(5, searches.get());
         assertEquals(1, memo.draftHits());
+        assertEquals(1, captures.get(), "只采集首轮成功草稿的水文证据");
+        assertEquals(2, checks.get(), "只有首轮输入相符和单独改变水文的复核需要查询水文");
     }
 
     private static PathResult run(InitialBandSolveReuse memo, boolean replay, CoarseTerrainRegion terrain,

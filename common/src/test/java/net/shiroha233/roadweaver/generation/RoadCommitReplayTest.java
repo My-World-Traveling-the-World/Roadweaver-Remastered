@@ -47,6 +47,22 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RoadCommitReplayTest {
+    @Test void generatingConnectionKeepsItsRequestIdentityWhileMutableInputsAreFrozen(@TempDir Path root) throws Exception {
+        inTemporaryWorld(root, level -> {
+            var active = new StructureConnection(new BlockPos(1, 64, 1), new BlockPos(31, 64, 1),
+                    net.shiroha233.roadweaver.core.model.ConnectionStatus.GENERATING);
+            var mutable = new BlockPos.MutableBlockPos(12, 67, 23);
+            var legacy = new StructureConnection(mutable, new BlockPos(24, 67, 23), null);
+            StructureFileStorage.setStructureConnections(level, List.of(active, legacy));
+            mutable.set(100, 100, 100);
+            var saved = StructureFileStorage.getStructureConnections(level);
+            assertSame(active, saved.getFirst(), "同步生成异常时按请求身份回滚，内容相同的下一次请求必须能区分");
+            assertEquals(new StructureConnection(new BlockPos(12, 67, 23), legacy.to()), saved.getLast());
+            StructureFileStorage.setStructureConnections(level, saved);
+            assertSame(active, StructureFileStorage.getStructureConnections(level).getFirst());
+        });
+    }
+
     @Test void cancelledResultCannotDeleteANewerProfileWithTheSameFingerprint(@TempDir Path root) throws Exception {
         inTemporaryWorld(root, level -> {
             var original = road(false);

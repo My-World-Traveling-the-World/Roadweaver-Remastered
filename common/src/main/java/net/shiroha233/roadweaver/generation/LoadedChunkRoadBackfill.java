@@ -1,6 +1,7 @@
-/* 文件职责：已加载区块的道路被动回填 —— 每次限量，刻意不主动加载区块。 */
+/* 文件职责：在已加载区块内限量补建道路，并按施工台账确认进度。 */
 package net.shiroha233.roadweaver.generation;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
@@ -29,7 +30,7 @@ import java.util.function.LongFunction;
 import java.util.function.LongPredicate;
 import net.shiroha233.roadweaver.util.ConstructionTimeBudget;
 
-/** 仅对已达到FULL的已加载区块回填，避免后台道路强制加载新区块。 */
+/** 仅回填当前已达到 FULL 的区块，后台道路不会主动加载新区块。 */
 public final class LoadedChunkRoadBackfill {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     // 逐块计时只在显式诊断时开启，避免每次落块都把日志开销带入预算。
@@ -37,11 +38,7 @@ public final class LoadedChunkRoadBackfill {
             System.getProperty("roadweaver.deferredChunkTimings", "off"));
     private static final long RANDOM_SALT = 0x524F41444241434BL;
     private static final long SAME_CHUNK_RETRY_NANOS = 5_000_000_000L;
-    /**
-     * T-20A:单次主线程回填最多预算内处理的 chunk 数(含 placeChunk 与一次性
-     * 空计划终态标记)。台账已完成/已标记无施工的 chunk 是廉价跳过,不占预算,
-     * 因此队列头部不会饿死后续进度。
-     */
+    /** 普通回填每轮最多尝试的区块数，已结案块直接跳过。 */
     private static final int MAX_BACKFILL_CHUNKS_PER_INVOCATION = 8;
     private static final Map<UUID, PlayerBackfillState> PLAYER_BACKFILL = new ConcurrentHashMap<>();
 
@@ -69,7 +66,7 @@ public final class LoadedChunkRoadBackfill {
                 null, null, null);
     }
 
-    // 只接受当前同步 drain 的结果，不能跨 tick 保留作为已加载证明。
+    // 已加载句柄仅在本轮同步处理期间有效。
     static int placeSelectedLoadedChunks(ServerLevel level, Map<Long, LevelChunk> knownLoaded) {
         return placeSelectedLoadedChunks(level, knownLoaded, new HashSet<>());
     }
@@ -79,7 +76,7 @@ public final class LoadedChunkRoadBackfill {
                 knownLoaded, null, attempted);
     }
 
-    /** 手绘在本次 tick 已确认 FULL；回传台账结案和空计划，区别施工还需重试。 */
+    /** 手绘任务已在本轮确认区块加载完毕。仅回传台账已结案和空计划区块。 */
     public static Set<Long> placePreloadedChunks(ServerLevel level, Map<Long, LevelChunk> knownLoaded) {
         return placePreloadedChunks(level, knownLoaded, new HashSet<>());
     }
@@ -108,9 +105,7 @@ public final class LoadedChunkRoadBackfill {
     }
 
     /** 补充候选使用同一回填边界，避免保留候选触发额外加载。 */
-    public static int placeLoadedConnection(ServerLevel level,
-                                            net.minecraft.core.BlockPos from,
-                                            net.minecraft.core.BlockPos to) {
+    public static int placeLoadedConnection(ServerLevel level, BlockPos from, BlockPos to) {
         if (level == null || from == null || to == null) return 0;
         long fromKey = PlanningUtils.pos2dKey(from);
         long toKey = PlanningUtils.pos2dKey(to);
@@ -124,7 +119,7 @@ public final class LoadedChunkRoadBackfill {
         return placed;
     }
 
-    private static void addChunk(Set<Long> chunks, net.minecraft.core.BlockPos position) {
+    private static void addChunk(Set<Long> chunks, BlockPos position) {
         if (position == null) return;
         chunks.add(ChunkPos.asLong(position.getX() >> 4, position.getZ() >> 4));
     }
@@ -144,12 +139,12 @@ public final class LoadedChunkRoadBackfill {
         Set<Long> expanded = expandNeighbors ? expand(candidateChunkKeys) : new LinkedHashSet<>(candidateChunkKeys);
         // 单块计时看不到选块、复核台账和同步落盘；同一轮另记分段时间才能判断卡顿来源。
         long selectionDoneAt = CHUNK_TIMINGS ? System.nanoTime() : 0;
-        BackfillPass pass = runBackfill(expanded, budget, knownLoaded,
+        var limits = new BackfillBudget(budget, new ConstructionTimeBudget(System::nanoTime));
+        BackfillPass pass = runBackfill(expanded, limits, knownLoaded,
                 key -> level.getChunkSource().getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key)),
                 key -> DeferredInitialRoadConstructionService.isMarkedNoConstructionRequired(level, key)
                         || DeferredInitialRoadConstructionService.isConstructionComplete(level, new ChunkPos(key)),
-                (key, chunk) -> replayTimed(level, key, chunk), verified, attempted,
-                new ConstructionTimeBudget(System::nanoTime));
+                (key, chunk) -> replayTimed(level, key, chunk), verified, attempted);
         // 延迟队列按轮到次数轮转；手绘持票任务仍把依赖等待与真正施工区分开。
         if (attempted != null && verified == null) attempted.addAll(pass.deferred());
         long replayDoneAt = CHUNK_TIMINGS ? System.nanoTime() : 0;
@@ -188,7 +183,7 @@ public final class LoadedChunkRoadBackfill {
             outcome = PathFeature.replayLoadedChunk(level, chunk.getPos(), level.getSeed() ^ key ^ RANDOM_SALT);
             return outcome;
         } finally {
-            // 异常保留exception状态，与正常无落块分开；单块超时不能靠下一块让出补救。
+            // 异常单独计时，便于从正常无落块中定位失败的区块。
             LOGGER.info("【单区块道路回填耗时，异常不算正常无施工】 [CHUNK-REPLAY-TIMING] chunk={} outcome={} replayUs={}",
                     chunk.getPos(), outcome == null ? "exception" : outcome, (System.nanoTime() - start) / 1_000L);
         }
@@ -202,29 +197,23 @@ public final class LoadedChunkRoadBackfill {
         PathFeature.LoadedPlacement place(long key, T loaded);
     }
 
-    static <T> BackfillPass runBackfill(Collection<Long> keys, int budget, Map<Long, T> knownLoaded,
-                                         LongFunction<T> loadedNow, LongPredicate settled, Replay<T> replay) {
-        return runBackfill(keys, budget, knownLoaded, loadedNow, settled, replay, null, null, null);
+    /** 跳过已结案的队首后，至少尝试首个待施工区块，随后按数量和耗时让出主线程。 */
+    record BackfillBudget(int chunks, ConstructionTimeBudget time) {
+        boolean exhausted(int processed) {
+            return processed > 0 && (processed >= chunks || time != null && time.exhausted());
+        }
     }
 
-    static <T> BackfillPass runBackfill(Collection<Long> keys, int budget, Map<Long, T> knownLoaded,
+    static <T> BackfillPass runBackfill(Collection<Long> keys, BackfillBudget budget, Map<Long, T> knownLoaded,
                                          LongFunction<T> loadedNow, LongPredicate settled, Replay<T> replay,
-                                         Set<Long> verified) {
-        return runBackfill(keys, budget, knownLoaded, loadedNow, settled, replay, verified, null, null);
-    }
-
-    static <T> BackfillPass runBackfill(Collection<Long> keys, int budget, Map<Long, T> knownLoaded,
-                                         LongFunction<T> loadedNow, LongPredicate settled, Replay<T> replay,
-                                         Set<Long> verified, Set<Long> attempted,
-                                         ConstructionTimeBudget timeBudget) {
+                                         Set<Long> verified, Set<Long> attempted) {
         // 预算只改变本轮推进量，未尝试的键由调用方保留，不能当作失败或已完成。
         List<Long> replayed = verified == null ? null : new ArrayList<>();
         int loaded = 0, processed = 0, placed = 0, fullLookups = 0;
-        int limit = Math.max(1, budget);
         List<Long> noConstruction = new ArrayList<>();
         Set<Long> deferred = new HashSet<>();
         for (long key : keys) {
-            if (processed >= limit || (processed > 0 && timeBudget != null && timeBudget.exhausted())) break;
+            if (budget.exhausted(processed)) break;
             if (knownLoaded == null) fullLookups++;
             T chunk = knownLoaded == null ? loadedNow.apply(key) : knownLoaded.get(key);
             if (chunk == null) continue;
