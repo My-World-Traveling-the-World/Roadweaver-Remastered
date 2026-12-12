@@ -1,4 +1,4 @@
-/* 文件职责：把「地面/桥/隧道」的判定与高度求解合成一张 DP —— 一次求解同时定两件事。 */
+/* 文件职责：联合求解道路逐站高度与地面、桥梁、隧道模式。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
 import java.util.Arrays;
@@ -22,12 +22,7 @@ public final class ModeDpSolver {
         TUNNEL
     }
 
-    /**
-     * 求解参数。
-     *
-     * <p>单价是<b>产品决策</b>：桥每站比挖方贵多少、隧道又贵多少，
-     * 直接决定"遇山打洞还是绕/切"。所以这些值全部外置，不在代码里写死。</p>
-     */
+    /** 高度窗口、桥隧单价、模式进入成本及地面挖填代价。 */
     public record Settings(
             /** 地面允许的最大挖方深度（格）。 */
             int maxCut,
@@ -51,8 +46,7 @@ public final class ModeDpSolver {
             CostModel.Settings groundCost) {
 
         public static Settings defaults() {
-            // 单价取"桥比深挖便宜、隧道比桥贵得多"的顺序，
-            // 这是现实直觉：能架桥就架桥，打洞是最后手段。
+            // 默认桥梁单站与进入成本低于隧道，实际选择还受地形窗口和地面禁用掩码约束。
             return new Settings(8, 4, 12, 40, 6, 5.0, 14.0, 3.0, 6.0,
                     CostModel.Settings.defaults());
         }
@@ -128,28 +122,16 @@ public final class ModeDpSolver {
     private ModeDpSolver() {
     }
 
-    /**
-     * 求解。
-     *
-     * @return 不可行时 {@link Optional#empty()}；<b>绝不返回一条违反约束的剖面</b>
-     */
+    /** 按一阶相邻高度差及模式约束求解，不可行时返回空结果。 */
     public static Optional<Solution> solve(int[] terrain, int maxStep, Settings s) {
         return solve(terrain, maxStep, s, null);
     }
 
     /**
-     * 求解（带「地面不可用」掩码）。
+     * 在同一状态图中求解高度和施工模式，地面禁用站仍可选择满足窗口的桥梁或隧道。
      *
-     * <h2>★ 为什么必须有这个参数</h2>
-     * <p>第一版没有它，结果 DP 永远不选桥也不选隧道 —— 原因很朴素：
-     * <b>「跟着地形走」在纯挖填模型里是零成本的</b>。地形往下走，剖面跟着下；
-     * 地形往上走，剖面跟着上。既然不要钱，凭什么架桥？</p>
-     *
-     * <p>桥和隧道真正被需要，不是因为它「更省土方」，而是因为<b>地面本身不可用</b>：
-     * 水面（不能在水里铺路）、保护区/遗产地（不许开挖）、以及已经审批过的不可动区域。
-     * 这些是<b>物理/法规约束</b>，不是成本偏好，所以必须表达成掩码而不是单价。</p>
-     *
-     * @param groundBanned 每站地面是否禁止使用；{@code null} 表示全都可以
+     * @param maxStep 相邻两站允许的最大高度差，单位为格
+     * @param groundBanned 每站是否禁用地面模式，空掩码及掩码未覆盖的站均允许使用地面
      */
     public static Optional<Solution> solve(int[] terrain, int maxStep, Settings s,
                                            boolean[] groundBanned) {
@@ -157,118 +139,151 @@ public final class ModeDpSolver {
         int n = terrain.length;
         if (n == 0) return Optional.empty();
         if (maxStep < 0) throw new IllegalArgumentException("maxStep 不能为负");
+        return new Search(terrain, maxStep, s, groundBanned).solve();
+    }
 
-        int lo = Integer.MAX_VALUE;
-        int hi = Integer.MIN_VALUE;
-        for (int i = 0; i < n; i++) {
-            lo = Math.min(lo, terrain[i] - Math.max(s.maxCut(), s.maxTunnelDepth()));
-            hi = Math.max(hi, terrain[i] + Math.max(s.maxFill(), s.maxBridgeHeight()));
+    /** 单次求解独占代价表、回溯表及滑动窗口，逐站复用窗口内存。 */
+    private static final class Search {
+        private final int[] terrain;
+        private final int maxStep;
+        private final Settings settings;
+        private final boolean[] groundBanned;
+        private final Mode[] modes = Mode.values();
+        private final int minHeight;
+        private final int heightCount;
+        private final int[][][] parentMode;
+        private final int[][][] parentHeight;
+        private final int[] deque;
+        private final double[][] windowCosts;
+        private final int[][] windowHeights;
+        private double[][] costs;
+
+        private Search(int[] terrain, int maxStep, Settings settings, boolean[] groundBanned) {
+            this.terrain = terrain;
+            this.maxStep = maxStep;
+            this.settings = settings;
+            this.groundBanned = groundBanned;
+            int low = Integer.MAX_VALUE;
+            int high = Integer.MIN_VALUE;
+            for (int height : terrain) {
+                low = Math.min(low, height - Math.max(settings.maxCut(), settings.maxTunnelDepth()));
+                high = Math.max(high, height + Math.max(settings.maxFill(), settings.maxBridgeHeight()));
+            }
+            minHeight = low;
+            heightCount = high - low + 1;
+            costs = new double[modes.length][heightCount];
+            parentMode = new int[terrain.length][modes.length][heightCount];
+            parentHeight = new int[terrain.length][modes.length][heightCount];
+            deque = new int[heightCount];
+            windowCosts = new double[modes.length][heightCount];
+            windowHeights = new int[modes.length][heightCount];
         }
-        int W = hi - lo + 1;
-        Mode[] modes = Mode.values();
-        int M = modes.length;
-        final double INF = Double.POSITIVE_INFINITY;
 
-        double[][] prev = new double[M][W];
-        int[][][] parentMode = new int[n][M][W];
-        int[][][] parentK = new int[n][M][W];
+        private Optional<Solution> solve() {
+            initialize();
+            for (int station = 1; station < terrain.length; station++) {
+                net.shiroha233.roadweaver.runtime.ThreadPoolManager.throttleSearch();
+                updatePredecessorWindows();
+                costs = advanceStation(station);
+            }
+            return recoverSolution();
+        }
 
-        // ── 第 0 站 ──
-        for (int m = 0; m < M; m++) {
-            Arrays.fill(prev[m], INF);
-            for (int k = 0; k < W; k++) {
-                int y = lo + k;
-                parentMode[0][m][k] = -1;
-                parentK[0][m][k] = -1;
-                if (!allowed(terrain[0], y, modes[m], s, bannedAt(groundBanned, 0))) continue;
-                prev[m][k] = perStationCost(terrain[0], y, modes[m], s)
-                        + entryCost(modes[m], s);   // 第 0 站就开桥/进洞也要付建造费
+        private void initialize() {
+            for (int mode = 0; mode < modes.length; mode++) {
+                Arrays.fill(costs[mode], Double.POSITIVE_INFINITY);
+                for (int height = 0; height < heightCount; height++) {
+                    int y = minHeight + height;
+                    parentMode[0][mode][height] = -1;
+                    parentHeight[0][mode][height] = -1;
+                    if (!allowed(terrain[0], y, modes[mode], settings, bannedAt(groundBanned, 0))) continue;
+                    // 首站选择桥梁或隧道也计入模式进入费。
+                    costs[mode][height] = perStationCost(terrain[0], y, modes[mode], settings)
+                            + entryCost(modes[mode], settings);
+                }
             }
         }
 
-        int[] deque = new int[W];
-        double[][] windowBest = new double[M][W];
-        int[][] windowArg = new int[M][W];
-
-        for (int i = 1; i < n; i++) {
-            net.shiroha233.roadweaver.runtime.ThreadPoolManager.throttleSearch();
-            // ① 每个前一模式，做一次滑动窗口最小
-            for (int m = 0; m < M; m++) {
-                Arrays.fill(windowBest[m], INF);
-                Arrays.fill(windowArg[m], -1);
+        /** 每种前驱模式分别取坡限窗口内的最低成本，等成本时保留较高的前驱高度。 */
+        private void updatePredecessorWindows() {
+            for (int mode = 0; mode < modes.length; mode++) {
+                Arrays.fill(windowCosts[mode], Double.POSITIVE_INFINITY);
+                Arrays.fill(windowHeights[mode], -1);
                 int head = 0;
                 int tail = 0;
                 int next = 0;
-                for (int k = 0; k < W; k++) {
-                    while (next < W && next <= k + maxStep) {
-                        while (tail > head && prev[m][deque[tail - 1]] >= prev[m][next]) tail--;
+                for (int height = 0; height < heightCount; height++) {
+                    while (next < heightCount && next <= height + maxStep) {
+                        while (tail > head && costs[mode][deque[tail - 1]] >= costs[mode][next]) tail--;
                         deque[tail++] = next;
                         next++;
                     }
-                    while (tail > head && deque[head] < k - maxStep) head++;
+                    while (tail > head && deque[head] < height - maxStep) head++;
                     if (tail == head) continue;
-                    windowBest[m][k] = prev[m][deque[head]];
-                    windowArg[m][k] = deque[head];
+                    windowCosts[mode][height] = costs[mode][deque[head]];
+                    windowHeights[mode][height] = deque[head];
                 }
             }
+        }
 
-            // ② 组合模式转移
-            double[][] cur = new double[M][W];
-            for (int m = 0; m < M; m++) {
-                Arrays.fill(cur[m], INF);
-                for (int k = 0; k < W; k++) {
-                    int y = lo + k;
-                    if (!allowed(terrain[i], y, modes[m], s, bannedAt(groundBanned, i))) continue;
-                    double best = INF;
+        private double[][] advanceStation(int station) {
+            double[][] nextCosts = new double[modes.length][heightCount];
+            for (int mode = 0; mode < modes.length; mode++) {
+                Arrays.fill(nextCosts[mode], Double.POSITIVE_INFINITY);
+                for (int height = 0; height < heightCount; height++) {
+                    int y = minHeight + height;
+                    if (!allowed(terrain[station], y, modes[mode], settings, bannedAt(groundBanned, station))) continue;
+                    double best = Double.POSITIVE_INFINITY;
                     int bestFrom = -1;
-                    for (int pm = 0; pm < M; pm++) {
-                        if (!transitionAllowed(modes[pm], modes[m])) continue;
-                        if (windowBest[pm][k] == INF) continue;
-                        double cand = windowBest[pm][k] + transitionCost(modes[pm], modes[m], s);
-                        if (cand < best) {
-                            best = cand;
-                            bestFrom = pm;
+                    for (int from = 0; from < modes.length; from++) {
+                        if (!transitionAllowed(modes[from], modes[mode])) continue;
+                        if (windowCosts[from][height] == Double.POSITIVE_INFINITY) continue;
+                        double candidate = windowCosts[from][height] + transitionCost(modes[from], modes[mode], settings);
+                        if (candidate < best) {
+                            best = candidate;
+                            bestFrom = from;
                         }
                     }
                     if (bestFrom < 0) continue;
-                    cur[m][k] = best + perStationCost(terrain[i], y, modes[m], s);
-                    parentMode[i][m][k] = bestFrom;
-                    parentK[i][m][k] = windowArg[bestFrom][k];
+                    nextCosts[mode][height] = best + perStationCost(terrain[station], y, modes[mode], settings);
+                    parentMode[station][mode][height] = bestFrom;
+                    parentHeight[station][mode][height] = windowHeights[bestFrom][height];
                 }
             }
-            prev = cur;
+            return nextCosts;
         }
 
-        // ── 取终态最优 ──
-        double bestCost = INF;
-        int bestM = -1;
-        int bestK = -1;
-        for (int m = 0; m < M; m++) {
-            for (int k = 0; k < W; k++) {
-                if (prev[m][k] < bestCost) {
-                    bestCost = prev[m][k];
-                    bestM = m;
-                    bestK = k;
+        private Optional<Solution> recoverSolution() {
+            double bestCost = Double.POSITIVE_INFINITY;
+            int bestMode = -1;
+            int bestHeight = -1;
+            for (int mode = 0; mode < modes.length; mode++) {
+                for (int height = 0; height < heightCount; height++) {
+                    if (costs[mode][height] < bestCost) {
+                        bestCost = costs[mode][height];
+                        bestMode = mode;
+                        bestHeight = height;
+                    }
                 }
             }
-        }
-        if (bestM < 0) return Optional.empty();
+            if (bestMode < 0) return Optional.empty();
 
-        int[] profile = new int[n];
-        Mode[] chosen = new Mode[n];
-        int m = bestM;
-        int k = bestK;
-        for (int i = n - 1; i >= 0; i--) {
-            profile[i] = lo + k;
-            chosen[i] = modes[m];
-            if (i == 0) break;
-            int pm = parentMode[i][m][k];
-            int pk = parentK[i][m][k];
-            if (pm < 0 || pk < 0) return Optional.empty();
-            m = pm;
-            k = pk;
+            int[] profile = new int[terrain.length];
+            Mode[] chosen = new Mode[terrain.length];
+            int mode = bestMode;
+            int height = bestHeight;
+            for (int station = terrain.length - 1; station >= 0; station--) {
+                profile[station] = minHeight + height;
+                chosen[station] = modes[mode];
+                if (station == 0) break;
+                int fromMode = parentMode[station][mode][height];
+                int fromHeight = parentHeight[station][mode][height];
+                if (fromMode < 0 || fromHeight < 0) return Optional.empty();
+                mode = fromMode;
+                height = fromHeight;
+            }
+            return Optional.of(new Solution(profile, chosen, bestCost));
         }
-        return Optional.of(new Solution(profile, chosen, bestCost));
     }
 
     private static boolean bannedAt(boolean[] mask, int i) {

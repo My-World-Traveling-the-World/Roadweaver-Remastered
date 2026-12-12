@@ -58,7 +58,12 @@ public final class PathPostProcessor {
                 curveMode, accurate, null);
     }
 
-    // 同一条输入、同一份桥掩码和端点高程成两份路面，才能只测陆地 relax 的贡献。
+    /**
+     * 执行路径后处理，并可选生成跳过陆地松弛的影子结果供对照。
+     *
+     * <p>生产结果与影子结果共用采样器、步距、简化路径和桥掩码；影子只省略陆地松弛。
+     * 观测器收到冻结快照，其运行时异常会记录日志并保留生产结果。</p>
+     */
     public static List<RoadSegmentPlacement> processWithLandRelaxShadow(
             List<BlockPos> rawPath, int width, ServerLevel level, TerrainSamplingCache cache,
             PathTerrainField terrain, int bridgeMinWaterDepth, CurveMode curveMode,
@@ -82,18 +87,8 @@ public final class PathPostProcessor {
         List<BlockPos> controlPoints = relaxPathSkippingBridge(straightened, bridgeMask);
         if (controlPoints.size() < 2) return new ArrayList<>();
 
-        // 样条之前把控制点按 ≤ 步距密化。
-        //
-        // 0.9.016 把 simplifyPath 换成 Douglas-Peucker 之后，控制点变成**非均匀**
-        // 疏密（长直段只剩两端两点、弯道处密集），而 Catmull-Rom 是按「每段参数
-        // t∈[0,1]」均匀采样的 —— 结点切向取 (P_{i+1} − P_{i-1})/2，在「长直段接
-        // 转弯」处被长段主导，于是**先冲出去再折返**：分册实测冲出 9 格(L=200) /
-        // 53 格(L=800)，中心站序列甚至出现倒退。
-        //
-        // 密化只会在**同一条直线段内部**插共线点，所以折线几何逐位不变
-        // （Catmull-Rom 穿过共线三点仍是那条直线），变的只是参数化均匀性 ——
-        // 而这正是修复点。原本就是 8 格密的规则路一条判断都不触发，逐位不变。
-        // 而 8 格密规则路的概率正是本方法要修的缺陷所在 —— 见下方 densifyControlPoints。
+        // 样条按控制点序号均匀参数化，密化沿原折线补点以减轻疏密不均造成的切向外冲。
+        // 插入点取整到方块坐标，桥岸边界不插点，由密化方法同步维护桥掩码。
         List<RoadSegmentPlacement> produced = rasterizeCurved(rawPath, rawTargetY, width, curveMode,
                 gridStep, bridgeMask, controlPoints);
         logShape("curved", rawPath, produced, gridStep);
