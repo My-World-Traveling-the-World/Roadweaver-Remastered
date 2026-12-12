@@ -77,6 +77,8 @@ public final class SavedRouteProfileReplay {
         var terrainFile = Path.of(args[0]);
         var output = Path.of(args[1]);
         Files.createDirectories(output);
+        String terrainHash = digest(terrainFile);
+        var buildRange = SavedTerrainExport.BuildRange.read(terrainFile, terrainHash);
         var terrain = RealTerrain.load(terrainFile.toString());
         var results = new ArrayList<Map<String, Object>>();
         var prediction = ConfigService.get().structurePrediction();
@@ -86,9 +88,9 @@ public final class SavedRouteProfileReplay {
         try {
             for (int index = firstPath; index < args.length; index++) {
                 var input = Path.of(args[index]);
-                try (var access = new SavedTerrainAccess(terrain);
+                try (var access = new SavedTerrainAccess(terrain, buildRange);
                      var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
-                    results.add(replay(input, output, terrainFile, access, endpoints, width));
+                    results.add(replay(input, output, terrainHash, access, endpoints, width));
                 }
             }
         } finally {
@@ -102,12 +104,14 @@ public final class SavedRouteProfileReplay {
         }
     }
 
-    private static Map<String, Object> replay(Path input, Path output, Path terrainFile,
+    private static Map<String, Object> replay(Path input, Path output, String terrainHash,
                                             SavedTerrainAccess access, Endpoints endpoints, int width) throws Exception {
         var report = new LinkedHashMap<String, Object>();
         report.put("input", input.toString());
         report.put("inputSha256", digest(input));
-        report.put("terrainSha256", digest(terrainFile));
+        report.put("terrainSha256", terrainHash);
+        report.put("buildRange", new SavedTerrainExport.BuildRange(
+                access.level.getMinBuildHeight(), access.level.getMaxBuildHeight()));
         report.put("model", endpoints == null ? "saved-column-heights-empty-structures-unbound-endpoints"
                 : "saved-column-heights-empty-structures-preplanned-profile-endpoints");
         report.put("endpointMode", endpoints == null ? "unbound" : "strict-preplanned-profile");

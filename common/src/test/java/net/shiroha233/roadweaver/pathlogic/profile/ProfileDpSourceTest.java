@@ -519,6 +519,22 @@ final class ProfileDpSourceTest {
     }
 
     @Test
+    void highBanksCanSupportTheDeckAcrossWetAndDryBridgeStations() {
+        int none = Integer.MIN_VALUE;
+        int[] terrain = {82, 82, 72, 64, 64, 70, 82, 82};
+        boolean[] bridge = {false, false, true, true, true, true, false, false};
+        int[] floor = {none, none, none, 66, 66, none, none, none};
+        int[] pins = {82, 82, -1, -1, -1, -1, 82, 82};
+        var constraints = new ProfileDpSource.Constraints(pins, null, 0, floor);
+        var profile = ProfileDpSource.solve(terrain, bridge, 5, 2, 1, 1, constraints).orElseThrow();
+        for (int i = 2; i <= 5; i++) assertTrue(profile[i] >= 80 && profile[i] <= 82);
+
+        // 同一个低洼站退到桥跨以外后，普通路基仍受两格填方上限约束。
+        bridge[2] = false;
+        assertTrue(ProfileDpSource.solve(terrain, bridge, 5, 2, 1, 1, constraints).isEmpty());
+    }
+
+    @Test
     void wetBridgeAllowsCutAndFillOnTheDryApproachesAndKeepsTheSandbarOnDeck() {
         int none = Integer.MIN_VALUE;
         int[] terrain = {63, 63, 63, 52, 53, 63, 54, 53, 70, 70, 70};

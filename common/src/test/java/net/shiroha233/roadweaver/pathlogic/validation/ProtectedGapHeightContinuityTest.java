@@ -85,6 +85,26 @@ final class ProtectedGapHeightContinuityTest {
     }
 
     @Test
+    void laterGapAtBridgeHeadRollsBackAnEarlierRamp() {
+        var base = gapRoad(80, 64, 68, 12, 14);
+        var stations = base.roadSegmentList();
+        var heights = new ArrayList<>(base.targetY());
+        for (int i = 51; i < heights.size(); i++) heights.set(i, 72);
+        var gaps = List.of(base.spans().getFirst(),
+                new RoadSpan(stations.get(50).middlePos(), stations.get(49).middlePos(), SpanType.PROTECTED_GAP));
+        var free = new RoadData(4, 1, List.of(), List.of(), stations, gaps, heights, 1L, 2L);
+        var repaired = FinalRoadStructureValidator.smoothProtectedGapApproaches(free);
+        assertEquals(64, repaired.targetY().get(15));
+        assertEquals(68, repaired.targetY().get(51));
+
+        // 第二个缺口高侧与桥头共站，整批回退也要撤销第一个缺口的接坡。
+        var spans = new ArrayList<>(gaps);
+        spans.add(new RoadSpan(stations.get(51).middlePos(), stations.get(55).middlePos(), SpanType.BRIDGE));
+        var locked = new RoadData(4, 1, List.of(), List.of(), stations, spans, heights, 1L, 2L);
+        assertSame(locked, FinalRoadStructureValidator.smoothProtectedGapApproaches(locked));
+    }
+
+    @Test
     void descentTooLargeForItsWindowKeepsTheOriginalProfile() {
         // 高差60格而窗口仅48站时，保留原剖面，由上层处理候补路线。
 

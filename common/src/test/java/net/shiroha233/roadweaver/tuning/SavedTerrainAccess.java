@@ -37,9 +37,14 @@ final class SavedTerrainAccess implements AutoCloseable {
     final AccurateHeightSampler sampler;
 
     SavedTerrainAccess(RealTerrain terrain) throws ReflectiveOperationException {
+        this(terrain, SavedTerrainExport.BuildRange.DEFAULT);
+    }
+
+    SavedTerrainAccess(RealTerrain terrain, SavedTerrainExport.BuildRange range) throws ReflectiveOperationException {
         this.terrain = terrain;
         var replay = allocate(ReplayLevel.class);
         replay.terrain = terrain;
+        replay.range = range;
         replay.chunks = allocate(ReplayChunks.class);
         replay.chunks.generator = allocate(ColumnGenerator.class);
         replay.chunks.generator.terrain = terrain;
@@ -141,6 +146,7 @@ final class SavedTerrainAccess implements AutoCloseable {
 
     private static final class ReplayLevel extends ServerLevel {
         RealTerrain terrain;
+        SavedTerrainExport.BuildRange range;
         ReplayChunks chunks;
         private ReplayLevel() { super(null, null, null, null, null, null, null, false, 0, List.of(), false, null); }
         @Override public ResourceKey<Level> dimension() { return Level.OVERWORLD; }
@@ -148,8 +154,8 @@ final class SavedTerrainAccess implements AutoCloseable {
         @Override public ServerChunkCache getChunkSource() { return chunks; }
         @Override public int getSeaLevel() { return 63; }
         @Override public long getSeed() { return 0L; }
-        @Override public int getMinBuildHeight() { return -64; }
-        @Override public int getMaxBuildHeight() { return 320; }
+        @Override public int getMinBuildHeight() { return range.minY(); }
+        @Override public int getHeight() { return range.maxYExclusive() - range.minY(); }
         @Override public int getHeight(Heightmap.Types type, int x, int z) {
             if (!terrain.contains(x, z)) throw new IllegalArgumentException("存档缺少世界查询列 " + x + "," + z);
             return type == Heightmap.Types.OCEAN_FLOOR_WG || type == Heightmap.Types.OCEAN_FLOOR

@@ -1,4 +1,4 @@
-/* 文件职责：道路最终校验器的失败分支契约 —— 每个 reason 都要能被真的触发出来。 */
+/* 文件职责：核对道路终验的首个失败原因、站号和旧档归一结果。 */
 package net.shiroha233.roadweaver.pathlogic.validation;
 
 import java.util.ArrayList;
@@ -15,28 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * {@code RoadDataValidator.validateFinalRoad} 的<b>失败分支</b>契约（批 7 补覆盖）。
- *
- * <h2>为什么补这个</h2>
- * <p>2026-11-15 实测：这个校验器有 7 个失败 {@code reason}，但
- * {@code target-height-size} / {@code invalid-station} / {@code null-spans} /
- * {@code invalid-span-endpoint} / {@code invalid-height-step} <b>五个从未在任何测试里出现过</b>
- * —— 也就是说这五条拒绝规则是否真的生效，没有任何证据。
- * 而它们是「一条不合法的路不许进世界」的最后一道闸。</p>
- *
- * <h2>夹具口径（必须与生产一致，否则测的是假话）</h2>
- * <ul>
- *   <li>相邻站中心 max-norm 步长 ≤ {@code RoadConstants.MAX_CENTER_STEP = 2}
- *       ⇒ 本类夹具站距 <b>2 格</b>；</li>
- *   <li>相邻 {@code targetY} 差 ≤ {@code MAX_HEIGHT_STEP = 1}，最多允许 3 次例外；</li>
- *   <li>每站 {@code middlePos} 非空、{@code positions} 非空、{@code targetY} 等长且非空；</li>
- *   <li>{@code spans} 不许为 {@code null}（可以是空表）。</li>
- * </ul>
- * <p>★ 「正向基线」用例（{@link #合法路必须通过校验()}）放在最前面：
- * 它先证明夹具是合法的，否则下面每条「应当被拒绝」的用例都可能因为别的原因失败，
- * 变成「看起来在测 A 其实测的是 B」。</p>
- */
+/** 以两格站距的平路为基准，区分需要重建跨度的错误和可以进入末次修坡的高差。 */
 class RoadDataValidatorFailureModesTest {
 
     @Test
@@ -178,25 +157,12 @@ class RoadDataValidatorFailureModesTest {
         assertEquals("invalid-center-step", r.reason(), "实际 " + r.reason());
     }
 
-    // ══════════ 四、null-spans：spans 为 null ══════════
-
     @Test
-    void spans_为_null_会被构造器归一成空表_校验器的_null_span_分支不可达() {
+    void 缺失的跨度列表在构造道路时归一为空表() {
         RoadData base = road(11);
         RoadData built = withSegments(base, base.roadSegmentList(), base.targetY(), null);
-
-        // ★ 2026-11-15 实测结论：`RoadData` 的构造器第一行就是
-        // 跨度列表会冻结，空引用归一为空列表。
-        //   ⇒ 通过公开构造函数**造不出** spans() == null 的 RoadData。
-        //   所以校验器里的 `if (road.spans() == null) return failure("null-spans", ...)`
-        //   是一条**不可达的防御分支**（防的是序列化/反射等旁路），不是可触发规则。
-        assertTrue(built.spans() != null,
-                "构造器必须把 null spans 归一成非 null（这是真实契约）");
-        assertTrue(built.spans().isEmpty(), "归一后的空表必须为空");
-        assertTrue(RoadDataValidator.validateFinalRoad(built).valid(),
-                "既然 spans 已被归一，这条路的其余部分合法 ⇒ 整体必须通过。"
-                        + "★ 若这里红了，说明有人把这层归一删了，"
-                        + "那么序列化出来的老数据会突然开始被拒");
+        assertEquals(List.of(), built.spans());
+        assertTrue(RoadDataValidator.validateFinalRoad(built).valid());
     }
 
     // ══════════ 五、invalid-span-endpoint：span 端点不在站点上 ══════════
@@ -257,6 +223,29 @@ class RoadDataValidatorFailureModesTest {
                 "★ 少量（≤3 次）高度例外是**明确容忍**的 —— 合并/修复会让相邻剖面差一格。"
                         + "若这里红了，说明容忍窗口被收掉，正常合并出来的路会被整条丢弃。"
                         + "实际 reason=" + r.reason() + " detail=" + r.detail());
+    }
+
+    @Test
+    void spanErrorsPrecedeHardStepsWhichPrecedeExcessShortSteps() {
+        var base = road(8);
+        var stations = base.roadSegmentList();
+        var heights = List.of(64, 66, 64, 66, 64, 64, 64, 68);
+        var cliff = withSegments(base, stations, heights, List.of());
+        var result = RoadDataValidator.validateFinalRoad(cliff);
+        assertEquals("height-step-over-hard-limit", result.reason());
+        assertEquals(7, result.index());
+
+        var bridge = new RoadSpan(stations.get(2).middlePos(), stations.get(4).middlePos(), SpanType.BRIDGE);
+        var junction = new RoadSpan(stations.get(5).middlePos(), stations.get(3).middlePos(), SpanType.TUNNEL_JUNCTION);
+        var overlap = withSegments(base, stations, heights, List.of(bridge, junction));
+        result = RoadDataValidator.validateFinalRoad(overlap);
+        assertEquals("junction-crossing-overlap", result.reason());
+        assertEquals(3, result.index());
+
+        // 扫完跨度的端点后，才按站号检查已解析的重叠区。
+        var invalid = new RoadSpan(stations.get(6).middlePos(), new BlockPos(100, 64, 0), SpanType.BRIDGE);
+        var broken = withSegments(base, stations, heights, List.of(bridge, junction, invalid));
+        assertEquals("invalid-span-endpoint", RoadDataValidator.validateFinalRoad(broken).reason());
     }
 
     @Test

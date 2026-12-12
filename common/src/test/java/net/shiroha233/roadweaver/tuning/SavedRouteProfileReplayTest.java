@@ -195,6 +195,65 @@ class SavedRouteProfileReplayTest {
     }
 
     @Test
+    void wetBridgeBetweenHighBanksKeepsTheApproachesAboveGround() throws Exception {
+        // 两岸高出水面十八格。桥内有干坡脚，按普通填方压低坡脚会使锁定的起点无法接坡。
+        var csv = new StringBuilder("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
+        var raw = new StringBuilder();
+        for (int x = 0; x < 192; x++) {
+            int distance = Math.max(0, Math.abs(x - 96) - 24);
+            int height = Math.min(83, 65 + distance * 2);
+            boolean wet = distance == 0;
+            for (int z = 0; z < 32; z++) {
+                csv.append(x).append(',').append(z).append(',').append(height).append(',')
+                        .append(wet ? 55 : height).append(wet ? ",true,10,minecraft:river\n" : ",false,0,minecraft:plains\n");
+            }
+            if (x >= 16 && x <= 176 && x % 4 == 0) {
+                raw.append("0 ").append(x).append(" 16 ").append(height).append(wet ? " W\n" : "\n");
+            }
+        }
+        Path terrain = Files.writeString(directory.resolve("banks.csv"), csv);
+        Path path = Files.writeString(directory.resolve("banks.txt"), raw);
+        Path output = directory.resolve("bridge");
+        SavedRouteProfileReplay.main(new String[]{terrain.toString(), output.toString(),
+                "--strict-endpoints", "16,83,16", "176,83,16", path.toString()});
+        var result = report(output);
+        assertEquals("offline-candidate-valid", result.get("result").getAsString());
+        var road = SharedRouteObjectiveReplay.readRoad(output.resolve("banks.nbt"));
+        assertEquals(1, road.spans().size());
+        assertEquals(net.shiroha233.roadweaver.core.model.SpanType.BRIDGE, road.spans().getFirst().type());
+        assertTrue(road.targetY().stream().allMatch(y -> y >= 80), road.targetY().toString());
+    }
+
+    @Test
+    void strictHighPlateauUsesTheWorldRangePairedWithTheCsv() throws Exception {
+        Path terrain = directory.resolve("high.csv");
+        var csv = new StringBuilder("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
+        for (int z = 0; z < 32; z++) {
+            for (int x = 0; x < 64; x++) {
+                csv.append(x).append(',').append(z).append(",1273,1273,false,0,minecraft:plains\n");
+            }
+        }
+        Files.writeString(terrain, csv);
+        var hash = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(terrain));
+        Path source = directory.resolve("high.csv.source.json");
+        Files.writeString(source, """
+                {"csvSha256":"%s","buildRange":{"minY":-64,"maxYExclusive":2048}}
+                """.formatted(java.util.HexFormat.of().formatHex(hash)));
+        Path path = directory.resolve("high.txt");
+        Files.writeString(path, "0 8 16 1273\n0 32 16 1273\n0 56 16 1273\n");
+        Path output = directory.resolve("profile");
+        String[] args = {terrain.toString(), output.toString(), "--strict-endpoints",
+                "8,1273,16", "56,1273,16", path.toString()};
+        SavedRouteProfileReplay.main(args);
+        assertEquals("offline-candidate-valid", report(output).get("result").getAsString());
+        assertEquals(2048, report(output).getAsJsonObject("buildRange").get("maxYExclusive").getAsInt());
+        assertTrue(SharedRouteObjectiveReplay.readRoad(output.resolve("high.nbt"))
+                .targetY().stream().allMatch(y -> y == 1273));
+        Files.writeString(terrain, csv + "\n");
+        assertThrows(java.io.IOException.class, () -> SavedRouteProfileReplay.main(args));
+    }
+
+    @Test
     void strictEndpointModeUsesPreplannedHeightAfterTheUnboundMedianMovesTheEnd() throws Exception {
         Path terrain = directory.resolve("terrain.csv");
         var csv = new StringBuilder("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
@@ -224,6 +283,7 @@ class SavedRouteProfileReplayTest {
         assertEquals(74, road.targetY().getFirst());
         assertEquals(78, road.targetY().getLast(), "同输入对照须真正启用生产共享端点锁高");
         var report = report(strict);
+        assertEquals(320, report.getAsJsonObject("buildRange").get("maxYExclusive").getAsInt());
         assertTrue(report.get("endpointValid").getAsBoolean(), report.toString());
         assertEquals("offline-candidate-valid", report.get("result").getAsString(), report.toString());
         assertFalse(report.getAsJsonObject("pavement").get("halfSteps").getAsBoolean(),

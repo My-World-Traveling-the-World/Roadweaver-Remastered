@@ -169,8 +169,8 @@ public final class RoadTunnelBuilder {
                     segmentIndex, segment.middlePos());
         }
         // 与终验共用定稿断面，邻块施工顺序不会改变洞口和洞身。
-        boolean portal = !junction && TunnelStationRoles.isPortal(world.getLevel(), road, centers,
-                profile, segmentIndex, span.start(), span.end(), null, settings.roofOffset());
+        boolean portal = !junction && TunnelStationRoles.isPortal(world.getLevel(), road, section,
+                segmentIndex, span.start(), span.end(), null, settings.roofOffset());
         var proposed = new TunnelPlan(section.interior(), section.walls(), section.lantern(),
                 segmentIndex % LANTERN_INTERVAL == 0, road, portal, junction,
                 scenicWater, false, false, halfOpen, null, settings);

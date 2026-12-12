@@ -90,7 +90,7 @@ pathfinding -> solverbridge 1
 pathfinding -> util 3
 pathlogic -> compat 23
 pathlogic -> config 82
-pathlogic -> core 317
+pathlogic -> core 318
 pathlogic -> decoration 24
 pathlogic -> generation 19
 pathlogic -> map 1

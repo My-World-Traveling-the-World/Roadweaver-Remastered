@@ -255,6 +255,7 @@ public final class TargetYComputation {
         java.util.function.IntUnaryOperator footprintWater = i -> waterSurface[i];
         int[] shortDeckFloors = ShortCrossingFloors.calculate(crossingRanges, terrainY, isBridge, footprintWater);
 
+        alignWetBridgeApproaches(crossingRanges, waterSurface, terrainY, base);
         int[] smoothed = RoadGradePlanner.stabilizeSurfaceProfile(
                 base, terrainY, footprintSupport, isCrossing,
                 cfg.slopeLimitEnabled(), cfg.maxSlopeStepPerTwoSegments(),
@@ -285,6 +286,17 @@ public final class TargetYComputation {
         return new PreparedProfile(new TargetProfileSolver.Request(level, centers, smoothed, terrainY, isBridge,
                 tunnelMask, pinnedMask, startBoundary, endBoundary, cfg, gradeLimits, connection, isCrossing),
                 crossingRanges, boundaryLocks, shortDeckFloors, waterSurface, footprintSamples);
+    }
+
+    /** 平滑前按较低一岸托起过水桥面，避免水面低谷把引道拉到地下。精采地形仍供施工校验。 */
+    private static void alignWetBridgeApproaches(List<SpanRange> ranges, int[] water, int[] terrain, int[] base) {
+        for (var range : ranges) {
+            int left = range.start() - 1, right = range.end() + 1;
+            if (range.type() != SpanType.BRIDGE || left < 0 || right >= base.length) continue;
+            if (Arrays.stream(water, range.start(), right).allMatch(y -> y == Integer.MIN_VALUE)) continue;
+            int bank = Math.min(terrain[left], terrain[right]);
+            for (int i = range.start(); i < right; i++) base[i] = Math.max(base[i], bank);
+        }
     }
 
     /** 桥涵转换前后均按同一精确站身份重建权限，范围只描述本轮实际跨度。 */

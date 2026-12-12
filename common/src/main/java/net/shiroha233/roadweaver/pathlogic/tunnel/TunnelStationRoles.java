@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntFunction;
 import java.util.function.Predicate;
 
 /** 露天缺覆土的站是明挖，水下缺岩层的站仍需要封水洞身。 */
@@ -24,15 +25,16 @@ public final class TunnelStationRoles {
     private static final WeakIdentityCache<RoadData, TunnelBoreFootprint> BORES = new WeakIdentityCache<>(128);
     private record RoleKey(Span span, int roofOffset) {}
 
-    private record SpanPlan(int first, boolean[] portals, boolean[] resolved, Map<Long, Integer> surfaces) {
-        synchronized boolean isPortal(ServerLevel level, RoadData road, List<BlockPos> centers, int[] profile,
-                                      Span span, int index, Ground ground, int roof) {
-            int offset = index - first;
+    private record SpanPlan(RoleKey key, boolean[] portals, boolean[] resolved, Map<Long, Integer> surfaces) {
+        synchronized boolean isPortal(ServerLevel level, RoadData road, int index, Ground ground,
+                                      IntFunction<PlannedSection> sections) {
+            var span = key.span();
+            int offset = index - span.start();
             if (!resolved[offset]) {
                 long started = System.nanoTime();
                 int columnsBefore = surfaces.size();
                 Ground selected = ground == null ? originalGround(level, surfaces) : ground;
-                portals[offset] = computePortal(road, centers, profile, span, index, selected, roof);
+                portals[offset] = computePortal(road, key, index, selected, sections);
                 resolved[offset] = true;
                 long elapsed = (System.nanoTime() - started) / 1_000_000L;
                 if (elapsed >= 50) LOGGER.info("【隧道单站角色采样耗时】 road={}->{} station={} span={}..{} portal={} elapsedMs={} newOriginalColumns={} cachedOriginalColumns={} roadInstance={}",
@@ -152,14 +154,15 @@ public final class TunnelStationRoles {
 
     public static boolean isPortal(ServerLevel level, RoadData road, List<BlockPos> centers,
                                    int[] profile, int index, int first, int last, Ground ground) {
-        return isPortal(level, road, centers, profile, index, first, last, ground, RoadTunnelBuilder.roofOffset());
+        return spanPlan(level, road, new Span(first, last), RoadTunnelBuilder.roofOffset())
+                .isPortal(level, road, index, ground, sections(road, centers, profile, first));
     }
 
-    /** 体积计划显式传入本次配置的顶板偏移，热改净空不会复用旧角色。 */
-    public static boolean isPortal(ServerLevel level, RoadData road, List<BlockPos> centers,
-            int[] profile, int index, int first, int last, Ground ground, int roof) {
-        var span = new Span(first, last);
-        return spanPlan(level, road, span, roof).isPortal(level, road, centers, profile, span, index, ground, roof);
+    /** 施工和体积预检复用本站断面，缓存按本次顶板偏移区分热改前后的角色。 */
+    public static boolean isPortal(ServerLevel level, RoadData road, PlannedSection section,
+            int index, int first, int last, Ground ground, int roof) {
+        return spanPlan(level, road, new Span(first, last), roof)
+                .isPortal(level, road, index, ground, ignored -> section);
     }
 
     public record PortalFluid(int station, BlockPos position) {}
@@ -234,7 +237,8 @@ public final class TunnelStationRoles {
                 if (section == null) continue;
                 var fluid = PortalSafetyRules.firstLoadedPortalFluid(fluids, section);
                 // 只在有流体时复核是否为明挖角色。密封洞顶外的流体不应拒绝洞身。
-                if (fluid != null && isPortal(level, road, centers, profile, station, span.start(), span.end(), ground)) {
+                if (fluid != null && isPortal(level, road, section, station, span.start(), span.end(), ground,
+                        RoadTunnelBuilder.roofOffset())) {
                     var hit = new PortalFluid(station, fluid);
                     if (stop.test(hit)) return hit;
                 }
@@ -269,7 +273,7 @@ public final class TunnelStationRoles {
         // 重进档时角色缓存可能尚未建立，施工查询只解析当前站，不能同步重算数百站的原始地形。
         return forRoad(level, road).computeIfAbsent(new RoleKey(span, roof), key -> {
             int count = key.span().end() - key.span().start() + 1;
-            return new SpanPlan(key.span().start(), new boolean[count], new boolean[count], new ConcurrentHashMap<>());
+            return new SpanPlan(key, new boolean[count], new boolean[count], new ConcurrentHashMap<>());
         });
     }
 
@@ -279,9 +283,10 @@ public final class TunnelStationRoles {
         int roof = RoadTunnelBuilder.roofOffset();
         var plan = spanPlan(level, road, span, roof);
         var selectedGround = ground == null ? originalGround(level) : ground;
+        var sections = sections(road, centers, profile, span.start());
         // 规划预备仍补齐全段，已解析站复用原结果，保持规划、施工与终验判据一致。
         for (int index = span.start(); index <= span.end(); index++) {
-            plan.isPortal(level, road, centers, profile, span, index, selectedGround, roof);
+            plan.isPortal(level, road, index, selectedGround, sections);
         }
         int sealed = 0;
         for (boolean portal : plan.portals()) if (!portal) sealed++;
@@ -295,18 +300,27 @@ public final class TunnelStationRoles {
     static boolean[] computePortals(RoadData road, List<BlockPos> centers,
                                     int[] profile, Span span, Ground ground) {
         boolean[] portals = new boolean[span.end() - span.start() + 1];
-        int roof = RoadTunnelBuilder.roofOffset();
-        for (int i = span.start(); i <= span.end(); i++) portals[i - span.start()] = computePortal(road, centers, profile, span, i, ground, roof);
+        var key = new RoleKey(span, RoadTunnelBuilder.roofOffset());
+        var sections = sections(road, centers, profile, span.start());
+        for (int i = span.start(); i <= span.end(); i++) {
+            portals[i - span.start()] = computePortal(road, key, i, ground, sections);
+        }
         return portals;
     }
 
-    private static boolean computePortal(RoadData road, List<BlockPos> centers, int[] profile,
-                                          Span span, int index, Ground ground, int roof) {
+    /** 按需生成断面，已缓存的站和固定洞口无需再插值。 */
+    private static IntFunction<PlannedSection> sections(RoadData road, List<BlockPos> centers, int[] profile, int first) {
+        return index -> PlannedSectionBuilder.plannedSection(road.roadSegmentList().get(index), index, centers, profile, first);
+    }
+
+    private static boolean computePortal(RoadData road, RoleKey key, int index, Ground ground,
+                                         IntFunction<PlannedSection> sections) {
+        var span = key.span();
         if (index == span.start() || index == span.end()) return true;
-        var station = road.roadSegmentList().get(index);
-        var section = PlannedSectionBuilder.plannedSection(station, index, centers, profile, span.start());
+        var section = sections.apply(index);
         // 有完整覆土的内部站保留洞顶，洞口长度不能只按两端坡度外推到洞身里面。
-        return section == null || station.openTunnelSide() == 0 && isPortal(section, ground, roof);
+        return section == null || road.roadSegmentList().get(index).openTunnelSide() == 0
+                && isPortal(section, ground, key.roofOffset());
     }
 
     public static boolean isPortal(PlannedSection section, Ground ground) {

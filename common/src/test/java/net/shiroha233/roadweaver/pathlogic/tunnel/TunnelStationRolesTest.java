@@ -24,11 +24,12 @@ class TunnelStationRolesTest {
         var road = cutCandidate(64);
         var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        var section = PlannedSectionBuilder.plannedSection(road.roadSegmentList().get(8), 8, centers, profile, 1);
         TunnelStationRoles.Ground ground = (x, z, roof) -> roof >= 72;
         try {
-            assertFalse(TunnelStationRoles.isPortal(null, road, centers, profile, 8, 1, 16, ground, 6));
-            assertTrue(TunnelStationRoles.isPortal(null, road, centers, profile, 8, 1, 16, ground, 10));
-            assertFalse(TunnelStationRoles.isPortal(null, road, centers, profile, 8, 1, 16, ground, 6));
+            assertFalse(TunnelStationRoles.isPortal(null, road, section, 8, 1, 16, ground, 6));
+            assertTrue(TunnelStationRoles.isPortal(null, road, section, 8, 1, 16, ground, 10));
+            assertFalse(TunnelStationRoles.isPortal(null, road, section, 8, 1, 16, null, 6));
         } finally {
             TunnelStationRoles.clear();
         }

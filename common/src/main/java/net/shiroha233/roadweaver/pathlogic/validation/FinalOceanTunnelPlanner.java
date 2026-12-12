@@ -18,24 +18,49 @@ import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.function.Predicate;
 
 /** 用实际洞身截面校验海床覆土，只有能接坡且安全的方案才参与定稿。 */
 public final class FinalOceanTunnelPlanner {
-    private FinalOceanTunnelPlanner() {}
+    private final List<BlockPos> centers;
+    private final CulvertPlanner.Probe water;
+    private final TunnelStationRoles.Ground ground;
+    private final int minimumY;
+    private final int perTwo;
+    private final int clearHeight;
+    private final double chance;
+
+    /** 同一路线只变更跨度与剖面，所有候选共用原中心线、逐列水样与选洞参数。 */
+    private FinalOceanTunnelPlanner(RoadData road, CulvertPlanner.Probe probe, TunnelStationRoles.Ground ground,
+                                    int minimumY, int perTwo, int clearHeight, double chance) {
+        centers = road.roadSegmentList().stream().map(segment -> segment.middlePos()).toList();
+        var columns = new HashMap<Long, CulvertPlanner.Water>();
+        water = (x, z) -> columns.computeIfAbsent(BlockPos.asLong(x, 0, z), key -> probe.at(x, z));
+        this.ground = ground;
+        this.minimumY = minimumY;
+        this.perTwo = perTwo;
+        this.clearHeight = Math.max(1, clearHeight);
+        this.chance = chance;
+    }
 
     static RoadData prefer(ServerLevel level, RoadData road, TerrainSamplingCache cache,
             StreamsReflowingCompat.SamplingSession streams, Predicate<RoadData> structureSafe) {
-        if (level == null || ConfigService.get().terrainProfile().oceanUnderseaChance() <= 0
+        if (level == null) return road;
+        var config = ConfigService.get();
+        double chance = config.terrainProfile().oceanUnderseaChance();
+        if (chance <= 0
                 || road.spans().stream().noneMatch(span -> span.type() == SpanType.BRIDGE)) return road;
-        var appearance = ConfigService.get().roadAppearance();
+        var appearance = config.roadAppearance();
         int perTwo = appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : -1;
+        int clearHeight = config.tunnelClearHeight();
         var probe = FinalRoadWaterValidator.probe(level, cache, streams);
         var ground = TunnelStationRoles.originalGround(level);
-        return choose(road, probe, pos -> cache.getBiome(level, pos.getX(), pos.getZ()).is(BiomeTags.IS_OCEAN),
-                ground, level.getMinBuildHeight() + 1, perTwo,
+        var planner = new FinalOceanTunnelPlanner(road, probe, ground, level.getMinBuildHeight() + 1,
+                perTwo, clearHeight, chance);
+        return planner.choose(road, pos -> cache.getBiome(level, pos.getX(), pos.getZ()).is(BiomeTags.IS_OCEAN),
                 candidate -> RoadDataValidator.isValidFinalRoad(candidate)
                         && FinalRoadWaterValidator.validate(level, candidate, cache, streams).safe()
                         && structureSafe.test(candidate));
@@ -43,11 +68,13 @@ public final class FinalOceanTunnelPlanner {
 
     public static RoadData choose(RoadData road, CulvertPlanner.Probe probe, Predicate<BlockPos> ocean,
             TunnelStationRoles.Ground ground, int minimumY, int perTwo, Predicate<RoadData> valid) {
-        var segments = road.roadSegmentList();
-        var centers = segments.stream().map(segment -> segment.middlePos()).toList();
-        var columns = new HashMap<Long, CulvertPlanner.Water>();
-        CulvertPlanner.Probe water = (x, z) -> columns.computeIfAbsent(BlockPos.asLong(x, 0, z),
-                key -> probe.at(x, z));
+        var config = ConfigService.get();
+        return new FinalOceanTunnelPlanner(road, probe, ground, minimumY, perTwo,
+                config.tunnelClearHeight(), config.terrainProfile().oceanUnderseaChance())
+                .choose(road, ocean, valid);
+    }
+
+    private RoadData choose(RoadData road, Predicate<BlockPos> ocean, Predicate<RoadData> valid) {
         RoadData selected = road;
         for (var bridge : road.spans()) {
             if (bridge.type() != SpanType.BRIDGE) continue;
@@ -56,7 +83,7 @@ public final class FinalOceanTunnelPlanner {
             int first = Math.min(start, end), last = Math.max(start, end);
             if (first < 1 || last >= centers.size() - 1
                     || PathSpanExtractor.crossingWidthBlocks(centers, first, last) < PathSpanExtractor.UNDERSEA_TUNNEL_MIN_LENGTH_BLOCKS
-                    || !UnderseaTunnelPlanner.chooseUnderseaTunnel(bridge, centers)) continue;
+                    || !UnderseaTunnelPlanner.chooseUnderseaTunnel(bridge, centers, chance)) continue;
             int oceanStations = 0, maxDepth = 0;
             for (int i = first; i <= last; i++) {
                 var center = centers.get(i);
@@ -68,14 +95,14 @@ public final class FinalOceanTunnelPlanner {
             }
             if (oceanStations < Math.ceilDiv((last - first + 1) * 3, 4)
                     || maxDepth < PathSpanExtractor.UNDERSEA_TUNNEL_MIN_DEPTH_BLOCKS) continue;
-            var candidate = plan(selected, bridge, centers, water, ground, minimumY, perTwo, first, last);
+            // 后一座桥以已通过终验的剖面和跨度为基础，拒绝时保留前面已经接纳的隧道。
+            var candidate = plan(selected, bridge, first, last);
             if (candidate != null && valid.test(candidate)) selected = candidate;
         }
         return selected;
     }
 
-    private static RoadData plan(RoadData road, RoadSpan bridge, List<BlockPos> centers, CulvertPlanner.Probe water,
-            TunnelStationRoles.Ground ground, int minimumY, int perTwo, int first, int last) {
+    private RoadData plan(RoadData road, RoadSpan bridge, int first, int last) {
         int start = UnderseaTunnelPlanner.extendIndexByDistance(centers, first, -1, PathSpanExtractor.UNDERSEA_APPROACH_TUNNEL_BLOCKS);
         int end = UnderseaTunnelPlanner.extendIndexByDistance(centers, last, 1, PathSpanExtractor.UNDERSEA_APPROACH_TUNNEL_BLOCKS);
         // 保留路口、其他跨越和保护缺口已有的高程及施工类别。
@@ -86,7 +113,7 @@ public final class FinalOceanTunnelPlanner {
             if (Math.min(a, b) <= end && Math.max(a, b) >= start) return null;
         }
         var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
-        int[] preferred = java.util.Arrays.copyOfRange(profile, start, end + 1);
+        int[] preferred = Arrays.copyOfRange(profile, start, end + 1);
         int[] lower = new int[preferred.length], upper = preferred.clone();
         for (int i = start; i <= end; i++) {
             int slot = i - start;
@@ -98,7 +125,7 @@ public final class FinalOceanTunnelPlanner {
             for (var pos : section.shell()) {
                 var column = water.at(pos.getX(), pos.getZ());
                 if (!column.available() || pinned && column.water()) return null;
-                if (column.water()) upper[slot] = Math.min(upper[slot], UnderseaTunnelPlanner.underseaRoadY(column.bedY()));
+                if (column.water()) upper[slot] = Math.min(upper[slot], UnderseaTunnelPlanner.underseaRoadY(column.bedY(), clearHeight));
             }
         }
         var fixed = ProfileFeasibility.project(preferred, lower, upper, 1, perTwo);
@@ -107,17 +134,17 @@ public final class FinalOceanTunnelPlanner {
         for (int i = start + 1; i < end; i++) {
             var section = PlannedSectionBuilder.plannedSection(road.roadSegmentList().get(i), i, centers, profile, start);
             if (section == null) return null;
-            boolean portal = TunnelStationRoles.isPortal(section, ground);
+            boolean portal = TunnelStationRoles.isPortal(section, ground, clearHeight + 1);
             for (var pos : section.shell()) {
                 var column = water.at(pos.getX(), pos.getZ());
                 // 斜向截面会插值。美化、换洞口或剖面修复后也不能让一侧露进海水。
-                if (column.water() && (portal || pos.getY() > UnderseaTunnelPlanner.underseaRoadY(column.bedY()))) return null;
+                if (column.water() && (portal || pos.getY() > UnderseaTunnelPlanner.underseaRoadY(column.bedY(), clearHeight))) return null;
             }
         }
         var spans = new ArrayList<>(road.spans());
         spans.set(spans.indexOf(bridge), new RoadSpan(centers.get(start), centers.get(end), SpanType.TUNNEL));
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
-                road.roadSegmentList(), spans, java.util.Arrays.stream(profile).boxed().toList(),
+                road.roadSegmentList(), spans, Arrays.stream(profile).boxed().toList(),
                 road.ownerA2dKey(), road.ownerB2dKey());
     }
 }

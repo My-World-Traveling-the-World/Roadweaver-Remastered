@@ -1,4 +1,4 @@
-/* 文件职责：钉住「隧道能否从河床下方穿过」的判据边界 —— 哨兵、夹取、溢出、严格小于。 */
+/* 文件职责：核对水下隧道的岩层覆土、洞口和长海桥转换。 */
 package net.shiroha233.roadweaver.pathfinding;
 
 import net.minecraft.core.BlockPos;
@@ -37,27 +37,8 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
- * 隧道从河床下穿过判据测试（2026-11-15）。
- *
- * <h2>被测的是什么</h2>
- * <p>{@code SpanConflictResolver.tunnelFitsBelowWaterBed(roadY, clearHeight, bedY)}
- * 回答一个问题：<b>一段隧道从河床下面走，会不会顶穿河床？</b>
- * 判据是「隧道净空顶面（{@code roadY + clearHeight - 1}）必须严格低于河床底面」。</p>
- *
- * <p>它决定的是「水面上的桥」还是「水下的隧道」—— 判错方向会直接毁掉地形：
- * 乐观判错 ⇒ 隧道顶穿河床、水灌进隧道；保守判错 ⇒ 明明能走隧道却去架桥。</p>
- *
- * <h2>四个必须钉住的边界</h2>
- * <ol>
- *   <li><b>哨兵值</b>：{@code bedY == Integer.MIN_VALUE} 表示「这里没有河床数据」，
- *       必须返回 {@code false}（不能拿 MIN_VALUE 去比 —— 它是「未知」，不是「很低」）；</li>
- *   <li><b>净空夹取</b>：{@code clearHeight} 被夹到 <b>[2, 16]</b>。
- *       下界 2 防「零净空」，上界 16 防配置写大了把隧道判成不可能；</li>
- *   <li><b>溢出保护</b>：{@code roadY} 接近 {@code Integer.MAX_VALUE} 时，
- *       {@code roadY + clearHeight - 1} 用 int 会溢出成负数 ⇒ 判据反转。
- *       实现里用 {@code long} 承接，这个测试证明它不是多余的；</li>
- *   <li><b>严格小于</b>：顶面<b>等于</b>河床底面时<b>不</b>合格（隧道顶和河床底同高 ⇒ 顶穿）。</li>
- * </ol>
+ * 海床高度指首个水格。路面上方依次预留 1 至 16 格净空、一层顶板和两层岩石，
+ * 最高一层岩石须严格低于水格。未知海床和整数溢出均不能放行。
  */
 class TunnelBelowWaterBedTest {
 
@@ -164,6 +145,40 @@ class TunnelBelowWaterBedTest {
                     pos -> true, (x, z, roof) -> false, -63, 1, ignored -> true));
         } finally {
             cfg.setOceanUnderseaChance(chance);
+        }
+    }
+
+    @Test
+    void oceanBridgesUseTheSameChanceAndRoofThroughoutOneSelection() {
+        var stations = IntStream.range(0, 1120).mapToObj(x -> new RoadSegmentPlacement(
+                new BlockPos(x, 65, 0), List.of(new BlockPos(x, 65, -1),
+                new BlockPos(x, 65, 0), new BlockPos(x, 65, 1)))).toList();
+        var bridges = IntStream.of(140, 700).mapToObj(x -> new RoadSpan(stations.get(x).middlePos(),
+                stations.get(x + 279).middlePos(), SpanType.BRIDGE)).toList();
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, bridges,
+                java.util.Collections.nCopies(stations.size(), 65), 0L, 1119L);
+        var terrain = ConfigService.get().terrainProfile();
+        var appearance = ConfigService.get().roadAppearance();
+        double chance = terrain.oceanUnderseaChance();
+        int clearHeight = appearance.tunnelClearHeight();
+        try {
+            terrain.setOceanUnderseaChance(1);
+            appearance.setTunnelClearHeight(5);
+            var result = FinalOceanTunnelPlanner.choose(road, (x, z) -> {
+                // 首座桥的首列触发热改，下一轮才应采用更高洞壳和零选洞概率。
+                if (x == 140 && z == 0) {
+                    appearance.setTunnelClearHeight(16);
+                    terrain.setOceanUnderseaChance(0);
+                }
+                int local = x % 560;
+                return local >= 140 && local <= 419 ? Water.wet(63, 42) : Water.dry();
+            }, pos -> true, (x, z, roof) -> roof >= 42, -63, 1, candidate -> true);
+            assertEquals(List.of(SpanType.TUNNEL, SpanType.TUNNEL), result.spans().stream().map(RoadSpan::type).toList());
+            assertEquals(33, result.targetY().get(280));
+            assertEquals(33, result.targetY().get(840));
+        } finally {
+            appearance.setTunnelClearHeight(clearHeight);
+            terrain.setOceanUnderseaChance(chance);
         }
     }
 

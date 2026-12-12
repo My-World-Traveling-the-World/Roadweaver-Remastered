@@ -21,6 +21,27 @@ import java.util.zip.InflaterInputStream;
 public final class SavedTerrainExport {
     private SavedTerrainExport() {}
 
+    /** 建造范围取自完整区块的方块节，最高地表列和额外光照节都不能用作世界上界。 */
+    record BuildRange(int minY, int maxYExclusive) {
+        static final BuildRange DEFAULT = new BuildRange(-64, 320);
+
+        BuildRange {
+            if (minY >= maxYExclusive) throw new IllegalArgumentException("存档建造高度范围为空");
+        }
+
+        static BuildRange read(Path csv, String digest) throws IOException {
+            Path source = Path.of(csv + ".source.json");
+            // 手写地形和早期导出没有建造范围，沿用原回放的主世界高度。
+            if (Files.notExists(source)) return DEFAULT;
+            var metadata = com.google.gson.JsonParser.parseString(Files.readString(source)).getAsJsonObject();
+            if (!metadata.has("buildRange")) return DEFAULT;
+            if (!metadata.has("csvSha256") || !digest.equals(metadata.get("csvSha256").getAsString())) {
+                throw new IOException("地形 CSV 与建造高度来源不匹配 " + csv);
+            }
+            return new com.google.gson.Gson().fromJson(metadata.getAsJsonObject("buildRange"), BuildRange.class);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length != 6) throw new IllegalArgumentException("需要区域文件、CSV、起点X/Z及宽度/深度六个参数");
         Path region = Path.of(args[0]), output = Path.of(args[1]);
@@ -34,6 +55,7 @@ public final class SavedTerrainExport {
         }
         byte[] bytes = Files.readAllBytes(region);
         Map<Long, Chunk> chunks = new HashMap<>();
+        BuildRange buildRange = null;
         int minHeight = Integer.MAX_VALUE, maxHeight = Integer.MIN_VALUE, waterColumns = 0;
         try (var writer = Files.newBufferedWriter(output)) {
             writer.write("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
@@ -43,6 +65,10 @@ public final class SavedTerrainExport {
                     Chunk chunk = chunks.get(key);
                     if (chunk == null) {
                         chunk = readChunk(bytes, x >> 4, z >> 4);
+                        if (buildRange != null && !buildRange.equals(chunk.range())) {
+                            throw new IOException("存档区块的建造高度范围不一致 " + (x >> 4) + "," + (z >> 4));
+                        }
+                        buildRange = chunk.range();
                         chunks.put(key, chunk);
                     }
                     int column = (x & 15) + (z & 15) * 16;
@@ -61,7 +87,7 @@ public final class SavedTerrainExport {
         var source = Map.of("region", region.getFileName().toString(), "regionSha256", sha256(bytes),
                 "csvSha256", sha256(Files.readAllBytes(output)), "bounds", new int[]{minX, minZ, width, depth},
                 "chunks", chunks.size(), "waterColumns", waterColumns, "heightRange", new int[]{minHeight, maxHeight},
-                "model", "saved-heightmaps-with-existing-structures");
+                "buildRange", buildRange, "model", "saved-heightmaps-with-existing-structures");
         Files.writeString(Path.of(output + ".source.json"),
                 new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(source) + "\n");
         System.out.println("[SAVED-TERRAIN] " + new com.google.gson.Gson().toJson(source));
@@ -92,12 +118,13 @@ public final class SavedTerrainExport {
         Map<Integer, CompoundTag> sections = new HashMap<>();
         for (var tag : root.getList("sections", 10)) {
             var section = (CompoundTag)tag;
+            if (!section.contains("block_states")) continue;
             sections.put((int)section.getByte("Y"), section);
         }
         int minY = root.getInt("yPos") * 16;
-        int height = (sections.keySet().stream().mapToInt(Integer::intValue).max().orElseThrow() + 1) * 16 - minY;
-        int bits = 32 - Integer.numberOfLeadingZeros(height);
-        return new Chunk(root.getCompound("Heightmaps"), sections, minY, bits);
+        int maxY = (sections.keySet().stream().mapToInt(Integer::intValue).max().orElseThrow() + 1) * 16;
+        int bits = 32 - Integer.numberOfLeadingZeros(maxY - minY);
+        return new Chunk(root.getCompound("Heightmaps"), sections, new BuildRange(minY, maxY), bits);
     }
 
     /** 高度图及调色板采用不跨long边界的打包格式，位宽随存档高度和调色板变化。 */
@@ -106,11 +133,11 @@ public final class SavedTerrainExport {
         return (int)(packed[index / perLong] >>> ((index % perLong) * bits) & ((1L << bits) - 1));
     }
 
-    private record Chunk(CompoundTag heights, Map<Integer, CompoundTag> sections, int minY, int bits) {
+    private record Chunk(CompoundTag heights, Map<Integer, CompoundTag> sections, BuildRange range, int bits) {
         int height(String type, int column) throws IOException {
             long[] packed = heights.getLongArray(type);
             if (packed.length == 0) throw new IOException("存档缺少高度图 " + type);
-            return minY + unpack(packed, bits, column) - 1;
+            return range.minY() + unpack(packed, bits, column) - 1;
         }
 
         boolean water(int x, int y, int z) {

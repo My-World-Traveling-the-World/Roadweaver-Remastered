@@ -24,7 +24,7 @@ final class BridgeProfileWindows {
                     fixed[i] = true;
                 }
             } else {
-                // 首尾有水证据的位置才定义桥身，扩到旱岸的站仍按切填接坡。
+                // 水位决定桥身下界，桥跨内的旱站保留接岸所需的切方下界。
                 bridgeStation(wet, floor[wet], fill, constraints, lo, hi, fixed);
                 for (int next = wet + 1; next < end; next++) {
                     if (floor[next] == Integer.MIN_VALUE) continue;
@@ -34,6 +34,14 @@ final class BridgeProfileWindows {
                     }
                     bridgeStation(next, floor[next], fill, constraints, lo, hi, fixed);
                     wet = next;
+                }
+                // 高岸之间的桥面可由桥墩承托。用跨外紧邻两岸限定可抬升的高度，
+                // 覆盖已归入桥跨的干坡脚，跨外普通路基仍按原填方预算施工。
+                if (start > 0 && end < terrain.length) {
+                    int bank = Math.max(terrain[start - 1], terrain[end]);
+                    for (int i = start; i < end; i++) {
+                        if (!fixed[i] && !constraints.covered(i)) hi[i] = Math.max(hi[i], bank);
+                    }
                 }
             }
             start = end;

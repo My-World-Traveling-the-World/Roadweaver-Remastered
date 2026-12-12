@@ -14,7 +14,7 @@ import java.util.Optional;
  * <h2>窗口口径</h2>
  * <ul>
  *   <li>普通站：{@code [terrain − maxCut, terrain + maxFill]} —— 允许的挖填方上限；</li>
- *   <li>水桥：净空是下界，桥内干列跟桥面，外侧旱岸参与切填接坡；</li>
+ *   <li>水桥以通水净空为下界，跨内可抬至两岸较高处，跨外路基按普通挖填限值接坡。</li>
  *   <li>隧道：覆土是硬上界。</li>
  * </ul>
  *

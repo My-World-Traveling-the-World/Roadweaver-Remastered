@@ -18,22 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.SplittableRandom;
 
-// 仍留在其它同包类里的常量与工具（包内可见）。
-
-/**
- * 超长海桥 -> 海底隧道。
- *
- * <h2>为什么要有这一条</h2>
- * <p>跨海的桥如果太长，桥墩会非常密集、观感也很差；改成海底隧道反而更自然。
- * 判据是「桥长超过阈值 + 水深够（{@code effectiveBridgeMinDepth}）」，
- * 两个条件都满足才改。</p>
- *
- * <h2>★ 改完之后必须平滑接近段</h2>
- * <p>隧道口有落差，直接把两端站点接上会出现「垂直墙」。
- * {@code smoothUnderseaApproach} 把接近段逐站插值 —— 这是观感问题，
- * 但没有它整条路就没法走。</p>
- *
- */
+/** 按跨海长度、海洋占比、水深和配置概率选洞，再按洞壳各列的海床高度限制路面并接坡。 */
 public final class UnderseaTunnelPlanner {
     public static List<RoadSpan> convertLongOceanBridgesToUnderseaTunnels(
             List<RoadSpan> existing,
@@ -77,7 +62,7 @@ public final class UnderseaTunnelPlanner {
             }
             if (!chooseUnderseaTunnel(span, centers)) {
                 result.add(span);
-                PathSpanExtractor.LOGGER.info("【按既有半数选择规则保留长海桥】 " + "RoadWeaver retained long ocean bridge by 50%% selection range={}..{}",
+                PathSpanExtractor.LOGGER.info("【按配置概率保留长海桥】 range={}..{}",
                         from, to);
                 continue;
             }
@@ -121,12 +106,16 @@ public final class UnderseaTunnelPlanner {
     }
 
     public static boolean chooseUnderseaTunnel(RoadSpan span, List<BlockPos> centers) {
+        return chooseUnderseaTunnel(span, centers, ConfigService.get().terrainProfile().oceanUnderseaChance());
+    }
+
+    /** 同一路段由端点和路线起点确定抽样值，定稿调用方可按整路冻结选洞概率。 */
+    public static boolean chooseUnderseaTunnel(RoadSpan span, List<BlockPos> centers, double probability) {
         if (span == null || centers == null) return false;
         long seed = 0x554E444552534541L;
         seed = seed * 31L + span.start().asLong();
         seed = seed * 31L + span.end().asLong();
         if (!centers.isEmpty()) seed ^= centers.get(0).asLong();
-        double probability = ConfigService.get().terrainProfile().oceanUnderseaChance();
         return new SplittableRandom(seed).nextDouble() < probability;
     }
 

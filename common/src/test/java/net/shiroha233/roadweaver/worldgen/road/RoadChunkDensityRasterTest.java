@@ -41,6 +41,20 @@ final class RoadChunkDensityRasterTest {
     }
 
     @Test
+    void bankAloneContributesFillWithoutRequestingASliceSource() {
+        // 区块最北一列为 z=-16。中心线在区块外三格，只有半径四格的边坡能覆盖它。
+        RoadData parallel = road(1, 4, -14, -19, 1, 0, 12, 64, 0, null);
+        RoadChunkPlan plan = RoadChunkPlanCompiler.compile(CHUNK, List.of(parallel), false, 6, 1L,
+                null, roads -> roads, key -> fail("没有施工切片时无需查询来源"));
+        assertTrue(plan.slices().isEmpty());
+        assertFalse(plan.isEmpty());
+        RoadDensityStamp stamp = plan.densityStamp();
+        assertTrue(stamp.fillLateral(8, 0) > 0.0F);
+        assertEquals(0.0F, stamp.carveLateral(8, 0));
+        assertEquals(0.0F, stamp.fillLateral(8, 1), "边坡半径边界的填方权重为零");
+    }
+
+    @Test
     void roadCrossingBlocksOtherSegmentsIncludingExactBoundaryWithoutRemovingOccupancy() {
         RoadData ground = road(10, 4, -18, -8, 2, 0, 11, 64, 0, null);
         RoadData crossing = road(20, 4, -8, -10, 0, 2, 3, 72, 0, SpanType.ROAD_CROSSING);

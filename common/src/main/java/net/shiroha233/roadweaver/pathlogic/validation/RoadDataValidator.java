@@ -241,29 +241,40 @@ public final class RoadDataValidator {
         return computed;
     }
 
+    /** 调用方按首个失败原因选择恢复策略，须先确认站序和跨度，再交给修坡。 */
     private static ValidationResult validateFinalRoadUncached(RoadData road) {
-        List<RoadSegmentPlacement> segments = road.roadSegmentList();
-        List<Integer> targetY = road.targetY();
-        if (targetY == null || targetY.size() != segments.size()) {
+        int count = road.roadSegmentList().size();
+        if (road.targetY().size() != count) {
             return ValidationResult.failure("target-height-size", -1, null,
-                    "segments=" + segments.size() + " targetY="
-                            + (targetY == null ? "null" : targetY.size()));
+                    "segments=" + count + " targetY=" + road.targetY().size());
         }
+        var exact = new HashMap<Long, Integer>();
+        var horizontal = new HashMap<Long, Integer>();
+        var stationFailure = indexStations(road, exact, horizontal);
+        if (stationFailure != null) return stationFailure;
 
-        Map<Long, Integer> indices = new HashMap<>();
-        Map<Long, Integer> positionIndices = new HashMap<>();
+        boolean[] protectedGap = new boolean[count];
+        if (!road.spans().isEmpty()) {
+            var spanFailure = checkSpans(road, exact, horizontal, protectedGap);
+            if (spanFailure != null) return spanFailure;
+        }
+        return validateHeightSteps(road, protectedGap);
+    }
+
+    /** 三维坐标保留首站，仅有高度漂移时回退到同列末站。成功时两个索引可直接用于跨度解析。 */
+    private static ValidationResult indexStations(RoadData road, Map<Long, Integer> exact,
+                                                  Map<Long, Integer> horizontal) {
+        var segments = road.roadSegmentList();
+        var targetY = road.targetY();
         for (int i = 0; i < segments.size(); i++) {
             RoadSegmentPlacement segment = segments.get(i);
-            if (segment == null || segment.middlePos() == null
-                    || segment.positions() == null || segment.positions().isEmpty()
-                    || targetY.get(i) == null) {
-                return ValidationResult.failure("invalid-station", i,
-                        segment == null ? null : segment.middlePos(),
+            BlockPos center = segment.middlePos();
+            if (center == null || segment.positions() == null || segment.positions().isEmpty()) {
+                return ValidationResult.failure("invalid-station", i, center,
                         "missing center, footprint, or target height");
             }
-            BlockPos center = segment.middlePos();
-            indices.put(CoordKeys.blockXz(center), i);
-            positionIndices.putIfAbsent(positionKey(center), i);
+            horizontal.put(CoordKeys.blockXz(center), i);
+            exact.putIfAbsent(positionKey(center), i);
             if (i == 0) continue;
             BlockPos previous = segments.get(i - 1).middlePos();
             int step = Math.max(Math.abs(center.getX() - previous.getX()), Math.abs(center.getZ() - previous.getZ()));
@@ -278,28 +289,29 @@ public final class RoadDataValidator {
                         "previous=" + previous + " horizontalStep=" + step);
             }
         }
+        return null;
+    }
 
-        if (road.spans() == null) {
-            return ValidationResult.failure("null-spans", -1, null, "span list is null");
-        }
-        boolean[] bridge = new boolean[segments.size()];
-        boolean[] crossing = new boolean[segments.size()];
-        boolean[] tunnel = new boolean[segments.size()];
-        boolean[] tunnelJunction = new boolean[segments.size()];
-        boolean[] protectedGap = new boolean[segments.size()];
-        Set<String> spanKeys = new HashSet<>();
+    /** 先按跨度顺序定位端点，再按站号报首个洞内路口冲突。保护缺口掩码也供后续坡差检查使用。 */
+    private static ValidationResult checkSpans(RoadData road, Map<Long, Integer> exact,
+                                                Map<Long, Integer> horizontal, boolean[] protectedGap) {
+        int count = protectedGap.length;
+        boolean[] bridge = new boolean[count];
+        boolean[] crossing = new boolean[count];
+        boolean[] tunnel = new boolean[count];
+        boolean[] tunnelJunction = new boolean[count];
+        Set<StationSpanKey> spanKeys = new HashSet<>();
         for (RoadSpan span : road.spans()) {
-            if (span == null || span.start() == null || span.end() == null || span.type() == null) {
-                return ValidationResult.failure("invalid-span", -1,
-                        span == null ? null : span.start(), "missing span endpoint or type");
+            if (span.start() == null || span.end() == null || span.type() == null) {
+                return ValidationResult.failure("invalid-span", -1, span.start(), "missing span endpoint or type");
             }
-            Integer start = lookupSpanIndex(positionIndices, indices, span.start());
-            Integer end = lookupSpanIndex(positionIndices, indices, span.end());
+            Integer start = lookupSpanIndex(exact, horizontal, span.start());
+            Integer end = lookupSpanIndex(exact, horizontal, span.end());
             if (start == null || end == null
                     || (start.equals(end)
-                    && span.type() != net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP
-                    && span.type() != net.shiroha233.roadweaver.core.model.SpanType.JUNCTION_ANCHOR
-                    && span.type() != net.shiroha233.roadweaver.core.model.SpanType.TUNNEL
+                    && span.type() != SpanType.PROTECTED_GAP
+                    && span.type() != SpanType.JUNCTION_ANCHOR
+                    && span.type() != SpanType.TUNNEL
                     && !isSingleStationCrossing(span))) {
                 return ValidationResult.failure("invalid-span-endpoint", -1, span.start(),
                         "type=" + span.type() + " startIndex=" + start + " endIndex=" + end
@@ -307,64 +319,45 @@ public final class RoadDataValidator {
             }
             int from = Math.min(start, end);
             int to = Math.max(start, end);
-            String spanKey = span.type() + ":" + from + ":" + to;
-            if (!spanKeys.add(spanKey)) {
-                // 精修与借道可能重复贡献同一跨度，对等价元数据去重以保留可用路线。
-
-                continue;
-            }
-            boolean[] physical = switch (span.type()) {
+            // 精修与借道可能贡献同一跨度，按类型和归一后的站号去重。
+            if (!spanKeys.add(new StationSpanKey(span.type(), from, to))) continue;
+            boolean[] mask = switch (span.type()) {
                 case BRIDGE -> bridge;
                 case ROAD_CROSSING -> crossing;
                 case TUNNEL -> tunnel;
+                case TUNNEL_JUNCTION -> tunnelJunction;
+                case PROTECTED_GAP -> protectedGap;
                 default -> null;
             };
-            if (physical != null) {
-                for (int i = from; i <= to; i++) physical[i] = true;
-            }
-            if (span.type() == net.shiroha233.roadweaver.core.model.SpanType.TUNNEL_JUNCTION) {
-                for (int i = from; i <= to; i++) tunnelJunction[i] = true;
-            }
-            if (span.type() == net.shiroha233.roadweaver.core.model.SpanType.PROTECTED_GAP) {
-                for (int i = from; i <= to; i++) protectedGap[i] = true;
-            }
+            if (mask != null) java.util.Arrays.fill(mask, from, to + 1, true);
         }
-        for (int i = 0; i < segments.size(); i++) {
-            // 桥是实际跨水结构，同站区间的窄水域标记仅作描述。
-
-            //
-            // tunnel 覆盖的站同样吃掉 bridge / crossing。
-            // PathSpanExtractor 在解析重叠物理 span 时早已按「tunnel wins」裁剪
-            // 校验器沿用跨度重叠解析的隧道优先级。
-            // 认同同一语义；否则每条被裁剪过的路都会在这里被判成
-            // overlapping-physical-spans 而整条丢弃。tunnel[i] 为真说明隧道确实
-            // 覆盖该站，不是凭空放行；只影响重叠站，非重叠站的判定逐位不变。
-            if (tunnel[i]) {
-                bridge[i] = false;
-                crossing[i] = false;
-            }
-            if (bridge[i]) crossing[i] = false;
-
-            if (tunnelJunction[i] && (bridge[i] || crossing[i])) {
+        for (int i = 0; i < count; i++) {
+            // 同站隧道优先于地表跨水结构。桥面覆盖短跨时只标记桥面冲突，明细保留全部跨度。
+            if (tunnelJunction[i] && !tunnel[i] && (bridge[i] || crossing[i])) {
                 return ValidationResult.failure("junction-crossing-overlap", i,
-                        segments.get(i).middlePos(),
-                        "bridge=" + bridge[i] + " crossing=" + crossing[i]
-                                + " spans=" + describePhysicalSpans(road, positionIndices, indices, i));
+                        road.roadSegmentList().get(i).middlePos(),
+                        "bridge=" + bridge[i] + " crossing=" + (crossing[i] && !bridge[i])
+                                + " spans=" + describePhysicalSpans(road, exact, horizontal, i));
             }
         }
+        return null;
+    }
+
+    /** 先报告首处硬断层。全路没有硬断层时，才报告两格台阶首次超过容许次数的位置。 */
+    private static ValidationResult validateHeightSteps(RoadData road, boolean[] protectedGap) {
+        var segments = road.roadSegmentList();
+        var targetY = road.targetY();
         int heightStepExceptions = 0;
         int firstExcessStep = -1;
         for (int i = 1; i < segments.size(); i++) {
             long heightStep = Math.abs((long) targetY.get(i) - targetY.get(i - 1));
             if (heightStep > RoadConstants.MAX_HEIGHT_STEP && !protectedGap[i] && !protectedGap[i - 1]) {
-                // 两格过渡仍可由中间铺装列接平。更大的断层必须回炉选线，不能用末尾平滑改掉锁高。
                 if (heightStep > RoadConstants.MAX_HEIGHT_STEP + 1) {
                     return heightStepFailure("height-step-over-hard-limit", segments, targetY, i, heightStep);
                 }
                 if (++heightStepExceptions == RoadConstants.MAX_HEIGHT_STEP_EXCEPTIONS + 1) firstExcessStep = i;
             }
         }
-        // 先找完整条路的硬断层，再触发短台阶修补，避免普通修坡改写后面的桥隧或锁高。
         if (firstExcessStep > 0) {
             return heightStepFailure("invalid-height-step", segments, targetY, firstExcessStep,
                     Math.abs((long) targetY.get(firstExcessStep) - targetY.get(firstExcessStep - 1)));

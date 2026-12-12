@@ -25,9 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.LongFunction;
 
-/**
- * 道路计划编译器。编译阶段允许 O(road segments)，世界生成阶段只读取 stamp。
- */
+/** 每次编译一个区块，按道路顺序收集施工切片、占地和地形填挖数据。 */
 public final class RoadChunkPlanCompiler {
     /** 读端口归属编译领域，门面只转发查询，避免为离线注入增加新的跨层类型依赖。 */
     @FunctionalInterface
@@ -47,9 +45,27 @@ public final class RoadChunkPlanCompiler {
     private static final float MAX_FILL = 0.5F;
     private static final float MAX_CARVE = 0.6F;
 
-    /** 平行近路需要更长证据段，真正交叉使用独立判据。 */
+    private final ChunkPos chunkPos;
+    private final int chunkMinX;
+    private final int chunkMinZ;
+    private final int chunkMaxX;
+    private final int chunkMaxZ;
+    private final boolean includeBridgeSegments;
+    private final LongFunction<RoadChunkSlice.Source> source;
+    private final List<RasterSegment> rasterSegments = new ArrayList<>();
+    private final List<RasterSegment> terrainStampExclusions = new ArrayList<>();
+    private final List<RoadChunkSlice> slices = new ArrayList<>();
+    private final boolean[] occupied = new boolean[COLUMN_COUNT];
 
-    private RoadChunkPlanCompiler() {
+    private RoadChunkPlanCompiler(ChunkPos chunkPos, boolean includeBridgeSegments,
+                                  LongFunction<RoadChunkSlice.Source> source) {
+        this.chunkPos = chunkPos;
+        chunkMinX = chunkPos.getMinBlockX();
+        chunkMinZ = chunkPos.getMinBlockZ();
+        chunkMaxX = chunkPos.getMaxBlockX();
+        chunkMaxZ = chunkPos.getMaxBlockZ();
+        this.includeBridgeSegments = includeBridgeSegments;
+        this.source = source;
     }
 
     @FunctionalInterface
@@ -120,173 +136,168 @@ public final class RoadChunkPlanCompiler {
         if (!touchesAnyRoad(candidates, chunkPos, geometry)) {
             return RoadChunkPlan.empty(chunkPos, safeClearHeight, revision);
         }
-        List<RoadData> validRoads = normalize.apply(candidates);
+        List<RoadData> normalized = normalize.apply(candidates);
+        var compiler = new RoadChunkPlanCompiler(chunkPos, includeBridgeSegments, source);
+        compiler.collectRoads(normalized, geometry);
+        return compiler.finish(safeClearHeight, revision);
+    }
 
-        List<RasterSegment> rasterSegments = new ArrayList<>();
-        List<RasterSegment> terrainStampExclusions = new ArrayList<>();
-        List<RoadChunkSlice> slices = new ArrayList<>();
-        boolean[] occupied = new boolean[COLUMN_COUNT];
+    private void collectRoads(List<RoadData> roads, RoadChunkIntersection.GeometryCache geometry) {
         // 同次编译按归一化后的实例准备，不能跨道路集合缓存物理归属。
         var spanInputs = new java.util.IdentityHashMap<RoadData, ExactSpans>();
-        for (RoadData road : validRoads) spanInputs.put(road, new ExactSpans(road.roadSegmentList(), road.spans()));
-        List<JunctionMarker> tunnelJunctions = collectTunnelJunctions(validRoads, spanInputs);
-        for (RoadData road : validRoads) {
+        for (RoadData road : roads) spanInputs.put(road, new ExactSpans(road.roadSegmentList(), road.spans()));
+        List<JunctionMarker> tunnelJunctions = collectTunnelJunctions(roads, spanInputs);
+        for (RoadData road : roads) {
             List<RoadSegmentPlacement> placements = road.roadSegmentList();
             if (placements == null || placements.size() < 2) continue;
 
             int halfWidth = halfWidth(road.width());
-            // T-20C 单遍位置预筛:对不可能触及本 chunk 的道路(覆盖站点触达、
-            // 桥模板 margin、占用圆盘与密度光栅的全部上界)直接跳过,不再构建
-            // span 掩码、不做 markOccupied、不输出 produced 0 localIndices。
-            // 预筛条件是主循环所有触达判定的上界,因此真正相交的 chunk 的
-            // 编译结果不变。
+            // 预筛同时覆盖桥模板、洞壳、占地和边坡。切片与填挖共用筛出的站序范围。
             int margin = RoadChunkIntersection.queryMargin(halfWidth);
             var selection = geometry == null ? null : geometry.near(placements, chunkPos, margin);
             if (!RoadChunkIntersection.roadTouchesChunk(placements, chunkPos, margin,
                     bridgeColumnMargin(road), selection)) continue;
 
-            ExactSpans spans = spanInputs.get(road);
-            boolean[] bridgeMask = spans.mask(SpanType.BRIDGE);
-            boolean[] bridgeCoverage = spans.bridgeCoverage(bridgeMask);
-            boolean[] directCrossingMask = spans.mask(SpanType.ROAD_CROSSING);
-            boolean[] culvertMask = spans.mask(SpanType.CULVERT);
-            boolean[] networkReuseMask = spans.mask(SpanType.NETWORK_REUSE);
-            boolean[] protectedGapMask = spans.mask(SpanType.PROTECTED_GAP);
-            boolean[] tunnelJunctionMask = spans.mask(SpanType.TUNNEL_JUNCTION);
-            boolean[] tunnelMask = spans.mask(SpanType.TUNNEL);
-            int[] externalTunnelJunctions = externalTunnelJunctionIndices(
-                    road, placements, tunnelMask, tunnelJunctions);
-            int[] allTunnelJunctions = mergeMarkedIndices(tunnelJunctionMask, externalTunnelJunctions);
-            boolean[] allTunnelJunctionMask = booleanMask(placements.size(), allTunnelJunctions);
-            var tunnelFootprint = tunnelMask != null || allTunnelJunctions.length > 0
-                    ? TunnelConstructionFootprint.of(road) : null;
-            List<Integer> localIndices = new ArrayList<>();
-            int chunkMinX = chunkPos.getMinBlockX();
-            int chunkMinZ = chunkPos.getMinBlockZ();
-            int chunkMaxX = chunkPos.getMaxBlockX();
-            int chunkMaxZ = chunkPos.getMaxBlockZ();
+            var masks = new StationMasks(road, spanInputs.get(road), tunnelJunctions);
+            collectSlice(road, halfWidth, selection, masks);
+            // 只有边坡伸进区块时也需要填挖，不能以切片为空跳过。
+            collectTerrainEdges(road, halfWidth, selection, masks);
+        }
+    }
 
-            for (int run = 0; run < RoadStationBounds.Selection.count(selection); run++) {
-                int end = RoadStationBounds.Selection.end(selection, run, placements.size());
-                for (int i = RoadStationBounds.Selection.start(selection, run); i < end; i++) {
-                    RoadSegmentPlacement placement = placements.get(i);
-                    if (placement == null || placement.middlePos() == null) continue;
-                    // 共用跨度的实体施工由提供这些站点的前路负责，后路不再写密度、清理、桥侧边界或占地。
+    /** 仅为预筛命中的道路展开掩码，切片和填挖共用本路与邻路合并后的洞内路口。 */
+    private static final class StationMasks {
+        final boolean[] bridge;
+        final boolean[] bridgeCoverage;
+        final boolean[] crossing;
+        final boolean[] culvert;
+        final boolean[] reuse;
+        final boolean[] gap;
+        final boolean[] ownJunction;
+        final boolean[] tunnel;
+        final int[] junctionIndices;
+        final boolean[] junction;
 
-                    boolean skipStamping = (networkReuseMask != null && networkReuseMask[i]
-                            && !allTunnelJunctionMask[i])
-                            || (protectedGapMask != null && protectedGapMask[i]);
-                    if (!skipStamping) {
-                        markOccupied(occupied, placement, chunkPos, halfWidth);
-                    }
-                    int featureMargin = bridgeCoverage != null && bridgeCoverage[i]
-                            ? BRIDGE_TEMPLATE_MARGIN_BLOCKS
-                            : 0;
-                    // 共用与缺口站仍计入本地切片索引，只跳过栅格写入。否则全为这类站的区块会被误判成空计划。
-
-                    // 相邻站连线穿过本区块时也归入切片，栅格按边写入，两个端点可能位于相邻区块。
-
-                    boolean touches = RoadChunkIntersection.intersectsChunk(placement, chunkMinX, chunkMinZ, chunkMaxX, chunkMaxZ, featureMargin);
-                    // 洞壳可独自跨进邻块，该块也必须拿到施工站，才能按区块补齐侧壁和洞顶。
-                    if (!touches && ((tunnelMask != null && tunnelMask[i]) || allTunnelJunctionMask[i])) {
-                        touches = tunnelFootprint.stationTouchesChunk(i, chunkPos, allTunnelJunctionMask[i]);
-                    }
-                    if (!touches && i > 0 && placements.get(i - 1) != null) {
-                        touches = RoadChunkIntersection.segmentIntersectsChunk(placements.get(i - 1).middlePos(),
-                                placement.middlePos(), chunkMinX - featureMargin, chunkMinZ - featureMargin,
-                                chunkMaxX + featureMargin, chunkMaxZ + featureMargin);
-                    }
-                    if (!touches && i + 1 < placements.size() && placements.get(i + 1) != null) {
-                        touches = RoadChunkIntersection.segmentIntersectsChunk(placement.middlePos(),
-                                placements.get(i + 1).middlePos(), chunkMinX - featureMargin, chunkMinZ - featureMargin,
-                                chunkMaxX + featureMargin, chunkMaxZ + featureMargin);
-                    }
-                    if (touches) {
-                        localIndices.add(i);
-                    }
-                }
-            }
-            if (!localIndices.isEmpty()) {
-                addNeighborIndices(localIndices, placements.size(), networkReuseMask);
-                localIndices.sort(Comparator.naturalOrder());
-                // 临时共用跨度不会改变指纹，用本次编译拿到的同一份索引找原施工输入。
-                long fingerprint = RoadFingerprint.compute(road);
-                slices.add(new RoadChunkSlice(road, chunkPos, toIntArray(localIndices), allTunnelJunctions,
-                        source.apply(fingerprint), fingerprint));
-            } else {
-                // 已存道路没有向本区块贡献施工站时，记录指纹和跨度分布，区分掩码跳过与占地未命中。
-
-                // T-20C: 经预筛后这里只会命中"确实触及 chunk 但全部站位被掩码"
-                // 的少数道路,降级为 debug 且仅在 debug 开启时才计算 maskHits
-                // 统计,避免为被抑制的日志支付 O(站数×7) 的格式化成本。
-                if (LOGGER.isDebugEnabled()) {
-                    long fp = RoadFingerprint.compute(road);
-                    LOGGER.debug("【区块计划编译未产生局部站点，记录掩码与相交判据】 " + "RoadWeaver compile chunk={},{} road={} produced 0 localIndices; "
-                                    + "placements={} spans={} maskHits(reuse={},gap={},junction={},tunnel={},bridge={},crossing={}) "
-                                    + "chunkIntersects={}",
-                            chunkPos.x, chunkPos.z, fp, placements.size(),
-                            road.spans() == null ? 0 : road.spans().size(),
-                            RoadChunkIntersection.countMaskHits(placements, chunkPos, networkReuseMask),
-                            RoadChunkIntersection.countMaskHits(placements, chunkPos, protectedGapMask),
-                            RoadChunkIntersection.countMaskHits(placements, chunkPos, tunnelJunctionMask),
-                            RoadChunkIntersection.countMaskHits(placements, chunkPos, tunnelMask),
-                            RoadChunkIntersection.countMaskHits(placements, chunkPos, bridgeMask),
-                            RoadChunkIntersection.countMaskHits(placements, chunkPos, directCrossingMask),
-                            RoadChunkIntersection.anyPlacementIntersectsChunk(placements, chunkPos));
-                }
-            }
-
-            List<Integer> targetY = road.targetY();
-            for (int run = 0; run < RoadStationBounds.Selection.count(selection); run++) {
-                int end = RoadStationBounds.Selection.end(selection, run, placements.size() - 1);
-                for (int i = RoadStationBounds.Selection.start(selection, run); i < end; i++) {
-                    if (!isRenderable(placements.get(i)) || !isRenderable(placements.get(i + 1))) continue;
-                    boolean firstReused = networkReuseMask != null && networkReuseMask[i];
-                    boolean secondReused = networkReuseMask != null && networkReuseMask[i + 1];
-                    boolean firstProtectedGap = protectedGapMask != null && protectedGapMask[i];
-                    boolean secondProtectedGap = protectedGapMask != null && protectedGapMask[i + 1];
-                    // 共用段的过渡边也跳过栅格写入，桥模板可能跨越多站，保留这条边会让次路桥台或桥墩侵入主路。
-
-                    // 保护缺口两侧不参与填挖栅格，保持该区间实际断开。
-
-                    if ((firstReused || secondReused)
-                            && !(allTunnelJunctionMask[i] || allTunnelJunctionMask[i + 1])) continue;
-                    if (firstProtectedGap || secondProtectedGap) continue;
-                    boolean isBridge = bridgeMask != null && (bridgeMask[i] || bridgeMask[i + 1]);
-                    if (isBridge && !includeBridgeSegments) continue;
-                    // 洞身、洞口与洞内路口均由隧道施工器开挖。普通密度填挖会在隧道预检拒绝前先挖出无顶深沟。
-
-                    boolean isTunnel = (tunnelMask != null && (tunnelMask[i] || tunnelMask[i + 1]))
-                            || (allTunnelJunctionMask[i] || allTunnelJunctionMask[i + 1]);
-                    if (isTunnel) continue;
-                    boolean isDirectCrossing = directCrossingMask != null
-                            && (directCrossingMask[i] || directCrossingMask[i + 1]);
-                    // 涵洞由铺路器保留通水空间；噪声填方先把洞口堵住，后续铺面无法补救。
-                    boolean isCulvert = culvertMask != null && (culvertMask[i] || culvertMask[i + 1]);
-
-                    BlockPos a = placements.get(i).middlePos();
-                    BlockPos b = placements.get(i + 1).middlePos();
-                    int y0 = targetAt(targetY, i, a.getY());
-                    int y1 = targetAt(targetY, i + 1, b.getY());
-                    // 禁切填与普通路段的影响半径相同。远离本区块的跨路段也不必创建光栅条目。
-                    int radius = halfWidth + BANK_WIDTH;
-                    if (Math.max(a.getX(), b.getX()) + radius < chunkMinX
-                            || Math.min(a.getX(), b.getX()) - radius > chunkMaxX
-                            || Math.max(a.getZ(), b.getZ()) + radius < chunkMinZ
-                            || Math.min(a.getZ(), b.getZ()) - radius > chunkMaxZ) continue;
-                    var segment = new RasterSegment(a.getX(), a.getZ(), y0,
-                            b.getX(), b.getZ(), y1, halfWidth);
-                    (isDirectCrossing || isCulvert ? terrainStampExclusions : rasterSegments).add(segment);
-                }
-            }
+        StationMasks(RoadData road, ExactSpans spans, List<JunctionMarker> markers) {
+            bridge = spans.mask(SpanType.BRIDGE);
+            bridgeCoverage = spans.bridgeCoverage(bridge);
+            crossing = spans.mask(SpanType.ROAD_CROSSING);
+            culvert = spans.mask(SpanType.CULVERT);
+            reuse = spans.mask(SpanType.NETWORK_REUSE);
+            gap = spans.mask(SpanType.PROTECTED_GAP);
+            ownJunction = spans.mask(SpanType.TUNNEL_JUNCTION);
+            tunnel = spans.mask(SpanType.TUNNEL);
+            var placements = road.roadSegmentList();
+            int[] external = externalTunnelJunctionIndices(road, placements, tunnel, markers);
+            junctionIndices = mergeMarkedIndices(ownJunction, external);
+            junction = booleanMask(placements.size(), junctionIndices);
         }
 
-        if (rasterSegments.isEmpty()) {
-            return RoadChunkPlan.of(chunkPos, slices,
-                    RoadDensityStamp.empty(chunkPos, safeClearHeight, occupied), revision);
+        boolean occupies(int i) {
+            return (gap == null || !gap[i]) && (reuse == null || !reuse[i] || junction[i]);
         }
-        RoadDensityStamp stamp = compileStamp(
-                chunkPos, rasterSegments, terrainStampExclusions, occupied, safeClearHeight);
+    }
+
+    private void collectSlice(RoadData road, int halfWidth, RoadStationBounds.Selection selection, StationMasks masks) {
+        var placements = road.roadSegmentList();
+        var footprint = masks.tunnel != null || masks.junctionIndices.length > 0
+                ? TunnelConstructionFootprint.of(road) : null;
+        List<Integer> localIndices = new ArrayList<>();
+        for (int run = 0; run < RoadStationBounds.Selection.count(selection); run++) {
+            int end = RoadStationBounds.Selection.end(selection, run, placements.size());
+            for (int i = RoadStationBounds.Selection.start(selection, run); i < end; i++) {
+                RoadSegmentPlacement placement = placements.get(i);
+                if (placement == null || placement.middlePos() == null) continue;
+                // 共用与缺口站即使跳过占地，仍须按触达范围进入切片。
+                if (masks.occupies(i)) markOccupied(occupied, placement, chunkPos, halfWidth);
+                if (touchesSlice(placements, i, masks, footprint)) localIndices.add(i);
+            }
+        }
+        if (localIndices.isEmpty()) {
+            if (LOGGER.isDebugEnabled()) logEmptySlice(road, masks);
+            return;
+        }
+        addNeighborIndices(localIndices, placements.size(), masks.reuse);
+        localIndices.sort(Comparator.naturalOrder());
+        // 临时共用跨度不会改变指纹，用本次编译拿到的同一份索引找原施工输入。
+        long fingerprint = RoadFingerprint.compute(road);
+        slices.add(new RoadChunkSlice(road, chunkPos, toIntArray(localIndices), masks.junctionIndices,
+                source.apply(fingerprint), fingerprint));
+    }
+
+    private boolean touchesSlice(List<RoadSegmentPlacement> placements, int i, StationMasks masks,
+                                 TunnelConstructionFootprint footprint) {
+        RoadSegmentPlacement placement = placements.get(i);
+        int margin = masks.bridgeCoverage != null && masks.bridgeCoverage[i] ? BRIDGE_TEMPLATE_MARGIN_BLOCKS : 0;
+        if (RoadChunkIntersection.intersectsChunk(placement, chunkMinX, chunkMinZ, chunkMaxX, chunkMaxZ, margin)) {
+            return true;
+        }
+        // 洞壳可独自跨进邻块，该块也必须拿到施工站，才能补齐侧壁和洞顶。
+        if ((masks.tunnel != null && masks.tunnel[i]) || masks.junction[i]) {
+            if (footprint.stationTouchesChunk(i, chunkPos, masks.junction[i])) return true;
+        }
+        // 站间连线可能穿过本区块，两个端点却都在外面。
+        if (i > 0 && placements.get(i - 1) != null && RoadChunkIntersection.segmentIntersectsChunk(
+                placements.get(i - 1).middlePos(), placement.middlePos(),
+                chunkMinX - margin, chunkMinZ - margin, chunkMaxX + margin, chunkMaxZ + margin)) return true;
+        return i + 1 < placements.size() && placements.get(i + 1) != null && RoadChunkIntersection.segmentIntersectsChunk(
+                placement.middlePos(), placements.get(i + 1).middlePos(),
+                chunkMinX - margin, chunkMinZ - margin, chunkMaxX + margin, chunkMaxZ + margin);
+    }
+
+    private void logEmptySlice(RoadData road, StationMasks masks) {
+        var placements = road.roadSegmentList();
+        LOGGER.debug("【区块计划编译未产生局部站点，记录掩码与相交判据】 RoadWeaver compile chunk={},{} road={} produced 0 localIndices; "
+                        + "placements={} spans={} maskHits(reuse={},gap={},junction={},tunnel={},bridge={},crossing={}) "
+                        + "chunkIntersects={}",
+                chunkPos.x, chunkPos.z, RoadFingerprint.compute(road), placements.size(),
+                road.spans() == null ? 0 : road.spans().size(),
+                RoadChunkIntersection.countMaskHits(placements, chunkPos, masks.reuse),
+                RoadChunkIntersection.countMaskHits(placements, chunkPos, masks.gap),
+                RoadChunkIntersection.countMaskHits(placements, chunkPos, masks.ownJunction),
+                RoadChunkIntersection.countMaskHits(placements, chunkPos, masks.tunnel),
+                RoadChunkIntersection.countMaskHits(placements, chunkPos, masks.bridge),
+                RoadChunkIntersection.countMaskHits(placements, chunkPos, masks.crossing),
+                RoadChunkIntersection.anyPlacementIntersectsChunk(placements, chunkPos));
+    }
+
+    private void collectTerrainEdges(RoadData road, int halfWidth, RoadStationBounds.Selection selection, StationMasks masks) {
+        var placements = road.roadSegmentList();
+        List<Integer> targetY = road.targetY();
+        int radius = halfWidth + BANK_WIDTH;
+        for (int run = 0; run < RoadStationBounds.Selection.count(selection); run++) {
+            int end = RoadStationBounds.Selection.end(selection, run, placements.size() - 1);
+            for (int i = RoadStationBounds.Selection.start(selection, run); i < end; i++) {
+                if (!isRenderable(placements.get(i)) || !isRenderable(placements.get(i + 1))) continue;
+                // 共用段和保护缺口两侧的过渡边也跳过填挖，洞身与路口留给隧道施工器开挖。
+                if (coversEdge(masks.reuse, i) || coversEdge(masks.gap, i)) continue;
+                if (!includeBridgeSegments && coversEdge(masks.bridge, i)) continue;
+                if (coversEdge(masks.tunnel, i) || masks.junction[i] || masks.junction[i + 1]) continue;
+
+                BlockPos a = placements.get(i).middlePos();
+                BlockPos b = placements.get(i + 1).middlePos();
+                int y0 = targetAt(targetY, i, a.getY());
+                int y1 = targetAt(targetY, i + 1, b.getY());
+                if (Math.max(a.getX(), b.getX()) + radius < chunkMinX
+                        || Math.min(a.getX(), b.getX()) - radius > chunkMaxX
+                        || Math.max(a.getZ(), b.getZ()) + radius < chunkMinZ
+                        || Math.min(a.getZ(), b.getZ()) - radius > chunkMaxZ) continue;
+                // 跨路与涵洞按同一边坡半径阻止其他路段填挖，保留净空和通水空间。
+                boolean exclude = coversEdge(masks.crossing, i) || coversEdge(masks.culvert, i);
+                var segment = new RasterSegment(a.getX(), a.getZ(), y0, b.getX(), b.getZ(), y1, halfWidth);
+                (exclude ? terrainStampExclusions : rasterSegments).add(segment);
+            }
+        }
+    }
+
+    private static boolean coversEdge(boolean[] mask, int i) {
+        return mask != null && (mask[i] || mask[i + 1]);
+    }
+
+    private RoadChunkPlan finish(int clearHeight, long revision) {
+        RoadDensityStamp stamp = rasterSegments.isEmpty()
+                ? RoadDensityStamp.empty(chunkPos, clearHeight, occupied)
+                : compileStamp(chunkPos, rasterSegments, terrainStampExclusions, occupied, clearHeight);
         return RoadChunkPlan.of(chunkPos, slices, stamp, revision);
     }
 
@@ -464,8 +475,7 @@ public final class RoadChunkPlanCompiler {
                 if (!mask[i]) continue;
                 RoadSegmentPlacement placement = placements.get(i);
                 if (placement == null || placement.middlePos() == null) continue;
-                int y = targetAt(road.targetY(), i, placement.middlePos().getY());
-                markers.add(new JunctionMarker(road, placement, y));
+                markers.add(new JunctionMarker(road, placement));
             }
         }
         return List.copyOf(markers);
@@ -483,7 +493,6 @@ public final class RoadChunkPlanCompiler {
             if (placement == null || placement.middlePos() == null) continue;
             for (JunctionMarker marker : markers) {
                 // 支洞与主洞有高差时仍须打开路口断面，使两个洞体连通。
-
                 if (marker.owner() == road) continue;
                 // 近距离已满足原路口判据，无需为精确占地比较临时构造集合；远处仍保留宽占地相交判断。
                 if (horizontalDistance(placement.middlePos(), marker.placement().middlePos()) > 8
@@ -528,10 +537,10 @@ public final class RoadChunkPlanCompiler {
         return mask;
     }
 
-    private record JunctionMarker(RoadData owner, RoadSegmentPlacement placement, int y) {
+    private record JunctionMarker(RoadData owner, RoadSegmentPlacement placement) {
     }
 
-    /** 诊断按一格步距检查中心边，不能只取两个端点。 */
+    /** 保留直接命中的站位，向两侧各补两站施工邻域，跳过新增的共用站。 */
     private static void addNeighborIndices(List<Integer> indices, int size, boolean[] excluded) {
         Set<Integer> expanded = new HashSet<>(indices);
         for (int index : indices) {
