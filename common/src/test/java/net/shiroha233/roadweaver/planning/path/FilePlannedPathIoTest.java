@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.planning.path;
 
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -13,6 +14,24 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FilePlannedPathIoTest {
+    @Test
+    void diskKeepsSelectedStationModesAndReadsPlainPaths(@TempDir Path root) throws IOException {
+        var store = new FilePlannedPathStore(root);
+        var modes = List.of(PlannedRoute.Mode.values());
+        var points = modes.stream().map(mode -> new BlockPos(mode.ordinal() * 4, 65, 0)).toList();
+        var key = PlannedPathKey.of(points.getFirst(), points.getLast());
+        var selected = new PlannedRoute(points, modes);
+        store.save(key, "fp", selected.withAlternatives(List.of(selected)));
+        var loaded = assertInstanceOf(PlannedRoute.class, store.load(key, "fp").orElseThrow());
+        assertEquals(points, loaded);
+        for (int i = 0; i < modes.size(); i++) assertEquals(modes.get(i), loaded.modeAt(i));
+        assertTrue(PlannedRoute.alternativesOf(loaded).isEmpty());
+        store.save(key, "fp", points);
+        var plain = store.load(key, "fp").orElseThrow();
+        assertEquals(points, plain);
+        assertFalse(plain instanceof PlannedRoute);
+    }
+
     @Test
     void readFailureKeepsThePathAndCanRecover(@TempDir Path root) throws Exception {
         var store = new FilePlannedPathStore(root);

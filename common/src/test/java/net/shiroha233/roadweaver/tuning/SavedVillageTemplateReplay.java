@@ -20,7 +20,9 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.zip.ZipFile;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
@@ -38,7 +40,9 @@ import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
 import net.minecraft.world.level.levelgen.structure.templatesystem.JigsawReplacementProcessor;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor;
@@ -73,6 +77,41 @@ public final class SavedVillageTemplateReplay {
         final Map<String, Integer> coveringTemplates = new TreeMap<>();
         final Map<String, Integer> coveringMatches = new TreeMap<>();
         final List<Difference> details = new ArrayList<>();
+        final List<PieceComparison> partialPieces = new ArrayList<>();
+        final List<PieceComparison> projectedPieces = new ArrayList<>();
+    }
+
+    /** 部分处理只比较已执行的规则。投影和固定落点始终取同一组模板位置。 */
+    private static final class PieceComparison {
+        final int index;
+        final String template, processors;
+        final Map<String, Integer> differences = new TreeMap<>();
+        int compared, fixedMatches, matches, moved, gained, lost, skipped, unregistered;
+        int thatch, thatchNames, thatchStates;
+        int fixedMaterial, projectedMaterial;
+
+        PieceComparison(int index, String template, String processors) {
+            this.index = index;
+            this.template = template;
+            this.processors = processors;
+        }
+
+        void compare(Placement placement, CompoundTag observed, boolean shifted, Set<String> candidates) {
+            compared++;
+            if (shifted) moved++;
+            String name = placement.target().getString("Name");
+            String fixedName = placement.seen().getString("Name");
+            String observedName = observed.getString("Name");
+            if (name.equals(fixedName) || candidates.contains(fixedName)) fixedMaterial++;
+            if (name.equals(observedName) || candidates.contains(observedName)) projectedMaterial++;
+            boolean fixed = placement.target().equals(placement.seen());
+            boolean matched = placement.target().equals(observed);
+            if (fixed) fixedMatches++;
+            if (matched) matches++;
+            if (matched && !fixed) gained++;
+            if (!matched && fixed) lost++;
+            if (!matched) differences.merge(name + " -> " + observedName, 1, Integer::sum);
+        }
     }
 
     private final ZipFile ctov;
@@ -92,11 +131,19 @@ public final class SavedVillageTemplateReplay {
         this.extraPacks = extraPacks;
         this.regionDirectory = server.resolve("world/region");
         this.digests = digests;
-        // 仅执行不依赖原地块的规则。原版 RuleProcessor 对位置无条件匹配时仍会先查询一次方块。
+        // 原版规则仅使用与原地块无关的判据。投影以已落块存档的地表作近似输入。
         input = (LevelReader) Proxy.newProxyInstance(LevelReader.class.getClassLoader(),
                 new Class<?>[]{LevelReader.class}, (proxy, method, args) -> switch (method.getName()) {
                     case "holderLookup" -> BuiltInRegistries.BLOCK.asLookup();
                     case "getBlockState" -> Blocks.AIR.defaultBlockState();
+                    case "getHeight" -> {
+                        if (args[0] != Heightmap.Types.WORLD_SURFACE_WG) {
+                            throw new UnsupportedOperationException(args[0].toString());
+                        }
+                        int x = (int) args[1], z = (int) args[2];
+                        var chunk = chunks.get(ChunkPos.asLong(x >> 4, z >> 4));
+                        yield chunk.height("WORLD_SURFACE", (x & 15) + (z & 15) * 16) + 1;
+                    }
                     default -> throw new UnsupportedOperationException(method.toString());
                 });
     }
@@ -178,10 +225,8 @@ public final class SavedVillageTemplateReplay {
                 counts.unsupported++;
                 continue;
             }
-            if (!"rigid".equals(pool.getString("projection"))) {
-                counts.terrainFollowing++;
-                continue;
-            }
+            boolean projected = "terrain_matching".equals(pool.getString("projection"));
+            if (projected) counts.terrainFollowing++;
             try (var stream = resource(id, "structure", ".nbt")) {
                 if (stream == null) {
                     counts.missingTemplates++;
@@ -193,9 +238,14 @@ public final class SavedVillageTemplateReplay {
                 String processors = pool.getString("processors");
                 if (!processors.isEmpty()) chain.read(processors);
                 else if (!pool.getCompound("processors").getList("processors", 10).isEmpty()) chain.skip("内联");
-                counts.rigid++;
-                if (chain.partial) counts.partial++;
-                replay(village, i, piece, template, chain);
+                if (!projected) {
+                    counts.rigid++;
+                    if (chain.partial) counts.partial++;
+                }
+                var comparison = new PieceComparison(i, id, processors);
+                if (projected) counts.projectedPieces.add(comparison);
+                else if (chain.partial) counts.partialPieces.add(comparison);
+                replay(village, piece, template, chain, comparison, projected);
             }
         }
         return counts;
@@ -222,6 +272,9 @@ public final class SavedVillageTemplateReplay {
     private final class Chain {
         final List<StructureProcessor> rules = new ArrayList<>();
         final Map<String, String> swap = new HashMap<>();
+        final Map<String, Set<String>> roadMaterials = new TreeMap<>();
+        BlockState thatchInput;
+        CompoundTag thatchOutput;
         boolean partial;
 
         void skip(String reason) {
@@ -254,13 +307,51 @@ public final class SavedVillageTemplateReplay {
                             json.getAsJsonObject("blocks").entrySet().forEach(e -> swap.put(e.getKey(), e.getValue().getAsString()));
                             skip(id);
                         }
+                        case "lithostitched:condition" -> {
+                            if (id.endsWith("/road") || id.endsWith("/road_natures_spirit")) roadCondition(json);
+                            skip(id);
+                        }
                         default -> skip(id);
                     }
                 }
             }
         }
 
+        /** 五村的道路条件先匹配输入圆石，水面铺木板，陆地从带权列表取材。只记录可能的输出名称。 */
+        private void roadCondition(JsonObject condition) {
+            var input = condition.getAsJsonObject("if_true").getAsJsonArray("conditions").get(0).getAsJsonObject();
+            var names = roadMaterials.computeIfAbsent(input.get("blocks").getAsString(), k -> new TreeSet<>());
+            var water = condition.getAsJsonObject("then");
+            var boards = water.getAsJsonObject("then").getAsJsonObject("state_provider").getAsJsonObject("state");
+            names.add(boards.get("Name").getAsString());
+            var land = water.getAsJsonObject("else").getAsJsonObject("state_provider");
+            for (var item : land.getAsJsonArray("entries")) {
+                names.add(item.getAsJsonObject().getAsJsonObject("data").get("Name").getAsString());
+            }
+        }
+
         void rule(JsonObject json, String id) {
+            if (id.equals("minecraft:street_plains")) {
+                for (var item : json.getAsJsonArray("rules")) {
+                    var rule = item.getAsJsonObject();
+                    String block = rule.getAsJsonObject("input_predicate").get("block").getAsString();
+                    roadMaterials.computeIfAbsent(block, k -> new TreeSet<>())
+                            .add(rule.getAsJsonObject("output_state").get("Name").getAsString());
+                }
+            }
+            // 海滩兼容分支先替换熄灭营火，再运行外层随机树叶规则。目标模组方块未注册，保留原始状态。
+            if (id.equals("ctov:village/beach/house_natures_spirit")) {
+                var rule = json.getAsJsonArray("rules").get(0).getAsJsonObject();
+                var state = rule.getAsJsonObject("input_predicate").get("block_state");
+                thatchInput = BlockState.CODEC.parse(JsonOps.INSTANCE, state).getOrThrow();
+                // Nature’s Spirit 2.2.6 将椰叶茅草注册为普通方块，树叶的距离与持久属性不落盘。
+                var name = rule.getAsJsonObject("output_state").get("Name").getAsString();
+                if (!name.equals("natures_spirit:coconut_thatch")) throw new IllegalArgumentException(name);
+                thatchOutput = new CompoundTag();
+                thatchOutput.putString("Name", name);
+                skip(id);
+                return;
+            }
             for (var element : json.getAsJsonArray("rules")) {
                 var rule = element.getAsJsonObject();
                 var predicate = rule.getAsJsonObject("location_predicate").get("predicate_type").getAsString();
@@ -275,7 +366,7 @@ public final class SavedVillageTemplateReplay {
         }
     }
 
-    private record Placement(CompoundTag target, CompoundTag seen, boolean changedByRule) {}
+    private record Placement(CompoundTag target, CompoundTag seen, boolean changedByRule, BlockPos landing) {}
 
     private record Difference(int index, String template, String pos, String expected, String saved,
                               Map<String, String> context) {}
@@ -318,7 +409,6 @@ public final class SavedVillageTemplateReplay {
     private void compareSwap(int index, String id, BlockPos pos, BlockState source, String replacement,
                              CompoundTag target, CompoundTag seen) {
         counts.swapped++;
-        target.putString("Name", replacement);
         if (replacement.equals(seen.getString("Name"))) counts.swappedNames++;
         if (seen.equals(target)) {
             counts.swappedStates++;
@@ -328,8 +418,7 @@ public final class SavedVillageTemplateReplay {
         context.put("source", source.toString());
         // 椰木采用原版原木工厂。沿用同一属性复制规则，独立验证源方块缺少轴向时的默认值。
         if (replacement.equals("natures_spirit:stripped_coconut_log")) {
-            var log = NbtUtils.writeBlockState(Blocks.STRIPPED_JUNGLE_LOG.withPropertiesOf(source));
-            log.putString("Name", replacement);
+            var log = coconutLog(source, replacement);
             context.put("logDefaults", log.toString());
             if (seen.equals(log)) counts.swappedWithLogDefaults++;
         }
@@ -392,8 +481,10 @@ public final class SavedVillageTemplateReplay {
     }
 
     /** 按游戏加载后的顺序处理同一片内的重复位置，结构空位不会覆盖此前的落块。 */
-    private void replay(Village village, int index, CompoundTag piece, CompoundTag template, Chain chain) throws Exception {
-        String templateId = piece.getCompound("pool_element").getString("location");
+    private void replay(Village village, CompoundTag piece, CompoundTag template, Chain chain,
+                        PieceComparison comparison, boolean projected) throws Exception {
+        int index = comparison.index;
+        String templateId = comparison.template;
         var origin = new BlockPos(piece.getInt("PosX"), piece.getInt("PosY"), piece.getInt("PosZ"));
         var rotation = Rotation.valueOf(piece.getString("rotation"));
         var settings = new StructurePlaceSettings().setRotation(rotation);
@@ -403,7 +494,8 @@ public final class SavedVillageTemplateReplay {
         for (var item : template.getList("blocks", 10)) {
             String blockName = rawPalette.getCompound(((CompoundTag) item).getInt("state")).getString("Name");
             if (!BuiltInRegistries.BLOCK.containsKey(ResourceLocation.parse(blockName))) {
-                counts.unregistered.merge(blockName, 1, Integer::sum);
+                comparison.unregistered++;
+                if (!projected) counts.unregistered.merge(blockName, 1, Integer::sum);
             }
         }
         var placements = new LinkedHashMap<BlockPos, Placement>();
@@ -413,34 +505,52 @@ public final class SavedVillageTemplateReplay {
             var local = source.pos();
             var world = local.rotate(rotation).offset(origin);
             var seen = actual(world);
-            if (seen == null) continue;
+            if (seen == null) {
+                comparison.skipped++;
+                continue;
+            }
             var result = new StructureBlockInfo(world, state, source.nbt());
             if (state.is(Blocks.JIGSAW)) {
-                counts.jigsaws++;
+                if (!projected) counts.jigsaws++;
                 result = JigsawReplacementProcessor.INSTANCE.processBlock(input, origin, origin, source, result, settings);
                 if (result == null || result.state().isAir() || result.state().is(Blocks.JIGSAW)
                         || result.state().is(Blocks.STRUCTURE_VOID)) continue;
-                counts.jigsawReplaced++;
-                var target = NbtUtils.writeBlockState(result.state().rotate(rotation));
-                var name = target.getString("Name");
-                counts.replacements.merge(name, 1, Integer::sum);
-                if (name.equals(seen.getString("Name"))) {
-                    counts.jigsawNameMatches++;
-                    if (seen.equals(target)) counts.jigsawStateMatches++;
-                    counts.examples.putIfAbsent(name, index + " " + templateId
-                            + " " + local.toShortString() + " " + rotation + " " + origin.toShortString()
-                            + " -> " + world.toShortString());
-                }
+                if (!projected) recordJigsaw(comparison, result.state().rotate(rotation), seen, local, rotation, origin, world);
             }
             var before = result.state();
-            for (var rule : chain.rules) result = rule.processBlock(input, origin, origin, source, result, settings);
-            var rotated = result.state().rotate(rotation);
-            var target = NbtUtils.writeBlockState(rotated);
-            String replacement = chain.swap.get(target.getString("Name"));
-            if (replacement != null) compareSwap(index, templateId, world, rotated, replacement, target, seen);
-            if (!chain.partial && placements.put(world, new Placement(target, seen, before != result.state())) != null) {
-                counts.overwritten++;
+            CompoundTag target;
+            if (before == chain.thatchInput) {
+                target = chain.thatchOutput;
+                comparison.thatch++;
+                if (target.getString("Name").equals(seen.getString("Name"))) comparison.thatchNames++;
+                if (target.equals(seen)) comparison.thatchStates++;
+            } else {
+                for (var rule : chain.rules) result = rule.processBlock(input, origin, origin, source, result, settings);
+                var rotated = result.state().rotate(rotation);
+                target = NbtUtils.writeBlockState(rotated);
+                String replacement = chain.swap.get(target.getString("Name"));
+                if (replacement != null) {
+                    target.putString("Name", replacement);
+                    if (!projected) compareSwap(index, templateId, world, rotated, replacement, target, seen);
+                    if (replacement.equals("natures_spirit:stripped_coconut_log")) target = coconutLog(rotated, replacement);
+                }
             }
+            if (projected) {
+                for (var processor : StructureTemplatePool.Projection.TERRAIN_MATCHING.getProcessors()) {
+                    result = processor.processBlock(input, origin, origin, source, result, settings);
+                }
+            }
+            var previous = placements.put(world, new Placement(target, seen, before != result.state(), result.pos()));
+            if (previous != null && !projected && !chain.partial) counts.overwritten++;
+        }
+        if (projected || chain.partial) {
+            for (var entry : placements.entrySet()) {
+                var placement = entry.getValue();
+                boolean shifted = !entry.getKey().equals(placement.landing());
+                var candidates = chain.roadMaterials.getOrDefault(placement.target().getString("Name"), Set.of());
+                comparison.compare(placement, shifted ? actual(placement.landing()) : placement.seen(), shifted, candidates);
+            }
+            return;
         }
         for (var entry : placements.entrySet()) {
             var placement = entry.getValue();
@@ -460,5 +570,26 @@ public final class SavedVillageTemplateReplay {
                 if (seen.equals(target)) counts.changedRuleMatches++;
             }
         }
+    }
+
+    private void recordJigsaw(PieceComparison piece, BlockState state, CompoundTag seen, BlockPos local,
+                              Rotation rotation, BlockPos origin, BlockPos world) {
+        counts.jigsawReplaced++;
+        var target = NbtUtils.writeBlockState(state);
+        var name = target.getString("Name");
+        counts.replacements.merge(name, 1, Integer::sum);
+        if (name.equals(seen.getString("Name"))) {
+            counts.jigsawNameMatches++;
+            if (seen.equals(target)) counts.jigsawStateMatches++;
+            counts.examples.putIfAbsent(name, piece.index + " " + piece.template
+                    + " " + local.toShortString() + " " + rotation + " " + origin.toShortString()
+                    + " -> " + world.toShortString());
+        }
+    }
+
+    private static CompoundTag coconutLog(BlockState source, String replacement) {
+        var log = NbtUtils.writeBlockState(Blocks.STRIPPED_JUNGLE_LOG.withPropertiesOf(source));
+        log.putString("Name", replacement);
+        return log;
     }
 }

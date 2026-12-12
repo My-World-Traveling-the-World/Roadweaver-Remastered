@@ -40,6 +40,11 @@ public final class PlannedRoute extends AbstractList<BlockPos> implements Random
 
     public Mode modeAt(int station) { return modes.get(station); }
 
+    /** 仅调整选中路线的站序，备选路线保持原连接方向。 */
+    @Override public PlannedRoute reversed() {
+        return new PlannedRoute(stations.reversed(), modes.reversed(), alternatives);
+    }
+
     /** 共用桥面只调整标高，站位对应关系可以直接复用。 */
     public static List<BlockPos> keepOnVerticalAdjustment(List<BlockPos> original, List<BlockPos> adjusted) {
         return original instanceof PlannedRoute route ? new PlannedRoute(adjusted, route.modes) : adjusted;

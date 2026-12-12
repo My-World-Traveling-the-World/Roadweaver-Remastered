@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.planning.path;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SharedEndpointPathReuseTest {
@@ -50,6 +52,72 @@ class SharedEndpointPathReuseTest {
                 "the route must contain the primary shared trunk before branching");
         assertTrue(merged.stream().anyMatch(pos -> pos.getX() == 36 && pos.getZ() == 20),
                 "the route must keep the secondary branch after the single split");
+    }
+
+    @Test
+    void sharedTrunkAndReversedBranchKeepModesAndIndependentAlternatives() {
+        var trunk = lineTo(64, 0);
+        var branch = new ArrayList<BlockPos>();
+        branch.add(p(0, 0));
+        for (int x = 4; x <= 32; x += 4) branch.add(p(x, 1));
+        for (int x = 36; x <= 64; x += 4) branch.add(p(x, 20));
+        var trunkKey = new StructureConnection(trunk.getLast(), trunk.getFirst(), ConnectionStatus.PLANNED);
+        var branchKey = new StructureConnection(branch.getLast(), branch.getFirst(), ConnectionStatus.PLANNED);
+        var primary = marked(trunk.reversed(), p(8, 0), PlannedRoute.Mode.TUNNEL);
+        var secondary = marked(branch.reversed(), p(36, 20), PlannedRoute.Mode.BRIDGE);
+        var alternative = marked(branch.reversed(), p(36, 20), PlannedRoute.Mode.SHORT_CROSSING);
+        var input = new RoadTerrainPlanningPort.Result(TerrainSamplingMode.COARSE_CORRIDOR,
+                Map.of(trunkKey, primary, branchKey, secondary.withAlternatives(List.of(alternative))));
+        var result = SharedEndpointPathReuse.reuseSharedEndpointTails(input, 4);
+        var route = assertInstanceOf(PlannedRoute.class, result.paths().get(branchKey));
+        assertEquals(branchKey.from(), route.getFirst());
+        assertEquals(branchKey.to(), route.getLast());
+        assertEquals(PlannedRoute.Mode.TUNNEL, route.modeAt(route.indexOf(p(8, 0))));
+        assertEquals(PlannedRoute.Mode.BRIDGE, route.modeAt(route.indexOf(p(36, 20))));
+        assertEquals(PlannedRoute.Mode.ROAD, route.modeAt(route.indexOf(p(36, 20)) + 1));
+        assertEquals(PlannedRoute.Mode.SHORT_CROSSING, PlannedRoute.alternativesOf(route).getFirst()
+                .modeAt(secondary.indexOf(p(36, 20))));
+    }
+
+    @Test
+    void coincidentInteriorStillInheritsThePrimaryTunnel() {
+        var trunk = lineTo(64, 0);
+        var branch = new ArrayList<>(trunk);
+        branch.set(0, p(0, 2));
+        branch.set(branch.size() - 1, p(64, 2));
+        var a = new StructureConnection(trunk.getFirst(), trunk.getLast());
+        var b = new StructureConnection(branch.getFirst(), branch.getLast());
+        var input = new RoadTerrainPlanningPort.Result(TerrainSamplingMode.COARSE_CORRIDOR, Map.of(
+                a, marked(trunk, p(32, 0), PlannedRoute.Mode.TUNNEL),
+                b, marked(branch, p(64, 2), PlannedRoute.Mode.BRIDGE)));
+        var result = SharedEndpointPathReuse.reuseSharedEndpointTails(input, 4);
+        var route = assertInstanceOf(PlannedRoute.class, result.paths().get(b));
+        assertEquals(branch, route);
+        assertEquals(PlannedRoute.Mode.TUNNEL, route.modeAt(8));
+        assertEquals(PlannedRoute.Mode.BRIDGE, route.modeAt(16));
+    }
+
+    @Test
+    void spatialMergeUsesDonorModesAndKeepsBothBranchEndpoints() {
+        var paths = new LinkedHashMap<StructureConnection, List<BlockPos>>();
+        for (int z : List.of(0, 1)) {
+            var line = lineTo(64, z);
+            var key = new StructureConnection(line.getFirst(), line.getLast(), ConnectionStatus.PLANNED);
+            paths.put(key, marked(line, p(4, z), z == 0 ? PlannedRoute.Mode.CULVERT : PlannedRoute.Mode.SHORT_CROSSING));
+        }
+        var input = new RoadTerrainPlanningPort.Result(TerrainSamplingMode.COARSE_CORRIDOR, paths);
+        var result = SharedEndpointPathReuse.reuseSharedEndpointTails(input, 4);
+        var branch = result.paths().entrySet().stream()
+                .filter(e -> !paths.get(e.getKey()).equals(e.getValue())).findFirst().orElseThrow();
+        var route = assertInstanceOf(PlannedRoute.class, branch.getValue());
+        assertEquals(branch.getKey().from(), route.getFirst());
+        assertEquals(branch.getKey().to(), route.getLast());
+        assertEquals(PlannedRoute.Mode.CULVERT, route.modeAt(route.indexOf(p(4, 0))));
+        assertEquals(PlannedRoute.Mode.SHORT_CROSSING, route.modeAt(route.indexOf(p(4, 1))));
+    }
+
+    private static PlannedRoute marked(List<BlockPos> path, BlockPos marked, PlannedRoute.Mode mode) {
+        return new PlannedRoute(path, path.stream().map(p -> p.equals(marked) ? mode : PlannedRoute.Mode.ROAD).toList());
     }
 
     @Test
@@ -123,6 +191,31 @@ class SharedEndpointPathReuseTest {
             double fraction = (double) i / count;
             out.add(p((int) Math.round(from.getX() + (to.getX() - from.getX()) * fraction),
                     (int) Math.round(from.getZ() + (to.getZ() - from.getZ()) * fraction)));
+        }
+    }
+
+    @Test
+    void spatialReusePicksTheSameCanonicalTrunkForEveryInputOrder() {
+        // 三条平行路任意两条都能合并。两端同时平移三格，使连接键容易在小表中冲突。
+        var lines = List.of(lineTo(64, -10), lineTo(64, -7), lineTo(64, -4));
+        var routes = lines.stream().map(line -> new StructureConnection(line.getFirst(), line.getLast())).toList();
+        for (int first = 0; first < 3; first++) {
+            for (int second = 0; second < 3; second++) {
+                if (first == second) continue;
+                var paths = new LinkedHashMap<StructureConnection, List<BlockPos>>();
+                for (int index : List.of(first, second, 3 - first - second)) {
+                    paths.put(routes.get(index), lines.get(index));
+                }
+                var input = new RoadTerrainPlanningPort.Result(TerrainSamplingMode.COARSE_CORRIDOR, paths);
+                var merged = SharedEndpointPathReuse.reuseSharedEndpointTails(input, 4).paths();
+                assertEquals(lines.getFirst(), merged.get(routes.getFirst()), "主路应保留原走廊");
+                for (var route : routes) {
+                    var path = merged.get(route);
+                    assertEquals(route.from(), path.getFirst());
+                    assertEquals(route.to(), path.getLast());
+                    assertTrue(path.contains(p(32, -10)), "三条路应使用同一主路中段");
+                }
+            }
         }
     }
 

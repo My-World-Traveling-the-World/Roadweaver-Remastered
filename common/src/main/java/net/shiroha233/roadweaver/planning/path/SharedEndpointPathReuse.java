@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
@@ -106,10 +107,14 @@ public final class SharedEndpointPathReuse {
         return reused;
     }
 
-    /** 每条次路按批次顺序尝试复用前序道路，首次有效合并后停止。 */
+    /** 空间合路按无向端点坐标选主，避免结果表的遍历顺序改变首条可用走廊。 */
     private int mergeSpatialNeighbors(int reuseDistance) {
         int spatialReused = 0;
         List<StructureConnection> ordered = new ArrayList<>(rewritten.keySet());
+        ordered.sort(Comparator.comparing((StructureConnection c) -> PlannedPathKey.of(c),
+                        Comparator.comparing(PlannedPathKey::first).thenComparing(PlannedPathKey::second))
+                .thenComparing(StructureConnection::from)
+                .thenComparing(StructureConnection::status));
         for (int secondaryIndex = 0; secondaryIndex < ordered.size(); secondaryIndex++) {
             StructureConnection secondaryConnection = ordered.get(secondaryIndex);
             List<BlockPos> secondary = rewritten.get(secondaryConnection);
@@ -121,7 +126,7 @@ public final class SharedEndpointPathReuse {
                 SpatialJoin join = findSpatialJoin(primary, secondary, reuseDistance);
                 if (join == null) continue;
                 List<BlockPos> merged = mergeSpatialOverlap(primary, secondary, join, pathStep);
-                if (merged == null || merged.equals(secondary)) continue;
+                if (merged == null || sameStationsAndModes(merged, secondary)) continue;
                 rewritten.put(secondaryConnection, merged);
                 rememberDonor(secondaryConnection, primaryConnection, primary);
                 spatialReused++;
@@ -137,6 +142,17 @@ public final class SharedEndpointPathReuse {
                     spatialReused, reuseDistance);
         }
         return spatialReused;
+    }
+
+    /** 列表相等只比较坐标，原地复用仍可能把普通站改成桥隧站。 */
+    private static boolean sameStationsAndModes(List<BlockPos> merged, List<BlockPos> previous) {
+        if (!merged.equals(previous)) return false;
+        if (!(merged instanceof PlannedRoute route)) return true;
+        if (!(previous instanceof PlannedRoute original)) return false;
+        for (int i = 0; i < route.size(); i++) {
+            if (route.modeAt(i) != original.modeAt(i)) return false;
+        }
+        return true;
     }
 
     /** 按次路保存合并时的主路坐标，即使随后主路再次改写也能找到原共享段。 */
@@ -229,16 +245,13 @@ public final class SharedEndpointPathReuse {
                                                        List<BlockPos> secondary,
                                                        SpatialJoin join,
                                                        int pathStep) {
-        ArrayList<BlockPos> merged = new ArrayList<>(secondary.size() + join.primaryEnd() - join.primaryStart() + 8);
-        appendRange(merged, secondary, 0, join.secondaryStart() + 1);
-        appendConnector(merged, secondary.get(join.secondaryStart()),
-                primary.get(join.primaryStart()), pathStep);
-        appendRange(merged, primary, join.primaryStart(), join.primaryEnd() + 1);
-        appendConnector(merged, primary.get(join.primaryEnd()),
-                secondary.get(join.secondaryEnd()), pathStep);
-        appendRange(merged, secondary, join.secondaryEnd(), secondary.size());
-        removeConsecutiveDuplicates(merged);
-        return merged.size() >= MIN_REUSABLE_STATIONS ? List.copyOf(merged) : null;
+        var merged = new MergedPath(primary, secondary);
+        merged.appendRange(secondary, 0, join.secondaryStart() + 1);
+        merged.connectTo(primary, join.primaryStart(), pathStep);
+        merged.appendRange(primary, join.primaryStart() + 1, join.primaryEnd() + 1);
+        merged.connectTo(secondary, join.secondaryEnd(), pathStep);
+        merged.appendRange(secondary, join.secondaryEnd() + 1, secondary.size());
+        return merged.finish(secondary);
     }
 
     private record Match(int secondaryIndex, int primaryIndex) {}
@@ -272,23 +285,18 @@ public final class SharedEndpointPathReuse {
                             + "trunk secondary={}..{} joinPrimaryEnd={}",
                     join.secondaryEnd() + 1, tailStart - 1, join.primaryEnd());
         }
-        List<BlockPos> merged = new ArrayList<>(secondary.size() + primary.size());
-        appendRange(merged, primary, 0, join.primaryEnd() + 1);
+        var merged = new MergedPath(primary, secondary);
+        merged.appendRange(primary, 0, join.primaryEnd() + 1);
         if (tailStart >= secondary.size()) {
             // 整条次路尾段都留在主干走廊时保留它的远端，后续端点裁切再处理长度。
 
             LOGGER.warn("【次路始终未离开主干走廊，保留端点尾段】 " + "RoadWeaver shared-endpoint merge kept overlapping tail: secondary never "
                             + "leaves the trunk corridor; preserving its endpoint tail");
-            appendConnector(merged, primary.get(join.primaryEnd()),
-                    secondary.get(join.secondaryEnd()), pathStep);
-            appendRange(merged, secondary, join.secondaryEnd() + 1, secondary.size());
-        } else {
-            appendConnector(merged, primary.get(join.primaryEnd()),
-                    secondary.get(tailStart), pathStep);
-            appendRange(merged, secondary, tailStart, secondary.size());
+            tailStart = join.secondaryEnd();
         }
-        removeConsecutiveDuplicates(merged);
-        return merged.size() >= MIN_REUSABLE_STATIONS ? List.copyOf(merged) : null;
+        merged.connectTo(secondary, tailStart, pathStep);
+        merged.appendRange(secondary, tailStart + 1, secondary.size());
+        return merged.finish(secondary);
     }
 
     /** 按复用距离检查是否位于主干附近，不以单个完全相等坐标为必要条件。 */
@@ -357,9 +365,7 @@ public final class SharedEndpointPathReuse {
         // 共用端点应位于定向路径首站，避免因距离比较方向反了而把整路倒置。
 
         if (horizontalChebyshevDistance(first, endpoint) > horizontalChebyshevDistance(last, endpoint)) {
-            ArrayList<BlockPos> reversed = new ArrayList<>(path);
-            java.util.Collections.reverse(reversed);
-            return reversed;
+            return path.reversed();
         }
         return path;
     }
@@ -370,37 +376,55 @@ public final class SharedEndpointPathReuse {
         BlockPos last = path.getLast();
         if (horizontalChebyshevDistance(first, connection.from())
                 <= horizontalChebyshevDistance(last, connection.from())) {
-            return List.copyOf(path);
+            return PlannedRoute.freeze(path);
         }
-        ArrayList<BlockPos> reversed = new ArrayList<>(path);
-        java.util.Collections.reverse(reversed);
-        return List.copyOf(reversed);
+        return PlannedRoute.freeze(path.reversed());
     }
 
-    private static void appendConnector(List<BlockPos> out, BlockPos from, BlockPos to, int pathStep) {
-        if (from == null || to == null) return;
-        int distance = horizontalChebyshevDistance(from, to);
-        int increments = Math.max(1, (distance + Math.max(1, pathStep) - 1) / Math.max(1, pathStep));
-        for (int step = 1; step <= increments; step++) {
-            double fraction = (double) step / increments;
-            out.add(new BlockPos(
-                    (int) Math.round(from.getX() + (to.getX() - from.getX()) * fraction),
-                    (int) Math.round(from.getY() + (to.getY() - from.getY()) * fraction),
-                    (int) Math.round(from.getZ() + (to.getZ() - from.getZ()) * fraction)));
-        }
-    }
+    /** 按来源站号复制模式，避免折返路段用相同坐标误取另一站。新插值站按普通路交给精采。 */
+    private static final class MergedPath {
+        private final List<BlockPos> points;
+        private final List<PlannedRoute.Mode> modes;
 
-    private static void appendRange(List<BlockPos> out, List<BlockPos> source, int from, int toExclusive) {
-        for (int index = Math.max(0, from); index < Math.min(source.size(), toExclusive); index++) {
-            out.add(source.get(index));
+        MergedPath(List<BlockPos> primary, List<BlockPos> secondary) {
+            points = new ArrayList<>(secondary.size());
+            modes = primary instanceof PlannedRoute || secondary instanceof PlannedRoute
+                    ? new ArrayList<>(secondary.size()) : null;
         }
-    }
 
-    private static void removeConsecutiveDuplicates(List<BlockPos> path) {
-        for (int index = path.size() - 1; index > 0; index--) {
-            BlockPos current = path.get(index);
-            BlockPos previous = path.get(index - 1);
-            if (current != null && current.equals(previous)) path.remove(index);
+        void appendRange(List<BlockPos> source, int start, int end) {
+            for (int i = start; i < end; i++) {
+                append(source.get(i), source instanceof PlannedRoute route ? route.modeAt(i) : PlannedRoute.Mode.ROAD);
+            }
+        }
+
+        void connectTo(List<BlockPos> source, int index, int pathStep) {
+            BlockPos from = points.getLast(), to = source.get(index);
+            int step = Math.max(1, pathStep);
+            int increments = (horizontalChebyshevDistance(from, to) + step - 1) / step;
+            for (int i = 1; i < increments; i++) {
+                double fraction = (double) i / increments;
+                append(new BlockPos(
+                        (int) Math.round(from.getX() + (to.getX() - from.getX()) * fraction),
+                        (int) Math.round(from.getY() + (to.getY() - from.getY()) * fraction),
+                        (int) Math.round(from.getZ() + (to.getZ() - from.getZ()) * fraction)), PlannedRoute.Mode.ROAD);
+            }
+            appendRange(source, index, index + 1);
+        }
+
+        private void append(BlockPos point, PlannedRoute.Mode mode) {
+            if (!points.isEmpty() && points.getLast().equals(point)) {
+                if (modes != null && modes.getLast() == PlannedRoute.Mode.ROAD) modes.set(modes.size() - 1, mode);
+                return;
+            }
+            points.add(point);
+            if (modes != null) modes.add(mode);
+        }
+
+        List<BlockPos> finish(List<BlockPos> secondary) {
+            if (points.size() < MIN_REUSABLE_STATIONS) return null;
+            if (modes == null) return List.copyOf(points);
+            return new PlannedRoute(points, modes).withAlternatives(PlannedRoute.alternativesOf(secondary));
         }
     }
 
