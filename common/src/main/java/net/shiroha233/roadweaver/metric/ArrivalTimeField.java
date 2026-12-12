@@ -31,35 +31,42 @@ public final class ArrivalTimeField {
 
     // null 只表示已验证布局的全不可达常量场，避免为无结果的请求创建网格存储。
     private final FmmValues times;
-    private final int minX;
-    private final int minZ;
-    private final int width;
-    private final int depth;
-    private final int step;
+    private final GridLayout grid;
     private final FinslerMetric metric;
     private final FmmCostCache costs;
+    private final int sourceIndex;
 
     ArrivalTimeField(double[] times, int minX, int minZ,
                      int width, int depth, int step, FinslerMetric metric) {
-        this(times == null ? null : new FmmValues(times), minX, minZ, width, depth, step, metric, null);
+        this(times == null ? null : new FmmValues(times), new GridLayout(minX, minZ, width, depth, Math.max(1, step)),
+                metric, null, denseSource(times));
     }
 
-    private ArrivalTimeField(FmmValues times, int minX, int minZ,
-                             int width, int depth, int step, FinslerMetric metric, FmmCostCache costs) {
+    // 只有手工构造的稠密参考场缺少源格。生产快照直接接收求解时的下标，避免扫描分页场。
+    private static int denseSource(double[] times) {
+        if (times == null) return -1;
+        int source = -1;
+        for (int i = 0; i < times.length; i++) {
+            if (times[i] != 0.0) continue;
+            if (source >= 0) return -1;
+            source = i;
+        }
+        return source;
+    }
+
+    private ArrivalTimeField(FmmValues times, GridLayout grid, FinslerMetric metric,
+                             FmmCostCache costs, int sourceIndex) {
         this.times = times;
-        this.minX = minX;
-        this.minZ = minZ;
-        this.width = width;
-        this.depth = depth;
-        this.step = Math.max(1, step);
+        this.grid = grid;
         this.metric = metric;
         this.costs = costs;
+        this.sourceIndex = sourceIndex;
     }
 
     /** 每次求解独占 values；后续源点新建工作区，不能清空已返回快照的页。 */
-    static ArrivalTimeField snapshot(FmmValues times, int minX, int minZ,
-                                     int width, int depth, int step, FinslerMetric metric, FmmCostCache costs) {
-        return new ArrivalTimeField(times, minX, minZ, width, depth, step, metric, costs);
+    static ArrivalTimeField snapshot(FmmValues times, GridLayout grid, FinslerMetric metric,
+                                     FmmCostCache costs, int sourceIndex) {
+        return new ArrivalTimeField(times, grid, metric, costs, sourceIndex);
     }
 
     /**
@@ -71,8 +78,9 @@ public final class ArrivalTimeField {
     public static ArrivalTimeField unreachable(int minX, int minZ, int width, int depth,
                                                int step, FinslerMetric metric) {
         // 即使源点不可达，也必须先验证布局，不能靠数组长度溢出返回伪快照。
-        new GridLayout(minX, minZ, width, depth, Math.max(1, step)).arrayLength();
-        return new ArrivalTimeField((FmmValues) null, minX, minZ, width, depth, step, metric, null);
+        var grid = new GridLayout(minX, minZ, width, depth, Math.max(1, step));
+        grid.arrayLength();
+        return new ArrivalTimeField(null, grid, metric, null, -1);
     }
 
     /** 到该点的最小代价；不可达返回 {@link Double#POSITIVE_INFINITY}。 */
@@ -82,7 +90,7 @@ public final class ArrivalTimeField {
     }
 
     /** 采样步长（格）。 */
-    public int step() { return step; }
+    public int step() { return grid.step(); }
 
     /** 是否可达。 */
     public boolean reachable(int x, int z) {
@@ -92,21 +100,21 @@ public final class ArrivalTimeField {
     /** 点是否在场内。 */
     public boolean contains(int x, int z) {
         // 半开区间保持原语义，端点乘加升 long 避免靠近 int 边界时误判。
-        return x >= minX && x < (long) minX + (long) width * step
-                && z >= minZ && z < (long) minZ + (long) depth * step;
+        return x >= minX() && x < (long) minX() + (long) width() * step()
+                && z >= minZ() && z < (long) minZ() + (long) depth() * step();
     }
 
     /** 场宽（采样点数）。 */
-    public int width() { return width; }
+    public int width() { return grid.columns(); }
 
     /** 场高（采样点数）。 */
-    public int depth() { return depth; }
+    public int depth() { return grid.rows(); }
 
     /** 最小 x。 */
-    public int minX() { return minX; }
+    public int minX() { return grid.minX(); }
 
     /** 最小 z。 */
-    public int minZ() { return minZ; }
+    public int minZ() { return grid.minZ(); }
 
     /**
      * 回溯到指定点的路径。
@@ -114,13 +122,8 @@ public final class ArrivalTimeField {
      * <p>每步选择满足 {@code T前驱 + 边代价 = T当前} 的邻格，传播与回溯共享
      * 同一个方向代价，避免用欧氏梯度重构出另一条路线。</p>
      *
-     * <p><b>为什么不查 {@code isPassable}</b>：
-     * 硬不可通行的格子在 {@code FastMarchingSolver} 里<b>根本不入队</b>，
-     * 因此它们的 T 恒为 +∞，永远不会被选中。再加一次判定是冗余的 ——
-     * 原审计条目这一半不成立（Claude 复核时已推翻）。</p>
-     *
-     * <p>步数上限用 {@code width·depth} 兜底（每步 T 严格下降，正常远小于此值），
-     * 该限制属于反向追踪，不是已删除的旧A*扩展步数预算。</p>
+     * <p>单源场有多条等价路径时，优先贴近吸附后的首尾连线，避免把轴向步和斜步
+     * 分别堆在两端。多入口场没有唯一连线，按原有顺序回到可接入的零值格。</p>
      *
      * @return 从源格到目标格的方块坐标（含两格）；不可达或无法回到源格时返回空列表
      */
@@ -131,7 +134,10 @@ public final class ArrivalTimeField {
 
         // 世界坐标只参与一次吸附；用网格索引走，禁行边和场值便不会检查不同的线。
         List<int[]> reversed = new ArrayList<>();
+        int width = grid.columns(), depth = grid.rows(), step = grid.step();
+        int minX = grid.minX(), minZ = grid.minZ();
         int ix = index % width, iz = index / width;
+        var line = sourceIndex < 0 ? null : new TraceLine(ix, iz, sourceIndex % width - ix, sourceIndex / width - iz);
         for (int guard = times.size(); guard > 0; guard--) {
             int x = minX + ix * step, z = minZ + iz * step;
             reversed.add(new int[]{x, z});
@@ -142,6 +148,8 @@ public final class ArrivalTimeField {
             }
             int bestDirection = -1;
             double bestDifference = Double.POSITIVE_INFINITY;
+            long bestOffset = Long.MAX_VALUE;
+            double rounding = 2 * Math.ulp(current);
             for (int dir = 0; dir < DX.length; dir++) {
                 int nx = ix + DX[dir], nz = iz + DZ[dir];
                 if (nx < 0 || nx >= width || nz < 0 || nz >= depth) continue;
@@ -153,7 +161,14 @@ public final class ArrivalTimeField {
                         && (!metric.isPassable(nextX, z) || !metric.isPassable(x, nextZ))) continue;
                 double arrival = next + edgeCost(nx + nz * width, ix + iz * width, nextX, nextZ, x, z);
                 double difference = Math.abs(arrival - current);
-                if (difference < bestDifference) {
+                // 等价轴步、斜步的累加顺序会影响末位。只合并舍入误差，不能把验收容差当作免费绕路额度。
+                long offset = 0;
+                if (line != null && difference <= rounding) {
+                    difference = 0;
+                    offset = line.offsetRank(nx, nz);
+                }
+                if (difference < bestDifference || (difference == bestDifference && offset < bestOffset)) {
+                    bestOffset = offset;
                     bestDifference = difference;
                     bestDirection = dir;
                 }
@@ -167,6 +182,14 @@ public final class ArrivalTimeField {
         return List.of();
     }
 
+    private record TraceLine(int x, int z, long dx, long dz) {
+        long offsetRank(int nx, int nz) {
+            // 叉积与垂距成正比。恰好半格时按网格奇偶取同一侧，反向回溯也选同一个格。
+            long cross = (nx - x) * dz - (nz - z) * dx;
+            return 2 * Math.abs(cross) + ((nx + nz) & 1);
+        }
+    }
+
     private boolean blockedEdge(int x0, int z0, int x1, int z1) {
         return x1 > x0 || (x1 == x0 && z1 > z0)
                 ? metric.blocksEdge(x0, z0, x1, z1)
@@ -178,11 +201,7 @@ public final class ArrivalTimeField {
     }
 
     /**
-     * 在 8 邻域里选「单位弧长下降量」最大的方向。
-     *
-     * <p>判据是 {@code (T_cur − T_nb) / 邻接弧长} 最大化（轴向弧长 = {@code step}、
-     * 对角 = {@code step·√2}），而不是「T 最小」—— 后者会系统性偏爱对角方向
-     * （见 {@link #pathTo} 里的说明）。</p>
+     * 供历史算例比较八邻域的单位弧长下降量。生产回溯由 {@link #pathTo} 核对边代价。
      *
      * @param neighborTimes 8 邻域的 T，顺序与 {@code DX}/{@code DZ} 一致
      * @return 方向下标；没有任何严格下降的邻居时返回 {@code -1}
@@ -208,15 +227,6 @@ public final class ArrivalTimeField {
 
     /** 方块坐标 → 场下标（按步长就近吸附到最近的采样点）。 */
     private int indexOf(int x, int z) {
-        // 2026-11-14 修复：这里原来是向下取整 `(x - minX) / step`，
-        // 而 GridTerrainField/BandPathfinder/StridedTerrainField 用的是 Math.round
-        // （就近吸附）—— 两套口径并存时，step=8 的网格会错位最多 7 格
-        // （恰好一个路宽），障碍场与到达时间场在世界坐标上系统性平移。
-        // 统一为就近吸附（与障碍场/地形场同口径）。
-        int ix = Math.round(((long) x - minX) / (float) step);
-        int iz = Math.round(((long) z - minZ) / (float) step);
-        ix = Math.max(0, Math.min(width - 1, ix));
-        iz = Math.max(0, Math.min(depth - 1, iz));
-        return ix + iz * width;
+        return grid.snapX(x) + grid.snapZ(z) * grid.columns();
     }
 }

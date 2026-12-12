@@ -10,6 +10,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.function.IntBinaryOperator;
 import java.util.function.IntUnaryOperator;
 import java.util.function.IntPredicate;
 import java.util.function.Function;
@@ -31,16 +32,22 @@ import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.UnderseaTunnelPlanner;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner.Water;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.grade.UnknownEndpointHeightRegistry;
+import net.shiroha233.roadweaver.pathlogic.postprocess.PathWidthRasterizer;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSolverMode;
 import net.shiroha233.roadweaver.pathlogic.structures.BenchmarkPlanningScope;
+import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
+import net.shiroha233.roadweaver.pathlogic.validation.FinalOceanTunnelPlanner;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import net.shiroha233.roadweaver.tuning.RealTerrain;
 import net.shiroha233.roadweaver.tuning.RealTerrainField;
@@ -196,6 +203,71 @@ class LegacyFinalGradeTest {
     }
 
     @Test
+    void wideBendKeepsTheWholeShellBelowTheBedAfterFinalProjection() throws Exception {
+        ConfigService.get().terrainProfile().setOceanUnderseaChance(1.0);
+        IntPredicate water = station -> station >= 288 && station <= 576;
+        IntUnaryOperator surface = station -> station >= 161 && station <= 287
+                || station >= 577 && station <= 703 ? 80 : 64;
+        // 弯道内侧一列被多个断面覆盖，侧墙取路缘的插值高度。仅这列的海床从55降到49。
+        IntBinaryOperator depth = (station, z) -> {
+            if (!water.test(station)) return 0;
+            return station == 418 && z == 18 ? 15 : 9;
+        };
+        try (var fixture = terrainWithDepth(865, surface, depth)) {
+            fixture.oceanAt(water);
+            var centers = fixture.segments.stream().map(RoadSegmentPlacement::middlePos)
+                    .map(pos -> pos.offset(0, 0, Math.clamp(pos.getX() - 428, 0, 16))).toList();
+            fixture.width = 7;
+            fixture.segments.clear();
+            fixture.segments.addAll(PathWidthRasterizer.rasterizeStations(centers, fixture.width));
+            var bridge = new RoadSpan(fixture.center(288), fixture.center(576), SpanType.BRIDGE);
+            var spans = new ArrayList<>(List.of(bridge));
+            var result = fixture.compute(64, 64, null, null, true, spans);
+            assertEquals(List.of(new RoadSpan(fixture.center(160), fixture.center(704), SpanType.TUNNEL)), spans);
+            var road = new RoadData(fixture.width, 0, List.of(), List.of(), fixture.segments, List.of(bridge),
+                    java.util.Collections.nCopies(centers.size(), 64), 0L, 864L);
+            var selected = FinalOceanTunnelPlanner.choose(road, (x, z) -> water.test(x - 8)
+                            ? Water.wet(63, 64 - depth.applyAsInt(x - 8, z)) : Water.dry(),
+                    pos -> true, (x, z, roof) -> roof >= surface.applyAsInt(x - 8), -63, 1,
+                    RoadDataValidator::isValidFinalRoad);
+            assertCovered(fixture.segments, centers, result, depth);
+            assertEquals(spans, selected.spans());
+            assertCovered(fixture.segments, centers, selected.targetY(), depth);
+        }
+    }
+
+    private static void assertCovered(List<RoadSegmentPlacement> segments, List<BlockPos> centers,
+                                      List<Integer> result, IntBinaryOperator depth) {
+        int[] profile = result.stream().mapToInt(Integer::intValue).toArray();
+        assertEquals(64, result.getFirst());
+        assertEquals(64, result.getLast());
+        // 弯道斜边按实际水平里程计，七站可能已超过七格。
+        for (int i = 0; i < centers.size(); i++) {
+            double distance = 0;
+            for (int j = i + 1; j < centers.size(); j++) {
+                var previous = centers.get(j - 1);
+                var current = centers.get(j);
+                distance += Math.hypot(current.getX() - previous.getX(), current.getZ() - previous.getZ());
+                if (distance > 7) break;
+                assertTrue(Math.abs(result.get(i) - result.get(j)) <= 1, "七格内高差超限 " + i + "→" + j);
+            }
+        }
+        boolean deepWall = false;
+        for (int i = 160; i <= 704; i++) {
+            var section = PlannedSectionBuilder.plannedSection(segments.get(i), i, centers, profile, 160);
+            assertNotNull(section);
+            for (var column : section.shell()) {
+                int waterDepth = depth.applyAsInt(column.getX() - 8, column.getZ());
+                if (waterDepth == 0) continue;
+                if (waterDepth == 15 && section.walls().contains(column)) deepWall = true;
+                int ceiling = UnderseaTunnelPlanner.underseaRoadY(64 - waterDepth, ConfigService.get().tunnelClearHeight());
+                assertTrue(column.getY() <= ceiling, "站点=" + i + " 洞壳=" + column + " 海床上界=" + ceiling);
+            }
+        }
+        assertTrue(deepWall, "海沟必须覆盖实际施工侧墙");
+    }
+
+    @Test
     void nearSeaSharedPlatformReportsARealConflictWhileTheSeabedCeilingStaysInForce() throws Exception {
         ConfigService.get().terrainProfile().setOceanUnderseaChance(1.0);
         ConfigService.get().planning().setMountainOverburdenBlocks(32);
@@ -236,7 +308,9 @@ class LegacyFinalGradeTest {
         try (var fixture = terrain(8, station -> 64, station -> false)) {
             var failure = assertThrows(ProfileConflict.Rejected.class,
                     () -> fixture.compute(64, 66, null, null, true, List.of()));
-            assertNotNull(failure.conflict());
+            assertNotNull(failure.conflict().repairCenter(), "开局局修需要能定位到原路的世界坐标");
+            assertTrue(fixture.segments.stream().anyMatch(segment ->
+                    segment.middlePos().equals(failure.conflict().repairCenter())));
             var registry = UnknownEndpointHeightRegistry.forLevel(fixture.level);
             assertEquals(66, registry.lockedHeight(PlanningUtils.pos2dKey(fixture.center(7)),
                     64, new int[]{64}, 0));
@@ -281,6 +355,10 @@ class LegacyFinalGradeTest {
     }
 
     private Fixture terrainWithDepth(int stations, IntUnaryOperator height, IntUnaryOperator depth) throws Exception {
+        return terrainWithDepth(stations, height, (station, z) -> depth.applyAsInt(station));
+    }
+
+    private Fixture terrainWithDepth(int stations, IntUnaryOperator height, IntBinaryOperator depth) throws Exception {
         Path input = directory.resolve("terrain.csv");
         var csv = new StringBuilder("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
         int width = Math.max(96, Math.ceilDiv(stations + 24, 16) * 16);
@@ -288,7 +366,7 @@ class LegacyFinalGradeTest {
             for (int x = 0; x < width; x++) {
                 int station = x - 8;
                 int surface = height.applyAsInt(station);
-                int waterDepth = depth.applyAsInt(station);
+                int waterDepth = depth.applyAsInt(station, z);
                 csv.append(x).append(',').append(z).append(',').append(surface).append(',')
                         .append(surface - waterDepth).append(',').append(waterDepth > 0).append(',')
                         .append(waterDepth).append(",minecraft:plains\n");
@@ -335,6 +413,7 @@ class LegacyFinalGradeTest {
         private final TerrainSamplingCache cache;
         private final RealTerrainField field;
         private final List<RoadSegmentPlacement> segments;
+        private int width = 1;
         private final Map<Long, Holder<Biome>> biomes;
 
         Fixture(RealTerrain terrain, int stations) throws Exception {
@@ -408,7 +487,7 @@ class LegacyFinalGradeTest {
             registry.preplan(PlanningUtils.pos2dKey(start), startY, startProfile);
             registry.preplan(PlanningUtils.pos2dKey(end), endY, endProfile);
             var config = ConfigService.get().snapshot();
-            config.roadAppearance().setRoadWidth(1);
+            config.roadAppearance().setRoadWidth(width);
             config.roadAppearance().setAveragingRadius(0);
             config.roadAppearance().setSlopeLimitEnabled(slopeLimit);
             return TargetYComputation.computeTargetY(level, segments, spans, cache, field,

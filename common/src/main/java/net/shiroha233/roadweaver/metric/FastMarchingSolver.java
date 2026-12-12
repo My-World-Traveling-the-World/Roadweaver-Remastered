@@ -153,7 +153,8 @@ public final class FastMarchingSolver {
         int d = terrain.rows();
         int step = terrain.step();
         // 外部场也必须先过布局检查，不能先调用世界查询或分配缓存再发现溢出。
-        int size = layout(terrain).arrayLength();
+        GridLayout grid = layout(terrain);
+        int size = grid.arrayLength();
         if (!terrain.contains(sourceX, sourceZ)) {
             // 区域外源点返回全不可达场，由单路调用方沿现有失败流程处理。
             LOGGER.warn("RoadWeaver FMM: 源点 ({},{}) 不在采样区域内 [{},{}]~[{},{}]，返回不可达场",
@@ -172,13 +173,10 @@ public final class FastMarchingSolver {
 
         long began = TRACE ? System.nanoTime() : 0;
         boolean paged = size >= pagedThreshold;
-        FmmCostCache costs = costs(layout(terrain), paged);
+        FmmCostCache costs = costs(grid, paged);
         long prepared = TRACE ? System.nanoTime() : 0;
 
-        // 2026-11-14 修复：源点下标原来用向下取整 `(x - minX) / step`，
-        // 与障碍场/地形场的 Math.round（就近吸附）口径冲突 —— step=8 时错位最多 7 格，
-        // 源点被注入到与它实际位置差一个路宽的格子里。统一为就近吸附 + clamp 兜底。
-        GridLayout grid = layout(terrain);
+        // 源点、传播快照和回溯共用同一网格，粗采样下的非对齐端点只吸附到最近格。
         int sourceIx = grid.snapX(sourceX);
         int sourceIz = grid.snapZ(sourceZ);
         int sourceIndex = sourceIx + sourceIz * w;
@@ -266,7 +264,7 @@ public final class FastMarchingSolver {
                     sourceX, sourceZ, w, d, step, targets == null ? "all" : stopCount, remainingStops,
                     frozenCount, offers, peak, (prepared - began) / 1000, totalMicros);
         }
-        return ArrivalTimeField.snapshot(t, minX, minZ, w, d, step, metric, costs);
+        return ArrivalTimeField.snapshot(t, grid, metric, costs, seedCount == 1 ? sourceIndex : -1);
     }
 
     private static GridLayout layout(TerrainField terrain) {

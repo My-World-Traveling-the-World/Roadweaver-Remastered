@@ -10,6 +10,8 @@ import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 
+import net.shiroha233.roadweaver.band.BandEdgeClearance;
+import net.shiroha233.roadweaver.band.ElasticBandSolver;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
 import net.shiroha233.roadweaver.metric.ObstacleField;
@@ -244,17 +246,21 @@ public final class BandPathfinder implements Pathfinder {
                 costScale = (x, z) -> waterCost.scale(wet[terrainField.indexAt(x, z)])
                         * (hasAttract ? attract.factorAt(x, z) : 1.0);
             }
-            FinslerMetric metric = ConfiguredRouteSolvers.metric(
-                    config, terrainField, obstacles, costScale, edgeBlock);
-
-            // 生产与离线对照共用同一单路求解器。
-            BandRouteSolver routeSolver = new BandRouteSolver(metric, ConfiguredRouteSolvers.smoother(config));
-            RouteSolver.RouteSolution solution = routeSolver.solve(
-                    new RoadNode("start", start.getX(), start.getZ()),
-                    new RoadNode("end", end.getX(), end.getZ()),
-                    // 端点短边按真实坐标复查，边约束同时包含建筑、禁行带与树掩码。
-                    (x, z) -> !terrain.contains(x, z) || probe.hard(x, terrain.height(x, z), z)
-                            || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z)));
+            ElasticBandSolver.BlockedCheck exactBlock = (x, z) -> !terrain.contains(x, z)
+                    || probe.hard(x, terrain.height(x, z), z)
+                    || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z));
+            var from = new RoadNode("start", start.getX(), start.getZ());
+            var to = new RoadNode("end", end.getX(), end.getZ());
+            var smoother = ConfiguredRouteSolvers.smoother(config);
+            var metric = ConfiguredRouteSolvers.metric(config, terrainField, obstacles, costScale, edgeBlock);
+            var solution = new BandRouteSolver(metric, smoother).solve(from, to, exactBlock);
+            // 稀疏瓦片或窄障碍可能落在边内三个探点之间。只在原线也碰撞时才逐列查边重搜一次。
+            if (solution.reachable() && crossesBlockedColumn(solution, exactBlock)) {
+                FinslerMetric.EdgeBlock strict = (x0, z0, x1, z1) -> edgeBlock.blocks(x0, z0, x1, z1)
+                        || BandEdgeClearance.blocked(x0, z0, x1, z1, exactBlock);
+                var refined = ConfiguredRouteSolvers.metric(config, terrainField, obstacles, costScale, strict);
+                solution = new BandRouteSolver(refined, smoother).solve(from, to, exactBlock);
+            }
             if (!solution.reachable()) {
                 return PathResult.failure();
             }
@@ -265,6 +271,15 @@ public final class BandPathfinder implements Pathfinder {
                 path.add(new BlockPos(point[0], terrain.height(point[0], point[1]), point[1]));
             }
             return PathResult.raw(path);
+        }
+
+        private boolean crossesBlockedColumn(RouteSolver.RouteSolution solution, ElasticBandSolver.BlockedCheck exactBlock) {
+            var points = solution.points();
+            for (int i = 1; i < points.size(); i++) {
+                int[] a = points.get(i - 1), b = points.get(i);
+                if (BandEdgeClearance.blocked(a[0], a[1], b[0], b[1], exactBlock)) return true;
+            }
+            return false;
         }
 
         /** 按网格顺序一次采集列高、越界与水域，取消在每行边界传播。 */

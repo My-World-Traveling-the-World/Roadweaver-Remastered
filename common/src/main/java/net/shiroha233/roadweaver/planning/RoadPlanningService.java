@@ -20,6 +20,7 @@ import net.shiroha233.roadweaver.persistence.files.StructureFileStorage;
 import net.shiroha233.roadweaver.config.sub.TerrainSamplingMode;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.planning.path.PlannedPathCache;
+import net.shiroha233.roadweaver.planning.path.MergedPath;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPipeline;
 import net.shiroha233.roadweaver.planning.terrain.RoadTerrainPlanningPort;
@@ -307,13 +308,13 @@ public final class RoadPlanningService {
         return TerrainSamplingSessions.forLevel(level).effectiveMode();
     }
 
-    static LocalRouteSlice localRouteSlice(List<BlockPos> path, BlockPos center, int radius) {
-        List<LocalRouteSlice> slices = localRouteSlices(path, center, radius);
-        return slices.isEmpty() ? null : slices.getFirst();
-    }
-
     /** 围绕冲突中心选择保留端点的局部路径切片。 */
     static List<LocalRouteSlice> localRouteSlices(List<BlockPos> path, BlockPos center, int radius) {
+        return localRouteSlices(path, center, radius, false);
+    }
+
+    static List<LocalRouteSlice> localRouteSlices(List<BlockPos> path, BlockPos center, int radius,
+                                                  boolean profileConflict) {
         if (path == null || path.size() < 3 || center == null) return List.of();
         int usableRadius = Math.max(8, radius - 8);
         long limit = (long) usableRadius * usableRadius;
@@ -323,6 +324,10 @@ public final class RoadPlanningService {
             if (point != null && horizontalDistanceSquared(point, center) <= limit) inside.add(index);
         }
         if (inside.size() < 2) return List.of();
+        // 精确求坡已失败，短路两端都在采样圆内时可用同一批精采重接一次。
+        if (inside.size() == path.size()) {
+            return profileConflict ? List.of(new LocalRouteSlice(0, path.size() - 1, path)) : List.of();
+        }
         List<int[]> runs = new ArrayList<>();
         int runStart = inside.getFirst();
         int previous = runStart;
@@ -342,11 +347,10 @@ public final class RoadPlanningService {
         for (int[] run : runs) {
             int first = run[0];
             int last = run[1];
-            if (first == last || (first == 0 && last == path.size() - 1)) continue;
+            if (first == last) continue;
             int spread = Math.min(8, Math.max(1, last - first));
             for (int left = first; left <= Math.min(last - 1, first + spread); left++) {
                 for (int right = Math.max(left + 1, last - spread); right <= last; right++) {
-                    if (left == 0 && right == path.size() - 1) continue;
                     result.add(new LocalRouteSlice(left, right, List.copyOf(path.subList(left, right + 1))));
                 }
             }
@@ -362,22 +366,8 @@ public final class RoadPlanningService {
     }
 
     static List<BlockPos> spliceRouteSlice(List<BlockPos> original, int start, int end,
-                                                    List<BlockPos> replacement) {
-        ArrayList<BlockPos> merged = new ArrayList<>(original.size() - (end - start + 1)
-                + replacement.size());
-        merged.addAll(original.subList(0, start));
-        appendWithoutDuplicate(merged, replacement);
-        for (BlockPos point : original.subList(end + 1, original.size())) {
-            appendWithoutDuplicate(merged, List.of(point));
-        }
-        return List.copyOf(merged);
-    }
-
-    static void appendWithoutDuplicate(List<BlockPos> target, List<BlockPos> points) {
-        for (BlockPos point : points) {
-            if (point == null) continue;
-            if (target.isEmpty() || !target.get(target.size() - 1).equals(point)) target.add(point);
-        }
+                                           List<BlockPos> replacement) {
+        return MergedPath.splice(original, start, end, replacement);
     }
 
     record LocalRouteSlice(int startIndex, int endIndex, List<BlockPos> path) {

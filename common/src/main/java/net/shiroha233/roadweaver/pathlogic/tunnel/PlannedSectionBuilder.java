@@ -33,48 +33,14 @@ public final class PlannedSectionBuilder {
         if (heights.length != segment.positions().size()) return null;
         List<BlockPos> road = new ArrayList<>();
         for (int i = 0; i < heights.length; i++) road.add(new BlockPos(segment.positions().get(i).getX(), heights[i], segment.positions().get(i).getZ()));
-        BlockPos before = centers.get(Math.max(0, index - 1));
-        BlockPos after = centers.get(Math.min(centers.size() - 1, index + 1));
-        int dx = after.getX() - before.getX();
-        int dz = after.getZ() - before.getZ();
-        int nx = -Integer.signum(dz);
-        int nz = Integer.signum(dx);
-        if (nx == 0 && nz == 0) return null;
-        // 横向整格步进须与投影槽一致；斜路沿两轴同步步进，使每步对应一个投影单位，避免衬墙埋进岩脊而缩窄洞宽。
-
-        boolean diagonal = dx != 0 && dz != 0;
-        int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
-        for (BlockPos pos : road) {
-            int p = pos.getX() * nx + pos.getZ() * nz;
-            min = Math.min(min, p); max = Math.max(max, p);
-        }
         Map<Long, BlockPos> interior = unique(road);
         Map<Long, BlockPos> walls = new LinkedHashMap<>();
-        for (BlockPos pos : road) {
-            int p = pos.getX() * nx + pos.getZ() * nz;
-            if (p == min) lateral(interior, segment.openTunnelSide() == -1 ? null : walls, pos, -1, nx, nz, diagonal);
-            if (p == max) lateral(interior, segment.openTunnelSide() == 1 ? null : walls, pos, 1, nx, nz, diagonal);
-        }
+        if (!TunnelShellGeometry.expand(segment, index, centers, road,
+                (source, position, wall) -> add(wall ? walls : interior, position))) return null;
         Map<Long, BlockPos> shell = unique(interior.values());
         shell.putAll(walls);
         return new PlannedSection(List.copyOf(road), List.copyOf(interior.values()), List.copyOf(walls.values()),
                 List.copyOf(shell.values()), road.get(road.size() / 2));
-    }
-
-    /** 斜向截面法线须映射到两轴相邻列，避免单格步进跨掉侧壁。 */
-    public static void lateral(Map<Long, BlockPos> interior, Map<Long, BlockPos> walls,
-                                BlockPos pos, int sign, int nx, int nz, boolean diagonal) {
-        if (diagonal) {
-            add(interior, pos.offset(sign * RoadTunnelBuilder.SIDE_CLEARANCE * nx, 0, 0));
-            add(interior, pos.offset(0, 0, sign * RoadTunnelBuilder.SIDE_CLEARANCE * nz));
-            if (walls != null) {
-                add(walls, pos.offset(sign * RoadTunnelBuilder.WALL_OFFSET * nx, 0, 0));
-                add(walls, pos.offset(0, 0, sign * RoadTunnelBuilder.WALL_OFFSET * nz));
-            }
-            return;
-        }
-        add(interior, pos.offset(sign * RoadTunnelBuilder.SIDE_CLEARANCE * nx, 0, sign * RoadTunnelBuilder.SIDE_CLEARANCE * nz));
-        if (walls != null) add(walls, pos.offset(sign * RoadTunnelBuilder.WALL_OFFSET * nx, 0, sign * RoadTunnelBuilder.WALL_OFFSET * nz));
     }
 
     /**

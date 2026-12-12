@@ -89,6 +89,7 @@ public final class RouteRefinementOps {
 
         for (Map.Entry<StructureConnection, List<LocalSamplingWindow>> entry : windowsByConnection.entrySet()) {
             StructureConnection connection = entry.getKey();
+            var profileFailure = profileFailures.get(PlannedPathKey.of(connection));
             List<LocalSamplingWindow> localWindows = entry.getValue();
             java.util.concurrent.atomic.AtomicReference<List<BlockPos>> currentPath =
                     new java.util.concurrent.atomic.AtomicReference<>(originalPaths.get(connection));
@@ -104,8 +105,11 @@ public final class RouteRefinementOps {
                         connection.from(), connection.to());
                 // 同一路线的多个窗口顺序处理，避免同键路径缓存并发改写，不同路线仍可并行。
 
+                boolean profileWindow = profileFailure != null && profileFailure.repairCenter() != null
+                        && RoadPlanningService.horizontalDistanceSquared(profileFailure.repairCenter(), localWindow.center())
+                        <= (long) localWindow.radius() * localWindow.radius();
                 routeRefinement = routeRefinement.thenCompose(ignored ->
-                        refineLocalRouteWindowAsync(level, connection, currentPath, localWindow, step));
+                        refineLocalRouteWindowAsync(level, connection, currentPath, localWindow, step, profileWindow));
             }
             // 普通局部精采失败只淘汰该路候选，取消和致命错误继续向上结束相应生命周期。
 
@@ -130,14 +134,20 @@ public final class RouteRefinementOps {
         }
         return rebound.or(() -> lookup.apply(source)).orElseGet(List::of);
     }
-    public static CompletableFuture<Void> refineLocalRouteWindowAsync(
+    public static CompletableFuture<Void> refineLocalRouteWindowAsync(ServerLevel level, StructureConnection connection,
+            java.util.concurrent.atomic.AtomicReference<List<BlockPos>> currentPath, LocalSamplingWindow window, int step) {
+        return refineLocalRouteWindowAsync(level, connection, currentPath, window, step, false);
+    }
+
+    private static CompletableFuture<Void> refineLocalRouteWindowAsync(
             ServerLevel level,
             StructureConnection connection,
             java.util.concurrent.atomic.AtomicReference<List<BlockPos>> currentPath,
             LocalSamplingWindow window,
-            int step) {
+            int step, boolean profileWindow) {
         List<BlockPos> originalPath = currentPath.get();
-        List<LocalRouteSlice> slices = RoadPlanningService.localRouteSlices(originalPath, window.center(), window.radius());
+        List<LocalRouteSlice> slices = RoadPlanningService.localRouteSlices(
+                originalPath, window.center(), window.radius(), profileWindow);
         if (slices.isEmpty()) {
             RoadPlanningService.LOGGER.warn("【冲突在当前半径内没有内部出入口，跳过局部拼接】 " + "RoadWeaver local route splice skipped: conflict has no interior entry/exit "
                             + "within radius={} connection={}->{}",

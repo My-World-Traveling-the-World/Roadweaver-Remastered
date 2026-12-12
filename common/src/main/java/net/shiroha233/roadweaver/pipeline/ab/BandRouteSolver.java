@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.pipeline.ab;
 import java.util.ArrayList;
 import java.util.List;
 
+import net.shiroha233.roadweaver.band.BandEdgeClearance;
 import net.shiroha233.roadweaver.band.BandResult;
 import net.shiroha233.roadweaver.band.ElasticBandSolver;
 import net.shiroha233.roadweaver.metric.ArrivalTimeField;
@@ -59,7 +60,10 @@ public final class BandRouteSolver implements RouteSolver {
         var endGrid = nearestGrid(end);
         boolean sameGrid = startGrid.equals(endGrid);
         List<BandResult.Point> points = List.of();
-        if (sameGrid || (canConnect(start, startGrid, exactBlock) && canConnect(end, endGrid, exactBlock))) {
+        if (sameGrid && clearConnector(start, end, metric, exactBlock)) {
+            // 真实短边可能在村外，而两端吸附到的同一格点却在村内。
+            points = start.equals(end) ? List.of(start) : List.of(start, end);
+        } else if (canConnect(start, startGrid, exactBlock) && canConnect(end, endGrid, exactBlock)) {
             var field = marcher.solve(from.x(), from.z(), to.x(), to.z());
             points = trace(from, to, field, bandSolver, exactBlock).points();
         }
@@ -167,10 +171,10 @@ public final class BandRouteSolver implements RouteSolver {
         ElasticBandSolver.BlockedCheck projectionBlock = (x, z) -> !metric.isPassable(x, z)
                 || metric.blocksEdge(x, z, x, z) || exactBlock != null && exactBlock.blocked(x, z);
         BandResult band = bandSolver.smooth(grid, projectionBlock);
-        if (metric.hasEdgeBlock() && crossesBlockedEdge(band.points(), metric)) {
+        if (crossesBlockedEdge(band.points(), metric, exactBlock)) {
             // 平滑可能切过窄禁带，回退到同次传播的网格路径并重置平滑诊断。
             double rawCurvature = ElasticBandSolver.discreteCurvature(grid);
-            return attach(new BandResult(grid, 0, 0.0, rawCurvature, rawCurvature), start, end);
+            band = new BandResult(grid, 0, 0.0, rawCurvature, rawCurvature);
         }
         return attach(band, start, end);
     }
@@ -183,15 +187,34 @@ public final class BandRouteSolver implements RouteSolver {
         if (addStart) points.add(start);
         points.addAll(band.points());
         if (addEnd) points.add(end);
+        // 实际端点已在线段上时，截去越过端点又原路折返的部分。非共线的绕障接点必须保留。
+        if (addStart) trimOvershoot(points, 0, 1);
+        if (addEnd) trimOvershoot(points, points.size() - 1, -1);
         // 曲率诊断仍属于弹性带；短边与主线的步长口径不同，不能拿两者的能量直接比较。
         return new BandResult(points, band.iterations(), band.residual(),
                 band.curvatureBefore(), band.curvatureAfter(), band.projectedPoints());
     }
 
-    private static boolean crossesBlockedEdge(List<BandResult.Point> points, FinslerMetric metric) {
+    private static void trimOvershoot(List<BandResult.Point> points, int index, int direction) {
+        if (points.size() < 3) return;
+        var endpoint = points.get(index);
+        var grid = points.get(index + direction);
+        var neighbor = points.get(index + 2 * direction);
+        long gx = (long) grid.x() - endpoint.x(), gz = (long) grid.z() - endpoint.z();
+        long nx = (long) neighbor.x() - endpoint.x(), nz = (long) neighbor.z() - endpoint.z();
+        if (gx * nz == gz * nx && gx * nx + gz * nz <= 0) {
+            points.remove(index + direction);
+            if (endpoint.equals(neighbor)) points.remove(direction > 0 ? 0 : points.size() - 1);
+        }
+    }
+
+    private static boolean crossesBlockedEdge(List<BandResult.Point> points, FinslerMetric metric,
+                                               ElasticBandSolver.BlockedCheck exactBlock) {
+        if (!metric.hasEdgeBlock() && exactBlock == null) return false;
         for (int i = 1; i < points.size(); i++) {
             BandResult.Point a = points.get(i - 1), b = points.get(i);
             if (metric.blocksEdge(a.x(), a.z(), b.x(), b.z())) return true;
+            if (exactBlock != null && BandEdgeClearance.blocked(a.x(), a.z(), b.x(), b.z(), exactBlock)) return true;
         }
         return false;
     }
@@ -199,29 +222,8 @@ public final class BandRouteSolver implements RouteSolver {
     private static boolean clearConnector(BandResult.Point a, BandResult.Point b, FinslerMetric metric,
                                           ElasticBandSolver.BlockedCheck exactBlock) {
         if (metric.blocksEdge(a.x(), a.z(), b.x(), b.z())) return false;
-        int x = a.x(), z = a.z(), endX = b.x(), endZ = b.z();
-        int sx = Integer.compare(endX, x), sz = Integer.compare(endZ, z);
-        long dx = Math.abs((long) endX - x), dz = Math.abs((long) endZ - z);
-        // 从方块中心走到中心；用半格为单位比较过界时刻，共角时两侧列也必须安全。
-        for (long nextX = 1, nextZ = 1; ; ) {
-            if (blocked(x, z, metric, exactBlock)) return false;
-            if (x == endX && z == endZ) return true;
-            int order = x == endX ? 1 : z == endZ ? -1 : Long.compare(nextX * dz, nextZ * dx);
-            if (order == 0 && (blocked(x + sx, z, metric, exactBlock)
-                    || blocked(x, z + sz, metric, exactBlock))) return false;
-            if (order <= 0) {
-                x += sx;
-                nextX += 2;
-            }
-            if (order >= 0) {
-                z += sz;
-                nextZ += 2;
-            }
-        }
-    }
-
-    private static boolean blocked(int x, int z, FinslerMetric metric, ElasticBandSolver.BlockedCheck exactBlock) {
         // 实际短边不读取吸附到村内的粗格掩码。粗格接点已查自身，禁区和巨树另由边约束判定。
-        return exactBlock == null ? !metric.isPassable(x, z) : exactBlock.blocked(x, z);
+        return !BandEdgeClearance.blocked(a.x(), a.z(), b.x(), b.z(),
+                exactBlock == null ? (x, z) -> !metric.isPassable(x, z) : exactBlock);
     }
 }

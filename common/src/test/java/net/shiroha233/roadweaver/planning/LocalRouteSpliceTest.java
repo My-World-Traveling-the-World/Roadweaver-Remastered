@@ -9,6 +9,8 @@ import java.util.Optional;
 import java.util.stream.IntStream;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
+import net.shiroha233.roadweaver.core.model.PlannedRoute.Mode;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -16,6 +18,35 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 局部拼接调用真实选窗和合并函数，外段被改写或窗口跨出去时必须报红。 */
 final class LocalRouteSpliceTest {
+    @Test
+    void shortProfileFailureGetsOneBoundedRetryWithItsActualEndpoints() {
+        var shortPath = List.of(point(1, 0), point(5, 0), point(12, 0), point(19, 0));
+        var center = point(7, 0);
+        assertTrue(RoadPlanningService.localRouteSlices(shortPath, center, 32).isEmpty());
+        var slices = RoadPlanningService.localRouteSlices(shortPath, center, 32, true);
+        assertEquals(1, slices.size());
+        var slice = slices.getFirst();
+        assertEquals(shortPath.getFirst(), slice.start());
+        assertEquals(shortPath.getLast(), slice.end());
+        var repaired = new PlannedRoute(List.of(slice.start(), point(6, 1), slice.end()),
+                List.of(Mode.ROAD, Mode.TUNNEL, Mode.ROAD));
+        var merged = RoadPlanningService.spliceRouteSlice(shortPath, slice.startIndex(), slice.endIndex(), repaired);
+        assertEquals(Mode.TUNNEL, ((PlannedRoute) merged).modeAt(1));
+    }
+
+    @Test
+    void partialSpliceKeepsExteriorAndJointModesWithoutPromotingLocalAlternatives() {
+        var path = new PlannedRoute(IntStream.rangeClosed(0, 4).mapToObj(x -> point(x, 0)).toList(),
+                List.of(Mode.BRIDGE, Mode.BRIDGE, Mode.ROAD, Mode.CULVERT, Mode.SHORT_CROSSING));
+        var local = new PlannedRoute(List.of(path.get(1), point(2, 1), path.get(3)),
+                List.of(Mode.ROAD, Mode.TUNNEL, Mode.ROAD));
+        var merged = (PlannedRoute) RoadPlanningService.spliceRouteSlice(
+                path, 1, 3, local.withAlternatives(List.of(local)));
+        assertEquals(List.of(Mode.BRIDGE, Mode.BRIDGE, Mode.TUNNEL, Mode.CULVERT, Mode.SHORT_CROSSING),
+                IntStream.range(0, merged.size()).mapToObj(merged::modeAt).toList());
+        assertTrue(PlannedRoute.alternativesOf(merged).isEmpty());
+    }
+
     @Test
     void reroutesOnlyTheSelectedSpanAndPreservesBothTails() {
         List<BlockPos> original = IntStream.rangeClosed(-24, 24).mapToObj(x -> point(x, 0)).toList();

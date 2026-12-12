@@ -114,6 +114,13 @@ final class TargetProfileRepair {
                 }
             }
             return solve.get();
+        } catch (ProfileConflict.Rejected failure) {
+            // 旧式末次投影没有外层改线会话，须在单位站序仍可用时交接精确冲突列。
+            var conflict = failure.conflict();
+            if (options.preferredProfile() == null || centers == null || conflict.repairCenter() != null) throw failure;
+            int index = RoadProfileRecovery.repairStation(conflict, centers.size());
+            if (index < 0) throw failure;
+            throw new ProfileConflict.Rejected(conflict.atRepairCenter(centers.get(index)));
         } finally {
             // 早退和冲突也占用纵断面预算，仍需计入总窗口。
             if (windowTiming != null) windowTiming.accept(System.nanoTime() - started);

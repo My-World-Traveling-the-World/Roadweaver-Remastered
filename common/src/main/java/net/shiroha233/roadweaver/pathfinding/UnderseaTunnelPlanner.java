@@ -10,6 +10,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BiomeTags;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelShellGeometry;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.SurfaceWaterClassifier;
@@ -159,14 +160,6 @@ public final class UnderseaTunnelPlanner {
             centers.add(segment.middlePos());
         }
         Map<Long, AccurateHeightSample> samples = new java.util.HashMap<>(sampledCenters == null ? Map.of() : sampledCenters);
-        int[] heights = targetY.stream().mapToInt(Integer::intValue).toArray();
-        var shells = new ArrayList<List<BlockPos>>(segments.size());
-        for (int i = 0; i < segments.size(); i++) {
-            var section = net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder.plannedSection(
-                    segments.get(i), i, centers, heights, 0);
-            shells.add(section == null ? segments.get(i).positions() : section.shell());
-        }
-        samples.putAll(cache.getAccurateSampler(level).samplePositions(shells.stream().flatMap(List::stream).toList()));
         ArrayList<Integer> result = new ArrayList<>(targetY);
         int safeClear = Math.clamp(clearHeight, 1, 16);
         RoadSpanStationIndex centerIndex = null;
@@ -181,26 +174,35 @@ public final class UnderseaTunnelPlanner {
             if (start == null || end == null) continue;
             int from = Math.min(start, end);
             int to = Math.max(start, end);
+            var shells = new ArrayList<List<TunnelShellGeometry.Column>>(to - from + 1);
+            for (int i = from; i <= to; i++) {
+                shells.add(TunnelShellGeometry.projectedShell(segments.get(i), i, centers));
+            }
+            samples.putAll(cache.getAccurateSampler(level).samplePositions(shells.stream().flatMap(List::stream)
+                    .map(TunnelShellGeometry.Column::position).toList()));
             int firstWater = -1;
             int lastWater = -1;
             int waterCount = 0;
             Map<Integer, Integer> underwaterTargets = new java.util.LinkedHashMap<>();
             for (int index = from; index <= to; index++) {
-                int stationTarget = Integer.MAX_VALUE;
-                for (BlockPos column : shells.get(index)) {
+                boolean wet = false;
+                for (var support : shells.get(index - from)) {
+                    BlockPos column = support.position();
                     AccurateHeightSample sample = samples.get(AccurateHeightSample.key(column.getX(), column.getZ()));
                     if (sample == null || !cache.getBiome(level, column.getX(), column.getZ()).is(BiomeTags.IS_OCEAN)
                             || !SurfaceWaterClassifier.isWaterColumn(
                             sample.worldSurfaceWg(), sample.oceanFloorWg(), true, level.getSeaLevel())) continue;
-                    // 斜向断面的列高与中心不同，先换算成该站路面的上界。
-                    int limit = underseaRoadY(sample.oceanFloorWg(), safeClear) - (column.getY() - heights[index]);
-                    stationTarget = Math.min(stationTarget, limit);
+                    // 末次修坡会改变邻站高差。将海床上界直接传给路缘插值用到的站，侧墙随路缘取高。
+                    wet = true;
+                    int limit = underseaRoadY(sample.oceanFloorWg(), safeClear);
+                    for (int station = support.firstStation(); station <= support.lastStation(); station++) {
+                        underwaterTargets.merge(station, limit, Math::min);
+                    }
                 }
-                if (stationTarget == Integer.MAX_VALUE) continue;
+                if (!wet) continue;
                 if (firstWater < 0) firstWater = index;
                 lastWater = index;
                 waterCount++;
-                underwaterTargets.put(index, stationTarget);
             }
             if (firstWater < 0 || waterCount < Math.max(3, Math.ceilDiv(to - from + 1, 2))) continue;
 

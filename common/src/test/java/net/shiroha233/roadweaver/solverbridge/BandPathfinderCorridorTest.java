@@ -122,6 +122,71 @@ final class BandPathfinderCorridorTest {
     }
 
     @Test
+    void sameGridVillageMouthUsesTheClearShortEdgeEvenWhenTheGridPointIsInside() {
+        var config = config().withPathGridStep(4);
+        config.setCoarseSearchPadding(131);
+        var start = new BlockPos(-8, 64, 0);
+        var end = start.east();
+        // 两端都吸附到 (-7,1)，但真实接边只经过村外 z=0 的两列。
+        var ban = CorridorBan.villageBoxes(null, new BoundingBox(-9, 55, 1, -6, 80, 8));
+        config.setCorridorBan(ban);
+        assertTrue(ban.blocks(-7, 1));
+        for (boolean reverse : new boolean[]{false, true}) {
+            var a = reverse ? end : start;
+            var b = reverse ? start : end;
+            var route = new BandPathfinder().findPath(a, b, 1, null, null, new FlatTerrain(8), config);
+            assertTrue(route.success());
+            assertEquals(List.of(a, b), route.rawPath());
+        }
+    }
+
+    @Test
+    void fineGridEndsAtTheActualColumnWithoutBacktrackingFromTheSnappedPoint() {
+        var solver = new BandPathfinder();
+        var end = END.west();
+        for (int step : new int[]{8, 4, 2, 1}) {
+            for (boolean reverse : new boolean[]{false, true}) {
+                var a = reverse ? end : START;
+                var b = reverse ? START : end;
+                var route = solver.findPath(a, b, 1, null, null, new FlatTerrain(0), config().withPathGridStep(step));
+                assertTrue(route.success());
+                assertEquals(a, route.rawPath().getFirst());
+                assertEquals(b, route.rawPath().getLast());
+                assertFalse(route.rawPath().contains(END), "终点前已走过真实接入列，步长 " + step);
+            }
+        }
+    }
+
+    @Test
+    void missingColumnBetweenFineNodesCannotBeCrossedInASparseCorridor() {
+        var solver = new BandPathfinder();
+        // z=-3 仅这一行有地形，x=-4 的缺口同时落在 8、4、2 格网格的采样点之间。
+        var start = new BlockPos(-63, 64, -3);
+        var end = new BlockPos(65, 64, -3);
+        for (int step : new int[]{8, 4, 2, 1}) {
+            var config = config().withPathGridStep(step);
+            assertTrue(solver.findPath(start, end, 1, null, null, new FlatTerrain(0, false, -3), config).success());
+            assertFalse(solver.findPath(start, end, 1, null, null, new FlatTerrain(0, true, -3), config).success(),
+                    "粗细网格都不能借道未采样列，步长 " + step);
+        }
+    }
+
+    @Test
+    void missingColumnBetweenFineNodesLeavesTheOtherExitsOpen() {
+        // 两端是相邻格点，原线没有可供投影的内点，只能重搜绕路。
+        var start = new BlockPos(-5, 64, -3);
+        var end = new BlockPos(-3, 64, -3);
+        var terrain = new FlatTerrain(8, true, -3);
+        var result = new BandPathfinder().findPath(start, end, 1, null, null, terrain, config().withPathGridStep(2));
+        assertTrue(result.success());
+        assertEquals(start, result.rawPath().getFirst());
+        assertEquals(end, result.rawPath().getLast());
+        assertTrue(result.rawPath().size() > 2);
+        var hole = CorridorBan.villageBoxes(null, new BoundingBox(-4, 0, -3, -4, 128, -3));
+        assertFalse(hole.intersectsPath(result.rawPath()), "缺列两侧有可用网格边，应保留绕路");
+    }
+
+    @Test
     void sameGridRouteCannotShortCircuitHardCorridor() {
         BlockPos start = new BlockPos(-2, 64, -2), end = new BlockPos(1, 64, 1);
         var config = config();
@@ -233,8 +298,9 @@ final class BandPathfinderCorridorTest {
         return new BandPathfinder().findPath(START, END, 1, null, null, new FlatTerrain(zBound), config);
     }
 
-    private record FlatTerrain(int zBound, boolean missingColumn) implements PathTerrainField {
-        private FlatTerrain(int zBound) { this(zBound, false); }
+    private record FlatTerrain(int zBound, boolean missingColumn, int centerZ) implements PathTerrainField {
+        private FlatTerrain(int zBound) { this(zBound, false, 0); }
+        private FlatTerrain(int zBound, boolean missingColumn) { this(zBound, missingColumn, 0); }
         public int seaLevel() { return 63; }
         public int height(int x, int z) { return 64; }
         public int oceanFloor(int x, int z) { return 64; }
@@ -242,7 +308,7 @@ final class BandPathfinderCorridorTest {
         public boolean isNearWater(int x, int z, int distance) { return false; }
         public Holder<Biome> biome(int x, int z) { return null; }
         public boolean contains(int x, int z) {
-            return x >= -80 && x <= 80 && Math.abs(z) <= zBound && !(missingColumn && x == -4 && z == -3);
+            return x >= -80 && x <= 80 && Math.abs(z - centerZ) <= zBound && !(missingColumn && x == -4 && z == -3);
         }
         public int step() { return 8; }
     }

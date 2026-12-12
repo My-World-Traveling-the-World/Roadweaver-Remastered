@@ -26,6 +26,7 @@ public final class AccurateTerrainRegion implements PathTerrainField {
     private final int samplingRadius;
     private final BlockPos routeStart;
     private final BlockPos routeGoal;
+    private final int gridSize;
 
     public AccurateTerrainRegion(AccurateRegionBounds bounds,
                                  int seaLevel,
@@ -68,8 +69,9 @@ public final class AccurateTerrainRegion implements PathTerrainField {
         this.samplingRadius = Math.max(0, samplingRadius);
         this.routeStart = routeStart;
         this.routeGoal = routeGoal;
-        int expected = Math.toIntExact(bounds.sampleCount());
-        if (heights.length != expected || oceanFloors.length != expected
+        gridSize = Math.toIntExact(bounds.sampleCount());
+        int expected = heights.length;
+        if ((expected != gridSize && expected != gridSize + 2) || oceanFloors.length != expected
                 || flags.length != expected || biomes.length != expected) {
             throw new IllegalArgumentException("accurate region arrays do not match bounds");
         }
@@ -86,17 +88,17 @@ public final class AccurateTerrainRegion implements PathTerrainField {
 
     @Override
     public int height(int x, int z) {
-        return contains(x, z) ? heights[bounds.indexOfNearest(x, z)] : seaLevel;
+        return contains(x, z) ? heights[indexAt(x, z)] : seaLevel;
     }
 
     @Override
     public int oceanFloor(int x, int z) {
-        return contains(x, z) ? oceanFloors[bounds.indexOfNearest(x, z)] : seaLevel;
+        return contains(x, z) ? oceanFloors[indexAt(x, z)] : seaLevel;
     }
 
     @Override
     public boolean isColumnWater(int x, int z) {
-        return contains(x, z) && hasFlag(bounds.indexOfNearest(x, z), FLAG_COLUMN_WATER);
+        return contains(x, z) && hasFlag(indexAt(x, z), FLAG_COLUMN_WATER);
     }
 
     @Override
@@ -118,7 +120,16 @@ public final class AccurateTerrainRegion implements PathTerrainField {
 
     @Override
     public Holder<Biome> biome(int x, int z) {
-        return contains(x, z) ? biomes[bounds.indexOfNearest(x, z)] : null;
+        return contains(x, z) ? biomes[indexAt(x, z)] : null;
+    }
+
+    /** 圆窗补采的两列只匹配各自的水平坐标。相邻格和整区采样仍按原网格取值。 */
+    private int indexAt(int x, int z) {
+        if (heights.length > gridSize) {
+            if (isRouteEndpoint(x, z, routeStart)) return gridSize;
+            if (isRouteEndpoint(x, z, routeGoal)) return gridSize + 1;
+        }
+        return bounds.indexOfNearest(x, z);
     }
 
     @Override
@@ -147,13 +158,13 @@ public final class AccurateTerrainRegion implements PathTerrainField {
 
     @Override
     public boolean isWaterBiome(int x, int z) {
-        return contains(x, z) && hasFlag(bounds.indexOfNearest(x, z), FLAG_WATER_BIOME);
+        return contains(x, z) && hasFlag(indexAt(x, z), FLAG_WATER_BIOME);
     }
 
     @Override
     public boolean isRoutingWater(int x, int z) {
         // 保持精确窗口的圆形边界，同时只对两种水域标记做一次索引。
-        return contains(x, z) && hasFlag(bounds.indexOfNearest(x, z), (byte) (FLAG_COLUMN_WATER | FLAG_WATER_BIOME));
+        return contains(x, z) && hasFlag(indexAt(x, z), (byte) (FLAG_COLUMN_WATER | FLAG_WATER_BIOME));
     }
 
     @Override
@@ -161,7 +172,7 @@ public final class AccurateTerrainRegion implements PathTerrainField {
         if (!contains(x, z)) {
             return new SampleBundle(seaLevel, seaLevel, false, false, 0);
         }
-        int index = bounds.indexOfNearest(x, z);
+        int index = indexAt(x, z);
         int oceanFloor = oceanFloors[index];
         boolean columnWater = hasFlag(index, FLAG_COLUMN_WATER);
         boolean waterBiome = hasFlag(index, FLAG_WATER_BIOME);

@@ -11,6 +11,7 @@ import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import net.shiroha233.roadweaver.planning.path.PlannedJunctionPins;
@@ -27,6 +28,7 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -88,17 +90,13 @@ final class RawPathSearch {
             int additionalRoadRadius, StructureConnection snapshotOwner,
             CoarseCorridorPlanningAdapter.DraftCheckpoint checkpoint) {
         int step = config.effectivePathGridStep();
-        int startX = PathfindingHelper.snapToGrid(connection.from().getX(), step);
-        int startZ = PathfindingHelper.snapToGrid(connection.from().getZ(), step);
-        // 已定稿主路的接点不能吸到粗网格，也不能拿原地形重算路面高。
-        BlockPos junction = PlannedJunctionPins.end(level, connection);
-        int endX = junction == null ? PathfindingHelper.snapToGrid(connection.to().getX(), step) : junction.getX();
-        int endZ = junction == null ? PathfindingHelper.snapToGrid(connection.to().getZ(), step) : junction.getZ();
-        if (!terrain.contains(startX, startZ) || !terrain.contains(endX, endZ)) {
-            return null;
-        }
-        BlockPos start = new BlockPos(startX, terrain.height(startX, startZ), startZ);
-        BlockPos end = junction == null ? new BlockPos(endX, terrain.height(endX, endZ), endZ) : junction;
+        // 整路按配置吸附，已定稿主路接点沿用路面高。局修两端则是原路切片的实际站位。
+        boolean localSplice = snapshotOwner != null;
+        BlockPos junction = localSplice ? null : PlannedJunctionPins.end(level, connection);
+        BlockPos start = searchEndpoint(connection.from(), localSplice, step, terrain);
+        BlockPos end = searchEndpoint(junction == null ? connection.to() : junction,
+                localSplice || junction != null, step, terrain);
+        if (start == null || end == null) return null;
         Pathfinder pathfinder = PathfinderFactory.create(config.pathfindingAlgorithm());
         try (StructureAvoidanceService.PlanningScope ignored =
                      StructureAvoidanceService.activatePlanningSnapshot(
@@ -106,8 +104,9 @@ final class RawPathSearch {
             var rivers = StreamsReflowingCompat.openSession(level);
             if (junction != null) terrain = new ConfirmedLandingTerrain(terrain, null, junction);
             // 只继承碰撞保护。拼接口在原路中间，不能用原道路的村盒重新挑选接入点。
-            if (snapshotOwner != null) {
-                return solve(new CandidateSearch(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers));
+            if (localSplice) {
+                var path = solve(new CandidateSearch(level, connection, config, cache, terrain, start, end, step, pathfinder, rivers));
+                return restoreSpliceHeights(path, start, end);
             }
             var ban = config.corridorBan();
             var attract = config.corridorAttract();
@@ -130,6 +129,24 @@ final class RawPathSearch {
                             evidence -> evidence.matches(rivers)),
                     () -> HugeTreeReservation.routingRevision() == trees);
         }
+    }
+
+    private static BlockPos searchEndpoint(BlockPos point, boolean pinned, int step, PathTerrainField terrain) {
+        if (pinned) return terrain.contains(point.getX(), point.getZ()) ? point : null;
+        int x = PathfindingHelper.snapToGrid(point.getX(), step);
+        int z = PathfindingHelper.snapToGrid(point.getZ(), step);
+        return terrain.contains(x, z) ? new BlockPos(x, terrain.height(x, z), z) : null;
+    }
+
+    /** 原路接点可能位于桥面。先按实际水深判定施工模式，再把路面标高交给拼接端。 */
+    private static List<BlockPos> restoreSpliceHeights(List<BlockPos> path, BlockPos start, BlockPos end) {
+        if (path == null || path.size() < 2) return null;
+        if (path.getFirst().equals(start) && path.getLast().equals(end)) return path;
+        var adjusted = new ArrayList<>(path);
+        adjusted.set(0, path.getFirst().atY(start.getY()));
+        adjusted.set(adjusted.size() - 1, path.getLast().atY(end.getY()));
+        var result = PlannedRoute.keepOnVerticalAdjustment(path, List.copyOf(adjusted));
+        return result instanceof PlannedRoute route ? route.withAlternatives(PlannedRoute.alternativesOf(path)) : result;
     }
 
     static Runnable captureDraftProfile(StructureConnection connection) {

@@ -62,7 +62,16 @@ public final class RoadHeightInterpolator {
                 Math.min(centers.size() - 2, anchor + searchRadius));
     }
 
-    private record ProjectionResult(int segmentIndex, double t, double distSq) {}
+    /** 端点只取本站高度，边内插值同时受两站影响。 */
+    public record ProjectionResult(int segmentIndex, double t) {
+        public int firstStation() { return t == 1.0 ? segmentIndex + 1 : segmentIndex; }
+        public int lastStation() { return t == 0.0 ? segmentIndex : segmentIndex + 1; }
+    }
+
+    /** 洞壁和路肩沿用路缘的投影，求坡与施工必须选择同一条局部边。 */
+    public static ProjectionResult pavingProjection(BlockPos column, int station, List<BlockPos> centers) {
+        return findNearestProjectionNear(column.getX(), column.getZ(), centers, station, LOCAL_SEGMENT_RADIUS);
+    }
 
     private static ProjectionResult findNearestProjection(int x,
                                                           int z,
@@ -105,7 +114,7 @@ public final class RoadHeightInterpolator {
             }
         }
         
-        return new ProjectionResult(bestSegment, bestT, bestDistSq);
+        return new ProjectionResult(bestSegment, bestT);
     }
 
     private static int interpolateY(int segmentIndex, double t, int[] targetY) {
@@ -198,18 +207,8 @@ public final class RoadHeightInterpolator {
         }
         
         int[] results = new int[positions.size()];
-        int n = centers.size();
-
-        int anchor = Math.max(0, Math.min(n - 2, segmentIndex));
-        int searchStart = Math.max(0, anchor - LOCAL_SEGMENT_RADIUS);
-        int searchEnd = Math.min(n - 2, anchor + LOCAL_SEGMENT_RADIUS);
-
         for (int i = 0; i < positions.size(); i++) {
-            BlockPos pos = positions.get(i);
-            int x = pos.getX();
-            int z = pos.getZ();
-
-            ProjectionResult projection = findNearestProjection(x, z, centers, searchStart, searchEnd);
+            ProjectionResult projection = pavingProjection(positions.get(i), segmentIndex, centers);
             results[i] = interpolateY(projection.segmentIndex, projection.t, targetY);
         }
         

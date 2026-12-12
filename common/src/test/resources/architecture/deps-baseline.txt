@@ -82,7 +82,7 @@ pathfinding -> compat 3
 pathfinding -> config 17
 pathfinding -> core 41
 pathfinding -> generation 6
-pathfinding -> pathlogic 9
+pathfinding -> pathlogic 10
 pathfinding -> persistence 2
 pathfinding -> pipeline 1
 pathfinding -> runtime 14
@@ -90,7 +90,7 @@ pathfinding -> solverbridge 1
 pathfinding -> util 3
 pathlogic -> compat 23
 pathlogic -> config 82
-pathlogic -> core 323
+pathlogic -> core 325
 pathlogic -> decoration 24
 pathlogic -> generation 19
 pathlogic -> map 1
@@ -112,12 +112,12 @@ persistence -> runtime 5
 persistence -> structures 3
 persistence -> util 9
 persistence -> worldgen 4
-pipeline -> band 2
+pipeline -> band 3
 pipeline -> metric 5
 pipeline -> topology 8
 planning -> compat 10
 planning -> config 66
-planning -> core 83
+planning -> core 86
 planning -> decoration 1
 planning -> generation 8
 planning -> map 2
@@ -154,7 +154,7 @@ search -> config 4
 search -> core 3
 search -> map 1
 search -> persistence 1
-solverbridge -> band 1
+solverbridge -> band 3
 solverbridge -> config 2
 solverbridge -> core 1
 solverbridge -> metric 14

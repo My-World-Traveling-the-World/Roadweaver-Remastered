@@ -21,6 +21,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -59,8 +60,25 @@ public final class AccurateTerrainRegionSampler {
         int safeRadius = Math.max(1, radius);
         var positions = maskedPositions(bounds, center, safeRadius, routeStart, routeGoal);
         var sampled = cache.getAccurateSampler(level).samplePositions(positions);
-        var columns = new RegionColumns(level, cache, Math.toIntExact(bounds.sampleCount()));
-        for (int index = 0; index < columns.heights.length; index++) {
+        var region = buildMaskedRegion(bounds, center, safeRadius, routeStart, routeGoal, sampled,
+                level.getSeaLevel(), (x, z) -> cache.getBiome(level, x, z));
+        LOGGER.info("【圆形局部精确采样完成】 RoadWeaver circular local exact sampling: center=({}, {}) radius={} step={} sampledColumns={} gridColumns={}",
+                center.getX(), center.getZ(), safeRadius, bounds.step(), sampled.size(), bounds.sampleCount());
+        return region;
+    }
+
+    @FunctionalInterface
+    interface BiomeLookup {
+        Holder<Biome> at(int x, int z);
+    }
+
+    /** 网格后的两个槽位按起终点固定分配，两个接点靠近同一格时也能保留各自的列。 */
+    static AccurateTerrainRegion buildMaskedRegion(AccurateRegionBounds bounds, BlockPos center, int radius,
+            BlockPos routeStart, BlockPos routeGoal, Map<Long, AccurateHeightSample> sampled,
+            int seaLevel, BiomeLookup biomes) {
+        int gridSize = Math.toIntExact(bounds.sampleCount());
+        var columns = new RegionColumns(seaLevel, biomes, gridSize + 2);
+        for (int index = 0; index < gridSize; index++) {
             int x = bounds.blockXAt(index % bounds.width());
             int z = bounds.blockZAt(index / bounds.width());
             var sample = sampled.get(AccurateHeightSample.key(x, z));
@@ -72,9 +90,9 @@ public final class AccurateTerrainRegionSampler {
             }
             columns.set(index, x, z, sample.worldSurfaceWg(), sample.oceanFloorWg(), sample.motionBlockingNoLeaves());
         }
-        LOGGER.info("【圆形局部精确采样完成】 RoadWeaver circular local exact sampling: center=({}, {}) radius={} step={} sampledColumns={} gridColumns={}",
-                center.getX(), center.getZ(), safeRadius, bounds.step(), positions.size(), columns.heights.length);
-        return columns.region(bounds, center, safeRadius, routeStart, routeGoal);
+        columns.setEndpoint(gridSize, routeStart, sampled);
+        columns.setEndpoint(gridSize + 1, routeGoal, sampled);
+        return columns.region(bounds, center, radius, routeStart, routeGoal);
     }
 
     private static ArrayList<BlockPos> maskedPositions(AccurateRegionBounds bounds, BlockPos center,
@@ -191,7 +209,7 @@ public final class AccurateTerrainRegionSampler {
     private static AccurateTerrainRegion buildRegion(ServerLevel level, TerrainSamplingCache cache,
             AccurateRegionBounds bounds, AccurateHeightGrid grid) {
         var request = grid.request();
-        var columns = new RegionColumns(level, cache, request.sampleCount());
+        var columns = new RegionColumns(level.getSeaLevel(), (x, z) -> cache.getBiome(level, x, z), request.sampleCount());
         for (int index = 0; index < columns.heights.length; index++) {
             columns.set(index, request.blockX(index), request.blockZ(index),
                     grid.worldSurface()[index], grid.oceanFloor()[index], grid.motionBlocking()[index]);
@@ -201,8 +219,7 @@ public final class AccurateTerrainRegionSampler {
 
     /** 整区、存档与局部圆窗共用一套列判定，每个网格只分配一组结果数组。 */
     private static final class RegionColumns {
-        private final ServerLevel level;
-        private final TerrainSamplingCache cache;
+        private final BiomeLookup biomeLookup;
         private final int seaLevel;
         private final short[] heights;
         private final short[] oceanFloors;
@@ -210,19 +227,26 @@ public final class AccurateTerrainRegionSampler {
         private final Holder<Biome>[] biomes;
 
         @SuppressWarnings("unchecked")
-        RegionColumns(ServerLevel level, TerrainSamplingCache cache, int size) {
-            this.level = level;
-            this.cache = cache;
-            seaLevel = level.getSeaLevel();
+        RegionColumns(int seaLevel, BiomeLookup biomeLookup, int size) {
+            this.biomeLookup = biomeLookup;
+            this.seaLevel = seaLevel;
             heights = new short[size];
             oceanFloors = new short[size];
             flags = new byte[size];
             biomes = (Holder<Biome>[]) new Holder<?>[size];
         }
 
+        void setEndpoint(int index, BlockPos endpoint, Map<Long, AccurateHeightSample> sampled) {
+            if (endpoint == null) return;
+            int x = endpoint.getX(), z = endpoint.getZ();
+            var column = sampled.get(AccurateHeightSample.key(x, z));
+            if (column == null) throw new IllegalStateException("拼接端点缺少精确采样 " + endpoint);
+            set(index, x, z, column.worldSurfaceWg(), column.oceanFloorWg(), column.motionBlockingNoLeaves());
+        }
+
         void set(int index, int blockX, int blockZ, int worldSurface, int oceanFloor, int motionBlocking) {
             int height = motionBlocking > seaLevel + 2 ? motionBlocking : worldSurface;
-            Holder<Biome> biome = cache.getBiome(level, blockX, blockZ);
+            Holder<Biome> biome = biomeLookup.at(blockX, blockZ);
             boolean waterBiome = biome.is(BiomeTags.IS_RIVER)
                     || biome.is(BiomeTags.IS_OCEAN)
                     || biome.is(BiomeTags.IS_DEEP_OCEAN);

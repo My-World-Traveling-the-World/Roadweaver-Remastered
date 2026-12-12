@@ -6,6 +6,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BiomeTags;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
@@ -14,13 +15,17 @@ import net.shiroha233.roadweaver.pathfinding.UnderseaTunnelPlanner;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathlogic.bridge.CulvertPlanner;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
+import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelShellGeometry;
 import net.shiroha233.roadweaver.pathlogic.tunnel.TunnelStationRoles;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Predicate;
 
 /** 用实际洞身截面校验海床覆土，只有能接坡且安全的方案才参与定稿。 */
@@ -117,18 +122,25 @@ public final class FinalOceanTunnelPlanner {
         int[] lower = new int[preferred.length], upper = preferred.clone();
         for (int i = start; i <= end; i++) {
             int slot = i - start;
-            var section = PlannedSectionBuilder.plannedSection(road.roadSegmentList().get(i), i, centers, profile, start);
-            if (section == null) return null;
+            var shell = TunnelShellGeometry.projectedShell(road.roadSegmentList().get(i), i, centers);
+            if (shell.isEmpty()) return null;
             // 两端各锁两站，保证窗口与保留路段之间的隔站坡限仍成立。
             boolean pinned = slot < 2 || end - i < 2;
             lower[slot] = pinned ? preferred[slot] : minimumY;
-            for (var pos : section.shell()) {
+            for (var support : shell) {
+                var pos = support.position();
                 var column = water.at(pos.getX(), pos.getZ());
                 if (!column.available() || pinned && column.water()) return null;
-                if (column.water()) upper[slot] = Math.min(upper[slot], UnderseaTunnelPlanner.underseaRoadY(column.bedY(), clearHeight));
+                if (!column.water()) continue;
+                int limit = UnderseaTunnelPlanner.underseaRoadY(column.bedY(), clearHeight);
+                for (int station = support.firstStation(); station <= support.lastStation(); station++) {
+                    if (station >= start && station <= end) {
+                        upper[station - start] = Math.min(upper[station - start], limit);
+                    }
+                }
             }
         }
-        var fixed = ProfileFeasibility.project(preferred, lower, upper, 1, perTwo);
+        var fixed = project(start, preferred, lower, upper);
         if (fixed.isEmpty()) return null;
         System.arraycopy(fixed.get(), 0, profile, start, preferred.length);
         for (int i = start + 1; i < end; i++) {
@@ -146,5 +158,17 @@ public final class FinalOceanTunnelPlanner {
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
                 road.roadSegmentList(), spans, Arrays.stream(profile).boxed().toList(),
                 road.ownerA2dKey(), road.ownerB2dKey());
+    }
+
+    /** 海桥转洞后优先沿实际里程缓降。深海引道不足时沿用原隔站接坡能力。 */
+    private Optional<int[]> project(int start, int[] preferred, int[] lower, int[] upper) {
+        if (perTwo >= 0) {
+            var stations = centers.subList(start, start + preferred.length);
+            var window = ProfileGradeWindow.from(stations, null, null, GradeCap.current());
+            var limits = new ProfileSlopeLimits(preferred.length, 1, perTwo, null, window);
+            var gentle = limits.project(preferred, lower, upper);
+            if (gentle.isPresent()) return gentle;
+        }
+        return ProfileFeasibility.project(preferred, lower, upper, 1, perTwo);
     }
 }

@@ -1,4 +1,4 @@
-/* 文件职责：钉住到达时间场的回溯方向判据 —— 不许系统性偏爱对角方向。 */
+/* 文件职责：验证到达时间场的传播、吸附与同代价路径回溯。 */
 package net.shiroha233.roadweaver.metric;
 
 import java.util.List;
@@ -13,22 +13,108 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * 到达时间场回溯测试（2026-11-14，审计 NEW-5 / E）。
- *
- * <h2>缺陷是什么</h2>
- * <p>回溯原本在 8 邻域里选 <b>T 最小</b>的邻居。这系统性偏爱对角方向：
- * 沿 φ 方向的邻居 ΔT = h·(cosφ + sinφ)，对角（步长 √2·h）拿到的 ΔT
- * 恒为轴向的 (cosφ+sinφ) 倍 —— φ 越小越明显。φ=10° 时
- * 对角 ΔT=1.159h、轴向 0.985h ⇒ 对角 T 更小被选中，
- * 但它实际步长 1.414h，真实下降率只有 0.82 对 0.985 ⇒ 最陡方向被跳过，
- * 最大偏差 √2−1 = 41.4%。这是「之字」的一个成因。</p>
- *
- * <p>修复后的判据是「单位弧长下降量」最大化：(T_cur − T_nb) / 邻接弧长。</p>
- *
- * @see ArrivalTimeField
- */
+/** 生产回溯遵守最短边代价。单位弧长下降率单独保留历史算例。 */
 class ArrivalTimeFieldTest {
+
+    @Test
+    void 平地等价斜路正反向逐站一致且旋转后始终贴近直线() {
+        for (int step : new int[]{1, 8}) {
+            var solver = new FastMarchingSolver(FinslerMetric.of(flatSquare(step), ObstacleField.NONE));
+            var field = solver.solve(0, 0);
+            // 63:25 接近八方向误差最大的 22.5°，64:32 每隔一站会出现恰好半格的平局。
+            for (int[] delta : new int[][]{{63, 25}, {64, 32}, {64, 1}}) {
+                int tx = delta[0] * step;
+                int tz = delta[1] * step;
+                double expected = (delta[0] - delta[1] + Math.sqrt(2) * delta[1]) * step;
+                for (int rotation = 0; rotation < 4; rotation++) {
+                    var forward = field.pathTo(tx, tz);
+                    var backward = solver.solve(tx, tz, 0, 0).pathTo(0, 0).reversed();
+                    assertEquals(delta[0] + 1, forward.size());
+                    assertEquals(forward.size(), backward.size());
+                    assertEquals(expected, field.at(tx, tz), 1e-9);
+                    double length = 0;
+                    for (int i = 0; i < forward.size(); i++) {
+                        int[] point = forward.get(i);
+                        double offset = Math.abs(point[0] * tz - point[1] * tx) / Math.hypot(tx, tz);
+                        assertTrue(offset <= step * 0.5, "横向偏离 " + offset);
+                        assertArrayEquals(point, backward.get(i), "正反向第 " + i + " 站");
+                        if (i > 0) {
+                            int[] prev = forward.get(i - 1);
+                            length += Math.hypot(point[0] - prev[0], point[1] - prev[1]);
+                        }
+                    }
+                    assertEquals(expected, length, 1e-9);
+                    int oldX = tx;
+                    tx = -tz;
+                    tz = oldX;
+                }
+            }
+        }
+    }
+
+    @Test
+    void 均匀斜坡分散斜步且保留方向代价() {
+        var plane = new TerrainField() {
+            @Override public int height(int x, int z) { return 64 + Math.floorDiv(x - z, 8); }
+            @Override public double[] gradient(int x, int z) { return new double[]{0.125, -0.125}; }
+            @Override public int minX() { return 0; }
+            @Override public int minZ() { return 0; }
+            @Override public int maxX() { return 504; }
+            @Override public int maxZ() { return 200; }
+            @Override public int step() { return 8; }
+        };
+        var metric = FinslerMetric.of(plane, ObstacleField.NONE);
+        var field = new FastMarchingSolver(metric).solve(0, 0, 504, 200);
+        // 斜步沿等高线，只有轴向的 38 步带坡罚。
+        assertEquals(8 * (38 * (1 + 0.125 * 0.125) + 25 * Math.sqrt(2)), field.at(504, 200), 1e-9);
+        var path = field.pathTo(504, 200);
+        assertEquals(64, path.size());
+        double cost = 0;
+        for (int i = 1; i < path.size(); i++) {
+            var prev = path.get(i - 1);
+            var point = path.get(i);
+            assertEquals(8 * i, point[0]);
+            assertEquals(200.0 * i / 63, point[1], 4);
+            cost += metric.edgeCost(prev[0], prev[1], point[0], point[1]);
+        }
+        assertEquals(field.at(504, 200), cost, 1e-9);
+    }
+
+    @Test
+    void 多入口回溯由最短代价确定实际接点() {
+        var solver = new FastMarchingSolver(FinslerMetric.of(flatSquare(1), ObstacleField.NONE));
+        int[][] starts = {{0, 0}, {0, 1}};
+        var field = solver.solveBetweenConnectors(starts, new int[][]{{63, 25}});
+        var path = field.pathTo(63, 25);
+        assertEquals(64, path.size());
+        assertArrayEquals(starts[1], path.getFirst());
+        assertEquals(39 + 24 * Math.sqrt(2), field.at(63, 25), 1e-9);
+    }
+
+    @Test
+    void 贴线偏好不能盖过微小代价差或禁行边() {
+        // 到 (3,1) 的最近前驱 (2,1) 贴线，但增加的代价低于回溯容差，仍须选 (2,0)。
+        var penalized = new FinslerMetric(flatSquare(1), ObstacleField.NONE, 1, 0,
+                (x, z) -> x == 2 && z == 1 ? 1 + 1e-11 : 1, null);
+        var blocked = new FinslerMetric(flatSquare(1), ObstacleField.NONE, 1, 0, null,
+                (x, z, nextX, nextZ) -> x == 2 && z == 1 && nextX == 3 && nextZ == 1);
+        for (var metric : List.of(penalized, blocked)) {
+            var path = new FastMarchingSolver(metric).solve(0, 0, 3, 1).pathTo(3, 1);
+            assertEquals(4, path.size());
+            assertArrayEquals(new int[]{2, 0}, path.get(2));
+        }
+    }
+
+    private static TerrainField flatSquare(int step) {
+        return new TerrainField() {
+            @Override public int height(int x, int z) { return 64; }
+            @Override public int minX() { return -64 * step; }
+            @Override public int maxX() { return 64 * step; }
+            @Override public int minZ() { return -64 * step; }
+            @Override public int maxZ() { return 64 * step; }
+            @Override public int step() { return step; }
+        };
+    }
 
     @Test
     void 原始数组堆与旧队列逐项同序包括同权和扩容() {

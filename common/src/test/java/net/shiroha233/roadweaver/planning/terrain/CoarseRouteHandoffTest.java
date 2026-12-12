@@ -9,6 +9,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.shiroha233.roadweaver.solverbridge.BandPathfinder;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import net.shiroha233.roadweaver.pathfinding.PathResult;
@@ -64,6 +65,70 @@ final class CoarseRouteHandoffTest {
         assertFalse(ban.intersectsPath(refined.rawPath()));
         assertTrue(refined.rawPath().stream().anyMatch(pos -> pos.getX() >= 24 && pos.getX() <= 40
                         && pos.getZ() >= 2 && pos.getZ() <= 6));
+    }
+
+    @Test void singleColumnPassageStopsAtTheFirstAlignedRetryForEveryGridPhase() {
+        var ban = CorridorBan.villageBoxes(
+                new BoundingBox(24, 55, -16, 40, 90, -1),
+                new BoundingBox(24, 55, 1, 40, 90, 24));
+        var configured = config();
+        configured.setCorridorBan(ban);
+        var solver = new BandPathfinder();
+        // 两道墙之间只留 z=0。改变起点相对通道的位置，同一条缝依次在不同精度显现。
+        int[] expectedSteps = {8, 1, 2, 1, 4, 1, 2, 1};
+        for (int phase = 0; phase < expectedSteps.length; phase++) {
+            var start = new BlockPos(0, 64, -phase);
+            var end = new BlockPos(64, 64, -phase);
+            int step = configured.effectivePathGridStep();
+            while (true) {
+                var route = solver.findPath(start, end, 1, null, null, new PassageTerrain(step),
+                        configured.withPathGridStep(step));
+                if (route.success()) {
+                    assertEquals(expectedSteps[phase], step, "网格偏移 " + phase);
+                    assertEquals(start, route.rawPath().getFirst());
+                    assertEquals(end, route.rawPath().getLast());
+                    assertFalse(ban.intersectsPath(route.rawPath()));
+                    break;
+                }
+                assertTrue(step > 1, "逐格重试仍未通过，网格偏移 " + phase);
+                step = CoarseCorridorPlanningAdapter.nextFineStep(step);
+            }
+        }
+    }
+
+    @Test void localSpliceKeepsOffGridDeckEndsAndSamplesTheirActualWaterColumns() {
+        var owner = new StructureConnection(new BlockPos(0, 64, 0), new BlockPos(112, 64, 0));
+        var dry = new BlockPos(11, 65, -3);
+        var wet = new BlockPos(61, 66, -3);
+        var terrain = new Field((x, z) -> 64, (x, z) -> x == wet.getX() && z == wet.getZ() ? 9 : 0);
+        for (boolean reverse : new boolean[]{false, true}) {
+            var slice = new StructureConnection(reverse ? wet : dry, reverse ? dry : wet);
+            try {
+                var result = RawPathSearch.find(null, slice, config(), null, terrain, 0, owner);
+                var path = assertInstanceOf(PlannedRoute.class, result);
+                assertEquals(slice.from(), path.getFirst());
+                assertEquals(slice.to(), path.getLast());
+                assertEquals(PlannedRoute.Mode.ROAD, path.modeAt(reverse ? path.size() - 1 : 0));
+                assertEquals(PlannedRoute.Mode.SHORT_CROSSING, path.modeAt(reverse ? 0 : path.size() - 1),
+                        "原桥面标高只约束接边，不能把水下列改判成已确认的旱地村口");
+            } finally {
+                RouteProfileTendency.clear(slice);
+            }
+        }
+    }
+
+    @Test void localSpliceCannotReplaceAnUnsampledEndpointWithItsNearestInBoundsNode() {
+        var owner = new StructureConnection(new BlockPos(0, 64, 0), new BlockPos(96, 64, 0));
+        var slice = new StructureConnection(new BlockPos(16, 64, 0), new BlockPos(65, 64, 0));
+        try {
+            var terrain = new PassageTerrain(8);
+            assertNull(RawPathSearch.find(null, slice, config(), null, terrain, 0, owner));
+            var regular = RawPathSearch.find(null, slice, config(), null, terrain);
+            assertNotNull(regular);
+            assertEquals(new BlockPos(64, 64, 0), regular.getLast(), "整路规划仍按配置网格选端点");
+        } finally {
+            RouteProfileTendency.clear(slice);
+        }
     }
 
     @Test void mountainClimbUsesDynamicDepthAndTwoBlockVerticalQuantization() {

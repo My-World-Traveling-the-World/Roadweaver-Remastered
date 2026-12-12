@@ -19,6 +19,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static net.shiroha233.roadweaver.planning.path.MergedPath.horizontalChebyshevDistance;
+
 /** 每批独立保存改写结果和待登记主路，端点高度由后续精采预协商。 */
 public final class SharedEndpointPathReuse {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
@@ -251,7 +253,7 @@ public final class SharedEndpointPathReuse {
         merged.appendRange(primary, join.primaryStart() + 1, join.primaryEnd() + 1);
         merged.connectTo(secondary, join.secondaryEnd(), pathStep);
         merged.appendRange(secondary, join.secondaryEnd() + 1, secondary.size());
-        return merged.finish(secondary);
+        return merged.finish(secondary, MIN_REUSABLE_STATIONS);
     }
 
     private record Match(int secondaryIndex, int primaryIndex) {}
@@ -296,7 +298,7 @@ public final class SharedEndpointPathReuse {
         }
         merged.connectTo(secondary, tailStart, pathStep);
         merged.appendRange(secondary, tailStart + 1, secondary.size());
-        return merged.finish(secondary);
+        return merged.finish(secondary, MIN_REUSABLE_STATIONS);
     }
 
     /** 按复用距离检查是否位于主干附近，不以单个完全相等坐标为必要条件。 */
@@ -381,53 +383,6 @@ public final class SharedEndpointPathReuse {
         return PlannedRoute.freeze(path.reversed());
     }
 
-    /** 按来源站号复制模式，避免折返路段用相同坐标误取另一站。新插值站按普通路交给精采。 */
-    private static final class MergedPath {
-        private final List<BlockPos> points;
-        private final List<PlannedRoute.Mode> modes;
-
-        MergedPath(List<BlockPos> primary, List<BlockPos> secondary) {
-            points = new ArrayList<>(secondary.size());
-            modes = primary instanceof PlannedRoute || secondary instanceof PlannedRoute
-                    ? new ArrayList<>(secondary.size()) : null;
-        }
-
-        void appendRange(List<BlockPos> source, int start, int end) {
-            for (int i = start; i < end; i++) {
-                append(source.get(i), source instanceof PlannedRoute route ? route.modeAt(i) : PlannedRoute.Mode.ROAD);
-            }
-        }
-
-        void connectTo(List<BlockPos> source, int index, int pathStep) {
-            BlockPos from = points.getLast(), to = source.get(index);
-            int step = Math.max(1, pathStep);
-            int increments = (horizontalChebyshevDistance(from, to) + step - 1) / step;
-            for (int i = 1; i < increments; i++) {
-                double fraction = (double) i / increments;
-                append(new BlockPos(
-                        (int) Math.round(from.getX() + (to.getX() - from.getX()) * fraction),
-                        (int) Math.round(from.getY() + (to.getY() - from.getY()) * fraction),
-                        (int) Math.round(from.getZ() + (to.getZ() - from.getZ()) * fraction)), PlannedRoute.Mode.ROAD);
-            }
-            appendRange(source, index, index + 1);
-        }
-
-        private void append(BlockPos point, PlannedRoute.Mode mode) {
-            if (!points.isEmpty() && points.getLast().equals(point)) {
-                if (modes != null && modes.getLast() == PlannedRoute.Mode.ROAD) modes.set(modes.size() - 1, mode);
-                return;
-            }
-            points.add(point);
-            if (modes != null) modes.add(mode);
-        }
-
-        List<BlockPos> finish(List<BlockPos> secondary) {
-            if (points.size() < MIN_REUSABLE_STATIONS) return null;
-            if (modes == null) return List.copyOf(points);
-            return new PlannedRoute(points, modes).withAlternatives(PlannedRoute.alternativesOf(secondary));
-        }
-    }
-
     private static BlockPos endpointForKey(StructureConnection connection, long endpointKey) {
         if (connection == null) return null;
         if (key(connection.from()) == endpointKey) return connection.from();
@@ -448,11 +403,6 @@ public final class SharedEndpointPathReuse {
 
     private static long key(BlockPos position) {
         return position == null ? Long.MIN_VALUE : (((long) position.getX()) << 32) ^ (position.getZ() & 0xffffffffL);
-    }
-
-    private static int horizontalChebyshevDistance(BlockPos first, BlockPos second) {
-        if (first == null || second == null) return Integer.MAX_VALUE;
-        return Math.max(Math.abs(first.getX() - second.getX()), Math.abs(first.getZ() - second.getZ()));
     }
 
     private record PrimaryChoice(StructureConnection connection,

@@ -74,10 +74,18 @@ public final class SavedRouteProfileReplay {
         memory("bootstrap");
         var terrainFile = Path.of(args[0]);
         var output = Path.of(args[1]);
+        var terrain = RealTerrain.load(terrainFile.toString());
+        var paths = new ArrayList<Path>();
+        for (int i = firstPath; i < args.length; i++) paths.add(Path.of(args[i]));
+        run(terrainFile, terrain, output, endpoints, width, paths);
+    }
+
+    /** 参数扫描与命令行回放共用同一批定稿阶段，每条候选仍独占地形缓存和端点注册。 */
+    static List<Map<String, Object>> run(Path terrainFile, RealTerrain terrain, Path output,
+                                         Endpoints endpoints, int width, List<Path> paths) throws Exception {
         Files.createDirectories(output);
         String terrainHash = digest(terrainFile);
         var buildRange = SavedTerrainExport.BuildRange.read(terrainFile, terrainHash);
-        var terrain = RealTerrain.load(terrainFile.toString());
         memory("terrain");
         var results = new ArrayList<Map<String, Object>>();
         var prediction = ConfigService.get().structurePrediction();
@@ -85,8 +93,7 @@ public final class SavedRouteProfileReplay {
         // 列高模型已声明没有建筑；刷新走廊继续经过正式关闭分支，避免启动世界结构预测。
         prediction.setStructureAvoidanceEnabled(false);
         try {
-            for (int index = firstPath; index < args.length; index++) {
-                var input = Path.of(args[index]);
+            for (var input : paths) {
                 memory("route-start");
                 try (var access = new SavedTerrainAccess(terrain, buildRange);
                      var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
@@ -105,6 +112,7 @@ public final class SavedRouteProfileReplay {
             }
         }
         memory("summary");
+        return results;
     }
 
     private static Map<String, Object> replay(Path input, Path output, String terrainHash,
