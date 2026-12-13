@@ -1,6 +1,6 @@
 # RoadWeaver 当前交接
 
-更新于北京时间 2026 年 12 月 13 日。Minecraft 1.21.1，Fabric，开发版本 `0.9.321`。本轮复核基线 `90af25da`，其父提交 `6d780376` 对应相同源码和本地开发包。
+更新于北京时间 2026 年 12 月 14 日。Minecraft 1.21.1，Fabric，开发版本 `0.9.321`。本轮复核基线 `90af25da`，其父提交 `6d780376` 对应相同源码和本地开发包。
 
 ## 当前安排
 
@@ -27,13 +27,14 @@
 
 13. 从 `56744c88` 继续。`TargetProfileRepair` 在洞内先削短峰，再按覆土、锁高和坡限平整短谷。局部整格接坡只影响相应路段。七格宽两向起伏由 20、18 降至 10、10 格。`PathPostProcessor` 比较同高宽路拉直前后的路肩，保留能避开陡坎的内移。见[高山与河岸](docs/J8-存档地形同输入对照-20261211.md#独立高山与原河岸)。
 
-14. `HistoricalFootprintReplayTest` 使用五份[历史原路](docs/J8-存档地形同输入对照-20261211.md#旧路原始快照与接坡)。`0.9.312` 的 E17、E18、1056 已补齐原路精采列，旧铺面确实侵入另一站的净空。三路按原站序、桥位与现行坡限仍无法接回高端。下一轮查长距离山腰绕行与跨越位置，1056 优先补坡长。隔离服与 R7 继续暂停。
+14. `HistoricalFootprintReplayTest` 使用五份[历史原路](docs/J8-存档地形同输入对照-20261211.md#旧路原始快照与接坡)。`0.9.312` 的 E17、E18、1056 已补齐原路精采列，旧铺面确实侵入另一站的净空。三路按原站序、桥位与现行坡限仍无法接回高端。
+15. 从 `e4addada` 继续。`ProfileSurfaceRepair` 为远端缺口单独在高处开窗，近端旱谷绕行预算至少覆盖窗口直径。`PinnedMountainDetour` 按缺口在旱地尝试折返，`TargetYComputation` 用该候选的站高参与旧式末次投影。[1056 山腰折返](docs/J8-存档地形同输入对照-20261211.md#1056-山腰折返) 以历史锁高冲突为起点，五、七格宽双向离线通过。下一轮查 E17 长坡、E18 桥头和水域，1056 还需带结构快照验证保护与接入。隔离服与 R7 继续暂停。
 
 ## 验证与产物
 
-`build/verification-join9-join11-final.log` 记录 3151 项离线回归通过，跳过、中止和失败均为 0。Fabric 8 项通过，GameTest 仅编译。兼容契约 25 份 API、82 份资源通过。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8072978 字节，SHA-256 为 `EB803243E0A175FBAD2E4CFCA728369E2B7822301180ED89CEC949DAE1FD6783`。
+`build/verification-join9-join12-release.log` 记录 3154 项离线回归通过，跳过、中止和失败均为 0。Fabric 8 项通过，GameTest 仅编译。兼容契约 25 份 API、82 份资源通过。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8081577 字节，SHA-256 为 `C24130199BC842E10E882282EF691B1E2B8651275114E5630D529057646C4DCB`。
 
-`build/verification-join9-join11final-*.log` 记录三个独立种子 18/18，09278 高山、原河岸和异种子林岸 18/18。旧五条路线默认预算 15/15，其中 9 组首轮通过、5 组经两格局修通过，七格宽雪地经逐格局修通过。加大填方试验只看首轮，20 组定稿、10 组纵断面拒绝。堡垒村西路旧文件仍有阻挡，联合规划内存施工可走通 1068 步。`build/join11-paving.log` 记录逐列插值，`build/slope11/final.log` 记录旧线修坡，`build/history11/lateral11.log` 记录横移范围试算。
+`build/verification-join9-join12final-*.log` 记录三个独立种子 18/18，09278 高山、原河岸和异种子林岸 18/18。旧五条路线默认预算 15/15。加大填方试验只看首轮，20 组定稿、10 组纵断面拒绝。堡垒村西路旧文件仍有阻挡，联合规划内存施工可走通 1068 步。`build/join11-paving.log` 记录逐列插值，`build/slope11/final.log` 记录旧线修坡，`build/history11/lateral11.log` 记录横移范围试算。
 
 ### 前批构建
 

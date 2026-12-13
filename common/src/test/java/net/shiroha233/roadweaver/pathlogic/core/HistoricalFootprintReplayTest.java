@@ -19,11 +19,16 @@ import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
+import net.shiroha233.roadweaver.pathfinding.SampledTunnelReplay;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
+import net.shiroha233.roadweaver.planning.terrain.PinnedMountainDetour;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
+import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFailureSnapshot;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
@@ -40,6 +45,107 @@ final class HistoricalFootprintReplayTest {
 
     private record Witness(int stations, int earlier, int later, int highY, int reachableY, int limiter) {}
 
+    @Test void highMountainDetourRebuildsBothDirectionsFromMeasuredTerrain() throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        try (var scope = ConfigService.useRouteSettings(new ModConfig());
+             var originals = fixture("footprint-history-295-312");
+             var columns = fixture("1056-mountain-columns")) {
+            var snapshot = Arrays.stream(new Gson().fromJson(originals, Sample[].class))
+                    .filter(s -> s.name().equals("1056") && s.version() == 312).findFirst().orElseThrow();
+            var raw = JsonParser.parseString(snapshot.footprint()).getAsJsonObject().get("road");
+            var road = RoadData.CODEC.parse(JsonOps.INSTANCE, raw).getOrThrow();
+            var samples = new HashMap<Long, AccurateHeightSample>();
+            for (var c : new Gson().fromJson(columns, int[][].class)) {
+                assertNull(samples.put(AccurateHeightSample.key(c[0], c[1]), new AccurateHeightSample(c[2], c[3], c[4])));
+            }
+            assertEquals(19185, samples.size());
+            var line = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+            for (int width : new int[]{5, 7}) {
+                for (boolean reverse : new boolean[]{false, true}) {
+                    var original = reverse ? line.reversed() : line;
+                    var conflict = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT,
+                            reverse ? 0 : line.size() - 1, reverse ? line.size() - 1 - 818 : 818, 235, 186);
+                    var proposal = PinnedMountainDetour.propose(original, conflict, 96, width,
+                            positions -> {
+                                var requested = new HashMap<Long, AccurateHeightSample>();
+                                for (var pos : positions) {
+                                    long key = CoordKeys.blockXz(pos);
+                                    assertNull(requested.put(key, samples.get(key)));
+                                }
+                                return requested;
+                            }, AccurateHeightSample::motionBlockingNoLeaves, SurfaceGradeLimits.capture());
+                    assertNotNull(proposal);
+                    assertEquals(1616, proposal.path().size());
+                    assertTrue(ProfileCandidateScope.testMountainDetour(proposal.path(), candidate -> {
+                        var segments = ProfileCandidateGeometry.rebuildLocalCandidate(original,
+                                reverse ? road.roadSegmentList().reversed() : road.roadSegmentList(), candidate, width);
+                        return verifyDetour(road, segments, samples, width, reverse);
+                    }));
+                    assertNull(ProfileCandidateScope.mountainReference(proposal.path()));
+                }
+            }
+        }
+    }
+
+    private static InputStreamReader fixture(String name) throws java.io.IOException {
+        return new InputStreamReader(new GZIPInputStream(Objects.requireNonNull(
+                HistoricalFootprintReplayTest.class.getResourceAsStream("/construction/" + name + ".json.gz"))),
+                StandardCharsets.UTF_8);
+    }
+
+    /** 高程只从原始精采列和两个锁高端点取得。洞段由整幅选址器重建。 */
+    private static boolean verifyDetour(RoadData road, List<RoadSegmentPlacement> segments,
+            Map<Long, AccurateHeightSample> samples, int width, boolean reverse) {
+        var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
+        int n = centers.size();
+        var seed = ProfileCandidateScope.mountainReference(centers);
+        assertNotNull(seed);
+        var terrain = centers.stream().mapToInt(p -> samples.get(CoordKeys.blockXz(p)).motionBlockingNoLeaves()).toArray();
+        int[] pins = new int[n];
+        pins[0] = reverse ? 235 : 68;
+        pins[n - 1] = reverse ? 68 : 235;
+        boolean[] locked = new boolean[n];
+        locked[0] = locked[n - 1] = true;
+        var window = ProfileGradeWindow.from(centers, null, null, GradeCap.Mode.LOOSE);
+        var constraints = new ProfileDpSource.Constraints(pins, null, 8, null, locked, window);
+        var options = new TargetProfileRepair.Options(null, null, false, null, null, null,
+                preview -> RoadSpanProfileOps.excavationMask(centers, SampledTunnelReplay.refine(segments, preview, samples)),
+                centers, seed);
+        var y = TargetProfileRepair.solveForRoad(terrain, new boolean[n], 5, 2, 1, 1, constraints, options).orElseThrow();
+        assertEquals(pins[0], y[0]);
+        assertEquals(pins[n - 1], y[n - 1]);
+        assertArrayEquals(y, new ProfileSlopeLimits(n, 1, 1, null, window).upperEnvelope(y));
+        var heights = Arrays.stream(y).boxed().toList();
+        var spans = SampledTunnelReplay.refine(segments, heights, samples);
+        var tunnels = RoadSpanProfileOps.excavationMask(centers, spans);
+        int variation = 0, deep = 0, fill = 0;
+        for (int i = 0; i < n; i++) {
+            if (i > 0) variation += Math.abs(y[i] - y[i - 1]);
+            var section = PlannedSectionBuilder.plannedSection(segments.get(i), i, centers, y, i);
+            int cut = terrain[i] - y[i];
+            for (var pos : section.shell()) assertNotNull(samples.get(CoordKeys.blockXz(pos)), pos::toString);
+            for (var pos : section.road()) {
+                int diff = samples.get(CoordKeys.blockXz(pos)).motionBlockingNoLeaves() - pos.getY();
+                cut = Math.max(cut, diff);
+                fill = Math.max(fill, -diff);
+            }
+            if (cut > 10) {
+                assertTrue(tunnels[i], "深切方未选洞 " + i);
+                deep++;
+            }
+        }
+        assertEquals(167, variation);
+        assertEquals(806, deep);
+        assertEquals(5, spans.size());
+        assertEquals(width == 5 ? 2 : 3, fill);
+        var result = new RoadData(width, road.roadType(), road.materials(), road.slabMaterials(), segments, spans,
+                heights, road.ownerA2dKey(), road.ownerB2dKey());
+        var check = RoadDataValidator.validateForPublication(result);
+        assertTrue(check.valid(), check::toString);
+        return true;
+    }
+
     @Test void recordedPavementReallyEntersAnotherStationsClearance() throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
@@ -53,9 +159,7 @@ final class HistoricalFootprintReplayTest {
         settings.roadAppearance().setRoadClearHeight(4);
         settings.roadAppearance().setTunnelClearHeight(5);
         try (var scope = ConfigService.useRouteSettings(settings);
-             var stream = new GZIPInputStream(Objects.requireNonNull(getClass().getResourceAsStream(
-                     "/construction/footprint-history-295-312.json.gz")));
-             var reader = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
+             var reader = fixture("footprint-history-295-312")) {
             for (var sample : new Gson().fromJson(reader, Sample[].class)) {
                 String key = sample.name() + "-" + sample.version();
                 var witness = expected.remove(key);

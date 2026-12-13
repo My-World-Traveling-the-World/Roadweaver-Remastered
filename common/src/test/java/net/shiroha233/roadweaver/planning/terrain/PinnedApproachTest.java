@@ -1,18 +1,42 @@
 package net.shiroha233.roadweaver.planning.terrain;
 
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
+import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.PathMetricsOps;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFeasibility;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
+import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class PinnedApproachTest {
+    @Test
+    void remoteValleyKeepsHighEndInTheRepairWindowInBothDirections() {
+        var path = java.util.stream.IntStream.rangeClosed(0, 320).mapToObj(x -> new BlockPos(x, 100, 0)).toList();
+        for (boolean reverse : new boolean[]{false, true}) {
+            var line = reverse ? path.reversed() : path;
+            int high = reverse ? 0 : 320;
+            var conflict = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, high, reverse ? 300 : 20, 235, 186);
+            var window = ProfileSurfaceRepair.pinnedApproach(line, conflict, 96);
+            assertNotNull(window);
+            assertEquals(96, window.radius());
+            assertEquals(144, window.to() - window.from());
+            assertEquals(high, reverse ? window.from() : window.to());
+            assertEquals(272, window.center().getX());
+        }
+    }
+
     @Test
     void wholeBlockMountainSearchStartsOnlyAfterAllOrdinaryCandidatesFail() {
         var path = List.of(new BlockPos(0, 64, 0), new BlockPos(8, 76, 0), new BlockPos(16, 88, 0));
@@ -260,13 +284,69 @@ class PinnedApproachTest {
         var config = CoarseSurfacePreferenceTest.config();
         double oldBudget = CoarseHeightAwarePlanner.surfaceLengthBudget(4.5D, 1.0D, 0.75D, 0.5D);
         assertNull(CoarseHeightAwarePlanner.findPinnedApproach(null, start, end, field, config, oldBudget, 1.5D));
-        double budget = ProfileSurfaceRepair.pinnedApproachLengthBudget(4.5D, 3.0D, 0.75D, 0.5D);
+        double budget = ProfileSurfaceRepair.pinnedApproachLengthBudget(4.5D, 3.0D, 0.75D, 0.5D, 4);
         var result = CoarseHeightAwarePlanner.findPinnedApproach(null, start, end, field, config, budget, 1.5D);
         assertNotNull(result, "斜边的实际长度不能挤掉满足逐站坡限的路线");
         assertEquals(shelf.stream().map(p -> p.atY(0)).toList(), result.stream().map(p -> p.atY(0)).toList());
         assertEquals(end, result.getLast());
         assertEquals(6 * Math.sqrt(2), AccurateGradeRepairPlanner.routeLength(result), 0.001);
-        assertEquals(9, ProfileSurfaceRepair.pinnedApproachLengthBudget(4.5D, 100, 100, 0.5D));
+        assertEquals(9, ProfileSurfaceRepair.pinnedApproachLengthBudget(4.5D, 100, 100, 0.5D, 4));
+    }
+
+    @Test
+    void closeBanksCanReachTheHeadOfADryValleyInBothDirections() {
+        // 两岸只隔14格，谷底比低岸低18格。三格宽路面需要绕到谷头才能平缓接上村口。
+        var field = new CoarseSurfacePreferenceTest.Field((x, z) -> {
+            if (x >= 25 && x <= 29 && z < 10) return 64;
+            if (x >= 23 && x <= 31 && z < 13) return 81;
+            if (x < 25) return 82 + Math.clamp(z / 7, 0, 2);
+            if (x > 29) return 87 - Math.clamp(z / 7, 0, 2);
+            return 85;
+        }, false);
+        var low = new BlockPos(20, 82, 0);
+        var village = new BlockPos(34, 87, 0);
+        var line = List.of(low.north(), low, village);
+        var config = CoarseSurfacePreferenceTest.config();
+        var snapshot = FootprintStructureFixture.snapshot(null);
+        for (var path : List.of(line, line.reversed())) {
+            var conflict = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, path.indexOf(village), 1, 87, 84);
+            var window = ProfileSurfaceRepair.pinnedApproach(path, conflict, 96);
+            assertNotNull(window);
+            var start = path.get(window.from());
+            var end = path.get(window.to());
+            double budget = ProfileSurfaceRepair.pinnedApproachLengthBudget(14, 5, 3, 0.5D, window.radius());
+            var result = FootprintStructureFixture.withSnapshot(snapshot, () ->
+                    CoarseHeightAwarePlanner.findPinnedApproach(null, start, end, field, config, budget, 6,
+                            route -> fitsValleyApproach(route, field)));
+            assertNotNull(result, "原线两倍路程仍够不到谷头，应允许用已采样圆窗内的绕路");
+            assertEquals(start, result.getFirst());
+            assertEquals(end, result.getLast());
+            assertTrue(AccurateGradeRepairPlanner.routeLength(result) > 28);
+            assertTrue(result.stream().allMatch(p -> Bounds.horizontalDistanceSquared(p.getX(), p.getZ(),
+                    window.center().getX(), window.center().getZ()) <= (long) window.radius() * window.radius()));
+        }
+    }
+
+    private static boolean fitsValleyApproach(List<BlockPos> route, CoarseSurfacePreferenceTest.Field field) {
+        int[] ground = route.stream().mapToInt(p -> field.height(p.getX(), p.getZ())).toArray();
+        int[] floor = Arrays.stream(ground).map(y -> y - 5).toArray();
+        int[] ceiling = Arrays.stream(ground).map(y -> y + 2).toArray();
+        floor[0] = ceiling[0] = route.getFirst().getY();
+        int last = route.size() - 1;
+        floor[last] = ceiling[last] = route.getLast().getY();
+        var grade = ProfileGradeWindow.from(route, null, null, GradeCap.Mode.LOOSE);
+        var profile = new ProfileSlopeLimits(route.size(), 1, 1, null, grade).project(ground, floor, ceiling);
+        if (profile.isEmpty()) return false;
+        int[] heights = profile.get();
+        var segments = PathMetricsOps.rasterizeLocalRepair(route, 3);
+        for (int i = 0; i < segments.size(); i++) {
+            for (var column : segments.get(i).positions()) {
+                if (Math.abs(field.height(column.getX(), column.getZ()) - heights[i]) > 5) return false;
+            }
+        }
+        var road = new RoadData(3, 0, List.of(), List.of(), segments, List.of(), Arrays.stream(heights).boxed().toList(),
+                RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        return RoadDataValidator.validateForPublication(road).valid();
     }
 
     @Test

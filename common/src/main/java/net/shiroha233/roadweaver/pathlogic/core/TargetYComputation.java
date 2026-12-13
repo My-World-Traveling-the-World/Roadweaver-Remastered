@@ -335,7 +335,8 @@ public final class TargetYComputation {
         var crossings = crossings(centers, request.spans());
         var excavation = RoadSpanProfileOps.excavationMask(centers,
                 request.spans() == null ? List.of() : request.spans());
-        int[] reference = preferred.clone();
+        int[] detour = ProfileCandidateScope.mountainReference(centers);
+        int[] reference = detour == null ? preferred.clone() : detour;
         for (int i = 0; i < reference.length; i++) {
             if (excavation[i]) reference[i] = Math.min(reference[i], tunnelCeilings[i]);
         }

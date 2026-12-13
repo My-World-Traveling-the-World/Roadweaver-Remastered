@@ -8,10 +8,7 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig.TerrainProfileMode;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightBackend;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightChunk;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSample;
-import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.tunnel.PlannedSectionBuilder;
 import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
@@ -23,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static net.shiroha233.roadweaver.pathfinding.SampledTunnelReplay.offlineSampler;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -183,7 +181,7 @@ class TunnelPipelineIntegrationTest {
     }
 
     @Test
-    void shortDeepCutsUseSampledCenterAndKeepBothMouthsOnTheLevelProfile() throws ReflectiveOperationException {
+    void shortDeepCutsUseSampledCenterAndKeepBothMouthsOnTheLevelProfile() {
         var stations = new ArrayList<RoadSegmentPlacement>();
         for (int i = 0; i < 9; i++) {
             var center = new BlockPos(i, BASE, 0);
@@ -212,7 +210,7 @@ class TunnelPipelineIntegrationTest {
     }
 
     @Test
-    void deepShoulderRequiresASpanEvenWithFlatCenterAndOpenValleySide() throws ReflectiveOperationException {
+    void deepShoulderRequiresASpanEvenWithFlatCenterAndOpenValleySide() {
         var stations = fullWidthFlatMountain();
         var profile = java.util.Collections.nCopies(stations.size(), BASE);
         var sampler = offlineSampler();
@@ -237,7 +235,7 @@ class TunnelPipelineIntegrationTest {
     }
 
     @Test
-    void fullConstructionSectionNeedsEveryDryCoveredColumn() throws ReflectiveOperationException {
+    void fullConstructionSectionNeedsEveryDryCoveredColumn() {
         var stations = fullWidthFlatMountain();
         // 十格仍可明挖，只有全幅覆土满足连续洞身条件时才选隧道。
         var low = new ArrayList<>(fiveStationLowProfile());
@@ -269,7 +267,7 @@ class TunnelPipelineIntegrationTest {
     }
 
     @Test
-    void missingLiveSamplingContextDoesNotAuthorizeTheOfflineLowProfileCore() throws ReflectiveOperationException {
+    void missingLiveSamplingContextDoesNotAuthorizeTheOfflineLowProfileCore() {
         var stations = fullWidthFlatMountain();
         var low = fiveStationLowProfile();
         assertTrue(hasTunnel(LandTunnelSpanExtractor.refineTunnelSpansWithSamples(
@@ -282,7 +280,7 @@ class TunnelPipelineIntegrationTest {
     }
 
     @Test
-    void lowProfileCoreUsesTheConfiguredClearHeightAndTheDiagonalShell() throws ReflectiveOperationException {
+    void lowProfileCoreUsesTheConfiguredClearHeightAndTheDiagonalShell() {
         var stations = fullWidthFlatMountain();
         var low = new ArrayList<>(fiveStationLowProfile());
         for (int i = 20; i <= 24; i++) low.set(i, BASE + 22);
@@ -315,7 +313,7 @@ class TunnelPipelineIntegrationTest {
     }
 
     @Test
-    void lowProfileCoreRespectsLandSwitchAndAllPhysicalCrossings() throws ReflectiveOperationException {
+    void lowProfileCoreRespectsLandSwitchAndAllPhysicalCrossings() {
         var stations = fullWidthFlatMountain();
         var low = fiveStationLowProfile();
         var columns = tunnelColumns(stations, low);
@@ -337,7 +335,7 @@ class TunnelPipelineIntegrationTest {
     }
 
     @Test
-    void lowProfileMouthsStopAtMissingOrWetConstructionColumns() throws ReflectiveOperationException {
+    void lowProfileMouthsStopAtMissingOrWetConstructionColumns() {
         var stations = fullWidthFlatMountain();
         var low = fiveStationLowProfile();
         var columns = tunnelColumns(stations, low);
@@ -386,23 +384,6 @@ class TunnelPipelineIntegrationTest {
 
     private static AccurateHeightSample drySample(int height) {
         return new AccurateHeightSample(height, height, height);
-    }
-
-    private static AccurateHeightSampler offlineSampler() throws ReflectiveOperationException {
-        var constructor = AccurateHeightSampler.class.getDeclaredConstructor(
-                net.minecraft.server.level.ServerLevel.class, AccurateHeightBackend.class);
-        constructor.setAccessible(true);
-        return constructor.newInstance(null, new AccurateHeightBackend() {
-            @Override
-            public Map<Long, AccurateHeightChunk> sampleChunks(java.util.Collection<Long> keys) {
-                return Map.of();
-            }
-
-            @Override
-            public String backendName() {
-                return "fixture";
-            }
-        });
     }
 
     /** 对称帐篷山：20 起 30 站，峰高 12。 */

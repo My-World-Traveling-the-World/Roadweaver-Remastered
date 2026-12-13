@@ -12,8 +12,12 @@ import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.pathlogic.core.ProfileCandidateScope;
+import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
+import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,9 +54,46 @@ public final class ProfileSurfaceRepair {
         int limit = SnapshotOrchestrator.clampCircleProbeRadius(AccurateGradeRepairPlanner.heightAnomalyDetourMaxBlocks());
         int perTwo = CoarseHeightAwarePlanner.ordinaryGradePerTwo();
         var approach = pinnedApproach(path, conflict, limit);
+        if (approach != null && conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT
+                && (conflict.limitingStation() < approach.from() || conflict.limitingStation() > approach.to())
+                && tryMountainDetour(path, conflict, limit, accept)) return true;
         if (approach != null && tryPinnedApproach(path, conflict, approach, accept)) return true;
         return tryGradeModes(path, station, conflict, limit, perTwo,
                 grade -> tryWindows(path, station, conflict, limit, grade, perTwo == 1 && grade == 2, accept));
+    }
+
+    /** 大缺口先比较一条缓坡折返。采样与建筑保护均按新走廊取，失败后仍可尝试逐格接坡。 */
+    private boolean tryMountainDetour(List<BlockPos> path, ProfileConflict conflict, int limit,
+            Predicate<List<BlockPos>> accept) {
+        var sampler = cache.getAccurateSampler(level);
+        var limits = SurfaceGradeLimits.capture(RouteProfileTendency.effectiveMode(connection));
+        var candidate = PinnedMountainDetour.propose(path, conflict, limit, width,
+                sampler::samplePositions, sampler::surfaceHeight, limits);
+        if (candidate == null || RawPathSearch.keepAllowedReplacement(config, path, candidate.path()) != candidate.path()) return false;
+        var changed = candidate.changed();
+        var end = path.get(conflict.station());
+        var box = Bounds.around(changed, 0, 1);
+        var center = new BlockPos((box.minX() + box.maxX()) >> 1, end.getY(), (box.minZ() + box.maxZ()) >> 1);
+        int clearance = (width + 1) / 2;
+        AccurateGradeRepairPlanner.awaitLocalStructureCircle(level, connection, center, limit + clearance);
+        try (var scope = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
+            var approach = RawPathSearch.respectPinnedVillageBoundary(config, connection, end, conflict.station() == 0);
+            if (RawPathSearch.keepAllowedReplacement(approach, path, changed) != changed) return false;
+            var trees = ObstacleJudge.planningTreeMask(level, center.getX() - limit, center.getZ() - limit,
+                    center.getX() + limit, center.getZ() + limit, clearance);
+            BlockPos previous = changed.getFirst();
+            for (var pos : changed) {
+                if (Bounds.horizontalDistanceSquared(pos.getX(), pos.getZ(), center.getX(), center.getZ()) > (long) limit * limit
+                        || StructureAvoidanceService.shouldAvoidPlanning(pos, clearance)
+                        || ObstacleJudge.blocksVillageCluster(pos, clearance)
+                        || trees != null && trees.intersects(previous.getX(), previous.getZ(), pos.getX(), pos.getZ())) return false;
+                previous = pos;
+            }
+            boolean accepted = scope.testInParent(() -> ProfileCandidateScope.testMountainDetour(candidate.path(), accept));
+            LOGGER.info("【山腰折返求坡】 center={} radius={} window={}..{} stations={} accepted={}",
+                    center, limit, candidate.first(), candidate.last(), candidate.path().size(), accepted);
+            return accepted;
+        }
     }
 
     /** 所有普通窗口都比较完才增加一轮高山整格候选，实际交付仍由同一个正式验收回调决定。 */
@@ -143,7 +184,7 @@ public final class ProfileSurfaceRepair {
 
     private LocalRouteSearch.Constraints constraints(List<BlockPos> original, ExteriorRouteContext exterior,
             boolean tunnel, int perTwo) {
-        int clearance = net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.planningRoadRadius();
+        int clearance = ObstacleJudge.planningRoadRadius();
         int floor = Integer.MIN_VALUE;
         if (tunnel) {
             int lowerEnd = Math.min(original.getFirst().getY(), original.getLast().getY());
@@ -189,8 +230,7 @@ public final class ProfileSurfaceRepair {
             verdict = "corridor_rejected";
             if (RawPathSearch.keepAllowedReplacement(config, slice.path(), candidate) != candidate) return false;
             verdict = "profile_or_geometry_rejected";
-            if (!net.shiroha233.roadweaver.pathlogic.core.ProfileCandidateScope
-                    .testLocalCandidate(candidate, wholeBlock, accept)) return false;
+            if (!ProfileCandidateScope.testLocalCandidate(candidate, wholeBlock, accept)) return false;
             verdict = "accepted";
             return true;
         }
@@ -221,10 +261,23 @@ public final class ProfileSurfaceRepair {
         int z = (int) Math.floorDiv((long) a.getZ() + b.getZ(), 2L);
         double required = Math.max(Math.hypot(a.getX() - x, a.getZ() - z),
                 Math.hypot(b.getX() - x, b.getZ() - z));
-        if (required == 0 || required > limit) return null;
+        if (required == 0) return null;
+        if (required > limit) return highEndWindow(path, endpoint, join, limit);
         // 过近的冲突也给折返留空间；大窗口仍受玩家设置限制。
         int radius = Math.min(limit, Math.max(24, (int) Math.ceil(required) + 32));
         return new PinnedApproach(Math.min(endpoint, join), Math.max(endpoint, join), new BlockPos(x, b.getY(), z), radius);
+    }
+
+    /** 低谷与村口装不进同一个圆窗时，先在高端借山腰延长接坡，低谷仍交给原局搜。 */
+    private static PinnedApproach highEndWindow(List<BlockPos> path, int endpoint, int join, int limit) {
+        int direction = Integer.signum(join - endpoint);
+        var anchor = path.get(endpoint);
+        // 圆心沿原路向低谷移动半径的一半，村口外侧也留出转弯空间。
+        int middle = circleContextBoundary(path, endpoint, anchor, limit / 2, direction);
+        var center = path.get(middle);
+        int edge = circleContextBoundary(path, endpoint, center, limit, direction);
+        if (Math.abs(edge - endpoint) < 2) return null;
+        return new PinnedApproach(Math.min(endpoint, edge), Math.max(endpoint, edge), center, limit);
     }
 
     private boolean tryPinnedApproach(List<BlockPos> path, ProfileConflict conflict, PinnedApproach window,
@@ -250,7 +303,7 @@ public final class ProfileSurfaceRepair {
         double rise = Math.abs((double) end.getY() - start.getY());
         double deficit = Math.max((double) conflict.requiredMinY() - conflict.reachableMaxY(),
                 rise - (original.size() - 1) * grade);
-        double maxLength = pinnedApproachLengthBudget(length, rise, deficit, grade);
+        double maxLength = pinnedApproachLengthBudget(length, rise, deficit, grade, radius);
         List<BlockPos> replacement;
         try (var scope = StructureAvoidanceService.activatePlanningSnapshot(level, connection, width / 2)) {
             boolean fromStart = window.from() == conflict.station();
@@ -281,11 +334,13 @@ public final class ProfileSurfaceRepair {
         return true;
     }
 
-    static double pinnedApproachLengthBudget(double baseline, double rise, double deficit, double grade) {
+    static double pinnedApproachLengthBudget(double baseline, double rise, double deficit, double grade, int radius) {
         double ordinaryBudget = CoarseHeightAwarePlanner.surfaceLengthBudget(baseline, 1.0D, deficit, grade);
         // 逐站坡限下，斜走一站计一站爬升量，却计 √2 格水平长度。给必要的爬升站留足这部分路程。
         double climbingBudget = Math.ceil(Math.ceil(rise / grade) * Math.sqrt(2.0D));
-        return Math.max(ordinaryBudget, Math.min(climbingBudget, baseline + Math.min(baseline, 512.0D)));
+        double climbLimit = baseline + Math.min(baseline, 512.0D);
+        // 隔谷两岸可能近在咫尺，绕到谷头却远超原线两倍。至少允许在已采样的圆窗内走一个直径。
+        return Math.max(2.0D * radius, Math.max(ordinaryBudget, Math.min(climbingBudget, climbLimit)));
     }
 
     private static boolean rejectPinnedApproach(PinnedApproach window, double lengthLimit, String reason) {

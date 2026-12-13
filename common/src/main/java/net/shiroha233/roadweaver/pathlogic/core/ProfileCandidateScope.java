@@ -88,6 +88,18 @@ public final class ProfileCandidateScope {
                 "local_vertical"), action);
     }
 
+    /** 折返提案只服务于本次完整站序。重新改线后不得把旧坡高套到新列。 */
+    public static boolean testMountainDetour(List<BlockPos> centers, Predicate<List<BlockPos>> accept) {
+        var request = new Request(centers, centers.stream().mapToInt(BlockPos::getY).toArray(), "mountain_detour");
+        return requested(request, () -> accept.test(centers));
+    }
+
+    static int[] mountainReference(List<BlockPos> centers) {
+        var request = REQUEST.get();
+        if (request == null || !request.source().equals("mountain_detour") || !sameColumns(request.centers(), centers)) return null;
+        return request.reference().clone();
+    }
+
     private static <T> T requested(Request request, Supplier<T> action) {
         var enclosing = REQUEST.get();
         REQUEST.set(request);

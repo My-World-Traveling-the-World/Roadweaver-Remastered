@@ -57,7 +57,7 @@ planning -> config 2
 planning -> core 4
 planning -> generation 1
 planning -> pathfinding 5
-planning -> pathlogic 10
+planning -> pathlogic 8
 planning -> persistence 2
 planning -> route 3
 planning -> runtime 3
