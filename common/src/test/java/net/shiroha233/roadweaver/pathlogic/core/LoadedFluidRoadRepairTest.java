@@ -5,6 +5,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
+import net.shiroha233.roadweaver.pathlogic.tunnel.RoadTunnelBuilder;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathPostProcessor;
@@ -51,6 +55,48 @@ final class LoadedFluidRoadRepairTest {
         var hits = IntStream.rangeClosed(365, 429).mapToObj(station -> hit(station, false)).toList();
         assertSame(road, LoadedFluidRoadRepair.retainHazardGaps(road, hits,
                 checked -> fail("超过连续缺口预算时不得进入发布复验")));
+    }
+
+    @Test void lowerAcrossTheEntireLavaBeltAndCheckTheNewRoofBeforePublication() {
+        var road = road();
+        var first = hit(413, true);
+        var next = hit(424, true);
+        var validations = new AtomicInteger();
+        var bypass = LoadedFluidRoadRepair.tryUnderpass(road, List.of(first, next), -64, candidate -> {
+            if (validations.incrementAndGet() == 1) {
+                return new FinalRoadWaterValidator.ValidationResult(false, RoadFluidClearance.REFUSAL, next);
+            }
+            return FinalRoadWaterValidator.ValidationResult.success();
+        }, candidate -> List.of(new FinalRoadWaterValidator.Collision(424, new BlockPos(424, 106, 0),
+                candidate.targetY().get(424), Integer.MIN_VALUE, Integer.MIN_VALUE, SpanType.TUNNEL, "lower_pool")),
+                candidate -> candidate.targetY().get(424) + RoadTunnelBuilder.roofOffset() < 106);
+        assertNotSame(road, bypass);
+        assertEquals(2, validations.get());
+        var masks = ConstructionSpanMasks.of(bypass, 0);
+        for (int i = 413; i <= 424; i++) assertTrue(masks.tunnelAt(i));
+        assertEquals(0, masks.protectedGapCount());
+        assertEquals(110, bypass.targetY().getFirst());
+        assertEquals(110, bypass.targetY().getLast());
+        for (int i = 7; i < bypass.targetY().size(); i++) {
+            assertTrue(Math.abs(bypass.targetY().get(i) - bypass.targetY().get(i - 7)) <= 1);
+        }
+    }
+
+    @Test void failedUnderpassLeavesOriginalGeometryForTheLateralDetour() {
+        var road = road();
+        var hits = List.of(hit(413, true));
+        var rejected = LoadedFluidRoadRepair.tryUnderpass(road, hits, -64,
+                candidate -> FinalRoadWaterValidator.ValidationResult.success(),
+                candidate -> fail("流体验证已通过"), candidate -> false);
+        assertSame(road, rejected);
+        assertSame(road, FluidTunnelBypass.lower(road, hits, 105));
+        for (var type : List.of(SpanType.JUNCTION_ANCHOR, SpanType.BRIDGE, SpanType.CULVERT,
+                SpanType.ROAD_CROSSING, SpanType.PROTECTED_GAP, SpanType.NETWORK_REUSE)) {
+            var stations = road.roadSegmentList();
+            var span = new RoadSpan(stations.get(415).middlePos(), stations.get(419).middlePos(), type);
+            var locked = new RoadData(3, 0, List.of(), List.of(), stations, List.of(span), road.targetY(), 12L, 34L);
+            assertSame(locked, FluidTunnelBypass.lower(locked, hits, -64), type.name());
+        }
     }
 
     private static RoadData road() {

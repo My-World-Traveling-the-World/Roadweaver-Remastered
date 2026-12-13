@@ -166,11 +166,12 @@ public final class PlanningBoundsOps {
             List<StructureConnection> connections, long epoch, long[] partsOut, boolean captureInitialSolve) {
         ThreadPoolManager.requireCurrentEpoch(epoch);
         if (level == null || connections == null || connections.isEmpty()) return null;
+        var settings = ConfigService.captureRouteSettings();
         var request = new RoadTerrainPlanningPort.Request(level, new RoadTerrainPlanningPort.Bounds(minX, minZ, maxX, maxZ),
-                connections, ConfigService.get().pathfindingCost(), null, 0,
+                connections, settings.pathfindingCost(), null, 0,
                 captureInitialSolve ? RoadTerrainPlanningPort.InitialSolvePass.CAPTURE
                         : RoadTerrainPlanningPort.InitialSolvePass.NONE);
-        return planRoadTerrainWithPreparedSnapshots(request, epoch, partsOut);
+        return planRoadTerrainWithPreparedSnapshots(request, settings, epoch, partsOut);
     }
 
     /**
@@ -178,6 +179,14 @@ public final class PlanningBoundsOps {
      * @param partsOut 可选耗时，前两项依次为求解和交付所用的纳秒数。
      */
     static RoadTerrainPlanningPort.Result planRoadTerrainWithPreparedSnapshots(
+            RoadTerrainPlanningPort.Request request, ModConfig settings, long epoch, long[] partsOut) {
+        // 登记路径时仍要使用求解时的路宽、坡限和桥涵设置。菜单可能已发布另一份配置。
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            return planAndRegister(request, epoch, partsOut);
+        }
+    }
+
+    private static RoadTerrainPlanningPort.Result planAndRegister(
             RoadTerrainPlanningPort.Request request, long epoch, long[] partsOut) {
         ThreadPoolManager.requireCurrentEpoch(epoch);
         if (request.connections().isEmpty()) return null;

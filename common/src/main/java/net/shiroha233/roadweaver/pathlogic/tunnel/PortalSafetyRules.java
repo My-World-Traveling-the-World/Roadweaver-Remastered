@@ -95,7 +95,7 @@ final class PortalSafetyRules {
 
     static SafetyCheck portalSafe(WorldGenLevel world, RoadData road, PlannedSection section, SpanState state) {
         return portalSafe(world, road, section, state,
-                TunnelBuildSettings.from(net.shiroha233.roadweaver.config.ConfigService.get()));
+                TunnelBuildSettings.from(net.shiroha233.roadweaver.config.ConfigService.routeSettings()));
     }
 
     static SafetyCheck portalSafe(WorldGenLevel world, RoadData road, PlannedSection section,
@@ -148,7 +148,7 @@ final class PortalSafetyRules {
     static SafetyCheck junctionSafe(WorldGenLevel world, RoadData road, PlannedSection section,
                                             SpanState state, boolean externalJunction) {
         return junctionSafe(world, road, section, state, externalJunction,
-                TunnelBuildSettings.from(net.shiroha233.roadweaver.config.ConfigService.get()));
+                TunnelBuildSettings.from(net.shiroha233.roadweaver.config.ConfigService.routeSettings()));
     }
 
     static SafetyCheck junctionSafe(WorldGenLevel world, RoadData road, PlannedSection section,

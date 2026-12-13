@@ -77,6 +77,24 @@ class CoarsePathTasksTest {
         assertEquals(0, leaked, "失败或取消不能泄漏实际工作许可");
     }
 
+    @Test void coarseWorkerUsesSubmittingBatchAndRestoresItsPreviousSettings() throws Exception {
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var tasks = new CoarsePathTasks(executor);
+            var captured = ConfigService.get().snapshot();
+            captured.roadAppearance().setRoadWidth(7);
+            try (var scope = ConfigService.useRouteSettings(captured)) {
+                assertSame(captured, tasks.submit(ConfigService::routeSettings).get(3, TimeUnit.SECONDS));
+                var failed = tasks.submit(() -> {
+                    assertSame(captured, ConfigService.captureRouteSettings());
+                    throw new IllegalStateException("模拟共桥重搜失败");
+                });
+                var failure = assertThrows(ExecutionException.class, () -> failed.get(3, TimeUnit.SECONDS));
+                assertInstanceOf(IllegalStateException.class, failure.getCause());
+            }
+            assertSame(ConfigService.get(), executor.submit(ConfigService::routeSettings).get(3, TimeUnit.SECONDS));
+        }
+    }
+
     @Test void pathAndCheckedFailureAreDeliveredWithoutChangingResults() throws Exception {
         var tasks = new CoarsePathTasks(workers);
         assertSame(PATH, tasks.submit(() -> { assertEquals(1, active().get()); return PATH; }).get(3, TimeUnit.SECONDS));

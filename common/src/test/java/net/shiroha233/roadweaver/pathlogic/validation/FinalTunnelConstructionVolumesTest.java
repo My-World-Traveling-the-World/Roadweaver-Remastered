@@ -38,6 +38,16 @@ final class FinalTunnelConstructionVolumesTest {
     }
 
     @Test
+    void scenicCrownLeavesLavaAboveTheStructuralRoofInPlace() {
+        var road = road(SpanType.TUNNEL, 0, null);
+        var crown = new BlockPos(13, 72, 4);
+        var water = Blocks.WATER.defaultBlockState();
+        assertTrue(contains(collect(road, context(Map.of(WATER, water), true)), crown));
+        var mixed = context(Map.of(WATER, water, crown, Blocks.LAVA.defaultBlockState()), true);
+        assertFalse(contains(collect(road, mixed), crown));
+    }
+
+    @Test
     void waterValidationIncludesTheSolidRoofAboveTheWalkingClearance() {
         var road = road(SpanType.TUNNEL, 0, null);
         assertFalse(FinalRoadWaterValidator.validate(road, 5,

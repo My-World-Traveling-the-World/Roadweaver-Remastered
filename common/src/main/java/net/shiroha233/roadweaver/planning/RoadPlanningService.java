@@ -144,7 +144,7 @@ public final class RoadPlanningService {
     /** 保护交叉查询须使用注册或重绑路径时相同精度键，避免查错粗走廊。 */
     public static boolean hasBuildingConflict(ServerLevel level, StructureConnection connection, int step) {
         if (level == null || connection == null) return false;
-        ModConfig config = ConfigService.get();
+        ModConfig config = ConfigService.routeSettings();
         List<BlockPos> path = PlannedPathCache.find(
                 level, connection, TerrainSamplingSessions.forLevel(level).effectiveMode(),
                 config.pathfindingCost().withPathGridStep(Math.max(1, step))).orElse(List.of());
@@ -173,7 +173,7 @@ public final class RoadPlanningService {
             if (segment == null || segment.middlePos() == null) return;
             centers.add(segment.middlePos());
         }
-        PathfindingCostConfig retryConfig = ConfigService.get().pathfindingCost()
+        PathfindingCostConfig retryConfig = ConfigService.routeSettings().pathfindingCost()
                 .withPathGridStep(Math.max(1, step));
         PlannedPathCache.register(level,
                 TerrainSamplingSessions.forLevel(level).effectiveMode(),

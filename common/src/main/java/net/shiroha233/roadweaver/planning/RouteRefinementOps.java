@@ -44,8 +44,16 @@ public final class RouteRefinementOps {
         if (level == null || connections == null || connections.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
+        ModConfig config = ConfigService.captureRouteSettings();
+        try (var scope = ConfigService.useRouteSettings(config)) {
+            return scheduleRouteWindows(level, connections, sourceStep, step, profileFailures, config);
+        }
+    }
+
+    private static CompletableFuture<Void> scheduleRouteWindows(ServerLevel level,
+            List<StructureConnection> connections, int sourceStep, int step,
+            Map<PlannedPathKey, ProfileConflict> profileFailures, ModConfig config) {
         // 圆窗半径独立于网格间距；精度改变只增加或减少窗内采点，不扩大精采范围。
-        ModConfig config = ConfigService.get();
         int padding = config.planning().localConflictRadiusBlocks();
         var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
         var repairConfig = config.pathfindingCost().withPathGridStep(step);
@@ -110,7 +118,7 @@ public final class RouteRefinementOps {
                         <= (long) localWindow.radius() * localWindow.radius();
                 routeRefinement = routeRefinement.thenCompose(ignored ->
                         refineLocalRouteWindowAsync(level, connection, currentPath, localWindow, step,
-                                profileWindow ? profileFailure : null));
+                                profileWindow ? profileFailure : null, config));
             }
             // 普通局部精采失败只淘汰该路候选，取消和致命错误继续向上结束相应生命周期。
 
@@ -137,7 +145,8 @@ public final class RouteRefinementOps {
     }
     public static CompletableFuture<Void> refineLocalRouteWindowAsync(ServerLevel level, StructureConnection connection,
             java.util.concurrent.atomic.AtomicReference<List<BlockPos>> currentPath, LocalSamplingWindow window, int step) {
-        return refineLocalRouteWindowAsync(level, connection, currentPath, window, step, null);
+        return refineLocalRouteWindowAsync(level, connection, currentPath, window, step, null,
+                ConfigService.captureRouteSettings());
     }
 
     private static CompletableFuture<Void> refineLocalRouteWindowAsync(
@@ -145,7 +154,7 @@ public final class RouteRefinementOps {
             StructureConnection connection,
             java.util.concurrent.atomic.AtomicReference<List<BlockPos>> currentPath,
             LocalSamplingWindow window,
-            int step, ProfileConflict profileFailure) {
+            int step, ProfileConflict profileFailure, ModConfig config) {
         List<BlockPos> originalPath = currentPath.get();
         List<LocalRouteSlice> slices = RoadPlanningService.localRouteSlices(
                 originalPath, window.center(), window.radius(), profileFailure != null);
@@ -159,7 +168,6 @@ public final class RouteRefinementOps {
         }
         int[] bounds = window.bounds();
         int localStep = Math.max(1, step);
-        ModConfig config = ConfigService.get();
         boolean pinnedGrade = localStep == 1 && profileFailure != null && profileFailure.allowsUnitRepair()
                 && profileFailure.reason() == ProfileConflict.Reason.LOCKED_HEIGHT;
         PathfindingCostConfig pathfinding = pinnedGrade ? config.pathfindingCost().forPinnedGradeRetry()
@@ -167,7 +175,7 @@ public final class RouteRefinementOps {
 
         // 一次准备覆盖整个拼接窗口的结构证据，所有候选都按原道路读取这份快照。
         var prepared = SnapshotOrchestrator.preparePlanningSnapshotForSearchWindow(level, connection, window.center(), window.radius());
-        return prepared.thenCompose(ignored -> ComputeService.supplyAsync(ThreadPoolManager.TaskRole.INITIAL, () -> {
+        return prepared.thenCompose(ignored -> submitLocalSplice(config, () -> {
             RoadTerrainPlanningPort.Bounds localBounds =
                     new RoadTerrainPlanningPort.Bounds(bounds[0], bounds[1], bounds[2], bounds[3]);
             int candidateIndex = 0;
@@ -213,19 +221,33 @@ public final class RouteRefinementOps {
                         candidateIndex, slices.size(), localStep, window.radius(), localPath.size(),
                         originalPath.size(), merged.size(), lastPlanMillis,
                         connection.from(), connection.to());
-                return null;
+                return;
             }
             throw new IllegalStateException("local splice planner returned no usable candidate path"
                     + " center=" + window.center() + " radius=" + window.radius()
                     + " bounds=" + java.util.Arrays.toString(bounds)
                     + " connection=" + connection.from() + "->" + connection.to());
         })).thenCompose(planned -> {
-            List<BlockPos> merged = PlannedPathCache.find(
-                    level, connection, RoadPlanningService.resultMode(level), pathfinding).orElse(List.of());
+            // 重新确认草稿仍在缓存中，取消或替换的旧草稿不再准备结构快照。
+            List<BlockPos> merged;
+            try (var scope = ConfigService.useRouteSettings(config)) {
+                merged = PlannedPathCache.find(level, connection, RoadPlanningService.resultMode(level), pathfinding)
+                        .orElse(List.of());
+            }
             return merged.isEmpty()
                     ? CompletableFuture.completedFuture(null)
                     : SnapshotOrchestrator.preparePlanningSnapshotsForPathsAsync(
                             level, Map.of(connection, merged), ThreadPoolManager.TaskRole.INITIAL);
+        });
+    }
+
+    /** 同一路的窗口依次排队，后续窗口仍沿用读取底稿时的配置。 */
+    private static CompletableFuture<Void> submitLocalSplice(ModConfig settings, Runnable splice) {
+        return ComputeService.supplyAsync(ThreadPoolManager.TaskRole.INITIAL, () -> {
+            try (var scope = ConfigService.useRouteSettings(settings)) {
+                splice.run();
+                return null;
+            }
         });
     }
 
@@ -303,7 +325,7 @@ public final class RouteRefinementOps {
                 || connectionsToPlan == null || connectionsToPlan.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
-        ModConfig config = ConfigService.get();
+        ModConfig config = ConfigService.captureRouteSettings();
         TerrainSamplingMode mode = config.planning().terrainSamplingMode();
         if (mode == null || mode == TerrainSamplingMode.LEGACY_DIRECT) {
             return CompletableFuture.completedFuture(null);
@@ -330,7 +352,7 @@ public final class RouteRefinementOps {
                     null,
                     0,
                     pass);
-            var result = PlanningBoundsOps.planRoadTerrainWithPreparedSnapshots(request, epoch, null);
+            var result = PlanningBoundsOps.planRoadTerrainWithPreparedSnapshots(request, config, epoch, null);
             if (result == null || result.paths().isEmpty()) return result;
             RoadPlanningService.LOGGER.info("【初始精修批次规划结束】 " + "RoadWeaver initial refinement batch planned: step={} requested={} resolvedPaths={}",
                     pathfinding.effectivePathGridStep(), tasks.size(), result.paths().size());

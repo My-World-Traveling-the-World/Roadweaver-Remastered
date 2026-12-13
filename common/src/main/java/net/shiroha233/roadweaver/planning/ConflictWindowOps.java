@@ -5,7 +5,6 @@ import java.util.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.config.ConfigService;
-import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
@@ -149,11 +148,7 @@ public final class ConflictWindowOps {
         // 跑一遍完整的局部重规划（step=2 圆内 A* + 粗地形预检 + 隧道重路由 + 走廊快照）。
         // 圆内 A* 的节点数由半径决定、与圆里有几个冲突无关，所以合并成更少的圆是
         // "单次成本不变、次数减少"。设 0/负数恢复旧阈值。
-        int configuredClusterRadius = 0;
-        try {
-            configuredClusterRadius = ConfigService.get().planning().localRepairWindowClusterRadiusBlocks();
-        } catch (Throwable ignored) {
-        }
+        int configuredClusterRadius = ConfigService.routeSettings().planning().localRepairWindowClusterRadiusBlocks();
         int clusterRadius = configuredClusterRadius > 0
                 ? configuredClusterRadius
                 : Math.max(8, Math.min(32, padding / 4));
@@ -186,8 +181,7 @@ public final class ConflictWindowOps {
     public static int[] initialSamplingBounds(
             ServerLevel level, List<StructureConnection> connections) {
         if (level == null) return new int[]{0, 0, 0, 0};
-        ModConfig config = ConfigService.get();
-        int radiusChunks = Math.max(1, config.planning().initialPlanRadiusChunks());
+        int radiusChunks = Math.max(1, ConfigService.routeSettings().planning().initialPlanRadiusChunks());
         BlockPos spawn = level.getSharedSpawnPos();
         int cx = spawn.getX() >> 4;
         int cz = spawn.getZ() >> 4;

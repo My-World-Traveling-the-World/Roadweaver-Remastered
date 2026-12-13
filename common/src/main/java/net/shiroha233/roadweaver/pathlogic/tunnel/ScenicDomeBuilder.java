@@ -20,6 +20,12 @@ final class ScenicDomeBuilder {
     private static final Logger LOGGER = LoggerFactory.getLogger("RoadWeaver/ScenicDomeBuilder");
     record SealConflict(BlockPos position, int roadStation) {}
 
+    /** 拱冠高于洞顶两格，外扩玻璃也超出承压墙。装饰不能替换下穿方案保留的岩浆。 */
+    static boolean preserveFluid(BlockState block) {
+        var fluid = block.getFluidState();
+        return !fluid.isEmpty() && !block.is(Blocks.WATER) && !fluid.is(FluidTags.WATER);
+    }
+
     /** 外扩装饰可收窄，贴洞墙和顶板却必须封水；后者撞定稿接入路时交回拒建。 */
     static SealConflict requiredSealConflict(WorldGenLevel world, TunnelPlan plan, TunnelBoreFootprint bore) {
         if (!plan.scenic()) return null;
@@ -180,6 +186,7 @@ final class ScenicDomeBuilder {
                             || RoadConstructionSafety.isProtectedExactConstructionBlock(world, glassPos, plan.road())) {
                         continue;
                     }
+                    if (preserveFluid(TunnelReadTiming.block(world, glassPos))) continue;
                     world.setBlock(glassPos, glass, 3);
                 }
             }

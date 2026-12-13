@@ -35,6 +35,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class VolumePlannerVisitTest {
     @Test
+    void bridgePrefetchUsesThePierWidthOfTheCurrentRoute() {
+        var line = straightRoad(20, 64);
+        var segments = line.roadSegmentList();
+        var span = new net.shiroha233.roadweaver.core.model.RoadSpan(
+                segments.getFirst().middlePos(), segments.getLast().middlePos(),
+                net.shiroha233.roadweaver.core.model.SpanType.BRIDGE);
+        var road = new RoadData(3, 0, List.of(), List.of(), segments, List.of(span), line.targetY(), 1L, 2L);
+        var settings = ConfigService.get().snapshot();
+        settings.bridge().setEnabled(true);
+        settings.bridge().setPierWidth(3);
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            var columns = RoadConstructionVolumePlanner.terrainSamplePositions(road);
+            var rim = segments.get(10).middlePos().offset(0, 0, 2);
+            assertTrue(columns.stream().anyMatch(p -> p.getX() == rim.getX() && p.getZ() == rim.getZ()));
+        }
+    }
+
+    @Test
     void diagonalBridgeTreadsAndSupportsEnterThePublishedConstructionVolume() {
         var centers = java.util.stream.IntStream.rangeClosed(0, 112)
                 .mapToObj(i -> new BlockPos(i, 0, Math.round(i * 0.4F))).toList();

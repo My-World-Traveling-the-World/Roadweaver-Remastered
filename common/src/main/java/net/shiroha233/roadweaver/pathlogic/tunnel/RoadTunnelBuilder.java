@@ -28,7 +28,7 @@ public final class RoadTunnelBuilder {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     /** 隧道净空与铺路清空读取当前同一项配置。 */
     public static int clearHeight() {
-        return Math.max(1, net.shiroha233.roadweaver.config.ConfigService.get()
+        return Math.max(1, net.shiroha233.roadweaver.config.ConfigService.routeSettings()
                 .roadAppearance().tunnelClearHeight());
     }
 
@@ -92,7 +92,7 @@ public final class RoadTunnelBuilder {
             int segmentIndex, List<BlockPos> centers, int[] profile, boolean externalJunction,
             Consumer<TunnelPlan> construction, net.minecraft.world.level.ChunkPos currentChunk) {
         processSegment(world, new SegmentRequest(road, segment, segmentIndex, centers, profile,
-                externalJunction, currentChunk, TunnelBuildSettings.from(ConfigService.get())), construction);
+                externalJunction, currentChunk, TunnelBuildSettings.from(ConfigService.routeSettings())), construction);
     }
 
     public static void processSegment(WorldGenLevel world, SegmentRequest request, Consumer<TunnelPlan> construction) {

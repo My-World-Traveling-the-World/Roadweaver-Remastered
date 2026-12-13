@@ -148,7 +148,7 @@ public final class RoadTaskExecutor {
         if (level == null || conn == null || conn.from() == null || conn.to() == null) return null;
         if (ConnectionDeletionService.shouldAbort(level, conn)
                 || net.shiroha233.roadweaver.route.RouteBuildRegistry.isPlayerRoute(level, conn)) return null;
-        int radius = ConfigService.get().planning().attachToExistingRoadRadiusBlocks();
+        int radius = ConfigService.routeSettings().planning().attachToExistingRoadRadiusBlocks();
         if (radius <= 0) return null;
         StructureConnection attached;
         try {
@@ -173,11 +173,12 @@ public final class RoadTaskExecutor {
 
     public static GenerationAttempt generateConfiguredAttempt(
             ServerLevel level, StructureConnection connection, boolean persistImmediately) {
-        try (ConnectionDeletionService.TaskScope ignored = ConnectionDeletionService.beginTask(level, connection)) {
+        try (ConnectionDeletionService.TaskScope ignored = ConnectionDeletionService.beginTask(level, connection);
+             var settings = ConfigService.useRouteSettings(ConfigService.captureRouteSettings())) {
             if (ConnectionDeletionService.shouldAbort(level, connection)) {
                 return new GenerationAttempt(connection, GenerationOutcome.failed());
             }
-            int configuredStep = ConfigService.get().pathfindingCost().effectivePathGridStep();
+            int configuredStep = ConfigService.routeSettings().pathfindingCost().effectivePathGridStep();
             boolean playerRoute = net.shiroha233.roadweaver.route.RouteBuildRegistry.isPlayerRoute(level, connection);
             // 手绘沿玩家预置路径施工，只有自动道路查询可替代端点。
             StructureConnection endpointReuse = playerRoute ? null : ExistingRoadEndpointReuse.findCandidate(level, connection);

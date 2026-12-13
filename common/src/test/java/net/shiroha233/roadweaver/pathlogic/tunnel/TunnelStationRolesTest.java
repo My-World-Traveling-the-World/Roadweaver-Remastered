@@ -1,6 +1,7 @@
 package net.shiroha233.roadweaver.pathlogic.tunnel;
 
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -19,6 +20,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 验证定稿洞口角色、原始地形复用和露天路堑候选。 */
 class TunnelStationRolesTest {
+    @Test
+    void routeSnapshotSetsTheSameRoofForFluidBypassAndConstruction() {
+        int initial = RoadTunnelBuilder.clearHeight();
+        var snapshot = ConfigService.captureRouteSettings();
+        int clearance = initial == 8 ? 5 : 8;
+        snapshot.roadAppearance().setTunnelClearHeight(clearance);
+        try (var scope = ConfigService.useRouteSettings(snapshot)) {
+            assertEquals(clearance + 1, RoadTunnelBuilder.roofOffset());
+            assertEquals(TunnelBuildSettings.from(snapshot).roofOffset(), RoadTunnelBuilder.roofOffset());
+        }
+        assertEquals(initial, RoadTunnelBuilder.clearHeight());
+    }
+
     @Test
     void theSameRoadRecomputesItsRoleWhenTheRoofHeightChanges() {
         var road = cutCandidate(64);

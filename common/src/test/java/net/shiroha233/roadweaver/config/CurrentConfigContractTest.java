@@ -199,6 +199,46 @@ final class CurrentConfigContractTest {
     }
 
     @Test
+    void roadFootprintAndCrossingRulesInvalidateSavedCoverageAndDrafts() throws Exception {
+        var config = new ModConfig();
+        var before = payloads(config);
+        config.roadAppearance().setRoadWidth(7);
+        assertBothChanged(before, payloads(config));
+        before = payloads(config);
+        config.planning().setSurfaceCutMaxBlocks(10);
+        assertBothChanged(before, payloads(config));
+        before = payloads(config);
+        config.bridge().setDeckClearance(4);
+        assertBothChanged(before, payloads(config));
+        before = payloads(config);
+        config.roadAppearance().setCulvertMaxWaterDepth(4);
+        assertBothChanged(before, payloads(config));
+    }
+
+    @Test
+    void capturedRouteKeepsBothDraftKeysUntilResubmission() {
+        var worldgen = new WorldgenFingerprint("1".repeat(64), 1, 3955);
+        var mode = TerrainSamplingMode.COARSE_CORRIDOR;
+        var live = ConfigService.get();
+        var first = live.snapshot();
+        int previousWidth = live.roadAppearance().roadWidth();
+        var originalKey = PlannedPathFingerprintService.create(worldgen, mode, first.pathfindingCost());
+        var originalReplay = ConfigService.coarseReplayInputs(first.pathfindingCost());
+        try {
+            try (var scope = ConfigService.useRouteSettings(first)) {
+                live.roadAppearance().setRoadWidth(previousWidth == 3 ? 7 : 3);
+                assertEquals(originalKey, PlannedPathFingerprintService.create(worldgen, mode, first.pathfindingCost()));
+                assertEquals(originalReplay, ConfigService.coarseReplayInputs(first.pathfindingCost()));
+            }
+            var retry = ConfigService.captureRouteSettings();
+            assertNotEquals(originalKey, PlannedPathFingerprintService.create(worldgen, mode, retry.pathfindingCost()));
+            assertNotEquals(originalReplay, ConfigService.coarseReplayInputs(retry.pathfindingCost()));
+        } finally {
+            live.roadAppearance().setRoadWidth(previousWidth);
+        }
+    }
+
+    @Test
     void localRepairGridUsesItsOwnRangeWithoutInvalidatingFirstPass() throws Exception {
         // 既有配置缺这个字段时保留旧的2格；修改它不会冲掉低成本的首轮缓存。
         var config = ConfigService.decodeCurrent(JsonParser.parseString(

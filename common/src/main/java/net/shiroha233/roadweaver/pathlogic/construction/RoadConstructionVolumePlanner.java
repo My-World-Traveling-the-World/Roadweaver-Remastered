@@ -194,7 +194,7 @@ public final class RoadConstructionVolumePlanner {
             };
             // 世界入口冻结本轮配置，后续枚举持续读取同一份快照。
             return new Context(
-                    ConfigService.get().snapshot(),
+                    ConfigService.captureRouteSettings(),
                     (x, z) -> cachedSurfaceHeight(level, sampler, samples, x, z),
                     (x, z) -> cachedOceanFloor(level, samples, x, z),
                     (x, z) -> {
@@ -325,7 +325,7 @@ public final class RoadConstructionVolumePlanner {
             for (int i = 0; i < centers.size(); i++) profile[i] = centers.get(i).getY();
         }
         SpanMasks masks = SpanMasks.from(centers, road.spans());
-        ModConfig config = ConfigService.get();
+        ModConfig config = ConfigService.routeSettings();
         // 与 PathFeature 共用同一份按路缓存；spans 已进入 BuildFrame 的缓存键。
         // validSegments 与 centers 一一对应，保持旧调用对空站点的过滤语义。
         var frame = BuildFrame.of(RoadShardStorage.computeFingerprint(road), validSegments, road.spans(), config);

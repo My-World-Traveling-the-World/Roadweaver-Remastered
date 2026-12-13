@@ -67,7 +67,7 @@ public final class TunnelConstructionVolumes {
     /** 先虚拟本断面的开挖与封顶，再运行真实封水内核，避免把原岩中不存在的水墙算成必建。 */
     public static boolean visit(RoadData road, PlannedSection section, boolean portal, boolean junction,
             boolean halfOpen, boolean scenic, boolean drySeal, BlockLookup blocks, Predicate<BlockPos> visitor) {
-        var config = ConfigService.get().snapshot();
+        var config = ConfigService.routeSettings().snapshot();
         return visit(road, section, portal, junction, halfOpen, scenic, drySeal, blocks, visitor,
                 TunnelBuildSettings.from(config).roofOffset(), config);
     }
@@ -131,6 +131,7 @@ public final class TunnelConstructionVolumes {
                     var volume = column.above(dy);
                     if (bore.contains(volume) || outward > 0 && (bore.ordinaryStationAt(volume) >= 0
                             || blocks.optionalBlocked(plan.road(), volume))) continue;
+                    if (ScenicDomeBuilder.preserveFluid(state.block(volume))) continue;
                     state.write(volume, ScenicDomeBuilder.scenicGlassState(0));
                     if (!state.accepted) return false;
                 }

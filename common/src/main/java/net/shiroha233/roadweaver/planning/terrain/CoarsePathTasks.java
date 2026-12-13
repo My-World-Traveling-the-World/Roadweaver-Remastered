@@ -15,6 +15,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.runtime.BackgroundCpuWork;
 import net.shiroha233.roadweaver.runtime.ThreadPoolManager;
 import net.shiroha233.roadweaver.util.TaskFailures;
@@ -45,7 +46,13 @@ final class CoarsePathTasks {
         // INITIAL 只决定物理执行池；游玩阶段的两轮搜索仍共用实际工作许可。
         ExecutorService executor = ThreadPoolManager.currentTaskRole() == ThreadPoolManager.TaskRole.INITIAL
                 ? nestedWorkers : workers;
-        return BackgroundCpuWork.submit(executor, action);
+        // 首轮与共桥重搜都继承提交批次，排队期间的菜单改动留给下一批。
+        var settings = ConfigService.captureRouteSettings();
+        return BackgroundCpuWork.submit(executor, () -> {
+            try (var scope = ConfigService.useRouteSettings(settings)) {
+                return action.call();
+            }
+        });
     }
 
     static <T> T await(Future<T> future, long timeoutMs)

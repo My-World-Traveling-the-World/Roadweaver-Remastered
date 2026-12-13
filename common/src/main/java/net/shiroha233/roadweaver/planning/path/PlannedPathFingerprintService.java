@@ -17,14 +17,8 @@ import java.util.Objects;
  * 待生成路径的配置身份计算服务。
  */
 public final class PlannedPathFingerprintService {
-    // 粗规划接坡和斜向站数变更；只隔离待施工草图，不改道路或瓦片磁盘格式。
-    // 旧待施工草图没有爬升绕行预算，不能盖过新一次粗规划；已建道路格式不受影响。
-    // 困难走廊的洞内搜索按格展开，旧粗稿不会包含新增的逐格候选。
-    // 一格网格原来无法累积不足一格的升坡预算，相关待施工草图需要重新计算。
-    // 恢复旧草图时不能把查询故障造出的水段当作已规划的实际跨越。
-    // 无平面粗稿的连接也可能从三维搜索找到走廊，失效旧的待施工草图。
-    // 待施工的草稿重新比较村口和共享引道，避免沿用已知接不上坡的旧草稿。
-    private static final String DOMAIN = "roadweaver:planned_path:v23";
+    // 旧草稿可能以菜单新配置登记已按旧配置求出的路径，仅让待施工的草稿重新计算。
+    private static final String DOMAIN = "roadweaver:planned_path:v24";
 
     private PlannedPathFingerprintService() {}
 

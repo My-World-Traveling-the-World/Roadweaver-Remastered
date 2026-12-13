@@ -18,7 +18,7 @@ public record TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos
                       RoadData road, boolean portal, boolean junction, boolean scenic, boolean blocked,
                       boolean protectedGap, boolean halfOpen, String refusalReason) {
         this(interior, walls, lantern, placeLantern, road, portal, junction, scenic, blocked,
-                protectedGap, halfOpen, refusalReason, TunnelBuildSettings.from(ConfigService.get()));
+                protectedGap, halfOpen, refusalReason, TunnelBuildSettings.from(ConfigService.routeSettings()));
     }
 
     public TunnelPlan(List<BlockPos> interior, List<BlockPos> walls, BlockPos lantern, boolean placeLantern,

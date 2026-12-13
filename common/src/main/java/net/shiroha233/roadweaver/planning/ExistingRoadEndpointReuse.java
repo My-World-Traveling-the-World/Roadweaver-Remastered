@@ -44,7 +44,7 @@ public final class ExistingRoadEndpointReuse {
         }
         if (isManualEndpoint(level, original.from()) || isManualEndpoint(level, original.to())) return null;
 
-        ModConfig config = ConfigService.get();
+        ModConfig config = ConfigService.routeSettings();
         Optional<List<BlockPos>> planned = PlannedPathCache.find(
                 level,
                 original,

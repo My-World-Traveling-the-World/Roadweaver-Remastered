@@ -112,21 +112,22 @@ public final class ConfigService {
         save();
     }
 
-    /** 生成持久规划覆盖的指纹载荷，使相关配置变化能使旧覆盖失效。 */
+    /** 已在计算的草稿沿用本轮配置生成指纹，新提交的任务按最新配置查找。 */
     public static synchronized String planningFingerprintPayload() {
+        ModConfig settings = routeSettings();
         JsonObject root = new JsonObject();
-        root.add("structurePrediction", GSON.toJsonTree(INSTANCE.structurePrediction()));
-        root.add("planning", GSON.toJsonTree(INSTANCE.planning()));
+        root.add("structurePrediction", GSON.toJsonTree(settings.structurePrediction()));
+        root.add("planning", GSON.toJsonTree(settings.planning()));
         // 绕行倍率改变候选路径，挖填与海底策略改变最终剖面；两类缓存均不能复用旧身份。
-        root.add("terrainProfile", GSON.toJsonTree(INSTANCE.terrainProfile()));
+        root.add("terrainProfile", GSON.toJsonTree(settings.terrainProfile()));
         // 冲突重试的缓存键已写入实际网格步长；调这档不应使首轮缓存或开局覆盖重算。
-        JsonObject pathfinding = GSON.toJsonTree(INSTANCE.pathfindingCost()).getAsJsonObject();
+        JsonObject pathfinding = GSON.toJsonTree(settings.pathfindingCost()).getAsJsonObject();
         pathfinding.remove("localRepairGridStep");
         root.add("pathfindingCost", pathfinding);
-        root.add("roadAppearance", GSON.toJsonTree(INSTANCE.roadAppearance()));
-        root.add("bridge", GSON.toJsonTree(INSTANCE.bridge()));
-        root.add("roadsideStructure", GSON.toJsonTree(INSTANCE.roadsideStructure()));
-        root.add("roadsideVillage", GSON.toJsonTree(INSTANCE.roadsideVillage()));
+        root.add("roadAppearance", GSON.toJsonTree(settings.roadAppearance()));
+        root.add("bridge", GSON.toJsonTree(settings.bridge()));
+        root.add("roadsideStructure", GSON.toJsonTree(settings.roadsideStructure()));
+        root.add("roadsideVillage", GSON.toJsonTree(settings.roadsideVillage()));
         return GSON.toJson(root);
     }
 
@@ -142,8 +143,24 @@ public final class ConfigService {
         root.addProperty("planningAlgorithm", INSTANCE.planning().planningAlgorithm().name());
         root.addProperty("terrainSamplingMode", INSTANCE.planning().terrainSamplingMode().name());
         root.addProperty("terrainProfileMode", INSTANCE.planning().terrainProfileMode().name());
-        // 短跨和普通桥的施工方式不同。门槛变化后，新一轮预热须按新策略规划。
-        root.addProperty("shortCrossingMaxWidthBlocks", INSTANCE.planning().shortCrossingMaxWidthBlocks());
+        // 就绪文件跨会话复用，路幅、接坡或共桥条件变化后要按新走廊重新预热。
+        var appearance = INSTANCE.roadAppearance();
+        var planning = INSTANCE.planning();
+        root.addProperty("roadWidth", appearance.roadWidth());
+        root.addProperty("slopeLimitEnabled", appearance.slopeLimitEnabled());
+        root.addProperty("slopeByArcLength", appearance.slopeByArcLength());
+        root.addProperty("maxSlopeStepPerTwoSegments", appearance.maxSlopeStepPerTwoSegments());
+        root.addProperty("surfaceCutMaxBlocks", planning.surfaceCutMaxBlocks());
+        root.addProperty("surfaceFillMaxBlocks", planning.surfaceFillMaxBlocks());
+        root.addProperty("mountainOverburdenBlocks", planning.mountainOverburdenBlocks());
+        root.addProperty("dryDepressionBridgeDepth", planning.dryDepressionBridgeDepth());
+        root.addProperty("shortCrossingMaxWidthBlocks", planning.shortCrossingMaxWidthBlocks());
+        root.addProperty("culvertEnabled", appearance.culvertEnabled());
+        root.addProperty("culvertMaxStations", appearance.culvertMaxStations());
+        root.addProperty("culvertMaxWaterDepth", appearance.culvertMaxWaterDepth());
+        root.addProperty("bridgeDeckClearance", INSTANCE.bridgeDeckClearance());
+        root.addProperty("bridgeMinWaterDepth", INSTANCE.bridgeMinWaterDepth());
+        root.addProperty("bridgeShareRadius", INSTANCE.bridgeShareRadius());
         // 已完成覆盖也依赖地形策略；性能和界面配置仍不参与，避免无关调参重跑预热。
         root.add("terrainProfile", GSON.toJsonTree(INSTANCE.terrainProfile()));
         root.addProperty("pathfindingAlgorithm", INSTANCE.pathfindingCost().pathfindingAlgorithm().name());

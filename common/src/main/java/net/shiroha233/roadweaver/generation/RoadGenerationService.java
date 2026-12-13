@@ -235,7 +235,9 @@ public final class RoadGenerationService {
 
     /** 自动运行期和闲时共用完整结果，保留实际接入连接及道路。 */
     static GenerationAttempt generateRuntimeAttempt(ServerLevel level, StructureConnection conn) {
-        try (var ignored = ConnectionDeletionService.beginTask(level, conn)) {
+        // 近端挂接和原路共用本次提交的配置，避免挂接用新路宽重试旧草稿。
+        try (var ignored = ConnectionDeletionService.beginTask(level, conn);
+             var settings = ConfigService.useRouteSettings(ConfigService.captureRouteSettings())) {
             GenerationAttempt attempt = RoadTaskExecutor.generateConfiguredAttempt(level, conn, true);
             if (attempt.outcome().success() || ConnectionDeletionService.shouldAbort(level, conn)) {
                 return attempt;

@@ -5,16 +5,21 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.NoiseColumn;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.shiroha233.roadweaver.compat.StreamsReflowingCompat;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -108,6 +113,24 @@ final class PlanningBlockReadsTest {
         assertThrows(PlanningSnapshotUnavailableException.class, () -> context.blockAt().get(POSITION));
     }
 
+    @Test
+    void capturesLavaInTheRoofWhenItCrossesASectionBoundary() throws Exception {
+        var level = level();
+        level.server = allocate(FakeServer.class);
+        var chunk = level.chunks.chunk;
+        var blocks = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(),
+                PalettedContainer.Strategy.SECTION_STATES);
+        var roof = POSITION.atY(80);
+        blocks.set(roof.getX() & 15, 0, roof.getZ() & 15, Blocks.LAVA.defaultBlockState());
+        chunk.sections = new LevelChunkSection[]{new LevelChunkSection(blocks, null)};
+        // 净空十六格到 Y=79，顶板正好落入下一个区段。流体快照还须隔离后来的区块写入。
+        var surface = roof.below(17);
+        var snapshot = LoadedRoadFluids.capture(level, List.of(surface), List.of(surface.getY()), 16, true);
+        blocks.set(roof.getX() & 15, 0, roof.getZ() & 15, Blocks.AIR.defaultBlockState());
+        assertNull(snapshot.firstHazard(surface, surface.getY(), 79));
+        assertEquals(roof, snapshot.firstHazard(surface, surface.getY(), 80));
+    }
+
     private static FakeLevel level() throws Exception {
         var level = allocate(FakeLevel.class);
         level.chunks = allocate(FakeChunks.class);
@@ -122,7 +145,16 @@ final class PlanningBlockReadsTest {
         return type.cast(((sun.misc.Unsafe) field.get(null)).allocateInstance(type));
     }
 
+    private static final class FakeServer extends DedicatedServer {
+        private FakeServer() { super(null, null, null, null, null, null, null, null); }
+        @Override public boolean isSameThread() { return true; }
+    }
+
     private static final class FakeLevel extends ServerLevel {
+        FakeServer server;
+        @Override public FakeServer getServer() { return server; }
+        @Override public int getMinBuildHeight() { return -64; }
+        @Override public int getHeight() { return 384; }
         FakeChunks chunks;
         private FakeLevel() { super(null, null, null, null, null, null, null, false, 0, List.of(), false, null); }
         @Override public ServerChunkCache getChunkSource() { return chunks; }
@@ -142,6 +174,12 @@ final class PlanningBlockReadsTest {
     }
 
     private static final class FakeChunk extends LevelChunk {
+        LevelChunkSection[] sections;
+        @Override public LevelChunkSection[] getSections() { return sections; }
+        @Override public int getSectionYFromSectionIndex(int index) { return 5 + index; }
+        @Override public ChunkPos getPos() { return new ChunkPos(POSITION); }
+        @Override public int getHeight(Heightmap.Types type, int x, int z) { return 80; }
+        @Override public int getMinBuildHeight() { return -64; }
         private FakeChunk() { super(null, new ChunkPos(-1, 1)); }
         @Override public BlockState getBlockState(BlockPos position) { return Blocks.WATER.defaultBlockState(); }
     }

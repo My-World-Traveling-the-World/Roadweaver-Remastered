@@ -57,7 +57,9 @@ public final class LoadedRoadFluids {
         if (profile.isEmpty()) return new LoadedRoadFluids(Map.of(), waterClearance);
         // 隧道横断面的插值可能取附近站高，整个剖面的高程范围覆盖这些实际读列。
         int minY = Math.max(level.getMinBuildHeight(), java.util.Collections.min(profile) - 1);
-        int maxY = Math.min(level.getMaxBuildHeight() - 1, java.util.Collections.max(profile) + clearance);
+        // 洞身还会写入净空上方一格的顶板。净空达十六格时顶板可落在下一节，不能漏采该节岩浆。
+        int topOffset = portalGround ? clearance + 1 : clearance;
+        int maxY = Math.min(level.getMaxBuildHeight() - 1, java.util.Collections.max(profile) + topOffset);
         var requested = new LinkedHashMap<Long, BitSet>();
         var waterProbes = new HashMap<Long, Set<BlockPos>>();
         for (var column : roadColumns) {

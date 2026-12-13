@@ -18,7 +18,7 @@ public final class TerrainSamplingCache {
     private static final int MAX_CACHE_ENTRIES = 1 << 18;
 
     private ConcurrentHashMap<Long, Boolean> waterCache = new ConcurrentHashMap<>();
-    private ConcurrentHashMap<Integer, ConcurrentHashMap<Long, Boolean>> nearWaterCacheByDistance = new ConcurrentHashMap<>();
+    private ConcurrentHashMap<NearWaterKey, Boolean> nearWaterCache = new ConcurrentHashMap<>();
     private ConcurrentHashMap<Long, Boolean> columnWaterCache = new ConcurrentHashMap<>();
     private ConcurrentHashMap<Long, Integer> heightCache = new ConcurrentHashMap<>();
     private ConcurrentHashMap<Long, Integer> oceanFloorCache = new ConcurrentHashMap<>();
@@ -43,7 +43,7 @@ public final class TerrainSamplingCache {
     }
 
     /** 为病态长路设置缓存容量阀，防止单路线无限持有样本。 */
-    private static <V> void putBounded(ConcurrentHashMap<Long, V> map, long key, V value) {
+    private static <K, V> void putBounded(ConcurrentHashMap<K, V> map, K key, V value) {
         if (map.size() >= MAX_CACHE_ENTRIES) {
             map.clear();
         }
@@ -95,31 +95,25 @@ public final class TerrainSamplingCache {
         return h;
     }
 
+    /** 每个方向的落点取决于精确列坐标和距离。所有探测距离共用单路容量。 */
+    private record NearWaterKey(int x, int z, int distance) {}
+
     public boolean isNearWaterLike(ServerLevel level, int x, int z, int neighborDistance) {
-        int distance = Math.max(0, neighborDistance);
-        ConcurrentHashMap<Long, Boolean> nearWaterCache = nearWaterCacheByDistance.computeIfAbsent(
-                distance,
-                ignored -> new ConcurrentHashMap<>());
-        long key = hashXZ(x, z);
-        Boolean cached = nearWaterCache.get(key);
+        int d = Math.max(0, neighborDistance);
+        var key = new NearWaterKey(x, z, d);
+        var entries = nearWaterCache;
+        Boolean cached = entries.get(key);
         if (cached != null) {
             TerrainSamplingStats.recordCacheHit();
             return cached;
         }
         TerrainSamplingStats.recordCacheMiss();
-        int d = distance;
-        int[][] offsets = {
-                {d, 0}, {-d, 0}, {0, d}, {0, -d},
-                {d, d}, {d, -d}, {-d, d}, {-d, -d}
-        };
-        for (int[] off : offsets) {
-            if (isWaterLike(level, x + off[0], z + off[1])) {
-                nearWaterCache.put(key, true);
-                return true;
-            }
-        }
-        nearWaterCache.put(key, false);
-        return false;
+        boolean near = isWaterLike(level, x + d, z) || isWaterLike(level, x - d, z)
+                || isWaterLike(level, x, z + d) || isWaterLike(level, x, z - d)
+                || isWaterLike(level, x + d, z + d) || isWaterLike(level, x + d, z - d)
+                || isWaterLike(level, x - d, z + d) || isWaterLike(level, x - d, z - d);
+        putBounded(entries, key, near);
+        return near;
     }
 
     public boolean isColumnWater(ServerLevel level, int x, int z) {
@@ -141,7 +135,8 @@ public final class TerrainSamplingCache {
 
     public Holder<Biome> getBiome(ServerLevel level, int x, int z) {
         long key = hashCell(x, z);
-        Holder<Biome> cached = biomeCache.get(key);
+        var entries = biomeCache;
+        Holder<Biome> cached = entries.get(key);
         if (cached != null) {
             TerrainSamplingStats.recordCacheHit();
             return cached;
@@ -151,7 +146,7 @@ public final class TerrainSamplingCache {
         var randomState = chunkSource.getGeneratorState().randomState();
         var biomeSource = chunkSource.getGenerator().getBiomeSource();
         Holder<Biome> biome = biomeSource.getNoiseBiome(x >> 2, 16, z >> 2, randomState.sampler());
-        biomeCache.put(key, biome);
+        putBounded(entries, key, biome);
         return biome;
     }
 
@@ -166,7 +161,7 @@ public final class TerrainSamplingCache {
     public void clear() {
         generation.incrementAndGet();
         waterCache = new ConcurrentHashMap<>();
-        nearWaterCacheByDistance = new ConcurrentHashMap<>();
+        nearWaterCache = new ConcurrentHashMap<>();
         columnWaterCache = new ConcurrentHashMap<>();
         heightCache = new ConcurrentHashMap<>();
         oceanFloorCache = new ConcurrentHashMap<>();

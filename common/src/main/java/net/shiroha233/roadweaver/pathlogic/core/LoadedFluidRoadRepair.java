@@ -20,6 +20,7 @@ import net.shiroha233.roadweaver.pathlogic.construction.RoadFluidClearance;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import net.shiroha233.roadweaver.pathlogic.construction.SegmentPaver;
 import net.shiroha233.roadweaver.pathlogic.pathcalc.PathFinalizeOps;
+import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadStructureValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.FinalRoadWaterValidator;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
@@ -41,8 +42,8 @@ public final class LoadedFluidRoadRepair {
         var structureEnabled = ConfigService.routeSettings().structureAvoidanceEnabled();
         FinalRoadWaterValidator.WaterValidation validate = candidate ->
                 FinalRoadWaterValidator.validate(level, candidate, cache, streams);
-        var detour = tryRepair(road, failure, ConfigService.routeSettings().bridgeRampSegments(), validate,
-                (base, candidate) -> PathFinalizeOps.fitDetourProfile(base, candidate, level, cache), candidate -> {
+        if (!RoadFluidClearance.REFUSAL.equals(failure.reason())) return road;
+        Predicate<RoadData> accept = candidate -> {
             // 流体和挖填已通过，才刷新结构快照做最后验收。
             if (!structureEnabled) return true;
             PathFinalizeOps.refreshPlanningSnapshot(level, connection, centers(candidate));
@@ -51,9 +52,42 @@ public final class LoadedFluidRoadRepair {
             Road.LOGGER.info("【绕行与结构保护相交】 原因={} 碰撞={}", structure.reason(), structure.collision());
             PathFinalizeOps.refreshPlanningSnapshot(level, connection, centers(road));
             return false;
-        });
-        if (detour != road || !RoadFluidClearance.REFUSAL.equals(failure.reason())) return detour;
-        return retainHazardGaps(road, FinalRoadWaterValidator.loadedHazardCollisions(level, road, cache), validate);
+        };
+        var collisions = FinalRoadWaterValidator.loadedHazardCollisions(level, road, cache);
+        var bypass = tryUnderpass(road, collisions, level.getMinBuildHeight(), validate,
+                candidate -> FinalRoadWaterValidator.loadedHazardCollisions(level, candidate, cache),
+                candidate -> RoadPathCalculator.hasBuildableConstructionHeight(candidate, level, cache)
+                        && accept.test(candidate));
+        if (bypass != road) return bypass;
+        var detour = tryRepair(road, failure, ConfigService.routeSettings().bridgeRampSegments(), validate,
+                (base, candidate) -> PathFinalizeOps.fitDetourProfile(base, candidate, level, cache), accept);
+        return detour != road ? detour : retainHazardGaps(road, collisions, validate);
+    }
+
+    /** 一次收齐多站岩浆的下穿约束。下降后若露出更低一层岩浆，按新净空重采。 */
+    public static RoadData tryUnderpass(RoadData road, List<FinalRoadWaterValidator.Collision> collisions, int minY,
+            FinalRoadWaterValidator.WaterValidation validate,
+            java.util.function.Function<RoadData, List<FinalRoadWaterValidator.Collision>> rescan,
+            Predicate<RoadData> accept) {
+        RoadData current = road;
+        for (int pass = 0; pass < MAX_WINDOW_EXTENSIONS; pass++) {
+            var candidate = FluidTunnelBypass.lower(current, collisions, minY);
+            if (candidate == current || !RoadDataValidator.validateFinalRoad(candidate).valid()) return road;
+            var validation = validate.validate(candidate);
+            if (validation.safe()) {
+                var profile = RoadProfileRecovery.Profile.fromRoad(candidate);
+                if (RoadProfileRecovery.clashAtNewFootprint(road.roadSegmentList(), profile, candidate.width(),
+                        i -> !road.targetY().get(i).equals(candidate.targetY().get(i))) != null
+                        || !accept.test(candidate)) return road;
+                Road.LOGGER.info("【定稿已从有害流体下方穿过】 owners={}->{} 轮次={} 冲突数={}",
+                        road.ownerA2dKey(), road.ownerB2dKey(), pass + 1, collisions.size());
+                return candidate;
+            }
+            if (!RoadFluidClearance.REFUSAL.equals(validation.reason()) || pass + 1 == MAX_WINDOW_EXTENSIONS) break;
+            current = candidate;
+            collisions = rescan.apply(current);
+        }
+        return road;
     }
 
     static RoadData tryRepair(RoadData road, FinalRoadWaterValidator.ValidationResult failure,
