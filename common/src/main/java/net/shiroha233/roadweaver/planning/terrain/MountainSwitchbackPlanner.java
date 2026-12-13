@@ -5,6 +5,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService;
 import net.shiroha233.roadweaver.pathfinding.impl.PathfindingHelper;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
@@ -28,6 +29,8 @@ final class MountainSwitchbackPlanner {
     private static final double SUSTAINED_GRADE_TRIGGER = 0.25D;
     private static final int MIN_SUSTAINED_STEPS = 4;
     private static final double MAX_BUILDABLE_SURFACE_GRADE = 0.42D;
+    // 与坡度超出缓坡基准一整格时的代价同量级，避免盘山的下一条路腿切回上一条。
+    private static final double FOLD_COST = 7_000.0D;
     private static final double MAX_ROUTE_LENGTH_MULTIPLIER = 2.35D;
     private static final double ACCEPTED_MAX_GRADE_IMPROVEMENT = 0.08D;
     private static final double LOCAL_RISE_WINDOW_BLOCKS = 12.0D;
@@ -259,10 +262,32 @@ final class MountainSwitchbackPlanner {
                 : (terrain.isNearWater(nextX, nextZ, step) ? 160.0D + config.nearWaterCost() : 0.0D);
         double deviation = corridor.distanceFromLine(nextX, nextZ)
                 * config.deviationWeight() / Math.max(1, step);
-        double turn = headingCost(current, direction, dx, dz, step, config);
+        double turn = headingCost(current, direction, dx, dz, step, config)
+                + foldCost(current, nextX, nextZ, corridor, step);
         double gradePenalty = grade <= 0.16D ? 0.0D : Math.pow((grade - 0.16D) * 10.0D, 2.0D) * 70.0D;
         return movement + vertical * (double) config.elevationWeight() + stability
                 + water + deviation + turn + gradePenalty;
+    }
+
+    /** 邻站共享铺面属正常现象。走出一个路宽又折回旧铺面时增加代价，仍允许窄口通行。 */
+    private static double foldCost(Node current, int x, int z, Corridor corridor, int step) {
+        int width = corridor.width();
+        if (width <= step) return 0;
+        int nearby = (width + step - 1) / step;
+        // 直线坡长不足时必须折返，只对实际重叠计一次代价。其余弯道为落站取整多留一个步长。
+        int clearance = corridor.needsClimb() ? width : width + step;
+        double cost = 0;
+        var previous = current.parent();
+        for (int n = 2; previous != null && n <= nearby * 3; n++, previous = previous.parent()) {
+            if (n <= nearby) continue;
+            int dx = previous.x() - x, dz = previous.z() - z;
+            int squared = dx * dx + dz * dz;
+            if (squared >= clearance * clearance) continue;
+            if (corridor.needsClimb()) return FOLD_COST;
+            double overlap = (clearance - Math.sqrt(squared)) / step;
+            cost += FOLD_COST * overlap * overlap;
+        }
+        return cost;
     }
 
     /** 相邻两次转向的叉积异号表示换向，同号表示沿同侧弯道继续。 */
@@ -383,11 +408,13 @@ final class MountainSwitchbackPlanner {
         boolean requiresRetry() { return maxGrade >= STEEP_GRADE_TRIGGER || steepSteps >= MIN_SUSTAINED_STEPS; }
     }
     private record Corridor(int startX, int startZ, int goalX, int goalZ,
-                            double directLength, double lateralLimit, double endpointPadding) {
+                            double directLength, double lateralLimit, double endpointPadding, int width, boolean needsClimb) {
         static Corridor forRoute(BlockPos start, BlockPos goal, int step, double direct) {
             double lateral = Math.min(384.0D, Math.max(step * 18.0D, direct * 0.45D));
             double padding = Math.max(step * 6.0D, Math.min(112.0D, direct * 0.18D));
-            return new Corridor(start.getX(), start.getZ(), goal.getX(), goal.getZ(), direct, lateral, padding);
+            double run = Math.abs((double) start.getY() - goal.getY()) * GradeCap.riseStations(GradeCap.current());
+            return new Corridor(start.getX(), start.getZ(), goal.getX(), goal.getZ(), direct, lateral, padding,
+                    ConfigService.routeSettings().roadAppearance().roadWidth(), run > direct);
         }
         boolean contains(int x, int z) {
             double dx = goalX - startX, dz = goalZ - startZ;

@@ -89,13 +89,16 @@ public final class PathPostProcessor {
 
         // 样条按控制点序号均匀参数化，密化沿原折线补点以减轻疏密不均造成的切向外冲。
         // 插入点取整到方块坐标，桥岸边界不插点，由密化方法同步维护桥掩码。
-        List<RoadSegmentPlacement> produced = rasterizeCurved(rawPath, rawTargetY, width, curveMode,
-                gridStep, bridgeMask, controlPoints);
-        logShape("curved", rawPath, produced, gridStep);
+        boolean keepGrade = gridStep == 1 && dropsOffSlope(straightened, controlPoints, terrain)
+                && !hasBridge(bridgeMask);
+        var produced = keepGrade
+                ? processUnrelaxedLinear(rawPath, width, level, cache, terrain, bridgeMinWaterDepth, sampler)
+                : rasterizeCurved(rawPath, rawTargetY, width, curveMode, gridStep, bridgeMask, controlPoints);
+        if (!keepGrade) logShape("curved", rawPath, produced, gridStep);
         if (observer != null && rawPath.size() <= 1024 && produced.size() <= 2048) {
             try {
                 // 松弛本来不动桥段；影子只绕过陆地松弛，桥拉直、样条、加密、落列全走共用链。
-                var withoutRelax = controlPoints.equals(straightened) ? produced
+                var withoutRelax = keepGrade || controlPoints.equals(straightened) ? produced
                         : rasterizeCurved(rawPath, rawTargetY, width, curveMode, gridStep, bridgeMask, straightened);
                 // 观测者拿到只读快照；即便错误修改列也不能污染生产结果。
                 observer.accept(freezeProduct(produced), freezeProduct(withoutRelax));
@@ -104,6 +107,28 @@ public final class PathPostProcessor {
             }
         }
         return produced;
+    }
+
+    /** 混合路线仍需保留已拉直的桥段。 */
+    private static boolean hasBridge(boolean[] mask) {
+        for (boolean bridge : mask) if (bridge) return true;
+        return false;
+    }
+
+    /** 逐格贴坡路线被松弛拉下陡坎时，沿原折线落站，保留搜索阶段找到的接坡高度。 */
+    static boolean dropsOffSlope(List<BlockPos> original, List<BlockPos> relaxed, PathTerrainField terrain) {
+        if (terrain == null) return false;
+        for (int i = 1; i < relaxed.size() - 1; i++) {
+            var from = original.get(i);
+            var to = relaxed.get(i);
+            if (from.equals(to)) continue;
+            int x = from.getX(), z = from.getZ(), nx = to.getX(), nz = to.getZ();
+            if (!terrain.contains(x, z) || !terrain.contains(nx, nz)) continue;
+            if (terrain.step() != 1 && !(terrain.hasAccurateSample(x, z) && terrain.hasAccurateSample(nx, nz))) continue;
+            if (terrain.height(x, z) - terrain.height(nx, nz) > 2
+                    && !terrain.isColumnWater(x, z) && !terrain.isColumnWater(nx, nz)) return true;
+        }
+        return false;
     }
 
     private static List<RoadSegmentPlacement> rasterizeCurved(List<BlockPos> rawPath, int[] rawTargetY,

@@ -179,18 +179,35 @@ public final class SavedTerrainWeightReplay {
     /** 单独保留首轮和局修的复算输入，避免修复后的结果覆盖原始拒绝见证。 */
     private static Map<String, Object> replayDefault(Path csv, RealTerrain terrain, Path output,
                                          ProfileReplayMetrics.Endpoints endpoints, Input raw, int width) throws Exception {
+        // 同一粗稿按三档路宽复算。局部绕行、接坡与施工定稿都读取本档快照。
+        var settings = ConfigService.captureRouteSettings().snapshot();
+        settings.roadAppearance().setRoadWidth(width);
+        // 这个回放只提供地形和空建筑快照，局修和定稿共用相同的预测开关。
+        settings.structurePrediction().setStructureAvoidanceEnabled(false);
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            return replayWithRepairs(csv, terrain, output, endpoints, raw, width);
+        }
+    }
+
+    private static Map<String, Object> replayWithRepairs(Path csv, RealTerrain terrain, Path output,
+                                         ProfileReplayMetrics.Endpoints endpoints, Input raw, int width) throws Exception {
         var first = SavedRouteProfileReplay.run(csv, terrain, output, endpoints, width, List.of(raw)).getFirst();
         summarize(first, terrain);
-        if (!(first.get("profileConflict") instanceof ProfileConflict conflict) || conflict.repairCenter() == null) {
+        if (!(first.getOrDefault("profileConflict", first.get("recoveryConflict")) instanceof ProfileConflict conflict)
+                || conflict.repairCenter() == null) {
             return first;
         }
         var path = SharedRouteObjectiveReplay.readPath(raw.file(), 0);
         var result = first;
         for (int step : new int[]{2, 1}) {
             var window = new SavedRepairWindow(new RealTerrainField(terrain, step), conflict.repairCenter(), 100,
-                    conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT);
+                    conflict.prefersPinnedGrade(endpoints.start(), endpoints.end()));
             var splice = SavedRouteSplice.firstAvailable(path, window);
-            if (splice.isEmpty()) break;
+            // 两格网格可能跨过唯一通道。搜空时沿用原稿和同一冲突中心，逐格再搜一次。
+            if (splice.isEmpty()) {
+                if (step > 1 && conflict.allowsUnitRepair()) continue;
+                break;
+            }
             var candidate = splice.get();
             path = candidate.merged();
             Path local = Files.createDirectories(output.resolve(step == 2 ? "repair" : "unit-repair"));
@@ -199,7 +216,8 @@ public final class SavedTerrainWeightReplay {
             result = SavedRouteProfileReplay.run(csv, terrain, local, endpoints, width,
                     List.of(new Input(input, false))).getFirst();
             summarize(result, terrain);
-            if (!(result.get("profileConflict") instanceof ProfileConflict next) || !next.allowsUnitRepair()) break;
+            if (!(result.getOrDefault("profileConflict", result.get("recoveryConflict")) instanceof ProfileConflict next)
+                    || !next.allowsUnitRepair()) break;
             conflict = next;
         }
         return result;

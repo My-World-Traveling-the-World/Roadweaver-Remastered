@@ -17,10 +17,24 @@ public record ProfileConflict(Reason reason, int station, int limitingStation,
 
     /** 逐格绕行能给跨站接坡增加距离，同一站的互斥锁高无法通过绕行解决。 */
     public boolean allowsUnitRepair() {
-        if (repairCenter == null) return false;
-        if (reason == Reason.SLOPE_WINDOW) return true;
-        return reason == Reason.LOCKED_HEIGHT && station >= 0 && limitingStation >= 0
-                && station != limitingStation && requiredMinY > reachableMaxY;
+        return repairCenter != null && (reason == Reason.SLOPE_WINDOW || hasGradeDeficit());
+    }
+
+    /** 正式站序上两站间的接坡高度缺口，在确定下一轮采样中心前就能判断。 */
+    public boolean hasGradeDeficit() {
+        return (reason == Reason.LOCKED_HEIGHT || reason == Reason.SLOPE_WINDOW)
+                && station >= 0 && limitingStation >= 0 && station != limitingStation
+                && requiredMinY > reachableMaxY;
+    }
+
+    /** 路幅冲突也用坡度窗口上报。浅挖两格以内的偏差优先让逐格寻路自由选线。 */
+    public boolean prefersPinnedGrade(BlockPos start, BlockPos end) {
+        return repairCenter != null && hasGradeDeficit() && (reason == Reason.LOCKED_HEIGHT
+                || (long) requiredMinY - reachableMaxY > 2 && (sameColumn(start) || sameColumn(end)));
+    }
+
+    private boolean sameColumn(BlockPos point) {
+        return point.getX() == repairCenter.getX() && point.getZ() == repairCenter.getZ();
     }
 
     /** 原因是实际触发的判据；后续重试仍须验证整个施工产物。 */

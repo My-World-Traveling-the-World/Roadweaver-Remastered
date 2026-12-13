@@ -88,6 +88,30 @@ final class AccurateHeightSamplerCacheTest {
     }
 
     @Test
+    void chunkPrefetchCountsOnlyDistinctUncachedColumns() {
+        var backend = new CountingBackend();
+        var sampler = sampler(backend);
+        var first = new BlockPos(-15, 0, -1);
+        var second = first.east();
+        var third = second.east();
+        var cached = sampler.samplePositions(List.of(first, second));
+
+        var hot = sampler.sampleByChunk(List.of(first.above(), first, second));
+        assertEquals(0, backend.chunkCalls.get(), "已有两列精采时不应再预取整块");
+        assertEquals(cached, hot);
+        var mixed = sampler.sampleByChunk(List.of(first, second, third, third.above()));
+        assertEquals(0, backend.chunkCalls.get(), "同一列的不同高度只算一个缺口");
+        assertEquals(3, backend.columnsRequested.get(), "第二批只补一列");
+        assertEquals(3, mixed.size());
+        assertEquals(mixed, sampler.samplePositions(List.of(first, second, third)));
+
+        var dense = sampler.sampleByChunk(List.of(first, third.east(), third.east(2)));
+        assertEquals(1, backend.chunkCalls.get(), "同块两个新缺口仍应合并预取");
+        assertEquals(3, dense.size());
+        assertEquals(cached.get(AccurateHeightSample.key(-15, -1)), dense.get(AccurateHeightSample.key(-15, -1)));
+    }
+
+    @Test
     void identicalRequestHitsCacheWithoutResampling() {
         CountingBackend backend = new CountingBackend();
         AccurateHeightSampler sampler = sampler(backend);

@@ -29,7 +29,7 @@ public final class AccurateSamplingStats {
     private static final AtomicLong validationPasses = new AtomicLong(0);
     private static final AtomicLong validationFailures = new AtomicLong(0);
     /**
-     * 记录请求列、整块数及实际计算列数，整块按256列计算，供核对预取放大。
+     * 对比请求列与内存未命中后的提交列，整块按 256 列折算。
      */
     private static final AtomicLong chunkBatchRequests = new AtomicLong(0);
     private static final AtomicLong chunkBatchRequestedColumns = new AtomicLong(0);
@@ -85,11 +85,11 @@ public final class AccurateSamplingStats {
     }
 
     /**
-     * D 阶段诊断：记录一次 {@code sampleByChunk} 的放大倍数。
+     * 汇总一次 {@code sampleByChunk} 的预取规模。
      *
      * @param requestedColumns 本次请求的去重列数
-     * @param wholeChunks      走整块采样的 chunk 数
-     * @param computedColumns  后端实际要算的列数（整块 × 256 + 稀疏列）
+     * @param wholeChunks      提交整块采样的区块数
+     * @param computedColumns  内存未命中后提交的列数（整块 × 256 + 稀疏列），磁盘命中和并发复用仍可减少计算
      */
     public static void recordChunkBatch(int requestedColumns, int wholeChunks, int computedColumns) {
         chunkBatchRequests.incrementAndGet();

@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.planning;
 import net.shiroha233.roadweaver.pathlogic.structures.SnapshotOrchestrator;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -28,6 +29,35 @@ import net.shiroha233.roadweaver.util.TaskFailures;
 
 /** 精修已规划路线并收集可交付结果，失败范围与取消由入口契约区分。 */
 public final class RouteRefinementOps {
+    /** 同一批次内，粗档所有切片均无路时保留最后一份有效底稿，供逐格拼接取用。 */
+    public static final class UnitRetryDrafts {
+        private final Map<PlannedPathKey, List<BlockPos>> paths = new ConcurrentHashMap<>();
+
+        boolean retain(PlannedPathKey key, List<BlockPos> path, int step, ProfileConflict conflict) {
+            if (step <= 1 || conflict == null || !conflict.allowsUnitRepair()) return false;
+            paths.put(key, PlannedRoute.freeze(path));
+            return true;
+        }
+
+        public boolean contains(PlannedPathKey key) {
+            return paths.containsKey(key);
+        }
+
+        List<BlockPos> take(PlannedPathKey key) {
+            return paths.remove(key);
+        }
+    }
+
+    /** 只有实际搜完所有切片才有这个结果，缺少出入口、采样失败和任务异常不重试。 */
+    private static final class NoSplicePath extends IllegalStateException {
+        final ProfileConflict conflict;
+
+        NoSplicePath(ProfileConflict conflict, String message) {
+            super(message);
+            this.conflict = conflict;
+        }
+    }
+
     /** 新候补边需要和常规规划一样先认出村庄边界，进度仍留在道路补边。 */
     public static CompletableFuture<Void> prepareConnectivityCandidates(ServerLevel level, List<StructureConnection> candidates) {
         return SnapshotOrchestrator.preparePlanningSnapshotsAsync(level, candidates, null, false);
@@ -41,18 +71,24 @@ public final class RouteRefinementOps {
     public static CompletableFuture<Void> refineInitialRoutesAsync(ServerLevel level,
             List<StructureConnection> connections, int sourceStep, int step,
             Map<PlannedPathKey, ProfileConflict> profileFailures) {
+        return refineInitialRoutesAsync(level, connections, sourceStep, step, profileFailures, null);
+    }
+
+    public static CompletableFuture<Void> refineInitialRoutesAsync(ServerLevel level,
+            List<StructureConnection> connections, int sourceStep, int step,
+            Map<PlannedPathKey, ProfileConflict> profileFailures, UnitRetryDrafts drafts) {
         if (level == null || connections == null || connections.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
         ModConfig config = ConfigService.captureRouteSettings();
         try (var scope = ConfigService.useRouteSettings(config)) {
-            return scheduleRouteWindows(level, connections, sourceStep, step, profileFailures, config);
+            return scheduleRouteWindows(level, connections, sourceStep, step, profileFailures, config, drafts);
         }
     }
 
     private static CompletableFuture<Void> scheduleRouteWindows(ServerLevel level,
             List<StructureConnection> connections, int sourceStep, int step,
-            Map<PlannedPathKey, ProfileConflict> profileFailures, ModConfig config) {
+            Map<PlannedPathKey, ProfileConflict> profileFailures, ModConfig config, UnitRetryDrafts drafts) {
         // 圆窗半径独立于网格间距；精度改变只增加或减少窗内采点，不扩大精采范围。
         int padding = config.planning().localConflictRadiusBlocks();
         var mode = TerrainSamplingSessions.forLevel(level).effectiveMode();
@@ -63,14 +99,16 @@ public final class RouteRefinementOps {
         Map<StructureConnection, List<LocalSamplingWindow>> windowsByConnection = new LinkedHashMap<>();
         for (StructureConnection connection : connections) {
             if (connection == null) continue;
-            List<BlockPos> originalPath = repairSourcePath(sourceConfig, repairConfig,
+            var key = PlannedPathKey.of(connection);
+            var retained = step == 1 && drafts != null ? drafts.take(key) : null;
+            List<BlockPos> originalPath = retained != null ? retained : repairSourcePath(sourceConfig, repairConfig,
                     fingerprintConfig -> PlannedPathCache.find(level, connection, mode, fingerprintConfig));
             if (originalPath.size() < 3) {
                 RoadPlanningService.LOGGER.warn("【缺少持久化路径，跳过局部路线精修】 " + "RoadWeaver local route refinement skipped: missing persisted route path "
                                 + "connection={}->{}", connection.from(), connection.to());
                 continue;
             }
-            var failure = profileFailures.get(PlannedPathKey.of(connection));
+            var failure = profileFailures.get(key);
             List<LocalSamplingWindow> localWindows = ConflictWindowOps.conflictSamplingWindows(level, connection, padding,
                     originalPath, failure == null ? null : failure.repairCenter());
             if (localWindows.isEmpty()) {
@@ -79,7 +117,7 @@ public final class RouteRefinementOps {
                         connection.from(), connection.to());
                 // 没有局部修复窗口时交给有界候补阶段，避免把局修变成整路重复生成。
 
-                PlannedPathCache.discard(level, PlannedPathKey.of(connection));
+                PlannedPathCache.discard(level, key);
                 continue;
             }
             originalPaths.put(connection, PlannedRoute.freeze(originalPath));
@@ -97,7 +135,8 @@ public final class RouteRefinementOps {
 
         for (Map.Entry<StructureConnection, List<LocalSamplingWindow>> entry : windowsByConnection.entrySet()) {
             StructureConnection connection = entry.getKey();
-            var profileFailure = profileFailures.get(PlannedPathKey.of(connection));
+            var key = PlannedPathKey.of(connection);
+            var profileFailure = profileFailures.get(key);
             List<LocalSamplingWindow> localWindows = entry.getValue();
             java.util.concurrent.atomic.AtomicReference<List<BlockPos>> currentPath =
                     new java.util.concurrent.atomic.AtomicReference<>(originalPaths.get(connection));
@@ -124,7 +163,13 @@ public final class RouteRefinementOps {
 
             refinements.add(routeRefinement.exceptionally(failure -> {
                 TaskFailures.rethrowIfCancelledOrFatal(failure);
-                PlannedPathCache.discard(level, PlannedPathKey.of(connection));
+                if (drafts != null && TaskFailures.unwrap(failure) instanceof NoSplicePath miss
+                        && drafts.retain(key, currentPath.get(), step, miss.conflict)) {
+                    RoadPlanningService.LOGGER.info("【局部拼接无路，保留底稿逐格重试】 step={} connection={}->{}",
+                            step, connection.from(), connection.to());
+                    return null;
+                }
+                PlannedPathCache.discard(level, key);
                 RoadPlanningService.LOGGER.warn("【精确局部修复失败，拒绝扩大范围并交候补处理】 " + "RoadWeaver local exact repair failed; refusing broad fallback "
                                 + "and leaving route for candidate handling connection={}->{}",
                         connection.from(), connection.to(), failure);
@@ -168,8 +213,8 @@ public final class RouteRefinementOps {
         }
         int[] bounds = window.bounds();
         int localStep = Math.max(1, step);
-        boolean pinnedGrade = localStep == 1 && profileFailure != null && profileFailure.allowsUnitRepair()
-                && profileFailure.reason() == ProfileConflict.Reason.LOCKED_HEIGHT;
+        boolean pinnedGrade = localStep == 1 && profileFailure != null
+                && profileFailure.prefersPinnedGrade(connection.from(), connection.to());
         PathfindingCostConfig pathfinding = pinnedGrade ? config.pathfindingCost().forPinnedGradeRetry()
                 : config.pathfindingCost().withPathGridStep(localStep);
 
@@ -223,7 +268,7 @@ public final class RouteRefinementOps {
                         connection.from(), connection.to());
                 return;
             }
-            throw new IllegalStateException("local splice planner returned no usable candidate path"
+            throw new NoSplicePath(profileFailure, "local splice planner returned no usable candidate path"
                     + " center=" + window.center() + " radius=" + window.radius()
                     + " bounds=" + java.util.Arrays.toString(bounds)
                     + " connection=" + connection.from() + "->" + connection.to());

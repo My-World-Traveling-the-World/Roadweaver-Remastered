@@ -150,6 +150,24 @@ class PinnedApproachTest {
     }
 
     @Test
+    void slopeWindowCanIdentifyAPinnedEndpointBeforeTheRetryCenterIsKnown() {
+        var village = new BlockPos(2544, 198, -13104);
+        var join = new BlockPos(2543, 186, -13076);
+        var far = join.south(14);
+        var line = List.of(village, join, far);
+        var slope = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, 0, 1, 198, 189);
+        assertNotNull(ProfileSurfaceRepair.pinnedApproach(line, slope, 100));
+        assertFalse(slope.allowsUnitRepair());
+        assertTrue(slope.atRepairCenter(village.below()).prefersPinnedGrade(village, far));
+        assertFalse(slope.atRepairCenter(join).prefersPinnedGrade(village, far));
+        var shallow = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, 0, 1, 198, 196, village);
+        assertTrue(shallow.allowsUnitRepair());
+        assertFalse(shallow.prefersPinnedGrade(village, far));
+        assertNull(ProfileSurfaceRepair.pinnedApproach(line,
+                new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, 0, 1, 198, 198), 100));
+    }
+
+    @Test
     void contextContainsBothEndsOfTheActualThirdMountainWitness() {
         // 旧的低点圆窗抓不到另一端；两端取中后，同一个 96 格限窗能覆盖整个见证区间。
         var join = new BlockPos(1948, 85, -1524);

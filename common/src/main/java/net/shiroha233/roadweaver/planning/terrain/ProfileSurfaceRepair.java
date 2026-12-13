@@ -211,10 +211,9 @@ public final class ProfileSurfaceRepair {
 
     static PinnedApproach pinnedApproach(List<BlockPos> path, ProfileConflict conflict, int limit) {
         int endpoint = conflict.station(), join = conflict.limitingStation();
-        if (conflict.reason() != ProfileConflict.Reason.LOCKED_HEIGHT
+        if (!conflict.hasGradeDeficit()
                 || endpoint != 0 && endpoint != path.size() - 1
-                || join <= 0 || join >= path.size() - 1
-                || conflict.requiredMinY() <= conflict.reachableMaxY()) return null;
+                || join <= 0 || join >= path.size() - 1) return null;
         var a = path.get(endpoint);
         var b = path.get(join);
         // 围绕两端而不是低点开窗，让搜索能把真实村口锁高和完整的接坡距离一起考虑。

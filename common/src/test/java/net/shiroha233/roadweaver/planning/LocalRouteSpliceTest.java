@@ -1,6 +1,8 @@
 package net.shiroha233.roadweaver.planning;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.world.level.biome.Biome;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -9,15 +11,59 @@ import java.util.Optional;
 import java.util.stream.IntStream;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
+import net.shiroha233.roadweaver.core.model.PlannedPathKey;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.core.model.PlannedRoute.Mode;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
+import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.planning.terrain.SavedRepairWindow;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 局部拼接调用真实选窗和合并函数，外段被改写或窗口跨出去时必须报红。 */
 final class LocalRouteSpliceTest {
+    @Test
+    void exhaustedGridKeepsTheExactDraftForOneUnitRetry() {
+        var path = new PlannedRoute(List.of(point(0, 0), point(8, 0), point(16, 0)),
+                List.of(Mode.ROAD, Mode.TUNNEL, Mode.ROAD));
+        var key = PlannedPathKey.of(path.getFirst(), path.getLast());
+        var failure = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 2, 69, 65, point(8, 0));
+        var drafts = new RouteRefinementOps.UnitRetryDrafts();
+        // 两格网格只能采到偶数列，唯一通道的中心在 z=3。
+        var coarse = new SavedRepairWindow(new NarrowPass(2), failure.repairCenter(), 32, true);
+        assertTrue(SavedRouteSplice.firstAvailable(path, coarse).isEmpty());
+        assertTrue(drafts.retain(key, path, 2, failure));
+        assertTrue(drafts.contains(key));
+        var retained = drafts.take(key);
+        assertSame(path, retained, "保留原站序和桥隧模式");
+        assertFalse(drafts.contains(key));
+        var fine = new SavedRepairWindow(new NarrowPass(1), failure.repairCenter(), 32, true);
+        var repaired = SavedRouteSplice.firstAvailable(retained, fine).orElseThrow().merged();
+        assertEquals(path.getFirst(), repaired.getFirst());
+        assertEquals(path.getLast(), repaired.getLast());
+        assertTrue(repaired.contains(point(8, 3)));
+
+        assertFalse(drafts.retain(key, path, 1, failure));
+        assertFalse(drafts.retain(key, path, 2, null));
+        assertFalse(drafts.retain(key, path, 2,
+                new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 0, 69, 65, point(8, 0))));
+        assertFalse(drafts.contains(key));
+    }
+
+    private record NarrowPass(int step) implements PathTerrainField {
+        public int seaLevel() { return 63; }
+        public int height(int x, int z) { return 64; }
+        public int oceanFloor(int x, int z) { return 64; }
+        public boolean isColumnWater(int x, int z) { return false; }
+        public boolean isNearWater(int x, int z, int distance) { return false; }
+        public Holder<Biome> biome(int x, int z) { return null; }
+        public boolean contains(int x, int z) { return x < 6 || x > 10 || z == 3; }
+    }
+
     @Test
     void shortProfileFailureGetsOneBoundedRetryWithItsActualEndpoints() {
         var shortPath = List.of(point(1, 0), point(5, 0), point(12, 0), point(19, 0));

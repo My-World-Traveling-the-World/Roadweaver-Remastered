@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.tuning;
 
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.Tag;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
@@ -11,17 +12,21 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.InflaterInputStream;
 
-/** 参数依次为区域文件、输出CSV、起点X、起点Z、宽度和深度，输入存档全程只读。 */
+/** 参数依次为区域文件、输出CSV、起点X、起点Z、宽度和深度，可追加 --allow-initialize-light 读取光照初始化阶段的地形。 */
 public final class SavedTerrainExport {
     private SavedTerrainExport() {}
 
-    /** 建造范围取自完整区块的方块节，最高地表列和额外光照节都不能用作世界上界。 */
+    private record ChunkSource(int chunkX, int chunkZ, String status) {}
+
+    /** 建造范围取自存档的方块节，最高地表列和额外光照节都不能用作世界上界。 */
     record BuildRange(int minY, int maxYExclusive) {
         static final BuildRange DEFAULT = new BuildRange(-64, 320);
 
@@ -43,7 +48,10 @@ public final class SavedTerrainExport {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 6) throw new IllegalArgumentException("需要区域文件、CSV、起点X/Z及宽度/深度六个参数");
+        boolean allowInitializeLight = args.length == 7 && "--allow-initialize-light".equals(args[6]);
+        if (args.length != 6 && !allowInitializeLight) {
+            throw new IllegalArgumentException("需要区域文件、CSV、起点X/Z和宽度/深度，可追加 --allow-initialize-light");
+        }
         Path region = Path.of(args[0]), output = Path.of(args[1]);
         int minX = Integer.parseInt(args[2]), minZ = Integer.parseInt(args[3]);
         int width = Integer.parseInt(args[4]), depth = Integer.parseInt(args[5]);
@@ -54,23 +62,33 @@ public final class SavedTerrainExport {
             throw new IllegalArgumentException("导出范围必须完整落在指定区域内");
         }
         byte[] bytes = Files.readAllBytes(region);
-        Map<Long, Chunk> chunks = new HashMap<>();
+        int firstX = minX >> 4, firstZ = minZ >> 4;
+        int columns = ((minX + width - 1) >> 4) - firstX + 1;
+        int rows = ((minZ + depth - 1) >> 4) - firstZ + 1;
+        var chunks = new Chunk[rows][columns];
+        var earlyChunks = new ArrayList<ChunkSource>();
         BuildRange buildRange = null;
+        // 先核对整片来源，再打开输出文件，避免遇到未完成区块时截断旧样本。
+        for (int row = 0; row < rows; row++) {
+            for (int column = 0; column < columns; column++) {
+                int cx = firstX + column, cz = firstZ + row;
+                var root = readRoot(bytes, cx, cz);
+                var chunk = decodeForExport(root, cx, cz, allowInitializeLight);
+                if (buildRange != null && !buildRange.equals(chunk.range())) {
+                    throw new IOException("存档区块的建造高度范围不一致 " + cx + "," + cz);
+                }
+                buildRange = chunk.range();
+                chunks[row][column] = chunk;
+                String status = root.getString("Status");
+                if (!"minecraft:full".equals(status)) earlyChunks.add(new ChunkSource(cx, cz, status));
+            }
+        }
         int minHeight = Integer.MAX_VALUE, maxHeight = Integer.MIN_VALUE, waterColumns = 0;
         try (var writer = Files.newBufferedWriter(output)) {
             writer.write("x,z,surfaceY,groundY,isWater,waterDepth,biome\n");
             for (int z = minZ; z < minZ + depth; z++) {
                 for (int x = minX; x < minX + width; x++) {
-                    long key = ((long)(x >> 4) << 32) ^ ((z >> 4) & 0xffffffffL);
-                    Chunk chunk = chunks.get(key);
-                    if (chunk == null) {
-                        chunk = readChunk(bytes, x >> 4, z >> 4);
-                        if (buildRange != null && !buildRange.equals(chunk.range())) {
-                            throw new IOException("存档区块的建造高度范围不一致 " + (x >> 4) + "," + (z >> 4));
-                        }
-                        buildRange = chunk.range();
-                        chunks.put(key, chunk);
-                    }
+                    Chunk chunk = chunks[(z >> 4) - firstZ][(x >> 4) - firstX];
                     int column = (x & 15) + (z & 15) * 16;
                     int surface = chunk.height("WORLD_SURFACE", column);
                     boolean water = chunk.water(x, surface, z);
@@ -86,7 +104,8 @@ public final class SavedTerrainExport {
         }
         var source = Map.of("region", region.getFileName().toString(), "regionSha256", sha256(bytes),
                 "csvSha256", sha256(Files.readAllBytes(output)), "bounds", new int[]{minX, minZ, width, depth},
-                "chunks", chunks.size(), "waterColumns", waterColumns, "heightRange", new int[]{minHeight, maxHeight},
+                "chunks", rows * columns, "earlyChunks", earlyChunks,
+                "waterColumns", waterColumns, "heightRange", new int[]{minHeight, maxHeight},
                 "buildRange", buildRange, "model", "saved-heightmaps-with-existing-structures");
         Files.writeString(Path.of(output + ".source.json"),
                 new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(source) + "\n");
@@ -114,11 +133,35 @@ public final class SavedTerrainExport {
     }
 
     public static Chunk readChunk(byte[] region, int chunkX, int chunkZ) throws IOException {
-        var root = readRoot(region, chunkX, chunkZ);
-        if (!"minecraft:full".equals(root.getString("Status"))) {
-            throw new IOException("区块尚未完成地形生成 " + chunkX + "," + chunkZ);
+        return decodeForExport(readRoot(region, chunkX, chunkZ), chunkX, chunkZ, false);
+    }
+
+    private static Chunk decodeForExport(CompoundTag root, int chunkX, int chunkZ, boolean allowInitializeLight)
+            throws IOException {
+        String status = root.getString("Status");
+        boolean full = "minecraft:full".equals(status);
+        if (!full && !(allowInitializeLight && "minecraft:initialize_light".equals(status))) {
+            throw new IOException("区块尚未完成地形生成 " + chunkX + "," + chunkZ + " " + status);
         }
-        return decodeChunk(root);
+        if (!root.contains("xPos", Tag.TAG_INT) || !root.contains("zPos", Tag.TAG_INT)
+                || !root.contains("yPos", Tag.TAG_INT) || root.getInt("xPos") != chunkX || root.getInt("zPos") != chunkZ) {
+            throw new IOException("区块坐标缺失或与区域索引不符 " + chunkX + "," + chunkZ);
+        }
+        var chunk = decodeChunk(root);
+        if (full) return chunk;
+        // 光照初始化时仅使用存档已经写出的三张高度图，不能拿生成中间态的高度图替代。
+        int words = Math.ceilDiv(256, 64 / chunk.bits());
+        for (var type : List.of("WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_BLOCKING_NO_LEAVES")) {
+            long[] packed = chunk.heights().getLongArray(type);
+            if (packed.length != words) throw new IOException("存档高度图不完整 " + type + " " + chunkX + "," + chunkZ);
+            for (int column = 0; column < 256; column++) {
+                int y = chunk.height(type, column);
+                if (!chunk.sections().containsKey(y >> 4)) {
+                    throw new IOException("存档高度图指向缺失的方块节 " + type + " " + chunkX + "," + chunkZ);
+                }
+            }
+        }
+        return chunk;
     }
 
     static Chunk decodeChunk(CompoundTag root) {

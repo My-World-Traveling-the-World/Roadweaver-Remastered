@@ -1,6 +1,7 @@
 /* 文件职责：统一编排精确高度采样的内存缓存、持久化命中与后端补采。 */
 package net.shiroha233.roadweaver.pathfinding.sampling;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.BlockPos;
@@ -22,17 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 精确高度采样统一门面。
  */
 public final class AccurateHeightSampler {
-    // T-18:缓存容量必须能容纳"一条最长道路的最终校验足迹"(实测 1804 站 ×
-    // 宽 5 道路 ≈ 2 万列、~200 chunk),否则同一条路在 continuity 修复、水/结构
-    // 缓存须容纳同路多次最终校验的列，避免预取结果过早被逐出。
-    // 容量同时考虑相邻道路复用需求。
-    // 影响重用,不影响采样值本身,道路结果不变。
-    //
-    // C 阶段：按 shard 看容量才是真实上限。旧值 1024/16=64 chunk、
-    // 32768/16=2048 列，单条路 200+ chunk 就超过一个 shard 的容量，于是"刚预取
-    // 完整块、走到 volume walk 就被别的 shard 访问挤掉"，missingColumns 反复出现
-    // （真机 totalColumns=29333 missingColumns=6439）。容量按"一条路足迹 + 若干
-    // 条相邻路复用"放大，逐列缓存与整块缓存都留得住，跨路也能命中。
+    // 单条长路实测约占两万列、两百区块。每个分片独立淘汰，需为偏斜分布和相邻道路留出余量。
     static final int CHUNK_CACHE_CAPACITY = 8192;
     static final int COLUMN_CACHE_CAPACITY = 262_144;
     /** 区块与列缓存分片数量，分摊并发访问锁。 */
@@ -57,7 +48,8 @@ public final class AccurateHeightSampler {
         this(level, backend, AccurateSampleStore.noop());
     }
 
-    AccurateHeightSampler(ServerLevel level, AccurateHeightBackend backend, AccurateSampleStore store) {        this.level = level;
+    AccurateHeightSampler(ServerLevel level, AccurateHeightBackend backend, AccurateSampleStore store) {
+        this.level = level;
         this.seaLevel = level == null ? 63 : level.getSeaLevel();
         this.backend = Objects.requireNonNull(backend, "backend");
         this.store = store == null ? AccurateSampleStore.noop() : store;
@@ -107,23 +99,21 @@ public final class AccurateHeightSampler {
     /** 单桶独立加锁限制缓存竞争，避免在整张缓存上串行所有读者。 */
     static final class Shard<V> {
         private final Object lock = new Object();
-        private final Map<Long, V> entries;
+        private final Long2ObjectLinkedOpenHashMap<V> entries;
+        private final int capacity;
         private final Runnable ensureOpen;
 
         Shard(int capacity, Runnable ensureOpen) {
             this.ensureOpen = ensureOpen;
-            this.entries = new LinkedHashMap<>(Math.min(64, capacity), 0.75F, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<Long, V> eldest) {
-                    return size() > capacity;
-                }
-            };
+            this.capacity = capacity;
+            // 直接混合 64 位坐标，避免装箱散列将沿对角线的列集中到同一桶。
+            this.entries = new Long2ObjectLinkedOpenHashMap<>(Math.min(64, capacity));
         }
 
         V get(long key) {
             synchronized (lock) {
                 ensureOpen.run();
-                return entries.get(key);
+                return entries.getAndMoveToLast(key);
             }
         }
 
@@ -131,7 +121,8 @@ public final class AccurateHeightSampler {
             synchronized (lock) {
                 // 关闭先置标志再逐桶清空；同锁检查使迟到发布只能在清空之前或被明确拒绝。
                 ensureOpen.run();
-                entries.put(key, value);
+                entries.putAndMoveToLast(key, value);
+                if (entries.size() > capacity) entries.removeFirst();
             }
         }
 
@@ -251,35 +242,59 @@ public final class AccurateHeightSampler {
         return samplePositionsInternal(positions, progress, true, false);
     }
 
-    /**
-     * 按区块组织采样，至少两列时预取整块，其余按列查询。两种路径共用NoiseChunk定义，差别在缓存与批次组织。
-     */
+    /** 同块至少缺两列才预取整块。网格和逐列入口已发布的高度可直接复用。 */
     public Map<Long, AccurateHeightSample> sampleByChunk(Collection<BlockPos> positions) {
         if (positions == null || positions.isEmpty()) return Map.of();
         ensureOpen();
-        LinkedHashMap<Long, BlockPos> unique = SamplerStatics.uniquePositions(positions);
-        if (unique.isEmpty()) return Map.of();
-        LinkedHashMap<Long, List<BlockPos>> byChunk = new LinkedHashMap<>();
-        for (BlockPos position : unique.values()) {
+        var samples = new Long2ObjectOpenHashMap<AccurateHeightSample>(positions.size());
+        var byChunk = new Long2ObjectLinkedOpenHashMap<List<BlockPos>>();
+        for (BlockPos position : positions) {
+            if (position == null) continue;
+            long key = AccurateHeightSample.key(position.getX(), position.getZ());
+            if (samples.containsKey(key)) continue;
+            // 空值仅占位去重，同一列在不同高度多次经过也只统计一个缺口。
+            var cached = columnShard(key).get(key);
+            samples.put(key, cached);
+            if (cached != null) {
+                AccurateSamplingStats.recordColumnCacheHit();
+                continue;
+            }
             long chunkKey = ChunkPos.asLong(position.getX() >> 4, position.getZ() >> 4);
             byChunk.computeIfAbsent(chunkKey, ignored -> new ArrayList<>()).add(position);
         }
+        if (samples.isEmpty()) return Map.of();
         LinkedHashSet<Long> wholeChunks = new LinkedHashSet<>();
         List<BlockPos> sparse = new ArrayList<>();
-        for (Map.Entry<Long, List<BlockPos>> entry : byChunk.entrySet()) {
-            if (entry.getValue().size() >= 2) wholeChunks.add(entry.getKey());
-            else sparse.addAll(entry.getValue());
+        for (var entry : byChunk.long2ObjectEntrySet()) {
+            long chunkKey = entry.getLongKey();
+            var cached = getCached(chunkKey);
+            if (cached != null) {
+                AccurateSamplingStats.recordCacheHit();
+                copyChunkColumns(samples, cached, entry.getValue());
+            } else if (entry.getValue().size() >= 2) {
+                wholeChunks.add(chunkKey);
+            } else {
+                sparse.add(entry.getValue().getFirst());
+            }
         }
-        var chunks = wholeChunks.isEmpty() ? Map.<Long, AccurateHeightChunk>of() : sampleChunks(wholeChunks);
-        var columns = sparse.isEmpty() ? Map.<Long, AccurateHeightSample>of()
-                : samplePositionsInternal(sparse, AccurateSamplingProgress.NONE, true, false);
-        if (!wholeChunks.isEmpty() || !sparse.isEmpty()) {
-            // 放大诊断：请求列 → 实际计算列（整块 256 列/块 + 稀疏列）。
-            // 与最终校验需求比较，衡量整块预取的有效复用。
-            AccurateSamplingStats.recordChunkBatch(unique.size(), wholeChunks.size(),
-                    wholeChunks.size() * AccurateHeightChunk.COLUMN_COUNT + sparse.size());
+        if (!wholeChunks.isEmpty()) {
+            var chunks = sampleChunks(wholeChunks);
+            for (long key : wholeChunks) {
+                copyChunkColumns(samples, chunks.get(key), byChunk.get(key));
+            }
         }
-        return retainPrefetchedSamples(Map.of(), new ArrayList<>(unique.values()), chunks, columns);
+        if (!sparse.isEmpty()) samples.putAll(samplePositions(sparse));
+        AccurateSamplingStats.recordChunkBatch(samples.size(), wholeChunks.size(),
+                wholeChunks.size() * AccurateHeightChunk.COLUMN_COUNT + sparse.size());
+        return samples;
+    }
+
+    private static void copyChunkColumns(Long2ObjectOpenHashMap<AccurateHeightSample> samples,
+                                         AccurateHeightChunk chunk, List<BlockPos> positions) {
+        for (var position : positions) {
+            int x = position.getX(), z = position.getZ();
+            samples.put(AccurateHeightSample.key(x, z), SamplerStatics.sampleFromChunk(chunk, x, z));
+        }
     }
 
     /** 只读查询仅复用内存或磁盘已有样本，不触发世界生成。 */

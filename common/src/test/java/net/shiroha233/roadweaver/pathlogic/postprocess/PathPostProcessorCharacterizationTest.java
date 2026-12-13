@@ -3,12 +3,15 @@ package net.shiroha233.roadweaver.pathlogic.postprocess;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.CurveMode;
 import net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.Vec2d;
+import net.shiroha233.roadweaver.tuning.RealTerrain;
+import net.shiroha233.roadweaver.tuning.RealTerrainField;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -35,6 +38,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </ul>
  */
 class PathPostProcessorCharacterizationTest {
+    @Test
+    void relaxationChecksTheActualDryColumnBeforeLeavingTheRidge(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws java.io.IOException {
+        var csv = directory.resolve("ridge.csv");
+        java.nio.file.Files.writeString(csv, """
+                x,z,surfaceY,groundY,isWater,waterDepth,biome
+                0,0,191,191,false,0,minecraft:meadow
+                1,0,189,189,false,0,minecraft:meadow
+                2,0,183,183,false,0,minecraft:meadow
+                3,0,63,59,true,4,minecraft:river
+                """);
+        var terrain = RealTerrain.load(csv.toString());
+        var exact = new RealTerrainField(terrain, 1);
+        var a = new BlockPos(0, 191, 0);
+        var b = a.east(3);
+        var raw = List.of(a.north(), a, b.south());
+        var dropped = List.of(a.north(), a.east(2), b.south());
+        assertTrue(PathPostProcessor.dropsOffSlope(raw, dropped, exact));
+        assertFalse(PathPostProcessor.dropsOffSlope(raw, dropped, new RealTerrainField(terrain, 2)));
+        assertFalse(PathPostProcessor.dropsOffSlope(raw, List.of(a.north(), a.east(), b.south()), exact));
+        assertFalse(PathPostProcessor.dropsOffSlope(raw, List.of(a.north(), b, b.south()), exact));
+    }
+
 
     // ── 构造工具 ────────────────────────────────────────────────
 

@@ -104,15 +104,31 @@ final class AccurateColumnBatchTest {
     @Test
     void partialGridUsesMemoryAndStoreThenSamplesOnlyRemainingColumns() {
         Harness h = new Harness();
+        AtomicInteger loads = new AtomicInteger();
+        h.store.onLoad = loads::incrementAndGet;
         AccurateHeightGridRequest request = new AccurateHeightGridRequest(-1, -1, 3, 1, 1);
         List<BlockPos> points = positions(request);
         h.values.put(key(points.get(0)), sample(points.get(0)));
         h.store.samples.put(key(points.get(1)), sample(points.get(1)));
         assertGrid(h.grid(request));
+        assertEquals(1, loads.get(), "本批读盘命中的列不能触发剩余列的重复读盘");
         assertEquals(List.of(points.get(2)), h.backend.lastColumns);
         assertEquals(1, h.backend.columnCalls.get());
         assertEquals(0, h.backend.gridCalls.get());
         assertEquals(List.of(key(points.get(2))), h.store.lastSaved);
+    }
+
+    @Test
+    void partialColumnReadRechecksWhenAnotherRequestPublishesDuringLookup() {
+        Harness h = new Harness();
+        var points = positions(new AccurateHeightGridRequest(0, 0, 2, 1, 1));
+        h.store.samples.put(key(points.getFirst()), sample(points.getFirst()));
+        h.store.onLoad = () -> {
+            h.store.onLoad = () -> {};
+            h.columns(List.of(points.getLast()));
+        };
+        assertSamples(points, h.columns(points));
+        assertEquals(1, h.backend.columnCalls.get(), "本批读盘发布不能遮住其他批次对缺列的发布");
     }
 
     @Test

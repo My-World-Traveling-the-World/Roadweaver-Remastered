@@ -60,6 +60,23 @@ class InitialRouteWavesTest {
     }
 
     @Test
+    void missingGenerationResultRequiresAConfirmedSpliceMissForRetry() {
+        var routes = routes();
+        var first = conflict(70).atRepairCenter(CONNECTION.from().east(10));
+        routes.profileFailures.put(KEY, first);
+        var waves = new InitialRouteWaves(null, routes);
+        assertNull(waves.unitRetryConflict(KEY, null, false), "普通缺失结果不能触发补搜");
+        assertSame(first, waves.unitRetryConflict(KEY, null, true));
+        var latest = conflict(80).atRepairCenter(CONNECTION.from().east(60));
+        var failed = new GenResult(KEY, CONNECTION, RoadGenerationService.InitialTaskResult.FAILED, null, latest);
+        assertSame(latest, waves.unitRetryConflict(KEY, failed, false));
+        assertNull(waves.unitRetryConflict(KEY, completed(road(0)), false));
+        routes.protectedGapFallbacks.put(KEY, completed(road(2)));
+        assertNull(waves.unitRetryConflict(KEY, null, true));
+        assertNull(waves.unitRetryConflict(KEY, failed, false));
+    }
+
+    @Test
     void terminalLocalFailureKeepsTheFirstMeasuredProfileConflict() {
         var routes = routes();
         var first = conflict(70);

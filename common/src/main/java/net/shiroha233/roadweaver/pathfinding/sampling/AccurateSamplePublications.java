@@ -23,12 +23,18 @@ final class AccurateSamplePublications {
 
     /** 完整发布缓存后、唤醒等待者之前记录，避免旧快照在认领已释放后直接重算。 */
     void publishedTiles(Collection<Long> tileKeys) {
-        if (tileKeys.isEmpty()) return;
+        publishedTiles(tileKeys, 0L);
+    }
+
+    /** 读盘只命中部分列时，仅跳过本批自身的发布。若有其他批次插入，保留原观察点供认领后复查。 */
+    long publishedTiles(Collection<Long> tileKeys, long observedVersion) {
+        if (tileKeys.isEmpty()) return observedVersion;
         long version = sequence.incrementAndGet();
         for (long key : tileKeys) {
             // 多批发布可以交错；旧批次晚写不能把新版本覆盖回去。
             latest.accumulateAndGet(stripe(key), version, Math::max);
         }
+        return version == observedVersion + 1 ? version : observedVersion;
     }
 
     private static int stripe(long key) {

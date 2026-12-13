@@ -158,12 +158,14 @@ public final class SavedRouteProfileReplay {
         report.put("profileMode", System.getProperty("roadweaver.profileSolver", "LEGACY"));
         report.put("gradeCap", GradeCap.label(GradeCap.current()));
         report.put("postprocessSource", PathFinalizeOps.class.getProtectionDomain().getCodeSource().getLocation().toString());
-        report.put("config", ConfigService.get().snapshot());
+        var settings = ConfigService.captureRouteSettings().snapshot();
+        settings.roadAppearance().setRoadWidth(width);
+        report.put("config", settings);
         var stages = new ArrayList<Map<String, Object>>();
         report.put("stages", stages);
         var original = SharedRouteObjectiveReplay.readPath(input, 0);
         var raw = endpoints == null ? original : bindEndpoints(original, endpoints);
-        var config = RoadGenerationConfig.from(ConfigService.get()).snapshot();
+        var config = RoadGenerationConfig.from(settings).snapshot();
         var field = new RealTerrainField(access.terrain, 1);
         report.put("replayWidth", width);
         report.put("rawQuality", RouteQualityMetrics.of(original, access.terrain));

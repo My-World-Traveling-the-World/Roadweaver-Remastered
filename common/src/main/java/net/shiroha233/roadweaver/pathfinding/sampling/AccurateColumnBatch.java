@@ -2,7 +2,10 @@
 package net.shiroha233.roadweaver.pathfinding.sampling;
 
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import net.minecraft.core.BlockPos;
 
 import java.util.ArrayList;
@@ -113,7 +116,6 @@ final class AccurateColumnBatch {
         int[] oceanFloor = null;
         int[] motionBlocking = null;
         IntArrayList missingIndexes = new IntArrayList(sampleCount);
-        int resolvedCount = 0;
 
         for (int index = 0; index < sampleCount; index++) {
             int blockX = request.blockX(index);
@@ -128,7 +130,6 @@ final class AccurateColumnBatch {
                 }
                 AccurateSamplingStats.recordColumnCacheHit();
                 fillGridColumn(worldSurface, oceanFloor, motionBlocking, index, cached);
-                resolvedCount++;
                 continue;
             }
             AccurateSamplingStats.recordColumnCacheMiss();
@@ -147,7 +148,7 @@ final class AccurateColumnBatch {
         Map<Long, AccurateHeightSample> stored = store.loadSamples(missingKeys);
         // 关闭可能发生在读盘期间，不能再发布这份迟到快照。
         cache.ensureOpen();
-        if (stored.isEmpty() && resolvedCount == 0 && missingIndexes.size() == sampleCount) {
+        if (stored.isEmpty() && missingIndexes.size() == sampleCount) {
             return sampleWholeGridWithTileLease(request, sink, acceleratedOnly, observedVersion);
         }
 
@@ -157,32 +158,29 @@ final class AccurateColumnBatch {
             motionBlocking = new int[sampleCount];
         }
 
-        LinkedHashSet<Long> loadedTiles = new LinkedHashSet<>();
+        var loadedTiles = new LongLinkedOpenHashSet();
         IntArrayList unresolvedIndexes = new IntArrayList(missingIndexes.size());
+        var unresolved = new Long2ObjectLinkedOpenHashMap<BlockPos>();
         for (int offset = 0; offset < missingIndexes.size(); offset++) {
             int index = missingIndexes.getInt(offset);
-            long key = AccurateHeightSample.key(request.blockX(index), request.blockZ(index));
+            long key = missingKeys.getLong(offset);
             AccurateHeightSample sample = stored.get(key);
             if (sample != null) {
                 cache.put(key, sample);
                 loadedTiles.add(SamplerStatics.tileKey(request.blockX(index), request.blockZ(index)));
                 fillGridColumn(worldSurface, oceanFloor, motionBlocking, index, sample);
-                resolvedCount++;
                 continue;
             }
             unresolvedIndexes.add(index);
+            unresolved.put(key, new BlockPos(request.blockX(index), 0, request.blockZ(index)));
         }
 
         // 部分命中的已读列也要通知其他批次，不能等本批补采完成才记录。
-        publications.publishedTiles(loadedTiles);
-        if (!unresolvedIndexes.isEmpty()) {
-            ArrayList<BlockPos> unresolvedPositions = new ArrayList<>(unresolvedIndexes.size());
-            for (int offset = 0; offset < unresolvedIndexes.size(); offset++) {
-                int index = unresolvedIndexes.getInt(offset);
-                unresolvedPositions.add(new BlockPos(request.blockX(index), 0, request.blockZ(index)));
-            }
-            Map<Long, AccurateHeightSample> sampled = samplePositionsInternal(
-                    unresolvedPositions, sink, false, acceleratedOnly);
+        observedVersion = publications.publishedTiles(loadedTiles, observedVersion);
+        if (!unresolved.isEmpty()) {
+            // 网格已经查过内存和磁盘；沿用首次观察点，只有并发发布或等待后才需重查。
+            var sampled = new Long2ObjectOpenHashMap<AccurateHeightSample>(unresolved.size());
+            resolveMisses(unresolved, sampled, observedVersion, sink, acceleratedOnly);
             for (int offset = 0; offset < unresolvedIndexes.size(); offset++) {
                 int index = unresolvedIndexes.getInt(offset);
                 long key = AccurateHeightSample.key(request.blockX(index), request.blockZ(index));
@@ -199,32 +197,28 @@ final class AccurateColumnBatch {
     }
 
     Map<Long, AccurateHeightSample> samplePositionsInternal(Collection<BlockPos> positions,
-                                                                    AccurateSamplingProgress progress,
-                                                                    boolean recordStats,
-                                                                    boolean acceleratedOnly) {
+                                                             AccurateSamplingProgress progress,
+                                                             boolean recordStats,
+                                                             boolean acceleratedOnly) {
         if (positions == null || positions.isEmpty()) {
             return Map.of();
         }
         cache.ensureOpen();
         long observedVersion = publications.version();
 
-        LinkedHashMap<Long, BlockPos> unique = SamplerStatics.uniquePositions(positions);
-        if (unique.isEmpty()) {
-            return Map.of();
-        }
-
-        var result = LinkedHashMap.<Long, AccurateHeightSample>newLinkedHashMap(unique.size());
-        LinkedHashMap<Long, BlockPos> unresolved = new LinkedHashMap<>(unique.size());
-
-        for (Map.Entry<Long, BlockPos> entry : unique.entrySet()) {
-            Long key = entry.getKey();
-            BlockPos position = entry.getValue();
+        // 缺列先占位，补齐时沿用首次出现的顺序，省去独立的去重表和最终重排。
+        var result = new Long2ObjectLinkedOpenHashMap<AccurateHeightSample>(positions.size());
+        var unresolved = new Long2ObjectLinkedOpenHashMap<BlockPos>();
+        for (BlockPos position : positions) {
+            if (position == null) continue;
+            long key = AccurateHeightSample.key(position.getX(), position.getZ());
+            if (result.containsKey(key)) continue;
             AccurateHeightSample cached = cache.get(key, position.getX(), position.getZ());
+            result.put(key, cached);
             if (cached != null) {
                 if (recordStats) {
                     AccurateSamplingStats.recordColumnCacheHit();
                 }
-                result.put(key, cached);
                 continue;
             }
             if (recordStats) {
@@ -233,23 +227,33 @@ final class AccurateColumnBatch {
             unresolved.put(key, position);
         }
 
-        // 全命中时插入顺序就是去重后的请求顺序，只有补采后才需要重新排序。
-        if (unresolved.isEmpty()) return Collections.unmodifiableMap(result);
-        resolveStoredColumns(unresolved, result);
+        if (result.isEmpty()) return Map.of();
+        observedVersion = resolveStoredColumns(unresolved, result, observedVersion);
+        resolveMisses(unresolved, result, observedVersion, progress, acceleratedOnly);
+        return Collections.unmodifiableMap(result);
+    }
+
+    private void resolveMisses(Map<Long, BlockPos> unresolved, Map<Long, AccurateHeightSample> result,
+                               long observedVersion, AccurateSamplingProgress progress, boolean acceleratedOnly) {
         while (!unresolved.isEmpty()) {
-            LinkedHashMap<Long, LinkedHashMap<Long, BlockPos>> byTile = SamplerStatics.groupColumnsByTile(unresolved);
+            var byTile = SamplerStatics.groupColumnsByTile(unresolved);
             try (AccurateTileClaims.Lease lease = claims.claim(byTile.keySet(), acceleratedOnly)) {
                 if (lease.isOwner()) {
                     try {
                         // 只重查本次认领涉及的发布槽，冷批次不会无条件二次扫描全部列。
                         if (publications.changedSince(lease.keys(), observedVersion)) {
                             resolveCachedColumns(unresolved, result);
-                            resolveStoredColumns(unresolved, result);
+                            resolveStoredColumns(unresolved, result, observedVersion);
                             byTile = SamplerStatics.groupColumnsByTile(unresolved);
                         }
-                        completeOwnedColumnTiles(lease, byTile, unresolved, result, progress, acceleratedOnly);
+                        // 瓦片整批认领，重查后只会减少缺列。全命中时直接唤醒等待者。
+                        if (!unresolved.isEmpty()) {
+                            sampleOwnedColumns(byTile, unresolved.size(), result, progress, acceleratedOnly);
+                        }
+                        lease.succeed();
+                        return;
                     } catch (Throwable failure) {
-                        // 新增重查也在持有认领期间；异常必须通知等待者，不能只移除未完成 Future。
+                        // 认领期间的重查、补采和保存异常都须通知等待者。
                         lease.fail(failure);
                         throw failure;
                     }
@@ -260,67 +264,49 @@ final class AccurateColumnBatch {
             // 下一轮的观察点仍须早于缓存和磁盘重查，否则会漏掉重查期间的新发布。
             observedVersion = publications.version();
             resolveCachedColumns(unresolved, result);
-            resolveStoredColumns(unresolved, result);
+            observedVersion = resolveStoredColumns(unresolved, result, observedVersion);
         }
-        return SamplerStatics.orderedSamples(unique.keySet(), result);
     }
 
-    void completeOwnedColumnTiles(
-            AccurateTileClaims.Lease lease,
+    private void sampleOwnedColumns(
             Map<Long, LinkedHashMap<Long, BlockPos>> positionsByTile,
-            Map<Long, BlockPos> unresolved,
+            int columnCount,
             Map<Long, AccurateHeightSample> result,
             AccurateSamplingProgress progress,
             boolean acceleratedOnly) {
-        try {
-            LinkedHashMap<Long, BlockPos> requestedByKey = new LinkedHashMap<>();
-            for (long tileKey : lease.keys()) {
-                Map<Long, BlockPos> remaining = positionsByTile.get(tileKey);
-                if (remaining != null) requestedByKey.putAll(remaining);
+        var requested = new ArrayList<BlockPos>(columnCount);
+        for (var columns : positionsByTile.values()) requested.addAll(columns.values());
+        AccurateSamplingProgress sink = progress == null ? AccurateSamplingProgress.NONE : progress;
+        Map<Long, AccurateHeightSample> sampled = acceleratedOnly
+                ? backend.sampleAcceleratedPositions(requested, sink)
+                : backend.samplePositions(requested, sink);
+        var verified = new Long2ObjectLinkedOpenHashMap<AccurateHeightSample>(columnCount);
+        for (BlockPos position : requested) {
+            long key = AccurateHeightSample.key(position.getX(), position.getZ());
+            AccurateHeightSample sample = sampled.get(key);
+            if (sample == null) {
+                throw new IllegalStateException("Missing accurate height column " + position.getX() + "," + position.getZ());
             }
-            if (requestedByKey.isEmpty()) {
-                // 相关发布已经解决全部列，只结案认领，不调用空后端或虚增发布版本。
-                lease.succeed();
-                return;
-            }
-            AccurateSamplingProgress sink = progress == null ? AccurateSamplingProgress.NONE : progress;
-            Map<Long, AccurateHeightSample> sampled = acceleratedOnly
-                    ? backend.sampleAcceleratedPositions(requestedByKey.values(), sink)
-                    : backend.samplePositions(requestedByKey.values(), sink);
-            LinkedHashMap<Long, AccurateHeightSample> verified = new LinkedHashMap<>(requestedByKey.size());
-            for (Map.Entry<Long, BlockPos> entry : requestedByKey.entrySet()) {
-                long key = entry.getKey();
-                AccurateHeightSample sample = sampled.get(key);
-                if (sample == null) {
-                    BlockPos position = entry.getValue();
-                    throw new IllegalStateException("Missing accurate height column " + position.getX() + "," + position.getZ());
-                }
-                verified.put(key, sample);
-            }
-            cache.ensureOpen();
-            store.saveSamples(verified);
-            // 保存可能与关闭交错；持久化已进入也不能在关闭后重新发布内存样本。
-            cache.ensureOpen();
-            for (Map.Entry<Long, AccurateHeightSample> entry : verified.entrySet()) {
-                long key = entry.getKey();
-                AccurateHeightSample sample = entry.getValue();
-                cache.put(key, sample);
-                result.put(key, sample);
-                unresolved.remove(key);
-            }
-            publications.publishedTiles(positionsByTile.keySet());
-            lease.succeed();
-        } catch (Throwable failure) {
-            lease.fail(failure);
-            throw failure;
+            verified.put(key, sample);
         }
+        cache.ensureOpen();
+        store.saveSamples(verified);
+        // 保存可能与关闭交错；持久化已进入也不能在关闭后重新发布内存样本。
+        cache.ensureOpen();
+        for (var entry : verified.long2ObjectEntrySet()) {
+            long key = entry.getLongKey();
+            AccurateHeightSample sample = entry.getValue();
+            cache.put(key, sample);
+            result.put(key, sample);
+        }
+        publications.publishedTiles(positionsByTile.keySet());
     }
 
     /** 整网格与逐列请求共用瓦片认领，避免两类请求无约束地重复计算。 */
     AccurateHeightGrid sampleWholeGridWithTileLease(AccurateHeightGridRequest request,
                                                             AccurateSamplingProgress progress,
                                                             boolean acceleratedOnly, long observedVersion) {
-        LinkedHashSet<Long> tileKeys = new LinkedHashSet<>();
+        var tileKeys = new LongLinkedOpenHashSet();
         for (int index = 0; index < request.sampleCount(); index++) {
             tileKeys.add(SamplerStatics.tileKey(request.blockX(index), request.blockZ(index)));
         }
@@ -358,7 +344,7 @@ final class AccurateColumnBatch {
         }
     }
 
-    void resolveCachedColumns(LinkedHashMap<Long, BlockPos> unresolved,
+    void resolveCachedColumns(Map<Long, BlockPos> unresolved,
                                       Map<Long, AccurateHeightSample> result) {
         Iterator<Map.Entry<Long, BlockPos>> iterator = unresolved.entrySet().iterator();
         while (iterator.hasNext()) {
@@ -371,15 +357,15 @@ final class AccurateColumnBatch {
         }
     }
 
-    void resolveStoredColumns(LinkedHashMap<Long, BlockPos> unresolved,
-                                      Map<Long, AccurateHeightSample> result) {
+    private long resolveStoredColumns(Map<Long, BlockPos> unresolved, Map<Long, AccurateHeightSample> result,
+                                      long observedVersion) {
         if (unresolved.isEmpty()) {
-            return;
+            return observedVersion;
         }
         Map<Long, AccurateHeightSample> stored = store.loadSamples(unresolved.keySet());
         cache.ensureOpen();
         if (stored.isEmpty()) {
-            return;
+            return observedVersion;
         }
         LinkedHashSet<Long> loadedTiles = new LinkedHashSet<>();
         Iterator<Map.Entry<Long, BlockPos>> iterator = unresolved.entrySet().iterator();
@@ -395,7 +381,7 @@ final class AccurateColumnBatch {
             iterator.remove();
         }
         // 与后端计算发布共用版本口径，避免只读盘命中后外层仍重复计算整网格。
-        publications.publishedTiles(loadedTiles);
+        return publications.publishedTiles(loadedTiles, observedVersion);
     }
 
     void fillGridColumn(int[] worldSurface,
