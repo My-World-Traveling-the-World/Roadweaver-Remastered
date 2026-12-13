@@ -17,8 +17,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-// 仍留在其它同包类里的常量、类型与工具。
-
 /** 按实际可通行的主路铺面裁切次路重复头尾，同步保留目标高程与跨度端点。 */
 public final class JunctionTrimOps {
     public static RoadData tryConnect(RoadData primary,
@@ -38,9 +36,7 @@ public final class JunctionTrimOps {
                 primary, primarySpecial, secondary, secondarySpecial, snapTarget, runs);
         List<ConnectionOption> options = new ArrayList<>();
 
-        // 0.8.409 禁麻花：两条路方向近平行（危险区）且无法合并成共享走廊时，
-        // 本连接会织成并排重叠的麻花。禁麻花开且检测到麻花时，整段连接跳过，
-        // 两条路保持独立（宁可两条路不连，也不织麻花）。丁字/十字（正交）不受影响。
+        // 配置禁止并排缠绕时，跳过无法形成共用走廊的并行接驳。
         if (!ConfigService.get().pathfindingCost().braidAllowParallelOverlap()
                 && NetworkReuseMerger.detectsBraid(primary, secondary, snapTarget, runs)) {
             RoadSnapService.LOGGER.info("【已抑制主次道路并行缠绕】 " + "RoadWeaver braid suppressed primary={} secondary={}",
@@ -120,44 +116,30 @@ public final class JunctionTrimOps {
         Map<Long, Set<Integer>> primaryStations = physicalHeights(primary);
         if (primaryStations.isEmpty()) return null;
 
-        Set<Long> spanEndpoints = new HashSet<>();
+        var indices = RoadSnapService.roadIndex(candidate).stations;
+        int n = secSegs.size();
+        int firstEndpoint = n;
         for (RoadSpan span : candidate.spans()) {
-            if (span == null) continue;
-            if (span.start() != null) spanEndpoints.add(RoadSnapService.xzKey(span.start()));
-            if (span.end() != null) spanEndpoints.add(RoadSnapService.xzKey(span.end()));
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
+            if (start == null || end == null) return null;
+            firstEndpoint = Math.min(firstEndpoint, Math.min(start, end));
         }
 
-        int n = secSegs.size();
         int head = 0;
-        while (head < n) {
+        while (head < firstEndpoint) {
             RoadSegmentPlacement station = secSegs.get(head);
             if (station == null || station.middlePos() == null) break;
             BlockPos pos = station.middlePos();
-            if (spanEndpoints.contains(RoadSnapService.xzKey(pos))) break;
             if (!touchesPrimary(primaryStations, pos, candidate.targetY().get(head), HEAD_TRIM_TOLERANCE)) break;
             head++;
         }
-        // 至少 2 站才算"一段重复的头"；裁完还要留够长度。
-        if (head < 2 || n - head < 5) return null;
         // 保留最后一个贴主路的站作为接点，不能从已经离开主路的站开始裁后路线。
         head--;
+        if (head < 1 || n - head < 5) return null;
 
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int i = 0; i < n; i++) {
-            RoadSegmentPlacement station = secSegs.get(i);
-            if (station != null && station.middlePos() != null) {
-                indices.putIfAbsent(RoadSnapService.xzKey(station.middlePos()), i);
-            }
-        }
-        List<RoadSpan> retainedSpans = new ArrayList<>();
-        for (RoadSpan span : candidate.spans()) {
-            if (span == null) continue;
-            Integer start = span.start() == null ? null : indices.get(RoadSnapService.xzKey(span.start()));
-            Integer end = span.end() == null ? null : indices.get(RoadSnapService.xzKey(span.end()));
-            if (start == null || end == null) continue;
-            if (Math.min(start, end) < head) continue;
-            retainedSpans.add(span);
-        }
+        // 已在最早的跨度端点之前停止，全部跨度仍在保留区间内。
+        List<RoadSpan> retainedSpans = new ArrayList<>(candidate.spans());
         List<RoadSegmentPlacement> retainedSegments = new ArrayList<>(secSegs.subList(head, n));
         List<Integer> retainedTargetY = new ArrayList<>(candidate.targetY().subList(head, n));
         retainedSpans.add(new RoadSpan(retainedSegments.getFirst().middlePos(),
@@ -234,7 +216,18 @@ public final class JunctionTrimOps {
         }
         // 末端没有主路重叠或只剩一个接点时，无须裁切。
 
-        if (junction >= n - 1 || n - junction < 2) return null;
+        if (junction >= n - 1) return null;
+        // 保留已被其他道路使用的锚点和完整借道区间，锚点之后仍可裁去重复铺面。
+        var indices = RoadSnapService.roadIndex(candidate).stations;
+        for (RoadSpan span : candidate.spans()) {
+            if (span.type() != SpanType.NETWORK_REUSE && span.type() != SpanType.JUNCTION_ANCHOR
+                    && span.type() != SpanType.TUNNEL_JUNCTION) continue;
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
+            if (start == null || end == null) return null;
+            junction = Math.max(junction, Math.max(start, end));
+            if (junction == n - 1) return null;
+        }
         if (junction + 1 < 5) {
             RoadSnapService.LOGGER.warn("【裁切后站数不足，保留次路尾段】 " + "RoadWeaver kept secondary tail: trimming would leave too few segments "
                             + "primary={} secondary={} junction={} segments={}",
@@ -242,37 +235,11 @@ public final class JunctionTrimOps {
                     RoadShardStorage.computeFingerprint(candidate), junction, n);
             return null;
         }
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int i = 0; i < n; i++) {
-            RoadSegmentPlacement station = secSegs.get(i);
-            if (station != null && station.middlePos() != null) {
-                indices.putIfAbsent(RoadSnapService.xzKey(station.middlePos()), i);
-            }
-        }
-        List<RoadSpan> retainedSpans = new ArrayList<>();
-        for (RoadSpan span : candidate.spans()) {
-            if (span == null) continue;
-            Integer start = span.start() == null ? null : indices.get(RoadSnapService.xzKey(span.start()));
-            Integer end = span.end() == null ? null : indices.get(RoadSnapService.xzKey(span.end()));
-            int maxIndex = Math.max(start == null ? -1 : start, end == null ? -1 : end);
-            if (maxIndex > junction) {
-                if (span.type() == SpanType.NETWORK_REUSE
-                        || span.type() == SpanType.JUNCTION_ANCHOR) {
-                    // 尾段包含其它路段依赖的路口锚，保留该锚。
-
-                    RoadSnapService.LOGGER.debug("【路口跨度越过裁切点，保留次路尾段】 " + "RoadWeaver kept secondary tail: junction span {} extends past "
-                            + "junction {}", span.type(), junction);
-                    return null;
-                }
-                continue;
-            }
-            retainedSpans.add(span);
-        }
         List<RoadSegmentPlacement> retainedSegments = new ArrayList<>(secSegs.subList(0, junction + 1));
         List<Integer> retainedTargetY = new ArrayList<>(candidate.targetY().subList(0, junction + 1));
         RoadData trimmed = new RoadData(candidate.width(), candidate.roadType(),
                 candidate.materials(), candidate.slabMaterials(),
-                retainedSegments, List.copyOf(retainedSpans), retainedTargetY,
+                retainedSegments, retainSpans(candidate, 0, junction + 1), retainedTargetY,
                 candidate.ownerA2dKey(), candidate.ownerB2dKey());
         RoadDataValidator.ValidationResult trimmedValidation =
                 RoadDataValidator.validateFinalRoad(trimmed);
@@ -294,6 +261,26 @@ public final class JunctionTrimOps {
         return trimmed;
     }
 
+    /** 按原站号与保留区间求交，保留跨度方向和实际层高。调用方按同一区间截取站点与目标高度。 */
+    public static List<RoadSpan> retainSpans(RoadData road, int from, int toExclusive) {
+        if (road.spans().isEmpty()) return List.of();
+        var indices = RoadSnapService.roadIndex(road).stations;
+        var segments = road.roadSegmentList();
+        List<RoadSpan> result = new ArrayList<>();
+        for (var span : road.spans()) {
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
+            if (start == null || end == null) continue;
+            int first = Math.max(from, Math.min(start, end));
+            int last = Math.min(toExclusive - 1, Math.max(start, end));
+            if (first > last) continue;
+            BlockPos left = segments.get(first).middlePos();
+            BlockPos right = segments.get(last).middlePos();
+            result.add(start <= end ? span.retainedBetween(left, right) : span.retainedBetween(right, left));
+        }
+        return result;
+    }
+
     public static void addConnectionOption(List<ConnectionOption> options,
                                             String mode,
                                             RoadData candidate,
@@ -306,16 +293,9 @@ public final class JunctionTrimOps {
                     mode, validation.reason(), validation.index(), validation.position(), validation.detail());
             return;
         }
-        double constructionLength = ordinaryConstructionLength(normalized);
-        double originalLength = ordinaryConstructionLength(secondary);
-        double constructionLimit = originalLength + RoadSnapService.MAX_SNAP_CONSTRUCTION_OVERHEAD;
-        if (constructionLength > constructionLimit) {
-            RoadSnapService.LOGGER.debug("【路口吸附候选施工长度超限，拒绝该候选】 " + "RoadWeaver rejected snap option mode={} constructionLength={} limit={}",
-                    mode, constructionLength, constructionLimit);
-            return;
-        }
+        // 长度用于同等复用条件下的排序，允许为接坡或绕障增加施工里程。
         options.add(new ConnectionOption(mode, normalized,
-                constructionLength, networkReuseStationCount(normalized)));
+                ordinaryConstructionLength(normalized), networkReuseStationCount(normalized)));
     }
 
     /** 记录合流坐标及双方目标高程，便于定位路口错台；不以日志替代实际坡差校验。 */

@@ -19,6 +19,22 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 直接核对过滤产物及整批撤销原因，防止统计不变却误删真实对外道路。 */
 class VillageEndpointFilterTest {
     @Test
+    void softOffsetReservesFiveStationsOutsideTheVillageInEitherDirection() {
+        var start = new BlockPos(1073, 68, -1152);
+        var boundary = new BoundingBox(972, 67, -1280, 1091, 79, -1151);
+        var stations = java.util.stream.IntStream.rangeClosed(0, 9)
+                .mapToObj(i -> new RoadSegmentPlacement(start.south(i), List.of(start.south(i)))).toList();
+        for (int offset : List.of(4, 5, 7)) {
+            var forward = StructureRoadOffsetService.trimToBoundaries(stations,
+                    start, start.south(9), boundary, null, 0, offset);
+            var reverse = StructureRoadOffsetService.trimToBoundaries(stations.reversed(),
+                    start.south(9), start, null, boundary, offset, 0);
+            assertEquals(stations.subList(2, 7), forward);
+            assertEquals(forward.reversed(), reverse);
+        }
+    }
+
+    @Test
     void savedPlainsPathMeetsTheRoadButItsHeadroomStaysProtected() {
         var path = new BlockPos(1073, 67, -1158);
         var owner = new StructureOwnerKey(ChunkPos.asLong(66, -75), "minecraft:village_plains");

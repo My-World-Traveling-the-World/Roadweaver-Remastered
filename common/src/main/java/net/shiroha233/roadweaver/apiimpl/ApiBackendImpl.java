@@ -349,10 +349,13 @@ public final class ApiBackendImpl implements RoadWeaverBackend {
         if (!replaceRequest(latest, active, finished, ConnectionDeletionService.shouldAbort(level, active))) {
             if (result.road() != null && !acceptedElsewhere(latest, finished)) {
                 RoadShardStorage.deleteRoad(level, result.road());
+            } else {
+                RoadShardStorage.acceptJunction(level, result.road());
             }
             return;
         }
         provider.setStructureConnections(level, latest);
+        RoadShardStorage.acceptJunction(level, result.road());
         if (PlanningUtils.sameEdge(active, finished)) MapPatchService.publishConnection(level, finished);
         else MapPatchService.publishConnectionReplacement(level, active, finished);
         if (!accepted(finished)) return;

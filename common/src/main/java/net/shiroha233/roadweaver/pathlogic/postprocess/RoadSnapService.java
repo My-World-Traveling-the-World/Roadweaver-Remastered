@@ -13,11 +13,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import net.shiroha233.roadweaver.util.WeakIdentityCache;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -28,8 +26,6 @@ public final class RoadSnapService {
 
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
     static final int SNAP_THRESHOLD = RoadConstants.ROAD_SNAP_THRESHOLD;
-    static final double MAX_SNAP_CONSTRUCTION_OVERHEAD =
-            Math.ceil(RoadConstants.ROAD_SNAP_THRESHOLD * Math.sqrt(2.0D));
     static final int SPLIT_THRESHOLD = RoadConstants.ROAD_SNAP_SPLIT_THRESHOLD;
     static final int MIN_RUN = RoadConstants.ROAD_SNAP_MIN_RUN_LENGTH;
     static final int GRID_SHIFT = RoadConstants.ROAD_SNAP_GRID_SHIFT;
@@ -117,11 +113,7 @@ public final class RoadSnapService {
     public static RoadData deduplicateExactSpans(RoadData road) {
         if (road == null || road.spans() == null || road.spans().size() < 2
                 || road.roadSegmentList() == null || road.roadSegmentList().isEmpty()) return road;
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int i = 0; i < road.roadSegmentList().size(); i++) {
-            RoadSegmentPlacement segment = road.roadSegmentList().get(i);
-            if (segment != null && segment.middlePos() != null) indices.put(xzKey(segment.middlePos()), i);
-        }
+        var indices = roadIndex(road).stations;
         Set<String> seen = new HashSet<>();
         List<RoadSpan> unique = new ArrayList<>(road.spans().size());
         boolean changed = false;
@@ -130,8 +122,8 @@ public final class RoadSnapService {
                 unique.add(span);
                 continue;
             }
-            Integer start = indices.get(xzKey(span.start()));
-            Integer end = indices.get(xzKey(span.end()));
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
             if (start == null || end == null) {
                 unique.add(span);
                 continue;
@@ -156,69 +148,46 @@ public final class RoadSnapService {
     }
 
     public static RoadData enforceNetworkReuseConstructionOwnership(RoadData road, RoadData owner) {
-        if (road == null || road.roadSegmentList() == null || road.roadSegmentList().isEmpty()
-                || road.spans() == null || road.spans().isEmpty()) return road;
-
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int i = 0; i < road.roadSegmentList().size(); i++) {
-            RoadSegmentPlacement segment = road.roadSegmentList().get(i);
-            if (segment != null && segment.middlePos() != null) {
-                indices.put(xzKey(segment.middlePos()), i);
-            }
-        }
-        boolean[] reused = new boolean[road.roadSegmentList().size()];
-        for (RoadSpan span : road.spans()) {
-            if (span == null || span.type() != SpanType.NETWORK_REUSE
-                    || span.start() == null || span.end() == null) continue;
-            Integer start = indices.get(xzKey(span.start()));
-            Integer end = indices.get(xzKey(span.end()));
-            if (start == null || end == null) continue;
-            for (int i = Math.min(start, end); i <= Math.max(start, end); i++) reused[i] = true;
-        }
-
+        if (road == null || owner == null || road.spans().isEmpty() || owner.spans().isEmpty()) return road;
+        if (road.spans().stream().noneMatch(span -> span.type() == SpanType.NETWORK_REUSE)) return road;
+        var index = roadIndex(road);
+        var reused = index.spanMask(SpanType.NETWORK_REUSE);
+        var primary = roadIndex(owner);
         List<RoadSpan> retained = new ArrayList<>(road.spans().size());
-        int tunnels = 0;
-        int crossings = 0;
         for (RoadSpan span : road.spans()) {
-            if (!isSecondaryConstructionSpan(span) || !intersectsReuse(span, indices, reused)) {
+            // 桥的所有权由完整桥面和桥墩另行核对。隧道、短跨只扣除已由同层主路接手的站。
+            if (span.type() != SpanType.TUNNEL && span.type() != SpanType.ROAD_CROSSING) {
                 retained.add(span);
                 continue;
             }
-            // 桥梁匹配工程占地和逐站终态高度；端点相同不能证明施工已经接手。
-            if (span.type() == SpanType.BRIDGE || owner == null || !ownerHasSameTypeSpanAt(owner, span)) {
+            Integer start = index.stations.find(span.start());
+            Integer end = index.stations.find(span.end());
+            if (start == null || end == null) {
                 retained.add(span);
                 continue;
             }
-            switch (span.type()) {
-                case TUNNEL -> tunnels++;
-                case ROAD_CROSSING -> crossings++;
-                default -> { }
+            int step = start <= end ? 1 : -1;
+            var segments = road.roadSegmentList();
+            BlockPos first = null;
+            for (int i = start; ; i += step) {
+                BlockPos center = segments.get(i).middlePos();
+                Integer other = reused[i] ? primary.stations.find(center) : null;
+                if (other != null && primary.inSpan(other, span.type())
+                        && EndpointApproachConnector.targetAt(road, i) == EndpointApproachConnector.targetAt(owner, other)) {
+                    if (first != null) retained.add(span.retainedBetween(first, segments.get(i - step).middlePos()));
+                    first = null;
+                } else if (first == null) {
+                    first = center;
+                }
+                if (i == end) {
+                    if (first != null) retained.add(span.retainedBetween(first, center));
+                    break;
+                }
             }
         }
-        if (retained.size() == road.spans().size()) return road;
-        LOGGER.info("【既有路网复用段已抑制重复桥隧施工】 " + "RoadWeaver network reuse construction suppressed owners={} -> {} tunnels={} crossings={}",
-                road.ownerA2dKey(), road.ownerB2dKey(), tunnels, crossings);
+        if (retained.equals(road.spans())) return road;
         return new RoadData(road.width(), road.roadType(), road.materials(), road.slabMaterials(),
-                road.roadSegmentList(), List.copyOf(retained), road.targetY(),
-                road.ownerA2dKey(), road.ownerB2dKey());
-    }
-
-    static boolean isSecondaryConstructionSpan(RoadSpan span) {
-        if (span == null || span.type() == null) return false;
-        return span.type() == SpanType.BRIDGE
-                || span.type() == SpanType.TUNNEL
-                || span.type() == SpanType.ROAD_CROSSING;
-    }
-
-    static boolean intersectsReuse(RoadSpan span, Map<Long, Integer> indices, boolean[] reused) {
-        if (span == null || span.start() == null || span.end() == null) return false;
-        Integer start = indices.get(xzKey(span.start()));
-        Integer end = indices.get(xzKey(span.end()));
-        if (start == null || end == null) return false;
-        for (int i = Math.min(start, end); i <= Math.max(start, end); i++) {
-            if (reused[i]) return true;
-        }
-        return false;
+                road.roadSegmentList(), retained, road.targetY(), road.ownerA2dKey(), road.ownerB2dKey());
     }
 
     /** 安全读取物理跨度标记。 */
@@ -334,11 +303,7 @@ public final class RoadSnapService {
         List<RoadSegmentPlacement> segments = road.roadSegmentList();
         boolean[] special = new boolean[segments.size()];
         if (road.spans() == null || road.spans().isEmpty()) return special;
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int i = 0; i < segments.size(); i++) {
-            RoadSegmentPlacement segment = segments.get(i);
-            if (segment != null && segment.middlePos() != null) indices.put(xzKey(segment.middlePos()), i);
-        }
+        var indices = roadIndex(road).stations;
         for (RoadSpan span : road.spans()) {
             if (span == null || span.start() == null || span.end() == null) continue;
             if (span.type() != SpanType.BRIDGE
@@ -348,8 +313,8 @@ public final class RoadSnapService {
                     && span.type() != SpanType.TUNNEL_JUNCTION
                     && span.type() != SpanType.NETWORK_REUSE
                     && span.type() != SpanType.PROTECTED_GAP) continue;
-            Integer start = indices.get(xzKey(span.start()));
-            Integer end = indices.get(xzKey(span.end()));
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
             if (start == null || end == null) continue;
             for (int i = Math.min(start, end); i <= Math.max(start, end); i++) special[i] = true;
         }
@@ -431,16 +396,12 @@ public final class RoadSnapService {
 
     static boolean isTunnelBoundaryNear(RoadData road, int index) {
         if (!isTunnelAt(road, index) || road.spans() == null) return false;
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int i = 0; i < road.roadSegmentList().size(); i++) {
-            RoadSegmentPlacement segment = road.roadSegmentList().get(i);
-            if (segment != null && segment.middlePos() != null) indices.put(xzKey(segment.middlePos()), i);
-        }
+        var indices = roadIndex(road).stations;
         for (RoadSpan span : road.spans()) {
             if (span == null || span.type() != SpanType.TUNNEL
                     || span.start() == null || span.end() == null) continue;
-            Integer start = indices.get(xzKey(span.start()));
-            Integer end = indices.get(xzKey(span.end()));
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
             if (start == null || end == null) continue;
             if (Math.min(Math.abs(index - start), Math.abs(index - end)) <= 2) return true;
         }
@@ -483,16 +444,12 @@ public final class RoadSnapService {
         if (!isIndexInSpan(road, index, SpanType.TUNNEL)) return true;
         if (isIndexInSpan(road, index, SpanType.TUNNEL_JUNCTION)) return true;
 
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int i = 0; i < road.roadSegmentList().size(); i++) {
-            RoadSegmentPlacement segment = road.roadSegmentList().get(i);
-            if (segment != null && segment.middlePos() != null) indices.put(xzKey(segment.middlePos()), i);
-        }
+        var indices = roadIndex(road).stations;
         for (RoadSpan span : road.spans()) {
             if (span == null || span.type() != SpanType.TUNNEL
                     || span.start() == null || span.end() == null) continue;
-            Integer start = indices.get(xzKey(span.start()));
-            Integer end = indices.get(xzKey(span.end()));
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
             if (start != null && end != null && (index == start || index == end)) return true;
         }
         return false;
@@ -523,51 +480,15 @@ public final class RoadSnapService {
                                              int ownerTo,
                                              List<RoadSegmentPlacement> retained) {
         if (target == null || owner == null || owner.spans() == null || retained == null) return;
-        List<RoadSegmentPlacement> ownerSegments = owner.roadSegmentList();
-        Map<Long, Integer> ownerIndex = new HashMap<>();
-        for (int i = 0; i < ownerSegments.size(); i++) {
-            RoadSegmentPlacement segment = ownerSegments.get(i);
-            if (segment != null && segment.middlePos() != null) ownerIndex.put(xzKey(segment.middlePos()), i);
-        }
-        Set<Long> retainedKeys = new HashSet<>();
-        for (RoadSegmentPlacement segment : retained) {
-            if (segment != null && segment.middlePos() != null) retainedKeys.add(xzKey(segment.middlePos()));
-        }
-        for (RoadSpan span : owner.spans()) {
-            if (span == null || span.start() == null || span.end() == null) continue;
-            Integer start = ownerIndex.get(xzKey(span.start()));
-            Integer end = ownerIndex.get(xzKey(span.end()));
+        for (var span : JunctionTrimOps.retainSpans(owner, ownerFrom, ownerTo + 1)) {
+            BlockPos start = JunctionConnector.nearestWithin(span.start(), retained, SNAP_THRESHOLD);
+            BlockPos end = JunctionConnector.nearestWithin(span.end(), retained, SNAP_THRESHOLD);
             if (start == null || end == null) continue;
-            int overlapFrom = Math.max(Math.min(start, end), ownerFrom);
-            int overlapTo = Math.min(Math.max(start, end), ownerTo);
-            if (overlapTo - overlapFrom + 1 < 2) continue;
-            BlockPos clippedStart = nearestRetained(ownerSegments.get(overlapFrom).middlePos(), retained, retainedKeys);
-            BlockPos clippedEnd = nearestRetained(ownerSegments.get(overlapTo).middlePos(), retained, retainedKeys);
-            if (clippedStart == null || clippedEnd == null) continue;
-            boolean duplicate = target.stream().anyMatch(existing -> existing != null
-                    && existing.type() == span.type()
-                    && xzKey(existing.start()) == xzKey(clippedStart)
-                    && xzKey(existing.end()) == xzKey(clippedEnd));
-            if (!duplicate) target.add(new RoadSpan(clippedStart, clippedEnd, span.type()));
+            if ((span.type() == SpanType.PROTECTED_GAP || span.type() == SpanType.NETWORK_REUSE)
+                    && (!span.start().equals(start) || !span.end().equals(end))) continue;
+            var clipped = span.retainedBetween(start, end);
+            if (!target.contains(clipped)) target.add(clipped);
         }
-    }
-
-    static BlockPos nearestRetained(BlockPos target,
-                                             List<RoadSegmentPlacement> retained,
-                                             Set<Long> retainedKeys) {
-        if (target == null) return null;
-        BlockPos best = null;
-        long bestDistance = Long.MAX_VALUE;
-        for (RoadSegmentPlacement segment : retained) {
-            if (segment == null || segment.middlePos() == null
-                    || !retainedKeys.contains(xzKey(segment.middlePos()))) continue;
-            long distance = dist2XZ(target, segment.middlePos());
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                best = segment.middlePos();
-            }
-        }
-        return best;
     }
 
     static long posKey(int x, int z) {
@@ -591,28 +512,6 @@ public final class RoadSnapService {
     }
 
     record AnchorPlan(List<RoadSegmentPlacement> segments, List<Integer> targetY) {
-    }
-
-    static boolean segmentsOverlap2D(int ax1, int az1, int ax2, int az2, int bx1, int bz1, int bx2, int bz2) {
-        return Math.min(ax1, ax2) <= Math.max(bx1, bx2) && Math.max(ax1, ax2) >= Math.min(bx1, bx2)
-                && Math.min(az1, az2) <= Math.max(bz1, bz2) && Math.max(az1, az2) >= Math.min(bz1, bz2);
-    }
-
-    static boolean ownerHasSameTypeSpanAt(RoadData owner, RoadSpan secondary) {
-        if (owner == null || owner.spans() == null || secondary == null
-                || secondary.start() == null || secondary.end() == null) return false;
-        int secondaryStart = secondary.start().getX();
-        int secondaryEnd = secondary.end().getX();
-        int secondaryZStart = secondary.start().getZ();
-        int secondaryZEnd = secondary.end().getZ();
-        for (RoadSpan ownerSpan : owner.spans()) {
-            if (ownerSpan == null || ownerSpan.type() != secondary.type()) continue;
-            if (ownerSpan.start() == null || ownerSpan.end() == null) continue;
-            if (segmentsOverlap2D(secondaryStart, secondaryZStart, secondaryEnd, secondaryZEnd,
-                    ownerSpan.start().getX(), ownerSpan.start().getZ(),
-                    ownerSpan.end().getX(), ownerSpan.end().getZ())) return true;
-        }
-        return false;
     }
 
     static long xzKey(BlockPos pos) {

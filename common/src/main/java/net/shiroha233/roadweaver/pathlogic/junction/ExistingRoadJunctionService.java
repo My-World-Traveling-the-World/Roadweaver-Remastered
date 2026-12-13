@@ -1,8 +1,4 @@
-/* 文件职责：新路到达已连通网络时复用既有路 —— 避免在已有路上再铺一条。
- *
- * 合并会**重建站序列**，所以任何依赖「站索引稳定」的下游都必须重新解析
- * （这正是 RoadSpan 只存 BlockPos 会导致桥被静默丢掉的根源，见 spec/RoadSpec）。
- */
+/* 文件职责：选择已建主路，裁切次路并在固定站高约束下接坡。 */
 package net.shiroha233.roadweaver.pathlogic.junction;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 
@@ -40,9 +36,6 @@ import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionTrimOps;
 /** 新路接入已完成路网时复用既有走廊，避免重复施工。 */
 public final class ExistingRoadJunctionService {
     static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    static final double MAX_JUNCTION_CONSTRUCTION_OVERHEAD =
-            Math.ceil(RoadConstants.ROAD_SNAP_THRESHOLD * Math.sqrt(2.0D));
-
     /**
      * 合并接口精修的等待上限（毫秒）。
      *
@@ -249,7 +242,6 @@ public final class ExistingRoadJunctionService {
 
         RoadData best = secondary;
         RoadData donor = null;
-        double originalCost = constructionLength(secondary);
         double bestCost = Double.POSITIVE_INFINITY;
         int bestReuse = JunctionTrimOps.networkReuseStationCount(secondary);
         boolean hasPositiveReuseCandidate = bestReuse > 0;
@@ -259,9 +251,9 @@ public final class ExistingRoadJunctionService {
             if (connected == null) {
                 connected = trimRoadDataToRoad(primary, secondary);
             }
-            if (!isAcceptableCandidate(secondary, connected, originalCost)) continue;
+            if (!isAcceptableCandidate(secondary, connected)) continue;
 
-            double candidateCost = constructionLength(connected);
+            double candidateCost = JunctionTrimOps.ordinaryConstructionLength(connected);
             int candidateReuse = JunctionTrimOps.networkReuseStationCount(connected);
             if (candidateReuse > 0) {
                 hasPositiveReuseCandidate = true;
@@ -277,7 +269,7 @@ public final class ExistingRoadJunctionService {
         if (best != secondary && donor != null) {
             LOGGER.info("【已选取单个规划路网路口】 " + "RoadWeaver selected single planned network junction secondary={} donor={} constructionLength={} -> {}",
                     RoadShardStorage.computeFingerprint(secondary),
-                    RoadShardStorage.computeFingerprint(donor), originalCost, bestCost);
+                    RoadShardStorage.computeFingerprint(donor), JunctionTrimOps.ordinaryConstructionLength(secondary), bestCost);
         }
         return new JunctionSelection(best, donor);
     }
@@ -363,7 +355,7 @@ public final class ExistingRoadJunctionService {
         List<Integer> retainedTargetY = alignJunctionProfile(
                 retainTargetY(secondary, from, toExclusive), retainedJunctionIndex, junctionY, fixed);
         if (retainedTargetY == null) return null;
-        List<RoadSpan> retainedSpans = retainSpans(secondary, from, toExclusive, retained);
+        List<RoadSpan> retainedSpans = JunctionTrimOps.retainSpans(secondary, from, toExclusive);
         retainedSpans = addJunctionMetadata(primary, primaryIntersection, retained, retainedSpans, joinsEnd);
         RoadData trimmed = new RoadData(
                 secondary.width(), secondary.roadType(), secondary.materials(), secondary.slabMaterials(),
@@ -424,36 +416,6 @@ public final class ExistingRoadJunctionService {
                     ? source.get(i) : road.roadSegmentList().get(i).middlePos().getY());
         }
         return List.copyOf(retained);
-    }
-
-    static List<RoadSpan> retainSpans(RoadData road,
-                                              int from,
-                                              int toExclusive,
-                                              List<RoadSegmentPlacement> retained) {
-        List<RoadSpan> spans = road == null ? List.of() : road.spans();
-        if (spans == null || spans.isEmpty()) return List.of();
-        List<RoadSegmentPlacement> source = road.roadSegmentList();
-        Map<Long, Integer> sourceIndices = new HashMap<>();
-        for (int i = 0; i < source.size(); i++) {
-            RoadSegmentPlacement segment = source.get(i);
-            if (segment != null && segment.middlePos() != null) sourceIndices.put(xzKey(segment.middlePos()), i);
-        }
-        List<RoadSpan> result = new ArrayList<>();
-        for (RoadSpan span : spans) {
-            if (span == null || span.start() == null || span.end() == null) continue;
-            Integer start = sourceIndices.get(xzKey(span.start()));
-            Integer end = sourceIndices.get(xzKey(span.end()));
-            if (start == null || end == null) continue;
-            int overlapFrom = Math.max(Math.min(start, end), from);
-            int overlapTo = Math.min(Math.max(start, end), toExclusive - 1);
-            if (overlapTo - overlapFrom + 1 < 2) continue;
-            if ((span.type() == SpanType.BRIDGE || span.type() == SpanType.ROAD_CROSSING || span.type() == SpanType.CULVERT)
-                    && (overlapFrom != Math.min(start, end) || overlapTo != Math.max(start, end))) {
-                continue;
-            }
-            result.add(new RoadSpan(source.get(overlapFrom).middlePos(), source.get(overlapTo).middlePos(), span.type()));
-        }
-        return List.copyOf(result);
     }
 
     static List<RoadSpan> addJunctionMetadata(RoadData primary,
@@ -590,32 +552,9 @@ public final class ExistingRoadJunctionService {
         return ((long) x << 32) ^ (z & 0xffffffffL);
     }
 
-    static boolean isAcceptableCandidate(RoadData current, RoadData candidate, double currentCost) {
-        if (candidate == null || candidate.equals(current) || !RoadDataValidator.isValidFinalRoad(candidate)) return false;
-        double candidateCost = constructionLength(candidate);
-        double limit = currentCost + MAX_JUNCTION_CONSTRUCTION_OVERHEAD;
-        if (candidateCost > limit) {
-            LOGGER.debug("【路口施工成本超限，拒绝该候选】 " + "RoadWeaver rejected junction cost owners={} -> {} constructionCost={} limit={}",
-                    candidate.ownerA2dKey(), candidate.ownerB2dKey(), candidateCost, limit);
-            return false;
-        }
-        return true;
-    }
-
-    static double constructionLength(RoadData road) {
-        if (road == null || road.roadSegmentList() == null) return Double.POSITIVE_INFINITY;
-        // 复用跨度掩码，避免每个候选重建坐标索引。
-
-        boolean[] reused = RoadSnapService.spanMaskView(road, SpanType.NETWORK_REUSE);
-        double length = 0.0D;
-        for (int i = 1; i < road.roadSegmentList().size(); i++) {
-            BlockPos previous = road.roadSegmentList().get(i - 1).middlePos();
-            BlockPos current = road.roadSegmentList().get(i).middlePos();
-            if (previous == null || current == null) return Double.POSITIVE_INFINITY;
-            if (reused[i - 1] && reused[i]) continue;
-            length += Math.hypot(current.getX() - previous.getX(), current.getZ() - previous.getZ());
-        }
-        return length;
+    /** 可施工的绕行也参与选路，施工长度只在复用站数相同时决定优先级。 */
+    static boolean isAcceptableCandidate(RoadData current, RoadData candidate) {
+        return candidate != null && !candidate.equals(current) && RoadDataValidator.isValidFinalRoad(candidate);
     }
 
     static int targetAt(RoadData road, int index) {

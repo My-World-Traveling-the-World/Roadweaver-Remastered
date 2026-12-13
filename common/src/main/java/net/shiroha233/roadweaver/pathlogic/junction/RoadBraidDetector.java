@@ -7,6 +7,7 @@ import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.pathlogic.postprocess.EndpointConnectOps;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -15,43 +16,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 全批次两两「并排重叠」预检。
- *
- * <h2>为什么需要这个独立判定</h2>
- * <p>已有的麻花判定 {@code RoadSnapService.detectsBraid} 只在 {@code tryConnect}
- * 内部执行，而 {@code tryConnect} 的前提是「后一条路的端点被前一条路的端点走廊
- * 吸引过来」。于是有两条互不贴靠、各走各的平行路时：</p>
- * <ol>
- *   <li>它们不会互相吸引（端点相距很远），{@code tryConnect} 一次都不执行；</li>
- *   <li>{@code selectsSingleNetworkJunction} 返回自己，{@code merged} 计数不增加；
- *       真机日志 49 条路只 {@code merged=12} 就是这个意思；</li>
- *   <li>两条路各修各的桥 ⇒ 地图上一对平行双桥。</li>
- * </ol>
- *
- * <p>所以 D2 的修复必须在「谁去合并谁」之前做一次 <b>无条件的两两扫描</b>，
- * 不依赖端点吸引。本类只负责判定与给出证据，改道动作由
- * {@link ExistingRoadJunctionService} 执行。</p>
- *
- * <h2>判据（与 {@code RoadSnapService} 保持同一套口径）</h2>
- * <ul>
- *   <li>站距：沿后一条路逐站找前一条路的空间最近站，用 <b>切比雪夫</b> 距离
- *       （与 {@code markSnapTargets}／{@code parallelCorridor} 同口径），
- *       上限 {@value RoadConstants#ROAD_SNAP_THRESHOLD} 格；</li>
- *   <li>连通段：连续 ≥ {@value #MIN_RUN} 站落在上限内才算一段；</li>
- *   <li>方向：在段上等距取 {@value #HEADING_SAMPLES} 个样，算两侧局部走向的
- *       <b>点积绝对值</b>，多数样达标即认为并排。</li>
- * </ul>
- *
- * <h2>与 {@code detectsBraid} 的关键差异：不排除「完全平行」</h2>
- * <p>{@code detectsBraid} 把点积 {@code > braidNearParallelDot(0.90)} 的情况
- * 判为「明确平行、{@code parallelCorridor} 会合并」，于是不报麻花。这个排除
- * 在「已经在尝试合并」的上下文里说得通，但对本类要回答的问题正好相反：
- * 点积越接近 1，两座桥越是并排、越是必须改道。所以这里只在
- * {@code dot ≥ braidMinDirectionDot} 这一侧设下限，不设上限。</p>
- *
- * <p>方向多数票而不是取最小样，是有前车之鉴的：0.8.369 的 T2b 记录里，
- * 长距离山间走廊本身在弯，取单点／最坏点会把真实案例否掉 23 次／局。
- * 这里沿用 {@code parallelCorridor} 的多数票语义。</p>
+ * 按定稿高程检查并排路段。批量合并后，未吸附到主路的次路仍可能与其它路共用走廊。
+ * 对每站先排除上下分层的主路站，再取水平切比雪夫距离最近者。连续贴靠至少六站后，
+ * 以局部方向点积的绝对值投票，包含完全平行的双桥。改线由 {@link ParallelOverlapResolver} 决定。
  */
 public final class RoadBraidDetector {
     /** 连续多少站才算「一整段并排」。与 {@code OVERLAP_MERGE_MIN_RUN} 一致。 */
@@ -105,47 +72,21 @@ public final class RoadBraidDetector {
 
     /** 用当前配置的 {@code braidMinDirectionDot} 与 {@code ROAD_SNAP_THRESHOLD} 判定。 */
     public static Report compare(RoadData primary, RoadData secondary) {
-        double minDot = MIN_DOT;
-        int maxDistance = MAX_DISTANCE;
-        try {
-            PathfindingCostConfig cfg = ConfigService.get().pathfindingCost();
-            if (cfg != null) {
-                minDot = cfg.braidMinDirectionDot();
-            }
-        } catch (RuntimeException ignored) {
-            // 配置服务在纯单测环境里可能未初始化；退回编译期默认值，不改变判定能力。
-        }
-        return compare(primary, secondary, minDot, maxDistance);
+        PathfindingCostConfig cfg = ConfigService.get().pathfindingCost();
+        return compare(primary, secondary, cfg.braidMinDirectionDot(), MAX_DISTANCE);
     }
 
-    /**
-     * 判定 {@code secondary} 是否在某一整段上与 {@code primary} 并排重叠。
-     *
-     * <p>只读：两个入参都不会被修改。两个列表都为 {@code null} 或过短时返回
-     * {@link Report#none(String)}，调用方不需要额外判空。</p>
-     */
+    /** 以定稿站高为准，旧存档和规划路径缺少站高时取原中心高度。 */
     public static Report compare(RoadData primary, RoadData secondary, double minDot, int maxDistance) {
-        return compareStations(primary == null ? null : primary.roadSegmentList(),
-                secondary == null ? null : secondary.roadSegmentList(), minDot, maxDistance);
+        if (primary == null || secondary == null) return Report.none("missing");
+        return compareStations(primary.roadSegmentList(), secondary.roadSegmentList(), minDot, maxDistance,
+                primary.targetY(), secondary.targetY());
     }
 
-    /**
-     * 规划期重载 —— 直接吃路径点序列（那时还没有 RoadData）。
-     *
-     * <p>把每个 {@code BlockPos} 包成一个只带 middlePos 的
-     * {@link RoadSegmentPlacement} 再交给同一份判定代码。这样「规划期判」与
-     * 「生成期判」用的是<b>同一套空间索引 + 局部走向 + 连续窗口</b>，
-     * 不存在两套判据漂移的风险。</p>
-     */
+    /** 规划期尚无纵断面时，以路径点本身的高度参与判定。 */
     public static Report comparePaths(List<BlockPos> primaryPath, List<BlockPos> secondaryPath) {
-        double minDot = MIN_DOT;
-        try {
-            PathfindingCostConfig cfg = ConfigService.get().pathfindingCost();
-            if (cfg != null) minDot = cfg.braidMinDirectionDot();
-        } catch (RuntimeException ignored) {
-            // 纯单测环境里配置服务可能未初始化，退回编译期默认值。
-        }
-        return compareStations(toStations(primaryPath), toStations(secondaryPath), minDot, MAX_DISTANCE);
+        return compareStations(toStations(primaryPath), toStations(secondaryPath),
+                ConfigService.get().pathfindingCost().braidMinDirectionDot(), MAX_DISTANCE);
     }
 
     /** 路径点序列 → 只带 middlePos 的站点序列（positions 填单点，判定不读它）。 */
@@ -161,10 +102,18 @@ public final class RoadBraidDetector {
     /** 判定主体：入参是两个站点序列，{@code RoadData} 版本与路径版本共用这一份。 */
     public static Report compareStations(List<RoadSegmentPlacement> pri, List<RoadSegmentPlacement> sec,
                                          double minDot, int maxDistance) {
+        return compareStations(pri, sec, minDot, maxDistance, List.of(), List.of());
+    }
+
+    private static Report compareStations(List<RoadSegmentPlacement> pri, List<RoadSegmentPlacement> sec,
+                                          double minDot, int maxDistance, List<Integer> primaryY,
+                                          List<Integer> secondaryY) {
         if (pri == null || sec == null) return Report.none("missing");
         if (pri.size() < MIN_RUN || sec.size() < MIN_RUN) return Report.none("too-short");
 
-        StationIndex index = StationIndex.build(pri);
+        // 两路净空已完全分离时，无需为消除地图上的投影重叠而改道。
+        int clearance = EndpointConnectOps.layerSeparation();
+        var index = new StationIndex(pri, primaryY);
         if (index.isEmpty()) return Report.none("no-usable-primary-stations");
 
         int reach = Math.max(1, maxDistance);
@@ -173,7 +122,8 @@ public final class RoadBraidDetector {
         for (int i = 0; i < sec.size(); i++) {
             BlockPos pos = middlePos(sec, i);
             if (pos == null) continue;
-            targets[i] = index.nearest(pos.getX(), pos.getZ(), reach);
+            int y = i < secondaryY.size() ? secondaryY.get(i) : pos.getY();
+            targets[i] = index.nearest(pos.getX(), y, pos.getZ(), reach, clearance);
         }
 
         Report best = Report.none("no-overlap-run");
@@ -287,49 +237,42 @@ public final class RoadBraidDetector {
         return new double[]{dx / length, dz / length};
     }
 
-    /**
-     * 站点空间索引：按 {@value #INDEX_CELL} 格的桶做「半径内最近站」查询。
-     *
-     * <p>因为站距上限只有 12 格、桶是 16 格，只需要查所在桶与相邻 8 个桶。
-     * 站数在千级、桶数在百级，这一层完全不构成耗时。</p>
-     */
+    /** 水平分桶只用于缩小候选范围，同列的多层站全部保留。 */
     private static final class StationIndex {
-        private final Map<Long, List<Integer>> buckets;
+        private final Map<Long, List<Integer>> buckets = new HashMap<>();
         private final List<RoadSegmentPlacement> stations;
+        private final List<Integer> heights;
 
-        private StationIndex(Map<Long, List<Integer>> buckets, List<RoadSegmentPlacement> stations) {
-            this.buckets = buckets;
+        private StationIndex(List<RoadSegmentPlacement> stations, List<Integer> heights) {
             this.stations = stations;
-        }
-
-        static StationIndex build(List<RoadSegmentPlacement> stations) {
-            Map<Long, List<Integer>> buckets = new HashMap<>();
+            this.heights = heights;
             for (int i = 0; i < stations.size(); i++) {
                 BlockPos pos = middlePos(stations, i);
                 if (pos == null) continue;
                 buckets.computeIfAbsent(key(pos.getX() >> 4, pos.getZ() >> 4),
                         ignored -> new ArrayList<>(4)).add(i);
             }
-            return new StationIndex(buckets, stations);
         }
 
         boolean isEmpty() {
             return buckets.isEmpty();
         }
 
-        /** 返回切比雪夫距离 ≤ {@code reach} 的最近站下标，找不到返回 -1。 */
-        int nearest(int x, int z, int reach) {
+        /** 先排除异层站，再比水平距离，避免正上方的路挡住稍远的同层站。 */
+        int nearest(int x, int y, int z, int reach, int clearance) {
             int cx = x >> 4;
             int cz = z >> 4;
             int bestIndex = -1;
             int bestDistance = reach + 1;
-            for (int dx = -1; dx <= 1; dx++) {
-                for (int dz = -1; dz <= 1; dz++) {
+            int radius = Math.ceilDiv(reach, INDEX_CELL);
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
                     List<Integer> bucket = buckets.get(key(cx + dx, cz + dz));
                     if (bucket == null) continue;
                     for (int index : bucket) {
                         BlockPos pos = middlePos(stations, index);
-                        if (pos == null) continue;
+                        int stationY = index < heights.size() ? heights.get(index) : pos.getY();
+                        if (Math.abs((long) stationY - y) >= clearance) continue;
                         int distance = Math.max(Math.abs(pos.getX() - x), Math.abs(pos.getZ() - z));
                         if (distance < bestDistance) {
                             bestDistance = distance;

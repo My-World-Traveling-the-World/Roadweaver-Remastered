@@ -90,6 +90,21 @@ class ExistingRoadAttachmentTest {
     }
 
     @Test
+    void nearbyRoadIsOnlyConnectedWhereItsPavementActuallyReachesTheEndpoint() {
+        var anchor = new BlockPos(1073, 68, -1158);
+        var other = anchor.east(60);
+        var existing = road(List.of(anchor, other), List.of());
+        for (int gap : new int[]{4, 7, 8, 12}) {
+            var entry = anchor.south(gap);
+            assertEquals(anchor, ExistingRoadAttachment.find(connection(entry, other), 64, List.of(existing)).to());
+        }
+        var high = anchor.south(8).above(56);
+        var stacked = road(List.of(high, anchor, other), List.of());
+        assertEquals(anchor, ExistingRoadAttachment.find(connection(high.below(56), other), 64, List.of(stacked)).to());
+        assertNull(ExistingRoadAttachment.find(connection(high, other), 64, List.of(stacked)));
+    }
+
+    @Test
     void failedDirectLinkCanUseALongerOrShortButDistinctAccess() {
         var from = new BlockPos(0, 64, 0);
         var to = new BlockPos(40, 64, 0);

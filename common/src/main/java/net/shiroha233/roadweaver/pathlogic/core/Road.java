@@ -16,6 +16,7 @@ import net.shiroha233.roadweaver.config.PathFeatureConfig;
 import net.shiroha233.roadweaver.config.PresetService;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
 import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -216,20 +217,22 @@ public final class Road {
                     planned, width, level, cache, genConfig, connection);
             List<RoadSegmentPlacement> rawSegments = pathResult.segments();
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-            if (rawSegments == null || rawSegments.size() < 5) return null;
+            if (rawSegments == null || rawSegments.size() < 2) return null;
 
             boolean fixedEnd = automatic && TargetYComputation.plannedJunctionEnd(level, connection) != null;
             List<RoadSegmentPlacement> segments = automatic ? StructureRoadOffsetService.trimPathNearStructure(
                     level, rawSegments, rawStart, rawEnd, fixedEnd,
                     StructureAvoidanceService.requirePlanningSnapshot(level, connection)) : rawSegments;
             if (ConnectionDeletionService.shouldAbort(level, connection)) return null;
-            if (segments == null || segments.size() < 5) return null;
+            if (segments == null) return null;
             var unitSegments = RoadUnitStations.normalize(segments, width);
             if (unitSegments != segments) {
                 LOGGER.info("【正式求坡前补齐单位施工站】 [ROAD-PROFILE-UNIT] stage=initial originalStations={} unitStations={} inserted={}",
                         segments.size(), unitSegments.size(), unitSegments.size() - segments.size());
                 segments = unitSegments;
             }
+            // 稀疏控制点不足五个时，补齐后的实际施工站仍可能足够。
+            if (segments.size() < RoadConstants.MIN_ROAD_STATIONS) return null;
             if (pathResult.terrain() != null) {
                 terrain = pathResult.terrain();
             }

@@ -15,31 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-// 仍留在其它同包类里的常量、类型与工具。
-
-/**
- * 副线接入主线。
- *
- * <h2>它负责的边界</h2>
- * <p>「端点在哪接入」由 {@code EndpointApproachConnector} 找；
- * 「两条路能不能共用走廊」由 {@code NetworkReuseMerger} 判。
- * 本类只做中间那一步：<b>把副线的站序列真的接到主线上</b>。</p>
- *
- * <h2>四种接法</h2>
- * <ul>
- *   <li>直接连（{@code connectSecondaryToPrimaryOnce}）—— 一次性接上，最常见；</li>
- *   <li>路口延展（{@code extendSecondaryReuseAtJunction}）—— 副线需向前延伸才够得着；</li>
- *   <li>走廊复用（{@code createSecondaryReuseAtCorridor}）—— 直接借用主线已有路面；</li>
- *   <li>非实体跨度继承（{@code carryCompatibleNonPhysicalSpans}）—— 隧道/桥这类
- *       非实体跨度要跟着站序列一起搬，否则接上之后跨度标记会丢。</li>
- * </ul>
- *
- * <h2>★ 为什么每种都要有「失败回退」</h2>
- * <p>接不上时<b>不能留下半截修改</b>：副线已经动过站点，回头又没连上，
- * 玩家看到的就是一条断头路。所以每个分支都先在副本上试、失败就不提交。
- * 这条纪律比判据本身更重要 —— 判据错了顶多不合并，回退漏了就是坏路。</p>
- *
- */
+/** 生成单次接入候选，再按复用收益扩展走廊。改写后的新路单独校验，主路降高由外层共同提交。 */
 public final class JunctionConnector {
     public static RoadData connectSecondaryToPrimary(RoadData primary, RoadData secondary) {
         if (!EndpointApproachConnector.isUsable(primary) || !EndpointApproachConnector.isUsable(secondary)) return null;
@@ -338,14 +314,16 @@ public final class JunctionConnector {
         for (RoadSpan span : source.spans()) {
             if (span == null || span.start() == null || span.end() == null
                     || span.type() == SpanType.BRIDGE || span.type() == SpanType.ROAD_CROSSING
-                    || span.type() == SpanType.TUNNEL) continue;
-            BlockPos start = nearestWithin(span.start(), retained, RoadSnapService.SNAP_THRESHOLD);
-            BlockPos end = nearestWithin(span.end(), retained, RoadSnapService.SNAP_THRESHOLD);
-            if (start == null || end == null || start.equals(end)) continue;
-            if (spans.stream().noneMatch(existing -> existing != null && existing.type() == span.type()
-                    && RoadSnapService.xzKey(existing.start()) == RoadSnapService.xzKey(start) && RoadSnapService.xzKey(existing.end()) == RoadSnapService.xzKey(end))) {
-                spans.add(new RoadSpan(start, end, span.type()));
-            }
+                    || span.type() == SpanType.TUNNEL || span.type() == SpanType.CULVERT) continue;
+            // 缺口和借道只绑定原占地，不能把裁掉的角色投到附近的另一条路上。
+            var anchored = span.type() == SpanType.JUNCTION_ANCHOR || span.type() == SpanType.TUNNEL_JUNCTION;
+            int radius = anchored ? RoadSnapService.SNAP_THRESHOLD : 0;
+            BlockPos start = nearestWithin(span.start(), retained, radius);
+            BlockPos end = nearestWithin(span.end(), retained, radius);
+            if (start == null || end == null) continue;
+            if (!anchored && (!span.start().equals(start) || !span.end().equals(end))) continue;
+            var carried = span.retainedBetween(start, end);
+            if (!spans.contains(carried)) spans.add(carried);
         }
         if (spans.size() == target.spans().size()) return target;
         return new RoadData(target.width(), target.roadType(), target.materials(), target.slabMaterials(),
@@ -358,7 +336,10 @@ public final class JunctionConnector {
         for (RoadSegmentPlacement segment : retained) {
             if (segment == null || segment.middlePos() == null) continue;
             long distance = RoadSnapService.dist2XZ(target, segment.middlePos());
-            if (distance <= bestDist) {
+            if (target.equals(segment.middlePos())) return segment.middlePos();
+            // 同列经过不同路层时，在水平等距的候选中优先靠近原高度的站。
+            if (distance < bestDist || distance == bestDist && (best == null
+                    || Math.abs(segment.middlePos().getY() - target.getY()) < Math.abs(best.getY() - target.getY()))) {
                 bestDist = distance;
                 best = segment.middlePos();
             }

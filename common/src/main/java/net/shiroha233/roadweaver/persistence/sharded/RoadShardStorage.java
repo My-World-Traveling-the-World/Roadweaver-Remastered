@@ -51,6 +51,11 @@ public final class RoadShardStorage {
         return committed.acceptedRoads().contains(computeFingerprint(secondary));
     }
 
+    /** 支路已获接纳，释放暂存的主路剖面。 */
+    public static void acceptJunction(ServerLevel level, RoadData branch) {
+        if (branch != null && isOverworld(level)) RoadFileStorage.acceptJunction(level, branch);
+    }
+
     /** 已存主次路的快照须同时匹配，防止协调结果覆盖玩家删除或并发补建缺口。 */
     public static boolean commitJunction(ServerLevel level, RoadData expectedDonor, RoadData expectedSecondary,
             RoadData donor, RoadData secondary) {

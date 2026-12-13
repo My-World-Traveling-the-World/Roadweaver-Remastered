@@ -361,6 +361,19 @@ class ProfileFeasibilityTest {
         assertHardLimits(result, lower, upper, limits);
     }
 
+    @Test void flatteningDistantPeaksDoesNotHideRipplesAroundALockedValley() {
+        int[] preferred = new int[85], lower = new int[85], upper = new int[85];
+        java.util.Arrays.fill(lower, -4);
+        lower[0] = lower[84] = 0;
+        upper[42] = -4;
+        // 起点附近的高地被上界压平，全路累计起伏下降仍可能掩盖远处的周期反坡。
+        for (int i = 1; i < 10; i += 2) preferred[i] = 4;
+        var limits = unitLimits(preferred.length, null, null);
+        var result = limits.project(preferred, lower, upper).orElseThrow();
+        assertEquals(8, variation(result), "四格深的低点只需一次下坡和一次上坡");
+        assertHardLimits(result, lower, upper, limits);
+    }
+
     @Test void reliefKeepsAnAlreadyFeasiblePreferredProfileExactly() {
         int[] preferred = new int[81], lower = new int[81], upper = new int[81];
         for (int i = 0; i < preferred.length; i++) {

@@ -40,42 +40,69 @@ public final class VillagePathConnector {
             int dz = Math.clamp(entry.getZ(), bounds.minZ(), bounds.maxZ()) - entry.getZ();
             if (Math.abs(dx) + Math.abs(dz) != 1 || ConstructionSpanMasks.of(road, 0).fixedGradeAt(index)) return road;
 
-            int distance = pathDistance(village, entry, dx, dz);
-            if (distance < 2 || !clear(entry.offset(dx * distance, 0, dz * distance), true)) return road;
+            int radius = road.width() / 2;
+            int distance = pathDistance(village, entry, dx, dz, radius);
+            if (distance < 2) return road;
             var strips = new ArrayList<RoadSegmentPlacement>();
             for (int step = 1; step < distance; step++) {
                 var center = entry.offset(dx * step, 0, dz * step);
+                // 路肩遇到灯柱或墙脚时，止于该侧首个障碍。中心三列必须连续，窄路保留原宽。
+                if (blocked(center, false) || !dryAndLevel(center)) return road;
                 var cells = new ArrayList<BlockPos>();
-                for (int offset = -road.width() / 2; offset <= road.width() / 2; offset++) {
-                    var cell = center.offset(-dz * offset, 0, dx * offset);
-                    if (!clear(cell, false)) return road;
-                    cells.add(cell.atY(0));
+                cells.add(center.atY(0));
+                for (int side = -1; side <= 1; side += 2) {
+                    for (int offset = 1; offset <= radius; offset++) {
+                        var cell = center.offset(-dz * offset * side, 0, dx * offset * side);
+                        if (blocked(cell, false)) {
+                            if (offset == 1) return road;
+                            break;
+                        }
+                        if (!dryAndLevel(cell)) return road;
+                        cells.add(cell.atY(0));
+                    }
                 }
                 strips.add(new RoadSegmentPlacement(center, cells));
             }
-            RoadData candidate = splice(road, index, strips);
-            return candidate != road && acceptable.test(candidate) ? candidate : road;
+            // 村道可偏在路幅一侧。只有最后一排确实铺到了相邻列，才算接通。
+            for (var cell : strips.getLast().positions()) {
+                var target = cell.atY(entry.getY()).offset(dx, 0, dz);
+                if (!isPath(village, target.below()) || blocked(target, true) || !dryAndLevel(target)) continue;
+                RoadData candidate = splice(road, index, strips);
+                return candidate != road && acceptable.test(candidate) ? candidate : road;
+            }
+            return road;
         }
 
-        private boolean clear(BlockPos station, boolean existingPath) {
+        private boolean blocked(BlockPos station, boolean existingPath) {
             int x = station.getX(), z = station.getZ(), y = station.getY();
             // 站高是铺面上方第一格。只在目标土径处放行原有地板，接驳带连同地板逐列检查。
-            if (snapshot.findConstructionCollision(x, z, y - StructureAvoidanceService.CONSTRUCTION_BELOW,
-                    y + StructureAvoidanceService.CONSTRUCTION_ABOVE, existingPath ? y : y - 1) != null) return false;
+            return snapshot.findConstructionCollision(x, z, y - StructureAvoidanceService.CONSTRUCTION_BELOW,
+                    y + StructureAvoidanceService.CONSTRUCTION_ABOVE, existingPath ? y : y - 1) != null;
+        }
+
+        private boolean dryAndLevel(BlockPos station) {
+            int x = station.getX(), z = station.getZ(), y = station.getY();
             var column = water.at(x, z);
             return column.available() && !column.water() && surface.applyAsInt(x, z) == y;
         }
     }
 
-    private static int pathDistance(List<OwnedStructureBox> village, BlockPos entry, int dx, int dz) {
+    private static int pathDistance(List<OwnedStructureBox> village, BlockPos entry, int dx, int dz, int radius) {
         for (int distance = 1; distance <= SEARCH_DISTANCE; distance++) {
             var floor = entry.offset(dx * distance, -1, dz * distance);
-            for (var piece : village) {
-                if (piece.box().isInside(floor) && piece.occupancy() != null
-                        && piece.occupancy().isVillagePath(floor.getX(), floor.getY(), floor.getZ())) return distance;
+            for (int offset = -radius; offset <= radius; offset++) {
+                if (isPath(village, floor.offset(-dz * offset, 0, dx * offset))) return distance;
             }
         }
         return 0;
+    }
+
+    private static boolean isPath(List<OwnedStructureBox> village, BlockPos floor) {
+        for (var piece : village) {
+            if (piece.box().isInside(floor) && piece.occupancy() != null
+                    && piece.occupancy().isVillagePath(floor.getX(), floor.getY(), floor.getZ())) return true;
+        }
+        return false;
     }
 
     private static RoadData splice(RoadData road, int index, List<RoadSegmentPlacement> strips) {

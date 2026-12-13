@@ -152,6 +152,12 @@ public final class RoadFileStorage {
         return isOverworld(level) ? store(level).commitJunction(expectedDonor, donor, secondary) : RoadChunkChanges.EMPTY;
     }
 
+    /** 主线程回执只针对本次打开的存档。 */
+    public static void acceptJunction(ServerLevel level, RoadData branch) {
+        var existing = STORES.get(storagePath(level));
+        if (existing != null) existing.acceptJunction(branch);
+    }
+
     public static RoadChunkChanges commitJunction(ServerLevel level, RoadData expectedDonor,
             RoadData expectedSecondary, RoadData donor, RoadData secondary) {
         return isOverworld(level) ? store(level).commitJunction(expectedDonor, expectedSecondary, donor, secondary)

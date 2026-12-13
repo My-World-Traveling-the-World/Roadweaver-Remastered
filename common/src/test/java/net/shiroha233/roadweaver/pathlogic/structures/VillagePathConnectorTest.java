@@ -44,7 +44,7 @@ class VillagePathConnectorTest {
 
     @Test
     void bothDirectionsPaveAllSevenRowsOnceAndStopBesideTheOriginalPath() {
-        for (int width : List.of(3, 5)) {
+        for (int width : List.of(3, 5, 7)) {
             for (boolean reverse : List.of(false, true)) {
                 var original = road(width, reverse);
                 var result = VillagePathConnector.connect(original, ROUTE, false, CLEAR,
@@ -72,9 +72,39 @@ class VillagePathConnectorTest {
     }
 
     @Test
-    void wallOnShoulderOrOverExistingPathKeepsTheMainRoad() {
+    void aBlockedOuterShoulderLeavesAContinuousVillageConnection() {
+        var wall = PATH.south(4).east(2).above();
+        var house = new OwnedStructureBox(OWNER, BoundingBox.fromCorners(wall, wall),
+                Map.of(wall, Blocks.STONE_BRICKS.defaultBlockState()));
+        var blocked = PlanningSnapshot.forRoute(ROUTE, List.of(BOUNDS, TERMINATOR, house));
+        for (boolean reverse : List.of(true, false)) {
+            var connected = VillagePathConnector.connect(road(5, reverse), ROUTE, false, blocked,
+                    (x, z) -> 68, (x, z) -> Water.dry(), r -> RoadDataValidator.validateForPublication(r).valid());
+            assertEquals(19, connected.roadSegmentList().size());
+            var narrowed = connected.roadSegmentList().stream()
+                    .filter(s -> s.middlePos().equals(PATH.south(4).above())).findFirst().orElseThrow();
+            assertEquals(4, narrowed.positions().size());
+            assertFalse(narrowed.positions().contains(wall.atY(0)));
+        }
+    }
+
+    @Test
+    void aVillagePathWithinTheLastRowCanMeetTheRoadOffCenter() {
+        for (int offset : List.of(-2, 1, 2)) {
+            var path = PATH.east(offset);
+            var piece = new OwnedStructureBox(OWNER, BoundingBox.fromCorners(path, path.above()),
+                    Map.of(path, Blocks.DIRT_PATH.defaultBlockState()));
+            var snapshot = PlanningSnapshot.forRoute(ROUTE, List.of(BOUNDS, piece));
+            var connected = VillagePathConnector.connect(road(5, false), ROUTE, false, snapshot,
+                    (x, z) -> 68, (x, z) -> Water.dry(), r -> RoadDataValidator.validateForPublication(r).valid());
+            assertTrue(connected.roadSegmentList().getFirst().positions().contains(path.south().atY(0)));
+        }
+    }
+
+    @Test
+    void wallInsideTheWalkableStripOrOverExistingPathKeepsTheMainRoad() {
         var original = road(5, false);
-        for (var wall : List.of(PATH.above(), PATH.south(4).east(2).above(), PATH.south(4))) {
+        for (var wall : List.of(PATH.above(), PATH.south(4).east(1).above(), PATH.south(4))) {
             var house = new OwnedStructureBox(OWNER, BoundingBox.fromCorners(wall, wall),
                     Map.of(wall, Blocks.STONE_BRICKS.defaultBlockState()));
             var blocked = PlanningSnapshot.forRoute(ROUTE, List.of(BOUNDS, TERMINATOR, house));

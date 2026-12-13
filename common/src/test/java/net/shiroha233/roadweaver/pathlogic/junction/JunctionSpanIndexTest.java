@@ -40,7 +40,18 @@ class JunctionSpanIndexTest {
         assertTrue(index.blocked()[2]);
     }
 
-    /** 坐标有重复时沿用旧覆盖顺序；同次多掩码不再重复扫描站序列。 */
+    /** 精确坐标应命中下层原站，避免把保护缺口扩大到上层。 */
+    @Test
+    void exactHeightSelectsTheEarlyStationWhenTheRoadReturnsOnAnotherLevel() {
+        var source = new ArrayList<>(stations(6));
+        var upper = new BlockPos(0, 80, 0);
+        source.set(4, new RoadSegmentPlacement(upper, List.of(upper)));
+        var index = new JunctionSpanIndex(source, List.of(span(source, 0, 1, SpanType.PROTECTED_GAP)));
+        assertEquals(Set.of(0, 1), marked(index.blocked()));
+        assertEquals(Set.of(0, 1), marked(index.special()));
+    }
+
+    /** 旧档只有高度漂移时仍回退到末站，各掩码共用同一份站号索引。 */
     @Test
     void reusesOneIndexAndKeepsLastStationAtDuplicateXZ() {
         var source = new ArrayList<>(stations(6));

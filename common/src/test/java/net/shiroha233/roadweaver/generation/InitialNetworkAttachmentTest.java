@@ -25,6 +25,23 @@ class InitialNetworkAttachmentTest {
     private final BlockPos c = new BlockPos(32, 0, 20);
     private final StructureConnection original = new StructureConnection(c, b, ConnectionStatus.PLANNED);
 
+    @Test void aShortBranchBetweenWaterApproachesReachesAnExistingRoad() {
+        // 岸上有完整接坡面。两侧短跨各离接点八格，旧逻辑在两侧各额外封锁八站。
+        var donor = mainRoad(x -> 75, List.of(
+                new RoadSpan(a, a.east(52), SpanType.BRIDGE),
+                new RoadSpan(b.west(2), b, SpanType.ROAD_CROSSING)));
+        var source = a.east(60).south(6);
+        var edge = new StructureConnection(source, b, ConnectionStatus.PLANNED);
+        var options = InitialNetworkAttachment.candidates(edge, List.of(donor), Set.of(), 10);
+        assertFalse(options.isEmpty());
+        var option = options.getFirst();
+        assertEquals(a.east(60).atY(75), option.anchor());
+        var branch = completeBranch(option);
+        assertEquals(7, branch.roadSegmentList().size());
+        assertTrue(net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.validateForPublication(branch).valid());
+        assertTrue(InitialNetworkAttachment.rejectUnconnected(List.of(donor, branch), options, id -> null).isEmpty());
+    }
+
     @Test void sameBatchRoadSuppliesSeparatedAnchorsAndUsesThePublishedHeight() {
         RoadData donor = mainRoad(x -> 75 + Math.clamp((x - 40) / 2, 0, 5), List.of());
         var candidates = InitialNetworkAttachment.candidates(original, List.of(donor), Set.of(), 64);

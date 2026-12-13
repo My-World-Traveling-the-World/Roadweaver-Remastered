@@ -17,23 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * 批 4「路口与合并」补覆盖：并行走廊预筛的纯判定面。
- *
- * <h2>为什么补这个</h2>
- * <p>2026-11-15 实测：{@code ParallelOverlapResolver}（386 行 / 9 个方法）
- * 在全部 {@code common/src/test} 里被**实际调用 0 次** —— 唯一的「提及」是
- * {@code RoadBoundsGapTest:14} 的一行 javadoc。本类补的是其中**不依赖
- * {@code ServerLevel}** 的那部分：{@link ParallelOverlapResolver#boxMayOverlap}
- * 与 {@link ParallelOverlapResolver#connectionOf}。</p>
- *
- * <h2>预筛的判据是「宁可多算，不可漏判」</h2>
- * <p>{@code boxMayOverlap} 是三步判定里最便宜的第一步（包围盒预筛）。
- * 它<b>故意 fail-open</b>：读不到包围盒或抛异常时返回 {@code true}
- * （多跑一次贵的真判，也不要漏掉真并排）。这几条用例正是钉住这个方向性 ——
- * <b>如果哪天有人把它改成 fail-close（读不到就返回 false），
- * 表现会是「某些并排路静默不再被消解」，而不是崩溃。</b></p>
- */
+/** 验证并排改线的邻路选择、原路保留、包围盒预筛和连接身份。 */
 class ParallelOverlapResolverTest {
 
     /**
@@ -57,7 +41,51 @@ class ParallelOverlapResolverTest {
         return new RoadData(4, 1, List.of(), List.of(), segments, List.of(), heights, 1L, 2L);
     }
 
-    // ══════════ 一、包围盒预筛：远离 / 重叠 / 边界 ══════════
+    @Test
+    void singleRoadCanRerouteAroundAPersistedRoadAndKeepsTheOriginalWhenSearchFails() {
+        var primary = straightRoad(0, 0, 121, 1);
+        var detour = straightRoad(-40, 44, 201, 1);
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int x = -40; x <= 160; x++) {
+            int z = Math.max(6, Math.max(4 - x, x - 116));
+            var point = new BlockPos(x, 64, z);
+            stations.add(new RoadSegmentPlacement(point, List.of(point)));
+        }
+        var original = new RoadData(4, 1, List.of(), List.of(), stations, List.of(), detour.targetY(),
+                RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        var replacement = new RoadData(4, 1, List.of(), List.of(), detour.roadSegmentList(), List.of(),
+                detour.targetY(), RoadData.NO_OWNER_2D, RoadData.NO_OWNER_2D);
+        var batch = new ArrayList<>(List.of(original));
+        var saved = List.of(primary);
+        var failed = ParallelOverlapResolver.resolveParallelOverlaps(batch, saved, null, ignored -> null);
+        assertEquals(1, failed.rejected());
+        assertEquals(List.of(original), batch);
+        var result = ParallelOverlapResolver.resolveParallelOverlaps(batch, saved, null, connection -> {
+            assertEquals(original.roadSegmentList().getFirst().middlePos(), connection.from());
+            assertEquals(original.roadSegmentList().getLast().middlePos(), connection.to());
+            return replacement;
+        });
+        assertEquals(1, result.pairs());
+        assertEquals(1, result.rerouted());
+        assertEquals(List.of(replacement), batch);
+        assertEquals(List.of(primary), saved);
+    }
+
+    @Test
+    void absorbedStackedAndPreviousVersionsDoNotTriggerRegeneration() {
+        var saved = straightRoad(0, 0, 121, 1);
+        var road = straightRoad(0, 6, 121, 1);
+        var elevated = new RoadData(4, 1, List.of(), List.of(), road.roadSegmentList(), List.of(),
+                java.util.Collections.nCopies(121, 120), 3, 4);
+        var absorbed = new RoadData(4, 1, List.of(), List.of(), road.roadSegmentList(), List.of(),
+                road.targetY(), 5, 6);
+        var result = ParallelOverlapResolver.resolveParallelOverlaps(List.of(road, elevated, absorbed),
+                List.of(saved), new boolean[]{false, false, true}, connection -> {
+                    throw new AssertionError("不同层、已接入路和同一条路的旧版本都应跳过改道");
+                });
+        assertEquals(0, result.pairs());
+    }
+
 
     @Test
     void 两路相距很远时预筛必须为假() {

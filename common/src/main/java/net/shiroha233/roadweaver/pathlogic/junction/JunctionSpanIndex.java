@@ -1,20 +1,18 @@
 /* 文件职责：同一道路快照的站号索引与接路掩码；不读世界、不持有跨轮缓存。 */
 package net.shiroha233.roadweaver.pathlogic.junction;
-import net.shiroha233.roadweaver.core.model.CoordKeys;
 
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 
 /** 将纯跨度判断从接路编排分离，同一次裁切的两个掩码共用一次索引。 */
 final class JunctionSpanIndex {
     private final List<RoadSegmentPlacement> segments;
     private final List<RoadSpan> spans;
-    private final Map<Long, Integer> index = new HashMap<>();
+    private final RoadSpanStationIndex index = new RoadSpanStationIndex();
 
     JunctionSpanIndex(RoadData road) {
         this(road.roadSegmentList(), road.spans());
@@ -27,8 +25,8 @@ final class JunctionSpanIndex {
         if (spans == null || spans.isEmpty()) return;
         for (int i = 0; i < segments.size(); i++) {
             RoadSegmentPlacement segment = segments.get(i);
-            // 重复 X/Z 必须保留最后一站，维持历史 HashMap.put 的覆盖顺序。
-            if (segment != null && segment.middlePos() != null) index.put(CoordKeys.blockXz(segment.middlePos()), i);
+            // 同列上下层优先按原坐标定位，旧数据仅高度漂移时沿用末站回退。
+            if (segment != null) index.add(segment.middlePos(), i);
         }
     }
 
@@ -40,8 +38,8 @@ final class JunctionSpanIndex {
         if (spans == null || spans.isEmpty()) return blocked;
         for (RoadSpan span : spans) {
             if (span == null || span.start() == null || span.end() == null) continue;
-            Integer start = index.get(CoordKeys.blockXz(span.start()));
-            Integer end = index.get(CoordKeys.blockXz(span.end()));
+            Integer start = index.find(span.start());
+            Integer end = index.find(span.end());
             if (start == null || end == null) continue;
             int from = Math.min(start, end);
             int to = Math.max(start, end);
@@ -74,8 +72,8 @@ final class JunctionSpanIndex {
         for (RoadSpan span : spans) {
             if (span == null || span.type() == SpanType.TUNNEL || span.type() == SpanType.TUNNEL_JUNCTION) continue;
             if (span.type() != SpanType.BRIDGE && span.type() != SpanType.ROAD_CROSSING && span.type() != SpanType.CULVERT) continue;
-            Integer start = index.get(CoordKeys.blockXz(span.start()));
-            Integer end = index.get(CoordKeys.blockXz(span.end()));
+            Integer start = index.find(span.start());
+            Integer end = index.find(span.end());
             if (start == null || end == null) continue;
             int from = Math.min(start, end) + 1;
             int to = Math.max(start, end) - 1;
@@ -92,14 +90,12 @@ final class JunctionSpanIndex {
             if (span == null || (span.type() != SpanType.BRIDGE
                     && span.type() != SpanType.ROAD_CROSSING && span.type() != SpanType.CULVERT && span.type() != SpanType.TUNNEL
                     && span.type() != SpanType.PROTECTED_GAP)) continue;
-            Integer start = index.get(CoordKeys.blockXz(span.start()));
-            Integer end = index.get(CoordKeys.blockXz(span.end()));
+            Integer start = index.find(span.start());
+            Integer end = index.find(span.end());
             if (start == null || end == null) continue;
             for (int i = Math.min(start, end); i <= Math.max(start, end); i++) special[i] = true;
         }
         return special;
     }
-
-    /** 只按水平坐标定位跨度，Y 在路口精修后允许变化。 */
 
 }

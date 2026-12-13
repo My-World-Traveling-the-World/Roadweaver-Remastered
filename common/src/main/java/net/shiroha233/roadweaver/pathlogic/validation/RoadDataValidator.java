@@ -231,7 +231,7 @@ public final class RoadDataValidator {
     }
 
     public static ValidationResult validateFinalRoad(RoadData road) {
-        if (road == null || road.roadSegmentList() == null || road.roadSegmentList().size() < 5) {
+        if (road == null || road.roadSegmentList() == null || road.roadSegmentList().size() < RoadConstants.MIN_ROAD_STATIONS) {
             return ValidationResult.failure("road-too-short", -1, null,
                     "road or segments are null, or fewer than five stations");
         }
@@ -489,7 +489,7 @@ public final class RoadDataValidator {
 
     /** 旧数据缺目标高度时允许补齐；新路或替换路仍必须通过完整终态校验。 */
     public static RoadData normalizeLegacyRoad(RoadData road) {
-        if (road == null || road.roadSegmentList() == null || road.roadSegmentList().size() < 5) return null;
+        if (road == null || road.roadSegmentList() == null || road.roadSegmentList().size() < RoadConstants.MIN_ROAD_STATIONS) return null;
         List<RoadSegmentPlacement> segments = road.roadSegmentList();
         var centers = new RoadSpanStationIndex();
         for (int index = 0; index < segments.size(); index++) {

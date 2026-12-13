@@ -32,8 +32,9 @@ final class RuntimeConnectionUpdates {
                     discard(level, attempt);
                     return;
                 }
-                accepted.accept(playerRoute);
                 var road = attempt.outcome().road();
+                RoadShardStorage.acceptJunction(level, road);
+                accepted.accept(playerRoute);
                 if (road != null) ThreadPoolManager.runAsync(ThreadPoolManager.TaskRole.POSTPROCESS,
                         () -> PublishedRoadsideContent.prepare(level, road));
             } finally {
@@ -53,8 +54,17 @@ final class RuntimeConnectionUpdates {
         if (connections != null && connections.stream().anyMatch(connection ->
                 PlanningUtils.sameEdge(connection, attempt.connection())
                         && (connection.status() == ConnectionStatus.COMPLETED
-                        || connection.status() == ConnectionStatus.PROTECTED_GAP))) return;
+                        || connection.status() == ConnectionStatus.PROTECTED_GAP))) {
+            RoadShardStorage.acceptJunction(level, road);
+            return;
+        }
         RoadShardStorage.deleteRoad(level, road);
+    }
+
+    /** 直接生成入口没有后续连接表回调，返回结果时即完成接纳。 */
+    static RoadGenerationService.GenerationResult acceptDirect(ServerLevel level, GenerationAttempt attempt) {
+        RoadShardStorage.acceptJunction(level, attempt.outcome().road());
+        return attempt.result();
     }
 
     static boolean status(ServerLevel level, StructureConnection connection, ConnectionStatus status,

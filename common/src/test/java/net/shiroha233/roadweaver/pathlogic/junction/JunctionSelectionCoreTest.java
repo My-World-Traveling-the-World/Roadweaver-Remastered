@@ -3,6 +3,7 @@ package net.shiroha233.roadweaver.pathlogic.junction;
 
 import java.util.ArrayList;
 import java.util.List;
+import net.shiroha233.roadweaver.pathlogic.postprocess.JunctionTrimOps;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -24,16 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class JunctionSelectionCoreTest {
 
-    /**
-     * 沿 X 轴的<b>合法</b>直路：n 个站点、站距 2 格、Y 恒 64、Z=z。
-     *
-     * <p>★ 为什么是 2 格：{@code RoadConstants.MAX_CENTER_STEP = 2}，
-     * 而 {@code RoadDataValidator.validateFinalRoadUncached} 会检查
-     * 「相邻站 center 的 max-norm 步长 &le; 2」与「targetY 相邻差 &le; 1」。
-     * 我第一版夹具用 4 格站距 ⇒ **永远过不了 isValidFinalRoad**
-     * ⇒ 下游 {@code isAcceptableCandidate} 在代价判据前就返回 false
-     * ⇒ 永远选不出 donor ⇒ 我据此写的三条用例全是恒真的假测试（已删）。</p>
-     */
+    /** 站距两格、高度相同，保证测试候选满足终验的中心步长约束。 */
     private static RoadData road(int x0, int z, int n) {
         List<RoadSegmentPlacement> segments = new ArrayList<>();
         List<Integer> heights = new ArrayList<>();
@@ -43,24 +35,6 @@ class JunctionSelectionCoreTest {
             heights.add(64);
         }
         return new RoadData(4, 1, List.of(), List.of(), segments, List.of(), heights, 1L, 2L);
-    }
-
-    // ══════════ 一、单 junction 选择：空输入与自排除 ══════════
-
-    /**
-     * ★ 夹具自证：这一条必须先绿，否则本类其余「选择类」断言全是恒真的。
-     *
-     * <p>我第一版夹具用 4 格站距，过不了 {@code MAX_CENTER_STEP=2} 那道校验，
-     * 于是所有候选都在 {@code isAcceptableCandidate} 的第一行就被判死 ——
-     * 那是本会话第 3 次「自己写的假测试」。这条用例把夹具的合法性**显式钉住**：
-     * 谁改坏夹具，这条先红，而不是让下游断言悄悄变成真。</p>
-     */
-    @Test
-    void 夹具本身必须能通过合法性校验() {
-        RoadData road = road(0, 0, 11);
-        assertTrue(RoadDataValidator.isValidFinalRoad(road),
-                "★ 测试夹具必须通过 RoadDataValidator.isValidFinalRoad —— "
-                        + "否则任何依赖它的「候选被接受」类断言都恒真");
     }
 
     @Test
@@ -96,8 +70,6 @@ class JunctionSelectionCoreTest {
         assertNull(s.donor(), "剔除 null 与自身后无候选");
     }
 
-    // ══════════ 一之二、夹具已合法 ⇒ 三条曾被删除的用例现在是真断言 ══════════
-
     @Test
     void 自排除_owners_里只有自己时不会把自己当_donor() {
         RoadData secondary = road(0, 0, 11);
@@ -108,73 +80,44 @@ class JunctionSelectionCoreTest {
     }
 
     @Test
-    void isAcceptableCandidate_拒绝超出构造开销上限的候选() {
-        RoadData current = road(0, 0, 11);                 // 20 格
-        RoadData expensive = road(0, 0, 200);              // 398 格，远超 20 + 上限(≈17)
-        double currentCost = ExistingRoadJunctionService.constructionLength(current);
-        assertTrue(RoadDataValidator.isValidFinalRoad(expensive),
-                "★★ 构造前提：这条「昂贵候选」本身必须是**合法路**，"
-                        + "否则它会先被 isValidFinalRoad 判死，"
-                        + "本条断言就变成恒真（我第一版就是这么写成假测试的）");
-        assertFalse(ExistingRoadJunctionService.isAcceptableCandidate(current, expensive, currentCost),
-                "绕太远的合并不如不改 —— 超过 MAX_JUNCTION_CONSTRUCTION_OVERHEAD 必须拒绝");
+    void 保留绕行后仍接回原端点的可用路口() {
+        var current = road(0, 0, 11);
+        var stations = new ArrayList<RoadSegmentPlacement>();
+        for (int z = 0; z < 12; z++) stations.addAll(road(0, z, 1).roadSegmentList());
+        stations.addAll(road(0, 12, 11).roadSegmentList());
+        for (int z = 11; z >= 0; z--) stations.addAll(road(20, z, 1).roadSegmentList());
+        var detour = new RoadData(4, 1, List.of(), List.of(), stations,
+                List.of(new RoadSpan(stations.get(12).middlePos(), stations.get(13).middlePos(), SpanType.JUNCTION_ANCHOR)),
+                java.util.Collections.nCopies(stations.size(), 64), 1, 2);
+        assertEquals(44, JunctionTrimOps.ordinaryConstructionLength(detour), 1e-9);
+        assertTrue(RoadDataValidator.isValidFinalRoad(detour));
+        assertTrue(ExistingRoadJunctionService.isAcceptableCandidate(current, detour));
     }
 
-    // ══════════ 二、★ 只接一个走廊，不是接一串 ══════════
-
     @Test
-    void 多候选时最多返回一个_donor_且必须是候选之一() {
-        // 三条互相靠近的既有路都可能是 donor。
-        // ★ javadoc 的承诺是「只能接**一个**走廊，不是接一串」——
-        //   API 结构上 `JunctionSelection` 只有一个 donor 字段，所以「多于一个」不可能；
-        //   这里能钉住的是另外两件事：
-        //   ① donor 必须来自候选集合（不许凭空造）；② donor 不能是 secondary 自己。
-        //
-        // ★ 诚实标注：本节**没有**断言「一定会选出 donor」。原因是
-        //   isAcceptableCandidate 要求候选通过 RoadDataValidator.isValidFinalRoad 的完整校验，
-        //   合成 RoadData 很难满足（材料/span/高度/坡度多项），
-        //   所以「真的选出一个 donor」的场景在本类里覆盖不到。
-        //   本节只钉结构契约与代价口径；「选得对不对」仍需真机或更完整的夹具。
-        RoadData secondary = road(0, 0, 12);
-        RoadData d1 = road(0, 12, 12);
-        RoadData d2 = road(0, -12, 12);
-        RoadData d3 = road(0, 24, 12);
-        List<RoadData> candidates = List.of(d1, d2, d3);
-        ExistingRoadJunctionService.JunctionSelection s =
-                ExistingRoadJunctionService.selectSingleNetworkJunction(candidates, secondary);
-
-        if (s.donor() != null) {
-            assertTrue(candidates.contains(s.donor()),
-                    "donor 必须是候选集合里的某一条（不许凭空造）");
-            assertFalse(s.donor() == secondary, "donor 不能是自己");
-        }
-        // 无论选没选中，road 字段都不许是 null（没选中时就是 original）
-        assertNotNull(s.road(), "road 字段永远不能为 null（没合并时应原样返回 secondary）");
+    void 多条主路中选择实际可复用的一条() {
+        var secondary = road(0, 0, 40);
+        var primary = road(0, 4, 40);
+        var donor = new RoadData(4, 1, List.of(), List.of(), primary.roadSegmentList(), List.of(),
+                primary.targetY(), 3, 4);
+        var result = ExistingRoadJunctionService.selectSingleNetworkJunction(List.of(secondary, donor), secondary);
+        assertSame(donor, result.donor());
+        assertTrue(JunctionTrimOps.networkReuseStationCount(result.road()) > 0);
+        assertTrue(RoadDataValidator.isValidFinalRoad(result.road()));
     }
 
-    // ══════════ 三、代价口径：NETWORK_REUSE 段不计入构造长度 ══════════
-
     @Test
-    void constructionLength_对_null_返回无穷大_对空段表返回零() {
-        assertEquals(Double.POSITIVE_INFINITY,
-                ExistingRoadJunctionService.constructionLength(null),
-                "null 路没有可构造长度 ⇒ 必须是 +∞（这样它永远不会被选中）");
-
-        // ★ 现状记录（不是「应该如此」）：空段表会让求和循环一次都不执行 ⇒ 返回 0.0，
-        //   也就是「一条没站点的路构造成本为零」。这在选择判据里是**极其有利**的位置，
-        //   之所以没出事，是因为 isAcceptableCandidate 里有一道
-        //   `RoadDataValidator.isValidFinalRoad(candidate)` 会先把不足 5 站的路判死。
-        //   ★ 谁把那道校验去掉/放宽，这条路的「零成本」就会让空路被选成最佳 donor。
-        RoadData empty = new RoadData(4, 1, List.of(), List.of(),
-                List.of(), List.of(), List.of(), 1L, 2L);
-        assertEquals(0.0D, ExistingRoadJunctionService.constructionLength(empty), 1e-9D,
-                "空段表当前返回 0.0 —— 依赖 isValidFinalRoad 在前面拦住，别单独放宽那道校验");
+    void 施工长度为空不能代替合法性判断() {
+        assertEquals(Double.POSITIVE_INFINITY, JunctionTrimOps.ordinaryConstructionLength(null));
+        var empty = road(0, 0, 0);
+        assertEquals(0.0D, JunctionTrimOps.ordinaryConstructionLength(empty), 1e-9D);
+        assertFalse(ExistingRoadJunctionService.isAcceptableCandidate(road(0, 0, 11), empty));
     }
 
     @Test
     void constructionLength_直线等于首末站距() {
         RoadData straight = road(0, 0, 11);   // 10 段 × 2 格 = 20
-        assertEquals(20.0D, ExistingRoadJunctionService.constructionLength(straight), 1e-9D,
+        assertEquals(20.0D, JunctionTrimOps.ordinaryConstructionLength(straight), 1e-9D,
                 "无 reuse 的直线，构造长度必须等于逐段长度之和");
     }
 
@@ -184,7 +127,7 @@ class JunctionSelectionCoreTest {
         RoadData straight = road(0, 0, 11);
         RoadData allReused = withSpan(straight, straight.roadSegmentList().get(0).middlePos(),
                 straight.roadSegmentList().get(10).middlePos(), SpanType.NETWORK_REUSE);
-        assertEquals(0.0D, ExistingRoadJunctionService.constructionLength(allReused), 1e-9D,
+        assertEquals(0.0D, JunctionTrimOps.ordinaryConstructionLength(allReused), 1e-9D,
                 "★ 这是合并之所以划算的根基：让出给既有路的段不算我们的构造成本。"
                         + "若这里不为 0，合并永远不会被选中，"
                         + "「避免在已有路上再铺一条」这个功能等于失效");
@@ -197,7 +140,7 @@ class JunctionSelectionCoreTest {
         List<RoadSegmentPlacement> seg = straight.roadSegmentList();
         RoadData partial = withSpan(straight,
                 seg.get(3).middlePos(), seg.get(7).middlePos(), SpanType.NETWORK_REUSE);
-        assertEquals(12.0D, ExistingRoadJunctionService.constructionLength(partial), 1e-9D,
+        assertEquals(12.0D, JunctionTrimOps.ordinaryConstructionLength(partial), 1e-9D,
                 "部分 reuse 必须只扣掉被复用的那几段，不能把整条路都当免费");
     }
 
@@ -208,7 +151,6 @@ class JunctionSelectionCoreTest {
                 src.targetY(), src.ownerA2dKey(), src.ownerB2dKey());
     }
 
-    // ══════════ 四、候选预筛：plausibleDonor ══════════
 
     @Test
     void plausibleDonor_对_null_返回_false() {
@@ -227,15 +169,13 @@ class JunctionSelectionCoreTest {
                         + "（否则每个候选都要跑一次真实连接，代价白花）");
     }
 
-    // ══════════ 五、可接受性：isAcceptableCandidate ══════════
 
     @Test
     void isAcceptableCandidate_拒绝_null_与自身() {
         RoadData current = road(0, 0, 11);
-        double cost = ExistingRoadJunctionService.constructionLength(current);
-        assertFalse(ExistingRoadJunctionService.isAcceptableCandidate(current, null, cost),
+        assertFalse(ExistingRoadJunctionService.isAcceptableCandidate(current, null),
                 "null 候选不可接受");
-        assertFalse(ExistingRoadJunctionService.isAcceptableCandidate(current, current, cost),
+        assertFalse(ExistingRoadJunctionService.isAcceptableCandidate(current, current),
                 "候选等于当前路时不可接受（没有意义）");
     }
 

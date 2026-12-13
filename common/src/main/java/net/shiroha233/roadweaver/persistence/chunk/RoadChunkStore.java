@@ -43,6 +43,9 @@ public final class RoadChunkStore implements AutoCloseable {
     private final ConstructionLedger constructionLedger;
     private final ReentrantLock mutationLock = new ReentrantLock();
     private final AtomicReference<RoadSnapshot> snapshot = new AtomicReference<>(RoadSnapshot.empty());
+    // 运行期先持久化再由主线程接纳连接。只在两者之间保留此次降高前的主路。
+    private final Map<Long, PendingJunction> pendingJunctions = new LinkedHashMap<>();
+    private record PendingJunction(RoadData original, RoadSnapshot.Entry lowered, RoadSnapshot.Entry branch) {}
     private volatile boolean loaded;
     private long generation;
     // 修复失败不等于磁盘已一致；保留到下一次成功提交，不能靠内存引用相等跳过损坏分片。
@@ -238,20 +241,30 @@ public final class RoadChunkStore implements AutoCloseable {
                     || !isValidRoad(donor) || !isValidRoad(secondary)) return RoadChunkChanges.EMPTY;
             long secondaryKey = RoadFingerprint.compute(secondary);
             long previousSecondaryKey = expectedSecondary == null ? secondaryKey : RoadFingerprint.compute(expectedSecondary);
+            // 同一条记录不能同时充当主次路，避免第二次替换先覆盖主路再报失败。
+            long publishedDonorKey = RoadFingerprint.compute(donor);
+            if (publishedDonorKey == secondaryKey || publishedDonorKey == previousSecondaryKey) return RoadChunkChanges.EMPTY;
             if (expectedSecondary != null) {
                 var currentSecondary = snapshot.get().entries().get(previousSecondaryKey);
                 if (currentSecondary == null || !currentSecondary.road().equals(expectedSecondary)) return RoadChunkChanges.EMPTY;
             }
-            var otherRoads = snapshot.get().entries().values().stream().map(RoadSnapshot.Entry::road)
-                    .filter(road -> expectedSecondary == null || !road.equals(expectedSecondary)).toList();
-            if (!NetworkJunctionDependencies.dependentsLosingSupport(current.road(), donor, otherRoads).isEmpty())
-                return RoadChunkChanges.EMPTY;
-            var changes = replaceRoads(List.of(new RoadReplacement(donorKey, donor),
-                    new RoadReplacement(previousSecondaryKey, secondary)));
+            var replacements = new ArrayList<RoadReplacement>(2);
+            if (!current.road().equals(donor)) {
+                var otherRoads = snapshot.get().entries().values().stream().map(RoadSnapshot.Entry::road)
+                        .filter(road -> expectedSecondary == null || !road.equals(expectedSecondary)).toList();
+                if (!NetworkJunctionDependencies.dependentsLosingSupport(current.road(), donor, otherRoads).isEmpty())
+                    return RoadChunkChanges.EMPTY;
+                replacements.add(new RoadReplacement(donorKey, donor));
+            }
+            replacements.add(new RoadReplacement(previousSecondaryKey, secondary));
+            var changes = replaceValidatedRoads(replacements, false);
             var published = snapshot.get().entries().get(secondaryKey);
-            var publishedDonor = snapshot.get().entries().get(RoadFingerprint.compute(donor));
+            var publishedDonor = snapshot.get().entries().get(publishedDonorKey);
             if (published == null || !published.road().equals(secondary)
                     || publishedDonor == null || !publishedDonor.road().equals(donor)) return RoadChunkChanges.EMPTY;
+            if (expectedSecondary == null && current != publishedDonor && donorKey == publishedDonor.fingerprint()) {
+                pendingJunctions.put(secondaryKey, new PendingJunction(current.road(), publishedDonor, published));
+            }
             return new RoadChunkChanges(published.footprint().worldChunkKeys(), changes.changed(), changes.reopened(),
                     Set.of(secondaryKey));
         } finally {
@@ -259,12 +272,28 @@ public final class RoadChunkStore implements AutoCloseable {
         }
     }
 
-    public RoadChunkChanges replaceRoads(Collection<RoadReplacement> replacements) {
-        return replaceRoads(replacements, false);
+    /** 连接表已接纳支路。之后的主动删路不再撤销当初的接坡。 */
+    public void acceptJunction(RoadData branch) {
+        mutationLock.lock();
+        try {
+            if (pendingJunctions.isEmpty()) return;
+            long key = RoadFingerprint.compute(branch);
+            var pending = pendingJunctions.get(key);
+            if (pending != null && pending.branch().road().equals(branch)) pendingJunctions.remove(key);
+        } finally {
+            mutationLock.unlock();
+        }
     }
 
-    private RoadChunkChanges replaceRoads(Collection<RoadReplacement> replacements, boolean addingConstructionGaps) {
+    public RoadChunkChanges replaceRoads(Collection<RoadReplacement> replacements) {
         if (replacements == null || replacements.isEmpty()) return RoadChunkChanges.EMPTY;
+        var valid = replacements.stream().filter(Objects::nonNull).filter(r -> isValidRoad(r.newRoad())).toList();
+        return replaceValidatedRoads(valid, false);
+    }
+
+    /** 路口两条路须同时通过发布校验，普通批次允许逐条跳过。写入时只消费已验收的记录。 */
+    private RoadChunkChanges replaceValidatedRoads(Collection<RoadReplacement> replacements, boolean addingConstructionGaps) {
+        if (replacements.isEmpty()) return RoadChunkChanges.EMPTY;
         mutationLock.lock();
         try {
             ensureLoadedLocked();
@@ -272,21 +301,13 @@ public final class RoadChunkStore implements AutoCloseable {
             LinkedHashMap<Long, RoadSnapshot.Entry> entries = new LinkedHashMap<>(previous.entries());
             long nextGeneration = nextGeneration();
             boolean changed = false;
-            // A3：精确记录「引用真正发生变化的区块」，供 persistSnapshot 只遍历这些区块。
-            // 依据：chunkReferences 完全由各 entry 的 footprint 派生（见 RoadSnapshot 构造函数），
-            // 因此某个区块的引用数组会变化，当且仅当有 entry 被加入或移除、且其 footprint
-            // 覆盖该区块。本循环中被移除/加入的 entry 就是全部变更来源，故该集合是完备的。
-            // 复用 Entry 上已缓存的 footprint，不重算、不产生额外磁盘 IO。
+            // 旧条目和新条目的占地并集覆盖所有需要刷新分片引用的区块。
             Set<Long> affectedChunks = new LinkedHashSet<>();
             Set<Long> rewrittenRoads = new LinkedHashSet<>();
             Set<Long> replacementTargets = new LinkedHashSet<>();
             for (RoadReplacement replacement : replacements) {
-                if (replacement == null) continue;
-                // 施工追加真实缺口时保留旧档记账，其他路段尚待修复不能阻止报告当前拒建。
-                boolean valid = addingConstructionGaps ? RoadDataValidator.isValidFinalRoad(replacement.newRoad())
-                        : isValidRoad(replacement.newRoad());
-                if (!valid) continue;
-
+                // 施工追加真实缺口时只核对记录完整性，旧档其他路段的问题由后续修复处理。
+                if (addingConstructionGaps && !RoadDataValidator.isValidFinalRoad(replacement.newRoad())) continue;
                 RoadData frozen = RoadSnapshot.freezeForStorage(replacement.newRoad());
                 long newFingerprint = RoadFingerprint.compute(frozen);
                 RoadSnapshot.Entry existing = entries.get(newFingerprint);
@@ -344,7 +365,7 @@ public final class RoadChunkStore implements AutoCloseable {
                 if (updated != road) replacements.add(new RoadReplacement(fingerprint, updated));
             }
             if (replacements.isEmpty()) return new GapCommit(GapOutcome.UNCHANGED, Set.of());
-            var changed = replaceRoads(replacements, true).changed();
+            var changed = replaceValidatedRoads(replacements, true).changed();
             return new GapCommit(changed.isEmpty() ? GapOutcome.FAILED : GapOutcome.APPLIED, changed);
         } finally {
             mutationLock.unlock();
@@ -387,6 +408,20 @@ public final class RoadChunkStore implements AutoCloseable {
                 rewritten.add(entry.fingerprint());
                 affected.addAll(entry.footprint().chunkKeys());
                 var remaining = entries.values().stream().map(RoadSnapshot.Entry::road).toList();
+                var pending = pendingJunctions.get(entry.fingerprint());
+                if (pending != null && pending.branch() == entry
+                        && entries.get(pending.lowered().fingerprint()) == pending.lowered()
+                        && NetworkJunctionDependencies.dependentsLosingSupport(
+                                pending.lowered().road(), pending.original(), remaining).isEmpty()) {
+                    // 支路撤销与主路复原共用一次落盘。已有新路依赖降高路面时保留该路面。
+                    long key = pending.lowered().fingerprint();
+                    var restored = newEntry(key, pending.original(), nextGeneration());
+                    entries.put(key, restored);
+                    rewritten.add(key);
+                    affected.addAll(pending.lowered().footprint().chunkKeys());
+                    affected.addAll(restored.footprint().chunkKeys());
+                    remaining = entries.values().stream().map(RoadSnapshot.Entry::road).toList();
+                }
                 for (var dependent : NetworkJunctionDependencies.dependentsLosingSupport(road, null, remaining)) {
                     if (!removed.contains(dependent)) removed.add(dependent);
                 }
@@ -414,6 +449,7 @@ public final class RoadChunkStore implements AutoCloseable {
             if (!Files.notExists(root)) throw new java.io.UncheckedIOException(
                     new IOException("道路目录未清理完成，保留当前内存视图 " + root));
             snapshot.set(RoadSnapshot.empty());
+            pendingJunctions.clear();
             generation = 0L;
             loaded = true;
             readOnlyDegraded = false;
@@ -513,6 +549,9 @@ public final class RoadChunkStore implements AutoCloseable {
         pendingShardRepair = null;
         generation = nextGeneration;
         snapshot.set(next);
+        // 用条目身份区分同一指纹上的不同施工版本，旧任务不能撤销并发改写。
+        pendingJunctions.values().removeIf(pending -> next.entries().get(pending.branch().fingerprint()) != pending.branch()
+                || next.entries().get(pending.lowered().fingerprint()) != pending.lowered());
         if (CONSTRUCTION_SHADOW) {
             try {
                 reportConstructionChanges(previous, next);

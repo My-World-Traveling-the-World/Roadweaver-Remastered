@@ -15,6 +15,17 @@ public record RoadSpan(BlockPos start, BlockPos end, SpanType type) {
         end = end == null ? null : end.immutable();
     }
 
+    /** 裁余一站仍保留过水路面或接点。借道至少需要一条共用边，单站只能作锚点。 */
+    public RoadSpan retainedBetween(BlockPos first, BlockPos last) {
+        if (!first.equals(last)) return new RoadSpan(first, last, type);
+        SpanType remaining = switch (type) {
+            case BRIDGE, CULVERT -> SpanType.ROAD_CROSSING;
+            case NETWORK_REUSE, TUNNEL_JUNCTION -> SpanType.JUNCTION_ANCHOR;
+            default -> type;
+        };
+        return new RoadSpan(first, last, remaining);
+    }
+
     public static final Codec<RoadSpan> CODEC = RecordCodecBuilder.create(instance ->
             instance.group(
                     BlockPos.CODEC.fieldOf("start").forGetter(RoadSpan::start),

@@ -15,6 +15,22 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PathWidthRasterizerContractTest {
     @ParameterizedTest
+    @ValueSource(ints = {3, 5, 7, 9, 11, 13, 15})
+    void eachStraightColumnHasOneOwnerAndLocalRebuildAgrees(int width) {
+        var centers = java.util.stream.IntStream.rangeClosed(-10, 10).mapToObj(x -> p(x, 67)).toList();
+        var road = PathWidthRasterizer.rasterizeStations(centers, width);
+        var seen = new HashSet<BlockPos>();
+        for (int index = 0; index < centers.size(); index++) {
+            var local = PathWidthRasterizer.rasterizeStation(centers, width, index);
+            assertEquals(Set.copyOf(road.get(index).positions()), Set.copyOf(local.positions()));
+            for (var cell : local.positions()) {
+                assertTrue(seen.add(cell), "重复归属 " + cell);
+                assertEquals(centers.get(index).getX(), Math.clamp(cell.getX(), -10, 10));
+            }
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(ints = {0, 1, 2, 5, 6})
     void straightRoadMatchesTheClosedCapsuleIncludingNegativeCoordinatesAndCaps(int width) {
         var stations = List.of(p(-8, 60), p(-4, 61), p(0, 62), p(4, 63), p(8, 64));

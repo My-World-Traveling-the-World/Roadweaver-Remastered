@@ -208,10 +208,10 @@ class LegacyFinalGradeTest {
         IntPredicate water = station -> station >= 288 && station <= 576;
         IntUnaryOperator surface = station -> station >= 161 && station <= 287
                 || station >= 577 && station <= 703 ? 80 : 64;
-        // 弯道内侧一列被多个断面覆盖，侧墙取路缘的插值高度。仅这列的海床从55降到49。
+        // 弯道内侧第 421、423 站的侧墙共用这列，取路缘插值高度。仅这列的海床从 55 降到 49。
         IntBinaryOperator depth = (station, z) -> {
             if (!water.test(station)) return 0;
-            return station == 418 && z == 18 ? 15 : 9;
+            return station == 419 && z == 21 ? 15 : 9;
         };
         try (var fixture = terrainWithDepth(865, surface, depth)) {
             fixture.oceanAt(water);

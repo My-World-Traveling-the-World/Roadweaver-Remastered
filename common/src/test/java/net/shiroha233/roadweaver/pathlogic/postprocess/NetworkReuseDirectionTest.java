@@ -116,9 +116,20 @@ class NetworkReuseDirectionTest {
         var station = new BlockPos(24, 64, -8);
         index.add(RoadSnapService.gridKey(station.getX() >> RoadSnapService.GRID_SHIFT,
                 station.getZ() >> RoadSnapService.GRID_SHIFT), 7, station);
-        var nearest = index.findNearest(new BlockPos(1, 64, -8));
+        var nearest = index.findNearest(new BlockPos(1, 64, -8), List.of(), 5);
         assertNotNull(nearest);
         assertEquals(7, nearest.index());
+    }
+
+    @Test
+    void elevatedStationCannotHideSameLayerAccessInTheNextColumn() {
+        var index = new SegmentGrid();
+        index.add(RoadSnapService.gridKey(0, 0), 0, new BlockPos(1, 64, 0));
+        index.add(RoadSnapService.gridKey(0, 0), 1, new BlockPos(2, 64, 0));
+        var target = new BlockPos(1, 64, 0);
+        assertEquals(1, index.findNearest(target, List.of(120, 64), 5).index());
+        assertEquals(0, index.findNearest(target.atY(120), List.of(120, 64), 5).index());
+        assertNull(index.findNearest(target.atY(85), List.of(120, 64), 5));
     }
 
     @Test

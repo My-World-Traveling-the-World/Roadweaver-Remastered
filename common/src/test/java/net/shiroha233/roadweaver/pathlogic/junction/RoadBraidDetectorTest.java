@@ -5,6 +5,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
+import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.pathfinding.impl.CorridorBan;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -72,6 +74,47 @@ final class RoadBraidDetectorTest {
             stations.add(new int[]{x, 64, -i});
         }
         return road(stations);
+    }
+
+    @Test
+    void stackedParallelRoadsAreNeitherJoinedNorRerouted() {
+        var lower = straightAlongZ(100);
+        var base = straightAlongZ(106);
+        for (int height : new int[]{70, 120}) {
+            var upper = new RoadData(base.width(), base.roadType(), List.of(), List.of(),
+                    base.roadSegmentList(), List.of(), java.util.Collections.nCopies(41, height), 3, 4);
+            assertFalse(RoadBraidDetector.compare(lower, upper).braided());
+            assertFalse(RoadBraidDetector.compare(upper, lower).braided());
+            var selection = ExistingRoadJunctionService.selectSingleNetworkJunction(List.of(lower), upper);
+            assertNull(selection.donor());
+            assertSame(upper, selection.road());
+            assertSame(lower, ExistingRoadJunctionService.selectSingleNetworkJunction(List.of(upper), lower).road());
+            var tunnel = new RoadSpan(base.roadSegmentList().getFirst().middlePos(),
+                    base.roadSegmentList().getLast().middlePos(), SpanType.TUNNEL);
+            var upperTunnel = new RoadData(base.width(), base.roadType(), List.of(), List.of(),
+                    base.roadSegmentList(), List.of(tunnel), upper.targetY(), 3, 4);
+            assertSame(upperTunnel,
+                    ExistingRoadJunctionService.selectSingleNetworkJunction(List.of(lower), upperTunnel).road());
+        }
+        assertSame(lower, ExistingRoadJunctionService.selectSingleNetworkJunction(List.of(lower), base).donor());
+    }
+
+    @Test
+    void nearestStationSearchKeepsTheSameLayerAndSupportsMissingProfiles() {
+        var low = straightAlongZ(100);
+        var high = straightAlongZ(106);
+        var primary = new ArrayList<>(high.roadSegmentList());
+        primary.addAll(low.roadSegmentList());
+        var heights = new ArrayList<>(java.util.Collections.nCopies(41, 120));
+        heights.addAll(low.targetY());
+        var stacked = new RoadData(4, 1, List.of(), List.of(), primary, List.of(), heights, 1, 2);
+        var legacy = new RoadData(4, 1, List.of(), List.of(), high.roadSegmentList(), List.of(), List.of(), 3, 4);
+        var report = RoadBraidDetector.compare(stacked, legacy);
+        assertTrue(report.braided());
+        assertTrue(report.primaryFrom() >= 41);
+        assertEquals(6, report.medianDistance());
+        var points = low.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        assertFalse(RoadBraidDetector.comparePaths(points, points.stream().map(p -> p.above(56)).toList()).braided());
     }
 
     /** 完全平行、间隔 6 格、方向点积 = 1.0 ⇒ 必须判成并排（D2 本体）。 */

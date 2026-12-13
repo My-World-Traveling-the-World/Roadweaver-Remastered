@@ -24,22 +24,26 @@ import net.shiroha233.roadweaver.pathlogic.pathcalc.RoadPathCalculator;
 import net.shiroha233.roadweaver.planning.PlanningUtils;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 
 /** 按批次顺序将次路与已持久化道路及更早的批内道路比较，优先处理重叠站数最多的路对。 */
 public final class ParallelOverlapResolver {
     static BraidPrecheck resolveParallelOverlaps(ServerLevel level,
-                                                         List<RoadData> batch,
-                                                         List<RoadData> persisted,
-                                                         boolean[] skip) {
-        if (level == null || batch == null || batch.size() < 2) return BraidPrecheck.none();
-        PathfindingCostConfig cfg;
-        try {
-            cfg = ConfigService.get().pathfindingCost();
-        } catch (RuntimeException unavailable) {
-            return BraidPrecheck.none();
-        }
-        if (cfg == null || !cfg.braidRerouteOnOverlap()) return BraidPrecheck.none();
+                                                  List<RoadData> batch,
+                                                  List<RoadData> persisted,
+                                                  boolean[] skip) {
+        if (level == null) return BraidPrecheck.none();
+        return resolveParallelOverlaps(batch, persisted, skip,
+                connection -> RoadGenerationService.regenerateRoadWithoutPersist(level, connection));
+    }
+
+    /** 单条新路也可能与持久主路并排，已接入主路的次路由合并阶段标记跳过。 */
+    static BraidPrecheck resolveParallelOverlaps(List<RoadData> batch, List<RoadData> persisted, boolean[] skip,
+                                                Function<StructureConnection, RoadData> regenerate) {
+        if (batch == null || batch.isEmpty() || batch.size() == 1 && persisted.isEmpty()) return BraidPrecheck.none();
+        PathfindingCostConfig cfg = ConfigService.get().pathfindingCost();
+        if (cfg.braidAllowParallelOverlap() || !cfg.braidRerouteOnOverlap()) return BraidPrecheck.none();
         double minDot = cfg.braidMinDirectionDot();
         int radius = cfg.braidRerouteRadius();
         double maxLengthRatio = cfg.braidRerouteMaxLengthRatio();
@@ -62,7 +66,8 @@ public final class ParallelOverlapResolver {
                 RoadData braidedWith = null;
                 RoadBraidDetector.Report report = null;
                 for (RoadData owner : owners) {
-                    if (owner == secondary) continue;
+                    // 存档中同一条连接的旧版本不能成为本次改线的障碍。
+                    if (owner == null || NetworkJunctionDependencies.sameRoad(owner, secondary)) continue;
                     if (!boxMayOverlap(owner, secondary, maxDistance)) continue;
                     RoadBraidDetector.Report candidate =
                             RoadBraidDetector.compare(owner, secondary, minDot, maxDistance);
@@ -84,7 +89,7 @@ public final class ParallelOverlapResolver {
                         report.parallelVotes(), report.samples(),
                         String.format("%.3f", report.worstDot()), report.medianDistance());
                 long rerouteStartedAt = System.nanoTime();
-                RoadData candidate = rerouteAvoiding(level, braidedWith, secondary, report,
+                RoadData candidate = rerouteAvoiding(regenerate, braidedWith, secondary, report,
                         radius, maxLengthRatio, minDot, maxDistance);
                 rerouteMs += elapsedMs(rerouteStartedAt);
                 if (candidate == null) {
@@ -121,14 +126,9 @@ public final class ParallelOverlapResolver {
      * 包围盒间隔不超过距离上限与预筛余量之和时进入精判，缺少包围盒时也进入精判。
      */
     static boolean boxMayOverlap(RoadData primary, RoadData secondary, int maxDistance) {
-        try {
-            RoadSnapService.RoadBounds a = RoadSnapService.roadBounds(primary);
-            RoadSnapService.RoadBounds b = RoadSnapService.roadBounds(secondary);
-            if (a == null || b == null) return true;
-            return a.gap(b) <= maxDistance + ExistingRoadJunctionService.BRAID_BOX_MARGIN;
-        } catch (RuntimeException unavailable) {
-            return true;
-        }
+        RoadSnapService.RoadBounds a = RoadSnapService.roadBounds(primary);
+        RoadSnapService.RoadBounds b = RoadSnapService.roadBounds(secondary);
+        return a == null || b == null || a.gap(b) <= maxDistance + ExistingRoadJunctionService.BRAID_BOX_MARGIN;
     }
 
     /**
@@ -138,7 +138,7 @@ public final class ParallelOverlapResolver {
      * 候选还须通过终稿校验、中心线禁行检查和与当前主路的缠绕复检。
      * 返回空值时调用方保留本轮改道前的版本，取消信号继续向上传递。
      */
-    static RoadData rerouteAvoiding(ServerLevel level,
+    private static RoadData rerouteAvoiding(Function<StructureConnection, RoadData> regenerate,
                                             RoadData primary,
                                             RoadData secondary,
                                             RoadBraidDetector.Report report,
@@ -150,7 +150,6 @@ public final class ParallelOverlapResolver {
         StructureConnection connection = connectionOf(secondary);
         if (connection == null) return null;
         List<RoadSegmentPlacement> originalStations = secondary.roadSegmentList();
-        if (originalStations == null || originalStations.isEmpty()) return null;
         CorridorBan ban = CorridorBan.aroundRoadRun(primary,
                 report.primaryFrom() - ExistingRoadJunctionService.BRAID_BAN_STATION_MARGIN,
                 report.primaryTo() + ExistingRoadJunctionService.BRAID_BAN_STATION_MARGIN, radius,
@@ -159,9 +158,8 @@ public final class ParallelOverlapResolver {
                 Math.max(24, (int) Math.ceil(radius * 1.33D)));
         if (ban.isEmpty()) return null;
         // 生成入口已处理普通失败；取消须穿过本层，不能再被重复捕获成无候选。
-        RoadData candidate = CorridorBan.withScoped(ban,
-                () -> RoadGenerationService.regenerateRoadWithoutPersist(level, connection));
-        if (candidate == null || candidate.roadSegmentList() == null) {
+        RoadData candidate = CorridorBan.withScoped(ban, () -> regenerate.apply(connection));
+        if (candidate == null) {
             ExistingRoadJunctionService.LOGGER.info("【并行道路改线未产生候选】 " + "RoadWeaver braid reroute null-candidate primary={} secondary={} "
                             + "banCells={} radius={} primaryRange={}..{}",
                     RoadShardStorage.computeFingerprint(primary),
@@ -188,11 +186,11 @@ public final class ParallelOverlapResolver {
             return null;
         }
         RoadDataValidator.ValidationResult validation = RoadDataValidator.validateFinalRoad(candidate);
-        if (validation == null || !validation.valid()) {
+        if (!validation.valid()) {
             ExistingRoadJunctionService.LOGGER.info("【并行道路改线候选数据无效】 " + "RoadWeaver braid reroute invalid primary={} secondary={} reason={}",
                     RoadShardStorage.computeFingerprint(primary),
                     RoadShardStorage.computeFingerprint(secondary),
-                    validation == null ? null : validation.reason());
+                    validation.reason());
             return null;
         }
         // 后处理也能挪横向路心；只发布仍然避开禁区的最终改道。
@@ -209,7 +207,8 @@ public final class ParallelOverlapResolver {
                     RoadShardStorage.computeFingerprint(primary),
                     RoadShardStorage.computeFingerprint(secondary),
                     afterReroute.secondaryFrom(), afterReroute.secondaryTo(),
-                    afterReroute.medianDistance(), afterReroute.worstDot());            return null;
+                    afterReroute.medianDistance(), afterReroute.worstDot());
+            return null;
         }
         return candidate;
     }

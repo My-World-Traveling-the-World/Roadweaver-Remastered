@@ -81,6 +81,13 @@ final class EndpointApproachConnector {
         return best;
     }
 
+    /** 同一村口可借锚段消化高差。仅靠水平距离发现的接点限于同层，避免把高架接入地下隧道。 */
+    private static int maxApproachHeight(RoadData primary, RoadData secondary, boolean atStart) {
+        long endpoint = atStart ? secondary.ownerA2dKey() : secondary.ownerB2dKey();
+        return primary.containsOwner(endpoint)
+                ? RoadSnapService.MAX_TUNNEL_JUNCTION_ANCHOR_SEGMENTS : EndpointConnectOps.layerSeparation() - 1;
+    }
+
     /** 在地面与隧道之间选择安全的接近段候选。 */
     static JunctionCandidate findSurfaceTunnelEndpointApproach(
             RoadData primary,
@@ -91,6 +98,7 @@ final class EndpointApproachConnector {
         List<RoadSegmentPlacement> secondarySegments = secondary.roadSegmentList();
         List<RoadSegmentPlacement> primarySegments = primary.roadSegmentList();
         int maxOffset = Math.min(RoadSnapService.ENDPOINT_RUN_MAX_OFFSET, secondarySegments.size() - 2);
+        int maxHeight = maxApproachHeight(primary, secondary, sharedAtStart);
         JunctionCandidate best = null;
         int bestDistance = Integer.MAX_VALUE;
         for (int offset = 0; offset <= maxOffset; offset++) {
@@ -111,22 +119,18 @@ final class EndpointApproachConnector {
                 BlockPos a = adjacent.middlePos();
                 BlockPos b = candidate.middlePos();
                 int distance = Math.max(Math.abs(a.getX() - b.getX()), Math.abs(a.getZ() - b.getZ()));
-                if (distance > RoadSnapService.MAX_APPROACH_CONNECTOR_DISTANCE
-                        || !RoadSnapService.gradeCompatibleAtJunction(primary, primaryIndex, secondary, adjacentIndex, distance)
-                        || (distance == 0 && !RoadSnapService.isTunnelGradeTransitionPair(primary, primaryIndex,
-                        secondary, adjacentIndex))) continue;
+                if (distance >= bestDistance || Math.abs((long) targetAt(primary, primaryIndex)
+                        - targetAt(secondary, adjacentIndex)) > maxHeight) continue;
                 if (!safeBoundary(primary, primaryIndex, secondary, adjacentIndex)) continue;
-                if (distance < bestDistance) {
-                    bestDistance = distance;
-                    best = new JunctionCandidate(secondaryIndex, primaryIndex);
-                }
+                bestDistance = distance;
+                best = new JunctionCandidate(secondaryIndex, primaryIndex);
             }
             if (best != null && bestDistance <= RoadConstants.MAX_CENTER_STEP) break;
         }
         return best;
     }
 
-    /** 普通路大高差最后接入仅限端点接近段，桥、水跨越及保护站不能套用此放宽。 */
+    /** 普通路可用插值站补足接近段，桥、水跨越及保护站不能套用此放宽。 */
     static JunctionCandidate findHeightTransitionEndpointApproach(
             RoadData primary,
             boolean[] primarySpecial,
@@ -136,6 +140,7 @@ final class EndpointApproachConnector {
         List<RoadSegmentPlacement> secondarySegments = secondary.roadSegmentList();
         List<RoadSegmentPlacement> primarySegments = primary.roadSegmentList();
         int maxOffset = Math.min(RoadSnapService.ENDPOINT_RUN_MAX_OFFSET, secondarySegments.size() - 2);
+        int maxHeight = maxApproachHeight(primary, secondary, sharedAtStart);
         JunctionCandidate best = null;
         int bestDistance = Integer.MAX_VALUE;
         for (int offset = 0; offset <= maxOffset; offset++) {
@@ -155,11 +160,8 @@ final class EndpointApproachConnector {
                 BlockPos b = candidate.middlePos();
                 int distance = Math.max(Math.abs(a.getX() - b.getX()), Math.abs(a.getZ() - b.getZ()));
                 if (distance > RoadSnapService.MAX_APPROACH_CONNECTOR_DISTANCE) continue;
-                int height = Math.abs(targetAt(primary, primaryIndex)
-                        - targetAt(secondary, adjacentIndex));
-                int allowed = Math.max(distance, RoadSnapService.MAX_TUNNEL_JUNCTION_ANCHOR_SEGMENTS);
-                if (height > allowed || !safeBoundaryIgnoringGrade(
-                        primary, primaryIndex, secondary, adjacentIndex)) continue;
+                if (Math.abs((long) targetAt(primary, primaryIndex) - targetAt(secondary, adjacentIndex))
+                        > maxHeight) continue;
                 if (distance < bestDistance) {
                     bestDistance = distance;
                     best = new JunctionCandidate(secondaryIndex, primaryIndex);
@@ -168,19 +170,6 @@ final class EndpointApproachConnector {
             if (best != null && bestDistance <= RoadConstants.MAX_CENTER_STEP) break;
         }
         return best;
-    }
-
-    static boolean safeBoundaryIgnoringGrade(RoadData primary, int primaryIndex,
-                                                      RoadData secondary, int secondaryIndex) {
-        RoadSegmentPlacement a = primary.roadSegmentList().get(primaryIndex);
-        RoadSegmentPlacement b = secondary.roadSegmentList().get(secondaryIndex);
-        if (a == null || b == null || a.middlePos() == null || b.middlePos() == null) return false;
-        int distance = Math.max(Math.abs(a.middlePos().getX() - b.middlePos().getX()),
-                Math.abs(a.middlePos().getZ() - b.middlePos().getZ()));
-        if (distance == 0) return true;
-        // 高程过渡会插入真实连接站，一两格中心偏移不要求事先已有铺面重叠。
-
-        return distance <= RoadSnapService.MAX_APPROACH_CONNECTOR_DISTANCE;
     }
 
     static void alignSecondaryGradeToAnchor(List<Integer> targetY,

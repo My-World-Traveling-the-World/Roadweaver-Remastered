@@ -245,6 +245,8 @@ public final class RoadConstants {
     public static final int SPATIAL_INDEX_SEARCH_MARGIN = 4;
     public static final int SPATIAL_INDEX_MAX_MARGIN = 127;
 
+    /** 道路发布所需的最少单位施工站，包含两端。 */
+    public static final int MIN_ROAD_STATIONS = 5;
     public static final int MIN_ROAD_SEGMENTS_FOR_STRUCTURE = 10;
     public static final int STRUCTURE_PLACEMENT_WINDOW_SIZE = 10;
     public static final int MAX_STRUCTURE_SLOPE = 3;

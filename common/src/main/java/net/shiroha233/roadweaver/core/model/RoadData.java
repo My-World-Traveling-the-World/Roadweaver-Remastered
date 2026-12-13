@@ -88,7 +88,7 @@ public record RoadData(
         for (int i = 0; i < roadSegmentList.size(); i++) {
             byColumn.computeIfAbsent(CoordKeys.blockXz(originalCenters.get(i)), ignored -> new ArrayList<>()).add(i);
         }
-        var remapped = new HashMap<Integer, BlockPos>();
+        var remapped = new BlockPos[originalCenters.size()];
         int[] origins = new int[rebuilt.size()];
         Arrays.fill(origins, -1);
         for (int i = 0; i < rebuilt.size(); i++) {
@@ -102,7 +102,7 @@ public record RoadData(
                         < Math.abs((long) originalHeights[nearest] - heights.get(i))) nearest = candidate;
             }
             origins[i] = nearest;
-            remapped.put(nearest, center);
+            remapped[nearest] = center;
             var base = roadSegmentList.get(nearest);
             var segment = rebuilt.get(i);
             rebuilt.set(i, new RoadSegmentPlacement(center, segment.positions(), base.steepGrade(), base.openTunnelSide()));
@@ -127,9 +127,20 @@ public record RoadData(
         var remappedSpans = new ArrayList<RoadSpan>();
         for (var span : spans) {
             if (span == null || span.start() == null || span.end() == null) continue;
-            var start = remapped.get(originalIndex.find(span.start()));
-            var end = remapped.get(originalIndex.find(span.end()));
-            if (start != null && end != null) remappedSpans.add(new RoadSpan(start, end, span.type()));
+            var start = originalIndex.find(span.start());
+            var end = originalIndex.find(span.end());
+            if (start == null || end == null) continue;
+            // 绕行可能只替换跨度的一部分。按原站序保留余段，不把保护缺口或借道延伸到新走廊。
+            int step = start <= end ? 1 : -1;
+            BlockPos first = null;
+            for (int i = start; ; i += step) {
+                if (remapped[i] != null && first == null) first = remapped[i];
+                if (first != null && (i == end || remapped[i + step] == null)) {
+                    remappedSpans.add(span.retainedBetween(first, remapped[i]));
+                    first = null;
+                }
+                if (i == end) break;
+            }
         }
         return new RoadData(width, roadType, materials, slabMaterials, rebuilt, remappedSpans, heights,
                 ownerA2dKey, ownerB2dKey);

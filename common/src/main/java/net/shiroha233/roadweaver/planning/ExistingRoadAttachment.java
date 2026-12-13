@@ -10,7 +10,6 @@ import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
-import net.shiroha233.roadweaver.util.TaskFailures;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -21,8 +20,6 @@ import java.util.List;
  */
 public final class ExistingRoadAttachment {
     private static final Logger LOGGER = LoggerFactory.getLogger("roadweaver");
-    /** 端点已经落在路上（横向距离不超过这个值）就不需要为它生成接入段。 */
-    private static final int ON_ROAD_EPSILON = RoadConstants.ROAD_SNAP_THRESHOLD;
 
     private ExistingRoadAttachment() {
     }
@@ -43,15 +40,7 @@ public final class ExistingRoadAttachment {
         int maxX = Math.max(from.getX(), to.getX()) + maxRadius;
         int maxZ = Math.max(from.getZ(), to.getZ()) + maxRadius;
 
-        List<RoadData> roads;
-        try {
-            roads = RoadShardStorage.queryRect(level, minX, minZ, maxX, maxZ);
-        } catch (Throwable couldNotQuery) {
-            TaskFailures.rethrowIfCancelledOrFatal(couldNotQuery);
-            LOGGER.debug("【既有道路挂接查询失败】 " + "RoadWeaver attachment query failed", couldNotQuery);
-            return null;
-        }
-        return find(original, maxRadius, roads);
+        return find(original, maxRadius, RoadShardStorage.queryRect(level, minX, minZ, maxX, maxZ));
     }
 
     /** 保留尚未接入的原端点，双端均可接入时选择较短的一段；方向沿用原连接。 */
@@ -79,12 +68,12 @@ public final class ExistingRoadAttachment {
                 BlockPos station = segment.middlePos();
                 if (station == null) continue;
                 if (i < road.targetY().size()) station = station.atY(road.targetY().get(i));
-                int distFrom = horizontalDistance(station, from);
+                int distFrom = accessDistance(segment, station, from);
                 if (distFrom <= maxRadius && distFrom < bestFromDist) {
                     bestFromDist = distFrom;
                     bestFrom = station;
                 }
-                int distTo = horizontalDistance(station, to);
+                int distTo = accessDistance(segment, station, to);
                 if (distTo <= maxRadius && distTo < bestToDist) {
                     bestToDist = distTo;
                     bestTo = station;
@@ -94,10 +83,10 @@ public final class ExistingRoadAttachment {
 
         // 直连已经失败，只对可接入的候选比远近。避免把原连接原样送回生成器。
         StructureConnection attached = null;
-        if (bestFrom != null && bestFromDist > ON_ROAD_EPSILON && horizontalDistance(bestFrom, to) != 0) {
+        if (bestFrom != null && bestFromDist > 0 && horizontalDistance(bestFrom, to) != 0) {
             attached = new StructureConnection(from, bestFrom, ConnectionStatus.PLANNED);
         }
-        if (bestTo != null && bestToDist > ON_ROAD_EPSILON && horizontalDistance(bestTo, from) != 0
+        if (bestTo != null && bestToDist > 0 && horizontalDistance(bestTo, from) != 0
                 && (attached == null || bestToDist < bestFromDist)) {
             attached = new StructureConnection(bestTo, to, ConnectionStatus.PLANNED);
         }
@@ -109,8 +98,18 @@ public final class ExistingRoadAttachment {
         return attached;
     }
 
+    /** 吸附半径只用于找邻路。实际占地覆盖端点才视为已接通，平面锚点的 Y=0 不提供层高。 */
+    private static int accessDistance(RoadSegmentPlacement segment, BlockPos station, BlockPos endpoint) {
+        if (endpoint.getY() == 0 || Math.abs(station.getY() - endpoint.getY()) <= RoadConstants.MAX_HEIGHT_STEP) {
+            for (var cell : segment.positions()) {
+                if (cell.getX() == endpoint.getX() && cell.getZ() == endpoint.getZ()) return 0;
+            }
+        }
+        int distance = horizontalDistance(station, endpoint);
+        return distance < RoadConstants.MIN_ROAD_STATIONS - 1 ? Integer.MAX_VALUE : distance;
+    }
+
     private static int horizontalDistance(BlockPos a, BlockPos b) {
-        if (a == null || b == null) return Integer.MAX_VALUE;
         return Math.max(Math.abs(a.getX() - b.getX()), Math.abs(a.getZ() - b.getZ()));
     }
 }

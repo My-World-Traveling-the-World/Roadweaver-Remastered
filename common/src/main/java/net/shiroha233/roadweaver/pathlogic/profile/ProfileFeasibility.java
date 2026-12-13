@@ -1,6 +1,7 @@
 /* 文件职责：传播坡限与硬高程窗口，消除投影额外引入的峰谷后发布可行剖面。 */
 package net.shiroha233.roadweaver.pathlogic.profile;
 
+import java.util.Arrays;
 import java.util.Optional;
 import java.util.function.UnaryOperator;
 import net.shiroha233.roadweaver.util.TaskFailures;
@@ -69,18 +70,21 @@ public final class ProfileFeasibility {
         return Optional.of(profile);
     }
 
-    /** 长坡跳边会让最短路包络出现周期峰谷，只在累计起伏超过原偏好时尝试消除。 */
+    /** 长坡跳边会引入周期峰谷，别处被压平的起伏不能抵消局部反坡。 */
     private static int[] removeAddedRelief(int[] preferred, int[] profile, int[] floor, int[] upper,
                                          UnaryOperator<int[]> envelope) {
-        long preferredVariation = variation(preferred);
+        if (Arrays.equals(profile, preferred)) return profile;
         long currentVariation = variation(profile);
-        if (currentVariation <= preferredVariation) return profile;
+        if (currentVariation == 0) return profile;
+        long preferredVariation = variation(preferred);
         int[] roof = envelope.apply(upper);
-        while (currentVariation > preferredVariation) {
+        while (currentVariation > 0) {
             TaskFailures.throwIfInterrupted();
-            int[] cutSeeds = flattenPlateaus(profile, floor, false);
+            // 全路起伏已达标时，只处理原先平坦或单调的局部，保留已有峰谷。
+            int[] reference = currentVariation <= preferredVariation ? preferred : null;
+            int[] cutSeeds = flattenPlateaus(profile, floor, false, reference);
             int[] cut = cutSeeds == profile ? profile : envelope.apply(cutSeeds);
-            int[] fillSeeds = flattenPlateaus(profile, roof, true);
+            int[] fillSeeds = flattenPlateaus(profile, roof, true, reference);
             int[] fill = fillSeeds == profile ? profile : negate(envelope.apply(negate(fillSeeds)));
             long cutVariation = variation(cut), fillVariation = variation(fill);
             // 只接受严格降低的整数起伏，原硬界导致无法改善时立即停止。
@@ -94,7 +98,7 @@ public final class ProfileFeasibility {
     }
 
     /** 仅把内部峰顶下切或谷底上填到邻侧高度，随后仍沿原约束图传播。 */
-    private static int[] flattenPlateaus(int[] profile, int[] bound, boolean fillValleys) {
+    private static int[] flattenPlateaus(int[] profile, int[] bound, boolean fillValleys, int[] reference) {
         int[] result = profile;
         for (int start = 0; start < profile.length;) {
             int end = start + 1;
@@ -103,7 +107,7 @@ public final class ProfileFeasibility {
                 int target = fillValleys ? Math.min(profile[start - 1], profile[end])
                         : Math.max(profile[start - 1], profile[end]);
                 boolean extremum = fillValleys ? target > profile[start] : target < profile[start];
-                if (extremum) {
+                if (extremum && (reference == null || monotone(reference, start - 1, end))) {
                     for (int i = start; i < end; i++) {
                         int height = fillValleys ? Math.min(target, bound[i]) : Math.max(target, bound[i]);
                         if (height == profile[i]) continue;
@@ -116,6 +120,15 @@ public final class ProfileFeasibility {
         }
         // 可行上下包络也是约束图的不动点，限制种子在其间可保留原硬界与固定高程。
         return result;
+    }
+
+    private static boolean monotone(int[] heights, int start, int end) {
+        int direction = Integer.compare(heights[end], heights[start]);
+        for (int i = start + 1; i <= end; i++) {
+            int step = Integer.compare(heights[i], heights[i - 1]);
+            if (step != 0 && step != direction) return false;
+        }
+        return true;
     }
 
     static long variation(int[] profile) {

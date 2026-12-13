@@ -8,7 +8,7 @@ import java.util.*;
 
 import static net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.distToSegmentSq;
 
-// 公共入口和曲线入口共用这一套落列；不在拆分时改变半宽、闭区间或列遍历顺序。
+/** 单站重建和整段铺设按相同的路幅和投影范围分配施工列。 */
 public final class PathWidthRasterizer {
     private PathWidthRasterizer() { }
 
@@ -41,8 +41,9 @@ public final class PathWidthRasterizer {
         Set<BlockPos> columns = new HashSet<>();
         double halfWidth = width / 2.0D;
         double halfWidthSquared = halfWidth * halfWidth;
-        // 一条边只向前后两条边找归属，候选站是投影边的任一端，因此只有这六条边可能归本站。
-        for (int edge = Math.max(0, station - 3); edge <= Math.min(stations.size() - 2, station + 2); edge++) {
+        int reach = projectionReach(width);
+        // 投影边的两个端点都可能成为归属站，向前取边时还要包含以本站为终点的边。
+        for (int edge = Math.max(0, station - reach - 1); edge <= Math.min(stations.size() - 2, station + reach); edge++) {
             var from = stations.get(edge);
             var to = stations.get(edge + 1);
             var a = new Vec2d(from.getX(), from.getZ());
@@ -54,7 +55,7 @@ public final class PathWidthRasterizer {
             for (int x = minX; x <= maxX; x++) {
                 for (int z = minZ; z <= maxZ; z++) {
                     if (distToSegmentSq(x, z, a, b) <= halfWidthSquared
-                            && nearestCenter(x, z, stations, edge) == station) columns.add(new BlockPos(x, 0, z));
+                            && nearestCenter(x, z, stations, edge, reach) == station) columns.add(new BlockPos(x, 0, z));
                 }
             }
         }
@@ -72,6 +73,7 @@ public final class PathWidthRasterizer {
         for (int i = 0; i < centers.size(); i++) segmentedBlocks.add(new HashSet<>());
 
         double halfWidth = width / 2.0;
+        int reach = projectionReach(width);
         double halfWidthSq = halfWidth * halfWidth;
         double pathDist = 0;
         int currentCenterIdx = 0;
@@ -93,7 +95,7 @@ public final class PathWidthRasterizer {
             for (int x = minX; x <= maxX; x++) {
                 for (int z = minZ; z <= maxZ; z++) {
                     if (distToSegmentSq(x, z, pStart, pEnd) <= halfWidthSq) {
-                        int station = nearestCenter(x, z, centers, currentCenterIdx);
+                        int station = nearestCenter(x, z, centers, currentCenterIdx, reach);
                         Set<BlockPos> blocks = segmentedBlocks.get(station);
                         lookup.set(x, 0, z);
                         if (!blocks.contains(lookup)) blocks.add(new BlockPos(x, 0, z));
@@ -116,14 +118,19 @@ public final class PathWidthRasterizer {
     static void assignToNearestCenter(int x, int z, List<BlockPos> centers,
                                                int hint, Map<Integer, Set<BlockPos>> segmentedBlocks) {
         // 保留原包内入口，外部夹具和调用方继续使用相同的归属算法。
-        segmentedBlocks.get(nearestCenter(x, z, centers, hint)).add(new BlockPos(x, 0, z));
+        segmentedBlocks.get(nearestCenter(x, z, centers, hint, 2)).add(new BlockPos(x, 0, z));
     }
 
-    private static int nearestCenter(int x, int z, List<BlockPos> centers, int hint) {
+    private static int projectionReach(int width) {
+        // 七格及更宽的路面会覆盖三站以外的列。固定只看两站会把直路同一列分给相邻两站。
+        return Math.max(2, width / 2);
+    }
+
+    private static int nearestCenter(int x, int z, List<BlockPos> centers, int hint, int reach) {
         int bestIdx = hint;
         double bestDistSq = Double.MAX_VALUE;
-        int searchStart = Math.max(0, hint - 2);
-        int searchEnd = Math.min(centers.size() - 2, hint + 2);
+        int searchStart = Math.max(0, hint - reach);
+        int searchEnd = Math.min(centers.size() - 2, hint + reach);
 
         for (int seg = searchStart; seg <= searchEnd; seg++) {
             BlockPos a = centers.get(seg), b = centers.get(seg + 1);

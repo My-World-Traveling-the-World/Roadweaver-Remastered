@@ -15,6 +15,8 @@ import java.util.function.LongFunction;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.ConnectionStatus;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.SpanType;
@@ -229,7 +231,8 @@ final class InitialNetworkAttachment {
         var found = new ArrayList<Candidate>();
         for (var road : donors) {
             if (!usableDonor(road)
-                    || road.roadSegmentList().size() < 5 || road.targetY().size() != road.roadSegmentList().size()) continue;
+                    || road.roadSegmentList().size() < RoadConstants.MIN_ROAD_STATIONS
+                    || road.targetY().size() != road.roadSegmentList().size()) continue;
             var key = ownerKey(road);
             if (key.equals(PlannedPathKey.of(original))) continue;
             long fingerprint = saved.isEmpty() ? 0 : RoadShardStorage.computeFingerprint(road);
@@ -252,8 +255,8 @@ final class InitialNetworkAttachment {
                                 RoadData road, PlannedPathKey key, long savedDonor, int radius) {
         if (!road.containsOwner(PlanningUtils.pos2dKey(goal)) || road.containsOwner(PlanningUtils.pos2dKey(source))) return;
         var stations = road.roadSegmentList();
-        var mask = ConstructionSpanMasks.of(road, 8);
-        var seamMask = ConstructionSpanMasks.of(road, 0);
+        // 按施工配置保留桥头，再按实际路宽检查接坡，避免固定八站隔离带封死两跨之间的陆地。
+        var mask = ConstructionSpanMasks.of(road, ConfigService.get().bridgeRampSegments());
         // 站序方向以实测两端判定，存档所有者的顺序不能代替施工站序。
         boolean goalAtStart = distance(stations.getFirst().middlePos(), goal) < distance(stations.getLast().middlePos(), goal);
         double remaining = 0;
@@ -261,13 +264,14 @@ final class InitialNetworkAttachment {
             int i = goalAtStart ? offset : last - offset;
             BlockPos center = stations.get(i).middlePos();
             if (offset > 0) remaining += distance(center, stations.get(i + (goalAtStart ? -1 : 1)).middlePos());
-            if (offset < 2 || offset > last - 2 || distance(center, goal) > radius || !isJoinable(mask, i)
+            if (offset < 2 || offset > last - 2 || distance(center, goal) > radius
                     || Math.abs(road.targetY().get(i + 1) - road.targetY().get(i - 1)) > 1
-                    || distance(center, source) < 8) continue;
+                    || Math.max(Math.abs(center.getX() - source.getX()), Math.abs(center.getZ() - source.getZ()))
+                    < RoadConstants.MIN_ROAD_STATIONS - 1) continue;
             BlockPos anchor = center.atY(road.targetY().get(i));
             double newLength = distance(source, anchor);
             // 直达失败时应先争取连通；只有存在可通的直达成稿，外层才按其实际长度比较工程量。
-            if (!AttachmentSeamProfile.donorHasFullApproach(road, i, seamMask)
+            if (!AttachmentSeamProfile.donorHasFullApproach(road, i, mask)
                     || !AttachmentSeamProfile.donorAnchorIsStable(road, i)) continue;
             // 以原路所有者键和实际定稿高度分别验收，避免把坐标对象携带的地表 Y 当成路面。
             var branch = new StructureConnection(source.atY(0), anchor.atY(0), ConnectionStatus.PLANNED);
@@ -288,10 +292,10 @@ final class InitialNetworkAttachment {
 
     private static int donorStation(RoadData road, Candidate candidate) {
         if (!usableDonor(road) || !ownerKey(road).equals(candidate.donor())) return -1;
-        var mask = ConstructionSpanMasks.of(road, 8);
-        if (mask.unmatchedCount() != 0) return -1;
+        var mask = ConstructionSpanMasks.of(road, ConfigService.get().bridgeRampSegments());
         for (int i = 2; i + 2 < road.roadSegmentList().size(); i++) {
-            if (isJoinable(mask, i) && matchesStation(road, i, candidate.anchor())) return i;
+            if (matchesStation(road, i, candidate.anchor())
+                    && AttachmentSeamProfile.donorHasFullApproach(road, i, mask)) return i;
         }
         return -1;
     }
@@ -306,13 +310,6 @@ final class InitialNetworkAttachment {
         // 借道需要主路自已可通。跨越可以在主路的其它位置，复用段的下一重依赖先不纳入首版。
         return road != null && road.hasOwnerPair() && !road.hasProtectedGap()
                 && road.spans().stream().noneMatch(span -> span.type() == SpanType.NETWORK_REUSE);
-    }
-
-    private static boolean isJoinable(ConstructionSpanMasks.Masks mask, int index) {
-        for (int i = index - 2; i <= index + 2; i++) {
-            if (mask.preserveGradeAt(i) || mask.tunnelAt(i)) return false;
-        }
-        return true;
     }
 
     static Set<PlannedPathKey> rejectUnconnected(List<RoadData> finalRoads, Iterable<Candidate> attachments,

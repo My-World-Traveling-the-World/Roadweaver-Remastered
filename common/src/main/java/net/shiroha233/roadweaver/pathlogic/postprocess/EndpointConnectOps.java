@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.postprocess;
 import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService.AnchorPlan;
 import net.shiroha233.roadweaver.pathlogic.postprocess.RoadSnapService.JunctionCandidate;
+import net.shiroha233.roadweaver.config.ConfigService;
 
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
@@ -11,11 +12,7 @@ import net.shiroha233.roadweaver.core.model.SpanType;
 import net.shiroha233.roadweaver.persistence.sharded.RoadShardStorage;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 /**
  * 选择端点接点并构造次路接驳候选，复用主路锚段时同步生成借道跨度。
@@ -23,6 +20,12 @@ import java.util.Set;
  * 候选使用独立站序与高程序列，接纳及主次路共同提交由路口协调器管理。
  */
 public final class EndpointConnectOps {
+    /** 接驳和并排改线统一按较大的施工净空区分上下层。 */
+    public static int layerSeparation() {
+        var config = ConfigService.get();
+        return Math.max(config.roadClearHeight(), config.tunnelClearHeight());
+    }
+
     public static RoadData tryAbsorbEndpointCorridor(RoadData primary,
                                                       RoadData secondary,
                                                       int[] targets,
@@ -158,13 +161,15 @@ public final class EndpointConnectOps {
                                                       int primaryTo,
                                                       RoadData secondary) {
         SegmentGrid secondaryGrid = RoadSnapService.buildGrid(secondary, null);
+        int clearance = layerSeparation();
         int step = primaryFrom <= primaryTo ? 1 : -1;
         int total = 0;
         int near = 0;
         for (int index = primaryFrom; ; index += step) {
             RoadSegmentPlacement segment = primary.roadSegmentList().get(index);
-            NearestResult nearest = segment == null || segment.middlePos() == null
-                    ? null : secondaryGrid.findNearest(segment.middlePos());
+            if (segment == null || segment.middlePos() == null) return false;
+            BlockPos center = segment.middlePos().atY(EndpointApproachConnector.targetAt(primary, index));
+            NearestResult nearest = secondaryGrid.findNearest(center, secondary.targetY(), clearance);
             if (nearest == null || nearest.dist2() > RoadSnapService.SPLIT_DIST2) return false;
             if (nearest.dist2() <= RoadSnapService.SNAP_DIST2) near++;
             total++;
@@ -182,30 +187,10 @@ public final class EndpointConnectOps {
                                                                     int replacedFrom,
                                                                     int replacedTo,
                                                                     List<RoadSegmentPlacement> retained) {
-        if (secondary.spans() == null || secondary.spans().isEmpty()) return List.of();
-        Map<Long, Integer> indices = new HashMap<>();
-        for (int i = 0; i < secondary.roadSegmentList().size(); i++) {
-            RoadSegmentPlacement segment = secondary.roadSegmentList().get(i);
-            if (segment != null && segment.middlePos() != null) indices.put(RoadSnapService.xzKey(segment.middlePos()), i);
-        }
-        Set<Long> retainedKeys = new HashSet<>();
-        for (RoadSegmentPlacement segment : retained) {
-            if (segment != null && segment.middlePos() != null) retainedKeys.add(RoadSnapService.xzKey(segment.middlePos()));
-        }
-        List<RoadSpan> spans = new ArrayList<>();
-        for (RoadSpan span : secondary.spans()) {
-            if (span == null || span.start() == null || span.end() == null) continue;
-            Integer start = indices.get(RoadSnapService.xzKey(span.start()));
-            Integer end = indices.get(RoadSnapService.xzKey(span.end()));
-            if (start == null || end == null) continue;
-            int from = Math.min(start, end);
-            int to = Math.max(start, end);
-            if (to >= replacedFrom && from <= replacedTo) continue;
-            if (retainedKeys.contains(RoadSnapService.xzKey(span.start())) && retainedKeys.contains(RoadSnapService.xzKey(span.end()))) {
-                spans.add(span);
-            }
-        }
-        return spans;
+        // 区间内部由主路接手，原跨度伸出两端的部分仍归次路施工。
+        List<RoadSpan> spans = new ArrayList<>(JunctionTrimOps.retainSpans(secondary, 0, replacedFrom));
+        spans.addAll(JunctionTrimOps.retainSpans(secondary, replacedTo + 1, secondary.roadSegmentList().size()));
+        return RoadSnapService.filterSpansByRetainedSegments(spans, retained);
     }
 
     /** 同一对道路共享吸附证据和保留掩码，分别尝试共享端点、起点与终点。 */
@@ -316,7 +301,7 @@ public final class EndpointConnectOps {
             }
 
             List<RoadSpan> connectedSpans = new ArrayList<>(
-                    RoadSnapService.filterSpansByRetainedSegments(secondary.spans(), connectedSegments));
+                    JunctionTrimOps.retainSpans(secondary, retainedFrom, retainedTo));
             NetworkReuseMerger.addNetworkReuse(connectedSpans, connectedSegments, anchorFrom, anchorTo);
             int boundaryA = sharedAtStart ? anchorTo : Math.max(0, anchorFrom - 1);
             int boundaryB = sharedAtStart ? Math.min(connectedSegments.size() - 1, anchorTo + 1) : anchorFrom;
@@ -363,10 +348,6 @@ public final class EndpointConnectOps {
             if (junction == null && sharedOwner != RoadData.NO_OWNER_2D) {
                 junction = EndpointApproachConnector.findSharedEndpointApproach(
                         primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
-                if (junction == null) {
-                    junction = EndpointApproachConnector.findSurfaceTunnelEndpointApproach(
-                            primary, primarySpecial, secondary, secondarySpecial, sharedAtStart);
-                }
                 if (increasingTargets == null) {
                     increasingTargets = sharedAtStart == (primary.ownerA2dKey() == sharedOwner
                             && primary.ownerB2dKey() != sharedOwner);
@@ -457,6 +438,7 @@ public final class EndpointConnectOps {
         int[] snapTarget = new int[n];
         Arrays.fill(snapTarget, -1);
         boolean snapping = false;
+        int clearance = layerSeparation();
 
         for (int i = 0; i < n; i++) {
             RoadSegmentPlacement secondary = secondarySegments.get(i);
@@ -464,7 +446,8 @@ public final class EndpointConnectOps {
                 snapping = false;
                 continue;
             }
-            NearestResult nearest = primaryGrid.findNearest(secondary.middlePos());
+            BlockPos center = secondary.middlePos().atY(EndpointApproachConnector.targetAt(secondaryRoad, i));
+            NearestResult nearest = primaryGrid.findNearest(center, primaryRoad.targetY(), clearance);
             if (nearest == null) {
                 snapping = false;
                 continue;

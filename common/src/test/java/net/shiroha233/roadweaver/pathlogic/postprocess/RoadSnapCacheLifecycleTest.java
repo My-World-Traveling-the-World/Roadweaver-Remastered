@@ -50,7 +50,9 @@ class RoadSnapCacheLifecycleTest {
                 key.clear(); assertTrue(key.enqueue()); assertEquals(0,cache.size());
             }
             assertNotSame(grid,RoadSnapService.buildGrid(road,null));
-            assertEquals(grid.findNearest(new BlockPos(2,64,0)),RoadSnapService.buildGrid(road,null).findNearest(new BlockPos(2,64,0)));
+            var target = new BlockPos(2, 64, 0);
+            assertEquals(grid.findNearest(target, road.targetY(), 5),
+                    RoadSnapService.buildGrid(road, null).findNearest(target, road.targetY(), 5));
             assertArrayEquals(index.spanMask(SpanType.BRIDGE),RoadSnapService.roadIndex(road).spanMask(SpanType.BRIDGE));
             assertEquals(bounds,RoadSnapService.roadBounds(road));
             var validation = RoadDataValidator.validateFinalRoad(road);

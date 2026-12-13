@@ -213,18 +213,20 @@ public final class RoadGenerationService {
     // ==================== 生成与持久化编排：失败和副作用由各入口契约区分 ====================
 
     public static boolean generateTask(ServerLevel level, StructureConnection conn) {
-        return RoadTaskExecutor.generateConfiguredAttempt(level, conn, true).outcome().success();
+        var attempt = RoadTaskExecutor.generateConfiguredAttempt(level, conn, true);
+        return RuntimeConnectionUpdates.acceptDirect(level, attempt).success();
     }
 
     /** 生成并持久化实际道路，返回最终采用的连接与道路；原连接失败时可尝试就近挂接。 */
     public static GenerationResult generateTaskResult(ServerLevel level, StructureConnection conn) {
-        return generateRuntimeAttempt(level, conn).result();
+        return RuntimeConnectionUpdates.acceptDirect(level, generateRuntimeAttempt(level, conn));
     }
 
     /** 同步入口等待生成池结果，服务端主线程在等待期间继续处理世界取样请求。 */
     public static GenerationResult generateTaskBlocking(ServerLevel level, StructureConnection conn) {
+        // 同步 API 还要核对生成请求是否仍在连接表中，由它接纳或撤销路口。
         var pending = ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.GENERATION,
-                () -> generateTaskResult(level, conn));
+                () -> generateRuntimeAttempt(level, conn).result());
         var server = level.getServer();
         if (server != null && server.isSameThread()) server.managedBlock(pending::isDone);
         return pending.join();

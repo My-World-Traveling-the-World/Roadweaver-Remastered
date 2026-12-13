@@ -9,6 +9,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.core.constants.RoadConstants;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.StructureInfo;
 import net.shiroha233.roadweaver.search.StructurePredictor;
@@ -71,7 +72,7 @@ public final class StructureRoadOffsetService {
 
         var trimmed = trimToBoundaries(segments, rawStart, rawEnd, startVillageBox, endVillageBox,
                 startOffset, endOffset);
-        if (trimmed.size() != segments.size()) {
+        if (!trimmed.isEmpty() && trimmed.size() != segments.size()) {
             org.slf4j.LoggerFactory.getLogger("roadweaver").info(
                     "【村界交点裁线】 [ROAD-VILLAGE-TRIM] connection={}->{} stations={}->{} startBox={} endBox={} first={} last={}",
                     rawStart, rawEnd, segments.size(), trimmed.size(), startVillageBox, endVillageBox,
@@ -137,19 +138,15 @@ public final class StructureRoadOffsetService {
             }
         }
 
-        if (trimStart >= trimEnd || trimEnd - trimStart < 3) {
-            // 两端裁切将耗尽短路时缩减裁切量，保留与端点相接的道路。
-
-            int keep = Math.min(5, n);
-            int trimmable = Math.max(0, n - keep);
-            int startTrim = Math.min(trimStart, trimmable / 2);
-            int endTrim = Math.min(n - trimEnd, trimmable - startTrim);
-            trimStart = startTrim;
-            trimEnd = n - endTrim;
-            if (trimEnd - trimStart < 3) {
-                trimStart = 0;
-                trimEnd = n;
+        if (trimEnd - trimStart < RoadConstants.MIN_ROAD_STATIONS) {
+            // 仅缩减普通退距。村界由实际包围盒决定，短接驳不能靠侵入村庄凑站数。
+            int budget = Math.max(0, n - RoadConstants.MIN_ROAD_STATIONS);
+            if (startVillageBox == null) {
+                int reserveEnd = endVillageBox == null ? Math.min(n - trimEnd, budget / 2) : n - trimEnd;
+                trimStart = Math.min(trimStart, Math.max(0, budget - reserveEnd));
             }
+            if (endVillageBox == null) trimEnd = Math.max(trimEnd, Math.min(n, trimStart + RoadConstants.MIN_ROAD_STATIONS));
+            if (trimStart >= trimEnd) return List.of();
         }
 
         return new ArrayList<>(segments.subList(trimStart, trimEnd));

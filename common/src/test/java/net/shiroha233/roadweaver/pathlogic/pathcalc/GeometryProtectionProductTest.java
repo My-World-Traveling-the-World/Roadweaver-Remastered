@@ -83,6 +83,27 @@ class GeometryProtectionProductTest {
     }
 
     @Test
+    void rebuildingPreservesSurvivingRolesWithoutExtendingThemAcrossTheDetour() {
+        var segments = footprint(false);
+        var detour = footprint(true).stream().map(RoadSegmentPlacement::middlePos).toList();
+        for (var type : List.of(SpanType.PROTECTED_GAP, SpanType.JUNCTION_ANCHOR, SpanType.NETWORK_REUSE,
+                SpanType.TUNNEL_JUNCTION, SpanType.TUNNEL, SpanType.BRIDGE, SpanType.CULVERT)) {
+            var span = new RoadSpan(segments.get(7).middlePos(), segments.get(1).middlePos(), type);
+            var road = new RoadData(1, 0, List.of(), List.of(), segments, List.of(span),
+                    java.util.Collections.nCopies(segments.size(), 64), 1, 2);
+            var rebuilt = RoadPathCalculator.rebuildRoadDataFromProfileInternal(road, detour, -1);
+            assertNotNull(rebuilt);
+            assertEquals(List.of(new RoadSpan(detour.get(7), detour.get(6), type),
+                    new RoadSpan(detour.get(2), detour.get(1), type)), rebuilt.spans());
+        }
+        var gap = new RoadSpan(segments.get(2).middlePos(), segments.get(5).middlePos(), SpanType.PROTECTED_GAP);
+        var source = new RoadData(1, 0, List.of(), List.of(), segments, List.of(gap), List.of(), 1, 2);
+        var rebuilt = RoadPathCalculator.rebuildRoadDataFromProfileInternal(source, detour, -1);
+        assertNotNull(rebuilt);
+        assertEquals(List.of(new RoadSpan(detour.get(2), detour.get(2), SpanType.PROTECTED_GAP)), rebuilt.spans());
+    }
+
+    @Test
     void rebuildingKeepsUpperLayerSpanAndDoesNotGiveItsFlagsToLowerLayer() {
         var centers = List.of(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), new BlockPos(2, 64, 0),
                 new BlockPos(2, 80, 2), new BlockPos(2, 80, 0), new BlockPos(1, 80, 0), new BlockPos(0, 80, 0));

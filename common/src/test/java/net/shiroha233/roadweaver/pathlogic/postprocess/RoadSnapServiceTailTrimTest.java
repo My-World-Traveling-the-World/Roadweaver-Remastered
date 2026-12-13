@@ -7,6 +7,8 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
+import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -107,6 +109,97 @@ final class RoadSnapServiceTailTrimTest {
         assertEquals(SpanType.BRIDGE, trimmed.spans().get(0).type());
         assertEquals(candidate.roadSegmentList().get(5).middlePos(),
                 trimmed.spans().get(0).end());
+    }
+
+    @Test
+    void crossingTheCutRetainsBothDirectionsAndTheConstructionRole() {
+        var secondary = secondaryWithTail(8, 0);
+        var stations = secondary.roadSegmentList();
+        for (var type : List.of(SpanType.BRIDGE, SpanType.TUNNEL, SpanType.CULVERT,
+                SpanType.ROAD_CROSSING, SpanType.PROTECTED_GAP)) {
+            for (boolean reverse : List.of(false, true)) {
+                var start = stations.get(reverse ? 18 : 12).middlePos();
+                var end = stations.get(reverse ? 12 : 18).middlePos();
+                var road = new RoadData(4, 1, List.of(), List.of(), stations, List.of(new RoadSpan(start, end, type)),
+                        secondary.targetY(), 1, 2);
+                var trimmed = JunctionTrimOps.trimSecondaryTailAtJunction(primary(), road, "spatial-end");
+                assertNotNull(trimmed);
+                assertEquals(List.of(new RoadSpan(stations.get(reverse ? 16 : 12).middlePos(),
+                        stations.get(reverse ? 12 : 16).middlePos(), type)), trimmed.spans());
+                assertTrue(RoadDataValidator.validateForPublication(trimmed).valid());
+                var masks = ConstructionSpanMasks.of(trimmed, 0);
+                assertEquals(0, masks.unmatchedCount());
+                for (int i = 11; i <= 16; i++) {
+                    assertEquals(i >= 12, masks.fixedGradeAt(i));
+                    assertEquals(i >= 12 && type == SpanType.TUNNEL, masks.tunnelAt(i));
+                    assertEquals(i >= 12 && type == SpanType.PROTECTED_GAP, masks.protectedGapAt(i));
+                    assertEquals(i >= 12 && (type == SpanType.CULVERT || type == SpanType.ROAD_CROSSING),
+                            masks.directCrossingAt(i));
+                }
+            }
+        }
+    }
+
+    @Test
+    void oneRetainedWaterStationKeepsItsDeckWithoutInvalidBridgeEndpoints() {
+        var secondary = secondaryWithTail(8, 0);
+        var stations = secondary.roadSegmentList();
+        var contact = stations.get(16).middlePos();
+        for (var type : List.of(SpanType.BRIDGE, SpanType.CULVERT)) {
+            var span = new RoadSpan(contact, stations.getLast().middlePos(), type);
+            var road = new RoadData(4, 1, List.of(), List.of(), stations, List.of(span), secondary.targetY(), 1, 2);
+            var trimmed = JunctionTrimOps.trimSecondaryTailAtJunction(primary(), road, "shared-endpoint");
+            assertNotNull(trimmed);
+            assertEquals(List.of(new RoadSpan(contact, contact, SpanType.ROAD_CROSSING)), trimmed.spans());
+            assertTrue(ConstructionSpanMasks.of(trimmed, 0).directCrossingAt(16));
+            assertTrue(RoadDataValidator.validateForPublication(trimmed).valid());
+        }
+    }
+
+    @Test
+    void stackedGapsKeepTheirOwnStationsAndCannotMigrateToTheOtherLevel() {
+        var stations = List.of(new int[]{0, 64, 0}, new int[]{1, 64, 0}, new int[]{2, 64, 0},
+                new int[]{2, 80, 0}, new int[]{1, 80, 0}, new int[]{0, 80, 0});
+        var low = new RoadSpan(new BlockPos(0, 64, 0), new BlockPos(1, 64, 0), SpanType.PROTECTED_GAP);
+        var high = new RoadSpan(new BlockPos(0, 80, 0), new BlockPos(1, 80, 0), SpanType.PROTECTED_GAP);
+        var both = RoadSnapService.deduplicateExactSpans(road(stations, List.of(low, high, low)));
+        assertEquals(List.of(low, high), both.spans());
+        assertEquals(List.of(low), JunctionTrimOps.retainSpans(both, 0, 3));
+        var target = JunctionConnector.carryCompatibleNonPhysicalSpans(road(stations, List.of(low)),
+                road(stations.subList(3, 6), List.of()));
+        assertTrue(target.spans().isEmpty());
+    }
+
+    @Test
+    void partialReusePreservesTheRestOfATunnelEvenWhenTheSpanCountStaysEqual() {
+        var base = primary();
+        var stations = base.roadSegmentList();
+        var a = stations.get(1).middlePos();
+        var b = stations.get(6).middlePos();
+        var c = stations.get(8).middlePos();
+        var tunnel = new RoadSpan(a, c, SpanType.TUNNEL);
+        var reuse = new RoadSpan(b, c, SpanType.NETWORK_REUSE);
+        var secondary = new RoadData(4, 1, List.of(), List.of(), stations, List.of(tunnel, reuse), base.targetY(), 1, 2);
+        var primary = new RoadData(4, 1, List.of(), List.of(), stations,
+                List.of(new RoadSpan(b, c, SpanType.TUNNEL)), base.targetY(), 3, 4);
+        var owned = RoadSnapService.enforceNetworkReuseConstructionOwnership(secondary, primary);
+        assertEquals(List.of(new RoadSpan(a, stations.get(5).middlePos(), SpanType.TUNNEL), reuse), owned.spans());
+        var masks = ConstructionSpanMasks.of(owned, 0);
+        assertEquals(5, masks.tunnelCount());
+        assertEquals(3, masks.networkReuseCount());
+        assertEquals(owned, RoadSnapService.enforceNetworkReuseConstructionOwnership(owned, primary));
+        var upper = new RoadData(4, 1, List.of(), List.of(), stations, primary.spans(),
+                java.util.Collections.nCopies(stations.size(), 80), 3, 4);
+        assertEquals(secondary, RoadSnapService.enforceNetworkReuseConstructionOwnership(secondary, upper));
+    }
+
+    @Test
+    void retainsAValidLongerConnectionForTheFinalCandidateRanking() {
+        var options = new ArrayList<ConnectionOption>();
+        var secondary = secondaryWithTail(8, 0);
+        JunctionTrimOps.addConnectionOption(options, "spatial-end", secondary, primary());
+        assertEquals(1, options.size());
+        assertEquals(36, options.getFirst().constructionLength(), 1e-9);
     }
 
     @Test
