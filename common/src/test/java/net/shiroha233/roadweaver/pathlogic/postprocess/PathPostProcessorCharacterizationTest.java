@@ -39,6 +39,48 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class PathPostProcessorCharacterizationTest {
     @Test
+    void wideRoadKeepsTheInwardShiftOnlyForAnExposedDryShoulder(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws java.io.IOException {
+        // 中心线同高，七格路的南缘在 z=3。向北移一格后整幅仍有支撑。
+        var line = straightLine(97, 1, 84);
+        var shifted = line.stream().map(p -> Math.abs(p.getX() - 48) <= 26 ? p.north() : p).toList();
+        assertEquals(2, PathPostProcessor.simplifyPath(shifted, 1).size());
+        var exposed = shoulderTerrain(directory, 4, false);
+        var supported = shoulderTerrain(directory, 3, false);
+        var wet = shoulderTerrain(directory, 4, true);
+        for (var path : List.of(shifted, shifted.reversed())) {
+            var centers = path.stream().map(p -> line.get(p.getX())).toList();
+            var straight = PathPostProcessor.rasterizeStations(centers, 7);
+            // 模拟局修接回两格粗站的尾段。
+            var raw = path.stream().filter(p -> p.getX() != 93 && p.getX() != 95).toList();
+            var selected = PathPostProcessor.preferSupportedShoulder(raw, straight, 7, new RealTerrainField(exposed, 1));
+            assertEquals(path, selected.stream().map(s -> s.middlePos()).toList());
+            for (var terrain : List.of(new RealTerrainField(exposed, 2), new RealTerrainField(supported, 1),
+                    new RealTerrainField(wet, 1))) {
+                var result = PathPostProcessor.preferSupportedShoulder(path, straight, 7, terrain);
+                assertEquals(0, result.get(48).middlePos().getZ());
+            }
+        }
+    }
+
+    private static RealTerrain shoulderTerrain(java.nio.file.Path directory, int drop, boolean wet)
+            throws java.io.IOException {
+        var csv = directory.resolve("shoulder-" + drop + "-" + wet + ".csv");
+        var rows = new ArrayList<String>();
+        rows.add("x,z,surfaceY,groundY,isWater,waterDepth,biome");
+        for (int x = 0; x <= 96; x++) {
+            for (int z = -5; z <= 5; z++) {
+                boolean edge = Math.abs(x - 48) <= 24 && z == 3;
+                int y = edge ? 84 - drop : 84;
+                int depth = edge && wet ? 1 : 0;
+                rows.add(x + "," + z + "," + y + "," + (y - depth) + "," + (depth > 0) + "," + depth + ",minecraft:plains");
+            }
+        }
+        java.nio.file.Files.write(csv, rows);
+        return RealTerrain.load(csv.toString());
+    }
+
+    @Test
     void relaxationChecksTheActualDryColumnBeforeLeavingTheRidge(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws java.io.IOException {
         var csv = directory.resolve("ridge.csv");

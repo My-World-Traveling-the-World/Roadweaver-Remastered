@@ -597,6 +597,7 @@ public final class RoadJUnitRegressionSuite {
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RetainedPlatformContinuationTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.RoadRouteQualityImproverTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.CompleteCorridorRecoveryTest"),
+                DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.core.HistoricalFootprintReplayTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.worldgen.road.LegacyConstructionProfileTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.construction.ConstructionChunkSafetyTest"),
                 DiscoverySelectors.selectClass("net.shiroha233.roadweaver.pathlogic.construction.PlanningBlockReadsTest"),

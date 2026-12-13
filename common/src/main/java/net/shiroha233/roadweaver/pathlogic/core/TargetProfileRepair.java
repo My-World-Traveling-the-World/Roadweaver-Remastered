@@ -381,11 +381,15 @@ final class TargetProfileRepair {
                 rejected.accept(new ProfileConflict(ProfileConflict.Reason.NO_FEASIBLE_PROFILE, -1, -1, 0, 0));
                 return Optional.empty();
             }
-            // 局部坡限已经在上下界投影中逐站验证。统一坡限的优化器无法表示这份窗口。
-            if (!optimize && wholeStepPairs == null) {
-                return feasible.map(profile -> levelShortBumps(profile, slopes, lower, upper, excavation));
+            // 短反坡逐段复用投影的坡限图，局部整格接坡许可只作用于标记的路段。
+            if (!optimize) {
+                int[] profile = feasible.orElseThrow();
+                // 连续反坡有两种削平顺序。洞内先削峰，减少临空路肩填方并多留一层覆土。
+                if (tunnelStations > 0) profile = levelShortBumps(profile, slopes, lower, upper, excavation, true);
+                return Optional.of(levelShortBumps(profile, slopes, lower, upper, excavation, false));
             }
-            if (wholeStepPairs != null || !optimize) return feasible;
+            // 统一坡限的优化器无法表示局部整格接坡窗口。
+            if (wholeStepPairs != null) return feasible;
             var problem = new ProfileDpSolver.Problem(lower, upper,
                     CostModel.fromTerrain(reference, lower, upper, CostModel.Settings.defaults(),
                             seed == null ? adjusted : null,
@@ -405,9 +409,9 @@ final class TargetProfileRepair {
             return optimized.isPresent() ? optimized : feasible;
         }
 
-        /** 短于一段正常坡长的单格峰谷按各自的施工窗口消除，洞身和过水段保留原高。 */
+        /** 短于一段正常坡长的单格峰谷按各自的施工窗口消除，保留洞口和过水段原高。 */
         private int[] levelShortBumps(int[] profile, ProfileSlopeLimits slopes, int[] lower, int[] upper,
-                                     boolean[] excavation) {
+                                     boolean[] excavation, boolean tunnelPeaksOnly) {
             int run = GradeCap.riseStations(GradeCap.current());
             int[] candidate = profile;
             for (int start = 1; start + 1 < profile.length;) {
@@ -415,7 +419,8 @@ final class TargetProfileRepair {
                 while (end < profile.length && profile[end] == profile[start]) end++;
                 int target = profile[start - 1];
                 // 连两侧接点都贴地时沿用天然坡形。其他短反坡允许在本段预算内多挖填一层。
-                if (end < profile.length && end - start < run && target == profile[end]
+                if ((!tunnelPeaksOnly || excavation[start] && profile[start] > target)
+                        && end < profile.length && end - start < run && target == profile[end]
                         && Math.abs(target - profile[start]) == 1 && candidate[start - 1] == target
                         && !Arrays.equals(profile, start - 1, end + 1, terrain, start - 1, end + 1)
                         && canLevel(start, end, target, lower, upper, excavation)
@@ -430,7 +435,10 @@ final class TargetProfileRepair {
 
         private boolean canLevel(int start, int end, int target, int[] lower, int[] upper, boolean[] excavation) {
             for (int i = start; i < end; i++) {
-                if (target < lower[i] || target > upper[i] || excavation[i] || constraints.covered(i)
+                // 洞内的覆土和锁高已计入上下界，只有接地洞口需要保留原来的接坡位置。
+                if (target < lower[i] || target > upper[i]
+                        || excavation[i] && (!excavation[i - 1] || !excavation[i + 1])
+                        || constraints.covered(i) && !excavation[i]
                         || crossing != null && crossing[i]
                         || options.gradeCrossing() != null && options.gradeCrossing()[i]) return false;
             }

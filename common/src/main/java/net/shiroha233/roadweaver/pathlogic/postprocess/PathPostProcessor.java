@@ -6,6 +6,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.sampling.AccurateHeightSampler;
 import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
+import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.CurveMode;
 import net.shiroha233.roadweaver.pathlogic.postprocess.SplineHelper.Vec2d;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
@@ -89,11 +90,15 @@ public final class PathPostProcessor {
 
         // 样条按控制点序号均匀参数化，密化沿原折线补点以减轻疏密不均造成的切向外冲。
         // 插入点取整到方块坐标，桥岸边界不插点，由密化方法同步维护桥掩码。
-        boolean keepGrade = gridStep == 1 && dropsOffSlope(straightened, controlPoints, terrain)
-                && !hasBridge(bridgeMask);
+        boolean dryUnitPath = gridStep == 1 && !hasBridge(bridgeMask);
+        boolean keepGrade = dryUnitPath && dropsOffSlope(straightened, controlPoints, terrain);
         var produced = keepGrade
                 ? processUnrelaxedLinear(rawPath, width, level, cache, terrain, bridgeMinWaterDepth, sampler)
                 : rasterizeCurved(rawPath, rawTargetY, width, curveMode, gridStep, bridgeMask, controlPoints);
+        // 简化到首尾两点时，中心高度不变也可能把外缘重新推向陡坎。
+        if (dryUnitPath && controlPoints.size() == 2 && width >= 7 && terrain != null) {
+            produced = preferSupportedShoulder(rawPath, produced, width, terrain);
+        }
         if (!keepGrade) logShape("curved", rawPath, produced, gridStep);
         if (observer != null && rawPath.size() <= 1024 && produced.size() <= 2048) {
             try {
@@ -107,6 +112,48 @@ public final class PathPostProcessor {
             }
         }
         return produced;
+    }
+
+    /** 同高逐格原线可以直接落列。先查直线铺面，只有外侧填方吃掉中心余量时才比较原线。 */
+    static List<RoadSegmentPlacement> preferSupportedShoulder(List<BlockPos> raw,
+            List<RoadSegmentPlacement> straight, int width, PathTerrainField terrain) {
+        // 局修窗口外可能保留粗站，先补齐断档再按实际落站位置比较。
+        if (raw.size() < straight.size()) raw = densifyStationGaps(raw, 1);
+        if (raw.size() != straight.size()) return straight;
+        int allowance = RoadConstructionSafety.crossSectionFillLimit(0, 0) - RoadConstructionSafety.MAX_FILL_DEPTH;
+        int lower = raw.getFirst().getY() - allowance;
+        boolean exposed = false;
+        for (int i = 1; i < raw.size(); i++) {
+            var point = raw.get(i);
+            var previous = raw.get(i - 1);
+            if (point.getY() != previous.getY() || point.equals(previous) || Math.abs(point.getX() - previous.getX()) > 1
+                    || Math.abs(point.getZ() - previous.getZ()) > 1) return straight;
+            var station = straight.get(i);
+            if (point.equals(station.middlePos())) continue;
+            int floor = dryFloor(station, terrain);
+            if (floor == Integer.MIN_VALUE) return straight;
+            if (floor < lower) exposed = true;
+        }
+        if (!exposed) return straight;
+        var original = rasterizeStations(raw, width);
+        for (int i = 1; i < raw.size(); i++) {
+            if (!raw.get(i).equals(straight.get(i).middlePos()) && dryFloor(original.get(i), terrain) < lower) {
+                return straight;
+            }
+        }
+        return original;
+    }
+
+    /** 只比较已有的干地列。缺采和水域沿用正常的跨度规划。 */
+    private static int dryFloor(RoadSegmentPlacement station, PathTerrainField terrain) {
+        int floor = station.middlePos().getY();
+        for (var column : station.positions()) {
+            int x = column.getX(), z = column.getZ();
+            if (!terrain.contains(x, z) || terrain.step() != 1 && !terrain.hasAccurateSample(x, z)
+                    || terrain.isColumnWater(x, z)) return Integer.MIN_VALUE;
+            floor = Math.min(floor, terrain.height(x, z));
+        }
+        return floor;
     }
 
     /** 混合路线仍需保留已拉直的桥段。 */

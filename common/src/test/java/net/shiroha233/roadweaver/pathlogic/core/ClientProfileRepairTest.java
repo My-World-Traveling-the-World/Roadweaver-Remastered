@@ -5,16 +5,20 @@ import com.google.gson.JsonParser;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ModConfig;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.pathfinding.TunnelFootprintSampler;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileDpSource;
+import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileFallback;
 import org.junit.jupiter.api.Test;
@@ -71,6 +75,59 @@ class ClientProfileRepairTest {
         var result = TargetProfileRepair.solveForRoad(terrain, crossing, 5, 2, 1, 1,
                 new ProfileDpSource.Constraints(null, tunnel, 8, null, null), options).orElseThrow();
         assertArrayEquals(new int[]{78, 78, 78, 78, 78, 78, 77, 77, 78, 78, 78}, result);
+    }
+
+    @Test void climbingTunnelLevelsSuccessiveBumpsFromEitherEndWithoutRaisingTheOuterShoulder() {
+        // 取种子 20261213 七格宽第 55～77 站的高程，按单位间距复核。第 61 站路肩最低 184。
+        int[] terrain = {199, 202, 201, 203, 198, 194, 200, 200, 198, 201, 197, 201,
+                201, 198, 200, 199, 194, 196, 194, 193, 193, 192, 196};
+        int[] seed = {190, 190, 190, 190, 190, 190, 189, 189, 190, 190, 189, 190,
+                190, 190, 189, 189, 189, 190, 190, 189, 189, 188, 189};
+        int[] expected = new int[seed.length];
+        Arrays.fill(expected, 189);
+        Arrays.fill(expected, 0, 6, 190);
+        assertArrayEquals(expected, levelTunnel(terrain, seed, null));
+        assertArrayEquals(reversed(expected), levelTunnel(reversed(terrain), reversed(seed), null));
+    }
+
+    @Test void aTunnelValleyStillNeedsCoverAndMustRespectItsPhysicalCeiling() {
+        int[] terrain = {90, 90, 85, 90, 90};
+        int[] seed = {78, 78, 77, 78, 78};
+        assertArrayEquals(seed, levelTunnel(terrain, seed, null), "上填会使八格覆土不足");
+        terrain[2]++;
+        assertArrayEquals(seed, levelTunnel(terrain, seed, new int[]{80, 80, 77, 80, 80}), "洞顶另有物理上界");
+        assertArrayEquals(new int[]{78, 78, 78, 78, 78}, levelTunnel(terrain, seed, null));
+    }
+
+    @Test void aDistantSteepLandingStillAllowsTheInteriorOfTheTunnelToLevel() {
+        // 首三站按整格接坡，远处的一格峰值能在普通坡限内消除。
+        int[] seed = {76, 77, 78, 78, 78, 78, 78, 78, 78, 78, 78, 79, 78, 78, 78};
+        int[] terrain = seed.clone();
+        Arrays.fill(terrain, 5, terrain.length, 92);
+        var pairs = new boolean[seed.length - 2];
+        pairs[0] = true;
+        int[] expected = seed.clone();
+        expected[11] = 78;
+        assertArrayEquals(expected, levelTunnel(terrain, seed, null, pairs, 5));
+    }
+
+    private static int[] reversed(int[] values) {
+        return IntStream.range(0, values.length).map(i -> values[values.length - 1 - i]).toArray();
+    }
+
+    private static int[] levelTunnel(int[] terrain, int[] seed, int[] ceiling) {
+        return levelTunnel(terrain, seed, ceiling, null, 0);
+    }
+
+    private static int[] levelTunnel(int[] terrain, int[] seed, int[] ceiling, boolean[] pairs, int first) {
+        var centers = IntStream.range(0, seed.length).mapToObj(i -> new BlockPos(i, seed[i], 0)).toList();
+        var tunnel = new boolean[seed.length];
+        Arrays.fill(tunnel, first, tunnel.length, true);
+        var grade = ProfileGradeWindow.from(centers, null, null, GradeCap.Mode.LOOSE);
+        var constraints = new ProfileDpSource.Constraints(null, null, 8, null, null, grade, ceiling);
+        var options = new TargetProfileRepair.Options(null, null, pairs != null, pairs, null, null,
+                ignored -> tunnel, centers, seed);
+        return TargetProfileRepair.solveForRoad(terrain, null, 5, 2, 1, 1, constraints, options).orElseThrow();
     }
 
     @Test void finalSolverKeepsTheSearchedGradeOfAnAlreadySelectedClimbingTunnel() {
