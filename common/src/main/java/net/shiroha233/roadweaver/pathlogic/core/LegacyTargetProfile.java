@@ -123,7 +123,7 @@ final class LegacyTargetProfile {
         if (cfg.slopeLimitEnabled()) {
             proposed = SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(
                     proposed, stations.isCrossing(), cfg.maxSlopeStepPerTwoSegments(), stations.pinnedMask(),
-                    SlopeContinuityEnforcer.configuredStationSpacing(stations.centers()));
+                    cfg.slopeByArcLength() ? SlopeContinuityEnforcer.stationSpacing(stations.centers()) : null);
         }
         // 共享接近段包含不止端点一站，整段平滑后仍按原协议重座，由严格求解判断能否接坡。
         applyBoundaryGrades(proposed, locks, stations.pinnedMask()[0],
@@ -193,10 +193,11 @@ final class LegacyTargetProfile {
         boolean[] excavation = RoadSpanProfileOps.excavationMask(centers, spans);
         isCrossing = isCrossing.clone();
         for (int i = 0; i < n; i++) if (excavation[i]) isCrossing[i] = false;
+        double[] spacing = cfg.slopeLimitEnabled() && cfg.slopeByArcLength()
+                ? SlopeContinuityEnforcer.stationSpacing(centers) : null;
         if (cfg.slopeLimitEnabled()) {
             smoothed = SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(
-                    smoothed, isCrossing, cfg.maxSlopeStepPerTwoSegments(), pinnedMask,
-                    SlopeContinuityEnforcer.configuredStationSpacing(centers));
+                    smoothed, isCrossing, cfg.maxSlopeStepPerTwoSegments(), pinnedMask, spacing);
         }
 
         smoothed = RoadSpanProfileOps.closeTunnelWaterBoundary(smoothed, centers, spans);
@@ -215,7 +216,7 @@ final class LegacyTargetProfile {
             if (locks.endSharedProfile() != null) Arrays.fill(finalPins,
                     Math.max(0, n - locks.endSharedProfile().length), n, true);
             EndpointProfileOps.closePinnedGrades(smoothed, finalPins, isCrossing, cfg.maxSlopeStepPerTwoSegments(),
-                    SlopeContinuityEnforcer.configuredStationSpacing(centers));
+                    spacing);
         }
 
         return smoothed;

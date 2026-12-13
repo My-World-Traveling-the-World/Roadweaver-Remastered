@@ -6,6 +6,35 @@ import net.shiroha233.roadweaver.core.model.*;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class ConstructionSpanMasksTest {
+    @Test void driftedEndpointsKeepTheClosestLayerThroughPublicationAndConstruction() {
+        var low = new BlockPos(0, 60, 0);
+        var high = low.above(8);
+        var centers = List.of(low, low.east().above(), low.east(2).above(2), low.east(3).above(3),
+                low.east(4).above(4), high.east(3).below(3), high.east(2).below(2), high.east().below(), high);
+        var culvert = new RoadSpan(low.above(), high, SpanType.CULVERT);
+        var upper = centers.get(7);
+        var lower = centers.get(1);
+        var junction = new RoadSpan(high, upper, SpanType.TUNNEL_JUNCTION)
+                .retainedBetween(upper.below(), upper.below());
+        var gap = new RoadSpan(lower.above(), lower.above(), SpanType.PROTECTED_GAP);
+        for (var order : List.of(centers, centers.reversed())) {
+            var data = road(order, List.of(culvert, junction, gap));
+            var decoded = RoadData.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE,
+                    RoadData.CODEC.encodeStart(com.mojang.serialization.JsonOps.INSTANCE, data).getOrThrow()).getOrThrow();
+            var index = RoadSpanStationIndex.firstMatch(order);
+            assertEquals(order.indexOf(low), index.find(culvert.start()));
+            assertEquals(order.indexOf(upper), index.find(junction.start()));
+            assertTrue(net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.validateFinalRoad(decoded).valid());
+            var masks = ConstructionSpanMasks.of(decoded, 0);
+            assertEquals(0, masks.unmatchedCount());
+            assertEquals(1, masks.protectedGapCount());
+            for (int i = 0; i < order.size(); i++) {
+                assertEquals(order.get(i).equals(lower), masks.protectedGapAt(i));
+                assertEquals(order.get(i).equals(upper), masks.junctionAt(i));
+                assertTrue(masks.directCrossingAt(i));
+            }
+        }
+    }
     static RoadData road(List<BlockPos> centers,List<RoadSpan> spans) {
         return new RoadData(3,0,List.of(),List.of(),centers.stream()
                 .map(p -> new RoadSegmentPlacement(p,List.of(p))).toList(),spans,

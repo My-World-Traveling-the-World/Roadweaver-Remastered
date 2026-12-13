@@ -59,6 +59,8 @@ public final class PathfindingCostConfig implements SubConfig {
     private transient int coarseSearchPadding;
     // 只在圆形粗采的配置快照中启用，精修和持久化配置不继承这个范围。
     private transient boolean coarseDetourDisk;
+    // 原地形的三维恢复已经尝试过，远端重试只加密平面障碍网格。
+    private transient boolean obstacleGridRetry;
 
     private int corridorAttractRadius = RoadConstants.DEFAULT_CORRIDOR_ATTRACT_RADIUS;
 
@@ -182,6 +184,7 @@ public final class PathfindingCostConfig implements SubConfig {
         copy.corridorBan = corridorBan();
         copy.coarseSearchPadding = this.coarseSearchPadding;
         copy.coarseDetourDisk = this.coarseDetourDisk;
+        copy.obstacleGridRetry = this.obstacleGridRetry;
         return copy;
     }
 
@@ -266,6 +269,17 @@ public final class PathfindingCostConfig implements SubConfig {
     public void setCoarseSearchPadding(int value) { coarseSearchPadding = Math.clamp(value, 0, 640); }
 
     public boolean coarseDetourDisk() { return coarseDetourDisk; }
+
+    public boolean obstacleGridRetry() { return obstacleGridRetry; }
+
+    /** 网格比原地形更细时只补查被粗格跳过的通道，已接通候选仍进入正常求坡。 */
+    public PathfindingCostConfig forCoarseRetry(int terrainStep, int gridStep, int padding) {
+        var copy = withPathGridStep(gridStep);
+        copy.coarseDetourDisk = true;
+        copy.setCoarseSearchPadding(padding);
+        copy.obstacleGridRetry = gridStep < terrainStep;
+        return copy;
+    }
 
     public PathfindingCostConfig forCoarseDetourDisk() {
         // 调用方也会用原配置精采，所以圆形范围只写到本次粗规划的副本。

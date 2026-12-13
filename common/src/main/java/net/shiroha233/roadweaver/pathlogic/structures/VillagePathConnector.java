@@ -46,7 +46,7 @@ public final class VillagePathConnector {
             var strips = new ArrayList<RoadSegmentPlacement>();
             for (int step = 1; step < distance; step++) {
                 var center = entry.offset(dx * step, 0, dz * step);
-                // 路肩遇到灯柱或墙脚时，止于该侧首个障碍。中心三列必须连续，窄路保留原宽。
+                // 外肩遇障碍或干地高差时就地收边，中心三列必须连续，窄路保留原宽。
                 if (blocked(center, false) || !dryAndLevel(center)) return road;
                 var cells = new ArrayList<BlockPos>();
                 cells.add(center.atY(0));
@@ -57,7 +57,11 @@ public final class VillagePathConnector {
                             if (offset == 1) return road;
                             break;
                         }
-                        if (!dryAndLevel(cell)) return road;
+                        if (!dry(cell)) return road;
+                        if (!level(cell)) {
+                            if (offset == 1) return road;
+                            break;
+                        }
                         cells.add(cell.atY(0));
                     }
                 }
@@ -81,9 +85,16 @@ public final class VillagePathConnector {
         }
 
         private boolean dryAndLevel(BlockPos station) {
-            int x = station.getX(), z = station.getZ(), y = station.getY();
-            var column = water.at(x, z);
-            return column.available() && !column.water() && surface.applyAsInt(x, z) == y;
+            return dry(station) && level(station);
+        }
+
+        private boolean dry(BlockPos station) {
+            var column = water.at(station.getX(), station.getZ());
+            return column.available() && !column.water();
+        }
+
+        private boolean level(BlockPos station) {
+            return surface.applyAsInt(station.getX(), station.getZ()) == station.getY();
         }
     }
 

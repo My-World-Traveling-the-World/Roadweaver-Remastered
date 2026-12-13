@@ -12,11 +12,9 @@ import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import net.shiroha233.roadweaver.util.WeakIdentityCache;
 
@@ -249,22 +247,20 @@ public final class RoadDataValidator {
             return ValidationResult.failure("target-height-size", -1, null,
                     "segments=" + count + " targetY=" + road.targetY().size());
         }
-        var exact = new HashMap<Long, Integer>();
-        var horizontal = new HashMap<Long, Integer>();
-        var stationFailure = indexStations(road, exact, horizontal);
+        var indices = road.spans().isEmpty() ? null : new RoadSpanStationIndex();
+        var stationFailure = indexStations(road, indices);
         if (stationFailure != null) return stationFailure;
 
         boolean[] protectedGap = new boolean[count];
-        if (!road.spans().isEmpty()) {
-            var spanFailure = checkSpans(road, exact, horizontal, protectedGap);
+        if (indices != null) {
+            var spanFailure = checkSpans(road, indices, protectedGap);
             if (spanFailure != null) return spanFailure;
         }
         return validateHeightSteps(road, protectedGap);
     }
 
-    /** 三维坐标保留首站，仅有高度漂移时回退到同列末站。成功时两个索引可直接用于跨度解析。 */
-    private static ValidationResult indexStations(RoadData road, Map<Long, Integer> exact,
-                                                  Map<Long, Integer> horizontal) {
+    /** 逐站核对相邻步长，有跨度时同步建立与施工一致的分层索引。 */
+    private static ValidationResult indexStations(RoadData road, RoadSpanStationIndex indices) {
         var segments = road.roadSegmentList();
         var targetY = road.targetY();
         for (int i = 0; i < segments.size(); i++) {
@@ -274,8 +270,7 @@ public final class RoadDataValidator {
                 return ValidationResult.failure("invalid-station", i, center,
                         "missing center, footprint, or target height");
             }
-            horizontal.put(CoordKeys.blockXz(center), i);
-            exact.putIfAbsent(positionKey(center), i);
+            if (indices != null) indices.add(center, i);
             if (i == 0) continue;
             BlockPos previous = segments.get(i - 1).middlePos();
             int step = Math.max(Math.abs(center.getX() - previous.getX()), Math.abs(center.getZ() - previous.getZ()));
@@ -294,8 +289,7 @@ public final class RoadDataValidator {
     }
 
     /** 先按跨度顺序定位端点，再按站号报首个洞内路口冲突。保护缺口掩码也供后续坡差检查使用。 */
-    private static ValidationResult checkSpans(RoadData road, Map<Long, Integer> exact,
-                                                Map<Long, Integer> horizontal, boolean[] protectedGap) {
+    private static ValidationResult checkSpans(RoadData road, RoadSpanStationIndex indices, boolean[] protectedGap) {
         int count = protectedGap.length;
         boolean[] bridge = new boolean[count];
         boolean[] crossing = new boolean[count];
@@ -306,8 +300,8 @@ public final class RoadDataValidator {
             if (span.start() == null || span.end() == null || span.type() == null) {
                 return ValidationResult.failure("invalid-span", -1, span.start(), "missing span endpoint or type");
             }
-            Integer start = lookupSpanIndex(exact, horizontal, span.start());
-            Integer end = lookupSpanIndex(exact, horizontal, span.end());
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
             if (start == null || end == null
                     || (start.equals(end)
                     && span.type() != SpanType.PROTECTED_GAP
@@ -338,7 +332,7 @@ public final class RoadDataValidator {
                 return ValidationResult.failure("junction-crossing-overlap", i,
                         road.roadSegmentList().get(i).middlePos(),
                         "bridge=" + bridge[i] + " crossing=" + (crossing[i] && !bridge[i])
-                                + " spans=" + describePhysicalSpans(road, exact, horizontal, i));
+                                + " spans=" + describePhysicalSpans(road, indices, i));
             }
         }
         return null;
@@ -381,18 +375,15 @@ public final class RoadDataValidator {
 
         var segments = road.roadSegmentList();
         boolean[] fixed = new boolean[segments.size()];
-        var exact = new HashMap<Long, Integer>();
-        var horizontal = new HashMap<Long, Integer>();
+        var indices = new RoadSpanStationIndex();
         for (int i = 0; i < segments.size(); i++) {
-            BlockPos center = segments.get(i).middlePos();
-            exact.putIfAbsent(positionKey(center), i);
-            horizontal.put(CoordKeys.blockXz(center), i);
+            indices.add(segments.get(i).middlePos(), i);
             // 整格接坡是终验输入，后处理只为普通坡补半格平台。
             fixed[i] = segments.get(i).steepGrade();
         }
         for (var span : road.spans()) {
-            Integer first = lookupSpanIndex(exact, horizontal, span.start());
-            Integer last = lookupSpanIndex(exact, horizontal, span.end());
+            Integer first = indices.find(span.start());
+            Integer last = indices.find(span.end());
             if (first == null || last == null) return road;
             // 洞口和桥端附近的逐列铺装会读两站以外的剖面，给现有接缝保留两站缓冲。
             java.util.Arrays.fill(fixed, Math.max(0, Math.min(first, last) - 2),
@@ -539,25 +530,8 @@ public final class RoadDataValidator {
         };
     }
 
-    /** 含高度的站点键，(x,z,y) 三元组位打包。 */
-    private static long positionKey(BlockPos pos) {
-        return ((long) (pos.getX() & 0x3FFFFFFL) << 38)
-                | ((long) (pos.getZ() & 0x3FFFFFFL) << 12)
-                | (pos.getY() & 0xFFFL);
-    }
-
-    /**
-     * 列出覆盖该站的物理 span（含 type 与 from..to 站号），只用于失败 detail。
-     *
-     * <p>三个布尔只能说明"有两个物理 span 同时为真"，看不出是哪两个、各自覆盖
-     * 哪些站，也无法判断是桥/隧道重叠还是 junction 与桥重叠。这里按与主循环
-     * 完全相同的端点定位（{@link #lookupSpanIndex}）重放一遍 span 列表，
-     * 只读、不参与任何判定。</p>
-     */
-    private static String describePhysicalSpans(RoadData road,
-                                                Map<Long, Integer> positionIndices,
-                                                Map<Long, Integer> xzIndices,
-                                                int station) {
+    /** 按终验索引列出失败站涉及的物理跨度和闭区间，仅用于诊断。 */
+    private static String describePhysicalSpans(RoadData road, RoadSpanStationIndex indices, int station) {
         if (road.spans() == null) return "[]";
         List<String> parts = new ArrayList<>();
         for (RoadSpan span : road.spans()) {
@@ -569,8 +543,8 @@ public final class RoadDataValidator {
                     && span.type() != net.shiroha233.roadweaver.core.model.SpanType.TUNNEL_JUNCTION) {
                 continue;
             }
-            Integer start = lookupSpanIndex(positionIndices, xzIndices, span.start());
-            Integer end = lookupSpanIndex(positionIndices, xzIndices, span.end());
+            Integer start = indices.find(span.start());
+            Integer end = indices.find(span.end());
             if (start == null || end == null) continue;
             int from = Math.min(start, end);
             int to = Math.max(start, end);
@@ -580,19 +554,4 @@ public final class RoadDataValidator {
         return "[" + String.join(", ", parts) + "]";
     }
 
-    /**
-     * span 端点定位优先按 (x,z,y) 精确匹配，匹配不到才退回 xz。
-     *
-     * <p>同一个 xz 上可能存在两站（垂直落差、网络复用两端），只用 xz 定位会把
-     * span 的两端映到同一个索引，被 {@code invalid-span-endpoint} 误判成
-     * "单站物理 span"（真机 20260909 19.53 存档 {@code (-1104,304)->(-813,716)}
-     * 的 ROAD_CROSSING：两端同 xz、y 差 2，整条路因此被丢）。</p>
-     */
-    private static Integer lookupSpanIndex(Map<Long, Integer> positionIndices,
-                                           Map<Long, Integer> xzIndices,
-                                           BlockPos pos) {
-        if (pos == null) return null;
-        Integer exact = positionIndices.get(positionKey(pos));
-        return exact != null ? exact : xzIndices.get(CoordKeys.blockXz(pos));
-    }
 }

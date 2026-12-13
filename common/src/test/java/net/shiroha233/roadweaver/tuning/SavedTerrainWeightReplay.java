@@ -11,6 +11,7 @@ import java.util.Map;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
 import net.shiroha233.roadweaver.pathfinding.PathfinderFactory;
@@ -19,7 +20,7 @@ import net.shiroha233.roadweaver.planning.SavedRouteSplice;
 import net.shiroha233.roadweaver.planning.terrain.SavedRepairWindow;
 import net.shiroha233.roadweaver.tuning.SavedRouteProfileReplay.Input;
 
-/** 扫描平面代价或重放默认路线的单次局修。两种模式均使用相同的定稿配置。 */
+/** 扫描平面代价、回放局修或对比填方配置，保留每次定稿的独立输入。 */
 public final class SavedTerrainWeightReplay {
     private SavedTerrainWeightReplay() {}
 
@@ -35,8 +36,9 @@ public final class SavedTerrainWeightReplay {
     public static void main(String[] args) throws Exception {
         boolean check = args.length == 3 && args[2].equals("--check-defaults");
         boolean repair = check || args.length == 3 && args[2].equals("--repair");
-        if (args.length != 2 && !repair) throw new IllegalArgumentException(
-                "需要存档 CSV 目录、结果目录，可选 --repair 或 --check-defaults");
+        boolean compareFill = args.length == 3 && args[2].equals("--compare-fill");
+        if (args.length != 2 && !repair && !compareFill) throw new IllegalArgumentException(
+                "需要存档 CSV 目录、结果目录，可选 --repair、--check-defaults 或 --compare-fill");
         SavedRouteProfileReplay.prepareOutput(Path.of(args[1]), args);
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
@@ -49,8 +51,13 @@ public final class SavedTerrainWeightReplay {
             BlockPos start = point(terrain, sample.x(), sample.z());
             BlockPos end = point(terrain, sample.endX(), sample.endZ());
             var endpoints = new ProfileReplayMetrics.Endpoints(start, end);
-            if (repair) {
-                var result = replayDefault(csv, terrain, output, endpoints);
+            if (compareFill || repair) {
+                var raw = search(new RealTerrainField(terrain, 8), start, end, 1, 36, output);
+                if (compareFill) {
+                    if (!compareFill(csv, terrain, output, endpoints, raw)) failed.add(sample.name());
+                    continue;
+                }
+                var result = replayDefault(csv, terrain, output, endpoints, raw, 5);
                 if (!"offline-candidate-valid".equals(result.get("result"))
                         || check && !matchesBaseline(sample, result)) failed.add(sample.name());
                 continue;
@@ -83,27 +90,61 @@ public final class SavedTerrainWeightReplay {
                 && !counts.containsKey("recovery-input-incomplete");
     }
 
+    /** 各宽度复用同一折线与锁高端点。默认预算允许局修，加填组只比较首轮。 */
+    private static boolean compareFill(Path csv, RealTerrain terrain, Path output,
+                                    ProfileReplayMetrics.Endpoints endpoints, Input raw) throws Exception {
+        var config = ConfigService.get().terrainProfile();
+        int original = config.plainSurfaceFillMaxBlocks();
+        boolean passed = true;
+        try {
+            for (int width : new int[]{3, 5, 7}) {
+                Path group = output.resolve("width-" + width);
+                config.setPlainSurfaceFillMaxBlocks(original);
+                var baseline = replayDefault(csv, terrain, group.resolve("default"), endpoints, raw, width);
+                passed &= "offline-candidate-valid".equals(baseline.get("result"));
+                if (raw.searchFailed()) return false;
+                for (int fill : new int[]{4, 5}) {
+                    config.setPlainSurfaceFillMaxBlocks(fill);
+                    var row = SavedRouteProfileReplay.run(csv, terrain, group.resolve("fill-" + fill),
+                            endpoints, width, List.of(raw)).getFirst();
+                    summarize(row, terrain);
+                    passed &= "offline-candidate-valid".equals(row.get("result"))
+                            || "profile-rejected".equals(row.get("result"));
+                }
+            }
+        } finally {
+            config.setPlainSurfaceFillMaxBlocks(original);
+        }
+        return passed;
+    }
+
     /** 单独保留首轮和局修的复算输入，避免修复后的结果覆盖原始拒绝见证。 */
     private static Map<String, Object> replayDefault(Path csv, RealTerrain terrain, Path output,
-                                         ProfileReplayMetrics.Endpoints endpoints) throws Exception {
-        var raw = search(new RealTerrainField(terrain, 8), endpoints.start(), endpoints.end(), 1, 36, output);
-        var first = SavedRouteProfileReplay.run(csv, terrain, output, endpoints, 5, List.of(raw)).getFirst();
+                                         ProfileReplayMetrics.Endpoints endpoints, Input raw, int width) throws Exception {
+        var first = SavedRouteProfileReplay.run(csv, terrain, output, endpoints, width, List.of(raw)).getFirst();
         summarize(first, terrain);
         if (!(first.get("profileConflict") instanceof ProfileConflict conflict) || conflict.repairCenter() == null) {
             return first;
         }
-        var window = new SavedRepairWindow(new RealTerrainField(terrain, 2), conflict.repairCenter(), 100);
-        var original = SharedRouteObjectiveReplay.readPath(raw.file(), 0);
-        var splice = SavedRouteSplice.firstAvailable(original, window);
-        if (splice.isEmpty()) return first;
-        var candidate = splice.get();
-        Path local = Files.createDirectories(output.resolve("repair"));
-        Path input = local.resolve("slice-" + candidate.start() + "-" + candidate.end() + ".txt");
-        writePath(input, candidate.merged());
-        var repaired = SavedRouteProfileReplay.run(csv, terrain, local, endpoints, 5,
-                List.of(new Input(input, false))).getFirst();
-        summarize(repaired, terrain);
-        return repaired;
+        var path = SharedRouteObjectiveReplay.readPath(raw.file(), 0);
+        var result = first;
+        for (int step : new int[]{2, 1}) {
+            var window = new SavedRepairWindow(new RealTerrainField(terrain, step), conflict.repairCenter(), 100);
+            var splice = SavedRouteSplice.firstAvailable(path, window);
+            if (splice.isEmpty()) break;
+            var candidate = splice.get();
+            path = candidate.merged();
+            Path local = Files.createDirectories(output.resolve(step == 2 ? "repair" : "unit-repair"));
+            Path input = local.resolve("slice-" + candidate.start() + "-" + candidate.end() + ".txt");
+            writePath(input, path);
+            result = SavedRouteProfileReplay.run(csv, terrain, local, endpoints, width,
+                    List.of(new Input(input, false))).getFirst();
+            summarize(result, terrain);
+            if (!(result.get("profileConflict") instanceof ProfileConflict next)
+                    || next.reason() != ProfileConflict.Reason.SLOPE_WINDOW || next.repairCenter() == null) break;
+            conflict = next;
+        }
+        return result;
     }
 
     /** 只对这批冻结的五格宽默认路线复核起伏和整路窗口，绕行长度仅用于观察。 */
@@ -129,7 +170,7 @@ public final class SavedTerrainWeightReplay {
                     case "east" -> 12;
                     case "snow" -> 34;
                     case "lake" -> 7;
-                    case "oblique" -> 33;
+                    case "oblique" -> 9;
                     default -> throw new IllegalArgumentException(sample.name());
                 });
     }

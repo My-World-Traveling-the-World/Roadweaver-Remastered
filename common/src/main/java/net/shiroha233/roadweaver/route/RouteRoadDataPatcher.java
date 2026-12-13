@@ -6,13 +6,12 @@
 package net.shiroha233.roadweaver.route;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import net.shiroha233.roadweaver.core.model.SpanType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -158,7 +157,7 @@ public final class RouteRoadDataPatcher {
         int from = Math.max(0, index - REVERT_HALF_WINDOW);
         int to = Math.min(merged.size() - 1, index + REVERT_HALF_WINDOW);
         var centers = patched.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
-        var indices = net.shiroha233.roadweaver.core.model.RoadSpanStationIndex.firstMatch(centers);
+        var indices = RoadSpanStationIndex.firstMatch(centers);
         // 恢复窗口必须包含两份数据中与它相交的完整跨度，避免只还原半座桥或半条洞身。
         List<RoadSpan> affected = new ArrayList<>(patched.spans());
         affected.addAll(pipeline.spans());
@@ -248,22 +247,24 @@ public final class RouteRoadDataPatcher {
         }
 
         // 玩家只覆盖桥隧类型。保护缺口、路口和既有路网的复用证据必须完整传给施工。
-        Map<BlockPos, Integer> indexOf = new HashMap<>();
-        for (int k = 0; k < centers.size(); k++) indexOf.putIfAbsent(centers.get(k), k);
+        if (ranges.isEmpty() || road.spans().isEmpty()) {
+            out.addAll(road.spans());
+            return out;
+        }
+        var indexOf = RoadSpanStationIndex.firstMatch(centers);
         for (RoadSpan span : road.spans()) {
-            if (span.type() != SpanType.BRIDGE && span.type() != SpanType.TUNNEL) {
-                out.add(span);
-                continue;
+            switch (span.type()) {
+                case BRIDGE, TUNNEL, ROAD_CROSSING, CULVERT -> appendUncovered(out, span, centers, indexOf, ranges);
+                default -> out.add(span);
             }
-            appendUncovered(out, span, centers, indexOf, ranges);
         }
         return out;
     }
 
     private static void appendUncovered(List<RoadSpan> out, RoadSpan span, List<BlockPos> centers,
-                                        Map<BlockPos, Integer> indexOf, List<int[]> ranges) {
-        Integer a = indexOf.get(span.start()), b = indexOf.get(span.end());
-        if (a == null || b == null || ranges.isEmpty()) {
+                                        RoadSpanStationIndex indexOf, List<int[]> ranges) {
+        Integer a = indexOf.find(span.start()), b = indexOf.find(span.end());
+        if (a == null || b == null) {
             out.add(span);
             return;
         }
@@ -272,17 +273,16 @@ public final class RouteRoadDataPatcher {
         for (int[] range : ranges) {
             if (range[1] < cursor) continue;
             if (range[0] > last) break;
-            if (cursor < range[0]) addSlice(out, centers, cursor, range[0] - 1, span.type(), a > b);
+            if (cursor < range[0]) addSlice(out, centers, cursor, range[0] - 1, span, a > b);
             cursor = Math.max(cursor, range[1] + 1);
             if (cursor > last) return;
         }
         if (cursor == first) out.add(span);
-        else addSlice(out, centers, cursor, last, span.type(), a > b);
+        else addSlice(out, centers, cursor, last, span, a > b);
     }
 
     private static void addSlice(List<RoadSpan> out, List<BlockPos> centers, int first, int last,
-                                 SpanType type, boolean reverse) {
-        if (first == last && type == SpanType.BRIDGE) type = SpanType.ROAD_CROSSING;
-        out.add(new RoadSpan(centers.get(reverse ? last : first), centers.get(reverse ? first : last), type));
+                                 RoadSpan source, boolean reverse) {
+        out.add(source.retainedBetween(centers.get(reverse ? last : first), centers.get(reverse ? first : last)));
     }
 }

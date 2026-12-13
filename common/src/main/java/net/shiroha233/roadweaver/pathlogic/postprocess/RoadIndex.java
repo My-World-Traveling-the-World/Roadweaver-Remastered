@@ -9,7 +9,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 
-/** 与施工采用相同的三维端点定位，只有高度提示漂移时才回退到同列末站。 */
+/** 与施工采用相同的三维端点定位，高度提示漂移时选择同列最近层。 */
 class RoadIndex {
     private final int segmentCount;
     final RoadSpanStationIndex stations = new RoadSpanStationIndex();

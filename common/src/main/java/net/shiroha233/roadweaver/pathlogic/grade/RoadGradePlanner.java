@@ -4,6 +4,7 @@ package net.shiroha233.roadweaver.pathlogic.grade;
 
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PlanningConfig;
+import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
@@ -105,14 +106,14 @@ public final class RoadGradePlanner {
         }
         return constrainProfileToFootprintSupport(
                 planned, footprintSupport, protectedMask, maxStepPerTwoSegments,
-                SurfaceGradeLimits.capture());
+                SurfaceGradeLimits.capture(), null);
     }
 
     static int[] constrainProfileToFootprintSupport(int[] planned,
                                                             int[] footprintSupport,
                                                             boolean[] protectedMask,
                                                             int maxStepPerTwoSegments,
-                                                            SurfaceGradeLimits limits) {
+                                                            SurfaceGradeLimits limits, double[] spacing) {
         int[] result = planned.clone();
         for (int i = 0; i < result.length; i++) {
             if (!isBridge(protectedMask, i)) {
@@ -120,7 +121,8 @@ public final class RoadGradePlanner {
             }
         }
         return maxStepPerTwoSegments > 0
-                ? SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(result, protectedMask, maxStepPerTwoSegments)
+                ? SlopeContinuityEnforcer.enforceContinuousSlopePreferCut(result, protectedMask,
+                        maxStepPerTwoSegments, null, spacing)
                 : result;
     }
 
@@ -132,7 +134,7 @@ public final class RoadGradePlanner {
                                                 boolean slopeEnabled,
                                                 int maxStepPerTwoSegments) {
         return stabilizeSurfaceProfile(planned, centerTerrain, footprintSupport, crossing,
-                slopeEnabled, maxStepPerTwoSegments, SurfaceGradeLimits.capture());
+                slopeEnabled, maxStepPerTwoSegments, SurfaceGradeLimits.capture(), StationDistances.UNIT);
     }
 
     /** 显式有效模式由调用方传入，允许单连接AUTO倾向而不改全局配置。 */
@@ -144,16 +146,29 @@ public final class RoadGradePlanner {
                                                 int maxStepPerTwoSegments,
                                                 PlanningConfig.TerrainProfileMode effectiveMode) {
         return stabilizeSurfaceProfile(planned, centerTerrain, footprintSupport, crossing,
-                slopeEnabled, maxStepPerTwoSegments, SurfaceGradeLimits.capture(effectiveMode));
+                slopeEnabled, maxStepPerTwoSegments, SurfaceGradeLimits.capture(effectiveMode), StationDistances.UNIT);
     }
 
-    static int[] stabilizeSurfaceProfile(int[] planned,
+    /** 长坡窗口与定稿共用水平里程。相邻和隔站台阶另受弧长开关控制。 */
+    public static int[] stabilizeSurfaceProfile(int[] planned, int[] centerTerrain, int[] footprintSupport,
+                                                boolean[] crossing, RoadGenerationConfig cfg,
+                                                PlanningConfig.TerrainProfileMode mode, double[] spacing) {
+        return stabilizeSurfaceProfile(planned, centerTerrain, footprintSupport, crossing,
+                cfg.slopeLimitEnabled(), cfg.maxSlopeStepPerTwoSegments(), SurfaceGradeLimits.capture(mode),
+                new StationDistances(spacing, cfg.slopeByArcLength() ? spacing : null));
+    }
+
+    private record StationDistances(double[] window, double[] step) {
+        static final StationDistances UNIT = new StationDistances(null, null);
+    }
+
+    private static int[] stabilizeSurfaceProfile(int[] planned,
                                                  int[] centerTerrain,
                                                  int[] footprintSupport,
                                                  boolean[] crossing,
                                                  boolean slopeEnabled,
                                                  int maxStepPerTwoSegments,
-                                                 SurfaceGradeLimits limits) {
+                                                 SurfaceGradeLimits limits, StationDistances distances) {
         if (planned == null || centerTerrain == null || footprintSupport == null
                 || planned.length != centerTerrain.length || planned.length != footprintSupport.length) {
             return planned == null ? new int[0] : planned.clone();
@@ -166,26 +181,25 @@ public final class RoadGradePlanner {
             boolean[] protectedMask = GradeOptimizer.mergeMasks(crossing, tunnel, result.length);
             result = constrainProfile(result, centerTerrain, protectedMask, limits);
             result = constrainProfileToFootprintSupport(result, footprintSupport, protectedMask,
-                    slopeEnabled ? maxStepPerTwoSegments : 0, limits);
+                    slopeEnabled ? maxStepPerTwoSegments : 0, limits, distances.step());
             if (Arrays.equals(before, result)) break;
         }
         result = smoothProfileWithinBudget(result, centerTerrain, footprintSupport, crossing, limits);
-        result = applyConfiguredGradeCap(result, crossing, slopeEnabled);
-        return result;
+        return applyConfiguredGradeCap(result, crossing, slopeEnabled, distances.window());
     }
 
     /** 表面平滑后按配置限坡，保护桥面与路口；山体内的自由站仍参与降高，日志统计实际降低站数。 */
-    static int[] applyConfiguredGradeCap(int[] profile, boolean[] crossing, boolean slopeEnabled) {
+    private static int[] applyConfiguredGradeCap(int[] profile, boolean[] crossing, boolean slopeEnabled,
+                                                  double[] spacing) {
         int total = profile == null ? 0 : profile.length;
         GradeCap.Mode mode = GradeCap.current();
         int cappedStations = 0;
         int[] result = profile;
         if (total > 0 && slopeEnabled) {
             // 此阶段仅冻结跨越段，山地隧道候选随后依据降高后的剖面重新判定。
-            int[] before = profile.clone();
-            result = enforceGradeCap(profile, crossing, null, null, mode);
+            result = enforceGradeCap(profile, crossing, null, spacing, mode);
             for (int i = 0; i < total; i++) {
-                if (result[i] < before[i]) cappedStations++;
+                if (result[i] < profile[i]) cappedStations++;
             }
         }
         LOGGER.info("【道路纵坡规划诊断】 {}", GradeCap.summary(mode, cappedStations, total));

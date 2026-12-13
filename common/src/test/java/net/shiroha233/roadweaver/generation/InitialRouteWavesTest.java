@@ -43,6 +43,18 @@ class InitialRouteWavesTest {
     }
 
     @Test
+    void onlyLocatedSlopeFailuresGetOneFinerGrid() {
+        var slope = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, 0, 15, 364, 362);
+        var failed = RoadGenerationService.InitialTaskResult.FAILED;
+        var located = new GenResult(KEY, CONNECTION, failed, null, slope.atRepairCenter(CONNECTION.from()));
+        assertTrue(InitialRouteWaves.needsUnitGrid(located, 2));
+        assertFalse(InitialRouteWaves.needsUnitGrid(located, 1));
+        assertFalse(InitialRouteWaves.needsUnitGrid(new GenResult(KEY, CONNECTION, failed, null, slope), 2));
+        assertFalse(InitialRouteWaves.needsUnitGrid(new GenResult(KEY, CONNECTION, failed, null,
+                new ProfileConflict(ProfileConflict.Reason.COVER, 0, 15, 364, 362, CONNECTION.from())), 2));
+    }
+
+    @Test
     void terminalLocalFailureKeepsTheFirstMeasuredProfileConflict() {
         var routes = routes();
         var first = conflict(70);

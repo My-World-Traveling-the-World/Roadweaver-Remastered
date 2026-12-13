@@ -96,6 +96,55 @@ final class CoarseRouteHandoffTest {
         }
     }
 
+    @Test void fineGridCanReachTheOnlyDistantPassageOnAlreadySampledTerrain() {
+        var edge = new StructureConnection(new BlockPos(0, 64, 0), new BlockPos(64, 64, 0));
+        // 仅 z=546..550 能过，八格采样点 544 和 552 都在墙里。
+        var ban = CorridorBan.villageBoxes(new BoundingBox(24, 55, -700, 40, 90, 545),
+                new BoundingBox(24, 55, 551, 40, 90, 700));
+        var configured = config().forCoarseDetourDisk();
+        configured.setCorridorBan(ban);
+        configured.setCoarseSearchPadding(640);
+        var wide = new PassageTerrain(8, -640, 640);
+        try {
+            var first = RawPathSearch.measure(() -> RawPathSearch.find(null, edge, configured, null, wide));
+            assertNull(first.path());
+            var attempts = new java.util.ArrayList<String>();
+            var result = CoarseCorridorPlanningAdapter.refineCorridor(8, first, (step, radius) -> {
+                attempts.add(step + "/" + radius);
+                var terrain = radius == 640 ? wide : new PassageTerrain(step, -radius, radius);
+                var retry = configured.forCoarseRetry(terrain.step(), step, radius);
+                assertEquals(radius == 640, retry.snapshot().obstacleGridRetry());
+                return RawPathSearch.measure(() -> RawPathSearch.find(null, edge, retry, null, terrain));
+            });
+            assertNotNull(result.path(), attempts::toString);
+            assertEquals(List.of("4/128", "2/128", "1/128", "4/640"), attempts);
+            assertEquals(edge.from(), result.path().getFirst());
+            assertEquals(edge.to(), result.path().getLast());
+            assertFalse(ban.intersectsPath(result.path()));
+            assertTrue(result.path().stream().anyMatch(pos -> pos.getX() >= 24 && pos.getX() <= 40
+                    && pos.getZ() >= 546 && pos.getZ() <= 550));
+        } finally {
+            RouteProfileTendency.clear(edge);
+        }
+    }
+
+    @Test void refinementStopsBeforeExpandingACancelledSearch() {
+        var miss = new RawPathSearch.Draft(null, 0);
+        var attempted = new java.util.ArrayList<Integer>();
+        try {
+            assertThrows(java.util.concurrent.CancellationException.class, () ->
+                    CoarseCorridorPlanningAdapter.refineCorridor(8, miss, (step, radius) -> {
+                        attempted.add(step);
+                        if (step == 1) Thread.currentThread().interrupt();
+                        return miss;
+                    }));
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertEquals(List.of(4, 2, 1), attempted);
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
     @Test void localSpliceKeepsOffGridDeckEndsAndSamplesTheirActualWaterColumns() {
         var owner = new StructureConnection(new BlockPos(0, 64, 0), new BlockPos(112, 64, 0));
         var dry = new BlockPos(11, 65, -3);
@@ -496,14 +545,15 @@ final class CoarseRouteHandoffTest {
         }
     }
 
-    private record PassageTerrain(int gridStep) implements PathTerrainField {
+    private record PassageTerrain(int gridStep, int minZ, int maxZ) implements PathTerrainField {
+        PassageTerrain(int gridStep) { this(gridStep, -16, 24); }
         public int seaLevel() { return 63; }
         public int height(int x, int z) { return 64; }
         public int oceanFloor(int x, int z) { return 64; }
         public boolean isColumnWater(int x, int z) { return false; }
         public boolean isNearWater(int x, int z, int distance) { return false; }
         public Holder<Biome> biome(int x, int z) { return null; }
-        public boolean contains(int x, int z) { return x >= 0 && x <= 64 && z >= -16 && z <= 24; }
+        public boolean contains(int x, int z) { return x >= 0 && x <= 64 && z >= minZ && z <= maxZ; }
         public int step() { return gridStep; }
     }
 

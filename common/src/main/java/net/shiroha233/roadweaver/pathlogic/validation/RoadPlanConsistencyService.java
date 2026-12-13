@@ -135,7 +135,7 @@ public final class RoadPlanConsistencyService {
 
     /**
      * 先规范化重算跨度，再补入仍有效的原跨度。桥、短跨、涵洞和隧道的两端都须能定位到新站序。
-     * 定位优先匹配三维坐标，仅高度漂移时回退到同列首站。完全重合的折返站依靠原对象引用消歧，
+     * 定位优先匹配三维坐标，仅高度漂移时选择同列最近层。完全重合的折返站依靠原对象引用消歧，
      * 无法区分时由站点索引拒绝。保护缺口、路网复用和路口标记沿用上游记录。
      */
     static RoadData mergeRecomputedSpans(RoadData road, List<RoadSpan> physical) {

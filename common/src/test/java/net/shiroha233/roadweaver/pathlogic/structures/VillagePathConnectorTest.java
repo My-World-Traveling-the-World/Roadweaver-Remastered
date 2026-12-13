@@ -89,6 +89,20 @@ class VillagePathConnectorTest {
     }
 
     @Test
+    void unevenDryShoulderDoesNotCancelTheLevelCore() {
+        for (boolean reverse : List.of(true, false)) {
+            var connected = VillagePathConnector.connect(road(7, reverse), ROUTE, false, CLEAR,
+                    (x, z) -> x == 1075 && z == -1154 ? 69 : 68, (x, z) -> Water.dry(),
+                    r -> RoadDataValidator.validateForPublication(r).valid());
+            assertEquals(19, connected.roadSegmentList().size());
+            var strip = connected.roadSegmentList().stream()
+                    .filter(s -> s.middlePos().equals(PATH.south(4).above())).findFirst().orElseThrow();
+            assertEquals(5, strip.positions().size());
+            assertTrue(strip.positions().stream().allMatch(pos -> pos.getX() <= 1074));
+        }
+    }
+
+    @Test
     void aVillagePathWithinTheLastRowCanMeetTheRoadOffCenter() {
         for (int offset : List.of(-2, 1, 2)) {
             var path = PATH.east(offset);

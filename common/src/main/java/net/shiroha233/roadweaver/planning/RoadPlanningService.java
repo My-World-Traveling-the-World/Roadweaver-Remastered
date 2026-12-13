@@ -350,7 +350,7 @@ public final class RoadPlanningService {
             if (first == last) continue;
             int spread = Math.min(8, Math.max(1, last - first));
             for (int left = first; left <= Math.min(last - 1, first + spread); left++) {
-                for (int right = Math.max(left + 1, last - spread); right <= last; right++) {
+                for (int right = last; right >= Math.max(left + 1, last - spread); right--) {
                     result.add(new LocalRouteSlice(left, right, List.copyOf(path.subList(left, right + 1))));
                 }
             }

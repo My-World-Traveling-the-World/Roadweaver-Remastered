@@ -51,7 +51,7 @@ class JunctionSpanIndexTest {
         assertEquals(Set.of(0, 1), marked(index.special()));
     }
 
-    /** 旧档只有高度漂移时仍回退到末站，各掩码共用同一份站号索引。 */
+    /** 旧档零高度占位回退到末站，各掩码共用同一份站号索引。 */
     @Test
     void reusesOneIndexAndKeepsLastStationAtDuplicateXZ() {
         var source = new ArrayList<>(stations(6));

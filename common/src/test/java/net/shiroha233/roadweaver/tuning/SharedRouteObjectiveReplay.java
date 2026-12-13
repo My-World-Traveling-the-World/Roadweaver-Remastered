@@ -130,7 +130,7 @@ public final class SharedRouteObjectiveReplay {
     }
 
     /** 使用正式道路编解码器保留跨度、逐列铺面标记和最终高程。 */
-    static RoadData readRoad(Path file) throws IOException {
+    public static RoadData readRoad(Path file) throws IOException {
         try (var input = new DataInputStream(Files.newInputStream(file))) {
             var root = NbtIo.read(input);
             if (root == null || !root.contains("road")) throw new IOException("道路文件缺少 road 聚合根");

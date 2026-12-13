@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.generation;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +19,7 @@ import net.shiroha233.roadweaver.pathlogic.structures.ProtectedGapEvaluator;
 import net.shiroha233.roadweaver.planning.RoadPlanningService;
 import net.shiroha233.roadweaver.planning.RouteRefinementOps;
 import net.shiroha233.roadweaver.core.model.PlannedPathKey;
+import net.shiroha233.roadweaver.core.model.ProfileConflict;
 
 /** 一次开局批次的首轮与局部修复，世界任务完成后顺序合入结果。 */
 final class InitialRouteWaves {
@@ -107,24 +109,57 @@ final class InitialRouteWaves {
                 "sampling");
         SamplingTelemetry.updateRetryStates(routes.remaining.size(), 0);
         long localRepairWaveStartedAt = System.nanoTime();
-        SamplingTelemetry.setCurrentSamplingStep(routes.localRepairStep);
+        var batch = repairAtStep(routes.remaining, routes.configuredStep, routes.localRepairStep, routes.profileFailures);
+        var retry = new ArrayList<StructureConnection>();
+        var conflicts = new HashMap<PlannedPathKey, ProfileConflict>();
+        for (var task : routes.remaining) {
+            var key = PlannedPathKey.of(task);
+            var result = batch.results().get(key);
+            if (needsUnitGrid(result, routes.localRepairStep) && !routes.protectedGapFallbacks.containsKey(key)) {
+                retry.add(task);
+                conflicts.put(key, result.profileConflict());
+            }
+        }
+        if (!retry.isEmpty()) {
+            // 已经有局修草稿但起伏仍放不下时，只对失败窗口逐格再搜一次。
+            var fine = repairAtStep(retry, routes.localRepairStep, 1, conflicts);
+            var results = new HashMap<>(batch.results());
+            results.putAll(fine.results());
+            var roads = new ArrayList<>(batch.roads());
+            roads.addAll(fine.roads());
+            batch = new BatchGenerationResult(results, roads);
+        }
+        collectLocalResults(batch, buildingConflictRoutes);
+        InitialGenManager.LOGGER.info("【局部修复波次结束】 completed={} remaining={} unitRetries={} wallMs={}",
+                routes.resolved.size(), routes.remaining.size(), retry.size(),
+                InitialRoutePersistOps.elapsedMs(localRepairWaveStartedAt));
+    }
+
+    static boolean needsUnitGrid(GenResult result, int step) {
+        if (step <= 1 || result == null || result.road() != null
+                || result.result() != RoadGenerationService.InitialTaskResult.FAILED) return false;
+        var conflict = result.profileConflict();
+        return conflict != null && conflict.reason() == ProfileConflict.Reason.SLOPE_WINDOW
+                && conflict.repairCenter() != null;
+    }
+
+    private BatchGenerationResult repairAtStep(List<StructureConnection> tasks, int sourceStep, int step,
+                                                Map<PlannedPathKey, ProfileConflict> conflicts) throws Exception {
+        SamplingTelemetry.setCurrentSamplingStep(step);
+        SamplingTelemetry.setRoutePhaseOperation(SamplingTelemetry.RoutePhase.LOCAL_REPAIR, "sampling");
         // 分别记录局部拼接和重生成耗时，定位局修成本。
         long splicePhaseStartedAt = System.nanoTime();
         InitialPlanLifecycleOps.await(level, RouteRefinementOps.refineInitialRoutesAsync(
-                level, routes.remaining, routes.configuredStep, routes.localRepairStep, routes.profileFailures));
+                level, tasks, sourceStep, step, conflicts));
         long splicePhaseMs = InitialRoutePersistOps.elapsedMs(splicePhaseStartedAt);
         SamplingTelemetry.setRoutePhaseOperation(
                 SamplingTelemetry.RoutePhase.LOCAL_REPAIR, "planning");
         SamplingTelemetry.enterStage(
                 InitialGenerationStage.ROAD_GENERATION,
-                "local_repair_step_" + routes.localRepairStep);
+                "local_repair_step_" + step);
         SamplingTelemetry.setRoutePhaseOperation(
                 SamplingTelemetry.RoutePhase.LOCAL_REPAIR, "generating");
-        BatchGenerationResult batch = regenerateLocal(splicePhaseMs);
-        collectLocalResults(batch, buildingConflictRoutes);
-        InitialGenManager.LOGGER.info("【局部修复波次结束】 " + "RoadWeaver local repair wave finished: completed={} remaining={} wallMs={}",
-                routes.resolved.size(), routes.remaining.size(),
-                InitialRoutePersistOps.elapsedMs(localRepairWaveStartedAt));
+        return regenerateLocal(tasks, step, splicePhaseMs);
     }
 
     private Set<PlannedPathKey> buildingConflicts() {
@@ -139,27 +174,27 @@ final class InitialRouteWaves {
         return buildingConflictRoutes;
     }
 
-    private BatchGenerationResult regenerateLocal(long splicePhaseMs) {
+    private BatchGenerationResult regenerateLocal(List<StructureConnection> tasks, int step, long splicePhaseMs) {
         long regenerateStartedAt = System.nanoTime();
         // 局部拼接没有绑定草稿的道路无法重生成，直接交给结果收集阶段保留原稿或记失败。
-        List<StructureConnection> regenerable = new ArrayList<>(routes.remaining.size());
+        List<StructureConnection> regenerable = new ArrayList<>(tasks.size());
         int skippedNoRebound = 0;
-        for (StructureConnection task : routes.remaining) {
-            if (RoadGenerationService.hasLocalRepairReboundPath(level, task, routes.localRepairStep)) {
+        for (StructureConnection task : tasks) {
+            if (RoadGenerationService.hasLocalRepairReboundPath(level, task, step)) {
                 regenerable.add(task);
             } else {
                 skippedNoRebound++;
                 InitialGenManager.LOGGER.info("【缺少绑定路径，跳过局部修复重算】 " + "RoadWeaver local repair regenerate skipped: no rebound path "
-                                + "step={} connection={}->{}", routes.localRepairStep, task.from(), task.to());
+                                + "step={} connection={}->{}", step, task.from(), task.to());
             }
         }
         BatchGenerationResult batch = regenerable.isEmpty()
                 ? new BatchGenerationResult(Map.of(), List.of())
-                : InitialRouteSubmitOps.submitAndCollectAtStep(level, regenerable, routes.localRepairStep, true);
+                : InitialRouteSubmitOps.submitAndCollectAtStep(level, regenerable, step, true);
         long regenerateMs = InitialRoutePersistOps.elapsedMs(regenerateStartedAt);
         InitialGenManager.LOGGER.info("【局部修复拼接和重算耗时】 " + "RoadWeaver local repair step split: step={} routes={} regenerated={} "
                         + "skippedNoRebound={} spliceMs={} regenerateMs={}",
-                routes.localRepairStep, routes.remaining.size(), regenerable.size(), skippedNoRebound,
+                step, tasks.size(), regenerable.size(), skippedNoRebound,
                 splicePhaseMs, regenerateMs);
         return batch;
     }
@@ -183,9 +218,9 @@ final class InitialRouteWaves {
                 if (accepted.road().hasProtectedGap()) retained++;
                 else completed++;
             } else failed++;
-            InitialGenManager.LOGGER.info("【精细重算连接处理进度】 " + "RoadWeaver fine regenerate connection [{}/{}] step={} {} -> {} : {} "
+            InitialGenManager.LOGGER.info("【精细重算连接处理进度】 RoadWeaver fine regenerate connection [{}/{}] {} -> {} : {} "
                             + "(totalDone={} remaining={})",
-                    ++processed, attempted.size(), routes.localRepairStep,
+                    ++processed, attempted.size(),
                     task.from(), task.to(), outcome, routes.resolved.size(), next.size());
             InitialGenManager.recordCheckpoint(level, InitialGenerationStage.ROAD_GENERATION,
                     routes.resolved.size(), routes.tasks.size());

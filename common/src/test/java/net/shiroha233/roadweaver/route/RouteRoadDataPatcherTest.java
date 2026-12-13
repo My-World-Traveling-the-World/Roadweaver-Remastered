@@ -44,6 +44,7 @@ public final class RouteRoadDataPatcherTest {
         testProtectedGapPreserved();
         testPlayerBridgePreservesGapAndUncoveredTunnel();
         testWaterCrossingPreserved();
+        testPlayerTunnelTrimsWaterSpans();
         testShortBridgeNotFlattenedByConvergence();
         testRoadOnlyProfileUnchanged();
         testNullSafety();
@@ -189,6 +190,28 @@ public final class RouteRoadDataPatcherTest {
         RoadData patched = RouteRoadDataPatcher.patch(road, r, centers);
         boolean kept = patched.spans().stream().anyMatch(s -> s.type() == SpanType.ROAD_CROSSING);
         require(kept, "ROAD_CROSSING 被保留");
+    }
+
+    private static void testPlayerTunnelTrimsWaterSpans() {
+        var centers = java.util.stream.IntStream.rangeClosed(0, 16)
+                .mapToObj(x -> new BlockPos(x, 64, 0)).toList();
+        var route = PlayerRoute.create("涵洞边缘")
+                .append(centers.get(0), RouteKind.TUNNEL)
+                .append(centers.get(8), RouteKind.ROAD)
+                .append(centers.get(16), RouteKind.ROAD);
+        var culvert = new RoadSpan(centers.get(9), centers.get(7).above(), SpanType.CULVERT);
+        var shortSpan = new RoadSpan(centers.get(3), centers.get(4), SpanType.ROAD_CROSSING);
+        var gap = new RoadSpan(centers.get(6), centers.get(6), SpanType.PROTECTED_GAP);
+        var pipeline = makeRoad(centers, 64, List.of(culvert, shortSpan, gap));
+        var patched = RouteRoadDataPatcher.patch(pipeline, route, centers);
+        var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(patched, 0);
+        require(!masks.directCrossingAt(3) && !masks.directCrossingAt(8) && masks.tunnelAt(8),
+                "手绘隧道覆盖的短跨和涵洞退出过水施工");
+        require(masks.protectedGapAt(6), "洞内建筑缺口保留");
+        require(patched.spans().contains(new RoadSpan(centers.get(9), centers.get(9), SpanType.ROAD_CROSSING)),
+                "反向涵洞余一站按短跨落块");
+        require(net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator.validateFinalRoad(patched).valid(),
+                "裁余单站通过发布校验");
     }
 
     /** 边界：null / 空 不炸。 */

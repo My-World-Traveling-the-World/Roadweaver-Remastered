@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -17,11 +18,16 @@ import java.util.stream.IntStream;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.NbtUtils;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
@@ -32,12 +38,14 @@ import net.shiroha233.roadweaver.pathlogic.junction.AttachmentSeamProfile;
 import net.shiroha233.roadweaver.pathlogic.postprocess.PathWidthRasterizer;
 import net.shiroha233.roadweaver.pathlogic.validation.RoadDataValidator;
 import net.shiroha233.roadweaver.tuning.SavedTerrainExport;
+import net.shiroha233.roadweaver.tuning.SharedRouteObjectiveReplay;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** 实物取完工存档，村外支路和横向主路为对照输入。生成前地表与写块顺序由实机验证。 */
+/** 堡垒村三路取同一存档实物，平原村支路和横向主路为对照输入。生成前地表与写块顺序由实机验证。 */
 public final class SavedVillageAccessReplay {
-    private final byte[] region;
+    private final Path world;
+    private final Map<Path, byte[]> regions = new HashMap<>();
     private final Map<Long, SavedTerrainExport.Chunk> chunks = new HashMap<>();
     private final List<OwnedStructureBox> boxes = new ArrayList<>();
     private final BlockPos origin;
@@ -51,15 +59,16 @@ public final class SavedVillageAccessReplay {
                 "minecraft:village_plains", Set.of(0, 14, 131));
         plains.plainsAccess();
         Path roads = root.resolve("server-natural-09278");
-        new SavedVillageAccessReplay(roads, 115, 29, "ctov:medium/village_plains_fortified", Set.of(117))
-                .wallApproach(1862, 403, -1);
+        var fort = new SavedVillageAccessReplay(roads, 115, 29, "ctov:medium/village_plains_fortified", Set.of(117));
+        fort.wallApproach(1862, 403, -1);
+        fort.threeRoads();
         new SavedVillageAccessReplay(roads, 133, -83, "ctov:small/village_mountain_alpine", Set.of(74))
                 .wallApproach(2145, -1281, 1);
     }
 
     private SavedVillageAccessReplay(Path server, int cx, int cz, String id, Set<Integer> pieces) throws Exception {
-        var file = server.resolve("world/region/r." + (cx >> 5) + "." + (cz >> 5) + ".mca");
-        region = Files.readAllBytes(file);
+        world = server.resolve("world");
+        byte[] region = region(cx, cz);
         origin = new ChunkPos(cx, cz).getWorldPosition();
         var owner = new StructureOwnerKey(ChunkPos.asLong(cx, cz), id);
         var start = SavedTerrainExport.readRoot(region, cx, cz).getCompound("structures")
@@ -76,14 +85,104 @@ public final class SavedVillageAccessReplay {
                 pieces, unknown, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(region)));
     }
 
+    private byte[] region(int cx, int cz) throws IOException {
+        var file = world.resolve("region/r." + (cx >> 5) + "." + (cz >> 5) + ".mca");
+        if (!regions.containsKey(file)) regions.put(file, Files.readAllBytes(file));
+        return regions.get(file);
+    }
+
     private SavedTerrainExport.Chunk chunk(int x, int z) throws IOException {
         long key = ChunkPos.asLong(x >> 4, z >> 4);
         var chunk = chunks.get(key);
         if (chunk == null) {
-            chunk = SavedTerrainExport.readChunk(region, x >> 4, z >> 4);
+            chunk = SavedTerrainExport.readChunk(region(x >> 4, z >> 4), x >> 4, z >> 4);
             chunks.put(key, chunk);
         }
         return chunk;
+    }
+
+    /** 逐路从同一存档的定稿站定位到实物，再从村内土径按四邻域检查三端是否互通。 */
+    private void threeRoads() throws IOException {
+        var directory = world.resolve("data/roadweaver/persistence/roads/minecraft_overworld/roads");
+        var path = new BlockPos(1862, 135, 461);
+        assertEquals("minecraft:dirt_path", chunk(1862, 461).blockState(1862, 135, 461).getString("Name"));
+        var distances = walkingDistances(path);
+        for (String name : List.of("15251814224957347649.g1.nbt", "1908816326522280341.g9.nbt",
+                "4467319966762273536.g13.nbt")) {
+            var road = SharedRouteObjectiveReplay.readRoad(directory.resolve(name));
+            long owner = CoordKeys.blockXz(origin);
+            assertTrue(road.containsOwner(owner));
+            int index = road.ownerA2dKey() == owner ? 0 : road.targetY().size() - 1;
+            var end = road.roadSegmentList().get(index).middlePos();
+            int x = end.getX(), z = end.getZ();
+            var floor = end.atY(stationY(x, z) - 1);
+            assertTrue(Math.abs(floor.getY() + 1 - road.targetY().get(index)) <= 1);
+            var material = chunk(x, z).blockState(x, floor.getY(), z).getString("Name");
+            System.out.printf("VILLAGE road=%s stations=%d floor=%s material=%s steps=%s%n",
+                    name, road.targetY().size(), floor, material, distances.get(floor));
+            assertNotNull(distances.get(floor), name);
+        }
+    }
+
+    /** 仅统计有两格净空、相邻地表相差至多一层的干地，草地允许绕行。 */
+    private Map<BlockPos, Integer> walkingDistances(BlockPos path) throws IOException {
+        var distances = new HashMap<BlockPos, Integer>();
+        var incomplete = new HashSet<Long>();
+        var queue = new ArrayDeque<BlockPos>();
+        distances.put(path, 0);
+        queue.add(path);
+        while (!queue.isEmpty()) {
+            var current = queue.remove();
+            var here = chunk(current.getX(), current.getZ());
+            double top = floorTop(here, current);
+            for (var adjacent : List.of(current.north(), current.south(), current.east(), current.west())) {
+                int x = adjacent.getX(), z = adjacent.getZ();
+                if (x < 1740 || x > 1900 || z < 390 || z > 550) continue;
+                long key = ChunkPos.asLong(x >> 4, z >> 4);
+                if (incomplete.contains(key)) continue;
+                // 南口跨区域文件，沿途尚未生成完的区块不能提供通行证据。
+                if (!chunks.containsKey(key) && !"minecraft:full".equals(SavedTerrainExport.readRoot(
+                        region(x >> 4, z >> 4), x >> 4, z >> 4).getString("Status"))) {
+                    incomplete.add(key);
+                    continue;
+                }
+                var column = chunk(x, z);
+                for (var next : List.of(adjacent, adjacent.above(), adjacent.below())) {
+                    if (distances.containsKey(next)) break;
+                    double nextTop = floorTop(column, next);
+                    if (!Double.isFinite(nextTop) || Math.abs(nextTop - top) > 1) continue;
+                    if (!clear(column, next.above()) || !clear(column, next.above(2))) continue;
+                    distances.put(next, distances.get(current) + 1);
+                    queue.add(next);
+                    break;
+                }
+            }
+        }
+        return distances;
+    }
+
+    private static double floorTop(SavedTerrainExport.Chunk chunk, BlockPos pos) {
+        var state = state(chunk, pos);
+        if (state == null || !state.getFluidState().isEmpty()) return Double.NaN;
+        if (state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, pos)) return pos.getY() + 1;
+        if (state.is(Blocks.DIRT_PATH) || state.getBlock() instanceof SlabBlock) {
+            return pos.getY() + state.getCollisionShape(EmptyBlockGetter.INSTANCE, pos).max(net.minecraft.core.Direction.Axis.Y);
+        }
+        return Double.NaN;
+    }
+
+    private static BlockState state(SavedTerrainExport.Chunk chunk, BlockPos pos) {
+        var tag = chunk.blockState(pos.getX(), pos.getY(), pos.getZ());
+        if (!BuiltInRegistries.BLOCK.containsKey(ResourceLocation.parse(tag.getString("Name")))) {
+            return null;
+        }
+        return NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), tag);
+    }
+
+    private static boolean clear(SavedTerrainExport.Chunk chunk, BlockPos pos) {
+        var state = state(chunk, pos);
+        return state != null && state.getFluidState().isEmpty()
+                && state.getCollisionShape(EmptyBlockGetter.INSTANCE, pos).isEmpty();
     }
 
     private Map<BlockPos, BlockState> blocks(BoundingBox box) throws IOException {

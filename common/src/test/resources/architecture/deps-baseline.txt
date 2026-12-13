@@ -43,7 +43,7 @@ features -> config 1
 features -> core 1
 generation -> compat 5
 generation -> config 24
-generation -> core 76
+generation -> core 77
 generation -> map 6
 generation -> pathfinding 6
 generation -> pathlogic 27
@@ -89,7 +89,7 @@ pathfinding -> runtime 14
 pathfinding -> solverbridge 1
 pathfinding -> util 3
 pathlogic -> compat 23
-pathlogic -> config 83
+pathlogic -> config 84
 pathlogic -> core 328
 pathlogic -> decoration 24
 pathlogic -> generation 19
@@ -133,7 +133,7 @@ planning -> search 1
 planning -> solverbridge 5
 planning -> topology 2
 planning -> util 11
-route -> core 15
+route -> core 16
 route -> generation 1
 route -> pathfinding 2
 route -> pathlogic 1

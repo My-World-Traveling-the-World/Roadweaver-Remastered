@@ -278,9 +278,13 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             long started = System.nanoTime();
             var targeted = CoarseTerrainRegionSampler.sampleMissing(request.level(), missing);
             if (targeted != null) {
-                var result = retryOnTerrain(first, targeted, missing.size(), Math.min(RETRY_RADIUS, 128 * targeted.step()),
-                        "searched_frontier", started);
-                if (result != first) return result;
+                try {
+                    var result = retryOnTerrain(first, targeted, missing.size(), targeted.step(),
+                            Math.min(RETRY_RADIUS, 128 * targeted.step()), "searched_frontier", started);
+                    if (result != first) return result;
+                } finally {
+                    targeted.dispose();
+                }
             }
             // 高山草稿先补确实缺失的瓦片，剩余坡长缺口交给接坡阶段处理。
             if (first.path() != null && first.deficit() >= CoarseHeightAwarePlanner.MIN_CLIMB_RESERVE_DEFICIT) {
@@ -292,43 +296,57 @@ final class CoarseCorridorPlanningAdapter implements RoadTerrainPlanningPort {
             int step = request.pathfinding().effectivePathGridStep();
             started = System.nanoTime();
             var wide = CoarseTerrainRegionSampler.sampleRoadDisk(request.level(), corridor, step, RETRY_RADIUS);
-            var result = retryOnTerrain(first, wide, missing.size(), Math.min(RETRY_RADIUS, 128 * wide.step()),
-                    "full_corridor", started);
-            if (result.path() != null) return result;
-
-            // 整条走廊仍无路时才逐级加密，限制细网格的搜索面积。
-            while (step > 1) {
-                if (Thread.currentThread().isInterrupted()) throw new CancellationException();
-                step = nextFineStep(step);
-                started = System.nanoTime();
-                var fine = CoarseTerrainRegionSampler.sampleRoadDisk(request.level(), corridor, step, FINE_RETRY_RADIUS);
-                result = retryOnTerrain(first, fine, missing.size(), FINE_RETRY_RADIUS, "fine_grid_step_" + step, started);
-                if (result != first) return result;
+            try {
+                var result = retryOnTerrain(first, wide, missing.size(), step, RETRY_RADIUS, "full_corridor", started);
+                if (result.path() != null) return result;
+                return refineCorridor(step, first, (gridStep, radius) -> {
+                    long attempt = System.nanoTime();
+                    // 远端沿用已采的宽走廊，只加密避障节点。新路线仍由后续精采确认高程。
+                    if (radius == RETRY_RADIUS) {
+                        return retryOnTerrain(first, wide, missing.size(), gridStep, radius, "wide_grid", attempt);
+                    }
+                    var fine = CoarseTerrainRegionSampler.sampleRoadDisk(request.level(), corridor, gridStep, radius);
+                    try {
+                        return retryOnTerrain(first, fine, missing.size(), gridStep, radius, "fine_grid_step_" + gridStep, attempt);
+                    } finally {
+                        fine.dispose();
+                    }
+                });
+            } finally {
+                wide.dispose();
             }
-            return first;
         }
 
         private RawPathSearch.Draft retryOnTerrain(RawPathSearch.Draft first, CoarseTerrainRegion terrain,
-                int frontierTiles, int searchPadding, String sampling, long started) {
-            try {
-                var tendency = RouteProfileTendency.get(edge);
-                var extended = request.pathfinding().withPathGridStep(terrain.step()).forCoarseDetourDisk();
-                // 扩瓦片同时扩寻路窗口，保证新增地形确实进入寻路。
-                extended.setCoarseSearchPadding(searchPadding);
-                var wider = RawPathSearch.measure(() ->
-                        RawPathSearch.find(request.level(), edge, extended, cache, terrain, 0, null, checkpoint));
-                boolean accepted = wider.path() != null && (first.path() == null || wider.deficit() < first.deficit());
-                LOGGER.info("【粗规划扩大走廊】 [ROAD-COARSE-RETRY] from={} to={} firstHasPath={} initialDeficit={} "
-                                + "expandedDeficit={} accepted={} frontierTiles={} sampling={} gridStep={} searchPadding={} elapsedMs={} diameterDisk=true",
-                        edge.from(), edge.to(), first.path() != null, first.deficit(), wider.deficit(), accepted,
-                        frontierTiles, sampling, terrain.step(), searchPadding, elapsedMillis(started));
-                if (accepted) return wider;
-                RouteProfileTendency.set(edge, tendency);
-                return first;
-            } finally {
-                terrain.dispose();
+                int frontierTiles, int gridStep, int searchPadding, String sampling, long started) {
+            var tendency = RouteProfileTendency.get(edge);
+            var extended = request.pathfinding().forCoarseRetry(terrain.step(), gridStep, searchPadding);
+            var wider = RawPathSearch.measure(() ->
+                    RawPathSearch.find(request.level(), edge, extended, cache, terrain, 0, null, checkpoint));
+            boolean accepted = wider.path() != null && (first.path() == null || wider.deficit() < first.deficit());
+            LOGGER.info("【粗规划扩大走廊】 [ROAD-COARSE-RETRY] from={} to={} firstHasPath={} initialDeficit={} "
+                            + "expandedDeficit={} accepted={} frontierTiles={} sampling={} gridStep={} searchPadding={} elapsedMs={} diameterDisk=true",
+                    edge.from(), edge.to(), first.path() != null, first.deficit(), wider.deficit(), accepted,
+                    frontierTiles, sampling, gridStep, searchPadding, elapsedMillis(started));
+            if (accepted) return wider;
+            RouteProfileTendency.set(edge, tendency);
+            return first;
+        }
+    }
+
+    /** 先找附近入口，近处逐格仍不通才回到已采过的远端走廊。 */
+    static RawPathSearch.Draft refineCorridor(int initialStep, RawPathSearch.Draft first,
+            java.util.function.BiFunction<Integer, Integer, RawPathSearch.Draft> search) {
+        for (int radius : new int[]{FINE_RETRY_RADIUS, RETRY_RADIUS}) {
+            int step = initialStep;
+            while (step > 1) {
+                if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+                step = nextFineStep(step);
+                var result = search.apply(step, radius);
+                if (result.path() != null) return result;
             }
         }
+        return first;
     }
 
     static int nextFineStep(int step) {

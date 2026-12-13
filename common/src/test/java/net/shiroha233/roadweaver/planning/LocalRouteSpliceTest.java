@@ -50,9 +50,11 @@ final class LocalRouteSpliceTest {
     @Test
     void reroutesOnlyTheSelectedSpanAndPreservesBothTails() {
         List<BlockPos> original = IntStream.rangeClosed(-24, 24).mapToObj(x -> point(x, 0)).toList();
-        var slice = RoadPlanningService.localRouteSlices(original, point(0, 0), 16).stream()
-                .filter(candidate -> candidate.start().equals(point(-8, 0)) && candidate.end().equals(point(8, 0)))
-                .findFirst().orElseThrow();
+        var slices = RoadPlanningService.localRouteSlices(original, point(0, 0), 16);
+        var slice = slices.getFirst();
+        assertEquals(point(-8, 0), slice.start());
+        assertEquals(point(8, 0), slice.end(), "首个成功候选会直接进入定稿，应先给足接坡距离");
+        assertTrue(slices.stream().anyMatch(s -> s.end().equals(point(0, 0))), "边界不可达时仍能内缩");
         // 两锚点接回原路线，中间确实走不同的列；只返回原路也必须失败。
         List<BlockPos> detour = IntStream.rangeClosed(-8, 8)
                 .mapToObj(x -> point(x, Math.abs(x) == 8 ? 0 : 1)).toList();

@@ -22,6 +22,7 @@ import net.shiroha233.roadweaver.pathfinding.sampling.TerrainSamplingCache;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadConstructionSafety;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
+import net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer;
 import net.shiroha233.roadweaver.pathlogic.grade.SurfaceGradeLimits;
 import net.shiroha233.roadweaver.pathlogic.profile.ExistingRoadProbe;
 import net.shiroha233.roadweaver.pathlogic.profile.GroundBanSources;
@@ -258,8 +259,8 @@ public final class TargetYComputation {
         alignWetBridgeApproaches(crossingRanges, waterSurface, terrainY, base);
         int[] smoothed = RoadGradePlanner.stabilizeSurfaceProfile(
                 base, terrainY, footprintSupport, isCrossing,
-                cfg.slopeLimitEnabled(), cfg.maxSlopeStepPerTwoSegments(),
-                RouteProfileTendency.effectiveMode(connection));
+                cfg, RouteProfileTendency.effectiveMode(connection),
+                cfg.slopeLimitEnabled() ? SlopeContinuityEnforcer.stationSpacing(centers) : null);
         // 先锁结构边界和已发布主路高度，再确定隧道核心与求坡输入。
         var boundaryLocks = EndpointProfileOps.lockBoundaries(level, connection, accurate, centers, terrainY, smoothed);
         int startBoundary = boundaryLocks.startBoundary();

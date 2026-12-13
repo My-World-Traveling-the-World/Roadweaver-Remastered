@@ -490,6 +490,7 @@ final class RawPathSearch {
         }
 
         private List<BlockPos> recoverAfterPlanarMiss() {
+            if (config.obstacleGridRetry()) return null;
             var planning = ConfigService.get().planning();
             if (!planning.coarseHeightAwareEnabled()) return null;
             // 共桥重搜的结果会压到指定甲板，独立找到的三维走廊没有兑现这个条件。

@@ -63,7 +63,6 @@ planning -> route 3
 planning -> runtime 3
 planning -> util 2
 route -> config 4
-route -> core 1
 route -> pathlogic 1
 route -> planning 1
 route -> util 9

@@ -27,6 +27,16 @@ final class RoadAppearanceWaterAndSlopeConfigTest {
     }
 
     @Test
+    void generationKeepsItsArcLengthSettingAcrossReloads() {
+        var config = new ModConfig();
+        config.roadAppearance().setSlopeByArcLength(true);
+        var snapshot = RoadGenerationConfig.from(config).snapshot();
+        config.roadAppearance().setSlopeByArcLength(false);
+        assertTrue(snapshot.slopeByArcLength());
+        assertFalse(RoadGenerationConfig.from(config).slopeByArcLength());
+    }
+
+    @Test
     void aSnapshotCarriesBothSwitches() {
         RoadAppearanceConfig config = new RoadAppearanceConfig();
         config.setTunnelDrySeal(false);

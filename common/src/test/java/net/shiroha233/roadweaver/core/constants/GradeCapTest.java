@@ -4,7 +4,10 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.sub.PlanningConfig;
+import net.shiroha233.roadweaver.config.sub.RoadGenerationConfig;
 import net.shiroha233.roadweaver.pathlogic.grade.RoadGradePlanner;
+import net.shiroha233.roadweaver.pathlogic.grade.SlopeContinuityEnforcer;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileGradeWindow;
 import net.shiroha233.roadweaver.pathlogic.profile.ProfileSlopeLimits;
 import org.junit.jupiter.api.AfterEach;
@@ -29,6 +32,23 @@ final class GradeCapTest {
     @AfterEach
     void clearProperty() {
         System.clearProperty(PROPERTY);
+    }
+
+    @Test
+    void surfaceScreenUsesTheSameHorizontalRunAsTheFinalWindow() {
+        System.setProperty(PROPERTY, "loose");
+        int[] heights = {64, 64, 64, 64, 64, 65};
+        for (int step : new int[]{1, 2, 8}) {
+            var centers = IntStream.range(0, heights.length)
+                    .mapToObj(i -> new BlockPos(i * step, heights[i], i)).toList();
+            var result = RoadGradePlanner.stabilizeSurfaceProfile(heights, heights, heights,
+                    new boolean[heights.length], new RoadGenerationConfig(), PlanningConfig.TerrainProfileMode.AUTO,
+                    SlopeContinuityEnforcer.stationSpacing(centers));
+            assertArrayEquals(heights, result, "实际里程足够时应保留末站一格升高");
+        }
+        int[] axial = RoadGradePlanner.stabilizeSurfaceProfile(heights, heights, heights,
+                new boolean[heights.length], true, 1);
+        assertEquals(64, axial[5], "轴向五格仍未达到七格起步里程");
     }
 
     @Test

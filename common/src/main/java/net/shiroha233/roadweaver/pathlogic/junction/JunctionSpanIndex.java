@@ -25,7 +25,7 @@ final class JunctionSpanIndex {
         if (spans == null || spans.isEmpty()) return;
         for (int i = 0; i < segments.size(); i++) {
             RoadSegmentPlacement segment = segments.get(i);
-            // 同列上下层优先按原坐标定位，旧数据仅高度漂移时沿用末站回退。
+            // 同列上下层优先按原坐标定位，旧数据仅高度漂移时选择最近层。
             if (segment != null) index.add(segment.middlePos(), i);
         }
     }

@@ -16,6 +16,7 @@ public final class RoadGenerationConfig implements SubConfig {
     private int averagingRadius = RoadConstants.DEFAULT_AVERAGING_RADIUS;
     private int tunnelClearHeight = 5;
     private boolean slopeLimitEnabled = true;
+    private boolean slopeByArcLength;
     private int maxSlopeStepPerTwoSegments = RoadConstants.DEFAULT_MAX_SLOPE_STEP;
     private PathfindingCostConfig pathfinding = new PathfindingCostConfig();
     private int bridgeMinWaterDepth = RoadConstants.DEFAULT_BRIDGE_MIN_WATER_DEPTH;
@@ -35,6 +36,7 @@ public final class RoadGenerationConfig implements SubConfig {
         cfg.averagingRadius = config.averagingRadius();
         cfg.tunnelClearHeight = config.tunnelClearHeight();
         cfg.slopeLimitEnabled = config.slopeLimitEnabled();
+        cfg.slopeByArcLength = config.slopeByArcLength();
         cfg.maxSlopeStepPerTwoSegments = config.roadAppearance().maxSlopeStepPerTwoSegments();
 
         PathfindingCostConfig pf = config.pathfindingCost();
@@ -77,6 +79,7 @@ public final class RoadGenerationConfig implements SubConfig {
         copy.averagingRadius = this.averagingRadius;
         copy.tunnelClearHeight = this.tunnelClearHeight;
         copy.slopeLimitEnabled = this.slopeLimitEnabled;
+        copy.slopeByArcLength = this.slopeByArcLength;
         copy.maxSlopeStepPerTwoSegments = this.maxSlopeStepPerTwoSegments;
         copy.pathfinding = (PathfindingCostConfig) this.pathfinding.snapshot();
         copy.bridgeMinWaterDepth = this.bridgeMinWaterDepth;
@@ -107,6 +110,10 @@ public final class RoadGenerationConfig implements SubConfig {
 
     public boolean slopeLimitEnabled() {
         return slopeLimitEnabled;
+    }
+
+    public boolean slopeByArcLength() {
+        return slopeByArcLength;
     }
 
     public int maxSlopeStepPerTwoSegments() {
