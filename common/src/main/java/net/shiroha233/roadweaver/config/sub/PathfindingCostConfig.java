@@ -61,7 +61,9 @@ public final class PathfindingCostConfig implements SubConfig {
     private transient boolean coarseDetourDisk;
     // 原地形的三维恢复已经尝试过，远端重试只加密平面障碍网格。
     private transient boolean obstacleGridRetry;
-    private transient boolean pinnedGradeRetry;
+    /** 只在逐格局修快照中携带接坡依据。 */
+    public enum GradeGuide { NONE, CENTER, FOOTPRINT }
+    private transient GradeGuide gradeGuide = GradeGuide.NONE;
 
     private int corridorAttractRadius = RoadConstants.DEFAULT_CORRIDOR_ATTRACT_RADIUS;
 
@@ -186,7 +188,7 @@ public final class PathfindingCostConfig implements SubConfig {
         copy.coarseSearchPadding = this.coarseSearchPadding;
         copy.coarseDetourDisk = this.coarseDetourDisk;
         copy.obstacleGridRetry = this.obstacleGridRetry;
-        copy.pinnedGradeRetry = this.pinnedGradeRetry;
+        copy.gradeGuide = this.gradeGuide;
         return copy;
     }
 
@@ -274,12 +276,18 @@ public final class PathfindingCostConfig implements SubConfig {
 
     public boolean obstacleGridRetry() { return obstacleGridRetry; }
 
-    public boolean pinnedGradeRetry() { return pinnedGradeRetry; }
+    public boolean pinnedGradeRetry() { return gradeGuide != GradeGuide.NONE; }
+
+    public GradeGuide gradeGuide() { return gradeGuide; }
 
     /** 仅对锁高失败的局部接坡按逐格地形计入挖填代价。 */
     public PathfindingCostConfig forPinnedGradeRetry() {
+        return forPinnedGradeRetry(GradeGuide.CENTER);
+    }
+
+    public PathfindingCostConfig forPinnedGradeRetry(GradeGuide guide) {
         var copy = withPathGridStep(1);
-        copy.pinnedGradeRetry = true;
+        copy.gradeGuide = guide;
         return copy;
     }
 

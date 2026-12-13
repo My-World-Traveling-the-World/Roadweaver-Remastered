@@ -287,8 +287,31 @@ final class BandPathfinderCorridorTest {
         }
     }
 
-    private record ShoulderTerrain(int shoulderY, int zBound) implements PathTerrainField {
-        private boolean shoulder(int x, int z) { return Math.abs(x) <= 24 && z == 2; }
+    @Test
+    void wideApproachMovesInwardBeforeTheOutsideShoulderLosesSupport() {
+        // 第三列低四格，尚未触发五格深填提示。中心线单独计价会一直贴着坎边走。
+        var terrain = new ShoulderTerrain(60, 12, 3);
+        var solver = new BandPathfinder();
+        var center = config().forPinnedGradeRetry();
+        var wide = config().forPinnedGradeRetry(PathfindingCostConfig.GradeGuide.FOOTPRINT);
+        for (var start : List.of(START, END)) {
+            var end = start.equals(START) ? END : START;
+            var original = solver.findPath(start, end, 7, null, null, terrain, center);
+            assertTrue(original.success());
+            assertTrue(original.rawPath().stream().allMatch(p -> p.getZ() == 0));
+            var shifted = solver.findPath(start, end, 7, null, null, terrain, wide);
+            assertTrue(shifted.success());
+            assertEquals(start, shifted.rawPath().getFirst());
+            assertEquals(end, shifted.rawPath().getLast());
+            assertTrue(shifted.rawPath().stream().filter(p -> Math.abs(p.getX()) <= 16).allMatch(p -> p.getZ() < 0));
+            var only = solver.findPath(start, end, 7, null, null, new ShoulderTerrain(53, 3, 3), wide);
+            assertTrue(only.success(), "深填代价只用于候选排序");
+        }
+    }
+
+    private record ShoulderTerrain(int shoulderY, int zBound, int edge) implements PathTerrainField {
+        private ShoulderTerrain(int shoulderY, int zBound) { this(shoulderY, zBound, 2); }
+        private boolean shoulder(int x, int z) { return Math.abs(x) <= 24 && z == edge; }
         public int seaLevel() { return 63; }
         public int height(int x, int z) { return shoulder(x, z) ? shoulderY : 64; }
         public int oceanFloor(int x, int z) { return height(x, z); }

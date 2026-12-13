@@ -200,8 +200,7 @@ public final class SavedTerrainWeightReplay {
         var path = SharedRouteObjectiveReplay.readPath(raw.file(), 0);
         var result = first;
         for (int step : new int[]{2, 1}) {
-            var window = new SavedRepairWindow(new RealTerrainField(terrain, step), conflict.repairCenter(), 100,
-                    conflict.prefersPinnedGrade(endpoints.start(), endpoints.end()));
+            var window = new SavedRepairWindow(new RealTerrainField(terrain, step), conflict, 100);
             var splice = SavedRouteSplice.firstAvailable(path, window);
             // 两格网格可能跨过唯一通道。搜空时沿用原稿和同一冲突中心，逐格再搜一次。
             if (splice.isEmpty()) {

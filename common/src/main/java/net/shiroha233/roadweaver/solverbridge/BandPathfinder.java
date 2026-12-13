@@ -190,12 +190,13 @@ public final class BandPathfinder implements Pathfinder {
     }
 
     /** 同一份列高及标记传入障碍补样和度量，避免阶段之间重复采地形。 */
-    private record TerrainSamples(int[] heights, boolean[] outOfTerrain, byte[] surface) {}
+    private record TerrainSamples(int[] heights, boolean[] outOfTerrain, byte[] surface, int[] shoulderFloor) {}
 
     /** 一次实际搜索承担采样、约束组装及结果转换，复用命中时不会执行这些阶段。 */
     private record Search(BlockPos start, BlockPos end, PathTerrainField terrain, PathfindingCostConfig config,
                           Grid grid, Footprint footprint, HugeTreeReservation.PlanningMask trees, WaterCost waterCost) {
         private static final byte DRY = 0, WATER = 1, DEEP_FILL = 2;
+        private static final int SHALLOW_CUT = 2;
 
         private PathResult solve() {
             int clearance = footprint.clearance();
@@ -206,14 +207,11 @@ public final class BandPathfinder implements Pathfinder {
             int rows = grid.rows();
             // 求解继续读取同一任务快照；优惠、禁令与树掩码只影响本次调用。
             var ban = config.corridorBan();
-            var attract = config.corridorAttract();
             boolean hasBan = ban != null && !ban.isEmpty();
-            boolean hasAttract = attract != null && !attract.isEmpty();
             boolean hasTrees = !trees.isEmpty();
             var samples = sampleTerrain();
             int[] heights = samples.heights();
             boolean[] outOfTerrain = samples.outOfTerrain();
-            byte[] surface = samples.surface();
             StridedTerrainField terrainField = StridedTerrainField.of(
                     minX, minZ, columns, rows, step, heights);
 
@@ -255,32 +253,7 @@ public final class BandPathfinder implements Pathfinder {
                 return (sampleEdge(x0, terrainField.height(x0, z0), z0,
                         x1, terrainField.height(x1, z1), z1, probe) & EDGE_HARD) != 0;
             };
-            FinslerMetric.CostScale costScale = hasAttract ? attract::factorAt : null;
-            if (surface != null) {
-                // 共享桥位优惠仍生效，水域价只改变过水与陆地的相对吸引力。
-                costScale = (x, z) -> {
-                    byte kind = surface[terrainField.indexAt(x, z)];
-                    // 深填与最大过水代价同量级，同一列不重复叠加临水费用。
-                    double scale = kind == DEEP_FILL ? 2.0 * waterCost.dry() : waterCost.scale(kind == WATER);
-                    return scale * (hasAttract ? attract.factorAt(x, z) : 1.0);
-                };
-            }
-            if (config.pinnedGradeRetry()) {
-                // 从较高端按坡限估计接坡标高。浅挖两格留给削坡，填方按五倍代价引导路线绕开陡坎。
-                // 直线距离只用于候选排序，实际可用的坡长和土方仍由纵断面按整条路线计算。
-                var base = costScale;
-                var high = start.getY() >= end.getY() ? start : end;
-                int low = Math.min(start.getY(), end.getY());
-                int run = GradeCap.riseStations(GradeCap.current());
-                costScale = (x, z) -> {
-                    double distance = Math.hypot(x - high.getX(), z - high.getZ());
-                    double target = Math.max(low, high.getY() - distance / run);
-                    double fill = target - terrainField.height(x, z);
-                    double cut = Math.max(0, -fill - 2);
-                    double penalty = fill > 0 ? 5 * fill * fill : cut * cut;
-                    return (1 + penalty) * (base == null ? 1 : base.at(x, z));
-                };
-            }
+            var costScale = terrainCost(samples, terrainField);
             ElasticBandSolver.BlockedCheck exactBlock = (x, z) -> !terrain.contains(x, z)
                     || probe.hard(x, terrain.height(x, z), z)
                     || (hasBan && ban.blocks(x, z)) || (hasTrees && trees.blocks(x, z));
@@ -291,7 +264,7 @@ public final class BandPathfinder implements Pathfinder {
             // 直连会经过网格之间的新列，按原地形判定干地与高差，软避让的建筑也不宜拉直切入。
             ElasticBandSolver.BlockedCheck excludeFromFit = (x, z) -> terrain.height(x, z) != start.getY()
                     || terrain.isRoutingWater(x, z) || probe.soft(x, start.getY(), z)
-                    || shoulderRisk(x, z, start.getY()) != DRY;
+                    || shoulderRisk(x, z, start.getY(), null, 0) != DRY;
             var solution = new BandRouteSolver(metric, smoother, excludeFromFit).solve(from, to, exactBlock);
             // 稀疏瓦片或窄障碍可能落在边内三个探点之间。只在原线也碰撞时才逐列查边重搜一次。
             if (solution.reachable() && crossesBlockedColumn(solution, exactBlock)) {
@@ -310,6 +283,38 @@ public final class BandPathfinder implements Pathfinder {
                 path.add(new BlockPos(point[0], terrain.height(point[0], point[1]), point[1]));
             }
             return PathResult.raw(path);
+        }
+
+        /** 高端缓坡只用于选线，实际坡长、深挖转洞和建筑净空仍按拼接后的整路计算。 */
+        private FinslerMetric.CostScale terrainCost(TerrainSamples samples, StridedTerrainField field) {
+            var attract = config.corridorAttract();
+            boolean hasAttract = attract != null && !attract.isEmpty();
+            boolean pinned = config.pinnedGradeRetry();
+            if (!pinned && samples.surface() == null) return hasAttract ? attract::factorAt : null;
+            var high = start.getY() >= end.getY() ? start : end;
+            int low = Math.min(start.getY(), end.getY());
+            int run = pinned ? GradeCap.riseStations(GradeCap.current()) : 1;
+            int[] floors = samples.shoulderFloor();
+            int sideAllowance = RoadConstructionSafety.crossSectionFillLimit(0, 0) - RoadConstructionSafety.MAX_FILL_DEPTH;
+            int cutAllowance = floors == null ? SHALLOW_CUT : RoadConstructionSafety.MAX_CUT_DEPTH;
+            return (x, z) -> {
+                int index = field.indexAt(x, z);
+                byte kind = samples.surface() == null ? DRY : samples.surface()[index];
+                double scale = 1;
+                if (pinned) {
+                    double distance = Math.hypot(x - high.getX(), z - high.getZ());
+                    double target = Math.max(low, high.getY() - distance / run);
+                    double fill = target - samples.heights()[index];
+                    double cut = Math.max(0, -fill - cutAllowance);
+                    // 外侧用横断面比中心多出的填方余量，内侧允许常规削坡，给穿山走廊留出位置。
+                    if (floors != null) fill = Math.max(fill, target - floors[index] - sideAllowance);
+                    if (fill > 0) scale += 5 * fill * fill;
+                    scale += cut * cut;
+                }
+                // 已按路肩落差计价的深填列只取较大者，重复相乘会把路线推到远端山谷。
+                if (kind == DEEP_FILL) scale = floors == null ? 2 * scale : Math.max(2, scale);
+                return scale * waterCost.scale(kind == WATER) * (hasAttract ? attract.factorAt(x, z) : 1.0);
+            };
         }
 
         private boolean crossesBlockedColumn(RouteSolver.RouteSolution solution, ElasticBandSolver.BlockedCheck exactBlock) {
@@ -331,6 +336,9 @@ public final class BandPathfinder implements Pathfinder {
             int[] heights = new int[columns * rows];
             boolean[] outOfTerrain = new boolean[columns * rows];
             byte[] surface = waterCost.active() ? new byte[heights.length] : null;
+            // 半幅超出浅挖范围时，沿一比一侧坡向内移线需要单独估算外缘支承。
+            int[] floors = config.gradeGuide() == PathfindingCostConfig.GradeGuide.FOOTPRINT
+                    && footprint.width() / 2 > SHALLOW_CUT ? new int[heights.length] : null;
             for (int iz = 0; iz < rows; iz++) {
                 net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
                 for (int ix = 0; ix < columns; ix++) {
@@ -339,8 +347,9 @@ public final class BandPathfinder implements Pathfinder {
                     int index = ix + iz * columns;
                     if (terrain.contains(x, z)) {
                         heights[index] = terrain.height(x, z);
+                        if (floors != null) floors[index] = heights[index];
                         byte kind = waterCost.active() && terrain.isRoutingWater(x, z)
-                                ? WATER : shoulderRisk(x, z, heights[index]);
+                                ? WATER : shoulderRisk(x, z, heights[index], floors, index);
                         if (kind != DRY) {
                             if (surface == null) surface = new byte[heights.length];
                             surface[index] = kind;
@@ -350,11 +359,11 @@ public final class BandPathfinder implements Pathfinder {
                     }
                 }
             }
-            return new TerrainSamples(heights, outOfTerrain, surface);
+            return new TerrainSamples(heights, outOfTerrain, surface, floors);
         }
 
         /** 只按精采铺面列提示绕行。侧挖允许更深，缺采、临水和深填均不封死通路。 */
-        private byte shoulderRisk(int x, int z, int y) {
+        private byte shoulderRisk(int x, int z, int y, int[] floors, int index) {
             if (footprint.width() < 2 || !terrain.hasAccurateSample(x, z)) return DRY;
             int radius = footprint.width() / 2;
             int lower = y - RoadConstructionSafety.crossSectionFillLimit(0, 0);
@@ -364,8 +373,14 @@ public final class BandPathfinder implements Pathfinder {
                     if (!footprint.includesShoulder(dx, dz)) continue;
                     int sx = x + dx, sz = z + dz;
                     if (!terrain.hasAccurateSample(sx, sz)) continue;
-                    if (terrain.height(sx, sz) < lower) return DEEP_FILL;
-                    if (waterCost.wet() > waterCost.dry() && terrain.isColumnWater(sx, sz)) risk = WATER;
+                    int height = terrain.height(sx, sz);
+                    if (floors != null) floors[index] = Math.min(floors[index], height);
+                    if (height < lower) {
+                        if (floors == null) return DEEP_FILL;
+                        risk = DEEP_FILL;
+                    } else if (risk == DRY && waterCost.wet() > waterCost.dry() && terrain.isColumnWater(sx, sz)) {
+                        risk = WATER;
+                    }
                 }
             }
             return risk;

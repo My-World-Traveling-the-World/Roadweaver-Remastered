@@ -194,6 +194,16 @@ public final class RouteRefinementOps {
                 ConfigService.captureRouteSettings());
     }
 
+    /** 普通锁高按中心线接坡。端点坡窗仍受限时，逐格重搜额外核对宽路两侧的支承。 */
+    static PathfindingCostConfig localSearchConfig(PathfindingCostConfig base, int step,
+            ProfileConflict failure, StructureConnection connection) {
+        if (step != 1 || failure == null || !failure.prefersPinnedGrade(connection.from(), connection.to())) {
+            return base.withPathGridStep(step);
+        }
+        return base.forPinnedGradeRetry(failure.reason() == ProfileConflict.Reason.SLOPE_WINDOW
+                ? PathfindingCostConfig.GradeGuide.FOOTPRINT : PathfindingCostConfig.GradeGuide.CENTER);
+    }
+
     private static CompletableFuture<Void> refineLocalRouteWindowAsync(
             ServerLevel level,
             StructureConnection connection,
@@ -213,10 +223,7 @@ public final class RouteRefinementOps {
         }
         int[] bounds = window.bounds();
         int localStep = Math.max(1, step);
-        boolean pinnedGrade = localStep == 1 && profileFailure != null
-                && profileFailure.prefersPinnedGrade(connection.from(), connection.to());
-        PathfindingCostConfig pathfinding = pinnedGrade ? config.pathfindingCost().forPinnedGradeRetry()
-                : config.pathfindingCost().withPathGridStep(localStep);
+        var pathfinding = localSearchConfig(config.pathfindingCost(), localStep, profileFailure, connection);
 
         // 一次准备覆盖整个拼接窗口的结构证据，所有候选都按原道路读取这份快照。
         var prepared = SnapshotOrchestrator.preparePlanningSnapshotForSearchWindow(level, connection, window.center(), window.radius());

@@ -27,6 +27,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** 局部拼接调用真实选窗和合并函数，外段被改写或窗口跨出去时必须报红。 */
 final class LocalRouteSpliceTest {
     @Test
+    void onlyEndpointSlopeDeficitsRequestFullWidthUnitGuidance() {
+        var base = new PathfindingCostConfig();
+        var route = new StructureConnection(point(0, 0), point(80, 0));
+        var slope = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, 0, 42, 198, 186, route.from());
+        var locked = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 16, 347, 339, route.from());
+        for (var endpoint : List.of(route.from(), route.to())) {
+            var retry = RouteRefinementOps.localSearchConfig(base, 1, slope.atRepairCenter(endpoint), route);
+            assertEquals(PathfindingCostConfig.GradeGuide.FOOTPRINT, retry.snapshot().gradeGuide());
+        }
+        assertEquals(PathfindingCostConfig.GradeGuide.CENTER,
+                RouteRefinementOps.localSearchConfig(base, 1, locked, route).gradeGuide());
+        assertFalse(RouteRefinementOps.localSearchConfig(base, 2, slope, route).pinnedGradeRetry());
+        assertFalse(RouteRefinementOps.localSearchConfig(base, 1, slope.atRepairCenter(point(40, 0)), route).pinnedGradeRetry());
+        assertFalse(base.pinnedGradeRetry());
+    }
+
+    @Test
     void exhaustedGridKeepsTheExactDraftForOneUnitRetry() {
         var path = new PlannedRoute(List.of(point(0, 0), point(8, 0), point(16, 0)),
                 List.of(Mode.ROAD, Mode.TUNNEL, Mode.ROAD));
@@ -34,14 +51,14 @@ final class LocalRouteSpliceTest {
         var failure = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 2, 69, 65, point(8, 0));
         var drafts = new RouteRefinementOps.UnitRetryDrafts();
         // 两格网格只能采到偶数列，唯一通道的中心在 z=3。
-        var coarse = new SavedRepairWindow(new NarrowPass(2), failure.repairCenter(), 32, true);
+        var coarse = new SavedRepairWindow(new NarrowPass(2), failure, 32);
         assertTrue(SavedRouteSplice.firstAvailable(path, coarse).isEmpty());
         assertTrue(drafts.retain(key, path, 2, failure));
         assertTrue(drafts.contains(key));
         var retained = drafts.take(key);
         assertSame(path, retained, "保留原站序和桥隧模式");
         assertFalse(drafts.contains(key));
-        var fine = new SavedRepairWindow(new NarrowPass(1), failure.repairCenter(), 32, true);
+        var fine = new SavedRepairWindow(new NarrowPass(1), failure, 32);
         var repaired = SavedRouteSplice.firstAvailable(retained, fine).orElseThrow().merged();
         assertEquals(path.getFirst(), repaired.getFirst());
         assertEquals(path.getLast(), repaired.getLast());
