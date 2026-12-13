@@ -43,11 +43,16 @@ class InitialRouteWavesTest {
     }
 
     @Test
-    void onlyLocatedSlopeFailuresGetOneFinerGrid() {
+    void onlyLocatedSlopeAndCrossStationLockFailuresGetOneFinerGrid() {
         var slope = new ProfileConflict(ProfileConflict.Reason.SLOPE_WINDOW, 0, 15, 364, 362);
         var failed = RoadGenerationService.InitialTaskResult.FAILED;
         var located = new GenResult(KEY, CONNECTION, failed, null, slope.atRepairCenter(CONNECTION.from()));
         assertTrue(InitialRouteWaves.needsUnitGrid(located, 2));
+        var locked = new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 16, 347, 339, CONNECTION.from());
+        assertTrue(InitialRouteWaves.needsUnitGrid(new GenResult(KEY, CONNECTION, failed, null, locked), 2));
+        assertFalse(InitialRouteWaves.needsUnitGrid(new GenResult(KEY, CONNECTION, failed, null, locked), 1));
+        assertFalse(InitialRouteWaves.needsUnitGrid(new GenResult(KEY, CONNECTION, failed, null,
+                new ProfileConflict(ProfileConflict.Reason.LOCKED_HEIGHT, 0, 0, 347, 339, CONNECTION.from())), 2));
         assertFalse(InitialRouteWaves.needsUnitGrid(located, 1));
         assertFalse(InitialRouteWaves.needsUnitGrid(new GenResult(KEY, CONNECTION, failed, null, slope), 2));
         assertFalse(InitialRouteWaves.needsUnitGrid(new GenResult(KEY, CONNECTION, failed, null,
@@ -65,10 +70,10 @@ class InitialRouteWavesTest {
     }
 
     @Test
-    void terminalLocalFailureIsCountedAsFailedAndClosedInItsOwnPhase() {
+    void buildingFailureClosesTheLocalPhaseButAllowsNetworkRepair() {
         var routes = routes();
         new InitialRouteWaves(null, routes).collectLocalResults(new BatchGenerationResult(Map.of(), List.of()), Set.of(KEY));
-        assertTrue(routes.remaining.isEmpty());
+        assertEquals(List.of(CONNECTION), routes.remaining);
         assertEquals(RoadGenerationService.InitialTaskResult.FAILED, routes.resolved.get(KEY).result());
         assertEquals(0, InitialGenManager.done.get(), "已结案失败不能计入成路数量");
         assertEquals(1, InitialGenManager.failed.get());
@@ -180,18 +185,31 @@ class InitialRouteWavesTest {
         return new InitialRouteBatch(null, List.of(CONNECTION), List.of());
     }
 
-    @Test
-    void failedLocalRetryKeepsThePreviouslyAcceptedAttachment() {
+    @ParameterizedTest
+    @CsvSource({"-1,2", "0,0", "3,2", "1,1"})
+    void attachmentKeepsBestDirectDraftUntilDonorIsVerified(int repairedGaps, int expectedGaps) {
         var routes = routes();
-        var branch = new StructureConnection(CONNECTION.from(), CONNECTION.to().south(20));
-        var accepted = new GenResult(KEY, branch, RoadGenerationService.InitialTaskResult.COMPLETED, road(0));
+        var branch = new StructureConnection(CONNECTION.from(), CONNECTION.to().west(20));
+        var accepted = new GenResult(KEY, branch, RoadGenerationService.InitialTaskResult.COMPLETED, road(0, branch));
         routes.resolved.put(KEY, accepted);
         routes.generatedRoads.add(accepted.road());
         routes.protectedGapFallbacks.put(KEY, completed(road(2)));
-        new InitialRouteWaves(null, routes).collectLocalResults(new BatchGenerationResult(Map.of(), List.of()), Set.of());
+        var batch = new BatchGenerationResult(Map.of(), List.of());
+        if (repairedGaps >= 0) {
+            var repaired = completed(road(repairedGaps));
+            batch = new BatchGenerationResult(Map.of(KEY, repaired), List.of(repaired.road()));
+        }
+        new InitialRouteWaves(null, routes).collectLocalResults(batch, Set.of(KEY));
         assertSame(accepted, routes.resolved.get(KEY));
-        assertEquals(List.of(accepted.road()), routes.generatedRoads);
         assertTrue(routes.remaining.isEmpty());
+        var roads = routes.finish().roads();
+        assertEquals(2, roads.size());
+        assertSame(accepted.road(), roads.getFirst());
+        assertEquals(expectedGaps, InitialRoutePersistOps.protectedGapRuns(roads.getLast()));
+        var candidate = new InitialNetworkAttachment.Candidate(CONNECTION, branch,
+                PlannedPathKey.of(branch.to(), CONNECTION.to()), 0L, branch.to().atY(64), 0, 0, null);
+        assertEquals(Set.of(InitialNetworkAttachment.flatKey(branch)),
+                InitialNetworkAttachment.discardAlternatives(roads, List.of(candidate), ignored -> null));
     }
 
     private static GenResult completed(RoadData road) {
@@ -203,8 +221,12 @@ class InitialRouteWavesTest {
     }
 
     private static RoadData road(int gaps) {
+        return road(gaps, CONNECTION);
+    }
+
+    private static RoadData road(int gaps, StructureConnection edge) {
         var stations = new ArrayList<RoadSegmentPlacement>();
-        for (int x = 0; x <= 100; x++) {
+        for (int x = 0; x <= edge.to().getX(); x++) {
             var center = new BlockPos(x, 64, 0);
             stations.add(new RoadSegmentPlacement(center, List.of(center)));
         }
@@ -215,6 +237,6 @@ class InitialRouteWavesTest {
         }
         return new RoadData(3, 0, List.of(), List.of(), stations, spans,
                 java.util.Collections.nCopies(stations.size(), 64),
-                CoordKeys.blockXz(CONNECTION.from()), CoordKeys.blockXz(CONNECTION.to()));
+                CoordKeys.blockXz(edge.from()), CoordKeys.blockXz(edge.to()));
     }
 }

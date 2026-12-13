@@ -15,6 +15,14 @@ public record ProfileConflict(Reason reason, int station, int limitingStation,
         return new ProfileConflict(reason, station, limitingStation, requiredMinY, reachableMaxY, center);
     }
 
+    /** 逐格绕行能给跨站接坡增加距离，同一站的互斥锁高无法通过绕行解决。 */
+    public boolean allowsUnitRepair() {
+        if (repairCenter == null) return false;
+        if (reason == Reason.SLOPE_WINDOW) return true;
+        return reason == Reason.LOCKED_HEIGHT && station >= 0 && limitingStation >= 0
+                && station != limitingStation && requiredMinY > reachableMaxY;
+    }
+
     /** 原因是实际触发的判据；后续重试仍须验证整个施工产物。 */
     public enum Reason { LOCKED_HEIGHT, COVER, CUT_BUDGET, SLOPE_WINDOW, NO_FEASIBLE_PROFILE }
 

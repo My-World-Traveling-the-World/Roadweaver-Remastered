@@ -50,6 +50,11 @@ final class InitialNetworkAttachment {
     record Candidate(StructureConnection original, StructureConnection branch, PlannedPathKey donor,
                      long savedDonor, BlockPos anchor, double score, double donorLength, RoadData donorDraft) {}
 
+    /** 借道和补边都要尊重玩家手绘与主动删除的连接。 */
+    static boolean allowsAutomaticReplacement(ServerLevel level, StructureConnection edge) {
+        return !ConnectionDeletionService.shouldAbort(level, edge) && !RouteBuildRegistry.isPlayerRoute(level, edge);
+    }
+
     /** 先处理直达失败的边，再试能明显减少新建工程的成路。两类候选共用同一预算。 */
     static Map<PlannedPathKey, Candidate> run(ServerLevel level, List<StructureConnection> pending,
             List<StructureConnection> requested, List<StructureConnection> current,
@@ -64,8 +69,7 @@ final class InitialNetworkAttachment {
         int inspected = 0;
         for (var edge : comparisons) {
             if (proposed.size() >= MAX_PER_BATCH || inspected++ >= MAX_PER_BATCH) break;
-            if (ConnectionDeletionService.shouldAbort(level, edge)
-                    || RouteBuildRegistry.isPlayerRoute(level, edge)) continue;
+            if (!allowsAutomaticReplacement(level, edge)) continue;
             var donors = new LinkedHashSet<>(generated);
             var direct = directRoad(edge, resolved);
             boolean compareDirect = direct != null && !direct.hasProtectedGap();

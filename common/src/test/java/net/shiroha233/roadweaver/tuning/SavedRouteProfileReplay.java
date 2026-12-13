@@ -115,7 +115,7 @@ public final class SavedRouteProfileReplay {
                     continue;
                 }
                 memory("route-start");
-                try (var access = new SavedTerrainAccess(terrain, buildRange);
+                try (var access = new SavedTerrainAccess(terrain, buildRange, false, output);
                      var ignored = BenchmarkPlanningScope.openWithoutStructures()) {
                     memory("access");
                     results.add(replay(input.file(), output, terrainHash, access, endpoints, width));

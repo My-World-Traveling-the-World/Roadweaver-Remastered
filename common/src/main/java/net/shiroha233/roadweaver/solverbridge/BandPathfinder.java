@@ -13,6 +13,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.shiroha233.roadweaver.band.BandEdgeClearance;
 import net.shiroha233.roadweaver.band.ElasticBandSolver;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
+import net.shiroha233.roadweaver.core.constants.GradeCap;
 import net.shiroha233.roadweaver.metric.FinslerMetric;
 import net.shiroha233.roadweaver.metric.ObstacleField;
 import net.shiroha233.roadweaver.metric.ObstaclePotential;
@@ -166,7 +167,7 @@ public final class BandPathfinder implements Pathfinder {
 
         // 精采、隧道提示或共桥优惠会改求解输入；只复用开局重复调用的原始粗求解。
         var reuse = InitialBandSolveReuse.current();
-        if (reuse != null && !hasBan && !hasAttract && terrain == reuse.activeTerrain()) {
+        if (reuse != null && !hasBan && !hasAttract && !config.pinnedGradeRetry() && terrain == reuse.activeTerrain()) {
             return reuse.solve(new InitialBandSolveReuse.Key(start, end, ObstacleJudge.buildingObstacleMode()),
                     new InitialBandSolveReuse.Parameters(width, clearance, step, paddingX, paddingZ, waterCost.wet(), waterCost.dry(),
                             config.finslerGradeWeight(), config.finslerObstacleWeight(), config.elasticBandStiffness()),
@@ -247,6 +248,22 @@ public final class BandPathfinder implements Pathfinder {
                 // 共享桥位优惠仍生效，水域价只改变过水与陆地的相对吸引力。
                 costScale = (x, z) -> waterCost.scale(wet[terrainField.indexAt(x, z)])
                         * (hasAttract ? attract.factorAt(x, z) : 1.0);
+            }
+            if (config.pinnedGradeRetry()) {
+                // 从较高端按坡限估计接坡标高。浅挖两格留给削坡，填方按五倍代价引导路线绕开陡坎。
+                // 直线距离只用于候选排序，实际可用的坡长和土方仍由纵断面按整条路线计算。
+                var base = costScale;
+                var high = start.getY() >= end.getY() ? start : end;
+                int low = Math.min(start.getY(), end.getY());
+                int run = GradeCap.riseStations(GradeCap.current());
+                costScale = (x, z) -> {
+                    double distance = Math.hypot(x - high.getX(), z - high.getZ());
+                    double target = Math.max(low, high.getY() - distance / run);
+                    double fill = target - terrainField.height(x, z);
+                    double cut = Math.max(0, -fill - 2);
+                    double penalty = fill > 0 ? 5 * fill * fill : cut * cut;
+                    return (1 + penalty) * (base == null ? 1 : base.at(x, z));
+                };
             }
             ElasticBandSolver.BlockedCheck exactBlock = (x, z) -> !terrain.contains(x, z)
                     || probe.hard(x, terrain.height(x, z), z)

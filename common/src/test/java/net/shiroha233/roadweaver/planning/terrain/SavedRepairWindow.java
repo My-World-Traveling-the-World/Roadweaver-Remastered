@@ -11,7 +11,7 @@ import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
 
 /** 窗内直接使用逐列值。步长只控制寻路网格，不将导出的真实高度吸附到相邻列。 */
-public record SavedRepairWindow(PathTerrainField terrain, BlockPos center, int radius)
+public record SavedRepairWindow(PathTerrainField terrain, BlockPos center, int radius, boolean lockedHeight)
         implements PathTerrainField {
     @Override public int step() { return terrain.step(); }
     @Override public int seaLevel() { return terrain.seaLevel(); }
@@ -30,6 +30,7 @@ public record SavedRepairWindow(PathTerrainField terrain, BlockPos center, int r
     /** 局修以原路作为快照所有者，切片端点使用既有路面标高。 */
     public List<BlockPos> search(StructureConnection owner, StructureConnection slice) {
         var config = new PathfindingCostConfig().withPathGridStep(step());
+        if (step() == 1 && lockedHeight) config = config.forPinnedGradeRetry();
         try {
             return RawPathSearch.find(null, slice, config, null, this, 0, owner);
         } finally {

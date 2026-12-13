@@ -316,6 +316,24 @@ final class BandPathfinderCorridorTest {
     }
 
     @Test
+    void pinnedGradeRetrySkirtsADeepDropWithoutOpeningABlockedPass() {
+        var original = config();
+        var retry = original.forPinnedGradeRetry().snapshot();
+        assertFalse(original.pinnedGradeRetry());
+        assertTrue(retry.pinnedGradeRetry());
+        assertEquals(1, retry.effectivePathGridStep());
+        var terrain = new FlatTerrain(48, false, 0, true);
+        var route = new BandPathfinder().findPath(START, END, 1, null, null, terrain, retry);
+        assertTrue(route.success());
+        assertTrue(route.rawPath().stream().allMatch(p -> terrain.height(p.getX(), p.getZ()) == 64));
+        assertTrue(route.rawPath().stream().anyMatch(p -> Math.abs(p.getZ()) >= 10));
+        var wall = FootprintStructureFixture.snapshot(new BlockPos(0, 64, 0));
+        try (var ignored = ObstacleJudge.withBuildingObstacleMode(BuildingObstacleMode.HARD_BUILDINGS)) {
+            assertFalse(FootprintStructureFixture.withSnapshot(wall, () -> find(retry, 0)).success());
+        }
+    }
+
+    @Test
     void blockedOutgoingEdgeDoesNotCloseTheOtherExitsOfTheStart() {
         var snapshot = FootprintStructureFixture.snapshot(START.east(4));
         try (var ignored = ObstacleJudge.withBuildingObstacleMode(BuildingObstacleMode.HARD_BUILDINGS)) {
@@ -336,18 +354,19 @@ final class BandPathfinderCorridorTest {
         return new BandPathfinder().findPath(START, END, 1, null, null, new FlatTerrain(zBound), config);
     }
 
-    private record FlatTerrain(int zBound, boolean missingColumn, int centerZ) implements PathTerrainField {
+    private record FlatTerrain(int zBound, boolean missingColumn, int centerZ, boolean drop) implements PathTerrainField {
+        private FlatTerrain(int zBound, boolean missingColumn, int centerZ) { this(zBound, missingColumn, centerZ, false); }
         private FlatTerrain(int zBound) { this(zBound, false, 0); }
         private FlatTerrain(int zBound, boolean missingColumn) { this(zBound, missingColumn, 0); }
         public int seaLevel() { return 63; }
-        public int height(int x, int z) { return 64; }
-        public int oceanFloor(int x, int z) { return 64; }
+        public int height(int x, int z) { return drop && x >= -58 && x <= -45 && Math.abs(z) < 10 ? 53 : 64; }
+        public int oceanFloor(int x, int z) { return height(x, z); }
         public boolean isColumnWater(int x, int z) { return false; }
         public boolean isNearWater(int x, int z, int distance) { return false; }
         public Holder<Biome> biome(int x, int z) { return null; }
         public boolean contains(int x, int z) {
             return x >= -80 && x <= 80 && Math.abs(z - centerZ) <= zBound && !(missingColumn && x == -4 && z == -3);
         }
-        public int step() { return 8; }
+        public int step() { return drop ? 1 : 8; }
     }
 }

@@ -109,7 +109,8 @@ public final class RouteRefinementOps {
                         && RoadPlanningService.horizontalDistanceSquared(profileFailure.repairCenter(), localWindow.center())
                         <= (long) localWindow.radius() * localWindow.radius();
                 routeRefinement = routeRefinement.thenCompose(ignored ->
-                        refineLocalRouteWindowAsync(level, connection, currentPath, localWindow, step, profileWindow));
+                        refineLocalRouteWindowAsync(level, connection, currentPath, localWindow, step,
+                                profileWindow ? profileFailure : null));
             }
             // 普通局部精采失败只淘汰该路候选，取消和致命错误继续向上结束相应生命周期。
 
@@ -136,7 +137,7 @@ public final class RouteRefinementOps {
     }
     public static CompletableFuture<Void> refineLocalRouteWindowAsync(ServerLevel level, StructureConnection connection,
             java.util.concurrent.atomic.AtomicReference<List<BlockPos>> currentPath, LocalSamplingWindow window, int step) {
-        return refineLocalRouteWindowAsync(level, connection, currentPath, window, step, false);
+        return refineLocalRouteWindowAsync(level, connection, currentPath, window, step, null);
     }
 
     private static CompletableFuture<Void> refineLocalRouteWindowAsync(
@@ -144,10 +145,10 @@ public final class RouteRefinementOps {
             StructureConnection connection,
             java.util.concurrent.atomic.AtomicReference<List<BlockPos>> currentPath,
             LocalSamplingWindow window,
-            int step, boolean profileWindow) {
+            int step, ProfileConflict profileFailure) {
         List<BlockPos> originalPath = currentPath.get();
         List<LocalRouteSlice> slices = RoadPlanningService.localRouteSlices(
-                originalPath, window.center(), window.radius(), profileWindow);
+                originalPath, window.center(), window.radius(), profileFailure != null);
         if (slices.isEmpty()) {
             RoadPlanningService.LOGGER.warn("【冲突在当前半径内没有内部出入口，跳过局部拼接】 " + "RoadWeaver local route splice skipped: conflict has no interior entry/exit "
                             + "within radius={} connection={}->{}",
@@ -159,7 +160,10 @@ public final class RouteRefinementOps {
         int[] bounds = window.bounds();
         int localStep = Math.max(1, step);
         ModConfig config = ConfigService.get();
-        PathfindingCostConfig pathfinding = config.pathfindingCost().withPathGridStep(localStep);
+        boolean pinnedGrade = localStep == 1 && profileFailure != null && profileFailure.allowsUnitRepair()
+                && profileFailure.reason() == ProfileConflict.Reason.LOCKED_HEIGHT;
+        PathfindingCostConfig pathfinding = pinnedGrade ? config.pathfindingCost().forPinnedGradeRetry()
+                : config.pathfindingCost().withPathGridStep(localStep);
 
         // 一次准备覆盖整个拼接窗口的结构证据，所有候选都按原道路读取这份快照。
         var prepared = SnapshotOrchestrator.preparePlanningSnapshotForSearchWindow(level, connection, window.center(), window.radius());

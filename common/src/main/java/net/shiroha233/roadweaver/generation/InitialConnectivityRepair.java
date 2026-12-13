@@ -39,6 +39,7 @@ final class InitialConnectivityRepair {
         int inspected = 0;
         for (StructureConnection failed : unresolved) {
             if (!needsSupplement(failed, topology)) continue;
+            if (!InitialNetworkAttachment.allowsAutomaticReplacement(level, failed)) continue;
             // 预热最多检查八条和生成四条，失败多时也不能重新精修整张网。
             if (inspected++ >= MAX_FAILURES_INSPECTED || candidates.size() >= MAX_CANDIDATES) break;
             for (StructureConnection candidate : ConnectionFallbackService.startupCandidates(

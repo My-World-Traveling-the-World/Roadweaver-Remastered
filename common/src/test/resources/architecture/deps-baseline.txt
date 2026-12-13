@@ -156,7 +156,7 @@ search -> map 1
 search -> persistence 1
 solverbridge -> band 3
 solverbridge -> config 2
-solverbridge -> core 1
+solverbridge -> core 2
 solverbridge -> metric 14
 solverbridge -> pathfinding 11
 solverbridge -> pathlogic 7

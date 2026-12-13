@@ -2,6 +2,7 @@
 package net.shiroha233.roadweaver.pathlogic.structures;
 
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,16 +21,22 @@ import java.util.stream.IntStream;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.shiroha233.roadweaver.config.ModConfig;
 import net.shiroha233.roadweaver.core.model.CoordKeys;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
@@ -51,6 +58,7 @@ public final class SavedVillageAccessReplay {
     private final Map<Path, byte[]> regions = new HashMap<>();
     private final Map<Long, SavedTerrainExport.Chunk> chunks = new HashMap<>();
     private final Map<CompoundTag, BlockState> paletteStates = new IdentityHashMap<>();
+    private final Map<BlockPos, BlockState> repaved = new HashMap<>();
     private final List<OwnedStructureBox> boxes = new ArrayList<>();
     private final BlockPos origin;
     private final Set<String> unknown = new HashSet<>();
@@ -157,9 +165,72 @@ public final class SavedVillageAccessReplay {
             var other = walkingDistances(floor, area);
             System.out.printf("VILLAGE unresolved=%s fromVillage=%s fromFar=%s%n", name,
                     lastReached(road, distances, index), lastReached(road, other, startIndex));
+            if (name.equals("15251814224957347649.g1.nbt")) {
+                try {
+                    repaveShoulder(road, 231, false);
+                    repaveShoulder(road, 465, true);
+                    var forward = walkingDistances(start, area);
+                    var reverse = walkingDistances(floor, area);
+                    assertTrue(forward.containsKey(road.roadSegmentList().get(425).middlePos().atY(404)));
+                    assertTrue(reverse.containsKey(road.roadSegmentList().get(280).middlePos().atY(364)));
+                    System.out.printf("VILLAGE overlay steps=%s fromVillage=%s fromFar=%s%n",
+                            forward.get(floor), lastReached(road, forward, index), lastReached(road, reverse, startIndex));
+                } finally {
+                    repaved.clear();
+                }
+            }
             return false;
         }
         return true;
+    }
+
+    /** 在旧档实物上只重铺两处已知拒绝站，按定稿标高模拟路基，写入只供第二轮步行检查。 */
+    private void repaveShoulder(RoadData road, int index, boolean portal) {
+        var segment = road.roadSegmentList().get(index);
+        int y = road.targetY().get(index);
+        var biome = VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME)
+                .getOrThrow(portal ? Biomes.STONY_PEAKS : Biomes.FROZEN_PEAKS);
+        var worldView = (WorldGenLevel) Proxy.newProxyInstance(WorldGenLevel.class.getClassLoader(),
+                new Class<?>[]{WorldGenLevel.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getLevel" -> null;
+                    case "getBiome" -> biome;
+                    case "getMinBuildHeight" -> -64;
+                    case "getMaxBuildHeight" -> 2048;
+                    case "getSeaLevel" -> 63;
+                    case "getHeight" -> y;
+                    case "hasChunk" -> true;
+                    case "getBlockState", "getFluidState", "isEmptyBlock" -> {
+                        var pos = (BlockPos) args[0];
+                        var block = state(chunk(pos.getX(), pos.getZ()), pos);
+                        if (block == null) {
+                            var tag = chunk(pos.getX(), pos.getZ()).blockState(pos.getX(), pos.getY(), pos.getZ());
+                            // 唯一缺失的模组草芽位于保留路肩，按实心障碍处理，不能借它证明净空。
+                            assertEquals("regions_unexplored:grass_sprouts", tag.getString("Name"));
+                            block = Blocks.BARRIER.defaultBlockState();
+                        }
+                        if (method.getName().equals("getFluidState")) yield block.getFluidState();
+                        if (method.getName().equals("isEmptyBlock")) yield block.isAir();
+                        yield block;
+                    }
+                    case "setBlock" -> {
+                        repaved.put(((BlockPos) args[0]).immutable(), (BlockState) args[1]);
+                        yield true;
+                    }
+                    default -> throw new AssertionError(method.getName());
+                });
+        var heights = new int[segment.positions().size()];
+        java.util.Arrays.fill(heights, y);
+        var grade = new SegmentPaver.SegmentGrade(heights, heights.clone(), portal, false, false);
+        var refusals = new HashMap<Integer, String>();
+        var centers = road.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
+        var profile = road.targetY().stream().mapToInt(Integer::intValue).toArray();
+        SegmentPaver.paveSegment(worldView, new SegmentPaver.PaveRequest(road, segment, index, centers,
+                profile, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()), List.of(),
+                RandomSource.create(8), new ModConfig(), refusals, portal, portal, null));
+        assertEquals("non_water_fluid_in_clearance", refusals.get(index));
+        assertTrue(repaved.containsKey(segment.middlePos().atY(y - 1)), "未写入中线 " + index);
+        var shoulder = portal ? new BlockPos(1325, 416, 322) : new BlockPos(1096, 366, 312);
+        assertFalse(repaved.keySet().stream().anyMatch(pos -> pos.atY(y).equals(shoulder)), "破坏岩浆隔挡");
     }
 
     /** 从目的端倒查最远可达中心站，允许实物路面比定稿值上下偏一格。 */
@@ -261,6 +332,7 @@ public final class SavedVillageAccessReplay {
     }
 
     private BlockState state(SavedTerrainExport.Chunk chunk, BlockPos pos) {
+        if (!repaved.isEmpty() && repaved.containsKey(pos)) return repaved.get(pos);
         if (!chunk.sections().containsKey(pos.getY() >> 4)) return null;
         var tag = chunk.blockState(pos.getX(), pos.getY(), pos.getZ());
         if (!paletteStates.containsKey(tag)) {

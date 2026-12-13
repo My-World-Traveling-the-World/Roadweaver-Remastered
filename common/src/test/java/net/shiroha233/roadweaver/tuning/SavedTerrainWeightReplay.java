@@ -151,7 +151,8 @@ public final class SavedTerrainWeightReplay {
         var path = SharedRouteObjectiveReplay.readPath(raw.file(), 0);
         var result = first;
         for (int step : new int[]{2, 1}) {
-            var window = new SavedRepairWindow(new RealTerrainField(terrain, step), conflict.repairCenter(), 100);
+            var window = new SavedRepairWindow(new RealTerrainField(terrain, step), conflict.repairCenter(), 100,
+                    conflict.reason() == ProfileConflict.Reason.LOCKED_HEIGHT);
             var splice = SavedRouteSplice.firstAvailable(path, window);
             if (splice.isEmpty()) break;
             var candidate = splice.get();
@@ -162,8 +163,7 @@ public final class SavedTerrainWeightReplay {
             result = SavedRouteProfileReplay.run(csv, terrain, local, endpoints, width,
                     List.of(new Input(input, false))).getFirst();
             summarize(result, terrain);
-            if (!(result.get("profileConflict") instanceof ProfileConflict next)
-                    || next.reason() != ProfileConflict.Reason.SLOPE_WINDOW || next.repairCenter() == null) break;
+            if (!(result.get("profileConflict") instanceof ProfileConflict next) || !next.allowsUnitRepair()) break;
             conflict = next;
         }
         return result;

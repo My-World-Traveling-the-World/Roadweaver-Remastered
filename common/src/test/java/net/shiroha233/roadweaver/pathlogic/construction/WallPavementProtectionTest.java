@@ -138,6 +138,43 @@ class WallPavementProtectionTest {
         return new RoadData(3, roadType, materials, slabs, stations, spans, centers.stream().map(BlockPos::getY).toList(), 1, 2);
     }
 
+    @Test void lavaBesideWestRoadShoulderLeavesTheDryCenterOpenAndReportsTheMissingEdge() {
+        // 堡垒村西路第 231、465 站的相对列位，统一平移到脚面 Y=64。
+        for (boolean portal : List.of(false, true)) {
+            var shoulder = portal ? OPEN.south(2) : OPEN.north().east();
+            var lava = portal ? shoulder.south().above() : shoulder.east().above(2);
+            var site = new Site(false);
+            site.initial.put(lava, Blocks.LAVA.defaultBlockState());
+            site.initial.put(shoulder, Blocks.STONE.defaultBlockState());
+            site.initial.put(OPEN, Blocks.STONE.defaultBlockState());
+            site.initial.put(OPEN.above(), Blocks.STONE.defaultBlockState());
+            var refusals = new HashMap<Integer, String>();
+            assertFalse(paveBesideLava(site, shoulder, portal, refusals));
+            assertEquals(Map.of(0, RoadFluidClearance.REFUSAL), refusals);
+            assertEquals(Blocks.STONE_BRICKS.defaultBlockState(), site.writes.get(OPEN.below()));
+            assertTrue(site.state(OPEN).isAir() && site.state(OPEN.above()).isAir());
+            assertFalse(site.writes.keySet().stream().anyMatch(p -> sameColumn(p, shoulder) || sameColumn(p, lava)));
+        }
+    }
+
+    @Test void lavaThreateningTheCenterStillStopsTheEntireStationBeforeAnyWrite() {
+        var site = new Site(false);
+        site.initial.put(OPEN.north(), Blocks.LAVA.defaultBlockState());
+        var refusals = new HashMap<Integer, String>();
+        assertFalse(paveBesideLava(site, OPEN.north().east(), false, refusals));
+        assertEquals(Map.of(0, RoadFluidClearance.REFUSAL), refusals);
+        assertTrue(site.writes.isEmpty());
+    }
+
+    private static boolean paveBesideLava(Site site, BlockPos shoulder, boolean portal, Map<Integer, String> refusals) {
+        var segment = new RoadSegmentPlacement(OPEN, List.of(shoulder, OPEN, OPEN.west()));
+        var heights = new int[]{64, 64, 64};
+        var grade = new SegmentPaver.SegmentGrade(heights, heights.clone(), portal, false, false);
+        return SegmentPaver.paveSegment(site.world(), new SegmentPaver.PaveRequest(null, segment, 0,
+                List.of(OPEN), new int[]{64}, grade, 0, List.of(Blocks.STONE_BRICKS.defaultBlockState()),
+                List.of(), RandomSource.create(8), new ModConfig(), refusals, portal, portal, null), ignored -> false);
+    }
+
     @Test void wallVetoStopsSurfaceOnlyWritesButNeighborStillPaves() {
         Site site = new Site(true);
         site.initial.put(OPEN.below(), Blocks.STONE.defaultBlockState());

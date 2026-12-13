@@ -11,11 +11,15 @@
 3. 从 `dbdf2e35` 继续，已处理双路发布后取消、分层判定、单路接旧路和跨度裁切。去掉两处额外施工超过 17 格的硬拒绝，近端接入检查实际铺面和站高。退距与定稿统一至少五站，受阻时可收窄村道外肩。宽路铺面去重后仍检查局部新增反坡。
 4. 从 `f42da0e7` 继续，手绘桥隧覆盖旧涵洞时按区间裁切，端点漂移按最近层定位。局部拼接优先取窗口两端，明确长坡冲突仍未解决时，开局在原半径内按逐格网格再试一次。远端窄口复用已采地形加密平面网格。
 5. 从 `171a23e6` 继续。区块借道要求同层且有实际公共铺面列，多路同时失去借道主人时由首条收回。共桥按实际施工完成站点跳过重复甲板。软障碍衰减按 3 个方块换算。粗搜、生成和重建各自固定配置，并行修坡继承调用方快照。
-6. 优先追查堡垒村西路第 231、465 站阻挡和新增高山样本起点锁高冲突。随后核对出生点与原边恢复、粗稿缓存重提及施工配置读取时点。
+6. 从 `9a441eef` 继续。堡垒村西路两处岩浆侧邻已能保留隔挡并铺通中线，继续核查第 281、424 站。高山跨站锁高冲突可逐格沿坡绕行，已通过该样本。借道供路终验前保留局修原线或较优缺口稿，建筑局修失败可继续尝试路网补边，玩家删除和手绘边排除。随后核对出生点、原边落盘、粗稿缓存重提及施工配置读取时点。
 
 ## 验证与产物
 
-本批 `build/verification-join3-final.log` 记录 JDK 21、Gradle 8.8 离线回归 3068 项通过，跳过、中止、失败均为 0。Fabric 测试 8 项通过，GameTest 仅编译。旧仓契约 25 份 API、82 份资源通过。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8020706 字节，SHA-256 为 `CD8BEF00847889AB9918DEC9AB78883898F7CDD86178696521174D1002A80279`。
+本批 `build/verification-join4-final.log` 记录 JDK 21、Gradle 8.8 离线回归 3074 项通过，跳过、中止、失败均为 0。Fabric 测试 8 项通过，GameTest 仅编译。旧仓契约 25 份 API、82 份资源通过。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8022535 字节，SHA-256 为 `BA413761824666B7A479EC15197A9558273381E902C88074809115904C4F79A7`。
+
+`build/verification-join4-*.log` 中 `check`、`fill`、`extra`、`village` 均通过。`strict` 仍因原档西路未通退出 1，内存补铺另列结果。`InitialRouteWavesTest` 的四组借道备选和一组建筑补边用例先失败，修正后与借道、连通回归共 35 项通过。
+
+上一批 `build/verification-join3-final.log` 记录 3068 项通过。开发包为 8020706 字节，SHA-256 为 `CD8BEF00847889AB9918DEC9AB78883898F7CDD86178696521174D1002A80279`。
 
 `build/verification-join3-check-final.log`、`build/verification-join3-fill-final.log`、`build/verification-join3-village-final.log` 记录[存档对照](docs/J8-存档地形同输入对照-20261211.md)。五条路线三档宽度默认预算全部定稿，堡垒村三路村口和两条远端可达。独立检查 `verification-join3-strict.log` 和 `verification-join3-extra-final.log` 均退出 1，分别保留西路远端和高山接坡失败。实机写块与通行归 R7。
 

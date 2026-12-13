@@ -1,6 +1,8 @@
 /* 文件职责：执行一站路面的预检、路基准备和按区块归属的逐列铺设。 */
 package net.shiroha233.roadweaver.pathlogic.construction;
 
+import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
@@ -85,6 +87,7 @@ final class SegmentPavingWork {
         private final int[] diagonal;
         private final boolean halfStepPaving;
         private final AboveColumnClearer.PavingClearance clearance;
+        private BitSet unsafeShoulders;
         private TunnelClearLedger.Scope tunnelScope;
         private int tunnelTransitions;
         private int firstTunnelTransition = -1;
@@ -124,9 +127,10 @@ final class SegmentPavingWork {
             if (clearance.tunnelBody()) TunnelClearLedger.noteBodyStation(tunnelScope);
             if (!grade.preserveTunnelGrade() && !directCrossing
                     && (road != null || !grade.preserveCrossingGrade())
-                    && !prepareRoadbed(segment, segmentIndex, heights, grade.terrain())) return false;
-            boolean protectedColumnsSkipped = false;
+                    && !prepareDryRoadbed()) return false;
+            boolean protectedColumnsSkipped = unsafeShoulders != null;
             for (int i = 0; i < positions.size(); i++) {
+                if (unsafeShoulders != null && unsafeShoulders.get(i)) continue;
                 if (!ConstructionChunkBounds.contains(currentChunk, positions.get(i))) continue;
                 if (!paveColumn(i)) protectedColumnsSkipped = true;
             }
@@ -143,15 +147,26 @@ final class SegmentPavingWork {
 
         /** 流体预检与实际清理共用净空高度，明挖洞口仍按隧道剖面检查。 */
         private boolean checkFluids() {
+            boolean dryCenter = false;
             for (int i = 0; i < positions.size(); i++) {
                 BlockPos surface = positions.get(i).atY(heights[i]);
                 if (wallProtection.test(surface)) continue;
                 BlockPos fluid = RoadFluidClearance.firstHazard(world, surface, clearance.height());
                 if (fluid != null) {
-                    logSkippedStation(road, segmentIndex, RoadFluidClearance.REFUSAL, fluid, 0);
                     if (refusalOut != null) refusalOut.put(segmentIndex, RoadFluidClearance.REFUSAL);
-                    return false;
+                    // 侧方岩浆只影响外缘时，保留原岩隔挡。中线及其正交邻列、洞身和跨越仍需完整断面。
+                    BlockPos center = segment.middlePos();
+                    int distance = Math.abs(surface.getX() - center.getX()) + Math.abs(surface.getZ() - center.getZ());
+                    if (distance <= 1 || clearance.tunnelBody() || directCrossing
+                            || (fluid.getX() == surface.getX() && fluid.getZ() == surface.getZ())) {
+                        logSkippedStation(road, segmentIndex, RoadFluidClearance.REFUSAL, fluid, 0);
+                        return false;
+                    }
+                    if (unsafeShoulders == null) unsafeShoulders = new BitSet(positions.size());
+                    unsafeShoulders.set(i);
+                    continue;
                 }
+                if (surface.getX() == segment.middlePos().getX() && surface.getZ() == segment.middlePos().getZ()) dryCenter = true;
                 if (grade.preserveTunnelGrade()) continue;
                 var water = RoadFluidClearance.firstSurfaceWater(world, surface, clearance.height());
                 if (water != null) {
@@ -160,7 +175,23 @@ final class SegmentPavingWork {
                     return false;
                 }
             }
-            return true;
+            return unsafeShoulders == null || dryCenter;
+        }
+
+        /** 挖填也须避开隔挡列，保留原列对应的定高和地形，铺面仍按原索引选材。 */
+        private boolean prepareDryRoadbed() {
+            if (unsafeShoulders == null) return prepareRoadbed(segment, segmentIndex, heights, grade.terrain());
+            int size = positions.size() - unsafeShoulders.cardinality();
+            var dry = new ArrayList<BlockPos>(size);
+            int[] dryHeights = new int[size];
+            int[] dryTerrain = new int[size];
+            for (int i = 0; i < positions.size(); i++) {
+                if (unsafeShoulders.get(i)) continue;
+                dryHeights[dry.size()] = heights[i];
+                dryTerrain[dry.size()] = grade.terrain()[i];
+                dry.add(positions.get(i));
+            }
+            return prepareRoadbed(new RoadSegmentPlacement(segment.middlePos(), dry), segmentIndex, dryHeights, dryTerrain);
         }
 
         /** 先判保护，再选择本列材料与形状，支撑和上层半砖沿用相同的随机序列。 */

@@ -139,8 +139,7 @@ final class InitialRouteWaves {
         if (step <= 1 || result == null || result.road() != null
                 || result.result() != RoadGenerationService.InitialTaskResult.FAILED) return false;
         var conflict = result.profileConflict();
-        return conflict != null && conflict.reason() == ProfileConflict.Reason.SLOPE_WINDOW
-                && conflict.repairCenter() != null;
+        return conflict != null && conflict.allowsUnitRepair();
     }
 
     private BatchGenerationResult repairAtStep(List<StructureConnection> tasks, int sourceStep, int step,
@@ -238,32 +237,27 @@ final class InitialRouteWaves {
             List<StructureConnection> next) {
         PlannedPathKey key = PlannedPathKey.of(task);
         GenResult previous = routes.resolved.get(key);
+        // 借道支路还要核对供路终稿。原边也保留一份最优稿，发布时才在两者间取舍。
+        GenResult direct = result;
+        if (!usable(result)) {
+            direct = routes.protectedGapFallbacks.get(key);
+            if (direct != null) routes.generatedRoads.add(direct.road());
+        } else if (result.road().hasProtectedGap()) {
+            direct = preferOriginalGap(task, result);
+        }
         if (usable(previous)) {
-            if (result != null && result.road() != null && result.road() != previous.road())
-                InitialPlanLifecycleOps.removeGeneratedRoad(routes.generatedRoads, result.road());
             return previous.road().hasProtectedGap() ? "COMPLETED(protected gap retained)" : "COMPLETED";
         }
-        if (usable(result)) {
-            GenResult chosen = result.road().hasProtectedGap() ? preferOriginalGap(task, result) : result;
-            routes.resolved.put(key, chosen);
-            if (!chosen.road().hasProtectedGap()) return "COMPLETED";
+        if (direct != null) {
+            routes.resolved.put(key, direct);
+            if (!direct.road().hasProtectedGap()) return "COMPLETED";
             SamplingTelemetry.routePhaseRetained();
             InitialGenManager.LOGGER.info("【局部修复已有可保留路线，停止候补替换】 connection={}->{}", task.from(), task.to());
             return "COMPLETED(protected gap retained)";
         }
-        GenResult fallback = routes.protectedGapFallbacks.get(key);
-        if (fallback != null) {
-            routes.generatedRoads.add(fallback.road());
-            routes.resolved.put(key, fallback);
-            SamplingTelemetry.routePhaseRetained();
-            InitialGenManager.LOGGER.warn("【局部修复失败，保留原保护缺口路线】 connection={}->{}", task.from(), task.to());
-            return "COMPLETED(protected gap retained)";
-        }
-        if (!buildingConflict) {
-            next.add(task);
-            return "PENDING(after local repair)";
-        }
-        InitialGenManager.LOGGER.error("【建筑局部修复失败且无可保留路线，跳过候补】 connection={}->{}", task.from(), task.to());
+        next.add(task);
+        if (!buildingConflict) return "PENDING(after local repair)";
+        InitialGenManager.LOGGER.warn("【建筑局修无可用原稿，交给路网补边检查】 connection={}->{}", task.from(), task.to());
         routes.resolved.putIfAbsent(key, new GenResult(key, task,
                 RoadGenerationService.InitialTaskResult.FAILED, null, routes.profileFailures.get(key)));
         return "FAILED(building conflict)";

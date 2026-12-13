@@ -1,6 +1,7 @@
 /* 文件职责：把存档 CSV 接入正式精采和只读世界查询，离线回放不启动服务器或区块生成。 */
 package net.shiroha233.roadweaver.tuning;
 
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -12,6 +13,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.world.level.NoiseColumn;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.ChunkPos;
@@ -48,6 +50,11 @@ final class SavedTerrainAccess implements AutoCloseable {
     /** 冻结旧仓以维度为键且端点锁全局共享，限在独立回放进程内使用。 */
     SavedTerrainAccess(RealTerrain terrain, SavedTerrainExport.BuildRange range, boolean dimensionCache)
             throws ReflectiveOperationException {
+        this(terrain, range, dimensionCache, null);
+    }
+
+    SavedTerrainAccess(RealTerrain terrain, SavedTerrainExport.BuildRange range, boolean dimensionCache, Path output)
+            throws ReflectiveOperationException {
         this.dimensionCache = dimensionCache;
         this.terrain = terrain;
         var replay = allocate(ReplayLevel.class);
@@ -57,7 +64,8 @@ final class SavedTerrainAccess implements AutoCloseable {
         replay.chunks.generator = allocate(ColumnGenerator.class);
         replay.chunks.generator.terrain = terrain;
         replay.chunks.state = allocate(ChunkGeneratorStructureState.class);
-        var server = allocate(DedicatedServer.class);
+        var server = allocate(ReplayServer.class);
+        server.output = output;
         var thread = MinecraftServer.class.getDeclaredField("serverThread");
         thread.setAccessible(true);
         thread.set(server, Thread.currentThread());
@@ -158,6 +166,21 @@ final class SavedTerrainAccess implements AutoCloseable {
         var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
         field.setAccessible(true);
         return type.cast(((sun.misc.Unsafe) field.get(null)).allocateInstance(type));
+    }
+
+    /** 纵断面拒绝时把可重放的约束快照写入本次输出目录。 */
+    private static final class ReplayServer extends DedicatedServer {
+        private Path output;
+        private ReplayServer() {
+            super(null, null, null, null, null, null, null, null);
+        }
+
+        @Override public Path getWorldPath(LevelResource resource) {
+            if (output == null || resource != LevelResource.ROOT) {
+                throw new UnsupportedOperationException("离线世界仅提供本轮诊断目录");
+            }
+            return output;
+        }
     }
 
     private static final class ReplayLevel extends ServerLevel {

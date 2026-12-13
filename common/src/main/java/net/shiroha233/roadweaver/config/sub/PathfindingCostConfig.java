@@ -61,6 +61,7 @@ public final class PathfindingCostConfig implements SubConfig {
     private transient boolean coarseDetourDisk;
     // 原地形的三维恢复已经尝试过，远端重试只加密平面障碍网格。
     private transient boolean obstacleGridRetry;
+    private transient boolean pinnedGradeRetry;
 
     private int corridorAttractRadius = RoadConstants.DEFAULT_CORRIDOR_ATTRACT_RADIUS;
 
@@ -185,6 +186,7 @@ public final class PathfindingCostConfig implements SubConfig {
         copy.coarseSearchPadding = this.coarseSearchPadding;
         copy.coarseDetourDisk = this.coarseDetourDisk;
         copy.obstacleGridRetry = this.obstacleGridRetry;
+        copy.pinnedGradeRetry = this.pinnedGradeRetry;
         return copy;
     }
 
@@ -271,6 +273,15 @@ public final class PathfindingCostConfig implements SubConfig {
     public boolean coarseDetourDisk() { return coarseDetourDisk; }
 
     public boolean obstacleGridRetry() { return obstacleGridRetry; }
+
+    public boolean pinnedGradeRetry() { return pinnedGradeRetry; }
+
+    /** 仅对锁高失败的局部接坡按逐格地形计入挖填代价。 */
+    public PathfindingCostConfig forPinnedGradeRetry() {
+        var copy = withPathGridStep(1);
+        copy.pinnedGradeRetry = true;
+        return copy;
+    }
 
     /** 网格比原地形更细时只补查被粗格跳过的通道，已接通候选仍进入正常求坡。 */
     public PathfindingCostConfig forCoarseRetry(int terrainStep, int gridStep, int padding) {
