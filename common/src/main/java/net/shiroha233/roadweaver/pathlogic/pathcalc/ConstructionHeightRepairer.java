@@ -41,7 +41,7 @@ final class ConstructionHeightRepairer {
             return road;
         }
 
-        RoadGenerationConfig cfg = RoadGenerationConfig.from(ConfigService.get());
+        RoadGenerationConfig cfg = RoadGenerationConfig.from(ConfigService.routeSettings());
         PathfindingCostConfig fine = cfg.pathfinding().snapshot();
         fine.setPathGridStep(1);
         fine.sanitize();
@@ -72,7 +72,7 @@ final class ConstructionHeightRepairer {
         if (continuity.unsafeSideFill()) {
             var window = RoadPathCalculator.conflictWidth(road, continuity);
             var shelf = DryRoadCutFinalizer.repairSideFill(level, road, cache, window.start(), window.end(),
-                    continuity.conflictSegment(), ConfigService.get().bridgeRampSegments(),
+                    continuity.conflictSegment(), ConfigService.routeSettings().bridgeRampSegments(),
                     next -> RoadDataValidator.validateFinalRoad(next).valid() && RoadPathCalculator.hasBuildableConstructionHeight(next, level, cache));
             if (shelf != road) {
                 PathFinalizeOps.refreshPlanningSnapshot(level, connection,
@@ -93,7 +93,7 @@ final class ConstructionHeightRepairer {
                     originalProfile, continuity.conflictSegment(), level,
                     cache.getAccurateSampler(level), fine, connection);
             if (rerouted != null && !rerouted.equals(originalProfile)) {
-                int clearance = Math.max(ConfigService.get().roadClearHeight(), cfg.tunnelClearHeight());
+                int clearance = Math.max(ConfigService.routeSettings().roadClearHeight(), cfg.tunnelClearHeight());
                 RoadData reroutedRoad = RoadPathCalculator.rebuildRoadDataFromProfileInternal(road, rerouted, clearance);
                 if (reroutedRoad != null) {
                     reroutedRoad = RoadDataValidator.repairFinalHeightSteps(

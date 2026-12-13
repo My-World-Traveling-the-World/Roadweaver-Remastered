@@ -4,7 +4,7 @@ package net.shiroha233.roadweaver.planning.terrain;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.config.sub.PathfindingCostConfig;
-import net.shiroha233.roadweaver.config.sub.PlanningConfig;
+import net.shiroha233.roadweaver.pathfinding.PathSpanExtractor;
 import net.shiroha233.roadweaver.core.model.StructureConnection;
 import net.shiroha233.roadweaver.core.model.PlannedRoute;
 import net.shiroha233.roadweaver.planning.RouteProfileTendency;
@@ -92,7 +92,7 @@ final class CrossingNegotiation {
         if (config == null) return null;
         int radius = config.corridorAttractRadius();
         double factor = config.corridorAttractFactor();
-        int shareRadius = ConfigService.get().bridgeShareRadius();
+        int shareRadius = ConfigService.routeSettings().bridgeShareRadius();
         if (radius <= 0 || shareRadius <= 0 || !(factor < 1.0D)) return null;
         if (connections == null || connections.isEmpty() || firstPass == null || firstPass.isEmpty()) {
             return new Agreement(Map.of(), Map.of(), 0, 0);
@@ -199,7 +199,7 @@ final class CrossingNegotiation {
         if (pressed == path) return path;
         // 压坡必须保留已选入口。只检查新增的陡坎，草稿原有高度随后仍需精修。
         if (!pressed.getFirst().equals(path.getFirst()) || !pressed.getLast().equals(path.getLast())) return null;
-        var appearance = ConfigService.get().roadAppearance();
+        var appearance = ConfigService.routeSettings().roadAppearance();
         boolean arc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
         double grade = CoarseHeightAwarePlanner.maxGradeFraction();
         if (appearance.slopeLimitEnabled())
@@ -250,8 +250,10 @@ final class CrossingNegotiation {
                                                           PathTerrainField terrain) {
         if (connection == null || path == null || path.isEmpty() || terrain == null) return List.of();
         int step = Math.max(1, terrain.step());
-        int minWaterDepth = bridgeMinWaterDepth();
-        int clearance = bridgeDeckClearance();
+        var settings = ConfigService.routeSettings();
+        int minWaterDepth = PathSpanExtractor.effectiveBridgeMinDepth(
+                settings.planning().terrainProfileMode(), Math.max(1, settings.bridgeMinWaterDepth()));
+        int clearance = Math.max(1, settings.bridgeDeckClearance());
         List<CrossingNegotiator.CrossingPoint> points = new ArrayList<>();
         int runStart = -1;
         for (int i = 0; i <= path.size(); i++) {
@@ -350,24 +352,4 @@ final class CrossingNegotiation {
                 roads, attractedStations, totalStations);
     }
 
-    /** 每段提取和水面复查共用此门槛。全局优先架桥时取一格，其余模式读取配置且至少一格。 */
-    private static int bridgeMinWaterDepth() {
-        try {
-            boolean bridgeFirst = ConfigService.get().planning().terrainProfileMode()
-                    == PlanningConfig.TerrainProfileMode.BRIDGE_FIRST;
-            if (bridgeFirst) return 1;
-            return Math.max(1, ConfigService.get().bridge().minWaterDepth());
-        } catch (Throwable ignored) {
-            return 1;
-        }
-    }
-
-    /** 协商甲板采用配置的桥面净空，至少一格，配置读取失败时也取一格。 */
-    private static int bridgeDeckClearance() {
-        try {
-            return Math.max(1, ConfigService.get().bridgeDeckClearance());
-        } catch (Throwable ignored) {
-            return 1;
-        }
-    }
 }

@@ -98,7 +98,7 @@ final class VillageLandingSearch {
         if (alternatives.isEmpty()) return publishLanding(original, best);
 
         // 只按必需行程的下界排序。超过直线的爬升或下降仍可盘山或走上坡隧道。
-        var appearance = ConfigService.get().roadAppearance();
+        var appearance = ConfigService.routeSettings().roadAppearance();
         boolean arc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
         double grade = CoarseHeightAwarePlanner.maxGradeFraction();
         double gradeLimit = appearance.slopeLimitEnabled()

@@ -41,7 +41,7 @@ public final class AccuratePathHeightResolver {
         var columns = sampleColumns(path, terrain, sampler);
         if (columnTiming != null) columnTiming.accept(System.nanoTime() - columnsStarted);
 
-        var config = ConfigService.get();
+        var config = ConfigService.routeSettings();
         var planning = config.planning();
         boolean[] tunnelHints = columns.tunnelHints();
         boolean[] crossing = columns.wet().clone();

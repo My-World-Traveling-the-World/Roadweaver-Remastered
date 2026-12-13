@@ -80,16 +80,19 @@ public final class AccurateGradeRepairPlanner {
         if (accuratePath == null || accuratePath.size() < 3 || level == null
                 || sampler == null || config == null) return accuratePath;
 
-        // 先用纯高度比较检查剖面，已经连续的路线跳过整批修复任务和路径复制。
-
-        if (findFirstViolation(accuratePath) == null) {
-            return accuratePath;
+        var settings = ConfigService.captureRouteSettings();
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            // 首次检测、并行窗口和拼接复检都按提交时的坡限计算。
+            if (findFirstViolation(accuratePath) == null) return accuratePath;
+            PathfindingCostConfig fine = config.withPathGridStep(2);
+            return repairWindows(accuratePath, sampler, settings.planning().heightRepairContextBlocks(),
+                    window -> ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.GRADE_REPAIR,
+                            () -> {
+                                try (var worker = ConfigService.useRouteSettings(settings)) {
+                                    return computeGradePlan(level, sampler, fine, connection, window);
+                                }
+                            }));
         }
-
-        PathfindingCostConfig fine = config.withPathGridStep(2);
-        return repairWindows(accuratePath, sampler, heightRepairContextBlocks(),
-                window -> ThreadPoolManager.supplyAsync(ThreadPoolManager.TaskRole.GRADE_REPAIR,
-                        () -> computeGradePlan(level, sampler, fine, connection, window)));
     }
 
     /** 按同一份路径和上下文距离确定整批窗口，任务只读取各自的站点副本。 */
@@ -326,7 +329,7 @@ public final class AccurateGradeRepairPlanner {
         // 最多尝试初始和最大两个范围，按累计水平距离取站。每个范围先允许隧道，再试地表。
         int startMargin = HEIGHT_ANOMALY_DETOUR_BLOCKS;
         int maxMargin = Math.max(startMargin, heightAnomalyDetourMaxBlocks());
-        var appearance = ConfigService.get().roadAppearance();
+        var appearance = ConfigService.routeSettings().roadAppearance();
         int clearance = Math.max(appearance.roadClearHeight(), appearance.tunnelClearHeight());
         for (int margin = startMargin; ; margin = maxMargin) {
             int startIndex = ConflictDetector.walkContextStart(path, conflictSegment, margin);
@@ -388,7 +391,7 @@ public final class AccurateGradeRepairPlanner {
     }
 
     static int heightAnomalyDetourMaxBlocks() {
-        return ConfigService.get().planning().heightAnomalyDetourMaxBlocks();
+        return ConfigService.routeSettings().planning().heightAnomalyDetourMaxBlocks();
     }
 
     /** 从冲突站段确定局部搜索中心。 */
@@ -408,7 +411,7 @@ public final class AccurateGradeRepairPlanner {
 
     /** 快照等待按采样等待派生且限制在明确范围，避免永久阻塞。 */
     static long snapshotWaitTimeoutMs() {
-        return ConfigService.get().planning().structureSnapshotWaitTimeoutMs();
+        return ConfigService.routeSettings().planning().structureSnapshotWaitTimeoutMs();
     }
 
     static void awaitLocalStructureCircle(ServerLevel level,
@@ -487,15 +490,11 @@ public final class AccurateGradeRepairPlanner {
     }
 
     static int localWindowRise() {
-        return ConfigService.get().planning().heightTunnelThresholdBlocks();
-    }
-
-    static int heightRepairContextBlocks() {
-        return ConfigService.get().planning().heightRepairContextBlocks();
+        return ConfigService.routeSettings().planning().heightTunnelThresholdBlocks();
     }
 
     static int tunnelDepthBlocks() {
-        return ConfigService.get().planning().tunnelDepthBlocks();
+        return ConfigService.routeSettings().planning().tunnelDepthBlocks();
     }
 
     /** 对照冲突段及两侧各两站的计划高度和地形高度，缺样位置跳过最大偏差统计。 */

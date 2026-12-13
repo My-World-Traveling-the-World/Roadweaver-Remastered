@@ -152,7 +152,7 @@ public final class PathSpanExtractor {
             int shortCrossingMaxWidthBlocks,
             int dryDepressionBridgeDepth) {
         static InputSettings capture(int bridgeMinWaterDepth) {
-            var config = ConfigService.get();
+            var config = ConfigService.routeSettings();
             var planning = config.planning();
             var appearance = config.roadAppearance();
             int effectiveBridgeMinDepth = effectiveBridgeMinDepth(
@@ -190,7 +190,7 @@ public final class PathSpanExtractor {
 
         var water = sampleFootprints(segments, from, to, level, cache, terrain, streams);
         int effectiveBridgeMinDepth = effectiveBridgeMinDepth(
-                ConfigService.get().planning().terrainProfileMode(), bridgeMinWaterDepth);
+                ConfigService.routeSettings().planning().terrainProfileMode(), bridgeMinWaterDepth);
 
         int highest = Integer.MIN_VALUE;
         for (int i = from; i <= to; i++) {
@@ -382,7 +382,7 @@ public final class PathSpanExtractor {
 
     static SpanType crossingTypeForWidth(int widthBlocks) {
         // 填方发现的跨越也沿用粗规划和精采的水平宽度门槛。
-        return widthBlocks <= ConfigService.get().planning().shortCrossingMaxWidthBlocks()
+        return widthBlocks <= ConfigService.routeSettings().planning().shortCrossingMaxWidthBlocks()
                 ? SpanType.ROAD_CROSSING
                 : SpanType.BRIDGE;
     }
@@ -531,7 +531,7 @@ public final class PathSpanExtractor {
     static int dryDepressionBridgeDepth() {
         try {
             return Math.max(2, Math.min(16,
-                    ConfigService.get().planning().dryDepressionBridgeDepth()));
+                    ConfigService.routeSettings().planning().dryDepressionBridgeDepth()));
         } catch (Throwable ignored) {
             return DEFAULT_DRY_DEPRESSION_BRIDGE_DEPTH;
         }

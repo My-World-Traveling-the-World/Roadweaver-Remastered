@@ -26,6 +26,21 @@ public final class SavedTerrainWeightReplay {
 
     private record Sample(String name, String terrain, int x, int z, int endX, int endZ) {}
 
+    /** 从旧档主世界单独截取两块 128×128 地表。高山样本保留首轮及局修锁高冲突。 */
+    private record RegionSample(Sample sample, int minX, int minZ) {
+        Sample export(Path region, Path output) throws Exception {
+            var directory = Files.createDirectories(output.resolve(sample.name()));
+            SavedTerrainExport.main(new String[]{region.resolve(sample.terrain()).toString(),
+                    directory.resolve("terrain.csv").toString(), Integer.toString(minX), Integer.toString(minZ),
+                    "128", "128"});
+            return sample;
+        }
+    }
+
+    private static final List<RegionSample> EXTRA = List.of(
+            new RegionSample(new Sample("peak", "r.2.0.mca", 1040, 352, 1120, 336), 1024, 256),
+            new RegionSample(new Sample("river", "r.-4.2.mca", -2016, 1304, -2000, 1376), -2032, 1296));
+
     private static final List<Sample> SAMPLES = List.of(
             new Sample("west", "saved-west-recovery-region", -14688, 8864, -14496, 9056),
             new Sample("east", "saved-east-recovery-region", -12128, 8864, -11936, 9056),
@@ -34,24 +49,31 @@ public final class SavedTerrainWeightReplay {
             new Sample("oblique", "lake-29", -14752, 8272, -14496, 8368));
 
     public static void main(String[] args) throws Exception {
+        boolean extra = args.length == 3 && args[2].equals("--extra-terrain");
         boolean check = args.length == 3 && args[2].equals("--check-defaults");
         boolean repair = check || args.length == 3 && args[2].equals("--repair");
         boolean compareFill = args.length == 3 && args[2].equals("--compare-fill");
-        if (args.length != 2 && !repair && !compareFill) throw new IllegalArgumentException(
-                "需要存档 CSV 目录、结果目录，可选 --repair、--check-defaults 或 --compare-fill");
+        if (args.length != 2 && !repair && !compareFill && !extra) throw new IllegalArgumentException(
+                "需要存档 CSV 目录、结果目录，可选 --repair、--check-defaults 或 --compare-fill。--extra-terrain 首参数为主世界 region 目录");
         SavedRouteProfileReplay.prepareOutput(Path.of(args[1]), args);
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         var failed = new ArrayList<String>();
-        for (Sample sample : SAMPLES) {
-            Path csv = Path.of(args[0], "j8-" + sample.terrain() + ".csv");
+        var samples = new ArrayList<Sample>();
+        if (extra) {
+            for (var area : EXTRA) samples.add(area.export(Path.of(args[0]), Path.of(args[1])));
+        } else {
+            samples.addAll(SAMPLES);
+        }
+        for (Sample sample : samples) {
             Path output = Path.of(args[1], sample.name());
             Files.createDirectories(output);
+            Path csv = extra ? output.resolve("terrain.csv") : Path.of(args[0], "j8-" + sample.terrain() + ".csv");
             var terrain = RealTerrain.load(csv.toString());
             BlockPos start = point(terrain, sample.x(), sample.z());
             BlockPos end = point(terrain, sample.endX(), sample.endZ());
             var endpoints = new ProfileReplayMetrics.Endpoints(start, end);
-            if (compareFill || repair) {
+            if (compareFill || repair || extra) {
                 var raw = search(new RealTerrainField(terrain, 8), start, end, 1, 36, output);
                 if (compareFill) {
                     if (!compareFill(csv, terrain, output, endpoints, raw)) failed.add(sample.name());

@@ -42,7 +42,7 @@ final class CoarseTerrainProfilePlanner {
             int surfaceFrom, int surfaceTo, boolean useSearchedGrade) {
         try {
             double grade = CoarseHeightAwarePlanner.maxGradeFraction();
-            var cfg = ConfigService.get();
+            var cfg = ConfigService.routeSettings();
             var planning = cfg.planning();
             var appearance = cfg.roadAppearance();
             boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();

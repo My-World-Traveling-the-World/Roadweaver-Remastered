@@ -31,13 +31,13 @@ public record SurfaceGradeLimits(int plainCut,
     private static volatile long LIMIT_LOG_AT = 0L;
 
     public static SurfaceGradeLimits capture() {
-        return capture(ConfigService.get().planning().terrainProfileMode());
+        return capture(ConfigService.routeSettings().planning().terrainProfileMode());
     }
 
     /** 以本连接有效模式取得挖填限制，不回写全局或其他连接。 */
     public static SurfaceGradeLimits capture(PlanningConfig.TerrainProfileMode mode) {
-        var planning = ConfigService.get().planning();
-        var terrain = ConfigService.get().terrainProfile();
+        var planning = ConfigService.routeSettings().planning();
+        var terrain = ConfigService.routeSettings().terrainProfile();
         boolean reducedCut = mode == PlanningConfig.TerrainProfileMode.TUNNEL_FIRST
                 || mode == PlanningConfig.TerrainProfileMode.LIGHT_CUT;
         boolean reducedFill = mode == PlanningConfig.TerrainProfileMode.BRIDGE_FIRST

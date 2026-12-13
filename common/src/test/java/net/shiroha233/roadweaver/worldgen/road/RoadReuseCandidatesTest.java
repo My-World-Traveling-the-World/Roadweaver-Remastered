@@ -24,7 +24,7 @@ class RoadReuseCandidatesTest {
         assertTrue(actual.stream().anyMatch(r -> r.spans().stream().anyMatch(s -> s.type() == SpanType.NETWORK_REUSE)));
     }
 
-    @Test void randomDenseSparseSurrenderedAndLayeredProductsMatchFrozen() {
+    @Test void randomDenseAndSparseRoadsKeepEveryPavedColumnAfterSurrender() {
         var random = new Random(93281);
         for (int batch = 0; batch < 20; batch++) {
             var roads = new ArrayList<RoadData>();
@@ -32,8 +32,20 @@ class RoadReuseCandidatesTest {
                 int offset = batch % 2 == 0 ? random.nextInt(40) : random.nextInt(6000);
                 roads.add(line(offset - 3000, random.nextInt(12) - 6, i, (i & 3) == 0));
             }
-            assertEquals(FrozenRoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(roads),
-                    RoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(roads), "批次" + batch);
+            // 单列路幅下所有原中心都必须有人铺。旧参照会把五格内的平行路也算作同一列。
+            var expected = new java.util.HashSet<BlockPos>();
+            for (var road : roads) for (var station : road.roadSegmentList()) expected.add(station.middlePos());
+            var paved = new java.util.HashSet<BlockPos>();
+            var actual = RoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(roads);
+            for (var road : actual) {
+                var mask = RoadChunkPlanCompiler.buildSpanMask(road.roadSegmentList(), road.spans(), SpanType.NETWORK_REUSE);
+                for (int i = 0; i < road.roadSegmentList().size(); i++) {
+                    if (mask == null || !mask[i]) paved.add(road.roadSegmentList().get(i).middlePos());
+                }
+            }
+            assertEquals(expected, paved, "批次" + batch);
+            java.util.Collections.reverse(roads);
+            assertEquals(actual, RoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(roads));
             var index = new RoadReuseCandidates(roads, 64);
             for (int i = 0; i < roads.size(); i++) for (int j = 0; j < roads.size(); j++) {
                 if (hasCloseCenters(roads.get(i), roads.get(j)))

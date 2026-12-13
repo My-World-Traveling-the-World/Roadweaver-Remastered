@@ -18,7 +18,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -577,31 +576,24 @@ public final class RoadChunkPlanCompiler {
         private final List<RoadSegmentPlacement> segments;
         private final List<RoadSpan> spans;
         private final Map<SpanType, boolean[]> masks = new java.util.EnumMap<>(SpanType.class);
-        private Map<Long, Integer> indices;
+        private final RoadReuseStationIndex indices;
         ExactSpans(List<RoadSegmentPlacement> segments, List<RoadSpan> spans) {
             this.segments = segments; this.spans = spans;
+            this.indices = new RoadReuseStationIndex(segments);
         }
         boolean[] mask(SpanType type) {
             if (spans == null || spans.isEmpty()) return null;
             if (masks.containsKey(type)) return masks.get(type);
-            // 无关类型不必建表；首次真正用到时只建一次，重复XZ保留最后站。
+            // 无关类型不必建表。不同跨度共用同一份分层索引。
             if (spans.stream().noneMatch(span -> span != null && span.type() == type)) {
                 masks.put(type, null); return null;
-            }
-            if (indices == null) {
-                indices = new HashMap<>(segments.size() * 2);
-                for (int i = 0; i < segments.size(); i++) {
-                    RoadSegmentPlacement segment = segments.get(i);
-                    if (segment != null && segment.middlePos() != null)
-                        indices.put(RoadPhysicalReuseNormalizer.xzKey(segment.middlePos()), i);
-                }
             }
             boolean[] mask = new boolean[segments.size()]; boolean found = false;
             for (RoadSpan span : spans) {
                 if (span == null || span.type() != type || span.start() == null || span.end() == null) continue;
-                Integer start = indices.get(RoadPhysicalReuseNormalizer.xzKey(span.start()));
-                Integer end = indices.get(RoadPhysicalReuseNormalizer.xzKey(span.end()));
-                if (start == null || end == null) continue;
+                int start = indices.last(span.start());
+                int end = indices.last(span.end());
+                if (start < 0 || end < 0) continue;
                 int from = Math.max(0, Math.min(start, end)), to = Math.min(mask.length - 1, Math.max(start, end));
                 for (int i = from; i <= to; i++) mask[i] = true;
                 found = true;

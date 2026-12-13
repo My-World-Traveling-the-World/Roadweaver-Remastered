@@ -110,7 +110,7 @@ final class ConstructionContinuityInspector {
                     && road.targetY().stream().noneMatch(Objects::isNull);
             profile = canInterpolate ? road.targetY().stream().mapToInt(Integer::intValue).toArray() : null;
             masks = canInterpolate
-                    ? ConstructionSpanMasks.of(road, ConfigService.get().bridgeRampSegments()) : null;
+                    ? ConstructionSpanMasks.of(road, ConfigService.routeSettings().bridgeRampSegments()) : null;
         }
 
         private void inspectStations() {

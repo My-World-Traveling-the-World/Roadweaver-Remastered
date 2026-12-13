@@ -56,7 +56,7 @@ final class CoarseHeightAwarePlanner {
         // 缺少爬升距离的隧道与地表候选都需要横向空间，展开数量仍沿用配置上限。
         double extraClimb = slopeDeficit > 0.0D && Double.isFinite(slopeDeficit)
                 ? slopeDeficit / surfaceGradeLimit() : 0.0D;
-        int depth = ConfigService.get().planning().tunnelDepthBlocks();
+        int depth = ConfigService.routeSettings().planning().tunnelDepthBlocks();
         // 困难路线只展开可达的逐格洞身，保留玩家设置的最大埋深。
         var layers = tunnelLayers(depth, extraClimb);
         return find(new SearchRequest(start, goal, terrain, config, maxExpandedStates,
@@ -67,11 +67,11 @@ final class CoarseHeightAwarePlanner {
     /** 平面搜索无稿时，以端点高差估算缺少的行程，逐格试可达的洞深并严格绕开建筑。 */
     static List<BlockPos> findAfterPlanarMiss(ServerLevel level, BlockPos start, BlockPos goal, PathTerrainField terrain,
             PathfindingCostConfig config, int maxExpandedStates) {
-        var appearance = ConfigService.get().roadAppearance();
+        var appearance = ConfigService.routeSettings().roadAppearance();
         boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
         double extra = Math.max(0.0D, Math.abs(goal.getY() - start.getY()) / surfaceGradeLimit()
                 - CoarseRouteSketch.gradeDistance(start, goal, byArc));
-        var planning = ConfigService.get().planning();
+        var planning = ConfigService.routeSettings().planning();
         // 平面已经无解时，即使端点间距足够，山脚也可能缺一小段填方来接上洞口。
         var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
         return find(new SearchRequest(start, goal, terrain, config, maxExpandedStates,
@@ -92,7 +92,7 @@ final class CoarseHeightAwarePlanner {
     static ClimbSearch findCoarseClimb(ServerLevel level, BlockPos low, BlockPos high, PathTerrainField terrain,
             PathfindingCostConfig config, int states, double missingHeight, Predicate<List<BlockPos>> accept) {
         double extra = missingHeight / surfaceGradeLimit();
-        var planning = ConfigService.get().planning();
+        var planning = ConfigService.routeSettings().planning();
         // 高山接坡不能继续沿用 12 格贴地薄壳和逐格洞深。缺高越大，山脚进洞需要的埋深越大，
         // 但垂直状态按 2 格量化，最后由精采和定稿补回中间高度，避免同一列产生一百多个等价状态。
         var layers = coarseClimbLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), missingHeight,
@@ -164,7 +164,7 @@ final class CoarseHeightAwarePlanner {
     }
 
     static int ordinaryGradePerTwo() {
-        var appearance = ConfigService.get().roadAppearance();
+        var appearance = ConfigService.routeSettings().roadAppearance();
         return appearance.slopeLimitEnabled() ? Math.max(1, appearance.maxSlopeStepPerTwoSegments()) : -1;
     }
 
@@ -176,7 +176,7 @@ final class CoarseHeightAwarePlanner {
 
     static List<BlockPos> findPinnedApproach(ServerLevel level, BlockPos start, BlockPos goal, PathTerrainField terrain,
             PathfindingCostConfig config, double maxLength, double missingClimbDistance, Predicate<List<BlockPos>> accept) {
-        var planning = ConfigService.get().planning();
+        var planning = ConfigService.routeSettings().planning();
         var layers = new TunnelLayers(planning.tunnelDepthBlocks(), planning.surfaceFillMaxBlocks(), 1);
         long deadline = System.nanoTime() + SearchBudgetPolicy.repairWindowBudgetNanos();
         var budget = new PinnedBudget(deadline, new ExpansionCount(), null);
@@ -266,7 +266,7 @@ final class CoarseHeightAwarePlanner {
             corridor = Corridor.forRoute(startX, startZ, goalX, goalZ, step, extraClimb,
                     !dryApproach && config.coarseDetourDisk());
             maxRisePerBlock = surfaceGradeLimit();
-            var appearance = ConfigService.get().roadAppearance();
+            var appearance = ConfigService.routeSettings().roadAppearance();
             byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();
             singleBlockStations = step == 1;
             int perTwo = appearance.slopeLimitEnabled() ? appearance.maxSlopeStepPerTwoSegments() : 0;
@@ -523,13 +523,13 @@ final class CoarseHeightAwarePlanner {
 
     /** 搜索和过渡共用配置坡度上限，并沿用0.1至0.9的限幅。 */
     static double maxGradeFraction() {
-        return Math.max(0.1D, Math.min(0.9D, ConfigService.get().planning().maxGradeFraction()));
+        return Math.max(0.1D, Math.min(0.9D, ConfigService.routeSettings().planning().maxGradeFraction()));
     }
 
     private static TunnelLayers tunnelLayers(int depth, double extraClimb) {
         // 只有发现爬升缺口才细分洞深和开填方层，普通走廊用原来较少的高程状态。
         return extraClimb > 0.0D
-                ? new TunnelLayers(depth, ConfigService.get().planning().surfaceFillMaxBlocks(), 1)
+                ? new TunnelLayers(depth, ConfigService.routeSettings().planning().surfaceFillMaxBlocks(), 1)
                 : new TunnelLayers(depth, 0, COARSE_TUNNEL_VERTICAL_STEP);
     }
 
@@ -730,7 +730,7 @@ final class CoarseHeightAwarePlanner {
     }
 
     static int foldClearance() {
-        var appearance = ConfigService.get().roadAppearance();
+        var appearance = ConfigService.routeSettings().roadAppearance();
         return Math.max(appearance.roadClearHeight(), appearance.tunnelClearHeight()) + 3;
     }
 

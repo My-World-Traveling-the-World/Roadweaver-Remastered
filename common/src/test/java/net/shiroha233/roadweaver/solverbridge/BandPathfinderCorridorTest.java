@@ -19,9 +19,13 @@ import net.shiroha233.roadweaver.metric.FastMarchingSolver;
 import net.shiroha233.roadweaver.metric.GridTerrainField;
 import net.shiroha233.roadweaver.metric.ObstacleField;
 import net.shiroha233.roadweaver.pathfinding.terrain.PathTerrainField;
+import net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture;
+import net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge;
+import net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -275,16 +279,50 @@ final class BandPathfinderCorridorTest {
     }
 
     @Test
+    void widerGridKeepsTheClearLaneBetweenBuildings() {
+        try (var ignored = ObstacleJudge.withBuildingObstacleMode(BuildingObstacleMode.PENALTY)) {
+            // 16 格暴露衰减距离随步长放大，8 格暴露边内补采向远端多罚一格网。
+            for (int offset : new int[]{16, 8}) {
+                var walls = new ArrayList<BlockPos>();
+                for (int x = -24; x <= 24; x += 4) {
+                    walls.add(new BlockPos(x, 64, offset));
+                    walls.add(new BlockPos(x, 64, -offset));
+                }
+                var snapshot = FootprintStructureFixture.buildings(walls);
+                for (int step : new int[]{1, 2, 4, 8}) {
+                    var result = FootprintStructureFixture.withSnapshot(snapshot,
+                            () -> find(config().withPathGridStep(step), 48));
+                    assertTrue(result.success());
+                    assertTrue(result.rawPath().stream().allMatch(p -> p.getZ() == 0),
+                            "两侧各留 " + offset + " 格，步长 " + step + " 时应直通");
+                }
+            }
+        }
+    }
+
+    @Test
+    void wallAcrossTheRouteStillRequiresADetour() {
+        var snapshot = FootprintStructureFixture.buildings(IntStream.rangeClosed(-6, 6)
+                .mapToObj(i -> new BlockPos(i * 4, 64, 0)).toList());
+        try (var ignored = ObstacleJudge.withBuildingObstacleMode(BuildingObstacleMode.HARD_BUILDINGS)) {
+            for (int step : new int[]{1, 2, 4, 8}) {
+                var config = config().withPathGridStep(step);
+                var route = FootprintStructureFixture.withSnapshot(snapshot, () -> find(config, 48));
+                assertTrue(route.success());
+                assertTrue(route.rawPath().stream().anyMatch(p -> Math.abs(p.getZ()) > 2));
+                assertFalse(FootprintStructureFixture.withSnapshot(snapshot, () -> find(config, 0)).success());
+            }
+        }
+    }
+
+    @Test
     void blockedOutgoingEdgeDoesNotCloseTheOtherExitsOfTheStart() {
-        var snapshot = net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture
-                .snapshot(START.east(4));
-        try (var ignored = net.shiroha233.roadweaver.pathlogic.structures.ObstacleJudge.withBuildingObstacleMode(
-                net.shiroha233.roadweaver.pathlogic.structures.StructureAvoidanceService.BuildingObstacleMode.HARD_BUILDINGS)) {
-        var result = net.shiroha233.roadweaver.pathlogic.structures.FootprintStructureFixture.withSnapshot(snapshot,
-                () -> find(config(), 32));
-        assertTrue(result.success(), "起点东侧的建筑只封闭相交边，南北出口仍能绕行");
-        assertEquals(START, result.rawPath().getFirst());
-        assertEquals(END, result.rawPath().getLast());
+        var snapshot = FootprintStructureFixture.snapshot(START.east(4));
+        try (var ignored = ObstacleJudge.withBuildingObstacleMode(BuildingObstacleMode.HARD_BUILDINGS)) {
+            var result = FootprintStructureFixture.withSnapshot(snapshot, () -> find(config(), 32));
+            assertTrue(result.success(), "起点东侧的建筑只封闭相交边，南北出口仍能绕行");
+            assertEquals(START, result.rawPath().getFirst());
+            assertEquals(END, result.rawPath().getLast());
         }
     }
 

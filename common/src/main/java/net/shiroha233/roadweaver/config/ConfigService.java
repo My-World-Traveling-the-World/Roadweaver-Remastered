@@ -27,6 +27,7 @@ public final class ConfigService {
 
     /** 热循环通过volatile读取配置引用，避免每次取配置都竞争类锁；这不构成字段深度不可变快照。 */
     private static volatile ModConfig INSTANCE = new ModConfig();
+    private static final ThreadLocal<ModConfig> ROUTE = new ThreadLocal<>();
 
     private ConfigService() {}
 
@@ -76,6 +77,32 @@ public final class ConfigService {
 
     public static ModConfig get() {
         return INSTANCE;
+    }
+
+    /** 仅供路线计算读取。菜单、调度和后续区块施工仍按各自的时点取配置。 */
+    public static ModConfig routeSettings() {
+        ModConfig current = ROUTE.get();
+        return current == null ? get() : current;
+    }
+
+    /** 独立任务在入口复制一次，嵌套重搜及并行修坡共用这份只读副本。 */
+    public static ModConfig captureRouteSettings() {
+        ModConfig current = ROUTE.get();
+        return current == null ? get().snapshot() : current;
+    }
+
+    /** 工作线程会复用，取消和异常退出也必须恢复调用方的配置。 */
+    public static RouteScope useRouteSettings(ModConfig snapshot) {
+        ModConfig previous = ROUTE.get();
+        ROUTE.set(snapshot);
+        return () -> {
+            if (previous == null) ROUTE.remove();
+            else ROUTE.set(previous);
+        };
+    }
+
+    public interface RouteScope extends AutoCloseable {
+        @Override void close();
     }
 
     /** 菜单编辑独立快照，点击取消不能提前污染后台任务；保存时一次发布完整配置。 */

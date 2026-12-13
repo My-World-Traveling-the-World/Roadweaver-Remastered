@@ -87,7 +87,7 @@ public final class RoadDataValidator {
         var centers = candidate.roadSegmentList().stream().map(RoadSegmentPlacement::middlePos).toList();
         int[] profile = candidate.targetY().stream().mapToInt(Integer::intValue).toArray();
         // 坡道范围只影响桥头保高位，隧道和保护缺口可与铺面净空共用同一份索引。
-        var masks = ConstructionSpanMasks.of(candidate, ConfigService.get().bridgeRampSegments());
+        var masks = ConstructionSpanMasks.of(candidate, ConfigService.routeSettings().bridgeRampSegments());
         boolean[] tunnel = masks.tunnel();
         for (var span : candidate.spans()) {
             if (span.type() != SpanType.TUNNEL_JUNCTION) continue;
@@ -169,7 +169,7 @@ public final class RoadDataValidator {
             this.profile = profile;
             this.mode = mode;
             this.tunnel = tunnel;
-            var config = ConfigService.get();
+            var config = ConfigService.routeSettings();
             this.masks = masks;
             roadTop = AboveColumnClearer.clearExtent(false, config.roadClearHeight()).topDy();
             tunnelTop = AboveColumnClearer.clearExtent(true, config.tunnelClearHeight()).topDy();

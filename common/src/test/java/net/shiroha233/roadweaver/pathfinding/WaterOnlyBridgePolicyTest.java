@@ -8,6 +8,8 @@ import net.minecraft.core.Holder;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.biome.Biome;
 import net.shiroha233.roadweaver.compat.StreamsSamplingFixture;
+import net.shiroha233.roadweaver.config.ConfigService;
+import net.shiroha233.roadweaver.config.sub.PlanningConfig.TerrainProfileMode;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.ProfileConflict;
@@ -208,6 +210,21 @@ public final class WaterOnlyBridgePolicyTest {
                         width == 4 ? SpanType.ROAD_CROSSING : SpanType.BRIDGE)), spans);
             }
         }
+    }
+
+    @Test void routeRetainsBridgeDepthAndCulvertPolicyThroughSpanRebuilds() {
+        var settings = ConfigService.captureRouteSettings();
+        settings.planning().setTerrainProfileMode(TerrainProfileMode.BRIDGE_FIRST);
+        settings.roadAppearance().setCulvertEnabled(false);
+        settings.roadAppearance().setCulvertMaxWaterDepth(3);
+        var baseline = PathSpanExtractor.InputSettings.capture(4);
+        try (var scope = ConfigService.useRouteSettings(settings)) {
+            var rebuilt = PathSpanExtractor.InputSettings.capture(4);
+            assertEquals(1, rebuilt.effectiveBridgeMinWaterDepth());
+            assertFalse(rebuilt.culvertEnabled());
+            assertEquals(3, rebuilt.culvertMaxWaterDepth());
+        }
+        assertEquals(baseline, PathSpanExtractor.InputSettings.capture(4));
     }
 
     @Test void capturedBridgeSettingsSurviveLaterConfigurationChanges() {

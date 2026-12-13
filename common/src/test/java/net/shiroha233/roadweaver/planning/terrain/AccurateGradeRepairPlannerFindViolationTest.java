@@ -23,6 +23,31 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class AccurateGradeRepairPlannerFindViolationTest {
 
     @Test
+    void parallelRepairUsesSubmittedLimitsAndReleasesTheWorkerAfterCancellation() throws Exception {
+        var planning = ConfigService.get().planning();
+        double grade = planning.maxGradeFraction();
+        int depth = planning.tunnelDepthBlocks();
+        var settings = ConfigService.captureRouteSettings();
+        try (var pool = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            planning.setMaxGradeFraction(grade == 0.3 ? 0.5 : 0.3);
+            planning.setTunnelDepthBlocks(depth + 1);
+            pool.submit(() -> {
+                assertThrows(CancellationException.class, () -> {
+                    try (var scope = ConfigService.useRouteSettings(settings)) {
+                        assertEquals(grade, CoarseHeightAwarePlanner.maxGradeFraction());
+                        assertEquals(depth, AccurateGradeRepairPlanner.tunnelDepthBlocks());
+                        throw new CancellationException();
+                    }
+                });
+            }).get();
+            assertEquals(depth + 1, pool.submit(AccurateGradeRepairPlanner::tunnelDepthBlocks).get());
+        } finally {
+            planning.setMaxGradeFraction(grade);
+            planning.setTunnelDepthBlocks(depth);
+        }
+    }
+
+    @Test
     void overlappingDetourIsReplannedAgainstTheUpdatedPath() {
         // 第一个窗口覆盖 3～36，第二个覆盖 25～58。后窗若在重叠处多绕两站，
         // 先改后窗再按原索引替换前窗，就会把第 36 站接回第 35 站。

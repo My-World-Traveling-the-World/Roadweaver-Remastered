@@ -101,7 +101,7 @@ final class SearchBudgetPolicy {
 
     /** 局部候选长度剪枝开关（PlanningConfig.gradeRepairLengthBoundPrune，默认 true）。 */
     static boolean lengthBoundPruneEnabled() {
-        return ConfigService.get().planning().gradeRepairLengthBoundPrune();
+        return ConfigService.routeSettings().planning().gradeRepairLengthBoundPrune();
     }
 
     /** 当前搜索分支在出口消费自己的线程诊断，避免下一条连接读到残留值。 */
@@ -162,7 +162,7 @@ final class SearchBudgetPolicy {
     static int repairWindowStateLimit() {
         try {
             return Math.max(20_000, Math.min(500_000,
-                    ConfigService.get().planning().gradeRepairWindowStateLimit()));
+                    ConfigService.routeSettings().planning().gradeRepairWindowStateLimit()));
         } catch (Throwable ignored) {
             return AccurateGradeRepairPlanner.MAX_EXPANDED_STATES;
         }
@@ -172,7 +172,7 @@ final class SearchBudgetPolicy {
     static long repairWindowBudgetNanos() {
         try {
             return Math.max(1_000L, Math.min(600_000L,
-                    ConfigService.get().planning().gradeRepairWindowBudgetMillis())) * 1_000_000L;
+                    ConfigService.routeSettings().planning().gradeRepairWindowBudgetMillis())) * 1_000_000L;
         } catch (Throwable ignored) {
             return AccurateGradeRepairPlanner.DEFAULT_LOCAL_SEARCH_BUDGET_NANOS;
         }

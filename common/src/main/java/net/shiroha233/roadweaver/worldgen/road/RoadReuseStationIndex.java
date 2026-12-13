@@ -1,45 +1,38 @@
-/* 文件职责：在单轮共用计算中保留重复XZ的首末站，消除各跨度类型的重复索引。 */
+/* 文件职责：按需为区块编译和借道复核建立分层站点索引。 */
 package net.shiroha233.roadweaver.worldgen.road;
 
-import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import net.shiroha233.roadweaver.core.model.RoadSpanStationIndex;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 
-/** 单轮共用判定的惰性XZ索引；首站与末站同时保存，不能把两种既有跨度端点语义合并掉。 */
+/** 同列先匹配高度，只有等距或旧档高度占位时才区分首末站。 */
 final class RoadReuseStationIndex {
     private final List<RoadSegmentPlacement> stations;
-    private Long2LongOpenHashMap ranges;
+    private RoadSpanStationIndex ranges;
 
     RoadReuseStationIndex(List<RoadSegmentPlacement> stations) { this.stations = stations; }
 
     int first(BlockPos point) {
-        long value = lookup(point);
-        return value == -1L ? -1 : (int) (value >>> 32);
+        return lookup(point, true);
     }
 
     int last(BlockPos point) {
-        long value = lookup(point);
-        return value == -1L ? -1 : (int) value;
+        return lookup(point, false);
     }
 
-    private long lookup(BlockPos point) {
-        if (point == null) return -1L;
+    private int lookup(BlockPos point, boolean first) {
+        if (point == null) return -1;
         if (ranges == null) {
-            var built = new Long2LongOpenHashMap();
-            built.defaultReturnValue(-1L);
+            var built = new RoadSpanStationIndex();
             for (int i = 0; i < stations.size(); i++) {
                 var station = stations.get(i);
-                if (station == null || station.middlePos() == null) continue;
-                long key = RoadPhysicalReuseNormalizer.xzKey(station.middlePos());
-                long previous = built.get(key);
-                // 站号非负，-1不会与真实打包值冲突；零键和Long.MIN_VALUE均是合法XZ键。
-                long first = previous == -1L ? (long) i << 32 : previous & 0xffffffff00000000L;
-                built.put(key, first | (i & 0xffffffffL));
+                if (station != null) built.add(station.middlePos(), i);
             }
             // 完成后才发布，构建异常不能留下半张索引；实例只由本轮调用线程持有。
             ranges = built;
         }
-        return ranges.get(RoadPhysicalReuseNormalizer.xzKey(point));
+        Integer index = first ? ranges.findFirstOnTie(point) : ranges.find(point);
+        return index == null ? -1 : index;
     }
 }

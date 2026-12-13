@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Collections;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
+import net.shiroha233.roadweaver.config.ConfigService;
 import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
@@ -15,6 +16,29 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ShortCrossingWaterValidationTest {
+    @Test void changingDeckClearanceOnlyAffectsTheNextRoad() {
+        var centers = IntStream.range(0, 7).mapToObj(i -> new BlockPos(i, 66, 0)).toList();
+        var stations = centers.stream().map(p -> new RoadSegmentPlacement(p, List.of(p))).toList();
+        var bridge = new RoadSpan(centers.get(1), centers.get(5), SpanType.BRIDGE);
+        var road = new RoadData(3, 0, List.of(), List.of(), stations, List.of(bridge),
+                Collections.nCopies(7, 66), 1, 2);
+        FinalRoadWaterValidator.ColumnSource columns = (x, z) -> x == 3
+                ? FinalRoadWaterValidator.WaterColumn.wet(64, 63, FinalRoadWaterValidator.LOADED_SURFACE_WATER)
+                : FinalRoadWaterValidator.WaterColumn.dry();
+        var live = ConfigService.get().bridge();
+        int original = live.deckClearance();
+        try {
+            live.setDeckClearance(2);
+            try (var scope = ConfigService.useRouteSettings(ConfigService.captureRouteSettings())) {
+                live.setDeckClearance(4);
+                assertTrue(FinalRoadWaterValidator.validate(road, 3, columns).safe());
+            }
+            assertFalse(FinalRoadWaterValidator.validate(road, 3, columns).safe());
+        } finally {
+            live.setDeckClearance(original);
+        }
+    }
+
     @Test
     void recomputedPhysicalSpansPreserveTheRepairedConstructionHeights() {
         var stations = IntStream.range(0, 12).mapToObj(x -> {

@@ -63,7 +63,7 @@ final class RoadWaterFinalizer {
             this.buildIntent = buildIntent;
             this.level = owner.level;
             this.connection = owner.connection;
-            this.roadCfg = ConfigService.get().snapshot();
+            this.roadCfg = ConfigService.captureRouteSettings();
             this.rawStart = connection.from();
             this.rawEnd = connection.to();
             this.waterValidation = FinalRoadWaterValidator.validate(level, rd, cache, streams);

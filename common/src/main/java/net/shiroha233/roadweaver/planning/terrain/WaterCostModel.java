@@ -36,7 +36,7 @@ final class WaterCostModel {
     }
 
     static LocalCosts captureLocalCosts() {
-        var config = ConfigService.get();
+        var config = ConfigService.routeSettings();
         var plan = config.planning();
         var appearance = config.roadAppearance();
         boolean waterGate = plan.landDetourFactor() > 0.0D;

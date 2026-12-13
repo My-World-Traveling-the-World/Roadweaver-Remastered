@@ -642,7 +642,7 @@ public final class Road {
 
     /** 初稿与桥头重算使用同一资格，候选标记本身不能替代主路接点和跳步净空检查。 */
     private boolean allowsSteepApproach(ServerLevel level) {
-        return automatic && genConfig.tunnelClearHeight() >= 3 && ConfigService.get().roadClearHeight() >= 3
+        return automatic && genConfig.tunnelClearHeight() >= 3 && ConfigService.routeSettings().roadClearHeight() >= 3
                 && TargetYComputation.plannedJunctionEnd(level, connection) == null;
     }
 
@@ -674,7 +674,7 @@ public final class Road {
                                 sections.apply(PathSpanExtractor.refineTunnelSpans(spans, segments, preview, level, cache)))));
     }
 
-    /** AUTO偏桥仅放宽本连接水深阈值，跨度提取继续使用全局桥模式。 */
+    /** AUTO 偏桥仅放宽本连接水深阈值，跨度提取使用本次生成入口捕获的桥模式。 */
     int routeBridgeMinWaterDepth() {
         return RouteProfileTendency.effectiveMode(connection)
                 == PlanningConfig.TerrainProfileMode.BRIDGE_FIRST

@@ -89,7 +89,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     }
 
     private static int configuredRoadRadius() {
-        int width = Math.max(1, ConfigService.get().roadAppearance().roadWidth());
+        int width = Math.max(1, ConfigService.routeSettings().roadAppearance().roadWidth());
         // 栅格足迹包含偶数宽度道路的外侧列，桶半径必须与施工口径一致。
         return (int) Math.ceil(width / 2.0D);
     }
@@ -617,7 +617,7 @@ public record PlanningSnapshot(Set<OwnedStructureBox> boxes,
     boolean[] passThroughVillageGapMask(List<BlockPos> points) {
         boolean[] mask = new boolean[points == null ? 0 : points.size()];
         try {
-            if (!ConfigService.get().planning().passThroughVillageClipping()) return mask;
+            if (!ConfigService.routeSettings().planning().passThroughVillageClipping()) return mask;
         } catch (Throwable ignored) {
             return mask;
         }

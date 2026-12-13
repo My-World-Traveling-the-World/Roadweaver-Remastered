@@ -46,7 +46,7 @@ public final class SnapshotOrchestrator {
             ServerLevel level, Collection<StructureConnection> connections, PrepareTiming timing, boolean reportPlanningProgress) {
         if (level == null || connections == null || connections.isEmpty()
                 || !Level.OVERWORLD.equals(level.dimension())
-                || !ConfigService.get().structureAvoidanceEnabled()) {
+                || !ConfigService.routeSettings().structureAvoidanceEnabled()) {
             return CompletableFuture.completedFuture(null);
         }
         var server = level.getServer();
@@ -164,7 +164,7 @@ public final class SnapshotOrchestrator {
             ThreadPoolManager.TaskRole requestedRole) {
         if (level == null || paths == null || paths.isEmpty()
                 || !Level.OVERWORLD.equals(level.dimension())
-                || !ConfigService.get().structureAvoidanceEnabled()) {
+                || !ConfigService.routeSettings().structureAvoidanceEnabled()) {
             return CompletableFuture.completedFuture(null);
         }
         var server = level.getServer();

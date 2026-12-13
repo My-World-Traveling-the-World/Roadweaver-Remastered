@@ -70,7 +70,7 @@ public final class RouteProfileTendency {
     /** 返回连接实际使用的地形模式。 */
     public static PlanningConfig.TerrainProfileMode effectiveMode(StructureConnection connection) {
         PlanningConfig.TerrainProfileMode global =
-                ConfigService.get().planning().terrainProfileMode();
+                ConfigService.routeSettings().planning().terrainProfileMode();
         if (global != PlanningConfig.TerrainProfileMode.AUTO) return global;
         return switch (get(connection)) {
             case TUNNEL_FIRST -> PlanningConfig.TerrainProfileMode.TUNNEL_FIRST;

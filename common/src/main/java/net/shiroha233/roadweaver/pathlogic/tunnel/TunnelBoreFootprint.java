@@ -40,7 +40,7 @@ final class TunnelBoreFootprint {
     }
 
     static TunnelBoreFootprint of(RoadData road) {
-        return of(road, TunnelBuildSettings.from(ConfigService.get()));
+        return of(road, TunnelBuildSettings.from(ConfigService.routeSettings()));
     }
 
     static TunnelBoreFootprint of(RoadData road, TunnelBuildSettings settings) {
@@ -58,7 +58,7 @@ final class TunnelBoreFootprint {
     BridgeRangeCalculator.Settings bridgeSettings() { return bridgeSettings; }
 
     static TunnelBoreFootprint build(RoadData road, int roof) {
-        return build(road, roof, ConfigService.get());
+        return build(road, roof, ConfigService.routeSettings());
     }
 
     static TunnelBoreFootprint build(RoadData road, int roof, net.shiroha233.roadweaver.config.ModConfig config) {

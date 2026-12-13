@@ -79,13 +79,14 @@ public final class RoadGenerationService {
      */
     public static RoadData regenerateRoadWithoutPersist(ServerLevel level, StructureConnection conn) {
         if (level == null || conn == null) return null;
-        try {
+        var settings = ConfigService.captureRouteSettings();
+        try (var scope = ConfigService.useRouteSettings(settings)) {
             var registry = level.registryAccess()
                     .registryOrThrow(net.minecraft.core.registries.Registries.CONFIGURED_FEATURE);
             ConfiguredFeature<?, ?> feature = registry.get(ROAD_CF_ID);
             PathFeatureConfig featureConfig = (feature != null && feature.config() instanceof PathFeatureConfig rfc)
                     ? rfc : new PathFeatureConfig();
-            RoadGenerationConfig genConfig = RoadGenerationConfig.from(ConfigService.get());
+            RoadGenerationConfig genConfig = RoadGenerationConfig.from(settings);
             return new Road(level, conn, featureConfig, genConfig,
                     net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.forConnection(level, conn),
                     net.shiroha233.roadweaver.route.PlayerRouteBuildIntent.pathForConnection(level, conn))

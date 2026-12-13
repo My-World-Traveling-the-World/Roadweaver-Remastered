@@ -224,7 +224,7 @@ public final class RoadPathCalculator {
             if (local.size() < 3) continue;
             List<BlockPos> repaired = AccurateGradeRepairPlanner.repair(
                     local, level, accurate,
-                    RoadGenerationConfig.from(ConfigService.get()).pathfinding().snapshot(), connection);
+                    RoadGenerationConfig.from(ConfigService.routeSettings()).pathfinding().snapshot(), connection);
             if (repaired == null || repaired.size() != local.size()) continue;
             boolean sameColumns = true;
             for (int i = 0; i < local.size(); i++) {
@@ -404,7 +404,7 @@ public final class RoadPathCalculator {
 
     static RoadData repairSideFillProfile(RoadData road, ConstructionContinuity initial, boolean[] physicalSpans,
             Function<RoadData, ConstructionContinuity> inspect) {
-        var appearance = ConfigService.get().roadAppearance();
+        var appearance = ConfigService.routeSettings().roadAppearance();
         int perTwo = appearance.slopeLimitEnabled() ? Math.max(1, appearance.maxSlopeStepPerTwoSegments()) : -1;
         return repairSideFillProfile(road, initial, physicalSpans, perTwo, inspect);
     }

@@ -56,7 +56,7 @@ public final class FinalRoadStructureValidator {
                                             RoadData road,
                                             TerrainSamplingCache cache,
                                             StreamsReflowingCompat.SamplingSession streams) {
-        if (!ConfigService.get().structureAvoidanceEnabled()) return ValidationResult.success();
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return ValidationResult.success();
         if (level == null || road == null || cache == null) {
             return ValidationResult.failure("missing-final-validation-input", null);
         }
@@ -305,7 +305,7 @@ public final class FinalRoadStructureValidator {
                                                       TerrainSamplingCache cache,
                                                       StreamsReflowingCompat.SamplingSession streams) {
         if (level == null || road == null || road.roadSegmentList().size() < 3) return null;
-        if (!ConfigService.get().structureAvoidanceEnabled()) return road;
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return road;
         var snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         var sampler = cache.getAccurateSampler(level);
         var context = RoadConstructionVolumePlanner.Context.forWorld(level, sampler, streams,

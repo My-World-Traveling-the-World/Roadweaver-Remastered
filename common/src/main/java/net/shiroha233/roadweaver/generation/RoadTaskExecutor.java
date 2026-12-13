@@ -275,14 +275,15 @@ public final class RoadTaskExecutor {
 
     public static GenerationOutcome generateTaskInternal(
             ServerLevel level, StructureConnection conn, boolean persistImmediately, Integer precisionStep) {
+        ModConfig modCfg = ConfigService.captureRouteSettings();
         int effectiveSamplingStep = precisionStep == null
-                ? ConfigService.get().pathfindingCost().effectivePathGridStep()
+                ? modCfg.pathfindingCost().effectivePathGridStep()
                 : precisionStep;
         SamplingTelemetry.setCurrentSamplingStep(effectiveSamplingStep);
         if (level == null || conn == null || !Level.OVERWORLD.equals(level.dimension())) {
             return GenerationOutcome.failed();
         }
-        try {
+        try (var scope = ConfigService.useRouteSettings(modCfg)) {
             if (ConnectionDeletionService.shouldAbort(level, conn)) return GenerationOutcome.failed();
 
             var reg = level.registryAccess()
@@ -291,7 +292,6 @@ public final class RoadTaskExecutor {
             PathFeatureConfig cfg = (cf != null && cf.config() instanceof PathFeatureConfig rfc) ? rfc : new PathFeatureConfig();
 
             if (ConnectionDeletionService.shouldAbort(level, conn)) return GenerationOutcome.failed();
-            ModConfig modCfg = ConfigService.get();
             if (!modCfg.roadAppearance().roadsEnabled()) {
                 PlannedPathCache.discard(level, conn);
                 return GenerationOutcome.failed();

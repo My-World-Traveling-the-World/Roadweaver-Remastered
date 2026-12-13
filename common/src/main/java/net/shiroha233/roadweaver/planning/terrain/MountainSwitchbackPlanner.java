@@ -343,7 +343,7 @@ final class MountainSwitchbackPlanner {
                 dominant = entry.getKey();
             }
         }
-        var profile = ConfigService.get().terrainProfile();
+        var profile = ConfigService.routeSettings().terrainProfile();
         return switch (dominant) {
             case MOUNTAIN -> profile.mountainDetourMultiplier();
             case COAST -> profile.coastDetourMultiplier();
@@ -355,12 +355,12 @@ final class MountainSwitchbackPlanner {
     }
 
     private static double switchbackStrength() {
-        return Math.clamp(ConfigService.get().planning().switchbackStrength() / 100.0D, 0.0D, 1.0D);
+        return Math.clamp(ConfigService.routeSettings().planning().switchbackStrength() / 100.0D, 0.0D, 1.0D);
     }
 
     /** 盘山展开预算沿用三维高度配置，避免新增无效独立旋钮。 */
     private static int coarseStateLimit() {
-        return Math.clamp(ConfigService.get().planning().heightAwareStateLimit(), 50_000, 1_000_000);
+        return Math.clamp(ConfigService.routeSettings().planning().heightAwareStateLimit(), 50_000, 1_000_000);
     }
 
     private static double horizontalDistance(int x1, int z1, int x2, int z2) {

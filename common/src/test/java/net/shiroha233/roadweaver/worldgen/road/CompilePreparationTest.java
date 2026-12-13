@@ -82,7 +82,8 @@ class CompilePreparationTest {
     @Test void completePlansMatchFrozenCompilerForMixedSpansAndNegativeChunks() {
         int nonempty=0;
         for(int seed=0;seed<12;seed++) {
-            var roads=List.of(road(-38,-17,64,seed+1),road(-38,-15,64,seed+20),road(-34,-17,75,seed+40));
+            // 分离各路的无主借道段。几条路同时收回同一段的旧行为由独立回归纠正。
+            var roads=List.of(road(-38,-17,64,seed+1),road(-38,-23,64,seed+20),road(-34,-17,75,seed+40));
             for(int x=-3;x<=3;x++)for(boolean include:new boolean[]{false,true}) {
                 var chunk=new ChunkPos(x,-2);var a=FrozenRoadChunkPlanCompiler.compile(chunk,roads,include,7,91);
                 var b=RoadChunkPlanCompiler.compile(chunk,roads,include,7,91);same(a,b);if(!b.isEmpty())nonempty++;
@@ -110,13 +111,44 @@ class CompilePreparationTest {
     @Test void physicalOwnershipMatchesFrozenForNewNormalizedRoadsOrphanReuseAndDirections() {
         int reused=0;
         for(int trial=0;trial<30;trial++) {
-            var roads=new ArrayList<RoadData>();for(int i=0;i<5;i++)roads.add(road(-40+i,trial%3+i%2,64+i%2,100+i));
+            var roads = new ArrayList<RoadData>();
+            roads.add(road(-40, -20, 64, 100));
+            for (int i = 1; i < 5; i++) {
+                var base = road(-40 + trial, trial % 3 + i % 2, 64 + i % 2, 100 + i);
+                // 旧版会把桥涵两侧隔空连接的站点并入普通借道。这里只对拍连续普通路面。
+                roads.add(new RoadData(3, 0, List.of(), List.of(), base.roadSegmentList(), List.of(),
+                        base.targetY(), base.ownerA2dKey(), base.ownerB2dKey()));
+            }
             if(trial%2==0)Collections.reverse(roads);
             var expected=FrozenRoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(roads);
             var actual=RoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(roads);assertEquals(expected,actual);
             for(var road:actual)for(var span:road.spans())if(span.type()==SpanType.NETWORK_REUSE)reused++;
         }
         assertTrue(reused>0);
+    }
+    @Test void mixedSpansKeepARealBuilderAtEverySharedStation() {
+        for (int trial = 0; trial < 3; trial++) {
+            var roads = new ArrayList<RoadData>();
+            for (int i = 0; i < 5; i++) roads.add(road(-40 + i, trial + i % 2, 64 + i % 2, 100 + i));
+            var actual = RoadPhysicalReuseNormalizer.normalizePhysicalOverlaps(roads);
+            var paved = new HashSet<Long>();
+            var borrowed = new ArrayList<RoadSegmentPlacement>();
+            for (var road : actual) {
+                var masks = net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks.of(road, 0);
+                for (int i = 0; i < masks.size(); i++) {
+                    if (masks.protectedGapAt(i)) continue;
+                    var station = road.roadSegmentList().get(i);
+                    if (masks.networkReuseAt(i)) borrowed.add(station);
+                    else for (var point : station.positions()) paved.add(CoordKeys.blockXz(point));
+                }
+            }
+            assertFalse(borrowed.isEmpty());
+            // 相邻两条路的公共列位于较大 Z 一侧，允许中心旁的一格提供接点。
+            for (var station : borrowed) {
+                assertTrue(station.positions().stream().anyMatch(p -> paved.contains(CoordKeys.blockXz(p))),
+                        "借道没有铺面站 " + station.middlePos());
+            }
+        }
     }
     @Test void preparationUsesIdentityAndKeepsReuseModesSeparate() {
         var road=road(0,0,64,1);var prep=new RoadPhysicalReuseNormalizer.Preparation();

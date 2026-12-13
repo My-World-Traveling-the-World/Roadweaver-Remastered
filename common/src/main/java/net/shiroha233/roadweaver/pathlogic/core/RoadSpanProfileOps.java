@@ -260,7 +260,7 @@ public final class RoadSpanProfileOps {
     }
 
     static int shortCrossingMaxWidth() {
-        return ConfigService.get().planning().shortCrossingMaxWidthBlocks();
+        return ConfigService.routeSettings().planning().shortCrossingMaxWidthBlocks();
     }
 
     /** 为短涉水段整理连续净空与岸边接坡。 */

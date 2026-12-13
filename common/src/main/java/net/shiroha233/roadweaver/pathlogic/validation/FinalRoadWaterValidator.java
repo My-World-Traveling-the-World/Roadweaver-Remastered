@@ -71,7 +71,7 @@ public final class FinalRoadWaterValidator {
         }
         var positions = roadColumns(road);
         AccurateHeightSampler accurate = cache.getAccurateSampler(level);
-        var config = ConfigService.get().snapshot();
+        var config = ConfigService.captureRouteSettings();
         var fluids = captureFluids(level, road, positions.values(), true);
         var boreFluid = TunnelStationRoles.findLoadedBoreFluid(road, fluids, hit -> true);
         if (boreFluid != null) {
@@ -134,7 +134,7 @@ public final class FinalRoadWaterValidator {
 
     /** 缺口回退只需扫一次已加载流体，所有标记完成后再做常规整路水域终验。 */
     public static List<Collision> loadedHazardCollisions(ServerLevel level, RoadData road, TerrainSamplingCache cache) {
-        var config = ConfigService.get();
+        var config = ConfigService.routeSettings();
         int clearRoad = config.roadClearHeight(), clearTunnel = config.tunnelClearHeight();
         var fluids = captureFluids(level, road, roadColumns(road).values(), false);
         if (fluids.isEmpty()) return List.of();
@@ -173,7 +173,7 @@ public final class FinalRoadWaterValidator {
 
     private static LoadedRoadFluids captureFluids(ServerLevel level, RoadData road, Iterable<BlockPos> positions,
                                                  boolean surfaceWater) {
-        var config = ConfigService.get();
+        var config = ConfigService.routeSettings();
         int clearRoad = config.roadClearHeight(), clearTunnel = config.tunnelClearHeight();
         boolean tunnels = road.spans().stream().anyMatch(span -> span.type() == SpanType.TUNNEL);
         int clearance = tunnels ? Math.max(clearTunnel, RoadTunnelBuilder.MAX_PORTAL_CLEAR_HEIGHT) : clearRoad;
@@ -259,7 +259,7 @@ public final class FinalRoadWaterValidator {
     }
 
     static ValidationResult validate(RoadData road, int tunnelClearHeight, ColumnSource columns) {
-        return validate(road, tunnelClearHeight, ConfigService.get().bridgeDeckClearance(), columns);
+        return validate(road, tunnelClearHeight, ConfigService.routeSettings().bridgeDeckClearance(), columns);
     }
 
     static ValidationResult validate(RoadData road, int tunnelClearHeight, int bridgeClearance, ColumnSource columns) {

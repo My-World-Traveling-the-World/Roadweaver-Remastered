@@ -38,10 +38,10 @@ public final class LoadedFluidRoadRepair {
     static RoadData tryRepair(ServerLevel level, StructureConnection connection, RoadData road,
             TerrainSamplingCache cache, StreamsReflowingCompat.SamplingSession streams,
             FinalRoadWaterValidator.ValidationResult failure) {
-        var structureEnabled = ConfigService.get().structureAvoidanceEnabled();
+        var structureEnabled = ConfigService.routeSettings().structureAvoidanceEnabled();
         FinalRoadWaterValidator.WaterValidation validate = candidate ->
                 FinalRoadWaterValidator.validate(level, candidate, cache, streams);
-        var detour = tryRepair(road, failure, ConfigService.get().bridgeRampSegments(), validate,
+        var detour = tryRepair(road, failure, ConfigService.routeSettings().bridgeRampSegments(), validate,
                 (base, candidate) -> PathFinalizeOps.fitDetourProfile(base, candidate, level, cache), candidate -> {
             // 流体和挖填已通过，才刷新结构快照做最后验收。
             if (!structureEnabled) return true;

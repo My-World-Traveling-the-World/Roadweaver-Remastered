@@ -10,15 +10,18 @@
 2. 旧路接驳使用定稿站高，优先接到岸上。已修复平地短折返和单站水域遗漏。预设刷新只补缺失文件，结构查询结果不确定时允许重试。
 3. 从 `dbdf2e35` 继续，已处理双路发布后取消、分层判定、单路接旧路和跨度裁切。去掉两处额外施工超过 17 格的硬拒绝，近端接入检查实际铺面和站高。退距与定稿统一至少五站，受阻时可收窄村道外肩。宽路铺面去重后仍检查局部新增反坡。
 4. 从 `f42da0e7` 继续，手绘桥隧覆盖旧涵洞时按区间裁切，端点漂移按最近层定位。局部拼接优先取窗口两端，明确长坡冲突仍未解决时，开局在原半径内按逐格网格再试一次。远端窄口复用已采地形加密平面网格。
-5. 下一步核对旧路远端、共桥和借道，扩充独立地形样本，标定软障碍势半径并核对配置读取时点。
+5. 从 `171a23e6` 继续。区块借道要求同层且有实际公共铺面列，多路同时失去借道主人时由首条收回。共桥按实际施工完成站点跳过重复甲板。软障碍衰减按 3 个方块换算。粗搜、生成和重建各自固定配置，并行修坡继承调用方快照。
+6. 优先追查堡垒村西路第 231、465 站阻挡和新增高山样本起点锁高冲突。随后核对出生点与原边恢复、粗稿缓存重提及施工配置读取时点。
 
 ## 验证与产物
 
-本批 `build/verification-join2-suite.log` 记录 JDK 21、Gradle 8.8 离线回归 3057 项通过，跳过、中止、失败均为 0。Fabric 测试 8 项通过，GameTest 源码编译通过。旧仓契约 25 份 API、82 份资源通过。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8020490 字节，SHA-256 为 `5EEF8EEA10749C2DEA642FA5869DC0A92B643B5AE43AC588197B8B0AFB485CBD`。
+本批 `build/verification-join3-final.log` 记录 JDK 21、Gradle 8.8 离线回归 3068 项通过，跳过、中止、失败均为 0。Fabric 测试 8 项通过，GameTest 仅编译。旧仓契约 25 份 API、82 份资源通过。开发包 `fabric/build/libs/roadweaver-fabric-2.3.1-1.21.1-plaincraft-direct-core.0.9.321.jar` 为 8020706 字节，SHA-256 为 `CD8BEF00847889AB9918DEC9AB78883898F7CDD86178696521174D1002A80279`。
 
-`build/verification-join2-check.log`、`build/verification-join2-fill.log` 和 `build/verification-join2-village.log` 记录[存档对照](docs/J8-存档地形同输入对照-20261211.md)。五条路线三档宽度默认预算全部定稿。堡垒村三条旧路的村口均可沿已生成地表走到同一土径。写块与整路实机通行归 R7。
+`build/verification-join3-check-final.log`、`build/verification-join3-fill-final.log`、`build/verification-join3-village-final.log` 记录[存档对照](docs/J8-存档地形同输入对照-20261211.md)。五条路线三档宽度默认预算全部定稿，堡垒村三路村口和两条远端可达。独立检查 `verification-join3-strict.log` 和 `verification-join3-extra-final.log` 均退出 1，分别保留西路远端和高山接坡失败。实机写块与通行归 R7。
 
 ### 上一批构建与历史对照
+
+- `171a23e6` 对应 `build/verification-join2-suite.log`，离线回归 3057 项通过，8020490 字节，SHA-256 为 `5EEF8EEA10749C2DEA642FA5869DC0A92B643B5AE43AC588197B8B0AFB485CBD`。
 
 - 上批 `f42da0e7` 离线回归 3050 项通过，已重新打包并推送。`build/verification-f42-repack.log` 记录构建，8017107 字节，SHA-256 为 `5BDCA742F7445E37D749420D683877BCAF5CF0B9F956E6A0284B64E3BE0A830D`。同版本文件名现由本批构建使用。
 

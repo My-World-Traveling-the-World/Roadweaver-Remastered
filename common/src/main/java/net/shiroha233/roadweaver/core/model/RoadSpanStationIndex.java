@@ -85,12 +85,17 @@ public final class RoadSpanStationIndex {
     }
 
     public Integer find(BlockPos endpoint) {
-        return find(endpoint, true);
+        return find(endpoint, true, preferLast);
+    }
+
+    /** 施工复用同一张索引，旧档高度无法区分时，跨度种类沿用首站。 */
+    public Integer findFirstOnTie(BlockPos endpoint) {
+        return find(endpoint, true, false);
     }
 
     /** 原本只认完整三维端点的掩码不因统一索引而新增同列回退权限。 */
     public Integer findExact(BlockPos endpoint) {
-        return find(endpoint, false);
+        return find(endpoint, false, preferLast);
     }
 
     public boolean isAmbiguous(BlockPos endpoint) {
@@ -99,7 +104,7 @@ public final class RoadSpanStationIndex {
         return references != null && (exact == null || exact < 0);
     }
 
-    private Integer find(BlockPos endpoint, boolean columnFallback) {
+    private Integer find(BlockPos endpoint, boolean columnFallback, boolean lastOnTie) {
         if (endpoint == null) return null;
         var fallback = byColumn.get(CoordKeys.blockXz(endpoint));
         if (fallback == null) return null;
@@ -116,7 +121,7 @@ public final class RoadSpanStationIndex {
         long nearest = heightDistance(fallback.position(), endpoint);
         for (var station = fallback.previous(); station != null; station = station.previous()) {
             long delta = heightDistance(station.position(), endpoint);
-            if (delta < nearest || (delta == nearest && !preferLast)) {
+            if (delta < nearest || (delta == nearest && !lastOnTie)) {
                 fallback = station;
                 nearest = delta;
             }

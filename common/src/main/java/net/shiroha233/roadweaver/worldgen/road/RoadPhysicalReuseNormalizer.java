@@ -1,6 +1,5 @@
 /* 文件职责：把互相覆盖的道路归一化成「物理归属唯一」——重复段只留一条路的方块。 */
 package net.shiroha233.roadweaver.worldgen.road;
-import net.shiroha233.roadweaver.core.model.CoordKeys;
 
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -20,29 +19,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 物理归属归一化：同一段世界方块只能属于一条路。
- *
- * <h2>为什么需要</h2>
- * <p>两条路可能规划出重叠的走廊。如果两边都往同一批方块写字，后写的赢，
- * 结果是路面材质在中途突然换掉、桥梁与路面互相覆盖、剖面高度来回跳。
- * 本类在<b>编译世界生成计划之前</b>把这些重叠归零：确定谁保留、谁让出，
- * 并把让出方的 span 改成 {@code SpanType.NETWORK_REUSE}（表示「这里走别人的路」）。</p>
- *
- * <h2>拆分来源</h2>
- * <p>原先是 {@code RoadChunkPlanCompiler} 里的一部分。那个文件一度 1048 行，
- * 超过本仓「一个文件不得超过千行」的硬约束；而且「归一化重叠」与
- * 「编译区块计划」是两件独立的事，混在一起时改一边要读另一边。
- * 按功能拆开后，本类只关心道路与道路之间的关系，完全不知道区块的存在。</p>
- *
- * <h2>关键不变量</h2>
- * <ul>
- *   <li>让出方必须有 {@code verifySurrenderedReuse} 校验 —— 参考
- *       {@code NETWORK_REUSE} 有 fail-safe，而 {@code PROTECTED_GAP} 没有，
- *       历史上那是多根因汇点（见 2026-11-07 七路分析）。</li>
- *   <li>只让出<b>方向兼容</b>（{@code physicalDirectionCompatible}）且
- *       <b>跨度类型兼容</b>（{@code physicalSpanKindCompatible}）的段，
- *       否则桥与隧道互相覆盖会出结构错位。</li>
- * </ul>
+ * 按稳定指纹分配连续重叠路段的施工权。普通路及同层隧道逐站核对方向、高度和公共铺面列。
+ * 桥身由共桥施工按实际完成的甲板处理。这里只改区块编译输入，保留存档中的原始跨度。
  *
  * @see RoadChunkPlanCompiler
  */
@@ -52,14 +30,8 @@ final class RoadPhysicalReuseNormalizer {
 
     private RoadPhysicalReuseNormalizer() {}
 
-    // ── 物理复用的判据常量（原在 RoadChunkPlanCompiler，移到这里与使用点同文件）──
-
     /** 一段连续复用至少要多少站才算「真的重叠」，小于此值视为偶然擦碰。 */
     private static final int PHYSICAL_REUSE_MIN_RUN = 4;
-    /** 两条路在对应站上的中心最大水平距离；超过就不是同一条走廊。 */
-    private static final int PHYSICAL_REUSE_MAX_CENTER_DISTANCE = 5;
-    /** 走廊级重叠（而非逐站匹配）的最小连续站数。 */
-    private static final int PHYSICAL_REUSE_CORRIDOR_MIN_RUN = 8;
     /** 让出方与保留方的目标高度最大差；超过说明是上下层不同的路，不能互相覆盖。 */
     private static final int PHYSICAL_REUSE_MAX_HEIGHT_DELTA = 1;
     /** 保留原匹配上界；桶宽取同样大小，每站只需查至多 3×3 个桶。 */
@@ -69,36 +41,34 @@ final class RoadPhysicalReuseNormalizer {
     private static final int PHYSICAL_REUSE_MAX_PRIMARY_INDEX_STEP = 8;
 
     static List<RoadData> normalizePhysicalOverlaps(List<RoadData> roads) {
-        // 单条路也要走一遍 —— 原先 size() < 2 直接返回，会让「这条
-        // 路让出的那一段，编译集合里根本没有主人」这种最坏情况被跳过（孤儿让出
-        // 恰恰常出现在主人已被删除、只剩它自己触到该区块的时候）。
+        // 主路删除后可能只剩一条支路，仍要收回失去铺面支持的借道段。
         if (roads == null || roads.isEmpty()) return List.of();
         // 道路替换会改变查询顺序，实体施工所有者使用规范指纹，确保各区块选择一致。
 
         List<RoadData> ordered = new ArrayList<>(roads);
         ordered.sort(Comparator.comparingLong(RoadFingerprint::compute));
-        List<RoadData> normalized = new ArrayList<>(roads.size());
         Preparation preparation = new Preparation();
-        for (RoadData secondary : ordered) {
+        for (int index = 0; index < ordered.size(); index++) {
+            RoadData secondary = ordered.get(index);
             if (secondary == null || secondary.roadSegmentList() == null
                     || secondary.roadSegmentList().size() < PHYSICAL_REUSE_MIN_RUN) {
-                normalized.add(secondary);
                 continue;
             }
             boolean[] reused = new boolean[secondary.roadSegmentList().size()];
             // 密集/小批次直接枚举，避免为原本几乎全中的集合建候选和检查未来道路号。
             if (preparation.direct(ordered)) {
-                for (RoadData primary : normalized) markPhysicalReuse(primary, secondary, reused, false, preparation);
+                for (int i = 0; i < index; i++) markPhysicalReuse(ordered.get(i), secondary, reused, false, preparation);
             } else {
                 for (int candidate : preparation.candidates(ordered, secondary)) {
-                    if (candidate >= normalized.size()) break;
-                    markPhysicalReuse(normalized.get(candidate), secondary, reused, false, preparation);
+                    if (candidate >= index) break;
+                    markPhysicalReuse(ordered.get(candidate), secondary, reused, false, preparation);
                 }
             }
             RoadData body = hasTrue(reused) ? withPhysicalReuseSpans(secondary, reused) : secondary;
-            normalized.add(verifySurrenderedReuse(body, secondary, ordered, reused, preparation));
+            // 前路收回的无主段已有人铺。后路复核旧借道时必须看到这份结果，避免重复收回。
+            ordered.set(index, verifySurrenderedReuse(body, secondary, ordered, reused, preparation));
         }
-        return List.copyOf(normalized);
+        return List.copyOf(ordered);
     }
 
     /** 让出共用段的总量仅作节流诊断，实际归属仍由逐站掩码决定。 */
@@ -106,39 +76,7 @@ final class RoadPhysicalReuseNormalizer {
             new java.util.concurrent.atomic.AtomicLong();
     static volatile long lastReclaimLogNanos;
 
-    /**
-     * **让出必须有人接** —— 不可兑现的 NETWORK_REUSE 由本路自己铺。
-     *
-     * <h2>缺陷</h2>
-     * NETWORK_REUSE 是规划期写在**后一条路**上的元数据，含义是「这段由主路铺」，
-     * 但它匹配的是主路的**规划期中心线快照**
-     * （{@code PlannedPathCache.plannedReuseSpans}），而主路随后可能：
-     * <ul>
-     *   <li>在 abort / roadside 失败时被 {@code RoadShardStorage.deleteRoad} 删掉
-     *       （{@code Road.java} 的清理路径），此后没有任何代码回头检查依赖它的路；</li>
-     *   <li>在四次几何处理与 {@code trimPathNearStructure} 之后被裁短，末端比
-     *       让出的那一段短几十格。</li>
-     * </ul>
-     * 两种情况下这段路**两头都不铺**：本路见到自己的 NETWORK_REUSE 站点就
-     * {@code continue}（{@code PathFeature} 的所有权契约），主路却压根没覆盖到。
-     * 玩家看到的就是「地图上有蓝线、世界里断一截」。
-     *
-     * <h2>修法（fail-safe：多铺一段，好过留个洞）</h2>
-     * 一次编译里，对每个让出站点问一句：**本次编译集合里真有别的路铺到这儿吗？**
-     * 有 ⇒ 保持让出（原有的单次铺设契约不变）；没有 ⇒ 撤销让出，本路自己铺。
-     * 判据复用完全相同的匹配几何（Chebyshev 距离、高差、方向、区间长度），
-     * 只是允许让出站点参与匹配 —— 原来的匹配恰恰把它们排除在外，于是**在最需要
-     * 验证的地方是瞎的**。
-     *
-     * <p>代价：当主人路不在本次编译集合里（区块级查询）时可能重复铺一次同一段
-     * 路面；两个方向都比「整段缺失」轻。确定性与世界兼容性不受影响：只改内存里
-     * 的编译结果，落盘的 spans/placements 与指纹都不动。</p>
-     */
-    static RoadData verifySurrenderedReuse(RoadData body, RoadData original,
-                                                   List<RoadData> all, boolean[] reused) {
-        return verifySurrenderedReuse(body, original, all, reused, new Preparation());
-    }
-
+    /** 主路可能在规划后被裁短。原借道站只有在本次编译集合中仍有人铺设时才可跳过。 */
     private static RoadData verifySurrenderedReuse(RoadData body, RoadData original,
             List<RoadData> all, boolean[] reused, Preparation preparation) {
         if (original.spans() == null || original.spans().isEmpty()) return body;
@@ -214,20 +152,7 @@ final class RoadPhysicalReuseNormalizer {
         markPhysicalReuse(primary, secondary, reused, false);
     }
 
-    /**
-     * 同一个匹配过程，两种用途。
-     *
-     * <p>{@code matchReuseStations == false}（原有语义）：次路的 NETWORK_REUSE 站点
-     * 视作「已让出」，不参与匹配 —— 它已经不属于自己，不能被别的路再认领一次。</p>
-     *
-     * <p>{@code matchReuseStations == true}（新增）：**反过来问「这段让出去的
-     * 路，真的有人铺吗」**。让出是规划期写下的元数据（
-     * {@code PlannedPathCache.plannedReuseSpans} 匹配的是主路的**规划期中心线快照**），
-     * 而主路可能随后被删（{@code Road.java} 的 abort 路径会
-     * {@code RoadShardStorage.deleteRoad}）或在四次几何处理里被裁短。那样这段路
-     * **两头都不铺**：次路在这里跳过（{@code PathFeature} 见 NETWORK_REUSE 即
-     * continue），主路却根本没有覆盖到 —— 地图上有蓝线，世界里是空的。</p>
-     */
+    /** 新增借道跳过原有标记，复核旧借道时则允许这些站参与匹配。 */
     static void markPhysicalReuse(RoadData primary, RoadData secondary, boolean[] reused,
                                           boolean matchReuseStations) {
         markPhysicalReuse(primary, secondary, reused, matchReuseStations, new Preparation());
@@ -237,10 +162,6 @@ final class RoadPhysicalReuseNormalizer {
             boolean matchReuseStations, Preparation preparation) {
         if (primary == null || secondary == null || reused == null
                 || primary.roadSegmentList() == null || primary.roadSegmentList().size() < 2) return;
-        // 主路的共用跨度仍可提供前路实际拥有的走廊，作为稳定所有者。
-
-        // 次路已让出的共用跨度不再重复认领给后路。
-
         var owners = preparation.owner(primary);
         if (owners.buckets.isEmpty()) return;
         SecondaryPrepared prepared = preparation.secondary(secondary, !matchReuseStations);
@@ -248,37 +169,29 @@ final class RoadPhysicalReuseNormalizer {
         List<RoadSegmentPlacement> sec = secondary.roadSegmentList();
         SpanKind[] secondaryKinds = prepared.kinds();
         int[] matches = new int[sec.size()];
-        boolean[] corridorMatches = new boolean[sec.size()];
         Arrays.fill(matches, -1);
         for (int i = 0; i < sec.size(); i++) {
             if (secondaryBlocked[i]) continue;
             RoadSegmentPlacement candidate = sec.get(i);
             if (candidate == null || candidate.middlePos() == null) continue;
-            ReuseMatch match = closestReuseOwner(owners, secondary, prepared.geometry(), i, secondaryKinds[i], candidate);
-            matches[i] = match.index;
-            corridorMatches[i] = match.corridor;
+            matches[i] = closestReuseOwner(owners, secondary, prepared.geometry(), i, secondaryKinds[i], candidate);
         }
 
         int runStart = -1;
         int previousPrimary = -1;
-        boolean corridorRun = false;
         for (int i = 0; i <= matches.length; i++) {
             int current = i < matches.length ? matches[i] : -1;
             boolean contiguous = current >= 0 && (runStart < 0
                     || Math.abs(current - previousPrimary) <= PHYSICAL_REUSE_MAX_PRIMARY_INDEX_STEP);
             if (contiguous) {
                 if (runStart < 0) runStart = i;
-                corridorRun |= corridorMatches[i];
                 previousPrimary = current;
                 continue;
             }
-            int requiredRun = corridorRun
-                    ? PHYSICAL_REUSE_CORRIDOR_MIN_RUN : PHYSICAL_REUSE_MIN_RUN;
-            if (runStart >= 0 && i - runStart >= requiredRun) {
+            if (runStart >= 0 && i - runStart >= PHYSICAL_REUSE_MIN_RUN) {
                 for (int index = runStart; index < i; index++) reused[index] = true;
             }
             runStart = current >= 0 ? i : -1;
-            corridorRun = current >= 0 && corridorMatches[i];
             previousPrimary = current;
         }
     }
@@ -338,7 +251,7 @@ final class RoadPhysicalReuseNormalizer {
         return new OwnerStationIndex(road, stations, spanKinds(road, true, index), buckets, geometry);
     }
 
-    private static ReuseMatch closestReuseOwner(OwnerStationIndex primary, RoadData secondary, RoadReuseGeometry geometry,
+    private static int closestReuseOwner(OwnerStationIndex primary, RoadData secondary, RoadReuseGeometry geometry,
                                                 int i, SpanKind secondaryKind,
                                                 RoadSegmentPlacement candidate) {
         BlockPos center = candidate.middlePos();
@@ -351,7 +264,6 @@ final class RoadPhysicalReuseNormalizer {
         int maxZ = (int) (((long) z + MAX_OWNER_DISTANCE) >> OWNER_CELL_SHIFT);
         int best = -1;
         long bestDistance = MAX_OWNER_DISTANCE + 1;
-        boolean bestCorridor = false;
         int targetY = RoadChunkPlanCompiler.targetAt(secondary.targetY(), i, center.getY());
         for (int bz = minZ; bz <= maxZ; bz++) {
             for (int bx = minX; bx <= maxX; bx++) {
@@ -373,18 +285,14 @@ final class RoadPhysicalReuseNormalizer {
                             ownerCenter.getY())) > PHYSICAL_REUSE_MAX_HEIGHT_DELTA
                             || !physicalSpanKindCompatible(primaryKind, secondaryKind)
                             || !geometry.directionCompatible(i, primary.geometry, j)) continue;
-                    boolean sameTunnel = primaryKind == SpanKind.TUNNEL && secondaryKind == SpanKind.TUNNEL;
-                    boolean exactFootprint = primary.geometry.intersects(j, candidate);
-                    // 高差已统一过滤；隧道还须实际足迹相交，地面近路保留原走廊中心距离规则。
-                    if (sameTunnel ? !exactFootprint
-                            : (!exactFootprint && distance > PHYSICAL_REUSE_MAX_CENTER_DISTANCE)) continue;
+                    // 借道会跳过整站施工。近距离平行的路也可能隔着空地，必须有共同铺面列。
+                    if (!primary.geometry.intersects(j, candidate)) continue;
                     best = j;
                     bestDistance = distance;
-                    bestCorridor = !sameTunnel && !exactFootprint;
                 }
             }
         }
-        return best < 0 ? ReuseMatch.NONE : new ReuseMatch(best, bestCorridor);
+        return best;
     }
 
     private static long ownerCellKey(int x, int z) {
@@ -394,10 +302,6 @@ final class RoadPhysicalReuseNormalizer {
     private record OwnerStationIndex(RoadData road, List<RoadSegmentPlacement> stations,
                                      SpanKind[] kinds, Long2ObjectOpenHashMap<IntArrayList> buckets,
                                      RoadReuseGeometry geometry) {
-    }
-
-    private record ReuseMatch(int index, boolean corridor) {
-        private static final ReuseMatch NONE = new ReuseMatch(-1, false);
     }
 
     static boolean[] physicalReuseBlocked(RoadData road, boolean blockNetworkReuse) {
@@ -514,10 +418,6 @@ final class RoadPhysicalReuseNormalizer {
 
     static boolean footprintsIntersect(RoadSegmentPlacement first, RoadSegmentPlacement second) {
         return RoadReuseGeometry.intersects(first, second);
-    }
-
-    static long xzKey(BlockPos pos) {
-        return CoordKeys.blockXz(pos);
     }
 
 }

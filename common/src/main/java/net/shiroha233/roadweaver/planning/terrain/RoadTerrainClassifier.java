@@ -30,7 +30,7 @@ final class RoadTerrainClassifier {
                                                         StreamsReflowingCompat.SamplingSession streams) {
         Map<RoadTerrainType, Integer> counts = new EnumMap<>(RoadTerrainType.class);
         if (path == null || terrain == null) return counts;
-        int overburden = Math.max(2, ConfigService.get().planning().mountainOverburdenBlocks());
+        int overburden = Math.max(2, ConfigService.routeSettings().planning().mountainOverburdenBlocks());
         Map<Long, Boolean> channelCache = new HashMap<>();
         for (BlockPos point : path) {
             if (point == null || !terrain.contains(point.getX(), point.getZ())) continue;

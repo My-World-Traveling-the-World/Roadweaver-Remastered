@@ -92,6 +92,16 @@ class NetworkJunctionDependenciesTest {
     }
 
     @Test
+    void aProtectedGapCannotBeTheOnlyContactInsideAnAnchor() {
+        var donor = road(0, 1, 2, false);
+        var base = anchoredBranch(donor, true);
+        var spans = new ArrayList<>(base.spans());
+        spans.add(new RoadSpan(new BlockPos(1, 64, 8), new BlockPos(2, 64, 0), SpanType.PROTECTED_GAP));
+        var branch = new RoadData(3, 0, List.of(), List.of(), base.roadSegmentList(), spans, base.targetY(), 3, 4);
+        assertFalse(NetworkJunctionDependencies.supports(donor, branch));
+    }
+
+    @Test
     void anchorApproachesMayExtendOutsideTheActuallyBorrowedMiddle() {
         var donor = road(0, 1, 2, false);
         var branch = anchoredBranch(donor, true);

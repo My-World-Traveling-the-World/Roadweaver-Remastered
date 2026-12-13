@@ -77,21 +77,7 @@ public final class NetworkJunctionDependencies {
             if (!junction && !reused) continue;
             if (donor == null) return false;
             if (surface == null) surface = surface(donor);
-            var station = branch.roadSegmentList().get(i);
-            int height = i < branch.targetY().size() ? branch.targetY().get(i) : station.middlePos().getY();
-            int minimum = height - 1, maximum = height + 1;
-            if (reused) {
-                // 借道站不落块，接缝实际台阶由主路高程与相邻自建站决定。
-                for (int neighbor : new int[]{i - 1, i + 1}) {
-                    if (neighbor < 0 || neighbor >= mask.size() || mask.networkReuseAt(neighbor)
-                            || mask.protectedGapAt(neighbor)) continue;
-                    int adjacent = stationHeight(branch, neighbor);
-                    minimum = Math.max(minimum, adjacent - 1);
-                    maximum = Math.min(maximum, adjacent + 1);
-                }
-            }
-            boolean matched = matches(surface, station.middlePos(), minimum, maximum);
-            for (BlockPos point : station.positions()) matched |= matches(surface, point, minimum, maximum);
+            boolean matched = !mask.protectedGapAt(i) && matches(surface, branch, mask, i);
             // 次路在共用中段跳过施工，每站都须有主路路面。接坡锚点窗口保留一次实际接触即可。
             if (reused && !matched) return false;
             if (junction) {
@@ -148,6 +134,7 @@ public final class NetworkJunctionDependencies {
         var station = branch.roadSegmentList().get(index);
         int height = stationHeight(branch, index), minimum = height - 1, maximum = height + 1;
         if (mask.networkReuseAt(index)) {
+            // 借道站不落块，接缝台阶取决于主路高程与相邻自建站。
             for (int neighbor : new int[]{index - 1, index + 1}) {
                 if (neighbor < 0 || neighbor >= mask.size() || mask.networkReuseAt(neighbor)
                         || mask.protectedGapAt(neighbor)) continue;

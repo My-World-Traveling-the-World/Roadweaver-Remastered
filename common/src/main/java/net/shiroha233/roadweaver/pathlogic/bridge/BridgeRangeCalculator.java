@@ -46,7 +46,7 @@ public final class BridgeRangeCalculator {
     }
 
     public static RangeResult compute(List<BlockPos> middlePositions, List<RoadSpan> spans) {
-        ModConfig cfg = ConfigService.get();
+        ModConfig cfg = ConfigService.routeSettings();
         return compute(middlePositions, spans, cfg);
     }
 

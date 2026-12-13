@@ -48,7 +48,7 @@ final class LandTunnelSpanExtractor {
 
         var centers = segments.stream().map(RoadSegmentPlacement::middlePos).toList();
         boolean[] crossing = PathSpanExtractor.crossingMask(result, centers);
-        var profileMode = ConfigService.get().planning().terrainProfileMode();
+        var profileMode = ConfigService.routeSettings().planning().terrainProfileMode();
         var footprint = new TunnelFootprintSampler(segments, centers, targetY, footprintSamples, accurate,
                 SurfaceGradeLimits.capture(profileMode));
         // 以独立地形包络识别山体，避免路面抬高后反过来缩小山体突起度。
@@ -58,7 +58,7 @@ final class LandTunnelSpanExtractor {
                 TunnelEnvelopeCriterion.ENVELOPE_QUANTILE);
         boolean[] sealed = selectEnvelopeCores(footprint, crossing, terrainHeight, prominence,
                 profileMode.prefersExistingSurface());
-        if (ConfigService.get().roadAppearance().landTunnelEnabled()) {
+        if (ConfigService.routeSettings().roadAppearance().landTunnelEnabled()) {
             appendEnvelopeTunnels(result, footprint, crossing, sealed, terrainHeight, prominence);
             // 实服低位洞身必须使用全幅采样，离线夹具才可直接提供中心列地形。
             if (accurate != null || offlineFixture) footprint.appendLowProfileTunnels(result, crossing);
@@ -254,7 +254,7 @@ final class LandTunnelSpanExtractor {
      */
     static TunnelEnvelopeCriterion.Costs tunnelCosts() {
         try {
-            var cfg = ConfigService.get().pathfindingCost();
+            var cfg = ConfigService.routeSettings().pathfindingCost();
             double step = Math.max(1, cfg.effectivePathGridStep());
             return new TunnelEnvelopeCriterion.Costs(
                     cfg.orthoStepCost() / step,

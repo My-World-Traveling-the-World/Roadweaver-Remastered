@@ -17,7 +17,7 @@ import java.util.List;
 public final class ProtectedGapEvaluator {
     public static String describePreparedProtection(ServerLevel level, StructureConnection connection,
                                                       List<RoadSegmentPlacement> segments) {
-        if (!ConfigService.get().structureAvoidanceEnabled()) return "disabled";
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return "disabled";
         if (segments.size() < 2) return "no-product";
         try {
             // 沿用生产快照和判据；观察缺样时单列状态，不把未知保护区报成零缺口。
@@ -32,7 +32,7 @@ public final class ProtectedGapEvaluator {
                                                   StructureConnection connection,
                                                   List<RoadSegmentPlacement> segments) {
         if (level == null || connection == null || segments == null || segments.isEmpty()) return false;
-        if (!ConfigService.get().structureAvoidanceEnabled()) return false;
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return false;
         PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         for (RoadSegmentPlacement segment : segments) {
             if (snapshot.blocksSegmentFootprint(segment)) return true;
@@ -92,7 +92,7 @@ public final class ProtectedGapEvaluator {
                                                   StructureConnection connection,
                                                   List<BlockPos> path) {
         if (level == null || connection == null || path == null || path.isEmpty()) return 0;
-        if (!ConfigService.get().planning().passThroughVillageClipping()) return -1;
+        if (!ConfigService.routeSettings().planning().passThroughVillageClipping()) return -1;
         PlanningSnapshot snapshot = StructureAvoidanceCache.PLANNING_SNAPSHOTS.get(StructureAvoidanceService.routeKey(level, connection));
         if (snapshot == null || snapshot == PlanningSnapshot.EMPTY
                 || snapshot.boxes() == null || snapshot.boxes().isEmpty()) return -1;
@@ -143,7 +143,7 @@ public final class ProtectedGapEvaluator {
     public static boolean intersectsPreparedPath(ServerLevel level,
             StructureConnection connection, List<BlockPos> path) {
         if (level == null || connection == null || path == null || path.isEmpty()) return false;
-        if (!ConfigService.get().structureAvoidanceEnabled()) return false;
+        if (!ConfigService.routeSettings().structureAvoidanceEnabled()) return false;
         PlanningSnapshot snapshot = StructureAvoidanceService.requirePlanningSnapshot(level, connection);
         BlockPos previous = null;
         for (BlockPos current : path) {

@@ -59,6 +59,8 @@ public final class BandPathfinder implements Pathfinder {
     /** 包围盒在起终点外侧额外留的余量（格）—— 给绕行留空间。 */
     private static final int MIN_BOUNDS_PADDING = 128;
     private static final int MAX_BOUNDS_PADDING = 1024;
+    /** 路幅净空已在采样时计入，额外的软避让沿用逐格网格的三格衰减距离。 */
+    private static final double OBSTACLE_FALLOFF_BLOCKS = 3.0;
 
     /** 边级采样的结果位：中间点踩到硬障碍（受 BuildingObstacleMode 门控）。 */
     private static final int EDGE_HARD = 1;
@@ -318,43 +320,43 @@ public final class BandPathfinder implements Pathfinder {
             int columns = grid.columns();
             int rows = grid.rows();
             int step = grid.step();
-            int minX = grid.minX();
-            int minZ = grid.minZ();
-            int[] heights = samples.heights();
+            if (step == 1) return; // 两列之间没有未采样的方块。
             boolean[] outOfTerrain = samples.outOfTerrain();
             for (int iz = 0; iz < rows; iz++) {
                 net.shiroha233.roadweaver.util.TaskFailures.throwIfInterrupted();
                 for (int ix = 0; ix < columns; ix++) {
                     int index = ix + iz * columns;
                     if (outOfTerrain[index]) continue;
-                    int x = minX + ix * step;
-                    int z = minZ + iz * step;
-                    int y = heights[index];
-                    // +x 边
+                    int x = grid.minX() + ix * step;
+                    int z = grid.minZ() + iz * step;
                     if (ix + 1 < columns && !outOfTerrain[index + 1]) {
-                        int nx = x + step;
-                        int nz = z;
-                        int ny = heights[index + 1];
-                        int hits = sampleEdge(x, y, z, nx, ny, nz, probe);
-                        if ((hits & (EDGE_HARD | EDGE_SOFT)) != 0) {
-                            penalized[index] = true;
-                            penalized[index + 1] = true;
-                        }
+                        markNearest(x, z, index, true, samples.heights(), penalized, probe);
                     }
-                    // +z 边
-                    if (iz + 1 < rows) {
-                        int nIndex = index + columns;
-                        if (!outOfTerrain[nIndex]) {
-                            int nx = x;
-                            int nz = z + step;
-                            int ny = heights[nIndex];
-                            int hits = sampleEdge(x, y, z, nx, ny, nz, probe);
-                            if ((hits & (EDGE_HARD | EDGE_SOFT)) != 0) {
-                                penalized[index] = true;
-                                penalized[nIndex] = true;
-                            }
-                        }
+                    if (iz + 1 < rows && !outOfTerrain[index + columns]) {
+                        markNearest(x, z, index, false, samples.heights(), penalized, probe);
                     }
+                }
+            }
+        }
+
+        /** 边内占用只映射到最近的格点。正中等距时两端都保留，避免产生方向偏好。 */
+        private void markNearest(int x, int z, int start, boolean alongX,
+                                 int[] heights, boolean[] penalized, EdgeProbe probe) {
+            int end = start + (alongX ? 1 : grid.columns());
+            int step = grid.step();
+            int divisions = Math.min(4, step);
+            for (int i = 1; i < divisions; i++) {
+                double t = (double) i / divisions;
+                int offset = (int) Math.round(step * t);
+                boolean nearStart = offset * 2 <= step && !penalized[start];
+                boolean nearEnd = offset * 2 >= step && !penalized[end];
+                if (!nearStart && !nearEnd) continue;
+                int px = alongX ? x + offset : x;
+                int pz = alongX ? z : z + offset;
+                int y = (int) Math.round(heights[start] + (heights[end] - heights[start]) * t);
+                if (probe.hard(px, y, pz) || probe.soft(px, y, pz)) {
+                    if (nearStart) penalized[start] = true;
+                    if (nearEnd) penalized[end] = true;
                 }
             }
         }
@@ -394,7 +396,7 @@ public final class BandPathfinder implements Pathfinder {
         StridedObstacleField(int minX, int minZ, int columns, int rows, int step,
                              boolean[] blocked, boolean[] penalized, boolean[] outOfTerrain) {
             this(minX, minZ, columns, rows, step, blocked, penalized, outOfTerrain,
-                    ObstaclePotential.fromMask(0, 0, columns, rows, penalized, 3.0));
+                    ObstaclePotential.fromMask(0, 0, columns, rows, penalized, OBSTACLE_FALLOFF_BLOCKS / step));
         }
 
         @Override

@@ -60,7 +60,7 @@ public final class PathMetricsOps {
     /** 结构预测保持有界等待，具体预算与圆窗共用同一派生值。 */
     public static long snapshotWaitTimeoutMs() {
         try {
-            return ConfigService.get().planning().structureSnapshotWaitTimeoutMs();
+            return ConfigService.routeSettings().planning().structureSnapshotWaitTimeoutMs();
         } catch (Throwable ignored) {
             return 90_000L;
         }
@@ -362,7 +362,7 @@ public final class PathMetricsOps {
     /** 平滑路径出现保护缺口时，是否先试未平滑版本并择优。 */
     public static boolean preferUnsmoothedOnProtectionGap() {
         try {
-            return ConfigService.get().planning().preferUnsmoothedOnProtectionGap();
+            return ConfigService.routeSettings().planning().preferUnsmoothedOnProtectionGap();
         } catch (Throwable ignored) {
             return true;
         }
@@ -379,7 +379,7 @@ public final class PathMetricsOps {
      */
     public static int configuredPlanMaxEdgeLenBlocks() {
         try {
-            return ConfigService.get().planning().planMaxEdgeLenBlocks();
+            return ConfigService.routeSettings().planning().planMaxEdgeLenBlocks();
         } catch (Throwable ignored) {
             return RoadConstants.DEFAULT_PLAN_MAX_EDGE_LEN_BLOCKS;
         }
@@ -679,7 +679,7 @@ public final class PathMetricsOps {
 
     private static String sampledTunnelEvidence(List<BlockPos> shell, Map<Long, AccurateHeightSample> samples,
             Map<Long, Integer> terrainHeights) {
-        int cover = Math.max(ConfigService.get().planning().mountainOverburdenBlocks(), RoadTunnelBuilder.minOverburden());
+        int cover = Math.max(ConfigService.routeSettings().planning().mountainOverburdenBlocks(), RoadTunnelBuilder.minOverburden());
         for (var column : shell) {
             long key = AccurateHeightSample.key(column.getX(), column.getZ());
             var sample = samples == null ? null : samples.get(key);

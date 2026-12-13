@@ -524,8 +524,8 @@ public final class RoadGradePlanner {
         boolean enabled = true;
         int step2 = 2;
         try {
-            enabled = ConfigService.get().slopeLimitEnabled();
-            step2 = ConfigService.get().maxSlopeStepPerTwoSegments();
+            enabled = ConfigService.routeSettings().slopeLimitEnabled();
+            step2 = ConfigService.routeSettings().maxSlopeStepPerTwoSegments();
         } catch (Throwable ignored) {
         }
         return planAccurateGradeProfile(targetY, splitMask, step2, enabled);

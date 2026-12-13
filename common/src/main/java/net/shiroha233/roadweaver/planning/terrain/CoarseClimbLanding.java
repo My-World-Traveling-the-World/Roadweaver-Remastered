@@ -34,7 +34,7 @@ record CoarseClimbLanding(PathTerrainField terrain, int sampled, boolean blocked
     static CoarseClimbLanding inWorld(ServerLevel level, TerrainSamplingCache cache, PathTerrainField terrain,
             BlockPos goal, int step, StreamsReflowingCompat.SamplingSession streams) {
         if (level == null || cache == null || step <= 1) return new CoarseClimbLanding(terrain, 0, false);
-        var config = ConfigService.get();
+        var config = ConfigService.routeSettings();
         var appearance = config.roadAppearance();
         var accurate = cache.getAccurateSampler(level);
         boolean byArc = !appearance.slopeLimitEnabled() || appearance.slopeByArcLength();

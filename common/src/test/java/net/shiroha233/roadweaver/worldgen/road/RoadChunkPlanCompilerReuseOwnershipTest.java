@@ -8,13 +8,17 @@ import net.shiroha233.roadweaver.core.model.RoadData;
 import net.shiroha233.roadweaver.core.model.RoadSegmentPlacement;
 import net.shiroha233.roadweaver.core.model.RoadSpan;
 import net.shiroha233.roadweaver.core.model.SpanType;
+import net.shiroha233.roadweaver.pathlogic.bridge.SharedBridgeConstruction;
+import net.shiroha233.roadweaver.pathlogic.construction.ConstructionSpanMasks;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -145,6 +149,66 @@ final class RoadChunkPlanCompilerReuseOwnershipTest {
         assertFalse(hasReuse(result), "a surrender no other road can honour must be reclaimed");
         assertFalse(covers(result, 4), "the marker must pave its own station again");
         assertFalse(covers(result, 12), "the marker must pave its own station again");
+    }
+
+    @Test
+    void parallelApproachesWithoutSharedPavementKeepBothRoads() {
+        var roads = List.of(bridgeRoad(1, 3, false), bridgeRoad(3, 7, true));
+        for (int chunk = 0; chunk < 2; chunk++) {
+            var plan = RoadChunkPlanCompiler.compile(new ChunkPos(chunk, 0), roads, true, 4, 1);
+            assertEquals(2, plan.slices().size());
+            for (var slice : plan.slices()) assertFalse(hasReuse(slice.road()), "两路之间隔着一列空地");
+        }
+    }
+
+    @Test
+    void threeOrphanedBorrowersReclaimTheSamePavementOnlyOnce() {
+        var roads = List.of(bridgeRoad(1, 3, true), bridgeRoad(3, 3, true), bridgeRoad(5, 3, true));
+        var normalized = RoadChunkPlanCompiler.normalizeForPhysicalOwnership(roads);
+        for (int station = 0; station < 10; station++) {
+            int builders = 0;
+            for (var road : normalized) if (!ConstructionSpanMasks.of(road, 0).networkReuseAt(station)) builders++;
+            assertEquals(1, builders, "站 " + station);
+        }
+    }
+
+    @Test
+    void sharedDeckAndBothApproachesHaveOneBuilderInEachChunk() {
+        var roads = List.of(bridgeRoad(1, 3, false), bridgeRoad(3, 3, true));
+        var ranges = List.of(new int[]{10, 21});
+        for (int chunk = 0; chunk < 2; chunk++) {
+            var plan = RoadChunkPlanCompiler.compile(new ChunkPos(chunk, 0), roads, true, 4, 1);
+            var bridges = new SharedBridgeConstruction();
+            int[] builders = new int[32];
+            assertEquals(2, plan.slices().size());
+            for (var slice : plan.slices()) {
+                var road = slice.road();
+                var masks = ConstructionSpanMasks.of(road, 0);
+                var covered = bridges.covered(road, ranges, masks, slice.segmentCount(), slice::segmentIndexAt);
+                var built = new BitSet();
+                for (int i = 0; i < slice.segmentCount(); i++) {
+                    int station = slice.segmentIndexAt(i);
+                    if (masks.networkReuseAt(station) || covered.get(station)) continue;
+                    builders[station]++;
+                    if (station >= 10 && station <= 21) built.set(station);
+                }
+                bridges.recordCompleted(road, ranges, masks, built);
+            }
+            for (int i = chunk * 16; i < chunk * 16 + 16; i++) assertEquals(1, builders[i], "站 " + i);
+        }
+    }
+
+    private static RoadData bridgeRoad(long owner, int z, boolean surrender) {
+        var segments = new ArrayList<RoadSegmentPlacement>();
+        for (int x = 0; x < 32; x++) {
+            var middle = new BlockPos(x, 64, z);
+            segments.add(new RoadSegmentPlacement(middle, List.of(middle.north(), middle, middle.south())));
+        }
+        var spans = new ArrayList<RoadSpan>();
+        spans.add(new RoadSpan(new BlockPos(10, 64, z), new BlockPos(21, 64, z), SpanType.BRIDGE));
+        if (surrender) spans.add(new RoadSpan(new BlockPos(0, 64, z), new BlockPos(9, 64, z), SpanType.NETWORK_REUSE));
+        return new RoadData(3, 1, List.of(), List.of(), segments, spans,
+                java.util.Collections.nCopies(32, 64), owner, owner + 1);
     }
 
     @Test

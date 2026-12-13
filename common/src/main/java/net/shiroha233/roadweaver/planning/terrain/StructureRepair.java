@@ -186,7 +186,7 @@ public final class StructureRepair {
             private void logCandidate(RepairSlice slice, CandidateStage stage, List<BlockPos> candidate, boolean accepted) {
                 AccurateGradeRepairPlanner.LOGGER.info("【建筑局部候选评估结果】 RoadWeaver structure local candidate accepted={} mode={} radius={} roadWidth={} "
                                 + "bodyRadius={} conflictEdge={}..{} center={} box={} slice={}..{} nodes={} -> {} reason={} {} connection={}->{}",
-                        accepted, stage.mode, localDetourBlocks, ConfigService.get().roadAppearance().roadWidth(), bodyRadius,
+                        accepted, stage.mode, localDetourBlocks, ConfigService.routeSettings().roadAppearance().roadWidth(), bodyRadius,
                         conflict.start(), conflict.end(), center, box, slice.startIndex(), slice.endIndex(),
                         slice.path().size(), candidate == null ? 0 : candidate.size(),
                         accepted ? null : describeStructureCandidateFailure(slice.path(), candidate, bodyRadius),
@@ -295,7 +295,7 @@ public final class StructureRepair {
     }
 
     public static int roadBodyRadius() {
-        int width = Math.max(1, ConfigService.get().roadAppearance().roadWidth());
+        int width = Math.max(1, ConfigService.routeSettings().roadAppearance().roadWidth());
         // 碰撞半径取半路宽向上整，覆盖偶数宽度的远侧路缘，地形搜索窗口独立配置。
         return Math.max(0, (int) Math.ceil(width / 2.0D));
     }

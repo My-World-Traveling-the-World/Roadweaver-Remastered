@@ -100,7 +100,7 @@ public final class TunnelStationRoles {
     }
 
     static TunnelBoreFootprint bore(RoadData road, int roof) {
-        return bore(road, roof, ConfigService.get());
+        return bore(road, roof, ConfigService.routeSettings());
     }
 
     static TunnelBoreFootprint bore(RoadData road, int roof, net.shiroha233.roadweaver.config.ModConfig config) {

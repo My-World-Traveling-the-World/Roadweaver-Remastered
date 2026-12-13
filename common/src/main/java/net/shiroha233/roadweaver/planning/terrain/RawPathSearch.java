@@ -98,7 +98,8 @@ final class RawPathSearch {
                 localSplice || junction != null, step, terrain);
         if (start == null || end == null) return null;
         Pathfinder pathfinder = PathfinderFactory.create(config.pathfindingAlgorithm());
-        try (StructureAvoidanceService.PlanningScope ignored =
+        try (var settings = ConfigService.useRouteSettings(ConfigService.captureRouteSettings());
+             StructureAvoidanceService.PlanningScope ignored =
                      StructureAvoidanceService.activatePlanningSnapshot(
                              level, snapshotOwner == null ? connection : snapshotOwner, additionalRoadRadius)) {
             var rivers = StreamsReflowingCompat.openSession(level);
@@ -271,7 +272,7 @@ final class RawPathSearch {
             // 实时Streams河道参与道路分类，防止改道后的河流因原版生物群系未同步而被误判为隧道优先。
             var terrainCounts = RoadTerrainClassifier.classifyRoute(routeProfile.stations(), terrain, streams);
             mountain = terrainCounts.getOrDefault(RoadTerrainType.MOUNTAIN, 0) >= 3;
-            planning = ConfigService.get().planning();
+            planning = ConfigService.routeSettings().planning();
             profileMode = planning.terrainProfileMode();
             double mountainFraction = mountainFraction(terrainCounts);
             waterFraction = waterFraction(terrainCounts);
@@ -420,7 +421,7 @@ final class RawPathSearch {
 
         /** 地表搜索只交回改善接坡或隧道占比的候选，接纳与交接由调用方完成。 */
         private CoarseProfile findSurfaceProfile(CoarseProfile profile) {
-            double detour = ConfigService.get().terrainProfile().mountainDetourMultiplier();
+            double detour = ConfigService.routeSettings().terrainProfile().mountainDetourMultiplier();
             boolean wholeRoad = !profile.hasWater() && waterFraction == 0.0D;
             var surface = wholeRoad
                     ? CoarseSurfaceDetour.whole(CoarseHeightAwarePlanner.findSurface(level, start, end, terrain, config,
@@ -491,7 +492,7 @@ final class RawPathSearch {
 
         private List<BlockPos> recoverAfterPlanarMiss() {
             if (config.obstacleGridRetry()) return null;
-            var planning = ConfigService.get().planning();
+            var planning = ConfigService.routeSettings().planning();
             if (!planning.coarseHeightAwareEnabled()) return null;
             // 共桥重搜的结果会压到指定甲板，独立找到的三维走廊没有兑现这个条件。
             var sharedCrossing = config.corridorAttract();

@@ -178,7 +178,7 @@ public final class ObstacleJudge {
 
     /** 未生成RoadData宽度前使用规划道路半径，避免中心线被当成零宽道路。 */
     public static int planningRoadRadius() {
-        int width = Math.max(1, ConfigService.get().roadAppearance().roadWidth());
+        int width = Math.max(1, ConfigService.routeSettings().roadAppearance().roadWidth());
         return Math.max(0, (int) Math.ceil(width / 2.0D));
     }
 

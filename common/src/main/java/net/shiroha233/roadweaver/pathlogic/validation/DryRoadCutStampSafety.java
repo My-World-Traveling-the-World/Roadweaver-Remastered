@@ -30,7 +30,7 @@ public final class DryRoadCutStampSafety {
 
     public static Rejection rejection(ServerLevel level, RoadData before, RoadData after, TerrainSamplingCache cache,
                                StreamsReflowingCompat.SamplingSession streams) {
-        var config = ConfigService.get();
+        var config = ConfigService.routeSettings();
         var columns = columns(before, after, config.roadClearHeight());
         if (columns.isEmpty()) return null;
         var snapshot = config.structureAvoidanceEnabled()

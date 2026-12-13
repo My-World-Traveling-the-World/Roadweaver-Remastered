@@ -67,7 +67,7 @@ final class LocalRouteSearch {
         var deferred = new ArrayList<List<BlockPos>>();
         // 绕行倍率决定陆路优先级。含水搜索失败后仍可使用超过优先预算的旱路。
         double gateFactor = Math.max(0.0D, Math.min(10.0D,
-                ConfigService.get().planning().landDetourFactor()));
+                ConfigService.routeSettings().planning().landDetourFactor()));
         if (gateFactor > 0.0D && corridorTouchesWater(original, sampler)) {
             long gateStartedAt = System.nanoTime();
             AccurateGradeRepairPlanner.LAST_SEARCH_BUDGET_EXHAUSTED.set(false);
